@@ -23,6 +23,7 @@ mod dock;
 mod edit;
 mod layers;
 mod levels;
+mod osm_import;
 mod palette;
 mod prefs_window;
 mod rail;

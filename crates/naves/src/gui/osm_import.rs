@@ -1,0 +1,210 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! "Import OSM data": the project's own copy of the OpenStreetMap data, made in the background from the
+//! settings panel (or from the build panel, when a build says the copy is missing), and by agents.
+
+use std::path::Path;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::thread::JoinHandle;
+
+use eframe::egui::{self, RichText};
+use naves_core::project::Project;
+use naves_export::osm_import::{ImportOutcome, import};
+
+use super::theme::{active, on_active, problem};
+use super::{Line, NavesApp};
+use crate::mcp::editor::ImportReply;
+
+/// What an import reports back.
+enum ImportMsg {
+    Done(ImportOutcome),
+    Failed(String),
+}
+
+/// An import running on its own thread.
+pub struct OsmImportJob {
+    rx: Receiver<ImportMsg>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl OsmImportJob {
+    fn start(dir: &Path, refresh: bool) -> Self {
+        let (tx, rx) = channel();
+        let dir = dir.to_path_buf();
+        let handle = std::thread::spawn(move || {
+            let result = Project::load(&dir)
+                .map_err(|e| e.to_string())
+                .and_then(|project| import(&dir, &project, refresh).map_err(|e| e.to_string()));
+            // a closed channel means the window is gone; there is nobody left to tell
+            tx.send(match result {
+                Ok(outcome) => ImportMsg::Done(outcome),
+                Err(error) => ImportMsg::Failed(error),
+            })
+            .ok();
+        });
+        Self {
+            rx,
+            handle: Some(handle),
+        }
+    }
+
+    /// The end of the import, once there is one. A thread that died without a result is a failure.
+    fn poll(&mut self) -> Option<ImportMsg> {
+        let msg = match self.rx.try_recv() {
+            Ok(msg) => msg,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => {
+                ImportMsg::Failed("The import ended without a result".to_string())
+            }
+        };
+        if let Some(handle) = self.handle.take() {
+            handle.join().ok(); // the thread has sent its last message; a panic was reported as Disconnected
+        }
+        Some(msg)
+    }
+}
+
+/// What the GUI holds about the import of the OSM copy.
+#[derive(Default)]
+pub struct OsmImportState {
+    /// The import that runs in the background.
+    pub(super) job: Option<OsmImportJob>,
+    /// The agent's imports that wait for the end of the running import.
+    pub(super) replies: Vec<ImportReply>,
+    /// What the last import said (true: it failed), for the line under the button.
+    pub(super) status: Option<(bool, String)>,
+    /// Refresh was clicked and waits for the answer to its question.
+    pub(super) confirm_refresh: bool,
+    /// The last build failed for want of the OSM copy: the build panel offers the import.
+    pub(super) build_needs: bool,
+}
+
+/// Whether a build error is about the project's OSM copy: it says to run the import.
+pub(super) fn is_copy_error(error: &str) -> bool {
+    error.contains("naves osm import")
+}
+
+impl NavesApp {
+    /// Whether an import runs.
+    pub fn osm_import_running(&self) -> bool {
+        self.osm.job.is_some()
+    }
+
+    /// Starts importing the OSM extracts into the project's copy; `refresh` replaces the copy.
+    ///
+    /// # Errors
+    ///
+    /// An import or a build already runs, or the project has unsaved errors.
+    pub fn start_osm_import(&mut self, refresh: bool) -> Result<(), String> {
+        if self.osm.job.is_some() {
+            return Err("An import is already running in the editor".to_string());
+        }
+        if self.building() {
+            return Err("A build is running; wait for it to end".to_string());
+        }
+        if let Some(error) = &self.form.error {
+            return Err(error.clone());
+        }
+        self.osm.confirm_refresh = false;
+        self.osm.status = None;
+        self.log.push(Line::Info(if refresh {
+            "Importing OSM data again (refresh)".to_string()
+        } else {
+            "Importing OSM data".to_string()
+        }));
+        self.osm.job = Some(OsmImportJob::start(self.form.dir(), refresh));
+        Ok(())
+    }
+
+    /// Takes in the end of the import: the log and the status line say what happened, the map data is read
+    /// again from the new copy and the agents that wait are answered.
+    pub(super) fn poll_osm_import(&mut self) {
+        let Some(msg) = self.osm.job.as_mut().and_then(OsmImportJob::poll) else {
+            return;
+        };
+        self.osm.job = None;
+        let result = match msg {
+            ImportMsg::Done(outcome) => {
+                let text = crate::cli::describe_import(&outcome);
+                self.log.push(Line::Result(text.clone()));
+                self.osm.status = Some((false, text));
+                self.osm.build_needs = false;
+                self.reload_heightmap();
+                Ok(outcome)
+            }
+            ImportMsg::Failed(error) => {
+                self.log.push(Line::Error(error.clone()));
+                self.osm.status = Some((true, error.clone()));
+                Err(error)
+            }
+        };
+        for reply in std::mem::take(&mut self.osm.replies) {
+            reply.send(result.clone()).ok();
+        }
+    }
+
+    /// An agent asked for an import: it starts as the button would start it, and the answer comes at its end.
+    pub(super) fn osm_import_for_agent(&mut self, refresh: bool, reply: ImportReply) {
+        match self.start_osm_import(refresh) {
+            Ok(()) => self.osm.replies.push(reply),
+            Err(error) => {
+                reply.send(Err(error)).ok();
+            }
+        }
+    }
+
+    /// The import button of the settings panel and of the build panel: Import, and Refresh with a question,
+    /// since it replaces the copy. The result is the line below.
+    pub(super) fn osm_import_ui(&mut self, ui: &mut egui::Ui) {
+        let running = self.osm_import_running();
+        let idle = !running && !self.building();
+        let mut start: Option<bool> = None;
+        ui.horizontal(|ui| {
+            let button =
+                egui::Button::new(RichText::new("Import OSM data").color(on_active(ui.visuals())))
+                    .fill(active(ui.visuals()));
+            if ui.add_enabled(idle, button).clicked() {
+                start = Some(false);
+            }
+            if ui
+                .add_enabled(idle, egui::Button::new("Refresh…"))
+                .clicked()
+            {
+                self.osm.confirm_refresh = true;
+            }
+            if running {
+                ui.spinner();
+                ui.label("Importing: see the log");
+            }
+        });
+        if self.osm.confirm_refresh && idle {
+            ui.label(
+                "Refresh reads the files again and replaces the copy. Road edits whose OpenStreetMap \
+                 original changed are listed afterwards.",
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Refresh and replace the copy").clicked() {
+                    start = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    self.osm.confirm_refresh = false;
+                }
+            });
+        }
+        if let Some(refresh) = start
+            && let Err(error) = self.start_osm_import(refresh)
+        {
+            self.osm.status = Some((true, error));
+        }
+        match &self.osm.status {
+            Some((true, text)) => {
+                ui.colored_label(problem(ui.visuals()), format!("▲ {text}"));
+            }
+            Some((false, text)) => {
+                ui.label(RichText::new(text).small());
+            }
+            None => {}
+        }
+    }
+}

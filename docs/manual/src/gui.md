@@ -87,6 +87,13 @@ heightmap vertices.
 The elevation, land cover and OpenStreetMap files are listed under the form. They are edited in `naves.toml` for now;
 see [the project file](project-file.md#sources). Changing a list reloads the map.
 
+When the project lists OpenStreetMap files, **Import OSM data** under them makes the project's own copy of that data
+(the same as `naves osm import`): it runs in the background, the log shows its progress and the line under the button
+the result. It adds only what the copy lacks, and does nothing when the copy covers the map. **Refresh…** asks first,
+then reads the files again and replaces the copy; road edits whose OpenStreetMap original changed are listed
+afterwards. The map data is read again after an import. A build needs the copy: when it stops because there is none (or
+the map's area left it), the build panel offers the same **Import OSM data** button under **Build**.
+
 ## Map (centre)
 
 A top-down view of the heightmap, north up.

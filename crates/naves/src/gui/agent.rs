@@ -73,6 +73,12 @@ impl NavesApp {
                 reply.send(self.map_for_agent(needs)).ok();
             }
             EditorRequest::Build(reply) => self.build_for_agent(reply),
+            EditorRequest::OsmImport { refresh, reply } => {
+                self.osm_import_for_agent(refresh, reply);
+            }
+            EditorRequest::Dir(reply) => {
+                reply.send(self.form.dir().to_path_buf()).ok();
+            }
             EditorRequest::FetchStarting(reply) => {
                 let answer = if self.fetch.is_some() || fetching.load(Ordering::Acquire) {
                     Err("A fetch is already running in the editor".to_string())

@@ -13,12 +13,15 @@ use naves_core::edits::{EditsError, WayEdits};
 use naves_core::heightmap::{Heightmap, build_heightmap};
 use naves_core::imagery::catalog::{catalog, find_source, user_catalog_path};
 use naves_core::imagery::{LoadedImagery, load_imagery};
+use naves_core::osmcopy::{COPY_MANIFEST, load_copy};
 use naves_core::project::{ImageryFile, Project};
 use naves_core::surface::{SurfaceGrid, project_surfaces};
 use naves_export::build::BuildOutput;
 use naves_export::generate::{Generated, Source, generate, read_source};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, fetch};
+use naves_export::osm_import::{ImportOutcome, import};
 use naves_export::tools::Tools;
+use naves_formats::osm::OsmData;
 
 use super::editor::{EditorHost, ViewState, ViewTarget};
 
@@ -182,6 +185,32 @@ impl Host {
         }
     }
 
+    /// Imports the OpenStreetMap extracts of the project into its own copy (`refresh` replaces the copy);
+    /// afterwards the maps and sources made from the old copy are made again.
+    ///
+    /// # Errors
+    ///
+    /// The import fails (the message says why), or an import already runs in the editor.
+    pub async fn osm_import(&self, refresh: bool) -> Result<ImportOutcome, String> {
+        match self {
+            Self::Standalone(host) => host.osm_import(refresh).await,
+            Self::Editor(host) => host.osm_import(refresh).await,
+        }
+    }
+
+    /// The project's copy of the OpenStreetMap data. It is read again when `osm/copy.toml` changes, also when
+    /// another program made the change.
+    ///
+    /// # Errors
+    ///
+    /// There is no copy yet or it cannot be read.
+    pub async fn osm_data(&self) -> Result<Arc<OsmData>, String> {
+        match self {
+            Self::Standalone(host) => host.osm_data().await,
+            Self::Editor(host) => host.osm_data().await,
+        }
+    }
+
     /// What the editor shows.
     ///
     /// # Errors
@@ -219,6 +248,43 @@ impl Host {
     }
 }
 
+/// The content of `osm/copy.toml`; it changes with every import, so it tells whether what was made from the copy
+/// is out of date. `None` when there is no copy.
+pub(super) fn copy_stamp(dir: &Path) -> Option<String> {
+    // a manifest that cannot be read counts as none: the reading of the copy reports the problem
+    std::fs::read_to_string(dir.join(COPY_MANIFEST)).ok()
+}
+
+/// The project's copy, read again only when its manifest changed.
+#[derive(Default)]
+pub(super) struct CopyCache(tokio::sync::Mutex<Option<(String, Arc<OsmData>)>>);
+
+impl CopyCache {
+    /// The copy of the project in `dir`.
+    pub(super) async fn get(&self, dir: &Path) -> Result<Arc<OsmData>, String> {
+        let mut cache = self.0.lock().await;
+        let dir = dir.to_path_buf();
+        let Some(stamp) = copy_stamp(&dir) else {
+            return Err(
+                "the project has no copy of the OpenStreetMap data yet; run osm_import".to_string(),
+            );
+        };
+        if let Some((cached, data)) = cache.as_ref()
+            && *cached == stamp
+        {
+            return Ok(Arc::clone(data));
+        }
+        let loaded = blocking(move || load_copy(&dir).map_err(|e| e.to_string())).await??;
+        let Some((data, _)) = loaded else {
+            return Err(
+                "the project has no copy of the OpenStreetMap data yet; run osm_import".to_string(),
+            );
+        };
+        *cache = Some((stamp, Arc::clone(&data)));
+        Ok(data)
+    }
+}
+
 /// A heightmap, the ground surfaces and the imagery once they were asked for, and the project they were made
 /// from.
 struct Cached {
@@ -233,9 +299,14 @@ struct Cached {
     roads: Option<Arc<Generated>>,
     /// The road edits the `roads` were generated with; they are generated again when the file differs.
     roads_edits: Option<WayEdits>,
+    /// The OSM copy the `roads` were generated from.
+    roads_copy: Option<String>,
 }
 
 type CachedHeightmap = Option<Cached>;
+
+/// The source layer with the project and the OSM copy (its manifest) it was read for.
+type CachedSource = Option<(Project, Option<String>, Arc<Source>)>;
 
 /// The project folder of `naves mcp <dir>`, with the cache of what was computed from it.
 pub struct StandaloneHost {
@@ -243,7 +314,9 @@ pub struct StandaloneHost {
     locate_tools: ToolLocator,
     heightmap: tokio::sync::Mutex<CachedHeightmap>,
     /// The source layer and the project it was read for.
-    source: tokio::sync::Mutex<Option<(Project, Arc<Source>)>>,
+    source: tokio::sync::Mutex<CachedSource>,
+    /// The project's OSM copy.
+    copy: CopyCache,
     /// Held by what changes the project or its build folder, so that these run one at a time.
     ///
     /// An `Arc`, and taken with `lock_owned`, so that the guard moves into the blocking closure: a request that
@@ -306,6 +379,7 @@ impl StandaloneHost {
             locate_tools,
             heightmap: tokio::sync::Mutex::new(None),
             source: tokio::sync::Mutex::new(None),
+            copy: CopyCache::default(),
             writes: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -353,6 +427,7 @@ impl StandaloneHost {
                 roads_loaded: false,
                 roads: None,
                 roads_edits: None,
+                roads_copy: None,
             });
         }
         let Some(cached) = cache.as_mut() else {
@@ -379,7 +454,11 @@ impl StandaloneHost {
         if needs.roads && !project.sources.osm.is_empty() {
             let dir = self.dir.clone();
             let edits = blocking(move || load_edits(&dir)).await??;
-            if !cached.roads_loaded || cached.roads_edits.as_ref() != Some(&edits) {
+            let stamp = copy_stamp(&self.dir);
+            if !cached.roads_loaded
+                || cached.roads_edits.as_ref() != Some(&edits)
+                || cached.roads_copy != stamp
+            {
                 let tools =
                     (self.locate_tools)().map_err(|e| format!("Roads need dayzmake: {e}"))?;
                 let dir = self.dir.clone();
@@ -391,6 +470,7 @@ impl StandaloneHost {
                 cached.roads = Some(Arc::new(generated));
                 // the edits read before generating: a change made meanwhile is noticed by the next call
                 cached.roads_edits = Some(edits);
+                cached.roads_copy = stamp;
             }
         }
         if needs.roads {
@@ -415,10 +495,13 @@ impl StandaloneHost {
         let mut cache = self.source.lock().await;
         let dir = self.dir.clone();
         let cached = cache.clone();
+        let stamp = copy_stamp(&dir);
+        let wanted = stamp.clone();
         let (project, source) = blocking(move || -> Result<(Project, Arc<Source>), String> {
             let project = Project::load(&dir).map_err(|e| e.to_string())?;
-            if let Some((cached_project, source)) = cached
+            if let Some((cached_project, cached_stamp, source)) = cached
                 && cached_project == project
+                && cached_stamp == wanted
             {
                 let edits = load_edits(&dir)?;
                 if edits == source.edits {
@@ -433,7 +516,7 @@ impl StandaloneHost {
             Ok((project, Arc::new(source)))
         })
         .await??;
-        *cache = Some((project.clone(), Arc::clone(&source)));
+        *cache = Some((project.clone(), stamp, Arc::clone(&source)));
         Ok((project, source))
     }
 
@@ -459,7 +542,7 @@ impl StandaloneHost {
             Ok((value, Arc::new(next)))
         })
         .await??;
-        *self.source.lock().await = Some((project, Arc::clone(&next)));
+        *self.source.lock().await = Some((project, copy_stamp(&self.dir), Arc::clone(&next)));
         Ok((value, next))
     }
 
@@ -475,6 +558,25 @@ impl StandaloneHost {
             fetch_from_catalog(&dir, &id, &request)
         })
         .await?
+    }
+
+    async fn osm_import(&self, refresh: bool) -> Result<ImportOutcome, String> {
+        let writing = Arc::clone(&self.writes).lock_owned().await;
+        let dir = self.dir.clone();
+        let outcome = blocking(move || {
+            let _writing = writing;
+            let project = Project::load(&dir).map_err(|e| e.to_string())?;
+            import(&dir, &project, refresh).map_err(|e| e.to_string())
+        })
+        .await??;
+        // what was made from the old copy is made again by the next call
+        *self.heightmap.lock().await = None;
+        *self.source.lock().await = None;
+        Ok(outcome)
+    }
+
+    async fn osm_data(&self) -> Result<Arc<OsmData>, String> {
+        self.copy.get(&self.dir).await
     }
 
     async fn build(&self) -> Result<(BuildOutput, Vec<String>), String> {

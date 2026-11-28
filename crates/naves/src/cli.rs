@@ -299,7 +299,7 @@ fn osm_import(dir: &Path, refresh: bool) -> Result<()> {
 }
 
 /// The message of `naves osm import` for what an import did.
-fn describe_import(outcome: &ImportOutcome) -> String {
+pub(crate) fn describe_import(outcome: &ImportOutcome) -> String {
     match outcome {
         ImportOutcome::Created(added) => format!(
             "Imported {} nodes, {} ways, {} relations into {COPY_PBF}.",

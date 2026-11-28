@@ -976,3 +976,55 @@ fn undo_after_redo_never_hands_out_an_id_again() {
         "{id} was handed out before ({handed_out})"
     );
 }
+
+// ---- the project's OSM copy ----
+
+#[test]
+fn osm_import_through_the_editor_runs_once_and_the_editor_reloads() {
+    let mut a = agent(true);
+    let up_to_date =
+        serde_json::from_str::<Value>(&text(&a.call("osm_import", &json!({})))).unwrap();
+    assert_eq!(up_to_date["outcome"], "up_to_date", "{up_to_date}");
+    // the button's import is running: the agent's is refused, not queued
+    a.app_mut().start_osm_import(true).unwrap();
+    // no frame runs between the two calls, so the import cannot have ended
+    let (reply, mut refused) = tokio::sync::oneshot::channel();
+    a.app_mut().osm_import_for_agent(true, reply);
+    assert_eq!(
+        refused.try_recv().unwrap().unwrap_err(),
+        "An import is already running in the editor"
+    );
+    step_briefly(&mut a, |a| !a.app().osm_import_running());
+    // an agent's refresh runs as the button's and the editor reads its map data again
+    let refreshed =
+        serde_json::from_str::<Value>(&text(&a.call("osm_import", &json!({"refresh": true}))))
+            .unwrap();
+    assert_eq!(refreshed["outcome"], "refreshed", "{refreshed}");
+    assert!(refreshed["nodes"].as_u64().unwrap() > 0);
+    assert!(
+        a.app()
+            .osm
+            .status
+            .as_ref()
+            .is_some_and(|(failed, t)| !failed && t.starts_with("Refreshed"))
+    );
+    step_until(&mut a.h, |h| h.state().edit.session().is_some());
+}
+
+#[test]
+fn the_editor_answers_the_osm_tools() {
+    let mut a = agent(true);
+    let counts = serde_json::from_str::<Value>(&text(&a.call("osm_kinds", &json!({})))).unwrap();
+    assert!(counts["road"].as_u64().unwrap() > 0, "{counts}");
+    let features = a.call(
+        "osm_features",
+        &json!({"kind": "road", "x0": 0, "y0": 0, "x1": 1500, "y1": 1500}),
+    );
+    let features = serde_json::from_str::<Value>(&text(&features)).unwrap();
+    assert_ne!(features["features"].as_array().unwrap().len(), 0);
+    // without a manifest there is no copy
+    std::fs::remove_file(a.dir.join("osm/copy.toml")).unwrap();
+    let gone = a.call("osm_kinds", &json!({}));
+    assert_eq!(gone.is_error, Some(true));
+    assert!(text(&gone).contains("osm_import"));
+}

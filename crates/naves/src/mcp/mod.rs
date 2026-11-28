@@ -41,6 +41,7 @@ use serde_json::json;
 pub mod editor;
 pub mod endpoint;
 pub mod host;
+pub mod osm;
 pub mod roads;
 use editor::{ViewState, ViewTarget};
 use host::{Host, MapData, MapNeeds, StandaloneHost, ToolLocator, blocking};
@@ -628,9 +629,16 @@ impl NavesMcp {
         Parameters(params): Parameters<ValidationParams>,
     ) -> Result<CallToolResult, McpError> {
         if let Some(rule) = &params.rule
-            && !Rule::ALL.iter().any(|r| r.id() == rule)
+            && !Rule::ALL
+                .iter()
+                .any(|r| !r.is_build_only() && r.id() == rule)
         {
-            let known: Vec<&str> = Rule::ALL.iter().map(|r| r.id()).collect();
+            // the build-only rules are reported by `naves build`, never here
+            let known: Vec<&str> = Rule::ALL
+                .iter()
+                .filter(|r| !r.is_build_only())
+                .map(|r| r.id())
+                .collect();
             return Ok(failure(format!(
                 "unknown rule {rule:?}; the rules are: {}",
                 known.join(", ")
@@ -740,6 +748,89 @@ impl NavesMcp {
                 })).collect::<Vec<_>>(),
                 "warnings": warnings,
             })),
+            Err(e) => failure(e),
+        })
+    }
+
+    #[tool(
+        description = "Imports the OpenStreetMap extracts listed in sources.osm into the project's own copy (osm/copy.osm.pbf) for the area of the map and a margin of 1 km. Builds read only this copy. Without refresh only what the copy lacks is added (nothing when it covers the map); with refresh true the copy is replaced by a new read of the extracts, and changed_edits lists the road edits whose OpenStreetMap original changed. Returns {outcome: created|extended|up_to_date|refreshed, nodes, ways, relations, changed_edits}. Can take a minute for large extracts."
+    )]
+    async fn osm_import(
+        &self,
+        Parameters(params): Parameters<osm::ImportParams>,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(match self.host.osm_import(params.refresh).await {
+            Ok(outcome) => json_text(&osm::outcome_json(&outcome)),
+            Err(e) => failure(e),
+        })
+    }
+
+    #[tool(
+        description = "The kinds of feature in the project's OpenStreetMap copy that touch the map, with how many of each: {kind_id: count}. Kinds: road, path, lot, railway, rail_point, platform, waterway, water_point, water_area, ground, piste, woodland, tree_line, tree, building, settlement, place, barrier, power, aerialway, point_object. Needs osm_import first."
+    )]
+    async fn osm_kinds(&self) -> Result<CallToolResult, McpError> {
+        let project = match self.host.project().await {
+            Ok(project) => project,
+            Err(e) => return Ok(failure(e)),
+        };
+        let data = match self.host.osm_data().await {
+            Ok(data) => data,
+            Err(e) => return Ok(failure(e)),
+        };
+        let counted = blocking(move || -> Result<serde_json::Value, String> {
+            let frame = MapGeo::new(&project).map_err(|e| e.to_string())?;
+            let counts =
+                naves_export::osm_report::count_kinds(&data, &frame).map_err(|e| e.to_string())?;
+            Ok(osm::kinds_json(&counts))
+        })
+        .await;
+        Ok(match counted.and_then(|r| r) {
+            Ok(value) => json_text(&value),
+            Err(e) => failure(e),
+        })
+    }
+
+    #[tool(
+        description = "The features of one kind (an id from osm_kinds) of the project's OpenStreetMap copy that touch a rectangle of the map in map metres: id (n<id>, w<id> or r<id>), tags and points ([x, y], rounded to 0.01 m; relations have none). 200 per page; page counts from 0 and `more` says whether another page follows. Needs osm_import first."
+    )]
+    async fn osm_features(
+        &self,
+        Parameters(params): Parameters<osm::FeaturesParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let Some(kind) = naves_core::osmkind::Kind::from_id(&params.kind) else {
+            return Ok(failure(osm::unknown_kind(&params.kind)));
+        };
+        let rect = (params.x0, params.y0, params.x1, params.y1);
+        let finite = [params.x0, params.y0, params.x1, params.y1]
+            .iter()
+            .all(|v| v.is_finite());
+        if !finite || params.x1 <= params.x0 || params.y1 <= params.y0 {
+            return Ok(failure(
+                "the bounds must be finite with x0 < x1 and y0 < y1",
+            ));
+        }
+        let project = match self.host.project().await {
+            Ok(project) => project,
+            Err(e) => return Ok(failure(e)),
+        };
+        let size = project.map_size_m();
+        if params.x1 < 0.0 || params.y1 < 0.0 || params.x0 > size || params.y0 > size {
+            return Ok(failure(format!(
+                "the rectangle is outside the map (0..{size} m)"
+            )));
+        }
+        let data = match self.host.osm_data().await {
+            Ok(data) => data,
+            Err(e) => return Ok(failure(e)),
+        };
+        let page = params.page.unwrap_or(0);
+        let listed = blocking(move || -> Result<serde_json::Value, String> {
+            let frame = MapGeo::new(&project).map_err(|e| e.to_string())?;
+            Ok(osm::features_json(&data, &frame, kind, rect, page))
+        })
+        .await;
+        Ok(match listed.and_then(|r| r) {
+            Ok(value) => json_text(&value),
             Err(e) => failure(e),
         })
     }

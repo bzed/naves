@@ -72,6 +72,9 @@ Give the full path of the project folder. The environment variables from [Instal
 | `heightmap_stats` | none | `{min, max, size, cell_m, map_size_m}` of the heightmap |
 | `imagery_options` | none | `{area, options}`: the imagery sources for the area of the project with `id`, `name`, `kind`, `covers`, `pixel_m`, `licence`, `attribution`, `non_commercial` and `note` |
 | `imagery_fetch` | `id`, `from`?, `to`? | fetches imagery from a catalogue source into the project and lists it in `naves.toml`; returns `{files, warnings}`. Takes catalogue ids only, never an address |
+| `osm_import` | `refresh`? | imports the OpenStreetMap extracts of `sources.osm` into the project's own copy (`osm/copy.osm.pbf`), as `naves osm import` does; with `refresh` true the copy is replaced by a new read. Returns `{outcome, nodes, ways, relations, changed_edits}`, `outcome` being `created`, `extended`, `up_to_date` or `refreshed`; `changed_edits` lists the road edits (`"w<id>"`) whose OpenStreetMap way changed in a refresh. In the editor it runs like the **Import OSM data** button and the editor reads its map data again afterwards; one import runs at a time |
+| `osm_kinds` | none | `{kind_id: count}`: the kinds of feature in the copy that touch the map (`road`, `path`, `lot`, `railway`, `rail_point`, `platform`, `waterway`, `water_point`, `water_area`, `ground`, `piste`, `woodland`, `tree_line`, `tree`, `building`, `settlement`, `place`, `barrier`, `power`, `aerialway`, `point_object`), counted as the build report's `osm.kinds` |
+| `osm_features` | `kind, x0, y0, x1, y1`, `page`? | `{features, page, more}`: the features of that kind that touch the rectangle, each with `id` (`n<id>` node, `w<id>` way, `r<id>` relation), `tags` and `points` (`[x, y]` in map metres, rounded to 0.01 m; relations have none); 200 to a page, `page` counts from 0. An unknown kind is an error that lists the kinds; the rectangle must be finite, not empty and touch the map |
 | `render_topdown` | `x0, y0, x1, y1, px, overlay`, `layers`? | a PNG of that part of the map, north up, with the layers drawn over it |
 | `roads_list` | `x0, y0, x1, y1`, `limit`? | `{ways, more}`: the roads and paths (OpenStreetMap ways with a `highway` tag, your edits applied) that touch the rectangle, each with `id`, `origin` (`osm`, `edited`, `new`), `tags` and `points`; at most 1000 ways, `more` is true when there are more |
 | `road_add` | `points`, `tags` | the new way, as `roads_list` shows it. `points` are `[x, y]` in map metres (two to 2000), `tags` are OpenStreetMap tags and need `highway` |
@@ -83,6 +86,10 @@ Give the full path of the project folder. The environment variables from [Instal
 | `view_get` | none | editor only: what the editor shows, `{rect: {x0, y0, x1, y1}, level, base_map, layers, tool, selection, pointer}` (map metres, rounded to 0.01 m; `selection` and `pointer` are `null` when there is none) |
 | `view_go` | `x0, y0, x1, y1` or `x, y` | editor only: moves the view. A rectangle is fitted so that all of it shows; a point centres on it and keeps the zoom. Returns what `view_get` returns after the move. A target more than ten map sizes away is refused: "the rectangle is far outside the map" |
 | `build` | none | `{mod_dir, mission_dir, warnings, bridges, progress}` after the build; `bridges` has one line per OpenStreetMap bridge: what it was built from |
+
+The three `osm_` tools work on the project's own copy of the OpenStreetMap data. Without a copy `osm_kinds` and
+`osm_features` say to run `osm_import`. A copy that another program changed (`naves osm import` while the server runs)
+is read again by the next call, and the roads follow it.
 
 **`project_set`** accepts only fields that exist and checks the value like a project file does (see
 [Project file](project-file.md)): a wrong type or an out-of-range value is an error that names the field, and

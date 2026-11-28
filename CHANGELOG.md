@@ -16,10 +16,15 @@ All notable changes to this project are documented here. The format follows
 - Place names from OpenStreetMap on the in-game map: named cities, towns, villages, hamlets, farms and localities
   of the project's copy become the world config's location names.
 - `naves osm import` keeps a copy of the OpenStreetMap data of the map's area in the project; builds read only that
-  copy (run it once for existing projects). The build stops, naming the command, when there is no copy or the map's
+  copy (run it once for existing projects; `--refresh` reads the extracts again and replaces the copy). The build stops, naming the command, when there is no copy or the map's
   area left it; `osm_source_changed` and `osm_sources_changed` (information) tell that the extracts changed since the
   import. `build/report.json` gets `osm` with the features per kind (count, length, area) and the imports, and the
   mod's credits name the date of the OpenStreetMap data.
+- MCP tools `osm_import`, `osm_kinds` and `osm_features` import the OpenStreetMap data into the project's copy, count
+  its features per kind and list the features of a kind in a rectangle, 200 to a page. `validation_list` no longer
+  names the two build-only rules.
+- **Import OSM data** in the project settings (and in the build panel when a build says the copy is missing) imports
+  in the background; **Refresh…** replaces the copy after a question.
 - The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.
 - `naves mcp --attach` connects an MCP client to a running editor.
 - MCP in the editor: `view_get` tells what the editor shows (view, level, base map, layers, tool, selection, pointer) and `view_go` moves the view.

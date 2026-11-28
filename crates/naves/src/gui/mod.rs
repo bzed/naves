@@ -17,6 +17,7 @@ mod layers;
 mod layout;
 mod levels;
 mod map_view;
+mod osm_import;
 mod palette;
 mod prefs_window;
 mod problems;
@@ -174,6 +175,8 @@ pub struct NavesApp {
     build_progress: Vec<String>,
     /// The agent's builds that wait for the end of the running build.
     build_replies: Vec<crate::mcp::editor::BuildReply>,
+    /// The import of the OSM copy: the job, who waits for it and what it said.
+    osm: osm_import::OsmImportState,
     log: Vec<Line>,
     locate_tools: ToolLocator,
     /// A fetch of imagery, running in the background.
@@ -261,6 +264,7 @@ impl NavesApp {
             worker: None,
             build_progress: Vec::new(),
             build_replies: Vec::new(),
+            osm: osm_import::OsmImportState::default(),
             log: Vec::new(),
             locate_tools,
             fetch: None,
@@ -633,6 +637,7 @@ impl NavesApp {
 
     fn poll_background(&mut self) {
         self.poll_fetch();
+        self.poll_osm_import();
         self.poll_roads();
         self.poll_catalog();
         self.poll_source();
@@ -671,6 +676,7 @@ impl NavesApp {
                         self.log.push(Line::Info(line));
                     }
                     BuildMsg::Failed(error) => {
+                        self.osm.build_needs = osm_import::is_copy_error(&error);
                         answers.push(Err(error.clone()));
                         self.build_problems
                             .push(problems::Problem::note(error.clone()));
@@ -731,7 +737,7 @@ impl NavesApp {
 
     /// Whether something runs that the window must be repainted for to see it end.
     fn busy(&self) -> bool {
-        self.building() || self.job.is_some() || self.fetch.is_some()
+        self.building() || self.job.is_some() || self.fetch.is_some() || self.osm.job.is_some()
     }
 
     /// Draws the whole window into `ui`.
@@ -999,6 +1005,13 @@ impl NavesApp {
         if self.building() || self.form.error.is_some() {
             return;
         }
+        if self.osm.job.is_some() {
+            self.log.push(Line::Warning(
+                "An import runs; wait for it to end".to_string(),
+            ));
+            return;
+        }
+        self.osm.build_needs = false;
         self.log.clear();
         self.build_problems.clear();
         self.build_progress.clear();
@@ -1171,8 +1184,13 @@ impl NavesApp {
         ));
         ui.add_space(8.0);
         elevation_and_ground_files_ui(ui, p);
+        let has_osm_files = !p.sources.osm.is_empty();
         if changed {
             self.settings_changed();
+        }
+        if has_osm_files {
+            ui.add_space(4.0);
+            self.osm_import_ui(ui);
         }
         ui.add_space(8.0);
         self.imagery_section(ui);
@@ -1198,6 +1216,10 @@ impl NavesApp {
                 ui.spinner();
             }
         });
+        if self.osm.build_needs {
+            ui.add_space(4.0);
+            self.osm_import_ui(ui);
+        }
         ui.add_space(4.0);
         egui::ScrollArea::vertical()
             .stick_to_bottom(true)
