@@ -875,3 +875,38 @@ fn the_preview_hides_the_socket_and_token() {
     tab(&mut h, "Agent");
     h.get_by_role_and_label(Role::Button, "Copy connection");
 }
+
+#[test]
+fn every_text_of_the_agent_tab_fits_the_window() {
+    for state in 0..3 {
+        let root = tempfile::tempdir().unwrap();
+        let (mut h, _) = agent_tab_open(root.path(), state != 1);
+        if state == 2 {
+            h.state_mut().agent = None;
+            h.state_mut().agent_error = Some("Permission denied".to_string());
+            h.run_steps(3);
+        }
+        let left = h
+            .get_by_label_contains("These apply to every project")
+            .rect()
+            .left();
+        let (left, edge) = (f64::from(left), f64::from(left) + 640.0);
+        let mut seen = 0;
+        for node in h.query_all_by_label_contains("") {
+            let Some(rect) = node.accesskit_node().bounding_box() else {
+                continue;
+            };
+            let (x0, x1) = (rect.x0, rect.x1);
+            if x0 < left || x0 >= edge {
+                continue; // the window behind
+            }
+            assert!(
+                x1 <= edge + 1.0,
+                "state {state}: {:?} reaches {x1} of {edge}",
+                node.accesskit_node().label(),
+            );
+            seen += 1;
+        }
+        assert!(seen > 5, "state {state}: the tab shows something");
+    }
+}

@@ -840,3 +840,46 @@ fn closing_the_connection_removes_the_endpoint() {
         std::thread::yield_now();
     }
 }
+
+#[test]
+fn switching_off_disconnects_a_connected_client() {
+    use crate::mcp::endpoint::connect;
+    use naves_core::mcp_token::Token;
+
+    let (mut h, _root) = served();
+    let (name, token) = h.state().agent.as_ref().unwrap().secrets();
+    let rt = runtime();
+    let token = Token::from_hex(&token).unwrap();
+    let client = rt.block_on(async {
+        let stream = connect(&name, &token).await.unwrap();
+        ().serve(stream).await.unwrap()
+    });
+    let peer = client.peer().clone();
+    let params = CallToolRequestParams::new("project_get");
+    let call = rt.spawn(async move { peer.call_tool(params).await });
+    step_until(&mut h, |_| call.is_finished());
+    let result = rt.block_on(call).unwrap().unwrap();
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+
+    let ctx = h.ctx.clone();
+    h.state_mut().set_agent_access(&ctx, false);
+    // the connection ends: the client's service finishes (EOF or an error), it does not hang
+    rt.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(30), client.waiting())
+            .await
+            .expect("the client stays connected")
+            .ok(); // how it ended does not matter
+    });
+}
+
+#[test]
+fn switching_on_again_makes_a_new_endpoint_and_token() {
+    let (mut h, _root) = served();
+    let before = h.state().agent.as_ref().unwrap().secrets();
+    let ctx = h.ctx.clone();
+    h.state_mut().set_agent_access(&ctx, false);
+    h.state_mut().set_agent_access(&ctx, true);
+    let after = h.state().agent.as_ref().unwrap().secrets();
+    assert_ne!(before.0, after.0, "the endpoint name");
+    assert_ne!(before.1, after.1, "the token");
+}

@@ -529,8 +529,9 @@ fn tools_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
     }
 }
 
-/// The state line: a dot and words, so that colour is never the only sign.
-fn state_line(ui: &mut egui::Ui, dot: &str, words: &str, colour: egui::Color32) {
+/// The state line: a dot and words, so that colour is never the only sign. With `whole` the words have the
+/// colour of the dot (a failure).
+fn state_line(ui: &mut egui::Ui, dot: &str, words: &str, colour: egui::Color32, whole: bool) {
     let mut job = egui::text::LayoutJob::default();
     let font = egui::TextStyle::Body.resolve(ui.style());
     job.append(
@@ -538,33 +539,40 @@ fn state_line(ui: &mut egui::Ui, dot: &str, words: &str, colour: egui::Color32) 
         0.0,
         egui::TextFormat::simple(font.clone(), colour),
     );
-    job.append(
-        words,
-        0.0,
-        egui::TextFormat::simple(font, ui.visuals().text_color()),
-    );
+    let ink = if whole {
+        colour
+    } else {
+        ui.visuals().text_color()
+    };
+    job.append(words, 0.0, egui::TextFormat::simple(font, ink));
     let r = ui.add(egui::Label::new(job));
     let words = words.to_string();
     r.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, words.clone()));
 }
 
 fn agent_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
+    // the text is held to the tab's width: the window is 640 px, the tab list and its separator take the rest
+    ui.set_max_width(480.0);
     let ctx = ui.ctx().clone();
     let mut on = app.prefs.agent.editor_access;
     if ui.checkbox(&mut on, "Let agents use the editor").changed() {
         app.set_agent_access(&ctx, on);
         window.copied = false;
     }
-    ui.horizontal_top(|ui| {
-        ui.add_space(22.0);
-        ui.label(
-            RichText::new(
-                "An MCP client you give the connection to can read the project, move the view and edit roads in \
-                 this window. Ctrl+Z undoes its edits.",
-            )
-            .weak(),
-        );
-    });
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 22,
+            ..egui::Margin::ZERO
+        })
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(
+                    "An MCP client you give the connection to can read the project, move the view and edit roads \
+                     in this window. Ctrl+Z undoes its edits.",
+                )
+                .weak(),
+            );
+        });
     ui.add_space(8.0);
     if let Some(reason) = &app.agent_error {
         state_line(
@@ -572,6 +580,7 @@ fn agent_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
             "▲",
             &format!("Could not open the connection: {reason}. Agents cannot use this window."),
             problem(ui.visuals()),
+            true,
         );
     } else if app.agent.is_some() {
         state_line(
@@ -579,6 +588,7 @@ fn agent_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
             "●",
             "On: clients with the connection can use this window.",
             active(ui.visuals()),
+            false,
         );
     } else {
         state_line(
@@ -586,6 +596,7 @@ fn agent_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
             "○",
             "Off: no client can reach this window.",
             ui.visuals().text_color(),
+            false,
         );
     }
     ui.add_space(8.0);
