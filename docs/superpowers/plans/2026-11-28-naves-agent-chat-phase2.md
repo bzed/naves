@@ -388,13 +388,45 @@ Phase 1 is on `main` (`d38842c`): `crates/naves/src/mcp/{mod,host,roads}.rs`.
   - `NavesApp::set_agent_access(&mut self, ctx: &egui::Context, on: bool)`: starts or stops the server, keeps the
     setting in `prefs.agent.editor_access` and saves it; a start failure is `agent_error` (shown in the tab) and a
     log warning without the name or token.
-- The tab (after External tools): the checkbox "Let agents use the editor"; one line under it on what that means
-  ("An MCP client you give the connection to can read the project, move the view and edit roads in this window.");
-  while on, a button "Copy connection for an MCP client" (`ctx.copy_text(connection_json)`) with the note "It holds
-  a password that is valid until the editor closes."; `agent_error` in the problem colour. Dark default,
-  colourblind-safe, the existing `theme.rs` colours only.
+- The tab — designed with `frontend-design` when this plan was written (2026-11-28); build it as drawn:
 
-- [ ] **Step 1: Invoke `frontend-design:frontend-design`** and settle the tab's layout within the rules above.
+  ```
+   Keyboard        │ [x] Let agents use the editor
+   Map             │     An MCP client you give the connection to can read the project,
+   External tools  │     move the view and edit roads in this window. Ctrl+Z undoes its edits.
+  ▌Agent           │
+                   │ ● On: clients with the connection can use this window.
+                   │
+                   │ Connection
+                   │ naves mcp --attach ‹private socket›
+                   │ NAVES_MCP_TOKEN ••••••••••••••••
+                   │ [ Copy connection ]
+                   │ It holds a password that works until Náves closes. Paste it into
+                   │ the MCP settings of your client, for example .mcp.json.
+                   │ Switching off and on makes a new password and disconnects every client.
+  ```
+
+  - **Tokens:** only `theme.rs`. Text `INK`, explanations `weak()` (`INK_QUIET`), the state dot `active()` (sky
+    blue), a failure `problem()` (vermilion). Nothing new; no brown, no bright fills.
+  - **Type:** the window's existing font and sizes. Section names (`Connection`) are `strong()`, as the tool names
+    in External tools are. Sentence case everywhere, no capitals for labels, no arrows in button text.
+  - **The one emphasised element is the state line**, a dot plus words, never colour alone:
+    - `● On: clients with the connection can use this window.`
+    - `○ Off: no client can reach this window.`
+    - `▲ Could not open the connection: <reason>. Agents cannot use this window.` (problem colour, no name or token
+      in `<reason>`)
+
+    Its `WidgetInfo` label says the same words.
+  - **The connection preview** shows what will be copied, with the socket replaced by `‹private socket›` and the token
+    by 16 bullets. When the setting is off, the Connection block is replaced by one weak line: "Switch it on to copy
+    a connection."
+  - **Copying:** "Copy connection" runs `ctx.copy_text(connection_json)`. The button then reads "Copied" until the
+    pointer leaves it or the tab changes. This is the only motion, and it answers the click.
+  - Left aligned, the text held to the window's width (640 px), the keyboard focus ring visible on the checkbox and
+    the button (egui's own, as in the other tabs).
+
+- [ ] **Step 1: Invoke `frontend-design:frontend-design`** (AGENTS.md) and check the built tab against the design
+  above; take a kittest snapshot of the tab in its three states to look at, and fix what does not match.
 - [ ] **Step 2: Write the failing tests.**
 
   ```rust
@@ -403,6 +435,8 @@ Phase 1 is on `main` (`d38842c`): `crates/naves/src/mcp/{mod,host,roads}.rs`.
   #[test] fn unknown_agent_keys_are_kept()            // [agent] use = "claude" and [[agent.agents]] survive a save
   // gui tests
   #[test] fn the_agent_tab_switches_the_endpoint()    // click the checkbox off: app.agent is None and the setting is saved; on again: Some
+  #[test] fn the_agent_tab_says_the_state_in_words()  // the state line's text for on, off, and a start failure (agent_error set); off shows "Switch it on to copy a connection."
+  #[test] fn the_preview_hides_the_socket_and_token() // no label in the tab contains the endpoint name or the token hex; the button reads "Copied" after a click
   #[test] fn the_connection_names_the_bridge()        // connection_json parses; args == ["mcp", "--attach", name]; env has NAVES_MCP_TOKEN of 64 hex
   #[test] fn a_client_through_the_endpoint_edits_the_map() // connect(name, token) + rmcp client: road_delete -> the session has the edit
   #[test] fn the_log_never_holds_the_token()          // after start, a refused client and a stop: no log line contains the token hex or the endpoint name
