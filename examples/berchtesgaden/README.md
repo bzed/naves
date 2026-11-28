@@ -41,8 +41,9 @@ Not in the repository either. Run this in `examples/berchtesgaden/landcover/` (8
 curl -fO https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N45E012_Map.tif
 ```
 
-and this in `examples/berchtesgaden/osm/` (260 MB and 815 MB; the build reads only what the map needs, but needs
-about 1.2 GiB of memory with both):
+and this in `examples/berchtesgaden/osm/` (260 MB and 815 MB; `naves osm import` reads both once, in under a
+minute with a peak of 1.7 GiB of memory, measured 2026-11-28; a build from the extracts alone peaked at 3.4 GiB, one
+from the copy at 2.8 GiB):
 
 ```sh
 curl -fLO https://download.geofabrik.de/europe/germany/bayern/oberbayern-latest.osm.pbf

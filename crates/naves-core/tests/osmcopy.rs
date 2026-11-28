@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use naves_core::heightmap::MapGeo;
 use naves_core::landcover::GeoWindow;
-use naves_core::osmcopy::{CopyError, import_window_of, project_data, select};
+use naves_core::osmcopy::{CopyError, import_window_of, project_data, select, select_in_chunks};
 use naves_core::project::Project;
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
 use naves_formats::osm_pbf::{PbfHeader, write_pbf};
@@ -484,4 +484,53 @@ fn a_map_moved_out_names_the_part_that_is_missing() {
     assert!((missing.north - area.north).abs() < eps, "{missing:?}");
     assert!(missing.west >= area.west - eps && missing.east <= area.east + eps);
     assert!(missing.west <= missing.east);
+}
+
+#[test]
+fn small_chunks_of_area_nodes_select_the_same() {
+    let dir = TempDir::new().unwrap();
+    let mut d = OsmData::default();
+    node(&mut d, 1, 47.05, 12.05);
+    // areas that enclose the window, overlap it and miss it, closed ways and a multipolygon of two open parts
+    for (i, (lat, lon)) in [(46.9, 11.9), (47.0, 11.5), (48.0, 13.0), (47.5, 12.5)]
+        .into_iter()
+        .enumerate()
+    {
+        let base = 100 + i64::try_from(i).unwrap() * 10;
+        node(&mut d, base, lat, lon);
+        node(&mut d, base + 1, lat, lon + 0.3);
+        node(&mut d, base + 2, lat + 0.3, lon + 0.3);
+        node(&mut d, base + 3, lat + 0.3, lon);
+        way(
+            &mut d,
+            base,
+            &[base, base + 1, base + 2, base + 3, base],
+            &[("landuse", "forest")],
+        );
+    }
+    node(&mut d, 200, 46.9, 11.9);
+    node(&mut d, 201, 46.9, 12.3);
+    node(&mut d, 202, 47.3, 12.3);
+    node(&mut d, 203, 47.3, 11.9);
+    way(&mut d, 300, &[200, 201, 202], &[]);
+    way(&mut d, 301, &[202, 203, 200], &[]);
+    relation(
+        &mut d,
+        400,
+        &[
+            (MemberType::Way, 300, "outer"),
+            (MemberType::Way, 301, "outer"),
+        ],
+        &[("type", "multipolygon"), ("natural", "water")],
+    );
+    let path = write(&dir, "a.osm.pbf", &d);
+    let none = OsmData::default();
+    let whole = select(std::slice::from_ref(&path), WINDOW, &none).unwrap();
+    assert!(whole.data.ways.contains_key(&100) && !whole.data.ways.contains_key(&130));
+    assert!(whole.data.relations.contains_key(&400));
+    for chunk in [1, 3, 7] {
+        let small = select_in_chunks(std::slice::from_ref(&path), WINDOW, &none, chunk).unwrap();
+        assert_eq!(small.data, whole.data, "chunk {chunk}");
+        assert!(small.stats.passes > whole.stats.passes, "chunk {chunk}");
+    }
 }

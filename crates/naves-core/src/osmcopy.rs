@@ -70,8 +70,6 @@ pub struct Selection {
     pub stats: SelectStats,
 }
 
-type Point = (f64, f64);
-
 fn inside(window: GeoWindow, lat: f64, lon: f64) -> bool {
     window.south <= lat && lat <= window.north && window.west <= lon && lon <= window.east
 }
@@ -166,20 +164,95 @@ fn members_of(relation: &osmpbf::Relation<'_>, failure: &mut Failure) -> Vec<Mem
     }
 }
 
+/// Way ids with their node lists in one flat vector: what rule 4 needs of an area way before it is known to be kept
+/// (its tags are read again for the few that are).
+#[derive(Default)]
+struct Flat {
+    /// `(id, start, end)`: the nodes of the way are `nodes[start..end]`.
+    entries: Vec<(i64, usize, usize)>,
+    nodes: Vec<i64>,
+}
+
+impl Flat {
+    /// Adds a way if it is closed (at least four nodes, the first is the last).
+    fn push_closed(&mut self, id: i64, refs: impl Iterator<Item = i64>) {
+        let start = self.nodes.len();
+        self.nodes.extend(refs);
+        let closed = self
+            .nodes
+            .get(start..)
+            .is_some_and(|n| n.len() >= 4 && n.first() == n.last());
+        if closed {
+            self.entries.push((id, start, self.nodes.len()));
+        } else {
+            self.nodes.truncate(start);
+        }
+    }
+
+    /// Adds a way, closed or not.
+    fn push_any(&mut self, id: i64, refs: impl Iterator<Item = i64>) {
+        let start = self.nodes.len();
+        self.nodes.extend(refs);
+        self.entries.push((id, start, self.nodes.len()));
+    }
+
+    fn append(&mut self, mut other: Self) {
+        if self.nodes.len() < other.nodes.len() {
+            std::mem::swap(self, &mut other);
+        }
+        let offset = self.nodes.len();
+        self.nodes.append(&mut other.nodes);
+        self.entries.extend(
+            other
+                .entries
+                .into_iter()
+                .map(|(id, s, e)| (id, s.saturating_add(offset), e.saturating_add(offset))),
+        );
+    }
+
+    /// One way per id, the one with the least node list: the same whatever the order of the files. Sorted by id.
+    fn finish(mut self) -> Self {
+        let nodes = &self.nodes;
+        let slice = |s: usize, e: usize| nodes.get(s..e).unwrap_or_default();
+        self.entries.sort_unstable_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| slice(a.1, a.2).cmp(slice(b.1, b.2)))
+        });
+        self.entries.dedup_by_key(|e| e.0);
+        self.entries.shrink_to_fit();
+        self
+    }
+
+    fn index(&self, id: i64) -> Option<usize> {
+        self.entries.binary_search_by_key(&id, |e| e.0).ok()
+    }
+
+    fn contains(&self, id: i64) -> bool {
+        self.index(id).is_some()
+    }
+}
+
+/// Whether a way is an area for rule 4 (before the closed test).
+fn is_area_way(w: &osmpbf::Way<'_>) -> bool {
+    is_land_area(w.tags()) || has_key(w.tags(), &AREA_KEYS) && !has_key(w.tags(), &["building"])
+}
+
 /// Pass 1: nodes in the window, area ways, candidate area relations.
 #[derive(Default)]
 struct Start {
     window_nodes: BTreeSet<i64>,
-    area_ways: Vec<Way>,
-    area_relations: Vec<Relation>,
+    area_ways: Flat,
+    /// Candidate area relations: id and the ids of their way members.
+    area_relations: Flat,
     failure: Failure,
 }
 
 impl Part for Start {
     fn merge(&mut self, mut other: Self) {
         self.window_nodes.append(&mut other.window_nodes);
-        self.area_ways.append(&mut other.area_ways);
-        self.area_relations.append(&mut other.area_relations);
+        self.area_ways.append(std::mem::take(&mut other.area_ways));
+        self.area_relations
+            .append(std::mem::take(&mut other.area_relations));
         self.failure.merge(other.failure);
     }
 }
@@ -190,14 +263,14 @@ struct Ways {
     kept: Vec<Way>,
     /// Ways in `skip` that use a window node: not output, but they make their relations count as kept.
     known: BTreeSet<i64>,
-    members: Vec<Way>,
+    members: Flat,
 }
 
 impl Part for Ways {
     fn merge(&mut self, mut other: Self) {
         self.kept.append(&mut other.kept);
         self.known.append(&mut other.known);
-        self.members.append(&mut other.members);
+        self.members.append(std::mem::take(&mut other.members));
     }
 }
 
@@ -205,7 +278,7 @@ impl Part for Ways {
 #[derive(Default)]
 struct Relations {
     kept: Vec<Relation>,
-    positions: Vec<(i64, Point)>,
+    positions: Vec<(i64, f64, f64)>,
     failure: Failure,
 }
 
@@ -217,12 +290,97 @@ impl Part for Relations {
     }
 }
 
+/// The ways and relations of the last pass: whether each is an area, and the element.
 #[derive(Default)]
-struct WaysOnly(Vec<Way>);
+struct Late {
+    ways: Vec<(bool, Way)>,
+    relations: Vec<Relation>,
+    failure: Failure,
+}
 
-impl Part for WaysOnly {
+impl Part for Late {
+    fn merge(&mut self, mut other: Self) {
+        self.ways.append(&mut other.ways);
+        self.relations.append(&mut other.relations);
+        self.failure.merge(other.failure);
+    }
+}
+
+/// Positions of nodes of one chunk of candidate area nodes.
+#[derive(Default)]
+struct Positions(Vec<(i64, f64, f64)>);
+
+impl Part for Positions {
     fn merge(&mut self, mut other: Self) {
         self.0.append(&mut other.0);
+    }
+}
+
+/// Whether a relation is an area for rule 4.
+fn is_area_relation(r: &osmpbf::Relation<'_>) -> bool {
+    is_multipolygon(r.tags()) && (is_land_area(r.tags()) || has_key(r.tags(), &AREA_KEYS))
+}
+
+/// A bounding box that grows by points; an empty one touches nothing.
+#[derive(Clone, Copy)]
+struct BBox {
+    south: f64,
+    north: f64,
+    west: f64,
+    east: f64,
+}
+
+impl BBox {
+    const EMPTY: Self = Self {
+        south: f64::INFINITY,
+        north: f64::NEG_INFINITY,
+        west: f64::INFINITY,
+        east: f64::NEG_INFINITY,
+    };
+
+    fn add(&mut self, lat: f64, lon: f64) {
+        self.south = self.south.min(lat);
+        self.north = self.north.max(lat);
+        self.west = self.west.min(lon);
+        self.east = self.east.max(lon);
+    }
+
+    fn union(&mut self, other: Self) {
+        self.south = self.south.min(other.south);
+        self.north = self.north.max(other.north);
+        self.west = self.west.min(other.west);
+        self.east = self.east.max(other.east);
+    }
+
+    fn touches(self, window: GeoWindow) -> bool {
+        self.south <= window.north
+            && self.north >= window.south
+            && self.west <= window.east
+            && self.east >= window.west
+    }
+}
+
+/// Most node references of the candidate areas whose positions one pass holds.
+const CHUNK_NODES: usize = 16_000_000;
+
+/// Grows `boxes` (parallel to `flat.entries`) by the nodes of `flat` that lie in `chunk` (sorted by id).
+fn grow_boxes(
+    flat: &Flat,
+    boxes: &mut [BBox],
+    skip_entry: impl Fn(i64) -> bool,
+    chunk: &[(i64, f64, f64)],
+) {
+    for (&(id, s, e), bbox) in flat.entries.iter().zip(boxes.iter_mut()) {
+        if skip_entry(id) {
+            continue;
+        }
+        for n in flat.nodes.get(s..e).unwrap_or_default() {
+            if let Ok(i) = chunk.binary_search_by_key(n, |p| p.0)
+                && let Some(p) = chunk.get(i)
+            {
+                bbox.add(p.1, p.2);
+            }
+        }
     }
 }
 
@@ -282,63 +440,61 @@ fn unique<T>(
     map
 }
 
-fn bbox_touches(window: GeoWindow, points: impl Iterator<Item = Point>) -> bool {
-    let (mut south, mut north) = (f64::INFINITY, f64::NEG_INFINITY);
-    let (mut west, mut east) = (f64::INFINITY, f64::NEG_INFINITY);
-    let mut any = false;
-    for (lat, lon) in points {
-        any = true;
-        south = south.min(lat);
-        north = north.max(lat);
-        west = west.min(lon);
-        east = east.max(lon);
-    }
-    any && south <= window.north
-        && north >= window.south
-        && west <= window.east
-        && east >= window.west
-}
-
 /// Selects, from the `.osm.pbf` files `paths`, every element that rules 1 to 5 of the design keep for `window`,
 /// except the ids that are in `skip` (an extend never replaces an element and does not add what the copy has).
 ///
-/// The files are streamed in up to five passes: window nodes, area ways and area relations; ways that use window
-/// nodes; relations with a kept member and the positions of area nodes; member ways of area relations that are not
-/// known yet (skipped when there are none); the nodes of every kept way. Memory holds id sets and the kept elements,
-/// plus positions for the nodes of closed area ways.
+/// The files are streamed in several passes: window nodes, area ways and area relations; ways that use window
+/// nodes; relations with a kept member and the positions of area nodes; more passes for the area nodes when they are
+/// many; the tags of the areas that rule 4 keeps and the member ways that are not known yet (skipped when there are
+/// none); the nodes of every kept way. Memory holds id sets and the kept elements, the ids and node lists (no tags) of
+/// closed area ways and of the member ways of area relations, and the positions of one chunk of their nodes at a time
+/// (see [`select_in_chunks`]).
 ///
 /// # Errors
 ///
 /// [`OsmError::File`], naming the first file that cannot be read or is damaged.
-#[expect(clippy::too_many_lines, reason = "the passes read best in sequence")]
 pub fn select(paths: &[PathBuf], window: GeoWindow, skip: &OsmData) -> Result<Selection, OsmError> {
+    select_in_chunks(paths, window, skip, CHUNK_NODES)
+}
+
+/// [`select`] with its own size for the chunks of area-node references whose positions are held at once (the
+/// result never depends on it; smaller chunks take more passes over the files). At least 1.
+///
+/// # Errors
+///
+/// As [`select`].
+#[expect(clippy::too_many_lines, reason = "the passes read best in sequence")]
+pub fn select_in_chunks(
+    paths: &[PathBuf],
+    window: GeoWindow,
+    skip: &OsmData,
+    chunk_nodes: usize,
+) -> Result<Selection, OsmError> {
     let mut passes = 0;
 
-    // 1: window nodes, closed area ways, area relations
+    // 1: window nodes, closed area ways (ids and node lists only), area relations (ids and way members only)
     let start: Start = pass(paths, &mut passes, "window nodes and areas", |element| {
         let mut part = Start::default();
         match &element {
             Element::Way(w) => {
-                if !skip.ways.contains_key(&w.id())
-                    && (is_land_area(w.tags())
-                        || has_key(w.tags(), &AREA_KEYS) && !has_key(w.tags(), &["building"]))
-                {
-                    let way = way_of(w);
-                    if is_closed(&way) {
-                        part.area_ways.push(way);
-                    }
+                if !skip.ways.contains_key(&w.id()) && is_area_way(w) {
+                    part.area_ways.push_closed(w.id(), w.refs());
                 }
             }
             Element::Relation(r) => {
-                if !skip.relations.contains_key(&r.id())
-                    && is_multipolygon(r.tags())
-                    && (is_land_area(r.tags()) || has_key(r.tags(), &AREA_KEYS))
-                {
-                    part.area_relations.push(Relation {
-                        id: r.id(),
-                        members: members_of(r, &mut part.failure),
-                        tags: tag_map(r.tags()),
-                    });
+                if !skip.relations.contains_key(&r.id()) && is_area_relation(r) {
+                    match relation_members(r) {
+                        Ok(members) => part.area_relations.push_any(
+                            r.id(),
+                            members
+                                .iter()
+                                .filter(|m| m.kind == MemberType::Way)
+                                .map(|m| m.id),
+                        ),
+                        Err(e) => {
+                            part.failure.0.get_or_insert(e);
+                        }
+                    }
                 }
             }
             other => {
@@ -353,16 +509,13 @@ pub fn select(paths: &[PathBuf], window: GeoWindow, skip: &OsmData) -> Result<Se
     })?;
     start.failure.check()?;
     let window_nodes = start.window_nodes;
-    let area_ways = unique(start.area_ways, |w| w.id, way_order);
-    let area_relations = unique(start.area_relations, |r| r.id, relation_order);
-    let candidate_members: BTreeSet<i64> = area_relations
-        .values()
-        .flat_map(|r| r.members.iter())
-        .filter(|m| m.kind == MemberType::Way)
-        .map(|m| m.id)
-        .collect();
+    let area_ways = start.area_ways.finish();
+    let area_relations = start.area_relations.finish();
+    let mut candidate_members: Vec<i64> = area_relations.nodes.clone();
+    candidate_members.sort_unstable();
+    candidate_members.dedup();
 
-    // 2: ways using window nodes; member ways of area relations
+    // 2: ways using window nodes; member ways of area relations (ids and node lists only)
     let found: Ways = pass(paths, &mut passes, "ways", |element| {
         let mut part = Ways::default();
         if let Element::Way(w) = &element {
@@ -373,21 +526,76 @@ pub fn select(paths: &[PathBuf], window: GeoWindow, skip: &OsmData) -> Result<Se
                     part.kept.push(way_of(w));
                 }
             }
-            if candidate_members.contains(&w.id()) {
-                part.members.push(way_of(w));
+            if candidate_members.binary_search(&w.id()).is_ok() {
+                part.members.push_any(w.id(), w.refs());
             }
         }
         part
     })?;
+    drop(candidate_members);
     let known_ways = found.known;
     let mut kept_ways = unique(found.kept, |w| w.id, way_order);
-    let member_ways = unique(found.members, |w| w.id, way_order);
+    let member_ways = found.members.finish();
 
-    // 3: relations with a kept member; positions of the nodes of candidate areas
-    let mut candidate_nodes: BTreeSet<i64> = BTreeSet::new();
-    for way in area_ways.values().chain(member_ways.values()) {
-        candidate_nodes.extend(way.nodes.iter().copied());
-    }
+    // The nodes of candidate areas (ways not kept yet, member ways of area relations) are positioned in chunks of
+    // node ids, so that only the bounding boxes of the ways, not the positions, are kept.
+    let mut area_boxes = vec![BBox::EMPTY; area_ways.entries.len()];
+    let mut member_boxes = vec![BBox::EMPTY; member_ways.entries.len()];
+    let area_skip = |id: i64| kept_ways.contains_key(&id);
+    let refs_of = |flat: &Flat, skip_id: &dyn Fn(i64) -> bool| -> Vec<i64> {
+        flat.entries
+            .iter()
+            .filter(|e| !skip_id(e.0))
+            .flat_map(|&(_, s, e)| flat.nodes.get(s..e).unwrap_or_default().iter().copied())
+            .collect()
+    };
+    let step = (chunk_nodes / 256).clamp(1, 64);
+    let bounds: Vec<i64> = {
+        let mut sample: Vec<i64> = refs_of(&area_ways, &area_skip)
+            .into_iter()
+            .chain(member_ways.nodes.iter().copied())
+            .step_by(step)
+            .collect();
+        sample.sort_unstable();
+        let total = sample.len().saturating_mul(step);
+        let chunks = total.div_ceil(chunk_nodes.max(1)).max(1);
+        (1..chunks)
+            .filter_map(|i| sample.get(i.saturating_mul(sample.len()) / chunks).copied())
+            .collect()
+    };
+    let chunk_ids =
+        |c: usize| -> Vec<i64> {
+            let lo = c.checked_sub(1).and_then(|i| bounds.get(i)).copied();
+            let hi = bounds.get(c).copied();
+            let mut ids: Vec<i64> = Vec::new();
+            let mut take =
+                |flat: &Flat, skip_id: &dyn Fn(i64) -> bool| {
+                    for &(id, s, e) in &flat.entries {
+                        if !skip_id(id) {
+                            ids.extend(flat.nodes.get(s..e).unwrap_or_default().iter().filter(
+                                |&&n| lo.is_none_or(|l| n >= l) && hi.is_none_or(|h| n < h),
+                            ));
+                        }
+                    }
+                };
+            take(&area_ways, &area_skip);
+            take(&member_ways, &|_| false);
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        };
+    let sorted_positions = |mut all: Vec<(i64, f64, f64)>| {
+        all.sort_unstable_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| a.2.total_cmp(&b.2))
+        });
+        all.dedup_by_key(|p| p.0);
+        all
+    };
+
+    // 3: relations with a kept member; positions of the first chunk of candidate area nodes
+    let first_ids = chunk_ids(0);
     let found: Relations = pass(paths, &mut passes, "relations and area nodes", |element| {
         let mut part = Relations::default();
         match &element {
@@ -412,91 +620,138 @@ pub fn select(paths: &[PathBuf], window: GeoWindow, skip: &OsmData) -> Result<Se
             }
             other => {
                 if let Some((id, lat, lon)) = node_of(other)
-                    && candidate_nodes.contains(&id)
+                    && first_ids.binary_search(&id).is_ok()
                 {
-                    part.positions.push((id, (lat, lon)));
+                    part.positions.push((id, lat, lon));
                 }
             }
         }
         part
     })?;
     found.failure.check()?;
+    drop(first_ids);
     let mut relations = unique(found.kept, |r| r.id, relation_order);
-    let positions: BTreeMap<i64, Point> = {
-        let mut all = found.positions;
-        all.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| a.1.0.total_cmp(&b.1.0))
-                .then_with(|| a.1.1.total_cmp(&b.1.1))
-        });
-        let mut map = BTreeMap::new();
-        for (id, p) in all {
-            map.entry(id).or_insert(p);
+    let mut chunk = sorted_positions(found.positions);
+    let mut c = 0;
+    loop {
+        grow_boxes(&area_ways, &mut area_boxes, area_skip, &chunk);
+        grow_boxes(&member_ways, &mut member_boxes, |_| false, &chunk);
+        c += 1;
+        if c > bounds.len() {
+            break;
         }
-        map
-    };
-    drop(candidate_nodes);
-
-    // rule 4: areas whose bounding box overlaps the window
-    let points_of = |way: &Way| {
-        way.nodes
-            .iter()
-            .filter_map(|n| positions.get(n).copied())
-            .collect::<Vec<_>>()
-    };
-    for (id, way) in &area_ways {
-        if !kept_ways.contains_key(id) && bbox_touches(window, points_of(way).into_iter()) {
-            kept_ways.insert(*id, way.clone());
-        }
-    }
-    for (id, relation) in &area_relations {
-        let points = relation
-            .members
-            .iter()
-            .filter(|m| m.kind == MemberType::Way)
-            .filter_map(|m| member_ways.get(&m.id))
-            .flat_map(&points_of);
-        if bbox_touches(window, points) {
-            relations.entry(*id).or_insert_with(|| relation.clone());
-        }
-    }
-
-    // rule 3: every member way of a kept area relation
-    let mut need: BTreeSet<i64> = BTreeSet::new();
-    for relation in relations
-        .values()
-        .filter(|r| r.tags.get("type").is_some_and(|t| t == "multipolygon"))
-    {
-        for m in relation
-            .members
-            .iter()
-            .filter(|m| m.kind == MemberType::Way)
-        {
-            if skip.ways.contains_key(&m.id) || kept_ways.contains_key(&m.id) {
-                continue;
-            }
-            match area_ways.get(&m.id).or_else(|| member_ways.get(&m.id)) {
-                Some(way) => {
-                    kept_ways.insert(m.id, way.clone());
-                }
-                None => {
-                    need.insert(m.id);
-                }
-            }
-        }
-    }
-    if !need.is_empty() {
-        let found: WaysOnly = pass(paths, &mut passes, "member ways", |element| {
-            let mut part = WaysOnly::default();
-            if let Element::Way(w) = &element
-                && need.contains(&w.id())
+        drop(chunk);
+        let ids = chunk_ids(c);
+        let found: Positions = pass(paths, &mut passes, "area nodes", |element| {
+            let mut part = Positions::default();
+            if let Some((id, lat, lon)) = node_of(&element)
+                && ids.binary_search(&id).is_ok()
             {
-                part.0.push(way_of(w));
+                part.0.push((id, lat, lon));
             }
             part
         })?;
-        for (id, way) in unique(found.0, |w| w.id, way_order) {
-            kept_ways.entry(id).or_insert(way);
+        chunk = sorted_positions(found.0);
+    }
+    drop(chunk);
+
+    // rule 4: areas whose bounding box overlaps the window
+    // (ways and relations kept after pass 2: their tags are read in the pass after this)
+    let mut late: BTreeSet<i64> = BTreeSet::new();
+    for (&(id, ..), bbox) in area_ways.entries.iter().zip(&area_boxes) {
+        if !kept_ways.contains_key(&id) && bbox.touches(window) {
+            late.insert(id);
+        }
+    }
+    let mut late_relations: BTreeSet<i64> = BTreeSet::new();
+    for &(id, s, e) in &area_relations.entries {
+        let mut bbox = BBox::EMPTY;
+        for way in area_relations.nodes.get(s..e).unwrap_or_default() {
+            if let Some(i) = member_ways.index(*way)
+                && let Some(b) = member_boxes.get(i)
+            {
+                bbox.union(*b);
+            }
+        }
+        if bbox.touches(window) && !relations.contains_key(&id) {
+            late_relations.insert(id);
+        }
+    }
+    drop((area_boxes, member_boxes));
+
+    // rule 3: every member way of a kept area relation
+    let mut member_ids: Vec<i64> = relations
+        .values()
+        .filter(|r| r.tags.get("type").is_some_and(|t| t == "multipolygon"))
+        .flat_map(|r| r.members.iter())
+        .filter(|m| m.kind == MemberType::Way)
+        .map(|m| m.id)
+        .collect();
+    for &(id, s, e) in &area_relations.entries {
+        if late_relations.contains(&id) {
+            member_ids.extend_from_slice(area_relations.nodes.get(s..e).unwrap_or_default());
+        }
+    }
+    let mut need: BTreeSet<i64> = BTreeSet::new();
+    for id in member_ids {
+        if skip.ways.contains_key(&id) || kept_ways.contains_key(&id) || late.contains(&id) {
+            continue;
+        }
+        if area_ways.contains(id) || member_ways.contains(id) {
+            late.insert(id);
+        } else {
+            need.insert(id);
+        }
+    }
+    if !late.is_empty() || !need.is_empty() || !late_relations.is_empty() {
+        let wanted: BTreeSet<i64> = late.union(&need).copied().collect();
+        let found: Late = pass(paths, &mut passes, "tags of kept areas", |element| {
+            let mut part = Late::default();
+            match &element {
+                Element::Way(w) if wanted.contains(&w.id()) => {
+                    let area =
+                        !skip.ways.contains_key(&w.id()) && is_area_way(w) && is_closed(&way_of(w));
+                    part.ways.push((area, way_of(w)));
+                }
+                Element::Relation(r)
+                    if late_relations.contains(&r.id())
+                        && !skip.relations.contains_key(&r.id())
+                        && is_area_relation(r) =>
+                {
+                    part.relations.push(Relation {
+                        id: r.id(),
+                        members: members_of(r, &mut part.failure),
+                        tags: tag_map(r.tags()),
+                    });
+                }
+                _ => {}
+            }
+            part
+        })?;
+        found.failure.check()?;
+        for (id, relation) in unique(found.relations, |r| r.id, relation_order) {
+            relations.entry(id).or_insert(relation);
+        }
+        // the version of an area way is the least of those that are areas, else the least of all
+        let (mut area_version, mut any_version): (BTreeMap<i64, Way>, BTreeMap<i64, Way>) =
+            (BTreeMap::new(), BTreeMap::new());
+        let mut all = found.ways;
+        all.sort_by(|a, b| way_order(&a.1, &b.1));
+        for (area, way) in all {
+            if area {
+                area_version.entry(way.id).or_insert_with(|| way.clone());
+            }
+            any_version.entry(way.id).or_insert(way);
+        }
+        for id in wanted {
+            let chosen = if area_ways.contains(id) {
+                area_version.remove(&id)
+            } else {
+                any_version.remove(&id)
+            };
+            if let Some(way) = chosen {
+                kept_ways.entry(id).or_insert(way);
+            }
         }
     }
 
