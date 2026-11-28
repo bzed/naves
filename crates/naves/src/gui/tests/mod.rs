@@ -75,6 +75,14 @@ fn state_harness(app: NavesApp) -> Harness<'static, NavesApp> {
         )
 }
 
+/// The saved edits hold no edit. The id counter stays where it was: an id that was handed out is not given again.
+fn assert_no_edits(edits: &naves_core::edits::WayEdits) {
+    assert!(
+        edits.nodes.is_empty() && edits.ways.is_empty(),
+        "edits left: {edits:?}"
+    );
+}
+
 fn app(root: &Path, dir: &Path) -> NavesApp {
     let tools = FakeEnv::new(&root.join("fake")).unwrap().tools();
     NavesApp::open(dir, Box::new(move || Ok(tools.clone()))).unwrap()

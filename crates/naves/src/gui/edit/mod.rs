@@ -213,13 +213,12 @@ impl EditSession {
     ///
     /// "Could not save the edit: ..." when the file cannot be written; nothing changes then.
     pub fn undo(&mut self, dir: &Path) -> Result<bool, String> {
-        let Some(previous) = self.undo.last() else {
+        let Some(last) = self.undo.last() else {
             return Ok(false);
         };
-        save(previous, dir)?;
-        let Some(previous) = self.undo.pop() else {
-            return Ok(false); // checked above
-        };
+        let previous = self.keeping_ids(last);
+        save(&previous, dir)?;
+        self.undo.pop();
         let current = std::mem::replace(&mut Arc::make_mut(&mut self.source).edits, previous);
         self.redo.push(current);
         self.changed();
@@ -232,17 +231,24 @@ impl EditSession {
     ///
     /// "Could not save the edit: ..." when the file cannot be written; nothing changes then.
     pub fn redo(&mut self, dir: &Path) -> Result<bool, String> {
-        let Some(next) = self.redo.last() else {
+        let Some(last) = self.redo.last() else {
             return Ok(false);
         };
-        save(next, dir)?;
-        let Some(next) = self.redo.pop() else {
-            return Ok(false); // checked above
-        };
+        let next = self.keeping_ids(last);
+        save(&next, dir)?;
+        self.redo.pop();
         let current = std::mem::replace(&mut Arc::make_mut(&mut self.source).edits, next);
         push_capped(&mut self.undo, current);
         self.changed();
         Ok(true)
+    }
+
+    /// The edits to go back (or forward) to, with the id counter of the present: an id that was handed out (to an
+    /// agent, say) is never given again after an undo.
+    fn keeping_ids(&self, edits: &WayEdits) -> WayEdits {
+        let mut edits = edits.clone();
+        edits.next_id = edits.next_id.max(self.source.edits.next_id);
+        edits
     }
 
     fn changed(&mut self) {

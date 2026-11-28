@@ -177,7 +177,7 @@ fn road_modify_is_one_undo_step() {
     a.app_mut().undo();
     let session = a.app().edit.session().unwrap();
     assert_eq!(session.way(way.id).unwrap().tags, before);
-    assert_eq!(a.saved(), WayEdits::default());
+    assert_no_edits(&a.saved());
 }
 
 #[test]
@@ -882,4 +882,46 @@ fn switching_on_again_makes_a_new_endpoint_and_token() {
     let after = h.state().agent.as_ref().unwrap().secrets();
     assert_ne!(before.0, after.0, "the endpoint name");
     assert_ne!(before.1, after.1, "the token");
+}
+
+/// The id a user's new node gets after the agent's `road_add` was undone (`redo` too).
+fn id_after_undo_of_an_agent_road(redo_first: bool) -> (u64, u64) {
+    let mut a = agent(true);
+    let args = json!({"points": [[1000, 100], [1100, 150]], "tags": {"highway": "track"}});
+    json_of(&a.call("road_add", &args));
+    let handed_out = a.saved().next_id;
+    a.app_mut().undo();
+    if redo_first {
+        a.app_mut().redo();
+        a.app_mut().undo();
+    }
+    let mut got = None;
+    a.app_mut()
+        .edit_way(|edits, _| {
+            got = Some(edits.new_node(47.5, 12.9, By::User)?);
+            Ok(())
+        })
+        .unwrap();
+    let Some(naves_core::edits::ElementId::User(id)) = got else {
+        panic!("a user id")
+    };
+    (id, handed_out)
+}
+
+#[test]
+fn undo_never_hands_out_an_agents_road_id_again() {
+    let (id, handed_out) = id_after_undo_of_an_agent_road(false);
+    assert!(
+        id >= handed_out,
+        "{id} was handed out before ({handed_out})"
+    );
+}
+
+#[test]
+fn undo_after_redo_never_hands_out_an_id_again() {
+    let (id, handed_out) = id_after_undo_of_an_agent_road(true);
+    assert!(
+        id >= handed_out,
+        "{id} was handed out before ({handed_out})"
+    );
 }
