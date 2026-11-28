@@ -15,6 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::runtime::Runtime;
 
 use super::*;
+use crate::gui::agent_server::AgentServer;
 use crate::gui::edit::EditState;
 use crate::gui::edit::hit::Target;
 use crate::gui::levels::Level;
@@ -807,17 +808,65 @@ fn served() -> (Harness<'static, NavesApp>, TempDir) {
 }
 
 #[test]
-fn the_connection_names_the_bridge() {
+fn the_connection_is_the_bare_entry_without_a_secret() {
     let (h, _root) = served();
-    let server = h.state().agent.as_ref().unwrap();
-    let (name, _) = server.secrets();
-    let value: Value = serde_json::from_str(&server.connection_json()).unwrap();
+    let (name, token) = h.state().agent.as_ref().unwrap().secrets();
+    let text = AgentServer::connection_json();
+    assert!(!text.contains(&name) && !text.contains(&token), "{text}");
+    let value: Value = serde_json::from_str(&text).unwrap();
     let entry = &value["mcpServers"]["naves"];
-    assert_eq!(entry["args"], json!(["mcp", "--attach", name]));
-    let token = entry["env"]["NAVES_MCP_TOKEN"].as_str().unwrap();
-    assert_eq!(token.len(), 64);
-    assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(entry["args"], json!(["mcp", "--attach"]));
+    assert!(entry.get("env").is_none(), "{entry}");
     assert!(entry["command"].as_str().is_some_and(|c| !c.is_empty()));
+}
+
+/// The discovery files in the editors folder that name `project`.
+fn files_of(
+    project: &std::path::Path,
+) -> Vec<(std::path::PathBuf, naves_core::editor_discovery::EditorFile)> {
+    let folder = naves_core::editor_discovery::folder().unwrap();
+    let project = project.canonicalize().unwrap();
+    std::fs::read_dir(folder)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let bytes = std::fs::read(e.path()).ok()?;
+            let file = naves_core::editor_discovery::parse(&bytes).ok()?;
+            (file.project == project).then(|| (e.path(), file))
+        })
+        .collect()
+}
+
+#[test]
+fn the_discovery_file_comes_and_goes() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (mut h, _root) = served();
+    let project = h.state().form.dir().to_path_buf();
+    let found = files_of(&project);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (path, file) = &found[0];
+    let (name, token) = h.state().agent.as_ref().unwrap().secrets();
+    assert_eq!((&file.endpoint, &file.token), (&name, &token));
+    assert_eq!(
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let folder = path.parent().unwrap();
+    assert_eq!(
+        std::fs::metadata(folder).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let stem = path.file_stem().unwrap().to_str().unwrap();
+    assert!(
+        stem.len() == 16 && stem.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{stem}"
+    );
+
+    let ctx = h.ctx.clone();
+    h.state_mut().set_agent_access(&ctx, false);
+    assert!(!path.exists());
+    assert_eq!(files_of(&project).len(), 0);
 }
 
 #[test]

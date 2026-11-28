@@ -65,10 +65,18 @@ enum Command {
         /// The project folder.
         #[arg(conflicts_with = "attach")]
         dir: Option<PathBuf>,
-        /// Connect to the MCP server of a running editor instead (the endpoint copied from Settings → Agent; the
-        /// token is read from `NAVES_MCP_TOKEN`).
-        #[arg(long, value_name = "ENDPOINT")]
-        attach: Option<String>,
+        /// Connect to the MCP server of a running editor instead. Without a value the editor is found by itself
+        /// (the one that has the working folder open, else the newest); with an endpoint the token is read from
+        /// `NAVES_MCP_TOKEN`.
+        #[arg(long, value_name = "ENDPOINT", num_args = 0..=1)]
+        #[expect(
+            clippy::option_option,
+            reason = "absent, bare `--attach`, or `--attach ENDPOINT`"
+        )]
+        attach: Option<Option<String>>,
+        /// With the bare `--attach`: connect only to the editor that has this project folder open.
+        #[arg(long, value_name = "DIR", requires = "attach")]
+        project: Option<PathBuf>,
     },
     /// Find imagery for the area of a project.
     Imagery {
@@ -152,7 +160,15 @@ pub fn run(cli: Cli) -> Result<()> {
             extent,
         } => new_project(&dir, &name, center, extent),
         Command::Build { dir } => build_project(&dir),
-        Command::Mcp { dir, attach } => run_mcp(dir.as_deref(), attach.as_deref()),
+        Command::Mcp {
+            dir,
+            attach,
+            project,
+        } => run_mcp(
+            dir.as_deref(),
+            attach.as_ref().map(Option::as_deref),
+            project.as_deref(),
+        ),
         Command::Imagery { action } => match action {
             ImageryAction::List { dir } => imagery_list(&dir.unwrap_or_else(|| PathBuf::from("."))),
             ImageryAction::Fetch { id, dir, from, to } => imagery_fetch(
@@ -245,7 +261,11 @@ pub(crate) fn build_world(
     Ok(build(dir, tools, progress)?)
 }
 
-fn run_mcp(dir: Option<&Path>, attach: Option<&str>) -> Result<()> {
+#[expect(
+    clippy::option_option,
+    reason = "absent, bare `--attach`, or `--attach ENDPOINT`"
+)]
+fn run_mcp(dir: Option<&Path>, attach: Option<Option<&str>>, project: Option<&Path>) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -256,13 +276,21 @@ fn run_mcp(dir: Option<&Path>, attach: Option<&str>) -> Result<()> {
             Project::load(dir)?;
             runtime.block_on(crate::mcp::serve(dir))
         }
+        (None, Some(Some(_))) if project.is_some() => {
+            anyhow::bail!("--project goes with --attach without an endpoint")
+        }
         (None, Some(endpoint)) => {
-            let result = runtime.block_on(crate::mcp::attach(endpoint));
+            let result = runtime.block_on(async {
+                match endpoint {
+                    Some(endpoint) => crate::mcp::attach(endpoint).await,
+                    None => crate::mcp::attach_found(project).await,
+                }
+            });
             // A read of standard input may still be blocked; do not wait for it.
             runtime.shutdown_background();
             result
         }
-        _ => anyhow::bail!("give a project folder, or --attach <endpoint> to use a running editor"),
+        _ => anyhow::bail!("give a project folder, or --attach to use a running editor"),
     }
 }
 

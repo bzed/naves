@@ -105,15 +105,22 @@ leaves `naves.toml` unchanged. See [Getting started](getting-started.md#2-add-el
 
 ```sh
 naves mcp <DIR>
-naves mcp --attach <ENDPOINT>
+naves mcp --attach [ENDPOINT] [--project DIR]
 ```
 
 Runs the [MCP server](mcp.md) on standard input and output, for an AI client that starts it. With a project folder
-`DIR` it serves that project by itself. With `--attach` it is only a bridge: it connects to the MCP server of a
-running editor at `ENDPOINT` (copied from **Settings → Agent**, it is not shown there) and copies standard input and output to it until either side closes. The token that
-lets it in is read from the environment variable `NAVES_MCP_TOKEN`; a missing or malformed token, or an editor that
-cannot be reached (not running, or **Settings → Agent → Let agents use the editor** is off), is an error. A folder
-and `--attach` together are refused, and so is neither.
+`DIR` it serves that project by itself. With `--attach` it is only a bridge: it connects to the MCP server of a running editor and copies standard input
+and output to it until either side closes.
+
+- `--attach` alone finds the editor by itself, through the small private file every running editor writes (see
+  [the MCP server](mcp.md#in-the-editor)). It tries the editor whose project contains the working folder first
+  (the deepest project first), then the others, the newest first, and uses the first that answers. `--project DIR`
+  connects only to the editor that has exactly the project folder `DIR` open.
+- `--attach ENDPOINT` connects to that endpoint; the token that lets it in is read from the environment variable
+  `NAVES_MCP_TOKEN`, and a missing or malformed token is an error. `--project` does not go with it.
+
+An editor that cannot be reached (not running, or **Settings → Agent → Let agents use the editor** is off) is an
+error. A folder and `--attach` together are refused, and so is neither.
 
 ## `naves imagery fetch`
 

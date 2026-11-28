@@ -634,10 +634,10 @@ fn agent_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
         return;
     }
     ui.add_space(8.0);
-    let Some(server) = &app.agent else {
+    if app.agent.is_none() {
         ui.label(RichText::new("Switch it on to copy a connection.").weak());
         return;
-    };
+    }
     ui.label(RichText::new("Connection").strong());
     ui.label("naves mcp --attach ‹private socket›");
     ui.label(format!(
@@ -652,7 +652,7 @@ fn agent_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
     };
     let r = ui.button(text);
     if r.clicked() {
-        ui.ctx().copy_text(server.connection_json());
+        ui.ctx().copy_text(AgentServer::connection_json());
         window.copied = true;
     } else if window.copied && !r.hovered() && !r.has_focus() {
         window.copied = false;

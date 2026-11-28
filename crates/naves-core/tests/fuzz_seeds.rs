@@ -299,3 +299,11 @@ fn mcp_token_line_seeds() {
         assert_eq!(token.matches_line(&data), name == "valid", "seed {name}");
     }
 }
+
+#[test]
+fn editor_discovery_seeds() {
+    for (name, data) in seeds("editor_discovery") {
+        let parsed = naves_core::editor_discovery::parse(&data);
+        assert_eq!(parsed.is_ok(), name == "valid", "seed {name}: {parsed:?}");
+    }
+}

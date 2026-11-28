@@ -10,7 +10,7 @@
 //! thread pool.
 
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -38,6 +38,7 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::json;
 
+pub mod discovery;
 pub mod editor;
 pub mod endpoint;
 pub mod host;
@@ -836,6 +837,8 @@ pub async fn serve(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+const NOT_REACHABLE: &str = "cannot reach the Náves editor: it is not running, or Settings → Agent → Let agents use the editor is off";
+
 /// The byte bridge of `naves mcp --attach <endpoint>`: connects to the MCP server of a running editor with the
 /// token from `NAVES_MCP_TOKEN` and copies standard input and output to it until either side ends. Neither the
 /// token nor the endpoint name is put into an error.
@@ -845,17 +848,57 @@ pub async fn serve(dir: &Path) -> anyhow::Result<()> {
 /// The token is missing or malformed, the editor cannot be reached, or copying fails.
 pub async fn attach(name: &str) -> anyhow::Result<()> {
     use naves_core::mcp_token::{TOKEN_ENV, Token};
-    use tokio::io::{AsyncWriteExt as _, copy};
 
     let token = std::env::var(TOKEN_ENV)
         .ok()
         .and_then(|v| Token::from_hex(v.trim()).ok())
         .ok_or_else(|| anyhow::anyhow!("{TOKEN_ENV} is not set or is not a Náves token"))?;
-    let stream = endpoint::connect(name, &token).await.map_err(|_| {
-        anyhow::anyhow!(
-            "cannot reach the Náves editor: it is not running, or Settings → Agent → Let agents use the editor is off"
-        )
-    })?;
+    let stream = endpoint::connect(name, &token)
+        .await
+        .map_err(|_| anyhow::anyhow!(NOT_REACHABLE))?;
+    bridge(stream).await
+}
+
+/// The byte bridge of the bare `naves mcp --attach`: finds the running editor through its discovery file (see
+/// [`naves_core::editor_discovery::candidates`] for the order; with `project` only the editor that has this
+/// folder open) and connects to the first that answers. Stale and damaged files are skipped.
+///
+/// # Errors
+///
+/// No editor answers, or copying fails.
+pub async fn attach_found(project: Option<&Path>) -> anyhow::Result<()> {
+    use naves_core::editor_discovery::{candidates, folder};
+    use naves_core::mcp_token::Token;
+
+    let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let files = folder()
+        .map(|f| discovery::read_folder(&f))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut f| {
+            f.project = canonical(&f.project);
+            f
+        })
+        .collect();
+    let cwd = std::env::current_dir().map_or_else(|_| PathBuf::new(), |d| canonical(&d));
+    let project = project.map(canonical);
+    for file in candidates(files, &cwd, project.as_deref()) {
+        let Ok(token) = Token::from_hex(&file.token) else {
+            continue;
+        };
+        match endpoint::connect(&file.endpoint, &token).await {
+            Ok(stream) => return bridge(stream).await,
+            // a stale file: the editor is gone
+            Err(e) => tracing::debug!("an editor did not answer: {}", e.kind()),
+        }
+    }
+    Err(anyhow::anyhow!(NOT_REACHABLE))
+}
+
+/// Copies standard input and output to the editor until either side ends.
+async fn bridge(stream: endpoint::Stream) -> anyhow::Result<()> {
+    use tokio::io::{AsyncWriteExt as _, copy};
+
     let (mut from_editor, mut to_editor) = tokio::io::split(stream);
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();

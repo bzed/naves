@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows
 
 - The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.
 - `naves mcp --attach` connects an MCP client to a running editor.
+- `naves mcp --attach` finds the running editor by itself (`--project` picks one of several); the client entry never changes and holds no password, and "Copy connection" copies it.
 - MCP in the editor: `view_get` tells what the editor shows (view, level, base map, layers, tool, selection, pointer) and `view_go` moves the view.
 - `naves mcp` tells its clients how its coordinates, ids and edits work.
 - `naves mcp` lists the roads of a part of the map (`roads_list`).

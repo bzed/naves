@@ -166,3 +166,10 @@ path = "fuzz_targets/mcp_token_line.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "editor_discovery"
+path = "fuzz_targets/editor_discovery.rs"
+test = false
+doc = false
+bench = false

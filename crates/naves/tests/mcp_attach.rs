@@ -216,3 +216,232 @@ fn neither_a_folder_nor_attach_is_an_error() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("give a project folder"), "{err}");
 }
+
+// The bare `--attach`: the editor is found through the discovery files.
+
+use naves_core::editor_discovery::EditorFile;
+
+/// A fake editor: a listening socket, and its discovery file in `runtime/naves-editors`.
+struct FakeEditor {
+    listener: UnixListener,
+    token: Token,
+    sock: std::path::PathBuf,
+}
+
+fn editors_folder(runtime: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let folder = runtime.join("naves-editors");
+    // private, as the editor makes it
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)
+        .unwrap();
+    folder
+}
+
+fn live_editor(runtime: &Path, project: &Path, started: u64) -> FakeEditor {
+    let sock = runtime.join(format!("live-{started}.sock"));
+    let listener = UnixListener::bind(&sock).unwrap();
+    let token = Token::generate().unwrap();
+    write_file(runtime, project, &sock, &token, started);
+    FakeEditor {
+        listener,
+        token,
+        sock,
+    }
+}
+
+fn write_file(runtime: &Path, project: &Path, sock: &Path, token: &Token, started: u64) {
+    let file = EditorFile {
+        project: project.canonicalize().unwrap(),
+        endpoint: sock.to_string_lossy().into_owned(),
+        token: token.to_hex(),
+        started,
+    };
+    let name = format!("{started:016x}.json");
+    std::fs::write(editors_folder(runtime).join(name), file.to_json()).unwrap();
+}
+
+fn bare(home: &Path, runtime: &Path, cwd: &Path, extra: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_naves"));
+    cmd.arg("mcp")
+        .arg("--attach")
+        .args(extra)
+        .current_dir(cwd)
+        .env_clear()
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_RUNTIME_DIR", runtime)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        cmd.env("LLVM_PROFILE_FILE", profile);
+    }
+    cmd
+}
+
+/// Accepts one client and returns the line it sent first.
+async fn first_line(editor: &FakeEditor) -> String {
+    let (stream, _) = tokio::time::timeout(HANG_GUARD, editor.listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).await.unwrap();
+    line
+}
+
+#[tokio::test]
+async fn the_bare_attach_finds_the_editor_of_its_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let (pa, pb) = (root.path().join("a"), root.path().join("b"));
+    std::fs::create_dir_all(pb.join("deep")).unwrap();
+    std::fs::create_dir_all(&pa).unwrap();
+    // A is the newer editor, but the client runs inside B
+    let a = live_editor(root.path(), &pa, 200);
+    let b = live_editor(root.path(), &pb, 100);
+    let child = bare(root.path(), root.path(), &pb.join("deep"), &[])
+        .spawn()
+        .unwrap();
+    let line = first_line(&b).await;
+    assert_eq!(line, format!("{}\n", b.token.to_hex()));
+    drop(a);
+    let out = tokio::time::timeout(HANG_GUARD, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.status);
+}
+
+#[tokio::test]
+async fn project_picks_the_editor_of_that_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let (pa, pb) = (root.path().join("a"), root.path().join("b"));
+    std::fs::create_dir_all(&pa).unwrap();
+    std::fs::create_dir_all(&pb).unwrap();
+    let a = live_editor(root.path(), &pa, 200);
+    let _b = live_editor(root.path(), &pb, 100);
+    let child = bare(
+        root.path(),
+        root.path(),
+        &pb,
+        &["--project", pa.to_str().unwrap()],
+    )
+    .spawn()
+    .unwrap();
+    assert_eq!(first_line(&a).await, format!("{}\n", a.token.to_hex()));
+    let out = tokio::time::timeout(HANG_GUARD, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.status);
+}
+
+#[tokio::test]
+async fn a_stale_editor_is_skipped() {
+    let root = tempfile::tempdir().unwrap();
+    let p = root.path().join("p");
+    std::fs::create_dir_all(&p).unwrap();
+    // the newer file points at a socket that is gone
+    let live = live_editor(root.path(), &p, 100);
+    let gone = root.path().join("gone.sock");
+    write_file(root.path(), &p, &gone, &Token::generate().unwrap(), 300);
+    let child = bare(root.path(), root.path(), &p, &[]).spawn().unwrap();
+    assert_eq!(
+        first_line(&live).await,
+        format!("{}\n", live.token.to_hex())
+    );
+    let out = tokio::time::timeout(HANG_GUARD, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.status);
+}
+
+#[tokio::test]
+async fn a_damaged_file_is_skipped() {
+    let root = tempfile::tempdir().unwrap();
+    let p = root.path().join("p");
+    std::fs::create_dir_all(&p).unwrap();
+    let live = live_editor(root.path(), &p, 100);
+    let folder = editors_folder(root.path());
+    std::fs::write(folder.join("0000000000000bad.json"), "garbage").unwrap();
+    std::fs::write(folder.join("0000000000000bee.json"), vec![b' '; 8192]).unwrap();
+    let child = bare(root.path(), root.path(), &p, &[]).spawn().unwrap();
+    assert_eq!(
+        first_line(&live).await,
+        format!("{}\n", live.token.to_hex())
+    );
+    let out = tokio::time::timeout(HANG_GUARD, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.status);
+}
+
+#[tokio::test]
+async fn no_editor_says_not_running() {
+    let root = tempfile::tempdir().unwrap();
+    let out = tokio::time::timeout(
+        HANG_GUARD,
+        bare(root.path(), root.path(), root.path(), &[]).output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("cannot reach the Náves editor"), "{err}");
+}
+
+#[tokio::test]
+async fn the_bare_attach_never_prints_secrets() {
+    let root = tempfile::tempdir().unwrap();
+    let p = root.path().join("p");
+    std::fs::create_dir_all(&p).unwrap();
+    // one live editor that leaves at once, and one stale
+    let live = live_editor(root.path(), &p, 100);
+    let gone = root.path().join("gone.sock");
+    let stale_token = Token::generate().unwrap();
+    write_file(root.path(), &p, &gone, &stale_token, 300);
+    let child = bare(root.path(), root.path(), &p, &[]).spawn().unwrap();
+    first_line(&live).await;
+    let out = tokio::time::timeout(HANG_GUARD, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_no_secret(&out.stdout, &out.stderr, &live.token, &live.sock);
+    assert_no_secret(&out.stdout, &out.stderr, &stale_token, &gone);
+
+    // and when nothing answers
+    let live_sock = live.sock.clone();
+    drop(live);
+    std::fs::remove_file(live_sock).unwrap();
+    let out = tokio::time::timeout(HANG_GUARD, bare(root.path(), root.path(), &p, &[]).output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_no_secret(&out.stdout, &out.stderr, &stale_token, &gone);
+}
+
+#[test]
+fn project_needs_the_bare_attach() {
+    let home = tempfile::tempdir().unwrap();
+    for args in [
+        &["mcp", "--attach", "somewhere", "--project", "/tmp"][..],
+        &["mcp", "somedir", "--project", "/tmp"][..],
+    ] {
+        AssertCommand::cargo_bin("naves")
+            .unwrap()
+            .envs(private_env(home.path()))
+            .args(args)
+            .assert()
+            .failure();
+    }
+}

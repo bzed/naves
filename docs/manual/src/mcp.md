@@ -20,9 +20,10 @@ from the south-west corner), how road ids look and that edits are written at onc
 ## Two ways to run it
 
 - `naves mcp <project folder>` serves one project by itself, as described here.
-- `naves mcp --attach <endpoint>` serves nothing itself: it connects to the MCP server of a running editor (the
-  endpoint and the token in `NAVES_MCP_TOKEN` come from the editor's settings) and passes the client's messages
-  through, so the client works on what the editor has open. It ends when the client or the editor closes.
+- `naves mcp --attach` serves nothing itself: it connects to the MCP server of a running editor and passes the
+  client's messages through, so the client works on what the editor has open. It ends when the client or the
+  editor closes. Without a value it finds the editor by itself (see below); `--attach <endpoint>` with the token in
+  `NAVES_MCP_TOKEN` names one editor exactly.
 
 ## In the editor
 
@@ -30,10 +31,17 @@ The editor serves its MCP server itself while **Settings → Agent → Let agent
 A client then works on what the editor has open: the same tools, plus `view_get` and `view_go`.
 
 1. Open **Settings → Agent** and click **Copy connection**.
-2. Paste the entry into your client's own user-level MCP settings. It runs `naves mcp --attach` with the private
-   socket of this editor and the password in `NAVES_MCP_TOKEN`. Do not put it in a file that is part of a project and
-   may be committed, such as `.mcp.json`: the entry holds the password.
+2. Paste the entry into your client's MCP settings. It is just `naves mcp --attach`: it holds no password and
+   never changes, so it can stay in a file that is part of a project, such as `.mcp.json`.
 3. Start the client. Its tools now act on the open window.
+
+**How the editor is found.** While the connection is on, each editor writes a small file into a folder that only you
+can read (`naves-editors` under `$XDG_RUNTIME_DIR`, or in the temporary folder when that is not set; on Windows
+`%LOCALAPPDATA%\Náves\editors`). The file names the project, the private socket and the password, and is removed
+when the connection is switched off or the editor closes. `naves mcp --attach` reads these files and connects to
+the first editor that answers: the one whose project contains the folder the client runs in, else the newest. With
+several editors open, `naves mcp --attach --project <folder>` picks the one that has that folder open. Files of
+editors that are gone, and files that are damaged or too large, are skipped.
 
 What changes in the editor: an edit by the client is drawn at once, the status line says **Edited: press Ctrl+R to
 rebuild.**, and **Ctrl+Z** undoes it like one of yours, in order with your own edits. The client can move the view

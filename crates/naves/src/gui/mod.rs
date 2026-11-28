@@ -329,7 +329,7 @@ impl NavesApp {
         let started = self
             .agent_runtime
             .handle()
-            .and_then(|rt| agent_server::AgentServer::start(&rt, ctx));
+            .and_then(|rt| agent_server::AgentServer::start(&rt, ctx, self.form.dir()));
         match started {
             Ok((server, calls)) => {
                 self.agent = Some(server);

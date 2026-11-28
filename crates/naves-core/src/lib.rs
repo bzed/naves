@@ -11,6 +11,7 @@ pub mod checks;
 pub mod conform;
 pub mod dem;
 pub mod dips;
+pub mod editor_discovery;
 pub mod edits;
 pub mod features;
 pub mod heightmap;
