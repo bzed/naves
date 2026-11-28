@@ -263,6 +263,30 @@ fn a_call_after_the_editor_closed_is_an_error() {
 }
 
 #[test]
+fn a_call_after_access_was_switched_off_says_so() {
+    let mut a = agent(true);
+    let ctx = a.h.ctx.clone();
+    a.app_mut().set_agent_access(&ctx, false);
+    let args = json!({"points": [[100, 100], [200, 150]], "tags": {"highway": "track"}});
+    let result = a.call("road_add", &args);
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(
+        text(&result),
+        "Agent access was switched off in the editor."
+    );
+}
+
+#[test]
+fn dropping_the_server_removes_the_socket_directory_at_once() {
+    let (mut h, _root) = served();
+    let dir = h.state().agent.as_ref().unwrap().socket_dir().unwrap();
+    assert!(dir.is_dir());
+    let ctx = h.ctx.clone();
+    h.state_mut().set_agent_access(&ctx, false);
+    assert!(!dir.exists());
+}
+
+#[test]
 fn a_source_call_waits_for_the_map_data() {
     let mut a = agent(false);
     // the job starts again, so the data is not there when the call comes
@@ -696,7 +720,9 @@ fn fitted(w: f32, h: f32, ask: (f64, f64, f64, f64)) -> [f64; 4] {
     let mut a = agent(false);
     a.app_mut().map_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
     let (x0, y0, x1, y1) = ask;
-    a.app_mut().view_go(ViewTarget::Rect { x0, y0, x1, y1 });
+    a.app_mut()
+        .view_go(ViewTarget::Rect { x0, y0, x1, y1 })
+        .unwrap();
     let r = a.app().view_state().rect;
     [r.x0, r.y0, r.x1, r.y1]
 }
@@ -743,6 +769,31 @@ fn view_go_refuses_a_rectangle_that_overflows() {
     assert_eq!(result.is_error, Some(true));
     assert_eq!(text(&result), "the rectangle is empty or not finite");
     assert_eq!(a.app().views.active().focus(), before);
+}
+
+#[test]
+fn view_go_refuses_what_is_far_outside_the_map() {
+    let mut a = agent(false);
+    let size = a.app().form.project.map_size_m();
+    let far = size * 11.0;
+    let before = a.app().views.active().focus();
+    for args in [
+        json!({"x0": 0, "y0": 0, "x1": far, "y1": 10}),
+        json!({"x0": far, "y0": far, "x1": far + 10.0, "y1": far + 10.0}),
+        json!({"x": 1e300, "y": 0}),
+        json!({"x0": -1e307, "y0": -1e307, "x1": -1e307 + 1e292, "y1": 1e307}),
+    ] {
+        let result = a.call("view_go", &args);
+        assert_eq!(result.is_error, Some(true), "{args}");
+        assert_eq!(text(&result), "the rectangle is far outside the map");
+        assert_eq!(a.app().views.active().focus(), before);
+    }
+    // a rectangle around the whole map, and a point beside it, still work
+    json_of(&a.call(
+        "view_go",
+        &json!({"x0": -size, "y0": -size, "x1": 2.0 * size, "y1": 2.0 * size}),
+    ));
+    json_of(&a.call("view_go", &json!({"x": -size, "y": 3.0 * size})));
 }
 
 /// An editor with the connection on, and its project.

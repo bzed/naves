@@ -65,7 +65,7 @@ enum Command {
         /// The project folder.
         #[arg(conflicts_with = "attach")]
         dir: Option<PathBuf>,
-        /// Connect to the MCP server of a running editor instead (the endpoint shown in Settings, Agent; the
+        /// Connect to the MCP server of a running editor instead (the endpoint copied from Settings → Agent; the
         /// token is read from `NAVES_MCP_TOKEN`).
         #[arg(long, value_name = "ENDPOINT")]
         attach: Option<String>,

@@ -30,8 +30,9 @@ The editor serves its MCP server itself while **Settings → Agent → Let agent
 A client then works on what the editor has open: the same tools, plus `view_get` and `view_go`.
 
 1. Open **Settings → Agent** and click **Copy connection**.
-2. Paste the entry into the MCP settings of your client, for example `.mcp.json`. It runs `naves mcp --attach` with
-   the private socket of this editor and the password in `NAVES_MCP_TOKEN`.
+2. Paste the entry into your client's own user-level MCP settings. It runs `naves mcp --attach` with the private
+   socket of this editor and the password in `NAVES_MCP_TOKEN`. Do not put it in a file that is part of a project and
+   may be committed, such as `.mcp.json`: the entry holds the password.
 3. Start the client. Its tools now act on the open window.
 
 What changes in the editor: an edit by the client is drawn at once, the status line says **Edited: press Ctrl+R to
@@ -41,7 +42,8 @@ edits.
 
 The connection holds a password that works until Náves closes: anyone who has it, and runs on your computer, can
 do what the client can. The client runs with your rights. Switching **Let agents use the editor** off and on makes a
-new password and disconnects every client.
+new password and disconnects every client; a call that is waiting then ends with "Agent access was switched off in
+the editor.", where closing the editor gives "The editor has closed."
 
 ## Registering it with a client
 
@@ -79,7 +81,7 @@ Give the full path of the project folder. The environment variables from [Instal
 | `roads_stats` | none | the numbers of the generated roads: `km_by_family`, `pieces`, `stretches`, `open`, `median_deviation_m`, `max_grade`, `max_cut_m`, `max_fill_m`, `not_drivable_m`, `largest_miss_m`, `paths_too_steep_m` |
 | `validation_list` | `rule`? | `{violations}`: what is wrong with the roads, each with `rule`, `x`, `y` (map metres) and `message` |
 | `view_get` | none | editor only: what the editor shows, `{rect: {x0, y0, x1, y1}, level, base_map, layers, tool, selection, pointer}` (map metres, rounded to 0.01 m; `selection` and `pointer` are `null` when there is none) |
-| `view_go` | `x0, y0, x1, y1` or `x, y` | editor only: moves the view. A rectangle is fitted so that all of it shows; a point centres on it and keeps the zoom. Returns what `view_get` returns after the move |
+| `view_go` | `x0, y0, x1, y1` or `x, y` | editor only: moves the view. A rectangle is fitted so that all of it shows; a point centres on it and keeps the zoom. Returns what `view_get` returns after the move. A target more than ten map sizes away is refused: "the rectangle is far outside the map" |
 | `build` | none | `{mod_dir, mission_dir, warnings, bridges, progress}` after the build; `bridges` has one line per OpenStreetMap bridge: what it was built from |
 
 **`project_set`** accepts only fields that exist and checks the value like a project file does (see

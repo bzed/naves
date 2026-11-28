@@ -10,7 +10,8 @@ use subtle::ConstantTimeEq;
 /// The environment variable that hands the token to `naves mcp --attach`.
 pub const TOKEN_ENV: &str = "NAVES_MCP_TOKEN";
 
-/// The longest token line a server reads (the 64 digits and room for a stray `\r`).
+/// The longest token line a server reads: far more than the 64 digits, so that a longer line is refused early
+/// (anything but exactly 64 hex digits is refused by [`Token::matches_line`] in any case).
 pub const MAX_LINE: usize = 128;
 
 /// Why a token could not be made.

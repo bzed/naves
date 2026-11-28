@@ -22,6 +22,10 @@ use crate::mcp::editor::{
 use crate::mcp::host::{MapData, MapNeeds};
 use naves_core::edits::ElementId;
 
+/// How many map sizes outside the map the view may be sent, and how large a rectangle may be: far enough for
+/// anything real, near enough that no coordinate overflows when it is rounded.
+const VIEW_REACH: f64 = 10.0;
+
 /// How many requests one frame answers; the rest wait for the next frame.
 const PER_FRAME: usize = 32;
 
@@ -53,8 +57,8 @@ impl NavesApp {
                 reply.send(self.view_state()).ok();
             }
             EditorRequest::ViewGo { target, reply } => {
-                self.view_go(target);
-                reply.send(self.view_state()).ok();
+                let answer = self.view_go(target).map(|()| self.view_state());
+                reply.send(answer).ok();
             }
             EditorRequest::Project(reply) => {
                 reply.send(self.form.project.clone()).ok();
@@ -169,7 +173,24 @@ impl NavesApp {
     }
 
     /// Moves the active view. A rectangle is fitted into the view's shape; a point keeps the span.
-    pub(super) fn view_go(&mut self, target: ViewTarget) {
+    ///
+    /// # Errors
+    ///
+    /// The target is more than ten map sizes away from the map: nothing moves.
+    pub(super) fn view_go(&mut self, target: ViewTarget) -> Result<(), String> {
+        let reach = VIEW_REACH * self.form.project.map_size_m();
+        // the centre and the extent (the ends of a rectangle may be far apart, but not so far that the numbers
+        // overflow when they are rounded)
+        let (centre, extent) = match target {
+            ViewTarget::Rect { x0, y0, x1, y1 } => (
+                [x0 + (x1 - x0) / 2.0, y0 + (y1 - y0) / 2.0],
+                [x1 - x0, y1 - y0],
+            ),
+            ViewTarget::Point { x, y } => ([x, y], [0.0, 0.0]),
+        };
+        if centre.into_iter().chain(extent).any(|v| v.abs() > reach) {
+            return Err("the rectangle is far outside the map".to_string());
+        }
         let aspect = self.view_aspect();
         let focus = match target {
             ViewTarget::Rect { x0, y0, x1, y1 } => {
@@ -199,6 +220,7 @@ impl NavesApp {
         if focus.span_m.is_finite() && focus.center.x.is_finite() && focus.center.y.is_finite() {
             self.views.active_mut().set_focus(focus);
         }
+        Ok(())
     }
 
     fn set_project(&mut self, path: &str, value: serde_json::Value) -> Result<Project, String> {

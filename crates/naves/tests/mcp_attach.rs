@@ -182,10 +182,22 @@ async fn the_bridge_needs_the_token() {
     assert!(err.contains("NAVES_MCP_TOKEN"), "{err}");
 }
 
+/// `HOME` and the XDG folders inside `home`, so that no test reads or writes the user's own.
+fn private_env(home: &Path) -> Vec<(&'static str, std::path::PathBuf)> {
+    vec![
+        ("HOME", home.to_path_buf()),
+        ("XDG_CONFIG_HOME", home.join(".config")),
+        ("XDG_CACHE_HOME", home.join(".cache")),
+        ("XDG_DATA_HOME", home.join(".local/share")),
+    ]
+}
+
 #[test]
 fn attach_and_a_folder_conflict() {
+    let home = tempfile::tempdir().unwrap();
     AssertCommand::cargo_bin("naves")
         .unwrap()
+        .envs(private_env(home.path()))
         .args(["mcp", "somedir", "--attach", "x"])
         .assert()
         .failure();
@@ -193,8 +205,10 @@ fn attach_and_a_folder_conflict() {
 
 #[test]
 fn neither_a_folder_nor_attach_is_an_error() {
+    let home = tempfile::tempdir().unwrap();
     let out = AssertCommand::cargo_bin("naves")
         .unwrap()
+        .envs(private_env(home.path()))
         .args(["mcp"])
         .output()
         .unwrap();
