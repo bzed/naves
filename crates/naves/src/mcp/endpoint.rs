@@ -135,7 +135,11 @@ impl Endpoint {
 }
 
 /// Reads the token line, one byte at a time so that nothing after the newline is consumed.
-async fn read_line(stream: &mut Stream) -> Option<Vec<u8>> {
+///
+/// The line is the bytes before `\n` and holds at most [`MAX_LINE`] of them: `MAX_LINE` bytes and then `\n`
+/// is returned, `MAX_LINE + 1` bytes without a `\n` is refused (`None`) right after that byte, without reading
+/// further. End of input before the `\n` is refused too.
+async fn read_line<S: AsyncRead + Unpin>(stream: &mut S) -> Option<Vec<u8>> {
     let mut line = Vec::new();
     loop {
         let byte = stream.read_u8().await.ok()?;
@@ -149,7 +153,7 @@ async fn read_line(stream: &mut Stream) -> Option<Vec<u8>> {
     }
 }
 
-async fn authenticate(stream: &mut Stream, token: &Token) -> bool {
+async fn authenticate<S: AsyncRead + Unpin>(stream: &mut S, token: &Token) -> bool {
     match tokio::time::timeout(TOKEN_DEADLINE, read_line(stream)).await {
         Ok(Some(line)) => token.matches_line(&line),
         _ => false,
@@ -326,16 +330,13 @@ mod tests {
     }
 
     /// Reads until the server closes the connection; fails (instead of hanging) when it does not, or when
-    /// it sends anything.
+    /// it sends anything. Callers send nothing the server leaves unread, so the close is no reset.
     async fn expect_closed_silently(stream: &mut Stream) {
         let mut buf = Vec::new();
         let n = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut buf))
             .await
             .expect("the server did not close the connection");
-        // A server that closes with unread bytes pending resets the connection: also closed.
-        if let Err(e) = n {
-            assert_eq!(e.kind(), io::ErrorKind::ConnectionReset);
-        }
+        n.unwrap();
         assert!(buf.is_empty(), "the server sent bytes");
     }
 
@@ -348,20 +349,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_line_at_the_cap_is_read_and_refused_when_it_is_not_the_token() {
-        let f = start();
-        for len in [MAX_LINE, MAX_LINE + 1] {
-            let mut stream = open(&f.name).await.unwrap();
-            let mut line = vec![b'a'; len];
-            line.push(b'\n');
-            stream.write_all(&line).await.unwrap();
-            expect_closed_silently(&mut stream).await;
-        }
-        // The server is still there for a right client.
-        assert_eq!(project_name(&f).await, "Endpoint");
-    }
-
-    #[tokio::test]
     async fn bytes_without_a_newline_then_a_close_are_refused() {
         let f = start();
         let mut stream = open(&f.name).await.unwrap();
@@ -371,6 +358,69 @@ mod tests {
             .unwrap();
         stream.shutdown().await.unwrap();
         expect_closed_silently(&mut stream).await;
+    }
+
+    /// A reader with `bytes`, then end of input.
+    fn input(bytes: &[u8]) -> std::io::Cursor<Vec<u8>> {
+        std::io::Cursor::new(bytes.to_vec())
+    }
+
+    #[tokio::test]
+    async fn the_longest_line_is_read_and_one_more_byte_is_refused() {
+        let mut ok = vec![b'a'; MAX_LINE];
+        ok.push(b'\n');
+        assert_eq!(read_line(&mut input(&ok)).await, Some(vec![b'a'; MAX_LINE]));
+        let mut too_long = vec![b'a'; MAX_LINE + 1];
+        too_long.push(b'\n');
+        assert_eq!(read_line(&mut input(&too_long)).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_refused_line_is_not_read_further() {
+        let mut data = vec![b'a'; MAX_LINE + 1];
+        data.extend_from_slice(b"tail");
+        let mut reader = input(&data);
+        assert_eq!(read_line(&mut reader).await, None);
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, b"tail");
+    }
+
+    #[tokio::test]
+    async fn nothing_after_the_newline_is_consumed() {
+        let mut reader = input(b"abc\nrest");
+        assert_eq!(read_line(&mut reader).await, Some(b"abc".to_vec()));
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, b"rest");
+    }
+
+    #[tokio::test]
+    async fn authenticate_wants_the_token_and_a_newline() {
+        let token = Token::from_hex(&"ab".repeat(32)).unwrap();
+        let hex = token.to_hex().into_bytes();
+        let mut with_newline = hex.clone();
+        with_newline.push(b'\n');
+        assert!(authenticate(&mut input(&with_newline), &token).await);
+        // End of input in place of the newline.
+        assert!(!authenticate(&mut input(&hex), &token).await);
+        assert!(!authenticate(&mut input(b"\n"), &token).await);
+        assert!(!authenticate(&mut input(b""), &token).await);
+    }
+
+    #[tokio::test]
+    async fn authenticate_refuses_a_stalled_reader() {
+        let token = Token::from_hex(&"ab".repeat(32)).unwrap();
+        let (mut client, mut server) = tokio::io::duplex(64);
+        client
+            .write_all(&token.to_hex().into_bytes())
+            .await
+            .unwrap();
+        tokio::time::pause();
+        let check = tokio::spawn(async move { authenticate(&mut server, &token).await });
+        tokio::time::advance(Duration::from_secs(6)).await;
+        assert!(!check.await.unwrap());
+        drop(client);
     }
 
     #[tokio::test]
