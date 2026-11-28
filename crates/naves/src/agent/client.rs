@@ -379,20 +379,22 @@ async fn drive(
     let emit = &session.emit;
     let request = v1::InitializeRequest::new(ProtocolVersion::V1)
         .client_info(v1::Implementation::new("naves", env!("CARGO_PKG_VERSION")));
-    let init = match tokio::time::timeout(
-        INITIALIZE_DEADLINE,
+    let init = match wait_for(
         cx.send_request(request).block_task(),
+        INITIALIZE_DEADLINE,
+        commands,
     )
     .await
     {
-        Ok(Ok(init)) => init,
-        Ok(Err(error)) => return failed_init(cx, emit, &error),
-        Err(_) => {
+        Waited::Done(Ok(init)) => init,
+        Waited::Done(Err(error)) => return failed_init(cx, emit, &error),
+        Waited::TimedOut => {
             return failed_now(
                 emit,
                 "The agent did not answer within 30 seconds.".to_owned(),
             );
         }
+        Waited::Stop => return stopped(emit),
     };
     if init.protocol_version != ProtocolVersion::V1 {
         return failed_now(emit, other_version(&init.protocol_version.to_string()));
@@ -412,18 +414,15 @@ async fn drive(
         })
         .collect();
 
-    if let Err(end) = open_session(cx, session, &methods).await {
+    if let Err(end) = open_session(cx, session, &methods, commands).await {
         return end;
     }
     loop {
         tokio::select! {
             command = commands.recv() => match command {
-                None | Some(Command::Stop) => {
-                    emit.state(AgentState::Stopping);
-                    return End::Asked;
-                }
+                None | Some(Command::Stop) => return stopped(emit),
                 Some(Command::NewChat) => {
-                    if let Err(end) = open_session(cx, session, &methods).await {
+                    if let Err(end) = open_session(cx, session, &methods, commands).await {
                         return end;
                     }
                 }
@@ -440,6 +439,7 @@ async fn open_session(
     cx: &Connection,
     session: &Session,
     methods: &[AuthMethodView],
+    commands: &mut UnboundedReceiver<Command>,
 ) -> Result<(), End> {
     let emit = &session.emit;
     let servers = if let Some(entry) = &session.mcp {
@@ -458,21 +458,67 @@ async fn open_session(
         Vec::new()
     };
     let request = v1::NewSessionRequest::new(session.project.clone()).mcp_servers(servers);
-    match tokio::time::timeout(SESSION_DEADLINE, cx.send_request(request).block_task()).await {
-        Ok(Ok(_)) => {
+    match wait_for(
+        cx.send_request(request).block_task(),
+        SESSION_DEADLINE,
+        commands,
+    )
+    .await
+    {
+        Waited::Done(Ok(_)) => {
             emit.state(AgentState::Ready);
             Ok(())
         }
-        Ok(Err(error)) if error.code == v1::ErrorCode::AuthRequired => {
+        Waited::Done(Err(error)) if error.code == v1::ErrorCode::AuthRequired => {
             emit.emit(Event::AuthNeeded(methods.to_vec()));
             Ok(())
         }
-        Ok(Err(error)) => Err(failed(cx, emit, &error)),
-        Err(_) => Err(failed_now(
+        Waited::Done(Err(error)) => Err(failed(cx, emit, &error)),
+        Waited::TimedOut => Err(failed_now(
             emit,
             "The agent did not open a conversation within 30 seconds.".to_owned(),
         )),
+        Waited::Stop => Err(stopped(emit)),
     }
+}
+
+/// How a wait for an answer ended.
+enum Waited<T> {
+    /// The agent answered (or the connection broke, which is an error answer).
+    Done(Result<T, agent_client_protocol::Error>),
+    /// The deadline passed.
+    TimedOut,
+    /// The GUI asked to stop, or dropped the client.
+    Stop,
+}
+
+/// Awaits a request under a deadline while watching the commands, so that a Stop (or a dropped client) is
+/// honoured at once and not after the deadline. Every wait for the agent goes through here; other commands that
+/// arrive meanwhile are not handled yet (the following task adds Cancel and the login here).
+async fn wait_for<T>(
+    request: impl Future<Output = Result<T, agent_client_protocol::Error>>,
+    deadline: Duration,
+    commands: &mut UnboundedReceiver<Command>,
+) -> Waited<T> {
+    let mut request = std::pin::pin!(tokio::time::timeout(deadline, request));
+    loop {
+        tokio::select! {
+            done = &mut request => return match done {
+                Ok(answer) => Waited::Done(answer),
+                Err(_) => Waited::TimedOut,
+            },
+            command = commands.recv() => match command {
+                None | Some(Command::Stop) => return Waited::Stop,
+                Some(other) => tracing::debug!("a command that waits for the agent: {other:?}"),
+            },
+        }
+    }
+}
+
+/// The GUI asked for the end.
+fn stopped(emit: &Emitter) -> End {
+    emit.state(AgentState::Stopping);
+    End::Asked
 }
 
 /// The error for an agent that speaks another version of the protocol.
@@ -865,6 +911,47 @@ mod tests {
         assert!(end.status.is_some_and(|s| !s.success()), "{:?}", end.status);
     }
 
+    /// Stop (or dropping the client) while the agent never answers must end the child at once, not after the
+    /// 30 s of the request deadline.
+    async fn a_hung_start_ends(script: &str, ready_first: bool, drop_client: bool) {
+        let (mut h, end, _dir) = child(&[script], Some(mcp()), Duration::from_millis(300));
+        if ready_first {
+            h.until(|e| matches!(e, Event::Started { .. })).await;
+        } else {
+            h.until(|e| *e == Event::State(AgentState::Starting)).await;
+        }
+        if drop_client {
+            drop(h.client);
+        } else {
+            h.client.send(Command::Stop);
+        }
+        let end = tokio::time::timeout(Duration::from_secs(5), end)
+            .await
+            .expect("the child was still there 5 s after Stop")
+            .unwrap();
+        assert!(end.status.is_some_and(|s| !s.success()), "{:?}", end.status);
+    }
+
+    #[tokio::test]
+    async fn stop_ends_an_agent_that_never_answers_initialize() {
+        a_hung_start_ends("hang-on-init", false, false).await;
+    }
+
+    #[tokio::test]
+    async fn dropping_ends_an_agent_that_never_answers_initialize() {
+        a_hung_start_ends("hang-on-init", false, true).await;
+    }
+
+    #[tokio::test]
+    async fn stop_ends_an_agent_that_never_answers_session_new() {
+        a_hung_start_ends("hang-on-session", true, false).await;
+    }
+
+    #[tokio::test]
+    async fn dropping_ends_an_agent_that_never_answers_session_new() {
+        a_hung_start_ends("hang-on-session", true, true).await;
+    }
+
     #[tokio::test]
     async fn a_child_that_dies_is_reported() {
         let (mut h, _end, _dir) = child(&["exit-after-init", "3"], None, KILL_AFTER);
@@ -878,7 +965,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_real_child_gets_the_folder() {
-        let (mut h, end, dir) = child(&[], Some(mcp()), KILL_AFTER);
+        // a generous deadline: the child leaves by itself, and a slow machine must not turn that into a kill
+        let (mut h, end, dir) = child(&[], Some(mcp()), Duration::from_secs(60));
         h.until(|e| *e == Event::State(AgentState::Ready)).await;
         h.client.send(Command::Stop);
         h.until(|e| *e == Event::State(AgentState::Stopped)).await;

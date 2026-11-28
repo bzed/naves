@@ -6,6 +6,7 @@
 //! - none or `normal`: answers `initialize` and `session/new`, reports the folder and the MCP servers it got on
 //!   standard error, and ends when its standard input closes;
 //! - `ignore-stdin-close`: the same, but stays alive when its standard input closes;
+//! - `hang-on-init` and `hang-on-session`: never answer `initialize` or `session/new`;
 //! - `exit-after-init N`: writes `oops` to standard error and exits with code N on `initialize`.
 
 use std::io::{self, Write};
@@ -35,6 +36,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|line| line.map_err(|e| io::Error::other(e.to_string())));
 
     let exit_on_init = script == "exit-after-init";
+    let hang_on_init = script == "hang-on-init";
+    let hang_on_session = script == "hang-on-session";
     let result = Agent
         .v1()
         .on_receive_request(
@@ -42,6 +45,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if exit_on_init {
                     report("oops");
                     std::process::exit(code);
+                }
+                if hang_on_init {
+                    std::future::pending::<()>().await;
                 }
                 responder.respond(
                     v1::InitializeResponse::new(initialize.protocol_version)
@@ -51,7 +57,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async |new: v1::NewSessionRequest, responder, _cx| {
+            async move |new: v1::NewSessionRequest, responder, _cx| {
+                if hang_on_session {
+                    std::future::pending::<()>().await;
+                }
                 let servers = serde_json::to_string(&new.mcp_servers)?;
                 report(&format!("session cwd={} mcp={servers}", new.cwd.display()));
                 responder.respond(v1::NewSessionResponse::new("s1"))
