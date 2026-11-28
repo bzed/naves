@@ -309,3 +309,76 @@ fn a_window_over_the_whole_fixture_selects_everything_in_it() {
     assert_eq!(s.data, all);
     assert!(s.stats.ways > 100);
 }
+
+#[test]
+fn a_relation_of_a_skipped_way_in_the_window_is_kept() {
+    let mut d = OsmData::default();
+    node(&mut d, 1, 47.05, 12.05);
+    node(&mut d, 2, 47.06, 12.06);
+    way(&mut d, 10, &[1, 2], &[("highway", "path")]);
+    relation(
+        &mut d,
+        20,
+        &[(MemberType::Way, 10, "")],
+        &[("type", "route")],
+    );
+    relation(
+        &mut d,
+        21,
+        &[(MemberType::Node, 1, "")],
+        &[("type", "site")],
+    );
+    let dir = TempDir::new().unwrap();
+    let path = write(&dir, "a.osm.pbf", &d);
+    let mut skip = OsmData::default();
+    node(&mut skip, 1, 47.05, 12.05);
+    way(&mut skip, 10, &[1, 2], &[("highway", "path")]);
+    let s = select(&[path], WINDOW, &skip).unwrap();
+    assert!(s.data.relations.contains_key(&20));
+    assert!(s.data.relations.contains_key(&21));
+    assert!(s.data.ways.is_empty());
+    assert!(!s.data.nodes.contains_key(&1));
+}
+
+#[test]
+fn a_multipolygon_whose_parts_are_in_a_second_file_is_complete() {
+    let dir = TempDir::new().unwrap();
+    let mut a = OsmData::default();
+    let inner = square(&mut a, 1, 47.05, 12.05, 0.01);
+    way(&mut a, 100, &inner, &[]);
+    let mut b = OsmData::default();
+    let far = square(&mut b, 10, 48.0, 13.0, 0.01);
+    way(&mut b, 101, &far, &[]);
+    relation(
+        &mut b,
+        200,
+        &[
+            (MemberType::Way, 100, "outer"),
+            (MemberType::Way, 101, "inner"),
+        ],
+        &[("type", "multipolygon")],
+    );
+    let pa = write(&dir, "a.osm.pbf", &a);
+    let pb = write(&dir, "b.osm.pbf", &b);
+    let s = select(&[pa, pb], WINDOW, &OsmData::default()).unwrap();
+    assert!(s.data.relations.contains_key(&200));
+    assert!(s.data.ways.contains_key(&101));
+    assert!(s.data.nodes.contains_key(&13));
+}
+
+#[test]
+fn a_new_way_with_nodes_already_known_lacks_only_those_nodes() {
+    let mut d = OsmData::default();
+    node(&mut d, 1, 47.05, 12.05);
+    node(&mut d, 2, 47.06, 12.06);
+    node(&mut d, 3, 47.5, 12.5);
+    way(&mut d, 10, &[1, 2, 3], &[("highway", "path")]);
+    let dir = TempDir::new().unwrap();
+    let path = write(&dir, "a.osm.pbf", &d);
+    let mut skip = OsmData::default();
+    node(&mut skip, 1, 47.05, 12.05);
+    node(&mut skip, 3, 47.5, 12.5);
+    let s = select(&[path], WINDOW, &skip).unwrap();
+    assert_eq!(s.data.ways[&10].nodes, vec![1, 2, 3]);
+    assert_eq!(s.data.nodes.keys().copied().collect::<Vec<_>>(), vec![2]);
+}

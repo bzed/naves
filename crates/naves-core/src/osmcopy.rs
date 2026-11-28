@@ -183,12 +183,15 @@ impl Part for Start {
 #[derive(Default)]
 struct Ways {
     kept: Vec<Way>,
+    /// Ways in `skip` that use a window node: not output, but they make their relations count as kept.
+    known: BTreeSet<i64>,
     members: Vec<Way>,
 }
 
 impl Part for Ways {
     fn merge(&mut self, mut other: Self) {
         self.kept.append(&mut other.kept);
+        self.known.append(&mut other.known);
         self.members.append(&mut other.members);
     }
 }
@@ -358,10 +361,12 @@ pub fn select(paths: &[PathBuf], window: GeoWindow, skip: &OsmData) -> Result<Se
     let found: Ways = pass(paths, &mut passes, "ways", |element| {
         let mut part = Ways::default();
         if let Element::Way(w) = &element {
-            let uses_window =
-                !skip.ways.contains_key(&w.id()) && w.refs().any(|n| window_nodes.contains(&n));
-            if uses_window {
-                part.kept.push(way_of(w));
+            if w.refs().any(|n| window_nodes.contains(&n)) {
+                if skip.ways.contains_key(&w.id()) {
+                    part.known.insert(w.id());
+                } else {
+                    part.kept.push(way_of(w));
+                }
             }
             if candidate_members.contains(&w.id()) {
                 part.members.push(way_of(w));
@@ -369,6 +374,7 @@ pub fn select(paths: &[PathBuf], window: GeoWindow, skip: &OsmData) -> Result<Se
         }
         part
     })?;
+    let known_ways = found.known;
     let mut kept_ways = unique(found.kept, |w| w.id, way_order);
     let member_ways = unique(found.members, |w| w.id, way_order);
 
@@ -385,7 +391,9 @@ pub fn select(paths: &[PathBuf], window: GeoWindow, skip: &OsmData) -> Result<Se
                     let members = members_of(r, &mut part.failure);
                     let has_kept = members.iter().any(|m| match m.kind {
                         MemberType::Node => window_nodes.contains(&m.id),
-                        MemberType::Way => kept_ways.contains_key(&m.id),
+                        MemberType::Way => {
+                            kept_ways.contains_key(&m.id) || known_ways.contains(&m.id)
+                        }
                         MemberType::Relation => false,
                     });
                     if has_kept {
