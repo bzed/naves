@@ -3,6 +3,7 @@
 
 //! Náves – terrain generator and map editor for DayZ.
 
+mod agent;
 mod cli;
 mod gui;
 mod mcp;

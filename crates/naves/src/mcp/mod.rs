@@ -904,11 +904,13 @@ mod tests {
         let value = build_json(&output(None), &["a progress line".to_string()]);
         assert!(value.get("lots").is_none(), "{value}");
         // exactly the keys a build had before the lot stage existed
-        let keys: Vec<&String> = value
+        // sorted: the key order depends on serde_json's `preserve_order`, which the ACP SDK turns on
+        let mut keys: Vec<&String> = value
             .as_object()
             .expect("an object")
             .keys()
             .collect::<Vec<_>>();
+        keys.sort();
         assert_eq!(
             keys,
             [

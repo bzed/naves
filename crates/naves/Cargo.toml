@@ -14,11 +14,13 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+agent-client-protocol = { version = "5.6.1", default-features = false }
 anyhow = "1.0.104"
 base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive"] }
 clap_mangen = "0.3.3"
 eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+futures = { version = "0.3.34", default-features = false, features = ["std"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 naves-core = { version = "0.1.0", path = "../naves-core" }
 naves-export = { version = "0.1.0", path = "../naves-export" }
@@ -28,6 +30,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-std", "sync", "net", "io-util", "time"] }
+tokio-util = { version = "0.7.20", features = ["codec"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
