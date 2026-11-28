@@ -3,11 +3,18 @@
 
 //! The OSM feature table: one test per row of spec 5.4, and the cross-checks with the road and lot code.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helper code; failing loudly is the point"
+)]
+
 use std::collections::BTreeMap;
 
 use naves_core::features::{FeatureKind, classify};
+use naves_core::heightmap::MapGeo;
 use naves_core::osm::lot_tags_of;
-use naves_core::osmkind::{ElementRef, Kind, Shape, index, kinds};
+use naves_core::osmkind::{ElementRef, Kind, NameKind, Shape, index, kinds, place_names};
+use naves_core::project::Project;
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
 
 fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -465,4 +472,146 @@ fn index_lists_each_kind_in_id_order() {
         [ElementRef::Way(4), ElementRef::Relation(8)]
     );
     assert_eq!(got.len(), 3);
+}
+
+// the place names: a 1000 m map (2000 m real at scale 0.5) around 47.585 N, 12.965 E
+fn name_project() -> Project {
+    Project::new("Test", 47.585, 12.965, 2000.0)
+}
+
+fn pnode(id: i64, lat: f64, lon: f64, pairs: &[(&str, &str)]) -> Node {
+    Node {
+        id,
+        lat,
+        lon,
+        tags: tags(pairs),
+    }
+}
+
+fn names_of(data: &OsmData) -> Vec<naves_core::osmkind::PlaceName> {
+    let project = name_project();
+    let frame = MapGeo::new(&project).unwrap();
+    place_names(data, &frame, project.map_size_m())
+}
+
+#[test]
+fn village_node_becomes_a_name() {
+    let mut data = OsmData::default();
+    data.nodes.insert(
+        7,
+        pnode(
+            7,
+            47.585,
+            12.965,
+            &[("place", "village"), ("name", "Ramsau")],
+        ),
+    );
+    let names = names_of(&data);
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].osm_id, "n7");
+    assert_eq!(names[0].name, "Ramsau");
+    assert_eq!(names[0].kind, NameKind::Village);
+    assert!((names[0].x - 500.0).abs() < 0.5 && (names[0].y - 500.0).abs() < 0.5);
+}
+
+#[test]
+fn place_types_map_to_name_kinds() {
+    let kinds_of_place = |place: &str| {
+        let mut data = OsmData::default();
+        data.nodes.insert(
+            1,
+            pnode(1, 47.585, 12.965, &[("place", place), ("name", "X")]),
+        );
+        names_of(&data).first().map(|n| n.kind)
+    };
+    assert_eq!(kinds_of_place("city"), Some(NameKind::City));
+    assert_eq!(kinds_of_place("town"), Some(NameKind::City));
+    for local in ["hamlet", "isolated_dwelling", "farm", "locality"] {
+        assert_eq!(kinds_of_place(local), Some(NameKind::Local), "{local}");
+    }
+    assert_eq!(kinds_of_place("suburb"), None);
+    assert_eq!(NameKind::City.config_type(), "City");
+    assert_eq!(NameKind::Village.config_type(), "Village");
+    assert_eq!(NameKind::Local.config_type(), "Local");
+}
+
+#[test]
+fn area_place_uses_its_centroid() {
+    let mut data = OsmData::default();
+    // a square of about 200 m centred on the map centre, as a closed way
+    let (dlat, dlon) = (0.0009, 0.0013);
+    for (id, la, lo) in [
+        (1, 47.585 - dlat, 12.965 - dlon),
+        (2, 47.585 - dlat, 12.965 + dlon),
+        (3, 47.585 + dlat, 12.965 + dlon),
+        (4, 47.585 + dlat, 12.965 - dlon),
+    ] {
+        data.nodes.insert(id, pnode(id, la, lo, &[]));
+    }
+    data.ways.insert(
+        20,
+        Way {
+            id: 20,
+            nodes: vec![1, 2, 3, 4, 1],
+            tags: tags(&[("place", "hamlet"), ("name", "Mitte")]),
+        },
+    );
+    // a relation whose largest outer ring is the same way
+    data.relations.insert(
+        30,
+        Relation {
+            id: 30,
+            members: vec![Member {
+                kind: MemberType::Way,
+                id: 20,
+                role: "outer".into(),
+            }],
+            tags: tags(&[("type", "multipolygon"), ("place", "town"), ("name", "Rel")]),
+        },
+    );
+    let names = names_of(&data);
+    assert_eq!(names.len(), 2, "{names:?}");
+    for n in &names {
+        assert!(
+            (n.x - 500.0).abs() < 1.0 && (n.y - 500.0).abs() < 1.0,
+            "{n:?}"
+        );
+    }
+    assert_eq!(names[0].osm_id, "w20");
+    assert_eq!(names[1].osm_id, "r30");
+}
+
+#[test]
+fn places_outside_the_map_are_dropped() {
+    let mut data = OsmData::default();
+    data.nodes.insert(
+        1,
+        pnode(1, 47.7, 12.965, &[("place", "village"), ("name", "Far")]),
+    );
+    assert_eq!(names_of(&data).len(), 0);
+}
+
+#[test]
+fn names_sorted_by_osm_id() {
+    let mut data = OsmData::default();
+    for id in [9, 3, 5] {
+        data.nodes.insert(
+            id,
+            pnode(id, 47.585, 12.965, &[("place", "hamlet"), ("name", "H")]),
+        );
+    }
+    let ids: Vec<String> = names_of(&data).into_iter().map(|n| n.osm_id).collect();
+    assert_eq!(ids, ["n3", "n5", "n9"]);
+}
+
+#[test]
+fn place_without_name_is_skipped() {
+    let mut data = OsmData::default();
+    data.nodes
+        .insert(1, pnode(1, 47.585, 12.965, &[("place", "village")]));
+    data.nodes.insert(
+        2,
+        pnode(2, 47.585, 12.965, &[("place", "village"), ("name", "  ")]),
+    );
+    assert_eq!(names_of(&data).len(), 0);
 }

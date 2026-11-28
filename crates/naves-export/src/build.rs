@@ -49,6 +49,7 @@ use crate::mission::{MissionError, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
 use crate::tools::{ToolError, Tools};
 use naves_core::edits::EditIssue;
+use naves_core::osmkind::PlaceName;
 use naves_core::validate::sort_violations;
 
 /// How long one `dayzmake` call may take.
@@ -359,6 +360,7 @@ fn stage_world(
     heightmap: &Heightmap,
     layers: &LayerSet,
     objects: Vec<WorldObject>,
+    names: &[PlaceName],
 ) -> Result<(), BuildError> {
     let world_dir = &layout.world_dir;
     let has_roads = !objects.is_empty();
@@ -378,7 +380,7 @@ fn stage_world(
     write_file(&world_dir.join(format!("{}.wrp", layout.world)), &wrp)?;
     write_file(
         &world_dir.join("config.cpp"),
-        world_config_with(project, heightmap, has_roads).as_bytes(),
+        world_config_with(project, heightmap, has_roads, names).as_bytes(),
     )?;
 
     let png_dir = layout.staging.join("png");
@@ -1228,7 +1230,8 @@ pub fn build_with(
     let objects = world_objects(&generated);
     let has_roads = !objects.is_empty();
     let models: BTreeSet<String> = objects.iter().map(|o| o.model.clone()).collect();
-    stage_world(&layout, tools, &project, heightmap, &layers, objects)?;
+    let names = &generated.place_names;
+    stage_world(&layout, tools, &project, heightmap, &layers, objects, names)?;
 
     progress("Binarizing the world (this takes a while)");
     let binarized = layout.staging.join("binarize");

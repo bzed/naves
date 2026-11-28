@@ -130,6 +130,8 @@ lines or `area_km2` for areas; area relations are counted without an area) and `
 modification time of the extracts of each import). The mod's `ATTRIBUTION.txt` names the date of the data, or the oldest
 and the newest date when the extracts differ.
 
+**Place names.** Every named `place` of the copy on the map (city, town, village, hamlet, isolated dwelling, farm, locality; a place that is an area is placed at its centre) becomes a location name in the world's config, so that it shows on the in-game map; names keep their spelling.
+
 **Lots get one surface.** Every lot (car park, camp site and the like, see [Roads](#roads)) that is not excluded is
 painted as one area: after the decided ground, before the paths and the road beds.
 - **Paved or grass.** The lot's own `surface` tag wins; a camp site is grass unless it is tagged paved; otherwise the

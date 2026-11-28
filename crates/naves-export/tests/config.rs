@@ -144,12 +144,48 @@ fn navmesh_class_inherits_livonia_and_points_at_our_file() {
 #[test]
 fn required_addons_follow_the_objects() {
     use naves_export::config::world_config_with;
-    let without = world_config_with(&project(), &heightmap(300.0), false);
+    let without = world_config_with(&project(), &heightmap(300.0), false, &[]);
     assert_eq!(without, world_config(&project(), &heightmap(300.0)));
     assert!(!without.contains("DZ_Structures_Roads"));
-    let with = world_config_with(&project(), &heightmap(300.0), true);
+    let with = world_config_with(&project(), &heightmap(300.0), true, &[]);
     assert!(
         with.contains(r#"requiredAddons[] = {"DZ_Data", "DZ_Surfaces_Bliss", "DZ_Worlds_Enoch", "DZ_Structures_Roads"};"#),
         "{with}"
+    );
+}
+
+#[test]
+fn names_become_classes_next_to_the_centre() {
+    use naves_core::osmkind::{NameKind, PlaceName};
+    use naves_export::config::world_config_with;
+    let names = [
+        PlaceName {
+            osm_id: "n7".into(),
+            name: "Schönau \"am\" Königssee".into(),
+            x: 123.456,
+            y: 700.0,
+            kind: NameKind::Village,
+        },
+        PlaceName {
+            osm_id: "w-9".into(),
+            name: "Hof".into(),
+            x: 1.0,
+            y: 2.0,
+            kind: NameKind::Local,
+        },
+    ];
+    let c = world_config_with(&project(), &heightmap(300.0), false, &names);
+    assert!(
+        c.contains(
+            "class Name_n7 {\n                name = \"Schönau \"\"am\"\" Königssee\";\n                \
+             position[] = {123.46, 700.00};\n                type = \"Village\";"
+        ),
+        "{c}"
+    );
+    assert!(c.contains("class Name_wm9 {"), "{c}");
+    assert!(c.contains("type = \"Local\";"), "{c}");
+    assert!(
+        c.contains("class Center {") && c.contains("type = \"Village\";"),
+        "{c}"
     );
 }

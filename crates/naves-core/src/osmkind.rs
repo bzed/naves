@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use naves_formats::osm::OsmData;
 
 use crate::features::{self, FeatureKind};
+use crate::heightmap::MapGeo;
 use crate::osm;
 
 /// What an element is, as far as its shape goes: a node, a way (open or closed), or a relation.
@@ -266,6 +267,146 @@ pub fn index(data: &OsmData) -> BTreeMap<Kind, Vec<ElementRef>> {
             Shape::OtherRelation
         };
         add(&relation.tags, shape, ElementRef::Relation(*id));
+    }
+    out
+}
+
+/// How the in-game map draws a place: the `type` of an entry of the world config's `class Names`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameKind {
+    /// A city or a town.
+    City,
+    /// A village.
+    Village,
+    /// A hamlet, a single dwelling, a farm or a locality.
+    Local,
+}
+
+impl NameKind {
+    /// The `type` string the game's world configs use (Livonia's `class Names` has `City`, `Village`, `Local`).
+    #[must_use]
+    pub fn config_type(self) -> &'static str {
+        match self {
+            Self::City => "City",
+            Self::Village => "Village",
+            Self::Local => "Local",
+        }
+    }
+
+    fn of_place(place: &str) -> Option<Self> {
+        match place {
+            "city" | "town" => Some(Self::City),
+            "village" => Some(Self::Village),
+            "hamlet" | "isolated_dwelling" | "farm" | "locality" => Some(Self::Local),
+            _ => None,
+        }
+    }
+}
+
+/// A named place on the map, for the world config's `class Names`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaceName {
+    /// The OSM element: `n`, `w` or `r` and its id (`n123`).
+    pub osm_id: String,
+    /// The name as OSM spells it.
+    pub name: String,
+    /// East of the map's south-west corner, in map metres.
+    pub x: f64,
+    /// North of the map's south-west corner, in map metres.
+    pub y: f64,
+    /// How the map draws it.
+    pub kind: NameKind,
+}
+
+/// The centroid of a closed ring of map points (shoelace), or the mean of the points when the ring has no area.
+fn ring_centroid(points: &[(f64, f64)]) -> Option<((f64, f64), f64)> {
+    let (mut area2, mut cx, mut cy) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for pair in points.windows(2) {
+        let [(x0, y0), (x1, y1)] = pair else {
+            continue;
+        };
+        let cross = x0 * y1 - x1 * y0;
+        area2 += cross;
+        cx += (x0 + x1) * cross;
+        cy += (y0 + y1) * cross;
+    }
+    if area2.abs() > 1e-9 {
+        return Some(((cx / (3.0 * area2), cy / (3.0 * area2)), area2.abs() / 2.0));
+    }
+    let count = u32::try_from(points.len()).ok().filter(|n| *n > 0)?;
+    let n = f64::from(count);
+    let (sx, sy) = points
+        .iter()
+        .fold((0.0, 0.0), |(ax, ay), (x, y)| (ax + x, ay + y));
+    Some(((sx / n, sy / n), 0.0))
+}
+
+/// The named places of `data` that lie on the map, as the map draws them, in element order (nodes, ways,
+/// relations, each by id). An area place is at the centroid of its outer ring; of a multipolygon relation, the
+/// largest outer ring that a single closed way makes (a ring of several ways is not assembled, so such a
+/// relation gives no name). A place without a name, or at a position that cannot be projected or lies outside
+/// `0..=map_size_m`, is left out.
+#[must_use]
+pub fn place_names(data: &OsmData, frame: &MapGeo, map_size_m: f64) -> Vec<PlaceName> {
+    let Some(places) = index(data).remove(&Kind::Place) else {
+        return Vec::new();
+    };
+    let project = |node_id: &i64| {
+        let node = data.nodes.get(node_id)?;
+        frame.to_map(node.lat, node.lon).ok()
+    };
+    let way_ring = |way_id: i64| -> Option<((f64, f64), f64)> {
+        let way = data.ways.get(&way_id)?;
+        if way.nodes.len() < 4 || way.nodes.first() != way.nodes.last() {
+            return None;
+        }
+        let points: Option<Vec<(f64, f64)>> = way.nodes.iter().map(project).collect();
+        ring_centroid(&points?)
+    };
+    let mut out = Vec::new();
+    for element in places {
+        let (osm_id, tags, position) = match element {
+            ElementRef::Node(id) => {
+                let Some(node) = data.nodes.get(&id) else {
+                    continue;
+                };
+                (format!("n{id}"), &node.tags, project(&id))
+            }
+            ElementRef::Way(id) => {
+                let Some(way) = data.ways.get(&id) else {
+                    continue;
+                };
+                (format!("w{id}"), &way.tags, way_ring(id).map(|(c, _)| c))
+            }
+            ElementRef::Relation(id) => {
+                let Some(relation) = data.relations.get(&id) else {
+                    continue;
+                };
+                let largest = relation
+                    .members
+                    .iter()
+                    .filter(|m| m.kind == naves_formats::osm::MemberType::Way && m.role == "outer")
+                    .filter_map(|m| way_ring(m.id))
+                    .max_by(|a, b| a.1.total_cmp(&b.1));
+                (format!("r{id}"), &relation.tags, largest.map(|(c, _)| c))
+            }
+        };
+        let name = tags.get("name").map_or("", |n| n.trim());
+        let kind = tags.get("place").and_then(|p| NameKind::of_place(p));
+        let (Some(kind), Some((x, y))) = (kind, position) else {
+            continue;
+        };
+        let inside = |v: f64| v.is_finite() && (0.0..=map_size_m).contains(&v);
+        if name.is_empty() || !inside(x) || !inside(y) {
+            continue;
+        }
+        out.push(PlaceName {
+            osm_id,
+            name: name.to_string(),
+            x,
+            y,
+            kind,
+        });
     }
     out
 }

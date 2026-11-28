@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Place names from OpenStreetMap on the in-game map: named cities, towns, villages, hamlets, farms and localities
+  of the project's copy become the world config's location names.
 - `naves osm import` keeps a copy of the OpenStreetMap data of the map's area in the project; builds read only that
   copy (run it once for existing projects). The build stops, naming the command, when there is no copy or the map's
   area left it; `osm_source_changed` and `osm_sources_changed` (information) tell that the extracts changed since the

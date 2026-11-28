@@ -38,6 +38,7 @@ use naves_core::objects::{
 };
 use naves_core::osm::{LandPolygon, OsmLand, OsmWays, ways_from};
 use naves_core::osmcopy::{project_copy, project_data};
+use naves_core::osmkind::{PlaceName, place_names};
 use naves_core::profile::{Profiles, solve_clearing};
 use naves_core::project::Project;
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
@@ -128,6 +129,8 @@ pub struct Generated {
     pub used_land_cover: bool,
     /// OpenStreetMap was used.
     pub used_osm: bool,
+    /// The named places of the project's OSM copy on the map, for the world config's `class Names`.
+    pub place_names: Vec<PlaceName>,
     /// What the project's OSM copy holds of the map, and when it was imported; `None` without OpenStreetMap.
     pub osm: Option<OsmSummary>,
     /// What every OpenStreetMap bridge was built from, and why, in the order of their stretches.
@@ -1289,6 +1292,9 @@ pub fn generate_with(
     let osm_data = copy.as_ref().map(|(data, _)| Arc::clone(data));
     let sources = LoadedSources::open_with(project, project_dir, progress, osm_data.as_deref())?;
     let frame = MapGeo::new(project).map_err(HeightmapError::from)?;
+    let place_names = osm_data.as_deref().map_or_else(Vec::new, |data| {
+        place_names(data, &frame, project.map_size_m())
+    });
     let mut read = read_features(project, project_dir, &frame, osm_data.as_deref(), progress)?;
     let overrides = Overrides::load(project_dir)?;
     let lakes = sources
@@ -1434,6 +1440,7 @@ pub fn generate_with(
         warnings,
         used_land_cover: sources.land_cover.is_some(),
         used_osm: sources.osm.is_some(),
+        place_names,
         osm,
         bridges: roads.net.bridge_fits.clone(),
         edits,
