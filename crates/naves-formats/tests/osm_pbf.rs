@@ -6,6 +6,7 @@
 #![expect(clippy::unwrap_used, reason = "test code; failing loudly is the point")]
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
 use naves_formats::osm_pbf::{PbfHeader, PbfWriteError, write_pbf};
@@ -314,4 +315,22 @@ fn tags_with_an_empty_key_are_not_written() {
     let back = read_back(&write(&d, &PbfHeader::default()));
     assert_eq!(back.nodes[&1].tags, tags(&[("a", "b")]));
     assert_eq!(back.ways[&2].tags, tags(&[("c", "d")]));
+}
+
+/// The exact bytes of a small file. This fails when the encoding or the compression drifts (a changed
+/// zlib backend or level, field order, string table order). If the change is on purpose, print the new
+/// bytes (temporarily add a `println!` of `hex`, run this test with `--nocapture`) and replace
+/// `GOLDEN` below with them, and say in the commit message why the bytes of existing copies change.
+#[test]
+fn output_bytes_are_pinned() {
+    const GOLDEN: &str = "0000000d0a094f534d486561646572185610471a52789c014700b8ff0a1a0880f4f6905d1080d297dc621880b6f9e1e3022080ecc3f3e102220e4f736d536368656d612d56302e36220a44656e73654e6f6465738201056e617665738002aff893d70670af1e060000000b0a074f534d44617461187c106d1a78789c016d0092ff0a3a0a000a046e616d650a16536368c3b66e617520616d204bc3b66e6967737365650a05706c6163650a0776696c6c6167650a03656c650a03363033122f122d0a03140202420dffeaa5c30280a79f8906c09a0c4a0c80f8bcaf01ff9ad833c09a0c52090102030400000506006d9022610000000b0a074f534d44617461185410481a50789ce3d2e262e062cfc84ccf284face4e22e4a2dce4c49cd2bc94ccce162c94bcc4de5e20a4e4d2d2e294a3c3c3f55484a4a802345888991598a8989c58945829989498a8d23d58949840900c66010930000000b0a074f534d44617461185010441a4c789ce352e162e06229a92c48e5e2c92dcd29c92cc8cfa94ccfcfe362cd2f2d492de262cdcccb4b2d12925192e278c12ec4c828c5c8e4c4ccccc2e0c52ab285b18d2f88998191090067920f9d";
+    let header = PbfHeader {
+        replication_timestamp: Some(1_793_391_663),
+        bbox: Some((47.5, 12.5, 47.75, 13.25)),
+    };
+    let mut hex = String::new();
+    for b in write(&sample(), &header) {
+        write!(hex, "{b:02x}").unwrap();
+    }
+    assert_eq!(hex, GOLDEN);
 }

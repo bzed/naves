@@ -14,7 +14,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-flate2 = "1.1.10"
+flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
 lzokay-native = { version = "0.2.1", default-features = false, features = ["decompress"] }
 thiserror = "2.0.21"
 
