@@ -126,6 +126,12 @@ fn osm_import_creates_the_copy() {
     );
     assert!(dir.join("osm/copy.osm.pbf").is_file());
     assert!(dir.join("osm/copy.toml").is_file());
+    // progress goes to standard error, one line per pass over the extract
+    assert!(
+        stderr(&out).contains("Reading the OSM extracts, pass 1:"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]

@@ -235,6 +235,39 @@ async fn every_rule_is_documented_where_rules_are_listed() {
     assert!(missing.is_empty(), "{missing:#?}");
 }
 
+/// Every kind id is in the description of `osm_kinds` and in `mcp.md`: the lists drifted when a kind was added.
+#[tokio::test]
+async fn every_osm_kind_is_listed_where_kinds_are_listed() {
+    use naves_core::osmkind::Kind;
+    let f = start().await;
+    let tools = f.client.list_all_tools().await.unwrap();
+    let description = tools
+        .iter()
+        .find(|t| t.name == "osm_kinds")
+        .and_then(|t| t.description.as_deref().map(str::to_string))
+        .unwrap();
+    let manual = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/manual/src");
+    let mcp = std::fs::read_to_string(manual.join("mcp.md")).unwrap();
+    let listed: Vec<&str> = description
+        .split("Kinds: ")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .unwrap()
+        .split(", ")
+        .collect();
+    let mut missing = Vec::new();
+    for kind in Kind::ALL {
+        if !listed.contains(&kind.id()) {
+            missing.push(format!("{} is not in the osm_kinds description", kind.id()));
+        }
+        if !mcp.contains(&format!("`{}`", kind.id())) {
+            missing.push(format!("{} is not in mcp.md", kind.id()));
+        }
+    }
+    assert_eq!(listed.len(), Kind::ALL.len(), "{listed:?}");
+    assert!(missing.is_empty(), "{missing:#?}");
+}
+
 #[tokio::test]
 async fn imagery_options_lists_the_same() {
     use naves_core::heightmap::MapGeo;
@@ -1464,6 +1497,46 @@ async fn osm_features_takes_a_rectangle() {
 }
 
 #[tokio::test]
+async fn osm_features_refuses_bounds_that_are_not_ordered() {
+    let f = start_roads(false).await;
+    for bad in [
+        json!({"x0": 10, "y0": 0, "x1": 5, "y1": 10, "kind": "road"}),
+        json!({"x0": 0, "y0": 10, "x1": 5, "y1": 10, "kind": "road"}),
+    ] {
+        let result = call(&f, "osm_features", bad.clone()).await;
+        assert_eq!(result.is_error, Some(true), "{bad}");
+        assert!(text(&result).contains("x0 < x1"), "{}", text(&result));
+    }
+}
+
+#[tokio::test]
+async fn osm_features_without_a_copy_says_to_import_with_the_command_too() {
+    let f = start().await;
+    let mut args = WHOLE();
+    args["kind"] = json!("road");
+    let result = call(&f, "osm_features", args).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(
+        text(&result).contains("naves osm import"),
+        "{}",
+        text(&result)
+    );
+}
+
+#[tokio::test]
+async fn an_error_that_names_the_command_names_the_tool_too() {
+    // the project lists an extract but has no copy: the build says which command, and that the tool does it too
+    let f = start_with(false).await;
+    let result = call(&f, "osm_kinds", json!({})).await;
+    assert_eq!(result.is_error, Some(true));
+    let message = text(&result);
+    assert!(
+        message.contains("naves osm import") && message.contains("osm_import tool"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
 async fn osm_features_unknown_kind_is_an_error() {
     let f = start_roads(false).await;
     let mut args = WHOLE();
@@ -1487,6 +1560,7 @@ async fn osm_import_tool_runs() {
     assert_eq!(refreshed["outcome"], "refreshed", "{refreshed}");
     assert!(refreshed["nodes"].as_u64().unwrap() > 0, "{refreshed}");
     assert_eq!(refreshed["changed_edits"], json!([]));
+    assert_eq!(refreshed["warnings"], json!([]));
     // without extracts there is nothing to import
     let none = start().await;
     let result = call(&none, "osm_import", json!({})).await;

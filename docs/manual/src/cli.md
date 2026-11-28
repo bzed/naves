@@ -147,7 +147,9 @@ naves osm import [DIR] [--refresh]
 Imports the OpenStreetMap extracts listed in `[sources] osm` of `naves.toml` into the project's own copy,
 `osm/copy.osm.pbf`, for the area of the project in `DIR` plus 1 km on every side. Builds, the GUI and the MCP server
 read only that copy, so run this once for a project that has extracts but no copy yet, and again when the map's area
-leaves the copy. It prints what it added, or that the copy already covers the map.
+leaves the copy. It prints a progress line to standard error at the start of every pass over the extracts, then what it added, or
+that the copy already covers the map, and warnings (extracts that do not cover the whole area; extracts in
+`naves.toml` that the copy was not made from, which `--refresh` reads).
 
 | Option | Meaning |
 |---|---|
@@ -155,5 +157,6 @@ leaves the copy. It prints what it added, or that the copy already covers the ma
 | `--refresh` | Read the extracts again and replace the copy, even when it covers the map |
 
 When an extract has changed since the import, a plain import stops and names the extract; `--refresh` reads it again.
-A refresh lists the edits in `edits/ways.toml` whose OpenStreetMap original changed: they still apply, but may no
+A refresh lists the edits in `edits/ways.toml` whose OpenStreetMap original changed (`w<id>` for a way, `n<id>` for
+a node you moved whose original position is another now): they still apply, but may no
 longer match it. See [Troubleshooting](troubleshooting.md) and [Project file](project-file.md).

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use naves_core::heightmap::MapGeo;
 use naves_core::osmkind::{ElementRef, Kind, index};
-use naves_export::osm_import::ImportOutcome;
+use naves_export::osm_import::{ImportOutcome, ImportReport};
 use naves_formats::osm::{MemberType, OsmData};
 use rmcp::schemars;
 use serde::Deserialize;
@@ -47,8 +47,8 @@ pub struct FeaturesParams {
 
 /// The JSON of what an import did.
 #[must_use]
-pub fn outcome_json(outcome: &ImportOutcome) -> Value {
-    let (name, added, changed): (&str, _, &[String]) = match outcome {
+pub fn outcome_json(report: &ImportReport) -> Value {
+    let (name, added, changed): (&str, _, &[String]) = match &report.outcome {
         ImportOutcome::Created(added) => ("created", Some(added), &[]),
         ImportOutcome::Extended(added) => ("extended", Some(added), &[]),
         ImportOutcome::UpToDate => ("up_to_date", None, &[]),
@@ -63,6 +63,7 @@ pub fn outcome_json(outcome: &ImportOutcome) -> Value {
         "ways": added.map_or(0, |a| a.ways),
         "relations": added.map_or(0, |a| a.relations),
         "changed_edits": changed,
+        "warnings": report.warnings,
     })
 }
 
@@ -197,4 +198,160 @@ pub fn features_json(
         .collect();
     let more = matching.next().is_some();
     json!({"features": features, "page": page, "more": more})
+}
+
+#[cfg(test)]
+mod tests {
+    use naves_core::osmcopy::Added;
+    use naves_core::project::Project;
+    use naves_formats::osm::{Member, Node, Relation, Way};
+
+    use super::*;
+
+    fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
+
+    /// A wood as a way and as an area relation around the centre of a 1000 m map, and a node outside the map.
+    fn woods() -> (OsmData, MapGeo) {
+        let project = Project::new("T", 47.585, 12.965, 2000.0);
+        let frame = MapGeo::new(&project).unwrap();
+        let mut data = OsmData::default();
+        let (d_lat, d_lon) = (0.0009, 0.0013);
+        for (id, lat, lon) in [
+            (1, 47.585 - d_lat, 12.965 - d_lon),
+            (2, 47.585 - d_lat, 12.965 + d_lon),
+            (3, 47.585 + d_lat, 12.965 + d_lon),
+            (4, 47.585 + d_lat, 12.965 - d_lon),
+        ] {
+            data.nodes.insert(
+                id,
+                Node {
+                    id,
+                    lat,
+                    lon,
+                    tags: BTreeMap::new(),
+                },
+            );
+        }
+        data.ways.insert(
+            10,
+            Way {
+                id: 10,
+                nodes: vec![1, 2, 3, 4, 1],
+                tags: tags(&[("natural", "wood")]),
+            },
+        );
+        data.relations.insert(
+            20,
+            Relation {
+                id: 20,
+                members: vec![
+                    Member {
+                        kind: MemberType::Way,
+                        id: 10,
+                        role: "outer".into(),
+                    },
+                    // a member that the data does not hold, a node and a relation: no point from them
+                    Member {
+                        kind: MemberType::Way,
+                        id: 99,
+                        role: "inner".into(),
+                    },
+                    Member {
+                        kind: MemberType::Node,
+                        id: 1,
+                        role: String::new(),
+                    },
+                    Member {
+                        kind: MemberType::Relation,
+                        id: 21,
+                        role: String::new(),
+                    },
+                ],
+                tags: tags(&[("type", "multipolygon"), ("natural", "wood")]),
+            },
+        );
+        (data, frame)
+    }
+
+    #[test]
+    fn a_relation_is_listed_without_points_and_a_way_with_them() {
+        let (data, frame) = woods();
+        let rect = (0.0, 0.0, 1000.0, 1000.0);
+        let page = features_json(&data, &frame, Kind::Woodland, rect, 0);
+        let features = page["features"].as_array().unwrap();
+        let ids: Vec<&str> = features.iter().map(|f| f["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["w10", "r20"], "{page}");
+        assert!(features[0]["points"].as_array().unwrap().len() >= 4);
+        assert_eq!(features[1]["points"], json!([]), "relations have no points");
+        assert_eq!(features[1]["tags"]["type"], "multipolygon");
+        assert_eq!(page["more"], false);
+        // a rectangle that misses the wood lists nothing; a page past the end too
+        let away = features_json(
+            &data,
+            &frame,
+            Kind::Woodland,
+            (900.0, 900.0, 990.0, 990.0),
+            0,
+        );
+        assert!(away["features"].as_array().unwrap().is_empty(), "{away}");
+        let past = features_json(&data, &frame, Kind::Woodland, rect, u32::MAX);
+        assert_eq!(past["features"], json!([]));
+        assert_eq!(past["more"], false);
+    }
+
+    #[test]
+    fn an_element_with_no_data_has_no_points() {
+        let (mut data, frame) = woods();
+        data.ways.remove(&10);
+        data.relations.remove(&20);
+        // the way's nodes are gone from the data as well: a feature that touches nothing is not listed
+        let page = features_json(&data, &frame, Kind::Woodland, (0.0, 0.0, 1000.0, 1000.0), 0);
+        assert_eq!(page["features"], json!([]));
+        assert_eq!(points_of(&data, &frame, ElementRef::Way(10)).len(), 0);
+        assert_eq!(points_of(&data, &frame, ElementRef::Relation(20)).len(), 0);
+        assert_eq!(points_of(&data, &frame, ElementRef::Node(77)).len(), 0);
+        assert_eq!(points_of(&data, &frame, ElementRef::Node(1)).len(), 1);
+    }
+
+    #[test]
+    fn the_outcome_json_names_every_outcome_with_its_warnings() {
+        let added = Added {
+            nodes: 3,
+            ways: 2,
+            relations: 1,
+        };
+        let report = |outcome| ImportReport {
+            outcome,
+            warnings: vec!["careful".to_string()],
+        };
+        let created = outcome_json(&report(ImportOutcome::Created(added)));
+        assert_eq!(created["outcome"], "created");
+        assert_eq!(created["nodes"], 3);
+        assert_eq!(created["warnings"], json!(["careful"]));
+        let extended = outcome_json(&report(ImportOutcome::Extended(added)));
+        assert_eq!(extended["outcome"], "extended");
+        let up = outcome_json(&report(ImportOutcome::UpToDate));
+        assert_eq!(
+            (up["outcome"].as_str(), up["ways"].as_u64()),
+            (Some("up_to_date"), Some(0))
+        );
+        let refreshed = outcome_json(&report(ImportOutcome::Refreshed {
+            added,
+            changed_edits: vec!["w1".to_string(), "n2".to_string()],
+        }));
+        assert_eq!(refreshed["changed_edits"], json!(["w1", "n2"]));
+    }
+
+    #[test]
+    fn the_unknown_kind_message_lists_every_kind() {
+        let message = unknown_kind("spaceport");
+        for kind in Kind::ALL {
+            assert!(message.contains(kind.id()), "{}: {message}", kind.id());
+        }
+    }
 }

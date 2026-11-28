@@ -105,6 +105,14 @@ The map was moved or made larger after the import, so part of it is outside the 
 again: it reads the missing part from the extracts in `sources.osm` and keeps what the copy has. If the extracts do
 not cover the new area, add one that does to `sources.osm` and run `naves osm import --refresh`.
 
+**``another import of this project is running (osm/.import.lock) ...``**
+An import (from the command line, the editor or an agent) is running, or one died and left its lock file. Wait for
+the running one to end. If none runs, delete `osm/.import.lock`; an import also takes over a lock older than an hour.
+
+**``the extracts do not cover the whole map area ...``** (a warning of the import)
+The headers of the extracts in `sources.osm` together do not contain the area the import reads, so the copy has no
+data where no extract reaches. Add an extract that covers the rest and run `naves osm import --refresh`.
+
 **`osm_source_changed` (information)**
 An extract listed in `sources.osm` is not the file the copy was imported from (its SHA-256 differs). The map still
 uses the copy, so nothing is wrong; run `naves osm import --refresh` if the change should come in. Only the build

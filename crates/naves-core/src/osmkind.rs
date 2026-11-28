@@ -376,7 +376,8 @@ fn ring_centroid(points: &[(f64, f64)]) -> Option<((f64, f64), f64)> {
 /// relations, each by id). An area place is at the centroid of its outer ring; of a multipolygon relation, the
 /// largest outer ring that a single closed way makes (a ring of several ways is not assembled, so such a
 /// relation gives no name). A place without a name, or at a position that cannot be projected or lies outside
-/// `0..=map_size_m`, is left out.
+/// `0..=map_size_m`, is left out. An area place with the same `place` value and name as a place node within
+/// [`SAME_PLACE_M`] of it is that node's area (OSM often has both): only the node is kept.
 #[must_use]
 pub fn place_names(data: &OsmData, frame: &MapGeo, map_size_m: f64) -> Vec<PlaceName> {
     let Some(places) = index(data).remove(&Kind::Place) else {
@@ -394,7 +395,7 @@ pub fn place_names(data: &OsmData, frame: &MapGeo, map_size_m: f64) -> Vec<Place
         let points: Option<Vec<(f64, f64)>> = way.nodes.iter().map(project).collect();
         ring_centroid(&points?)
     };
-    let mut out = Vec::new();
+    let mut out: Vec<(PlaceName, String)> = Vec::new();
     for element in places {
         let (osm_id, tags, position) = match element {
             ElementRef::Node(id) => {
@@ -431,13 +432,35 @@ pub fn place_names(data: &OsmData, frame: &MapGeo, map_size_m: f64) -> Vec<Place
         if name.is_empty() || !inside(x) || !inside(y) {
             continue;
         }
-        out.push(PlaceName {
-            osm_id,
-            name: name.to_string(),
-            x,
-            y,
-            kind,
-        });
+        let place = tags.get("place").cloned().unwrap_or_default();
+        out.push((
+            PlaceName {
+                osm_id,
+                name: name.to_string(),
+                x,
+                y,
+                kind,
+            },
+            place,
+        ));
     }
-    out
+    let nodes: Vec<(PlaceName, String)> = out
+        .iter()
+        .filter(|(n, _)| n.osm_id.starts_with('n'))
+        .cloned()
+        .collect();
+    out.into_iter()
+        .filter(|(n, place)| {
+            n.osm_id.starts_with('n')
+                || !nodes.iter().any(|(node, node_place)| {
+                    node_place == place
+                        && node.name == n.name
+                        && (node.x - n.x).hypot(node.y - n.y) <= SAME_PLACE_M
+                })
+        })
+        .map(|(n, _)| n)
+        .collect()
 }
+
+/// Within this many map metres, a place node and an area with the same `place` and name are one place.
+pub const SAME_PLACE_M: f64 = 2000.0;

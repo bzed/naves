@@ -90,7 +90,7 @@ fn write(dir: &TempDir, name: &str, data: &OsmData) -> PathBuf {
 fn select_one(data: &OsmData) -> naves_core::osmcopy::Selection {
     let dir = TempDir::new().unwrap();
     let path = write(&dir, "a.osm.pbf", data);
-    select(&[path], WINDOW, &OsmData::default()).unwrap()
+    select(&[path], WINDOW, &OsmData::default(), &|_| {}).unwrap()
 }
 
 /// A square of four corner nodes (ids `first..first + 4`) around (lat, lon), half a side `d`.
@@ -233,7 +233,7 @@ fn skip_excludes_known_ids_and_never_replaces() {
     let mut skip = OsmData::default();
     node(&mut skip, 1, 47.0501, 12.0501);
     way(&mut skip, 10, &[1], &[("highway", "old")]);
-    let s = select(&[path], WINDOW, &skip).unwrap();
+    let s = select(&[path], WINDOW, &skip, &|_| {}).unwrap();
     assert!(!s.data.nodes.contains_key(&1));
     assert!(s.data.nodes.contains_key(&2));
     assert!(s.data.ways.is_empty());
@@ -253,8 +253,8 @@ fn duplicate_ids_across_files_resolve_independent_of_order() {
     let pa = write(&dir, "a.osm.pbf", &a);
     let pb = write(&dir, "b.osm.pbf", &b);
     let none = OsmData::default();
-    let ab = select(&[pa.clone(), pb.clone()], WINDOW, &none).unwrap();
-    let ba = select(&[pb, pa], WINDOW, &none).unwrap();
+    let ab = select(&[pa.clone(), pb.clone()], WINDOW, &none, &|_| {}).unwrap();
+    let ba = select(&[pb, pa], WINDOW, &none, &|_| {}).unwrap();
     assert_eq!(ab.data, ba.data);
     assert_eq!(ab.data.ways.len(), 1);
     assert_eq!(ab.stats.passes, 4);
@@ -291,6 +291,7 @@ fn missing_file_error_names_it() {
         &[Path::new("/nonexistent/x.osm.pbf").to_path_buf()],
         WINDOW,
         &OsmData::default(),
+        &|_| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("x.osm.pbf"));
@@ -307,7 +308,7 @@ fn a_window_over_the_whole_fixture_selects_everything_in_it() {
         north: 90.0,
         east: 180.0,
     };
-    let s = select(&[path], world, &OsmData::default()).unwrap();
+    let s = select(&[path], world, &OsmData::default(), &|_| {}).unwrap();
     assert_eq!(s.data, all);
     assert!(s.stats.ways > 100);
 }
@@ -335,7 +336,7 @@ fn a_relation_of_a_skipped_way_in_the_window_is_kept() {
     let mut skip = OsmData::default();
     node(&mut skip, 1, 47.05, 12.05);
     way(&mut skip, 10, &[1, 2], &[("highway", "path")]);
-    let s = select(&[path], WINDOW, &skip).unwrap();
+    let s = select(&[path], WINDOW, &skip, &|_| {}).unwrap();
     assert!(s.data.relations.contains_key(&20));
     assert!(s.data.relations.contains_key(&21));
     assert!(s.data.ways.is_empty());
@@ -362,7 +363,7 @@ fn a_multipolygon_whose_parts_are_in_a_second_file_is_complete() {
     );
     let pa = write(&dir, "a.osm.pbf", &a);
     let pb = write(&dir, "b.osm.pbf", &b);
-    let s = select(&[pa, pb], WINDOW, &OsmData::default()).unwrap();
+    let s = select(&[pa, pb], WINDOW, &OsmData::default(), &|_| {}).unwrap();
     assert!(s.data.relations.contains_key(&200));
     assert!(s.data.ways.contains_key(&101));
     assert!(s.data.nodes.contains_key(&13));
@@ -380,7 +381,7 @@ fn a_new_way_with_nodes_already_known_lacks_only_those_nodes() {
     let mut skip = OsmData::default();
     node(&mut skip, 1, 47.05, 12.05);
     node(&mut skip, 3, 47.5, 12.5);
-    let s = select(&[path], WINDOW, &skip).unwrap();
+    let s = select(&[path], WINDOW, &skip, &|_| {}).unwrap();
     assert_eq!(s.data.ways[&10].nodes, vec![1, 2, 3]);
     assert_eq!(s.data.nodes.keys().copied().collect::<Vec<_>>(), vec![2]);
 }
@@ -468,13 +469,36 @@ fn a_map_moved_inside_the_margin_still_loads_the_copy() {
 }
 
 #[test]
+fn the_copy_must_cover_the_readers_margin_around_the_map() {
+    use naves_core::osmcopy::{READ_MARGIN_M, project_copy};
+    let dir = TempDir::new().unwrap();
+    let (mut project, window) = project_with_a_copy(&dir);
+    let frame = MapGeo::new(&project).unwrap();
+    let bare = frame.window(0.0).unwrap();
+    let margin_deg = frame.window(READ_MARGIN_M).unwrap().north - bare.north;
+    // the map's own edge ends inside the import window, half a reader's margin from its north edge: the readers
+    // look past it, so a strip of the margin has no data
+    project.area.center_lat += (window.north - bare.north) - margin_deg / 2.0;
+    let area = MapGeo::new(&project).unwrap().window(0.0).unwrap();
+    assert!(area.north < window.north, "the map itself is covered");
+    let error = project_copy(dir.path(), &project).unwrap_err();
+    let CopyError::NotCovering { missing } = error else {
+        panic!("expected NotCovering, got {error}");
+    };
+    assert!(missing.south >= window.north - 1e-9, "{missing:?}");
+}
+
+#[test]
 fn a_map_moved_out_names_the_part_that_is_missing() {
     use naves_core::osmcopy::project_copy;
     let dir = TempDir::new().unwrap();
     let (mut project, window) = project_with_a_copy(&dir);
     // 3 km north: the map's northern part is beyond the window
     project.area.center_lat += 3000.0 / 111_000.0;
-    let area = MapGeo::new(&project).unwrap().window(0.0).unwrap();
+    let area = MapGeo::new(&project)
+        .unwrap()
+        .window(naves_core::osmcopy::READ_MARGIN_M)
+        .unwrap();
     let error = project_copy(dir.path(), &project).unwrap_err();
     let CopyError::NotCovering { missing } = error else {
         panic!("expected NotCovering, got {error}");
@@ -525,11 +549,12 @@ fn small_chunks_of_area_nodes_select_the_same() {
     );
     let path = write(&dir, "a.osm.pbf", &d);
     let none = OsmData::default();
-    let whole = select(std::slice::from_ref(&path), WINDOW, &none).unwrap();
+    let whole = select(std::slice::from_ref(&path), WINDOW, &none, &|_| {}).unwrap();
     assert!(whole.data.ways.contains_key(&100) && !whole.data.ways.contains_key(&130));
     assert!(whole.data.relations.contains_key(&400));
     for chunk in [1, 3, 7] {
-        let small = select_in_chunks(std::slice::from_ref(&path), WINDOW, &none, chunk).unwrap();
+        let small =
+            select_in_chunks(std::slice::from_ref(&path), WINDOW, &none, chunk, &|_| {}).unwrap();
         assert_eq!(small.data, whole.data, "chunk {chunk}");
         assert!(small.stats.passes > whole.stats.passes, "chunk {chunk}");
     }
@@ -568,8 +593,75 @@ fn a_relation_in_two_versions_is_decided_on_the_version_that_is_output() {
     let pb = write(&dir, "b.osm.pbf", &b);
     let none = OsmData::default();
     for files in [[pa.clone(), pb.clone()], [pb, pa]] {
-        let s = select(&files, WINDOW, &none).unwrap();
+        let s = select(&files, WINDOW, &none, &|_| {}).unwrap();
         assert!(!s.data.relations.contains_key(&400));
         assert!(!s.data.ways.contains_key(&10) && !s.data.ways.contains_key(&20));
     }
+}
+
+#[test]
+fn the_progress_callback_gets_one_line_per_pass() {
+    let dir = TempDir::new().unwrap();
+    let mut d = OsmData::default();
+    node(&mut d, 1, 47.05, 12.05);
+    node(&mut d, 2, 47.051, 12.05);
+    way(&mut d, 1, &[1, 2], &[("highway", "track")]);
+    let path = write(&dir, "a.osm.pbf", &d);
+    let lines = std::cell::RefCell::new(Vec::<String>::new());
+    let s = select(&[path], WINDOW, &OsmData::default(), &|l| {
+        lines.borrow_mut().push(l.to_string());
+    })
+    .unwrap();
+    let lines = lines.into_inner();
+    assert_eq!(lines.len(), s.stats.passes, "{lines:?}");
+    assert!(
+        lines[0].starts_with("Reading the OSM extracts, pass 1:"),
+        "{lines:?}"
+    );
+    assert!(lines.iter().all(|l| !l.is_empty()));
+}
+
+#[test]
+fn a_damaged_copy_is_looked_at_once_more() {
+    use naves_core::osmcopy::retry_damaged;
+    let damaged = || CopyError::Damaged {
+        path: PathBuf::from("osm/copy.toml"),
+        reason: "half written".to_string(),
+    };
+    let mut calls = 0;
+    let got = retry_damaged(std::time::Duration::ZERO, || {
+        calls += 1;
+        if calls == 1 {
+            Err(damaged())
+        } else {
+            Ok(calls)
+        }
+    });
+    assert_eq!(got.unwrap(), 2, "the second look is the answer");
+    let mut calls = 0;
+    let got: Result<(), _> = retry_damaged(std::time::Duration::ZERO, || {
+        calls += 1;
+        Err(damaged())
+    });
+    assert!(matches!(got, Err(CopyError::Damaged { .. })));
+    assert_eq!(calls, 2, "once more, not forever");
+    let mut calls = 0;
+    let got: Result<(), _> = retry_damaged(std::time::Duration::ZERO, || {
+        calls += 1;
+        Err(CopyError::Missing)
+    });
+    assert!(matches!(got, Err(CopyError::Missing)));
+    assert_eq!(calls, 1, "only damage is waited for");
+}
+
+#[test]
+fn a_manifest_with_too_many_imports_is_damaged() {
+    use naves_core::osmcopy::{MAX_IMPORTS, parse_manifest};
+    let one = "[[import]]\nrefresh = false\nsources = []\n[import.window]\nsouth = 0.0\nwest = 0.0\nnorth = 1.0\neast = 1.0\n[import.added]\nnodes = 0\nways = 0\nrelations = 0\n";
+    let text = |n: usize| format!("format = 1\npbf_sha256 = \"x\"\n{}", one.repeat(n));
+    let ok = parse_manifest(&text(MAX_IMPORTS), Path::new("copy.toml"));
+    assert_eq!(ok.unwrap().import.len(), MAX_IMPORTS);
+    let err = parse_manifest(&text(MAX_IMPORTS + 1), Path::new("copy.toml")).unwrap_err();
+    assert!(matches!(err, CopyError::Damaged { .. }), "{err}");
+    assert!(err.to_string().contains("256"), "{err}");
 }

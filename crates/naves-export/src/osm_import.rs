@@ -17,7 +17,7 @@ use naves_core::osm::{OsmError, ways_from};
 use naves_core::osmcopy::{
     Added, COPY_MANIFEST, COPY_PBF, CopyError, ImportRecord, MANIFEST_FORMAT, Manifest,
     SourceRecord, covers, import_window_of, load_copy, render_manifest, select, sha256_hex_of,
-    sha256_hex_of_file,
+    sha256_hex_of_file, uncovered_by,
 };
 use naves_core::osmdata::read_header;
 use naves_core::project::Project;
@@ -47,9 +47,34 @@ pub enum ImportOutcome {
     },
 }
 
+/// What an import did and what it noticed on the way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportReport {
+    /// What was done.
+    pub outcome: ImportOutcome,
+    /// Things the person should know although the import went through: extracts that do not cover the whole map,
+    /// extracts in `naves.toml` that were not read, a lock that was taken over.
+    pub warnings: Vec<String>,
+}
+
+/// The lock file of an import, relative to the project folder.
+pub const IMPORT_LOCK: &str = "osm/.import.lock";
+
+/// A lock older than this is taken to be left over by an import that died.
+const STALE_LOCK: std::time::Duration = std::time::Duration::from_secs(3600);
+
 /// Why an import failed.
 #[derive(Debug, thiserror::Error)]
 pub enum OsmImportError {
+    /// Another import of the project runs (the lock file exists).
+    #[error(
+        "another import of this project is running ({}); wait for it to end, or remove the file if no import runs",
+        path.display()
+    )]
+    Locked {
+        /// The lock file.
+        path: PathBuf,
+    },
     /// `[sources] osm` of the project is empty.
     #[error("the project lists no OSM extracts in [sources] osm; there is nothing to import")]
     NoSources,
@@ -96,6 +121,67 @@ pub enum OsmImportError {
     },
 }
 
+/// The exclusive right to write the copy: the file [`IMPORT_LOCK`], created with `create_new` and removed on drop.
+struct ImportLock {
+    path: PathBuf,
+}
+
+impl ImportLock {
+    /// Takes the lock. A lock older than an hour is taken over; `warnings` then says so.
+    fn take(project_dir: &Path, warnings: &mut Vec<String>) -> Result<Self, OsmImportError> {
+        use std::io::Write as _;
+        let path = project_dir.join(IMPORT_LOCK);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(io_error(parent))?;
+        }
+        let create = || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+        };
+        let mut file = match create() {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > STALE_LOCK);
+                if !stale {
+                    return Err(OsmImportError::Locked { path });
+                }
+                warnings.push(format!(
+                    "{} was older than an hour and was taken over; an import that died left it behind",
+                    path.display()
+                ));
+                std::fs::remove_file(&path).map_err(io_error(&path))?;
+                create().map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        OsmImportError::Locked { path: path.clone() }
+                    } else {
+                        OsmImportError::Io {
+                            path: path.clone(),
+                            source: e,
+                        }
+                    }
+                })?
+            }
+            Err(source) => return Err(OsmImportError::Io { path, source }),
+        };
+        // the content is for a person who looks at a stale lock; the lock is the file's existence
+        writeln!(file, "pid {}", std::process::id()).ok();
+        Ok(Self { path })
+    }
+}
+
+impl Drop for ImportLock {
+    fn drop(&mut self) {
+        // nothing to do about a failure here: the next import reports a lock that stays
+        std::fs::remove_file(&self.path).ok();
+    }
+}
+
 /// The window an import of `project` reads: the map's area plus 1 km (real) on every side.
 ///
 /// # Errors
@@ -106,9 +192,11 @@ pub fn import_window(project: &Project) -> Result<GeoWindow, OsmImportError> {
 }
 
 /// The ways that `edits/ways.toml` modifies or deletes and whose OSM original (tags the classification reads, and
-/// nodes) differs between `old` and `new` on the map, as `"w<id>"` in id order.
+/// nodes) differs between `old` and `new` on the map, as `"w<id>"` in id order, followed by the OSM nodes it moves
+/// whose original position (`base`) is not the position in `new`, as `"n<id>"` in id order.
 ///
-/// A way that is in only one of the two counts as changed. Without readable edits the list is empty.
+/// A way that is in only one of the two counts as changed; so does a moved node that `old` has and `new` lacks.
+/// Without readable edits the list is empty.
 fn changed_edits_of(
     project_dir: &Path,
     project: &Project,
@@ -136,8 +224,29 @@ fn changed_edits_of(
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    Ok(ids.into_iter().map(|id| format!("w{id}")).collect())
+    let mut moved: Vec<i64> = edits
+        .nodes
+        .iter()
+        .filter_map(|e| Some((e.id.raw()?, e.base?)))
+        .filter(|&(id, (lat, lon))| match new.nodes.get(&id) {
+            Some(n) => {
+                (n.lat - lat).abs() > POSITION_EPSILON || (n.lon - lon).abs() > POSITION_EPSILON
+            }
+            None => old.nodes.contains_key(&id),
+        })
+        .map(|(id, _)| id)
+        .collect();
+    moved.sort_unstable();
+    moved.dedup();
+    Ok(ids
+        .into_iter()
+        .map(|id| format!("w{id}"))
+        .chain(moved.into_iter().map(|id| format!("n{id}")))
+        .collect())
 }
+
+/// Positions closer than this, in degrees (about a millimetre), are the same; the PBF stores steps of 1e-7 degrees.
+const POSITION_EPSILON: f64 = 1e-8;
 
 fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> OsmImportError + '_ {
     move |source| OsmImportError::Io {
@@ -175,6 +284,8 @@ fn rfc3339(seconds: i64) -> Option<String> {
 struct Source {
     /// As written in `naves.toml`.
     listed: PathBuf,
+    /// The bounding box of the header, as a window; `None` for an extract whose header has none.
+    bbox: Option<GeoWindow>,
     full: PathBuf,
     record: SourceRecord,
     timestamp: Option<i64>,
@@ -184,6 +295,7 @@ fn read_sources(
     project_dir: &Path,
     project: &Project,
     window: GeoWindow,
+    progress: &dyn Fn(&str),
 ) -> Result<Vec<Source>, OsmImportError> {
     if project.sources.osm.is_empty() {
         return Err(OsmImportError::NoSources);
@@ -205,7 +317,12 @@ fn read_sources(
             let overlaps = if let Some((s, w, n, e)) = header.bbox {
                 s <= window.north && n >= window.south && w <= window.east && e >= window.west
             } else {
-                let alone = select(std::slice::from_ref(&full), window, &OsmData::default())?;
+                let alone = select(
+                    std::slice::from_ref(&full),
+                    window,
+                    &OsmData::default(),
+                    progress,
+                )?;
                 !alone.data.nodes.is_empty()
             };
             if !overlaps {
@@ -228,6 +345,12 @@ fn read_sources(
             };
             Ok(Source {
                 listed: listed.clone(),
+                bbox: header.bbox.map(|(south, west, north, east)| GeoWindow {
+                    south,
+                    north,
+                    west,
+                    east,
+                }),
                 record: SourceRecord {
                     path: listed.clone(),
                     replication_timestamp: replication,
@@ -302,6 +425,50 @@ fn record(window: GeoWindow, sources: &[Source], added: Added, refresh: bool) ->
     }
 }
 
+/// The warning for extracts whose headers together do not contain the import window; `None` when they do, or
+/// when an extract has no bounding box (then nothing can be said).
+fn coverage_warning(sources: &[Source], window: GeoWindow) -> Option<String> {
+    let boxes: Option<Vec<GeoWindow>> = sources.iter().map(|s| s.bbox).collect();
+    let missing = uncovered_by(&boxes?, window)?;
+    Some(format!(
+        "the extracts do not cover the whole map area (not covered: latitude {:.5} to {:.5}, longitude {:.5} to {:.5}); the copy has no data there",
+        missing.south, missing.north, missing.west, missing.east
+    ))
+}
+
+/// A warning when the extracts in `naves.toml` are not the ones the copy was made from (an import that finds the
+/// window covered reads nothing, so an added or removed extract does not take effect by itself).
+fn sources_warning(manifest: &Manifest, project: &Project) -> Option<String> {
+    let made_from: std::collections::BTreeSet<&Path> = manifest
+        .import
+        .iter()
+        .flat_map(|i| &i.sources)
+        .map(|s| s.path.as_path())
+        .collect();
+    let listed: std::collections::BTreeSet<&Path> =
+        project.sources.osm.iter().map(PathBuf::as_path).collect();
+    (made_from != listed).then(|| {
+        "the extracts listed in naves.toml differ from the ones the copy was made from; \
+         run `naves osm import --refresh` to read them"
+            .to_string()
+    })
+}
+
+/// Imports the project's OSM extracts into its own copy (`osm/copy.osm.pbf`, `osm/copy.toml`).
+///
+/// [`import_with`] without progress lines and warnings.
+///
+/// # Errors
+///
+/// As [`import_with`].
+pub fn import(
+    project_dir: &Path,
+    project: &Project,
+    refresh: bool,
+) -> Result<ImportOutcome, OsmImportError> {
+    Ok(import_with(project_dir, project, refresh, &|_| {})?.outcome)
+}
+
 /// Imports the project's OSM extracts into its own copy (`osm/copy.osm.pbf`, `osm/copy.toml`).
 ///
 /// Without a copy, the window is read from the extracts and the copy is made. With one, an import of an area the
@@ -309,14 +476,31 @@ fn record(window: GeoWindow, sources: &[Source], added: Added, refresh: bool) ->
 /// the copy is never replaced) and the import is appended to the manifest. An extract that differs from the one an
 /// earlier import read stops an extend. With `refresh` the whole window is read again and the copy replaced.
 ///
+/// Only one import of a project runs at a time (the lock file [`IMPORT_LOCK`]). `progress` gets a line at the
+/// start of every pass over the extracts.
+///
 /// # Errors
 ///
-/// [`OsmImportError`]: no extracts, a missing or changed extract, a damaged copy, or a file that cannot be read or
-/// written.
-pub fn import(
+/// [`OsmImportError`]: no extracts, a missing or changed extract, a damaged copy, another import running, or a
+/// file that cannot be read or written.
+pub fn import_with(
     project_dir: &Path,
     project: &Project,
     refresh: bool,
+    progress: &dyn Fn(&str),
+) -> Result<ImportReport, OsmImportError> {
+    let mut warnings = Vec::new();
+    let _lock = ImportLock::take(project_dir, &mut warnings)?;
+    let outcome = import_locked(project_dir, project, refresh, progress, &mut warnings)?;
+    Ok(ImportReport { outcome, warnings })
+}
+
+fn import_locked(
+    project_dir: &Path,
+    project: &Project,
+    refresh: bool,
+    progress: &dyn Fn(&str),
+    warnings: &mut Vec<String>,
 ) -> Result<ImportOutcome, OsmImportError> {
     let window = import_window(project)?;
     let (data, mut manifest, existed) = if refresh {
@@ -328,6 +512,7 @@ pub fn import(
         match load_copy(project_dir)? {
             Some((data, manifest)) => {
                 if covers(&manifest, window) {
+                    warnings.extend(sources_warning(&manifest, project));
                     return Ok(ImportOutcome::UpToDate);
                 }
                 (Some(data), Some(manifest), true)
@@ -335,7 +520,8 @@ pub fn import(
             None => (None, None, false),
         }
     };
-    let sources = read_sources(project_dir, project, window)?;
+    let sources = read_sources(project_dir, project, window, progress)?;
+    warnings.extend(coverage_warning(&sources, window));
     let paths: Vec<PathBuf> = sources.iter().map(|s| s.full.clone()).collect();
 
     if let (Some(data), Some(manifest)) = (data, manifest.as_mut()) {
@@ -351,7 +537,7 @@ pub fn import(
                 });
             }
         }
-        let selection = select(&paths, window, &data)?;
+        let selection = select(&paths, window, &data, progress)?;
         let mut merged = (*data).clone();
         let (nodes, ways, relations) = merged.merge_missing(selection.data);
         let added = Added {
@@ -364,7 +550,7 @@ pub fn import(
         return Ok(ImportOutcome::Extended(added));
     }
 
-    let selection = select(&paths, window, &OsmData::default())?;
+    let selection = select(&paths, window, &OsmData::default(), progress)?;
     let added = counts(&selection.data);
     let changed_edits = if existed {
         // Best effort: a copy that cannot be loaded (a refresh repairs those) has nothing to compare with, so the

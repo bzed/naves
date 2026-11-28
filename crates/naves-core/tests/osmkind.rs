@@ -582,6 +582,53 @@ fn area_place_uses_its_centroid() {
 }
 
 #[test]
+fn a_place_node_and_its_area_are_one_place() {
+    let mut data = OsmData::default();
+    let (dlat, dlon) = (0.0009, 0.0013);
+    for (id, la, lo) in [
+        (1, 47.585 - dlat, 12.965 - dlon),
+        (2, 47.585 - dlat, 12.965 + dlon),
+        (3, 47.585 + dlat, 12.965 + dlon),
+        (4, 47.585 + dlat, 12.965 - dlon),
+    ] {
+        data.nodes.insert(id, pnode(id, la, lo, &[]));
+    }
+    let place = [("place", "village"), ("name", "Ramsau")];
+    data.nodes.insert(7, pnode(7, 47.5852, 12.9652, &place));
+    data.ways.insert(
+        20,
+        Way {
+            id: 20,
+            nodes: vec![1, 2, 3, 4, 1],
+            tags: tags(&place),
+        },
+    );
+    // the same name but another kind of place, and the same kind with another name, stay
+    data.ways.insert(
+        21,
+        Way {
+            id: 21,
+            nodes: vec![1, 2, 3, 4, 1],
+            tags: tags(&[("place", "hamlet"), ("name", "Ramsau")]),
+        },
+    );
+    data.ways.insert(
+        22,
+        Way {
+            id: 22,
+            nodes: vec![1, 2, 3, 4, 1],
+            tags: tags(&[("place", "village"), ("name", "Other")]),
+        },
+    );
+    let ids: Vec<String> = names_of(&data).into_iter().map(|n| n.osm_id).collect();
+    assert_eq!(
+        ids,
+        ["n7", "w21", "w22"],
+        "the node is kept, its area dropped"
+    );
+}
+
+#[test]
 fn places_outside_the_map_are_dropped() {
     let mut data = OsmData::default();
     data.nodes.insert(

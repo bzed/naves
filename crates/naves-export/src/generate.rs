@@ -68,7 +68,7 @@ const UNCOVERED_WARN_SHARE: f64 = 0.01;
 /// Extra width of the ground painted under a road, so that grass does not grow through it.
 const ROAD_BED_MARGIN_M: f64 = 2.0;
 /// Margin around the map in which OSM ways are read, in metres.
-pub(crate) const WAY_MARGIN_M: f64 = 100.0;
+pub(crate) const WAY_MARGIN_M: f64 = naves_core::osmcopy::READ_MARGIN_M;
 
 /// What the road network came to.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]

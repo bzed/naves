@@ -14,7 +14,9 @@ use naves_core::osmcopy::{
     load_copy,
 };
 use naves_core::project::Project;
-use naves_export::osm_import::{ImportOutcome, OsmImportError, import, import_window};
+use naves_export::osm_import::{
+    IMPORT_LOCK, ImportOutcome, OsmImportError, import, import_window, import_with,
+};
 use naves_formats::osm::{Node, OsmData, Way};
 use naves_formats::osm_pbf::{PbfHeader, write_pbf};
 use tempfile::TempDir;
@@ -508,4 +510,168 @@ fn manifest_text_round_trips() {
     assert!(text.starts_with("format = 1\n"), "{text}");
     let parsed = naves_core::osmcopy::parse_manifest(&text, Path::new("copy.toml")).unwrap();
     assert_eq!(parsed, manifest_of(dir.path()));
+}
+
+#[test]
+fn an_import_reports_a_line_for_every_pass() {
+    let (dir, p) = setup();
+    let lines = std::cell::RefCell::new(Vec::<String>::new());
+    let report = import_with(dir.path(), &p, false, &|l| {
+        lines.borrow_mut().push(l.to_string());
+    })
+    .unwrap();
+    assert!(matches!(report.outcome, ImportOutcome::Created(_)));
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let lines = lines.into_inner();
+    assert!(lines.len() >= 3, "{lines:?}");
+    assert!(
+        lines[0].starts_with("Reading the OSM extracts, pass 1:"),
+        "{lines:?}"
+    );
+}
+
+fn bounded(south: f64, west: f64, north: f64, east: f64) -> PbfHeader {
+    PbfHeader {
+        replication_timestamp: Some(1_700_000_000),
+        bbox: Some((south, west, north, east)),
+    }
+}
+
+#[test]
+fn extracts_that_do_not_cover_the_area_are_a_warning_not_an_error() {
+    let dir = TempDir::new().unwrap();
+    // the header's box holds the centre but not the whole import window
+    write_extract(
+        dir.path(),
+        "osm/a.osm.pbf",
+        &extract(&[("highway", "residential")]),
+        &bounded(46.9995, 11.9995, 47.0005, 12.0005),
+    );
+    let p = project_at(dir.path(), 47.0, &["osm/a.osm.pbf"]);
+    let report = import_with(dir.path(), &p, false, &|_| {}).unwrap();
+    assert!(matches!(report.outcome, ImportOutcome::Created(_)));
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(
+        report.warnings[0].contains("do not cover the whole map area"),
+        "{:?}",
+        report.warnings
+    );
+    // an extract that holds the window says nothing
+    write_extract(
+        dir.path(),
+        "osm/a.osm.pbf",
+        &extract(&[("highway", "residential")]),
+        &bounded(46.0, 11.0, 48.0, 13.0),
+    );
+    let report = import_with(dir.path(), &p, true, &|_| {}).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn an_added_extract_that_is_not_read_is_pointed_out() {
+    let (dir, p) = setup();
+    import(dir.path(), &p, false).unwrap();
+    // the window is covered, so nothing is read; the list in naves.toml is another one now
+    write_extract(
+        dir.path(),
+        "osm/b.osm.pbf",
+        &extract(&[("highway", "track")]),
+        &stamped(),
+    );
+    let both = project_at(dir.path(), 47.0, &["osm/a.osm.pbf", "osm/b.osm.pbf"]);
+    let report = import_with(dir.path(), &both, false, &|_| {}).unwrap();
+    assert_eq!(report.outcome, ImportOutcome::UpToDate);
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(
+        report.warnings[0].contains("--refresh"),
+        "{:?}",
+        report.warnings
+    );
+    // with the list the copy was made from, nothing to say
+    let report = import_with(dir.path(), &p, false, &|_| {}).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_refresh_lists_moved_nodes_whose_original_position_changed() {
+    use naves_core::edits::ElementId;
+    use naves_core::edits::ways::{By, NodeEdit, WayEdits};
+
+    let dir = TempDir::new().unwrap();
+    write_extract(
+        dir.path(),
+        "osm/a.osm.pbf",
+        &extract(&[("highway", "residential")]),
+        &stamped(),
+    );
+    let p = project_at(dir.path(), 47.0, &["osm/a.osm.pbf"]);
+    import(dir.path(), &p, false).unwrap();
+    // the user moved nodes 1 and 2 (base: where OSM has them now)
+    let moved = |id: i64, lat: f64| NodeEdit {
+        id: ElementId::from_raw(id).unwrap(),
+        lat: lat + 0.0001,
+        lon: 12.0,
+        base: Some((lat, 12.0)),
+        by: By::User,
+    };
+    let mut edits = WayEdits::default();
+    edits.nodes.push(moved(1, 47.0));
+    edits.nodes.push(moved(2, 47.015));
+    edits.save(dir.path()).unwrap();
+    // OSM moved node 1 by about 11 m and left node 2
+    let mut changed = extract(&[("highway", "residential")]);
+    node(&mut changed, 1, 47.0001, 12.0);
+    write_extract(dir.path(), "osm/a.osm.pbf", &changed, &stamped());
+    let outcome = import(dir.path(), &p, true).unwrap();
+    let ImportOutcome::Refreshed { changed_edits, .. } = outcome else {
+        panic!("expected Refreshed, got {outcome:?}");
+    };
+    assert_eq!(changed_edits, vec!["n1".to_string()]);
+}
+
+#[test]
+fn only_one_import_runs_at_a_time() {
+    let (dir, p) = setup();
+    let lock = dir.path().join(IMPORT_LOCK);
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(&lock, "pid 1\n").unwrap();
+    let err = import(dir.path(), &p, false).unwrap_err();
+    assert!(
+        matches!(&err, OsmImportError::Locked { path } if path == &lock),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains(".import.lock"), "{err}");
+    assert!(lock.is_file(), "the lock of the other import stays");
+    assert!(!dir.path().join(COPY_PBF).exists(), "nothing was written");
+    // a lock that is not there any more lets the import run, and the import removes its own
+    std::fs::remove_file(&lock).unwrap();
+    import(dir.path(), &p, false).unwrap();
+    assert!(!lock.exists());
+}
+
+#[test]
+fn a_lock_older_than_an_hour_is_taken_over_with_a_warning() {
+    let (dir, p) = setup();
+    let lock = dir.path().join(IMPORT_LOCK);
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let file = std::fs::File::create(&lock).unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_hours(2))
+        .unwrap();
+    drop(file);
+    let report = import_with(dir.path(), &p, false, &|_| {}).unwrap();
+    assert!(matches!(report.outcome, ImportOutcome::Created(_)));
+    assert!(
+        report.warnings.iter().any(|w| w.contains("taken over")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(!lock.exists());
+}
+
+#[test]
+fn a_failed_import_gives_its_lock_back() {
+    let dir = TempDir::new().unwrap();
+    let p = project_at(dir.path(), 47.0, &["osm/none.osm.pbf"]);
+    assert!(import(dir.path(), &p, false).is_err());
+    assert!(!dir.path().join(IMPORT_LOCK).exists());
 }

@@ -125,12 +125,24 @@ by the import. If an extract in `sources.osm` changes later, the build keeps usi
 `osm_source_changed` (information); `naves osm import --refresh` brings the change in. To find such changes the build
 computes the SHA-256 of every listed extract (seconds per gigabyte); the GUI and the MCP tools do not.
 
+The import prints a line to standard error at the start of every pass over the extracts (a regional extract takes
+minutes), and the editor shows the same lines in its log. The memory it needs depends on the extracts: about 1.7 GiB at
+its peak for the example (Oberbayern and Austria, 1.07 GB of extracts), growing with the extracts' area data, roughly
+8 bytes for every node reference of the area ways in them; a country-sized extract needs correspondingly more. It
+warns, and goes on, when the headers of the extracts together do not contain the whole area (there is no data in the
+copy where no extract reaches), and when the area is covered but `sources.osm` lists other extracts than the copy was
+made from (`--refresh` reads them). Only one import of a project runs at a time (the file `osm/.import.lock`); a lock
+left behind by an import that died is taken over after an hour. A build, the GUI or an MCP tool that meets a copy that
+is just being replaced waits a moment and looks again before it calls the copy damaged.
+
 `build/report.json` has an `osm` key: `kinds` (for every kind of feature on the map its `count`, and `length_km` for
-lines or `area_km2` for areas; area relations are counted without an area) and `imports` (the replication timestamp or
+lines or `area_km2` for areas; area relations are counted without an area; the lengths and areas are those of the
+whole features that touch the map, they are not cut at its edge) and `imports` (the replication timestamp or
 modification time of the extracts of each import). The mod's `ATTRIBUTION.txt` names the date of the data, or the oldest
 and the newest date when the extracts differ.
 
-**Place names.** Every named `place` of the copy on the map (city, town, village, hamlet, isolated dwelling, farm, locality; a place that is an area is placed at its centre) becomes a location name in the world's config, so that it shows on the in-game map; names keep their spelling.
+**Place names.** Every named `place` of the copy on the map (city, town, village, hamlet, isolated dwelling, farm, locality; a place that is an area is placed at its centre; an
+area with the same `place` value and name as a place node within 2 km of it is that node's area and gives no second name) becomes a location name in the world's config, so that it shows on the in-game map; names keep their spelling.
 
 **Lots get one surface.** Every lot (car park, camp site and the like, see [Roads](#roads)) that is not excluded is
 painted as one area: after the decided ground, before the paths and the road beds.

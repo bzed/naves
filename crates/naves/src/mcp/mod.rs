@@ -179,7 +179,24 @@ fn success(text: String) -> CallToolResult {
 }
 
 fn failure(text: impl Into<String>) -> CallToolResult {
-    CallToolResult::error(vec![ContentBlock::text(text)])
+    CallToolResult::error(vec![ContentBlock::text(with_tool_hint(&text.into()))])
+}
+
+/// `message` with the fixes that name the command line (`naves osm import`) also naming the tool that does the
+/// same for an agent.
+pub(crate) fn with_tool_hint(message: &str) -> String {
+    if message.contains("osm_import tool") {
+        return message.to_string();
+    }
+    message
+        .replace(
+            "`naves osm import --refresh`",
+            "`naves osm import --refresh` (or the osm_import tool with refresh true)",
+        )
+        .replace(
+            "`naves osm import`",
+            "`naves osm import` (or the osm_import tool)",
+        )
 }
 
 /// The way `id` as it is now (second) and as it was before any edit (first): the extract's way for an OSM id,
@@ -753,14 +770,14 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Imports the OpenStreetMap extracts listed in sources.osm into the project's own copy (osm/copy.osm.pbf) for the area of the map and a margin of 1 km. Builds read only this copy. Without refresh only what the copy lacks is added (nothing when it covers the map); with refresh true the copy is replaced by a new read of the extracts, and changed_edits lists the road edits whose OpenStreetMap original changed. Returns {outcome: created|extended|up_to_date|refreshed, nodes, ways, relations, changed_edits}. Can take a minute for large extracts."
+        description = "Imports the OpenStreetMap extracts listed in sources.osm into the project's own copy (osm/copy.osm.pbf) for the area of the map and a margin of 1 km. Builds read only this copy. Without refresh only what the copy lacks is added (nothing when it covers the map); with refresh true the copy is replaced by a new read of the extracts, and changed_edits lists the road edits whose OpenStreetMap original changed. Returns {outcome: created|extended|up_to_date|refreshed, nodes, ways, relations, changed_edits (\"w<id>\" for ways, \"n<id>\" for moved nodes), warnings}. Can take a minute for large extracts."
     )]
     async fn osm_import(
         &self,
         Parameters(params): Parameters<osm::ImportParams>,
     ) -> Result<CallToolResult, McpError> {
         Ok(match self.host.osm_import(params.refresh).await {
-            Ok(outcome) => json_text(&osm::outcome_json(&outcome)),
+            Ok(report) => json_text(&osm::outcome_json(&report)),
             Err(e) => failure(e),
         })
     }

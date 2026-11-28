@@ -29,7 +29,7 @@ fn grown(w: GeoWindow) -> GeoWindow {
 fn data_of(paths: &[PathBuf], window: GeoWindow) -> Result<OsmData, OsmError> {
     match paths {
         [one] => Ok(read_copy(one)?.0),
-        _ => Ok(select(paths, grown(window), &OsmData::default())?.data),
+        _ => Ok(select(paths, grown(window), &OsmData::default(), &|_| {})?.data),
     }
 }
 

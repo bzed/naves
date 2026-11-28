@@ -107,16 +107,15 @@ trait Part: Default + Send {
 fn pass<P: Part>(
     paths: &[PathBuf],
     passes: &mut usize,
+    progress: &dyn Fn(&str),
     name: &str,
     map: impl Fn(Element<'_>) -> P + Sync + Send,
 ) -> Result<P, OsmError> {
     *passes += 1;
-    tracing::info!(
-        pass = *passes,
-        what = name,
-        files = paths.len(),
-        "reading the extracts"
-    );
+    progress(&format!(
+        "Reading the OSM extracts, pass {}: {name}",
+        *passes
+    ));
     let mut total = P::default();
     for path in paths {
         let one = guarded(|| {
@@ -483,11 +482,18 @@ fn unique<T>(
 /// closed area ways and of the member ways of area relations, and the positions of one chunk of their nodes at a time
 /// (see [`select_in_chunks`]).
 ///
+/// `progress` gets one line at the start of every pass over the files (see [`SelectStats::passes`]).
+///
 /// # Errors
 ///
 /// [`OsmError::File`], naming the first file that cannot be read or is damaged.
-pub fn select(paths: &[PathBuf], window: GeoWindow, skip: &OsmData) -> Result<Selection, OsmError> {
-    select_in_chunks(paths, window, skip, CHUNK_NODES)
+pub fn select(
+    paths: &[PathBuf],
+    window: GeoWindow,
+    skip: &OsmData,
+    progress: &dyn Fn(&str),
+) -> Result<Selection, OsmError> {
+    select_in_chunks(paths, window, skip, CHUNK_NODES, progress)
 }
 
 /// [`select`] with its own size for the chunks of area-node references whose positions are held at once (the
@@ -503,44 +509,51 @@ pub fn select_in_chunks(
     window: GeoWindow,
     skip: &OsmData,
     chunk_nodes: usize,
+    progress: &dyn Fn(&str),
 ) -> Result<Selection, OsmError> {
     let mut passes = 0;
 
     // 1: window nodes, closed area ways (ids and node lists only), area relations (ids and way members only)
-    let start: Start = pass(paths, &mut passes, "window nodes and areas", |element| {
-        let mut part = Start::default();
-        match &element {
-            Element::Way(w) => {
-                if !skip.ways.contains_key(&w.id()) && is_area_way(w) {
-                    part.area_ways.push_closed(w.id(), w.refs());
+    let start: Start = pass(
+        paths,
+        &mut passes,
+        progress,
+        "window nodes and areas",
+        |element| {
+            let mut part = Start::default();
+            match &element {
+                Element::Way(w) => {
+                    if !skip.ways.contains_key(&w.id()) && is_area_way(w) {
+                        part.area_ways.push_closed(w.id(), w.refs());
+                    }
                 }
-            }
-            Element::Relation(r) => {
-                if !skip.relations.contains_key(&r.id()) && is_area_relation(r) {
-                    match relation_members(r) {
-                        Ok(members) => part.area_relations.push_any(
-                            r.id(),
-                            members
-                                .iter()
-                                .filter(|m| m.kind == MemberType::Way)
-                                .map(|m| m.id),
-                        ),
-                        Err(e) => {
-                            part.failure.0.get_or_insert(e);
+                Element::Relation(r) => {
+                    if !skip.relations.contains_key(&r.id()) && is_area_relation(r) {
+                        match relation_members(r) {
+                            Ok(members) => part.area_relations.push_any(
+                                r.id(),
+                                members
+                                    .iter()
+                                    .filter(|m| m.kind == MemberType::Way)
+                                    .map(|m| m.id),
+                            ),
+                            Err(e) => {
+                                part.failure.0.get_or_insert(e);
+                            }
                         }
                     }
                 }
-            }
-            other => {
-                if let Some((id, lat, lon)) = node_of(other)
-                    && inside(window, lat, lon)
-                {
-                    part.window_nodes.insert(id);
+                other => {
+                    if let Some((id, lat, lon)) = node_of(other)
+                        && inside(window, lat, lon)
+                    {
+                        part.window_nodes.insert(id);
+                    }
                 }
             }
-        }
-        part
-    })?;
+            part
+        },
+    )?;
     start.failure.check()?;
     let window_nodes = start.window_nodes;
     let area_ways = start.area_ways.finish();
@@ -552,6 +565,7 @@ pub fn select_in_chunks(
         let found: Late = pass(
             paths,
             &mut passes,
+            progress,
             "versions of area relations",
             |element| {
                 let mut part = Late::default();
@@ -601,7 +615,7 @@ pub fn select_in_chunks(
     candidate_members.dedup();
 
     // 2: ways using window nodes; member ways of area relations (ids and node lists only)
-    let found: Ways = pass(paths, &mut passes, "ways", |element| {
+    let found: Ways = pass(paths, &mut passes, progress, "ways", |element| {
         let mut part = Ways::default();
         if let Element::Way(w) = &element {
             if w.refs().any(|n| window_nodes.contains(&n)) {
@@ -684,38 +698,44 @@ pub fn select_in_chunks(
 
     // 3: relations with a kept member; positions of the first chunk of candidate area nodes
     let first_ids = chunk_ids(0);
-    let found: Relations = pass(paths, &mut passes, "relations and area nodes", |element| {
-        let mut part = Relations::default();
-        match &element {
-            Element::Relation(r) => {
-                if !skip.relations.contains_key(&r.id()) {
-                    let members = members_of(r, &mut part.failure);
-                    let has_kept = members.iter().any(|m| match m.kind {
-                        MemberType::Node => window_nodes.contains(&m.id),
-                        MemberType::Way => {
-                            kept_ways.contains_key(&m.id) || known_ways.contains(&m.id)
-                        }
-                        MemberType::Relation => false,
-                    });
-                    if has_kept {
-                        part.kept.push(Relation {
-                            id: r.id(),
-                            members,
-                            tags: tag_map(r.tags()),
+    let found: Relations = pass(
+        paths,
+        &mut passes,
+        progress,
+        "relations and area nodes",
+        |element| {
+            let mut part = Relations::default();
+            match &element {
+                Element::Relation(r) => {
+                    if !skip.relations.contains_key(&r.id()) {
+                        let members = members_of(r, &mut part.failure);
+                        let has_kept = members.iter().any(|m| match m.kind {
+                            MemberType::Node => window_nodes.contains(&m.id),
+                            MemberType::Way => {
+                                kept_ways.contains_key(&m.id) || known_ways.contains(&m.id)
+                            }
+                            MemberType::Relation => false,
                         });
+                        if has_kept {
+                            part.kept.push(Relation {
+                                id: r.id(),
+                                members,
+                                tags: tag_map(r.tags()),
+                            });
+                        }
+                    }
+                }
+                other => {
+                    if let Some((id, lat, lon)) = node_of(other)
+                        && first_ids.binary_search(&id).is_ok()
+                    {
+                        part.positions.push((id, lat, lon));
                     }
                 }
             }
-            other => {
-                if let Some((id, lat, lon)) = node_of(other)
-                    && first_ids.binary_search(&id).is_ok()
-                {
-                    part.positions.push((id, lat, lon));
-                }
-            }
-        }
-        part
-    })?;
+            part
+        },
+    )?;
     found.failure.check()?;
     drop(first_ids);
     let mut relations = unique(found.kept, |r| r.id, relation_order);
@@ -730,7 +750,7 @@ pub fn select_in_chunks(
         }
         drop(chunk);
         let ids = chunk_ids(c);
-        let found: Positions = pass(paths, &mut passes, "area nodes", |element| {
+        let found: Positions = pass(paths, &mut passes, progress, "area nodes", |element| {
             let mut part = Positions::default();
             if let Some((id, lat, lon)) = node_of(&element)
                 && ids.binary_search(&id).is_ok()
@@ -793,28 +813,35 @@ pub fn select_in_chunks(
     }
     if !late.is_empty() || !need.is_empty() || !late_relations.is_empty() {
         let wanted: BTreeSet<i64> = late.union(&need).copied().collect();
-        let found: Late = pass(paths, &mut passes, "tags of kept areas", |element| {
-            let mut part = Late::default();
-            match &element {
-                Element::Way(w) if wanted.contains(&w.id()) => {
-                    let area = !skip.ways.contains_key(&w.id()) && is_area_way(w) && refs_closed(w);
-                    part.ways.push((area, way_of(w)));
+        let found: Late = pass(
+            paths,
+            &mut passes,
+            progress,
+            "tags of kept areas",
+            |element| {
+                let mut part = Late::default();
+                match &element {
+                    Element::Way(w) if wanted.contains(&w.id()) => {
+                        let area =
+                            !skip.ways.contains_key(&w.id()) && is_area_way(w) && refs_closed(w);
+                        part.ways.push((area, way_of(w)));
+                    }
+                    Element::Relation(r)
+                        if late_relations.contains(&r.id())
+                            && !skip.relations.contains_key(&r.id())
+                            && is_area_relation(r) =>
+                    {
+                        part.relations.push(Relation {
+                            id: r.id(),
+                            members: members_of(r, &mut part.failure),
+                            tags: tag_map(r.tags()),
+                        });
+                    }
+                    _ => {}
                 }
-                Element::Relation(r)
-                    if late_relations.contains(&r.id())
-                        && !skip.relations.contains_key(&r.id())
-                        && is_area_relation(r) =>
-                {
-                    part.relations.push(Relation {
-                        id: r.id(),
-                        members: members_of(r, &mut part.failure),
-                        tags: tag_map(r.tags()),
-                    });
-                }
-                _ => {}
-            }
-            part
-        })?;
+                part
+            },
+        )?;
         found.failure.check()?;
         for (id, relation) in unique(found.relations, |r| r.id, relation_order) {
             relations.entry(id).or_insert(relation);
@@ -834,7 +861,7 @@ pub fn select_in_chunks(
     for way in kept_ways.values() {
         wanted.extend(way.nodes.iter().copied());
     }
-    let found: Nodes = pass(paths, &mut passes, "nodes", |element| {
+    let found: Nodes = pass(paths, &mut passes, progress, "nodes", |element| {
         let mut part = Nodes::default();
         if let Some((id, lat, lon)) = node_of(&element)
             && wanted.contains(&id)
@@ -876,6 +903,12 @@ pub const COPY_MANIFEST: &str = "osm/copy.toml";
 pub const IMPORT_MARGIN_REAL_M: f64 = 1000.0;
 /// The manifest format this code writes and reads.
 pub const MANIFEST_FORMAT: u32 = 1;
+/// The margin around the map, in map metres, in which the readers (surfaces, ways, places) look for OSM data. A
+/// copy must hold data this far out, so [`project_copy`] checks coverage of the map grown by it.
+pub const READ_MARGIN_M: f64 = 100.0;
+/// Most imports a manifest may list: [`uncovered`] cuts the target along the edges of all of them, which costs the
+/// cube of this number, and a real project has a handful.
+pub const MAX_IMPORTS: usize = 256;
 
 /// What `osm/copy.toml` says: which imports the copy is made of.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -973,7 +1006,8 @@ pub enum CopyError {
 ///
 /// # Errors
 ///
-/// [`CopyError::Damaged`] (naming `path`) for text that is not a manifest of format 1.
+/// [`CopyError::Damaged`] (naming `path`) for text that is not a manifest of format 1 or that lists more than
+/// [`MAX_IMPORTS`] imports.
 pub fn parse_manifest(text: &str, path: &Path) -> Result<Manifest, CopyError> {
     let damaged = |reason: String| CopyError::Damaged {
         path: path.to_path_buf(),
@@ -984,6 +1018,12 @@ pub fn parse_manifest(text: &str, path: &Path) -> Result<Manifest, CopyError> {
         return Err(damaged(format!(
             "format {} is not understood (this version reads format {MANIFEST_FORMAT})",
             manifest.format
+        )));
+    }
+    if manifest.import.len() > MAX_IMPORTS {
+        return Err(damaged(format!(
+            "it lists {} imports; more than {MAX_IMPORTS} are not understood (run `naves osm import --refresh` to make a new copy)",
+            manifest.import.len()
         )));
     }
     Ok(manifest)
@@ -1085,6 +1125,42 @@ pub fn load_copy(project_dir: &Path) -> Result<Option<(Arc<OsmData>, Manifest)>,
     }
 }
 
+/// How long a reader waits before it looks again at a copy that reads as damaged: an import that is just writing
+/// the two files (data first, manifest last) is finished within this.
+pub const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Runs `load`; when it fails with [`CopyError::Damaged`], waits `wait` once and runs it again. Whatever the second
+/// run says is the answer.
+///
+/// # Errors
+///
+/// What the second run of `load` says, or the first error that is not [`CopyError::Damaged`].
+pub fn retry_damaged<T>(
+    wait: std::time::Duration,
+    mut load: impl FnMut() -> Result<T, CopyError>,
+) -> Result<T, CopyError> {
+    match load() {
+        Err(CopyError::Damaged { .. }) => {
+            std::thread::sleep(wait);
+            load()
+        }
+        other => other,
+    }
+}
+
+/// [`load_copy`] for readers: a copy that reads as damaged is read once more after [`SETTLE_WAIT`], because an
+/// import that runs at the same moment (the editor's, or the command line's) replaces the two files one after the
+/// other.
+///
+/// # Errors
+///
+/// As [`load_copy`].
+pub fn load_copy_settled(
+    project_dir: &Path,
+) -> Result<Option<(Arc<OsmData>, Manifest)>, CopyError> {
+    retry_damaged(SETTLE_WAIT, || load_copy(project_dir))
+}
+
 /// Whether the union of the manifest's import windows contains `window`.
 ///
 /// The windows are axis-aligned boxes; the test is exact: the target is cut along the edges of all boxes and
@@ -1099,6 +1175,12 @@ pub fn covers(manifest: &Manifest, window: GeoWindow) -> bool {
 #[must_use]
 pub fn uncovered(manifest: &Manifest, window: GeoWindow) -> Option<GeoWindow> {
     let boxes: Vec<GeoWindow> = manifest.import.iter().map(|i| i.window).collect();
+    uncovered_by(&boxes, window)
+}
+
+/// [`uncovered`] for plain boxes: the bounding box of the pieces of `window` that none of `boxes` contains.
+#[must_use]
+pub fn uncovered_by(boxes: &[GeoWindow], window: GeoWindow) -> Option<GeoWindow> {
     let cuts = |lo: f64, hi: f64, edges: Vec<f64>| -> Vec<f64> {
         let mut v: Vec<f64> = edges.into_iter().filter(|e| lo < *e && *e < hi).collect();
         v.push(lo);
@@ -1189,8 +1271,9 @@ pub fn project_copy(
     if project.sources.osm.is_empty() {
         return Ok(None);
     }
-    let (data, manifest) = load_copy(project_dir)?.ok_or(CopyError::Missing)?;
-    let area = MapGeo::new(project)?.window(0.0)?;
+    let (data, manifest) = load_copy_settled(project_dir)?.ok_or(CopyError::Missing)?;
+    // the readers look [`READ_MARGIN_M`] around the map: data has to be there, or an edge strip would stay empty
+    let area = MapGeo::new(project)?.window(READ_MARGIN_M)?;
     if let Some(missing) = uncovered(&manifest, area) {
         return Err(CopyError::NotCovering { missing });
     }

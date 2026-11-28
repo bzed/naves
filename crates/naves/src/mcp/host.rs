@@ -13,13 +13,13 @@ use naves_core::edits::{EditsError, WayEdits};
 use naves_core::heightmap::{Heightmap, build_heightmap};
 use naves_core::imagery::catalog::{catalog, find_source, user_catalog_path};
 use naves_core::imagery::{LoadedImagery, load_imagery};
-use naves_core::osmcopy::{COPY_MANIFEST, load_copy};
+use naves_core::osmcopy::{COPY_MANIFEST, load_copy_settled};
 use naves_core::project::{ImageryFile, Project};
 use naves_core::surface::{SurfaceGrid, project_surfaces};
 use naves_export::build::BuildOutput;
 use naves_export::generate::{Generated, Source, generate, read_source};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, fetch};
-use naves_export::osm_import::{ImportOutcome, import};
+use naves_export::osm_import::{ImportOutcome, ImportReport, import_with};
 use naves_export::tools::Tools;
 use naves_formats::osm::OsmData;
 
@@ -191,7 +191,7 @@ impl Host {
     /// # Errors
     ///
     /// The import fails (the message says why), or an import already runs in the editor.
-    pub async fn osm_import(&self, refresh: bool) -> Result<ImportOutcome, String> {
+    pub async fn osm_import(&self, refresh: bool) -> Result<ImportReport, String> {
         match self {
             Self::Standalone(host) => host.osm_import(refresh).await,
             Self::Editor(host) => host.osm_import(refresh).await,
@@ -255,6 +255,9 @@ pub(super) fn copy_stamp(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join(COPY_MANIFEST)).ok()
 }
 
+/// What a reader says when the project has no copy of the OSM data (the wording of `CopyError::Missing`).
+const NO_COPY: &str = "the project has no copy of the OpenStreetMap data yet; run `naves osm import` once (builds read only the project's own copy, not the extracts)";
+
 /// The project's copy, read again only when its manifest changed.
 #[derive(Default)]
 pub(super) struct CopyCache(tokio::sync::Mutex<Option<(String, Arc<OsmData>)>>);
@@ -269,20 +272,16 @@ impl CopyCache {
             blocking(move || copy_stamp(&dir)).await?
         };
         let Some(stamp) = stamp else {
-            return Err(
-                "the project has no copy of the OpenStreetMap data yet; run osm_import".to_string(),
-            );
+            return Err(NO_COPY.to_string());
         };
         if let Some((cached, data)) = cache.as_ref()
             && *cached == stamp
         {
             return Ok(Arc::clone(data));
         }
-        let loaded = blocking(move || load_copy(&dir).map_err(|e| e.to_string())).await??;
+        let loaded = blocking(move || load_copy_settled(&dir).map_err(|e| e.to_string())).await??;
         let Some((data, _)) = loaded else {
-            return Err(
-                "the project has no copy of the OpenStreetMap data yet; run osm_import".to_string(),
-            );
+            return Err(NO_COPY.to_string());
         };
         *cache = Some((stamp, Arc::clone(&data)));
         Ok(data)
@@ -571,21 +570,21 @@ impl StandaloneHost {
         .await?
     }
 
-    async fn osm_import(&self, refresh: bool) -> Result<ImportOutcome, String> {
+    async fn osm_import(&self, refresh: bool) -> Result<ImportReport, String> {
         let writing = Arc::clone(&self.writes).lock_owned().await;
         let dir = self.dir.clone();
-        let outcome = blocking(move || {
+        let report = blocking(move || {
             let _writing = writing;
             let project = Project::load(&dir).map_err(|e| e.to_string())?;
-            import(&dir, &project, refresh).map_err(|e| e.to_string())
+            import_with(&dir, &project, refresh, &|_| {}).map_err(|e| e.to_string())
         })
         .await??;
         // the source layer, the surfaces and the roads are keyed by the copy and made again by the next call; the
         // heightmap does not depend on it
-        if outcome != ImportOutcome::UpToDate {
+        if report.outcome != ImportOutcome::UpToDate {
             *self.source.lock().await = None;
         }
-        Ok(outcome)
+        Ok(report)
     }
 
     async fn osm_data(&self) -> Result<Arc<OsmData>, String> {

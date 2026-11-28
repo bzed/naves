@@ -23,6 +23,13 @@ All notable changes to this project are documented here. The format follows
 - MCP tools `osm_import`, `osm_kinds` and `osm_features` import the OpenStreetMap data into the project's copy, count
   its features per kind and list the features of a kind in a rectangle, 200 to a page. `validation_list` no longer
   names the two build-only rules.
+- `naves osm import` prints a progress line to standard error for every pass over the extracts, and the editor's
+  log shows them; it warns when the extracts do not cover the whole map area or when `sources.osm` lists other
+  extracts than the copy was made from; a refresh also lists moved nodes whose OpenStreetMap position changed. Only one
+  import of a project runs at a time (`osm/.import.lock`), and readers wait a moment for a copy that is being written.
+- A map whose OpenStreetMap copy is missing, does not cover the map or is damaged is still drawn in the editor, without
+  the ground that OpenStreetMap gives, under a banner with the **Import OSM data** button; an import reads only the
+  ground, the roads and the road data again, and nothing when it had nothing to do.
 - **Import OSM data** in the project settings (and in the build panel when a build says the copy is missing) imports
   in the background; **Refresh…** replaces the copy after a question.
 - The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.

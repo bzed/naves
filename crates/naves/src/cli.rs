@@ -19,7 +19,7 @@ use naves_export::dem_fetch::{
     DemFetchRequest, MAPTERHORN, RealTiles, describe_dem_fetch, fetch_dem,
 };
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, describe_fetch, fetch};
-use naves_export::osm_import::{ImportOutcome, import};
+use naves_export::osm_import::{ImportOutcome, import_with};
 use naves_export::tools::Tools;
 
 use crate::output;
@@ -293,12 +293,15 @@ fn run_mcp(dir: Option<&Path>, attach: Option<&str>) -> Result<()> {
 /// `naves osm import`: imports the OpenStreetMap extracts of the project into its own copy.
 fn osm_import(dir: &Path, refresh: bool) -> Result<()> {
     let project = Project::load(dir)?;
-    let outcome = import(dir, &project, refresh)?;
-    output::result(&describe_import(&outcome));
+    let report = import_with(dir, &project, refresh, &output::note)?;
+    output::result(&describe_import(&report.outcome));
+    for warning in &report.warnings {
+        output::note(&format!("Warning: {warning}"));
+    }
     Ok(())
 }
 
-/// The message of `naves osm import` for what an import did.
+/// The message of `naves osm import` for what an import did (the warnings are separate).
 pub(crate) fn describe_import(outcome: &ImportOutcome) -> String {
     match outcome {
         ImportOutcome::Created(added) => format!(
@@ -320,7 +323,7 @@ pub(crate) fn describe_import(outcome: &ImportOutcome) -> String {
             )];
             if !changed_edits.is_empty() {
                 lines.push(format!(
-                    "These edits still apply, but their OpenStreetMap original changed and they may no longer match it: {}.",
+                    "These edits still apply, but their OpenStreetMap original changed (a way's tags or nodes, or a moved node's position) and they may no longer match it: {}.",
                     changed_edits.join(", ")
                 ));
             }
