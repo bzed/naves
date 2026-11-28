@@ -55,7 +55,10 @@ fn gui_harness(app: &mut NavesApp) -> Harness<'_> {
     Harness::builder()
         .with_context_setup(|ctx| crate::gui::theme::apply_theme(ctx, ThemeChoice::Dark))
         .with_size((1180.0, 760.0))
-        .build_ui(|ui| app.show(ui))
+        .build_ui(|ui| {
+            app.tick();
+            app.show(ui);
+        })
 }
 
 /// The same, with the app inside the harness so that tests can look at it between steps.
@@ -63,7 +66,13 @@ fn state_harness(app: NavesApp) -> Harness<'static, NavesApp> {
     Harness::builder()
         .with_context_setup(|ctx| crate::gui::theme::apply_theme(ctx, ThemeChoice::Dark))
         .with_size((1180.0, 760.0))
-        .build_ui_state(|ui, app: &mut NavesApp| app.show(ui), app)
+        .build_ui_state(
+            |ui, app: &mut NavesApp| {
+                app.tick();
+                app.show(ui);
+            },
+            app,
+        )
 }
 
 fn app(root: &Path, dir: &Path) -> NavesApp {
@@ -375,7 +384,13 @@ fn the_map_draws_no_picture_in_a_tiny_window() {
     let mut harness = Harness::builder()
         .with_context_setup(|ctx| crate::gui::theme::apply_theme(ctx, ThemeChoice::Dark))
         .with_size((100.0, 80.0))
-        .build_ui_state(|ui, app: &mut NavesApp| app.show(ui), app);
+        .build_ui_state(
+            |ui, app: &mut NavesApp| {
+                app.tick();
+                app.show(ui);
+            },
+            app,
+        );
     harness.run_steps(4);
     let rect = harness.state().seen_rect;
     assert!(

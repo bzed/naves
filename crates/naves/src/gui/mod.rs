@@ -709,13 +709,21 @@ impl NavesApp {
         self.worker.is_some()
     }
 
-    /// Draws the whole window into `ui`.
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    /// What happens before every frame, drawn or not: finished background work is taken in and the agent's calls
+    /// are answered. eframe runs this (`App::logic`) also while the window is hidden, minimised or occluded, when
+    /// no frame is drawn; `show` is not run then.
+    pub(super) fn tick(&mut self) {
         self.poll_background();
         self.answer_agent();
-        if self.building() || self.job.is_some() || self.fetch.is_some() {
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
-        }
+    }
+
+    /// Whether something runs that the window must be repainted for to see it end.
+    fn busy(&self) -> bool {
+        self.building() || self.job.is_some() || self.fetch.is_some()
+    }
+
+    /// Draws the whole window into `ui`.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
         self.apply_look(ui.ctx());
         self.refresh_problems();
         self.keyboard(ui.ctx());
@@ -1705,6 +1713,13 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
 struct Shell(NavesApp);
 
 impl eframe::App for Shell {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.0.tick();
+        if self.0.busy() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.0.show(ui);
     }
