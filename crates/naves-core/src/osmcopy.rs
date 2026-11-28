@@ -98,10 +98,6 @@ fn way_of(w: &osmpbf::Way<'_>) -> Way {
     }
 }
 
-fn is_closed(way: &Way) -> bool {
-    way.nodes.len() >= 4 && way.nodes.first() == way.nodes.last()
-}
-
 /// The result of one pass over one file, merged in any order.
 trait Part: Default + Send {
     fn merge(&mut self, other: Self);
@@ -202,11 +198,11 @@ impl Flat {
         }
         let offset = self.nodes.len();
         self.nodes.append(&mut other.nodes);
+        // an entry whose offsets overflow `usize` cannot exist (the vector would not fit in memory); skipped, not panicked on
         self.entries.extend(
-            other
-                .entries
-                .into_iter()
-                .map(|(id, s, e)| (id, s.saturating_add(offset), e.saturating_add(offset))),
+            other.entries.into_iter().filter_map(|(id, s, e)| {
+                Some((id, s.checked_add(offset)?, e.checked_add(offset)?))
+            }),
         );
     }
 
@@ -223,6 +219,32 @@ impl Flat {
         self
     }
 
+    /// Like [`Self::finish`], but every distinct list of an id stays (sorted by id, then list).
+    fn finish_versions(mut self) -> Self {
+        let nodes = &self.nodes;
+        let slice = |s: usize, e: usize| nodes.get(s..e).unwrap_or_default();
+        self.entries.sort_unstable_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| slice(a.1, a.2).cmp(slice(b.1, b.2)))
+        });
+        self.entries
+            .dedup_by(|b, a| a.0 == b.0 && slice(a.1, a.2) == slice(b.1, b.2));
+        self.entries.shrink_to_fit();
+        self
+    }
+
+    /// The ids that have more than one entry.
+    fn repeated_ids(&self) -> Vec<i64> {
+        let mut ids: Vec<i64> = self
+            .entries
+            .windows(2)
+            .filter(|w| w.first().map(|e| e.0) == w.get(1).map(|e| e.0))
+            .filter_map(|w| w.first().map(|e| e.0))
+            .collect();
+        ids.dedup();
+        ids
+    }
+
     fn index(&self, id: i64) -> Option<usize> {
         self.entries.binary_search_by_key(&id, |e| e.0).ok()
     }
@@ -230,6 +252,17 @@ impl Flat {
     fn contains(&self, id: i64) -> bool {
         self.index(id).is_some()
     }
+}
+
+/// Whether the node references of a way make it closed (at least four, the first is the last).
+fn refs_closed(w: &osmpbf::Way<'_>) -> bool {
+    let (mut n, mut first, mut last) = (0_usize, None, None);
+    for r in w.refs() {
+        n = n.saturating_add(1);
+        first.get_or_insert(r);
+        last = Some(r);
+    }
+    n >= 4 && first == last
 }
 
 /// Whether a way is an area for rule 4 (before the closed test).
@@ -463,6 +496,7 @@ pub fn select(paths: &[PathBuf], window: GeoWindow, skip: &OsmData) -> Result<Se
 /// # Errors
 ///
 /// As [`select`].
+#[doc(hidden)]
 #[expect(clippy::too_many_lines, reason = "the passes read best in sequence")]
 pub fn select_in_chunks(
     paths: &[PathBuf],
@@ -510,7 +544,58 @@ pub fn select_in_chunks(
     start.failure.check()?;
     let window_nodes = start.window_nodes;
     let area_ways = start.area_ways.finish();
-    let area_relations = start.area_relations.finish();
+    let mut area_relations = start.area_relations.finish_versions();
+    // A relation that several files carry in different versions is decided on the version that is output: the least
+    // by `relation_order` among the area versions (rare, so a pass of its own for those ids only).
+    let repeated = area_relations.repeated_ids();
+    if !repeated.is_empty() {
+        let found: Late = pass(
+            paths,
+            &mut passes,
+            "versions of area relations",
+            |element| {
+                let mut part = Late::default();
+                if let Element::Relation(r) = &element
+                    && repeated.binary_search(&r.id()).is_ok()
+                    && !skip.relations.contains_key(&r.id())
+                    && is_area_relation(r)
+                {
+                    part.relations.push(Relation {
+                        id: r.id(),
+                        members: members_of(r, &mut part.failure),
+                        tags: tag_map(r.tags()),
+                    });
+                }
+                part
+            },
+        )?;
+        found.failure.check()?;
+        let mut resolved = Flat::default();
+        for &(id, s, e) in &area_relations.entries {
+            if repeated.binary_search(&id).is_err() {
+                resolved.push_any(
+                    id,
+                    area_relations
+                        .nodes
+                        .get(s..e)
+                        .unwrap_or_default()
+                        .iter()
+                        .copied(),
+                );
+            }
+        }
+        for (id, relation) in unique(found.relations, |r| r.id, relation_order) {
+            resolved.push_any(
+                id,
+                relation
+                    .members
+                    .iter()
+                    .filter(|m| m.kind == MemberType::Way)
+                    .map(|m| m.id),
+            );
+        }
+        area_relations = resolved.finish();
+    }
     let mut candidate_members: Vec<i64> = area_relations.nodes.clone();
     candidate_members.sort_unstable();
     candidate_members.dedup();
@@ -542,17 +627,20 @@ pub fn select_in_chunks(
     let mut area_boxes = vec![BBox::EMPTY; area_ways.entries.len()];
     let mut member_boxes = vec![BBox::EMPTY; member_ways.entries.len()];
     let area_skip = |id: i64| kept_ways.contains_key(&id);
-    let refs_of = |flat: &Flat, skip_id: &dyn Fn(i64) -> bool| -> Vec<i64> {
-        flat.entries
-            .iter()
-            .filter(|e| !skip_id(e.0))
-            .flat_map(|&(_, s, e)| flat.nodes.get(s..e).unwrap_or_default().iter().copied())
-            .collect()
-    };
     let step = (chunk_nodes / 256).clamp(1, 64);
     let bounds: Vec<i64> = {
-        let mut sample: Vec<i64> = refs_of(&area_ways, &area_skip)
-            .into_iter()
+        let mut sample: Vec<i64> = area_ways
+            .entries
+            .iter()
+            .filter(|e| !area_skip(e.0))
+            .flat_map(|&(_, s, e)| {
+                area_ways
+                    .nodes
+                    .get(s..e)
+                    .unwrap_or_default()
+                    .iter()
+                    .copied()
+            })
             .chain(member_ways.nodes.iter().copied())
             .step_by(step)
             .collect();
@@ -709,8 +797,7 @@ pub fn select_in_chunks(
             let mut part = Late::default();
             match &element {
                 Element::Way(w) if wanted.contains(&w.id()) => {
-                    let area =
-                        !skip.ways.contains_key(&w.id()) && is_area_way(w) && is_closed(&way_of(w));
+                    let area = !skip.ways.contains_key(&w.id()) && is_area_way(w) && refs_closed(w);
                     part.ways.push((area, way_of(w)));
                 }
                 Element::Relation(r)
@@ -733,24 +820,11 @@ pub fn select_in_chunks(
             relations.entry(id).or_insert(relation);
         }
         // the version of an area way is the least of those that are areas, else the least of all
-        let (mut area_version, mut any_version): (BTreeMap<i64, Way>, BTreeMap<i64, Way>) =
-            (BTreeMap::new(), BTreeMap::new());
         let mut all = found.ways;
         all.sort_by(|a, b| way_order(&a.1, &b.1));
         for (area, way) in all {
-            if area {
-                area_version.entry(way.id).or_insert_with(|| way.clone());
-            }
-            any_version.entry(way.id).or_insert(way);
-        }
-        for id in wanted {
-            let chosen = if area_ways.contains(id) {
-                area_version.remove(&id)
-            } else {
-                any_version.remove(&id)
-            };
-            if let Some(way) = chosen {
-                kept_ways.entry(id).or_insert(way);
+            if area || !area_ways.contains(way.id) {
+                kept_ways.entry(way.id).or_insert(way);
             }
         }
     }

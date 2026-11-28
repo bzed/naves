@@ -534,3 +534,42 @@ fn small_chunks_of_area_nodes_select_the_same() {
         assert!(small.stats.passes > whole.stats.passes, "chunk {chunk}");
     }
 }
+
+#[test]
+fn a_relation_in_two_versions_is_decided_on_the_version_that_is_output() {
+    let dir = TempDir::new().unwrap();
+    let mut a = OsmData::default();
+    // node 1 lies outside the window; way 10 encloses the window without a node in it, way 20 is far away
+    node(&mut a, 1, 46.0, 11.0);
+    for (id, lat, lon) in [
+        (11, 46.9, 11.9),
+        (12, 46.9, 12.3),
+        (13, 47.3, 12.3),
+        (14, 47.3, 11.9),
+    ] {
+        node(&mut a, id, lat, lon);
+    }
+    way(&mut a, 10, &[11, 12, 13, 14, 11], &[]);
+    for (id, lat, lon) in [(21, 48.9, 13.9), (22, 48.9, 14.3), (23, 49.3, 14.3)] {
+        node(&mut a, id, lat, lon);
+    }
+    way(&mut a, 20, &[21, 22, 23, 21], &[]);
+    let tags_r = [("type", "multipolygon"), ("natural", "water")];
+    let mut b = a.clone();
+    // version A (least: a node member sorts before a way member) misses the window, version B reaches it
+    relation(
+        &mut a,
+        400,
+        &[(MemberType::Node, 1, ""), (MemberType::Way, 20, "outer")],
+        &tags_r,
+    );
+    relation(&mut b, 400, &[(MemberType::Way, 10, "outer")], &tags_r);
+    let pa = write(&dir, "a.osm.pbf", &a);
+    let pb = write(&dir, "b.osm.pbf", &b);
+    let none = OsmData::default();
+    for files in [[pa.clone(), pb.clone()], [pb, pa]] {
+        let s = select(&files, WINDOW, &none).unwrap();
+        assert!(!s.data.relations.contains_key(&400));
+        assert!(!s.data.ways.contains_key(&10) && !s.data.ways.contains_key(&20));
+    }
+}
