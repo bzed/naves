@@ -77,6 +77,37 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Every kind, in the order of the table.
+    pub const ALL: [Kind; 21] = [
+        Self::Road,
+        Self::Path,
+        Self::Lot,
+        Self::Railway,
+        Self::RailPoint,
+        Self::Platform,
+        Self::Waterway,
+        Self::WaterPoint,
+        Self::WaterArea,
+        Self::Ground,
+        Self::Piste,
+        Self::Woodland,
+        Self::TreeLine,
+        Self::Tree,
+        Self::Building,
+        Self::Settlement,
+        Self::Place,
+        Self::Barrier,
+        Self::Power,
+        Self::Aerialway,
+        Self::PointObject,
+    ];
+
+    /// The kind with this [`Kind::id`], if there is one.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.id() == id)
+    }
+
     /// The `snake_case` id of the kind, as the report names it.
     #[must_use]
     pub fn id(self) -> &'static str {

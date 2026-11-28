@@ -156,6 +156,22 @@ pub fn summarize(
     manifest: &Manifest,
     frame: &MapGeo,
 ) -> Result<OsmSummary, ProjectionError> {
+    Ok(OsmSummary {
+        kinds: count_kinds(data, frame)?,
+        imports: manifest.import.clone(),
+    })
+}
+
+/// The kinds of feature that touch the map of `frame` with what the map has of each (only kinds that have any).
+/// This is the counting of the build report's `osm.kinds` and of the MCP tool `osm_kinds`.
+///
+/// # Errors
+///
+/// [`ProjectionError`] when the map's corners cannot be projected.
+pub fn count_kinds(
+    data: &OsmData,
+    frame: &MapGeo,
+) -> Result<BTreeMap<&'static str, KindStat>, ProjectionError> {
     let window = frame.window(0.0)?;
     let mut kinds: BTreeMap<&'static str, KindStat> = BTreeMap::new();
     for (kind, elements) in index(data) {
@@ -191,10 +207,7 @@ pub fn summarize(
             kinds.insert(kind.id(), stat);
         }
     }
-    Ok(OsmSummary {
-        kinds,
-        imports: manifest.import.clone(),
-    })
+    Ok(kinds)
 }
 
 impl OsmSummary {

@@ -615,3 +615,14 @@ fn place_without_name_is_skipped() {
     );
     assert_eq!(names_of(&data).len(), 0);
 }
+
+#[test]
+fn every_kind_is_found_again_by_its_id() {
+    for kind in Kind::ALL {
+        assert_eq!(Kind::from_id(kind.id()), Some(kind));
+    }
+    let mut sorted = Kind::ALL;
+    sorted.sort();
+    assert_eq!(sorted, Kind::ALL, "ALL is in the order of the table");
+    assert_eq!(Kind::from_id("no_such_kind"), None);
+}
