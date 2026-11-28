@@ -18,6 +18,7 @@ pub mod tools;
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use naves_core::edits::{EditsError, TerrainEdits, USER_ID_BASE, WayEdits, fingerprint_text};
 use naves_core::osm::OsmWay;
@@ -114,7 +115,7 @@ fn file_fingerprint(dir: &Path, name: &str) -> Option<String> {
 #[derive(Debug)]
 pub struct EditSession {
     /// The extract, the edits and the ways with the edits applied.
-    pub source: Source,
+    pub source: Arc<Source>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// Edits were made since the roads were built.
@@ -141,7 +142,7 @@ impl EditSession {
     #[must_use]
     pub fn new(source: Source) -> Self {
         let mut session = Self {
-            source,
+            source: Arc::new(source),
             undo: Vec::new(),
             redo: Vec::new(),
             dirty: false,
@@ -249,18 +250,19 @@ impl EditSession {
     ///
     /// The text of what went wrong, starting with "The edit cannot be made: " or "Could not save the edit: ", or
     /// "edits/... was changed outside Náves; it is read again" when a file is not what the session last saw.
-    pub fn apply(
+    pub fn apply<T>(
         &mut self,
         dir: &Path,
-        op: impl FnOnce(&mut Snapshot, &Source) -> Result<(), EditsError>,
-    ) -> Result<(), String> {
+        op: impl FnOnce(&mut Snapshot, &Source) -> Result<T, EditsError>,
+    ) -> Result<T, String> {
         let mut next = self.snapshot();
-        op(&mut next, &self.source).map_err(|e| format!("The edit cannot be made: {e}"))?;
+        let value =
+            op(&mut next, &self.source).map_err(|e| format!("The edit cannot be made: {e}"))?;
         next.ways.prune_nodes(); // once per gesture: its steps may list a node only in a later step
         let before = self.store(dir, next)?;
         push_capped(&mut self.undo, before);
         self.redo.clear();
-        Ok(())
+        Ok(value)
     }
 
     /// [`EditSession::apply`] for an edit of the ways alone (the tests of the session use it).
@@ -304,9 +306,10 @@ impl EditSession {
                 seen.terrain = file_fingerprint(dir, TERRAIN_FILE);
             }
         }
+        let source = Arc::make_mut(&mut self.source);
         let before = Snapshot {
-            ways: std::mem::replace(&mut self.source.edits, next.ways),
-            terrain: std::mem::replace(&mut self.source.terrain, next.terrain),
+            ways: std::mem::replace(&mut source.edits, next.ways),
+            terrain: std::mem::replace(&mut source.terrain, next.terrain),
         };
         self.changed();
         Ok(before)
@@ -331,15 +334,22 @@ impl EditSession {
         Ok(())
     }
 
+    /// The source layer, shared (cheap to clone, for the editor's MCP host).
+    #[must_use]
+    pub fn source_arc(&self) -> Arc<Source> {
+        Arc::clone(&self.source)
+    }
+
     /// Takes back the last edit. `false` when there is none.
     ///
     /// # Errors
     ///
     /// "Could not save the edit: ..." when a file cannot be written; nothing changes then.
     pub fn undo(&mut self, dir: &Path) -> Result<bool, String> {
-        let Some(previous) = self.undo.last().cloned() else {
+        let Some(last) = self.undo.last() else {
             return Ok(false);
         };
+        let previous = self.keeping_ids(last);
         let current = self.store(dir, previous)?;
         self.undo.pop();
         self.redo.push(current);
@@ -352,17 +362,27 @@ impl EditSession {
     ///
     /// "Could not save the edit: ..." when a file cannot be written; nothing changes then.
     pub fn redo(&mut self, dir: &Path) -> Result<bool, String> {
-        let Some(next) = self.redo.last().cloned() else {
+        let Some(last) = self.redo.last() else {
             return Ok(false);
         };
+        let next = self.keeping_ids(last);
         let current = self.store(dir, next)?;
         self.redo.pop();
         push_capped(&mut self.undo, current);
         Ok(true)
     }
 
+    /// The edits to go back (or forward) to, with the id counter of the present: an id that was handed out (to an
+    /// agent, say) is never given again after an undo.
+    fn keeping_ids(&self, snapshot: &Snapshot) -> Snapshot {
+        let mut snapshot = snapshot.clone();
+        snapshot.ways.next_id = snapshot.ways.next_id.max(self.source.edits.next_id);
+        snapshot.terrain.next_id = snapshot.terrain.next_id.max(self.source.terrain.next_id);
+        snapshot
+    }
+
     fn changed(&mut self) {
-        self.source.reapply();
+        Arc::make_mut(&mut self.source).reapply();
         self.project();
         self.dirty = true;
     }

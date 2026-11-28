@@ -7,6 +7,8 @@
 //! Look: the manual's palette. A pale green ground, ink text, village-green accents, and the map as the
 //! one loud thing on the screen.
 
+mod agent;
+mod agent_server;
 mod command_palette;
 mod dock;
 mod edit;
@@ -159,6 +161,12 @@ pub struct NavesApp {
     stage: naves_core::edits::Stage,
     /// What the status line says instead of the tool's text, until the next click or pick.
     notice: Option<&'static str>,
+    /// What the agent asked of the editor; none when no agent connects.
+    agent_calls: Option<crate::mcp::editor::EditorCalls>,
+    /// The editor's MCP server, while agents may use the editor.
+    agent: Option<agent_server::AgentServer>,
+    /// Why the server could not be started (no endpoint name or token in it).
+    agent_error: Option<String>,
     /// What Move, Join and Bridge hold between two events.
     pending: edit::tools::Pending,
     /// Where the pointer is over the map, in map metres.
@@ -189,6 +197,10 @@ pub struct NavesApp {
     #[cfg(test)]
     items_built: usize,
     worker: Option<BuildWorker>,
+    /// The progress lines of the build that runs (or ran last).
+    build_progress: Vec<String>,
+    /// The agent's builds that wait for the end of the running build.
+    build_replies: Vec<crate::mcp::editor::BuildReply>,
     log: Vec<Line>,
     locate_tools: ToolLocator,
     /// A fetch of imagery, running in the background.
@@ -262,6 +274,9 @@ impl NavesApp {
             last_shape: None,
             stage: naves_core::edits::Stage::default(),
             notice: None,
+            agent_calls: None,
+            agent: None,
+            agent_error: None,
             pending: edit::tools::Pending::default(),
             hover: None,
             source_job: None,
@@ -284,6 +299,8 @@ impl NavesApp {
             #[cfg(test)]
             items_built: 0,
             worker: None,
+            build_progress: Vec::new(),
+            build_replies: Vec::new(),
             log: Vec::new(),
             locate_tools,
             fetch: None,
@@ -317,6 +334,49 @@ impl NavesApp {
         self.apply_prefs();
         self.panel = stack::LayerPanel::from_prefs(&self.prefs.map);
         self
+    }
+
+    /// Starts or stops the editor's MCP server, keeps the choice in the settings and saves it. Switching off and
+    /// on makes a new connection (a new token) and disconnects every client.
+    pub fn set_agent_access(&mut self, ctx: &egui::Context, on: bool) {
+        // a damaged settings file keeps agents out: nothing is read from it and nothing is written to it
+        let on = on && self.prefs_error.is_none();
+        self.prefs.agent.editor_access = on;
+        if let Some(calls) = &self.agent_calls {
+            // before the server goes: its clients hear why
+            calls.switched_off();
+        }
+        self.agent = None;
+        self.agent_calls = None;
+        if on {
+            self.start_agent(ctx);
+        } else {
+            self.agent_error = None;
+        }
+        self.save_prefs();
+    }
+
+    /// Whether the editor opens the connection for agents when it starts: the setting is on and the settings file
+    /// could be read (a damaged file means the defaults, and these must not switch access on).
+    fn agent_wanted(&self) -> bool {
+        self.prefs.agent.editor_access && self.prefs_error.is_none()
+    }
+
+    /// Opens the connection for agents; a failure is shown in the Agent tab and logged without secrets.
+    fn start_agent(&mut self, ctx: &egui::Context) {
+        self.agent_error = None;
+        match agent_server::AgentServer::start(ctx) {
+            Ok((server, calls)) => {
+                self.agent = Some(server);
+                self.agent_calls = Some(calls);
+            }
+            Err(reason) => {
+                self.log.push(Line::Warning(format!(
+                    "Could not open the connection for agents: {reason}"
+                )));
+                self.agent_error = Some(reason);
+            }
+        }
     }
 
     /// Takes the shortcuts of the settings.
@@ -379,7 +439,7 @@ impl NavesApp {
             // the source is being read: the roads start with it (see `poll_source`), so the extract is read once
             edit::EditState::Loading => {}
             edit::EditState::Ready(session) => {
-                let source = Some(session.source.clone());
+                let source = Some((*session.source).clone());
                 self.start_roads(source);
             }
             _ => self.start_roads(None),
@@ -694,11 +754,15 @@ impl NavesApp {
             self.preview_ready = None;
             return;
         };
-        if self.preview_ready.is_some()
-            && let Some(map) = Arc::get_mut(data)
-            && let Some(heightmap) = self.preview_ready.take()
-        {
-            map.heightmap = heightmap;
+        if let Some(heightmap) = self.preview_ready.take() {
+            // a new MapData with the new heights and the same everything else: the agent's host and the preview
+            // job may hold the old one, nobody has to wait for them
+            *data = Arc::new(worker::MapData {
+                dem: Arc::clone(&data.dem),
+                heightmap: Arc::new(heightmap),
+                surfaces: Arc::clone(&data.surfaces),
+                imagery: data.imagery.clone(),
+            });
             self.generation += 1;
         }
         let Some(session) = self.edit.session() else {
@@ -756,25 +820,32 @@ impl NavesApp {
                 };
             }
         }
+        let mut answers: Vec<Result<BuildOutput, String>> = Vec::new();
         if let Some(worker) = self.worker.as_mut() {
             for msg in worker.poll() {
                 match msg {
-                    BuildMsg::Progress(line) => self.log.push(Line::Info(line)),
+                    BuildMsg::Progress(line) => {
+                        self.build_progress.push(line.clone());
+                        self.log.push(Line::Info(line));
+                    }
                     BuildMsg::Failed(error) => {
+                        answers.push(Err(error.clone()));
                         self.build_problems
                             .push(problems::Problem::note(error.clone()));
                         self.log.push(Line::Error(error));
                     }
-                    BuildMsg::Done(BuildOutput {
-                        mod_dir,
-                        mission_dir,
-                        warnings,
-                        bridges,
-                        smoothing,
-                        planning,
-                        lots,
-                        edits,
-                    }) => {
+                    BuildMsg::Done(output) => {
+                        answers.push(Ok(output.clone()));
+                        let BuildOutput {
+                            mod_dir,
+                            mission_dir,
+                            warnings,
+                            bridges,
+                            smoothing,
+                            planning,
+                            lots,
+                            edits,
+                        } = output;
                         self.build_problems
                             .extend(warnings.iter().cloned().map(problems::Problem::note));
                         self.log.extend(warnings.into_iter().map(Line::Warning));
@@ -793,7 +864,14 @@ impl NavesApp {
             }
             if worker.is_finished() {
                 self.worker = None;
+                if answers.is_empty() {
+                    // the worker ended without a result (it panicked)
+                    answers.push(Err("The build ended without a result".to_string()));
+                }
             }
+        }
+        for result in answers {
+            self.answer_builds(&result);
         }
     }
 
@@ -801,13 +879,22 @@ impl NavesApp {
         self.worker.is_some()
     }
 
+    /// What happens before every frame, drawn or not: finished background work is taken in and the agent's calls
+    /// are answered. eframe runs this (`App::logic`) also while the window is hidden, minimised or occluded, when
+    /// no frame is drawn; `show` is not run then.
+    pub(super) fn tick(&mut self) {
+        self.poll_background();
+        self.answer_agent();
+    }
+
+    /// Whether something runs that the window must be repainted for to see it end.
+    fn busy(&self) -> bool {
+        self.building() || self.job.is_some() || self.fetch.is_some()
+    }
+
     /// Draws the whole window into `ui`.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.items_cache = None;
-        self.poll_background();
-        if self.building() || self.job.is_some() || self.fetch.is_some() {
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
-        }
         self.apply_look(ui.ctx());
         self.refresh_problems();
         self.keyboard(ui.ctx());
@@ -1084,6 +1171,7 @@ impl NavesApp {
         }
         self.log.clear();
         self.build_problems.clear();
+        self.build_progress.clear();
         self.log.push(Line::Info("Starting the build".to_string()));
         self.worker = Some(BuildWorker::start(self.form.dir(), (self.locate_tools)()));
     }
@@ -1902,6 +1990,10 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             theme::apply_theme(&cc.egui_ctx, theme_choice);
+            let mut app = app;
+            if app.agent_wanted() {
+                app.start_agent(&cc.egui_ctx);
+            }
             Ok(Box::new(Shell(app)))
         }),
     )
@@ -1911,6 +2003,13 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
 struct Shell(NavesApp);
 
 impl eframe::App for Shell {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.0.tick();
+        if self.0.busy() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.0.show(ui);
     }

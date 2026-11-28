@@ -312,7 +312,7 @@ the last build until **Ctrl+R**.
 
 ## Settings
 
-The **Settings** button at the right end of the dock (or **F2**) opens the [settings](settings.md): keyboard shortcuts, the map and the paths of the external tools. They apply to every project.
+The **Settings** button at the right end of the dock (or **F2**) opens the [settings](settings.md): keyboard shortcuts, the map, the paths of the external tools and the connection for agents. They apply to every project. With **Agent** switched on, an MCP client can read the project, move the view and edit roads in this window; see [MCP server](mcp.md#in-the-editor).
 
 ## The dock (bottom)
 

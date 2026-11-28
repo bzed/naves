@@ -1,0 +1,336 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The editor's side of the MCP host: answers what the agent asked, at the start of a frame.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use naves_core::project::Project;
+use naves_export::generate::Source;
+
+use naves_export::build::BuildOutput;
+
+use super::edit::hit::Target;
+use super::stack;
+use super::viewport::{ViewFocus, WorldPoint};
+use super::worker::{HeightmapState, RoadsState};
+use super::{NavesApp, edit};
+use crate::mcp::editor::{
+    BuildReply, EditorRequest, Ready, ViewRect, ViewSelection, ViewState, ViewTarget, round_cm,
+};
+use crate::mcp::host::{MapData, MapNeeds};
+use naves_core::edits::ElementId;
+
+/// How many map sizes outside the map the view may be sent, and how large a rectangle may be: far enough for
+/// anything real, near enough that no coordinate overflows when it is rounded.
+const VIEW_REACH: f64 = 10.0;
+
+/// How many requests one frame answers; the rest wait for the next frame.
+const PER_FRAME: usize = 32;
+
+impl NavesApp {
+    /// Answers the waiting requests of the agent (at most [`PER_FRAME`]).
+    pub(super) fn answer_agent(&mut self) {
+        let Some(calls) = self.agent_calls.take() else {
+            return;
+        };
+        let fetching = calls.fetch_flag();
+        let mut answered = 0;
+        while answered < PER_FRAME
+            && let Some(request) = calls.try_next()
+        {
+            self.answer(request, &fetching);
+            answered += 1;
+        }
+        if answered == PER_FRAME {
+            // there may be more: they wait for the next frame
+            calls.request_repaint();
+        }
+        self.agent_calls = Some(calls);
+    }
+
+    fn answer(&mut self, request: EditorRequest, fetching: &AtomicBool) {
+        // a reply whose receiver is gone (the call ran out of time) needs no answer
+        match request {
+            EditorRequest::ViewGet(reply) => {
+                reply.send(self.view_state()).ok();
+            }
+            EditorRequest::ViewGo { target, reply } => {
+                let answer = self.view_go(target).map(|()| self.view_state());
+                reply.send(answer).ok();
+            }
+            EditorRequest::Project(reply) => {
+                reply.send(self.form.project.clone()).ok();
+            }
+            EditorRequest::SetProject { path, value, reply } => {
+                reply.send(self.set_project(&path, value)).ok();
+            }
+            EditorRequest::Source(reply) => {
+                reply.send(self.source_for_agent()).ok();
+            }
+            EditorRequest::Map { needs, reply } => {
+                reply.send(self.map_for_agent(needs)).ok();
+            }
+            EditorRequest::Build(reply) => self.build_for_agent(reply),
+            EditorRequest::FetchStarting(reply) => {
+                let answer = if self.fetch.is_some() || fetching.load(Ordering::Acquire) {
+                    Err("A fetch is already running in the editor".to_string())
+                } else {
+                    // both are on this thread: no fetch can start between the check and the flag
+                    fetching.store(true, Ordering::Release);
+                    Ok(self.form.dir().to_path_buf())
+                };
+                if reply.send(answer).is_err() {
+                    // the call gave up before it heard: no fetch will run
+                    fetching.store(false, Ordering::Release);
+                }
+            }
+            EditorRequest::ImageryAdded(reply) => {
+                self.adopt_saved_imagery();
+                reply.send(()).ok();
+            }
+            EditorRequest::Edit { op, claim, reply } => {
+                if !claim.start() {
+                    // the agent was told the edit timed out: it is never made
+                    reply.send(Err("The edit was given up.".to_string())).ok();
+                    return;
+                }
+                let result = self.edit_way(op).and_then(|()| {
+                    self.edit
+                        .session()
+                        .map(edit::EditSession::source_arc)
+                        .ok_or_else(|| "The edit cannot be made: the map is not ready".to_string())
+                });
+                reply.send(result).ok();
+            }
+        }
+    }
+
+    /// The aspect (width over height) of the active view; 1 before it was drawn.
+    fn view_aspect(&self) -> f64 {
+        let (w, h) = (
+            f64::from(self.map_rect.width()),
+            f64::from(self.map_rect.height()),
+        );
+        if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+            w / h
+        } else {
+            1.0
+        }
+    }
+
+    /// What the editor shows, for the agent.
+    pub(super) fn view_state(&self) -> ViewState {
+        let size = self.form.project.map_size_m();
+        let aspect = self.view_aspect();
+        let rect = match self.views.active().focus() {
+            Some(focus) => {
+                let (w, h) = if aspect >= 1.0 {
+                    (focus.span_m * aspect, focus.span_m)
+                } else {
+                    (focus.span_m, focus.span_m / aspect)
+                };
+                ViewRect {
+                    x0: round_cm(focus.center.x - w / 2.0),
+                    y0: round_cm(focus.center.y - h / 2.0),
+                    x1: round_cm(focus.center.x + w / 2.0),
+                    y1: round_cm(focus.center.y + h / 2.0),
+                }
+            }
+            None => ViewRect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: round_cm(size),
+                y1: round_cm(size),
+            },
+        };
+        let id =
+            |raw: i64| ElementId::from_raw(raw).map_or_else(|| raw.to_string(), |i| i.to_string());
+        let selection = self.selection.as_ref().map(|s| {
+            let (way, node) = match s.target {
+                Some(Target::Way(way)) => (Some(id(way)), None),
+                Some(Target::Node { node, way }) => (Some(id(way)), Some(id(node))),
+                Some(Target::Shape(_)) | None => (None, None),
+            };
+            ViewSelection {
+                level: s.level.id().to_string(),
+                title: s.title.clone(),
+                at: [round_cm(s.at.x), round_cm(s.at.y)],
+                way,
+                node,
+            }
+        });
+        ViewState {
+            rect,
+            level: self.panel.active.id().to_string(),
+            base_map: stack::overlay_id(self.panel.base).to_string(),
+            layers: self.panel.on.iter().map(|l| l.id().to_string()).collect(),
+            tool: self.tool.0.to_string(),
+            selection,
+            pointer: self.hover.map(|p| [round_cm(p.x), round_cm(p.y)]),
+        }
+    }
+
+    /// Moves the active view. A rectangle is fitted into the view's shape; a point keeps the span.
+    ///
+    /// # Errors
+    ///
+    /// The target is more than ten map sizes away from the map: nothing moves.
+    pub(super) fn view_go(&mut self, target: ViewTarget) -> Result<(), String> {
+        let reach = VIEW_REACH * self.form.project.map_size_m();
+        // the centre and the extent (the ends of a rectangle may be far apart, but not so far that the numbers
+        // overflow when they are rounded)
+        let (centre, extent) = match target {
+            ViewTarget::Rect { x0, y0, x1, y1 } => (
+                [x0 + (x1 - x0) / 2.0, y0 + (y1 - y0) / 2.0],
+                [x1 - x0, y1 - y0],
+            ),
+            ViewTarget::Point { x, y } => ([x, y], [0.0, 0.0]),
+        };
+        if centre.into_iter().chain(extent).any(|v| v.abs() > reach) {
+            return Err("the rectangle is far outside the map".to_string());
+        }
+        let aspect = self.view_aspect();
+        let focus = match target {
+            ViewTarget::Rect { x0, y0, x1, y1 } => {
+                let (w, h) = (x1 - x0, y1 - y0);
+                let span_m = if aspect >= 1.0 {
+                    h.max(w / aspect)
+                } else {
+                    w.max(h * aspect)
+                };
+                ViewFocus {
+                    center: WorldPoint {
+                        x: x0 + w / 2.0,
+                        y: y0 + h / 2.0,
+                    },
+                    span_m,
+                }
+            }
+            ViewTarget::Point { x, y } => ViewFocus {
+                center: WorldPoint { x, y },
+                span_m: self
+                    .views
+                    .active()
+                    .focus()
+                    .map_or_else(|| self.form.project.map_size_m(), |f| f.span_m),
+            },
+        };
+        if focus.span_m.is_finite() && focus.center.x.is_finite() && focus.center.y.is_finite() {
+            self.views.active_mut().set_focus(focus);
+        }
+        Ok(())
+    }
+
+    fn set_project(&mut self, path: &str, value: serde_json::Value) -> Result<Project, String> {
+        let updated = self
+            .form
+            .project
+            .with_value(path, value)
+            .map_err(|e| e.to_string())?;
+        let before = std::mem::replace(&mut self.form.project, updated);
+        self.settings_changed();
+        if let Some(error) = self.form.error.take() {
+            self.form.project = before;
+            return Err(error);
+        }
+        Ok(self.form.project.clone())
+    }
+
+    /// The heightmap, the surfaces, the imagery and, when asked for, the roads, from what the editor holds.
+    /// Roads that the edits have not been built into are generated again first.
+    fn map_for_agent(&mut self, needs: MapNeeds) -> Ready<MapData> {
+        let data = match &self.heightmap {
+            HeightmapState::Ready(data) => Arc::clone(data),
+            HeightmapState::Loading => {
+                return Ready::NotYet("The map is still being loaded".to_string());
+            }
+            HeightmapState::NoDem => {
+                return Ready::Failed(
+                    "The project has no elevation data yet: add DEM files to sources.dem"
+                        .to_string(),
+                );
+            }
+            HeightmapState::Failed(error) => {
+                return Ready::Failed(format!("The map could not be made: {error}"));
+            }
+        };
+        let roads = if needs.roads {
+            if self.edit.session().is_some_and(|s| s.dirty) {
+                self.regenerate();
+                return Ready::NotYet(
+                    "The roads are being generated again after the edits".to_string(),
+                );
+            }
+            match &self.roads {
+                RoadsState::Ready(generated) => Some(Arc::clone(generated)),
+                RoadsState::NoOsm => None,
+                RoadsState::NoDem => {
+                    return Ready::Failed(
+                        "The project has no elevation data yet: add DEM files to sources.dem"
+                            .to_string(),
+                    );
+                }
+                RoadsState::Generating => {
+                    return Ready::NotYet("The roads are being generated".to_string());
+                }
+                RoadsState::ToolsMissing(tools) => {
+                    return Ready::Failed(format!("Roads need dayzmake: {tools}"));
+                }
+                RoadsState::Failed(error) => return Ready::Failed(error.clone()),
+            }
+        } else {
+            None
+        };
+        Ready::Now(MapData {
+            project: self.form.project.clone(),
+            heightmap: Arc::clone(&data.heightmap),
+            surfaces: Some(Arc::clone(&data.surfaces)),
+            imagery: data.imagery.clone(),
+            roads,
+        })
+    }
+
+    /// Starts a build as the Build button does and keeps the reply for the end of the build.
+    fn build_for_agent(&mut self, reply: BuildReply) {
+        if self.building() {
+            reply
+                .send(Err("A build is already running".to_string()))
+                .ok();
+        } else if let Some(error) = self.form.error.clone() {
+            reply.send(Err(error)).ok();
+        } else {
+            self.start_build();
+            self.build_replies.push(reply);
+        }
+    }
+
+    /// Answers the agent's builds that wait.
+    pub(super) fn answer_builds(&mut self, result: &Result<BuildOutput, String>) {
+        if self.build_replies.is_empty() {
+            return;
+        }
+        let progress = self.build_progress.clone();
+        for reply in std::mem::take(&mut self.build_replies) {
+            reply
+                .send(result.clone().map(|output| (output, progress.clone())))
+                .ok();
+        }
+    }
+
+    fn source_for_agent(&self) -> Ready<Arc<Source>> {
+        match &self.edit {
+            edit::EditState::Ready(session) => Ready::Now(session.source_arc()),
+            edit::EditState::Loading => {
+                Ready::NotYet("The map data is still being read".to_string())
+            }
+            edit::EditState::Failed(error) => Ready::Failed(format!(
+                "The map data for editing could not be read: {error}"
+            )),
+            edit::EditState::None => Ready::Failed(
+                "The project has no elevation data yet: add DEM files to sources.dem".to_string(),
+            ),
+        }
+    }
+}

@@ -324,3 +324,44 @@ fn bad_brush_prefs_fall_back() {
     );
     assert_eq!(notes.len(), 2);
 }
+
+#[test]
+fn agent_prefs_round_trip() {
+    let d = dir();
+    let path = default_path(d.path());
+    assert!(Preferences::default().agent.editor_access);
+    Preferences::default().save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !text.contains("editor_access") && !text.contains("[agent]"),
+        "{text}"
+    );
+    let mut prefs = Preferences::default();
+    prefs.agent.editor_access = false;
+    prefs.save(&path).unwrap();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("editor_access = false")
+    );
+    assert_eq!(Preferences::load(&path).unwrap(), prefs);
+}
+
+#[test]
+fn unknown_agent_keys_are_kept() {
+    let d = dir();
+    let path = default_path(d.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "[agent]\nuse = \"claude\"\n[[agent.agents]]\nname = \"claude\"\n",
+    )
+    .unwrap();
+    let prefs = Preferences::load(&path).unwrap();
+    assert!(prefs.agent.editor_access);
+    prefs.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    for needle in ["use = \"claude\"", "[[agent.agents]]", "name = \"claude\""] {
+        assert!(text.contains(needle), "{needle} is lost: {text}");
+    }
+}

@@ -296,14 +296,16 @@ fn a_tiny_window_does_not_panic() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut app = app(root.path(), &dir);
-    let mut h = Harness::builder()
-        .with_size((200.0, 150.0))
-        .build_ui(|ui| app.show(ui));
+    let mut h = Harness::builder().with_size((200.0, 150.0)).build_ui(|ui| {
+        app.tick();
+        app.show(ui);
+    });
     h.run_steps(8);
     drop(h);
     wait_for_the_job(&mut app);
-    let mut h = Harness::builder()
-        .with_size((200.0, 150.0))
-        .build_ui(|ui| app.show(ui));
+    let mut h = Harness::builder().with_size((200.0, 150.0)).build_ui(|ui| {
+        app.tick();
+        app.show(ui);
+    });
     h.run_steps(8);
 }

@@ -4,44 +4,49 @@
 //! The MCP server (`naves mcp <dir>`): the project, the heightmap, top-down renders and the build for AI
 //! clients, over standard input and output (local only).
 //!
-//! Requests are untrusted input: paths and values go through [`Project::with_value`], the render request is
-//! validated by `naves-core`, nothing panics, and failures are tool errors with a message, never a dead
-//! server. Blocking work (DEM reading, rendering, building) runs on the blocking thread pool.
+//! Requests are untrusted input: paths and values go through [`naves_core::project::Project::with_value`],
+//! the render request is validated by `naves-core`, nothing panics, and failures are tool errors with a
+//! message, never a dead server. Blocking work (DEM reading, rendering, building) runs on the blocking
+//! thread pool.
 
 use std::io::Cursor;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::Arc;
 
 use base64::Engine as _;
-use naves_core::dem::Dem;
-use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
-use naves_core::imagery::catalog::{
-    SourceKind, catalog, find_source, options_for, user_catalog_path,
-};
-use naves_core::imagery::{LoadedImagery, TileImagery, load_imagery};
-use naves_core::project::Project;
+use naves_core::heightmap::{Heightmap, MapGeo};
+use naves_core::imagery::TileImagery;
+use naves_core::imagery::catalog::{SourceKind, catalog, options_for, user_catalog_path};
 use naves_core::render::{
     LayerData, MapLayer, Overlay, RenderRequest, composite, render_layer, render_topdown,
 };
-use naves_core::surface::{SurfaceGrid, project_surfaces};
+
+use naves_core::edits::{
+    By, EditsError, ElementId, MAX_LISTED_WAYS, NodeIndex, WayAction, WayEdits,
+};
+use naves_core::osm::OsmWay;
 use naves_core::validate::Rule;
 use naves_export::build::BuildOutput;
-use naves_export::generate::{Generated, generate};
-use naves_export::imagery_fetch::{FetchRequest, RealHttp, fetch};
-use naves_export::tools::Tools;
+use naves_export::generate::Source;
+use naves_export::imagery_fetch::FetchRequest;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock};
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities};
 use rmcp::{
     ErrorData as McpError, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router,
 };
 use serde::Deserialize;
 use serde_json::json;
 
+pub mod editor;
+pub mod endpoint;
+pub mod host;
+pub mod roads;
+use editor::{ViewState, ViewTarget};
+use host::{Host, MapData, MapNeeds, StandaloneHost, ToolLocator, blocking};
+
 /// Widest picture `render_topdown` returns.
 const MAX_RENDER_WIDTH: u32 = 2048;
-
-type ToolLocator = Arc<dyn Fn() -> Result<Tools, String> + Send + Sync>;
 
 /// Arguments of `project_set`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -118,39 +123,53 @@ pub struct FetchParams {
     to: Option<String>,
 }
 
-/// A heightmap, the ground surfaces and the imagery once they were asked for, and the project they were made
-/// from.
-struct Cached {
-    project: Project,
-    heightmap: Arc<Heightmap>,
-    surfaces: Option<Arc<SurfaceGrid>>,
-    /// Whether the imagery was looked for; `imagery` stays empty when the project lists none.
-    imagery_loaded: bool,
-    imagery: Option<Arc<LoadedImagery>>,
-    /// Whether the roads were generated; `roads` stays empty when the project lists no OpenStreetMap file.
-    roads_loaded: bool,
-    roads: Option<Arc<Generated>>,
+/// Arguments of `view_go`: a rectangle (`x0, y0, x1, y1`) or a point (`x, y`).
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ViewGoParams {
+    /// West edge of the rectangle to show, map metres.
+    x0: Option<f64>,
+    /// South edge of the rectangle to show.
+    y0: Option<f64>,
+    /// East edge of the rectangle to show.
+    x1: Option<f64>,
+    /// North edge of the rectangle to show.
+    y1: Option<f64>,
+    /// Metres east of the point to centre on (keeps the zoom).
+    x: Option<f64>,
+    /// Metres north of the point to centre on.
+    y: Option<f64>,
 }
 
-/// What `NavesMcp::map` hands out.
-struct MapData {
-    project: Project,
-    heightmap: Arc<Heightmap>,
-    surfaces: Option<Arc<SurfaceGrid>>,
-    imagery: Option<Arc<LoadedImagery>>,
-    roads: Option<Arc<Generated>>,
+impl ViewGoParams {
+    /// The target: exactly the four of the rectangle or exactly the two of the point, all finite.
+    fn target(&self) -> Result<ViewTarget, String> {
+        match (self.x0, self.y0, self.x1, self.y1, self.x, self.y) {
+            (Some(x0), Some(y0), Some(x1), Some(y1), None, None) => {
+                // finite corners can still have an infinite width or height
+                let sizes = [x1 - x0, y1 - y0];
+                if ![x0, y0, x1, y1].iter().chain(&sizes).all(|v| v.is_finite())
+                    || x0 >= x1
+                    || y0 >= y1
+                {
+                    return Err("the rectangle is empty or not finite".to_string());
+                }
+                Ok(ViewTarget::Rect { x0, y0, x1, y1 })
+            }
+            (None, None, None, None, Some(x), Some(y)) => {
+                if !x.is_finite() || !y.is_finite() {
+                    return Err("the point is not finite".to_string());
+                }
+                Ok(ViewTarget::Point { x, y })
+            }
+            _ => Err("give x0, y0, x1, y1 or x, y".to_string()),
+        }
+    }
 }
-
-type CachedHeightmap = Option<Cached>;
 
 /// The server state.
 #[derive(Clone)]
 pub struct NavesMcp {
-    dir: PathBuf,
-    locate_tools: ToolLocator,
-    heightmap: Arc<tokio::sync::Mutex<CachedHeightmap>>,
-    /// Held by what changes the project or its build folder, so that these run one at a time.
-    writes: Arc<tokio::sync::Mutex<()>>,
+    host: Arc<Host>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -162,17 +181,48 @@ fn failure(text: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(text)])
 }
 
-fn json_text(value: &serde_json::Value) -> CallToolResult {
-    success(value.to_string())
+/// The way `id` as it is now (second) and as it was before any edit (first): the extract's way for an OSM id,
+/// the way as drawn for a user id. Refuses an unknown way, one that is not a road (the source also holds
+/// streams and rivers) and one whose edit deletes it with `deleted`.
+fn find_way<'a>(
+    edits: &WayEdits,
+    source: &'a Source,
+    id: ElementId,
+    deleted: &'static str,
+) -> Result<(&'a OsmWay, &'a OsmWay), EditsError> {
+    if edits
+        .ways
+        .iter()
+        .any(|w| w.id == id && w.action == WayAction::Delete)
+    {
+        return Err(roads::refused(id, deleted));
+    }
+    let current = id
+        .raw()
+        .and_then(|raw| roads::way_by_raw(&source.ways, raw))
+        .ok_or_else(|| roads::refused(id, "is unknown"))?;
+    if !current.tags.contains_key("highway") {
+        return Err(roads::refused(id, "is not a road"));
+    }
+    let original = if id.is_user() {
+        current
+    } else {
+        roads::way_by_raw(&source.extract, current.id)
+            .ok_or_else(|| roads::refused(id, "is unknown"))?
+    };
+    Ok((original, current))
 }
 
-/// Runs blocking work off the async threads; a panic or a cancelled task becomes an error message.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, String> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|e| format!("internal error: {e}"))
+/// The answer of an edit that returns a way: the way as it is after it.
+fn road_result(result: Result<(ElementId, Arc<Source>), String>) -> CallToolResult {
+    match result.and_then(|(id, source)| roads::way_json_of(&source, id)) {
+        Ok(value) => json_text(&value),
+        Err(e) => failure(e),
+    }
+}
+
+fn json_text(value: &serde_json::Value) -> CallToolResult {
+    success(value.to_string())
 }
 
 /// The layers named in a request, in the order they are drawn.
@@ -204,110 +254,32 @@ fn needs_roads(layer: MapLayer) -> bool {
     )
 }
 
-fn compute_heightmap(dir: &Path, project: &Project) -> Result<Heightmap, String> {
-    if project.sources.dem.is_empty() {
-        return Err("the project has no elevation data: add DEM files to sources.dem".to_string());
-    }
-    let files: Vec<PathBuf> = project.sources.dem.iter().map(|p| dir.join(p)).collect();
-    let dem = Dem::open(&files).map_err(|e| e.to_string())?;
-    build_heightmap(project, &dem).map_err(|e| e.to_string())
-}
-
 #[tool_router]
 impl NavesMcp {
-    /// A server for the project in `dir`; `locate_tools` runs when a build starts.
-    pub fn new(dir: &Path, locate_tools: ToolLocator) -> Self {
+    /// A server for the data of `host`.
+    pub fn new(host: Host) -> Self {
+        let mut tool_router = Self::tool_router();
+        if matches!(host, Host::Standalone(_)) {
+            // what the editor shows has no meaning without an editor
+            tool_router.remove_route("view_get");
+            tool_router.remove_route("view_go");
+        }
         Self {
-            dir: dir.to_path_buf(),
-            locate_tools,
-            heightmap: Arc::new(tokio::sync::Mutex::new(None)),
-            writes: Arc::new(tokio::sync::Mutex::new(())),
-            tool_router: Self::tool_router(),
+            host: Arc::new(host),
+            tool_router,
         }
     }
 
     /// The heightmap of the saved project, computed again only when the project file has changed.
     async fn heightmap(&self) -> Result<Arc<Heightmap>, String> {
-        Ok(self.map(false, false, false).await?.heightmap)
-    }
-
-    /// The heightmap and, when asked for, the ground surfaces and the imagery of the saved project. All are
-    /// computed again only when the project file has changed; surfaces and imagery are only made when asked
-    /// for.
-    async fn map(
-        &self,
-        with_surfaces: bool,
-        with_imagery: bool,
-        with_roads: bool,
-    ) -> Result<MapData, String> {
-        let mut cache = self.heightmap.lock().await;
-        let dir = self.dir.clone();
-        let project = blocking(move || Project::load(&dir).map_err(|e| e.to_string())).await??;
-        if cache.as_ref().is_none_or(|c| c.project != project) {
-            let dir = self.dir.clone();
-            let input = project.clone();
-            let hm = Arc::new(blocking(move || compute_heightmap(&dir, &input)).await??);
-            *cache = Some(Cached {
-                project: project.clone(),
-                heightmap: hm,
-                surfaces: None,
-                imagery_loaded: false,
-                imagery: None,
-                roads_loaded: false,
-                roads: None,
-            });
-        }
-        let Some(cached) = cache.as_mut() else {
-            return Err("internal error: no cached map".to_string());
-        };
-        if with_surfaces && cached.surfaces.is_none() {
-            let dir = self.dir.clone();
-            let hm = Arc::clone(&cached.heightmap);
-            let input = project.clone();
-            let grid =
-                blocking(move || project_surfaces(&input, &dir, &hm).map_err(|e| e.to_string()))
-                    .await??;
-            cached.surfaces = Some(Arc::new(grid));
-        }
-        if with_imagery && !cached.imagery_loaded {
-            let dir = self.dir.clone();
-            let input = project.clone();
-            let loaded =
-                blocking(move || load_imagery(&input, &dir, &|_| {}).map_err(|e| e.to_string()))
-                    .await??;
-            cached.imagery = loaded.map(Arc::new);
-            cached.imagery_loaded = true;
-        }
-        if with_roads && !cached.roads_loaded {
-            if !project.sources.osm.is_empty() {
-                let tools =
-                    (self.locate_tools)().map_err(|e| format!("Roads need dayzmake: {e}"))?;
-                let dir = self.dir.clone();
-                let input = project.clone();
-                let generated = blocking(move || {
-                    generate(&dir, &input, &tools, &|_| {}).map_err(|e| e.to_string())
-                })
-                .await??;
-                cached.roads = Some(Arc::new(generated));
-            }
-            cached.roads_loaded = true;
-        }
-        Ok(MapData {
-            project,
-            heightmap: Arc::clone(&cached.heightmap),
-            surfaces: cached.surfaces.clone(),
-            imagery: cached.imagery.clone(),
-            roads: cached.roads.clone(),
-        })
+        Ok(self.host.map(MapNeeds::default()).await?.heightmap)
     }
 
     #[tool(
         description = "The project (naves.toml) as JSON: name, area, scales, grid sizes and sources."
     )]
     async fn project_get(&self) -> Result<CallToolResult, McpError> {
-        let dir = self.dir.clone();
-        let loaded = blocking(move || Project::load(&dir).map_err(|e| e.to_string())).await;
-        Ok(match loaded.and_then(|r| r) {
+        Ok(match self.host.project().await {
             Ok(project) => match serde_json::to_value(&project) {
                 Ok(value) => json_text(&value),
                 Err(e) => failure(e.to_string()),
@@ -323,18 +295,8 @@ impl NavesMcp {
         &self,
         Parameters(params): Parameters<SetParams>,
     ) -> Result<CallToolResult, McpError> {
-        let _writing = self.writes.lock().await;
-        let dir = self.dir.clone();
-        let result = blocking(move || -> Result<Project, String> {
-            let project = Project::load(&dir).map_err(|e| e.to_string())?;
-            let updated = project
-                .with_value(&params.path, params.value)
-                .map_err(|e| e.to_string())?;
-            updated.save(&dir).map_err(|e| e.to_string())?;
-            Ok(updated)
-        })
-        .await;
-        Ok(match result.and_then(|r| r) {
+        let result = self.host.set_project_value(params.path, params.value).await;
+        Ok(match result {
             Ok(project) => match serde_json::to_value(&project) {
                 Ok(value) => json_text(&value),
                 Err(e) => failure(e.to_string()),
@@ -382,7 +344,15 @@ impl NavesMcp {
             surfaces,
             imagery,
             roads,
-        } = match self.map(wants_surfaces, wants_imagery, wants_roads).await {
+        } = match self
+            .host
+            .map(MapNeeds {
+                surfaces: wants_surfaces,
+                imagery: wants_imagery,
+                roads: wants_roads,
+            })
+            .await
+        {
             Ok(map) => map,
             Err(e) => return Ok(failure(e)),
         };
@@ -432,10 +402,210 @@ impl NavesMcp {
     }
 
     #[tool(
+        description = "The roads and paths (OpenStreetMap ways with a highway tag, edits applied) that touch a rectangle of the map in map metres: id, origin (osm, edited, new), tags and points. At most 1000 ways (limit), `more` is true when there are more. A way that crosses the edge of the map can have points outside it (0..map size); cut such points at the edge before road_modify, which refuses points outside the map."
+    )]
+    async fn roads_list(
+        &self,
+        Parameters(params): Parameters<roads::RectParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let rect = (params.x0, params.y0, params.x1, params.y1);
+        let finite = [params.x0, params.y0, params.x1, params.y1]
+            .iter()
+            .all(|v| v.is_finite());
+        if !finite || params.x1 <= params.x0 || params.y1 <= params.y0 {
+            return Ok(failure(
+                "the bounds must be finite with x0 < x1 and y0 < y1",
+            ));
+        }
+        if params.limit == Some(0) {
+            return Ok(failure("the limit must be at least 1"));
+        }
+        let limit = params
+            .limit
+            .and_then(|l| usize::try_from(l).ok())
+            .map_or(MAX_LISTED_WAYS, |l| l.min(MAX_LISTED_WAYS));
+        let source = match self.host.source().await {
+            Ok(source) => source,
+            Err(e) => return Ok(failure(e)),
+        };
+        let listed = blocking(move || {
+            let (edited, moved) = roads::edit_sets(&source);
+            let mut ways = Vec::new();
+            let mut more = false;
+            for way in &source.ways.ways {
+                if !way.tags.contains_key("highway") {
+                    continue;
+                }
+                let points: Vec<(f64, f64)> = way
+                    .points
+                    .iter()
+                    .filter_map(|&(lat, lon)| source.frame.to_map(lat, lon).ok())
+                    .filter(|(x, y)| x.is_finite() && y.is_finite())
+                    .collect();
+                if !roads::touches(&points, rect) {
+                    continue;
+                }
+                if ways.len() == limit {
+                    more = true;
+                    break;
+                }
+                ways.push(roads::way_json(&source, way, &edited, &moved));
+            }
+            json!({"ways": ways, "more": more})
+        })
+        .await;
+        Ok(match listed {
+            Ok(value) => json_text(&value),
+            Err(e) => failure(e),
+        })
+    }
+
+    #[tool(
+        description = "Adds a road or path: `points` are [x, y] in map metres (at least two, at most 2000, inside the map), `tags` the OpenStreetMap tags (a highway tag is required). A point within 5 cm of an existing node is that node, so the road joins what it touches; a junction point that is moved leaves the other roads where they were, so keep junction points unchanged to stay joined. The edit is written to edits/ways.toml at once; there is no undo here. Returns the new way as roads_list shows it. A build is needed before the roads in the game change."
+    )]
+    async fn road_add(
+        &self,
+        Parameters(params): Parameters<roads::AddParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let points = roads::tuples(&params.points);
+        let tags = params.tags;
+        let result = self
+            .host
+            .edit_ways(move |edits, source| {
+                let index = NodeIndex::new(&source.ways, &source.frame);
+                edits.add_line(&index, &source.frame, tags, &points, By::Ai)
+            })
+            .await;
+        Ok(road_result(result))
+    }
+
+    #[tool(
+        description = "Changes the tags and/or the line of a road, by the id roads_list gives. What is left out stays as it is; `tags` replace all tags (a highway tag is required), `points` are [x, y] in map metres. A point within 5 cm of an existing node is that node; a junction point that is moved leaves the other roads where they were, so keep junction points unchanged to stay joined. Written to edits/ways.toml at once; no undo here. Returns the way as roads_list shows it."
+    )]
+    async fn road_modify(
+        &self,
+        Parameters(params): Parameters<roads::ModifyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = match roads::parse_id(&params.id) {
+            Ok(id) => id,
+            Err(e) => return Ok(failure(e)),
+        };
+        let points = params.points.as_deref().map(roads::tuples);
+        let tags = params.tags;
+        let result = self
+            .host
+            .edit_ways(move |edits, source| {
+                let (original, current) =
+                    find_way(edits, source, id, "is deleted; road_reset brings it back")?;
+                let index = NodeIndex::new(&source.ways, &source.frame);
+                edits.modify_line(
+                    &index,
+                    &source.frame,
+                    original,
+                    current,
+                    tags,
+                    points.as_deref(),
+                    By::Ai,
+                )?;
+                Ok(id)
+            })
+            .await;
+        Ok(road_result(result))
+    }
+
+    #[tool(
+        description = "Deletes a road, by the id roads_list gives. A way of OpenStreetMap stays deleted until road_reset; a way that was added is gone for good. Written to edits/ways.toml at once; no undo here. Returns {\"deleted\": id}."
+    )]
+    async fn road_delete(
+        &self,
+        Parameters(params): Parameters<roads::IdParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = match roads::parse_id(&params.id) {
+            Ok(id) => id,
+            Err(e) => return Ok(failure(e)),
+        };
+        let result = self
+            .host
+            .edit_ways(move |edits, source| {
+                let (original, _) = find_way(edits, source, id, "is already deleted")?;
+                edits.delete_way(original, By::Ai)?;
+                Ok(id)
+            })
+            .await;
+        Ok(match result {
+            Ok((id, _)) => json_text(&json!({"deleted": id.to_string()})),
+            Err(e) => failure(e),
+        })
+    }
+
+    #[tool(
+        description = "Takes back the edit of a road, by the id roads_list gives: a way of OpenStreetMap is as OpenStreetMap has it again (moved nodes stay moved, they may belong to other roads), a way that was added is removed. Written to edits/ways.toml at once. Returns the way, or {\"removed\": id} for an added way."
+    )]
+    async fn road_reset(
+        &self,
+        Parameters(params): Parameters<roads::IdParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = match roads::parse_id(&params.id) {
+            Ok(id) => id,
+            Err(e) => return Ok(failure(e)),
+        };
+        let result =
+            self.host
+                .edit_ways(move |edits, source| {
+                    let raw = id.raw();
+                    let now = raw.and_then(|raw| roads::way_by_raw(&source.ways, raw));
+                    let in_extract = raw.and_then(|raw| roads::way_by_raw(&source.extract, raw));
+                    if now
+                        .or(in_extract)
+                        .is_some_and(|w| !w.tags.contains_key("highway"))
+                    {
+                        return Err(roads::refused(id, "is not a road"));
+                    }
+                    if !edits.ways.iter().any(|w| w.id == id) {
+                        let problem = match (now, in_extract) {
+                            (Some(way), _)
+                                if way.nodes.iter().any(|&n| {
+                                    edits.nodes.iter().any(|e| e.id.raw() == Some(n))
+                                }) =>
+                            {
+                                "has no edit of its own; moved nodes stay moved"
+                            }
+                            (_, Some(_)) => "has no edit",
+                            _ => "is unknown",
+                        };
+                        return Err(roads::refused(id, problem));
+                    }
+                    edits.reset_way(id);
+                    Ok(id)
+                })
+                .await;
+        Ok(match result {
+            // a drawn way, or an edit of an OpenStreetMap way that is not in the extract (any more)
+            Ok((id, source))
+                if id.is_user()
+                    || id
+                        .raw()
+                        .and_then(|raw| roads::way_by_raw(&source.ways, raw))
+                        .is_none() =>
+            {
+                json_text(&json!({"removed": id.to_string()}))
+            }
+            other => road_result(other),
+        })
+    }
+
+    #[tool(
         description = "The numbers of the generated road network: kilometres per surface, pieces, stretches and how many are not closed, the median distance of the pieces from the OpenStreetMap line, the steepest grade, the deepest cut and highest fill, the length that vehicles cannot drive, the largest distance of a piece from the ground and the length of paths that are too steep to walk. Generates the roads (dayzmake and the DayZ Server install are needed). A project without OpenStreetMap files has empty numbers."
     )]
     async fn roads_stats(&self) -> Result<CallToolResult, McpError> {
-        let map = match self.map(false, false, true).await {
+        let map = match self
+            .host
+            .map(MapNeeds {
+                roads: true,
+                ..MapNeeds::default()
+            })
+            .await
+        {
             Ok(map) => map,
             Err(e) => return Ok(failure(e)),
         };
@@ -466,7 +636,14 @@ impl NavesMcp {
                 known.join(", ")
             )));
         }
-        let map = match self.map(false, false, true).await {
+        let map = match self
+            .host
+            .map(MapNeeds {
+                roads: true,
+                ..MapNeeds::default()
+            })
+            .await
+        {
             Ok(map) => map,
             Err(e) => return Ok(failure(e)),
         };
@@ -491,9 +668,11 @@ impl NavesMcp {
         description = "Which imagery sources exist for the area of the project, best first: id, name, how much of the map it covers (0..1), pixel size in metres, licence, credit, whether it is non-commercial and a note. Whole-map sources that allow commercial use come first."
     )]
     async fn imagery_options(&self) -> Result<CallToolResult, McpError> {
-        let dir = self.dir.clone();
+        let project = match self.host.project().await {
+            Ok(project) => project,
+            Err(e) => return Ok(failure(e)),
+        };
         let result = blocking(move || -> Result<serde_json::Value, String> {
-            let project = Project::load(&dir).map_err(|e| e.to_string())?;
             let window = MapGeo::new(&project)
                 .and_then(|geo| geo.window(0.0))
                 .map_err(|e| e.to_string())?;
@@ -541,41 +720,46 @@ impl NavesMcp {
         &self,
         Parameters(params): Parameters<FetchParams>,
     ) -> Result<CallToolResult, McpError> {
-        let _writing = self.writes.lock().await;
-        let dir = self.dir.clone();
-        let result = blocking(move || -> Result<serde_json::Value, String> {
-            let sources = catalog(user_catalog_path().as_deref()).map_err(|e| e.to_string())?;
-            let source = find_source(&sources, &params.id).map_err(|e| e.to_string())?;
-            let warnings = Mutex::new(Vec::new());
-            let files = fetch(
-                &dir,
-                source,
-                &FetchRequest {
+        let result = self
+            .host
+            .fetch_imagery(
+                params.id,
+                FetchRequest {
                     from: params.from,
                     to: params.to,
                 },
-                &RealHttp::new(),
-                &|line| {
-                    if let (true, Ok(mut warnings)) = (line.starts_with("warning"), warnings.lock())
-                    {
-                        warnings.push(line.to_string());
-                    }
-                },
             )
-            .map_err(|e| e.to_string())?;
-            Ok(json!({
+            .await;
+        Ok(match result {
+            Ok((files, warnings)) => json_text(&json!({
                 "files": files.iter().map(|f| json!({
                     "path": f.path,
                     "attribution": f.attribution,
                     "licence": f.licence,
                     "non_commercial": f.non_commercial,
                 })).collect::<Vec<_>>(),
-                "warnings": warnings.into_inner().unwrap_or_default(),
-            }))
+                "warnings": warnings,
+            })),
+            Err(e) => failure(e),
         })
-        .await;
-        Ok(match result.and_then(|r| r) {
-            Ok(value) => json_text(&value),
+    }
+
+    #[tool(
+        description = "What the editor shows: rect {x0, y0, x1, y1} in map metres, level, base_map, layers (ids), tool, selection (null or {level, title, at, way, node}) and pointer (null or [x, y]). Only in the editor."
+    )]
+    async fn view_get(&self) -> Result<CallToolResult, McpError> {
+        Ok(view_result(self.host.view_get().await))
+    }
+
+    #[tool(
+        description = "Move the editor's view: give a rectangle (x0, y0, x1, y1, map metres; it is fitted into the view so all of it shows) or a point (x, y; centres on it and keeps the zoom). Returns what view_get returns, after the move. Only in the editor."
+    )]
+    async fn view_go(
+        &self,
+        Parameters(params): Parameters<ViewGoParams>,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(match params.target() {
+            Ok(target) => view_result(self.host.view_go(target).await),
             Err(e) => failure(e),
         })
     }
@@ -584,26 +768,21 @@ impl NavesMcp {
         description = "Build the mod and the server mission of the project (takes a while). Returns the mod and mission folders, warnings and the progress lines. Needs dayzmake, DayZ Tools and Proton, see the manual."
     )]
     async fn build(&self) -> Result<CallToolResult, McpError> {
-        let _writing = self.writes.lock().await;
-        let dir = self.dir.clone();
-        let locate = Arc::clone(&self.locate_tools);
-        let result = blocking(move || {
-            let tools = locate()?;
-            let lines = Mutex::new(Vec::new());
-            let out = crate::cli::build_world(&dir, &tools, &|line| {
-                if let Ok(mut lines) = lines.lock() {
-                    lines.push(line.to_string());
-                }
-            })
-            .map_err(|e| e.to_string())?;
-            let progress = lines.into_inner().unwrap_or_default();
-            Ok::<_, String>((out, progress))
-        })
-        .await;
-        Ok(match result.and_then(|r| r) {
+        Ok(match self.host.build().await {
             Ok((out, progress)) => json_text(&build_json(&out, &progress)),
             Err(e) => failure(e),
         })
+    }
+}
+
+/// The answer of `view_get` and `view_go`.
+fn view_result(result: Result<ViewState, String>) -> CallToolResult {
+    match result {
+        Ok(state) => match serde_json::to_value(&state) {
+            Ok(value) => json_text(&value),
+            Err(e) => failure(e.to_string()),
+        },
+        Err(e) => failure(e),
     }
 }
 
@@ -633,7 +812,13 @@ fn build_json(out: &BuildOutput, progress: &[String]) -> serde_json::Value {
     reason = "the impl is generated by rmcp's tool_handler macro, not by us"
 )]
 #[tool_handler(router = self.tool_router)]
-impl ServerHandler for NavesMcp {}
+impl ServerHandler for NavesMcp {
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        rmcp::model::ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::from_build_env())
+            .with_instructions(self.host.instructions().to_string())
+    }
+}
 
 /// Serves the project in `dir` over standard input and output until the client disconnects.
 ///
@@ -643,7 +828,7 @@ impl ServerHandler for NavesMcp {}
 pub async fn serve(dir: &Path) -> anyhow::Result<()> {
     let locate: ToolLocator =
         Arc::new(|| crate::user_prefs::locate_tools().map_err(|e| e.to_string()));
-    let service = NavesMcp::new(dir, locate)
+    let service = NavesMcp::new(Host::Standalone(Box::new(StandaloneHost::new(dir, locate))))
         .serve(rmcp::transport::stdio())
         .await
         .map_err(|e| anyhow::anyhow!("cannot start the MCP server: {e}"))?;
@@ -651,9 +836,55 @@ pub async fn serve(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The byte bridge of `naves mcp --attach <endpoint>`: connects to the MCP server of a running editor with the
+/// token from `NAVES_MCP_TOKEN` and copies standard input and output to it until either side ends. Neither the
+/// token nor the endpoint name is put into an error.
+///
+/// # Errors
+///
+/// The token is missing or malformed, the editor cannot be reached, or copying fails.
+pub async fn attach(name: &str) -> anyhow::Result<()> {
+    use naves_core::mcp_token::{TOKEN_ENV, Token};
+    use tokio::io::{AsyncWriteExt as _, copy};
+
+    let token = std::env::var(TOKEN_ENV)
+        .ok()
+        .and_then(|v| Token::from_hex(v.trim()).ok())
+        .ok_or_else(|| anyhow::anyhow!("{TOKEN_ENV} is not set or is not a Náves token"))?;
+    let stream = endpoint::connect(name, &token).await.map_err(|_| {
+        anyhow::anyhow!(
+            "cannot reach the Náves editor: it is not running, or Settings → Agent → Let agents use the editor is off"
+        )
+    })?;
+    let (mut from_editor, mut to_editor) = tokio::io::split(stream);
+    let mut stdin = tokio::io::stdin();
+    let mut stdout = tokio::io::stdout();
+
+    let up = async {
+        copy(&mut stdin, &mut to_editor).await?;
+        // The client left: let the editor see it.
+        to_editor.shutdown().await
+    };
+    let down = async {
+        copy(&mut from_editor, &mut stdout).await?;
+        stdout.flush().await
+    };
+    tokio::pin!(up, down);
+    tokio::select! {
+        r = &mut down => r?,
+        r = &mut up => {
+            r?;
+            // Answers still on their way are delivered until the editor closes.
+            down.await?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn output(lots: Option<&str>) -> BuildOutput {
         BuildOutput {

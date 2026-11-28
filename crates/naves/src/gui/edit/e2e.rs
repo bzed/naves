@@ -160,7 +160,7 @@ fn generate_timed(
         project,
         tools,
         Stages::DEFAULT,
-        Some(session.source.clone()),
+        Some((*session.source).clone()),
         &|m| println!("  {m}"),
     )
     .unwrap();

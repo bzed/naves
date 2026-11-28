@@ -14,6 +14,37 @@ starts a [Model Context Protocol](https://modelcontextprotocol.io/) server for o
 standard input and output, so it is local only: there is no network port. An AI client uses it to read the
 project, look at the map and run a build.
 
+The server sends its instructions to every client when the client connects: how the coordinates work (map metres
+from the south-west corner), how road ids look and that edits are written at once, without undo.
+
+## Two ways to run it
+
+- `naves mcp <project folder>` serves one project by itself, as described here.
+- `naves mcp --attach <endpoint>` serves nothing itself: it connects to the MCP server of a running editor (the
+  endpoint and the token in `NAVES_MCP_TOKEN` come from the editor's settings) and passes the client's messages
+  through, so the client works on what the editor has open. It ends when the client or the editor closes.
+
+## In the editor
+
+The editor serves its MCP server itself while **Settings → Agent → Let agents use the editor** is on (the default).
+A client then works on what the editor has open: the same tools, plus `view_get` and `view_go`.
+
+1. Open **Settings → Agent** and click **Copy connection**.
+2. Paste the entry into your client's own user-level MCP settings. It runs `naves mcp --attach` with the private
+   socket of this editor and the password in `NAVES_MCP_TOKEN`. Do not put it in a file that is part of a project and
+   may be committed, such as `.mcp.json`: the entry holds the password.
+3. Start the client. Its tools now act on the open window.
+
+What changes in the editor: an edit by the client is drawn at once, the status line says **Edited: press Ctrl+R to
+rebuild.**, and **Ctrl+Z** undoes it like one of yours, in order with your own edits. The client can move the view
+(`view_go`) and read what the editor shows (`view_get`). Your half-drawn line and a drag you hold stay when the client
+edits.
+
+The connection holds a password that works until Náves closes: anyone who has it, and runs on your computer, can
+do what the client can. The client runs with your rights. Switching **Let agents use the editor** off and on makes a
+new password and disconnects every client; a call that is waiting then ends with "Agent access was switched off in
+the editor.", where closing the editor gives "The editor has closed."
+
 ## Registering it with a client
 
 Most clients take a command and its arguments. For a client that reads a JSON configuration:
@@ -42,8 +73,15 @@ Give the full path of the project folder. The environment variables from [Instal
 | `imagery_options` | none | `{area, options}`: the imagery sources for the area of the project with `id`, `name`, `kind`, `covers`, `pixel_m`, `licence`, `attribution`, `non_commercial` and `note` |
 | `imagery_fetch` | `id`, `from`?, `to`? | fetches imagery from a catalogue source into the project and lists it in `naves.toml`; returns `{files, warnings}`. Takes catalogue ids only, never an address |
 | `render_topdown` | `x0, y0, x1, y1, px, overlay`, `layers`? | a PNG of that part of the map, north up, with the layers drawn over it |
+| `roads_list` | `x0, y0, x1, y1`, `limit`? | `{ways, more}`: the roads and paths (OpenStreetMap ways with a `highway` tag, your edits applied) that touch the rectangle, each with `id`, `origin` (`osm`, `edited`, `new`), `tags` and `points`; at most 1000 ways, `more` is true when there are more |
+| `road_add` | `points`, `tags` | the new way, as `roads_list` shows it. `points` are `[x, y]` in map metres (two to 2000), `tags` are OpenStreetMap tags and need `highway` |
+| `road_modify` | `id`, `points`?, `tags`? | the way after the change; what is left out stays. At least one of `points` and `tags` is needed |
+| `road_delete` | `id` | `{"deleted": id}` |
+| `road_reset` | `id` | the way as OpenStreetMap has it, or `{"removed": id}` for a way that was added; the edit is dropped, nodes that were moved stay moved |
 | `roads_stats` | none | the numbers of the generated roads: `km_by_family`, `pieces`, `stretches`, `open`, `median_deviation_m`, `max_grade`, `max_cut_m`, `max_fill_m`, `not_drivable_m`, `largest_miss_m`, `paths_too_steep_m` |
 | `validation_list` | `rule`? | `{violations}`: what is wrong with the roads, each with `rule`, `x`, `y` (map metres) and `message` |
+| `view_get` | none | editor only: what the editor shows, `{rect: {x0, y0, x1, y1}, level, base_map, layers, tool, selection, pointer}` (map metres, rounded to 0.01 m; `selection` and `pointer` are `null` when there is none) |
+| `view_go` | `x0, y0, x1, y1` or `x, y` | editor only: moves the view. A rectangle is fitted so that all of it shows; a point centres on it and keeps the zoom. Returns what `view_get` returns after the move. A target more than ten map sizes away is refused: "the rectangle is far outside the map" |
 | `build` | none | `{mod_dir, mission_dir, warnings, bridges, progress}` after the build; `bridges` has one line per OpenStreetMap bridge: what it was built from |
 
 **`project_set`** accepts only fields that exist and checks the value like a project file does (see
@@ -62,8 +100,35 @@ errors. The map's size is in `heightmap_stats` as `map_size_m`.
 `render_topdown` also takes `layers`, a list of ids drawn over the overlay in a fixed order (the order of the list
 does not matter): `terrain_changes`, `too_steep_to_walk`, `roads`, `paths` and `drivable`. An unknown id is an
 error that lists the known ones. The layers that show the roads generate them (the first time; the result is cached
-until the project changes), which needs `dayzmake` and the DayZ Server install; a render without those layers never
+until the project or `edits/ways.toml` changes), which needs `dayzmake` and the DayZ Server install; a render without those layers never
 does.
+
+**`roads_list`** takes the rectangle like `render_topdown` (an inverted, empty or non-finite one is an error) and
+an optional `limit` (1 to 1000, the default; 0 is an error). Points are `[x, y]` in map metres from the
+south-west corner, rounded to 0.01 m. Ids are strings as in `edits/ways.toml`: `"812"` for an OpenStreetMap way,
+`"u3"` for a way that was drawn. `origin` is `new` for a drawn way, `edited` for an OpenStreetMap way with an edit
+or a moved node, and `osm` otherwise. The tool reads the OpenStreetMap files and `edits/ways.toml` but does not
+generate the roads, so it needs no tools; a damaged `edits/ways.toml` is an error that names the file. A project
+without OpenStreetMap files lists only the ways that were drawn (`{"ways": [], "more": false}` until the first one).
+The OpenStreetMap files are read with a margin, so a way that crosses the edge of the map can have points outside it
+(below `0` or above `map_size_m`); cut such points at the edge before `road_modify`, which refuses points outside the
+map.
+
+**`road_add`, `road_modify`, `road_delete` and `road_reset`** change the roads. A point that lies within 5 cm of
+an existing node is that node, so a road that starts where another one ends is joined to it (the 0.01 m rounding of
+`roads_list` does not matter); any other point becomes a new node, and no OpenStreetMap node is moved. A junction
+point that is moved is therefore a new node and the other roads stay where they were, so the road is split from the
+junction: keep the points of a junction unchanged to stay joined. The limits are
+2000 points per way, 64 tags of at most 255 characters per key and value, and every point finite and inside the map
+(`0` to `map_size_m`). A way that is not `highway`-tagged (a stream, a river) is refused by `road_modify`, `road_delete` and `road_reset`
+("is not a road"), and `road_add` needs a `highway` tag. An id that is not an id, an unknown way, a way that
+is already deleted (`road_reset` brings it back) and a `road_reset` of a way without an edit are errors (a way that
+has only moved nodes has no edit of its own: its nodes stay moved). A `road_reset` of an edit whose OpenStreetMap
+way is no longer in the extract removes the edit and answers `{"removed": id}`. Every edit is
+written at once to `edits/ways.toml`, marked `by = "ai"`; when a tool reports an error nothing was written, and a damaged
+`edits/ways.toml` is never overwritten. There is no undo in `naves mcp <dir>` (the editor has one). The edits are
+in the generated roads of `roads_stats`, `validation_list` and the road layers of `render_topdown` at once, but the
+game changes only with the next `build`.
 
 **`roads_stats`** and **`validation_list`** generate the roads too. A project without OpenStreetMap files has
 empty numbers and no violations, not an error. `validation_list` takes an optional `rule` (`road_not_drivable`,

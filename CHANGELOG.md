@@ -19,6 +19,13 @@ All notable changes to this project are documented here. The format follows
 - `naves:earthwork=no` on a way switches the earthwork of that road off; the earthwork keeps ground shaped by hand and reports a `road_conflict` where a road wants another height there.
 - Builds apply `edits/terrain.toml`: ground edits before the roads (roads do not change their shapes), finish edits after them; the report counts them.
 - `edits/terrain.toml`: brush strokes and earthwork shapes, in latitude and longitude and real metres.
+- The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.
+- `naves mcp --attach` connects an MCP client to a running editor.
+- MCP in the editor: `view_get` tells what the editor shows (view, level, base map, layers, tool, selection, pointer) and `view_go` moves the view.
+- `naves mcp` tells its clients how its coordinates, ids and edits work.
+- `naves mcp` lists the roads of a part of the map (`roads_list`).
+- `naves mcp` can add, change, delete and reset roads (`road_add`, `road_modify`, `road_delete`, `road_reset`); ways
+  that are not roads (streams, rivers) are refused, and moving a junction point does not move the other roads there.
 - The Roads level lists the road classes and the game's road pieces (one group for each road family), junctions and
   bridges; in the Everything scope the road classes stay on top. The tools in the rail are readable on the dark chrome.
 - The item list can show what fits the level or everything; an item of another level can be used without leaving the
@@ -145,6 +152,8 @@ All notable changes to this project are documented here. The format follows
 - In Everything the road classes stay widest first; the sizes are no longer hidden by the scroll bar.
 - Join no longer drops the end of the second road when the two ends are apart. Bridge and Join on a junction take the
   road under the pointer. Nodes of deleted or changed roads that no road uses any more are removed from
+  `edits/ways.toml`.
+- `roads_stats`, `validation_list` and the road layers of `render_topdown` in `naves mcp` follow changes of
   `edits/ways.toml`.
 - A lot entry holds the access road's end and only those joints inward that lie over the lot and within the entry's
   reach (its patch plus 1.5 terrain cells), to the lot's height there. A joint outside the lot, or farther in than

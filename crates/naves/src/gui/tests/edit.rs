@@ -762,7 +762,7 @@ mod tools {
         // with nothing being drawn Ctrl+Z undoes the edit again
         s.key(Key::Escape);
         s.key_with(Modifiers::CTRL, Key::Z);
-        assert_eq!(s.saved(), WayEdits::default());
+        assert_no_edits(&s.saved());
     }
 
     #[test]
@@ -844,7 +844,7 @@ mod tools {
         assert_eq!(tag(second, "highway"), Some("residential"));
         assert_eq!(s.session().source.ways.ways.len(), 4);
         s.key_with(Modifiers::CTRL, Key::Z);
-        assert_eq!(s.saved(), WayEdits::default());
+        assert_no_edits(&s.saved());
         assert_eq!(s.session().source.ways.ways.len(), 3);
     }
 
@@ -944,7 +944,7 @@ mod tools {
         assert_eq!(gone.action, WayAction::Delete);
         assert_eq!(s.session().source.ways.ways.len(), 2);
         s.key_with(Modifiers::CTRL, Key::Z);
-        assert_eq!(s.saved(), WayEdits::default(), "one undo step");
+        assert_no_edits(&s.saved());
     }
 
     #[test]
@@ -1138,7 +1138,7 @@ mod tools {
         let after = added.iter().find(|w| tag(w, "bridge").is_none()).unwrap();
         assert_eq!(after.nodes, osm(&[703, 704]));
         s.key_with(Modifiers::CTRL, Key::Z);
-        assert_eq!(s.saved(), WayEdits::default(), "one undo step");
+        assert_no_edits(&s.saved());
     }
 
     #[test]
@@ -1305,7 +1305,7 @@ mod tools {
         // one undo step is all there is
         s.key(Key::Escape);
         s.key_with(Modifiers::CTRL, Key::Z);
-        assert_eq!(s.saved(), WayEdits::default());
+        assert_no_edits(&s.saved());
         assert!(!s.session().can_undo());
     }
 
@@ -1441,7 +1441,7 @@ mod tools {
             .unwrap();
         assert_eq!(s.session().origin(7), Origin::EditedOsm);
         s.h.state_mut().change_way(7, &WayChange::Reset).unwrap();
-        assert_eq!(s.saved(), WayEdits::default());
+        assert_no_edits(&s.saved());
         assert_eq!(s.session().origin(7), Origin::Osm);
         assert_eq!(
             origin_line(s.session().origin(7), 7),
@@ -1468,7 +1468,7 @@ mod tools {
         ]);
         assert_eq!(s.session().origin(7), Origin::EditedOsm);
         s.h.state_mut().change_way(7, &WayChange::Reset).unwrap();
-        assert_eq!(s.saved(), WayEdits::default());
+        assert_no_edits(&s.saved());
         assert_eq!(s.session().origin(7), Origin::Osm);
         s.key_with(Modifiers::CTRL, Key::Z);
         assert_eq!(s.session().origin(7), Origin::EditedOsm, "one undo step");
@@ -1564,4 +1564,25 @@ fn the_way_properties_have_names() {
             "{name} names exactly one widget"
         );
     }
+}
+
+#[test]
+fn the_source_is_shared_and_an_edit_leaves_a_handed_out_copy_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut session, dir) = session(root.path());
+    let before = session.source_arc();
+    assert!(std::sync::Arc::ptr_eq(&before, &session.source));
+    let way = first_way(&session);
+    let value = session
+        .apply(&dir, |edits, _| {
+            edits.ways.delete_way(&way, By::User).map(|()| 7)
+        })
+        .unwrap();
+    assert_eq!(value, 7, "apply returns the op value");
+    assert!(
+        before.edits.ways.is_empty(),
+        "the handed-out copy is unchanged"
+    );
+    assert_eq!(session.source.edits.ways.len(), 1);
+    assert!(!std::sync::Arc::ptr_eq(&before, &session.source));
 }
