@@ -306,3 +306,12 @@ fn osm_copy_roundtrip_seeds() {
         assert_eq!(osm_copy_roundtrip_case::run(&data), expected, "seed {name}");
     }
 }
+
+#[test]
+fn osm_copy_read_seeds() {
+    for (name, data) in seeds("osm_copy_read") {
+        let (data, _) = naves_core::osmdata::read_copy_from_bytes(&data)
+            .unwrap_or_else(|e| panic!("seed {name}: {e}"));
+        assert!(!data.nodes.is_empty(), "seed {name}");
+    }
+}

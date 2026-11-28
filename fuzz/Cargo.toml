@@ -167,3 +167,10 @@ path = "fuzz_targets/osm_copy_roundtrip.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "osm_copy_read"
+path = "fuzz_targets/osm_copy_read.rs"
+test = false
+doc = false
+bench = false

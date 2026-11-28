@@ -588,7 +588,7 @@ fn read_sources<R: Read + Send>(
 }
 
 /// Runs `read` and turns a panic inside the PBF decoder into [`OsmError::Malformed`].
-fn guarded<T>(read: impl FnOnce() -> Result<T, OsmError>) -> Result<T, OsmError> {
+pub(crate) fn guarded<T>(read: impl FnOnce() -> Result<T, OsmError>) -> Result<T, OsmError> {
     catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(|_| {
         Err(OsmError::Malformed(
             "the decoder failed on this data".to_string(),
