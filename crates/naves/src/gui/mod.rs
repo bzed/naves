@@ -296,7 +296,13 @@ impl NavesApp {
     /// Starts or stops the editor's MCP server, keeps the choice in the settings and saves it. Switching off and
     /// on makes a new connection (a new token) and disconnects every client.
     pub fn set_agent_access(&mut self, ctx: &egui::Context, on: bool) {
+        // a damaged settings file keeps agents out: nothing is read from it and nothing is written to it
+        let on = on && self.prefs_error.is_none();
         self.prefs.agent.editor_access = on;
+        if let Some(calls) = &self.agent_calls {
+            // before the server goes: its clients hear why
+            calls.switched_off();
+        }
         self.agent = None;
         self.agent_calls = None;
         if on {
@@ -305,6 +311,12 @@ impl NavesApp {
             self.agent_error = None;
         }
         self.save_prefs();
+    }
+
+    /// Whether the editor opens the connection for agents when it starts: the setting is on and the settings file
+    /// could be read (a damaged file means the defaults, and these must not switch access on).
+    fn agent_wanted(&self) -> bool {
+        self.prefs.agent.editor_access && self.prefs_error.is_none()
     }
 
     /// Opens the connection for agents; a failure is shown in the Agent tab and logged without secrets.
@@ -1701,7 +1713,7 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
         Box::new(move |cc| {
             theme::apply_theme(&cc.egui_ctx, theme_choice);
             let mut app = app;
-            if app.prefs.agent.editor_access {
+            if app.agent_wanted() {
                 app.start_agent(&cc.egui_ctx);
             }
             Ok(Box::new(Shell(app)))

@@ -41,7 +41,7 @@ pub struct Endpoint {
 struct Inner {
     listener: tokio::net::UnixListener,
     /// Keeps the directory (and so the socket) until the endpoint is dropped.
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 #[cfg(windows)]
@@ -72,10 +72,7 @@ impl Endpoint {
         Ok(Self {
             token,
             name: path.to_string_lossy().into_owned(),
-            inner: Inner {
-                listener,
-                _dir: dir,
-            },
+            inner: Inner { listener, dir },
         })
     }
 }
@@ -142,10 +139,17 @@ impl Accept for Endpoint {
 impl Endpoint {
     /// The private directory of the socket (Unix); the pipe of Windows has none.
     #[must_use]
+    #[cfg_attr(
+        unix,
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "the pipe of Windows has no directory"
+        )
+    )]
     pub fn dir(&self) -> Option<&std::path::Path> {
         #[cfg(unix)]
         {
-            Some(self.inner._dir.path())
+            Some(self.inner.dir.path())
         }
         #[cfg(windows)]
         {

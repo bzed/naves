@@ -856,6 +856,54 @@ fn the_agent_tab_says_the_state_in_words() {
 }
 
 #[test]
+fn the_agent_tab_says_when_the_connection_stopped() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = agent_tab_open(root.path(), true);
+    h.state().agent.as_ref().unwrap().stop_serving();
+    let deadline = std::time::Instant::now() + crate::gui::testing::HANG_GUARD;
+    while !h.state().agent.as_ref().unwrap().stopped() {
+        assert!(std::time::Instant::now() < deadline, "the task did not end");
+        std::thread::yield_now();
+    }
+    h.run_steps(3);
+    h.get_by_label_contains("The connection stopped. Switch it off and on to open it again.");
+    assert!(h.query_by_label_contains("On: ").is_none());
+    assert!(h.query_by_label_contains("Copy connection").is_none());
+    // off and on opens it again
+    let ctx = h.ctx.clone();
+    h.state_mut().set_agent_access(&ctx, false);
+    h.state_mut().set_agent_access(&ctx, true);
+    h.run_steps(3);
+    h.get_by_label_contains("On: clients with the connection can use this window.");
+}
+
+#[test]
+fn a_damaged_settings_file_keeps_agents_off() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = started(root.path(), Some("this is [not toml"));
+    // the defaults would switch it on
+    assert!(h.state().prefs.agent.editor_access);
+    assert!(!h.state().agent_wanted());
+    let ctx = h.ctx.clone();
+    h.state_mut().set_agent_access(&ctx, true);
+    assert!(h.state().agent.is_none() && h.state().agent_calls.is_none());
+    open_window(&mut h);
+    tab(&mut h, "Agent");
+    h.get_by_label_contains("Off: the settings file is damaged, so agents stay off.");
+
+    let root = tempfile::tempdir().unwrap();
+    let (h, _) = started(root.path(), None);
+    assert!(h.state().agent_wanted());
+}
+
+#[test]
+fn the_agent_tab_keeps_the_password_out_of_project_files() {
+    let root = tempfile::tempdir().unwrap();
+    let (h, _) = agent_tab_open(root.path(), true);
+    h.get_by_label_contains("Do not put it in a file that goes into a project or a repository");
+}
+
+#[test]
 fn the_preview_hides_the_socket_and_token() {
     let root = tempfile::tempdir().unwrap();
     let (mut h, _) = agent_tab_open(root.path(), true);

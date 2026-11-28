@@ -162,8 +162,8 @@ pub enum EditorRequest {
     ViewGo {
         /// Where to.
         target: ViewTarget,
-        /// The state after the move.
-        reply: Reply<ViewState>,
+        /// The state after the move, or why the view was not moved.
+        reply: Reply<Result<ViewState, String>>,
     },
     /// The project as the editor holds it.
     Project(Reply<Project>),
@@ -208,9 +208,17 @@ pub struct EditorCalls {
     ctx: egui::Context,
     /// Set by the editor when it agrees to a fetch of the agent; cleared by the host when that fetch is over.
     fetching: Arc<AtomicBool>,
+    /// Set by the editor before it stops serving because the person switched agent access off.
+    switched_off: Arc<AtomicBool>,
 }
 
 impl EditorCalls {
+    /// Tells the host that the person switched agent access off: from now on its calls end with
+    /// [`SWITCHED_OFF`] instead of [`CLOSED`]. Call it before the server is dropped.
+    pub fn switched_off(&self) {
+        self.switched_off.store(true, Ordering::Release);
+    }
+
     /// Whether a fetch of the agent runs.
     #[must_use]
     pub fn agent_fetching(&self) -> bool {
@@ -244,6 +252,8 @@ const SOURCE_DEADLINE: Duration = Duration::from_secs(120);
 const SOURCE_RETRY: Duration = Duration::from_millis(200);
 
 const CLOSED: &str = "The editor has closed.";
+/// What a call hears when the person switched agent access off.
+pub const SWITCHED_OFF: &str = "Agent access was switched off in the editor.";
 
 /// The tools' view of the running editor.
 #[derive(Clone)]
@@ -260,6 +270,8 @@ pub struct EditorHost {
     shared_fetching: Arc<AtomicBool>,
     /// How long a light request waits for its answer.
     ask_deadline: Duration,
+    /// Set by the editor when the person switched agent access off.
+    switched_off: Arc<AtomicBool>,
 }
 
 /// Ends an agent fetch when the call finishes, fails or is dropped: both flags are cleared by plain stores, so
@@ -283,6 +295,7 @@ impl Drop for FetchGuard {
 pub fn editor_link(ctx: egui::Context) -> (EditorHost, EditorCalls) {
     let (tx, rx) = sync_channel(64);
     let shared = Arc::new(AtomicBool::new(false));
+    let switched_off = Arc::new(AtomicBool::new(false));
     (
         EditorHost {
             tx,
@@ -292,11 +305,13 @@ pub fn editor_link(ctx: egui::Context) -> (EditorHost, EditorCalls) {
             fetching: Arc::new(AtomicBool::new(false)),
             shared_fetching: Arc::clone(&shared),
             ask_deadline: ASK_DEADLINE,
+            switched_off: Arc::clone(&switched_off),
         },
         EditorCalls {
             rx,
             ctx,
             fetching: shared,
+            switched_off,
         },
     )
 }
@@ -318,6 +333,15 @@ impl EditorHost {
         self
     }
 
+    /// Why the editor does not answer any more: the person switched access off, or the editor has closed.
+    fn closed(&self) -> String {
+        if self.switched_off.load(Ordering::Acquire) {
+            SWITCHED_OFF.to_string()
+        } else {
+            CLOSED.to_string()
+        }
+    }
+
     /// Puts the request `make` builds in the queue; the answer comes on the returned receiver.
     fn send<T>(
         &self,
@@ -327,7 +351,7 @@ impl EditorHost {
         match self.tx.try_send(make(reply)) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => return Err("The editor is busy, try again".to_string()),
-            Err(TrySendError::Disconnected(_)) => return Err(CLOSED.to_string()),
+            Err(TrySendError::Disconnected(_)) => return Err(self.closed()),
         }
         self.ctx.request_repaint();
         Ok(answer)
@@ -338,7 +362,7 @@ impl EditorHost {
         let answer = self.send(make)?;
         match tokio::time::timeout(self.ask_deadline, answer).await {
             Ok(Ok(value)) => Ok(value),
-            Ok(Err(_)) => Err(CLOSED.to_string()),
+            Ok(Err(_)) => Err(self.closed()),
             Err(_) => Err("The editor did not answer in time, try again".to_string()),
         }
     }
@@ -349,7 +373,7 @@ impl EditorHost {
 
     pub(super) async fn view_go(&self, target: ViewTarget) -> Result<ViewState, String> {
         self.ask(|reply| EditorRequest::ViewGo { target, reply })
-            .await
+            .await?
     }
 
     pub(super) async fn project(&self) -> Result<Project, String> {
@@ -396,7 +420,7 @@ impl EditorHost {
     /// Builds as the Build button does; waits for the end of the build (it has its own deadline).
     pub(super) async fn build(&self) -> Result<(BuildOutput, Vec<String>), String> {
         let answer = self.send(EditorRequest::Build)?;
-        answer.await.map_err(|_| CLOSED.to_string())?
+        answer.await.map_err(|_| self.closed())?
     }
 
     /// Fetches imagery into the editor's project; the editor takes the new files over.
@@ -448,12 +472,12 @@ impl EditorHost {
             reply,
         })?;
         let source = match tokio::time::timeout(self.edit_deadline, &mut answer).await {
-            Ok(answered) => answered.map_err(|_| CLOSED.to_string())??,
+            Ok(answered) => answered.map_err(|_| self.closed())??,
             Err(_) if claim.cancel() => {
                 return Err("The editor did not answer in time, try again".to_string());
             }
             // the editor has started the edit: its answer is on the way
-            Err(_) => answer.await.map_err(|_| CLOSED.to_string())??,
+            Err(_) => answer.await.map_err(|_| self.closed())??,
         };
         let value = value_rx
             .await

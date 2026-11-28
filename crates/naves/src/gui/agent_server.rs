@@ -18,6 +18,8 @@ use crate::mcp::host::Host;
 pub struct AgentServer {
     runtime: Option<Runtime>,
     task: JoinHandle<()>,
+    /// The socket's private directory (Unix), removed at once when the server is dropped.
+    dir: Option<std::path::PathBuf>,
     /// A secret: never logged, never shown.
     name: String,
     /// A secret: never logged, only put in the connection the person copies.
@@ -45,17 +47,25 @@ impl AgentServer {
             .block_on(async { Endpoint::bind(token) })
             .map_err(|e| e.kind().to_string())?;
         let name = endpoint.name().to_string();
+        let dir = endpoint.dir().map(std::path::Path::to_path_buf);
         let (host, calls) = editor_link(ctx.clone());
         let task = runtime.spawn(serve(endpoint, move || Host::Editor(host.clone())));
         Ok((
             Self {
                 runtime: Some(runtime),
                 task,
+                dir,
                 name,
                 token: hex,
             },
             calls,
         ))
+    }
+
+    /// Whether the serving task has ended: the connection is closed and no client can get in.
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.task.is_finished()
     }
 
     /// What an MCP client needs: the bridge command and the token in its environment.
@@ -73,6 +83,18 @@ impl AgentServer {
         serde_json::to_string_pretty(&value).unwrap_or_default()
     }
 
+    /// Ends the serving task, as a failure of the listener would.
+    #[cfg(test)]
+    pub fn stop_serving(&self) {
+        self.task.abort();
+    }
+
+    /// The directory of the socket, for tests.
+    #[cfg(test)]
+    pub fn socket_dir(&self) -> Option<std::path::PathBuf> {
+        self.dir.clone()
+    }
+
     /// The name and token, for tests that connect.
     #[cfg(test)]
     pub fn secrets(&self) -> (String, String) {
@@ -82,8 +104,15 @@ impl AgentServer {
 
 impl Drop for AgentServer {
     fn drop(&mut self) {
-        // dropping the serving task drops the endpoint and so its directory
         self.task.abort();
+        // The aborted task drops the endpoint (and its directory) when the runtime gets to it, which may be
+        // after the process has ended: remove the directory now.
+        if let Some(dir) = &self.dir
+            && let Err(e) = std::fs::remove_dir_all(dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("the socket directory could not be removed: {e}");
+        }
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }
