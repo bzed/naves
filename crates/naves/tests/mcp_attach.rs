@@ -285,14 +285,28 @@ fn bare(home: &Path, runtime: &Path, cwd: &Path, extra: &[&str]) -> Command {
     cmd
 }
 
-/// Accepts one client and returns the line it sent first.
-async fn first_line(editor: &FakeEditor) -> String {
-    let (stream, _) = tokio::time::timeout(HANG_GUARD, editor.listener.accept())
-        .await
-        .unwrap()
-        .unwrap();
+/// How long a test waits for the bridge to connect: it fails at once when the bridge ends instead.
+const CONNECT_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Accepts one client and returns the line it sent first. Fails at once, with the bridge's standard error, when
+/// the bridge ends without connecting.
+async fn first_line(editor: &FakeEditor, child: &mut tokio::process::Child) -> String {
+    let accepted: Result<_, String> = tokio::select! {
+        r = editor.listener.accept() => Ok(r.unwrap().0),
+        status = child.wait() => {
+            let mut err = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                stderr.read_to_string(&mut err).await.unwrap();
+            }
+            Err(format!("the bridge ended ({status:?}) without connecting: {err}"))
+        }
+        () = tokio::time::sleep(CONNECT_DEADLINE) => Err("the bridge did not connect".to_string()),
+    };
     let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).await.unwrap();
+    BufReader::new(accepted.unwrap())
+        .read_line(&mut line)
+        .await
+        .unwrap();
     line
 }
 
@@ -305,10 +319,10 @@ async fn the_bare_attach_finds_the_editor_of_its_folder() {
     // A is the newer editor, but the client runs inside B
     let a = live_editor(root.path(), &pa, 200);
     let b = live_editor(root.path(), &pb, 100);
-    let child = bare(root.path(), root.path(), &pb.join("deep"), &[])
+    let mut child = bare(root.path(), root.path(), &pb.join("deep"), &[])
         .spawn()
         .unwrap();
-    let line = first_line(&b).await;
+    let line = first_line(&b, &mut child).await;
     assert_eq!(line, format!("{}\n", b.token.to_hex()));
     drop(a);
     let out = tokio::time::timeout(HANG_GUARD, child.wait_with_output())
@@ -326,7 +340,7 @@ async fn project_picks_the_editor_of_that_folder() {
     std::fs::create_dir_all(&pb).unwrap();
     let a = live_editor(root.path(), &pa, 200);
     let _b = live_editor(root.path(), &pb, 100);
-    let child = bare(
+    let mut child = bare(
         root.path(),
         root.path(),
         &pb,
@@ -334,7 +348,10 @@ async fn project_picks_the_editor_of_that_folder() {
     )
     .spawn()
     .unwrap();
-    assert_eq!(first_line(&a).await, format!("{}\n", a.token.to_hex()));
+    assert_eq!(
+        first_line(&a, &mut child).await,
+        format!("{}\n", a.token.to_hex())
+    );
     let out = tokio::time::timeout(HANG_GUARD, child.wait_with_output())
         .await
         .unwrap()
@@ -351,9 +368,9 @@ async fn a_stale_editor_is_skipped() {
     let live = live_editor(root.path(), &p, 100);
     let gone = root.path().join("gone.sock");
     write_file(root.path(), &p, &gone, &Token::generate().unwrap(), 300);
-    let child = bare(root.path(), root.path(), &p, &[]).spawn().unwrap();
+    let mut child = bare(root.path(), root.path(), &p, &[]).spawn().unwrap();
     assert_eq!(
-        first_line(&live).await,
+        first_line(&live, &mut child).await,
         format!("{}\n", live.token.to_hex())
     );
     let out = tokio::time::timeout(HANG_GUARD, child.wait_with_output())
@@ -372,9 +389,9 @@ async fn a_damaged_file_is_skipped() {
     let folder = editors_folder(root.path());
     std::fs::write(folder.join("0000000000000bad.json"), "garbage").unwrap();
     std::fs::write(folder.join("0000000000000bee.json"), vec![b' '; 8192]).unwrap();
-    let child = bare(root.path(), root.path(), &p, &[]).spawn().unwrap();
+    let mut child = bare(root.path(), root.path(), &p, &[]).spawn().unwrap();
     assert_eq!(
-        first_line(&live).await,
+        first_line(&live, &mut child).await,
         format!("{}\n", live.token.to_hex())
     );
     let out = tokio::time::timeout(HANG_GUARD, child.wait_with_output())
@@ -409,8 +426,8 @@ async fn the_bare_attach_never_prints_secrets() {
     let gone = root.path().join("gone.sock");
     let stale_token = Token::generate().unwrap();
     write_file(root.path(), &p, &gone, &stale_token, 300);
-    let child = bare(root.path(), root.path(), &p, &[]).spawn().unwrap();
-    first_line(&live).await;
+    let mut child = bare(root.path(), root.path(), &p, &[]).spawn().unwrap();
+    first_line(&live, &mut child).await;
     let out = tokio::time::timeout(HANG_GUARD, child.wait_with_output())
         .await
         .unwrap()

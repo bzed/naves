@@ -61,7 +61,7 @@ pub struct AgentServer {
 }
 
 impl AgentServer {
-    /// Opens the endpoint, writes the discovery file of the editor with `project` open and serves the endpoint
+    /// Opens the endpoint, writes the discovery file of the editor with `project` open (into `folder`, or the user's discovery folder) and serves the endpoint
     /// on the runtime. The returned calls are what the clients ask of the
     /// editor; the GUI answers them in its frames.
     ///
@@ -72,6 +72,7 @@ impl AgentServer {
         rt: &Handle,
         ctx: &egui::Context,
         project: &std::path::Path,
+        folder: Option<&std::path::Path>,
     ) -> Result<(Self, EditorCalls), String> {
         let token = Token::generate().map_err(|e| e.to_string())?;
         let hex = token.to_hex();
@@ -83,8 +84,11 @@ impl AgentServer {
         .map_err(|e| e.kind().to_string())?;
         let name = endpoint.name().to_string();
         let dir = endpoint.dir().map(std::path::Path::to_path_buf);
-        let registration = Registration::create(project, &name, &hex)
-            .map_err(|e| format!("the discovery file could not be written: {}", e.kind()))?;
+        let registration = match folder {
+            Some(folder) => Registration::create_in(folder, project, &name, &hex),
+            None => Registration::create(project, &name, &hex),
+        }
+        .map_err(|e| format!("the discovery file could not be written: {}", e.kind()))?;
         let (host, calls) = editor_link(ctx.clone());
         let task = rt.spawn(serve(endpoint, move || Host::Editor(host.clone())));
         Ok((

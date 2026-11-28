@@ -144,6 +144,11 @@ pub struct NavesApp {
     agent_calls: Option<crate::mcp::editor::EditorCalls>,
     /// The runtime of the MCP server and the agent chats, built on first use.
     agent_runtime: agent_runtime::AgentRuntime,
+    /// Where the discovery file of the agent server goes; none means the user's folder. Tests set a temporary one.
+    discovery_folder: Option<std::path::PathBuf>,
+    /// Keeps the tests' discovery folder until the app is dropped.
+    #[cfg(test)]
+    discovery_tmp: Option<tempfile::TempDir>,
     /// The editor's MCP server, while agents may use the editor.
     agent: Option<agent_server::AgentServer>,
     /// Why the server could not be started (no endpoint name or token in it).
@@ -245,6 +250,9 @@ impl NavesApp {
             drawing: edit::tools::Drawing::default(),
             agent_calls: None,
             agent_runtime: agent_runtime::AgentRuntime::default(),
+            discovery_folder: None,
+            #[cfg(test)]
+            discovery_tmp: None,
             agent: None,
             agent_error: None,
             pending: edit::tools::Pending::default(),
@@ -280,6 +288,13 @@ impl NavesApp {
         app.refresh_imagery_options();
         app.reload_catalog();
         app.reload_heightmap();
+        // a test never writes into the user's discovery folder
+        #[cfg(test)]
+        {
+            let tmp = tempfile::tempdir().expect("a temporary folder");
+            app.discovery_folder = Some(tmp.path().join("editors"));
+            app.discovery_tmp = Some(tmp);
+        }
         Ok(app)
     }
 
@@ -326,10 +341,14 @@ impl NavesApp {
     /// Opens the connection for agents; a failure is shown in the Agent tab and logged without secrets.
     fn start_agent(&mut self, ctx: &egui::Context) {
         self.agent_error = None;
-        let started = self
-            .agent_runtime
-            .handle()
-            .and_then(|rt| agent_server::AgentServer::start(&rt, ctx, self.form.dir()));
+        let started = self.agent_runtime.handle().and_then(|rt| {
+            agent_server::AgentServer::start(
+                &rt,
+                ctx,
+                self.form.dir(),
+                self.discovery_folder.as_deref(),
+            )
+        });
         match started {
             Ok((server, calls)) => {
                 self.agent = Some(server);

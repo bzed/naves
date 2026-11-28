@@ -59,8 +59,9 @@ can reach this window.**, **Could not open the connection: ...** with the reason
 off and on to open it again.** when the connection broke while it was on. A damaged `settings.toml` keeps agents off
 (**Off: the settings file is damaged, so agents stay off.**) and the checkbox cannot be changed until the file is
 repaired: its defaults would otherwise switch access on. While it is on, **Connection**
-shows what **Copy connection** puts on the clipboard: the JSON entry for the client's MCP settings, which starts
-`naves mcp --attach` (it finds the running editor by itself and holds no password; see [the MCP server](mcp.md#in-the-editor)). The button reads
+shows the private socket and the password hidden, and **Copy connection** puts the JSON entry for the client's MCP
+settings on the clipboard: it starts `naves mcp --attach`, which finds the running editor by itself and holds no
+password (see [the MCP server](mcp.md#in-the-editor)). The button reads
 **Copied** until the pointer leaves it. The password is made when the connection opens and works until Náves closes;
 switching off and on makes a new one and disconnects every client. The connection is a private local socket (a named
 pipe on Windows), not a network port.

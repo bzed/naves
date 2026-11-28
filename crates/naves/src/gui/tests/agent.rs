@@ -822,9 +822,9 @@ fn the_connection_is_the_bare_entry_without_a_secret() {
 
 /// The discovery files in the editors folder that name `project`.
 fn files_of(
+    folder: &std::path::Path,
     project: &std::path::Path,
 ) -> Vec<(std::path::PathBuf, naves_core::editor_discovery::EditorFile)> {
-    let folder = naves_core::editor_discovery::folder().unwrap();
     let project = project.canonicalize().unwrap();
     std::fs::read_dir(folder)
         .unwrap()
@@ -843,7 +843,8 @@ fn the_discovery_file_comes_and_goes() {
 
     let (mut h, _root) = served();
     let project = h.state().form.dir().to_path_buf();
-    let found = files_of(&project);
+    let folder = h.state().discovery_folder.clone().unwrap();
+    let found = files_of(&folder, &project);
     assert_eq!(found.len(), 1, "{found:?}");
     let (path, file) = &found[0];
     let (name, token) = h.state().agent.as_ref().unwrap().secrets();
@@ -866,7 +867,7 @@ fn the_discovery_file_comes_and_goes() {
     let ctx = h.ctx.clone();
     h.state_mut().set_agent_access(&ctx, false);
     assert!(!path.exists());
-    assert_eq!(files_of(&project).len(), 0);
+    assert_eq!(files_of(folder, &project).len(), 0);
 }
 
 #[test]
