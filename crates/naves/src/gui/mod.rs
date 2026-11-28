@@ -1678,10 +1678,13 @@ impl NavesApp {
                 .session()
                 .and_then(|s| s.source.terrain.shapes.iter().find(|x| x.id == id));
             if let Some(shape) = shape {
+                let ground = self.shape_ground(shape);
                 let attached = shape
                     .attached
                     .map(|naves_core::edits::Attached::Way(w)| w.to_string());
-                if let Some(change) = edit::properties::shape_properties(ui, shape, attached) {
+                if let Some(change) =
+                    edit::properties::shape_properties(ui, shape, attached, ground)
+                {
                     // a failure is a problem and in the log already
                     self.change_shape(id, &change).ok();
                 }

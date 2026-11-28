@@ -331,6 +331,18 @@ pub fn model_card(ui: &mut egui::Ui, item: &PaletteItem) {
 const OFFSET_TEXT: &str = "Height above the ground here";
 const LEVEL_TEXT: &str = "Height above sea level";
 
+/// The ground of the DEM, in real metres, where each height of a shape is measured. `None` while the elevation
+/// data is not loaded, or for a height the kind does not have.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ShapeGround {
+    /// Where `target` is measured.
+    pub target: Option<f64>,
+    /// Where `from` is measured.
+    pub from: Option<f64>,
+    /// Where `to` is measured.
+    pub to: Option<f64>,
+}
+
 /// A number of metres that is one edit per gesture: the value being dragged or typed is held until the drag ends
 /// or the field is left. Right-aligned, with its unit. `Some` when the gesture ended with a new value.
 fn metres(
@@ -377,6 +389,7 @@ fn height_rows(
     name: &str,
     measured: &str,
     height: Height,
+    ground: Option<f64>,
 ) -> Option<Height> {
     let (value, level) = match height {
         Height::Offset(v) => (v, false),
@@ -398,27 +411,41 @@ fn height_rows(
     }
     ui.end_row();
     let label = ui.label(measured);
-    let combo = egui::ComboBox::from_id_salt((key, "from", shape))
-        .selected_text(if level { LEVEL_TEXT } else { OFFSET_TEXT })
-        .show_ui(ui, |ui| {
-            if ui.selectable_label(!level, OFFSET_TEXT).clicked() && level {
-                change = Some(Height::Offset(value.clamp(-500.0, 500.0)));
-            }
-            if ui.selectable_label(level, LEVEL_TEXT).clicked() && !level {
-                change = Some(Height::Level(value));
-            }
-        });
+    // the same height, measured from the other reference: it needs the ground where the shape measures it
+    let combo = ui
+        .add_enabled_ui(ground.is_some(), |ui| {
+            egui::ComboBox::from_id_salt((key, "from", shape))
+                .selected_text(if level { LEVEL_TEXT } else { OFFSET_TEXT })
+                .show_ui(ui, |ui| {
+                    let g = ground.unwrap_or(0.0);
+                    if ui.selectable_label(!level, OFFSET_TEXT).clicked() && level {
+                        change = Some(Height::Offset((value - g).clamp(-500.0, 500.0)));
+                    }
+                    if ui.selectable_label(level, LEVEL_TEXT).clicked() && !level {
+                        change = Some(Height::Level((value + g).clamp(-500.0, 9000.0)));
+                    }
+                })
+        })
+        .inner;
+    if ground.is_none() {
+        combo
+            .response
+            .clone()
+            .on_hover_text("Waits for the elevation data");
+    }
     combo.response.labelled_by(label.id);
     ui.end_row();
     change
 }
 
 /// The properties of a shape: what it serves, its heights or width, the soft edge, when it applies and Delete.
-/// `attached_name` is the id of the way the shape belongs to, if any. Returns the change the person made, if any.
+/// `attached_name` is the id of the way the shape belongs to, if any; `ground` is the DEM where its heights are
+/// measured, for switching how a height is measured. Returns the change the person made, if any.
 pub fn shape_properties(
     ui: &mut egui::Ui,
     shape: &Shape,
     attached_name: Option<String>,
+    ground: ShapeGround,
 ) -> Option<ShapeChange> {
     let mut change = None;
     ui.add_space(14.0);
@@ -434,7 +461,15 @@ pub fn shape_properties(
         .spacing([10.0, 6.0])
         .show(ui, |ui| {
             if let Some(h) = shape.target
-                && let Some(h) = height_rows(ui, shape.id, "target", "Height", "Measured from", h)
+                && let Some(h) = height_rows(
+                    ui,
+                    shape.id,
+                    "target",
+                    "Height",
+                    "Measured from",
+                    h,
+                    ground.target,
+                )
             {
                 change = Some(ShapeChange::Target(h));
             }
@@ -446,12 +481,19 @@ pub fn shape_properties(
                     "Height at start",
                     "Start measured from",
                     from,
+                    ground.from,
                 ) {
                     change = Some(ShapeChange::From(h));
                 }
-                if let Some(h) =
-                    height_rows(ui, shape.id, "to", "Height at end", "End measured from", to)
-                {
+                if let Some(h) = height_rows(
+                    ui,
+                    shape.id,
+                    "to",
+                    "Height at end",
+                    "End measured from",
+                    to,
+                    ground.to,
+                ) {
                     change = Some(ShapeChange::To(h));
                 }
             }
@@ -480,6 +522,19 @@ pub fn shape_properties(
             }
             ui.end_row();
         });
+    if let Some(stage) = stage_row(ui, shape.stage) {
+        change = Some(ShapeChange::Stage(stage));
+    }
+    ui.add_space(6.0);
+    if ui.button("Delete shape").clicked() {
+        change = Some(ShapeChange::Delete);
+    }
+    change
+}
+
+/// When the shape applies: the two choices, Ground and Finish. The one that was clicked, if it is not the current.
+fn stage_row(ui: &mut egui::Ui, current: Stage) -> Option<Stage> {
+    let mut picked = None;
     ui.add_space(6.0);
     ui.label("Applies");
     ui.horizontal(|ui| {
@@ -496,17 +551,13 @@ pub fn shape_properties(
             ),
         ] {
             if ui
-                .selectable_label(shape.stage == stage, word)
+                .selectable_label(current == stage, word)
                 .on_hover_text(tip)
                 .clicked()
             {
-                change = Some(ShapeChange::Stage(stage));
+                picked = Some(stage);
             }
         }
     });
-    ui.add_space(6.0);
-    if ui.button("Delete shape").clicked() {
-        change = Some(ShapeChange::Delete);
-    }
-    change
+    picked
 }

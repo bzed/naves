@@ -15,7 +15,7 @@ use crate::gui::edit::EditState;
 use crate::gui::edit::fixture::session as fixture_session;
 use crate::gui::edit::hit::Target;
 use crate::gui::edit::overlay::OverlayShape;
-use crate::gui::edit::properties::{ShapeChange, WayChange, shape_properties};
+use crate::gui::edit::properties::{ShapeChange, ShapeGround, WayChange, shape_properties};
 use crate::gui::levels::Level;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::{FakeHandle, FakeViewport};
@@ -376,7 +376,7 @@ fn every_shape_property_has_a_name() {
     let shape = s.saved().shapes.into_iter().find(|x| x.id == id).unwrap();
     let mut h = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
         |ui, shape: &mut naves_core::edits::Shape| {
-            shape_properties(ui, shape, Some("u3".to_string()));
+            shape_properties(ui, shape, Some("u3".to_string()), ShapeGround::default());
         },
         shape,
     );
@@ -410,7 +410,7 @@ fn one_drag_of_a_shape_number_is_one_change() {
         .with_accessibility_check(false)
         .build_ui_state(
             |ui, (shape, changes): &mut (naves_core::edits::Shape, Vec<ShapeChange>)| {
-                if let Some(change) = shape_properties(ui, shape, None) {
+                if let Some(change) = shape_properties(ui, shape, None, ShapeGround::default()) {
                     changes.push(change);
                 }
             },
@@ -448,4 +448,54 @@ fn one_drag_of_a_shape_number_is_one_change() {
         matches!(changes.as_slice(), [ShapeChange::Target(Height::Offset(v))] if *v > 0.0),
         "{changes:?}"
     );
+}
+
+/// The DEM height in real metres at the centroid of the pad.
+fn pad_ground(s: &Setup) -> f64 {
+    let app = s.app();
+    let at = naves_core::edits::height_reference(
+        ShapeKind::Pad,
+        naves_core::edits::HeightSlot::Target,
+        &PAD,
+    )
+    .unwrap();
+    let HeightmapState::Ready(data) = &app.heightmap else {
+        panic!("no data");
+    };
+    f64::from(data.dem.sample(at.0, at.1).height) / app.form.project.scale.height
+}
+
+#[test]
+fn switching_how_a_height_is_measured_keeps_the_height() {
+    let mut s = setup();
+    s.level(Key::Num1);
+    let id = s.pad();
+    s.click(560.0, 480.0);
+    s.h.state_mut()
+        .change_shape(id, &ShapeChange::Target(Height::Offset(2.0)))
+        .unwrap();
+    s.h.run_steps(3);
+    let ground = pad_ground(&s);
+    assert!(ground.abs() > 1.0, "the fixture ground is not at sea level");
+    let pick = |s: &mut Setup, to: &str| {
+        s.h.get_by_label("Measured from").click();
+        s.h.run_steps(3);
+        s.h.get_by_label(to).click();
+        s.h.run_steps(3);
+    };
+    pick(&mut s, "Height above sea level");
+    let Some(Height::Level(v)) = s.saved().shapes[0].target else {
+        panic!("{:?}", s.saved().shapes[0].target);
+    };
+    assert!((v - (ground + 2.0)).abs() < 1e-6, "{v} {ground}");
+    pick(&mut s, "Height above the ground here");
+    let Some(Height::Offset(v)) = s.saved().shapes[0].target else {
+        panic!("{:?}", s.saved().shapes[0].target);
+    };
+    assert!((v - 2.0).abs() < 1e-6, "{v}");
+    // one undo step each
+    s.h.state_mut().undo();
+    assert!(matches!(s.saved().shapes[0].target, Some(Height::Level(_))));
+    s.h.state_mut().undo();
+    assert_eq!(s.saved().shapes[0].target, Some(Height::Offset(2.0)));
 }

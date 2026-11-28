@@ -338,6 +338,29 @@ impl NavesApp {
         }
     }
 
+    /// The DEM ground in real metres where each height of `shape` is measured, as the build does; empty until the
+    /// elevation data is loaded.
+    pub(in crate::gui) fn shape_ground(&self, shape: &Shape) -> super::properties::ShapeGround {
+        use naves_core::edits::{HeightSlot, height_reference};
+        let (Some(session), crate::gui::worker::HeightmapState::Ready(data)) =
+            (self.edit.session(), &self.heightmap)
+        else {
+            return super::properties::ShapeGround::default();
+        };
+        let pts: Vec<(f64, f64)> = points(session, shape).iter().map(|p| (p.x, p.y)).collect();
+        let scale = self.form.project.scale.height;
+        let at = |slot| {
+            let (x, y) = height_reference(shape.kind, slot, &pts)?;
+            let ground = f64::from(data.dem.sample(x, y).height) / scale;
+            ground.is_finite().then_some(ground)
+        };
+        super::properties::ShapeGround {
+            target: at(HeightSlot::Target),
+            from: at(HeightSlot::From),
+            to: at(HeightSlot::To),
+        }
+    }
+
     /// The shapes of the overlay, with the one being moved.
     pub(in crate::gui) fn shape_outlines(&self) -> Vec<OverlayShape> {
         let Some(session) = self.edit.session() else {

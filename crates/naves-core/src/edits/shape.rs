@@ -249,6 +249,38 @@ fn centroid(ring: &[Pt]) -> Pt {
     )
 }
 
+/// Which height of a shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeightSlot {
+    /// `target` of a pad, cut, fill or terrace.
+    Target,
+    /// `from` of a ramp.
+    From,
+    /// `to` of a ramp.
+    To,
+}
+
+/// The point a height of a shape is measured at, given the shape's points in map metres: the centroid of the
+/// ring for pad, cut and fill; the first point of the line for a terrace and a ramp's `from`; the last for its `to`.
+/// The build resolves an `Offset` height on the DEM there.
+#[must_use]
+pub fn height_reference(
+    kind: ShapeKind,
+    slot: HeightSlot,
+    pts: &[(f64, f64)],
+) -> Option<(f64, f64)> {
+    match (kind, slot) {
+        (ShapeKind::Pad | ShapeKind::Cut | ShapeKind::Fill, HeightSlot::Target) => {
+            (!pts.is_empty()).then(|| centroid(pts))
+        }
+        (ShapeKind::Terrace, HeightSlot::Target) | (ShapeKind::Ramp, HeightSlot::From) => {
+            pts.first().copied()
+        }
+        (ShapeKind::Ramp, HeightSlot::To) => pts.last().copied(),
+        _ => None,
+    }
+}
+
 impl Ctx<'_> {
     /// The height in map metres: `Offset` on the DEM at `at`, `Level` as given.
     fn resolve(&self, height: Height, at: Pt) -> f64 {
