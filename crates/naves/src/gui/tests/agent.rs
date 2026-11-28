@@ -976,3 +976,52 @@ fn undo_after_redo_never_hands_out_an_id_again() {
         "{id} was handed out before ({handed_out})"
     );
 }
+
+#[test]
+fn the_runtime_outlives_the_server() {
+    let (mut h, _root) = served();
+    let ctx = h.ctx.clone();
+    h.state_mut().set_agent_access(&ctx, false);
+    assert!(h.state().agent.is_none());
+    let handle = h.state_mut().agent_runtime.handle().unwrap();
+    assert_eq!(handle.block_on(async { 7 }), 7);
+    let task = handle.spawn(async { 8 });
+    assert_eq!(handle.block_on(task).unwrap(), 8);
+}
+
+#[test]
+fn the_bridge_entry_names_the_running_editor() {
+    let (h, _root) = served();
+    let server = h.state().agent.as_ref().unwrap();
+    let (name, token) = server.secrets();
+    let entry = server.bridge_entry();
+    assert_eq!(entry.args, ["mcp", "--attach", name.as_str()]);
+    assert_eq!(
+        entry.env,
+        [("NAVES_MCP_TOKEN".to_string(), token)],
+        "the token, and nothing else"
+    );
+    assert!(!entry.command.as_os_str().is_empty());
+}
+
+#[test]
+fn a_dropped_edit_call_is_never_applied() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    let mut a = agent(true);
+    let (way, _) = a.roads();
+    let way = way.clone();
+    let host = a.host.clone();
+    {
+        let _in_runtime = a.rt.enter();
+        let mut call = Box::pin(host.edit_request(move |edits, _| edits.delete_way(&way, By::Ai)));
+        // one poll queues the request; then the call is dropped, as when the agent hangs up
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(call.as_mut().poll(&mut cx), Poll::Pending));
+    }
+    a.h.run_steps(3);
+    let session = a.app().edit.session().unwrap();
+    assert!(!session.can_undo());
+    assert!(!a.dir.join("edits/ways.toml").exists());
+}

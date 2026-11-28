@@ -8,6 +8,7 @@
 //! one loud thing on the screen.
 
 mod agent;
+mod agent_runtime;
 mod agent_server;
 mod command_palette;
 mod dock;
@@ -141,6 +142,8 @@ pub struct NavesApp {
     drawing: edit::tools::Drawing,
     /// What the agent asked of the editor; none when no agent connects.
     agent_calls: Option<crate::mcp::editor::EditorCalls>,
+    /// The runtime of the MCP server and the agent chats, built on first use.
+    agent_runtime: agent_runtime::AgentRuntime,
     /// The editor's MCP server, while agents may use the editor.
     agent: Option<agent_server::AgentServer>,
     /// Why the server could not be started (no endpoint name or token in it).
@@ -241,6 +244,7 @@ impl NavesApp {
             edit: edit::EditState::None,
             drawing: edit::tools::Drawing::default(),
             agent_calls: None,
+            agent_runtime: agent_runtime::AgentRuntime::default(),
             agent: None,
             agent_error: None,
             pending: edit::tools::Pending::default(),
@@ -322,7 +326,11 @@ impl NavesApp {
     /// Opens the connection for agents; a failure is shown in the Agent tab and logged without secrets.
     fn start_agent(&mut self, ctx: &egui::Context) {
         self.agent_error = None;
-        match agent_server::AgentServer::start(ctx) {
+        let started = self
+            .agent_runtime
+            .handle()
+            .and_then(|rt| agent_server::AgentServer::start(&rt, ctx));
+        match started {
             Ok((server, calls)) => {
                 self.agent = Some(server);
                 self.agent_calls = Some(calls);

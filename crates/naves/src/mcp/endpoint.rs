@@ -215,7 +215,7 @@ trait Accept: Send {
 const BACKOFF_FIRST: Duration = Duration::from_millis(100);
 const BACKOFF_MAX: Duration = Duration::from_secs(2);
 
-/// Serves MCP on the endpoint until the runtime stops. Every connection gets its own task and its own host from
+/// Serves MCP on the endpoint until the task is aborted or the runtime stops; the connections end with it. Every connection gets its own task and its own host from
 /// `make_host`. An accept that fails (too many open files, a client that left in the middle) is tried again
 /// after a pause that doubles up to two seconds: the listener never ends by itself.
 pub async fn serve(endpoint: Endpoint, make_host: impl Fn() -> Host + Send + Sync + 'static) {
@@ -229,11 +229,15 @@ async fn serve_on(
     make_host: impl Fn() -> Host + Send + Sync + 'static,
 ) {
     let mut pause = BACKOFF_FIRST;
+    // the connections belong to this task: when it is aborted they end with it, as the runtime used to end them
+    let mut connections = tokio::task::JoinSet::new();
     loop {
         match listener.accept().await {
             Ok(stream) => {
                 pause = BACKOFF_FIRST;
-                tokio::spawn(handle(stream, token.clone(), make_host()));
+                // forget the connections that have ended
+                while connections.try_join_next().is_some() {}
+                connections.spawn(handle(stream, token.clone(), make_host()));
             }
             Err(e) => {
                 tracing::warn!("accepting an MCP connection failed, trying again: {e}");

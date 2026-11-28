@@ -75,6 +75,16 @@ impl EditClaim {
     }
 }
 
+/// Gives the edit up when the call that waits for it is dropped: a no-op once the editor has started it.
+struct CancelOnDrop(Arc<EditClaim>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        // `false` means the editor runs the edit already: nothing to give up
+        let _ = self.0.cancel();
+    }
+}
+
 /// Where the answer to a build goes: the output and the progress lines, or why it failed.
 pub type BuildReply = Reply<Result<(BuildOutput, Vec<String>), String>>;
 
@@ -466,6 +476,7 @@ impl EditorHost {
             Ok(())
         });
         let claim = Arc::new(EditClaim::default());
+        let guard = CancelOnDrop(Arc::clone(&claim));
         let mut answer = self.send(|reply| EditorRequest::Edit {
             op,
             claim: Arc::clone(&claim),
@@ -479,6 +490,7 @@ impl EditorHost {
             // the editor has started the edit: its answer is on the way
             Err(_) => answer.await.map_err(|_| self.closed())??,
         };
+        drop(guard);
         let value = value_rx
             .await
             .map_err(|_| "internal error: the edit returned no value".to_string())?;
