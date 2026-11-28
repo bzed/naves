@@ -87,6 +87,15 @@ pub struct Preferences {
     pub other: BTreeMap<String, toml::Value>,
 }
 
+/// Most ACP agents that can be listed.
+const MAX_AGENTS: usize = 32;
+/// Longest agent id, in characters.
+const MAX_ID_LEN: usize = 64;
+/// Longest agent name and longest argument, in characters.
+const MAX_TEXT_LEN: usize = 1024;
+/// Most arguments an agent is started with.
+const MAX_ARGS: usize = 64;
+
 /// The Agent tab.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -94,6 +103,15 @@ pub struct AgentPrefs {
     /// The running editor serves its MCP server to local clients that have the connection (default on).
     #[serde(skip_serializing_if = "is_true")]
     pub editor_access: bool,
+    /// The id of the agent in `agents` that Náves starts.
+    #[serde(rename = "use", skip_serializing_if = "Option::is_none")]
+    pub use_agent: Option<String>,
+    /// The ACP agents Náves can start, at most 32.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "bounded_agents"
+    )]
+    pub agents: Vec<AgentCommand>,
     /// Keys of a newer version.
     #[serde(flatten)]
     pub other: BTreeMap<String, toml::Value>,
@@ -103,9 +121,82 @@ impl Default for AgentPrefs {
     fn default() -> Self {
         Self {
             editor_access: true,
+            use_agent: None,
+            agents: Vec::new(),
             other: BTreeMap::new(),
         }
     }
+}
+
+/// An ACP agent that Náves can start in the project folder. It has no environment and no keys: those stay with the
+/// agent's own settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawAgentCommand")]
+pub struct AgentCommand {
+    /// The id, 1 to 64 characters of `a-z`, `0-9` and `-`.
+    pub id: String,
+    /// The name shown in the GUI, at most 1 024 characters.
+    pub name: String,
+    /// The program to start.
+    pub command: PathBuf,
+    /// Its arguments: at most 64, each at most 1 024 characters.
+    pub args: Vec<String>,
+}
+
+/// The file form of [`AgentCommand`]; the limits are checked when it is converted.
+#[derive(Deserialize)]
+struct RawAgentCommand {
+    id: String,
+    name: String,
+    command: PathBuf,
+    #[serde(default)]
+    args: Vec<String>,
+}
+
+impl TryFrom<RawAgentCommand> for AgentCommand {
+    type Error = String;
+
+    fn try_from(raw: RawAgentCommand) -> Result<Self, String> {
+        let id_ok = (1..=MAX_ID_LEN).contains(&raw.id.chars().count())
+            && raw
+                .id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !id_ok {
+            return Err("agent id: 1 to 64 characters of a-z, 0-9 and -".to_string());
+        }
+        if raw.name.chars().count() > MAX_TEXT_LEN {
+            return Err(format!("agent name: at most {MAX_TEXT_LEN} characters"));
+        }
+        if raw.args.len() > MAX_ARGS {
+            return Err(format!("agent args: at most {MAX_ARGS} arguments"));
+        }
+        if raw.args.iter().any(|a| a.chars().count() > MAX_TEXT_LEN) {
+            return Err(format!(
+                "agent args: each argument at most {MAX_TEXT_LEN} characters"
+            ));
+        }
+        Ok(Self {
+            id: raw.id,
+            name: raw.name,
+            command: raw.command,
+            args: raw.args,
+        })
+    }
+}
+
+/// Reads the agent list and refuses more than [`MAX_AGENTS`] entries, which makes the whole section damaged.
+fn bounded_agents<'de, D>(deserializer: D) -> Result<Vec<AgentCommand>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let agents = Vec::<AgentCommand>::deserialize(deserializer)?;
+    if agents.len() > MAX_AGENTS {
+        return Err(<D::Error as serde::de::Error>::custom(format!(
+            "agents: at most {MAX_AGENTS} agents"
+        )));
+    }
+    Ok(agents)
 }
 
 impl AgentPrefs {

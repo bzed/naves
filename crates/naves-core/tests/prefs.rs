@@ -8,7 +8,7 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
-use naves_core::prefs::{Preferences, PrefsError, default_path};
+use naves_core::prefs::{AgentCommand, Preferences, PrefsError, default_path};
 use naves_core::project::Project;
 
 fn dir() -> tempfile::TempDir {
@@ -296,20 +296,93 @@ fn agent_prefs_round_trip() {
 }
 
 #[test]
-fn unknown_agent_keys_are_kept() {
+fn agents_round_trip() {
+    let d = dir();
+    let path = default_path(d.path());
+    Preferences::default().save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !text.contains("use =") && !text.contains("agents"),
+        "{text}"
+    );
+    let mut prefs = Preferences::default();
+    prefs.agent.use_agent = Some("claude".into());
+    prefs.agent.agents = vec![
+        AgentCommand {
+            id: "claude".into(),
+            name: "Claude Code".into(),
+            command: "/usr/bin/claude-acp".into(),
+            args: vec!["--acp".into()],
+        },
+        AgentCommand {
+            id: "codex-1".into(),
+            name: "Codex".into(),
+            command: "codex".into(),
+            args: Vec::new(),
+        },
+    ];
+    prefs.save(&path).unwrap();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("use = \"claude\"")
+    );
+    assert_eq!(Preferences::load(&path).unwrap(), prefs);
+}
+
+#[test]
+fn agent_limits_are_checked() {
+    let entry = |id: &str, name: &str, args: &str| {
+        format!(
+            "[[agent.agents]]\nid = \"{id}\"\nname = \"{name}\"\ncommand = \"a\"\nargs = [{args}]\n"
+        )
+    };
+    let many: String = (0..33).map(|i| entry(&format!("a{i}"), "A", "")).collect();
+    let err = Preferences::parse(&many).unwrap_err().to_string();
+    assert!(err.contains("agents"), "{err}");
+
+    let err = Preferences::parse(&entry("Claude!", "A", ""))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("id"), "{err}");
+
+    let long_name = "n".repeat(1025);
+    let err = Preferences::parse(&entry("claude", &long_name, ""))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("name"), "{err}");
+
+    let args: Vec<String> = (0..65).map(|i| format!("\"a{i}\"")).collect();
+    let err = Preferences::parse(&entry("claude", "A", &args.join(", ")))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("args"), "{err}");
+
+    let ok = Preferences::parse(&entry("claude", &"n".repeat(1024), "\"-x\"")).unwrap();
+    assert_eq!(ok.agent.agents.len(), 1);
+}
+
+#[test]
+fn old_agent_sections_still_load() {
     let d = dir();
     let path = default_path(d.path());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "[agent]\neditor_access = false\n").unwrap();
+    let prefs = Preferences::load(&path).unwrap();
+    assert!(!prefs.agent.editor_access);
+    assert!(prefs.agent.use_agent.is_none());
+    assert_eq!(prefs.agent.agents, Vec::new());
+
     std::fs::write(
         &path,
-        "[agent]\nuse = \"claude\"\n[[agent.agents]]\nname = \"claude\"\n",
+        "[agent]\nfuture_key = 1\n[agent.future]\nx = \"y\"\n",
     )
     .unwrap();
     let prefs = Preferences::load(&path).unwrap();
     assert!(prefs.agent.editor_access);
     prefs.save(&path).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
-    for needle in ["use = \"claude\"", "[[agent.agents]]", "name = \"claude\""] {
+    for needle in ["future_key = 1", "x = \"y\""] {
         assert!(text.contains(needle), "{needle} is lost: {text}");
     }
 }

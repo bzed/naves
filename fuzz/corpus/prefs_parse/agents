@@ -1,0 +1,13 @@
+[agent]
+use = "claude"
+
+[[agent.agents]]
+id = "claude"
+name = "Claude Code"
+command = "/usr/bin/claude-acp"
+args = ["--acp", "--verbose"]
+
+[[agent.agents]]
+id = "codex-1"
+name = "Codex"
+command = "codex"
