@@ -183,3 +183,36 @@ fn a_terrain_edit_previews_on_the_map() {
         std::thread::yield_now();
     }
 }
+
+#[test]
+fn a_damaged_terrain_file_leaves_the_map_on_the_dem() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    std::fs::create_dir_all(dir.join("edits")).unwrap();
+    std::fs::write(dir.join("edits/terrain.toml"), "format = 99\n").unwrap();
+    let mut app = app(root.path(), &dir);
+    super::wait_for_the_job(&mut app);
+    let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
+    while matches!(app.edit, EditState::Loading) {
+        assert!(Instant::now() < deadline, "timed out");
+        app.poll_background();
+        std::thread::yield_now();
+    }
+    let HeightmapState::Ready(data) = &app.heightmap else {
+        panic!("the map must load");
+    };
+    assert_eq!(data.heightmap, data.dem);
+    app.refresh_problems();
+    assert!(
+        app.problems
+            .rows
+            .iter()
+            .any(|p| p.message.contains("terrain.toml")),
+        "{:?}",
+        app.problems
+            .rows
+            .iter()
+            .map(|p| &p.message)
+            .collect::<Vec<_>>()
+    );
+}

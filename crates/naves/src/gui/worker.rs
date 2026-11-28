@@ -156,10 +156,17 @@ impl HeightmapJob {
                 let files: Vec<PathBuf> = project.sources.dem.iter().map(|p| dir.join(p)).collect();
                 let dem = Dem::open(&files).map_err(|e| e.to_string())?;
                 let dem = build_heightmap(&project, &dem).map_err(|e| e.to_string())?;
-                let terrain = TerrainEdits::load(&dir).map_err(|e| e.to_string())?;
-                // the saved edits only: a shape of a way that is gone is not told apart here (the session's
-                // preview does)
-                let heightmap = edited_heightmap(&project, &dem, &terrain, &|_| true)?;
+                // A terrain file that cannot be read leaves the map on the DEM: the map must not depend on an edit
+                // file. The reason reaches the user through the source layer, which reads the same file
+                // (`SourceJob`, "The map data for editing could not be read: ...").
+                let heightmap = match TerrainEdits::load(&dir) {
+                    Ok(terrain) => {
+                        // the saved edits only: a shape of a way that is gone is not told apart here (the
+                        // session's preview does)
+                        edited_heightmap(&project, &dem, &terrain, &|_| true)?
+                    }
+                    Err(_) => dem.clone(),
+                };
                 let surfaces =
                     project_surfaces(&project, &dir, &heightmap).map_err(|e| e.to_string())?;
                 let imagery = load_imagery(&project, &dir, &|_| {}).map_err(|e| e.to_string())?;
