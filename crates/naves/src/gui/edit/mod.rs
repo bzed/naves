@@ -3,12 +3,14 @@
 
 //! The edit session: the ways of the project with the hand-made edits, saved at once and undone step by step.
 
+pub mod brush;
 pub mod earthwork;
 #[cfg(test)]
 pub mod fixture;
 pub mod hit;
 pub mod overlay;
 pub mod properties;
+pub mod stage;
 pub mod tools;
 
 use std::collections::BTreeSet;

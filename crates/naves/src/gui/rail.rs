@@ -6,6 +6,8 @@
 
 use eframe::egui::{self, Align2, FontId, Sense, WidgetInfo};
 
+use naves_core::edits::ShapeKind;
+
 use super::NavesApp;
 use super::edit::earthwork::EARTHWORK_TOOLS;
 use super::shortcuts::{Action, ToolId};
@@ -38,7 +40,15 @@ pub fn rail_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
             Action::Tool(tool)
         };
         let key = app.bindings.key_text(action, level).unwrap_or_default();
-        let active = app.tool == tool;
+        // the ramp is a shape drawn with Line: its button is active while the picked shape is the ramp
+        let active = if tool == ToolId::RAMP {
+            app.tool == ToolId::LINE
+                && app
+                    .picked_shape()
+                    .is_some_and(|s| s.kind == ShapeKind::Ramp)
+        } else {
+            app.tool == tool
+        };
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), BUTTON_HEIGHT),
             Sense::click(),
@@ -82,7 +92,11 @@ pub fn rail_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
             );
         }
         if response.clicked() {
-            app.tool = tool;
+            if tool == ToolId::RAMP {
+                app.run_action(Action::Tool(tool));
+            } else {
+                app.tool = tool;
+            }
         }
     }
 }

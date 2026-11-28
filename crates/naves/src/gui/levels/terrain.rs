@@ -20,7 +20,7 @@ pub const DEF: LevelDef = LevelDef {
     panel,
     status: "Select: click to read the height and slope here.",
     pick: Some(pick),
-    tools: &[],
+    tools: crate::gui::edit::brush::BRUSH_TOOLS,
     items: no_items,
     layers: &[
         LayerDef {

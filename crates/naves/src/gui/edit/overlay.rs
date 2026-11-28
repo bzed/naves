@@ -18,6 +18,19 @@ pub enum LineStyle {
     Selected,
     /// The line being drawn.
     Drawing,
+    /// The path a brush stroke has swept so far.
+    Swept,
+}
+
+/// How an outline is dashed. A cue that does not depend on colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dash {
+    /// An unbroken line.
+    Solid,
+    /// Long dashes.
+    Dashed,
+    /// Dots.
+    Dotted,
 }
 
 /// A shape of the overlay.
@@ -29,6 +42,17 @@ pub enum OverlayShape {
         points: Vec<WorldPoint>,
         /// How it looks.
         style: LineStyle,
+    },
+    /// A circle, as an outline.
+    Circle {
+        /// Its centre.
+        at: WorldPoint,
+        /// Its radius in map metres.
+        radius_m: f64,
+        /// How the outline is dashed.
+        dash: Dash,
+        /// Drawn in the quiet ink instead of the ink.
+        quiet: bool,
     },
     /// A node handle.
     Handle(WorldPoint),

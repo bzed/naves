@@ -202,6 +202,31 @@ A new shape gets defaults: a pad, cut, fill or terrace step is levelled to the g
 are real metres. The shape is saved at once to `edits/terrain.toml` and is one undo step. **Shift+V** picks the last
 shape again (*No shape used yet.* when there is none), **Shift+R** on the Terrain level picks the ramp.
 
+## Shaping the terrain
+
+The Terrain level has four tools in the rail besides Select: **Brush** (`B`, raises; hold **Shift** as you press the
+mouse button to lower), **Smooth** (`R`), **Flatten** (`T`) and **Ramp** (`Shift+R`, the ramp shape of the
+[Earthwork](#earthwork) list). Over the map the brush is a ring at the pointer: the outer ring is the radius, the dotted
+ring inside it is the half of the radius where the brush works at full strength. While you lower, the outer ring is
+dashed and the status line says *Lower*.
+
+- **Brush:** drag over the ground to raise it by the strength in metres at the centre of the brush; with Shift held when
+  you press the button, to lower it. The strength falls off to nothing at the edge.
+- **Smooth:** drag to even out the ground; the strength is the share of the way to the average of the surroundings.
+- **Flatten:** drag to pull the ground toward the height it had where you started the drag; the strength is a share.
+
+One drag is one stroke and one undo step, and a click without a drag is a stroke of one point. A stroke is saved at once
+to `edits/terrain.toml` with a point about every quarter of the radius. Radius and strength are real metres. **`,`**
+and **`.`** make the brush smaller (×0.8) and larger (×1.25), from 0.5 to 500 m; **Ctrl+`,`** and **Ctrl+`.`** make it
+weaker and stronger (Raise and Lower 0.01 to 50 m, Smooth and Flatten 1 to 100 %). **Alt** with the wheel changes the
+radius, **Ctrl** with the wheel the strength. The keys work only while a brush is the tool; the values are kept in the
+[settings](settings.md#map), and the status line shows them, for example *Raise: drag to raise the ground, Shift
+lowers. Radius 20 m, 2.0 m (, . and Ctrl+, .)*.
+
+**Ground and Finish.** At the right end of the status line, while a brush or a shape tool is active, the switch **Ground | Finish**
+says when the next stroke or shape applies. *Ground* corrects the ground the roads are fitted on; the roads do not change
+it. *Finish* shapes the finished terrain after the roads. The switch is not saved: Náves starts on Ground.
+
 ## Editing road lines
 
 The Roads level has five tools in the rail, and **X** (or **Delete**) for the selection. Every gesture is one

@@ -60,6 +60,8 @@ const BAND_HEIGHT: f32 = 3.0;
 const FRAME_SPAN_M: f64 = 300.0;
 const STATUS_HEIGHT: f32 = 26.0;
 /// The second part of the status line while there are edits the roads were not built from.
+/// The room the Ground | Finish switch takes at the right end of the status line.
+const STAGE_SWITCH_WIDTH: f32 = 170.0;
 const EDITED_NOTICE: &str = "● Edited: press Ctrl+R to rebuild.";
 
 type ToolLocator = Box<dyn Fn() -> Result<Tools, String>>;
@@ -101,6 +103,8 @@ pub struct NavesApp {
     bindings: shortcuts::Bindings,
     /// What in the settings file's shortcuts could not be read.
     binding_notes: Vec<String>,
+    /// The values of the settings file that were replaced by their defaults, and why.
+    prefs_notes: Vec<String>,
     /// The per-user settings.
     prefs: Preferences,
     /// Where they are saved; without a path nothing is saved (tests, and a person without a configuration folder).
@@ -145,6 +149,10 @@ pub struct NavesApp {
     drawing: edit::tools::Drawing,
     /// The rectangle or circle an Area drag is making.
     shape_drag: Option<edit::earthwork::Drag>,
+    /// The brush stroke being dragged.
+    brush_drag: Option<edit::brush::BrushDrag>,
+    /// The modifier keys held, as of the last frame of the map.
+    held: egui::Modifiers,
     /// The kind of the earthwork shape picked last, for Shift+V.
     last_shape: Option<naves_core::edits::ShapeKind>,
     /// When the next stroke or shape applies; the status line's switch sets it. Not saved.
@@ -228,6 +236,7 @@ impl NavesApp {
             palette: palette::Palette::default(),
             bindings: shortcuts::Bindings::default(),
             binding_notes: Vec::new(),
+            prefs_notes: Vec::new(),
             prefs: Preferences::default(),
             prefs_path: None,
             prefs_error: None,
@@ -248,6 +257,8 @@ impl NavesApp {
             edit: edit::EditState::None,
             drawing: edit::tools::Drawing::default(),
             shape_drag: None,
+            brush_drag: None,
+            held: egui::Modifiers::NONE,
             last_shape: None,
             stage: naves_core::edits::Stage::default(),
             notice: None,
@@ -295,8 +306,11 @@ impl NavesApp {
     /// reported in the settings window and never overwritten.
     #[must_use]
     pub fn with_preferences(mut self, path: PathBuf) -> Self {
-        match Preferences::load(&path) {
-            Ok(prefs) => self.prefs = prefs,
+        match Preferences::load_with_notes(&path) {
+            Ok((prefs, notes)) => {
+                self.prefs = prefs;
+                self.prefs_notes = notes;
+            }
             Err(error) => self.prefs_error = Some(error.to_string()),
         }
         self.prefs_path = Some(path);
@@ -980,6 +994,10 @@ impl NavesApp {
                 self.pick_shape(naves_core::edits::ShapeKind::Ramp);
             }
             Action::EarthworkShape => self.pick_last_shape(),
+            Action::BrushSmaller
+            | Action::BrushLarger
+            | Action::BrushWeaker
+            | Action::BrushStronger => self.brush_change(action),
             Action::Tool(tool) => {
                 self.tool = tool;
                 edit::tools::sync(self);
@@ -1139,17 +1157,41 @@ impl NavesApp {
             egui::pos2(full.max.x, status.min.y.max(band.max.y)),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(map), |ui| self.map_ui(ui));
-        let text = self.status_text();
+        let brush_text = self.notice.is_none().then(|| self.brush_status()).flatten();
+        let text = brush_text
+            .clone()
+            .unwrap_or(std::borrow::Cow::Borrowed(self.status_text()));
+        let staged = brush_text.is_some() || self.active_shape().is_some();
         let edited = self.edit.session().is_some_and(|s| s.dirty);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(status), |ui| {
+        if staged {
+            // the switch has the right end of the line to itself, whatever the text on the left says
+            let layout = egui::Layout::right_to_left(egui::Align::Center);
+            ui.scope_builder(
+                egui::UiBuilder::new().max_rect(status).layout(layout),
+                |ui| {
+                    ui.add_space(8.0);
+                    edit::stage::stage_switch(self, ui);
+                },
+            );
+        }
+        // the text stops where the switch starts
+        let mut text_rect = status;
+        if staged {
+            text_rect.max.x = (status.max.x - STAGE_SWITCH_WIDTH).max(status.min.x);
+        }
+        ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(text_rect));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                ui.label(text);
+                ui.add(egui::Label::new(text.as_ref()).truncate().selectable(false));
                 if edited {
                     ui.add_space(12.0);
                     let notice = ui.visuals().warn_fg_color;
-                    ui.label(RichText::new(EDITED_NOTICE).color(notice));
+                    ui.add(
+                        egui::Label::new(RichText::new(EDITED_NOTICE).color(notice))
+                            .selectable(false),
+                    );
                 }
             });
         });
@@ -1335,6 +1377,8 @@ impl NavesApp {
         let roads = self.generated_roads();
         let layers = self.drawn_layers();
         edit::tools::sync(self);
+        self.held = ui.input(|i| i.modifiers);
+        self.brush_wheel(ui);
         let overlay = self.overlay_shapes();
         self.map_rect = rect;
         let frame = ViewFrame {
@@ -1429,6 +1473,14 @@ impl NavesApp {
 
     /// The shapes of the editing overlay: on the Roads level, once the session is there.
     fn overlay_shapes(&self) -> Vec<edit::overlay::OverlayShape> {
+        let mut shapes = self.session_shapes();
+        shapes.extend(self.brush_drag_shapes());
+        shapes.extend(self.brush_ring());
+        shapes
+    }
+
+    /// The shapes of the road session and of the shape or line being drawn.
+    fn session_shapes(&self) -> Vec<edit::overlay::OverlayShape> {
         // the line being drawn shows on every level its tool is used from
         let mut drawing: Vec<viewport::WorldPoint> =
             self.drawing.points.iter().map(|p| p.0).collect();

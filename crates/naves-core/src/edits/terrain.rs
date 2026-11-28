@@ -26,12 +26,15 @@ pub const MAX_SHAPES: usize = 10_000;
 /// Most points in the ring or line of one shape.
 pub const MAX_SHAPE_POINTS: usize = 2_000;
 
-const RADIUS_M: RangeInclusive<f64> = 0.5..=500.0;
+/// The brush radius a stroke may have, real metres.
+pub const RADIUS_M: RangeInclusive<f64> = 0.5..=500.0;
 const WIDTH_M: RangeInclusive<f64> = 0.5..=200.0;
 const BLEND_M: RangeInclusive<f64> = 0.0..=200.0;
 const HEIGHT_M: RangeInclusive<f64> = 0.0..=100.0;
-const STRENGTH_RAISE_M: RangeInclusive<f64> = 0.01..=50.0;
-const STRENGTH_FRACTION: RangeInclusive<f64> = 0.01..=1.0;
+/// The strength of a Raise or Lower stroke, real metres at the centre.
+pub const STRENGTH_RAISE_M: RangeInclusive<f64> = 0.01..=50.0;
+/// The strength of a Smooth or Flatten stroke, a share.
+pub const STRENGTH_FRACTION: RangeInclusive<f64> = 0.01..=1.0;
 const OFFSET_M: RangeInclusive<f64> = -500.0..=500.0;
 const LEVEL_M: RangeInclusive<f64> = -500.0..=9000.0;
 

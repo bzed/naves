@@ -20,6 +20,10 @@ visibility (`H`), the brush size (`,` and `.`), help and the settings. A second 
 row: the digits `7`, `8`, `9` and `0` go to the same levels as `Alt+1` to `Alt+4`, `Delete` is a second key for
 Delete, `Enter` for Finish, `F5` for Regenerate.
 
+**The brush:** `,` and `.` make the brush smaller and larger, `Ctrl+,` and `Ctrl+.` weaker and stronger (Alt or Ctrl with the
+wheel do the same), while Brush, Smooth or Flatten is the tool; with another tool they do nothing. See
+[Shaping the terrain](gui.md#shaping-the-terrain).
+
 **Undo, redo and rebuild:** `Ctrl+Z` and `Ctrl+Shift+Z` undo and redo the edits of road lines (see
 [the GUI](gui.md#edits-undo-and-redo)); `Ctrl+R` and `F5` build the roads again. The keys do nothing while there is
 nothing to undo or redo.

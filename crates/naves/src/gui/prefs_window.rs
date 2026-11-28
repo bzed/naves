@@ -14,7 +14,8 @@ use super::levels::Level;
 use super::shortcuts::{self, Action, Binding, SHORTCUTS, Scope, Shortcut};
 use super::stack::{BASE_MAPS, overlay_id};
 use super::theme::problem;
-use naves_core::prefs::ThemeChoice;
+use naves_core::edits::terrain::{RADIUS_M, STRENGTH_RAISE_M};
+use naves_core::prefs::{BrushPrefs, ThemeChoice};
 use naves_core::render::MapLayer;
 
 /// The tabs, in the order of the spec.
@@ -418,6 +419,8 @@ fn map_tab(app: &mut NavesApp, ui: &mut egui::Ui) {
         }
     });
     ui.add_space(8.0);
+    changed |= brush_section(&mut map.brush, &app.prefs_notes, ui);
+    ui.add_space(8.0);
     ui.label(RichText::new("A project opens with").strong());
     ui.horizontal(|ui| {
         ui.label("Base map");
@@ -458,6 +461,55 @@ fn map_tab(app: &mut NavesApp, ui: &mut egui::Ui) {
     if changed {
         app.save_prefs();
     }
+}
+
+/// The brushes' defaults of the Map tab, and what the settings file had that could not be used; `true` when
+/// something was changed.
+fn brush_section(brush: &mut BrushPrefs, notes: &[String], ui: &mut egui::Ui) -> bool {
+    let mut changed = false;
+    ui.label(RichText::new("Terrain brushes").strong());
+    for (label, value, range, suffix, speed) in [
+        ("Radius", &mut brush.radius_m, RADIUS_M, " m", 0.5),
+        (
+            "Raise and lower by",
+            &mut brush.raise_m,
+            STRENGTH_RAISE_M,
+            " m",
+            0.05,
+        ),
+    ] {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            changed |= ui
+                .add(
+                    egui::DragValue::new(value)
+                        .range(range)
+                        .suffix(suffix)
+                        .speed(speed),
+                )
+                .changed();
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.label("Smooth and flatten strength");
+        let mut percent = (brush.strength * 100.0).round();
+        if ui
+            .add(
+                egui::DragValue::new(&mut percent)
+                    .range(1.0..=100.0)
+                    .suffix(" %")
+                    .fixed_decimals(0),
+            )
+            .changed()
+        {
+            brush.strength = percent / 100.0;
+            changed = true;
+        }
+    });
+    for note in notes {
+        ui.colored_label(problem(ui.visuals()), note);
+    }
+    changed
 }
 
 fn origin_words(from: Origin) -> String {

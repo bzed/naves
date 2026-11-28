@@ -85,6 +85,9 @@ pub fn sync(app: &mut NavesApp) {
     if app.tool != ToolId::AREA {
         app.shape_drag = None;
     }
+    if !super::brush::is_brush(app.tool) {
+        app.brush_drag = None;
+    }
     if app.tool != ToolId::MOVE {
         app.pending.drag = None;
     }
@@ -96,6 +99,7 @@ pub fn sync(app: &mut NavesApp) {
 /// Esc: drops what is held. `true` when there was something, so that the tool stays.
 pub fn cancel(app: &mut NavesApp) -> bool {
     let held = app.shape_drag.take().is_some()
+        || app.brush_drag.take().is_some()
         || !app.drawing.points.is_empty()
         || app.pending.drag.is_some()
         || app.pending.first.is_some();

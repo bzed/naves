@@ -35,7 +35,7 @@ fn production_levels_show_no_rail_and_no_palette() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir));
-    for key in [egui::Key::Num0, egui::Key::Num1, egui::Key::Num2] {
+    for key in [egui::Key::Num0, egui::Key::Num2] {
         h.key_press(key);
         h.run_steps(3);
         assert!(h.query_by_label_contains(" Select").is_none(), "{key:?}");
