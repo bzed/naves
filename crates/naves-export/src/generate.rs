@@ -234,12 +234,17 @@ fn read_features(
     project: &Project,
     project_dir: &Path,
     frame: &MapGeo,
+    source: Option<Source>,
     progress: &dyn Fn(&str),
 ) -> Result<Read, BuildError> {
-    if !project.sources.osm.is_empty() {
-        progress("Reading the roads");
-    }
-    let source = read_source(project_dir, project)?;
+    let source = if let Some(source) = source {
+        source
+    } else {
+        if !project.sources.osm.is_empty() {
+            progress("Reading the roads");
+        }
+        read_source(project_dir, project)?
+    };
     let map_size = project.map_size_m();
     Ok(Read {
         features: road_features(&source.ways, frame, map_size),
@@ -1244,15 +1249,31 @@ pub fn generate(
 ///
 /// # Errors
 /// As [`generate`].
-#[expect(
-    clippy::too_many_lines,
-    reason = "the pipeline is one list of steps, in the order they run, and each is a few lines"
-)]
 pub fn generate_with(
     project_dir: &Path,
     project: &Project,
     tools: &Tools,
     stages: Stages,
+    progress: &dyn Fn(&str),
+) -> Result<Generated, BuildError> {
+    generate_from(project_dir, project, tools, stages, None, progress)
+}
+
+/// [`generate_with`] with the source layer already read: with `Some(source)` the extract and the edits are not read
+/// again (the editor has them), with `None` they are read from `project_dir`. This is the one pipeline.
+///
+/// # Errors
+/// As [`generate`].
+#[expect(
+    clippy::too_many_lines,
+    reason = "the pipeline is one list of steps, in the order they run, and each is a few lines"
+)]
+pub fn generate_from(
+    project_dir: &Path,
+    project: &Project,
+    tools: &Tools,
+    stages: Stages,
+    source: Option<Source>,
     progress: &dyn Fn(&str),
 ) -> Result<Generated, BuildError> {
     if project.sources.dem.is_empty() {
@@ -1270,7 +1291,7 @@ pub fn generate_with(
     let base = build_heightmap(project, &dem)?;
     let sources = LoadedSources::open(project, project_dir, progress)?;
     let frame = MapGeo::new(project).map_err(HeightmapError::from)?;
-    let mut read = read_features(project, project_dir, &frame, progress)?;
+    let mut read = read_features(project, project_dir, &frame, source, progress)?;
     let overrides = Overrides::load(project_dir)?;
     let lakes = sources
         .osm

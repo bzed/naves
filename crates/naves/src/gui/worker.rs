@@ -15,7 +15,7 @@ use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, project_surfaces};
 use naves_export::build::BuildOutput;
 use naves_export::catalog_read::road_catalog;
-use naves_export::generate::{Generated, Source, generate, read_source};
+use naves_export::generate::{Generated, Source, Stages, generate_from, read_source};
 use naves_export::tools::Tools;
 
 /// What a build reports back.
@@ -175,6 +175,8 @@ impl HeightmapJob {
 
 /// The state of the roads behind the road layers.
 pub enum RoadsState {
+    /// The project lists no elevation file: the roads are placed on it.
+    NoDem,
     /// The project lists no OpenStreetMap file.
     NoOsm,
     /// Waiting for the map, or being generated.
@@ -203,8 +205,9 @@ pub struct RoadJob {
 }
 
 impl RoadJob {
-    /// Generates the roads of the project in `dir` as saved on disk. `tools` is the result of locating them.
-    pub fn start(dir: &Path, tools: Result<Tools, String>) -> Self {
+    /// Generates the roads of the project in `dir` as saved on disk. `tools` is the result of locating them. With a
+    /// `source` (the editor's) the extract and the edits are not read again.
+    pub fn start(dir: &Path, tools: Result<Tools, String>, source: Option<Source>) -> Self {
         let (tx, rx) = channel();
         let dir = dir.to_path_buf();
         std::thread::spawn(move || {
@@ -212,7 +215,14 @@ impl RoadJob {
                 Err(error) => RoadsMsg::ToolsMissing(error),
                 Ok(tools) => match Project::load(&dir) {
                     Err(error) => RoadsMsg::Failed(error.to_string()),
-                    Ok(project) => match generate(&dir, &project, &tools, &|_| {}) {
+                    Ok(project) => match generate_from(
+                        &dir,
+                        &project,
+                        &tools,
+                        Stages::DEFAULT,
+                        source,
+                        &|_| {},
+                    ) {
                         Ok(generated) => RoadsMsg::Ready(Box::new(generated)),
                         Err(error) => RoadsMsg::Failed(error.to_string()),
                     },

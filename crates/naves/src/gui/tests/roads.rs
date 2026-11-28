@@ -376,3 +376,44 @@ fn drawing_works_without_osm() {
         .is_some()
     );
 }
+
+#[test]
+fn without_elevation_files_the_roads_say_so() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut p = Project::load(&dir).unwrap();
+    p.sources.dem.clear();
+    p.save(&dir).unwrap();
+    let mut h = state_harness(app(root.path(), &dir));
+    h.run_steps(3);
+    go_to_roads(&mut h);
+    assert!(
+        h.query_by_label("Add elevation files first: the roads are placed on them.")
+            .is_some()
+    );
+    assert!(
+        h.query_by_label_contains("No OpenStreetMap file").is_none(),
+        "not the OpenStreetMap hint"
+    );
+}
+
+#[test]
+fn the_roads_start_after_the_source() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut app = app(root.path(), &dir);
+    assert!(app.roads_job.is_none(), "the source is still being read");
+    assert!(matches!(app.roads, RoadsState::Generating));
+    let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
+    while !matches!(app.edit, crate::gui::edit::EditState::Ready(_)) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the source"
+        );
+        app.poll_background();
+        std::thread::yield_now();
+    }
+    assert!(app.roads_job.is_some(), "the roads run with that source");
+    wait_for_the_roads(&mut app);
+    assert!(matches!(app.roads, RoadsState::Ready(_)));
+}

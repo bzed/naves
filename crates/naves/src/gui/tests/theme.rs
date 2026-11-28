@@ -170,3 +170,20 @@ fn unticked_boxes_read() {
         }
     }
 }
+
+/// The tick of a checked box and the edge of an unchecked one read on the dark panel: the stack's layer checkboxes
+/// sit on it.
+#[test]
+fn stack_checkboxes_are_readable_on_dark() {
+    let ctx = egui::Context::default();
+    crate::gui::theme::apply_theme(&ctx, ThemeChoice::Dark);
+    let v = ctx.style_of(egui::Theme::Dark).visuals.clone();
+    let check = v.widgets.active.fg_stroke.color;
+    assert!(contrast(check, tokens::PANEL) >= 3.0, "check mark");
+    let border = v.widgets.inactive.bg_stroke.color;
+    assert!(
+        v.widgets.inactive.bg_stroke.width > 0.0,
+        "a border is drawn"
+    );
+    assert!(contrast(border, tokens::PANEL) >= 3.0, "unchecked border");
+}

@@ -1535,3 +1535,32 @@ fn one_drag_of_the_layer_is_one_change() {
     let changes = &h.state().1;
     assert_eq!(changes, &[WayChange::Layer(3)], "{changes:?}");
 }
+
+#[test]
+fn the_way_properties_have_names() {
+    use crate::gui::edit::fixture::session as fixture_session;
+    use crate::gui::edit::properties::way_properties;
+
+    let way: &[(f64, f64)] = &[(500.0, 500.0), (600.0, 500.0)];
+    let mut h = Harness::builder().with_size((300.0, 400.0)).build_ui_state(
+        |ui, session: &mut EditSession| {
+            way_properties(ui, session, 7, None);
+        },
+        fixture_session(&[(7, way)]),
+    );
+    h.run_steps(3);
+    for name in [
+        "Class",
+        "Surface",
+        "Layer",
+        "Bridge",
+        "Keep as drawn",
+        "Let road planning route it",
+    ] {
+        assert_eq!(
+            h.query_all_by_label(name).count(),
+            1,
+            "{name} names exactly one widget"
+        );
+    }
+}

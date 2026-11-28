@@ -331,14 +331,32 @@ impl NavesApp {
         self.roads_job = None;
         self.road_problems.clear();
         let project = &self.form.project;
-        if project.sources.dem.is_empty()
-            || (project.sources.osm.is_empty() && !self.has_way_edits())
-        {
+        if project.sources.dem.is_empty() {
+            self.roads = RoadsState::NoDem;
+            return;
+        }
+        if project.sources.osm.is_empty() && !self.has_way_edits() {
             self.roads = RoadsState::NoOsm;
             return;
         }
         self.roads = RoadsState::Generating;
-        self.roads_job = Some(RoadJob::start(self.form.dir(), (self.locate_tools)()));
+        match &self.edit {
+            // the source is being read: the roads start with it (see `poll_source`), so the extract is read once
+            edit::EditState::Loading => {}
+            edit::EditState::Ready(session) => {
+                let source = Some(session.source.clone());
+                self.start_roads(source);
+            }
+            _ => self.start_roads(None),
+        }
+    }
+
+    fn start_roads(&mut self, source: Option<naves_export::generate::Source>) {
+        self.roads_job = Some(RoadJob::start(
+            self.form.dir(),
+            (self.locate_tools)(),
+            source,
+        ));
     }
 
     /// Whether `edits/ways.toml` has way edits (a file that cannot be read counts, so that the build says why).
@@ -568,9 +586,19 @@ impl NavesApp {
             return;
         };
         self.source_job = None;
+        // the roads wait for the source (see `reload_roads`); without one they read it themselves
+        let roads_wait = matches!(self.roads, RoadsState::Generating) && self.roads_job.is_none();
         self.edit = match result {
-            Ok(source) => edit::EditState::Ready(Box::new(edit::EditSession::new(source))),
+            Ok(source) => {
+                if roads_wait {
+                    self.start_roads(Some(source.clone()));
+                }
+                edit::EditState::Ready(Box::new(edit::EditSession::new(source)))
+            }
             Err(error) => {
+                if roads_wait {
+                    self.start_roads(None);
+                }
                 let text = format!("The map data for editing could not be read: {error}");
                 self.log.push(Line::Warning(text.clone()));
                 self.set_edit_problem(text);

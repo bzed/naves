@@ -131,6 +131,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Enter in a text field no longer finishes a line. Without elevation files the Roads level says so. The road
+  properties can be read by screen readers. The layer checkboxes are readable in the dark theme. The OpenStreetMap
+  extract is read once per reload instead of twice.
 - In Everything the road classes stay widest first; the sizes are no longer hidden by the scroll bar.
 - Join no longer drops the end of the second road when the two ends are apart. Bridge and Join on a junction take the
   road under the pointer. Nodes of deleted or changed roads that no road uses any more are removed from

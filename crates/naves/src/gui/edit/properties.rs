@@ -163,8 +163,8 @@ pub fn way_properties(
         .num_columns(2)
         .spacing([10.0, 6.0])
         .show(ui, |ui| {
-            ui.label("Class");
-            egui::ComboBox::from_id_salt("way-class")
+            let label = ui.label("Class");
+            let class_box = egui::ComboBox::from_id_salt("way-class")
                 .selected_text(class_label(tags))
                 .show_ui(ui, |ui| {
                     let current = class_of(tags).map(|c| c.id);
@@ -177,11 +177,12 @@ pub fn way_properties(
                         }
                     }
                 });
+            class_box.response.labelled_by(label.id);
             ui.end_row();
 
-            ui.label("Surface");
+            let label = ui.label("Surface");
             let surface = tags.get("surface").map(String::as_str);
-            egui::ComboBox::from_id_salt("way-surface")
+            let surface_box = egui::ComboBox::from_id_salt("way-surface")
                 .selected_text(surface.unwrap_or("—"))
                 .show_ui(ui, |ui| {
                     for value in SURFACES {
@@ -196,16 +197,17 @@ pub fn way_properties(
                         change = Some(WayChange::Surface(None));
                     }
                 });
+            surface_box.response.labelled_by(label.id);
             ui.end_row();
 
-            ui.label("Bridge");
+            let label = ui.label("Bridge");
             let mut bridge = tags.get("bridge").is_some_and(|b| b != "no");
-            if ui.checkbox(&mut bridge, "").changed() {
+            if ui.checkbox(&mut bridge, "").labelled_by(label.id).changed() {
                 change = Some(WayChange::Bridge(bridge));
             }
             ui.end_row();
 
-            ui.label("Layer");
+            let label = ui.label("Layer");
             // the value being dragged or typed is kept until the drag ends or the field is left, so that
             // one gesture is one edit
             let memory = ui.make_persistent_id(("way-layer", raw));
@@ -216,7 +218,9 @@ pub fn way_properties(
                     .unwrap_or(0)
                     .clamp(-5, 5)
             });
-            let response = ui.add(egui::DragValue::new(&mut layer).range(-5..=5).speed(0.05));
+            let response = ui
+                .add(egui::DragValue::new(&mut layer).range(-5..=5).speed(0.05))
+                .labelled_by(label.id);
             if response.changed() {
                 ui.data_mut(|d| d.insert_temp(memory, layer));
             }
@@ -230,6 +234,19 @@ pub fn way_properties(
             }
             ui.end_row();
         });
+    change = flags(ui, tags).or(change);
+    if origin == Origin::EditedOsm {
+        ui.add_space(6.0);
+        if ui.button("Reset to OSM").clicked() {
+            change = Some(WayChange::Reset);
+        }
+    }
+    change
+}
+
+/// The two checkboxes below the grid: keep as drawn, and let road planning route it.
+fn flags(ui: &mut egui::Ui, tags: &BTreeMap<String, String>) -> Option<WayChange> {
+    let mut change = None;
     let mut keep = tags.get("naves:keep").is_some_and(|v| v == "yes");
     if ui.checkbox(&mut keep, "Keep as drawn").changed() {
         change = Some(WayChange::Keep(keep));
@@ -240,12 +257,6 @@ pub fn way_properties(
         .changed()
     {
         change = Some(WayChange::Plan(plan));
-    }
-    if origin == Origin::EditedOsm {
-        ui.add_space(6.0);
-        if ui.button("Reset to OSM").clicked() {
-            change = Some(WayChange::Reset);
-        }
     }
     change
 }

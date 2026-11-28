@@ -10,8 +10,8 @@ The defaults of the [GUI](gui.md); every key can be changed in the [settings](se
 Only what exists today does anything: a key whose action is not built yet is ignored. Letters are logical keys, so
 a tool's letter is what the keycap says, on a German keyboard too; no default needs Shift or AltGr for a symbol.
 
-While a text field has the keyboard, typing is typing: no single key fires. Only the F-keys, Esc, Enter,
-Ctrl+B and Ctrl+Tab still work.
+While a text field has the keyboard, typing is typing: no single key fires. Only the F-keys, Esc,
+Ctrl+B and Ctrl+Tab still work; Enter and Space belong to the field.
 
 **The left hand works the keyboard, the right hand stays on the mouse.** Every default you use while working with the
 mouse is on the left half of the keyboard (`1` to `6`, `Q W E R T`, `A S D F G`, `X C V B`, Esc, Tab, Space, Shift,

@@ -20,7 +20,7 @@ use naves_core::osm::OsmWay;
 use naves_core::project::Project;
 use naves_core::validate::Rule;
 use naves_export::build::{BuildError, build_with};
-use naves_export::generate::{Stages, generate_with, read_source};
+use naves_export::generate::{Stages, generate_from, generate_with, read_source};
 use naves_export::testing::FakeEnv;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
@@ -414,4 +414,26 @@ fn reapply_follows_the_edit_set() {
     source.reapply();
     assert!(source.ways.ways.iter().all(|w| w.id != 10));
     assert!(source.extract.ways.iter().any(|w| w.id == 10));
+}
+
+#[test]
+fn generate_from_does_not_read_the_extract_again() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let source = read_source(&proj, &p).unwrap();
+    // the extract on disk loses its road; a build that read it again would find no features
+    let nodes = [(50, lat_of(500.0), lon_of(100.0))];
+    std::fs::write(proj.join("osm/road.osm.pbf"), pbf(&nodes, &[])).unwrap();
+    let again = generate_from(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages::default(),
+        Some(source),
+        &quiet,
+    )
+    .unwrap();
+    assert!(again.features.iter().any(|f| f.way_id == 10));
+    let fresh = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert!(fresh.features.iter().all(|f| f.way_id != 10));
 }

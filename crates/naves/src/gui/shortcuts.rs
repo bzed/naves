@@ -898,7 +898,7 @@ fn ready(app: &NavesApp) -> bool {
     matches!(app.heightmap, super::worker::HeightmapState::Ready(_))
 }
 
-/// Whether a key still fires while a text field has focus: F-keys, Esc, Enter, and Ctrl+Tab and Ctrl+B.
+/// Whether a key still fires while a text field has focus: F-keys, Esc, and Ctrl+Tab and Ctrl+B.
 fn fires_while_typing(binding: Binding) -> bool {
     let ctrl = binding.modifiers.ctrl || binding.modifiers.command;
     matches!(
@@ -916,7 +916,6 @@ fn fires_while_typing(binding: Binding) -> bool {
             | Key::F11
             | Key::F12
             | Key::Escape
-            | Key::Enter
     ) || (ctrl && matches!(binding.key, Key::Tab | Key::B))
 }
 
