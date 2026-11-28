@@ -203,10 +203,6 @@ impl EditSession {
 
     /// The source layer, shared (cheap to clone, for the editor's MCP host).
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the editor's MCP host uses it (phase 2, Task 4)")
-    )]
     pub fn source_arc(&self) -> Arc<Source> {
         Arc::clone(&self.source)
     }

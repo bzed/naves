@@ -1,0 +1,321 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The editor's MCP host: an rmcp client on one half of a duplex stream calls tools, the GUI answers them.
+
+use egui_kittest::kittest::Queryable;
+use naves_core::edits::{By, WayEdits};
+use naves_core::osm::OsmWay;
+use rmcp::model::{CallToolRequestParams, CallToolResult};
+use rmcp::service::{Peer, RunningService};
+use rmcp::{RoleClient, RoleServer, ServiceExt};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::runtime::Runtime;
+
+use super::*;
+use crate::gui::edit::EditState;
+use crate::gui::edit::hit::Target;
+use crate::gui::levels::Level;
+use crate::gui::selection::Selection;
+use crate::gui::viewport::WorldPoint;
+use crate::mcp::NavesMcp;
+use crate::mcp::editor::editor_link;
+use crate::mcp::host::Host;
+
+/// The editor, a server for it on one half of a duplex stream and a client on the other.
+struct Agent {
+    h: Harness<'static, NavesApp>,
+    rt: Runtime,
+    peer: Peer<RoleClient>,
+    client: RunningService<RoleClient, ()>,
+    dir: PathBuf,
+    _root: TempDir,
+}
+
+fn runtime() -> Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// An app on the roads fixture; `ready` waits for the map data first.
+fn agent(ready: bool) -> Agent {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut h = state_harness(app(root.path(), &dir));
+    let (host, calls) = editor_link(h.ctx.clone());
+    h.state_mut().agent_calls = Some(calls);
+    let rt = runtime();
+    let (client_half, server_half) = tokio::io::duplex(1 << 20);
+    let client = rt.block_on(async {
+        tokio::spawn(async move {
+            let server = NavesMcp::new(Host::Editor(host))
+                .serve(server_half)
+                .await
+                .unwrap();
+            server.waiting().await.unwrap();
+        });
+        ().serve(client_half).await.unwrap()
+    });
+    let peer = client.peer().clone();
+    if ready {
+        step_until(&mut h, |h| h.state().edit.session().is_some());
+    }
+    Agent {
+        h,
+        rt,
+        peer,
+        client,
+        dir,
+        _root: root,
+    }
+}
+
+impl Agent {
+    /// Calls a tool and steps the editor until the answer is there.
+    fn call(&mut self, tool: &'static str, args: &Value) -> CallToolResult {
+        let params =
+            CallToolRequestParams::new(tool).with_arguments(args.as_object().unwrap().clone());
+        let peer = self.peer.clone();
+        let call = self.rt.spawn(async move { peer.call_tool(params).await });
+        step_until(&mut self.h, |_| call.is_finished());
+        self.rt.block_on(call).unwrap().unwrap()
+    }
+
+    fn app(&self) -> &NavesApp {
+        self.h.state()
+    }
+
+    fn app_mut(&mut self) -> &mut NavesApp {
+        self.h.state_mut()
+    }
+
+    /// The raw ids of the first two roads.
+    fn roads(&self) -> (OsmWay, OsmWay) {
+        let session = self.app().edit.session().unwrap();
+        let way = |i: usize| {
+            let raw = session.projected()[i].id;
+            session
+                .source
+                .extract
+                .ways
+                .iter()
+                .find(|w| w.id == raw)
+                .unwrap()
+                .clone()
+        };
+        (way(0), way(1))
+    }
+
+    fn saved(&self) -> WayEdits {
+        WayEdits::load(&self.dir).unwrap()
+    }
+}
+
+fn text(result: &CallToolResult) -> String {
+    result
+        .content
+        .iter()
+        .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn json_of(result: &CallToolResult) -> Value {
+    assert_ne!(result.is_error, Some(true), "{}", text(result));
+    serde_json::from_str(&text(result)).unwrap()
+}
+
+#[test]
+fn project_get_answers_from_the_editor() {
+    let mut a = agent(false);
+    // changed in the form, valid, not saved yet
+    a.app_mut().form.project.name = "Renamed in the form".to_string();
+    let got = json_of(&a.call("project_get", &json!({})));
+    assert_eq!(got["name"], "Renamed in the form");
+}
+
+#[test]
+fn project_set_shows_in_the_settings_panel() {
+    let mut a = agent(false);
+    let result = a.call(
+        "project_set",
+        &json!({"path": "scale.height", "value": 0.75}),
+    );
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    assert!((a.app().form.project.scale.height - 0.75).abs() < 1e-9);
+    assert!((Project::load(&a.dir).unwrap().scale.height - 0.75).abs() < 1e-9);
+}
+
+#[test]
+fn road_modify_is_one_undo_step() {
+    let mut a = agent(true);
+    let (way, _) = a.roads();
+    let before = way.tags.clone();
+    let id = way.id.to_string();
+    let args = json!({"id": id, "tags": {"highway": "track", "naves_test": "yes"}});
+    json_of(&a.call("road_modify", &args));
+    let session = a.app().edit.session().unwrap();
+    assert_ne!(session.way(way.id).unwrap().tags, before);
+    assert!(session.can_undo());
+    let saved = a.saved();
+    assert_eq!(saved.ways.len(), 1);
+    assert_eq!(saved.ways[0].by, By::Ai);
+
+    a.app_mut().undo();
+    let session = a.app().edit.session().unwrap();
+    assert_eq!(session.way(way.id).unwrap().tags, before);
+    assert_eq!(a.saved(), WayEdits::default());
+}
+
+#[test]
+fn user_and_agent_edits_undo_in_order() {
+    let mut a = agent(true);
+    let (first, second) = a.roads();
+    let user = first.clone();
+    a.app_mut()
+        .edit_way(|edits, _| edits.delete_way(&user, By::User))
+        .unwrap();
+    json_of(&a.call("road_delete", &json!({"id": second.id.to_string()})));
+    let session = a.app().edit.session().unwrap();
+    assert!(session.way(first.id).is_none() && session.way(second.id).is_none());
+
+    a.app_mut().undo();
+    let session = a.app().edit.session().unwrap();
+    assert!(
+        session.way(second.id).is_some(),
+        "the agent's edit is undone first"
+    );
+    assert!(session.way(first.id).is_none());
+
+    a.app_mut().undo();
+    let session = a.app().edit.session().unwrap();
+    assert!(session.way(first.id).is_some(), "then the user's");
+}
+
+#[test]
+fn an_agent_edit_keeps_the_users_drawing() {
+    let mut a = agent(true);
+    a.app_mut().tool = crate::gui::shortcuts::ToolId::LINE;
+    let points = [(100.0, 700.0), (160.0, 740.0)];
+    a.app_mut().drawing.points = points
+        .iter()
+        .map(|&(x, y)| (WorldPoint { x, y }, None))
+        .collect();
+    let args = json!({"points": [[1000, 100], [1100, 150]], "tags": {"highway": "track"}});
+    json_of(&a.call("road_add", &args));
+    assert_eq!(a.app().drawing.points.len(), 2);
+    assert_eq!(a.saved().ways.len(), 1);
+
+    crate::gui::edit::tools::finish_drawing(a.app_mut());
+    assert_eq!(a.app().drawing.points.len(), 0);
+    assert_eq!(a.saved().ways.len(), 2);
+}
+
+#[test]
+fn an_agent_delete_clears_a_stale_selection() {
+    let mut a = agent(true);
+    let (way, _) = a.roads();
+    a.app_mut().selection = Some(Selection {
+        level: Level::Roads,
+        title: "road".into(),
+        rows: Vec::new(),
+        origin: None,
+        at: WorldPoint { x: 1.0, y: 1.0 },
+        span_m: None,
+        target: Some(Target::Way(way.id)),
+    });
+    json_of(&a.call("road_delete", &json!({"id": way.id.to_string()})));
+    assert!(a.app().selection.is_none());
+}
+
+#[test]
+fn the_status_line_says_edited_after_an_agent_edit() {
+    let mut a = agent(true);
+    let (way, _) = a.roads();
+    json_of(&a.call("road_delete", &json!({"id": way.id.to_string()})));
+    assert!(a.app().edit.session().unwrap().dirty);
+    a.h.run_steps(2);
+    a.h.get_by_label(EDITED_NOTICE);
+}
+
+#[test]
+fn a_call_after_the_editor_closed_is_an_error() {
+    let mut a = agent(true);
+    // the editor goes away: its end of the link is dropped with the app's field
+    a.app_mut().agent_calls = None;
+    let args = json!({"points": [[100, 100], [200, 150]], "tags": {"highway": "track"}});
+    let result = a.call("road_add", &args);
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(text(&result), "The editor has closed.");
+}
+
+#[test]
+fn a_source_call_waits_for_the_map_data() {
+    let mut a = agent(false);
+    // the job starts again, so the data is not there when the call comes
+    a.app_mut().reload_source();
+    assert!(matches!(a.app().edit, EditState::Loading));
+    let whole = json!({"x0": 0, "y0": 0, "x1": 1500, "y1": 1500});
+    let listed = json_of(&a.call("roads_list", &whole));
+    assert_ne!(listed["ways"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn the_editor_explains_itself() {
+    let a = agent(false);
+    let info = a.client.peer_info().unwrap();
+    let instructions = info.instructions.clone().unwrap();
+    assert!(instructions.contains("view_get"), "{instructions}");
+    assert!(instructions.contains("Ctrl+Z"), "{instructions}");
+}
+
+#[test]
+fn a_client_that_leaves_ends_its_session() {
+    let rt = runtime();
+    rt.block_on(async {
+        let ctx = egui::Context::default();
+        let (host, _calls) = editor_link(ctx);
+        let (client_half, server_half) = tokio::io::duplex(1 << 20);
+        let server = tokio::spawn(async move {
+            let running: RunningService<RoleServer, NavesMcp> = NavesMcp::new(Host::Editor(host))
+                .serve(server_half)
+                .await
+                .unwrap();
+            running.waiting().await.unwrap();
+        });
+        let (read, mut write) = tokio::io::split(client_half);
+        let mut lines = BufReader::new(read);
+        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "t", "version": "0"}}});
+        write
+            .write_all(format!("{init}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        lines.read_line(&mut answer).await.unwrap();
+        assert!(answer.contains("\"result\""), "{answer}");
+        let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        write
+            .write_all(format!("{initialized}\n").as_bytes())
+            .await
+            .unwrap();
+        // the client leaves the way the bridge does: it closes its write half and waits
+        write.shutdown().await.unwrap();
+        let limit = crate::gui::testing::HANG_GUARD;
+        tokio::time::timeout(limit, server)
+            .await
+            .expect("the session ends when the client half-closes")
+            .unwrap();
+        let mut rest = Vec::new();
+        tokio::time::timeout(limit, lines.read_to_end(&mut rest))
+            .await
+            .expect("the stream is closed on the editor's side")
+            .unwrap();
+    });
+}

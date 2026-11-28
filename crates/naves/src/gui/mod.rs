@@ -7,6 +7,7 @@
 //! Look: the manual's palette. A pale green ground, ink text, village-green accents, and the map as the
 //! one loud thing on the screen.
 
+mod agent;
 mod command_palette;
 mod dock;
 mod edit;
@@ -137,6 +138,8 @@ pub struct NavesApp {
     edit: edit::EditState,
     /// The line Draw is drawing.
     drawing: edit::tools::Drawing,
+    /// What the agent asked of the editor; none when no agent connects.
+    agent_calls: Option<crate::mcp::editor::EditorCalls>,
     /// What Move, Join and Bridge hold between two events.
     pending: edit::tools::Pending,
     /// Where the pointer is over the map, in map metres.
@@ -228,6 +231,7 @@ impl NavesApp {
             catalog_tools: naves_core::prefs::ToolPaths::default(),
             edit: edit::EditState::None,
             drawing: edit::tools::Drawing::default(),
+            agent_calls: None,
             pending: edit::tools::Pending::default(),
             hover: None,
             source_job: None,
@@ -650,6 +654,7 @@ impl NavesApp {
     /// Draws the whole window into `ui`.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.poll_background();
+        self.answer_agent();
         if self.building() || self.job.is_some() || self.fetch.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }

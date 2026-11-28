@@ -38,6 +38,7 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::json;
 
+pub mod editor;
 pub mod endpoint;
 pub mod host;
 pub mod roads;
@@ -746,7 +747,7 @@ impl ServerHandler for NavesMcp {
 pub async fn serve(dir: &Path) -> anyhow::Result<()> {
     let locate: ToolLocator =
         Arc::new(|| crate::user_prefs::locate_tools().map_err(|e| e.to_string()));
-    let service = NavesMcp::new(Host::Standalone(StandaloneHost::new(dir, locate)))
+    let service = NavesMcp::new(Host::Standalone(Box::new(StandaloneHost::new(dir, locate))))
         .serve(rmcp::transport::stdio())
         .await
         .map_err(|e| anyhow::anyhow!("cannot start the MCP server: {e}"))?;

@@ -17,6 +17,7 @@ use naves_export::testing::FakeEnv;
 use super::*;
 use naves_core::prefs::ThemeChoice;
 
+mod agent;
 mod command_palette;
 mod dock;
 mod edit;

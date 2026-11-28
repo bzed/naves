@@ -20,6 +20,8 @@ use naves_export::generate::{Generated, Source, generate, read_source};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, fetch};
 use naves_export::tools::Tools;
 
+use super::editor::EditorHost;
+
 /// Finds the build tools when they are needed.
 pub type ToolLocator = Arc<dyn Fn() -> Result<Tools, String> + Send + Sync>;
 
@@ -51,15 +53,44 @@ pub struct MapData {
 /// Where the tools get the project and its data from.
 pub enum Host {
     /// The project folder given to `naves mcp`.
-    Standalone(StandaloneHost),
+    Standalone(Box<StandaloneHost>),
+    /// The running editor, over a link to its GUI thread.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the editor starts it (phase 2, Task 7)")
+    )]
+    Editor(EditorHost),
 }
 
-/// What the server tells its clients about coordinates, ids and edits.
-const STANDALONE_INSTRUCTIONS: &str = "Coordinates are map metres from the south-west corner of the map: x \
+/// The start of what the server tells its clients, the same in both hosts.
+macro_rules! common_instructions {
+    () => {
+        "Coordinates are map metres from the south-west corner of the map: x \
 east, y north. The tools that take a rectangle (render_topdown, roads_list) and the road tools use them. \
 Look at the map with render_topdown, and find roads with roads_list. Road ids are strings: \"812\" for a way \
 from OpenStreetMap, \"u3\" for a way drawn here. Road edits are written at once to edits/ways.toml in the \
-project; there is no undo in this server. A build is needed to see the edits in the game.";
+project; "
+    };
+}
+
+/// What the server tells its clients about coordinates, ids and edits.
+const STANDALONE_INSTRUCTIONS: &str = concat!(
+    common_instructions!(),
+    "there is no undo in this server. A build is needed to see the edits in the game."
+);
+
+/// What the editor tells its clients: the same, and what the user sees.
+const EDITOR_INSTRUCTIONS: &str = concat!(
+    common_instructions!(),
+    "edits appear on the map at once and the user can undo each with Ctrl+Z. A rebuild (Ctrl+R) shows them in \
+the generated roads. view_get says what the user sees: when they say \"here\" or \"the shown area\", they \
+mean that."
+);
+
+/// The answer of the editor's host where Task 5 has not made one yet.
+fn not_in_the_editor<T>() -> Result<T, String> {
+    Err("not available in the editor yet".to_string())
+}
 
 impl Host {
     /// The text the server sends to its clients on initialize.
@@ -67,6 +98,7 @@ impl Host {
     pub fn instructions(&self) -> &'static str {
         match self {
             Self::Standalone(_) => STANDALONE_INSTRUCTIONS,
+            Self::Editor(_) => EDITOR_INSTRUCTIONS,
         }
     }
 
@@ -78,6 +110,7 @@ impl Host {
     pub async fn project(&self) -> Result<Project, String> {
         match self {
             Self::Standalone(host) => host.project().await,
+            Self::Editor(host) => host.project().await,
         }
     }
 
@@ -93,6 +126,7 @@ impl Host {
     ) -> Result<Project, String> {
         match self {
             Self::Standalone(host) => host.set_project_value(path, value).await,
+            Self::Editor(host) => host.set_project_value(path, value).await,
         }
     }
 
@@ -104,6 +138,7 @@ impl Host {
     pub async fn map(&self, needs: MapNeeds) -> Result<MapData, String> {
         match self {
             Self::Standalone(host) => host.map(needs).await,
+            Self::Editor(_) => not_in_the_editor(),
         }
     }
 
@@ -115,6 +150,7 @@ impl Host {
     pub async fn source(&self) -> Result<Arc<Source>, String> {
         match self {
             Self::Standalone(host) => host.source().await,
+            Self::Editor(host) => host.source().await,
         }
     }
 
@@ -132,6 +168,7 @@ impl Host {
     ) -> Result<(T, Arc<Source>), String> {
         match self {
             Self::Standalone(host) => host.edit_ways(op).await,
+            Self::Editor(host) => host.edit_ways(op).await,
         }
     }
 
@@ -147,6 +184,7 @@ impl Host {
     ) -> Result<(Vec<ImageryFile>, Vec<String>), String> {
         match self {
             Self::Standalone(host) => host.fetch_imagery(id, request).await,
+            Self::Editor(_) => not_in_the_editor(),
         }
     }
 
@@ -158,6 +196,7 @@ impl Host {
     pub async fn build(&self) -> Result<(BuildOutput, Vec<String>), String> {
         match self {
             Self::Standalone(host) => host.build().await,
+            Self::Editor(_) => not_in_the_editor(),
         }
     }
 }

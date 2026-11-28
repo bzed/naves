@@ -274,10 +274,10 @@ mod tests {
         let name = endpoint.name().to_owned();
         let project: std::path::PathBuf = dir.path().to_path_buf();
         let server = tokio::spawn(serve(endpoint, move || {
-            Host::Standalone(StandaloneHost::new(
+            Host::Standalone(Box::new(StandaloneHost::new(
                 Path::new(&project),
                 Arc::new(|| Err("no tools in this test".to_owned())),
-            ))
+            )))
         }));
         Fixture {
             _dir: dir,
