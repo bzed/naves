@@ -123,3 +123,23 @@ Shows which imagery sources have something for the area of the project in `DIR` 
 first, with how much of the map each covers, its pixel size, its licence and a **NON-COMMERCIAL** mark where the
 licence does not allow commercial use. Sources of the user's own `imagery-sources.toml` are included. Nothing is
 fetched. See [Imagery](imagery.md).
+
+## `naves osm import`
+
+```sh
+naves osm import [DIR] [--refresh]
+```
+
+Imports the OpenStreetMap extracts listed in `[sources] osm` of `naves.toml` into the project's own copy,
+`osm/copy.osm.pbf`, for the area of the project in `DIR` plus 1 km on every side. Builds, the GUI and the MCP server
+read only that copy, so run this once for a project that has extracts but no copy yet, and again when the map's area
+leaves the copy. It prints what it added, or that the copy already covers the map.
+
+| Option | Meaning |
+|---|---|
+| `DIR` | The project folder (default: the current folder) |
+| `--refresh` | Read the extracts again and replace the copy, even when it covers the map |
+
+When an extract has changed since the import, a plain import stops and names the extract; `--refresh` reads it again.
+A refresh lists the edits in `edits/ways.toml` whose OpenStreetMap original changed: they still apply, but may no
+longer match it. See [Troubleshooting](troubleshooting.md) and [Project file](project-file.md).

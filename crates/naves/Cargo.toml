@@ -33,6 +33,7 @@ assert_cmd = "2.2.2"
 tempfile = "3.27.0"
 naves-export = { path = "../naves-export", features = ["test-util"] }
 egui_kittest = "0.37.0"
+naves-formats = { path = "../naves-formats" }
 rmcp = { version = "3.9.0", features = ["client", "transport-child-process"] }
 tokio = { version = "1.54.1", features = ["process"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }

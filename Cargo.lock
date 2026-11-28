@@ -2449,6 +2449,7 @@ dependencies = [
  "image",
  "naves-core",
  "naves-export",
+ "naves-formats",
  "naves-ui",
  "proptest",
  "rmcp",
