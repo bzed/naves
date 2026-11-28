@@ -411,9 +411,17 @@ fn ctrl_b_builds_and_b_does_not() {
     assert!(h.state().worker.is_some() || !h.state().log.is_empty());
 }
 
-fn name_field<'a>(h: &'a Harness<'_, NavesApp>) -> egui_kittest::Node<'a> {
+/// The search of the item list: the first text field of every level.
+fn search_field<'a>(h: &'a Harness<'_, NavesApp>) -> egui_kittest::Node<'a> {
     h.get_all_by_role(egui::accesskit::Role::TextInput)
         .next()
+        .unwrap()
+}
+
+/// The name of the project: the second text field, after the search of the item list.
+fn name_field<'a>(h: &'a Harness<'_, NavesApp>) -> egui_kittest::Node<'a> {
+    h.get_all_by_role(egui::accesskit::Role::TextInput)
+        .nth(1)
         .unwrap()
 }
 
@@ -741,7 +749,7 @@ fn enter_in_a_text_field_does_not_finish_a_line() {
     ];
     h.run_steps(2);
     assert_eq!(h.state().drawing.points.len(), 2);
-    name_field(&h).focus();
+    search_field(&h).focus();
     h.run_steps(2);
     assert!(
         h.ctx.text_edit_focused(),
@@ -752,9 +760,9 @@ fn enter_in_a_text_field_does_not_finish_a_line() {
     assert_eq!(h.state().drawing.points.len(), 2, "Enter did not finish");
     assert!(!dir.join("edits/ways.toml").exists());
     // Enter ends the editing of the field; the next typing starts it again
-    name_field(&h).focus();
+    search_field(&h).focus();
     h.run_steps(2);
-    name_field(&h).type_text(" ");
+    search_field(&h).type_text(" ");
     h.run_steps(3);
     assert_eq!(h.state().drawing.points.len(), 2, "Space typed a space");
     assert!(h.state().palette.search.contains(' '));

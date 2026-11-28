@@ -143,6 +143,14 @@ pub struct NavesApp {
     edit: edit::EditState,
     /// The line Draw is drawing.
     drawing: edit::tools::Drawing,
+    /// The rectangle or circle an Area drag is making.
+    shape_drag: Option<edit::earthwork::Drag>,
+    /// The kind of the earthwork shape picked last, for Shift+V.
+    last_shape: Option<naves_core::edits::ShapeKind>,
+    /// When the next stroke or shape applies; the status line's switch sets it. Not saved.
+    stage: naves_core::edits::Stage,
+    /// What the status line says instead of the tool's text, until the next click or pick.
+    notice: Option<&'static str>,
     /// What Move, Join and Bridge hold between two events.
     pending: edit::tools::Pending,
     /// Where the pointer is over the map, in map metres.
@@ -239,6 +247,10 @@ impl NavesApp {
             catalog_tools: naves_core::prefs::ToolPaths::default(),
             edit: edit::EditState::None,
             drawing: edit::tools::Drawing::default(),
+            shape_drag: None,
+            last_shape: None,
+            stage: naves_core::edits::Stage::default(),
+            notice: None,
             pending: edit::tools::Pending::default(),
             hover: None,
             source_job: None,
@@ -411,13 +423,6 @@ impl NavesApp {
     }
 
     /// Makes an edit of the terrain and saves it; a failure is written to the log.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the terrain tools of the next tasks make their edits with it"
-        )
-    )]
     pub(in crate::gui) fn edit_terrain(
         &mut self,
         op: impl FnOnce(
@@ -970,6 +975,11 @@ impl NavesApp {
             Action::ShowOthersInFull => {
                 self.panel.show_others_in_full = !self.panel.show_others_in_full;
             }
+            // Shift+R on the Terrain level: the ramp is a shape, drawn with Line
+            Action::Tool(shortcuts::ToolId::RAMP) => {
+                self.pick_shape(naves_core::edits::ShapeKind::Ramp);
+            }
+            Action::EarthworkShape => self.pick_last_shape(),
             Action::Tool(tool) => {
                 self.tool = tool;
                 edit::tools::sync(self);
@@ -978,6 +988,7 @@ impl NavesApp {
             Action::Settings => self.open_settings(),
             Action::CommandPalette => self.command_palette.toggle(),
             Action::Cancel => {
+                self.notice = None;
                 if self.help_open {
                     self.help_open = false;
                 } else if edit::tools::cancel(self) {
@@ -1029,6 +1040,7 @@ impl NavesApp {
     /// Makes a level the one you work on. A hidden level is shown again.
     fn activate(&mut self, level: levels::Level) {
         if self.panel.active != level {
+            self.notice = None;
             self.tool = shortcuts::ToolId::SELECT;
             self.item = None;
             self.item_level = None;
@@ -1095,10 +1107,9 @@ impl NavesApp {
         if self.items().iter().all(|i| !i.fits.contains(&level)) {
             panel(self, ui);
         } else {
+            // the earthwork shapes fit every level: the list, then what the level has to say
             palette::palette_ui(self, ui);
-            if level == levels::Level::Roads {
-                panel(self, ui); // the state of the roads under the list
-            }
+            panel(self, ui);
         }
     }
 
@@ -1109,10 +1120,8 @@ impl NavesApp {
 
     /// Whether the active level shows the items panel.
     fn has_palette(&self) -> bool {
-        self.levels
-            .iter()
-            .find(|d| d.level == self.panel.active)
-            .is_some_and(|d| !(d.items)(self).is_empty())
+        // the earthwork shapes fit every built level
+        self.levels.iter().any(|d| d.level == self.panel.active)
     }
 
     /// The band, the view and the status line.
@@ -1364,6 +1373,20 @@ impl NavesApp {
             }
             return;
         }
+        // a picked earthwork shape wins over the level's own tool of the same name
+        if matches!(event, ViewEvent::Click { .. } | ViewEvent::Press { .. }) {
+            self.notice = None;
+        }
+        if self.active_shape().is_some() {
+            let tool = edit::earthwork::EARTHWORK_TOOLS
+                .iter()
+                .find(|t| t.tool == self.tool)
+                .and_then(|t| t.on_event);
+            if let Some(on_event) = tool {
+                on_event(self, event);
+            }
+            return;
+        }
         // the active level's tool wins over the picked item's level's
         let tool = [Some(self.panel.active), self.item_level]
             .into_iter()
@@ -1380,6 +1403,16 @@ impl NavesApp {
     /// What the status line says first: the tool in use, or the level. After an edit the line adds
     /// [`EDITED_NOTICE`].
     fn status_text(&self) -> &'static str {
+        if let Some(notice) = self.notice {
+            return notice;
+        }
+        if self.active_shape().is_some()
+            && let Some(t) = edit::earthwork::EARTHWORK_TOOLS
+                .iter()
+                .find(|t| t.tool == self.tool)
+        {
+            return t.status;
+        }
         let Some(def) = self.levels.iter().find(|d| d.level == self.panel.active) else {
             return "";
         };
@@ -1397,7 +1430,13 @@ impl NavesApp {
     /// The shapes of the editing overlay: on the Roads level, once the session is there.
     fn overlay_shapes(&self) -> Vec<edit::overlay::OverlayShape> {
         // the line being drawn shows on every level its tool is used from
-        let drawing: Vec<viewport::WorldPoint> = self.drawing.points.iter().map(|p| p.0).collect();
+        let mut drawing: Vec<viewport::WorldPoint> =
+            self.drawing.points.iter().map(|p| p.0).collect();
+        if let Some(drag) = &self.shape_drag {
+            // the rectangle or circle being dragged, closed
+            drawing = drag.outline();
+            drawing.extend(drawing.first().copied());
+        }
         if self.panel.active != levels::Level::Roads && drawing.is_empty() {
             return Vec::new();
         }

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32};
 
 use super::NavesApp;
+use super::edit;
 use super::levels::Level;
 use super::shortcuts::ToolId;
 use super::theme::{self, tokens};
@@ -63,10 +64,6 @@ pub enum Thumbnail {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemKind {
     /// Goes through the generators and can regenerate.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the items of milestone 2 construct these")
-    )]
     Preset,
     /// A placed object that generators never touch.
     Model,
@@ -101,7 +98,6 @@ pub enum ItemSource {
     #[expect(dead_code, reason = "the items of milestone 2 construct these")]
     Mod,
     /// Made in this project.
-    #[expect(dead_code, reason = "the items of milestone 2 construct these")]
     Project,
 }
 
@@ -180,6 +176,7 @@ pub fn in_scope(items: &[PaletteItem], level: Level, scope: Scope) -> Vec<&Palet
                 let key = |i: &PaletteItem| {
                     (
                         !fits(i),
+                        i.group == edit::earthwork::GROUP,
                         i.kind != ItemKind::LineClass,
                         i.fits.iter().min().copied(),
                     )
@@ -198,9 +195,14 @@ pub fn in_scope(items: &[PaletteItem], level: Level, scope: Scope) -> Vec<&Palet
 }
 
 /// What the list sorts by in the level's scope: the classes of line first, then the group.
-fn list_order(item: &PaletteItem) -> (bool, &str) {
+fn list_order(item: &PaletteItem) -> (bool, bool, &str) {
     let class = item.kind == ItemKind::LineClass;
-    (!class, if class { "" } else { item.group.as_str() })
+    let earthwork = item.group == edit::earthwork::GROUP;
+    (
+        !class,
+        earthwork,
+        if class { "" } else { item.group.as_str() },
+    )
 }
 
 /// The size a thumbnail is drawn at, in pixels, on the one shared scale: at most the column wide and the row high.
@@ -545,6 +547,12 @@ impl NavesApp {
                 }
             }
         }
+        let built: Vec<Level> = self.levels.iter().map(|d| d.level).collect();
+        for item in edit::earthwork::items(&built) {
+            if seen.insert(item.id.clone()) {
+                all.push(item);
+            }
+        }
         for item in self.models() {
             if seen.insert(item.id.clone()) {
                 all.push(item);
@@ -560,7 +568,16 @@ impl NavesApp {
         used.retain(|id| id != &item.id);
         used.insert(0, item.id.clone());
         used.truncate(LAST_USED);
+        if self.item.as_deref() != Some(item.id.as_str()) {
+            // another item: what was being drawn for the last one is dropped (a row that keeps the keyboard focus
+            // is picked again by Space, which must not undo the shape being finished)
+            self.notice = None;
+            self.drawing.points.clear();
+        }
         self.item = Some(item.id.clone());
+        if let Some(shape) = edit::earthwork::shape_of(&item.id) {
+            self.last_shape = Some(shape.kind);
+        }
         self.item_level = if item.fits.contains(&self.panel.active) {
             None
         } else {

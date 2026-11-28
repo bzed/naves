@@ -871,12 +871,13 @@ pub fn action_exists(action: Action, app: &NavesApp) -> bool {
         | Action::HideLevel
         | Action::ShowOthersInFull
         | Action::Settings
-        | Action::CommandPalette => true,
+        | Action::CommandPalette
+        | Action::EarthworkShape => true,
         // built by the tasks and plans that bring the tools, selection, layers, problems and settings
+        Action::Tool(ToolId::RAMP) => app.panel.active == Level::Terrain,
         Action::Tool(tool) => app.has_tool(tool),
         Action::SearchItems => app.has_palette(),
-        Action::EarthworkShape
-        | Action::WorldAxes
+        Action::WorldAxes
         | Action::FollowGround
         | Action::Duplicate
         | Action::BrushSmaller
@@ -1196,6 +1197,7 @@ pub fn sheet(app: &NavesApp, level: Level) -> Vec<(&'static str, String)> {
 pub fn action_built(action: Action, app: &NavesApp) -> bool {
     match action {
         Action::Level(level) => app.levels.iter().any(|d| d.level == level),
+        Action::Tool(ToolId::RAMP) => app.levels.iter().any(|d| d.level == Level::Terrain),
         Action::Tool(tool) => app.levels.iter().any(|d| {
             d.tools.iter().any(|t| t.tool == tool) || (tool == ToolId::SELECT && d.pick.is_some())
         }),
@@ -1222,9 +1224,9 @@ pub fn action_built(action: Action, app: &NavesApp) -> bool {
         | Action::Redo
         | Action::Regenerate
         | Action::Delete
-        | Action::Finish => true,
-        Action::EarthworkShape
-        | Action::WorldAxes
+        | Action::Finish
+        | Action::EarthworkShape => true,
+        Action::WorldAxes
         | Action::FollowGround
         | Action::Duplicate
         | Action::BrushSmaller

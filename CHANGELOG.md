@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Earthwork on every level: pick a shape (pad, cut, fill, mound, pit, ramp, ditch, embankment, terrace step) in the item list and draw it with Area or Line; Shift+V picks the last shape again and Shift+R on the Terrain level the ramp. Every level now shows the item list with its own panel under it.
 - `naves:earthwork=no` on a way switches the earthwork of that road off; the earthwork keeps ground shaped by hand and reports a `road_conflict` where a road wants another height there.
 - Builds apply `edits/terrain.toml`: ground edits before the roads (roads do not change their shapes), finish edits after them; the report counts them.
 - `edits/terrain.toml`: brush strokes and earthwork shapes, in latitude and longitude and real metres.

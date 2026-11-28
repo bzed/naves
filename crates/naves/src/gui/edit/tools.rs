@@ -79,8 +79,11 @@ impl Pending {
 
 /// Forgets what a tool holds when another tool is in use. Called every frame.
 pub fn sync(app: &mut NavesApp) {
-    if app.tool != ToolId::LINE {
+    if app.tool != ToolId::LINE && app.tool != ToolId::AREA {
         app.drawing.points.clear();
+    }
+    if app.tool != ToolId::AREA {
+        app.shape_drag = None;
     }
     if app.tool != ToolId::MOVE {
         app.pending.drag = None;
@@ -92,8 +95,10 @@ pub fn sync(app: &mut NavesApp) {
 
 /// Esc: drops what is held. `true` when there was something, so that the tool stays.
 pub fn cancel(app: &mut NavesApp) -> bool {
-    let held =
-        !app.drawing.points.is_empty() || app.pending.drag.is_some() || app.pending.first.is_some();
+    let held = app.shape_drag.take().is_some()
+        || !app.drawing.points.is_empty()
+        || app.pending.drag.is_some()
+        || app.pending.first.is_some();
     app.drawing.points.clear();
     app.pending.clear();
     held
@@ -281,6 +286,10 @@ fn add_point(app: &mut NavesApp, at: WorldPoint) {
 /// Ends the line: a node for each new point and the way with the tags of the class, in one step. With fewer than
 /// two points nothing happens and the point stays.
 pub fn finish_drawing(app: &mut NavesApp) {
+    if app.active_shape().is_some() {
+        super::earthwork::finish(app);
+        return;
+    }
     if app.drawing.points.len() < 2 {
         return;
     }

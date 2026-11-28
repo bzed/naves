@@ -7,6 +7,7 @@
 use eframe::egui::{self, Align2, FontId, Sense, WidgetInfo};
 
 use super::NavesApp;
+use super::edit::earthwork::EARTHWORK_TOOLS;
 use super::shortcuts::{Action, ToolId};
 use super::theme::active as accent;
 
@@ -97,6 +98,19 @@ impl NavesApp {
             tools.push((ToolId::SELECT, "Select"));
         }
         tools.extend(def.tools.iter().map(|t| (t.tool, t.word)));
+        // the tool a picked earthwork shape is drawn with
+        if let Some(shape) = self.picked_shape() {
+            let tool = if shape.kind.is_area() {
+                ToolId::AREA
+            } else {
+                ToolId::LINE
+            };
+            if !tools.iter().any(|(id, _)| *id == tool)
+                && let Some(t) = EARTHWORK_TOOLS.iter().find(|t| t.tool == tool)
+            {
+                tools.push((t.tool, t.word));
+            }
+        }
         // the tools of the picked item's level, when it is another one
         if let Some(other) = self
             .item_level
@@ -117,5 +131,6 @@ impl NavesApp {
             .iter()
             .filter(|d| d.level == self.panel.active || Some(d.level) == self.item_level)
             .any(|d| !d.tools.is_empty())
+            || self.picked_shape().is_some()
     }
 }

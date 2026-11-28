@@ -75,6 +75,9 @@ fn missing_tools_are_named_in_the_row() {
         h.query_by_label("▲ Roads need dayzmake: dayzmake not found; set DAYZMAKE")
             .is_some()
     );
+    // the list of the level is above the state of the roads: make it short
+    h.state_mut().palette.search = "no such item".to_string();
+    h.run_steps(3);
     h.get_by_label("Open settings").click();
     h.run_steps(3);
     assert!(h.state().prefs_window.is_some());

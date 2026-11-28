@@ -3,6 +3,7 @@
 
 //! The edit session: the ways of the project with the hand-made edits, saved at once and undone step by step.
 
+pub mod earthwork;
 #[cfg(test)]
 pub mod fixture;
 pub mod hit;

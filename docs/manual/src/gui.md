@@ -147,8 +147,8 @@ list the built piece under the click below *Built here*. A click on nothing pick
 
 ## The item selector
 
-A level that can add things (houses, trees, road classes, bridges) shows one list of items in the left panel instead
-of its settings. Every level uses the same list:
+Every level shows one list of items in the left panel, with the level's own settings or numbers under it. Every
+level uses the same list:
 
 - **Search** (**Ctrl+F**) narrows the list by name or group, over the items of the chosen scope.
 - Under the search a two-part switch picks the **scope**: the name of the level (for example *Buildings*) shows the
@@ -179,6 +179,28 @@ roads (placing, missing tools, errors, the numbers of the last build) or, withou
   left out and the panel says which tool is missing.
 - Picking a model shows its card in the properties: name, size, the levels it fits, and *Placing models comes in a
   later version.* Models cannot be placed yet.
+
+## Earthwork
+
+Every level ends its list with the group *Earthwork*: shapes that change the ground, for fixing what the elevation
+data got wrong and for making room. Area shapes: *Pad* (levels the ground), *Cut to a height*, *Fill to a height*,
+*Mound*, *Pit*. Line shapes: *Ramp*, *Ditch*, *Embankment*, *Terrace step*. The size at the right edge is the width of
+a line shape or the side of the default footprint of an area shape.
+
+Picking a shape switches to **Area** (`V`) or **Line** (`C`); the status line says how to draw it, and the shape is
+drawn on the level you are working on (a *Ditch* on the Roads level is a ditch, not a road).
+
+- **Area:** click the corners and finish with **Space**, **Enter**, a right click or a double click (at least three
+  points; with fewer the status line says *Click at least three points.* and nothing is saved). Drag for a
+  rectangle; **Alt+drag** for a circle of 32 points around the point where you pressed.
+- **Line:** click the points and finish the same way (at least two points). **Ctrl+Z** or **Backspace** takes the last
+  point back, **Esc** drops the line.
+
+A new shape gets defaults: a pad, cut, fill or terrace step is levelled to the ground as the elevation data has it
+(offset 0 m); a ramp rises from 0 to 3 m and is 6 m wide; a mound or pit is 2 m high or deep; a ditch is 1 m deep and
+2 m wide; an embankment is 2 m high and 6 m wide; a terrace step is 8 m wide; the soft edge is 10 m. Heights and sizes
+are real metres. The shape is saved at once to `edits/terrain.toml` and is one undo step. **Shift+V** picks the last
+shape again (*No shape used yet.* when there is none), **Shift+R** on the Terrain level picks the ramp.
 
 ## Editing road lines
 

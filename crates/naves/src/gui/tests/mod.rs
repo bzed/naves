@@ -19,6 +19,7 @@ use naves_core::prefs::ThemeChoice;
 
 mod command_palette;
 mod dock;
+mod earthwork;
 mod edit;
 mod layers;
 mod levels;
@@ -121,10 +122,10 @@ fn editing_the_name_saves_naves_toml() {
     let mut app = app(root.path(), &dir);
     let mut harness = gui_harness(&mut app);
     harness.run_steps(4);
-    // the name is the first text field of the panel
+    // the name is the second text field: the search of the item list comes first
     let field = harness
         .get_all_by_role(egui::accesskit::Role::TextInput)
-        .next()
+        .nth(1)
         .unwrap();
     field.focus();
     field.type_text("X");
