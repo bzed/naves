@@ -115,17 +115,29 @@ pub enum EditorRequest {
     FetchStarting(Reply<Result<PathBuf, String>>),
     /// The fetch has saved new imagery into the project; the editor takes it over.
     ImageryAdded(Reply<()>),
-    /// The fetch is over, whatever its result: the editor may start its own again.
-    FetchEnded(Reply<()>),
 }
 
 /// The receiving end, held by the editor.
 pub struct EditorCalls {
     rx: Receiver<EditorRequest>,
     ctx: egui::Context,
+    /// Set by the editor when it agrees to a fetch of the agent; cleared by the host when that fetch is over.
+    fetching: Arc<AtomicBool>,
 }
 
 impl EditorCalls {
+    /// Whether a fetch of the agent runs.
+    #[must_use]
+    pub fn agent_fetching(&self) -> bool {
+        self.fetching.load(Ordering::Acquire)
+    }
+
+    /// The flag of the agent's fetch, for the editor to set in its answer to `FetchStarting`.
+    #[must_use]
+    pub fn fetch_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.fetching)
+    }
+
     /// The next waiting request, if any.
     #[must_use]
     pub fn try_next(&self) -> Option<EditorRequest> {
@@ -157,29 +169,27 @@ pub struct EditorHost {
     writes: Arc<tokio::sync::Mutex<()>>,
     /// How long an edit waits for the editor.
     edit_deadline: Duration,
-    /// Set while a fetch of the agent runs.
+    /// Set while a fetch of the agent runs: one at a time.
     fetching: Arc<AtomicBool>,
+    /// The flag the editor reads, shared with [`EditorCalls`].
+    shared_fetching: Arc<AtomicBool>,
+    /// How long a light request waits for its answer.
+    ask_deadline: Duration,
 }
 
-/// Clears the flag of a running fetch when the call ends or is dropped, and tells the editor that the fetch
-/// is over once it was told that one starts.
+/// Ends an agent fetch when the call finishes, fails or is dropped: both flags are cleared by plain stores, so
+/// that no path can leave the editor believing a fetch runs.
 struct FetchGuard {
-    flag: Arc<AtomicBool>,
-    tx: SyncSender<EditorRequest>,
-    ctx: egui::Context,
-    /// The editor said yes to `FetchStarting`.
-    started: bool,
+    /// Only one agent fetch runs at a time: this call holds the turn.
+    turn: Arc<AtomicBool>,
+    /// What the editor reads: set by the editor when it agrees to the fetch.
+    shared: Arc<AtomicBool>,
 }
 
 impl Drop for FetchGuard {
     fn drop(&mut self) {
-        self.flag.store(false, Ordering::Release);
-        if self.started {
-            // nobody waits for the answer; an editor that has closed has nothing left to tell
-            let (reply, _) = oneshot::channel();
-            self.tx.send(EditorRequest::FetchEnded(reply)).ok();
-            self.ctx.request_repaint();
-        }
+        self.shared.store(false, Ordering::Release);
+        self.turn.store(false, Ordering::Release);
     }
 }
 
@@ -191,6 +201,7 @@ impl Drop for FetchGuard {
 )]
 pub fn editor_link(ctx: egui::Context) -> (EditorHost, EditorCalls) {
     let (tx, rx) = sync_channel(64);
+    let shared = Arc::new(AtomicBool::new(false));
     (
         EditorHost {
             tx,
@@ -198,8 +209,14 @@ pub fn editor_link(ctx: egui::Context) -> (EditorHost, EditorCalls) {
             writes: Arc::new(tokio::sync::Mutex::new(())),
             edit_deadline: ASK_DEADLINE,
             fetching: Arc::new(AtomicBool::new(false)),
+            shared_fetching: Arc::clone(&shared),
+            ask_deadline: ASK_DEADLINE,
         },
-        EditorCalls { rx, ctx },
+        EditorCalls {
+            rx,
+            ctx,
+            fetching: shared,
+        },
     )
 }
 
@@ -209,6 +226,14 @@ impl EditorHost {
     #[must_use]
     pub fn with_edit_deadline(mut self, deadline: Duration) -> Self {
         self.edit_deadline = deadline;
+        self
+    }
+
+    /// The same host that waits `deadline` for the answer to a light request.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_ask_deadline(mut self, deadline: Duration) -> Self {
+        self.ask_deadline = deadline;
         self
     }
 
@@ -230,7 +255,7 @@ impl EditorHost {
     /// Sends the request `make` builds and waits for its answer.
     async fn ask<T>(&self, make: impl FnOnce(Reply<T>) -> EditorRequest) -> Result<T, String> {
         let answer = self.send(make)?;
-        match tokio::time::timeout(ASK_DEADLINE, answer).await {
+        match tokio::time::timeout(self.ask_deadline, answer).await {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(_)) => Err(CLOSED.to_string()),
             Err(_) => Err("The editor did not answer in time, try again".to_string()),
@@ -285,7 +310,7 @@ impl EditorHost {
     }
 
     /// Fetches imagery into the editor's project; the editor takes the new files over.
-    pub(super) async fn fetch_imagery(
+    pub(crate) async fn fetch_imagery(
         &self,
         id: String,
         request: FetchRequest,
@@ -293,14 +318,12 @@ impl EditorHost {
         if self.fetching.swap(true, Ordering::AcqRel) {
             return Err("A fetch is already running in the editor".to_string());
         }
-        let mut running = FetchGuard {
-            flag: Arc::clone(&self.fetching),
-            tx: self.tx.clone(),
-            ctx: self.ctx.clone(),
-            started: false,
+        // armed before the ask: whatever happens to the call, the flags are cleared
+        let _running = FetchGuard {
+            turn: Arc::clone(&self.fetching),
+            shared: Arc::clone(&self.shared_fetching),
         };
         let dir = self.ask(EditorRequest::FetchStarting).await??;
-        running.started = true;
         let fetched = blocking(move || fetch_from_catalog(&dir, &id, &request)).await??;
         self.ask(EditorRequest::ImageryAdded).await?;
         Ok(fetched)

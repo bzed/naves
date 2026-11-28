@@ -312,7 +312,11 @@ impl NavesApp {
         if self.fetch.is_some() {
             return Err("a fetch is already running; wait for it or cancel it".to_string());
         }
-        if self.agent_fetching {
+        if self
+            .agent_calls
+            .as_ref()
+            .is_some_and(crate::mcp::editor::EditorCalls::agent_fetching)
+        {
             let text = "A fetch by an agent is running; wait for it to end".to_string();
             self.log.push(Line::Warning(text.clone()));
             return Err(text);

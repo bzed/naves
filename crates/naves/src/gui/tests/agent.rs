@@ -525,11 +525,27 @@ fn a_fetch_while_the_editor_fetches_is_refused() {
     wait_for_the_fetch(a.app_mut());
 }
 
+/// The flag of the agent's fetch, as the editor sees it.
+fn agent_fetch_flag(a: &Agent) -> Arc<std::sync::atomic::AtomicBool> {
+    a.app().agent_calls.as_ref().unwrap().fetch_flag()
+}
+
+/// Steps the editor until `done` holds or 30 s pass.
+fn step_briefly(a: &mut Agent, done: impl Fn(&Agent) -> bool) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    while !done(a) {
+        assert!(Instant::now() < deadline, "timed out after 30 s");
+        a.h.step();
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn the_editor_starts_no_fetch_while_an_agent_fetches() {
+    use std::sync::atomic::Ordering;
     let gate = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let mut a = agent_with(false, |root, dir| fetching_app(root, dir, Some(gate)));
-    a.app_mut().agent_fetching = true;
+    agent_fetch_flag(&a).store(true, Ordering::SeqCst);
     let refused = a
         .app_mut()
         .start_fetch("eox-cloudless-2017", FetchRequest::default());
@@ -539,18 +555,44 @@ fn the_editor_starts_no_fetch_while_an_agent_fetches() {
     );
     assert!(!a.app().fetch_running());
     assert!(log_text(a.app()).contains("A fetch by an agent is running"));
-    a.app_mut().agent_fetching = false;
+    agent_fetch_flag(&a).store(false, Ordering::SeqCst);
     a.app_mut()
         .start_fetch("eox-cloudless-2017", FetchRequest::default())
         .unwrap();
-    wait_for_the_fetch(a.app_mut());
+    step_briefly(&mut a, |a| !a.app().fetch_running());
 }
 
 #[test]
 fn a_failed_agent_fetch_frees_the_editor_again() {
+    use std::sync::atomic::Ordering;
     let mut a = agent(false);
     let result = a.call("imagery_fetch", &json!({"id": "no-such-source"}));
     assert_eq!(result.is_error, Some(true));
-    // the end of the fetch is its own request, after the answer
-    step_until(&mut a.h, |h| !h.state().agent_fetching);
+    assert!(!agent_fetch_flag(&a).load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_fetch_whose_ask_ran_out_leaves_the_editor_free() {
+    use std::sync::atomic::Ordering;
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut a = agent_with(false, |root, dir| fetching_app(root, dir, Some(gate)));
+    let host = a
+        .host
+        .clone()
+        .with_ask_deadline(std::time::Duration::from_millis(50));
+    // the editor does not step: the ask runs out before it hears of the fetch
+    let result = a
+        .rt
+        .block_on(host.fetch_imagery("eox-cloudless-2017".to_string(), FetchRequest::default()));
+    assert_eq!(
+        result.err().as_deref(),
+        Some("The editor did not answer in time, try again")
+    );
+    // now the editor finds FetchStarting; nobody listens, so it must not leave the flag set
+    a.h.run_steps(3);
+    assert!(!agent_fetch_flag(&a).load(Ordering::SeqCst));
+    a.app_mut()
+        .start_fetch("eox-cloudless-2017", FetchRequest::default())
+        .unwrap();
+    step_briefly(&mut a, |a| !a.app().fetch_running());
 }

@@ -4,6 +4,7 @@
 //! The editor's side of the MCP host: answers what the agent asked, at the start of a frame.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use naves_core::project::Project;
 use naves_export::generate::Source;
@@ -24,11 +25,12 @@ impl NavesApp {
         let Some(calls) = self.agent_calls.take() else {
             return;
         };
+        let fetching = calls.fetch_flag();
         let mut answered = 0;
         while answered < PER_FRAME
             && let Some(request) = calls.try_next()
         {
-            self.answer(request);
+            self.answer(request, &fetching);
             answered += 1;
         }
         if answered == PER_FRAME {
@@ -38,7 +40,7 @@ impl NavesApp {
         self.agent_calls = Some(calls);
     }
 
-    fn answer(&mut self, request: EditorRequest) {
+    fn answer(&mut self, request: EditorRequest, fetching: &AtomicBool) {
         // a reply whose receiver is gone (the call ran out of time) needs no answer
         match request {
             EditorRequest::Project(reply) => {
@@ -55,20 +57,20 @@ impl NavesApp {
             }
             EditorRequest::Build(reply) => self.build_for_agent(reply),
             EditorRequest::FetchStarting(reply) => {
-                let answer = if self.fetch.is_some() || self.agent_fetching {
+                let answer = if self.fetch.is_some() || fetching.load(Ordering::Acquire) {
                     Err("A fetch is already running in the editor".to_string())
                 } else {
-                    self.agent_fetching = true;
+                    // both are on this thread: no fetch can start between the check and the flag
+                    fetching.store(true, Ordering::Release);
                     Ok(self.form.dir().to_path_buf())
                 };
-                reply.send(answer).ok();
+                if reply.send(answer).is_err() {
+                    // the call gave up before it heard: no fetch will run
+                    fetching.store(false, Ordering::Release);
+                }
             }
             EditorRequest::ImageryAdded(reply) => {
                 self.adopt_saved_imagery();
-                reply.send(()).ok();
-            }
-            EditorRequest::FetchEnded(reply) => {
-                self.agent_fetching = false;
                 reply.send(()).ok();
             }
             EditorRequest::Edit { op, claim, reply } => {
