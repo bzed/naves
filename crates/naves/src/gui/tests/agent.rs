@@ -19,7 +19,7 @@ use crate::gui::edit::EditState;
 use crate::gui::edit::hit::Target;
 use crate::gui::levels::Level;
 use crate::gui::selection::Selection;
-use crate::gui::viewport::WorldPoint;
+use crate::gui::viewport::{ViewFocus, WorldPoint};
 use crate::mcp::NavesMcp;
 use crate::mcp::editor::editor_link;
 use crate::mcp::host::Host;
@@ -595,4 +595,98 @@ fn a_fetch_whose_ask_ran_out_leaves_the_editor_free() {
         .start_fetch("eox-cloudless-2017", FetchRequest::default())
         .unwrap();
     step_briefly(&mut a, |a| !a.app().fetch_running());
+}
+
+fn rect_of(v: &Value) -> [f64; 4] {
+    ["x0", "y0", "x1", "y1"].map(|k| v["rect"][k].as_f64().unwrap())
+}
+
+#[test]
+fn view_get_reports_the_view_and_the_selection() {
+    let mut a = agent(true);
+    let (way, _) = a.roads();
+    a.app_mut().views.active_mut().set_focus(ViewFocus {
+        center: WorldPoint { x: 400.0, y: 300.0 },
+        span_m: 200.0,
+    });
+    a.app_mut().panel.active = Level::Roads;
+    a.app_mut().selection = Some(Selection {
+        level: Level::Roads,
+        title: "road".into(),
+        rows: Vec::new(),
+        origin: None,
+        at: WorldPoint { x: 10.126, y: 20.0 },
+        span_m: None,
+        target: Some(Target::Way(way.id)),
+    });
+    let got = json_of(&a.call("view_get", &json!({})));
+    let [x0, y0, x1, y1] = rect_of(&got);
+    assert!(
+        (f64::midpoint(x0, x1) - 400.0).abs() < 0.02
+            && (f64::midpoint(y0, y1) - 300.0).abs() < 0.02
+    );
+    assert!(((x1 - x0).min(y1 - y0) - 200.0).abs() < 0.02);
+    assert_eq!(got["level"], "level.roads");
+    assert_eq!(got["base_map"], "hillshade");
+    assert_eq!(got["tool"], "select");
+    assert!(got["layers"].is_array());
+    // the frame resets the hover, so the pointer is read from the state itself
+    a.app_mut().hover = Some(WorldPoint { x: 401.234, y: 2.0 });
+    let pointer = a.app().view_state().pointer;
+    assert_eq!(pointer, Some([401.23, 2.0]));
+    assert_eq!(got["selection"]["level"], "level.roads");
+    assert_eq!(got["selection"]["title"], "road");
+    assert_eq!(got["selection"]["at"], json!([10.13, 20.0]));
+    assert_eq!(got["selection"]["way"], way.id.to_string().as_str());
+    assert!(got["selection"]["node"].is_null());
+}
+
+#[test]
+fn view_get_without_selection_has_nulls() {
+    let mut a = agent(false);
+    let got = json_of(&a.call("view_get", &json!({})));
+    assert!(got["selection"].is_null());
+    assert!(got["pointer"].is_null());
+}
+
+#[test]
+fn view_go_frames_a_rectangle() {
+    let mut a = agent(false);
+    let args = json!({"x0": 100, "y0": 100, "x1": 300, "y1": 200});
+    let got = json_of(&a.call("view_go", &args));
+    let [x0, y0, x1, y1] = rect_of(&got);
+    assert!(
+        x0 <= 100.0 && y0 <= 100.0 && x1 >= 300.0 && y1 >= 200.0,
+        "{got}"
+    );
+    assert!((f64::midpoint(x0, x1) - 200.0).abs() < 0.02);
+    assert!((f64::midpoint(y0, y1) - 150.0).abs() < 0.02);
+}
+
+#[test]
+fn view_go_to_a_point_keeps_the_span() {
+    let mut a = agent(false);
+    json_of(&a.call(
+        "view_go",
+        &json!({"x0": 100, "y0": 100, "x1": 300, "y1": 200}),
+    ));
+    let span = |a: &Agent| a.app().views.active().focus().unwrap().span_m;
+    let before = span(&a);
+    let got = json_of(&a.call("view_go", &json!({"x": 500, "y": 400})));
+    assert!((span(&a) - before).abs() < 1e-9);
+    let [x0, y0, x1, y1] = rect_of(&got);
+    assert!(
+        (f64::midpoint(x0, x1) - 500.0).abs() < 0.02
+            && (f64::midpoint(y0, y1) - 400.0).abs() < 0.02
+    );
+}
+
+#[test]
+fn view_go_refuses_half_a_rectangle() {
+    let mut a = agent(false);
+    let result = a.call("view_go", &json!({"x0": 100}));
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(text(&result), "give x0, y0, x1, y1 or x, y");
+    let result = a.call("view_go", &json!({"x0": 5, "y0": 1, "x1": 5, "y1": 9}));
+    assert_eq!(text(&result), "the rectangle is empty or not finite");
 }

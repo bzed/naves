@@ -20,7 +20,10 @@ use naves_export::generate::{Generated, Source, generate, read_source};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, fetch};
 use naves_export::tools::Tools;
 
-use super::editor::EditorHost;
+use super::editor::{EditorHost, ViewState, ViewTarget};
+
+/// The answer of a tool that has no meaning without the editor.
+const ONLY_IN_EDITOR: &str = "only in the editor";
 
 /// Finds the build tools when they are needed.
 pub type ToolLocator = Arc<dyn Fn() -> Result<Tools, String> + Send + Sync>;
@@ -180,6 +183,30 @@ impl Host {
         match self {
             Self::Standalone(host) => host.fetch_imagery(id, request).await,
             Self::Editor(host) => host.fetch_imagery(id, request).await,
+        }
+    }
+
+    /// What the editor shows.
+    ///
+    /// # Errors
+    ///
+    /// Not an editor, or the editor does not answer.
+    pub async fn view_get(&self) -> Result<ViewState, String> {
+        match self {
+            Self::Standalone(_) => Err(ONLY_IN_EDITOR.to_string()),
+            Self::Editor(host) => host.view_get().await,
+        }
+    }
+
+    /// Moves the editor's view; returns what it shows after.
+    ///
+    /// # Errors
+    ///
+    /// Not an editor, or the editor does not answer.
+    pub async fn view_go(&self, target: ViewTarget) -> Result<ViewState, String> {
+        match self {
+            Self::Standalone(_) => Err(ONLY_IN_EDITOR.to_string()),
+            Self::Editor(host) => host.view_go(target).await,
         }
     }
 

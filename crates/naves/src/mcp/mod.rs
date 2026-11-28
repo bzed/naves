@@ -42,6 +42,7 @@ pub mod editor;
 pub mod endpoint;
 pub mod host;
 pub mod roads;
+use editor::{ViewState, ViewTarget};
 use host::{Host, MapData, MapNeeds, StandaloneHost, ToolLocator, blocking};
 
 /// Widest picture `render_topdown` returns.
@@ -120,6 +121,44 @@ pub struct FetchParams {
     from: Option<String>,
     /// Last day of the search for scenes, `YYYY-MM-DD` (needs `from`).
     to: Option<String>,
+}
+
+/// Arguments of `view_go`: a rectangle (`x0, y0, x1, y1`) or a point (`x, y`).
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ViewGoParams {
+    /// West edge of the rectangle to show, map metres.
+    x0: Option<f64>,
+    /// South edge of the rectangle to show.
+    y0: Option<f64>,
+    /// East edge of the rectangle to show.
+    x1: Option<f64>,
+    /// North edge of the rectangle to show.
+    y1: Option<f64>,
+    /// Metres east of the point to centre on (keeps the zoom).
+    x: Option<f64>,
+    /// Metres north of the point to centre on.
+    y: Option<f64>,
+}
+
+impl ViewGoParams {
+    /// The target: exactly the four of the rectangle or exactly the two of the point, all finite.
+    fn target(&self) -> Result<ViewTarget, String> {
+        match (self.x0, self.y0, self.x1, self.y1, self.x, self.y) {
+            (Some(x0), Some(y0), Some(x1), Some(y1), None, None) => {
+                if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || x0 >= x1 || y0 >= y1 {
+                    return Err("the rectangle is empty or not finite".to_string());
+                }
+                Ok(ViewTarget::Rect { x0, y0, x1, y1 })
+            }
+            (None, None, None, None, Some(x), Some(y)) => {
+                if !x.is_finite() || !y.is_finite() {
+                    return Err("the point is not finite".to_string());
+                }
+                Ok(ViewTarget::Point { x, y })
+            }
+            _ => Err("give x0, y0, x1, y1 or x, y".to_string()),
+        }
+    }
 }
 
 /// The server state.
@@ -214,9 +253,15 @@ fn needs_roads(layer: MapLayer) -> bool {
 impl NavesMcp {
     /// A server for the data of `host`.
     pub fn new(host: Host) -> Self {
+        let mut tool_router = Self::tool_router();
+        if matches!(host, Host::Standalone(_)) {
+            // what the editor shows has no meaning without an editor
+            tool_router.remove_route("view_get");
+            tool_router.remove_route("view_go");
+        }
         Self {
             host: Arc::new(host),
-            tool_router: Self::tool_router(),
+            tool_router,
         }
     }
 
@@ -695,6 +740,26 @@ impl NavesMcp {
     }
 
     #[tool(
+        description = "What the editor shows: rect {x0, y0, x1, y1} in map metres, level, base_map, layers (ids), tool, selection (null or {level, title, at, way, node}) and pointer (null or [x, y]). Only in the editor."
+    )]
+    async fn view_get(&self) -> Result<CallToolResult, McpError> {
+        Ok(view_result(self.host.view_get().await))
+    }
+
+    #[tool(
+        description = "Move the editor's view: give a rectangle (x0, y0, x1, y1, map metres; it is fitted into the view so all of it shows) or a point (x, y; centres on it and keeps the zoom). Returns what view_get returns, after the move. Only in the editor."
+    )]
+    async fn view_go(
+        &self,
+        Parameters(params): Parameters<ViewGoParams>,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(match params.target() {
+            Ok(target) => view_result(self.host.view_go(target).await),
+            Err(e) => failure(e),
+        })
+    }
+
+    #[tool(
         description = "Build the mod and the server mission of the project (takes a while). Returns the mod and mission folders, warnings and the progress lines. Needs dayzmake, DayZ Tools and Proton, see the manual."
     )]
     async fn build(&self) -> Result<CallToolResult, McpError> {
@@ -702,6 +767,17 @@ impl NavesMcp {
             Ok((out, progress)) => json_text(&build_json(&out, &progress)),
             Err(e) => failure(e),
         })
+    }
+}
+
+/// The answer of `view_get` and `view_go`.
+fn view_result(result: Result<ViewState, String>) -> CallToolResult {
+    match result {
+        Ok(state) => match serde_json::to_value(&state) {
+            Ok(value) => json_text(&value),
+            Err(e) => failure(e.to_string()),
+        },
+        Err(e) => failure(e),
     }
 }
 

@@ -59,6 +59,8 @@ Give the full path of the project folder. The environment variables from [Instal
 | `road_reset` | `id` | the way as OpenStreetMap has it, or `{"removed": id}` for a way that was added; the edit is dropped, nodes that were moved stay moved |
 | `roads_stats` | none | the numbers of the generated roads: `km_by_family`, `pieces`, `stretches`, `open`, `median_deviation_m`, `max_grade`, `max_cut_m`, `max_fill_m`, `not_drivable_m`, `largest_miss_m`, `paths_too_steep_m` |
 | `validation_list` | `rule`? | `{violations}`: what is wrong with the roads, each with `rule`, `x`, `y` (map metres) and `message` |
+| `view_get` | none | editor only: what the editor shows, `{rect: {x0, y0, x1, y1}, level, base_map, layers, tool, selection, pointer}` (map metres, rounded to 0.01 m; `selection` and `pointer` are `null` when there is none) |
+| `view_go` | `x0, y0, x1, y1` or `x, y` | editor only: moves the view. A rectangle is fitted so that all of it shows; a point centres on it and keeps the zoom. Returns what `view_get` returns after the move |
 | `build` | none | `{mod_dir, mission_dir, warnings, bridges, progress}` after the build; `bridges` has one line per OpenStreetMap bridge: what it was built from |
 
 **`project_set`** accepts only fields that exist and checks the value like a project file does (see

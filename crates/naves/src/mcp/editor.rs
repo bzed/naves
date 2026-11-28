@@ -78,8 +78,93 @@ impl EditClaim {
 /// Where the answer to a build goes: the output and the progress lines, or why it failed.
 pub type BuildReply = Reply<Result<(BuildOutput, Vec<String>), String>>;
 
+/// The view's rectangle in map metres, south-west corner and north-east corner.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct ViewRect {
+    /// West edge.
+    pub x0: f64,
+    /// South edge.
+    pub y0: f64,
+    /// East edge.
+    pub x1: f64,
+    /// North edge.
+    pub y1: f64,
+}
+
+/// What the editor's selection is.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ViewSelection {
+    /// The level's id.
+    pub level: String,
+    /// What the selection is.
+    pub title: String,
+    /// Where it is, in map metres.
+    pub at: [f64; 2],
+    /// The way it is or belongs to, as a road id.
+    pub way: Option<String>,
+    /// The node, when a node is selected.
+    pub node: Option<String>,
+}
+
+/// What the editor shows. Every number is rounded to 0.01 m.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ViewState {
+    /// The part of the map in view.
+    pub rect: ViewRect,
+    /// The active level's id.
+    pub level: String,
+    /// The base map's id.
+    pub base_map: String,
+    /// The ids of the layers that are on.
+    pub layers: Vec<String>,
+    /// The active tool.
+    pub tool: String,
+    /// The selection, if any.
+    pub selection: Option<ViewSelection>,
+    /// The pointer on the map, if it is over it.
+    pub pointer: Option<[f64; 2]>,
+}
+
+/// Rounds to 0.01 m.
+#[must_use]
+pub fn round_cm(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// Where `view_go` moves the view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ViewTarget {
+    /// Show this rectangle (fitted to the view's shape).
+    Rect {
+        /// West edge.
+        x0: f64,
+        /// South edge.
+        y0: f64,
+        /// East edge.
+        x1: f64,
+        /// North edge.
+        y1: f64,
+    },
+    /// Centre on this point, keeping the zoom.
+    Point {
+        /// Metres east.
+        x: f64,
+        /// Metres north.
+        y: f64,
+    },
+}
+
 /// A question to the editor.
 pub enum EditorRequest {
+    /// What the editor shows.
+    ViewGet(Reply<ViewState>),
+    /// Moves the view; the answer is what the editor shows after.
+    ViewGo {
+        /// Where to.
+        target: ViewTarget,
+        /// The state after the move.
+        reply: Reply<ViewState>,
+    },
     /// The project as the editor holds it.
     Project(Reply<Project>),
     /// Sets one field of the project.
@@ -260,6 +345,15 @@ impl EditorHost {
             Ok(Err(_)) => Err(CLOSED.to_string()),
             Err(_) => Err("The editor did not answer in time, try again".to_string()),
         }
+    }
+
+    pub(super) async fn view_get(&self) -> Result<ViewState, String> {
+        self.ask(EditorRequest::ViewGet).await
+    }
+
+    pub(super) async fn view_go(&self, target: ViewTarget) -> Result<ViewState, String> {
+        self.ask(|reply| EditorRequest::ViewGo { target, reply })
+            .await
     }
 
     pub(super) async fn project(&self) -> Result<Project, String> {

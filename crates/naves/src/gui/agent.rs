@@ -11,10 +11,16 @@ use naves_export::generate::Source;
 
 use naves_export::build::BuildOutput;
 
+use super::edit::hit::Target;
+use super::stack;
+use super::viewport::{ViewFocus, WorldPoint};
 use super::worker::{HeightmapState, RoadsState};
 use super::{NavesApp, edit};
-use crate::mcp::editor::{BuildReply, EditorRequest, Ready};
+use crate::mcp::editor::{
+    BuildReply, EditorRequest, Ready, ViewRect, ViewSelection, ViewState, ViewTarget, round_cm,
+};
 use crate::mcp::host::{MapData, MapNeeds};
+use naves_core::edits::ElementId;
 
 /// How many requests one frame answers; the rest wait for the next frame.
 const PER_FRAME: usize = 32;
@@ -43,6 +49,13 @@ impl NavesApp {
     fn answer(&mut self, request: EditorRequest, fetching: &AtomicBool) {
         // a reply whose receiver is gone (the call ran out of time) needs no answer
         match request {
+            EditorRequest::ViewGet(reply) => {
+                reply.send(self.view_state()).ok();
+            }
+            EditorRequest::ViewGo { target, reply } => {
+                self.view_go(target);
+                reply.send(self.view_state()).ok();
+            }
             EditorRequest::Project(reply) => {
                 reply.send(self.form.project.clone()).ok();
             }
@@ -88,6 +101,102 @@ impl NavesApp {
                 reply.send(result).ok();
             }
         }
+    }
+
+    /// The aspect (width over height) of the active view; 1 before it was drawn.
+    fn view_aspect(&self) -> f64 {
+        let (w, h) = (
+            f64::from(self.map_rect.width()),
+            f64::from(self.map_rect.height()),
+        );
+        if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+            w / h
+        } else {
+            1.0
+        }
+    }
+
+    /// What the editor shows, for the agent.
+    pub(super) fn view_state(&self) -> ViewState {
+        let size = self.form.project.map_size_m();
+        let aspect = self.view_aspect();
+        let rect = match self.views.active().focus() {
+            Some(focus) => {
+                let (w, h) = if aspect >= 1.0 {
+                    (focus.span_m * aspect, focus.span_m)
+                } else {
+                    (focus.span_m, focus.span_m / aspect)
+                };
+                ViewRect {
+                    x0: round_cm(focus.center.x - w / 2.0),
+                    y0: round_cm(focus.center.y - h / 2.0),
+                    x1: round_cm(focus.center.x + w / 2.0),
+                    y1: round_cm(focus.center.y + h / 2.0),
+                }
+            }
+            None => ViewRect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: round_cm(size),
+                y1: round_cm(size),
+            },
+        };
+        let id =
+            |raw: i64| ElementId::from_raw(raw).map_or_else(|| raw.to_string(), |i| i.to_string());
+        let selection = self.selection.as_ref().map(|s| {
+            let (way, node) = match s.target {
+                Some(Target::Way(way)) => (Some(id(way)), None),
+                Some(Target::Node { node, way }) => (Some(id(way)), Some(id(node))),
+                None => (None, None),
+            };
+            ViewSelection {
+                level: s.level.id().to_string(),
+                title: s.title.clone(),
+                at: [round_cm(s.at.x), round_cm(s.at.y)],
+                way,
+                node,
+            }
+        });
+        ViewState {
+            rect,
+            level: self.panel.active.id().to_string(),
+            base_map: stack::overlay_id(self.panel.base).to_string(),
+            layers: self.panel.on.iter().map(|l| l.id().to_string()).collect(),
+            tool: self.tool.0.to_string(),
+            selection,
+            pointer: self.hover.map(|p| [round_cm(p.x), round_cm(p.y)]),
+        }
+    }
+
+    /// Moves the active view. A rectangle is fitted into the view's shape; a point keeps the span.
+    fn view_go(&mut self, target: ViewTarget) {
+        let aspect = self.view_aspect();
+        let focus = match target {
+            ViewTarget::Rect { x0, y0, x1, y1 } => {
+                let (w, h) = (x1 - x0, y1 - y0);
+                let span_m = if aspect >= 1.0 {
+                    h.max(w / aspect)
+                } else {
+                    w.max(h * aspect)
+                };
+                ViewFocus {
+                    center: WorldPoint {
+                        x: x0 + w / 2.0,
+                        y: y0 + h / 2.0,
+                    },
+                    span_m,
+                }
+            }
+            ViewTarget::Point { x, y } => ViewFocus {
+                center: WorldPoint { x, y },
+                span_m: self
+                    .views
+                    .active()
+                    .focus()
+                    .map_or_else(|| self.form.project.map_size_m(), |f| f.span_m),
+            },
+        };
+        self.views.active_mut().set_focus(focus);
     }
 
     fn set_project(&mut self, path: &str, value: serde_json::Value) -> Result<Project, String> {
