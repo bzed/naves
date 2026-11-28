@@ -16,7 +16,8 @@ use naves_core::features::{Feature, FeatureKind, Source, classify, road_features
 use naves_core::heightmap::MapGeo;
 use naves_core::landcover::GeoWindow;
 use naves_core::lot::Paving;
-use naves_core::osm::{OsmWay, OsmWays, read_ways};
+use naves_core::osm::{OsmWay, OsmWays, ways_from};
+use naves_core::osmdata::read_copy;
 use naves_core::project::Project;
 use naves_core::roadnet::build_graph;
 use proptest::prelude::*;
@@ -590,7 +591,7 @@ fn the_fixture_has_the_main_road_a_bridge_and_paths() {
     let window: GeoWindow = frame.window(100.0).unwrap();
     let fixture =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/osm/schoenau.osm.pbf");
-    let ways = read_ways(&[fixture], window).unwrap();
+    let ways = ways_from(&read_copy(&fixture).unwrap().0, window);
     let features = road_features(&ways, &frame, 900.0);
 
     let length = |f: &Feature| -> f64 {
@@ -645,7 +646,10 @@ fn water_fixture() -> OsmWays {
     let frame = MapGeo::new(&project(MAP, 1.0)).unwrap();
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/osm/waterways.osm.pbf");
-    read_ways(&[fixture], frame.window(100.0).unwrap()).unwrap()
+    ways_from(
+        &read_copy(&fixture).unwrap().0,
+        frame.window(100.0).unwrap(),
+    )
 }
 
 fn water_of(ways: Vec<OsmWay>) -> Vec<Vec<(f64, f64)>> {

@@ -135,7 +135,7 @@ Reference values: the pixel centres (347275, 5269395), (347605, 5269065) and (34
 Made up for the tests, not taken from OpenStreetMap, so it has no attribution. Ten ways of three nodes each,
 from 12.980 to 12.990 °E at 47.5995 to 47.604 °N: a `highway=track`, `waterway=stream`, `ditch` and `drain`, a stream
 with `tunnel=culvert`, a way with `highway=track` and `waterway=stream`, a stream with `intermittent=yes`, a river, a
-canal and a stream with `tunnel=no`. It tests which ways `read_ways` keeps and which `water_lines` returns. It is
+canal and a stream with `tunnel=no`. It tests which ways `ways_from` keeps and which `water_lines` returns. It is
 also a valid seed (`valid_waterways`) of the `osm_ways` fuzz target. Made with `osmium cat` from an `.osm` file.
 
 ## `osm/lots.osm.pbf`, `water_only`, `lot_broken` and `water_broken`: lots, synthetic

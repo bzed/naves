@@ -12,8 +12,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use naves_core::heightmap::MapGeo;
 use naves_core::landcover::GeoWindow;
-use naves_core::osmcopy::select;
+use naves_core::osmcopy::{import_window_of, project_data, select};
+use naves_core::project::Project;
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
 use naves_formats::osm_pbf::{PbfHeader, write_pbf};
 use tempfile::TempDir;
@@ -381,4 +383,43 @@ fn a_new_way_with_nodes_already_known_lacks_only_those_nodes() {
     let s = select(&[path], WINDOW, &skip).unwrap();
     assert_eq!(s.data.ways[&10].nodes, vec![1, 2, 3]);
     assert_eq!(s.data.nodes.keys().copied().collect::<Vec<_>>(), vec![2]);
+}
+
+// --- the window of an import and the data of a project ---------------------------------------------------------
+
+#[test]
+fn the_import_margin_is_a_real_kilometre_but_at_least_200_map_metres() {
+    // 1000 m real at 1:2 are 500 map metres; at 1:10 they would be 100, the floor is 200
+    for (scale, margin_map_m) in [(1.0, 1000.0), (0.5, 500.0), (0.1, 200.0)] {
+        let mut project = Project::new("Margin", 47.0, 12.0, 2000.0);
+        project.scale.horizontal = scale;
+        let expected = MapGeo::new(&project).unwrap().window(margin_map_m).unwrap();
+        assert_eq!(
+            import_window_of(&project).unwrap(),
+            expected,
+            "scale {scale}"
+        );
+    }
+}
+
+#[test]
+fn project_data_is_none_without_extracts_and_selects_them_without_a_copy() {
+    let dir = TempDir::new().unwrap();
+    let mut project = Project::new("Data", 47.0, 12.0, 2000.0);
+    assert!(project_data(dir.path(), &project).unwrap().is_none());
+
+    let mut data = OsmData::default();
+    node(&mut data, 1, 47.0, 12.0);
+    node(&mut data, 2, 47.001, 12.0);
+    way(&mut data, 1, &[1, 2], &[("highway", "track")]);
+    node(&mut data, 3, 10.0, 10.0);
+    write(&dir, "a.osm.pbf", &data);
+    project.sources.osm = vec![PathBuf::from("a.osm.pbf")];
+    let found = project_data(dir.path(), &project).unwrap().unwrap();
+    assert!(found.ways.contains_key(&1));
+    assert!(!found.nodes.contains_key(&3), "only the import window");
+
+    project.sources.osm = vec![PathBuf::from("missing.osm.pbf")];
+    let error = project_data(dir.path(), &project).unwrap_err();
+    assert!(error.to_string().contains("missing.osm.pbf"), "{error}");
 }

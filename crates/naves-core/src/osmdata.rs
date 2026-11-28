@@ -3,11 +3,11 @@
 
 //! Reading a whole `.osm.pbf` file into [`OsmData`]: the project's own OSM copy.
 //!
-//! Unlike [`crate::osm::read_land`] this keeps every node, way and relation with all its tags. It is meant for
-//! small files (the copy of a project is about 2 MB); a country extract would not fit. The decoder runs
+//! It keeps every node, way and relation with all its tags; [`crate::osm::land_from`] and [`crate::osm::ways_from`]
+//! derive what a build needs from it. It is meant for small files (the copy of a project is about 2 MB); a country extract would not fit. The decoder runs
 //! under the guard of the `osm` module, so a damaged file is an error and not a panic. Changeset, user,
 //! version and timestamp of the elements are not read. Coordinates are `osmpbf`'s own `lat()` and `lon()`, so they are
-//! bit-identical to what the other readers of this crate see.
+//! bit-identical to what the readers it replaced saw.
 
 use std::collections::BTreeMap;
 use std::io::Cursor;

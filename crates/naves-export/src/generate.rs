@@ -35,7 +35,8 @@ use naves_core::objects::{
     GeneratedObject, ObjectId, Overrides, PlacedObject, apply_overrides, bridge_object_height,
     panel_object_height, road_object_id, road_objects,
 };
-use naves_core::osm::{LandPolygon, OsmLand, OsmWays, read_ways};
+use naves_core::osm::{LandPolygon, OsmLand, OsmWays, ways_from};
+use naves_core::osmcopy::project_data;
 use naves_core::profile::{Profiles, solve_clearing};
 use naves_core::project::Project;
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
@@ -52,6 +53,7 @@ use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceError, SurfaceGrid
 use naves_core::validate::{
     Violation, check_roads, edit_violations, lot_violations, sort_violations, water_test,
 };
+use naves_formats::osm::OsmData;
 use serde::Serialize;
 
 use crate::build::BuildError;
@@ -195,25 +197,30 @@ impl Source {
     }
 }
 
-/// Reads the source layer of `project_dir`: the OpenStreetMap extract of the project, the edits of
+/// Reads the source layer of `project_dir`: the OpenStreetMap data of the project (its copy), the edits of
 /// `edits/ways.toml` and the ways with the edits applied.
 ///
 /// # Errors
 ///
 /// [`BuildError`] when the projection cannot be made, the extract cannot be read, or the edits file is damaged.
 pub fn read_source(project_dir: &Path, project: &Project) -> Result<Source, BuildError> {
+    let data = project_data(project_dir, project).map_err(SurfaceError::from)?;
+    read_source_with(project_dir, project, data.as_deref())
+}
+
+/// As [`read_source`], with the project's OSM data already loaded (`None` for a project without OSM extracts).
+pub(crate) fn read_source_with(
+    project_dir: &Path,
+    project: &Project,
+    data: Option<&OsmData>,
+) -> Result<Source, BuildError> {
     let frame = MapGeo::new(project).map_err(HeightmapError::from)?;
-    let extract = if project.sources.osm.is_empty() {
-        OsmWays::default()
-    } else {
-        let window = frame.window(WAY_MARGIN_M).map_err(HeightmapError::from)?;
-        let files: Vec<PathBuf> = project
-            .sources
-            .osm
-            .iter()
-            .map(|p| project_dir.join(p))
-            .collect();
-        read_ways(&files, window).map_err(SurfaceError::from)?
+    let extract = match data {
+        Some(data) => {
+            let window = frame.window(WAY_MARGIN_M).map_err(HeightmapError::from)?;
+            ways_from(data, window)
+        }
+        None => OsmWays::default(),
     };
     let edits = WayEdits::load(project_dir).map_err(|source| BuildError::Edits {
         path: project_dir.join("edits/ways.toml"),
@@ -234,12 +241,13 @@ fn read_features(
     project: &Project,
     project_dir: &Path,
     frame: &MapGeo,
+    data: Option<&OsmData>,
     progress: &dyn Fn(&str),
 ) -> Result<Read, BuildError> {
-    if !project.sources.osm.is_empty() {
+    if data.is_some() {
         progress("Reading the roads");
     }
-    let source = read_source(project_dir, project)?;
+    let source = read_source_with(project_dir, project, data)?;
     let map_size = project.map_size_m();
     Ok(Read {
         features: road_features(&source.ways, frame, map_size),
@@ -1268,9 +1276,11 @@ pub fn generate_with(
     let dem = Dem::open(&dem_files)?;
     progress("Sampling the heightmap");
     let base = build_heightmap(project, &dem)?;
-    let sources = LoadedSources::open(project, project_dir, progress)?;
+    // the project's OSM data is loaded once for the surfaces and the roads
+    let osm_data = project_data(project_dir, project).map_err(SurfaceError::from)?;
+    let sources = LoadedSources::open_with(project, project_dir, progress, osm_data.as_deref())?;
     let frame = MapGeo::new(project).map_err(HeightmapError::from)?;
-    let mut read = read_features(project, project_dir, &frame, progress)?;
+    let mut read = read_features(project, project_dir, &frame, osm_data.as_deref(), progress)?;
     let overrides = Overrides::load(project_dir)?;
     let lakes = sources
         .osm

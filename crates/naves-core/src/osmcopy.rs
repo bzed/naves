@@ -9,7 +9,7 @@
 //! the window without having a node inside it. Elements keep all their tags; changeset, user and timestamp are never
 //! read. The same id in several files is one element, chosen independent of the order of the files.
 //!
-//! What is an area for rule 4: a closed way or a `type=multipolygon` relation that [`crate::osm::read_land`] looks at
+//! What is an area for rule 4: a closed way or a `type=multipolygon` relation that [`crate::osm::land_from`] looks at
 //! (ground class or lot), or one that carries one of the keys in [`AREA_KEYS`]. Closed ways with a `building` tag are
 //! not candidates (see [`AREA_KEYS`]).
 
@@ -28,7 +28,7 @@ use crate::osmdata::{relation_members, tag_map};
 use crate::project::Project;
 use crate::projection::ProjectionError;
 
-/// Tag keys that make a closed way or a multipolygon relation an area for rule 4, beside what `read_land` knows.
+/// Tag keys that make a closed way or a multipolygon relation an area for rule 4, beside what `land_from` knows.
 ///
 /// A closed way tagged `building` is left out: a country has millions of them, rule 4 would have to keep the node
 /// lists and positions of all of them, and a building overlaps a window without a node inside it only at a corner.
@@ -613,6 +613,9 @@ pub enum CopyError {
     /// The data file cannot be read.
     #[error(transparent)]
     Osm(#[from] OsmError),
+    /// The map's area cannot be projected.
+    #[error(transparent)]
+    Projection(#[from] ProjectionError),
     /// A file cannot be read.
     #[error("{}: {source}", path.display())]
     Io {
@@ -785,11 +788,50 @@ pub fn covers(manifest: &Manifest, window: GeoWindow) -> bool {
     })
 }
 
-/// The window an import of `project` reads: the map's area plus [`IMPORT_MARGIN_REAL_M`] real metres on every side.
+/// The window an import of `project` reads: the map's area plus a margin on every side.
+///
+/// The margin is [`IMPORT_MARGIN_REAL_M`] real metres converted with `scale.horizontal` to map metres, but at
+/// least 200 map metres: the readers look 100 map metres around the map, which at a small scale would be more than
+/// the real kilometre.
 ///
 /// # Errors
 ///
 /// [`ProjectionError`] when the map's corners cannot be projected.
 pub fn import_window_of(project: &Project) -> Result<GeoWindow, ProjectionError> {
-    MapGeo::new(project)?.window(IMPORT_MARGIN_REAL_M * project.scale.horizontal)
+    let margin = (IMPORT_MARGIN_REAL_M * project.scale.horizontal).max(MIN_IMPORT_MARGIN_MAP_M);
+    MapGeo::new(project)?.window(margin)
+}
+
+/// The least margin of an import window, in map metres.
+const MIN_IMPORT_MARGIN_MAP_M: f64 = 200.0;
+
+/// The OSM data a build of `project` reads: the project's copy.
+///
+/// `None` when `[sources] osm` lists no extract. Otherwise the copy of `project_dir` ([`load_copy`]).
+///
+/// Until the build refuses a project without a copy, one without a copy gets the extracts selected in memory over
+/// [`import_window_of`], so that such a project builds as before.
+///
+/// # Errors
+///
+/// [`CopyError`] for a copy that cannot be used, an extract that cannot be read or a map that cannot be projected.
+pub fn project_data(
+    project_dir: &Path,
+    project: &Project,
+) -> Result<Option<Arc<OsmData>>, CopyError> {
+    if project.sources.osm.is_empty() {
+        return Ok(None);
+    }
+    if let Some((data, _manifest)) = load_copy(project_dir)? {
+        return Ok(Some(data));
+    }
+    let window = import_window_of(project)?;
+    let paths: Vec<PathBuf> = project
+        .sources
+        .osm
+        .iter()
+        .map(|p| project_dir.join(p))
+        .collect();
+    let selection = select(&paths, window, &OsmData::default())?;
+    Ok(Some(Arc::new(selection.data)))
 }

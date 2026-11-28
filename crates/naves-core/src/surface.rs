@@ -7,9 +7,12 @@ use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
+use naves_formats::osm::OsmData;
+
 use crate::heightmap::{Heightmap, MapGeo, Sample};
 use crate::landcover::{LandCover, LandCoverError, surface_of};
-use crate::osm::{LandPolygon, OsmError, OsmLand, read_land};
+use crate::osm::{LandPolygon, OsmError, OsmLand, land_from};
+use crate::osmcopy::{CopyError, project_data};
 use crate::project::Project;
 use crate::projection::ProjectionError;
 
@@ -340,6 +343,9 @@ pub enum SurfaceError {
     /// An OpenStreetMap file cannot be read.
     #[error(transparent)]
     Osm(#[from] OsmError),
+    /// The project's OSM data cannot be loaded.
+    #[error(transparent)]
+    Copy(#[from] CopyError),
     /// A map position or an OSM point cannot be converted to or from latitude and longitude.
     #[error(transparent)]
     Projection(#[from] ProjectionError),
@@ -675,6 +681,22 @@ impl LoadedSources {
         project_dir: &Path,
         progress: &dyn Fn(&str),
     ) -> Result<LoadedSources, SurfaceError> {
+        let data = project_data(project_dir, project)?;
+        Self::open_with(project, project_dir, progress, data.as_deref())
+    }
+
+    /// As [`LoadedSources::open`], with the project's OSM data already loaded (see
+    /// [`project_data`]): a build loads it once for the surfaces and the roads.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::LandCover`] or [`SurfaceError::Projection`].
+    pub fn open_with(
+        project: &Project,
+        project_dir: &Path,
+        progress: &dyn Fn(&str),
+        data: Option<&OsmData>,
+    ) -> Result<LoadedSources, SurfaceError> {
         let window = MapGeo::new(project)?.window(SOURCE_MARGIN_M)?;
         let resolve = |files: &[PathBuf]| -> Vec<PathBuf> {
             files.iter().map(|p| project_dir.join(p)).collect()
@@ -688,12 +710,10 @@ impl LoadedSources {
                 window,
             )?)
         };
-        let osm = if project.sources.osm.is_empty() {
-            None
-        } else {
+        let osm = data.map(|data| {
             progress("Reading the OpenStreetMap data");
-            Some(read_land(&resolve(&project.sources.osm), window)?)
-        };
+            land_from(data, window)
+        });
         Ok(LoadedSources { land_cover, osm })
     }
 

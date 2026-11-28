@@ -96,7 +96,8 @@ fn osm_read_seeds() {
     ))
     .unwrap();
     for (name, data) in seeds("osm_read") {
-        let result = naves_core::osm::read_land_from_bytes(&data, window);
+        let result = naves_core::osmdata::read_copy_from_bytes(&data)
+            .map(|(data, _)| naves_core::osm::land_from(&data, window));
         assert_eq!(
             result.is_ok(),
             name == "valid" || name == "valid_lots",
@@ -121,7 +122,8 @@ fn osm_ways_seeds() {
         east: 12.992,
     };
     for (name, data) in seeds("osm_ways") {
-        let result = naves_core::osm::read_ways_from_bytes(&data, window);
+        let result = naves_core::osmdata::read_copy_from_bytes(&data)
+            .map(|(data, _)| naves_core::osm::ways_from(&data, window));
         assert_eq!(
             result.is_ok(),
             name.starts_with("valid"),
