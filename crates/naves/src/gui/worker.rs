@@ -9,7 +9,8 @@ use std::thread::JoinHandle;
 
 use naves_core::catalog::PieceCatalog;
 use naves_core::dem::Dem;
-use naves_core::heightmap::{Heightmap, build_heightmap};
+use naves_core::edits::{ElementId, Stage, TerrainEdits, apply_terrain_edits};
+use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::imagery::{LoadedImagery, load_imagery};
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, project_surfaces};
@@ -117,7 +118,9 @@ impl BuildWorker {
 
 /// What the map view draws: the heightmap and the ground surfaces decided from it and the sources.
 pub struct MapData {
-    /// The heights.
+    /// The elevation data as sampled, before any edit.
+    pub dem: Heightmap,
+    /// The DEM with both stages of the terrain edits applied; no roads.
     pub heightmap: Heightmap,
     /// The ground class of every map cell.
     pub surfaces: SurfaceGrid,
@@ -152,11 +155,16 @@ impl HeightmapJob {
                 let project = Project::load(&dir).map_err(|e| e.to_string())?;
                 let files: Vec<PathBuf> = project.sources.dem.iter().map(|p| dir.join(p)).collect();
                 let dem = Dem::open(&files).map_err(|e| e.to_string())?;
-                let heightmap = build_heightmap(&project, &dem).map_err(|e| e.to_string())?;
+                let dem = build_heightmap(&project, &dem).map_err(|e| e.to_string())?;
+                let terrain = TerrainEdits::load(&dir).map_err(|e| e.to_string())?;
+                // the saved edits only: a shape of a way that is gone is not told apart here (the session's
+                // preview does)
+                let heightmap = edited_heightmap(&project, &dem, &terrain, &|_| true)?;
                 let surfaces =
                     project_surfaces(&project, &dir, &heightmap).map_err(|e| e.to_string())?;
                 let imagery = load_imagery(&project, &dir, &|_| {}).map_err(|e| e.to_string())?;
                 Ok(MapData {
+                    dem,
                     heightmap,
                     surfaces,
                     imagery,
@@ -169,6 +177,60 @@ impl HeightmapJob {
 
     /// The result, once it is there.
     pub fn poll(&self) -> Option<Result<MapData, String>> {
+        poll_result(&self.rx)
+    }
+}
+
+/// The DEM with the ground and the finish edits of `terrain` applied, in this order, and no roads.
+fn edited_heightmap(
+    project: &Project,
+    dem: &Heightmap,
+    terrain: &TerrainEdits,
+    way_exists: &dyn Fn(ElementId) -> bool,
+) -> Result<Heightmap, String> {
+    let frame = MapGeo::new(project).map_err(|e| e.to_string())?;
+    let mut heightmap = dem.clone();
+    for stage in [Stage::Ground, Stage::Finish] {
+        // what the edits report is the build's business; the preview only shows the ground
+        apply_terrain_edits(
+            &mut heightmap,
+            dem,
+            terrain,
+            stage,
+            &frame,
+            &project.scale,
+            way_exists,
+        );
+    }
+    Ok(heightmap)
+}
+
+/// The recomputing of the edited heightmap after a terrain edit, on its own thread.
+pub struct TerrainPreviewJob {
+    rx: Receiver<Result<Heightmap, String>>,
+}
+
+impl TerrainPreviewJob {
+    /// Applies `edits` to the DEM of `data`. `way_ids` are the raw ids of the ways that exist (a shape of another
+    /// way is not applied, as in the build).
+    pub fn start(
+        data: std::sync::Arc<MapData>,
+        edits: TerrainEdits,
+        project: Project,
+        way_ids: std::collections::BTreeSet<i64>,
+    ) -> Self {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let way_exists = |id: ElementId| id.raw().is_some_and(|raw| way_ids.contains(&raw));
+            let result = edited_heightmap(&project, &data.dem, &edits, &way_exists);
+            drop(data); // before the send, so that the map can take the result at once
+            tx.send(result).ok(); // the window may be gone already
+        });
+        Self { rx }
+    }
+
+    /// The result, once it is there.
+    pub fn poll(&self) -> Option<Result<Heightmap, String>> {
         poll_result(&self.rx)
     }
 }

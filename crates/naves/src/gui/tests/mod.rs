@@ -29,6 +29,7 @@ mod roads;
 mod selection;
 mod shortcuts;
 mod stack;
+mod terrain;
 mod theme;
 mod viewport;
 

@@ -134,6 +134,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The editor no longer overwrites changes made to the edit files outside Náves; it reads them again.
+- An edit of the roads and the terrain together (deleting a road and the shapes attached to it) is one undo step; if the second file cannot be saved the first is put back.
 - Enter in a text field no longer finishes a line. Without elevation files the Roads level says so. The road
   properties can be read by screen readers. The layer checkboxes are readable in the dark theme. The OpenStreetMap
   extract is read once per reload instead of twice.

@@ -526,10 +526,7 @@ impl NavesApp {
                 let Some((_, original)) = way_pair(self, way) else {
                     return;
                 };
-                if self
-                    .edit_way(|edits, _| edits.delete_way(&original, By::User))
-                    .is_ok()
-                {
+                if self.delete_way(&original).is_ok() {
                     self.selection = None;
                 }
             }
@@ -545,6 +542,17 @@ impl NavesApp {
         }
     }
 
+    /// Deletes a way and the terrain shapes attached to it, as one undo step.
+    fn delete_way(&mut self, original: &OsmWay) -> Result<(), String> {
+        self.edit_snapshot(|snapshot, _| {
+            snapshot.ways.delete_way(original, By::User)?;
+            if let Some(id) = ElementId::from_raw(original.id) {
+                snapshot.terrain.delete_attached(id);
+            }
+            Ok(())
+        })
+    }
+
     fn take_node_out(&mut self, node: i64, way: i64) {
         let Some((current, original)) = way_pair(self, way) else {
             return;
@@ -556,7 +564,7 @@ impl NavesApp {
             .filter(|&n| n != node)
             .collect();
         let result = if nodes.len() < 2 {
-            self.edit_way(|edits, _| edits.delete_way(&original, By::User))
+            self.delete_way(&original)
         } else {
             let tags = current.tags.clone();
             self.edit_way(|edits, _| {

@@ -49,7 +49,7 @@ use stack::LayerPanel;
 use viewport::{ViewEvent, ViewFrame, ViewportSet, default_views};
 use worker::{
     BuildMsg, BuildWorker, CatalogJob, HeightmapJob, HeightmapState, RoadJob, RoadsMsg, RoadsState,
-    SourceJob,
+    SourceJob, TerrainPreviewJob,
 };
 
 use theme::{active, on_active, problem};
@@ -125,6 +125,12 @@ pub struct NavesApp {
     merge_problems: Vec<problems::Problem>,
     heightmap: HeightmapState,
     job: Option<HeightmapJob>,
+    /// The recomputing of the map's heights after a terrain edit.
+    preview_job: Option<TerrainPreviewJob>,
+    /// The terrain edits the map's heights show (or are being computed for).
+    previewed: naves_core::edits::TerrainEdits,
+    /// A preview that waits until nothing else holds the map data.
+    preview_ready: Option<naves_core::heightmap::Heightmap>,
     /// The roads behind the road layers.
     roads: RoadsState,
     roads_job: Option<RoadJob>,
@@ -240,6 +246,9 @@ impl NavesApp {
             road_problems: Vec::new(),
             job: None,
             reload_wanted: false,
+            preview_job: None,
+            previewed: naves_core::edits::TerrainEdits::default(),
+            preview_ready: None,
             heightmap_inputs: inputs,
             map_rect: egui::Rect::NOTHING,
             #[cfg(test)]
@@ -390,11 +399,40 @@ impl NavesApp {
         self.reload_roads();
     }
 
-    /// Makes an edit and saves it; a failure is written to the log.
+    /// Makes an edit of the ways and saves it; a failure is written to the log.
     fn edit_way(
         &mut self,
         op: impl FnOnce(
             &mut naves_core::edits::WayEdits,
+            &naves_export::generate::Source,
+        ) -> Result<(), naves_core::edits::EditsError>,
+    ) -> Result<(), String> {
+        self.edit_snapshot(|snapshot, source| op(&mut snapshot.ways, source))
+    }
+
+    /// Makes an edit of the terrain and saves it; a failure is written to the log.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the terrain tools of the next tasks make their edits with it"
+        )
+    )]
+    pub(in crate::gui) fn edit_terrain(
+        &mut self,
+        op: impl FnOnce(
+            &mut naves_core::edits::TerrainEdits,
+            &naves_export::generate::Source,
+        ) -> Result<(), naves_core::edits::EditsError>,
+    ) -> Result<(), String> {
+        self.edit_snapshot(|snapshot, source| op(&mut snapshot.terrain, source))
+    }
+
+    /// Makes an edit of both edit files as one undo step; a failure is written to the log.
+    pub(in crate::gui) fn edit_snapshot(
+        &mut self,
+        op: impl FnOnce(
+            &mut edit::Snapshot,
             &naves_export::generate::Source,
         ) -> Result<(), naves_core::edits::EditsError>,
     ) -> Result<(), String> {
@@ -501,6 +539,14 @@ impl NavesApp {
             }
             Err(text) => {
                 self.log.push(Line::Warning(text.clone()));
+                if self
+                    .edit
+                    .session_mut()
+                    .is_some_and(edit::EditSession::take_outside_change)
+                {
+                    // the files are read again; that clears the problems, so the reason is set after it
+                    self.reload_source();
+                }
                 self.set_edit_problem(text.clone());
             }
         }
@@ -593,7 +639,9 @@ impl NavesApp {
                 if roads_wait {
                     self.start_roads(Some(source.clone()));
                 }
-                edit::EditState::Ready(Box::new(edit::EditSession::new(source)))
+                let mut session = edit::EditSession::new(source);
+                session.watch(self.form.dir());
+                edit::EditState::Ready(Box::new(session))
             }
             Err(error) => {
                 if roads_wait {
@@ -607,11 +655,53 @@ impl NavesApp {
         };
     }
 
+    /// Keeps the map's heights in step with the terrain edits of the session.
+    fn poll_preview(&mut self) {
+        if let Some(result) = self.preview_job.as_ref().and_then(TerrainPreviewJob::poll) {
+            self.preview_job = None;
+            match result {
+                Ok(heightmap) => self.preview_ready = Some(heightmap),
+                Err(error) => self.log.push(Line::Warning(format!(
+                    "The terrain preview failed: {error}"
+                ))),
+            }
+        }
+        let HeightmapState::Ready(data) = &mut self.heightmap else {
+            self.preview_ready = None;
+            return;
+        };
+        if self.preview_ready.is_some()
+            && let Some(map) = Arc::get_mut(data)
+            && let Some(heightmap) = self.preview_ready.take()
+        {
+            map.heightmap = heightmap;
+            self.generation += 1;
+        }
+        let Some(session) = self.edit.session() else {
+            return;
+        };
+        if self.preview_job.is_some()
+            || self.preview_ready.is_some()
+            || session.source.terrain == self.previewed
+        {
+            return;
+        }
+        self.previewed = session.source.terrain.clone();
+        let way_ids = session.source.ways.ways.iter().map(|w| w.id).collect();
+        self.preview_job = Some(TerrainPreviewJob::start(
+            Arc::clone(data),
+            self.previewed.clone(),
+            self.form.project.clone(),
+            way_ids,
+        ));
+    }
+
     fn poll_background(&mut self) {
         self.poll_fetch();
         self.poll_roads();
         self.poll_catalog();
         self.poll_source();
+        self.poll_preview();
         if let Some(result) = self.job.as_ref().and_then(HeightmapJob::poll) {
             self.job = None;
             if std::mem::take(&mut self.reload_wanted) {
@@ -619,6 +709,10 @@ impl NavesApp {
             } else {
                 self.heightmap = match result {
                     Ok(data) => {
+                        // the job applied the saved edits; the preview starts anew from what the session holds
+                        self.previewed = naves_core::edits::TerrainEdits::default();
+                        self.preview_job = None;
+                        self.preview_ready = None;
                         self.merge_problems.clear();
                         if let Some(imagery) = &data.imagery {
                             self.log

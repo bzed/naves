@@ -24,7 +24,7 @@ pub use terrain::{
 };
 pub use ways::{
     By, MAX_NODE_EDITS, MAX_TAG_LEN, MAX_TAGS, MAX_WAY_EDITS, MAX_WAY_NODES, NodeEdit, WayAction,
-    WayEdit, WayEdits, fingerprint,
+    WayEdit, WayEdits, fingerprint, fingerprint_text,
 };
 
 /// What can go wrong with an edit file.

@@ -25,7 +25,7 @@ fn first_way(session: &EditSession) -> OsmWay {
 
 fn delete(session: &mut EditSession, dir: &Path, way: &OsmWay) {
     session
-        .apply(dir, |edits, _| edits.delete_way(way, By::User))
+        .apply_ways(dir, |edits, _| edits.delete_way(way, By::User))
         .unwrap();
 }
 
@@ -83,7 +83,7 @@ fn a_moved_node_marks_its_way_as_changed() {
     assert_eq!(s.origin(7), Origin::Osm);
     let before = s.source.extract.ways[0].points[1];
     let (lat, lon) = s.source.frame.to_geo(550.0, 520.0).unwrap();
-    s.apply(dir.path(), |edits, _| {
+    s.apply_ways(dir.path(), |edits, _| {
         edits.move_node(ElementId::Osm(701), lat, lon, Some(before), By::User)
     })
     .unwrap();
@@ -120,7 +120,7 @@ fn the_undo_stack_holds_one_hundred() {
     for i in 0..=EditSession::UNDO_DEPTH {
         let lat = 47.5 + f64::from(u32::try_from(i).unwrap()) * 1e-5;
         session
-            .apply(&dir, |edits, _| {
+            .apply_ways(&dir, |edits, _| {
                 edits.new_node(lat, 12.9, By::User).map(|_| ())
             })
             .unwrap();
@@ -140,7 +140,7 @@ fn a_new_edit_clears_redo() {
     session.undo(&dir).unwrap();
     assert!(session.can_redo());
     session
-        .apply(&dir, |edits, _| {
+        .apply_ways(&dir, |edits, _| {
             edits.new_node(47.5, 12.9, By::User).map(|_| ())
         })
         .unwrap();
@@ -154,7 +154,7 @@ fn a_drawn_way_is_drawn() {
     let (mut session, dir) = session(root.path());
     let mut added = None;
     session
-        .apply(&dir, |edits, _| {
+        .apply_ways(&dir, |edits, _| {
             let a = edits.new_node(47.55, 12.97, By::User)?;
             let b = edits.new_node(47.551, 12.97, By::User)?;
             let tags = [("highway".to_string(), "track".to_string())].into();
@@ -173,7 +173,7 @@ fn an_edit_that_cannot_be_made_changes_nothing() {
     let root = tempfile::tempdir().unwrap();
     let (mut session, dir) = session(root.path());
     let error = session
-        .apply(&dir, |edits, _| {
+        .apply_ways(&dir, |edits, _| {
             edits.new_node(95.0, 12.9, By::User).map(|_| ())
         })
         .unwrap_err();
@@ -235,7 +235,7 @@ fn a_failed_save_undoes_the_edit() {
     std::fs::set_permissions(dir.join("edits"), std::fs::Permissions::from_mode(0o555)).unwrap();
     let before = session.source.edits.clone();
     let way = first_way(&session);
-    let result = session.apply(&dir, |edits, _| edits.delete_way(&way, By::User));
+    let result = session.apply_ways(&dir, |edits, _| edits.delete_way(&way, By::User));
     std::fs::set_permissions(dir.join("edits"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let error = result.unwrap_err();
     assert!(error.starts_with("Could not save the edit: "), "{error}");
@@ -244,7 +244,7 @@ fn a_failed_save_undoes_the_edit() {
     assert!(session.way(way.id).is_some());
 }
 
-fn wait_for_the_session(app: &mut NavesApp) {
+pub(super) fn wait_for_the_session(app: &mut NavesApp) {
     let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
     while !matches!(app.edit, EditState::Ready(_)) {
         assert!(

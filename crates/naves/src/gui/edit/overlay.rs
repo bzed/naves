@@ -162,7 +162,7 @@ mod tests {
         ]);
         let dir = tempfile::tempdir().unwrap();
         let original = s.original(2).unwrap().clone();
-        s.apply(dir.path(), |edits, source| {
+        s.apply_ways(dir.path(), |edits, source| {
             let mut tags = original.tags.clone();
             tags.insert("surface".into(), "asphalt".into());
             let nodes = original

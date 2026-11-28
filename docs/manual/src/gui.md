@@ -234,6 +234,13 @@ elevation or OpenStreetMap files in the project starts the history anew). After 
 Ctrl+R to rebuild.* **Ctrl+R** (or **F5**) builds the roads again from the saved edits. A project without
 OpenStreetMap files shows the roads of its edits.
 
+The road edits and the terrain edits (`edits/terrain.toml`) are one history: an edit that changes both (deleting a
+road also deletes the earthwork shapes attached to it) is one step, and **Ctrl+Z** brings both back. If you change
+`edits/ways.toml` or `edits/terrain.toml` with another program while the project is open, the next edit that would
+write that file is refused (the problems list names the file) and Náves reads the files again; nothing you did
+outside is overwritten. A terrain edit shows on the map as soon as the heights are recomputed; the roads layer keeps
+the last build until **Ctrl+R**.
+
 ## Settings
 
 The **Settings** button at the right end of the dock (or **F2**) opens the [settings](settings.md): keyboard shortcuts, the map and the paths of the external tools. They apply to every project.
