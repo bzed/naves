@@ -145,7 +145,12 @@ impl ViewGoParams {
     fn target(&self) -> Result<ViewTarget, String> {
         match (self.x0, self.y0, self.x1, self.y1, self.x, self.y) {
             (Some(x0), Some(y0), Some(x1), Some(y1), None, None) => {
-                if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || x0 >= x1 || y0 >= y1 {
+                // finite corners can still have an infinite width or height
+                let sizes = [x1 - x0, y1 - y0];
+                if ![x0, y0, x1, y1].iter().chain(&sizes).all(|v| v.is_finite())
+                    || x0 >= x1
+                    || y0 >= y1
+                {
                     return Err("the rectangle is empty or not finite".to_string());
                 }
                 Ok(ViewTarget::Rect { x0, y0, x1, y1 })

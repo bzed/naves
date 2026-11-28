@@ -169,7 +169,7 @@ impl NavesApp {
     }
 
     /// Moves the active view. A rectangle is fitted into the view's shape; a point keeps the span.
-    fn view_go(&mut self, target: ViewTarget) {
+    pub(super) fn view_go(&mut self, target: ViewTarget) {
         let aspect = self.view_aspect();
         let focus = match target {
             ViewTarget::Rect { x0, y0, x1, y1 } => {
@@ -196,7 +196,9 @@ impl NavesApp {
                     .map_or_else(|| self.form.project.map_size_m(), |f| f.span_m),
             },
         };
-        self.views.active_mut().set_focus(focus);
+        if focus.span_m.is_finite() && focus.center.x.is_finite() && focus.center.y.is_finite() {
+            self.views.active_mut().set_focus(focus);
+        }
     }
 
     fn set_project(&mut self, path: &str, value: serde_json::Value) -> Result<Project, String> {

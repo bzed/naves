@@ -21,7 +21,7 @@ use crate::gui::levels::Level;
 use crate::gui::selection::Selection;
 use crate::gui::viewport::{ViewFocus, WorldPoint};
 use crate::mcp::NavesMcp;
-use crate::mcp::editor::editor_link;
+use crate::mcp::editor::{ViewTarget, editor_link};
 use crate::mcp::host::Host;
 
 /// The editor, a server for it on one half of a duplex stream and a client on the other.
@@ -689,4 +689,58 @@ fn view_go_refuses_half_a_rectangle() {
     assert_eq!(text(&result), "give x0, y0, x1, y1 or x, y");
     let result = a.call("view_go", &json!({"x0": 5, "y0": 1, "x1": 5, "y1": 9}));
     assert_eq!(text(&result), "the rectangle is empty or not finite");
+}
+
+/// The rectangle the view shows after `view_go` of the rectangle, in a view of `w` by `h` pixels.
+fn fitted(w: f32, h: f32, ask: (f64, f64, f64, f64)) -> [f64; 4] {
+    let mut a = agent(false);
+    a.app_mut().map_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+    let (x0, y0, x1, y1) = ask;
+    a.app_mut().view_go(ViewTarget::Rect { x0, y0, x1, y1 });
+    let r = a.app().view_state().rect;
+    [r.x0, r.y0, r.x1, r.y1]
+}
+
+#[test]
+fn view_go_fits_the_rectangle_at_both_aspects() {
+    // wide view (2:1): the rectangle's height decides
+    assert_eq!(
+        fitted(400.0, 200.0, (100.0, 100.0, 300.0, 200.0)),
+        [100.0, 100.0, 300.0, 200.0]
+    );
+    // wide view: the rectangle's width decides
+    assert_eq!(
+        fitted(400.0, 200.0, (0.0, 100.0, 400.0, 200.0)),
+        [0.0, 50.0, 400.0, 250.0]
+    );
+    // wide view: a rectangle narrower than the view
+    assert_eq!(
+        fitted(400.0, 200.0, (75.0, 100.0, 125.0, 300.0)),
+        [-100.0, 100.0, 300.0, 300.0]
+    );
+    // tall view (1:2): the rectangle's width decides
+    assert_eq!(
+        fitted(200.0, 400.0, (100.0, 100.0, 300.0, 200.0)),
+        [100.0, -50.0, 300.0, 350.0]
+    );
+    // tall view: the rectangle's height decides
+    assert_eq!(
+        fitted(200.0, 400.0, (100.0, 100.0, 200.0, 500.0)),
+        [50.0, 100.0, 250.0, 500.0]
+    );
+}
+
+#[test]
+fn view_go_refuses_a_rectangle_that_overflows() {
+    let mut a = agent(false);
+    json_of(&a.call(
+        "view_go",
+        &json!({"x0": 100, "y0": 100, "x1": 300, "y1": 200}),
+    ));
+    let before = a.app().views.active().focus();
+    let args = json!({"x0": -1e308, "y0": 0, "x1": 1e308, "y1": 10});
+    let result = a.call("view_go", &args);
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(text(&result), "the rectangle is empty or not finite");
+    assert_eq!(a.app().views.active().focus(), before);
 }
