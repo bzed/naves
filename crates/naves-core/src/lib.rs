@@ -25,6 +25,7 @@ pub mod objects;
 pub mod osm;
 pub mod osmcopy;
 pub mod osmdata;
+pub mod osmkind;
 pub mod prefs;
 pub mod profile;
 pub mod project;

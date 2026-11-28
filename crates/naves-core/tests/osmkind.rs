@@ -1,0 +1,422 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The OSM feature table: one test per row of spec 5.4, and the cross-checks with the road and lot code.
+
+use std::collections::BTreeMap;
+
+use naves_core::features::{FeatureKind, classify};
+use naves_core::osm::lot_tags_of;
+use naves_core::osmkind::{ElementRef, Kind, Shape, index, kinds};
+use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
+
+fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect()
+}
+
+fn kinds_of(pairs: &[(&str, &str)], shape: Shape) -> Vec<Kind> {
+    kinds(&tags(pairs), shape)
+}
+
+#[test]
+fn railway_rail_way_is_railway() {
+    assert_eq!(
+        kinds_of(&[("railway", "rail")], Shape::Way),
+        [Kind::Railway]
+    );
+    assert_eq!(
+        kinds_of(&[("railway", "light_rail")], Shape::Way),
+        [Kind::Railway]
+    );
+}
+
+#[test]
+fn level_crossing_node_is_rail_point() {
+    assert_eq!(
+        kinds_of(&[("railway", "level_crossing")], Shape::Node),
+        [Kind::RailPoint]
+    );
+}
+
+#[test]
+fn platform_way_is_platform() {
+    assert_eq!(
+        kinds_of(&[("railway", "platform")], Shape::Way),
+        [Kind::Platform]
+    );
+    assert_eq!(
+        kinds_of(&[("railway", "platform")], Shape::ClosedWay),
+        [Kind::Platform]
+    );
+    assert_eq!(
+        kinds_of(
+            &[("public_transport", "platform"), ("train", "yes")],
+            Shape::AreaRelation
+        ),
+        [Kind::Platform]
+    );
+    // a bus platform is not a rail platform
+    assert_eq!(
+        kinds_of(&[("public_transport", "platform")], Shape::Way),
+        Vec::<Kind>::new()
+    );
+}
+
+#[test]
+fn stream_way_is_waterway() {
+    assert_eq!(
+        kinds_of(&[("waterway", "stream")], Shape::Way),
+        [Kind::Waterway]
+    );
+}
+
+#[test]
+fn ford_node_is_water_point() {
+    assert_eq!(
+        kinds_of(&[("ford", "yes")], Shape::Node),
+        [Kind::WaterPoint]
+    );
+    assert_eq!(kinds_of(&[("ford", "yes")], Shape::Way), [Kind::WaterPoint]);
+}
+
+#[test]
+fn lake_area_is_water_area() {
+    assert_eq!(
+        kinds_of(&[("natural", "water"), ("water", "lake")], Shape::ClosedWay),
+        [Kind::WaterArea]
+    );
+}
+
+#[test]
+fn meadow_area_is_ground() {
+    assert_eq!(
+        kinds_of(&[("landuse", "meadow")], Shape::ClosedWay),
+        [Kind::Ground]
+    );
+}
+
+#[test]
+fn leisure_park_is_ground() {
+    assert_eq!(
+        kinds_of(&[("leisure", "park")], Shape::ClosedWay),
+        [Kind::Ground]
+    );
+}
+
+#[test]
+fn piste_way_is_piste() {
+    assert_eq!(
+        kinds_of(&[("piste:type", "downhill")], Shape::Way),
+        [Kind::Piste]
+    );
+    assert_eq!(
+        kinds_of(&[("piste:type", "nordic")], Shape::ClosedWay),
+        [Kind::Piste]
+    );
+}
+
+#[test]
+fn forest_area_is_woodland() {
+    assert_eq!(
+        kinds_of(&[("landuse", "forest")], Shape::ClosedWay),
+        [Kind::Woodland]
+    );
+}
+
+#[test]
+fn hedge_way_is_tree_line() {
+    assert_eq!(
+        kinds_of(&[("barrier", "hedge")], Shape::Way),
+        [Kind::TreeLine]
+    );
+    assert_eq!(
+        kinds_of(&[("natural", "tree_row")], Shape::Way),
+        [Kind::TreeLine]
+    );
+}
+
+#[test]
+fn tree_node_is_tree() {
+    assert_eq!(kinds_of(&[("natural", "tree")], Shape::Node), [Kind::Tree]);
+}
+
+#[test]
+fn building_yes_is_building() {
+    assert_eq!(
+        kinds_of(&[("building", "yes")], Shape::ClosedWay),
+        [Kind::Building]
+    );
+    assert_eq!(
+        kinds_of(&[("building", "church")], Shape::AreaRelation),
+        [Kind::Building]
+    );
+}
+
+#[test]
+fn building_no_is_nothing() {
+    assert_eq!(
+        kinds_of(&[("building", "no")], Shape::ClosedWay),
+        Vec::<Kind>::new()
+    );
+}
+
+#[test]
+fn military_area_is_settlement() {
+    assert_eq!(
+        kinds_of(&[("landuse", "military")], Shape::ClosedWay),
+        [Kind::Settlement]
+    );
+    assert_eq!(
+        kinds_of(&[("military", "barracks")], Shape::ClosedWay),
+        [Kind::Settlement]
+    );
+}
+
+#[test]
+fn village_node_with_name_is_place() {
+    assert_eq!(
+        kinds_of(&[("place", "village"), ("name", "Schönau")], Shape::Node),
+        [Kind::Place]
+    );
+}
+
+#[test]
+fn village_node_without_name_is_nothing() {
+    assert_eq!(
+        kinds_of(&[("place", "village")], Shape::Node),
+        Vec::<Kind>::new()
+    );
+}
+
+#[test]
+fn fence_is_barrier() {
+    assert_eq!(
+        kinds_of(&[("barrier", "fence")], Shape::Way),
+        [Kind::Barrier]
+    );
+}
+
+#[test]
+fn power_tower_is_power() {
+    assert_eq!(kinds_of(&[("power", "tower")], Shape::Node), [Kind::Power]);
+    assert_eq!(kinds_of(&[("power", "line")], Shape::Way), [Kind::Power]);
+}
+
+#[test]
+fn aerialway_line_is_aerialway() {
+    assert_eq!(
+        kinds_of(&[("aerialway", "cable_car")], Shape::Way),
+        [Kind::Aerialway]
+    );
+    assert_eq!(
+        kinds_of(&[("aerialway", "pylon")], Shape::Node),
+        [Kind::Aerialway]
+    );
+}
+
+#[test]
+fn bench_node_is_point_object() {
+    assert_eq!(
+        kinds_of(&[("amenity", "bench")], Shape::Node),
+        [Kind::PointObject]
+    );
+}
+
+#[test]
+fn highway_kinds_match_features_classify() {
+    let values = [
+        "motorway",
+        "trunk",
+        "primary",
+        "secondary",
+        "tertiary",
+        "unclassified",
+        "residential",
+        "living_street",
+        "service",
+        "track",
+        "path",
+        "footway",
+        "cycleway",
+        "bridleway",
+        "steps",
+        "pedestrian",
+        "construction",
+        "proposed",
+        "raceway",
+        "platform",
+        "abandoned",
+        "razed",
+        "street_lamp",
+        "bus_stop",
+    ];
+    for value in values {
+        let extras: [&[(&str, &str)]; 3] =
+            [&[], &[("tracktype", "grade2")], &[("sac_scale", "hiking")]];
+        for extra in extras {
+            let mut pairs = vec![("highway", value)];
+            pairs.extend_from_slice(extra);
+            let t = tags(&pairs);
+            let expected = match classify(&t) {
+                Some(FeatureKind::Road { .. }) => vec![Kind::Road],
+                Some(FeatureKind::Path { .. }) => vec![Kind::Path],
+                None => vec![],
+            };
+            assert_eq!(kinds(&t, Shape::Way), expected, "highway={value} {extra:?}");
+            assert_eq!(
+                kinds(&t, Shape::ClosedWay),
+                expected,
+                "closed highway={value}"
+            );
+            // street lamps and bus stops are single objects
+            let on_node = if matches!(value, "street_lamp" | "bus_stop") {
+                vec![Kind::PointObject]
+            } else {
+                vec![]
+            };
+            assert_eq!(kinds(&t, Shape::Node), on_node, "node highway={value}");
+        }
+    }
+}
+
+#[test]
+fn lot_kinds_match_lot_tags() {
+    let samples: [&[(&str, &str)]; 6] = [
+        &[("amenity", "parking")],
+        &[("tourism", "camp_site"), ("name", "Hirschau")],
+        &[("highway", "rest_area")],
+        &[("amenity", "parking_space")],
+        &[("tourism", "camp_pitch")],
+        &[("landuse", "forest")],
+    ];
+    for pairs in samples {
+        let t = tags(pairs);
+        let is_lot = lot_tags_of(&t).is_some();
+        for shape in [Shape::ClosedWay, Shape::AreaRelation] {
+            assert_eq!(
+                kinds(&t, shape).contains(&Kind::Lot),
+                is_lot,
+                "{pairs:?} {shape:?}"
+            );
+        }
+    }
+    assert_eq!(
+        kinds_of(&[("amenity", "parking")], Shape::ClosedWay),
+        [Kind::Lot]
+    );
+}
+
+#[test]
+fn one_element_can_have_two_kinds() {
+    assert_eq!(
+        kinds_of(
+            &[("landuse", "meadow"), ("piste:type", "downhill")],
+            Shape::ClosedWay
+        ),
+        [Kind::Ground, Kind::Piste]
+    );
+    assert_eq!(
+        kinds_of(&[("railway", "level_crossing")], Shape::Node),
+        [Kind::RailPoint]
+    );
+    assert_eq!(
+        kinds_of(
+            &[("natural", "wood"), ("leaf_type", "mixed")],
+            Shape::ClosedWay
+        ),
+        [Kind::Woodland]
+    );
+}
+
+#[test]
+fn unknown_tags_have_no_kind() {
+    let t = tags(&[("name", "Nothing here"), ("foo", "bar")]);
+    for shape in [
+        Shape::Node,
+        Shape::Way,
+        Shape::ClosedWay,
+        Shape::AreaRelation,
+        Shape::OtherRelation,
+    ] {
+        assert_eq!(kinds(&t, shape), Vec::<Kind>::new(), "{shape:?}");
+    }
+}
+
+#[test]
+fn kinds_are_sorted_and_unique() {
+    let got = kinds_of(
+        &[("place", "village"), ("name", "A"), ("place", "village")],
+        Shape::ClosedWay,
+    );
+    assert_eq!(got, [Kind::Settlement, Kind::Place]);
+}
+
+fn node(id: i64, pairs: &[(&str, &str)]) -> Node {
+    Node {
+        id,
+        lat: 47.5,
+        lon: 13.0,
+        tags: tags(pairs),
+    }
+}
+
+fn way(id: i64, nodes: &[i64], pairs: &[(&str, &str)]) -> Way {
+    Way {
+        id,
+        nodes: nodes.to_vec(),
+        tags: tags(pairs),
+    }
+}
+
+fn relation(id: i64, pairs: &[(&str, &str)]) -> Relation {
+    Relation {
+        id,
+        members: vec![Member {
+            kind: MemberType::Way,
+            id: 1,
+            role: "outer".to_string(),
+        }],
+        tags: tags(pairs),
+    }
+}
+
+#[test]
+fn index_lists_each_kind_in_id_order() {
+    let mut data = OsmData::default();
+    for n in [
+        node(5, &[("natural", "tree")]),
+        node(2, &[("natural", "tree")]),
+    ] {
+        data.nodes.insert(n.id, n);
+    }
+    // ways 9 and 3 are both tree lines; way 4 is a closed forest (first == last, four nodes)
+    for w in [
+        way(9, &[1, 2], &[("barrier", "hedge")]),
+        way(3, &[1, 2], &[("barrier", "hedge")]),
+        way(4, &[1, 2, 3, 1], &[("landuse", "forest")]),
+        way(6, &[1, 2, 1], &[("landuse", "forest")]),
+    ] {
+        data.ways.insert(w.id, w);
+    }
+    for r in [
+        relation(8, &[("type", "multipolygon"), ("landuse", "forest")]),
+        relation(7, &[("type", "route"), ("landuse", "forest")]),
+    ] {
+        data.relations.insert(r.id, r);
+    }
+    let got = index(&data);
+    assert_eq!(got[&Kind::Tree], [ElementRef::Node(2), ElementRef::Node(5)]);
+    assert_eq!(
+        got[&Kind::TreeLine],
+        [ElementRef::Way(3), ElementRef::Way(9)]
+    );
+    // a way of three nodes is not closed; a route relation has no area kind
+    assert_eq!(
+        got[&Kind::Woodland],
+        [ElementRef::Way(4), ElementRef::Relation(8)]
+    );
+    assert_eq!(got.len(), 3);
+}
