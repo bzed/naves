@@ -15,6 +15,7 @@
     expect(dead_code, reason = "the GUI starts the client in a following task")
 )]
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -353,13 +354,14 @@ fn report_end(end: &End, emit: &Emitter, stderr_tail: Option<String>) {
 async fn run_session(
     transport: impl ConnectTo<Client> + 'static,
     session: &Session,
-    mut commands: UnboundedReceiver<Command>,
+    commands: UnboundedReceiver<Command>,
 ) -> End {
     session.emit.state(AgentState::Starting);
+    let mut inbox = Inbox::new(commands);
     let outcome = Client
         .v1()
         .connect_with(transport, async |cx| {
-            Ok(drive(&cx, session, &mut commands).await)
+            Ok(drive(&cx, session, &mut inbox).await)
         })
         .await;
     match outcome {
@@ -371,18 +373,14 @@ async fn run_session(
 type Connection = agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Agent>;
 
 /// The session proper: `initialize`, `session/new`, then the commands.
-async fn drive(
-    cx: &Connection,
-    session: &Session,
-    commands: &mut UnboundedReceiver<Command>,
-) -> End {
+async fn drive(cx: &Connection, session: &Session, inbox: &mut Inbox) -> End {
     let emit = &session.emit;
     let request = v1::InitializeRequest::new(ProtocolVersion::V1)
         .client_info(v1::Implementation::new("naves", env!("CARGO_PKG_VERSION")));
     let init = match wait_for(
         cx.send_request(request).block_task(),
         INITIALIZE_DEADLINE,
-        commands,
+        inbox,
     )
     .await
     {
@@ -414,15 +412,15 @@ async fn drive(
         })
         .collect();
 
-    if let Err(end) = open_session(cx, session, &methods, commands).await {
+    if let Err(end) = open_session(cx, session, &methods, inbox).await {
         return end;
     }
     loop {
         tokio::select! {
-            command = commands.recv() => match command {
+            command = inbox.next() => match command {
                 None | Some(Command::Stop) => return stopped(emit),
                 Some(Command::NewChat) => {
-                    if let Err(end) = open_session(cx, session, &methods, commands).await {
+                    if let Err(end) = open_session(cx, session, &methods, inbox).await {
                         return end;
                     }
                 }
@@ -439,7 +437,7 @@ async fn open_session(
     cx: &Connection,
     session: &Session,
     methods: &[AuthMethodView],
-    commands: &mut UnboundedReceiver<Command>,
+    inbox: &mut Inbox,
 ) -> Result<(), End> {
     let emit = &session.emit;
     let servers = if let Some(entry) = &session.mcp {
@@ -461,7 +459,7 @@ async fn open_session(
     match wait_for(
         cx.send_request(request).block_task(),
         SESSION_DEADLINE,
-        commands,
+        inbox,
     )
     .await
     {
@@ -482,6 +480,30 @@ async fn open_session(
     }
 }
 
+/// The commands of the session task: the channel, and the commands that arrived while it waited for the agent
+/// (a prompt sent right after the start, for example). Those are handled first and in order.
+struct Inbox {
+    commands: UnboundedReceiver<Command>,
+    queued: VecDeque<Command>,
+}
+
+impl Inbox {
+    fn new(commands: UnboundedReceiver<Command>) -> Self {
+        Self {
+            commands,
+            queued: VecDeque::new(),
+        }
+    }
+
+    /// The next command: a queued one first, then the channel. `None` when the client is gone. Cancel safe.
+    async fn next(&mut self) -> Option<Command> {
+        match self.queued.pop_front() {
+            Some(command) => Some(command),
+            None => self.commands.recv().await,
+        }
+    }
+}
+
 /// How a wait for an answer ended.
 enum Waited<T> {
     /// The agent answered (or the connection broke, which is an error answer).
@@ -494,11 +516,12 @@ enum Waited<T> {
 
 /// Awaits a request under a deadline while watching the commands, so that a Stop (or a dropped client) is
 /// honoured at once and not after the deadline. Every wait for the agent goes through here; other commands that
-/// arrive meanwhile are not handled yet (the following task adds Cancel and the login here).
+/// arrive meanwhile are queued in the inbox and handled, in order, when the wait is over (the following task
+/// adds Cancel and the login here).
 async fn wait_for<T>(
     request: impl Future<Output = Result<T, agent_client_protocol::Error>>,
     deadline: Duration,
-    commands: &mut UnboundedReceiver<Command>,
+    inbox: &mut Inbox,
 ) -> Waited<T> {
     let mut request = std::pin::pin!(tokio::time::timeout(deadline, request));
     loop {
@@ -507,9 +530,10 @@ async fn wait_for<T>(
                 Ok(answer) => Waited::Done(answer),
                 Err(_) => Waited::TimedOut,
             },
-            command = commands.recv() => match command {
+            command = inbox.commands.recv() => match command {
                 None | Some(Command::Stop) => return Waited::Stop,
-                Some(other) => tracing::debug!("a command that waits for the agent: {other:?}"),
+                // kept in order; the main loop handles it once the wait is over
+                Some(other) => inbox.queued.push_back(other),
             },
         }
     }
@@ -636,7 +660,10 @@ mod tests {
 
     /// An in-process agent: records the `session/new` requests, and with `auth` answers
     /// them with "authentication required".
-    fn fake_agent(auth: bool) -> (tokio::io::DuplexStream, Requests) {
+    fn fake_agent(
+        auth: bool,
+        gate: Option<Arc<tokio::sync::Semaphore>>,
+    ) -> (tokio::io::DuplexStream, Requests) {
         let (client_end, agent_end) = tokio::io::duplex(64 * 1024);
         let (ar, aw) = tokio::io::split(agent_end);
         let requests: Requests = Arc::new(Mutex::new(Vec::new()));
@@ -658,6 +685,10 @@ mod tests {
                 .on_receive_request(
                     async move |request: v1::NewSessionRequest, responder, _cx| {
                         recorded.lock().unwrap().push(request);
+                        if let Some(gate) = &gate {
+                            // answers only when the test releases one
+                            gate.acquire().await.unwrap().forget();
+                        }
                         if auth {
                             responder
                                 .respond_with_error(agent_client_protocol::Error::auth_required())
@@ -673,7 +704,7 @@ mod tests {
     }
 
     fn in_process(auth: bool, mcp: Option<McpEntry>) -> (Harness, Requests) {
-        let (end, requests) = fake_agent(auth);
+        let (end, requests) = fake_agent(auth, None);
         let (notify, wake) = Harness::waker();
         let client = AgentClient::start_in_process(
             &Handle::current(),
@@ -869,6 +900,33 @@ mod tests {
         let (mut h, requests) = in_process(false, Some(mcp()));
         h.until(|e| *e == Event::State(AgentState::Ready)).await;
         h.client.send(Command::NewChat);
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_command_sent_while_the_session_opens_is_kept() {
+        // the agent answers `session/new` only when the test releases it
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (end, requests) = fake_agent(false, Some(Arc::clone(&gate)));
+        let (notify, wake) = Harness::waker();
+        let client = AgentClient::start_in_process(
+            &Handle::current(),
+            tokio::io::split(end),
+            Path::new("/work/project"),
+            None,
+            wake,
+        );
+        let mut h = Harness {
+            client,
+            notify,
+            seen: Vec::new(),
+        };
+        h.until(|e| matches!(e, Event::Started { .. })).await;
+        h.client.send(Command::NewChat);
+        gate.add_permits(2);
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        // the NewChat that came in while the first session was opening is replayed afterwards
         h.until(|e| *e == Event::State(AgentState::Ready)).await;
         assert_eq!(requests.lock().unwrap().len(), 2);
     }
