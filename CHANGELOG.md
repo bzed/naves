@@ -131,6 +131,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Join no longer drops the end of the second road when the two ends are apart. Bridge and Join on a junction take the
+  road under the pointer. Nodes of deleted or changed roads that no road uses any more are removed from
+  `edits/ways.toml`.
 - A lot entry holds the access road's end and only those joints inward that lie over the lot and within the entry's
   reach (its patch plus 1.5 terrain cells), to the lot's height there. A joint outside the lot, or farther in than
   that, is not held to the lot: the solve places it as it places any road joint, its target the ground there (or the

@@ -871,7 +871,7 @@ mod tools {
             .find(|w| w.id == ElementId::Osm(7))
             .unwrap();
         assert_eq!(joined.action, WayAction::Modify);
-        assert_eq!(joined.nodes, osm(&[700, 701, 702, 703, 704, 801, 802]));
+        assert_eq!(joined.nodes, osm(&[700, 701, 702, 703, 704, 800, 801, 802]));
         let gone = saved
             .ways
             .iter()
@@ -974,6 +974,30 @@ mod tools {
             .find(|w| tag(w, "bridge") == Some("yes"))
             .expect("the bridge was made on way 7");
         assert_eq!(bridge.nodes, osm(&[700, 701, 702, 703, 704]));
+    }
+
+    #[test]
+    fn bridge_at_a_junction_takes_the_road_under_the_pointer() {
+        let mut s = setup(false);
+        // way 8 starts at the end node 704 of way 7
+        reroute_eight(&mut s, &[704, 801, 802]);
+        s.roads();
+        s.key_with(Modifiers::SHIFT, Key::T);
+        hover(&mut s, 730.0, 500.0); // on way 8, off the node
+        s.click(700.0, 500.0);
+        assert_eq!(s.h.state().pending.first_click(), Some((704, 8)));
+    }
+
+    #[test]
+    fn join_at_a_junction_starts_on_the_road_under_the_pointer() {
+        let mut s = setup(false);
+        // way 8 starts at the end node 704 of way 7
+        reroute_eight(&mut s, &[704, 801, 802]);
+        s.roads();
+        s.key(Key::T);
+        hover(&mut s, 730.0, 500.0);
+        s.click(700.0, 500.0);
+        assert_eq!(s.h.state().pending.first_click(), Some((704, 8)));
     }
 
     fn handles(s: &Setup) -> usize {

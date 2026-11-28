@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use naves_core::edits::{By, EditsError, ElementId, USER_ID_BASE};
 use naves_core::osm::OsmWay;
 
-use super::hit::{Target, nodes_at};
+use super::hit::{Target, hit, nodes_at};
 use crate::gui::NavesApp;
 use crate::gui::levels::roads::ROAD_CLASSES;
 use crate::gui::shortcuts::ToolId;
@@ -65,6 +65,12 @@ impl Pending {
             .collect()
     }
 
+    /// The node and way of the first click of Join or Bridge, for tests.
+    #[cfg(test)]
+    pub fn first_click(&self) -> Option<(i64, i64)> {
+        self.first.map(|f| (f.node, f.way))
+    }
+
     fn clear(&mut self) {
         self.drag = None;
         self.first = None;
@@ -111,6 +117,17 @@ fn nodes_hit(app: &NavesApp, at: WorldPoint) -> Vec<(i64, i64)> {
         .session()
         .map(|s| nodes_at(s, at, app.hit_tolerance_m()))
         .unwrap_or_default()
+}
+
+/// Puts the road under the pointer first among `hits`; the rest keep their order. At a junction the pointer
+/// is on the road the user is working on.
+fn hovered_first(app: &NavesApp, hits: &mut [(i64, i64)]) {
+    let hovered = app.hover.zip(app.edit.session()).and_then(|(at, session)| {
+        match hit(session, at, app.hit_tolerance_m())? {
+            Target::Way(way) | Target::Node { way, .. } => Some(way),
+        }
+    });
+    hits.sort_by_key(|&(_, way)| Some(way) != hovered);
 }
 
 /// The node a click at `at` hits, with the first way that has it.
@@ -339,10 +356,11 @@ pub fn join_event(app: &mut NavesApp, event: &ViewEvent) {
         return;
     };
     // at a junction: the ways the node is an end of; the second click takes another way than the first
-    let ends: Vec<(i64, i64)> = nodes_hit(app, at)
+    let mut ends: Vec<(i64, i64)> = nodes_hit(app, at)
         .into_iter()
         .filter(|&(node, way)| is_end(app, way, node))
         .collect();
+    hovered_first(app, &mut ends);
     let first = app.pending.first.filter(|f| f.tool == ToolId::JOIN);
     let Some(&(node, way)) = ends
         .iter()
@@ -395,7 +413,8 @@ fn join(app: &mut NavesApp, a: (i64, i64), b: (i64, i64)) {
     }
     app.edit_way(|edits, _| {
         if same {
-            a_nodes.extend(b_nodes.iter().skip(1));
+            // a shared node is listed once; two ends that are apart both stay
+            a_nodes.extend(b_nodes.iter().skip(usize::from(a.0 == b.0)));
             edits.modify_way(&a_original, a_way.tags.clone(), ids(&a_nodes)?, By::User)?;
             edits.delete_way(&b_original, By::User)
         } else {
@@ -417,7 +436,8 @@ pub fn bridge_event(app: &mut NavesApp, event: &ViewEvent) {
         return;
     };
     // at a junction: the way of the first click if it has the node, else the first way that has it
-    let hits = nodes_hit(app, at);
+    let mut hits = nodes_hit(app, at);
+    hovered_first(app, &mut hits);
     let pending = app.pending.first.filter(|f| f.tool == ToolId::BRIDGE);
     let Some(&(node, way)) = hits
         .iter()
