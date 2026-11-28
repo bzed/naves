@@ -14,7 +14,7 @@ use naves_core::bridgeground::BridgeSpan;
 use naves_core::catalog::PartShape;
 use naves_core::conform::{
     AreaPatch, BRIDGE_AIR_M, CUT_SLOPE, CUT_SLOPE_MAX, Conformed, FILL_SLOPE, FILL_SLOPE_MAX,
-    LevelPatch, MAX_EARTHWORK_M, conform, conform_areas, conform_bridges,
+    LevelPatch, MAX_EARTHWORK_M, conform, conform_areas, conform_bridges, conform_held,
 };
 use naves_core::heightmap::Heightmap;
 use naves_core::lot::{
@@ -1543,4 +1543,131 @@ fn two_level_patches_at_different_heights_report_the_worst_place() {
         (worst.height_difference_m - 2.0 * 0.05 * (worst.at.0 - 140.0).abs()).abs() < 0.3,
         "{worst:?}"
     );
+}
+
+/// Every held vertex of `out` has the height it had in `base`.
+fn assert_held_unchanged(base: &Heightmap, out: &Conformed, held: &[bool]) {
+    let heights = base.h.iter().zip(&out.heightmap.h);
+    for (i, ((old, new), _)) in heights.zip(held).enumerate().filter(|(_, (_, h))| **h) {
+        assert!((old - new).abs() < 1e-6, "vertex {i}");
+    }
+}
+
+/// Sets one vertex of `base` to `height` and holds it.
+fn hold(base: &mut Heightmap, held: &mut [bool], index: usize, height: f64) {
+    if let (Some(h), Some(flag)) = (base.h.get_mut(index), held.get_mut(index)) {
+        *h = height as f32;
+        *flag = true;
+    }
+}
+
+/// A terrain of 120 vertices with a block (columns 49 to 55, rows 52 to 60: x 306 to 344 m, inside one 50 m
+/// conflict square) `lift` metres above 100 m, and the mask that holds the block.
+fn held_block(lift: f64) -> (Heightmap, Vec<bool>) {
+    let mut base = terrain(120, 6.25, |_, _| 100.0);
+    let mut held = vec![false; 120 * 120];
+    for row in 52..=60_usize {
+        for col in 49..=55_usize {
+            hold(&mut base, &mut held, row * 120 + col, 100.0 + lift);
+        }
+    }
+    (base, held)
+}
+
+/// A road along y = 350 (row 56) at 100 m, across the block.
+fn road_over_block() -> RoadStrip {
+    road((50.0, 350.0), (700.0, 350.0), 100.0, 100.0, 3.5, 3)
+}
+
+#[test]
+fn a_held_vertex_keeps_its_height_under_a_road() {
+    let (base, held) = held_block(3.0);
+    let out = conform_held(&base, &[road_over_block()], &[], &[], &[], &held).unwrap();
+    assert_held_unchanged(&base, &out, &held);
+    // the road outside the block takes the road's height
+    assert!((at(&out.heightmap, 20, 56) - 100.0).abs() < 1e-3);
+    assert!((at(&out.heightmap, 100, 56) - 100.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_road_over_held_ground_is_a_conflict() {
+    let (base, held) = held_block(3.0);
+    let out = conform_held(&base, &[road_over_block()], &[], &[], &[], &held).unwrap();
+    let conflicts: Vec<_> = out.conflicts.iter().filter(|c| c.held).collect();
+    assert_eq!(conflicts.len(), 1, "{:?}", out.conflicts);
+    assert!((conflicts[0].height_difference_m - 3.0).abs() < 0.05);
+    let (base, held) = held_block(0.2);
+    let out = conform_held(&base, &[road_over_block()], &[], &[], &[], &held).unwrap();
+    assert!(out.conflicts.iter().all(|c| !c.held), "{:?}", out.conflicts);
+}
+
+#[test]
+fn held_ground_is_not_flooded() {
+    // a held cliff: the block is 20 m above the road, beside it; the road runs along its south foot
+    let mut base = terrain(120, 6.25, |_, _| 100.0);
+    let mut held = vec![false; 120 * 120];
+    for row in 60..=80_usize {
+        for col in 40..=80_usize {
+            hold(&mut base, &mut held, row * 120 + col, 120.0);
+        }
+    }
+    let road = road((50.0, 300.0), (700.0, 300.0), 100.0, 100.0, 3.5, 3);
+    let out = conform_held(&base, &[road], &[], &[], &[], &held).unwrap();
+    assert_held_unchanged(&base, &out, &held);
+    // the free side, away from the cliff, is made as before
+    assert!((at(&out.heightmap, 20, 48) - 100.0).abs() < 1e-3);
+}
+
+#[test]
+fn nothing_held_is_conform_areas() {
+    let hill = terrain(120, 6.25, |x, y| {
+        100.0 + 12.0 * (x / 90.0).sin() * (y / 70.0).cos()
+    });
+    let roads = [
+        road((50.0, 100.0), (700.0, 600.0), 100.0, 104.0, 3.5, 3),
+        road((300.0, 80.0), (310.0, 650.0), 101.0, 99.0, 3.5, 2),
+    ];
+    let none = vec![false; 120 * 120];
+    let plain = conform_areas(&hill, &roads, &[], &[], &[]).unwrap();
+    assert_eq!(
+        plain,
+        conform_held(&hill, &roads, &[], &[], &[], &[]).unwrap()
+    );
+    assert_eq!(
+        plain,
+        conform_held(&hill, &roads, &[], &[], &[], &none).unwrap()
+    );
+    // with a bridge
+    let gorge = terrain(120, 6.25, |_, y| {
+        100.0
+            - if (300.0..500.0).contains(&y) {
+                30.0
+            } else {
+                0.0
+            }
+    });
+    let mut bridge_road = strip(
+        &[
+            (300.0, 100.0, 100.0),
+            (300.0, 300.0, 100.0),
+            (300.0, 500.0, 100.0),
+            (300.0, 700.0, 100.0),
+        ],
+        3.5,
+        3,
+    );
+    bridge_road.bridge = vec![false, true, false];
+    let spans = [deck(300.0, 500.0)];
+    let plain = conform_areas(&gorge, &[bridge_road.clone()], &[], &[], &spans).unwrap();
+    assert_eq!(
+        plain,
+        conform_held(&gorge, &[bridge_road], &[], &[], &spans, &none).unwrap()
+    );
+}
+
+#[test]
+fn a_wrong_mask_is_an_error() {
+    let base = terrain(10, 6.25, |_, _| 0.0);
+    assert!(conform_held(&base, &[], &[], &[], &[], &[false; 99]).is_err());
+    assert!(conform_held(&base, &[], &[], &[], &[], &[false; 100]).is_ok());
 }

@@ -282,6 +282,12 @@ road planning keeps it too: a tight-curve zone that touches the way is kept with
 lets road planning re-route the way anyway (draw it roughly and let Náves route it); the clean-up, the smoothing and
 the lots still keep it. Road planning is switched off in this release, so today `naves:plan` changes nothing.
 
+**`naves:earthwork=no`.** A way tagged `naves:earthwork=no` gets no earthwork: the ground is not cut or filled to it. The
+road still gets pieces and heights, and where it then misses the ground the build reports `road_misses_terrain`. Absent or
+`yes` means the road gets earthwork. A road that runs on without a break into a way with earthwork keeps its earthwork as a
+whole. Ground you shaped by hand with a terrain stroke or shape is kept in every case: where a road wants another height
+there, the build reports `road_conflict` ("A road meets ground you shaped by hand ...").
+
 **Lots.** A closed way whose tags make a lot (`amenity=parking`, `amenity=tourist_bus_parking`, `highway=rest_area`,
 `tourism=camp_site`, `tourism=caravan_site`) is a lot, not a road: `add` draws a car park or camp site, `modify`
 replaces the outline of the lot with that way id, `delete` removes it. Give the way a node edit for **every node** of

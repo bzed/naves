@@ -787,6 +787,7 @@ fn thin(s: &Stretch, start: i64, end: i64) -> Stretch {
         unpaved_m: 0.0,
         held: s.held,
         plan: s.plan,
+        earthwork: s.earthwork,
     }
 }
 
@@ -1043,6 +1044,7 @@ mod tests {
                 paving: None,
                 held: false,
                 plan: false,
+                earthwork: true,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),

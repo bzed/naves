@@ -45,6 +45,7 @@ fn road(family: Family, drivable: bool) -> Option<FeatureKind> {
         paving: None,
         held: false,
         plan: false,
+        earthwork: true,
     })
 }
 
@@ -94,6 +95,7 @@ fn road_on(family: Family, drivable: bool, paving: Paving) -> Option<FeatureKind
             paving: Some(paving),
             held: false,
             plan: false,
+            earthwork: true,
         }),
         other => other,
     }
@@ -924,4 +926,19 @@ fn user_way_gets_user_feature_id() {
     let osm = features.iter().find(|f| f.way_id == 7).unwrap();
     assert_eq!(osm.id, "osm/way/7/0");
     assert_eq!(osm.source, Source::Osm);
+}
+
+#[test]
+fn earthwork_no_is_read() {
+    let earthwork = |extra: &[(&str, &str)]| {
+        let mut t = vec![("highway", "service")];
+        t.extend_from_slice(extra);
+        match classify(&tags(&t)) {
+            Some(FeatureKind::Road { earthwork, .. }) => earthwork,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(earthwork(&[]));
+    assert!(earthwork(&[("naves:earthwork", "yes")]));
+    assert!(!earthwork(&[("naves:earthwork", "no")]));
 }

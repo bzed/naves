@@ -359,6 +359,7 @@ fn stretch(id: &str, start: i64, end: i64, points: &[P]) -> Stretch {
         unpaved_m: 0.0,
         held: false,
         plan: false,
+        earthwork: true,
     }
 }
 

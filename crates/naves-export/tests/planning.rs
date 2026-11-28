@@ -40,6 +40,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
             paving: None,
             held: false,
             plan: false,
+            earthwork: true,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),

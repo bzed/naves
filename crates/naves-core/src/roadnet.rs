@@ -72,6 +72,8 @@ pub struct Stretch {
     pub held: bool,
     /// `naves:plan=yes`: road planning may improve this stretch although it is held.
     pub plan: bool,
+    /// `naves:earthwork=no` turns this off: the ground is not shaped to the stretch (default true).
+    pub earthwork: bool,
 }
 
 impl Stretch {
@@ -160,6 +162,7 @@ struct Attrs {
     layer: i8,
     held: bool,
     plan: bool,
+    earthwork: bool,
 }
 
 /// The piece of a way between two consecutive nodes.
@@ -190,6 +193,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             paving,
             held,
             plan,
+            earthwork,
         } = feature.kind
         else {
             continue;
@@ -203,6 +207,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             layer,
             held,
             plan,
+            earthwork,
         };
         let pairs = feature.nodes.iter().zip(&feature.points);
         for ((&a, &pa), (&b, &pb)) in pairs.clone().zip(pairs.skip(1)) {
@@ -391,6 +396,7 @@ fn walk(
             layer: 0,
             held: false,
             plan: false,
+            earthwork: true,
         }),
         way,
         use_sidepath: seq
@@ -453,6 +459,7 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
         unpaved_m: w.unpaved_m,
         held: w.attrs.held,
         plan: w.attrs.plan,
+        earthwork: w.attrs.earthwork,
     })
 }
 
@@ -1928,6 +1935,7 @@ mod tests {
             unpaved_m: 0.0,
             held: false,
             plan: false,
+            earthwork: true,
         }
     }
 

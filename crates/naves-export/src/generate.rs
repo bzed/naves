@@ -36,7 +36,7 @@ use naves_core::objects::{
     panel_object_height, road_object_id, road_objects,
 };
 use naves_core::osm::{LandPolygon, OsmLand, OsmWays, read_ways};
-use naves_core::profile::{Profiles, solve_clearing};
+use naves_core::profile::{Profiles, RoadStrip, solve_clearing};
 use naves_core::project::Project;
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadnet::{
@@ -764,7 +764,13 @@ fn place_roads(
         .map_or_else(Vec::new, |report| area_patches(&report.surfaces));
     // the ground under every placed deck is shaped for it, from the deck as placed
     let spans = bridge_spans(&net, &profiles.strips, &catalog, &plan.graph);
-    let conformed = conform_areas(base, &profiles.strips, &patches, &lot_patches, &spans)?;
+    let conformed = conform_areas(
+        base,
+        &earthwork_strips(&profiles.strips, &net, &plan.graph),
+        &patches,
+        &lot_patches,
+        &spans,
+    )?;
     Ok(Roads {
         net,
         graph: plan.graph,
@@ -1440,10 +1446,139 @@ pub fn generate_from(
     })
 }
 
+/// The strips as given to `conform`: a strip whose every segment lies on stretches tagged `naves:earthwork=no` is
+/// left without joints, so the ground is not shaped to it (it keeps its place in the list: the bridges refer to
+/// strips by index). The road still has its pieces and heights; `road_misses_terrain` reports where it misses the
+/// ground. A strip that also runs on a stretch with earthwork keeps its earthwork as a whole.
+fn earthwork_strips(
+    strips: &[RoadStrip],
+    net: &PlacedNetwork,
+    graph: &RoadGraph,
+) -> Vec<RoadStrip> {
+    let off: BTreeSet<&str> = graph
+        .stretches
+        .iter()
+        .filter(|s| !s.earthwork)
+        .map(|s| s.id.as_str())
+        .collect();
+    if off.is_empty() {
+        return strips.to_vec();
+    }
+    let no_earthwork = |strip: &RoadStrip| {
+        !strip.slots.is_empty()
+            && strip.slots.iter().all(|&slot| {
+                net.roads.get(slot).is_some_and(|road| {
+                    road.slot
+                        .stretch
+                        .split('|')
+                        .all(|id| off.contains(id.split('/').next().unwrap_or(id)))
+                })
+            })
+    };
+    strips
+        .iter()
+        .map(|strip| {
+            if no_earthwork(strip) {
+                RoadStrip {
+                    joints: Vec::new(),
+                    ..strip.clone()
+                }
+            } else {
+                strip.clone()
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn plain_stretch(id: &str, earthwork: bool) -> naves_core::roadnet::Stretch {
+        naves_core::roadnet::Stretch {
+            id: id.to_string(),
+            family: naves_core::catalog::Family::Asf3,
+            drivable: true,
+            bridge: false,
+            tunnel: false,
+            roundabout: false,
+            layer: 0,
+            points: Vec::new(),
+            start: 1,
+            end: 2,
+            bridge_kind: None,
+            bridge_offset: 0.0,
+            use_sidepath: false,
+            paved_m: 0.0,
+            unpaved_m: 0.0,
+            held: false,
+            plan: false,
+            earthwork,
+        }
+    }
+
+    fn placed(stretch: &str) -> naves_core::roadplace::PlacedRoad {
+        naves_core::roadplace::PlacedRoad {
+            slot: naves_core::roadplace::Slot {
+                stretch: stretch.to_string(),
+                index: 0,
+            },
+            kind: PlacedKind::Piece,
+            family: naves_core::catalog::Family::Asf3,
+            drivable: true,
+            model: String::new(),
+            origin: naves_core::roadfit::Pose {
+                x: 0.0,
+                y: 0.0,
+                heading: 0.0,
+            },
+            start: naves_core::roadfit::Pose {
+                x: 0.0,
+                y: 0.0,
+                heading: 0.0,
+            },
+            end: naves_core::roadfit::Pose {
+                x: 0.0,
+                y: 0.0,
+                heading: 0.0,
+            },
+            width: 7.0,
+            scale: 1.0,
+            abreast: 1,
+        }
+    }
+
+    fn strip_on(slot: usize) -> RoadStrip {
+        RoadStrip {
+            slots: vec![slot],
+            joints: vec![(0.0, 0.0, 1.0), (10.0, 0.0, 1.0)],
+            bridge: Vec::new(),
+            junction: Vec::new(),
+            side_slope: Vec::new(),
+            half_width: 3.5,
+            rank: 3,
+        }
+    }
+
+    #[test]
+    fn a_strip_of_an_earthwork_free_stretch_is_not_given_to_conform() {
+        let graph = RoadGraph {
+            stretches: vec![plain_stretch("1:1-2", false), plain_stretch("2:2-3", true)],
+            crossings: Vec::new(),
+        };
+        let net = PlacedNetwork {
+            roads: vec![placed("1:1-2"), placed("2:2-3"), placed("1:1-2|2:2-3")],
+            ..PlacedNetwork::default()
+        };
+        let strips = [strip_on(0), strip_on(1), strip_on(2)];
+        let given = earthwork_strips(&strips, &net, &graph);
+        assert_eq!(given.len(), 3);
+        assert_eq!(given[0].joints, Vec::new());
+        assert_eq!(given[1], strips[1]);
+        // a junction of an earthwork road and an earthwork-free one keeps its earthwork
+        assert_eq!(given[2], strips[2]);
+    }
 
     #[test]
     fn the_lot_time_is_the_span_less_the_clean_up() {

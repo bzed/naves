@@ -365,6 +365,7 @@ mod tests {
             unpaved_m: 0.0,
             held: false,
             plan: false,
+            earthwork: true,
         }
     }
 
