@@ -41,10 +41,6 @@ fn codec_error(error: LinesCodecError) -> io::Error {
 }
 
 /// A line transport over `read` and `write` that ends with an error on a line over [`MAX_LINE`].
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the ACP client in the following tasks")
-)]
 pub(crate) fn lines(
     read: impl AsyncRead + Send + Unpin + 'static,
     write: impl AsyncWrite + Send + Unpin + 'static,

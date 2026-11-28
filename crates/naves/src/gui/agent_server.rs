@@ -10,28 +10,11 @@ use serde_json::json;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
+use crate::agent::client::McpEntry;
 use crate::mcp::discovery::Registration;
 use crate::mcp::editor::{EditorCalls, editor_link};
 use crate::mcp::endpoint::{Endpoint, serve};
 use crate::mcp::host::Host;
-
-/// How an MCP client starts the bridge to this editor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the ACP session of the next task starts the agent with it"
-    )
-)]
-pub struct McpEntry {
-    /// The program: this executable.
-    pub command: std::path::PathBuf,
-    /// Its arguments.
-    pub args: Vec<String>,
-    /// Its environment; holds the token, so it is never logged.
-    pub env: Vec<(String, String)>,
-}
 
 /// The running server. Dropping it closes the endpoint and never waits for a client.
 pub struct AgentServer {

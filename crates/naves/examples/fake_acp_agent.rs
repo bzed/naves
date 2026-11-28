@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! A scripted ACP agent for the tests of the agent client. The first argument is the script:
+//!
+//! - none or `normal`: answers `initialize` and `session/new`, reports the folder and the MCP servers it got on
+//!   standard error, and ends when its standard input closes;
+//! - `ignore-stdin-close`: the same, but stays alive when its standard input closes;
+//! - `exit-after-init N`: writes `oops` to standard error and exits with code N on `initialize`.
+
+use std::io::{self, Write};
+
+use agent_client_protocol::{Agent, Lines, v1::schema as v1};
+use futures::{SinkExt, StreamExt};
+use tokio_util::codec::{FramedRead, FramedWrite, LinesCodec};
+
+/// A line on standard error; the test reads it back. A failed write only loses the line.
+fn report(line: &str) {
+    if writeln!(io::stderr(), "{line}").is_err() {
+        std::process::exit(2);
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    let script = args.next().unwrap_or_else(|| "normal".to_owned());
+    let code: i32 = args.next().and_then(|n| n.parse().ok()).unwrap_or(1);
+
+    let sink = SinkExt::<String>::sink_map_err(
+        FramedWrite::new(tokio::io::stdout(), LinesCodec::new()),
+        |e| io::Error::other(e.to_string()),
+    );
+    let stream = FramedRead::new(tokio::io::stdin(), LinesCodec::new())
+        .map(|line| line.map_err(|e| io::Error::other(e.to_string())));
+
+    let exit_on_init = script == "exit-after-init";
+    let result = Agent
+        .v1()
+        .on_receive_request(
+            async move |initialize: v1::InitializeRequest, responder, _cx| {
+                if exit_on_init {
+                    report("oops");
+                    std::process::exit(code);
+                }
+                responder.respond(
+                    v1::InitializeResponse::new(initialize.protocol_version)
+                        .agent_info(v1::Implementation::new("fake-acp-agent", "1.2.3")),
+                )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async |new: v1::NewSessionRequest, responder, _cx| {
+                let servers = serde_json::to_string(&new.mcp_servers)?;
+                report(&format!("session cwd={} mcp={servers}", new.cwd.display()));
+                responder.respond(v1::NewSessionResponse::new("s1"))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .connect_to(Lines::new(sink, stream))
+        .await;
+    if script == "ignore-stdin-close" {
+        // the test ends this process by killing it
+        std::future::pending::<()>().await;
+    }
+    Ok(result?)
+}
