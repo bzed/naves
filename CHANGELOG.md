@@ -131,6 +131,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- In Everything the road classes stay widest first; the sizes are no longer hidden by the scroll bar.
 - Join no longer drops the end of the second road when the two ends are apart. Bridge and Join on a junction take the
   road under the pointer. Nodes of deleted or changed roads that no road uses any more are removed from
   `edits/ways.toml`.

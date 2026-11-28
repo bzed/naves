@@ -161,6 +161,11 @@ pub struct NavesApp {
     /// The id of the palette row under the pointer, if any (for tests).
     #[cfg(test)]
     pub hovered_row: Option<String>,
+    /// The items of every level, built at most once per frame; cleared at the start of `show`.
+    items_cache: Option<Arc<Vec<palette::PaletteItem>>>,
+    /// How often the items were built (for tests).
+    #[cfg(test)]
+    items_built: usize,
     worker: Option<BuildWorker>,
     log: Vec<Line>,
     locate_tools: ToolLocator,
@@ -243,6 +248,9 @@ impl NavesApp {
             seen_rect: egui::Rect::NOTHING,
             #[cfg(test)]
             hovered_row: None,
+            items_cache: None,
+            #[cfg(test)]
+            items_built: 0,
             worker: None,
             log: Vec::new(),
             locate_tools,
@@ -649,6 +657,7 @@ impl NavesApp {
 
     /// Draws the whole window into `ui`.
     pub fn show(&mut self, ui: &mut egui::Ui) {
+        self.items_cache = None;
         self.poll_background();
         if self.building() || self.job.is_some() || self.fetch.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -960,10 +969,10 @@ impl NavesApp {
         let Some(def) = self.levels.iter().find(|d| d.level == self.panel.active) else {
             return;
         };
-        if (def.items)(self).is_empty() {
-            (def.panel)(self, ui);
+        let (level, panel) = (def.level, def.panel);
+        if self.items().iter().all(|i| !i.fits.contains(&level)) {
+            panel(self, ui);
         } else {
-            let (level, panel) = (def.level, def.panel);
             palette::palette_ui(self, ui);
             if level == levels::Level::Roads {
                 panel(self, ui); // the state of the roads under the list
@@ -1452,13 +1461,14 @@ impl NavesApp {
             return;
         }
         let Some(selection) = &self.selection else {
+            let items = self.items();
             let model = self.item.as_deref().and_then(|id| {
-                self.all_items()
-                    .into_iter()
+                items
+                    .iter()
                     .find(|i| i.id == id && i.kind == palette::ItemKind::Model)
             });
             if let Some(model) = model {
-                edit::properties::model_card(ui, &model);
+                edit::properties::model_card(ui, model);
             }
             return;
         };

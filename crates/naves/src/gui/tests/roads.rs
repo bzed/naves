@@ -304,7 +304,7 @@ fn catalog_models_are_listed_once_the_catalog_is_read() {
         assert_eq!(item.default_tool, ToolId::SELECT);
     }
     // the same ids reach the Everything list once, with the classes of line first (not after the models)
-    let all = app.all_items();
+    let all = app.items();
     let listed =
         crate::gui::palette::in_scope(&all, Level::Roads, crate::gui::palette::Scope::Everything);
     let first_model = listed
