@@ -524,3 +524,33 @@ fn a_fetch_while_the_editor_fetches_is_refused() {
     gate.store(true, std::sync::atomic::Ordering::SeqCst);
     wait_for_the_fetch(a.app_mut());
 }
+
+#[test]
+fn the_editor_starts_no_fetch_while_an_agent_fetches() {
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut a = agent_with(false, |root, dir| fetching_app(root, dir, Some(gate)));
+    a.app_mut().agent_fetching = true;
+    let refused = a
+        .app_mut()
+        .start_fetch("eox-cloudless-2017", FetchRequest::default());
+    assert_eq!(
+        refused.unwrap_err(),
+        "A fetch by an agent is running; wait for it to end"
+    );
+    assert!(!a.app().fetch_running());
+    assert!(log_text(a.app()).contains("A fetch by an agent is running"));
+    a.app_mut().agent_fetching = false;
+    a.app_mut()
+        .start_fetch("eox-cloudless-2017", FetchRequest::default())
+        .unwrap();
+    wait_for_the_fetch(a.app_mut());
+}
+
+#[test]
+fn a_failed_agent_fetch_frees_the_editor_again() {
+    let mut a = agent(false);
+    let result = a.call("imagery_fetch", &json!({"id": "no-such-source"}));
+    assert_eq!(result.is_error, Some(true));
+    // the end of the fetch is its own request, after the answer
+    step_until(&mut a.h, |h| !h.state().agent_fetching);
+}

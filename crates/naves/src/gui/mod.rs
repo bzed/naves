@@ -73,6 +73,10 @@ enum Line {
 }
 
 /// The application state.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent on/off states of the window, not one state machine"
+)]
 pub struct NavesApp {
     form: SettingsForm,
     views: ViewportSet,
@@ -173,6 +177,8 @@ pub struct NavesApp {
     locate_tools: ToolLocator,
     /// A fetch of imagery, running in the background.
     fetch: Option<FetchJob>,
+    /// A fetch of the agent runs (it writes `naves.toml` too, so the editor starts none meanwhile).
+    agent_fetching: bool,
     /// The network that fetches use.
     http: Arc<dyn Http + Send + Sync>,
     /// The user's own catalogue of imagery sources.
@@ -257,6 +263,7 @@ impl NavesApp {
             log: Vec::new(),
             locate_tools,
             fetch: None,
+            agent_fetching: false,
             http: imagery::real_http(),
             user_catalog: imagery::user_catalog(),
             imagery_options: Vec::new(),

@@ -115,6 +115,8 @@ pub enum EditorRequest {
     FetchStarting(Reply<Result<PathBuf, String>>),
     /// The fetch has saved new imagery into the project; the editor takes it over.
     ImageryAdded(Reply<()>),
+    /// The fetch is over, whatever its result: the editor may start its own again.
+    FetchEnded(Reply<()>),
 }
 
 /// The receiving end, held by the editor.
@@ -159,12 +161,25 @@ pub struct EditorHost {
     fetching: Arc<AtomicBool>,
 }
 
-/// Clears the flag of a running fetch when the call ends or is dropped.
-struct FetchGuard(Arc<AtomicBool>);
+/// Clears the flag of a running fetch when the call ends or is dropped, and tells the editor that the fetch
+/// is over once it was told that one starts.
+struct FetchGuard {
+    flag: Arc<AtomicBool>,
+    tx: SyncSender<EditorRequest>,
+    ctx: egui::Context,
+    /// The editor said yes to `FetchStarting`.
+    started: bool,
+}
 
 impl Drop for FetchGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.flag.store(false, Ordering::Release);
+        if self.started {
+            // nobody waits for the answer; an editor that has closed has nothing left to tell
+            let (reply, _) = oneshot::channel();
+            self.tx.send(EditorRequest::FetchEnded(reply)).ok();
+            self.ctx.request_repaint();
+        }
     }
 }
 
@@ -278,8 +293,14 @@ impl EditorHost {
         if self.fetching.swap(true, Ordering::AcqRel) {
             return Err("A fetch is already running in the editor".to_string());
         }
-        let _running = FetchGuard(Arc::clone(&self.fetching));
+        let mut running = FetchGuard {
+            flag: Arc::clone(&self.fetching),
+            tx: self.tx.clone(),
+            ctx: self.ctx.clone(),
+            started: false,
+        };
         let dir = self.ask(EditorRequest::FetchStarting).await??;
+        running.started = true;
         let fetched = blocking(move || fetch_from_catalog(&dir, &id, &request)).await??;
         self.ask(EditorRequest::ImageryAdded).await?;
         Ok(fetched)

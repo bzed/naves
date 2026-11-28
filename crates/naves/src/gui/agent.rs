@@ -55,15 +55,20 @@ impl NavesApp {
             }
             EditorRequest::Build(reply) => self.build_for_agent(reply),
             EditorRequest::FetchStarting(reply) => {
-                let answer = if self.fetch.is_some() {
+                let answer = if self.fetch.is_some() || self.agent_fetching {
                     Err("A fetch is already running in the editor".to_string())
                 } else {
+                    self.agent_fetching = true;
                     Ok(self.form.dir().to_path_buf())
                 };
                 reply.send(answer).ok();
             }
             EditorRequest::ImageryAdded(reply) => {
                 self.adopt_saved_imagery();
+                reply.send(()).ok();
+            }
+            EditorRequest::FetchEnded(reply) => {
+                self.agent_fetching = false;
                 reply.send(()).ok();
             }
             EditorRequest::Edit { op, claim, reply } => {

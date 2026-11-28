@@ -312,6 +312,11 @@ impl NavesApp {
         if self.fetch.is_some() {
             return Err("a fetch is already running; wait for it or cancel it".to_string());
         }
+        if self.agent_fetching {
+            let text = "A fetch by an agent is running; wait for it to end".to_string();
+            self.log.push(Line::Warning(text.clone()));
+            return Err(text);
+        }
         let sources = catalog(self.user_catalog.as_deref()).map_err(|e| e.to_string())?;
         let source = find_source(&sources, id)
             .map_err(|e| e.to_string())?
