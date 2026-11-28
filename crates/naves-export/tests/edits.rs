@@ -199,6 +199,9 @@ fn project(proj: &Path, road: bool) -> Project {
         p.sources.osm = vec!["osm/road.osm.pbf".into()];
     }
     p.save(proj).unwrap();
+    if road {
+        naves_export::osm_import::import(proj, &p, false).unwrap();
+    }
     p
 }
 

@@ -11,7 +11,7 @@ use naves_formats::osm::OsmData;
 
 use crate::heightmap::{Heightmap, MapGeo, Sample};
 use crate::landcover::{LandCover, LandCoverError, surface_of};
-use crate::osm::{LandPolygon, OsmError, OsmLand, land_from};
+use crate::osm::{LandPolygon, OsmLand, land_from};
 use crate::osmcopy::{CopyError, project_data};
 use crate::project::Project;
 use crate::projection::ProjectionError;
@@ -340,9 +340,6 @@ pub enum SurfaceError {
     /// A land cover file cannot be read.
     #[error(transparent)]
     LandCover(#[from] LandCoverError),
-    /// An OpenStreetMap file cannot be read.
-    #[error(transparent)]
-    Osm(#[from] OsmError),
     /// The project's OSM data cannot be loaded.
     #[error(transparent)]
     Copy(#[from] CopyError),
@@ -675,12 +672,17 @@ impl LoadedSources {
     ///
     /// # Errors
     ///
-    /// [`SurfaceError::LandCover`] or [`SurfaceError::Osm`], naming the first file that cannot be read.
+    /// [`SurfaceError::Copy`] when the project's OpenStreetMap copy is missing, does not cover the map or cannot
+    /// be read (the message names `naves osm import` where that is the fix), [`SurfaceError::LandCover`] naming
+    /// the first land cover file that cannot be read, or [`SurfaceError::Projection`].
     pub fn open(
         project: &Project,
         project_dir: &Path,
         progress: &dyn Fn(&str),
     ) -> Result<LoadedSources, SurfaceError> {
+        if !project.sources.osm.is_empty() {
+            progress("Reading the OpenStreetMap data");
+        }
         let data = project_data(project_dir, project)?;
         Self::open_with(project, project_dir, progress, data.as_deref())
     }
@@ -710,10 +712,7 @@ impl LoadedSources {
                 window,
             )?)
         };
-        let osm = data.map(|data| {
-            progress("Reading the OpenStreetMap data");
-            land_from(data, window)
-        });
+        let osm = data.map(|data| land_from(data, window));
         Ok(LoadedSources { land_cover, osm })
     }
 

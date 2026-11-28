@@ -83,6 +83,8 @@ fn with_roads(root: &Path) -> PathBuf {
     // top of the other, so the fixture has none at the real heights)
     p.scale.height = 2.0;
     p.save(&dir).unwrap();
+    // the roads are read from the project's own copy of the OSM data
+    naves_export::osm_import::import(&dir, &p, false).unwrap();
     dir
 }
 
@@ -271,6 +273,7 @@ fn add_sources(dir: &Path) {
     p.sources.land_cover = vec!["landcover/koenigssee.tif".into()];
     p.sources.osm = vec!["osm/koenigssee.osm.pbf".into()];
     p.save(dir).unwrap();
+    naves_export::osm_import::import(dir, &p, false).unwrap();
 }
 
 #[test]

@@ -166,6 +166,7 @@ fn track_with_a_bridge(dir: &Path, road_below: bool) -> (std::path::PathBuf, Pro
     p.sources.dem = vec!["dem/koenigssee.tif".into()];
     p.sources.osm = vec!["osm/bridge.osm.pbf".into()];
     p.save(&proj).unwrap();
+    naves_export::osm_import::import(&proj, &p, false).unwrap();
     (proj, p, env)
 }
 
@@ -260,6 +261,7 @@ fn a_bridge_between_two_junctions_without_room_is_a_panel_grid_of_its_length() {
     p.sources.dem = vec!["dem/koenigssee.tif".into()];
     p.sources.osm = vec!["osm/bridge.osm.pbf".into()];
     p.save(&proj).unwrap();
+    naves_export::osm_import::import(&proj, &p, false).unwrap();
 
     let generated = generate(&proj, &p, &env.tools(), &|_| {}).unwrap();
     // there is no warning about room: a panel grid covers the bridge and needs none

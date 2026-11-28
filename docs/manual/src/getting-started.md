@@ -44,7 +44,11 @@ expected. See [`naves dem fetch`](cli.md#naves-dem-fetch).
 
 ## 3. Build
 
+If the project lists OpenStreetMap extracts in `sources.osm`, import them once first (see
+[Ground from real data](#ground-from-real-data)); the build reads only that copy:
+
 ```sh
+naves osm import berchtesgaden
 naves build berchtesgaden
 ```
 
@@ -103,11 +107,22 @@ of the map the first answer wins:
 
 Real data is never overridden by the rules: grassland on a steep slope stays grass. If the files do not cover
 the whole map, the build says how much of it the rules decided and does not fail. Náves reads only the part of
-a WorldCover file that the map needs. For OpenStreetMap it reads the whole extract, three times, and keeps the
-water, rock and built-up areas of all of it in memory until the map is done: a regional extract needs several
-hundred megabytes, a country-sized one several gigabytes. Prefer the smallest extract that covers the map.
-Several extracts are merged before the areas are built, so an area that each of them cuts at its border is still
-whole.
+a WorldCover file that the map needs.
+
+**Import the OpenStreetMap data once.** The build does not read the extracts in `sources.osm`. It reads the
+project's own copy of the OpenStreetMap data of the map's area, which `naves osm import` cuts out of the extracts
+(the map plus 1 km on every side, see [the `osm/` folder](project-file.md#the-osm-folder-the-projects-own-copy-of-openstreetmap)):
+
+```sh
+naves osm import berchtesgaden
+```
+
+Run it once before the first build, and again after you move the map or make it larger, or add an extract: it
+reads only what the copy lacks. Without a copy the build stops and says so; so does a map whose area is no longer
+inside the copy. A project made before the copy existed needs this one import. A map with no extract in
+`sources.osm` needs nothing. The copy is small and is read once per build; a regional extract is read only
+by the import. If an extract in `sources.osm` changes later, the build keeps using the copy and reports
+`osm_source_changed` (information); `naves osm import --refresh` brings the change in.
 
 **Lots get one surface.** Every lot (car park, camp site and the like, see [Roads](#roads)) that is not excluded is
 painted as one area: after the decided ground, before the paths and the road beds.

@@ -105,9 +105,6 @@ pub fn import_window(project: &Project) -> Result<GeoWindow, OsmImportError> {
     Ok(import_window_of(project)?)
 }
 
-/// How far outside the map a way still counts for [`changed_edits_of`], in map metres: what the road reader reads.
-const EDIT_MARGIN_M: f64 = 100.0;
-
 /// The ways that `edits/ways.toml` modifies or deletes and whose OSM original (tags the classification reads, and
 /// nodes) differs between `old` and `new` on the map, as `"w<id>"` in id order.
 ///
@@ -122,7 +119,7 @@ fn changed_edits_of(
     let Ok(edits) = WayEdits::load(project_dir) else {
         return Ok(Vec::new());
     };
-    let window = MapGeo::new(project)?.window(EDIT_MARGIN_M)?;
+    let window = MapGeo::new(project)?.window(crate::generate::WAY_MARGIN_M)?;
     let (before, after) = (ways_from(old, window), ways_from(new, window));
     let print = |ways: &naves_core::osm::OsmWays, id: i64| {
         ways.ways

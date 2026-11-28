@@ -14,6 +14,7 @@ pub mod imagery_fetch;
 pub mod layers;
 pub mod mission;
 pub mod osm_import;
+pub mod osm_report;
 pub mod rvmat;
 pub mod sites;
 #[cfg(all(feature = "test-util", unix))]

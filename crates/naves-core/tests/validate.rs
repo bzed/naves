@@ -541,6 +541,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::EditBroken,
         Rule::EditOriginalChanged,
         Rule::EditOutsideMap,
+        Rule::OsmSourceChanged,
+        Rule::OsmSourcesChanged,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -551,6 +553,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), rules.len());
+    assert_eq!(Rule::OsmSourceChanged.id(), "osm_source_changed");
+    assert_eq!(Rule::OsmSourcesChanged.id(), "osm_sources_changed");
     assert_eq!(Rule::RoadNotDrivable.id(), "road_not_drivable");
     assert_eq!(Rule::RoadDuplicateDropped.id(), "road_duplicate_dropped");
     assert_eq!(Rule::BridgeClearance.id(), "bridge_clearance");

@@ -46,6 +46,7 @@ use crate::config::{prefix, world_config_with};
 use crate::generate::{Generated, Stages, generate_with};
 use crate::layers::{LayerSet, build_layers};
 use crate::mission::{MissionError, write_mission};
+use crate::osm_report::OsmSummary;
 use crate::tools::{ToolError, Tools};
 use naves_core::edits::EditIssue;
 
@@ -94,6 +95,9 @@ pub enum BuildError {
     /// The ground cannot be decided.
     #[error(transparent)]
     Surface(#[from] SurfaceError),
+    /// The project's copy of the OpenStreetMap data is missing, does not cover the map or cannot be read.
+    #[error(transparent)]
+    OsmCopy(#[from] naves_core::osmcopy::CopyError),
     /// The road pieces of the game cannot be read.
     #[error(transparent)]
     Catalog(#[from] CatalogReadError),
@@ -527,7 +531,12 @@ fn licence_has(licence: &str, token: &str) -> bool {
 }
 
 /// The text of `ATTRIBUTION.txt`: only the sources this build used.
-fn attribution(land_cover: bool, osm: bool, imagery: &[ImageryFile]) -> String {
+fn attribution(
+    land_cover: bool,
+    osm: bool,
+    osm_dates: Option<&(String, String)>,
+    imagery: &[ImageryFile],
+) -> String {
     let mut text = String::new();
     if imagery.iter().any(|f| f.non_commercial) {
         text.push_str(NON_COMMERCIAL_NOTICE);
@@ -550,9 +559,16 @@ fn attribution(land_cover: bool, osm: bool, imagery: &[ImageryFile]) -> String {
         );
     }
     if osm {
+        let when = match osm_dates {
+            Some((from, to)) if from == to => format!(" (data of {from})"),
+            Some((from, to)) => format!(" (data of {from} to {to})"),
+            None => String::new(),
+        };
+        text.push_str("\nMap data: © OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright");
+        text.push_str(&when);
+        text.push('\n');
         text.push_str(
-            "\nMap data: © OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright\n\
-             This map contains OSM-derived data. The Open Database Licence requires that the derived database is\n\
+            "This map contains OSM-derived data. The Open Database Licence requires that the derived database is\n\
              shared alike.\n",
         );
     }
@@ -1000,6 +1016,7 @@ fn write_report(layout: &Layout, generated: &Generated) -> Result<(), BuildError
         "roads": roads,
         "bridges": bridges,
         "edits": edits_json(generated),
+        "osm": generated.osm.as_ref().map(OsmSummary::json),
         "violations": violations,
     });
     let text = serde_json::to_string_pretty(&report).map_err(|e| BuildError::Io {
@@ -1213,7 +1230,13 @@ pub fn build_with(
 
     progress("Packing and signing the mod");
     pack_mod(&layout, tools, &oprw, &new_mission)?;
-    let credits = attribution(generated.used_land_cover, generated.used_osm, used_imagery);
+    let osm_dates = generated.osm.as_ref().and_then(OsmSummary::dates);
+    let credits = attribution(
+        generated.used_land_cover,
+        generated.used_osm,
+        osm_dates.as_ref(),
+        used_imagery,
+    );
     write_file(&layout.new_mod.join("ATTRIBUTION.txt"), credits.as_bytes())?;
     // server owners install the mission separately from the mod
     write_file(&new_mission.join("ATTRIBUTION.txt"), credits.as_bytes())?;

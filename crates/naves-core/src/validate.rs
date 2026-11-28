@@ -137,11 +137,15 @@ pub enum Rule {
     EditOriginalChanged,
     /// An edited or added way none of whose nodes lies on the map.
     EditOutsideMap,
+    /// An OSM extract listed in `[sources] osm` is not the file the project's copy was imported from (information).
+    OsmSourceChanged,
+    /// The extracts listed in `[sources] osm` are not the ones the project's copy was imported from (information).
+    OsmSourcesChanged,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 42] = [
+    pub const ALL: [Rule; 44] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -184,6 +188,8 @@ impl Rule {
         Rule::EditBroken,
         Rule::EditOriginalChanged,
         Rule::EditOutsideMap,
+        Rule::OsmSourceChanged,
+        Rule::OsmSourcesChanged,
     ];
 
     /// The stable id of the rule.
@@ -232,6 +238,8 @@ impl Rule {
             Rule::EditBroken => "edit_broken",
             Rule::EditOriginalChanged => "edit_original_changed",
             Rule::EditOutsideMap => "edit_outside_map",
+            Rule::OsmSourceChanged => "osm_source_changed",
+            Rule::OsmSourcesChanged => "osm_sources_changed",
         }
     }
 }

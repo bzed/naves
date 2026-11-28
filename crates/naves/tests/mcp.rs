@@ -61,6 +61,9 @@ async fn start_with(sources: bool) -> Fixture {
         p.sources.osm = vec!["osm/koenigssee.osm.pbf".into()];
     }
     p.save(&proj).unwrap();
+    if sources {
+        naves_export::osm_import::import(&proj, &p, false).unwrap();
+    }
 
     let home = root.path().to_path_buf();
     let command = tokio::process::Command::new(env!("CARGO_BIN_EXE_naves")).configure(|cmd| {
@@ -120,6 +123,7 @@ async fn start_roads_scaled(tools: bool, height: f64) -> Fixture {
     .unwrap();
     p.sources.osm = vec!["osm/roads.osm.pbf".into()];
     p.save(&proj).unwrap();
+    naves_export::osm_import::import(&proj, &p, false).unwrap();
 
     let home = root.path().to_path_buf();
     let command = tokio::process::Command::new(env!("CARGO_BIN_EXE_naves")).configure(|cmd| {

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use naves_core::heightmap::MapGeo;
 use naves_core::landcover::GeoWindow;
-use naves_core::osmcopy::{import_window_of, project_data, select};
+use naves_core::osmcopy::{CopyError, import_window_of, project_data, select};
 use naves_core::project::Project;
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
 use naves_formats::osm_pbf::{PbfHeader, write_pbf};
@@ -403,7 +403,7 @@ fn the_import_margin_is_a_real_kilometre_but_at_least_200_map_metres() {
 }
 
 #[test]
-fn project_data_is_none_without_extracts_and_selects_them_without_a_copy() {
+fn project_data_is_none_without_extracts_and_needs_a_copy_with_them() {
     let dir = TempDir::new().unwrap();
     let mut project = Project::new("Data", 47.0, 12.0, 2000.0);
     assert!(project_data(dir.path(), &project).unwrap().is_none());
@@ -412,14 +412,10 @@ fn project_data_is_none_without_extracts_and_selects_them_without_a_copy() {
     node(&mut data, 1, 47.0, 12.0);
     node(&mut data, 2, 47.001, 12.0);
     way(&mut data, 1, &[1, 2], &[("highway", "track")]);
-    node(&mut data, 3, 10.0, 10.0);
     write(&dir, "a.osm.pbf", &data);
     project.sources.osm = vec![PathBuf::from("a.osm.pbf")];
-    let found = project_data(dir.path(), &project).unwrap().unwrap();
-    assert!(found.ways.contains_key(&1));
-    assert!(!found.nodes.contains_key(&3), "only the import window");
-
-    project.sources.osm = vec![PathBuf::from("missing.osm.pbf")];
+    // extracts are listed but there is no copy: never read the extracts instead
     let error = project_data(dir.path(), &project).unwrap_err();
-    assert!(error.to_string().contains("missing.osm.pbf"), "{error}");
+    assert!(matches!(error, CopyError::Missing), "{error}");
+    assert!(error.to_string().contains("naves osm import"), "{error}");
 }

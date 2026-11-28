@@ -616,6 +616,20 @@ pub enum CopyError {
     /// The map's area cannot be projected.
     #[error(transparent)]
     Projection(#[from] ProjectionError),
+    /// `[sources] osm` lists extracts but the project has no copy yet.
+    #[error(
+        "the project has no copy of the OpenStreetMap data yet; run `naves osm import` once (builds read only the project's own copy, not the extracts)"
+    )]
+    Missing,
+    /// The copy does not cover the map's area.
+    #[error(
+        "the map's area left the imported OpenStreetMap area (not covered: latitude {:.5} to {:.5}, longitude {:.5} to {:.5}); run `naves osm import` to add it",
+        missing.south, missing.north, missing.west, missing.east
+    )]
+    NotCovering {
+        /// The bounding box of the part of the map that no import covers, in degrees.
+        missing: GeoWindow,
+    },
     /// A file cannot be read.
     #[error("{}: {source}", path.display())]
     Io {
@@ -748,6 +762,13 @@ pub fn load_copy(project_dir: &Path) -> Result<Option<(Arc<OsmData>, Manifest)>,
 /// every piece must lie in one of them.
 #[must_use]
 pub fn covers(manifest: &Manifest, window: GeoWindow) -> bool {
+    uncovered(manifest, window).is_none()
+}
+
+/// The bounding box of the pieces of `window` that no import window of the manifest contains; `None` when the
+/// imports cover it (see [`covers`]).
+#[must_use]
+pub fn uncovered(manifest: &Manifest, window: GeoWindow) -> Option<GeoWindow> {
     let boxes: Vec<GeoWindow> = manifest.import.iter().map(|i| i.window).collect();
     let cuts = |lo: f64, hi: f64, edges: Vec<f64>| -> Vec<f64> {
         let mut v: Vec<f64> = edges.into_iter().filter(|e| lo < *e && *e < hi).collect();
@@ -780,12 +801,30 @@ pub fn covers(manifest: &Manifest, window: GeoWindow) -> bool {
                 .collect(),
         }
     };
-    pieces(&lats).iter().all(|&(s, n)| {
-        pieces(&lons).iter().all(|&(w, e)| {
+    let mut missing: Option<GeoWindow> = None;
+    for &(s, n) in &pieces(&lats) {
+        for &(w, e) in &pieces(&lons) {
             let (lat, lon) = (f64::midpoint(s, n), f64::midpoint(w, e));
-            boxes.iter().any(|b| inside(*b, lat, lon))
-        })
-    })
+            if boxes.iter().any(|b| inside(*b, lat, lon)) {
+                continue;
+            }
+            missing = Some(match missing {
+                None => GeoWindow {
+                    south: s,
+                    north: n,
+                    west: w,
+                    east: e,
+                },
+                Some(m) => GeoWindow {
+                    south: m.south.min(s),
+                    north: m.north.max(n),
+                    west: m.west.min(w),
+                    east: m.east.max(e),
+                },
+            });
+        }
+    }
+    missing
 }
 
 /// The window an import of `project` reads: the map's area plus a margin on every side.
@@ -805,33 +844,38 @@ pub fn import_window_of(project: &Project) -> Result<GeoWindow, ProjectionError>
 /// The least margin of an import window, in map metres.
 const MIN_IMPORT_MARGIN_MAP_M: f64 = 200.0;
 
-/// The OSM data a build of `project` reads: the project's copy.
+/// The OSM data a build of `project` reads, with the manifest of the copy it comes from.
 ///
-/// `None` when `[sources] osm` lists no extract. Otherwise the copy of `project_dir` ([`load_copy`]).
-///
-/// Until the build refuses a project without a copy, one without a copy gets the extracts selected in memory over
-/// [`import_window_of`], so that such a project builds as before.
+/// `None` when `[sources] osm` lists no extract. Otherwise the copy of `project_dir` ([`load_copy`]), which must
+/// cover the map's area (without margin).
 ///
 /// # Errors
 ///
-/// [`CopyError`] for a copy that cannot be used, an extract that cannot be read or a map that cannot be projected.
+/// [`CopyError::Missing`] when extracts are listed but there is no copy, [`CopyError::NotCovering`] when the map's
+/// area is not inside the imported windows, and the errors of [`load_copy`].
+pub fn project_copy(
+    project_dir: &Path,
+    project: &Project,
+) -> Result<Option<(Arc<OsmData>, Manifest)>, CopyError> {
+    if project.sources.osm.is_empty() {
+        return Ok(None);
+    }
+    let (data, manifest) = load_copy(project_dir)?.ok_or(CopyError::Missing)?;
+    let area = MapGeo::new(project)?.window(0.0)?;
+    if let Some(missing) = uncovered(&manifest, area) {
+        return Err(CopyError::NotCovering { missing });
+    }
+    Ok(Some((data, manifest)))
+}
+
+/// The OSM data a build of `project` reads: the project's copy ([`project_copy`] without the manifest).
+///
+/// # Errors
+///
+/// As [`project_copy`].
 pub fn project_data(
     project_dir: &Path,
     project: &Project,
 ) -> Result<Option<Arc<OsmData>>, CopyError> {
-    if project.sources.osm.is_empty() {
-        return Ok(None);
-    }
-    if let Some((data, _manifest)) = load_copy(project_dir)? {
-        return Ok(Some(data));
-    }
-    let window = import_window_of(project)?;
-    let paths: Vec<PathBuf> = project
-        .sources
-        .osm
-        .iter()
-        .map(|p| project_dir.join(p))
-        .collect();
-    let selection = select(&paths, window, &OsmData::default())?;
-    Ok(Some(Arc::new(selection.data)))
+    Ok(project_copy(project_dir, project)?.map(|(data, _)| data))
 }

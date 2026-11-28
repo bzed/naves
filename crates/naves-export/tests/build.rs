@@ -357,6 +357,10 @@ fn with_sources(proj: &Path, land_cover: &[&str], osm: &[&str]) -> Project {
         }
     }
     p.save(proj).unwrap();
+    if !p.sources.osm.is_empty() {
+        // builds read the project's own copy of the OSM data
+        naves_export::osm_import::import(proj, &p, false).unwrap();
+    }
     p
 }
 
@@ -500,7 +504,10 @@ fn missing_source_file_names_the_file() {
     p.sources.land_cover.clear();
     p.sources.osm = vec!["osm/nope.osm.pbf".into()];
     p.save(&proj).unwrap();
+    // the build reads only the project's copy, so the listed extract is not looked at: the import names it
     let err = build(&proj, &env.tools(), &quiet).unwrap_err();
+    assert!(err.to_string().contains("naves osm import"), "{err}");
+    let err = naves_export::osm_import::import(&proj, &p, false).unwrap_err();
     assert!(err.to_string().contains("nope.osm.pbf"), "{err}");
 }
 

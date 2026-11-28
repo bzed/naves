@@ -522,6 +522,7 @@ fn project_with(
     p.sources.dem = vec!["dem/hollow.tif".into()];
     p.sources.osm = vec!["osm/lot.osm.pbf".into()];
     p.save(proj).unwrap();
+    naves_export::osm_import::import(proj, &p, false).unwrap();
     p
 }
 

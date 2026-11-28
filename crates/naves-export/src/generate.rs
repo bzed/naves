@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use naves_core::bridgefit::mark_placed;
 use naves_core::bridgeground::bridge_spans;
@@ -36,7 +37,7 @@ use naves_core::objects::{
     panel_object_height, road_object_id, road_objects,
 };
 use naves_core::osm::{LandPolygon, OsmLand, OsmWays, ways_from};
-use naves_core::osmcopy::project_data;
+use naves_core::osmcopy::{project_copy, project_data};
 use naves_core::profile::{Profiles, solve_clearing};
 use naves_core::project::Project;
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
@@ -49,7 +50,7 @@ use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
     SMOOTH_ENABLED, SmoothParams, SmoothReport, WaterTest, min_radius, smooth_graph_in_water,
 };
-use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceError, SurfaceGrid, build_surfaces};
+use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
 use naves_core::validate::{
     Violation, check_roads, edit_violations, lot_violations, sort_violations, water_test,
 };
@@ -58,6 +59,7 @@ use serde::Serialize;
 
 use crate::build::BuildError;
 use crate::catalog_read::road_catalog;
+use crate::osm_report::{OsmSummary, source_notices, summarize};
 use crate::tools::Tools;
 
 /// Share of the map that the land cover may leave undecided before the build says so.
@@ -65,7 +67,7 @@ const UNCOVERED_WARN_SHARE: f64 = 0.01;
 /// Extra width of the ground painted under a road, so that grass does not grow through it.
 const ROAD_BED_MARGIN_M: f64 = 2.0;
 /// Margin around the map in which OSM ways are read, in metres.
-const WAY_MARGIN_M: f64 = 100.0;
+pub(crate) const WAY_MARGIN_M: f64 = 100.0;
 
 /// What the road network came to.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
@@ -126,6 +128,8 @@ pub struct Generated {
     pub used_land_cover: bool,
     /// OpenStreetMap was used.
     pub used_osm: bool,
+    /// What the project's OSM copy holds of the map, and when it was imported; `None` without OpenStreetMap.
+    pub osm: Option<OsmSummary>,
     /// What every OpenStreetMap bridge was built from, and why, in the order of their stretches.
     pub bridges: Vec<BridgeFit>,
     /// What the hand-made edits of `edits/ways.toml` did.
@@ -204,7 +208,7 @@ impl Source {
 ///
 /// [`BuildError`] when the projection cannot be made, the extract cannot be read, or the edits file is damaged.
 pub fn read_source(project_dir: &Path, project: &Project) -> Result<Source, BuildError> {
-    let data = project_data(project_dir, project).map_err(SurfaceError::from)?;
+    let data = project_data(project_dir, project)?;
     read_source_with(project_dir, project, data.as_deref())
 }
 
@@ -1276,8 +1280,12 @@ pub fn generate_with(
     let dem = Dem::open(&dem_files)?;
     progress("Sampling the heightmap");
     let base = build_heightmap(project, &dem)?;
-    // the project's OSM data is loaded once for the surfaces and the roads
-    let osm_data = project_data(project_dir, project).map_err(SurfaceError::from)?;
+    // the project's OSM copy is loaded once for the surfaces and the roads
+    if !project.sources.osm.is_empty() {
+        progress("Reading the OpenStreetMap data");
+    }
+    let copy = project_copy(project_dir, project)?;
+    let osm_data = copy.as_ref().map(|(data, _)| Arc::clone(data));
     let sources = LoadedSources::open_with(project, project_dir, progress, osm_data.as_deref())?;
     let frame = MapGeo::new(project).map_err(HeightmapError::from)?;
     let mut read = read_features(project, project_dir, &frame, osm_data.as_deref(), progress)?;
@@ -1401,6 +1409,17 @@ pub fn generate_with(
         violations.extend(found);
         sort_violations(&mut violations);
     }
+    let osm = match copy.as_ref() {
+        Some((data, manifest)) => {
+            let notices = source_notices(project_dir, project, manifest);
+            if !notices.is_empty() {
+                violations.extend(notices);
+                sort_violations(&mut violations);
+            }
+            Some(summarize(data, manifest, &frame).map_err(HeightmapError::from)?)
+        }
+        None => None,
+    };
     if let Some(catalog) = roads.catalog.as_ref() {
         warnings.extend(catalog.warnings().iter().cloned());
     }
@@ -1419,6 +1438,7 @@ pub fn generate_with(
         warnings,
         used_land_cover: sources.land_cover.is_some(),
         used_osm: sources.osm.is_some(),
+        osm,
         bridges: roads.net.bridge_fits.clone(),
         edits,
         edits_outside,
