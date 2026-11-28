@@ -6,7 +6,8 @@
 //! Unlike [`crate::osm::read_land`] this keeps every node, way and relation with all its tags. It is meant for
 //! small files (the copy of a project is about 2 MB); a country extract would not fit. The decoder runs
 //! under the guard of the `osm` module, so a damaged file is an error and not a panic. Changeset, user,
-//! version and timestamp of the elements are not read.
+//! version and timestamp of the elements are not read. Coordinates are `osmpbf`'s own `lat()` and `lon()`, so they are
+//! bit-identical to what the other readers of this crate see.
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -23,16 +24,6 @@ fn file_error(path: &Path, source: OsmError) -> OsmError {
         path: path.to_path_buf(),
         source: Box::new(source),
     }
-}
-
-/// Nanodegrees to degrees; one division, so a coordinate at the writer's 1e-7 granularity comes back as the
-/// nearest f64 to its decimal value (multiplying by 1e-9 would be off in the last bit).
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "coordinates are at most 180e9 nanodegrees, far below 2^53"
-)]
-fn nano_to_degrees(nano: i64) -> f64 {
-    nano as f64 / 1e9
 }
 
 fn tag_map<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> BTreeMap<String, String> {
@@ -67,8 +58,8 @@ fn read_elements<R: std::io::Read + Send>(reader: ElementReader<R>) -> Result<Os
                 n.id(),
                 Node {
                     id: n.id(),
-                    lat: nano_to_degrees(n.nano_lat()),
-                    lon: nano_to_degrees(n.nano_lon()),
+                    lat: n.lat(),
+                    lon: n.lon(),
                     tags: tag_map(n.tags()),
                 },
             );
@@ -78,8 +69,8 @@ fn read_elements<R: std::io::Read + Send>(reader: ElementReader<R>) -> Result<Os
                 n.id(),
                 Node {
                     id: n.id(),
-                    lat: nano_to_degrees(n.nano_lat()),
-                    lon: nano_to_degrees(n.nano_lon()),
+                    lat: n.lat(),
+                    lon: n.lon(),
                     tags: tag_map(n.tags()),
                 },
             );

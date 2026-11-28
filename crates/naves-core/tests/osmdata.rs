@@ -5,6 +5,7 @@
 
 #![expect(
     clippy::unwrap_used,
+    clippy::indexing_slicing,
     reason = "test helper code; failing loudly is the point"
 )]
 
@@ -98,7 +99,7 @@ fn copy_round_trips_through_osmdata() {
     std::fs::write(&path, written(&data, &header)).unwrap();
 
     let (read, read_header_) = read_copy(&path).unwrap();
-    assert_eq!(read, data);
+    assert_same_but_coordinates(&read, &data);
     assert_eq!(read_header_.replication_timestamp, Some(1_700_000_000));
     let (s, w, n, e) = read_header_.bbox.unwrap();
     for (got, want) in [(s, 47.4), (w, 12.4), (n, 47.6), (e, 12.6)] {
@@ -107,7 +108,51 @@ fn copy_round_trips_through_osmdata() {
     assert_eq!(read_header(&path).unwrap(), read_header_);
 
     let (from_bytes, _) = read_copy_from_bytes(&written(&data, &header)).unwrap();
-    assert_eq!(from_bytes, data);
+    assert_same_but_coordinates(&from_bytes, &data);
+}
+
+/// The writer quantizes to 100 nanodegrees, so coordinates are compared within 1e-7 degrees, all else exactly.
+fn assert_same_but_coordinates(read: &OsmData, want: &OsmData) {
+    assert_eq!(read.ways, want.ways);
+    assert_eq!(read.relations, want.relations);
+    assert_eq!(
+        read.nodes.keys().collect::<Vec<_>>(),
+        want.nodes.keys().collect::<Vec<_>>()
+    );
+    for (id, node) in &want.nodes {
+        let got = &read.nodes[id];
+        assert_eq!(got.tags, node.tags);
+        assert!((got.lat - node.lat).abs() < 1e-7, "lat of {id}");
+        assert!((got.lon - node.lon).abs() < 1e-7, "lon of {id}");
+    }
+}
+
+#[test]
+fn coordinates_match_osmpbf() {
+    let (data, _) = read_copy(&koenigssee()).unwrap();
+    let mut direct = BTreeMap::new();
+    osmpbf::ElementReader::from_path(koenigssee())
+        .unwrap()
+        .for_each(|element| match element {
+            osmpbf::Element::Node(n) => {
+                direct.insert(n.id(), (n.lat(), n.lon()));
+            }
+            osmpbf::Element::DenseNode(n) => {
+                direct.insert(n.id(), (n.lat(), n.lon()));
+            }
+            _ => {}
+        })
+        .unwrap();
+    assert_eq!(direct.len(), data.nodes.len());
+    for (id, (lat, lon)) in direct {
+        let node = &data.nodes[&id];
+        // bit-identical, not just close
+        assert_eq!(
+            (node.lat.to_bits(), node.lon.to_bits()),
+            (lat.to_bits(), lon.to_bits()),
+            "node {id}"
+        );
+    }
 }
 
 #[test]
