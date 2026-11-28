@@ -867,7 +867,13 @@ fn the_agent_tab_says_when_the_connection_stopped() {
     h.run_steps(3);
     h.get_by_label_contains("The connection stopped. Switch it off and on to open it again.");
     assert!(h.query_by_label_contains("On: ").is_none());
-    assert!(h.query_by_label_contains("Copy connection").is_none());
+    // adding agents needs no connection: the section stays
+    h.get_by_label("Use Náves from an agent you start yourself");
+    h.get_by_role_and_label(Role::Button, "Copy connection");
+    assert!(
+        h.query_by_label_contains("Agents can be added now")
+            .is_none()
+    );
     // off and on opens it again
     let ctx = h.ctx.clone();
     h.state_mut().set_agent_access(&ctx, false);

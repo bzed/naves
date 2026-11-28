@@ -560,8 +560,8 @@ fn state_line(ui: &mut egui::Ui, dot: &str, words: &str, colour: egui::Color32, 
     r.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, words.clone()));
 }
 
-/// Says the state of the connection in a line. `true` when the connection broke: there is nothing to copy then.
-fn agent_state_line(app: &NavesApp, ui: &mut egui::Ui) -> bool {
+/// Says the state of the connection in a line.
+fn agent_state_line(app: &NavesApp, ui: &mut egui::Ui) {
     let damaged = app.prefs_error.is_some();
     if let Some(reason) = &app.agent_error {
         state_line(
@@ -604,7 +604,6 @@ fn agent_state_line(app: &NavesApp, ui: &mut egui::Ui) -> bool {
             false,
         );
     }
-    app.agent_error.is_none() && !damaged && app.agent.as_ref().is_some_and(AgentServer::stopped)
 }
 
 fn agent_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
@@ -638,10 +637,7 @@ fn agent_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
             );
         });
     ui.add_space(8.0);
-    let stopped = agent_state_line(app, ui);
-    if stopped {
-        return;
-    }
+    agent_state_line(app, ui);
     ui.add_space(8.0);
     if app.agent.is_none() && app.agent_error.is_none() {
         ui.label(
