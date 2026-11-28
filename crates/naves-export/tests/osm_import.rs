@@ -1,0 +1,372 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The project's own OSM copy: first import, extend, refresh (synthetic extracts only).
+
+#![expect(clippy::unwrap_used, reason = "test code; failing loudly is the point")]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use naves_core::landcover::GeoWindow;
+use naves_core::osmcopy::{
+    Added, COPY_MANIFEST, COPY_PBF, CopyError, ImportRecord, Manifest, SourceRecord, covers,
+    load_copy,
+};
+use naves_core::project::Project;
+use naves_export::osm_import::{ImportOutcome, OsmImportError, import, import_window};
+use naves_formats::osm::{Node, OsmData, Way};
+use naves_formats::osm_pbf::{PbfHeader, write_pbf};
+use tempfile::TempDir;
+
+fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect()
+}
+
+fn node(data: &mut OsmData, id: i64, lat: f64, lon: f64) {
+    data.nodes.insert(
+        id,
+        Node {
+            id,
+            lat,
+            lon,
+            tags: BTreeMap::new(),
+        },
+    );
+}
+
+fn way(data: &mut OsmData, id: i64, nodes: &[i64], pairs: &[(&str, &str)]) {
+    data.ways.insert(
+        id,
+        Way {
+            id,
+            nodes: nodes.to_vec(),
+            tags: tags(pairs),
+        },
+    );
+}
+
+fn write_extract(dir: &Path, name: &str, data: &OsmData, header: &PbfHeader) {
+    let path = dir.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_pbf(data, header, std::fs::File::create(path).unwrap()).unwrap();
+}
+
+/// Way 1 near the first centre (47.0, 12.0) and across the seam (nodes 1, 2), way 2 near (47.03, 12.0).
+fn extract(way1_tags: &[(&str, &str)]) -> OsmData {
+    let mut d = OsmData::default();
+    node(&mut d, 1, 47.0, 12.0);
+    node(&mut d, 2, 47.015, 12.0);
+    way(&mut d, 1, &[1, 2], way1_tags);
+    node(&mut d, 3, 47.03, 12.0);
+    node(&mut d, 4, 47.035, 12.001);
+    way(&mut d, 2, &[3, 4], &[("highway", "track")]);
+    // far away from both
+    node(&mut d, 5, 48.0, 13.0);
+    node(&mut d, 6, 48.001, 13.0);
+    way(&mut d, 3, &[5, 6], &[("highway", "path")]);
+    d
+}
+
+fn project_at(dir: &Path, lat: f64, sources: &[&str]) -> Project {
+    let mut p = Project::new("Copy", lat, 12.0, 2000.0);
+    p.sources.osm = sources.iter().map(PathBuf::from).collect();
+    p.save(dir).unwrap();
+    p
+}
+
+fn stamped() -> PbfHeader {
+    PbfHeader {
+        replication_timestamp: Some(1_700_000_000),
+        bbox: None,
+    }
+}
+
+fn setup() -> (TempDir, Project) {
+    let dir = TempDir::new().unwrap();
+    write_extract(
+        dir.path(),
+        "osm/a.osm.pbf",
+        &extract(&[("highway", "residential")]),
+        &stamped(),
+    );
+    let p = project_at(dir.path(), 47.0, &["osm/a.osm.pbf"]);
+    (dir, p)
+}
+
+fn manifest_of(dir: &Path) -> Manifest {
+    load_copy(dir).unwrap().unwrap().1
+}
+
+#[test]
+fn first_import_writes_both_files() {
+    let (dir, p) = setup();
+    let outcome = import(dir.path(), &p, false).unwrap();
+    let ImportOutcome::Created(added) = outcome else {
+        panic!("expected Created, got {outcome:?}");
+    };
+    assert_eq!((added.nodes, added.ways), (2, 1), "way 1 only");
+    assert!(dir.path().join(COPY_PBF).is_file());
+    assert!(dir.path().join(COPY_MANIFEST).is_file());
+    let (data, manifest) = load_copy(dir.path()).unwrap().unwrap();
+    assert!(data.ways.contains_key(&1) && !data.ways.contains_key(&3));
+    assert_eq!(manifest.import.len(), 1);
+    let record = &manifest.import[0];
+    assert_eq!(record.window, import_window(&p).unwrap());
+    assert_eq!(record.sources.len(), 1);
+    assert_eq!(record.sources[0].path, PathBuf::from("osm/a.osm.pbf"));
+    assert_eq!(record.sources[0].sha256.len(), 64);
+    assert_eq!(record.added, added);
+    assert!(!record.refresh);
+}
+
+#[test]
+fn second_import_of_same_area_is_up_to_date() {
+    let (dir, p) = setup();
+    import(dir.path(), &p, false).unwrap();
+    let before = std::fs::read(dir.path().join(COPY_PBF)).unwrap();
+    assert!(matches!(
+        import(dir.path(), &p, false).unwrap(),
+        ImportOutcome::UpToDate
+    ));
+    assert_eq!(std::fs::read(dir.path().join(COPY_PBF)).unwrap(), before);
+    assert_eq!(manifest_of(dir.path()).import.len(), 1);
+}
+
+#[test]
+fn moved_area_extends_and_keeps_old_elements_byte_identical() {
+    let (dir, p) = setup();
+    // a second extract with a newer version of way 1 and everything else
+    write_extract(
+        dir.path(),
+        "osm/b.osm.pbf",
+        &extract(&[("highway", "primary")]),
+        &stamped(),
+    );
+    import(dir.path(), &p, false).unwrap();
+    let (old, _) = load_copy(dir.path()).unwrap().unwrap();
+
+    let moved = project_at(dir.path(), 47.03, &["osm/a.osm.pbf", "osm/b.osm.pbf"]);
+    let outcome = import(dir.path(), &moved, false).unwrap();
+    assert!(
+        matches!(outcome, ImportOutcome::Extended(a) if a.ways >= 1),
+        "{outcome:?}"
+    );
+    let (data, manifest) = load_copy(dir.path()).unwrap().unwrap();
+    for (id, n) in &old.nodes {
+        assert_eq!(data.nodes.get(id), Some(n), "node {id}");
+    }
+    assert_eq!(data.ways[&1], old.ways[&1]);
+    assert_eq!(data.ways[&1].tags["highway"], "residential", "old stays");
+    assert!(data.ways.contains_key(&2) && data.nodes.contains_key(&4));
+    assert_eq!(manifest.import.len(), 2);
+    assert_eq!(manifest.import[0].sources.len(), 1);
+    assert_eq!(manifest.import[1].sources.len(), 2);
+}
+
+#[test]
+fn extend_stops_when_a_source_changed() {
+    let (dir, p) = setup();
+    import(dir.path(), &p, false).unwrap();
+    let pbf = std::fs::read(dir.path().join(COPY_PBF)).unwrap();
+    let toml = std::fs::read(dir.path().join(COPY_MANIFEST)).unwrap();
+    write_extract(
+        dir.path(),
+        "osm/a.osm.pbf",
+        &extract(&[("highway", "primary")]),
+        &stamped(),
+    );
+    let moved = project_at(dir.path(), 47.03, &["osm/a.osm.pbf"]);
+    let err = import(dir.path(), &moved, false).unwrap_err();
+    match &err {
+        OsmImportError::SourceChanged { path } => assert_eq!(path, Path::new("osm/a.osm.pbf")),
+        other => panic!("expected SourceChanged, got {other:?}"),
+    }
+    assert!(err.to_string().contains("--refresh"), "{err}");
+    assert_eq!(std::fs::read(dir.path().join(COPY_PBF)).unwrap(), pbf);
+    assert_eq!(std::fs::read(dir.path().join(COPY_MANIFEST)).unwrap(), toml);
+}
+
+#[test]
+fn refresh_replaces_the_copy() {
+    let (dir, p) = setup();
+    import(dir.path(), &p, false).unwrap();
+    write_extract(
+        dir.path(),
+        "osm/a.osm.pbf",
+        &extract(&[("highway", "primary")]),
+        &stamped(),
+    );
+    let outcome = import(dir.path(), &p, true).unwrap();
+    let ImportOutcome::Refreshed {
+        added,
+        changed_edits,
+    } = outcome
+    else {
+        panic!("expected Refreshed, got {outcome:?}");
+    };
+    assert_eq!(added.ways, 1);
+    assert!(changed_edits.is_empty(), "Task 6 fills the list");
+    let (data, manifest) = load_copy(dir.path()).unwrap().unwrap();
+    assert_eq!(data.ways[&1].tags["highway"], "primary");
+    assert_eq!(manifest.import.len(), 1);
+    assert!(manifest.import[0].refresh);
+}
+
+#[test]
+fn copy_is_reproducible() {
+    let run = || {
+        let (dir, p) = setup();
+        import(dir.path(), &p, false).unwrap();
+        (
+            std::fs::read(dir.path().join(COPY_PBF)).unwrap(),
+            std::fs::read(dir.path().join(COPY_MANIFEST)).unwrap(),
+            dir,
+        )
+    };
+    let (pbf_a, toml_a, _a) = run();
+    let (pbf_b, toml_b, _b) = run();
+    assert_eq!(pbf_a, pbf_b);
+    assert_eq!(toml_a, toml_b);
+}
+
+#[test]
+fn manifest_without_pbf_is_an_error() {
+    let (dir, p) = setup();
+    import(dir.path(), &p, false).unwrap();
+    std::fs::remove_file(dir.path().join(COPY_PBF)).unwrap();
+    let err = load_copy(dir.path()).unwrap_err();
+    assert!(
+        matches!(&err, CopyError::Damaged { path, .. } if path.ends_with("copy.toml")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn pbf_without_manifest_is_an_error() {
+    let (dir, p) = setup();
+    import(dir.path(), &p, false).unwrap();
+    std::fs::remove_file(dir.path().join(COPY_MANIFEST)).unwrap();
+    let err = load_copy(dir.path()).unwrap_err();
+    assert!(
+        matches!(&err, CopyError::Damaged { path, .. } if path.ends_with("copy.osm.pbf")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn no_copy_loads_as_none_and_a_bad_manifest_is_damaged() {
+    let dir = TempDir::new().unwrap();
+    assert!(load_copy(dir.path()).unwrap().is_none());
+    let (dir, p) = setup();
+    import(dir.path(), &p, false).unwrap();
+    std::fs::write(dir.path().join(COPY_MANIFEST), "format = 2\n").unwrap();
+    assert!(matches!(
+        load_copy(dir.path()),
+        Err(CopyError::Damaged { .. })
+    ));
+    std::fs::write(dir.path().join(COPY_MANIFEST), "not [ toml").unwrap();
+    assert!(matches!(
+        load_copy(dir.path()),
+        Err(CopyError::Damaged { .. })
+    ));
+}
+
+#[test]
+fn replication_timestamp_is_recorded() {
+    let (dir, p) = setup();
+    import(dir.path(), &p, false).unwrap();
+    let source = &manifest_of(dir.path()).import[0].sources[0];
+    assert_eq!(
+        source.replication_timestamp.as_deref(),
+        Some("2023-11-14T22:13:20Z")
+    );
+    assert_eq!(source.modified, None);
+
+    // an extract without a timestamp records the file's modification time
+    let dir = TempDir::new().unwrap();
+    write_extract(
+        dir.path(),
+        "osm/a.osm.pbf",
+        &extract(&[("highway", "residential")]),
+        &PbfHeader::default(),
+    );
+    let p = project_at(dir.path(), 47.0, &["osm/a.osm.pbf"]);
+    import(dir.path(), &p, false).unwrap();
+    let source = &manifest_of(dir.path()).import[0].sources[0];
+    assert_eq!(source.replication_timestamp, None);
+    let modified = source.modified.as_deref().unwrap();
+    assert!(
+        modified.len() == 20 && modified.starts_with("20") && modified.ends_with('Z'),
+        "{modified}"
+    );
+}
+
+#[test]
+fn a_missing_source_and_no_sources_are_errors() {
+    let dir = TempDir::new().unwrap();
+    let p = project_at(dir.path(), 47.0, &[]);
+    assert!(matches!(
+        import(dir.path(), &p, false),
+        Err(OsmImportError::NoSources)
+    ));
+    let p = project_at(dir.path(), 47.0, &["osm/none.osm.pbf"]);
+    let err = import(dir.path(), &p, false).unwrap_err();
+    assert!(
+        matches!(&err, OsmImportError::SourceMissing { path } if path == Path::new("osm/none.osm.pbf")),
+        "{err:?}"
+    );
+}
+
+fn win(south: f64, west: f64, north: f64, east: f64) -> GeoWindow {
+    GeoWindow {
+        south,
+        west,
+        north,
+        east,
+    }
+}
+
+fn manifest_of_windows(windows: &[GeoWindow]) -> Manifest {
+    Manifest {
+        format: 1,
+        import: windows
+            .iter()
+            .map(|&window| ImportRecord {
+                window,
+                sources: Vec::<SourceRecord>::new(),
+                added: Added::default(),
+                refresh: false,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn covers_union_of_windows() {
+    let m = manifest_of_windows(&[win(0.0, 0.0, 1.0, 1.0), win(0.0, 1.0, 1.0, 2.0)]);
+    assert!(covers(&m, win(0.2, 0.5, 0.8, 1.5)), "across the seam");
+    assert!(covers(&m, win(0.0, 0.0, 1.0, 2.0)), "exactly the union");
+    assert!(!covers(&m, win(0.2, 0.5, 0.8, 2.1)), "past the east edge");
+    // an L-shaped union does not cover its bounding box
+    let l = manifest_of_windows(&[win(0.0, 0.0, 2.0, 1.0), win(0.0, 1.0, 1.0, 2.0)]);
+    assert!(covers(&l, win(0.5, 0.5, 1.0, 1.5)));
+    assert!(!covers(&l, win(0.5, 0.5, 1.5, 1.5)), "the notch");
+    // a gap between windows is not covered
+    let gap = manifest_of_windows(&[win(0.0, 0.0, 1.0, 1.0), win(0.0, 1.1, 1.0, 2.0)]);
+    assert!(!covers(&gap, win(0.2, 0.5, 0.8, 1.5)));
+    assert!(!covers(&manifest_of_windows(&[]), win(0.0, 0.0, 1.0, 1.0)));
+}
+
+#[test]
+fn manifest_text_round_trips() {
+    let (dir, p) = setup();
+    import(dir.path(), &p, false).unwrap();
+    let text = std::fs::read_to_string(dir.path().join(COPY_MANIFEST)).unwrap();
+    assert!(text.starts_with("format = 1\n"), "{text}");
+    let parsed = naves_core::osmcopy::parse_manifest(&text, Path::new("copy.toml")).unwrap();
+    assert_eq!(parsed, manifest_of(dir.path()));
+}

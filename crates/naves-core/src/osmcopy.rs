@@ -14,14 +14,18 @@
 //! not candidates (see [`AREA_KEYS`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
 use osmpbf::{Element, ElementReader};
 
+use crate::heightmap::MapGeo;
 use crate::landcover::GeoWindow;
 use crate::osm::{OsmError, guarded, is_land_area};
 use crate::osmdata::{relation_members, tag_map};
+use crate::project::Project;
+use crate::projection::ProjectionError;
 
 /// Tag keys that make a closed way or a multipolygon relation an area for rule 4, beside what `read_land` knows.
 ///
@@ -530,4 +534,207 @@ pub fn select(paths: &[PathBuf], window: GeoWindow, skip: &OsmData) -> Result<Se
     };
     tracing::info!(?stats, "selection done");
     Ok(Selection { data, stats })
+}
+
+// ---- the project's copy: files, manifest, loading ----
+
+/// The copy's data, relative to the project folder.
+pub const COPY_PBF: &str = "osm/copy.osm.pbf";
+/// The copy's manifest, relative to the project folder.
+pub const COPY_MANIFEST: &str = "osm/copy.toml";
+/// The margin around the map that an import keeps, in real-world metres (converted with `scale.horizontal`).
+pub const IMPORT_MARGIN_REAL_M: f64 = 1000.0;
+/// The manifest format this code writes and reads.
+pub const MANIFEST_FORMAT: u32 = 1;
+
+/// What `osm/copy.toml` says: which imports the copy is made of.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Manifest {
+    /// The format version, 1.
+    pub format: u32,
+    /// Every import, in order; their windows together are what the copy covers.
+    #[serde(default)]
+    pub import: Vec<ImportRecord>,
+}
+
+/// One import into the copy.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ImportRecord {
+    /// The area the import read, in degrees.
+    pub window: GeoWindow,
+    /// The extracts it read.
+    pub sources: Vec<SourceRecord>,
+    /// How many elements it added to the copy.
+    pub added: Added,
+    /// Whether it replaced the copy (`--refresh`).
+    pub refresh: bool,
+}
+
+/// An extract an import read.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SourceRecord {
+    /// The path as written in `naves.toml` (relative to the project folder).
+    pub path: PathBuf,
+    /// The extract's replication timestamp (RFC 3339, UTC) from its header, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replication_timestamp: Option<String>,
+    /// The file's modification time (RFC 3339, UTC), recorded when the header has no timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<String>,
+    /// The SHA-256 of the file, in lower-case hex.
+    pub sha256: String,
+}
+
+/// How many elements an import added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct Added {
+    /// Nodes.
+    pub nodes: usize,
+    /// Ways.
+    pub ways: usize,
+    /// Relations.
+    pub relations: usize,
+}
+
+/// Why the project's copy could not be used.
+#[derive(Debug, thiserror::Error)]
+pub enum CopyError {
+    /// The two files do not belong together or the manifest cannot be understood.
+    #[error("{}: {reason}", path.display())]
+    Damaged {
+        /// The file concerned.
+        path: PathBuf,
+        /// What is wrong.
+        reason: String,
+    },
+    /// The data file cannot be read.
+    #[error(transparent)]
+    Osm(#[from] OsmError),
+    /// A file cannot be read.
+    #[error("{}: {source}", path.display())]
+    Io {
+        /// The file concerned.
+        path: PathBuf,
+        /// What went wrong.
+        source: std::io::Error,
+    },
+}
+
+/// Parses the text of `copy.toml`.
+///
+/// # Errors
+///
+/// [`CopyError::Damaged`] (naming `path`) for text that is not a manifest of format 1.
+pub fn parse_manifest(text: &str, path: &Path) -> Result<Manifest, CopyError> {
+    let damaged = |reason: String| CopyError::Damaged {
+        path: path.to_path_buf(),
+        reason,
+    };
+    let manifest: Manifest = toml::from_str(text).map_err(|e| damaged(e.to_string()))?;
+    if manifest.format != MANIFEST_FORMAT {
+        return Err(damaged(format!(
+            "format {} is not understood (this version reads format {MANIFEST_FORMAT})",
+            manifest.format
+        )));
+    }
+    Ok(manifest)
+}
+
+/// The text of `copy.toml` for `manifest`.
+///
+/// # Errors
+///
+/// [`CopyError::Damaged`] if a number in the manifest cannot be written as TOML (a non-finite window edge).
+pub fn render_manifest(manifest: &Manifest) -> Result<String, CopyError> {
+    toml::to_string(manifest).map_err(|e| CopyError::Damaged {
+        path: PathBuf::from(COPY_MANIFEST),
+        reason: e.to_string(),
+    })
+}
+
+/// Loads the project's copy: `None` when neither file exists.
+///
+/// # Errors
+///
+/// [`CopyError::Damaged`] when only one of the two files exists or the manifest is not valid,
+/// [`CopyError::Osm`] for a damaged PBF, [`CopyError::Io`] when a file cannot be read.
+pub fn load_copy(project_dir: &Path) -> Result<Option<(Arc<OsmData>, Manifest)>, CopyError> {
+    let pbf = project_dir.join(COPY_PBF);
+    let manifest_path = project_dir.join(COPY_MANIFEST);
+    let (has_pbf, has_manifest) = (pbf.is_file(), manifest_path.is_file());
+    match (has_pbf, has_manifest) {
+        (false, false) => Ok(None),
+        (true, false) => Err(CopyError::Damaged {
+            path: pbf,
+            reason: format!("there is no {COPY_MANIFEST}; run `naves osm import --refresh`"),
+        }),
+        (false, true) => Err(CopyError::Damaged {
+            path: manifest_path,
+            reason: format!("there is no {COPY_PBF}; run `naves osm import --refresh`"),
+        }),
+        (true, true) => {
+            let text = std::fs::read_to_string(&manifest_path).map_err(|source| CopyError::Io {
+                path: manifest_path.clone(),
+                source,
+            })?;
+            let manifest = parse_manifest(&text, &manifest_path)?;
+            let (data, _header) = crate::osmdata::read_copy(&pbf)?;
+            Ok(Some((Arc::new(data), manifest)))
+        }
+    }
+}
+
+/// Whether the union of the manifest's import windows contains `window`.
+///
+/// The windows are axis-aligned boxes; the test is exact: the target is cut along the edges of all boxes and
+/// every piece must lie in one of them.
+#[must_use]
+pub fn covers(manifest: &Manifest, window: GeoWindow) -> bool {
+    let boxes: Vec<GeoWindow> = manifest.import.iter().map(|i| i.window).collect();
+    let cuts = |lo: f64, hi: f64, edges: Vec<f64>| -> Vec<f64> {
+        let mut v: Vec<f64> = edges.into_iter().filter(|e| lo < *e && *e < hi).collect();
+        v.push(lo);
+        v.push(hi);
+        v.sort_by(f64::total_cmp);
+        v.dedup();
+        v
+    };
+    let lats = cuts(
+        window.south,
+        window.north,
+        boxes.iter().flat_map(|b| [b.south, b.north]).collect(),
+    );
+    let lons = cuts(
+        window.west,
+        window.east,
+        boxes.iter().flat_map(|b| [b.west, b.east]).collect(),
+    );
+    // a degenerate target (a single line or point) has one "piece": its own position
+    let pieces = |v: &[f64]| -> Vec<(f64, f64)> {
+        match v {
+            [only] => vec![(*only, *only)],
+            _ => v
+                .windows(2)
+                .filter_map(|w| match w {
+                    [a, b] => Some((*a, *b)),
+                    _ => None,
+                })
+                .collect(),
+        }
+    };
+    pieces(&lats).iter().all(|&(s, n)| {
+        pieces(&lons).iter().all(|&(w, e)| {
+            let (lat, lon) = (f64::midpoint(s, n), f64::midpoint(w, e));
+            boxes.iter().any(|b| inside(*b, lat, lon))
+        })
+    })
+}
+
+/// The window an import of `project` reads: the map's area plus [`IMPORT_MARGIN_REAL_M`] real metres on every side.
+///
+/// # Errors
+///
+/// [`ProjectionError`] when the map's corners cannot be projected.
+pub fn import_window_of(project: &Project) -> Result<GeoWindow, ProjectionError> {
+    MapGeo::new(project)?.window(IMPORT_MARGIN_REAL_M * project.scale.horizontal)
 }

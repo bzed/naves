@@ -294,6 +294,21 @@ fn road_line_seeds() {
 }
 
 #[test]
+fn osm_manifest_parse_seeds() {
+    for (name, data) in seeds("osm_manifest_parse") {
+        let result = naves_core::osmcopy::parse_manifest(
+            &String::from_utf8_lossy(&data),
+            std::path::Path::new("copy.toml"),
+        );
+        assert_eq!(result.is_ok(), name == "valid", "seed {name}: {result:?}");
+        if let Ok(manifest) = result {
+            let window = manifest.import[0].window;
+            assert!(naves_core::osmcopy::covers(&manifest, window));
+        }
+    }
+}
+
+#[test]
 fn osm_copy_roundtrip_seeds() {
     // valid and nodes_only are written and read back; id_overflow is refused by the writer; the
     // truncated and empty ones are not cases

@@ -16,7 +16,7 @@ use crate::surface::SurfaceClass;
 const MAX_WINDOW_SIDE: u32 = 16_000;
 
 /// A rectangle in degrees (WGS84).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GeoWindow {
     /// Southern edge, latitude.
     pub south: f64,

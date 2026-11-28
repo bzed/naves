@@ -132,6 +132,27 @@ rejected with a message that says why. Files may be neighbouring tiles; heights 
 across the border between them. A spot that no file covers is an error when you build, not a hole in
 the map. The data licence is in [Credits and data licences](credits.md).
 
+### The `osm/` folder: the project's own copy of OpenStreetMap
+
+The extracts listed in `osm` are what an import reads from. The import cuts the part a map needs out of them,
+the map's area plus 1 km (real-world) on every side, and keeps it in two files of the project:
+
+| File | Content |
+|---|---|
+| `osm/copy.osm.pbf` | the elements of the area (all tags kept; user, changeset and timestamp dropped), written the same way every time |
+| `osm/copy.toml` | what the copy is made of: one `[[import]]` for every import |
+
+An `[[import]]` has the `window` it read (south, west, north, east in degrees), the `sources` (path as written in
+`naves.toml`, the extract's `replication_timestamp` from its header or else its modification time as `modified`,
+and its `sha256`), how many nodes, ways and relations it `added`, and whether it was a `refresh`. The windows of all
+imports together are the area the copy covers.
+
+Importing a map that moved or grew reads only what the copy lacks; an element that is already in the copy is never
+changed, so a map built before and after differs only near the new parts. If an extract has changed since it was
+imported (its `sha256` differs), extending stops and asks you to restore the old file or to refresh. A refresh reads
+the whole area again and replaces the copy. Both files are written together; a copy with only one of them is
+reported as damaged. Keep both files in version control or back them up with the project.
+
 ### `[[sources.imagery]]`
 
 Satellite or aerial images that become the satellite images of the terrain. One block per file, in priority

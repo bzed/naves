@@ -1,0 +1,20 @@
+format = 1
+
+[[import]]
+refresh = false
+
+[import.window]
+south = 46.98
+west = 11.97
+north = 47.01
+east = 12.02
+
+[[import.sources]]
+path = "osm/a.osm.pbf"
+replication_timestamp = "2023-11-14T22:13:20Z"
+sha256 = "1d75ed6adba0c8932e59577c91ab7a25c7570ac920a98abd8ef0adcb87a2dfeb"
+
+[import.added]
+nodes = 2
+ways = 1
+relations = 0

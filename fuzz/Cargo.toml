@@ -174,3 +174,10 @@ path = "fuzz_targets/osm_copy_read.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "osm_manifest_parse"
+path = "fuzz_targets/osm_manifest_parse.rs"
+test = false
+doc = false
+bench = false
