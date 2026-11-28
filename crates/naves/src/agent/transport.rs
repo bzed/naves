@@ -93,7 +93,8 @@ mod tests {
             "The agent sent a message larger than 16 MiB"
         );
         drop(stream);
-        drop(writer.await);
+        // the writer task only writes; it ends with the stream or on the broken pipe
+        writer.await.unwrap();
     }
 
     #[tokio::test]

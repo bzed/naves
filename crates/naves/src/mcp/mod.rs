@@ -904,7 +904,8 @@ mod tests {
         let value = build_json(&output(None), &["a progress line".to_string()]);
         assert!(value.get("lots").is_none(), "{value}");
         // exactly the keys a build had before the lot stage existed
-        // sorted: the key order depends on serde_json's `preserve_order`, which the ACP SDK turns on
+        // sorted: the order of the keys of a JSON object is not part of the MCP contract (clients read
+        // objects by key), and it depends on serde_json's `preserve_order`, which the ACP SDK turns on
         let mut keys: Vec<&String> = value
             .as_object()
             .expect("an object")

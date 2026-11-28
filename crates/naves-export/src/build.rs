@@ -1002,7 +1002,7 @@ fn write_report(layout: &Layout, generated: &Generated) -> Result<(), BuildError
         "edits": edits_json(generated),
         "violations": violations,
     });
-    let text = serde_json::to_string_pretty(&report).map_err(|e| BuildError::Io {
+    let text = serde_json::to_string_pretty(&sorted_keys(report)).map_err(|e| BuildError::Io {
         path: layout.project_dir.join("build/report.json"),
         source: std::io::Error::other(e),
     })?;
@@ -1010,6 +1010,26 @@ fn write_report(layout: &Layout, generated: &Generated) -> Result<(), BuildError
         &layout.project_dir.join("build/report.json"),
         text.as_bytes(),
     )
+}
+
+/// `value` with the keys of every object in sorted order. The report keeps its byte layout whether or
+/// not another crate in the build turns on `serde_json/preserve_order` (the ACP client does).
+fn sorted_keys(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, child)| (key, sorted_keys(child)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted_keys).collect()),
+        other => other,
+    }
 }
 
 /// Checks the log of `binarize` for road models it could not open and for a missing road network.

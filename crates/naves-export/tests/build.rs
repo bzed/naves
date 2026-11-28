@@ -1104,6 +1104,40 @@ fn two_builds_are_byte_identical() {
     assert!(first.1 == second.1, "the reports differ");
 }
 
+/// Every object of `value`, at any depth, lists its keys in sorted order.
+fn keys_are_sorted(value: &serde_json::Value, at: &str, bad: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let keys: Vec<&String> = map.keys().collect();
+            if !keys.is_sorted() {
+                bad.push(format!("{at}: {keys:?}"));
+            }
+            for (key, child) in map {
+                keys_are_sorted(child, &format!("{at}/{key}"), bad);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (i, child) in items.iter().enumerate() {
+                keys_are_sorted(child, &format!("{at}/{i}"), bad);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn the_report_lists_its_keys_in_sorted_order() {
+    let (_dir, env, proj) = setup();
+    roads_project(&proj);
+    build(&proj, &env.tools(), &quiet).unwrap();
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())
+            .unwrap();
+    let mut bad = Vec::new();
+    keys_are_sorted(&report, "", &mut bad);
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 #[test]
 fn the_report_has_the_violations() {
     let (_dir, env, proj) = setup();
