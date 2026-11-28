@@ -311,9 +311,7 @@ mod tests {
         let f = start();
         let other = Token::generate().unwrap();
         let mut stream = connect(&f.name, &other).await.unwrap();
-        let mut buf = Vec::new();
-        let n = stream.read_to_end(&mut buf).await.unwrap();
-        assert_eq!(n, 0);
+        expect_closed_silently(&mut stream).await;
     }
 
     #[tokio::test]
@@ -324,8 +322,55 @@ mod tests {
         assert_eq!(project_name(&f).await, "Endpoint");
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(6)).await;
+        expect_closed_silently(&mut silent).await;
+    }
+
+    /// Reads until the server closes the connection; fails (instead of hanging) when it does not, or when
+    /// it sends anything.
+    async fn expect_closed_silently(stream: &mut Stream) {
         let mut buf = Vec::new();
-        assert_eq!(silent.read_to_end(&mut buf).await.unwrap(), 0);
+        let n = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut buf))
+            .await
+            .expect("the server did not close the connection");
+        // A server that closes with unread bytes pending resets the connection: also closed.
+        if let Err(e) = n {
+            assert_eq!(e.kind(), io::ErrorKind::ConnectionReset);
+        }
+        assert!(buf.is_empty(), "the server sent bytes");
+    }
+
+    #[tokio::test]
+    async fn more_than_the_cap_without_a_newline_is_closed() {
+        let f = start();
+        let mut stream = open(&f.name).await.unwrap();
+        stream.write_all(&[b'a'; MAX_LINE + 1]).await.unwrap();
+        expect_closed_silently(&mut stream).await;
+    }
+
+    #[tokio::test]
+    async fn a_line_at_the_cap_is_read_and_refused_when_it_is_not_the_token() {
+        let f = start();
+        for len in [MAX_LINE, MAX_LINE + 1] {
+            let mut stream = open(&f.name).await.unwrap();
+            let mut line = vec![b'a'; len];
+            line.push(b'\n');
+            stream.write_all(&line).await.unwrap();
+            expect_closed_silently(&mut stream).await;
+        }
+        // The server is still there for a right client.
+        assert_eq!(project_name(&f).await, "Endpoint");
+    }
+
+    #[tokio::test]
+    async fn bytes_without_a_newline_then_a_close_are_refused() {
+        let f = start();
+        let mut stream = open(&f.name).await.unwrap();
+        stream
+            .write_all(&f.token.to_hex().into_bytes())
+            .await
+            .unwrap();
+        stream.shutdown().await.unwrap();
+        expect_closed_silently(&mut stream).await;
     }
 
     #[tokio::test]
