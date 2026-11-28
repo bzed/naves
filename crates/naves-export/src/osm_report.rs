@@ -264,11 +264,11 @@ impl OsmSummary {
 pub fn source_notices(
     project_dir: &std::path::Path,
     project: &Project,
-    manifest: &Manifest,
+    imports: &[ImportRecord],
 ) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut imported: BTreeMap<&PathBuf, &str> = BTreeMap::new();
-    for source in manifest.import.iter().flat_map(|i| i.sources.iter()) {
+    for source in imports.iter().flat_map(|i| i.sources.iter()) {
         // the newest import of a path is the one that counts
         imported.insert(&source.path, source.sha256.as_str());
     }
@@ -310,8 +310,8 @@ pub fn source_notices(
             at: (0.0, 0.0),
             message: format!(
                 "The extracts in [sources] osm are not the ones the project's copy was imported from (new: [{}]; \
-                 no longer listed: [{}]); the map still uses the copy. Run `naves osm import` to import the new \
-                 ones or `naves osm import --refresh` to rebuild the copy",
+                 no longer listed: [{}]); the map still uses the copy. Run `naves osm import --refresh` to rebuild \
+                 the copy from the list as it is now",
                 names(&listed, &was),
                 names(&was, &listed)
             ),

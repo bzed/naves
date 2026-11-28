@@ -46,9 +46,10 @@ use crate::config::{prefix, world_config_with};
 use crate::generate::{Generated, Stages, generate_with};
 use crate::layers::{LayerSet, build_layers};
 use crate::mission::{MissionError, write_mission};
-use crate::osm_report::OsmSummary;
+use crate::osm_report::{OsmSummary, source_notices};
 use crate::tools::{ToolError, Tools};
 use naves_core::edits::EditIssue;
+use naves_core::validate::sort_violations;
 
 /// How long one `dayzmake` call may take.
 const DAYZMAKE_TIMEOUT: Duration = Duration::from_mins(30);
@@ -1148,6 +1149,19 @@ pub fn build(
     build_with(project_dir, tools, Stages::DEFAULT, progress)
 }
 
+/// Adds the notices about changed OSM extracts to the violations. Only a build does this: it hashes every listed
+/// extract (seconds per gigabyte), which the GUI and the MCP tools do not.
+fn add_source_notices(project_dir: &Path, project: &Project, generated: &mut Generated) {
+    let Some(osm) = generated.osm.as_ref() else {
+        return;
+    };
+    let notices = source_notices(project_dir, project, &osm.imports);
+    if !notices.is_empty() {
+        generated.violations.extend(notices);
+        sort_violations(&mut generated.violations);
+    }
+}
+
 /// [`build`] with the stages of the generation switched on or off: the CLI, the GUI and MCP build with
 /// [`Stages::DEFAULT`]; the tests of a stage that is off in this release build with it on.
 ///
@@ -1164,7 +1178,8 @@ pub fn build_with(
     let project_dir = &std::path::absolute(project_dir).map_err(io_err(project_dir))?;
     let project = Project::load(project_dir)?;
     // All sources are read before anything is cleaned or any tool runs, so a bad file costs nothing.
-    let generated = generate_with(project_dir, &project, tools, stages, progress)?;
+    let mut generated = generate_with(project_dir, &project, tools, stages, progress)?;
+    add_source_notices(project_dir, &project, &mut generated);
     let heightmap = &generated.heightmap;
 
     let imagery = load_imagery(&project, project_dir, progress)?;

@@ -363,3 +363,15 @@ fn generate_gives_the_summary_to_callers() {
     let generated = generate(&proj, &p, &env.tools(), &|_| {}).unwrap();
     assert_eq!(generated.osm.unwrap().kinds["railway"].count, 2);
 }
+
+#[test]
+fn only_the_build_hashes_the_extracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (proj, env, p) = setup(dir.path());
+    import(&proj, &p, false).unwrap();
+    std::fs::write(proj.join("osm/a.osm.pbf"), b"not the extract any more").unwrap();
+    let generated = generate(&proj, &p, &env.tools(), &|_| {}).unwrap();
+    assert!(generated.violations.iter().all(|v| !v.rule.is_build_only()));
+    build(&proj, &env.tools(), &|_| {}).unwrap();
+    assert!(rules_of(&report(&proj)).contains(&"osm_source_changed".to_string()));
+}

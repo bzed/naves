@@ -117,12 +117,18 @@ project's own copy of the OpenStreetMap data of the map's area, which `naves osm
 naves osm import berchtesgaden
 ```
 
-Run it once before the first build, and again after you move the map or make it larger, or add an extract: it
-reads only what the copy lacks. Without a copy the build stops and says so; so does a map whose area is no longer
+Run it once before the first build, and again after you move the map or make it larger: it reads only what the copy
+lacks. To bring a new or changed extract in, run `naves osm import --refresh`, which reads the whole area again. Without a copy the build stops and says so; so does a map whose area is no longer
 inside the copy. A project made before the copy existed needs this one import. A map with no extract in
 `sources.osm` needs nothing. The copy is small and is read once per build; a regional extract is read only
 by the import. If an extract in `sources.osm` changes later, the build keeps using the copy and reports
-`osm_source_changed` (information); `naves osm import --refresh` brings the change in.
+`osm_source_changed` (information); `naves osm import --refresh` brings the change in. To find such changes the build
+computes the SHA-256 of every listed extract (seconds per gigabyte); the GUI and the MCP tools do not.
+
+`build/report.json` has an `osm` key: `kinds` (for every kind of feature on the map its `count`, and `length_km` for
+lines or `area_km2` for areas; area relations are counted without an area) and `imports` (the replication timestamp or
+modification time of the extracts of each import). The mod's `ATTRIBUTION.txt` names the date of the data, or the oldest
+and the newest date when the extracts differ.
 
 **Lots get one surface.** Every lot (car park, camp site and the like, see [Roads](#roads)) that is not excluded is
 painted as one area: after the decided ground, before the paths and the road beds.

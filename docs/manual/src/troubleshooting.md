@@ -94,26 +94,27 @@ as it is. Add a file that covers both, or accept the step in colour.
 
 ## OpenStreetMap data
 
-**`the project has no copy of the OpenStreetMap data yet; run `naves osm import` once ...`**
+**``the project has no copy of the OpenStreetMap data yet; run `naves osm import` once ...``**
 `[sources] osm` lists extracts but the project has no `osm/copy.osm.pbf` yet. Builds, the GUI and the MCP server read
 only the project's own copy, never the extracts. Run `naves osm import <project>` once; it needs the extracts the
 list names. This is also what an older project needs after updating Náves.
 
-**`the map's area left the imported OpenStreetMap area (not covered: latitude ... to ..., longitude ... to ...); run `naves osm import` to add it`**
+**``the map's area left the imported OpenStreetMap area (not covered: latitude ... to ..., longitude ... to ...); run `naves osm import` to add it``**
 The map was moved or made larger after the import, so part of it is outside the area the copy covers (the map and
 1 km on every side at import time). The message gives the box that is missing. Run `naves osm import <project>`
 again: it reads the missing part from the extracts in `sources.osm` and keeps what the copy has. If the extracts do
-not cover the new area, add one that does.
+not cover the new area, add one that does to `sources.osm` and run `naves osm import --refresh`.
 
 **`osm_source_changed` (information)**
 An extract listed in `sources.osm` is not the file the copy was imported from (its SHA-256 differs). The map still
 uses the copy, so nothing is wrong; run `naves osm import --refresh` if the change should come in. Only the build
-reports it.
+reports it, not the GUI or the MCP tools.
 
 **`osm_sources_changed` (information)**
 The list in `sources.osm` is not the list of extracts the copy was imported from: one was added or one was removed.
-The map still uses the copy. Run `naves osm import` to import a new extract, or `--refresh` to rebuild the copy from
-the list as it is now. Only the build reports it.
+The map still uses the copy. Run `naves osm import --refresh` to bring a new extract in (a plain import reads only
+what a moved or larger map needs, not a new file), or to rebuild the copy from the list as it is now. Only the build
+reports it, not the GUI or the MCP tools.
 
 ## Roads
 

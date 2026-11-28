@@ -59,7 +59,7 @@ use serde::Serialize;
 
 use crate::build::BuildError;
 use crate::catalog_read::road_catalog;
-use crate::osm_report::{OsmSummary, source_notices, summarize};
+use crate::osm_report::{OsmSummary, summarize};
 use crate::tools::Tools;
 
 /// Share of the map that the land cover may leave undecided before the build says so.
@@ -206,7 +206,8 @@ impl Source {
 ///
 /// # Errors
 ///
-/// [`BuildError`] when the projection cannot be made, the extract cannot be read, or the edits file is damaged.
+/// [`BuildError`] when the projection cannot be made, the project's OSM copy is missing, does not cover the map or cannot
+/// be read ([`BuildError::OsmCopy`], whose message names `naves osm import`), or the edits file is damaged.
 pub fn read_source(project_dir: &Path, project: &Project) -> Result<Source, BuildError> {
     let data = project_data(project_dir, project)?;
     read_source_with(project_dir, project, data.as_deref())
@@ -1411,11 +1412,6 @@ pub fn generate_with(
     }
     let osm = match copy.as_ref() {
         Some((data, manifest)) => {
-            let notices = source_notices(project_dir, project, manifest);
-            if !notices.is_empty() {
-                violations.extend(notices);
-                sort_violations(&mut violations);
-            }
             Some(summarize(data, manifest, &frame).map_err(HeightmapError::from)?)
         }
         None => None,

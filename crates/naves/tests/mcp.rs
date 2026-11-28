@@ -222,7 +222,9 @@ async fn every_rule_is_documented_where_rules_are_listed() {
             ("mcp.md", &mcp),
             ("troubleshooting.md", &troubleshooting),
         ] {
-            if !text.contains(id) {
+            // the build alone reports these; the MCP tools never list them
+            let skip = rule.is_build_only() && place != "troubleshooting.md";
+            if !skip && !text.contains(id) {
                 missing.push(format!("{id} is not in {place}"));
             }
         }

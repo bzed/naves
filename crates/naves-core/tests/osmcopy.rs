@@ -419,3 +419,69 @@ fn project_data_is_none_without_extracts_and_needs_a_copy_with_them() {
     assert!(matches!(error, CopyError::Missing), "{error}");
     assert!(error.to_string().contains("naves osm import"), "{error}");
 }
+
+/// A project with a copy that holds one way and covers the import window of the project as it is.
+fn project_with_a_copy(dir: &TempDir) -> (Project, GeoWindow) {
+    use naves_core::osmcopy::{
+        Added, COPY_MANIFEST, COPY_PBF, ImportRecord, MANIFEST_FORMAT, Manifest, render_manifest,
+        sha256_hex_of,
+    };
+    let mut project = Project::new("Copy", 47.0, 12.0, 2000.0);
+    project.sources.osm = vec![PathBuf::from("a.osm.pbf")];
+    let window = import_window_of(&project).unwrap();
+    let mut data = OsmData::default();
+    node(&mut data, 1, 47.0, 12.0);
+    node(&mut data, 2, 47.001, 12.0);
+    way(&mut data, 1, &[1, 2], &[("highway", "track")]);
+    let mut pbf = Vec::new();
+    write_pbf(&data, &PbfHeader::default(), &mut pbf).unwrap();
+    std::fs::create_dir_all(dir.path().join("osm")).unwrap();
+    std::fs::write(dir.path().join(COPY_PBF), &pbf).unwrap();
+    let manifest = Manifest {
+        format: MANIFEST_FORMAT,
+        pbf_sha256: sha256_hex_of(&pbf),
+        import: vec![ImportRecord {
+            window,
+            sources: Vec::new(),
+            added: Added::default(),
+            refresh: false,
+        }],
+    };
+    std::fs::write(
+        dir.path().join(COPY_MANIFEST),
+        render_manifest(&manifest).unwrap(),
+    )
+    .unwrap();
+    (project, window)
+}
+
+#[test]
+fn a_map_moved_inside_the_margin_still_loads_the_copy() {
+    use naves_core::osmcopy::project_copy;
+    let dir = TempDir::new().unwrap();
+    let (mut project, _) = project_with_a_copy(&dir);
+    // about 500 m north: the import margin is 1 km
+    project.area.center_lat += 500.0 / 111_000.0;
+    let (data, manifest) = project_copy(dir.path(), &project).unwrap().unwrap();
+    assert!(data.ways.contains_key(&1));
+    assert_eq!(manifest.import.len(), 1);
+}
+
+#[test]
+fn a_map_moved_out_names_the_part_that_is_missing() {
+    use naves_core::osmcopy::project_copy;
+    let dir = TempDir::new().unwrap();
+    let (mut project, window) = project_with_a_copy(&dir);
+    // 3 km north: the map's northern part is beyond the window
+    project.area.center_lat += 3000.0 / 111_000.0;
+    let area = MapGeo::new(&project).unwrap().window(0.0).unwrap();
+    let error = project_copy(dir.path(), &project).unwrap_err();
+    let CopyError::NotCovering { missing } = error else {
+        panic!("expected NotCovering, got {error}");
+    };
+    let eps = 1e-9;
+    assert!((missing.south - window.north).abs() < eps, "{missing:?}");
+    assert!((missing.north - area.north).abs() < eps, "{missing:?}");
+    assert!(missing.west >= area.west - eps && missing.east <= area.east + eps);
+    assert!(missing.west <= missing.east);
+}

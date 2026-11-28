@@ -192,6 +192,13 @@ impl Rule {
         Rule::OsmSourcesChanged,
     ];
 
+    /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
+    /// GUI findings and the MCP `validation_list` never list it.
+    #[must_use]
+    pub fn is_build_only(self) -> bool {
+        matches!(self, Rule::OsmSourceChanged | Rule::OsmSourcesChanged)
+    }
+
     /// The stable id of the rule.
     #[must_use]
     pub fn id(self) -> &'static str {
