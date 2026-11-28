@@ -19,6 +19,10 @@ use super::host::Host;
 /// How long a new connection has to send the token line.
 const TOKEN_DEADLINE: Duration = Duration::from_secs(5);
 
+/// How long a client waits for a busy pipe (Windows) before it gives up.
+#[cfg(windows)]
+const OPEN_DEADLINE: Duration = Duration::from_secs(10);
+
 /// Anything a connection can be read from and written to.
 pub trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Duplex for T {}
@@ -42,8 +46,8 @@ struct Inner {
 
 #[cfg(windows)]
 struct Inner {
-    /// The pipe instance that waits for the next client.
-    next: tokio::net::windows::named_pipe::NamedPipeServer,
+    /// The pipe instance that waits for the next client; none after one failed (a fresh one is made then).
+    next: Option<tokio::net::windows::named_pipe::NamedPipeServer>,
 }
 
 #[cfg(unix)]
@@ -74,7 +78,10 @@ impl Endpoint {
             },
         })
     }
+}
 
+#[cfg(unix)]
+impl Accept for Endpoint {
     async fn accept(&mut self) -> io::Result<Stream> {
         let (stream, _) = self.inner.listener.accept().await?;
         Ok(Box::new(stream))
@@ -104,23 +111,48 @@ impl Endpoint {
         Ok(Self {
             token,
             name,
-            inner: Inner { next },
+            inner: Inner { next: Some(next) },
         })
     }
+}
 
+#[cfg(windows)]
+impl Accept for Endpoint {
     async fn accept(&mut self) -> io::Result<Stream> {
         use tokio::net::windows::named_pipe::ServerOptions;
 
-        self.inner.next.connect().await?;
+        let server = if let Some(server) = self.inner.next.take() {
+            server
+        } else {
+            ServerOptions::new()
+                .reject_remote_clients(true)
+                .create(&self.name)?
+        };
+        // An error drops the broken instance; the next call makes a fresh one.
+        server.connect().await?;
         // A new instance must wait before the connected one is handed out, or a second client finds no pipe.
         let fresh = ServerOptions::new()
             .reject_remote_clients(true)
             .create(&self.name)?;
-        Ok(Box::new(std::mem::replace(&mut self.inner.next, fresh)))
+        self.inner.next = Some(fresh);
+        Ok(Box::new(server))
     }
 }
 
 impl Endpoint {
+    /// The private directory of the socket (Unix); the pipe of Windows has none.
+    #[must_use]
+    pub fn dir(&self) -> Option<&std::path::Path> {
+        #[cfg(unix)]
+        {
+            Some(self.inner._dir.path())
+        }
+        #[cfg(windows)]
+        {
+            None
+        }
+    }
+
     /// The name a client connects to: the socket path or the pipe name. A secret of the editor: it is not
     /// logged and not shown.
     #[must_use]
@@ -170,33 +202,42 @@ async fn handle(mut stream: Stream, token: Token, host: Host) {
     }
 }
 
-/// Serves MCP on the endpoint until the runtime stops or the listener fails for good. Every connection
-/// gets its own task and its own host from `make_host`.
-pub async fn serve(mut endpoint: Endpoint, make_host: impl Fn() -> Host + Send + Sync + 'static) {
+/// Something that hands out connections: the endpoint, or a fake in tests.
+trait Accept: Send {
+    fn accept(&mut self) -> impl std::future::Future<Output = io::Result<Stream>> + Send;
+}
+
+/// The first and the longest pause after a failed accept.
+const BACKOFF_FIRST: Duration = Duration::from_millis(100);
+const BACKOFF_MAX: Duration = Duration::from_secs(2);
+
+/// Serves MCP on the endpoint until the runtime stops. Every connection gets its own task and its own host from
+/// `make_host`. An accept that fails (too many open files, a client that left in the middle) is tried again
+/// after a pause that doubles up to two seconds: the listener never ends by itself.
+pub async fn serve(endpoint: Endpoint, make_host: impl Fn() -> Host + Send + Sync + 'static) {
+    let token = endpoint.token.clone();
+    serve_on(endpoint, token, make_host).await;
+}
+
+async fn serve_on(
+    mut listener: impl Accept,
+    token: Token,
+    make_host: impl Fn() -> Host + Send + Sync + 'static,
+) {
+    let mut pause = BACKOFF_FIRST;
     loop {
-        match endpoint.accept().await {
+        match listener.accept().await {
             Ok(stream) => {
-                tokio::spawn(handle(stream, endpoint.token.clone(), make_host()));
+                pause = BACKOFF_FIRST;
+                tokio::spawn(handle(stream, token.clone(), make_host()));
             }
-            Err(e) if is_transient(&e) => tracing::warn!("accepting an MCP connection failed: {e}"),
             Err(e) => {
-                tracing::warn!("the MCP endpoint stopped: {e}");
-                return;
+                tracing::warn!("accepting an MCP connection failed, trying again: {e}");
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(BACKOFF_MAX);
             }
         }
     }
-}
-
-/// Errors of one connection attempt that do not end the listener.
-fn is_transient(e: &io::Error) -> bool {
-    matches!(
-        e.kind(),
-        io::ErrorKind::ConnectionAborted
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::Interrupted
-            | io::ErrorKind::WouldBlock
-            | io::ErrorKind::TimedOut
-    )
 }
 
 /// Connects to an endpoint and sends the token line.
@@ -224,15 +265,25 @@ async fn open(name: &str) -> io::Result<Stream> {
 
     /// `ERROR_PIPE_BUSY`: every instance is in use for a moment.
     const PIPE_BUSY: i32 = 231;
-    loop {
-        match ClientOptions::new().open(name) {
-            Ok(client) => return Ok(Box::new(client)),
-            Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+    let wait = async {
+        loop {
+            match ClientOptions::new().open(name) {
+                Ok(client) => return Ok(Box::new(client) as Stream),
+                Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
         }
-    }
+    };
+    tokio::time::timeout(OPEN_DEADLINE, wait)
+        .await
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the pipe stayed busy",
+            ))
+        })
 }
 
 #[cfg(test)]
@@ -297,6 +348,50 @@ mod tests {
             .join("\n");
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         value["name"].as_str().unwrap().to_owned()
+    }
+
+    /// Fails `fail` times (a kind no `ErrorKind` of its own, like EMFILE), then waits for ever.
+    struct Flaky {
+        attempts: Arc<std::sync::atomic::AtomicUsize>,
+        fail: usize,
+    }
+
+    impl Accept for Flaky {
+        async fn accept(&mut self) -> io::Result<Stream> {
+            let n = self
+                .attempts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n < self.fail {
+                return Err(io::Error::other("too many open files"));
+            }
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_accept_error_is_retried_and_the_listener_lives() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let flaky = Flaky {
+            attempts: Arc::clone(&attempts),
+            fail: 6,
+        };
+        let task = tokio::spawn(serve_on(flaky, Token::generate().unwrap(), || {
+            Host::Standalone(Box::new(StandaloneHost::new(
+                Path::new("."),
+                Arc::new(|| Err("none".to_owned())),
+            )))
+        }));
+        // the pauses are 0.1, 0.2, 0.4, 0.8, 1.6 and 2 s: 5.1 s for six errors
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            7,
+            "six errors, then a wait"
+        );
+        assert!(!task.is_finished(), "the listener ended");
+        task.abort();
     }
 
     #[tokio::test]
