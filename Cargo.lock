@@ -2505,8 +2505,10 @@ dependencies = [
 name = "naves-formats"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "lzokay-native",
  "naves-formats",
+ "osmpbf",
  "thiserror 2.0.21",
 ]
 

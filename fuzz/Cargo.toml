@@ -17,6 +17,7 @@ serde_json = "1"
 naves-formats = { path = "../crates/naves-formats" }
 naves-core = { path = "../crates/naves-core" }
 naves-export = { path = "../crates/naves-export" }
+osmpbf = "0.3.8"
 
 [workspace]
 
@@ -156,6 +157,13 @@ bench = false
 [[bin]]
 name = "road_line"
 path = "fuzz_targets/road_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "osm_copy_roundtrip"
+path = "fuzz_targets/osm_copy_roundtrip.rs"
 test = false
 doc = false
 bench = false

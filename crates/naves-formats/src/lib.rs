@@ -5,5 +5,7 @@
 
 mod binio;
 pub mod odol;
+pub mod osm;
+pub mod osm_pbf;
 pub mod paa;
 pub mod wrp8;

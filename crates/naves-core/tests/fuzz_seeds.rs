@@ -19,6 +19,7 @@ use naves_core::project::Project;
 
 include!("../../../fuzz/case/reroute_search.rs");
 include!("../../../fuzz/case/road_line.rs");
+include!("../../../fuzz/case/osm_copy_roundtrip.rs");
 
 fn seeds(target: &str) -> Vec<(String, Vec<u8>)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -289,5 +290,19 @@ fn road_line_seeds() {
             Some(name == "valid"),
             "seed {name}"
         );
+    }
+}
+
+#[test]
+fn osm_copy_roundtrip_seeds() {
+    // valid and nodes_only are written and read back; id_overflow is refused by the writer; the
+    // truncated and empty ones are not cases
+    for (name, data) in seeds("osm_copy_roundtrip") {
+        let expected = match name.as_str() {
+            "valid" | "nodes_only" => Some(true),
+            "id_overflow" => Some(false),
+            _ => None,
+        };
+        assert_eq!(osm_copy_roundtrip_case::run(&data), expected, "seed {name}");
     }
 }
