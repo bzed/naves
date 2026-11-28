@@ -29,6 +29,7 @@ mod prefs_window;
 mod rail;
 mod roads;
 mod selection;
+mod shapes;
 mod shortcuts;
 mod stack;
 mod terrain;

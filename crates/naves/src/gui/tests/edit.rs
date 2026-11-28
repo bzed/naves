@@ -1556,6 +1556,7 @@ fn the_way_properties_have_names() {
         "Bridge",
         "Keep as drawn",
         "Let road planning route it",
+        "Shape the ground to fit",
     ] {
         assert_eq!(
             h.query_all_by_label(name).count(),

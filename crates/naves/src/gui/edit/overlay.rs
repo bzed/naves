@@ -54,6 +54,24 @@ pub enum OverlayShape {
         /// Drawn in the quiet ink instead of the ink.
         quiet: bool,
     },
+    /// The outline of an earthwork shape: a ring, or one edge of a line shape.
+    Ring {
+        /// Its points; a closed ring does not repeat the first.
+        points: Vec<WorldPoint>,
+        /// Whether the last point joins the first.
+        closed: bool,
+        /// Dashed: the shape applies after the roads (a cue that does not depend on colour).
+        dashed: bool,
+        /// The selected shape, in the accent and heavier.
+        selected: bool,
+    },
+    /// The soft edge of an earthwork shape, dotted.
+    Band {
+        /// Its points.
+        points: Vec<WorldPoint>,
+        /// Whether the last point joins the first.
+        closed: bool,
+    },
     /// A node handle.
     Handle(WorldPoint),
     /// A tick across the end of an edited way.
@@ -87,6 +105,7 @@ pub fn overlay(
 ) -> Vec<OverlayShape> {
     let selected = selection.map(|target| match *target {
         Target::Way(way) | Target::Node { way, .. } => way,
+        Target::Shape(_) => 0, // a shape is selected: no way is
     });
     let (mut source, mut edited, mut chosen) = (Vec::new(), Vec::new(), Vec::new());
     let (mut ticks, mut handles) = (Vec::new(), Vec::new());
@@ -135,7 +154,7 @@ pub fn overlay(
 }
 
 /// The ticks at both ends of a line, along the direction of the line there.
-fn end_ticks(points: &[WorldPoint]) -> Vec<OverlayShape> {
+pub(super) fn end_ticks(points: &[WorldPoint]) -> Vec<OverlayShape> {
     let heading = |a: WorldPoint, b: WorldPoint| (b.y - a.y).atan2(b.x - a.x);
     match (
         points.first(),

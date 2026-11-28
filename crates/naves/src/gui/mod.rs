@@ -547,12 +547,17 @@ impl NavesApp {
             Ok(()) => {
                 self.edit_problems.clear();
                 // a road that is gone (taken back, joined away, deleted) is no longer selected
-                let gone = self.selection.as_ref().and_then(|s| match s.target? {
-                    edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. } => Some(way),
-                });
-                if let Some(way) = gone
-                    && self.edit.session().is_some_and(|s| s.way(way).is_none())
-                {
+                let gone = match self.selection.as_ref().and_then(|s| s.target) {
+                    Some(edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. }) => {
+                        self.edit.session().is_some_and(|s| s.way(way).is_none())
+                    }
+                    Some(edit::hit::Target::Shape(id)) => self
+                        .edit
+                        .session()
+                        .is_some_and(|s| !s.source.terrain.shapes.iter().any(|x| x.id == id)),
+                    None => false,
+                };
+                if gone {
                     self.selection = None;
                 }
             }
@@ -1421,6 +1426,9 @@ impl NavesApp {
         if matches!(event, ViewEvent::Click { .. } | ViewEvent::Press { .. }) {
             self.notice = None;
         }
+        if self.tool == shortcuts::ToolId::MOVE && edit::shapes::move_event(self, event) {
+            return;
+        }
         if self.active_shape().is_some() {
             let tool = edit::earthwork::EARTHWORK_TOOLS
                 .iter()
@@ -1457,6 +1465,14 @@ impl NavesApp {
         {
             return t.status;
         }
+        if self.tool == shortcuts::ToolId::MOVE
+            && self.selected_shape().is_some()
+            && !self.levels.iter().any(|d| {
+                d.level == self.panel.active && d.tools.iter().any(|t| t.tool == self.tool)
+            })
+        {
+            return "Move: drag a corner of the shape.";
+        }
         let Some(def) = self.levels.iter().find(|d| d.level == self.panel.active) else {
             return "";
         };
@@ -1474,6 +1490,7 @@ impl NavesApp {
     /// The shapes of the editing overlay: on the Roads level, once the session is there.
     fn overlay_shapes(&self) -> Vec<edit::overlay::OverlayShape> {
         let mut shapes = self.session_shapes();
+        shapes.extend(self.shape_outlines());
         shapes.extend(self.brush_drag_shapes());
         shapes.extend(self.brush_ring());
         shapes
@@ -1525,6 +1542,7 @@ impl NavesApp {
             edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. } => {
                 Some(edit::overlay::Hovered { way, ends_only })
             }
+            edit::hit::Target::Shape(_) => None,
         }
     }
 
@@ -1549,14 +1567,27 @@ impl NavesApp {
                 edit::hit::pick_source(session, at, self.hit_tolerance_m())
             })
             .flatten();
-        self.selection = match (source, piece) {
-            (Some(mut source), Some(piece)) => {
-                source.rows.push(("Built here".to_string(), String::new()));
-                source.rows.extend(piece.rows);
-                Some(source)
-            }
-            (Some(source), None) => Some(source),
-            (None, piece) => piece,
+        // on the Terrain level a shape comes before the point of the ground; on the others a shape is picked by
+        // its outline, and only when nothing of the level is there
+        let on_terrain = self.panel.active == levels::Level::Terrain && !modifiers.alt;
+        let shape_first = on_terrain.then(|| self.shape_at(at, true)).flatten();
+        self.selection = if shape_first.is_some() {
+            shape_first
+        } else {
+            let picked = match (source, piece) {
+                (Some(mut source), Some(piece)) => {
+                    source.rows.push(("Built here".to_string(), String::new()));
+                    source.rows.extend(piece.rows);
+                    Some(source)
+                }
+                (Some(source), None) => Some(source),
+                (None, piece) => piece,
+            };
+            picked.or_else(|| {
+                (!modifiers.alt && !on_terrain)
+                    .then(|| self.shape_at(at, false))
+                    .flatten()
+            })
         };
         if modifiers.alt
             && let Some(selection) = &self.selection
@@ -1641,9 +1672,26 @@ impl NavesApp {
 
     /// What the selection is, under the stack.
     fn properties_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(id) = self.selected_shape() {
+            let shape = self
+                .edit
+                .session()
+                .and_then(|s| s.source.terrain.shapes.iter().find(|x| x.id == id));
+            if let Some(shape) = shape {
+                let attached = shape
+                    .attached
+                    .map(|naves_core::edits::Attached::Way(w)| w.to_string());
+                if let Some(change) = edit::properties::shape_properties(ui, shape, attached) {
+                    // a failure is a problem and in the log already
+                    self.change_shape(id, &change).ok();
+                }
+                return;
+            }
+        }
         let way = self.selection.as_ref().and_then(|s| match s.target? {
             edit::hit::Target::Way(way) => Some((way, None)),
             edit::hit::Target::Node { node, way } => Some((way, Some(node))),
+            edit::hit::Target::Shape(_) => None,
         });
         if let Some((raw, node)) = way
             && let Some(session) = self.edit.session()

@@ -125,6 +125,10 @@ impl NavesApp {
                 tools.push((t.tool, t.word));
             }
         }
+        // a selected shape can have a point moved, on every level
+        if self.selected_shape().is_some() && !tools.iter().any(|(id, _)| *id == ToolId::MOVE) {
+            tools.push((ToolId::MOVE, "Move"));
+        }
         // the tools of the picked item's level, when it is another one
         if let Some(other) = self
             .item_level

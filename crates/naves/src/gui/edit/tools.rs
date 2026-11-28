@@ -11,6 +11,7 @@ use naves_core::edits::{By, EditsError, ElementId, USER_ID_BASE};
 use naves_core::osm::OsmWay;
 
 use super::hit::{Target, hit, nodes_at};
+use super::shapes::ShapeDrag;
 use crate::gui::NavesApp;
 use crate::gui::levels::roads::ROAD_CLASSES;
 use crate::gui::shortcuts::ToolId;
@@ -52,6 +53,7 @@ struct First {
 pub struct Pending {
     drag: Option<Drag>,
     first: Option<First>,
+    shape_drag: Option<ShapeDrag>,
 }
 
 impl Pending {
@@ -74,6 +76,28 @@ impl Pending {
     fn clear(&mut self) {
         self.drag = None;
         self.first = None;
+        self.shape_drag = None;
+    }
+
+    /// The point of a shape being moved.
+    #[must_use]
+    pub fn shape_drag(&self) -> Option<ShapeDrag> {
+        self.shape_drag
+    }
+
+    /// Starts or ends holding a point of a shape.
+    pub fn set_shape_drag(&mut self, drag: Option<ShapeDrag>) {
+        self.shape_drag = drag;
+    }
+
+    /// Follows the pointer; `true` when a point is held.
+    pub fn shape_drag_to(&mut self, at: WorldPoint) -> bool {
+        self.shape_drag.as_mut().map(|d| d.at = at).is_some()
+    }
+
+    /// Lets go of the held point.
+    pub fn take_shape_drag(&mut self) -> Option<ShapeDrag> {
+        self.shape_drag.take()
     }
 }
 
@@ -90,6 +114,7 @@ pub fn sync(app: &mut NavesApp) {
     }
     if app.tool != ToolId::MOVE {
         app.pending.drag = None;
+        app.pending.shape_drag = None;
     }
     if app.pending.first.is_some_and(|f| f.tool != app.tool) {
         app.pending.first = None;
@@ -102,6 +127,7 @@ pub fn cancel(app: &mut NavesApp) -> bool {
         || app.brush_drag.take().is_some()
         || !app.drawing.points.is_empty()
         || app.pending.drag.is_some()
+        || app.pending.shape_drag.is_some()
         || app.pending.first.is_some();
     app.drawing.points.clear();
     app.pending.clear();
@@ -134,6 +160,7 @@ fn hovered_first(app: &NavesApp, hits: &mut [(i64, i64)]) {
     let hovered = app.hover.zip(app.edit.session()).and_then(|(at, session)| {
         match hit(session, at, app.hit_tolerance_m())? {
             Target::Way(way) | Target::Node { way, .. } => Some(way),
+            Target::Shape(_) => None,
         }
     });
     hits.sort_by_key(|&(_, way)| Some(way) != hovered);
@@ -542,6 +569,9 @@ impl NavesApp {
                 if self.delete_way(&original).is_ok() {
                     self.selection = None;
                 }
+            }
+            Target::Shape(id) => {
+                self.delete_shape(id).ok(); // an error is a problem already
             }
             Target::Node { node, way } => {
                 if node < USER_ID_BASE {

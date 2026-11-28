@@ -10,6 +10,7 @@ pub mod fixture;
 pub mod hit;
 pub mod overlay;
 pub mod properties;
+pub mod shapes;
 pub mod stage;
 pub mod tools;
 

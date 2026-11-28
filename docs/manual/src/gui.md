@@ -254,6 +254,27 @@ shared node twice).
 The status line names the tool and the key it needs. When you picked a road class while another level is active, the
 Roads tools join the rail until **Esc**, and a line you draw shows on that level too.
 
+### Selecting and changing a shape
+
+Every shape is drawn on the map on every level, with no fill: an area as a thin ring, a line shape as its two edges,
+and the soft edge outside as a dotted line. A shape of the *Finish* stage has dashed outlines, so ground and finish can
+be told apart without colour. The selected shape has a heavier outline in the accent colour and a square handle at
+each point.
+
+- On the **Terrain** level a click inside an area, or on the width of a line shape, selects the shape before it reads
+  the ground there.
+- On the other levels a click selects a shape only within a few pixels of its outline, and only when the level has
+  nothing of its own there: on the Roads level a road you click wins over a shape that crosses it.
+- **X** or **Delete** deletes the selected shape (one undo step).
+- **G** (Move) with a shape selected: press on one of its points, drag and let go. The point moves; the rest stays.
+  It is one edit, and a press away from every point moves nothing.
+
+The properties on the right show what the shape serves (*Earthwork only*, or *Shapes the ground for way u3* for a shape
+that belongs to a road and goes with it), the heights, the width of a line shape, the soft edge and when it applies
+(*Ground* or *Finish*), and **Delete shape**. A height is a number in real metres and is measured *Height above the
+ground here* (relative to the elevation data) or *Height above sea level*. Every change is one edit, so one undo step;
+dragging a number is one edit, made when you let go.
+
 ## The properties of a road
 
 Select a road or one of its nodes and the properties on the right show the road and let you change it. Each change
@@ -267,6 +288,7 @@ is one saved edit, taken back with **Ctrl+Z**.
 | Layer | -5 to 5, the `layer` tag; 0 removes it. Dragging the value is one edit, made when you let go. |
 | Keep as drawn | `naves:keep`. Unticked, it is written as `naves:keep=no`. |
 | Let road planning route it | `naves:plan=yes`; unticked, the tag is removed. |
+| Shape the ground to fit | Ticked by default. Unticked, the tag `naves:earthwork=no` is written and no cut, embankment or other earthwork is made for this road; ticking it removes the tag. |
 
 The second line, under the title, says where the road comes from: *OSM way 8421, unchanged*, *OSM way 8421, edited by you* or *Drawn by
 you*. For an edited OpenStreetMap road, **Reset to OSM** removes the edit and puts the nodes of the road you moved back, so the road is as OpenStreetMap has it (a node that another road you edited lists stays where it is);

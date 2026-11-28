@@ -329,6 +329,41 @@ fn paint_outline(
     }
 }
 
+/// Paints the outline of an earthwork shape: its ring or edge, or its dotted soft edge.
+fn paint_shape_outline(
+    painter: &egui::Painter,
+    shape: &OverlayShape,
+    accent: egui::Color32,
+    screen: impl Fn(WorldPoint) -> egui::Pos2,
+) {
+    let (points, closed, dash, stroke) = match shape {
+        OverlayShape::Ring {
+            points,
+            closed,
+            dashed,
+            selected,
+        } => {
+            let stroke = if *selected {
+                egui::Stroke::new(2.0, accent)
+            } else {
+                egui::Stroke::new(1.5, theme::tokens::INK_QUIET)
+            };
+            let dash = if *dashed { Dash::Dashed } else { Dash::Solid };
+            (points, *closed, dash, stroke)
+        }
+        OverlayShape::Band { points, closed } => (
+            points,
+            *closed,
+            Dash::Dotted,
+            egui::Stroke::new(1.0, theme::tokens::INK_QUIET),
+        ),
+        _ => return,
+    };
+    let mut points: Vec<egui::Pos2> = points.iter().map(|p| screen(*p)).collect();
+    points.extend(points.first().copied().filter(|_| closed));
+    paint_outline(painter, points, stroke, dash);
+}
+
 /// Paints the editing overlay: lines first, then ticks and handles. Source ways are thin and quiet, edited ones
 /// carry the accent, the selected one is heavier, the line being drawn is dashed ink.
 fn paint_overlay(ui: &egui::Ui, rect: egui::Rect, shapes: &[OverlayShape], view: &MapView) {
@@ -401,6 +436,9 @@ fn paint_overlay(ui: &egui::Ui, rect: egui::Rect, shapes: &[OverlayShape], view:
                     theme::tokens::INK
                 };
                 paint_outline(&painter, ring, egui::Stroke::new(1.5, colour), *dash);
+            }
+            OverlayShape::Ring { .. } | OverlayShape::Band { .. } => {
+                paint_shape_outline(&painter, shape, accent, screen);
             }
             OverlayShape::Handle(at) => {
                 let square = egui::Rect::from_center_size(screen(*at), egui::vec2(7.0, 7.0));

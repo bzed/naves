@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Earthwork shapes can be selected, changed, moved and deleted; a road's properties can switch its earthwork off.
 - Terrain brushes: raise, lower, smooth and flatten, each stroke saved in `edits/terrain.toml` as ground or finish. `,` `.` and Ctrl with them (or Alt and Ctrl with the wheel) change radius and strength; the status line has a Ground | Finish switch and shows the brush ring; the Map tab of the settings holds the brush defaults.
 - Earthwork on every level: pick a shape (pad, cut, fill, mound, pit, ramp, ditch, embankment, terrace step) in the item list and draw it with Area or Line; Shift+V picks the last shape again and Shift+R on the Terrain level the ramp. Every level now shows the item list with its own panel under it.
 - `naves:earthwork=no` on a way switches the earthwork of that road off; the earthwork keeps ground shaped by hand and reports a `road_conflict` where a road wants another height there.
