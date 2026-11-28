@@ -192,7 +192,7 @@ fn tag_kind(tags: &BTreeMap<String, String>, key: &str, value: &str, shape: Shap
         ("waterway", "waterfall" | "weir" | "dam" | "lock_gate") if (ways || nodes) => {
             Some(Kind::WaterPoint)
         }
-        ("ford", _) if (ways || nodes) => Some(Kind::WaterPoint),
+        ("ford", value) if (ways || nodes) && value != "no" => Some(Kind::WaterPoint),
         ("natural", "water" | "wetland") | ("landuse", "reservoir") if areas => {
             Some(Kind::WaterArea)
         }
@@ -219,12 +219,8 @@ fn tag_kind(tags: &BTreeMap<String, String>, key: &str, value: &str, shape: Shap
         (
             "landuse",
             "residential" | "commercial" | "retail" | "industrial" | "farmyard" | "military",
-        )
-        | ("military", _)
-            if areas =>
-        {
-            Some(Kind::Settlement)
-        }
+        ) if areas => Some(Kind::Settlement),
+        ("military", value) if areas && value != "no" => Some(Kind::Settlement),
         ("barrier", "fence" | "wall" | "retaining_wall" | "guard_rail") if ways => {
             Some(Kind::Barrier)
         }

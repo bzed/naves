@@ -227,12 +227,18 @@ fn bench_node_is_point_object() {
 
 #[test]
 fn highway_kinds_match_features_classify() {
+    // every highway value features::classify names, and values it rejects
     let values = [
         "motorway",
+        "motorway_link",
         "trunk",
+        "trunk_link",
         "primary",
+        "primary_link",
         "secondary",
+        "secondary_link",
         "tertiary",
+        "tertiary_link",
         "unclassified",
         "residential",
         "living_street",
@@ -250,13 +256,33 @@ fn highway_kinds_match_features_classify() {
         "platform",
         "abandoned",
         "razed",
+        "rest_area",
         "street_lamp",
         "bus_stop",
+        "not_a_highway_value",
+    ];
+    // tag variants that change classify's answer
+    let variants: [&[(&str, &str)]; 17] = [
+        &[],
+        &[("service", "driveway")],
+        &[("service", "parking_aisle")],
+        &[("service", "alley")],
+        &[("area", "yes")],
+        &[("trail_visibility", "bad")],
+        &[("trail_visibility", "horrible")],
+        &[("sac_scale", "hiking")],
+        &[("sac_scale", "mountain_hiking")],
+        &[("sac_scale", "demanding_mountain_hiking")],
+        &[("sac_scale", "alpine_hiking")],
+        &[("sac_scale", "demanding_alpine_hiking")],
+        &[("tracktype", "grade1")],
+        &[("tracktype", "grade5")],
+        &[("smoothness", "horrible")],
+        &[("surface", "asphalt")],
+        &[("bridge", "yes"), ("layer", "1")],
     ];
     for value in values {
-        let extras: [&[(&str, &str)]; 3] =
-            [&[], &[("tracktype", "grade2")], &[("sac_scale", "hiking")]];
-        for extra in extras {
+        for extra in variants {
             let mut pairs = vec![("highway", value)];
             pairs.extend_from_slice(extra);
             let t = tags(&pairs);
@@ -265,11 +291,17 @@ fn highway_kinds_match_features_classify() {
                 Some(FeatureKind::Path { .. }) => vec![Kind::Path],
                 None => vec![],
             };
-            assert_eq!(kinds(&t, Shape::Way), expected, "highway={value} {extra:?}");
+            assert_eq!(kinds(&t, Shape::Way), expected, "{pairs:?} as Way");
+            // a closed way that lot_tags_of takes (highway=rest_area) is also a lot
+            let mut area_expected = expected.clone();
+            if lot_tags_of(&t).is_some() {
+                area_expected.push(Kind::Lot);
+            }
+            area_expected.sort();
             assert_eq!(
                 kinds(&t, Shape::ClosedWay),
-                expected,
-                "closed highway={value}"
+                area_expected,
+                "{pairs:?} as ClosedWay"
             );
             // street lamps and bus stops are single objects
             let on_node = if matches!(value, "street_lamp" | "bus_stop") {
@@ -277,9 +309,23 @@ fn highway_kinds_match_features_classify() {
             } else {
                 vec![]
             };
-            assert_eq!(kinds(&t, Shape::Node), on_node, "node highway={value}");
+            assert_eq!(kinds(&t, Shape::Node), on_node, "{pairs:?} as Node");
         }
     }
+}
+
+#[test]
+fn military_no_is_nothing() {
+    assert_eq!(
+        kinds_of(&[("military", "no")], Shape::ClosedWay),
+        Vec::<Kind>::new()
+    );
+}
+
+#[test]
+fn ford_no_is_nothing() {
+    assert_eq!(kinds_of(&[("ford", "no")], Shape::Way), Vec::<Kind>::new());
+    assert_eq!(kinds_of(&[("ford", "no")], Shape::Node), Vec::<Kind>::new());
 }
 
 #[test]
