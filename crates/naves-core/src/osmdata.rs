@@ -26,11 +26,13 @@ fn file_error(path: &Path, source: OsmError) -> OsmError {
     }
 }
 
-fn tag_map<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> BTreeMap<String, String> {
+pub(crate) fn tag_map<'a>(
+    tags: impl Iterator<Item = (&'a str, &'a str)>,
+) -> BTreeMap<String, String> {
     tags.map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
-fn relation_members(relation: &osmpbf::Relation<'_>) -> Result<Vec<Member>, OsmError> {
+pub(crate) fn relation_members(relation: &osmpbf::Relation<'_>) -> Result<Vec<Member>, OsmError> {
     relation
         .members()
         .map(|m| {

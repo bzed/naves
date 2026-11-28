@@ -301,6 +301,11 @@ pub fn assemble(ways: &[RawWay], nodes: &BTreeMap<i64, (f64, f64)>) -> Rings {
     Rings { polygons, skipped }
 }
 
+/// Whether `tags` make an area that [`read_land`] looks at: a ground class or a lot.
+pub(crate) fn is_land_area<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> bool {
+    classify(tags.clone()).is_some() || lot_tags(tags).is_some()
+}
+
 /// A relation that describes an area.
 struct Relation {
     id: i64,

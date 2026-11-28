@@ -23,6 +23,7 @@ pub mod lot;
 pub mod netclean;
 pub mod objects;
 pub mod osm;
+pub mod osmcopy;
 pub mod osmdata;
 pub mod prefs;
 pub mod profile;

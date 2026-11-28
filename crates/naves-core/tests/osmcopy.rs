@@ -1,0 +1,311 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Selecting the elements of an import window from extracts.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test helper code; failing loudly is the point"
+)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use naves_core::landcover::GeoWindow;
+use naves_core::osmcopy::select;
+use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
+use naves_formats::osm_pbf::{PbfHeader, write_pbf};
+use tempfile::TempDir;
+
+const WINDOW: GeoWindow = GeoWindow {
+    south: 47.0,
+    west: 12.0,
+    north: 47.1,
+    east: 12.1,
+};
+
+fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect()
+}
+
+fn node(data: &mut OsmData, id: i64, lat: f64, lon: f64) {
+    data.nodes.insert(
+        id,
+        Node {
+            id,
+            lat,
+            lon,
+            tags: BTreeMap::new(),
+        },
+    );
+}
+
+fn way(data: &mut OsmData, id: i64, nodes: &[i64], pairs: &[(&str, &str)]) {
+    data.ways.insert(
+        id,
+        Way {
+            id,
+            nodes: nodes.to_vec(),
+            tags: tags(pairs),
+        },
+    );
+}
+
+fn relation(
+    data: &mut OsmData,
+    id: i64,
+    members: &[(MemberType, i64, &str)],
+    pairs: &[(&str, &str)],
+) {
+    data.relations.insert(
+        id,
+        Relation {
+            id,
+            members: members
+                .iter()
+                .map(|&(kind, id, role)| Member {
+                    kind,
+                    id,
+                    role: role.to_string(),
+                })
+                .collect(),
+            tags: tags(pairs),
+        },
+    );
+}
+
+fn write(dir: &TempDir, name: &str, data: &OsmData) -> PathBuf {
+    let path = dir.path().join(name);
+    let file = std::fs::File::create(&path).unwrap();
+    write_pbf(data, &PbfHeader::default(), file).unwrap();
+    path
+}
+
+fn select_one(data: &OsmData) -> naves_core::osmcopy::Selection {
+    let dir = TempDir::new().unwrap();
+    let path = write(&dir, "a.osm.pbf", data);
+    select(&[path], WINDOW, &OsmData::default()).unwrap()
+}
+
+/// A square of four corner nodes (ids `first..first + 4`) around (lat, lon), half a side `d`.
+fn square(data: &mut OsmData, first: i64, lat: f64, lon: f64, d: f64) -> Vec<i64> {
+    let corners = [
+        (lat - d, lon - d),
+        (lat - d, lon + d),
+        (lat + d, lon + d),
+        (lat + d, lon - d),
+    ];
+    let mut ids = Vec::new();
+    for (i, (la, lo)) in corners.into_iter().enumerate() {
+        let id = first + i64::try_from(i).unwrap();
+        node(data, id, la, lo);
+        ids.push(id);
+    }
+    ids.push(first);
+    ids
+}
+
+#[test]
+fn node_inside_is_kept() {
+    let mut d = OsmData::default();
+    node(&mut d, 1, 47.05, 12.05);
+    let s = select_one(&d);
+    assert!(s.data.nodes.contains_key(&1));
+    assert_eq!(s.stats.nodes, 1);
+}
+
+#[test]
+fn node_outside_unreferenced_is_dropped() {
+    let mut d = OsmData::default();
+    node(&mut d, 1, 48.0, 12.05);
+    let s = select_one(&d);
+    assert!(s.data.nodes.is_empty());
+}
+
+#[test]
+fn way_with_one_node_inside_keeps_all_its_nodes() {
+    let mut d = OsmData::default();
+    node(&mut d, 1, 47.05, 12.05);
+    node(&mut d, 2, 47.5, 12.5);
+    node(&mut d, 3, 46.0, 11.0);
+    way(&mut d, 10, &[3, 1, 2], &[("highway", "track")]);
+    let s = select_one(&d);
+    assert!(s.data.ways.contains_key(&10));
+    assert_eq!(s.data.nodes.len(), 3);
+    assert_eq!(s.data.ways[&10].tags["highway"], "track");
+}
+
+#[test]
+fn multipolygon_with_one_member_inside_is_complete() {
+    let mut d = OsmData::default();
+    let a = square(&mut d, 1, 47.05, 12.05, 0.01);
+    let b = square(&mut d, 10, 48.0, 13.0, 0.01);
+    way(&mut d, 100, &a, &[]);
+    way(&mut d, 101, &b, &[]);
+    relation(
+        &mut d,
+        200,
+        &[
+            (MemberType::Way, 100, "outer"),
+            (MemberType::Way, 101, "inner"),
+        ],
+        &[("type", "multipolygon"), ("landuse", "forest")],
+    );
+    let s = select_one(&d);
+    assert!(s.data.relations.contains_key(&200));
+    assert!(s.data.ways.contains_key(&101));
+    assert!(s.data.nodes.contains_key(&12));
+    assert_eq!(s.data.relations[&200].members.len(), 2);
+}
+
+#[test]
+fn area_enclosing_the_window_is_kept() {
+    let mut d = OsmData::default();
+    let a = square(&mut d, 1, 47.05, 12.05, 1.0);
+    way(&mut d, 100, &a, &[("landuse", "forest")]);
+    let b = square(&mut d, 10, 47.05, 12.05, 2.0);
+    way(&mut d, 101, &b, &[]);
+    relation(
+        &mut d,
+        200,
+        &[(MemberType::Way, 101, "outer")],
+        &[("type", "multipolygon"), ("natural", "water")],
+    );
+    // a far area is not kept
+    let far = square(&mut d, 20, 50.0, 15.0, 0.1);
+    way(&mut d, 102, &far, &[("landuse", "forest")]);
+    let s = select_one(&d);
+    assert!(s.data.ways.contains_key(&100));
+    assert!(s.data.relations.contains_key(&200));
+    assert!(s.data.ways.contains_key(&101));
+    assert!(s.data.nodes.contains_key(&13));
+    assert!(s.data.nodes.contains_key(&4));
+    assert!(!s.data.ways.contains_key(&102));
+    assert!(!s.data.nodes.contains_key(&20));
+}
+
+fn route_like(kind: &str) {
+    let mut d = OsmData::default();
+    node(&mut d, 1, 47.05, 12.05);
+    node(&mut d, 2, 47.06, 12.06);
+    node(&mut d, 3, 49.0, 14.0);
+    node(&mut d, 4, 49.1, 14.1);
+    way(&mut d, 10, &[1, 2], &[("highway", "path")]);
+    way(&mut d, 11, &[3, 4], &[("highway", "path")]);
+    relation(
+        &mut d,
+        20,
+        &[(MemberType::Way, 10, ""), (MemberType::Way, 11, "")],
+        &[("type", kind)],
+    );
+    let s = select_one(&d);
+    assert!(s.data.relations.contains_key(&20));
+    assert_eq!(s.data.relations[&20].members.len(), 2);
+    assert!(s.data.ways.contains_key(&10));
+    assert!(!s.data.ways.contains_key(&11));
+    assert!(!s.data.nodes.contains_key(&3));
+}
+
+#[test]
+fn route_relation_keeps_member_list_but_not_far_members() {
+    route_like("route");
+}
+
+#[test]
+fn boundary_relation_is_not_completed() {
+    route_like("boundary");
+}
+
+#[test]
+fn skip_excludes_known_ids_and_never_replaces() {
+    let mut d = OsmData::default();
+    node(&mut d, 1, 47.05, 12.05);
+    node(&mut d, 2, 47.06, 12.06);
+    way(&mut d, 10, &[1, 2], &[("highway", "path")]);
+    let dir = TempDir::new().unwrap();
+    let path = write(&dir, "a.osm.pbf", &d);
+    let mut skip = OsmData::default();
+    node(&mut skip, 1, 47.0501, 12.0501);
+    way(&mut skip, 10, &[1], &[("highway", "old")]);
+    let s = select(&[path], WINDOW, &skip).unwrap();
+    assert!(!s.data.nodes.contains_key(&1));
+    assert!(s.data.nodes.contains_key(&2));
+    assert!(s.data.ways.is_empty());
+    assert_eq!(s.stats.ways, 0);
+}
+
+#[test]
+fn duplicate_ids_across_files_resolve_independent_of_order() {
+    let dir = TempDir::new().unwrap();
+    let mut a = OsmData::default();
+    node(&mut a, 1, 47.05, 12.05);
+    node(&mut a, 2, 47.06, 12.06);
+    way(&mut a, 10, &[1, 2], &[("highway", "path")]);
+    let mut b = a.clone();
+    way(&mut b, 10, &[1, 2], &[("highway", "track")]);
+    node(&mut b, 2, 47.07, 12.06);
+    let pa = write(&dir, "a.osm.pbf", &a);
+    let pb = write(&dir, "b.osm.pbf", &b);
+    let none = OsmData::default();
+    let ab = select(&[pa.clone(), pb.clone()], WINDOW, &none).unwrap();
+    let ba = select(&[pb, pa], WINDOW, &none).unwrap();
+    assert_eq!(ab.data, ba.data);
+    assert_eq!(ab.data.ways.len(), 1);
+    assert_eq!(ab.stats.passes, 4);
+}
+
+#[test]
+fn import_keeps_only_selected_elements() {
+    let mut d = OsmData::default();
+    node(&mut d, 1, 47.05, 12.05);
+    for i in 0..10_000_i64 {
+        node(
+            &mut d,
+            1000 + i,
+            50.0 + f64::from(i32::try_from(i).unwrap()) * 1e-5,
+            15.0,
+        );
+    }
+    for i in 0..1_000_i64 {
+        way(
+            &mut d,
+            100 + i,
+            &[1000 + i, 1001 + i],
+            &[("highway", "path")],
+        );
+    }
+    let s = select_one(&d);
+    assert_eq!((s.stats.nodes, s.stats.ways, s.stats.relations), (1, 0, 0));
+    assert_eq!(s.data.nodes.len(), 1);
+}
+
+#[test]
+fn missing_file_error_names_it() {
+    let err = select(
+        &[Path::new("/nonexistent/x.osm.pbf").to_path_buf()],
+        WINDOW,
+        &OsmData::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("x.osm.pbf"));
+}
+
+#[test]
+fn a_window_over_the_whole_fixture_selects_everything_in_it() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/osm/koenigssee.osm.pbf");
+    let (all, _) = naves_core::osmdata::read_copy(&path).unwrap();
+    let world = GeoWindow {
+        south: -90.0,
+        west: -180.0,
+        north: 90.0,
+        east: 180.0,
+    };
+    let s = select(&[path], world, &OsmData::default()).unwrap();
+    assert_eq!(s.data, all);
+    assert!(s.stats.ways > 100);
+}
