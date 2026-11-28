@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
 use osmpbf::{Element, ElementReader};
+use sha2::{Digest, Sha256};
 
 use crate::heightmap::MapGeo;
 use crate::landcover::GeoWindow;
@@ -552,6 +553,8 @@ pub const MANIFEST_FORMAT: u32 = 1;
 pub struct Manifest {
     /// The format version, 1.
     pub format: u32,
+    /// The SHA-256 of `osm/copy.osm.pbf` (lower-case hex): the manifest belongs to exactly that data.
+    pub pbf_sha256: String,
     /// Every import, in order; their windows together are what the copy covers.
     #[serde(default)]
     pub import: Vec<ImportRecord>,
@@ -640,6 +643,42 @@ pub fn parse_manifest(text: &str, path: &Path) -> Result<Manifest, CopyError> {
     Ok(manifest)
 }
 
+fn hex_of(digest: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        // writing to a String cannot fail
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// The SHA-256 of `bytes` in lower-case hex.
+#[must_use]
+pub fn sha256_hex_of(bytes: &[u8]) -> String {
+    hex_of(&Sha256::digest(bytes))
+}
+
+/// The SHA-256 of a file in lower-case hex, read in blocks (an extract can be a gigabyte).
+///
+/// # Errors
+///
+/// The error of opening or reading the file.
+pub fn sha256_hex_of_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(buffer.get(..n).unwrap_or_default());
+    }
+    Ok(hex_of(&hasher.finalize()))
+}
+
 /// The text of `copy.toml` for `manifest`.
 ///
 /// # Errors
@@ -678,7 +717,23 @@ pub fn load_copy(project_dir: &Path) -> Result<Option<(Arc<OsmData>, Manifest)>,
                 source,
             })?;
             let manifest = parse_manifest(&text, &manifest_path)?;
-            let (data, _header) = crate::osmdata::read_copy(&pbf)?;
+            let bytes = std::fs::read(&pbf).map_err(|source| CopyError::Io {
+                path: pbf.clone(),
+                source,
+            })?;
+            if sha256_hex_of(&bytes) != manifest.pbf_sha256 {
+                return Err(CopyError::Damaged {
+                    path: pbf,
+                    reason: format!(
+                        "it is not the data {COPY_MANIFEST} describes (an interrupted import or a changed file); run `naves osm import --refresh`"
+                    ),
+                });
+            }
+            let (data, _header) =
+                crate::osmdata::read_copy_from_bytes(&bytes).map_err(|e| OsmError::File {
+                    path: pbf.clone(),
+                    source: Box::new(e),
+                })?;
             Ok(Some((Arc::new(data), manifest)))
         }
     }

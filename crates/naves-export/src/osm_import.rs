@@ -8,22 +8,20 @@
 //! reading side and the manifest). Both files are written atomically, the data first and the manifest last: a
 //! manifest that names an import is a promise that its data is in the PBF.
 
-use std::fmt::Write as _;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use naves_core::landcover::GeoWindow;
 use naves_core::osm::OsmError;
 use naves_core::osmcopy::{
     Added, COPY_MANIFEST, COPY_PBF, CopyError, ImportRecord, MANIFEST_FORMAT, Manifest,
-    SourceRecord, covers, import_window_of, load_copy, render_manifest, select,
+    SourceRecord, covers, import_window_of, load_copy, render_manifest, select, sha256_hex_of,
+    sha256_hex_of_file,
 };
 use naves_core::osmdata::read_header;
 use naves_core::project::Project;
 use naves_core::projection::ProjectionError;
 use naves_formats::osm::OsmData;
 use naves_formats::osm_pbf::{PbfHeader, PbfWriteError, write_pbf};
-use sha2::{Digest, Sha256};
 
 use crate::geotiff_write::write_atomic;
 use crate::imagery_fetch::FetchError;
@@ -67,6 +65,12 @@ pub enum OsmImportError {
         /// The path as written in `naves.toml`.
         path: PathBuf,
     },
+    /// An extract has no data in the import window.
+    #[error("the OSM extract {} has no data in the import window", path.display())]
+    SourceOutsideWindow {
+        /// The path as written in `naves.toml`.
+        path: PathBuf,
+    },
     /// The existing copy cannot be used.
     #[error(transparent)]
     Copy(#[from] CopyError),
@@ -105,25 +109,6 @@ fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> OsmImportError + '_ {
     }
 }
 
-fn sha256_hex(path: &Path) -> Result<String, OsmImportError> {
-    let mut file = std::fs::File::open(path).map_err(io_error(path))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 1 << 20];
-    loop {
-        let n = file.read(&mut buffer).map_err(io_error(path))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(buffer.get(..n).unwrap_or_default());
-    }
-    let mut hex = String::with_capacity(64);
-    for byte in hasher.finalize() {
-        // writing to a String cannot fail
-        let _ = write!(hex, "{byte:02x}");
-    }
-    Ok(hex)
-}
-
 /// Seconds since 1970-01-01 as an RFC 3339 string in UTC (`2026-11-05T20:21:03Z`).
 ///
 /// Hand-written (civil-from-days, after Howard Hinnant) because no crate of this one's dependencies formats
@@ -158,7 +143,11 @@ struct Source {
     timestamp: Option<i64>,
 }
 
-fn read_sources(project_dir: &Path, project: &Project) -> Result<Vec<Source>, OsmImportError> {
+fn read_sources(
+    project_dir: &Path,
+    project: &Project,
+    window: GeoWindow,
+) -> Result<Vec<Source>, OsmImportError> {
     if project.sources.osm.is_empty() {
         return Err(OsmImportError::NoSources);
     }
@@ -174,7 +163,21 @@ fn read_sources(project_dir: &Path, project: &Project) -> Result<Vec<Source>, Os
                 });
             }
             let header = read_header(&full)?;
-            let modified = if header.replication_timestamp.is_none() {
+            // the header's bounding box tells cheaply; an extract without one is read once, alone, and must
+            // yield something (a real extract has a box, so the extra pass is for hand-made files)
+            let overlaps = if let Some((s, w, n, e)) = header.bbox {
+                s <= window.north && n >= window.south && w <= window.east && e >= window.west
+            } else {
+                let alone = select(std::slice::from_ref(&full), window, &OsmData::default())?;
+                !alone.data.nodes.is_empty()
+            };
+            if !overlaps {
+                return Err(OsmImportError::SourceOutsideWindow {
+                    path: listed.clone(),
+                });
+            }
+            let replication = header.replication_timestamp.and_then(rfc3339);
+            let modified = if replication.is_none() {
                 let mtime = std::fs::metadata(&full)
                     .and_then(|m| m.modified())
                     .map_err(io_error(&full))?;
@@ -190,9 +193,9 @@ fn read_sources(project_dir: &Path, project: &Project) -> Result<Vec<Source>, Os
                 listed: listed.clone(),
                 record: SourceRecord {
                     path: listed.clone(),
-                    replication_timestamp: header.replication_timestamp.and_then(rfc3339),
+                    replication_timestamp: replication,
                     modified,
-                    sha256: sha256_hex(&full)?,
+                    sha256: sha256_hex_of_file(&full).map_err(io_error(&full))?,
                 },
                 timestamp: header.replication_timestamp,
                 full,
@@ -204,7 +207,7 @@ fn read_sources(project_dir: &Path, project: &Project) -> Result<Vec<Source>, Os
 fn write_files(
     project_dir: &Path,
     data: &OsmData,
-    manifest: &Manifest,
+    mut manifest: Manifest,
     sources: &[Source],
 ) -> Result<(), OsmImportError> {
     // the newest replication timestamp and the union of the windows keep the header deterministic
@@ -229,7 +232,8 @@ fn write_files(
     };
     let mut pbf = Vec::new();
     write_pbf(data, &header, &mut pbf)?;
-    let text = render_manifest(manifest)?;
+    manifest.pbf_sha256 = sha256_hex_of(&pbf);
+    let text = render_manifest(&manifest)?;
     let atomic = |relative: &str, bytes: &[u8]| {
         let path = project_dir.join(relative);
         write_atomic(&path, bytes).map_err(|e| match e {
@@ -278,57 +282,67 @@ pub fn import(
     refresh: bool,
 ) -> Result<ImportOutcome, OsmImportError> {
     let window = import_window(project)?;
-    let sources = read_sources(project_dir, project)?;
+    let (data, mut manifest, existed) = if refresh {
+        // a refresh replaces the copy, so a damaged one is not read: only whether there was one
+        let existed =
+            project_dir.join(COPY_PBF).exists() || project_dir.join(COPY_MANIFEST).exists();
+        (None, None, existed)
+    } else {
+        match load_copy(project_dir)? {
+            Some((data, manifest)) => {
+                if covers(&manifest, window) {
+                    return Ok(ImportOutcome::UpToDate);
+                }
+                (Some(data), Some(manifest), true)
+            }
+            None => (None, None, false),
+        }
+    };
+    let sources = read_sources(project_dir, project, window)?;
     let paths: Vec<PathBuf> = sources.iter().map(|s| s.full.clone()).collect();
-    let existing = load_copy(project_dir)?;
 
-    match existing {
-        Some((data, mut manifest)) if !refresh => {
-            if covers(&manifest, window) {
-                return Ok(ImportOutcome::UpToDate);
+    if let (Some(data), Some(manifest)) = (data, manifest.as_mut()) {
+        for source in &sources {
+            let changed = manifest
+                .import
+                .iter()
+                .flat_map(|i| &i.sources)
+                .any(|old| old.path == source.listed && old.sha256 != source.record.sha256);
+            if changed {
+                return Err(OsmImportError::SourceChanged {
+                    path: source.listed.clone(),
+                });
             }
-            for source in &sources {
-                let changed = manifest
-                    .import
-                    .iter()
-                    .flat_map(|i| &i.sources)
-                    .any(|old| old.path == source.listed && old.sha256 != source.record.sha256);
-                if changed {
-                    return Err(OsmImportError::SourceChanged {
-                        path: source.listed.clone(),
-                    });
-                }
-            }
-            let selection = select(&paths, window, &data)?;
-            let mut merged = (*data).clone();
-            let (nodes, ways, relations) = merged.merge_missing(selection.data);
-            let added = Added {
-                nodes,
-                ways,
-                relations,
-            };
-            manifest.import.push(record(window, &sources, added, false));
-            write_files(project_dir, &merged, &manifest, &sources)?;
-            Ok(ImportOutcome::Extended(added))
         }
-        existing => {
-            let selection = select(&paths, window, &OsmData::default())?;
-            let added = counts(&selection.data);
-            let manifest = Manifest {
-                format: MANIFEST_FORMAT,
-                import: vec![record(window, &sources, added, refresh)],
-            };
-            write_files(project_dir, &selection.data, &manifest, &sources)?;
-            Ok(if existing.is_some() {
-                ImportOutcome::Refreshed {
-                    added,
-                    changed_edits: Vec::new(),
-                }
-            } else {
-                ImportOutcome::Created(added)
-            })
-        }
+        let selection = select(&paths, window, &data)?;
+        let mut merged = (*data).clone();
+        let (nodes, ways, relations) = merged.merge_missing(selection.data);
+        let added = Added {
+            nodes,
+            ways,
+            relations,
+        };
+        manifest.import.push(record(window, &sources, added, false));
+        write_files(project_dir, &merged, manifest.clone(), &sources)?;
+        return Ok(ImportOutcome::Extended(added));
     }
+
+    let selection = select(&paths, window, &OsmData::default())?;
+    let added = counts(&selection.data);
+    let manifest = Manifest {
+        format: MANIFEST_FORMAT,
+        pbf_sha256: String::new(),
+        import: vec![record(window, &sources, added, refresh)],
+    };
+    write_files(project_dir, &selection.data, manifest, &sources)?;
+    Ok(if existed {
+        ImportOutcome::Refreshed {
+            added,
+            changed_edits: Vec::new(),
+        }
+    } else {
+        ImportOutcome::Created(added)
+    })
 }
 
 #[cfg(test)]

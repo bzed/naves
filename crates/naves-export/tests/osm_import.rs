@@ -217,6 +217,75 @@ fn refresh_replaces_the_copy() {
 }
 
 #[test]
+fn refresh_repairs_a_damaged_copy() {
+    let (dir, p) = setup();
+    import(dir.path(), &p, false).unwrap();
+    std::fs::remove_file(dir.path().join(COPY_PBF)).unwrap();
+    assert!(matches!(
+        import(dir.path(), &p, false),
+        Err(OsmImportError::Copy(CopyError::Damaged { .. }))
+    ));
+    assert!(matches!(
+        import(dir.path(), &p, true).unwrap(),
+        ImportOutcome::Refreshed { .. }
+    ));
+    assert!(load_copy(dir.path()).unwrap().is_some());
+    // an unparsable manifest is repaired too
+    std::fs::write(dir.path().join(COPY_MANIFEST), "format = 99\n").unwrap();
+    assert!(matches!(
+        import(dir.path(), &p, true).unwrap(),
+        ImportOutcome::Refreshed { .. }
+    ));
+}
+
+#[test]
+fn a_pbf_that_is_not_the_manifests_is_damaged() {
+    let (dir, p) = setup();
+    import(dir.path(), &p, false).unwrap();
+    // another valid PBF in its place, as after a crash between the two renames
+    let mut other = OsmData::default();
+    node(&mut other, 99, 47.0, 12.0);
+    write_extract(dir.path(), COPY_PBF, &other, &PbfHeader::default());
+    let err = load_copy(dir.path()).unwrap_err();
+    assert!(
+        matches!(&err, CopyError::Damaged { reason, .. } if reason.contains("--refresh")),
+        "{err:?}"
+    );
+    assert!(import(dir.path(), &p, true).is_ok());
+    assert!(load_copy(dir.path()).unwrap().is_some());
+}
+
+#[test]
+fn an_extract_outside_the_window_is_an_error() {
+    // by the header's bounding box
+    let (dir, p) = setup();
+    let header = PbfHeader {
+        replication_timestamp: None,
+        bbox: Some((50.0, 8.0, 51.0, 9.0)),
+    };
+    write_extract(dir.path(), "osm/far.osm.pbf", &extract(&[]), &header);
+    let mut q = p.clone();
+    q.sources.osm.push(PathBuf::from("osm/far.osm.pbf"));
+    let err = import(dir.path(), &q, false).unwrap_err();
+    assert!(
+        matches!(&err, OsmImportError::SourceOutsideWindow { path } if path == Path::new("osm/far.osm.pbf")),
+        "{err:?}"
+    );
+    // without a box: nothing of the file lies in the window
+    let mut other = OsmData::default();
+    node(&mut other, 1, 10.0, 10.0);
+    node(&mut other, 2, 10.001, 10.0);
+    way(&mut other, 1, &[1, 2], &[("highway", "path")]);
+    write_extract(dir.path(), "osm/far.osm.pbf", &other, &PbfHeader::default());
+    let err = import(dir.path(), &q, false).unwrap_err();
+    assert!(
+        matches!(err, OsmImportError::SourceOutsideWindow { .. }),
+        "{err:?}"
+    );
+    assert!(!dir.path().join(COPY_PBF).exists(), "nothing written");
+}
+
+#[test]
 fn copy_is_reproducible() {
     let run = || {
         let (dir, p) = setup();
@@ -333,6 +402,7 @@ fn win(south: f64, west: f64, north: f64, east: f64) -> GeoWindow {
 fn manifest_of_windows(windows: &[GeoWindow]) -> Manifest {
     Manifest {
         format: 1,
+        pbf_sha256: String::new(),
         import: windows
             .iter()
             .map(|&window| ImportRecord {
