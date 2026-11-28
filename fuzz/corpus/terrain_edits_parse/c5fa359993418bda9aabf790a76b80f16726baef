@@ -1,0 +1,7 @@
+format = 1
+next_id = 2
+[[sha
+id = 1
+kind = "pad"
+ring = [[47.2, 12.9]0]
+ta

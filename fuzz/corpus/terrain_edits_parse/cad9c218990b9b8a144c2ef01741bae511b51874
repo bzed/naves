@@ -1,0 +1,6 @@
+format = 1
+next_id = 2
+[[shape]]
+id = 1
+kind = "a"pd
+ring = [[47.5,12.9].t = { level = 601.0 }

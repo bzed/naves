@@ -1,0 +1,19 @@
+format = 1
+next_id = 4
+
+[[stroke]]
+id = 1
+tool = "raise"
+points * [[ = 1.5
+stage = "ground"
+by = "user"
+
+[[shape]]
+id = 2
+kind = "pad"
+ring = [[47.ramp"
+line = [[47.5, 12.9], [47.51, 12.9]]
+width_m = 5.0
+from = { offset = 0.0 }
+to = { offset = 3.0 }
+attached = { way = "u3" }

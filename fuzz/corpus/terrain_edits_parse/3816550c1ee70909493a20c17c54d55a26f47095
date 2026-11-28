@@ -1,0 +1,14 @@
+for =  "pad"
+.mat =  "pad"
+.t = { l0 }
+= 1
+
+.t = { l0 }
+= ad"
+.mat =  "pad"
+.t = { l0 }
+= 1
+
+.t = { l0 }
+= 1
+pe]]

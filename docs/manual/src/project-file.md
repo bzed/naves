@@ -294,3 +294,67 @@ with `naves:keep=yes`: a held road inside a lot, or a held access road, stays as
 Every number must be finite, the counts and lengths are limited, and ids must be as above. A file that breaks this
 stops the build with a message that names the file and the element.
 
+
+## `edits/terrain.toml`
+
+Not part of `naves.toml` either: the terrain brush strokes and earthwork shapes you made. A missing file means no
+edits. Positions are `[lat, lon]` in WGS84 degrees and every height and size is in **real metres**; the build projects
+the positions and multiplies heights and sizes by the project's scale, so the edits keep their meaning when you change
+the scale, the centre or the extent.
+
+```toml
+format = 1
+next_id = 4
+
+# a brush stroke: raise the ground by 1.5 m at the centre of a 12 m brush
+[[stroke]]
+id = 1
+tool = "raise"
+points = [[47.5500, 12.9700], [47.5504, 12.9708]]
+radius_m = 12.0
+strength = 1.5
+stage = "ground"
+by = "user"
+
+# an area: level it to 612 m above sea level
+[[shape]]
+id = 2
+kind = "pad"
+ring = [[47.5500, 12.9700], [47.5500, 12.9710], [47.5508, 12.9710]]
+target = { level = 612.0 }
+blend_m = 12.0
+
+# a line: a ramp from the ground as it is to 3 m above it, 5 m wide, for the way u3
+[[shape]]
+id = 3
+kind = "ramp"
+line = [[47.5500, 12.9700], [47.5510, 12.9700]]
+width_m = 5.0
+from = { offset = 0.0 }
+to = { offset = 3.0 }
+attached = { way = "u3" }
+```
+
+| Field | Valid values |
+|---|---|
+| `format` | `1` |
+| `next_id` | greater than every `id` in the file; strokes and shapes share the numbering |
+| `stroke.tool` | `raise`, `lower`, `smooth`, `flatten` |
+| `stroke.points` | 1 to 5 000 `[lat, lon]` points |
+| `stroke.radius_m` | 0.5 to 500 |
+| `stroke.strength` | `raise`, `lower`: metres at the centre, 0.01 to 50; `smooth`, `flatten`: a share, 0.01 to 1 |
+| `shape.kind` | `pad`, `cut`, `fill`, `mound`, `pit` (areas); `ramp`, `ditch`, `embankment`, `terrace` (lines) |
+| `shape.ring` | areas only: 3 to 2 000 different points, the last not repeating the first |
+| `shape.line` | lines only: 2 to 2 000 points |
+| `shape.width_m` | lines only, required: 0.5 to 200 |
+| `shape.target` | `pad`, `cut`, `fill`, `terrace`, required, and no other kind: a height |
+| `shape.from`, `shape.to` | `ramp`, both required, and no other kind: a height |
+| `shape.height_m` | `mound`, `pit`, `ditch`, `embankment`, required, and no other kind: 0 to 100 |
+| `shape.blend_m` | the soft edge, 0 to 200, default 10 |
+| `shape.attached` | `{ way = "u3" }`: the shape goes with that way of `edits/ways.toml` |
+| `stage` | `ground` (default: before the roads are placed, the roads follow it) or `finish` (after them) |
+| `by` | `user` (default) or `ai` |
+
+A **height** is `{ offset = metres }` (-500 to 500, relative to the elevation data at the shape's reference point, not
+to anything edited) or `{ level = metres }` (-500 to 9000, absolute). At most 10 000 strokes and 10 000 shapes. Within a
+stage the edits apply in ascending `id` order. An edit outside the map is kept and reported.

@@ -1,0 +1,16 @@
+format = 1
+nidext_id = 2
+[[shape]]
+id = 1
+kind =  = ground"
+by = { level = 6"""0 "user"
+
+[[shape]]
+id = 2
+kind 
+to = {= "raise"
+points = [[47.5, 12.9], [47.5005, 12.9005]]
+radius_m = 8.0
+strength}
+ offset = 3.0 }
+attached = { w

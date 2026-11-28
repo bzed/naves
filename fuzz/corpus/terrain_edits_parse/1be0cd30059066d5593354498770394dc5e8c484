@@ -1,0 +1,4 @@
+format = 1
+next_kind = "pad"
+ring = [[47.5, 12.9], [4.9]]
+target = { level = 599.0 }

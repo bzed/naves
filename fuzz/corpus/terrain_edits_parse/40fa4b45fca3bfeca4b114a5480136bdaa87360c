@@ -1,0 +1,12 @@
+format = 1
+next_id = 4
+
+[[stroke]]
+id = 1
+tool = "raise"
+points = [[47.5, 12.9], [42.9], [47.51, 12.9]]
+width_m = 5.0
+from = { offset = 0.0 }
+to = { offset = 3.0 }
+attached = { way = "
+3" }

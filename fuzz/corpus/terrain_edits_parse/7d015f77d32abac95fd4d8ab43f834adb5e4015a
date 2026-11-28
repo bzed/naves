@@ -1,0 +1,30 @@
+format = 1
+next_id = 4
+
+[[stroke]]
+id = 1
+tool = "raise"
+points = [[47.5, 12.9], [47.5005, 12.9005]]
+radius_m = 8.0
+strength = 1.5
+stage = "ground"
+by = "user"
+
+[[shape]]
+id = 2
+kind = "pad"
+ring = [[47.5, 12.9], [47.5, 12.91], [47.51, 12.91]]
+target = { level = 612.0 }
+blend_m = 12.0
+
+[[shape]]
+id = 32.9], [47.5005, 12.9005]]
+radius_m = 8.0
+strength = 1.5
+stage = "ground"
+by = "user"
+
+[[shape]]
+id = 2
+kind = "pad"
+ring = [[47. = "u3" }

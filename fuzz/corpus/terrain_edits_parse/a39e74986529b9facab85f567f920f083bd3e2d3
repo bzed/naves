@@ -1,0 +1,7 @@
+format = 1
+next_id = 1
+[[stsd = 0
+kind = "pad"
+r = .1
+[[shape
+_m =

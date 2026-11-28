@@ -1,0 +1,34 @@
+format = 1
+next_id = 4
+
+[[stroke]]
+id = 1
+tool = "raise"
+po]
+radius_m = 8.0
+strength = 1.5
+stage = "ground"
+by = "useAr"
+
+[[shape]]
+id = 1
+kind = "pad"
+ength = 1.5
+stage = "ground"
+by = "user"
+ 12.0
+
+[[shape]]
+id = 3
+kind = " 1.5
+stage = "ground"
+by = "useAr"
+
+[[shape]]
+id = 1
+kind`= "pad"
+ength = 1.5
+stage = "ground"
+by = = 0.0 }
+to = {1
+ offsn

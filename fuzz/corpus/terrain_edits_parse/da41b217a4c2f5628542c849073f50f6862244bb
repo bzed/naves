@@ -1,0 +1,6 @@
+format =  = 2
+[[shape]]
+id = 2
+kind = #pad"
+ring = [[47.5, 1Y47.6, 12.9]]
+targe.t = { level = 601form.0 }

@@ -1,0 +1,7 @@
+format = 1
+next_id = 1
+[[stroke]]
+id = 1
+tool = "raise"
+points = [[47.5, 12.9]]
+0

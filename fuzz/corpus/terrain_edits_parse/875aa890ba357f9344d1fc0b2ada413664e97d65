@@ -1,0 +1,13 @@
+format = 1
+next_.0
+
+[[shape]]
+_m = 5.0
+from = { p"
+line = [[47.5, 12.9], [47.51, 12.9]]
+width_m = 5.0
+from id = 2
+[[shape]]
+id = 1
+kioffset = 3.0 }
+aftt

@@ -1,0 +1,9 @@
+format = 1
+next_id = 4
+
+[[str
+[[stroke]]
+id = 1
+tool = "raise"
+points = [[.91], [47.51, 12.91] { a!get = { level offset = 3. 0}
+attached!= { way  }

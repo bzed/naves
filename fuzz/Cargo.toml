@@ -152,3 +152,10 @@ path = "fuzz_targets/dem_terrarium.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "terrain_edits_parse"
+path = "fuzz_targets/terrain_edits_parse.rs"
+test = false
+doc = false
+bench = false

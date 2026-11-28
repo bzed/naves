@@ -1,0 +1,6 @@
+formate= 1
+ nxt_id = 2
+[[shape]]
+id
+kind = "pad"
+ring

@@ -1,0 +1,24 @@
+format = 1
+next_id = 1
+[[stroke]]
+id = 1
+47.5, 12.9]]
+radius_m = 501.0
+"
+points  1
+tool = "raise"
+points = [[47.5, 12.9]]
+radius_m = 501.0
+"
+points = [[= [[47.5, 12.9]]
+radroke]]
+id = 1
+tool = "raise"
+points = [[47.5, 12.9]]
+radius_m = 501.0
+"
+poin2s = [[47.5, 12.9]]
+ra_m = 501.0
+"
+points  1
+tool = 

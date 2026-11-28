@@ -1,0 +1,7 @@
+format = 1
+next_id = 1
+[[se]]
+id = 1tool =@@@ "raise"
+poi=[s  nt[.9]]
+radius_m = 501.0
+strength = 1.0
