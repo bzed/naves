@@ -987,7 +987,7 @@ fn a_moved_osm_node_survives_pruning() {
 }
 
 #[test]
-fn a_changed_way_drops_the_nodes_it_no_longer_lists() {
+fn prune_drops_the_nodes_a_changed_way_no_longer_lists() {
     let mut e = WayEdits::default();
     let n = ops_nodes(&mut e, 3);
     let id = e.add_way(tags(&[]), n.clone(), By::User).unwrap();
@@ -998,6 +998,12 @@ fn a_changed_way_drops_the_nodes_it_no_longer_lists() {
         By::User,
     )
     .unwrap();
+    assert_eq!(
+        e.nodes.len(),
+        3,
+        "modify_way alone keeps them for a later step"
+    );
+    e.prune_nodes();
     let ids: Vec<_> = e.nodes.iter().map(|x| x.id).collect();
     assert_eq!(ids, vec![n[0], n[1]]);
 }

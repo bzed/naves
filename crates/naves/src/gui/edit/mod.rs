@@ -191,6 +191,7 @@ impl EditSession {
     ) -> Result<(), String> {
         let mut edits = self.source.edits.clone();
         op(&mut edits, &self.source).map_err(|e| format!("The edit cannot be made: {e}"))?;
+        edits.prune_nodes(); // once per gesture: its steps may list a node only in a later step
         save(&edits, dir)?;
         let before = std::mem::replace(&mut self.source.edits, edits);
         push_capped(&mut self.undo, before);

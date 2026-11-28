@@ -185,7 +185,6 @@ impl WayEdits {
                 edit.nodes = nodes;
                 edit.by = by;
             }
-            self.prune_nodes();
             return Ok(());
         }
         if let Some(edit) = existing.and_then(|i| self.ways.get_mut(i)) {
@@ -209,7 +208,6 @@ impl WayEdits {
                 by,
             });
         }
-        self.prune_nodes();
         Ok(())
     }
 
@@ -270,7 +268,8 @@ impl WayEdits {
     }
 
     /// Removes every node edit with a user id that no way edit lists. Node edits of OSM nodes stay. Called by
-    /// [`Self::delete_way`], [`Self::modify_way`] and [`Self::reset_way`].
+    /// [`Self::delete_way`] and [`Self::reset_way`], and by the GUI once at the end of each edit; not by
+    /// [`Self::modify_way`], because an edit made of several steps (a cut) may list a node only in a later step.
     pub fn prune_nodes(&mut self) {
         let used: BTreeSet<ElementId> = self
             .ways

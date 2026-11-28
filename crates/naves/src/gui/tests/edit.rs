@@ -848,6 +848,70 @@ mod tools {
         assert_eq!(s.session().source.ways.ways.len(), 3);
     }
 
+    /// A drawn way of four nodes, clear of the fixture ways.
+    fn draw_four(s: &mut Setup) {
+        s.pick_class("Secondary");
+        s.clicks(&[
+            (520.0, 540.0),
+            (540.0, 560.0),
+            (560.0, 540.0),
+            (580.0, 560.0),
+        ]);
+        s.key(Key::Space);
+        assert_eq!(s.saved().nodes.len(), 4);
+    }
+
+    fn every_node_has_an_edit(saved: &WayEdits) {
+        for way in &saved.ways {
+            for node in way.nodes.iter().filter(|n| n.is_user()) {
+                assert!(saved.nodes.iter().any(|n| n.id == *node), "{node:?}");
+            }
+        }
+        for node in &saved.nodes {
+            assert!(saved.ways.iter().any(|w| w.nodes.contains(&node.id)));
+        }
+    }
+
+    #[test]
+    fn cutting_a_drawn_way_keeps_the_nodes_of_both_parts() {
+        let mut s = setup(false);
+        s.roads();
+        draw_four(&mut s);
+        s.key(Key::R);
+        s.click(540.0, 560.0);
+        let saved = s.saved();
+        assert_eq!(saved.ways.len(), 2);
+        assert_eq!(saved.nodes.len(), 4);
+        every_node_has_an_edit(&saved);
+    }
+
+    #[test]
+    fn a_bridge_on_a_drawn_way_keeps_all_nodes() {
+        let mut s = setup(false);
+        s.roads();
+        draw_four(&mut s);
+        s.key_with(Modifiers::SHIFT, Key::T);
+        s.clicks(&[(540.0, 560.0), (560.0, 540.0)]);
+        let saved = s.saved();
+        assert_eq!(saved.ways.len(), 3);
+        assert_eq!(saved.nodes.len(), 4);
+        every_node_has_an_edit(&saved);
+    }
+
+    #[test]
+    fn an_edit_that_drops_a_node_from_a_drawn_way_prunes_it() {
+        let mut s = setup(false);
+        s.roads();
+        draw_four(&mut s);
+        let way = s.saved().ways[0].clone();
+        let original = s.session().original(way.id.raw().unwrap()).unwrap().clone();
+        let kept = vec![way.nodes[0], way.nodes[1], way.nodes[3]];
+        s.h.state_mut()
+            .edit_way(|edits, _| edits.modify_way(&original, way.tags.clone(), kept, By::User))
+            .unwrap();
+        assert_eq!(s.saved().nodes.len(), 3);
+    }
+
     #[test]
     fn cut_at_an_end_node_does_nothing() {
         let mut s = setup(false);
