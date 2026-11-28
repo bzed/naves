@@ -4,6 +4,8 @@
 //! The edit session: the ways of the project with the hand-made edits, saved at once and undone step by step.
 
 pub mod brush;
+#[cfg(test)]
+mod e2e;
 pub mod earthwork;
 #[cfg(test)]
 pub mod fixture;
