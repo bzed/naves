@@ -181,3 +181,10 @@ path = "fuzz_targets/osm_manifest_parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mcp_token_line"
+path = "fuzz_targets/mcp_token_line.rs"
+test = false
+doc = false
+bench = false

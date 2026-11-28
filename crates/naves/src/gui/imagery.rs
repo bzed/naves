@@ -312,6 +312,15 @@ impl NavesApp {
         if self.fetch.is_some() {
             return Err("a fetch is already running; wait for it or cancel it".to_string());
         }
+        if self
+            .agent_calls
+            .as_ref()
+            .is_some_and(crate::mcp::editor::EditorCalls::agent_fetching)
+        {
+            let text = "A fetch by an agent is running; wait for it to end".to_string();
+            self.log.push(Line::Warning(text.clone()));
+            return Err(text);
+        }
         let sources = catalog(self.user_catalog.as_deref()).map_err(|e| e.to_string())?;
         let source = find_source(&sources, id)
             .map_err(|e| e.to_string())?
@@ -342,6 +351,14 @@ impl NavesApp {
         }
     }
 
+    /// A fetch saved the imagery list: the form follows the file, so the next edit keeps it.
+    pub(super) fn adopt_saved_imagery(&mut self) {
+        if let Ok(saved) = Project::load(self.form.dir()) {
+            self.form.project.sources.imagery = saved.sources.imagery;
+        }
+        self.settings_changed();
+    }
+
     /// Takes the messages of the fetch into the log; when it is done, the project follows the file.
     pub(super) fn poll_fetch(&mut self) {
         let Some(job) = self.fetch.as_mut() else {
@@ -366,11 +383,7 @@ impl NavesApp {
                             file.licence
                         )));
                     }
-                    // the fetch saved the list: the form follows the file, so the next edit keeps it
-                    if let Ok(saved) = Project::load(self.form.dir()) {
-                        self.form.project.sources.imagery = saved.sources.imagery;
-                    }
-                    self.settings_changed();
+                    self.adopt_saved_imagery();
                 }
                 FetchMsg::Failed(error) => self.log.push(Line::Error(error)),
                 FetchMsg::Cancelled => self.log.push(Line::Info(

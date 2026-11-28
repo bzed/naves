@@ -1,0 +1,487 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The MCP host of the running editor. A tool call becomes an [`EditorRequest`] that goes to the GUI thread
+//! over a bounded queue; the GUI answers it at the start of a frame (`gui/agent.rs`). Requests carry only
+//! `Send` data, so nothing here names the GUI's own types.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::time::Duration;
+
+use eframe::egui;
+use naves_core::edits::{EditsError, WayEdits};
+use naves_core::project::Project;
+use naves_export::build::BuildOutput;
+use naves_export::generate::Source;
+use naves_export::imagery_fetch::FetchRequest;
+use tokio::sync::oneshot;
+
+use super::host::{MapData, MapNeeds, blocking, fetch_from_catalog};
+
+/// Where the answer to a request goes.
+pub type Reply<T> = oneshot::Sender<T>;
+
+/// An edit of the road edits, run by the GUI through its edit session.
+pub type EditOp = Box<dyn FnOnce(&mut WayEdits, &Source) -> Result<(), EditsError> + Send>;
+
+/// What the editor has of a thing the agent waits for.
+#[derive(Debug)]
+pub enum Ready<T> {
+    /// Here it is.
+    Now(T),
+    /// Still being made; the text is for the agent when the wait runs out.
+    NotYet(String),
+    /// It cannot be had; the text says why.
+    Failed(String),
+}
+
+/// Who owns an edit request: the editor, which runs it, or the host, which gives it up when its wait runs out.
+/// One atomic decides, so an edit is either run (and the host waits for its answer) or never run.
+#[derive(Debug, Default)]
+pub struct EditClaim(AtomicU8);
+
+impl EditClaim {
+    const WAITING: u8 = 0;
+    const STARTED: u8 = 1;
+    const CANCELLED: u8 = 2;
+
+    /// The editor is about to run the edit. `false` when the host gave it up: it must not run.
+    #[must_use]
+    pub fn start(&self) -> bool {
+        self.0
+            .compare_exchange(
+                Self::WAITING,
+                Self::STARTED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// The host gives the edit up. `false` when the editor has started it already.
+    #[must_use]
+    fn cancel(&self) -> bool {
+        self.0
+            .compare_exchange(
+                Self::WAITING,
+                Self::CANCELLED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+}
+
+/// Where the answer to a build goes: the output and the progress lines, or why it failed.
+pub type BuildReply = Reply<Result<(BuildOutput, Vec<String>), String>>;
+
+/// The view's rectangle in map metres, south-west corner and north-east corner.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct ViewRect {
+    /// West edge.
+    pub x0: f64,
+    /// South edge.
+    pub y0: f64,
+    /// East edge.
+    pub x1: f64,
+    /// North edge.
+    pub y1: f64,
+}
+
+/// What the editor's selection is.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ViewSelection {
+    /// The level's id.
+    pub level: String,
+    /// What the selection is.
+    pub title: String,
+    /// Where it is, in map metres.
+    pub at: [f64; 2],
+    /// The way it is or belongs to, as a road id.
+    pub way: Option<String>,
+    /// The node, when a node is selected.
+    pub node: Option<String>,
+}
+
+/// What the editor shows. Every number is rounded to 0.01 m.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ViewState {
+    /// The part of the map in view.
+    pub rect: ViewRect,
+    /// The active level's id.
+    pub level: String,
+    /// The base map's id.
+    pub base_map: String,
+    /// The ids of the layers that are on.
+    pub layers: Vec<String>,
+    /// The active tool.
+    pub tool: String,
+    /// The selection, if any.
+    pub selection: Option<ViewSelection>,
+    /// The pointer on the map, if it is over it.
+    pub pointer: Option<[f64; 2]>,
+}
+
+/// Rounds to 0.01 m.
+#[must_use]
+pub fn round_cm(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// Where `view_go` moves the view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ViewTarget {
+    /// Show this rectangle (fitted to the view's shape).
+    Rect {
+        /// West edge.
+        x0: f64,
+        /// South edge.
+        y0: f64,
+        /// East edge.
+        x1: f64,
+        /// North edge.
+        y1: f64,
+    },
+    /// Centre on this point, keeping the zoom.
+    Point {
+        /// Metres east.
+        x: f64,
+        /// Metres north.
+        y: f64,
+    },
+}
+
+/// A question to the editor.
+pub enum EditorRequest {
+    /// What the editor shows.
+    ViewGet(Reply<ViewState>),
+    /// Moves the view; the answer is what the editor shows after.
+    ViewGo {
+        /// Where to.
+        target: ViewTarget,
+        /// The state after the move, or why the view was not moved.
+        reply: Reply<Result<ViewState, String>>,
+    },
+    /// The project as the editor holds it.
+    Project(Reply<Project>),
+    /// Sets one field of the project.
+    SetProject {
+        /// Dotted path of the field.
+        path: String,
+        /// The new value.
+        value: serde_json::Value,
+        /// The new project, or why the editor refused it.
+        reply: Reply<Result<Project, String>>,
+    },
+    /// The source layer with the edits.
+    Source(Reply<Ready<Arc<Source>>>),
+    /// One road edit, one undo step.
+    Edit {
+        /// The edit.
+        op: EditOp,
+        /// Run the edit only when [`EditClaim::start`] says so.
+        claim: Arc<EditClaim>,
+        /// The source layer after the edit, or why it was not made.
+        reply: Reply<Result<Arc<Source>, String>>,
+    },
+    /// The heightmap and what `needs` asks for, as the editor holds them.
+    Map {
+        /// What the caller needs besides the heightmap.
+        needs: MapNeeds,
+        /// The data, or why it is not there yet.
+        reply: Reply<Ready<MapData>>,
+    },
+    /// Starts a build as if the Build button was pressed; the answer comes when the build ends.
+    Build(BuildReply),
+    /// An imagery fetch is about to run: the project folder to fetch into, or why it must not start.
+    FetchStarting(Reply<Result<PathBuf, String>>),
+    /// The fetch has saved new imagery into the project; the editor takes it over.
+    ImageryAdded(Reply<()>),
+}
+
+/// The receiving end, held by the editor.
+pub struct EditorCalls {
+    rx: Receiver<EditorRequest>,
+    ctx: egui::Context,
+    /// Set by the editor when it agrees to a fetch of the agent; cleared by the host when that fetch is over.
+    fetching: Arc<AtomicBool>,
+    /// Set by the editor before it stops serving because the person switched agent access off.
+    switched_off: Arc<AtomicBool>,
+}
+
+impl EditorCalls {
+    /// Tells the host that the person switched agent access off: from now on its calls end with
+    /// [`SWITCHED_OFF`] instead of [`CLOSED`]. Call it before the server is dropped.
+    pub fn switched_off(&self) {
+        self.switched_off.store(true, Ordering::Release);
+    }
+
+    /// Whether a fetch of the agent runs.
+    #[must_use]
+    pub fn agent_fetching(&self) -> bool {
+        self.fetching.load(Ordering::Acquire)
+    }
+
+    /// The flag of the agent's fetch, for the editor to set in its answer to `FetchStarting`.
+    #[must_use]
+    pub fn fetch_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.fetching)
+    }
+
+    /// The next waiting request, if any.
+    #[must_use]
+    pub fn try_next(&self) -> Option<EditorRequest> {
+        // Empty and closed both mean there is nothing to answer now
+        self.rx.try_recv().ok()
+    }
+
+    /// Asks for another frame, for requests that wait.
+    pub fn request_repaint(&self) {
+        self.ctx.request_repaint();
+    }
+}
+
+/// How long a light request may wait for its answer.
+const ASK_DEADLINE: Duration = Duration::from_secs(10);
+/// How long a call waits for the map data.
+const SOURCE_DEADLINE: Duration = Duration::from_secs(120);
+/// How often a call asks again while the map data is not there.
+const SOURCE_RETRY: Duration = Duration::from_millis(200);
+
+const CLOSED: &str = "The editor has closed.";
+/// What a call hears when the person switched agent access off.
+pub const SWITCHED_OFF: &str = "Agent access was switched off in the editor.";
+
+/// The tools' view of the running editor.
+#[derive(Clone)]
+pub struct EditorHost {
+    tx: SyncSender<EditorRequest>,
+    ctx: egui::Context,
+    /// Held around an edit, so that agent edits run in order.
+    writes: Arc<tokio::sync::Mutex<()>>,
+    /// How long an edit waits for the editor.
+    edit_deadline: Duration,
+    /// Set while a fetch of the agent runs: one at a time.
+    fetching: Arc<AtomicBool>,
+    /// The flag the editor reads, shared with [`EditorCalls`].
+    shared_fetching: Arc<AtomicBool>,
+    /// How long a light request waits for its answer.
+    ask_deadline: Duration,
+    /// Set by the editor when the person switched agent access off.
+    switched_off: Arc<AtomicBool>,
+}
+
+/// Ends an agent fetch when the call finishes, fails or is dropped: both flags are cleared by plain stores, so
+/// that no path can leave the editor believing a fetch runs.
+struct FetchGuard {
+    /// Only one agent fetch runs at a time: this call holds the turn.
+    turn: Arc<AtomicBool>,
+    /// What the editor reads: set by the editor when it agrees to the fetch.
+    shared: Arc<AtomicBool>,
+}
+
+impl Drop for FetchGuard {
+    fn drop(&mut self) {
+        self.shared.store(false, Ordering::Release);
+        self.turn.store(false, Ordering::Release);
+    }
+}
+
+/// The host for the tools and the end for the editor.
+#[must_use]
+pub fn editor_link(ctx: egui::Context) -> (EditorHost, EditorCalls) {
+    let (tx, rx) = sync_channel(64);
+    let shared = Arc::new(AtomicBool::new(false));
+    let switched_off = Arc::new(AtomicBool::new(false));
+    (
+        EditorHost {
+            tx,
+            ctx: ctx.clone(),
+            writes: Arc::new(tokio::sync::Mutex::new(())),
+            edit_deadline: ASK_DEADLINE,
+            fetching: Arc::new(AtomicBool::new(false)),
+            shared_fetching: Arc::clone(&shared),
+            ask_deadline: ASK_DEADLINE,
+            switched_off: Arc::clone(&switched_off),
+        },
+        EditorCalls {
+            rx,
+            ctx,
+            fetching: shared,
+            switched_off,
+        },
+    )
+}
+
+impl EditorHost {
+    /// The same host that waits `deadline` for an edit to be started.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_edit_deadline(mut self, deadline: Duration) -> Self {
+        self.edit_deadline = deadline;
+        self
+    }
+
+    /// The same host that waits `deadline` for the answer to a light request.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_ask_deadline(mut self, deadline: Duration) -> Self {
+        self.ask_deadline = deadline;
+        self
+    }
+
+    /// Why the editor does not answer any more: the person switched access off, or the editor has closed.
+    fn closed(&self) -> String {
+        if self.switched_off.load(Ordering::Acquire) {
+            SWITCHED_OFF.to_string()
+        } else {
+            CLOSED.to_string()
+        }
+    }
+
+    /// Puts the request `make` builds in the queue; the answer comes on the returned receiver.
+    fn send<T>(
+        &self,
+        make: impl FnOnce(Reply<T>) -> EditorRequest,
+    ) -> Result<oneshot::Receiver<T>, String> {
+        let (reply, answer) = oneshot::channel();
+        match self.tx.try_send(make(reply)) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => return Err("The editor is busy, try again".to_string()),
+            Err(TrySendError::Disconnected(_)) => return Err(self.closed()),
+        }
+        self.ctx.request_repaint();
+        Ok(answer)
+    }
+
+    /// Sends the request `make` builds and waits for its answer.
+    async fn ask<T>(&self, make: impl FnOnce(Reply<T>) -> EditorRequest) -> Result<T, String> {
+        let answer = self.send(make)?;
+        match tokio::time::timeout(self.ask_deadline, answer).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(_)) => Err(self.closed()),
+            Err(_) => Err("The editor did not answer in time, try again".to_string()),
+        }
+    }
+
+    pub(super) async fn view_get(&self) -> Result<ViewState, String> {
+        self.ask(EditorRequest::ViewGet).await
+    }
+
+    pub(super) async fn view_go(&self, target: ViewTarget) -> Result<ViewState, String> {
+        self.ask(|reply| EditorRequest::ViewGo { target, reply })
+            .await?
+    }
+
+    pub(super) async fn project(&self) -> Result<Project, String> {
+        self.ask(EditorRequest::Project).await
+    }
+
+    pub(super) async fn set_project_value(
+        &self,
+        path: String,
+        value: serde_json::Value,
+    ) -> Result<Project, String> {
+        self.ask(|reply| EditorRequest::SetProject { path, value, reply })
+            .await?
+    }
+
+    /// Asks again until the editor has what the request asks for, or the deadline passes (then the words of
+    /// the last `NotYet` are the error).
+    async fn wait<T>(&self, make: impl Fn(Reply<Ready<T>>) -> EditorRequest) -> Result<T, String> {
+        let deadline = tokio::time::Instant::now() + SOURCE_DEADLINE;
+        loop {
+            match self.ask(&make).await? {
+                Ready::Now(value) => return Ok(value),
+                Ready::Failed(text) => return Err(text),
+                Ready::NotYet(text) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(text);
+                    }
+                    tokio::time::sleep(SOURCE_RETRY).await;
+                }
+            }
+        }
+    }
+
+    /// The source layer; waits while the editor reads it.
+    pub(super) async fn source(&self) -> Result<Arc<Source>, String> {
+        self.wait(EditorRequest::Source).await
+    }
+
+    /// The heightmap and what `needs` asks for; waits while the editor loads or generates it.
+    pub(super) async fn map(&self, needs: MapNeeds) -> Result<MapData, String> {
+        self.wait(|reply| EditorRequest::Map { needs, reply }).await
+    }
+
+    /// Builds as the Build button does; waits for the end of the build (it has its own deadline).
+    pub(super) async fn build(&self) -> Result<(BuildOutput, Vec<String>), String> {
+        let answer = self.send(EditorRequest::Build)?;
+        answer.await.map_err(|_| self.closed())?
+    }
+
+    /// Fetches imagery into the editor's project; the editor takes the new files over.
+    pub(crate) async fn fetch_imagery(
+        &self,
+        id: String,
+        request: FetchRequest,
+    ) -> Result<(Vec<naves_core::project::ImageryFile>, Vec<String>), String> {
+        if self.fetching.swap(true, Ordering::AcqRel) {
+            return Err("A fetch is already running in the editor".to_string());
+        }
+        // armed before the ask: whatever happens to the call, the flags are cleared
+        let _running = FetchGuard {
+            turn: Arc::clone(&self.fetching),
+            shared: Arc::clone(&self.shared_fetching),
+        };
+        let dir = self.ask(EditorRequest::FetchStarting).await??;
+        let fetched = blocking(move || fetch_from_catalog(&dir, &id, &request)).await??;
+        self.ask(EditorRequest::ImageryAdded).await?;
+        Ok(fetched)
+    }
+
+    pub(super) async fn edit_ways<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut WayEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        // an edit needs the map data; wait for it before taking the turn
+        self.source().await?;
+        self.edit_request(op).await
+    }
+
+    /// Asks the editor for the edit. When the wait runs out the edit is given up for good: the editor skips it.
+    pub(crate) async fn edit_request<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut WayEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        let _turn = self.writes.lock().await;
+        let (value_tx, value_rx) = oneshot::channel();
+        let op: EditOp = Box::new(move |edits, source| {
+            let value = op(edits, source)?;
+            // the receiver is gone when the call was dropped; the edit is made all the same
+            value_tx.send(value).ok();
+            Ok(())
+        });
+        let claim = Arc::new(EditClaim::default());
+        let mut answer = self.send(|reply| EditorRequest::Edit {
+            op,
+            claim: Arc::clone(&claim),
+            reply,
+        })?;
+        let source = match tokio::time::timeout(self.edit_deadline, &mut answer).await {
+            Ok(answered) => answered.map_err(|_| self.closed())??,
+            Err(_) if claim.cancel() => {
+                return Err("The editor did not answer in time, try again".to_string());
+            }
+            // the editor has started the edit: its answer is on the way
+            Err(_) => answer.await.map_err(|_| self.closed())??,
+        };
+        let value = value_rx
+            .await
+            .map_err(|_| "internal error: the edit returned no value".to_string())?;
+        Ok((value, source))
+    }
+}

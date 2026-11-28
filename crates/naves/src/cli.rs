@@ -61,10 +61,16 @@ enum Command {
         /// The project folder (default: the current folder).
         dir: Option<PathBuf>,
     },
-    /// Run the MCP server for a project on standard input and output.
+    /// Run the MCP server on standard input and output: for a project folder, or as the bridge to a running
+    /// editor (`--attach`).
     Mcp {
         /// The project folder.
-        dir: PathBuf,
+        #[arg(conflicts_with = "attach")]
+        dir: Option<PathBuf>,
+        /// Connect to the MCP server of a running editor instead (the endpoint copied from Settings → Agent; the
+        /// token is read from `NAVES_MCP_TOKEN`).
+        #[arg(long, value_name = "ENDPOINT")]
+        attach: Option<String>,
     },
     /// Find imagery for the area of a project.
     Imagery {
@@ -165,7 +171,7 @@ pub fn run(cli: Cli) -> Result<()> {
             extent,
         } => new_project(&dir, &name, center, extent),
         Command::Build { dir } => build_project(&dir),
-        Command::Mcp { dir } => run_mcp(&dir),
+        Command::Mcp { dir, attach } => run_mcp(dir.as_deref(), attach.as_deref()),
         Command::Imagery { action } => match action {
             ImageryAction::List { dir } => imagery_list(&dir.unwrap_or_else(|| PathBuf::from("."))),
             ImageryAction::Fetch { id, dir, from, to } => imagery_fetch(
@@ -263,14 +269,25 @@ pub(crate) fn build_world(
     Ok(build(dir, tools, progress)?)
 }
 
-fn run_mcp(dir: &Path) -> Result<()> {
-    // Fail early and clearly if the folder is not a project; then serve until the client leaves.
-    Project::load(dir)?;
-    tokio::runtime::Builder::new_multi_thread()
+fn run_mcp(dir: Option<&Path>, attach: Option<&str>) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .context("cannot start the async runtime")?
-        .block_on(crate::mcp::serve(dir))
+        .context("cannot start the async runtime")?;
+    match (dir, attach) {
+        (Some(dir), None) => {
+            // Fail early and clearly if the folder is not a project; then serve until the client leaves.
+            Project::load(dir)?;
+            runtime.block_on(crate::mcp::serve(dir))
+        }
+        (None, Some(endpoint)) => {
+            let result = runtime.block_on(crate::mcp::attach(endpoint));
+            // A read of standard input may still be blocked; do not wait for it.
+            runtime.shutdown_background();
+            result
+        }
+        _ => anyhow::bail!("give a project folder, or --attach <endpoint> to use a running editor"),
+    }
 }
 
 /// `naves osm import`: imports the OpenStreetMap extracts of the project into its own copy.

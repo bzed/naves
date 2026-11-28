@@ -374,7 +374,10 @@ fn the_dock_folds_to_its_tabs_in_a_low_window() {
     let mut app = app(root.path(), &dir);
     let mut h = Harness::builder()
         .with_size((1180.0, 500.0))
-        .build_ui(|ui| app.show(ui));
+        .build_ui(|ui| {
+            app.tick();
+            app.show(ui);
+        });
     h.run_steps(4);
     assert_eq!(tab_labels_plain(&h), ["Build", "Problems"]);
     assert!(h.query_by_role_and_label(Role::Button, "Build").is_none());

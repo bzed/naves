@@ -20,6 +20,7 @@ pub mod junctions;
 pub mod landcover;
 pub mod limits;
 pub mod lot;
+pub mod mcp_token;
 pub mod netclean;
 pub mod objects;
 pub mod osm;

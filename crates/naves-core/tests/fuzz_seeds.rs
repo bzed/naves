@@ -332,3 +332,11 @@ fn osm_copy_read_seeds() {
         assert!(!data.nodes.is_empty(), "seed {name}");
     }
 }
+
+#[test]
+fn mcp_token_line_seeds() {
+    let token = naves_core::mcp_token::Token::from_hex(&"a".repeat(64)).unwrap();
+    for (name, data) in seeds("mcp_token_line") {
+        assert_eq!(token.matches_line(&data), name == "valid", "seed {name}");
+    }
+}

@@ -20,6 +20,9 @@ All notable changes to this project are documented here. The format follows
   area left it; `osm_source_changed` and `osm_sources_changed` (information) tell that the extracts changed since the
   import. `build/report.json` gets `osm` with the features per kind (count, length, area) and the imports, and the
   mod's credits name the date of the OpenStreetMap data.
+- The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.
+- `naves mcp --attach` connects an MCP client to a running editor.
+- MCP in the editor: `view_get` tells what the editor shows (view, level, base map, layers, tool, selection, pointer) and `view_go` moves the view.
 - `naves mcp` tells its clients how its coordinates, ids and edits work.
 - `naves mcp` lists the roads of a part of the map (`roads_list`).
 - `naves mcp` can add, change, delete and reset roads (`road_add`, `road_modify`, `road_delete`, `road_reset`); ways

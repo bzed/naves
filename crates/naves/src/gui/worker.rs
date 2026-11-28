@@ -118,11 +118,11 @@ impl BuildWorker {
 /// What the map view draws: the heightmap and the ground surfaces decided from it and the sources.
 pub struct MapData {
     /// The heights.
-    pub heightmap: Heightmap,
+    pub heightmap: std::sync::Arc<Heightmap>,
     /// The ground class of every map cell.
-    pub surfaces: SurfaceGrid,
+    pub surfaces: std::sync::Arc<SurfaceGrid>,
     /// The merged imagery, if the project lists any.
-    pub imagery: Option<LoadedImagery>,
+    pub imagery: Option<std::sync::Arc<LoadedImagery>>,
 }
 
 /// The state of the heightmap behind the map view.
@@ -157,9 +157,9 @@ impl HeightmapJob {
                     project_surfaces(&project, &dir, &heightmap).map_err(|e| e.to_string())?;
                 let imagery = load_imagery(&project, &dir, &|_| {}).map_err(|e| e.to_string())?;
                 Ok(MapData {
-                    heightmap,
-                    surfaces,
-                    imagery,
+                    heightmap: std::sync::Arc::new(heightmap),
+                    surfaces: std::sync::Arc::new(surfaces),
+                    imagery: imagery.map(std::sync::Arc::new),
                 })
             })();
             tx.send(result).ok(); // the window may be gone already

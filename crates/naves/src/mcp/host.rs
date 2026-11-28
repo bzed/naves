@@ -20,6 +20,11 @@ use naves_export::generate::{Generated, Source, generate, read_source};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, fetch};
 use naves_export::tools::Tools;
 
+use super::editor::{EditorHost, ViewState, ViewTarget};
+
+/// The answer of a tool that has no meaning without the editor.
+const ONLY_IN_EDITOR: &str = "only in the editor";
+
 /// Finds the build tools when they are needed.
 pub type ToolLocator = Arc<dyn Fn() -> Result<Tools, String> + Send + Sync>;
 
@@ -51,15 +56,35 @@ pub struct MapData {
 /// Where the tools get the project and its data from.
 pub enum Host {
     /// The project folder given to `naves mcp`.
-    Standalone(StandaloneHost),
+    Standalone(Box<StandaloneHost>),
+    /// The running editor, over a link to its GUI thread.
+    Editor(EditorHost),
 }
 
-/// What the server tells its clients about coordinates, ids and edits.
-const STANDALONE_INSTRUCTIONS: &str = "Coordinates are map metres from the south-west corner of the map: x \
+/// The start of what the server tells its clients, the same in both hosts.
+macro_rules! common_instructions {
+    () => {
+        "Coordinates are map metres from the south-west corner of the map: x \
 east, y north. The tools that take a rectangle (render_topdown, roads_list) and the road tools use them. \
 Look at the map with render_topdown, and find roads with roads_list. Road ids are strings: \"812\" for a way \
 from OpenStreetMap, \"u3\" for a way drawn here. Road edits are written at once to edits/ways.toml in the \
-project; there is no undo in this server. A build is needed to see the edits in the game.";
+project; "
+    };
+}
+
+/// What the server tells its clients about coordinates, ids and edits.
+const STANDALONE_INSTRUCTIONS: &str = concat!(
+    common_instructions!(),
+    "there is no undo in this server. A build is needed to see the edits in the game."
+);
+
+/// What the editor tells its clients: the same, and what the user sees.
+const EDITOR_INSTRUCTIONS: &str = concat!(
+    common_instructions!(),
+    "edits appear on the map at once and the user can undo each with Ctrl+Z. A rebuild (Ctrl+R) shows them in \
+the generated roads. view_get says what the user sees: when they say \"here\" or \"the shown area\", they \
+mean that."
+);
 
 impl Host {
     /// The text the server sends to its clients on initialize.
@@ -67,6 +92,7 @@ impl Host {
     pub fn instructions(&self) -> &'static str {
         match self {
             Self::Standalone(_) => STANDALONE_INSTRUCTIONS,
+            Self::Editor(_) => EDITOR_INSTRUCTIONS,
         }
     }
 
@@ -78,6 +104,7 @@ impl Host {
     pub async fn project(&self) -> Result<Project, String> {
         match self {
             Self::Standalone(host) => host.project().await,
+            Self::Editor(host) => host.project().await,
         }
     }
 
@@ -93,6 +120,7 @@ impl Host {
     ) -> Result<Project, String> {
         match self {
             Self::Standalone(host) => host.set_project_value(path, value).await,
+            Self::Editor(host) => host.set_project_value(path, value).await,
         }
     }
 
@@ -104,6 +132,7 @@ impl Host {
     pub async fn map(&self, needs: MapNeeds) -> Result<MapData, String> {
         match self {
             Self::Standalone(host) => host.map(needs).await,
+            Self::Editor(host) => host.map(needs).await,
         }
     }
 
@@ -115,6 +144,7 @@ impl Host {
     pub async fn source(&self) -> Result<Arc<Source>, String> {
         match self {
             Self::Standalone(host) => host.source().await,
+            Self::Editor(host) => host.source().await,
         }
     }
 
@@ -132,6 +162,7 @@ impl Host {
     ) -> Result<(T, Arc<Source>), String> {
         match self {
             Self::Standalone(host) => host.edit_ways(op).await,
+            Self::Editor(host) => host.edit_ways(op).await,
         }
     }
 
@@ -147,6 +178,31 @@ impl Host {
     ) -> Result<(Vec<ImageryFile>, Vec<String>), String> {
         match self {
             Self::Standalone(host) => host.fetch_imagery(id, request).await,
+            Self::Editor(host) => host.fetch_imagery(id, request).await,
+        }
+    }
+
+    /// What the editor shows.
+    ///
+    /// # Errors
+    ///
+    /// Not an editor, or the editor does not answer.
+    pub async fn view_get(&self) -> Result<ViewState, String> {
+        match self {
+            Self::Standalone(_) => Err(ONLY_IN_EDITOR.to_string()),
+            Self::Editor(host) => host.view_get().await,
+        }
+    }
+
+    /// Moves the editor's view; returns what it shows after.
+    ///
+    /// # Errors
+    ///
+    /// Not an editor, or the editor does not answer.
+    pub async fn view_go(&self, target: ViewTarget) -> Result<ViewState, String> {
+        match self {
+            Self::Standalone(_) => Err(ONLY_IN_EDITOR.to_string()),
+            Self::Editor(host) => host.view_go(target).await,
         }
     }
 
@@ -158,6 +214,7 @@ impl Host {
     pub async fn build(&self) -> Result<(BuildOutput, Vec<String>), String> {
         match self {
             Self::Standalone(host) => host.build().await,
+            Self::Editor(host) => host.build().await,
         }
     }
 }
@@ -201,6 +258,25 @@ pub(super) async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|e| format!("internal error: {e}"))
+}
+
+/// Fetches the catalogue source `id` into the project in `dir`; returns the files and the warning lines.
+/// Blocking: the callers run it in the blocking pool.
+pub(super) fn fetch_from_catalog(
+    dir: &Path,
+    id: &str,
+    request: &FetchRequest,
+) -> Result<(Vec<ImageryFile>, Vec<String>), String> {
+    let sources = catalog(user_catalog_path().as_deref()).map_err(|e| e.to_string())?;
+    let source = find_source(&sources, id).map_err(|e| e.to_string())?;
+    let warnings = Mutex::new(Vec::new());
+    let files = fetch(dir, source, request, &RealHttp::new(), &|line| {
+        if let (true, Ok(mut warnings)) = (line.starts_with("warning"), warnings.lock()) {
+            warnings.push(line.to_string());
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    Ok((files, warnings.into_inner().unwrap_or_default()))
 }
 
 /// The road edits of the project folder; an error names `edits/ways.toml`.
@@ -396,16 +472,7 @@ impl StandaloneHost {
         let dir = self.dir.clone();
         blocking(move || {
             let _writing = writing;
-            let sources = catalog(user_catalog_path().as_deref()).map_err(|e| e.to_string())?;
-            let source = find_source(&sources, &id).map_err(|e| e.to_string())?;
-            let warnings = Mutex::new(Vec::new());
-            let files = fetch(&dir, source, &request, &RealHttp::new(), &|line| {
-                if let (true, Ok(mut warnings)) = (line.starts_with("warning"), warnings.lock()) {
-                    warnings.push(line.to_string());
-                }
-            })
-            .map_err(|e| e.to_string())?;
-            Ok::<_, String>((files, warnings.into_inner().unwrap_or_default()))
+            fetch_from_catalog(&dir, &id, &request)
         })
         .await?
     }

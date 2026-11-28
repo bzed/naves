@@ -1316,3 +1316,17 @@ async fn the_server_explains_itself() {
     }
     assert!(info.capabilities.tools.is_some());
 }
+
+#[tokio::test]
+async fn the_standalone_server_has_no_view_tools() {
+    let f = start().await;
+    let names: Vec<String> = f
+        .client
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name.to_string())
+        .collect();
+    assert!(!names.iter().any(|n| n == "view_get" || n == "view_go"));
+}

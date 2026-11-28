@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The settings window: shortcuts, the map and the external tools. It belongs to the person, not to the map, so it
+//! The settings window: shortcuts, the map, the external tools and the agent connection. It belongs to the person, not to the map, so it
 //! applies to every project. The code says `Preferences` because `settings.rs` is the project's form.
 
 use std::path::PathBuf;
@@ -10,10 +10,11 @@ use eframe::egui::{self, Event, Key, Modifiers, RichText, WidgetInfo};
 use naves_export::tools::{Origin, ToolOrigin};
 
 use super::NavesApp;
+use super::agent_server::AgentServer;
 use super::levels::Level;
 use super::shortcuts::{self, Action, Binding, SHORTCUTS, Scope, Shortcut};
 use super::stack::{BASE_MAPS, overlay_id};
-use super::theme::problem;
+use super::theme::{active, problem};
 use naves_core::prefs::ThemeChoice;
 use naves_core::render::MapLayer;
 
@@ -26,13 +27,16 @@ pub enum PrefsTab {
     Map,
     /// The paths of dayzmake, Steam, DayZ Tools, DayZ, DayZ Server and Proton.
     ExternalTools,
+    /// Whether MCP clients may use the running editor, and the connection for them.
+    Agent,
 }
 
 impl PrefsTab {
-    const ALL: [(PrefsTab, &'static str); 3] = [
+    const ALL: [(PrefsTab, &'static str); 4] = [
         (PrefsTab::Keyboard, "Keyboard"),
         (PrefsTab::Map, "Map"),
         (PrefsTab::ExternalTools, "External tools"),
+        (PrefsTab::Agent, "Agent"),
     ];
 }
 
@@ -64,6 +68,8 @@ pub struct PrefsWindow {
     origins: Option<Vec<ToolOrigin>>,
     /// The text of the path fields.
     paths: Vec<String>,
+    /// The connection was copied and the pointer has not left the button since.
+    copied: bool,
 }
 
 impl Default for PrefsWindow {
@@ -76,6 +82,7 @@ impl Default for PrefsWindow {
             message: None,
             origins: None,
             paths: Vec::new(),
+            copied: false,
         }
     }
 }
@@ -205,6 +212,7 @@ fn content(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
                 if r.clicked() {
                     window.tab = tab;
                     window.origins = None;
+                    window.copied = false;
                 }
             }
         });
@@ -213,6 +221,7 @@ fn content(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
             PrefsTab::Keyboard => keyboard_tab(app, window, ui),
             PrefsTab::Map => map_tab(app, ui),
             PrefsTab::ExternalTools => tools_tab(app, window, ui),
+            PrefsTab::Agent => agent_tab(app, window, ui),
         });
     });
 }
@@ -519,6 +528,146 @@ fn tools_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
     if let Some(error) = &app.prefs_save_error {
         ui.colored_label(problem(ui.visuals()), error);
     }
+}
+
+/// The state line: a dot and words, so that colour is never the only sign. With `whole` the words have the
+/// colour of the dot (a failure).
+fn state_line(ui: &mut egui::Ui, dot: &str, words: &str, colour: egui::Color32, whole: bool) {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    job.append(
+        &format!("{dot} "),
+        0.0,
+        egui::TextFormat::simple(font.clone(), colour),
+    );
+    let ink = if whole {
+        colour
+    } else {
+        ui.visuals().text_color()
+    };
+    job.append(words, 0.0, egui::TextFormat::simple(font, ink));
+    let r = ui.add(egui::Label::new(job));
+    let words = words.to_string();
+    r.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, words.clone()));
+}
+
+/// Says the state of the connection in a line. `true` when the connection broke: there is nothing to copy then.
+fn agent_state_line(app: &NavesApp, ui: &mut egui::Ui) -> bool {
+    let damaged = app.prefs_error.is_some();
+    if let Some(reason) = &app.agent_error {
+        state_line(
+            ui,
+            "▲",
+            &format!("Could not open the connection: {reason}. Agents cannot use this window."),
+            problem(ui.visuals()),
+            true,
+        );
+    } else if damaged {
+        state_line(
+            ui,
+            "○",
+            "Off: the settings file is damaged, so agents stay off.",
+            problem(ui.visuals()),
+            true,
+        );
+    } else if app.agent.as_ref().is_some_and(AgentServer::stopped) {
+        state_line(
+            ui,
+            "▲",
+            "The connection stopped. Switch it off and on to open it again.",
+            problem(ui.visuals()),
+            true,
+        );
+    } else if app.agent.is_some() {
+        state_line(
+            ui,
+            "●",
+            "On: clients with the connection can use this window.",
+            active(ui.visuals()),
+            false,
+        );
+    } else {
+        state_line(
+            ui,
+            "○",
+            "Off: no client can reach this window.",
+            ui.visuals().text_color(),
+            false,
+        );
+    }
+    app.agent_error.is_none() && !damaged && app.agent.as_ref().is_some_and(AgentServer::stopped)
+}
+
+fn agent_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
+    // the text is held to the tab's width: the window is 640 px, the tab list and its separator take the rest
+    ui.set_max_width(480.0);
+    let ctx = ui.ctx().clone();
+    let mut on = app.prefs.agent.editor_access;
+    let damaged = app.prefs_error.is_some();
+    if ui
+        .add_enabled(
+            !damaged,
+            egui::Checkbox::new(&mut on, "Let agents use the editor"),
+        )
+        .changed()
+    {
+        app.set_agent_access(&ctx, on);
+        window.copied = false;
+    }
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 22,
+            ..egui::Margin::ZERO
+        })
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(
+                    "An MCP client you give the connection to can read the project, move the view and edit roads \
+                     in this window. Ctrl+Z undoes its edits.",
+                )
+                .weak(),
+            );
+        });
+    ui.add_space(8.0);
+    let stopped = agent_state_line(app, ui);
+    if stopped {
+        return;
+    }
+    ui.add_space(8.0);
+    let Some(server) = &app.agent else {
+        ui.label(RichText::new("Switch it on to copy a connection.").weak());
+        return;
+    };
+    ui.label(RichText::new("Connection").strong());
+    ui.label("naves mcp --attach ‹private socket›");
+    ui.label(format!(
+        "{} {}",
+        naves_core::mcp_token::TOKEN_ENV,
+        "•".repeat(16)
+    ));
+    let text = if window.copied {
+        "Copied"
+    } else {
+        "Copy connection"
+    };
+    let r = ui.button(text);
+    if r.clicked() {
+        ui.ctx().copy_text(server.connection_json());
+        window.copied = true;
+    } else if window.copied && !r.hovered() && !r.has_focus() {
+        window.copied = false;
+    }
+    ui.label(
+        RichText::new(
+            "It holds a password that works until Náves closes. Paste it into your MCP client's own user settings. \
+             Do not put it in a file that goes into a project or a repository, such as .mcp.json.",
+        )
+        .weak(),
+    );
+    ui.label(
+        RichText::new("Switching off and on makes a new password and disconnects every client.")
+            .weak(),
+    );
 }
 
 fn tool_slot<'a>(app: &'a mut NavesApp, tool: &str) -> Option<&'a mut Option<PathBuf>> {

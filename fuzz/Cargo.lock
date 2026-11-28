@@ -659,6 +659,7 @@ version = "0.1.0"
 dependencies = [
  "clarabel",
  "geotiff-reader",
+ "getrandom 0.4.3",
  "image",
  "naves-formats",
  "osmpbf",
@@ -666,6 +667,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "toml",

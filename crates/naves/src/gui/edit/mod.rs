@@ -12,6 +12,7 @@ pub mod tools;
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use naves_core::edits::{EditsError, USER_ID_BASE, WayEdits};
 use naves_core::osm::OsmWay;
@@ -78,7 +79,7 @@ pub struct ProjectedWay {
 #[derive(Debug)]
 pub struct EditSession {
     /// The extract, the edits and the ways with the edits applied.
-    pub source: Source,
+    pub source: Arc<Source>,
     undo: Vec<WayEdits>,
     redo: Vec<WayEdits>,
     /// Edits were made since the roads were built.
@@ -101,7 +102,7 @@ impl EditSession {
     #[must_use]
     pub fn new(source: Source) -> Self {
         let mut session = Self {
-            source,
+            source: Arc::new(source),
             undo: Vec::new(),
             redo: Vec::new(),
             dirty: false,
@@ -184,19 +185,26 @@ impl EditSession {
     /// # Errors
     ///
     /// The text of what went wrong, starting with "The edit cannot be made: " or "Could not save the edit: ".
-    pub fn apply(
+    pub fn apply<T>(
         &mut self,
         dir: &Path,
-        op: impl FnOnce(&mut WayEdits, &Source) -> Result<(), EditsError>,
-    ) -> Result<(), String> {
+        op: impl FnOnce(&mut WayEdits, &Source) -> Result<T, EditsError>,
+    ) -> Result<T, String> {
         let mut edits = self.source.edits.clone();
-        op(&mut edits, &self.source).map_err(|e| format!("The edit cannot be made: {e}"))?;
+        let value =
+            op(&mut edits, &self.source).map_err(|e| format!("The edit cannot be made: {e}"))?;
         save(&edits, dir)?;
-        let before = std::mem::replace(&mut self.source.edits, edits);
+        let before = std::mem::replace(&mut Arc::make_mut(&mut self.source).edits, edits);
         push_capped(&mut self.undo, before);
         self.redo.clear();
         self.changed();
-        Ok(())
+        Ok(value)
+    }
+
+    /// The source layer, shared (cheap to clone, for the editor's MCP host).
+    #[must_use]
+    pub fn source_arc(&self) -> Arc<Source> {
+        Arc::clone(&self.source)
     }
 
     /// Takes back the last edit. `false` when there is none.
@@ -205,14 +213,13 @@ impl EditSession {
     ///
     /// "Could not save the edit: ..." when the file cannot be written; nothing changes then.
     pub fn undo(&mut self, dir: &Path) -> Result<bool, String> {
-        let Some(previous) = self.undo.last() else {
+        let Some(last) = self.undo.last() else {
             return Ok(false);
         };
-        save(previous, dir)?;
-        let Some(previous) = self.undo.pop() else {
-            return Ok(false); // checked above
-        };
-        let current = std::mem::replace(&mut self.source.edits, previous);
+        let previous = self.keeping_ids(last);
+        save(&previous, dir)?;
+        self.undo.pop();
+        let current = std::mem::replace(&mut Arc::make_mut(&mut self.source).edits, previous);
         self.redo.push(current);
         self.changed();
         Ok(true)
@@ -224,21 +231,28 @@ impl EditSession {
     ///
     /// "Could not save the edit: ..." when the file cannot be written; nothing changes then.
     pub fn redo(&mut self, dir: &Path) -> Result<bool, String> {
-        let Some(next) = self.redo.last() else {
+        let Some(last) = self.redo.last() else {
             return Ok(false);
         };
-        save(next, dir)?;
-        let Some(next) = self.redo.pop() else {
-            return Ok(false); // checked above
-        };
-        let current = std::mem::replace(&mut self.source.edits, next);
+        let next = self.keeping_ids(last);
+        save(&next, dir)?;
+        self.redo.pop();
+        let current = std::mem::replace(&mut Arc::make_mut(&mut self.source).edits, next);
         push_capped(&mut self.undo, current);
         self.changed();
         Ok(true)
     }
 
+    /// The edits to go back (or forward) to, with the id counter of the present: an id that was handed out (to an
+    /// agent, say) is never given again after an undo.
+    fn keeping_ids(&self, edits: &WayEdits) -> WayEdits {
+        let mut edits = edits.clone();
+        edits.next_id = edits.next_id.max(self.source.edits.next_id);
+        edits
+    }
+
     fn changed(&mut self) {
-        self.source.reapply();
+        Arc::make_mut(&mut self.source).reapply();
         self.project();
         self.dirty = true;
     }
