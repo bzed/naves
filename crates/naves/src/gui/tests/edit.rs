@@ -1447,3 +1447,24 @@ fn one_drag_of_the_layer_is_one_change() {
     let changes = &h.state().1;
     assert_eq!(changes, &[WayChange::Layer(3)], "{changes:?}");
 }
+
+#[test]
+fn the_source_is_shared_and_an_edit_leaves_a_handed_out_copy_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut session, dir) = session(root.path());
+    let before = session.source_arc();
+    assert!(std::sync::Arc::ptr_eq(&before, &session.source));
+    let way = first_way(&session);
+    let value = session
+        .apply(&dir, |edits, _| {
+            edits.delete_way(&way, By::User).map(|()| 7)
+        })
+        .unwrap();
+    assert_eq!(value, 7, "apply returns the op value");
+    assert!(
+        before.edits.ways.is_empty(),
+        "the handed-out copy is unchanged"
+    );
+    assert_eq!(session.source.edits.ways.len(), 1);
+    assert!(!std::sync::Arc::ptr_eq(&before, &session.source));
+}
