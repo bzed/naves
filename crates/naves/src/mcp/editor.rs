@@ -280,10 +280,6 @@ impl Drop for FetchGuard {
 
 /// The host for the tools and the end for the editor.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the editor starts it (phase 2, Task 7)")
-)]
 pub fn editor_link(ctx: egui::Context) -> (EditorHost, EditorCalls) {
     let (tx, rx) = sync_channel(64);
     let shared = Arc::new(AtomicBool::new(false));

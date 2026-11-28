@@ -79,9 +79,47 @@ pub struct Preferences {
     /// Where the external tools are.
     #[serde(skip_serializing_if = "ToolPaths::is_default")]
     pub tools: ToolPaths,
+    /// What agents (MCP clients) may do with the running editor.
+    #[serde(skip_serializing_if = "AgentPrefs::is_default")]
+    pub agent: AgentPrefs,
     /// Tables and keys of a newer version.
     #[serde(flatten)]
     pub other: BTreeMap<String, toml::Value>,
+}
+
+/// The Agent tab.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentPrefs {
+    /// The running editor serves its MCP server to local clients that have the connection (default on).
+    #[serde(skip_serializing_if = "is_true")]
+    pub editor_access: bool,
+    /// Keys of a newer version.
+    #[serde(flatten)]
+    pub other: BTreeMap<String, toml::Value>,
+}
+
+impl Default for AgentPrefs {
+    fn default() -> Self {
+        Self {
+            editor_access: true,
+            other: BTreeMap::new(),
+        }
+    }
+}
+
+impl AgentPrefs {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 /// Which theme the GUI shows.

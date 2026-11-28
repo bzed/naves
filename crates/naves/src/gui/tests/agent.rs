@@ -744,3 +744,99 @@ fn view_go_refuses_a_rectangle_that_overflows() {
     assert_eq!(text(&result), "the rectangle is empty or not finite");
     assert_eq!(a.app().views.active().focus(), before);
 }
+
+/// An editor with the connection on, and its project.
+fn served() -> (Harness<'static, NavesApp>, TempDir) {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut h = state_harness(app(root.path(), &dir));
+    let ctx = h.ctx.clone();
+    h.state_mut().set_agent_access(&ctx, true);
+    (h, root)
+}
+
+#[test]
+fn the_connection_names_the_bridge() {
+    let (h, _root) = served();
+    let server = h.state().agent.as_ref().unwrap();
+    let (name, _) = server.secrets();
+    let value: Value = serde_json::from_str(&server.connection_json()).unwrap();
+    let entry = &value["mcpServers"]["naves"];
+    assert_eq!(entry["args"], json!(["mcp", "--attach", name]));
+    let token = entry["env"]["NAVES_MCP_TOKEN"].as_str().unwrap();
+    assert_eq!(token.len(), 64);
+    assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(entry["command"].as_str().is_some_and(|c| !c.is_empty()));
+}
+
+#[test]
+fn a_client_through_the_endpoint_edits_the_map() {
+    use crate::mcp::endpoint::connect;
+    use naves_core::mcp_token::Token;
+
+    let (mut h, _root) = served();
+    let (name, token) = h.state().agent.as_ref().unwrap().secrets();
+    step_until(&mut h, |h| h.state().edit.session().is_some());
+    let rt = runtime();
+    let token = Token::from_hex(&token).unwrap();
+    let client = rt.block_on(async {
+        let stream = connect(&name, &token).await.unwrap();
+        ().serve(stream).await.unwrap()
+    });
+    let session = h.state().edit.session().unwrap();
+    let raw = session.projected()[0].id;
+    let peer = client.peer().clone();
+    let params = CallToolRequestParams::new("road_delete")
+        .with_arguments(json!({"id": raw.to_string()}).as_object().unwrap().clone());
+    let call = rt.spawn(async move { peer.call_tool(params).await });
+    step_until(&mut h, |_| call.is_finished());
+    let result = rt.block_on(call).unwrap().unwrap();
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    assert!(h.state().edit.session().unwrap().way(raw).is_none());
+    assert!(h.state().edit.session().unwrap().can_undo());
+}
+
+#[test]
+fn the_log_never_holds_the_token() {
+    use crate::mcp::endpoint::connect;
+    use naves_core::mcp_token::Token;
+
+    let (mut h, _root) = served();
+    let (name, token) = h.state().agent.as_ref().unwrap().secrets();
+    let rt = runtime();
+    // a client with a wrong token is refused
+    rt.block_on(async {
+        let mut stream = connect(&name, &Token::generate().unwrap()).await.unwrap();
+        let mut rest = Vec::new();
+        tokio::time::timeout(
+            crate::gui::testing::HANG_GUARD,
+            stream.read_to_end(&mut rest),
+        )
+        .await
+        .unwrap()
+        .ok(); // a reset is as good as a close
+    });
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut().set_agent_access(&ctx, false);
+    h.run_steps(3);
+    for line in &h.state().log {
+        let (Line::Info(t) | Line::Warning(t) | Line::Error(t) | Line::Result(t)) = line;
+        assert!(!t.contains(&token) && !t.contains(&name), "{t}");
+    }
+}
+
+#[test]
+fn closing_the_connection_removes_the_endpoint() {
+    let (mut h, _root) = served();
+    let (name, _) = h.state().agent.as_ref().unwrap().secrets();
+    let path = std::path::PathBuf::from(&name);
+    assert!(path.exists());
+    let ctx = h.ctx.clone();
+    h.state_mut().set_agent_access(&ctx, false);
+    let deadline = std::time::Instant::now() + crate::gui::testing::HANG_GUARD;
+    while path.exists() {
+        assert!(std::time::Instant::now() < deadline, "the socket stays");
+        std::thread::yield_now();
+    }
+}

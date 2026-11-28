@@ -804,3 +804,74 @@ fn changing_a_path_is_used_by_the_next_build() {
     // the log is in the Build tab
     assert!(h.query_by_label_contains("Mod: ").is_some());
 }
+
+/// The Agent tab of an app with the connection on or off.
+fn agent_tab_open(root: &Path, on: bool) -> (Harness<'static, NavesApp>, PathBuf) {
+    let (mut h, path) = started(root, None);
+    let ctx = h.ctx.clone();
+    h.state_mut().set_agent_access(&ctx, on);
+    open_window(&mut h);
+    tab(&mut h, "Agent");
+    (h, path)
+}
+
+#[test]
+fn the_agent_tab_switches_the_endpoint() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, path) = agent_tab_open(root.path(), true);
+    assert!(h.state().agent.is_some());
+    h.get_by_role_and_label(Role::CheckBox, "Let agents use the editor")
+        .click();
+    h.run_steps(3);
+    assert!(h.state().agent.is_none() && h.state().agent_calls.is_none());
+    assert!(!saved(&path).agent.editor_access);
+    h.get_by_role_and_label(Role::CheckBox, "Let agents use the editor")
+        .click();
+    h.run_steps(3);
+    assert!(h.state().agent.is_some() && h.state().agent_calls.is_some());
+    assert!(saved(&path).agent.editor_access);
+}
+
+#[test]
+fn the_agent_tab_says_the_state_in_words() {
+    let root = tempfile::tempdir().unwrap();
+    let (h, _) = agent_tab_open(root.path(), true);
+    h.get_by_label_contains("On: clients with the connection can use this window.");
+    assert!(h.query_by_label_contains("Switch it on").is_none());
+
+    let root = tempfile::tempdir().unwrap();
+    let (h, _) = agent_tab_open(root.path(), false);
+    h.get_by_label_contains("Off: no client can reach this window.");
+    h.get_by_label("Switch it on to copy a connection.");
+    assert!(h.query_by_label_contains("Copy connection").is_none());
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = agent_tab_open(root.path(), true);
+    h.state_mut().agent = None;
+    h.state_mut().agent_error = Some("Permission denied".to_string());
+    h.run_steps(3);
+    h.get_by_label_contains(
+        "Could not open the connection: Permission denied. Agents cannot use this window.",
+    );
+}
+
+#[test]
+fn the_preview_hides_the_socket_and_token() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = agent_tab_open(root.path(), true);
+    let (name, token) = h.state().agent.as_ref().unwrap().secrets();
+    h.get_by_label_contains("naves mcp --attach ‹private socket›");
+    h.get_by_label_contains("NAVES_MCP_TOKEN ••••••••••••••••");
+    for node in h.query_all_by_label_contains("") {
+        let label = node.accesskit_node().label().unwrap_or_default();
+        assert!(!label.contains(&name) && !label.contains(&token), "{label}");
+    }
+    h.get_by_role_and_label(Role::Button, "Copy connection")
+        .click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Copied");
+    // another tab resets it
+    tab(&mut h, "Map");
+    tab(&mut h, "Agent");
+    h.get_by_role_and_label(Role::Button, "Copy connection");
+}

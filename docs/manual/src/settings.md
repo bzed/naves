@@ -48,6 +48,20 @@ comes from: **From an environment variable**, **From the settings**, **Found by 
 An environment variable wins over a path you type here, and a path here over the search. The paths are used by the
 next build; see [Installation](installation.md#external-tools).
 
+## Agent
+
+**Let agents use the editor** (on by default) lets an MCP client that has the connection use the running editor: it
+reads the project, moves the view and edits roads in this window. Ctrl+Z undoes its edits. See
+[MCP server](mcp.md#in-the-editor).
+
+A line with a dot and words says the state: **On: clients with the connection can use this window.**, **Off: no client
+can reach this window.**, or **Could not open the connection: ...** with the reason. While it is on, **Connection**
+shows what **Copy connection** puts on the clipboard, with the socket and the password hidden: the JSON entry for the
+client's MCP settings, which starts `naves mcp --attach` and holds the password in `NAVES_MCP_TOKEN`. The button reads
+**Copied** until the pointer leaves it. The password is made when the connection opens and works until Náves closes;
+switching off and on makes a new one and disconnects every client. The connection is a private local socket (a named
+pipe on Windows), not a network port.
+
 ## The file
 
 `settings.toml` holds only what differs from the default, so that a later version's new defaults still reach you.
@@ -68,6 +82,9 @@ start_layers = ["too_steep_to_walk"]
 
 [tools]
 dayzmake = "/home/me/bin/dayzmake"
+
+[agent]
+editor_access = false   # true (default): the editor serves its MCP server to local clients
 ```
 
 Ids and keys that this version does not know are kept when the file is saved, so that a file can be shared between

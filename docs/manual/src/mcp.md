@@ -24,6 +24,25 @@ from the south-west corner), how road ids look and that edits are written at onc
   endpoint and the token in `NAVES_MCP_TOKEN` come from the editor's settings) and passes the client's messages
   through, so the client works on what the editor has open. It ends when the client or the editor closes.
 
+## In the editor
+
+The editor serves its MCP server itself while **Settings → Agent → Let agents use the editor** is on (the default).
+A client then works on what the editor has open: the same tools, plus `view_get` and `view_go`.
+
+1. Open **Settings → Agent** and click **Copy connection**.
+2. Paste the entry into the MCP settings of your client, for example `.mcp.json`. It runs `naves mcp --attach` with
+   the private socket of this editor and the password in `NAVES_MCP_TOKEN`.
+3. Start the client. Its tools now act on the open window.
+
+What changes in the editor: an edit by the client is drawn at once, the status line says **Edited: press Ctrl+R to
+rebuild.**, and **Ctrl+Z** undoes it like one of yours, in order with your own edits. The client can move the view
+(`view_go`) and read what the editor shows (`view_get`). Your half-drawn line and a drag you hold stay when the client
+edits.
+
+The connection holds a password that works until Náves closes: anyone who has it, and runs on your computer, can
+do what the client can. The client runs with your rights. Switching **Let agents use the editor** off and on makes a
+new password and disconnects every client.
+
 ## Registering it with a client
 
 Most clients take a command and its arguments. For a client that reads a JSON configuration:

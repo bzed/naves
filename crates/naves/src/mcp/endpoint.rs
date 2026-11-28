@@ -6,11 +6,6 @@
 //! itself with the token as its first line ([`naves_core::mcp_token`]); a wrong or missing line closes the
 //! connection. Neither the token nor the endpoint name is logged.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the editor starts the endpoint in a later task")
-)]
-
 use std::io;
 use std::time::Duration;
 
@@ -326,6 +321,9 @@ mod tests {
         assert_eq!(project_name(&f).await, "Endpoint");
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(6)).await;
+        // the close arrives over the real socket: wait for it in real time (an idle paused clock would jump
+        // past the 2 s wait before the socket event is seen when the machine is busy)
+        tokio::time::resume();
         expect_closed_silently(&mut silent).await;
     }
 

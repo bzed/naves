@@ -58,10 +58,6 @@ pub enum Host {
     /// The project folder given to `naves mcp`.
     Standalone(Box<StandaloneHost>),
     /// The running editor, over a link to its GUI thread.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the editor starts it (phase 2, Task 7)")
-    )]
     Editor(EditorHost),
 }
 

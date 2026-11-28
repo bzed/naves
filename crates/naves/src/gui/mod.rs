@@ -8,6 +8,7 @@
 //! one loud thing on the screen.
 
 mod agent;
+mod agent_server;
 mod command_palette;
 mod dock;
 mod edit;
@@ -140,6 +141,10 @@ pub struct NavesApp {
     drawing: edit::tools::Drawing,
     /// What the agent asked of the editor; none when no agent connects.
     agent_calls: Option<crate::mcp::editor::EditorCalls>,
+    /// The editor's MCP server, while agents may use the editor.
+    agent: Option<agent_server::AgentServer>,
+    /// Why the server could not be started (no endpoint name or token in it).
+    agent_error: Option<String>,
     /// What Move, Join and Bridge hold between two events.
     pending: edit::tools::Pending,
     /// Where the pointer is over the map, in map metres.
@@ -236,6 +241,8 @@ impl NavesApp {
             edit: edit::EditState::None,
             drawing: edit::tools::Drawing::default(),
             agent_calls: None,
+            agent: None,
+            agent_error: None,
             pending: edit::tools::Pending::default(),
             hover: None,
             source_job: None,
@@ -284,6 +291,37 @@ impl NavesApp {
         self.apply_prefs();
         self.panel = stack::LayerPanel::from_prefs(&self.prefs.map);
         self
+    }
+
+    /// Starts or stops the editor's MCP server, keeps the choice in the settings and saves it. Switching off and
+    /// on makes a new connection (a new token) and disconnects every client.
+    pub fn set_agent_access(&mut self, ctx: &egui::Context, on: bool) {
+        self.prefs.agent.editor_access = on;
+        self.agent = None;
+        self.agent_calls = None;
+        if on {
+            self.start_agent(ctx);
+        } else {
+            self.agent_error = None;
+        }
+        self.save_prefs();
+    }
+
+    /// Opens the connection for agents; a failure is shown in the Agent tab and logged without secrets.
+    fn start_agent(&mut self, ctx: &egui::Context) {
+        self.agent_error = None;
+        match agent_server::AgentServer::start(ctx) {
+            Ok((server, calls)) => {
+                self.agent = Some(server);
+                self.agent_calls = Some(calls);
+            }
+            Err(reason) => {
+                self.log.push(Line::Warning(format!(
+                    "Could not open the connection for agents: {reason}"
+                )));
+                self.agent_error = Some(reason);
+            }
+        }
     }
 
     /// Takes the shortcuts of the settings.
@@ -1654,6 +1692,10 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             theme::apply_theme(&cc.egui_ctx, theme_choice);
+            let mut app = app;
+            if app.prefs.agent.editor_access {
+                app.start_agent(&cc.egui_ctx);
+            }
             Ok(Box::new(Shell(app)))
         }),
     )

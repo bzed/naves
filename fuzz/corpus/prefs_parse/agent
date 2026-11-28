@@ -1,0 +1,3 @@
+[agent]
+editor_access = false
+use = "claude"
