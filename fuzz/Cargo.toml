@@ -18,6 +18,7 @@ naves-formats = { path = "../crates/naves-formats" }
 naves-core = { path = "../crates/naves-core" }
 naves-export = { path = "../crates/naves-export" }
 osmpbf = "0.3.8"
+tempfile = "3.27.0"
 
 [workspace]
 
@@ -185,6 +186,13 @@ bench = false
 [[bin]]
 name = "mcp_token_line"
 path = "fuzz_targets/mcp_token_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "osm_select"
+path = "fuzz_targets/osm_select.rs"
 test = false
 doc = false
 bench = false

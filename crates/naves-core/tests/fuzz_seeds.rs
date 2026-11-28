@@ -20,6 +20,7 @@ use naves_core::project::Project;
 include!("../../../fuzz/case/reroute_search.rs");
 include!("../../../fuzz/case/road_line.rs");
 include!("../../../fuzz/case/osm_copy_roundtrip.rs");
+include!("../../../fuzz/case/osm_select.rs");
 
 fn seeds(target: &str) -> Vec<(String, Vec<u8>)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -338,5 +339,17 @@ fn mcp_token_line_seeds() {
     let token = naves_core::mcp_token::Token::from_hex(&"a".repeat(64)).unwrap();
     for (name, data) in seeds("mcp_token_line") {
         assert_eq!(token.matches_line(&data), name == "valid", "seed {name}");
+    }
+}
+
+#[test]
+fn osm_select_seeds() {
+    for (name, data) in seeds("osm_select") {
+        let found = osm_select_case::run(&data);
+        // the two fixtures hold something in the window; the truncated file is refused
+        assert_eq!(found.is_some(), name != "truncated", "seed {name}");
+        if let Some(nodes) = found {
+            assert!(nodes > 0, "seed {name}: nothing selected");
+        }
     }
 }
