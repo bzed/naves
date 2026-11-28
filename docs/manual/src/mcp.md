@@ -53,6 +53,24 @@ do what the client can. The client runs with your rights. Switching **Let agents
 new password and disconnects every client; a call that is waiting then ends with "Agent access was switched off in
 the editor.", where closing the editor gives "The editor has closed."
 
+## Adding Náves to an agent
+
+**Settings → Agent → Use Náves from an agent you start yourself** adds the entry with one click. Náves runs the
+agent's own command, so the agent keeps its own settings file:
+
+| Agent | Command that adds the entry |
+|---|---|
+| Claude Code | `claude mcp add --scope user naves -- naves mcp --attach` |
+| Codex | `codex mcp add naves -- naves mcp --attach` |
+| Gemini CLI | `gemini mcp add --scope user naves naves mcp --attach` |
+| Mistral Vibe | `vibe mcp add naves --transport stdio --command naves --arg mcp --arg --attach` |
+| OpenCode | `opencode mcp add --global naves -- naves mcp --attach` |
+
+Claude Code, Codex, Gemini CLI and Mistral Vibe get an `mcp remove naves` first, so that **Add again** updates the
+entry. Náves writes `naves` when your `PATH` finds this program under that name, and the full path of the program
+otherwise. An agent started in a project folder finds the editor that has that project open. If an agent has no such
+command, add `naves mcp --attach` in its settings by hand.
+
 ## Registering it with a client
 
 Most clients take a command and its arguments. For a client that reads a JSON configuration:

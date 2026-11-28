@@ -4,7 +4,7 @@
 //! The settings window, the shortcut bindings and the per-user file behind them.
 
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
@@ -842,8 +842,7 @@ fn the_agent_tab_says_the_state_in_words() {
     let root = tempfile::tempdir().unwrap();
     let (h, _) = agent_tab_open(root.path(), false);
     h.get_by_label_contains("Off: no client can reach this window.");
-    h.get_by_label("Switch it on to copy a connection.");
-    assert!(h.query_by_label_contains("Copy connection").is_none());
+    assert!(h.query_by_label_contains("Switch it on to copy").is_none());
 
     let root = tempfile::tempdir().unwrap();
     let (mut h, _) = agent_tab_open(root.path(), true);
@@ -896,24 +895,197 @@ fn a_damaged_settings_file_keeps_agents_off() {
     assert!(h.state().agent_wanted());
 }
 
-#[test]
-fn the_agent_tab_keeps_the_password_out_of_project_files() {
-    let root = tempfile::tempdir().unwrap();
-    let (h, _) = agent_tab_open(root.path(), true);
-    h.get_by_label_contains("Do not put it in a file that goes into a project or a repository");
+/// The Agent tab with the agent CLIs looked up in `bin` only.
+fn agent_tab_with_clis(root: &Path, bin: &Path, on: bool) -> Harness<'static, NavesApp> {
+    let dir = project(root);
+    let path = settings_file(root);
+    let app = app(root, &dir).with_preferences(path).with_search_path(bin);
+    let mut h = state_harness(app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut().set_agent_access(&ctx, on);
+    open_window(&mut h);
+    tab(&mut h, "Agent");
+    h
+}
+
+/// A fake agent CLI: appends its arguments to `args.log` and exits with `code`, writing `stderr`. With a `fifo` it
+/// first waits (in its `mcp add` call) until something is written to it.
+#[cfg(unix)]
+fn fake_cli(bin: &Path, name: &str, code: i32, stderr: &str, fifo: Option<&Path>) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let wait = fifo.map_or_else(String::new, |f| {
+        format!("if [ \"$2\" = add ]; then read x < '{}'; fi\n", f.display())
+    });
+    let log = bin.join("args.log");
+    let script = format!(
+        "#!/bin/sh\n[ -n \"$FAKE_PROBE\" ] && exit 0\n{wait}\
+         for a in \"$@\"; do printf '%s ' \"$a\"; done >> '{}'\necho >> '{}'\n\
+         echo '{stderr}' >&2\nexit {code}\n",
+        log.display(),
+        log.display()
+    );
+    let path = bin.join(name);
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // while another thread forks, the script can still be open for writing in the child and `exec` fails with
+    // "text file busy" (os error 26); the probe ends at once
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let probe = std::process::Command::new(&path)
+            .env("FAKE_PROBE", "1")
+            .status();
+        match probe {
+            Err(e) if e.raw_os_error() == Some(26) && Instant::now() < deadline => {
+                std::thread::yield_now();
+            }
+            other => break assert!(other.unwrap().success()),
+        }
+    }
+    path
+}
+
+/// Steps until `label` is on screen.
+fn wait_for_label(h: &mut Harness<'_, NavesApp>, label: &str) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while h.query_by_label_contains(label).is_none() {
+        assert!(Instant::now() < deadline, "no {label:?}");
+        h.step();
+        std::thread::yield_now();
+    }
 }
 
 #[test]
-fn the_preview_hides_the_socket_and_token() {
+fn missing_clis_have_no_button() {
     let root = tempfile::tempdir().unwrap();
-    let (mut h, _) = agent_tab_open(root.path(), true);
-    let (name, token) = h.state().agent.as_ref().unwrap().secrets();
-    h.get_by_label_contains("naves mcp --attach ‹private socket›");
-    h.get_by_label_contains("NAVES_MCP_TOKEN ••••••••••••••••");
-    for node in h.query_all_by_label_contains("") {
-        let label = node.accesskit_node().label().unwrap_or_default();
-        assert!(!label.contains(&name) && !label.contains(&token), "{label}");
+    let bin = tempfile::tempdir().unwrap();
+    let h = agent_tab_with_clis(root.path(), bin.path(), true);
+    h.get_by_label("Use Náves from an agent you start yourself");
+    assert_eq!(h.query_all_by_label("Not installed").count(), 5);
+    for name in [
+        "Claude Code",
+        "Codex",
+        "Gemini CLI",
+        "Mistral Vibe",
+        "OpenCode",
+    ] {
+        h.get_by_label(name);
     }
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::Button, "Add").count(),
+        0
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn installed_agents_come_first_with_a_button() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_cli(bin.path(), "vibe", 0, "", None);
+    let h = agent_tab_with_clis(root.path(), bin.path(), true);
+    assert_eq!(h.query_all_by_label("Not installed").count(), 4);
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::Button, "Add").count(),
+        1
+    );
+    let y = |label: &str| h.get_by_label(label).rect().top();
+    assert!(y("Mistral Vibe") < y("Claude Code"));
+    assert!(y("Claude Code") < y("Codex") && y("Codex") < y("OpenCode"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_row_says_the_result() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_cli(bin.path(), "claude", 0, "", None);
+    let mut h = agent_tab_with_clis(root.path(), bin.path(), true);
+    h.get_by_role_and_label(Role::Button, "Add").click();
+    wait_for_label(&mut h, "In your user settings.");
+    h.get_by_role_and_label(Role::Button, "Add again");
+    // the commands ran: remove, then add
+    let log = std::fs::read_to_string(bin.path().join("args.log")).unwrap();
+    assert_eq!(log.lines().count(), 2, "{log}");
+    // another tab resets nothing of the result
+    tab(&mut h, "Map");
+    tab(&mut h, "Agent");
+    h.get_by_label("In your user settings.");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_add_is_said_in_its_row() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_cli(bin.path(), "opencode", 1, "unknown flag --global", None);
+    let mut h = agent_tab_with_clis(root.path(), bin.path(), true);
+    h.get_by_role_and_label(Role::Button, "Add").click();
+    wait_for_label(
+        &mut h,
+        "opencode stopped with code 1: unknown flag --global",
+    );
+    h.get_by_role_and_label(Role::Button, "Add");
+    assert!(
+        h.query_by_label_contains("In your user settings.")
+            .is_none()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_button_waits_while_the_command_runs() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let fifo = bin.path().join("fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fake_cli(bin.path(), "claude", 0, "", Some(&fifo));
+    let mut h = agent_tab_with_clis(root.path(), bin.path(), true);
+    h.get_by_role_and_label(Role::Button, "Add").click();
+    h.run_steps(3);
+    let button = h.get_by_role_and_label(Role::Button, "Adding…");
+    assert!(button.accesskit_node().is_disabled());
+    assert!(
+        h.query_by_label_contains("In your user settings.")
+            .is_none()
+    );
+    // the add waits for this write (the remove before it does not)
+    std::fs::write(&fifo, "go\n").unwrap();
+    wait_for_label(&mut h, "In your user settings.");
+}
+
+#[test]
+fn access_off_says_agents_can_still_be_added() {
+    let line = "Agents can be added now; they reach the editor once you switch it on.";
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let h = agent_tab_with_clis(root.path(), bin.path(), false);
+    h.get_by_label(line);
+    h.get_by_label("Use Náves from an agent you start yourself");
+    h.get_by_role_and_label(Role::Button, "Copy connection");
+
+    let root = tempfile::tempdir().unwrap();
+    let h = agent_tab_with_clis(root.path(), bin.path(), true);
+    assert!(h.query_by_label(line).is_none());
+}
+
+#[test]
+fn copy_connection_holds_no_password_and_says_where_it_goes() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let mut h = agent_tab_with_clis(root.path(), bin.path(), true);
+    h.get_by_label("Other clients");
+    h.get_by_label("Paste it into the client's user settings.");
+    h.get_by_label_contains("This adds naves mcp --attach to the agent's own settings.");
+    assert!(h.query_by_label_contains("It holds a password").is_none());
+    assert!(h.query_by_label_contains("private socket").is_none());
+    assert!(h.query_by_label_contains("NAVES_MCP_TOKEN").is_none());
     h.get_by_role_and_label(Role::Button, "Copy connection")
         .click();
     h.run_steps(3);
@@ -928,7 +1100,29 @@ fn the_preview_hides_the_socket_and_token() {
 fn every_text_of_the_agent_tab_fits_the_window() {
     for state in 0..3 {
         let root = tempfile::tempdir().unwrap();
-        let (mut h, _) = agent_tab_open(root.path(), state != 1);
+        let bin = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            fake_cli(
+                bin.path(),
+                "claude",
+                1,
+                &"a very long reason ".repeat(12),
+                None,
+            );
+            fake_cli(bin.path(), "vibe", 0, "", None);
+        }
+        let mut h = agent_tab_with_clis(root.path(), bin.path(), state != 1);
+        #[cfg(unix)]
+        if state == 0 {
+            let add = h
+                .query_all_by_role_and_label(Role::Button, "Add")
+                .next()
+                .unwrap();
+            add.click();
+            wait_for_label(&mut h, "claude stopped with code 1");
+            h.run_steps(3);
+        }
         if state == 2 {
             h.state_mut().agent = None;
             h.state_mut().agent_error = Some("Permission denied".to_string());

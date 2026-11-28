@@ -146,6 +146,8 @@ pub struct NavesApp {
     agent_runtime: agent_runtime::AgentRuntime,
     /// Where the discovery file of the agent server goes; none means the user's folder. Tests set a temporary one.
     discovery_folder: Option<std::path::PathBuf>,
+    /// The `PATH` in which the agent CLIs are looked up: the process's own; tests set another.
+    search_path: Option<std::ffi::OsString>,
     /// Keeps the tests' discovery folder until the app is dropped.
     #[cfg(test)]
     discovery_tmp: Option<tempfile::TempDir>,
@@ -251,6 +253,7 @@ impl NavesApp {
             agent_calls: None,
             agent_runtime: agent_runtime::AgentRuntime::default(),
             discovery_folder: None,
+            search_path: std::env::var_os("PATH"),
             #[cfg(test)]
             discovery_tmp: None,
             agent: None,
@@ -391,6 +394,13 @@ impl NavesApp {
         if self.prefs.tools != self.catalog_tools {
             self.reload_catalog();
         }
+    }
+
+    /// Looks for the agent CLIs in `path` instead of the process's `PATH` (for tests).
+    #[cfg(test)]
+    fn with_search_path(mut self, path: &Path) -> Self {
+        self.search_path = Some(path.as_os_str().to_owned());
+        self
     }
 
     /// Replaces the lookup of the tools' origins (for tests).

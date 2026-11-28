@@ -3,4 +3,5 @@
 
 //! The agent chat: an ACP client that talks to a coding agent run as a child process.
 
+pub(crate) mod register;
 pub(crate) mod transport;

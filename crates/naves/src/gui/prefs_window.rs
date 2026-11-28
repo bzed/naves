@@ -5,6 +5,7 @@
 //! applies to every project. The code says `Preferences` because `settings.rs` is the project's form.
 
 use std::path::PathBuf;
+use std::sync::mpsc;
 
 use eframe::egui::{self, Event, Key, Modifiers, RichText, WidgetInfo};
 use naves_export::tools::{Origin, ToolOrigin};
@@ -15,6 +16,7 @@ use super::levels::Level;
 use super::shortcuts::{self, Action, Binding, SHORTCUTS, Scope, Shortcut};
 use super::stack::{BASE_MAPS, overlay_id};
 use super::theme::{active, problem};
+use crate::agent::register::{self, CLIS};
 use naves_core::prefs::ThemeChoice;
 use naves_core::render::MapLayer;
 
@@ -70,6 +72,10 @@ pub struct PrefsWindow {
     paths: Vec<String>,
     /// The connection was copied and the pointer has not left the button since.
     copied: bool,
+    /// Where each agent CLI is, in the order of `CLIS`; looked up when the tab opens.
+    clis: Option<Vec<Option<PathBuf>>>,
+    /// How each agent's "Add" stands.
+    adds: [Adding; CLIS.len()],
 }
 
 impl Default for PrefsWindow {
@@ -83,6 +89,8 @@ impl Default for PrefsWindow {
             origins: None,
             paths: Vec::new(),
             copied: false,
+            clis: None,
+            adds: std::array::from_fn(|_| Adding::Idle),
         }
     }
 }
@@ -213,6 +221,7 @@ fn content(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
                     window.tab = tab;
                     window.origins = None;
                     window.copied = false;
+                    window.clis = None;
                 }
             }
         });
@@ -634,40 +643,167 @@ fn agent_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
         return;
     }
     ui.add_space(8.0);
-    if app.agent.is_none() {
-        ui.label(RichText::new("Switch it on to copy a connection.").weak());
-        return;
+    if app.agent.is_none() && app.agent_error.is_none() {
+        ui.label(
+            RichText::new("Agents can be added now; they reach the editor once you switch it on.")
+                .weak(),
+        );
+        ui.add_space(4.0);
     }
-    ui.label(RichText::new("Connection").strong());
-    ui.label("naves mcp --attach ‹private socket›");
-    ui.label(format!(
-        "{} {}",
-        naves_core::mcp_token::TOKEN_ENV,
-        "•".repeat(16)
-    ));
-    let text = if window.copied {
-        "Copied"
-    } else {
-        "Copy connection"
-    };
-    let r = ui.button(text);
-    if r.clicked() {
-        ui.ctx().copy_text(AgentServer::connection_json());
-        window.copied = true;
-    } else if window.copied && !r.hovered() && !r.has_focus() {
-        window.copied = false;
-    }
+    ui.label(RichText::new("Use Náves from an agent you start yourself").strong());
+    ui.add_space(4.0);
+    agent_rows(app, window, ui);
+    ui.add_space(4.0);
     ui.label(
         RichText::new(
-            "It holds a password that works until Náves closes. Paste it into your MCP client's own user settings. \
-             Do not put it in a file that goes into a project or a repository, such as .mcp.json.",
+            "This adds naves mcp --attach to the agent's own settings. An agent started in a project folder finds \
+             the editor that has that project open.",
         )
         .weak(),
     );
-    ui.label(
-        RichText::new("Switching off and on makes a new password and disconnects every client.")
-            .weak(),
-    );
+    ui.add_space(12.0);
+    ui.label(RichText::new("Other clients").strong());
+    ui.horizontal(|ui| {
+        let text = if window.copied {
+            "Copied"
+        } else {
+            "Copy connection"
+        };
+        let r = ui.button(text);
+        if r.clicked() {
+            ui.ctx().copy_text(AgentServer::connection_json());
+            window.copied = true;
+        } else if window.copied && !r.hovered() && !r.has_focus() {
+            window.copied = false;
+        }
+        ui.label(RichText::new("Paste it into the client's user settings.").weak());
+    });
+}
+
+/// Where one agent's "Add" stands.
+#[derive(Debug, Default)]
+enum Adding {
+    /// Not asked yet.
+    #[default]
+    Idle,
+    /// The commands run on the agent runtime's blocking pool.
+    Running(mpsc::Receiver<Result<(), String>>),
+    /// The entry is in the agent's settings.
+    Done,
+    /// The agent's own command said no.
+    Failed(String),
+}
+
+impl Adding {
+    /// Takes the answer of a command that has ended.
+    fn poll(&mut self) {
+        let Self::Running(rx) = self else { return };
+        match rx.try_recv() {
+            Ok(Ok(())) => *self = Self::Done,
+            Ok(Err(reason)) => *self = Self::Failed(reason),
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                *self = Self::Failed("The command ended without an answer.".to_string());
+            }
+        }
+    }
+}
+
+/// One row per agent CLI: installed ones first (in the table's order), then the missing ones.
+fn agent_rows(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
+    let found = window
+        .clis
+        .get_or_insert_with(|| {
+            CLIS.iter()
+                .map(|cli| register::find_in(cli, app.search_path.as_deref()))
+                .collect()
+        })
+        .clone();
+    for state in &mut window.adds {
+        state.poll();
+    }
+    let installed = (0..CLIS.len()).filter(|&i| found.get(i).is_some_and(Option::is_some));
+    let missing = (0..CLIS.len()).filter(|&i| found.get(i).is_some_and(Option::is_none));
+    let mut clicked = None;
+    egui::Grid::new("agent_clis")
+        .num_columns(2)
+        .spacing([16.0, 8.0])
+        .show(ui, |ui| {
+            for i in installed.chain(missing) {
+                let (Some(cli), Some(program)) = (CLIS.get(i), found.get(i)) else {
+                    continue;
+                };
+                if program.is_none() {
+                    ui.label(RichText::new(cli.name).weak());
+                    ui.label(RichText::new("Not installed").weak());
+                    ui.end_row();
+                    continue;
+                }
+                ui.label(RichText::new(cli.name).strong());
+                ui.horizontal(|ui| {
+                    // a long reason wraps inside the tab instead of widening the window
+                    ui.set_max_width(340.0);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    let state = window.adds.get(i);
+                    let running = matches!(state, Some(Adding::Running(_)));
+                    let text = match state {
+                        Some(Adding::Running(_)) => "Adding…",
+                        Some(Adding::Done) => "Add again",
+                        _ => "Add",
+                    };
+                    if ui.add_enabled(!running, egui::Button::new(text)).clicked() {
+                        clicked = Some(i);
+                    }
+                    match state {
+                        Some(Adding::Done) => {
+                            state_line(
+                                ui,
+                                "✓",
+                                "In your user settings.",
+                                ui.visuals().text_color(),
+                                false,
+                            );
+                        }
+                        Some(Adding::Failed(reason)) => {
+                            state_line(ui, "▲", reason, problem(ui.visuals()), true);
+                        }
+                        _ => {}
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    if let Some((i, Some(program))) = clicked.map(|i| (i, found.get(i).cloned().flatten())) {
+        start_add(app, window, i, program, ui.ctx());
+    }
+}
+
+/// Runs the add of agent `i` on the agent runtime's blocking pool; the window polls for the answer.
+fn start_add(
+    app: &mut NavesApp,
+    window: &mut PrefsWindow,
+    i: usize,
+    program: PathBuf,
+    ctx: &egui::Context,
+) {
+    let (Some(cli), Some(slot)) = (CLIS.get(i), window.adds.get_mut(i)) else {
+        return;
+    };
+    let cli = *cli;
+    let naves = register::naves_command_in(app.search_path.as_deref());
+    let (tx, rx) = mpsc::channel();
+    match app.agent_runtime.handle() {
+        Ok(handle) => {
+            let ctx = ctx.clone();
+            drop(handle.spawn_blocking(move || {
+                // the receiver is gone when the window was closed meanwhile; nobody waits for the answer then
+                let _ = tx.send(register::add(&cli, &program, &naves));
+                ctx.request_repaint();
+            }));
+            *slot = Adding::Running(rx);
+        }
+        Err(reason) => *slot = Adding::Failed(reason),
+    }
 }
 
 fn tool_slot<'a>(app: &'a mut NavesApp, tool: &str) -> Option<&'a mut Option<PathBuf>> {

@@ -58,13 +58,22 @@ A line with a dot and words says the state: **On: clients with the connection ca
 can reach this window.**, **Could not open the connection: ...** with the reason, or **The connection stopped. Switch it
 off and on to open it again.** when the connection broke while it was on. A damaged `settings.toml` keeps agents off
 (**Off: the settings file is damaged, so agents stay off.**) and the checkbox cannot be changed until the file is
-repaired: its defaults would otherwise switch access on. While it is on, **Connection**
-shows the private socket and the password hidden, and **Copy connection** puts the JSON entry for the client's MCP
-settings on the clipboard: it starts `naves mcp --attach`, which finds the running editor by itself and holds no
-password (see [the MCP server](mcp.md#in-the-editor)). The button reads
-**Copied** until the pointer leaves it. The password is made when the connection opens and works until Náves closes;
-switching off and on makes a new one and disconnects every client. The connection is a private local socket (a named
-pipe on Windows), not a network port.
+repaired: its defaults would otherwise switch access on.
+
+**Use Náves from an agent you start yourself** lists Claude Code, Codex, Gemini CLI, Mistral Vibe and OpenCode. The
+ones found on your `PATH` come first, each with an **Add** button; the others say **Not installed**. **Add** runs the
+agent's own `mcp add` command (after an `mcp remove` of an older entry, where the agent has one), so the agent writes
+its own settings: Náves writes no other program's configuration. The entry is `naves mcp --attach` and holds no
+password. While it runs the button reads **Adding…**; then the row says **✓ In your user settings.** and the button
+reads **Add again**, or **▲** and the reason, such as the agent's exit code and the last line of its error message.
+Each command gets 30 seconds. With access off the section still shows, and a line says that agents can be added
+now and reach the editor once you switch it on. See [the MCP server](mcp.md#adding-náves-to-an-agent).
+
+**Other clients** has **Copy connection**, which puts the JSON entry for a client's MCP settings on the clipboard:
+it starts `naves mcp --attach`, which finds the running editor by itself and holds no password (see
+[the MCP server](mcp.md#in-the-editor)). The button reads **Copied** until the pointer leaves it. The editor's
+password is made when the connection opens and works until Náves closes; switching off and on makes a new one and
+disconnects every client. The connection is a private local socket (a named pipe on Windows), not a network port.
 
 ## The file
 

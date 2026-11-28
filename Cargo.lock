@@ -2654,6 +2654,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "which 8.0.6",
 ]
 
 [[package]]
