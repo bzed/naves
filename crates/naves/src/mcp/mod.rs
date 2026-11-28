@@ -38,6 +38,7 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::json;
 
+pub mod endpoint;
 pub mod host;
 pub mod roads;
 use host::{Host, MapData, MapNeeds, StandaloneHost, ToolLocator, blocking};
