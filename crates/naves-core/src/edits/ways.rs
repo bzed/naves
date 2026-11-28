@@ -323,6 +323,12 @@ impl WayEdits {
     }
 }
 
+/// The tag keys that go into a [`fingerprint`] of an OSM way: the keys the way reader keeps ([`crate::osm::WAY_TAGS`]).
+///
+/// A `base` is the fingerprint of the way as [`crate::osm::ways_from`] gives it, with only these tags. A change of
+/// this list changes every `base` already written to an `edits/ways.toml`.
+pub const FINGERPRINT_KEYS: [&str; 14] = crate::osm::WAY_TAGS;
+
 /// A stable 64-bit FNV-1a fingerprint, as 16 hex digits, of an OSM way's tags and nodes.
 ///
 /// The input is the `key=value` lines in key order, then the node ids as decimal lines. It tells whether the

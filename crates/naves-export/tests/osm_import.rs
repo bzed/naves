@@ -209,11 +209,80 @@ fn refresh_replaces_the_copy() {
         panic!("expected Refreshed, got {outcome:?}");
     };
     assert_eq!(added.ways, 1);
-    assert!(changed_edits.is_empty(), "Task 6 fills the list");
+    assert!(
+        changed_edits.is_empty(),
+        "no edits, nothing changed under them"
+    );
     let (data, manifest) = load_copy(dir.path()).unwrap().unwrap();
     assert_eq!(data.ways[&1].tags["highway"], "primary");
     assert_eq!(manifest.import.len(), 1);
     assert!(manifest.import[0].refresh);
+}
+
+#[test]
+fn refresh_replaces_and_lists_changed_edits() {
+    use naves_core::edits::ElementId;
+    use naves_core::edits::ways::{By, WayAction, WayEdit, WayEdits, fingerprint};
+
+    // ways 1 and 4 are on the map; the extract of the refresh changes the tags of way 1 and leaves way 4
+    let with_way4 = |way1: &[(&str, &str)]| {
+        let mut d = extract(way1);
+        node(&mut d, 7, 47.001, 12.001);
+        node(&mut d, 8, 47.002, 12.001);
+        way(&mut d, 4, &[7, 8], &[("highway", "track")]);
+        d
+    };
+    let dir = TempDir::new().unwrap();
+    write_extract(
+        dir.path(),
+        "osm/a.osm.pbf",
+        &with_way4(&[("highway", "residential")]),
+        &stamped(),
+    );
+    let p = project_at(dir.path(), 47.0, &["osm/a.osm.pbf"]);
+    import(dir.path(), &p, false).unwrap();
+    let (old, _) = load_copy(dir.path()).unwrap().unwrap();
+    let edit = |id: i64, action| {
+        let way = &old.ways[&id];
+        let deleted = action == WayAction::Delete;
+        WayEdit {
+            id: ElementId::from_raw(id).unwrap(),
+            action,
+            tags: if deleted {
+                BTreeMap::new()
+            } else {
+                way.tags.clone()
+            },
+            nodes: if deleted {
+                Vec::new()
+            } else {
+                way.nodes
+                    .iter()
+                    .map(|&n| ElementId::from_raw(n).unwrap())
+                    .collect()
+            },
+            base: Some(fingerprint(&way.tags, &way.nodes)),
+            by: By::User,
+        }
+    };
+    let mut edits = WayEdits::default();
+    edits.ways.push(edit(4, WayAction::Delete));
+    edits.ways.push(edit(1, WayAction::Modify));
+    edits.save(dir.path()).unwrap();
+
+    write_extract(
+        dir.path(),
+        "osm/a.osm.pbf",
+        &with_way4(&[("highway", "primary")]),
+        &stamped(),
+    );
+    let outcome = import(dir.path(), &p, true).unwrap();
+    let ImportOutcome::Refreshed { changed_edits, .. } = outcome else {
+        panic!("expected Refreshed, got {outcome:?}");
+    };
+    assert_eq!(changed_edits, vec!["w1".to_string()], "way 4 is unchanged");
+    let (data, _) = load_copy(dir.path()).unwrap().unwrap();
+    assert_eq!(data.ways[&1].tags["highway"], "primary");
 }
 
 #[test]

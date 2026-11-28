@@ -605,3 +605,129 @@ fn a_broken_land_ring_is_not_a_skipped_lot_ring() {
     assert_eq!(land.skipped_rings, 1);
     assert_eq!(land.skipped_lot_rings, 0);
 }
+
+// --- equivalence with the path readers (temporary, removed when they are) ----------------------------------------
+
+mod equivalence {
+    use super::*;
+    use naves_core::osm::{land_from, ways_from};
+    use naves_core::osmcopy::select;
+    use naves_core::osmdata::read_copy;
+    use naves_formats::osm::OsmData;
+
+    fn fixtures_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/osm")
+    }
+
+    fn windows() -> Vec<GeoWindow> {
+        vec![
+            koenigssee_window(),
+            village_window(),
+            lots_window(),
+            GeoWindow {
+                south: 10.0,
+                west: 10.0,
+                north: 10.1,
+                east: 10.1,
+            },
+        ]
+    }
+
+    fn grown(w: GeoWindow) -> GeoWindow {
+        GeoWindow {
+            south: w.south - 0.01,
+            west: w.west - 0.015,
+            north: w.north + 0.01,
+            east: w.east + 0.015,
+        }
+    }
+
+    const NAMES: [&str; 14] = [
+        "koenigssee",
+        "koenigssee_cut",
+        "koenigssee_north",
+        "koenigssee_south",
+        "koenigssee_roads",
+        "schoenau",
+        "schoenau_cut",
+        "lots",
+        "lot_broken",
+        "water_only",
+        "water_broken",
+        "waterways",
+        "koenigssee",
+        "schoenau",
+    ];
+
+    #[test]
+    fn single_files_give_the_same_ways_and_land() {
+        for name in NAMES {
+            let path = fixtures_dir().join(format!("{name}.osm.pbf"));
+            let data = read_copy(&path).unwrap().0;
+            for w in windows() {
+                assert_eq!(
+                    ways_from(&data, w),
+                    read_ways(std::slice::from_ref(&path), w).unwrap(),
+                    "ways {name} {w:?}"
+                );
+                assert_eq!(
+                    land_from(&data, w),
+                    read_land(std::slice::from_ref(&path), w).unwrap(),
+                    "land {name} {w:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn edits_fingerprints_unchanged() {
+        use naves_core::edits::ways::{FINGERPRINT_KEYS, fingerprint};
+        let path = fixtures_dir().join("schoenau.osm.pbf");
+        let data = read_copy(&path).unwrap().0;
+        let old = read_ways(std::slice::from_ref(&path), village_window()).unwrap();
+        let new = ways_from(&data, village_window());
+        assert_ne!(new.ways.len(), 0);
+        for (a, b) in old.ways.iter().zip(&new.ways) {
+            assert_eq!(
+                fingerprint(&a.tags, &a.nodes),
+                fingerprint(&b.tags, &b.nodes)
+            );
+            assert!(
+                b.tags
+                    .keys()
+                    .all(|k| FINGERPRINT_KEYS.contains(&k.as_str()))
+            );
+        }
+        assert_eq!(FINGERPRINT_KEYS, naves_core::osm::WAY_TAGS);
+    }
+
+    #[test]
+    fn selected_files_give_the_same_ways_and_land() {
+        let pairs = [
+            ["koenigssee_north", "koenigssee_south"],
+            ["koenigssee_south", "koenigssee_north"],
+            ["schoenau", "schoenau_cut"],
+            ["schoenau_cut", "schoenau"],
+            ["lots", "water_only"],
+        ];
+        for pair in pairs {
+            let paths: Vec<PathBuf> = pair
+                .iter()
+                .map(|n| fixtures_dir().join(format!("{n}.osm.pbf")))
+                .collect();
+            for w in windows() {
+                let data = select(&paths, grown(w), &OsmData::default()).unwrap().data;
+                assert_eq!(
+                    ways_from(&data, w),
+                    read_ways(&paths, w).unwrap(),
+                    "ways {pair:?} {w:?}"
+                );
+                assert_eq!(
+                    land_from(&data, w),
+                    read_land(&paths, w).unwrap(),
+                    "land {pair:?} {w:?}"
+                );
+            }
+        }
+    }
+}

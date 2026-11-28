@@ -10,8 +10,10 @@
 
 use std::path::{Path, PathBuf};
 
+use naves_core::edits::ways::{WayAction, WayEdits, fingerprint};
+use naves_core::heightmap::MapGeo;
 use naves_core::landcover::GeoWindow;
-use naves_core::osm::OsmError;
+use naves_core::osm::{OsmError, ways_from};
 use naves_core::osmcopy::{
     Added, COPY_MANIFEST, COPY_PBF, CopyError, ImportRecord, MANIFEST_FORMAT, Manifest,
     SourceRecord, covers, import_window_of, load_copy, render_manifest, select, sha256_hex_of,
@@ -39,7 +41,8 @@ pub enum ImportOutcome {
     Refreshed {
         /// What the new copy holds.
         added: Added,
-        /// The edits whose OSM way changed under them (not filled yet).
+        /// The edits (`modify` and `delete` in `edits/ways.toml`) whose OSM way differs between the old and the new
+        /// copy on the map, as `"w<id>"` in id order. Empty when there was no readable old copy.
         changed_edits: Vec<String>,
     },
 }
@@ -100,6 +103,43 @@ pub enum OsmImportError {
 /// [`OsmImportError::Projection`] when a corner of the map cannot be projected.
 pub fn import_window(project: &Project) -> Result<GeoWindow, OsmImportError> {
     Ok(import_window_of(project)?)
+}
+
+/// How far outside the map a way still counts for [`changed_edits_of`], in map metres: what the road reader reads.
+const EDIT_MARGIN_M: f64 = 100.0;
+
+/// The ways that `edits/ways.toml` modifies or deletes and whose OSM original (tags the classification reads, and
+/// nodes) differs between `old` and `new` on the map, as `"w<id>"` in id order.
+///
+/// A way that is in only one of the two counts as changed. Without readable edits the list is empty.
+fn changed_edits_of(
+    project_dir: &Path,
+    project: &Project,
+    old: &OsmData,
+    new: &OsmData,
+) -> Result<Vec<String>, OsmImportError> {
+    // A damaged edits file is reported where the edits are used (the build); the refresh itself is not its business.
+    let Ok(edits) = WayEdits::load(project_dir) else {
+        return Ok(Vec::new());
+    };
+    let window = MapGeo::new(project)?.window(EDIT_MARGIN_M)?;
+    let (before, after) = (ways_from(old, window), ways_from(new, window));
+    let print = |ways: &naves_core::osm::OsmWays, id: i64| {
+        ways.ways
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| fingerprint(&w.tags, &w.nodes))
+    };
+    let mut ids: Vec<i64> = edits
+        .ways
+        .iter()
+        .filter(|e| matches!(e.action, WayAction::Modify | WayAction::Delete))
+        .filter_map(|e| e.id.raw())
+        .filter(|&id| print(&before, id) != print(&after, id))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids.into_iter().map(|id| format!("w{id}")).collect())
 }
 
 fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> OsmImportError + '_ {
@@ -283,7 +323,7 @@ pub fn import(
 ) -> Result<ImportOutcome, OsmImportError> {
     let window = import_window(project)?;
     let (data, mut manifest, existed) = if refresh {
-        // a refresh replaces the copy, so a damaged one is not read: only whether there was one
+        // a refresh replaces the copy, so a damaged one is not an error: only whether there was one
         let existed =
             project_dir.join(COPY_PBF).exists() || project_dir.join(COPY_MANIFEST).exists();
         (None, None, existed)
@@ -329,6 +369,16 @@ pub fn import(
 
     let selection = select(&paths, window, &OsmData::default())?;
     let added = counts(&selection.data);
+    let changed_edits = if existed {
+        // Best effort: a copy that cannot be loaded (a refresh repairs those) has nothing to compare with, so the
+        // list is empty then. The old copy is read before it is replaced.
+        match load_copy(project_dir).ok().flatten() {
+            Some((old, _)) => changed_edits_of(project_dir, project, &old, &selection.data)?,
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
     let manifest = Manifest {
         format: MANIFEST_FORMAT,
         pbf_sha256: String::new(),
@@ -338,7 +388,7 @@ pub fn import(
     Ok(if existed {
         ImportOutcome::Refreshed {
             added,
-            changed_edits: Vec::new(),
+            changed_edits,
         }
     } else {
         ImportOutcome::Created(added)
