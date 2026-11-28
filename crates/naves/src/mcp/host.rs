@@ -87,11 +87,6 @@ the generated roads. view_get says what the user sees: when they say \"here\" or
 mean that."
 );
 
-/// The answer of the editor's host where Task 5 has not made one yet.
-fn not_in_the_editor<T>() -> Result<T, String> {
-    Err("not available in the editor yet".to_string())
-}
-
 impl Host {
     /// The text the server sends to its clients on initialize.
     #[must_use]
@@ -138,7 +133,7 @@ impl Host {
     pub async fn map(&self, needs: MapNeeds) -> Result<MapData, String> {
         match self {
             Self::Standalone(host) => host.map(needs).await,
-            Self::Editor(_) => not_in_the_editor(),
+            Self::Editor(host) => host.map(needs).await,
         }
     }
 
@@ -184,7 +179,7 @@ impl Host {
     ) -> Result<(Vec<ImageryFile>, Vec<String>), String> {
         match self {
             Self::Standalone(host) => host.fetch_imagery(id, request).await,
-            Self::Editor(_) => not_in_the_editor(),
+            Self::Editor(host) => host.fetch_imagery(id, request).await,
         }
     }
 
@@ -196,7 +191,7 @@ impl Host {
     pub async fn build(&self) -> Result<(BuildOutput, Vec<String>), String> {
         match self {
             Self::Standalone(host) => host.build().await,
-            Self::Editor(_) => not_in_the_editor(),
+            Self::Editor(host) => host.build().await,
         }
     }
 }
@@ -240,6 +235,25 @@ pub(super) async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|e| format!("internal error: {e}"))
+}
+
+/// Fetches the catalogue source `id` into the project in `dir`; returns the files and the warning lines.
+/// Blocking: the callers run it in the blocking pool.
+pub(super) fn fetch_from_catalog(
+    dir: &Path,
+    id: &str,
+    request: &FetchRequest,
+) -> Result<(Vec<ImageryFile>, Vec<String>), String> {
+    let sources = catalog(user_catalog_path().as_deref()).map_err(|e| e.to_string())?;
+    let source = find_source(&sources, id).map_err(|e| e.to_string())?;
+    let warnings = Mutex::new(Vec::new());
+    let files = fetch(dir, source, request, &RealHttp::new(), &|line| {
+        if let (true, Ok(mut warnings)) = (line.starts_with("warning"), warnings.lock()) {
+            warnings.push(line.to_string());
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    Ok((files, warnings.into_inner().unwrap_or_default()))
 }
 
 /// The road edits of the project folder; an error names `edits/ways.toml`.
@@ -435,16 +449,7 @@ impl StandaloneHost {
         let dir = self.dir.clone();
         blocking(move || {
             let _writing = writing;
-            let sources = catalog(user_catalog_path().as_deref()).map_err(|e| e.to_string())?;
-            let source = find_source(&sources, &id).map_err(|e| e.to_string())?;
-            let warnings = Mutex::new(Vec::new());
-            let files = fetch(&dir, source, &request, &RealHttp::new(), &|line| {
-                if let (true, Ok(mut warnings)) = (line.starts_with("warning"), warnings.lock()) {
-                    warnings.push(line.to_string());
-                }
-            })
-            .map_err(|e| e.to_string())?;
-            Ok::<_, String>((files, warnings.into_inner().unwrap_or_default()))
+            fetch_from_catalog(&dir, &id, &request)
         })
         .await?
     }

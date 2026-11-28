@@ -45,9 +45,14 @@ fn runtime() -> Runtime {
 
 /// An app on the roads fixture; `ready` waits for the map data first.
 fn agent(ready: bool) -> Agent {
+    agent_with(ready, app)
+}
+
+/// The same with an app of the caller's making.
+fn agent_with(ready: bool, make: impl FnOnce(&Path, &Path) -> NavesApp) -> Agent {
     let root = tempfile::tempdir().unwrap();
     let dir = with_roads(root.path());
-    let mut h = state_harness(app(root.path(), &dir));
+    let mut h = state_harness(make(root.path(), &dir));
     let (host, calls) = editor_link(h.ctx.clone());
     h.state_mut().agent_calls = Some(calls);
     let rt = runtime();
@@ -421,4 +426,101 @@ fn an_edit_that_timed_out_is_never_applied_later() {
     let session = a.app().edit.session().unwrap();
     assert!(!session.can_undo());
     assert!(!a.dir.join("edits/ways.toml").exists());
+}
+
+fn image_width(result: &CallToolResult) -> u32 {
+    use base64::Engine;
+    assert_ne!(result.is_error, Some(true), "{}", text(result));
+    let image = result
+        .content
+        .iter()
+        .find_map(|c| c.as_image())
+        .expect("image content");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&image.data)
+        .unwrap();
+    image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .unwrap()
+        .width()
+}
+
+#[test]
+fn render_topdown_draws_the_editors_map() {
+    let mut a = agent(false);
+    let args = json!({"x0": 0, "y0": 0, "x1": 750, "y1": 750, "px": 300, "overlay": "hillshade"});
+    assert_eq!(image_width(&a.call("render_topdown", &args)), 300);
+}
+
+#[test]
+fn heightmap_stats_match_the_editor() {
+    let mut a = agent(false);
+    let stats = json_of(&a.call("heightmap_stats", &json!({})));
+    let HeightmapState::Ready(data) = &a.app().heightmap else {
+        panic!("the map is ready after the call");
+    };
+    let (min, max) = data.heightmap.min_max();
+    assert!((stats["min"].as_f64().unwrap() - f64::from(min)).abs() < 1e-3);
+    assert!((stats["max"].as_f64().unwrap() - f64::from(max)).abs() < 1e-3);
+}
+
+#[test]
+fn roads_stats_rebuild_after_an_agent_edit() {
+    let mut a = agent(true);
+    let before = json_of(&a.call("roads_stats", &json!({})));
+    let ids: Vec<String> = a
+        .app()
+        .edit
+        .session()
+        .unwrap()
+        .projected()
+        .iter()
+        .map(|w| w.id.to_string())
+        .collect();
+    for id in ids {
+        json_of(&a.call("road_delete", &json!({"id": id})));
+    }
+    assert!(a.app().edit.session().unwrap().dirty);
+    let after = json_of(&a.call("roads_stats", &json!({})));
+    assert_ne!(before, after, "the roads were made again from the edit");
+    assert!(!a.app().edit.session().unwrap().dirty);
+}
+
+#[test]
+fn a_build_from_the_agent_shows_in_the_build_tab() {
+    let mut a = agent(false);
+    let built = json_of(&a.call("build", &json!({})));
+    assert!(built["mod_dir"].as_str().unwrap().contains("@naves_test"));
+    assert_ne!(built["progress"].as_array().unwrap().len(), 0);
+    assert!(
+        a.app()
+            .log
+            .iter()
+            .any(|l| matches!(l, Line::Result(t) if t.starts_with("Mod: "))),
+        "the log has the result line"
+    );
+}
+
+#[test]
+fn a_second_build_is_refused() {
+    let mut a = agent(false);
+    a.app_mut().start_build();
+    let result = a.call("build", &json!({}));
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(text(&result), "A build is already running");
+}
+
+#[test]
+fn a_fetch_while_the_editor_fetches_is_refused() {
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut a = agent_with(false, |root, dir| {
+        fetching_app(root, dir, Some(Arc::clone(&gate)))
+    });
+    a.app_mut()
+        .start_fetch("eox-cloudless-2017", FetchRequest::default())
+        .unwrap();
+    let result = a.call("imagery_fetch", &json!({"id": "eox-cloudless-2017"}));
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(text(&result), "A fetch is already running in the editor");
+    gate.store(true, std::sync::atomic::Ordering::SeqCst);
+    wait_for_the_fetch(a.app_mut());
 }

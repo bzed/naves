@@ -165,6 +165,10 @@ pub struct NavesApp {
     #[cfg(test)]
     pub hovered_row: Option<String>,
     worker: Option<BuildWorker>,
+    /// The progress lines of the build that runs (or ran last).
+    build_progress: Vec<String>,
+    /// The agent's builds that wait for the end of the running build.
+    build_replies: Vec<crate::mcp::editor::BuildReply>,
     log: Vec<Line>,
     locate_tools: ToolLocator,
     /// A fetch of imagery, running in the background.
@@ -248,6 +252,8 @@ impl NavesApp {
             #[cfg(test)]
             hovered_row: None,
             worker: None,
+            build_progress: Vec::new(),
+            build_replies: Vec::new(),
             log: Vec::new(),
             locate_tools,
             fetch: None,
@@ -606,25 +612,32 @@ impl NavesApp {
                 };
             }
         }
+        let mut answers: Vec<Result<BuildOutput, String>> = Vec::new();
         if let Some(worker) = self.worker.as_mut() {
             for msg in worker.poll() {
                 match msg {
-                    BuildMsg::Progress(line) => self.log.push(Line::Info(line)),
+                    BuildMsg::Progress(line) => {
+                        self.build_progress.push(line.clone());
+                        self.log.push(Line::Info(line));
+                    }
                     BuildMsg::Failed(error) => {
+                        answers.push(Err(error.clone()));
                         self.build_problems
                             .push(problems::Problem::note(error.clone()));
                         self.log.push(Line::Error(error));
                     }
-                    BuildMsg::Done(BuildOutput {
-                        mod_dir,
-                        mission_dir,
-                        warnings,
-                        bridges,
-                        smoothing,
-                        planning,
-                        lots,
-                        edits,
-                    }) => {
+                    BuildMsg::Done(output) => {
+                        answers.push(Ok(output.clone()));
+                        let BuildOutput {
+                            mod_dir,
+                            mission_dir,
+                            warnings,
+                            bridges,
+                            smoothing,
+                            planning,
+                            lots,
+                            edits,
+                        } = output;
                         self.build_problems
                             .extend(warnings.iter().cloned().map(problems::Problem::note));
                         self.log.extend(warnings.into_iter().map(Line::Warning));
@@ -643,7 +656,14 @@ impl NavesApp {
             }
             if worker.is_finished() {
                 self.worker = None;
+                if answers.is_empty() {
+                    // the worker ended without a result (it panicked)
+                    answers.push(Err("The build ended without a result".to_string()));
+                }
             }
+        }
+        for result in answers {
+            self.answer_builds(&result);
         }
     }
 
@@ -923,6 +943,7 @@ impl NavesApp {
         }
         self.log.clear();
         self.build_problems.clear();
+        self.build_progress.clear();
         self.log.push(Line::Info("Starting the build".to_string()));
         self.worker = Some(BuildWorker::start(self.form.dir(), (self.locate_tools)()));
     }

@@ -5,16 +5,21 @@
 //! over a bounded queue; the GUI answers it at the start of a frame (`gui/agent.rs`). Requests carry only
 //! `Send` data, so nothing here names the GUI's own types.
 
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::Duration;
 
 use eframe::egui;
 use naves_core::edits::{EditsError, WayEdits};
 use naves_core::project::Project;
+use naves_export::build::BuildOutput;
 use naves_export::generate::Source;
+use naves_export::imagery_fetch::FetchRequest;
 use tokio::sync::oneshot;
+
+use super::host::{MapData, MapNeeds, blocking, fetch_from_catalog};
 
 /// Where the answer to a request goes.
 pub type Reply<T> = oneshot::Sender<T>;
@@ -70,6 +75,9 @@ impl EditClaim {
     }
 }
 
+/// Where the answer to a build goes: the output and the progress lines, or why it failed.
+pub type BuildReply = Reply<Result<(BuildOutput, Vec<String>), String>>;
+
 /// A question to the editor.
 pub enum EditorRequest {
     /// The project as the editor holds it.
@@ -94,6 +102,19 @@ pub enum EditorRequest {
         /// The source layer after the edit, or why it was not made.
         reply: Reply<Result<Arc<Source>, String>>,
     },
+    /// The heightmap and what `needs` asks for, as the editor holds them.
+    Map {
+        /// What the caller needs besides the heightmap.
+        needs: MapNeeds,
+        /// The data, or why it is not there yet.
+        reply: Reply<Ready<MapData>>,
+    },
+    /// Starts a build as if the Build button was pressed; the answer comes when the build ends.
+    Build(BuildReply),
+    /// An imagery fetch is about to run: the project folder to fetch into, or why it must not start.
+    FetchStarting(Reply<Result<PathBuf, String>>),
+    /// The fetch has saved new imagery into the project; the editor takes it over.
+    ImageryAdded(Reply<()>),
 }
 
 /// The receiving end, held by the editor.
@@ -134,6 +155,17 @@ pub struct EditorHost {
     writes: Arc<tokio::sync::Mutex<()>>,
     /// How long an edit waits for the editor.
     edit_deadline: Duration,
+    /// Set while a fetch of the agent runs.
+    fetching: Arc<AtomicBool>,
+}
+
+/// Clears the flag of a running fetch when the call ends or is dropped.
+struct FetchGuard(Arc<AtomicBool>);
+
+impl Drop for FetchGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// The host for the tools and the end for the editor.
@@ -150,6 +182,7 @@ pub fn editor_link(ctx: egui::Context) -> (EditorHost, EditorCalls) {
             ctx: ctx.clone(),
             writes: Arc::new(tokio::sync::Mutex::new(())),
             edit_deadline: ASK_DEADLINE,
+            fetching: Arc::new(AtomicBool::new(false)),
         },
         EditorCalls { rx, ctx },
     )
@@ -202,12 +235,13 @@ impl EditorHost {
             .await?
     }
 
-    /// The source layer; waits while the editor reads it.
-    pub(super) async fn source(&self) -> Result<Arc<Source>, String> {
+    /// Asks again until the editor has what the request asks for, or the deadline passes (then the words of
+    /// the last `NotYet` are the error).
+    async fn wait<T>(&self, make: impl Fn(Reply<Ready<T>>) -> EditorRequest) -> Result<T, String> {
         let deadline = tokio::time::Instant::now() + SOURCE_DEADLINE;
         loop {
-            match self.ask(EditorRequest::Source).await? {
-                Ready::Now(source) => return Ok(source),
+            match self.ask(&make).await? {
+                Ready::Now(value) => return Ok(value),
                 Ready::Failed(text) => return Err(text),
                 Ready::NotYet(text) => {
                     if tokio::time::Instant::now() >= deadline {
@@ -217,6 +251,38 @@ impl EditorHost {
                 }
             }
         }
+    }
+
+    /// The source layer; waits while the editor reads it.
+    pub(super) async fn source(&self) -> Result<Arc<Source>, String> {
+        self.wait(EditorRequest::Source).await
+    }
+
+    /// The heightmap and what `needs` asks for; waits while the editor loads or generates it.
+    pub(super) async fn map(&self, needs: MapNeeds) -> Result<MapData, String> {
+        self.wait(|reply| EditorRequest::Map { needs, reply }).await
+    }
+
+    /// Builds as the Build button does; waits for the end of the build (it has its own deadline).
+    pub(super) async fn build(&self) -> Result<(BuildOutput, Vec<String>), String> {
+        let answer = self.send(EditorRequest::Build)?;
+        answer.await.map_err(|_| CLOSED.to_string())?
+    }
+
+    /// Fetches imagery into the editor's project; the editor takes the new files over.
+    pub(super) async fn fetch_imagery(
+        &self,
+        id: String,
+        request: FetchRequest,
+    ) -> Result<(Vec<naves_core::project::ImageryFile>, Vec<String>), String> {
+        if self.fetching.swap(true, Ordering::AcqRel) {
+            return Err("A fetch is already running in the editor".to_string());
+        }
+        let _running = FetchGuard(Arc::clone(&self.fetching));
+        let dir = self.ask(EditorRequest::FetchStarting).await??;
+        let fetched = blocking(move || fetch_from_catalog(&dir, &id, &request)).await??;
+        self.ask(EditorRequest::ImageryAdded).await?;
+        Ok(fetched)
     }
 
     pub(super) async fn edit_ways<T: Send + 'static>(
