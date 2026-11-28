@@ -17,6 +17,13 @@ project, look at the map and run a build.
 The server sends its instructions to every client when the client connects: how the coordinates work (map metres
 from the south-west corner), how road ids look and that edits are written at once, without undo.
 
+## Two ways to run it
+
+- `naves mcp <project folder>` serves one project by itself, as described here.
+- `naves mcp --attach <endpoint>` serves nothing itself: it connects to the MCP server of a running editor (the
+  endpoint and the token in `NAVES_MCP_TOKEN` come from the editor's settings) and passes the client's messages
+  through, so the client works on what the editor has open. It ends when the client or the editor closes.
+
 ## Registering it with a client
 
 Most clients take a command and its arguments. For a client that reads a JSON configuration:

@@ -101,6 +101,20 @@ Where Mapterhorn has nothing finer than Copernicus GLO-30 (most of the world out
 refuses, says so and leaves `naves.toml` as it is; `--force` fetches the 30 m fallback anyway. Any other error also
 leaves `naves.toml` unchanged. See [Getting started](getting-started.md#2-add-elevation-data).
 
+## `naves mcp`
+
+```sh
+naves mcp <DIR>
+naves mcp --attach <ENDPOINT>
+```
+
+Runs the [MCP server](mcp.md) on standard input and output, for an AI client that starts it. With a project folder
+`DIR` it serves that project by itself. With `--attach` it is only a bridge: it connects to the MCP server of a
+running editor at `ENDPOINT` and copies standard input and output to it until either side closes. The token that
+lets it in is read from the environment variable `NAVES_MCP_TOKEN`; a missing or malformed token, or an editor that
+cannot be reached (not running, or **Settings → Agent → Let agents use the editor** is off), is an error. A folder
+and `--attach` together are refused, and so is neither.
+
 ## `naves imagery fetch`
 
 ```sh

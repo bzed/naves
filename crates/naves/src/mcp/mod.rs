@@ -754,6 +754,51 @@ pub async fn serve(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The byte bridge of `naves mcp --attach <endpoint>`: connects to the MCP server of a running editor with the
+/// token from `NAVES_MCP_TOKEN` and copies standard input and output to it until either side ends. Neither the
+/// token nor the endpoint name is put into an error.
+///
+/// # Errors
+///
+/// The token is missing or malformed, the editor cannot be reached, or copying fails.
+pub async fn attach(name: &str) -> anyhow::Result<()> {
+    use naves_core::mcp_token::{TOKEN_ENV, Token};
+    use tokio::io::{AsyncWriteExt as _, copy};
+
+    let token = std::env::var(TOKEN_ENV)
+        .ok()
+        .and_then(|v| Token::from_hex(v.trim()).ok())
+        .ok_or_else(|| anyhow::anyhow!("{TOKEN_ENV} is not set or is not a Náves token"))?;
+    let stream = endpoint::connect(name, &token).await.map_err(|_| {
+        anyhow::anyhow!(
+            "cannot reach the Náves editor: it is not running, or Settings → Agent → Let agents use the editor is off"
+        )
+    })?;
+    let (mut from_editor, mut to_editor) = tokio::io::split(stream);
+    let mut stdin = tokio::io::stdin();
+    let mut stdout = tokio::io::stdout();
+
+    let up = async {
+        copy(&mut stdin, &mut to_editor).await?;
+        // The client left: let the editor see it.
+        to_editor.shutdown().await
+    };
+    let down = async {
+        copy(&mut from_editor, &mut stdout).await?;
+        stdout.flush().await
+    };
+    tokio::pin!(up, down);
+    tokio::select! {
+        r = &mut down => r?,
+        r = &mut up => {
+            r?;
+            // Answers still on their way are delivered until the editor closes.
+            down.await?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
