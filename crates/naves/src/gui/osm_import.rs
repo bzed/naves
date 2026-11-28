@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 
 use eframe::egui::{self, RichText};
 use naves_core::project::Project;
-use naves_export::osm_import::{ImportOutcome, import};
+use naves_export::osm_import::{ImportOutcome, ImportReport, import_with};
 
 use super::theme::{active, on_active, problem};
 use super::{Line, NavesApp};
@@ -18,7 +18,9 @@ use crate::mcp::editor::ImportReply;
 
 /// What an import reports back.
 enum ImportMsg {
-    Done(ImportOutcome),
+    /// A line of progress.
+    Progress(String),
+    Done(ImportReport),
     Failed(String),
 }
 
@@ -33,10 +35,16 @@ impl OsmImportJob {
         let (tx, rx) = channel();
         let dir = dir.to_path_buf();
         let handle = std::thread::spawn(move || {
+            let progress_tx = tx.clone();
+            let progress = move |line: &str| {
+                // a closed channel means the window is gone; there is nobody left to tell
+                progress_tx.send(ImportMsg::Progress(line.to_string())).ok();
+            };
             let result = Project::load(&dir)
                 .map_err(|e| e.to_string())
-                .and_then(|project| import(&dir, &project, refresh).map_err(|e| e.to_string()));
-            // a closed channel means the window is gone; there is nobody left to tell
+                .and_then(|project| {
+                    import_with(&dir, &project, refresh, &progress).map_err(|e| e.to_string())
+                });
             tx.send(match result {
                 Ok(outcome) => ImportMsg::Done(outcome),
                 Err(error) => ImportMsg::Failed(error),
@@ -50,12 +58,17 @@ impl OsmImportJob {
     }
 
     /// The end of the import, once there is one. A thread that died without a result is a failure.
-    fn poll(&mut self) -> Option<ImportMsg> {
-        let msg = match self.rx.try_recv() {
-            Ok(msg) => msg,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => {
-                ImportMsg::Failed("The import ended without a result".to_string())
+    ///
+    /// The lines of progress that came in meanwhile are put into `lines`.
+    fn poll(&mut self, lines: &mut Vec<String>) -> Option<ImportMsg> {
+        let msg = loop {
+            match self.rx.try_recv() {
+                Ok(ImportMsg::Progress(line)) => lines.push(line),
+                Ok(msg) => break msg,
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => {
+                    break ImportMsg::Failed("The import ended without a result".to_string());
+                }
             }
         };
         if let Some(handle) = self.handle.take() {
@@ -115,18 +128,27 @@ impl NavesApp {
     /// Takes in the end of the import: the log and the status line say what happened, the map data is read
     /// again from the new copy and the agents that wait are answered.
     pub(super) fn poll_osm_import(&mut self) {
-        let Some(msg) = self.osm.job.as_mut().and_then(OsmImportJob::poll) else {
+        let mut lines = Vec::new();
+        let msg = self.osm.job.as_mut().and_then(|job| job.poll(&mut lines));
+        self.log.extend(lines.into_iter().map(Line::Info));
+        let Some(msg) = msg else {
             return;
         };
         self.osm.job = None;
         let result = match msg {
-            ImportMsg::Done(outcome) => {
-                let text = crate::cli::describe_import(&outcome);
+            ImportMsg::Progress(_) => return, // `poll` takes these in itself
+            ImportMsg::Done(report) => {
+                let text = crate::cli::describe_import(&report.outcome);
                 self.log.push(Line::Result(text.clone()));
+                self.log
+                    .extend(report.warnings.iter().cloned().map(Line::Warning));
                 self.osm.status = Some((false, text));
                 self.osm.build_needs = false;
-                self.reload_heightmap();
-                Ok(outcome)
+                // an import that found nothing to do changed nothing: the map stays as it is
+                if report.outcome != ImportOutcome::UpToDate {
+                    self.reload_osm_data();
+                }
+                Ok(report)
             }
             ImportMsg::Failed(error) => {
                 self.log.push(Line::Error(error.clone()));
@@ -147,6 +169,23 @@ impl NavesApp {
                 reply.send(Err(error)).ok();
             }
         }
+    }
+
+    /// What the map shows while the project's OpenStreetMap copy cannot be used: why, and the way out. The ground is
+    /// drawn without what OpenStreetMap gives it (water, rock, built-up land); nothing stands in for it.
+    pub(super) fn osm_copy_banner(&mut self, ui: &mut egui::Ui, why: &str) {
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.colored_label(
+                    problem(ui.visuals()),
+                    format!(
+                        "▲ The map is drawn without the ground that OpenStreetMap gives (water, rock, built-up land): {why}"
+                    ),
+                );
+                self.osm_import_ui(ui);
+            });
     }
 
     /// The import button of the settings panel and of the build panel: Import, and Refresh with a question,

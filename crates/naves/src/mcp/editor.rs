@@ -17,7 +17,7 @@ use naves_core::project::Project;
 use naves_export::build::BuildOutput;
 use naves_export::generate::Source;
 use naves_export::imagery_fetch::FetchRequest;
-use naves_export::osm_import::ImportOutcome;
+use naves_export::osm_import::ImportReport;
 use naves_formats::osm::OsmData;
 use tokio::sync::oneshot;
 
@@ -81,7 +81,7 @@ impl EditClaim {
 pub type BuildReply = Reply<Result<(BuildOutput, Vec<String>), String>>;
 
 /// Where the answer to an OSM import goes: what the import did, or why it failed.
-pub type ImportReply = Reply<Result<ImportOutcome, String>>;
+pub type ImportReply = Reply<Result<ImportReport, String>>;
 
 /// The view's rectangle in map metres, south-west corner and north-east corner.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
@@ -442,7 +442,7 @@ impl EditorHost {
 
     /// Imports as the Import OSM data button does; waits for the end of the import. The editor reloads the map
     /// data afterwards.
-    pub(super) async fn osm_import(&self, refresh: bool) -> Result<ImportOutcome, String> {
+    pub(super) async fn osm_import(&self, refresh: bool) -> Result<ImportReport, String> {
         let answer = self.send(|reply| EditorRequest::OsmImport { refresh, reply })?;
         answer.await.map_err(|_| self.closed())?
     }

@@ -564,6 +564,23 @@ impl NavesApp {
         }
     }
 
+    /// Takes in a new copy of the OSM data: the ways for editing, the roads and the ground surfaces are made
+    /// again; the elevation files and the imagery are not read again.
+    fn reload_osm_data(&mut self) {
+        self.selection = None;
+        self.reload_source();
+        self.reload_roads();
+        match &self.heightmap {
+            HeightmapState::Ready(old) if self.job.is_none() => {
+                self.job = Some(HeightmapJob::start_surfaces(
+                    self.form.dir(),
+                    Arc::clone(old),
+                ));
+            }
+            _ => self.reload_heightmap(),
+        }
+    }
+
     /// Saves changed settings; only what the heightmap depends on makes it load again.
     fn settings_changed(&mut self) {
         if self.form.commit() {
@@ -1304,6 +1321,9 @@ impl NavesApp {
                 return;
             }
         };
+        if let Some(why) = &data.copy_problem {
+            self.osm_copy_banner(ui, why);
+        }
         if self.panel.base == Overlay::Imagery && data.imagery.is_none() {
             ui.centered_and_justified(|ui| {
                 ui.label(

@@ -12,7 +12,7 @@ use naves_core::dem::Dem;
 use naves_core::heightmap::{Heightmap, build_heightmap};
 use naves_core::imagery::{LoadedImagery, load_imagery};
 use naves_core::project::Project;
-use naves_core::surface::{SurfaceGrid, project_surfaces};
+use naves_core::surface::{SurfaceGrid, project_surfaces_or_without_osm};
 use naves_export::build::BuildOutput;
 use naves_export::catalog_read::road_catalog;
 use naves_export::generate::{Generated, Source, generate, read_source};
@@ -138,6 +138,9 @@ pub struct MapData {
     pub surfaces: std::sync::Arc<SurfaceGrid>,
     /// The merged imagery, if the project lists any.
     pub imagery: Option<std::sync::Arc<LoadedImagery>>,
+    /// Why the project's OpenStreetMap copy could not be used (missing, not covering the map, damaged), when it
+    /// could not. The surfaces are then decided without OpenStreetMap: no water, rock or built-up land from it.
+    pub copy_problem: Option<String>,
 }
 
 /// The state of the heightmap behind the map view.
@@ -168,13 +171,38 @@ impl HeightmapJob {
                 let files: Vec<PathBuf> = project.sources.dem.iter().map(|p| dir.join(p)).collect();
                 let dem = Dem::open(&files).map_err(|e| e.to_string())?;
                 let heightmap = build_heightmap(&project, &dem).map_err(|e| e.to_string())?;
-                let surfaces =
-                    project_surfaces(&project, &dir, &heightmap).map_err(|e| e.to_string())?;
+                let (surfaces, copy_error) =
+                    project_surfaces_or_without_osm(&project, &dir, &heightmap)
+                        .map_err(|e| e.to_string())?;
                 let imagery = load_imagery(&project, &dir, &|_| {}).map_err(|e| e.to_string())?;
                 Ok(MapData {
                     heightmap: std::sync::Arc::new(heightmap),
                     surfaces: std::sync::Arc::new(surfaces),
                     imagery: imagery.map(std::sync::Arc::new),
+                    copy_problem: copy_error.map(|e| e.to_string()),
+                })
+            })();
+            tx.send(result).ok(); // the window may be gone already
+        });
+        Self { rx }
+    }
+
+    /// Decides the ground surfaces again from the project's OpenStreetMap copy as saved on disk, keeping the
+    /// heightmap and the imagery of `old`: what an import changes, without reading the elevation files again.
+    pub fn start_surfaces(dir: &Path, old: std::sync::Arc<MapData>) -> Self {
+        let (tx, rx) = channel();
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let project = Project::load(&dir).map_err(|e| e.to_string())?;
+                let (surfaces, copy_error) =
+                    project_surfaces_or_without_osm(&project, &dir, &old.heightmap)
+                        .map_err(|e| e.to_string())?;
+                Ok(MapData {
+                    heightmap: std::sync::Arc::clone(&old.heightmap),
+                    surfaces: std::sync::Arc::new(surfaces),
+                    imagery: old.imagery.clone(),
+                    copy_problem: copy_error.map(|e| e.to_string()),
                 })
             })();
             tx.send(result).ok(); // the window may be gone already

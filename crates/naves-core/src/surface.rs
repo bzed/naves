@@ -727,7 +727,7 @@ impl LoadedSources {
 }
 
 /// Margin around the map in metres in which land cover and OSM data are read.
-const SOURCE_MARGIN_M: f64 = 100.0;
+const SOURCE_MARGIN_M: f64 = crate::osmcopy::READ_MARGIN_M;
 
 /// Reads the sources of `project` and decides the ground: what the map views need.
 ///
@@ -741,4 +741,31 @@ pub fn project_surfaces(
 ) -> Result<SurfaceGrid, SurfaceError> {
     let sources = LoadedSources::open(project, project_dir, &|_| {})?;
     Ok(build_surfaces(project, hm, &sources.as_sources())?.grid)
+}
+
+/// [`project_surfaces`] for a view that must not go blank when the project's OpenStreetMap copy is missing, does
+/// not cover the map or is damaged: the ground is then decided without OpenStreetMap (the land cover alone, or the
+/// default ground) and the copy's error comes back beside it, for the caller to show. Nothing is made up: the
+/// ground that OpenStreetMap would have given (water, rock, built-up land) is simply not there.
+///
+/// # Errors
+///
+/// As [`project_surfaces`], except for the copy's own errors.
+pub fn project_surfaces_or_without_osm(
+    project: &Project,
+    project_dir: &Path,
+    hm: &Heightmap,
+) -> Result<(SurfaceGrid, Option<CopyError>), SurfaceError> {
+    let (sources, copy_error) = match LoadedSources::open(project, project_dir, &|_| {}) {
+        Ok(sources) => (sources, None),
+        Err(SurfaceError::Copy(error)) => (
+            LoadedSources::open_with(project, project_dir, &|_| {}, None)?,
+            Some(error),
+        ),
+        Err(other) => return Err(other),
+    };
+    Ok((
+        build_surfaces(project, hm, &sources.as_sources())?.grid,
+        copy_error,
+    ))
 }

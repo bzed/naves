@@ -262,6 +262,15 @@ impl NavesApp {
                 return Ready::Failed(format!("The map could not be made: {error}"));
             }
         };
+        if needs.surfaces
+            && let Some(problem) = &data.copy_problem
+        {
+            // the editor shows the map without OpenStreetMap ground; an agent must not take that for the truth
+            return Ready::Failed(format!(
+                "The ground surfaces need the project's OpenStreetMap copy: {}",
+                crate::mcp::with_tool_hint(problem)
+            ));
+        }
         let roads = if needs.roads {
             if self.edit.session().is_some_and(|s| s.dirty) {
                 self.regenerate();

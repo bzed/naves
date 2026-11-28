@@ -30,7 +30,10 @@ fn the_settings_have_a_button_that_starts_an_import() {
     let dir = without_copy(root.path());
     let mut h = state_harness(app(root.path(), &dir));
     h.run_steps(4);
-    h.get_by_label("Import OSM data").click();
+    h.get_all_by_label("Import OSM data")
+        .next()
+        .unwrap()
+        .click();
     h.run_steps(2);
     step_until(&mut h, |h| {
         !h.state().osm_import_running() && h.state().osm.status.is_some()
@@ -45,6 +48,108 @@ fn the_settings_have_a_button_that_starts_an_import() {
     step_until(&mut h, |h| h.state().edit.session().is_some());
     let session = h.state().edit.session().unwrap();
     assert!(session.source.extract.ways.len() > 1);
+}
+
+/// The data of the map view once it is ready.
+fn ready(h: &Harness<'_, NavesApp>) -> Option<std::sync::Arc<crate::gui::worker::MapData>> {
+    match &h.state().heightmap {
+        HeightmapState::Ready(data) => Some(std::sync::Arc::clone(data)),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_missing_copy_leaves_the_map_and_offers_the_import() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = without_copy(root.path());
+    let mut h = state_harness(app(root.path(), &dir));
+    step_until(&mut h, |h| ready(h).is_some());
+    let data = ready(&h).unwrap();
+    let problem = data.copy_problem.clone().expect("the copy is missing");
+    assert!(problem.contains("naves osm import"), "{problem}");
+    h.run_steps(2);
+    // the banner says what the map lacks, and its button sits next to it (the settings hold the other one)
+    assert!(
+        h.query_by_label_contains("drawn without the ground that OpenStreetMap gives")
+            .is_some()
+    );
+    assert_eq!(buttons(&h, "Import OSM data"), 2);
+    // importing from the banner makes the copy and takes the banner away; the elevation is not read again
+    h.get_all_by_label("Import OSM data")
+        .next()
+        .unwrap()
+        .click();
+    step_until(&mut h, |h| h.state().osm.status.is_some());
+    step_until(&mut h, |h| {
+        ready(h).is_some_and(|d| d.copy_problem.is_none())
+    });
+    let after = ready(&h).unwrap();
+    assert!(
+        std::sync::Arc::ptr_eq(&data.heightmap, &after.heightmap),
+        "the heightmap is kept"
+    );
+    h.run_steps(2);
+    assert!(
+        h.query_by_label_contains("drawn without the ground that OpenStreetMap gives")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_copy_that_does_not_cover_the_map_is_a_banner_too() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    // the copy's window shrinks: the map's north part is no longer inside it
+    let (_, mut manifest) = naves_core::osmcopy::load_copy(&dir).unwrap().unwrap();
+    manifest.import[0].window.north -= 0.01;
+    std::fs::write(
+        dir.join("osm/copy.toml"),
+        naves_core::osmcopy::render_manifest(&manifest).unwrap(),
+    )
+    .unwrap();
+    let mut h = state_harness(app(root.path(), &dir));
+    step_until(&mut h, |h| ready(h).is_some());
+    let problem = ready(&h).unwrap().copy_problem.clone().unwrap();
+    assert!(
+        problem.contains("left the imported OpenStreetMap area"),
+        "{problem}"
+    );
+}
+
+#[test]
+fn an_import_reports_its_progress_in_the_log() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = without_copy(root.path());
+    let mut h = state_harness(app(root.path(), &dir));
+    h.run_steps(4);
+    h.get_all_by_label("Import OSM data")
+        .next()
+        .unwrap()
+        .click();
+    step_until(&mut h, |h| h.state().osm.status.is_some());
+    let log = log_text(h.state());
+    assert!(log.contains("Reading the OSM extracts, pass 1:"), "{log}");
+    assert!(log.contains("Imported "), "{log}");
+}
+
+#[test]
+fn an_import_that_changes_nothing_does_not_reload_the_map() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut h = state_harness(app(root.path(), &dir));
+    step_until(&mut h, |h| ready(h).is_some());
+    let before = ready(&h).unwrap();
+    assert!(before.copy_problem.is_none());
+    h.get_by_label("Import OSM data").click();
+    step_until(&mut h, |h| h.state().osm.status.is_some());
+    h.run_steps(3);
+    let (_, text) = h.state().osm.status.clone().unwrap();
+    assert!(text.contains("nothing to do"), "{text}");
+    assert!(h.state().job.is_none());
+    assert!(
+        std::sync::Arc::ptr_eq(&before, &ready(&h).unwrap()),
+        "the map data is the same"
+    );
 }
 
 #[test]
@@ -89,7 +194,10 @@ fn a_failed_import_says_why_in_the_status_line() {
     std::fs::remove_file(dir.join("osm/roads.osm.pbf")).unwrap();
     let mut h = state_harness(app(root.path(), &dir));
     h.run_steps(4);
-    h.get_by_label("Import OSM data").click();
+    h.get_all_by_label("Import OSM data")
+        .next()
+        .unwrap()
+        .click();
     step_until(&mut h, |h| h.state().osm.status.is_some());
     let (failed, text) = h.state().osm.status.clone().unwrap();
     assert!(failed && text.contains("does not exist"), "{text}");
@@ -102,15 +210,17 @@ fn a_build_that_misses_the_copy_offers_the_import() {
     let root = tempfile::tempdir().unwrap();
     let dir = without_copy(root.path());
     let mut h = state_harness(app(root.path(), &dir));
-    h.run_steps(4);
-    // the settings hold the button; the build panel only after a build failed for want of the copy
-    assert_eq!(buttons(&h, "Import OSM data"), 1);
+    step_until(&mut h, |h| ready(h).is_some());
+    h.run_steps(2);
+    // the settings and the banner over the map hold the button; the build panel only after a build failed for
+    // want of the copy
+    assert_eq!(buttons(&h, "Import OSM data"), 2);
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Build")
         .click();
     step_until(&mut h, |h| h.state().osm.build_needs);
     h.run_steps(2);
     assert!(log_text(h.state()).contains("naves osm import"));
-    assert_eq!(buttons(&h, "Import OSM data"), 2);
+    assert_eq!(buttons(&h, "Import OSM data"), 3);
     // importing from there makes the next build find the copy
     h.get_all_by_label("Import OSM data")
         .last()
@@ -118,6 +228,9 @@ fn a_build_that_misses_the_copy_offers_the_import() {
         .click();
     step_until(&mut h, |h| h.state().osm.status.is_some());
     assert!(!h.state().osm.build_needs);
+    step_until(&mut h, |h| {
+        ready(h).is_some_and(|d| d.copy_problem.is_none())
+    });
     h.run_steps(2);
     assert_eq!(buttons(&h, "Import OSM data"), 1);
 }
