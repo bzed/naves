@@ -364,3 +364,21 @@ attached = { way = "u3" }
 A **height** is `{ offset = metres }` (-500 to 500, relative to the elevation data at the shape's reference point, not
 to anything edited) or `{ level = metres }` (-500 to 9000, absolute). At most 10 000 strokes and 10 000 shapes. Within a
 stage the edits apply in ascending `id` order. An edit outside the map is kept and reported.
+
+### What the build does with the edits
+
+An edit has a `stage`, `ground` (the default) or `finish`. A build applies them in this order, each stage in the
+order of the ids:
+
+1. The DEM is sampled. `offset` heights are relative to this ground, never to an edited one.
+2. The `ground` edits shape it. This is the ground the roads are fitted on, and `terrain_changes` in the GUI and in
+   `render` shows what the edits and the roads did to it.
+3. The roads are placed and the ground is shaped to them. The core of a `ground` shape is held: a road does not
+   change its height, the earthwork does not cross it, and where a road wants another height than the shape has the
+   build reports `road_conflict` ("A road meets ground you shaped by hand ...").
+4. The `finish` edits shape the finished terrain. The roads keep their pieces and heights, so where a `finish` edit
+   moves the ground away from a road the build reports `road_misses_terrain`.
+
+An edit with nothing on the map is kept in the file and reported as `edit_outside_map`; a shape of a way that is gone
+is reported as `edit_broken`. `build/report.json` counts them in `edits` as `terrain_applied`, `terrain_broken` and
+`terrain_outside`.

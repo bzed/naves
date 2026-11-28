@@ -405,7 +405,7 @@ impl NavesMcp {
             let data = match roads.as_deref() {
                 Some(roads) => LayerData {
                     heightmap: &roads.heightmap,
-                    base: Some(&roads.base),
+                    base: Some(&roads.dem),
                     features: &roads.features,
                     pieces: &roads.pieces,
                 },

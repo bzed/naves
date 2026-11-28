@@ -47,7 +47,7 @@ use crate::generate::{Generated, Stages, generate_with};
 use crate::layers::{LayerSet, build_layers};
 use crate::mission::{MissionError, write_mission};
 use crate::tools::{ToolError, Tools};
-use naves_core::edits::EditIssue;
+use naves_core::edits::{EditIssue, TerrainIssue};
 
 /// How long one `dayzmake` call may take.
 const DAYZMAKE_TIMEOUT: Duration = Duration::from_mins(30);
@@ -830,23 +830,45 @@ fn edit_counts(generated: &Generated) -> (usize, usize, usize, usize) {
     )
 }
 
-/// `edits` of `build/report.json`: what the hand-made road edits did.
+/// The counts of the terrain edits: `(applied, broken, outside)`.
+fn terrain_counts(generated: &Generated) -> (usize, usize, usize) {
+    let (mut broken, mut outside) = (0, 0);
+    for (issue, _) in &generated.terrain.issues {
+        match issue {
+            TerrainIssue::Detached { .. } => broken += 1,
+            TerrainIssue::Outside { .. } => outside += 1,
+        }
+    }
+    (generated.terrain.applied, broken, outside)
+}
+
+/// `edits` of `build/report.json`: what the hand-made edits did.
 fn edits_json(generated: &Generated) -> serde_json::Value {
     let (applied, broken, changed, outside) = edit_counts(generated);
+    let (terrain_applied, terrain_broken, terrain_outside) = terrain_counts(generated);
     serde_json::json!({
         "applied": applied,
         "broken": broken,
         "changed": changed,
         "outside": outside,
+        "terrain_applied": terrain_applied,
+        "terrain_broken": terrain_broken,
+        "terrain_outside": terrain_outside,
     })
 }
 
 /// The one line the build prints about the hand-made road edits; `None` when all four counts are zero.
 fn edits_summary(generated: &Generated) -> Option<String> {
     let (applied, broken, changed, outside) = edit_counts(generated);
-    (applied + broken + changed + outside > 0).then(|| {
+    let (t_applied, t_broken, t_outside) = terrain_counts(generated);
+    (applied + broken + changed + outside + t_applied + t_broken + t_outside > 0).then(|| {
+        let terrain = if t_applied + t_broken + t_outside > 0 {
+            format!("; {t_applied} terrain edits applied, {t_broken} broken, {t_outside} outside the map")
+        } else {
+            String::new()
+        };
         format!(
-            "Edits: {applied} applied, {broken} broken, {changed} changed since the edit, {outside} outside the map"
+            "Edits: {applied} applied, {broken} broken, {changed} changed since the edit, {outside} outside the map{terrain}"
         )
     })
 }

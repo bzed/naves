@@ -39,7 +39,7 @@ pub const DEF: LevelDef = LevelDef {
 };
 
 fn changes_tooltip() -> String {
-    "What the roads did to the terrain: cut (earth) and fill (blue), stronger the more. Hidden while the roads are being placed."
+    "What the roads and your terrain edits did to the ground: cut (earth) and fill (blue), stronger the more. Hidden while the roads are being placed."
         .to_string()
 }
 

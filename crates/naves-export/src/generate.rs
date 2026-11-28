@@ -17,11 +17,12 @@ use naves_core::bridgeground::bridge_spans;
 use naves_core::bridgekind::{BridgeFit, choose, crossing_thickness, fit_bridges};
 use naves_core::catalog::{BridgeModel, PieceCatalog};
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
-use naves_core::conform::{AreaPatch, Conformed, LevelPatch, conform_areas};
+use naves_core::conform::{AreaPatch, Conformed, LevelPatch, conform_held};
 use naves_core::dem::Dem;
 use naves_core::dips::{Dip, DipAction, decide, find_dips};
 use naves_core::edits::{
-    EditReport, ElementId, WayAction, WayEdits, apply_lot_edits, apply_way_edits,
+    EditReport, ElementId, Stage, TerrainEdits, TerrainReport, WayAction, WayEdits,
+    apply_lot_edits, apply_terrain_edits, apply_way_edits,
 };
 use naves_core::features::{Feature, FeatureKind, road_features, water_lines};
 use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo, build_heightmap};
@@ -100,7 +101,9 @@ pub struct RoadStats {
 /// Everything the build needs, and the editor shows.
 #[derive(Debug, Clone)]
 pub struct Generated {
-    /// The terrain from the DEM.
+    /// The DEM as sampled, before any edit: what `offset` heights of terrain edits are relative to.
+    pub dem: Heightmap,
+    /// The terrain the roads are fitted on: the DEM with the `ground` terrain edits.
     pub base: Heightmap,
     /// The terrain shaped to fit the roads (the base if there are none).
     pub heightmap: Heightmap,
@@ -128,6 +131,8 @@ pub struct Generated {
     pub bridges: Vec<BridgeFit>,
     /// What the hand-made edits of `edits/ways.toml` did.
     pub edits: EditReport,
+    /// What the terrain edits of `edits/terrain.toml` did, both stages.
+    pub terrain: TerrainReport,
     /// The edited ways that lie outside the map, with the `(lat, lon)` of their first node.
     pub edits_outside: Vec<(ElementId, (f64, f64))>,
     /// What the smoothing of the road graph did; `None` when the stage is off or there are no roads.
@@ -165,6 +170,10 @@ struct Read {
     extract: OsmWays,
     /// The edits, for the lot stage.
     way_edits: WayEdits,
+    /// The terrain edits.
+    terrain: TerrainEdits,
+    /// The raw ids of the ways with the edits applied: what a shape attached to a way is checked against.
+    way_ids: BTreeSet<i64>,
 }
 
 /// The source layer of a project: the OpenStreetMap ways as read, the hand-made edits of `edits/ways.toml` and
@@ -184,6 +193,8 @@ pub struct Source {
     pub ways: OsmWays,
     /// What applying the edits did.
     pub report: EditReport,
+    /// The terrain strokes and earthwork shapes of `edits/terrain.toml`.
+    pub terrain: TerrainEdits,
 }
 
 impl Source {
@@ -220,6 +231,10 @@ pub fn read_source(project_dir: &Path, project: &Project) -> Result<Source, Buil
         source,
     })?;
     let (ways, report) = apply_way_edits(&extract, &edits);
+    let terrain = TerrainEdits::load(project_dir).map_err(|source| BuildError::Edits {
+        path: project_dir.join("edits/terrain.toml"),
+        source,
+    })?;
     Ok(Source {
         frame,
         map_size_m: project.map_size_m(),
@@ -227,6 +242,7 @@ pub fn read_source(project_dir: &Path, project: &Project) -> Result<Source, Buil
         edits,
         ways,
         report,
+        terrain,
     })
 }
 
@@ -253,6 +269,8 @@ fn read_features(
         edits: source.report,
         extract: source.extract,
         way_edits: source.edits,
+        terrain: source.terrain,
+        way_ids: source.ways.ways.iter().map(|w| w.id).collect(),
     })
 }
 
@@ -719,6 +737,7 @@ fn place_roads(
     lots: &[LotArea],
     lakes: &[LandPolygon],
     base: &Heightmap,
+    held: &[bool],
     frame: &MapGeo,
     tools: &Tools,
     stages: Stages,
@@ -731,7 +750,7 @@ fn place_roads(
     if !has_roads {
         // the stage is on: the lots (or their absence) are reported like any other build, never as "off"
         if stages.lots {
-            return lots_only(lots, features, lakes, base, frame, progress);
+            return lots_only(lots, features, lakes, base, held, frame, progress);
         }
         return Ok(empty_roads());
     }
@@ -764,12 +783,13 @@ fn place_roads(
         .map_or_else(Vec::new, |report| area_patches(&report.surfaces));
     // the ground under every placed deck is shaped for it, from the deck as placed
     let spans = bridge_spans(&net, &profiles.strips, &catalog, &plan.graph);
-    let conformed = conform_areas(
+    let conformed = conform_held(
         base,
         &earthwork_strips(&profiles.strips, &net, &plan.graph),
         &patches,
         &lot_patches,
         &spans,
+        held,
     )?;
     Ok(Roads {
         net,
@@ -811,6 +831,7 @@ fn lots_only(
     features: &[Feature],
     lakes: &[LandPolygon],
     base: &Heightmap,
+    held: &[bool],
     frame: &MapGeo,
     progress: &dyn Fn(&str),
 ) -> Result<Roads, BuildError> {
@@ -842,7 +863,7 @@ fn lots_only(
         lots_time.as_secs_f64()
     ));
     let patches = area_patches(&report.surfaces);
-    let conformed = conform_areas(base, &[], &[], &patches, &[])?;
+    let conformed = conform_held(base, &[], &[], &patches, &[], held)?;
     Ok(Roads {
         net: PlacedNetwork {
             lots: Some(report),
@@ -1294,7 +1315,7 @@ pub fn generate_from(
         .collect();
     let dem = Dem::open(&dem_files)?;
     progress("Sampling the heightmap");
-    let base = build_heightmap(project, &dem)?;
+    let dem_map = build_heightmap(project, &dem)?;
     let sources = LoadedSources::open(project, project_dir, progress)?;
     let frame = MapGeo::new(project).map_err(HeightmapError::from)?;
     let mut read = read_features(project, project_dir, &frame, source, progress)?;
@@ -1330,14 +1351,39 @@ pub fn generate_from(
     } else {
         0
     };
-    let roads = place_roads(&read, &lots, lakes, &base, &frame, tools, stages, progress)?;
-    let features = read.features;
-    let (edits, edits_outside) = (read.edits, read.outside);
-
-    let heightmap = roads
+    // the ground edits come before the roads, which are fitted on that ground and do not change those shapes
+    let way_exists = |id: ElementId| id.raw().is_some_and(|raw| read.way_ids.contains(&raw));
+    let mut base = dem_map.clone();
+    let (mut terrain, held) = apply_terrain_edits(
+        &mut base,
+        &dem_map,
+        &read.terrain,
+        Stage::Ground,
+        &frame,
+        &project.scale,
+        &way_exists,
+    );
+    let roads = place_roads(
+        &read, &lots, lakes, &base, &held, &frame, tools, stages, progress,
+    )?;
+    let mut heightmap = roads
         .conformed
         .as_ref()
         .map_or_else(|| base.clone(), |c| c.heightmap.clone());
+    // the finish edits shape the finished terrain; the objects and the surfaces are made on it
+    let (finish, _) = apply_terrain_edits(
+        &mut heightmap,
+        &dem_map,
+        &read.terrain,
+        Stage::Finish,
+        &frame,
+        &project.scale,
+        &way_exists,
+    );
+    terrain.merge(finish);
+    let features = read.features;
+    let (edits, edits_outside) = (read.edits, read.outside);
+
     let generated = road_objects(&roads.net);
     let (placed, orphans) = apply_overrides(&generated, &overrides);
     let objects = sorted(placed);
@@ -1413,7 +1459,7 @@ pub fn generate_from(
         violations.extend(lot_violations(report, &roads.net.clean));
         sort_violations(&mut violations);
     }
-    let found = edit_violations(&edits, &edits_outside, &frame);
+    let found = edit_violations(&edits, &edits_outside, &terrain, &frame);
     if !found.is_empty() {
         violations.extend(found);
         sort_violations(&mut violations);
@@ -1424,6 +1470,7 @@ pub fn generate_from(
     warnings.extend(roads.net.warnings.iter().cloned());
     let stats = statistics(&roads, &pieces, &steep_paths);
     Ok(Generated {
+        dem: dem_map,
         base,
         heightmap,
         surfaces,
@@ -1438,6 +1485,7 @@ pub fn generate_from(
         used_osm: sources.osm.is_some(),
         bridges: roads.net.bridge_fits.clone(),
         edits,
+        terrain,
         edits_outside,
         smooth: roads.net.smooth.clone(),
         reroute: roads.net.reroute.clone(),

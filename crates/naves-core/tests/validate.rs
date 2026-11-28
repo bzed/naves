@@ -1894,7 +1894,12 @@ fn the_edit_rules_have_their_ids() {
         ],
     };
     let outside = [(ElementId::User(4), (47.60, 12.975))];
-    let found = edit_violations(&report, &outside, &frame);
+    let found = edit_violations(
+        &report,
+        &outside,
+        &naves_core::edits::TerrainReport::default(),
+        &frame,
+    );
     assert_eq!(found.len(), 4);
     assert_eq!(found[0].rule, Rule::EditBroken);
     assert!(found[0].message.contains("way u3"), "{}", found[0].message);

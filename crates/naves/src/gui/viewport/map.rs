@@ -298,7 +298,7 @@ fn layer_data<'a>(frame: &'a ViewFrame<'_>) -> LayerData<'a> {
     match frame.roads {
         Some(roads) => LayerData {
             heightmap: &roads.heightmap,
-            base: Some(&roads.base),
+            base: Some(&roads.dem),
             features: &roads.features,
             pieces: &roads.pieces,
         },

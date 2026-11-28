@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - `naves:earthwork=no` on a way switches the earthwork of that road off; the earthwork keeps ground shaped by hand and reports a `road_conflict` where a road wants another height there.
+- Builds apply `edits/terrain.toml`: ground edits before the roads (roads do not change their shapes), finish edits after them; the report counts them.
 - `edits/terrain.toml`: brush strokes and earthwork shapes, in latitude and longitude and real metres.
 - The Roads level lists the road classes and the game's road pieces (one group for each road family), junctions and
   bridges; in the Everything scope the road classes stay on top. The tools in the rail are readable on the dark chrome.
