@@ -94,7 +94,11 @@ at 2048, `road_conflict` 749 and 1130 (`docs/research/2026-11-10-road-alignment.
 
 ## Build
 
+Import the OpenStreetMap copy first. It cuts the area the map needs out of the two extracts into
+`osm/copy.osm.pbf` (about 2 MB) and `osm/copy.toml`, and later builds read the copy instead of the 1 GB of extracts:
+
 ```sh
+naves osm import examples/berchtesgaden
 naves build examples/berchtesgaden
 ```
 
