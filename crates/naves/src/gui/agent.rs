@@ -46,7 +46,12 @@ impl NavesApp {
             EditorRequest::Source(reply) => {
                 reply.send(self.source_for_agent()).ok();
             }
-            EditorRequest::Edit { op, reply } => {
+            EditorRequest::Edit { op, claim, reply } => {
+                if !claim.start() {
+                    // the agent was told the edit timed out: it is never made
+                    reply.send(Err("The edit was given up.".to_string())).ok();
+                    return;
+                }
                 let result = self.edit_way(op).and_then(|()| {
                     self.edit
                         .session()

@@ -30,6 +30,7 @@ struct Agent {
     rt: Runtime,
     peer: Peer<RoleClient>,
     client: RunningService<RoleClient, ()>,
+    host: crate::mcp::editor::EditorHost,
     dir: PathBuf,
     _root: TempDir,
 }
@@ -50,10 +51,11 @@ fn agent(ready: bool) -> Agent {
     let (host, calls) = editor_link(h.ctx.clone());
     h.state_mut().agent_calls = Some(calls);
     let rt = runtime();
+    let for_server = host.clone();
     let (client_half, server_half) = tokio::io::duplex(1 << 20);
     let client = rt.block_on(async {
         tokio::spawn(async move {
-            let server = NavesMcp::new(Host::Editor(host))
+            let server = NavesMcp::new(Host::Editor(for_server))
                 .serve(server_half)
                 .await
                 .unwrap();
@@ -70,6 +72,7 @@ fn agent(ready: bool) -> Agent {
         rt,
         peer,
         client,
+        host,
         dir,
         _root: root,
     }
@@ -318,4 +321,104 @@ fn a_client_that_leaves_ends_its_session() {
             .expect("the stream is closed on the editor's side")
             .unwrap();
     });
+}
+
+#[test]
+fn a_refused_agent_edit_is_a_problem_and_no_undo_step() {
+    let mut a = agent(true);
+    let (way, _) = a.roads();
+    // far outside the map
+    let args = json!({"id": way.id.to_string(), "points": [[-5000, -5000], [-4000, -4000]]});
+    let result = a.call("road_modify", &args);
+    assert_eq!(result.is_error, Some(true), "{}", text(&result));
+    assert!(
+        text(&result).contains("cannot be made"),
+        "{}",
+        text(&result)
+    );
+    a.h.run_steps(2);
+    assert_ne!(a.app().edit_problems.len(), 0);
+    assert!(!a.app().edit.session().unwrap().can_undo());
+    assert!(!a.dir.join("edits/ways.toml").exists());
+}
+
+#[test]
+fn a_held_drag_survives_an_agent_edit() {
+    use crate::gui::edit::tools::move_event;
+    use crate::gui::viewport::ViewEvent;
+    use egui::Modifiers;
+
+    let mut a = agent(true);
+    let (_, other) = a.roads();
+    let session = a.app().edit.session().unwrap();
+    let node = session.projected()[0].points[0].1;
+    a.app_mut().tool = crate::gui::shortcuts::ToolId::MOVE;
+    move_event(
+        a.app_mut(),
+        &ViewEvent::Press {
+            at: node,
+            modifiers: Modifiers::NONE,
+        },
+    );
+    let args =
+        json!({"id": other.id.to_string(), "tags": {"highway": "track", "naves_test": "yes"}});
+    json_of(&a.call("road_modify", &args));
+    a.h.run_steps(2);
+    let to = WorldPoint {
+        x: node.x + 20.0,
+        y: node.y + 20.0,
+    };
+    move_event(
+        a.app_mut(),
+        &ViewEvent::Release {
+            at: to,
+            modifiers: Modifiers::NONE,
+        },
+    );
+    let saved = a.saved();
+    assert_eq!(saved.nodes.len(), 1, "the held drag ended in a move");
+    assert_eq!(saved.ways.len(), 1);
+}
+
+#[test]
+fn the_editor_closes_while_a_call_waits() {
+    let mut a = agent(true);
+    let args = json!({"points": [[100, 100], [200, 150]], "tags": {"highway": "track"}});
+    let peer = a.peer.clone();
+    let params =
+        CallToolRequestParams::new("road_add").with_arguments(args.as_object().unwrap().clone());
+    let call = a.rt.spawn(async move { peer.call_tool(params).await });
+    // the editor goes away before it answers anything
+    a.app_mut().agent_calls = None;
+    let deadline = std::time::Instant::now() + crate::gui::testing::HANG_GUARD;
+    while !call.is_finished() {
+        assert!(std::time::Instant::now() < deadline, "the call hangs");
+        std::thread::yield_now();
+    }
+    let result = a.rt.block_on(call).unwrap().unwrap();
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(text(&result), "The editor has closed.");
+}
+
+#[test]
+fn an_edit_that_timed_out_is_never_applied_later() {
+    let mut a = agent(true);
+    let host = a
+        .host
+        .clone()
+        .with_edit_deadline(std::time::Duration::from_millis(50));
+    let (way, _) = a.roads();
+    let way = way.clone();
+    // the editor does not step: the wait runs out
+    let result =
+        a.rt.block_on(host.edit_request(move |edits, _| edits.delete_way(&way, By::Ai)));
+    assert_eq!(
+        result.err().as_deref(),
+        Some("The editor did not answer in time, try again")
+    );
+    // now the editor steps and finds the request
+    a.h.run_steps(3);
+    let session = a.app().edit.session().unwrap();
+    assert!(!session.can_undo());
+    assert!(!a.dir.join("edits/ways.toml").exists());
 }
