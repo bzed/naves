@@ -59,7 +59,8 @@ pub enum BrushTool {
     Lower,
     /// Smooths the ground; `strength` is the share (0.01 to 1) per pass.
     Smooth,
-    /// Flattens the ground to its mean; `strength` is the share (0.01 to 1).
+    /// Pulls the ground toward its height before the stroke at the stroke's first point; `strength` is the share
+    /// (0.01 to 1).
     Flatten,
 }
 

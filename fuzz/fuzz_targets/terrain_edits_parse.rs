@@ -8,6 +8,7 @@ use naves_core::edits::TerrainEdits;
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(text) = std::str::from_utf8(data) {
+        // The result does not matter: the target looks for panics and hangs, not for a verdict.
         let _ = TerrainEdits::parse(text);
     }
 });

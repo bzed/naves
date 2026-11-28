@@ -1,4 +1,0 @@
-format = 1
-next_id = 2
-[[shap]]
-targe.t = { level = 600.0 }
