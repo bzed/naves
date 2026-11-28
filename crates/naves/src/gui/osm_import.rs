@@ -80,11 +80,6 @@ pub struct OsmImportState {
     pub(super) build_needs: bool,
 }
 
-/// Whether a build error is about the project's OSM copy: it says to run the import.
-pub(super) fn is_copy_error(error: &str) -> bool {
-    error.contains("naves osm import")
-}
-
 impl NavesApp {
     /// Whether an import runs.
     pub fn osm_import_running(&self) -> bool {

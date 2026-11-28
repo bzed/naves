@@ -293,16 +293,12 @@ impl NavesApp {
     }
 
     /// Starts a build as the Build button does and keeps the reply for the end of the build.
-    fn build_for_agent(&mut self, reply: BuildReply) {
-        if self.building() {
-            reply
-                .send(Err("A build is already running".to_string()))
-                .ok();
-        } else if let Some(error) = self.form.error.clone() {
-            reply.send(Err(error)).ok();
-        } else {
-            self.start_build();
-            self.build_replies.push(reply);
+    pub(super) fn build_for_agent(&mut self, reply: BuildReply) {
+        match self.start_build() {
+            Ok(()) => self.build_replies.push(reply),
+            Err(error) => {
+                reply.send(Err(error)).ok();
+            }
         }
     }
 

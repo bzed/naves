@@ -88,8 +88,11 @@ Give the full path of the project folder. The environment variables from [Instal
 | `build` | none | `{mod_dir, mission_dir, warnings, bridges, progress}` after the build; `bridges` has one line per OpenStreetMap bridge: what it was built from |
 
 The three `osm_` tools work on the project's own copy of the OpenStreetMap data. Without a copy `osm_kinds` and
-`osm_features` say to run `osm_import`. A copy that another program changed (`naves osm import` while the server runs)
-is read again by the next call, and the roads follow it.
+`osm_features` say to run `osm_import`. In `naves mcp`, a copy that another program changed (`naves osm import` while
+the server runs) is read again by the next call, and the roads, the surfaces and the road edits follow it. In the
+editor the `osm_` tools read the changed copy too, but the map, the roads and the edit session keep what they loaded
+until the copy is imported from the editor (the **Import OSM data** button or `osm_import`, which reloads them) or the
+project is opened again.
 
 **`project_set`** accepts only fields that exist and checks the value like a project file does (see
 [Project file](project-file.md)): a wrong type or an out-of-range value is an error that names the field, and

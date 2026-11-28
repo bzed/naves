@@ -128,9 +128,11 @@ fn a_build_does_not_start_while_an_import_runs() {
     let dir = without_copy(root.path());
     let mut app = app(root.path(), &dir);
     app.start_osm_import(false).unwrap();
-    app.start_build();
+    assert_eq!(
+        app.start_build().unwrap_err(),
+        "An import is running; wait for it to end"
+    );
     assert!(!app.building());
-    assert!(log_text(&app).contains("An import runs"));
     assert_eq!(
         app.start_osm_import(false).unwrap_err(),
         "An import is already running in the editor"

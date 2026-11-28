@@ -675,8 +675,11 @@ impl NavesApp {
                         self.build_progress.push(line.clone());
                         self.log.push(Line::Info(line));
                     }
-                    BuildMsg::Failed(error) => {
-                        self.osm.build_needs = osm_import::is_copy_error(&error);
+                    BuildMsg::Failed {
+                        error,
+                        needs_osm_copy,
+                    } => {
+                        self.osm.build_needs = needs_osm_copy;
                         answers.push(Err(error.clone()));
                         self.build_problems
                             .push(problems::Problem::note(error.clone()));
@@ -966,7 +969,11 @@ impl NavesApp {
                     self.go_to_problem(index);
                 }
             }
-            Action::Build => self.start_build(),
+            Action::Build => {
+                if let Err(error) = self.start_build() {
+                    self.log.push(Line::Warning(error));
+                }
+            }
             Action::Undo => {
                 // while a line is being drawn Ctrl+Z takes its last point back and saves nothing
                 if !edit::tools::take_point_back(self) {
@@ -1001,15 +1008,20 @@ impl NavesApp {
         }
     }
 
-    fn start_build(&mut self) {
-        if self.building() || self.form.error.is_some() {
-            return;
+    /// Starts a build.
+    ///
+    /// # Errors
+    ///
+    /// The reason, in words: a build or an import runs, or the settings hold an error.
+    fn start_build(&mut self) -> Result<(), String> {
+        if self.building() {
+            return Err("A build is already running".to_string());
+        }
+        if let Some(error) = &self.form.error {
+            return Err(error.clone());
         }
         if self.osm.job.is_some() {
-            self.log.push(Line::Warning(
-                "An import runs; wait for it to end".to_string(),
-            ));
-            return;
+            return Err("An import is running; wait for it to end".to_string());
         }
         self.osm.build_needs = false;
         self.log.clear();
@@ -1017,6 +1029,7 @@ impl NavesApp {
         self.build_progress.clear();
         self.log.push(Line::Info("Starting the build".to_string()));
         self.worker = Some(BuildWorker::start(self.form.dir(), (self.locate_tools)()));
+        Ok(())
     }
 
     /// The sheet of the shortcuts that work in the active level.
@@ -1209,8 +1222,10 @@ impl NavesApp {
                     .strong(),
             )
             .fill(active(ui.visuals()));
-            if ui.add_enabled(can_build, button).clicked() {
-                self.start_build();
+            if ui.add_enabled(can_build, button).clicked()
+                && let Err(error) = self.start_build()
+            {
+                self.log.push(Line::Warning(error));
             }
             if self.building() {
                 ui.spinner();

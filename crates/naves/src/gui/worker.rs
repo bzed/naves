@@ -26,7 +26,13 @@ pub enum BuildMsg {
     /// The build finished.
     Done(BuildOutput),
     /// The build failed.
-    Failed(String),
+    Failed {
+        /// Why.
+        error: String,
+        /// The project's copy of the OpenStreetMap data is missing, does not cover the map or is damaged: an
+        /// import helps.
+        needs_osm_copy: bool,
+    },
 }
 
 /// A build running on its own thread.
@@ -48,7 +54,10 @@ impl BuildWorker {
             let tools = match tools {
                 Ok(tools) => tools,
                 Err(error) => {
-                    send(BuildMsg::Failed(error));
+                    send(BuildMsg::Failed {
+                        error,
+                        needs_osm_copy: false,
+                    });
                     return;
                 }
             };
@@ -57,7 +66,13 @@ impl BuildWorker {
             });
             send(match result {
                 Ok(out) => BuildMsg::Done(out),
-                Err(error) => BuildMsg::Failed(error.to_string()),
+                Err(error) => BuildMsg::Failed {
+                    needs_osm_copy: matches!(
+                        error.downcast_ref::<naves_export::build::BuildError>(),
+                        Some(naves_export::build::BuildError::OsmCopy(_))
+                    ),
+                    error: error.to_string(),
+                },
             });
         });
         Self {
@@ -73,7 +88,7 @@ impl BuildWorker {
         loop {
             match self.rx.try_recv() {
                 Ok(msg) => {
-                    if matches!(msg, BuildMsg::Done(_) | BuildMsg::Failed(_)) {
+                    if matches!(msg, BuildMsg::Done(_) | BuildMsg::Failed { .. }) {
                         self.finished = true;
                     }
                     out.push(msg);
@@ -105,7 +120,7 @@ impl BuildWorker {
         let deadline = std::time::Instant::now() + timeout;
         while !self.finished && std::time::Instant::now() < deadline {
             if let Ok(msg) = self.rx.recv_timeout(std::time::Duration::from_millis(50)) {
-                if matches!(msg, BuildMsg::Done(_) | BuildMsg::Failed(_)) {
+                if matches!(msg, BuildMsg::Done(_) | BuildMsg::Failed { .. }) {
                     self.finished = true;
                 }
                 all.push(msg);
@@ -350,7 +365,9 @@ mod tests {
         let mut worker = BuildWorker::start(&proj, Ok(fakes.tools()));
         let msgs = worker.wait(crate::gui::testing::HANG_GUARD);
         match msgs.last() {
-            Some(BuildMsg::Failed(text)) => assert!(text.contains("sources.dem"), "{text}"),
+            Some(BuildMsg::Failed { error, .. }) => {
+                assert!(error.contains("sources.dem"), "{error}");
+            }
             other => panic!("expected Failed, got {other:?}"),
         }
     }
@@ -365,9 +382,10 @@ mod tests {
         let msgs = worker.wait(crate::gui::testing::HANG_GUARD);
         assert_eq!(
             msgs,
-            vec![BuildMsg::Failed(
-                "dayzmake not found; set DAYZMAKE".to_string()
-            )]
+            vec![BuildMsg::Failed {
+                error: "dayzmake not found; set DAYZMAKE".to_string(),
+                needs_osm_copy: false
+            }]
         );
     }
 

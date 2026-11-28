@@ -264,7 +264,11 @@ impl CopyCache {
     pub(super) async fn get(&self, dir: &Path) -> Result<Arc<OsmData>, String> {
         let mut cache = self.0.lock().await;
         let dir = dir.to_path_buf();
-        let Some(stamp) = copy_stamp(&dir) else {
+        let stamp = {
+            let dir = dir.clone();
+            blocking(move || copy_stamp(&dir)).await?
+        };
+        let Some(stamp) = stamp else {
             return Err(
                 "the project has no copy of the OpenStreetMap data yet; run osm_import".to_string(),
             );
@@ -301,6 +305,8 @@ struct Cached {
     roads_edits: Option<WayEdits>,
     /// The OSM copy the `roads` were generated from.
     roads_copy: Option<String>,
+    /// The OSM copy the `surfaces` were decided with.
+    surfaces_copy: Option<String>,
 }
 
 type CachedHeightmap = Option<Cached>;
@@ -428,12 +434,17 @@ impl StandaloneHost {
                 roads: None,
                 roads_edits: None,
                 roads_copy: None,
+                surfaces_copy: None,
             });
         }
         let Some(cached) = cache.as_mut() else {
             return Err("internal error: no cached map".to_string());
         };
-        if needs.surfaces && cached.surfaces.is_none() {
+        let stamp = {
+            let dir = self.dir.clone();
+            blocking(move || copy_stamp(&dir)).await?
+        };
+        if needs.surfaces && (cached.surfaces.is_none() || cached.surfaces_copy != stamp) {
             let dir = self.dir.clone();
             let hm = Arc::clone(&cached.heightmap);
             let input = project.clone();
@@ -441,6 +452,7 @@ impl StandaloneHost {
                 blocking(move || project_surfaces(&input, &dir, &hm).map_err(|e| e.to_string()))
                     .await??;
             cached.surfaces = Some(Arc::new(grid));
+            cached.surfaces_copy.clone_from(&stamp);
         }
         if needs.imagery && !cached.imagery_loaded {
             let dir = self.dir.clone();
@@ -454,7 +466,6 @@ impl StandaloneHost {
         if needs.roads && !project.sources.osm.is_empty() {
             let dir = self.dir.clone();
             let edits = blocking(move || load_edits(&dir)).await??;
-            let stamp = copy_stamp(&self.dir);
             if !cached.roads_loaded
                 || cached.roads_edits.as_ref() != Some(&edits)
                 || cached.roads_copy != stamp
@@ -488,36 +499,36 @@ impl StandaloneHost {
     /// The source layer. The extract is read again only when the project file has changed; the edits are
     /// applied again only when `edits/ways.toml` differs from what the cached source was made with.
     async fn source(&self) -> Result<Arc<Source>, String> {
-        Ok(self.source_of_project().await?.1)
+        Ok(self.source_of_project().await?.2)
     }
 
-    async fn source_of_project(&self) -> Result<(Project, Arc<Source>), String> {
+    /// The project, the stamp of the OSM copy and the source layer made for them.
+    async fn source_of_project(&self) -> Result<(Project, Option<String>, Arc<Source>), String> {
         let mut cache = self.source.lock().await;
         let dir = self.dir.clone();
         let cached = cache.clone();
-        let stamp = copy_stamp(&dir);
-        let wanted = stamp.clone();
-        let (project, source) = blocking(move || -> Result<(Project, Arc<Source>), String> {
+        let (project, stamp, source) = blocking(move || -> Result<_, String> {
             let project = Project::load(&dir).map_err(|e| e.to_string())?;
+            let stamp = copy_stamp(&dir);
             if let Some((cached_project, cached_stamp, source)) = cached
                 && cached_project == project
-                && cached_stamp == wanted
+                && cached_stamp == stamp
             {
                 let edits = load_edits(&dir)?;
                 if edits == source.edits {
-                    return Ok((project, source));
+                    return Ok((project, stamp, source));
                 }
                 let mut next = (*source).clone();
                 next.edits = edits;
                 next.reapply();
-                return Ok((project, Arc::new(next)));
+                return Ok((project, stamp, Arc::new(next)));
             }
             let source = read_source(&dir, &project).map_err(|e| e.to_string())?;
-            Ok((project, Arc::new(source)))
+            Ok((project, stamp, Arc::new(source)))
         })
         .await??;
-        *cache = Some((project.clone(), stamp, Arc::clone(&source)));
-        Ok((project, source))
+        *cache = Some((project.clone(), stamp.clone(), Arc::clone(&source)));
+        Ok((project, stamp, source))
     }
 
     async fn edit_ways<T: Send + 'static>(
@@ -526,7 +537,7 @@ impl StandaloneHost {
     ) -> Result<(T, Arc<Source>), String> {
         // held from the read to the write, so that parallel edits do not lose each other
         let writing = Arc::clone(&self.writes).lock_owned().await;
-        let (project, source) = self.source_of_project().await?;
+        let (project, stamp, source) = self.source_of_project().await?;
         let dir = self.dir.clone();
         let (value, next) = blocking(move || -> Result<(T, Arc<Source>), String> {
             let _writing = writing;
@@ -542,7 +553,7 @@ impl StandaloneHost {
             Ok((value, Arc::new(next)))
         })
         .await??;
-        *self.source.lock().await = Some((project, copy_stamp(&self.dir), Arc::clone(&next)));
+        *self.source.lock().await = Some((project, stamp, Arc::clone(&next)));
         Ok((value, next))
     }
 
@@ -569,9 +580,11 @@ impl StandaloneHost {
             import(&dir, &project, refresh).map_err(|e| e.to_string())
         })
         .await??;
-        // what was made from the old copy is made again by the next call
-        *self.heightmap.lock().await = None;
-        *self.source.lock().await = None;
+        // the source layer, the surfaces and the roads are keyed by the copy and made again by the next call; the
+        // heightmap does not depend on it
+        if outcome != ImportOutcome::UpToDate {
+            *self.source.lock().await = None;
+        }
         Ok(outcome)
     }
 
