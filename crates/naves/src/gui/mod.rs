@@ -1421,7 +1421,7 @@ impl NavesApp {
         }
         if has_osm_files {
             ui.add_space(4.0);
-            self.osm_import_ui(ui);
+            self.osm_import_ui(ui, osm_import::ImportPlace::Settings);
         }
         ui.add_space(8.0);
         self.imagery_section(ui);
@@ -1451,7 +1451,7 @@ impl NavesApp {
         });
         if self.osm.build_needs {
             ui.add_space(4.0);
-            self.osm_import_ui(ui);
+            self.osm_import_ui(ui, osm_import::ImportPlace::Build);
         }
         ui.add_space(4.0);
         egui::ScrollArea::vertical()

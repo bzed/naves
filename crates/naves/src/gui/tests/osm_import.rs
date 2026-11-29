@@ -271,3 +271,21 @@ fn new_surfaces_after_an_import_keep_the_imagery_warnings() {
         .collect();
     assert_eq!(notes, ["an imagery note"], "the imagery did not change");
 }
+
+#[test]
+fn the_refresh_question_is_asked_once_where_refresh_was_clicked() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = without_copy(root.path());
+    let mut h = state_harness(app(root.path(), &dir));
+    step_until(&mut h, |h| ready(h).is_some());
+    h.run_steps(2);
+    // the banner and the settings both have the buttons
+    assert_eq!(buttons(&h, "Refresh…"), 2);
+    press(&mut h, "Refresh…");
+    h.run_steps(2);
+    assert_eq!(
+        h.query_all_by_label_contains("replaces the copy").count(),
+        1
+    );
+    assert_eq!(buttons(&h, "Refresh and replace the copy"), 1);
+}

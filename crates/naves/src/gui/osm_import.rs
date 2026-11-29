@@ -78,6 +78,17 @@ impl OsmImportJob {
     }
 }
 
+/// Where an import button sits: the question of Refresh is shown where it was clicked, once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportPlace {
+    /// The banner over the map.
+    Banner,
+    /// The project settings.
+    Settings,
+    /// The build panel.
+    Build,
+}
+
 /// What the GUI holds about the import of the OSM copy.
 #[derive(Default)]
 pub struct OsmImportState {
@@ -87,8 +98,8 @@ pub struct OsmImportState {
     pub(super) replies: Vec<ImportReply>,
     /// What the last import said (true: it failed), for the line under the button.
     pub(super) status: Option<(bool, String)>,
-    /// Refresh was clicked and waits for the answer to its question.
-    pub(super) confirm_refresh: bool,
+    /// Refresh was clicked here and waits for the answer to its question, which only this place shows.
+    pub(super) confirm_refresh: Option<ImportPlace>,
     /// The last build failed for want of the OSM copy: the build panel offers the import.
     pub(super) build_needs: bool,
 }
@@ -114,7 +125,7 @@ impl NavesApp {
         if let Some(error) = &self.form.error {
             return Err(error.clone());
         }
-        self.osm.confirm_refresh = false;
+        self.osm.confirm_refresh = None;
         self.osm.status = None;
         self.log.push(Line::Info(if refresh {
             "Importing OSM data again (refresh)".to_string()
@@ -184,13 +195,13 @@ impl NavesApp {
                         "▲ The map is drawn without the ground that OpenStreetMap gives (water, rock, built-up land): {why}"
                     ),
                 );
-                self.osm_import_ui(ui);
+                self.osm_import_ui(ui, ImportPlace::Banner);
             });
     }
 
     /// The import button of the settings panel and of the build panel: Import, and Refresh with a question,
     /// since it replaces the copy. The result is the line below.
-    pub(super) fn osm_import_ui(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn osm_import_ui(&mut self, ui: &mut egui::Ui, place: ImportPlace) {
         let running = self.osm_import_running();
         let idle = !running && !self.building();
         let mut start: Option<bool> = None;
@@ -205,14 +216,14 @@ impl NavesApp {
                 .add_enabled(idle, egui::Button::new("Refresh…"))
                 .clicked()
             {
-                self.osm.confirm_refresh = true;
+                self.osm.confirm_refresh = Some(place);
             }
             if running {
                 ui.spinner();
                 ui.label("Importing: see the log");
             }
         });
-        if self.osm.confirm_refresh && idle {
+        if self.osm.confirm_refresh == Some(place) && idle {
             ui.label(
                 "Refresh reads the files again and replaces the copy. Road edits whose OpenStreetMap \
                  original changed are listed afterwards.",
@@ -222,7 +233,7 @@ impl NavesApp {
                     start = Some(true);
                 }
                 if ui.button("Cancel").clicked() {
-                    self.osm.confirm_refresh = false;
+                    self.osm.confirm_refresh = None;
                 }
             });
         }
