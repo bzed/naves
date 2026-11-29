@@ -245,3 +245,29 @@ fn a_build_does_not_start_while_an_import_runs() {
         "An import is already running in the editor"
     );
 }
+
+#[test]
+fn new_surfaces_after_an_import_keep_the_imagery_warnings() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = without_copy(root.path());
+    let mut h = state_harness(app(root.path(), &dir));
+    step_until(&mut h, |h| ready(h).is_some());
+    // what the imagery merge said when the map was loaded
+    h.state_mut()
+        .merge_problems
+        .push(crate::gui::problems::Problem::note(
+            "an imagery note".to_string(),
+        ));
+    press(&mut h, "Import OSM data");
+    step_until(&mut h, |h| {
+        ready(h).is_some_and(|d| d.copy_problem.is_none())
+    });
+    h.run_steps(2);
+    let notes: Vec<_> = h
+        .state()
+        .merge_problems
+        .iter()
+        .map(|p| p.message.clone())
+        .collect();
+    assert_eq!(notes, ["an imagery note"], "the imagery did not change");
+}

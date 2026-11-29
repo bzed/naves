@@ -161,6 +161,9 @@ pub enum HeightmapState {
 /// A heightmap computation on its own thread.
 pub struct HeightmapJob {
     rx: Receiver<Result<MapData, String>>,
+    /// The job keeps the imagery of the map it replaces ([`HeightmapJob::start_surfaces`]): its warnings are
+    /// known already.
+    keeps_imagery: bool,
 }
 
 impl HeightmapJob {
@@ -199,7 +202,10 @@ impl HeightmapJob {
             })();
             tx.send(result).ok(); // the window may be gone already
         });
-        Self { rx }
+        Self {
+            rx,
+            keeps_imagery: false,
+        }
     }
 
     /// Decides the ground surfaces again from the project's OpenStreetMap copy as saved on disk, keeping the
@@ -223,12 +229,20 @@ impl HeightmapJob {
             })();
             tx.send(result).ok(); // the window may be gone already
         });
-        Self { rx }
+        Self {
+            rx,
+            keeps_imagery: true,
+        }
     }
 
     /// The result, once it is there.
     pub fn poll(&self) -> Option<Result<MapData, String>> {
         poll_result(&self.rx)
+    }
+
+    /// Whether the result holds the imagery of the map it replaces, whose warnings were taken in already.
+    pub fn keeps_imagery(&self) -> bool {
+        self.keeps_imagery
     }
 }
 

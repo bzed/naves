@@ -806,6 +806,22 @@ impl NavesApp {
         ));
     }
 
+    /// The merge warnings of a new map's imagery: in the log, and as the merge problems (which they replace).
+    fn take_in_imagery_warnings(&mut self, data: &worker::MapData) {
+        self.merge_problems.clear();
+        if let Some(imagery) = &data.imagery {
+            self.log
+                .extend(imagery.warnings.iter().cloned().map(Line::Warning));
+            self.merge_problems.extend(
+                imagery
+                    .warnings
+                    .iter()
+                    .cloned()
+                    .map(problems::Problem::note),
+            );
+        }
+    }
+
     fn poll_background(&mut self) {
         self.poll_fetch();
         self.poll_osm_import();
@@ -814,6 +830,7 @@ impl NavesApp {
         self.poll_source();
         self.poll_preview();
         if let Some(result) = self.job.as_ref().and_then(HeightmapJob::poll) {
+            let keeps_imagery = self.job.as_ref().is_some_and(HeightmapJob::keeps_imagery);
             self.job = None;
             if std::mem::take(&mut self.reload_wanted) {
                 self.job = Some(HeightmapJob::start(self.form.dir()));
@@ -824,17 +841,9 @@ impl NavesApp {
                         self.previewed = naves_core::edits::TerrainEdits::default();
                         self.preview_job = None;
                         self.preview_ready = None;
-                        self.merge_problems.clear();
-                        if let Some(imagery) = &data.imagery {
-                            self.log
-                                .extend(imagery.warnings.iter().cloned().map(Line::Warning));
-                            self.merge_problems.extend(
-                                imagery
-                                    .warnings
-                                    .iter()
-                                    .cloned()
-                                    .map(problems::Problem::note),
-                            );
+                        // the same imagery as before (new surfaces after an import): its warnings are out already
+                        if !keeps_imagery {
+                            self.take_in_imagery_warnings(&data);
                         }
                         self.generation += 1;
                         HeightmapState::Ready(Arc::new(data))
