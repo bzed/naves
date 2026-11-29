@@ -18,6 +18,7 @@ use super::*;
 use naves_core::prefs::ThemeChoice;
 
 mod agent;
+mod agent_chat;
 mod command_palette;
 mod dock;
 mod edit;

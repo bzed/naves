@@ -8,9 +8,11 @@
 //! one loud thing on the screen.
 
 mod agent;
+mod agent_chat;
 mod agent_runtime;
 mod agent_server;
 mod command_palette;
+mod conversation;
 mod dock;
 mod edit;
 mod imagery;
@@ -140,6 +142,17 @@ pub struct NavesApp {
     edit: edit::EditState,
     /// The line Draw is drawing.
     drawing: edit::tools::Drawing,
+    /// The chat's agent, while it runs. Declared before the runtime: it is dropped (and told to stop) first.
+    agent_client: Option<crate::agent::client::AgentClient>,
+    /// The conversation with the agent.
+    chat: conversation::Conversation,
+    /// The project files as the editor last looked at them, to see what the agent changed.
+    files_seen: Option<agent_chat::Files>,
+    /// To repaint for the agent's events that wait.
+    agent_ctx: Option<egui::Context>,
+    /// The stream of an in-process fake agent that `agent_start` uses instead of a program (tests).
+    #[cfg(test)]
+    agent_fake: Option<tokio::io::DuplexStream>,
     /// What the agent asked of the editor; none when no agent connects.
     agent_calls: Option<crate::mcp::editor::EditorCalls>,
     /// The runtime of the MCP server and the agent chats, built on first use.
@@ -250,6 +263,12 @@ impl NavesApp {
             catalog_tools: naves_core::prefs::ToolPaths::default(),
             edit: edit::EditState::None,
             drawing: edit::tools::Drawing::default(),
+            agent_client: None,
+            chat: conversation::Conversation::default(),
+            files_seen: None,
+            agent_ctx: None,
+            #[cfg(test)]
+            agent_fake: None,
             agent_calls: None,
             agent_runtime: agent_runtime::AgentRuntime::default(),
             discovery_folder: None,
@@ -764,6 +783,7 @@ impl NavesApp {
     pub(super) fn tick(&mut self) {
         self.poll_background();
         self.answer_agent();
+        self.poll_agent_chat();
     }
 
     /// Whether something runs that the window must be repainted for to see it end.

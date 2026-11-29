@@ -201,6 +201,16 @@ impl EditSession {
         Ok(value)
     }
 
+    /// Takes `edits` (what the agent left in `edits/ways.toml`) as the session's edits: one undo step. The file is
+    /// not written; it is what it should be already.
+    pub fn adopt(&mut self, edits: &WayEdits) {
+        let edits = self.keeping_ids(edits);
+        let before = std::mem::replace(&mut Arc::make_mut(&mut self.source).edits, edits);
+        push_capped(&mut self.undo, before);
+        self.redo.clear();
+        self.changed();
+    }
+
     /// The source layer, shared (cheap to clone, for the editor's MCP host).
     #[must_use]
     pub fn source_arc(&self) -> Arc<Source> {

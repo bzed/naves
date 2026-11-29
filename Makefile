@@ -50,7 +50,10 @@ cover:
 	$(CARGO) llvm-cov --workspace $(LOCKED) --exclude naves-ui --lcov --output-path lcov.info
 
 coverage-check:
-	$(CARGO) llvm-cov --workspace $(LOCKED) --exclude naves-ui --fail-under-lines $(COVERAGE_MIN)
+	# the child-process tests need the example agent in the coverage target folder
+	$(CARGO) llvm-cov clean --workspace
+	eval "$$($(CARGO) llvm-cov show-env --export-prefix)" && CARGO_TARGET_DIR=$(CARGO_TARGET_DIR)/llvm-cov-target $(CARGO) build --workspace --examples $(LOCKED)
+	$(CARGO) llvm-cov --no-clean --workspace $(LOCKED) --exclude naves-ui --fail-under-lines $(COVERAGE_MIN)
 
 docs:
 	mdbook build docs/manual

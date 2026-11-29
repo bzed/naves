@@ -1,0 +1,288 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The editor's side of the agent chat: starting the agent with the first message, handing it what the editor
+//! shows, taking in what it reports, and reading the project files again after every turn.
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the chat window of the next phase calls the chat's commands"
+    )
+)]
+
+use std::path::Path;
+
+use eframe::egui;
+use naves_core::edits::WayEdits;
+use naves_core::project::Project;
+
+use super::conversation::Entry;
+use super::levels::Level;
+use super::{Line, NavesApp, problems};
+use crate::agent::client::AgentClient;
+use crate::agent::events::{AgentState, Command, Event};
+
+/// How many events one frame takes in; the rest wait for the next frame.
+const PER_FRAME: usize = 256;
+
+/// The two project files an agent may change, as they were when the editor last looked.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct Files {
+    project: Option<Vec<u8>>,
+    ways: Option<Vec<u8>>,
+}
+
+impl Files {
+    fn read(dir: &Path) -> Self {
+        // a file that is missing or cannot be read counts as "no content": a change is seen all the same
+        Self {
+            project: std::fs::read(dir.join("naves.toml")).ok(),
+            ways: std::fs::read(dir.join("edits").join("ways.toml")).ok(),
+        }
+    }
+}
+
+impl NavesApp {
+    /// Starts the agent of the settings in the project folder. Without one, the conversation gets the note that
+    /// says where to set it up. Returns whether an agent is running now.
+    pub(super) fn agent_start(&mut self, ctx: &egui::Context) -> bool {
+        if self.agent_client.is_some() {
+            return true;
+        }
+        let chosen = self.prefs.agent.use_agent.as_deref();
+        let Some(agent) = self
+            .prefs
+            .agent
+            .agents
+            .iter()
+            .find(|a| Some(a.id.as_str()) == chosen)
+            .cloned()
+        else {
+            self.chat.push(Entry::Note(
+                "No agent is set up. Choose one in Settings → Agent.".to_string(),
+            ));
+            return false;
+        };
+        let rt = match self.agent_runtime.handle() {
+            Ok(rt) => rt,
+            Err(reason) => {
+                self.chat
+                    .push(Entry::Note(format!("The agent cannot start: {reason}")));
+                return false;
+            }
+        };
+        // the exact editor, only while agents may use it (the client says so in a note otherwise)
+        let mcp = if self.agent_wanted() {
+            self.agent
+                .as_ref()
+                .map(super::agent_server::AgentServer::bridge_entry)
+        } else {
+            None
+        };
+        let repaint = ctx.clone();
+        let wake = move || repaint.request_repaint();
+        let dir = self.form.dir().to_path_buf();
+        #[cfg(test)]
+        let started = match self.agent_fake.take() {
+            Some(stream) => Ok(AgentClient::start_in_process(
+                &rt,
+                tokio::io::split(stream),
+                &dir,
+                mcp,
+                wake,
+            )),
+            None => AgentClient::start(&rt, &agent, &dir, mcp, wake),
+        };
+        #[cfg(not(test))]
+        let started = AgentClient::start(&rt, &agent, &dir, mcp, wake);
+        match started {
+            Ok(client) => {
+                self.files_seen = Some(Files::read(&dir));
+                self.agent_ctx = Some(ctx.clone());
+                self.chat.agent_name = agent.name;
+                self.chat.state = AgentState::Starting;
+                self.agent_client = Some(client);
+                true
+            }
+            Err(reason) => {
+                self.chat.push(Entry::Note(reason));
+                false
+            }
+        }
+    }
+
+    /// Sends the user's message with the context block; the first message starts the agent. Returns whether it
+    /// was sent (no agent is set up, or it could not start: the conversation says why).
+    pub(super) fn agent_send(&mut self, ctx: &egui::Context, text: &str) -> bool {
+        if !self.agent_start(ctx) {
+            return false;
+        }
+        let context = self.agent_context();
+        self.chat.push(Entry::User {
+            text: text.to_string(),
+            context: context.clone(),
+        });
+        if let Some(client) = &self.agent_client {
+            client.send(Command::Prompt {
+                text: text.to_string(),
+                context,
+            });
+        }
+        true
+    }
+
+    /// What the editor shows, one line each, in the words of `view_get`.
+    pub(super) fn agent_context(&self) -> String {
+        let view = self.view_state();
+        let r = &view.rect;
+        let selection = match &view.selection {
+            Some(s) => {
+                let mut extra = vec![s.level.clone()];
+                extra.extend(s.way.as_ref().map(|w| format!("way {w}")));
+                extra.extend(s.node.as_ref().map(|n| format!("node {n}")));
+                format!(
+                    "{} at {}, {} ({})",
+                    s.title,
+                    s.at[0],
+                    s.at[1],
+                    extra.join(", ")
+                )
+            }
+            None => "none".to_string(),
+        };
+        let pointer = match view.pointer {
+            Some([x, y]) => format!("{x}, {y}"),
+            None => "not over the map".to_string(),
+        };
+        format!(
+            "Project: {}\nView: x {} to {}, y {} to {} (map metres)\nLevel: {}\nSelection: {selection}\nPointer: {pointer}",
+            self.form.project.name, r.x0, r.x1, r.y0, r.y1, view.level
+        )
+    }
+
+    /// Answers a question of the agent; `None` declines.
+    pub(super) fn agent_answer(&mut self, request: u64, option: Option<String>) {
+        let label = match &option {
+            None => "Declined".to_string(),
+            Some(id) => self
+                .chat
+                .entries
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    Entry::Question(q, _) if q.request == request => q
+                        .options
+                        .iter()
+                        .find(|o| &o.id == id)
+                        .map(|o| o.name.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| id.clone()),
+        };
+        self.chat.answered(request, &label);
+        if let Some(client) = &self.agent_client {
+            client.send(Command::Answer { request, option });
+        }
+    }
+
+    /// Cancels the running turn.
+    pub(super) fn agent_cancel(&self) {
+        if let Some(client) = &self.agent_client {
+            client.send(Command::Cancel);
+        }
+    }
+
+    /// Starts a new conversation: the entries go, the agent stays.
+    pub(super) fn agent_new_chat(&mut self) {
+        if let Some(client) = &self.agent_client {
+            client.send(Command::NewChat);
+        }
+        self.chat.clear();
+    }
+
+    /// Ends the agent. The next message starts it again.
+    pub(super) fn agent_stop(&mut self) {
+        // dropping the client sends Stop
+        if self.agent_client.take().is_some() {
+            self.chat.state = AgentState::Stopped;
+        }
+    }
+
+    /// Takes in what the agent reported (at most [`PER_FRAME`] events); after a turn the project files are read
+    /// again. Runs in every frame, also while the window is hidden.
+    pub(super) fn poll_agent_chat(&mut self) {
+        let Some(client) = self.agent_client.as_mut() else {
+            return;
+        };
+        let (mut taken, mut turn_ended, mut stopped) = (0, false, false);
+        while taken < PER_FRAME
+            && let Some(event) = client.try_event()
+        {
+            taken += 1;
+            turn_ended |= matches!(event, Event::TurnEnded { .. });
+            stopped |= matches!(event, Event::State(AgentState::Stopped));
+            self.chat.apply(event);
+        }
+        if stopped {
+            // the session is over: the next message starts the agent again
+            self.agent_client = None;
+        }
+        if taken == PER_FRAME
+            && let Some(ctx) = &self.agent_ctx
+        {
+            ctx.request_repaint();
+        }
+        if turn_ended {
+            self.read_files_after_turn();
+        }
+    }
+
+    /// The agent may have changed `naves.toml` and `edits/ways.toml` during the turn: the editor follows.
+    fn read_files_after_turn(&mut self) {
+        let dir = self.form.dir().to_path_buf();
+        let now = Files::read(&dir);
+        let before = self.files_seen.replace(now.clone()).unwrap_or_default();
+        if now.project != before.project {
+            match Project::load(&dir) {
+                Ok(saved) => {
+                    if saved != self.form.project {
+                        self.form.project = saved;
+                        self.settings_changed();
+                    }
+                }
+                Err(error) => self.log.push(Line::Warning(format!(
+                    "The agent left naves.toml unreadable: {error}. The editor keeps its settings."
+                ))),
+            }
+        }
+        if now.ways != before.ways {
+            self.adopt_agent_edits(&dir);
+        }
+    }
+
+    /// Takes `edits/ways.toml` as the agent left it: one undo step, or a problem when it is damaged.
+    fn adopt_agent_edits(&mut self, dir: &Path) {
+        match WayEdits::load(dir) {
+            Ok(edits) => {
+                // while the source is being read, it reads the file itself
+                let Some(session) = self.edit.session_mut() else {
+                    return;
+                };
+                if session.source.edits != edits {
+                    session.adopt(&edits);
+                }
+                self.edit_result(Ok(())).ok(); // no error to report: this clears the old row
+            }
+            Err(error) => {
+                self.edit_problems = vec![problems::Problem {
+                    level: Some(Level::Roads),
+                    ..problems::Problem::note(format!(
+                        "The agent left edits/ways.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
+                    ))
+                }];
+            }
+        }
+    }
+}
