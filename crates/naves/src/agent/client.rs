@@ -71,9 +71,12 @@ const STDERR_GRACE: Duration = Duration::from_secs(2);
 /// How much of the child's standard error is kept.
 const STDERR_KEEP: usize = 64 * 1024;
 
-/// The note when the agent is started without editor access.
-const NO_EDITOR_NOTE: &str =
+/// The note when the agent is started while editor access is switched off.
+pub const NO_EDITOR_NOTE: &str =
     "The agent cannot see the map: Settings → Agent → Let agents use the editor is off.";
+/// The note when editor access is on but the editor's connection did not start.
+pub const EDITOR_FAILED_NOTE: &str =
+    "The agent cannot see the map: the editor's connection did not start. See Settings → Agent.";
 
 /// How an MCP client starts the bridge to this editor.
 #[derive(Clone, PartialEq, Eq)]
@@ -179,6 +182,8 @@ struct Session {
     mcp: Option<McpEntry>,
     /// The agent program, for the texts that name it.
     program: String,
+    /// What the conversation says when there is no editor entry for the agent.
+    no_editor_note: &'static str,
 }
 
 /// How the session ended.
@@ -241,7 +246,7 @@ const DROP_WAIT: Duration = Duration::from_millis(500);
 impl AgentClient {
     /// Starts `agent` in `project` and opens a conversation. The program is looked up and spawned here; the
     /// protocol runs in a task on `rt`, so this does not wait for the agent. `mcp` is the editor's entry for
-    /// `session/new`, `None` when editor access is off. `wake` is called after every event.
+    /// `session/new`; without one the conversation says `no_editor_note`. `wake` is called after every event.
     ///
     /// # Errors
     ///
@@ -251,9 +256,18 @@ impl AgentClient {
         agent: &AgentCommand,
         project: &Path,
         mcp: Option<McpEntry>,
+        no_editor_note: &'static str,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        Self::start_with(rt, agent, project, mcp, wake, Options::default())
+        Self::start_with(
+            rt,
+            agent,
+            project,
+            mcp,
+            no_editor_note,
+            wake,
+            Options::default(),
+        )
     }
 
     fn start_with(
@@ -261,6 +275,7 @@ impl AgentClient {
         agent: &AgentCommand,
         project: &Path,
         mcp: Option<McpEntry>,
+        no_editor_note: &'static str,
         wake: impl Fn() + Send + Sync + 'static,
         options: Options,
     ) -> Result<Self, String> {
@@ -304,7 +319,7 @@ impl AgentClient {
             |name| name.to_string_lossy().into_owned(),
         );
         let secrets = mcp.as_ref().map(McpEntry::secrets).unwrap_or_default();
-        let (mut client, session, commands) = Self::channels(wake, project, mcp, program);
+        let (mut client, session, commands) = Self::channels(wake, project, mcp, no_editor_note, program);
         let tail = Arc::new(Mutex::new(Vec::new()));
         let reader = rt.spawn(read_stderr(
             stderr,
@@ -327,6 +342,7 @@ impl AgentClient {
         wake: impl Fn() + Send + Sync + 'static,
         project: &Path,
         mcp: Option<McpEntry>,
+        no_editor_note: &'static str,
         program: String,
     ) -> (Self, Session, UnboundedReceiver<Command>) {
         let (event_tx, event_rx) = mpsc::channel();
@@ -342,6 +358,7 @@ impl AgentClient {
             project: project.to_path_buf(),
             mcp,
             program,
+            no_editor_note,
         };
         (
             Self {
@@ -365,9 +382,11 @@ impl AgentClient {
         ),
         project: &Path,
         mcp: Option<McpEntry>,
+        no_editor_note: &'static str,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let (client, session, commands) = Self::channels(wake, project, mcp, "fake".to_owned());
+        let (client, session, commands) =
+            Self::channels(wake, project, mcp, no_editor_note, "fake".to_owned());
         rt.spawn(async move {
             let end = run_session(transport::lines(io.0, io.1), &session, commands).await;
             report_end(&end, &session.emit, None);
@@ -710,6 +729,30 @@ async fn turn(
     text: String,
     context: String,
 ) -> Result<(), End> {
+    // What arrived while the agent was starting and waits behind this prompt (a cancel, for example) belongs to
+    // this turn: it is handled first, in order. What the turn does not use goes back to the inbox.
+    let mut early = std::mem::take(&mut inbox.queued);
+    let result = turn_loop(cx, session, shared, inbox, &mut early, id, text, context).await;
+    while let Some(command) = early.pop_back() {
+        inbox.queued.push_front(command);
+    }
+    result
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the turn's context, passed on from `turn`"
+)]
+async fn turn_loop(
+    cx: &Connection,
+    session: &Session,
+    shared: &Shared,
+    inbox: &mut Inbox,
+    early: &mut VecDeque<Command>,
+    id: &v1::SessionId,
+    text: String,
+    context: String,
+) -> Result<(), End> {
     let emit = &session.emit;
     emit.state(AgentState::Working);
     shared.begin_turn();
@@ -726,7 +769,7 @@ async fn turn(
     loop {
         tokio::select! {
             answer = &mut request => return turn_over(cx, emit, shared, answer),
-            command = inbox.incoming() => match command {
+            command = next_in_turn(early, inbox) => match command {
                 None | Some(Command::Stop) => {
                     settle(shared.cancel_pending()).await;
                     return Err(stopped(emit));
@@ -749,6 +792,14 @@ async fn turn(
             },
             termination = cx.terminated() => return Err(lost(&termination)),
         }
+    }
+}
+
+/// The next command of a turn: the ones that waited for it first, then the channel. Cancel safe.
+async fn next_in_turn(early: &mut VecDeque<Command>, inbox: &mut Inbox) -> Option<Command> {
+    match early.pop_front() {
+        Some(command) => Some(command),
+        None => inbox.incoming().await,
     }
 }
 
@@ -872,7 +923,7 @@ async fn open_session(
                 .env(env),
         )]
     } else {
-        emit.emit(Event::Note(NO_EDITOR_NOTE.to_owned()));
+        emit.emit(Event::Note(session.no_editor_note.to_owned()));
         Vec::new()
     };
     let request = v1::NewSessionRequest::new(session.project.clone()).mcp_servers(servers);
@@ -1884,6 +1935,7 @@ mod tests {
             tokio::io::split(end),
             Path::new("/work/project"),
             mcp,
+            NO_EDITOR_NOTE,
             wake,
         );
         (Harness::new(client, notify), seen)
@@ -1935,6 +1987,7 @@ mod tests {
             &command(script),
             dir.path(),
             mcp,
+            NO_EDITOR_NOTE,
             wake,
             options,
         )
@@ -1990,6 +2043,7 @@ mod tests {
             tokio::io::split(client_end),
             Path::new("/work/project"),
             None,
+            NO_EDITOR_NOTE,
             wake,
         );
         let mut h = Harness::new(client, notify);
@@ -2013,7 +2067,14 @@ mod tests {
             args: Vec::new(),
         };
         let dir = tempfile::tempdir().unwrap();
-        let Err(error) = AgentClient::start(&Handle::current(), &agent, dir.path(), None, || {})
+        let Err(error) = AgentClient::start(
+            &Handle::current(),
+            &agent,
+            dir.path(),
+            None,
+            NO_EDITOR_NOTE,
+            || {},
+        )
         else {
             panic!("a missing program started");
         };
@@ -2069,6 +2130,7 @@ mod tests {
             tokio::io::split(end),
             Path::new("/work/project"),
             None,
+            NO_EDITOR_NOTE,
             wake,
         );
         let mut h = Harness::new(client, notify);
@@ -2434,7 +2496,13 @@ mod tests {
         let (notify, wake) = Harness::waker();
         let _ = notify;
         let (client, session, _commands) =
-            AgentClient::channels(wake, Path::new("/work/project"), None, "fake".to_owned());
+            AgentClient::channels(
+                wake,
+                Path::new("/work/project"),
+                None,
+                NO_EDITOR_NOTE,
+                "fake".to_owned(),
+            );
         for _ in 0..=QUEUE_CAP / (1024 * 1024) {
             session.emit.emit(Event::Note("x".repeat(1024 * 1024)));
         }
@@ -2791,6 +2859,7 @@ mod tests {
             tokio::io::split(client_end),
             Path::new("/work/project"),
             None,
+            NO_EDITOR_NOTE,
             wake,
         );
         Harness::new(client, notify)
@@ -2956,7 +3025,33 @@ mod tests {
             seen.outcome().await,
             v1::RequestPermissionOutcome::Cancelled
         ));
+        // the question was answered as cancelled before it could be shown: read what the GUI got, then look
+        while let Some(event) = h.client.try_event() {
+            h.seen.push(event);
+        }
+        assert!(
+            h.seen.iter().any(|e| matches!(e, Event::State(AgentState::Working))),
+            "{:?}",
+            h.seen
+        );
         assert!(!h.seen.iter().any(|e| matches!(e, Event::Question(_))));
+    }
+
+    #[tokio::test]
+    async fn a_cancel_sent_while_the_agent_starts_cancels_the_prompt_before_it() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut script = Script::new(Mode::Hang);
+        script.gate = Some(Arc::clone(&gate));
+        let (h, seen) = in_process_with(script, None);
+        // both wait in the inbox while `session/new` is not answered
+        h.client.send(prompt("hi"));
+        h.client.send(Command::Cancel);
+        gate.add_permits(1);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while seen.cancels.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "the agent was never told to cancel");
+            tokio::task::yield_now().await;
+        }
     }
 
     #[tokio::test]

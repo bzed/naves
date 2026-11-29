@@ -70,7 +70,7 @@ Each command gets 30 seconds. With access off the section still shows, and a lin
 now and reach the editor once you switch it on. See [the MCP server](mcp.md#adding-náves-to-an-agent).
 
 **Other clients** has **Copy connection**, which puts the JSON entry for a client's MCP settings on the clipboard:
-it starts `naves mcp --attach`, which finds the running editor by itself and holds no password (see
+it starts `naves mcp --attach` (as `naves` when your `PATH` finds this program, else by its full path, like the **Add** buttons), which finds the running editor by itself and holds no password (see
 [the MCP server](mcp.md#in-the-editor)). The button reads **Copied** until the pointer leaves it. The editor's
 password in the discovery file is made when the connection opens and works until Náves closes; switching off and on
 makes a new one and disconnects every client. Any program you run can use the editor while this is on. The connection is a private local socket (a named pipe on Windows), not a network port.

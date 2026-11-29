@@ -18,6 +18,7 @@ use tokio::io::DuplexStream;
 use tokio::runtime::Runtime;
 
 use super::*;
+use crate::agent::client::{EDITOR_FAILED_NOTE, NO_EDITOR_NOTE};
 use crate::agent::events::{AgentState, Event, ToolCallView, ToolContentView};
 use crate::gui::conversation::{Conversation, Entry};
 use crate::gui::edit::hit::Target;
@@ -192,6 +193,49 @@ fn the_first_message_starts_the_agent() {
     assert_eq!(blocks[1], "hello");
     let entries = &c.app().chat.entries;
     assert!(matches!(entries.front(), Some(Entry::User { text, .. }) if text == "hello"));
+}
+
+/// The notes of the conversation after the agent started and answered.
+fn notes_after_start(c: &mut Chat) -> Vec<String> {
+    let ctx = c.h.ctx.clone();
+    assert!(c.app_mut().agent_send(&ctx, "hello"));
+    step_until(&mut c.h, |h| {
+        h.state().chat.state == AgentState::Ready
+            && h.state()
+                .chat
+                .entries
+                .iter()
+                .any(|e| matches!(e, Entry::Agent { .. }))
+    });
+    c.app()
+        .chat
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Note(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_agent_is_told_when_editor_access_is_off() {
+    let mut c = chat(false, |_| {});
+    c.app_mut().prefs.agent.editor_access = false;
+    let notes = notes_after_start(&mut c);
+    assert_eq!(notes, [NO_EDITOR_NOTE]);
+    assert!(notes[0].ends_with("is off."), "{notes:?}");
+}
+
+#[test]
+fn the_agent_is_told_when_the_editors_connection_did_not_start() {
+    let mut c = chat(false, |_| {});
+    c.app_mut().prefs.agent.editor_access = true;
+    c.app_mut().agent = None;
+    c.app_mut().agent_error = Some("no socket".into());
+    let notes = notes_after_start(&mut c);
+    assert_eq!(notes, [EDITOR_FAILED_NOTE]);
+    assert!(!notes[0].contains("is off"), "{notes:?}");
 }
 
 #[test]

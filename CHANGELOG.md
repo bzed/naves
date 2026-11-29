@@ -15,6 +15,15 @@ All notable changes to this project are documented here. The format follows
 
 - Settings → Agent and the manual say plainly that, while access is on, any program you run can use the open editor through `naves mcp --attach` (the entry holds no secret and the bare attach falls back to the newest editor).
 
+### Fixed
+
+- Ending the agent in the editor ends the programs it started too, also when the editor closes.
+- The agent's standard error is kept and logged without the editor's token and endpoint.
+- An agent that floods the editor with output is held back, and the chat keeps at most 64 MiB of text.
+- When the editor's connection did not start, the chat says so instead of saying that the setting is off.
+- A cancel that was sent while the agent was still starting now cancels the first prompt.
+- Copy connection writes `naves` as the command when your `PATH` finds this program, like the Add buttons.
+
 ### Added
 
 - The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.

@@ -667,7 +667,7 @@ fn agent_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
         };
         let r = ui.button(text);
         if r.clicked() {
-            ui.ctx().copy_text(AgentServer::connection_json());
+            ui.ctx().copy_text(AgentServer::connection_json(app.search_path.as_deref()));
             window.copied = true;
         } else if window.copied && !r.hovered() && !r.has_focus() {
             window.copied = false;

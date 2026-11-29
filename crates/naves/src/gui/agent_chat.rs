@@ -137,13 +137,17 @@ impl NavesApp {
                 return false;
             }
         };
-        // the exact editor, only while agents may use it (the client says so in a note otherwise)
-        let mcp = if self.agent_wanted() {
-            self.agent
-                .as_ref()
-                .map(super::agent_server::AgentServer::bridge_entry)
+        // the exact editor, only while agents may use it (the client says so in a note otherwise: the setting is
+        // off, or it is on and the editor's connection did not start)
+        let (mcp, no_editor_note) = if self.agent_wanted() {
+            (
+                self.agent
+                    .as_ref()
+                    .map(super::agent_server::AgentServer::bridge_entry),
+                crate::agent::client::EDITOR_FAILED_NOTE,
+            )
         } else {
-            None
+            (None, crate::agent::client::NO_EDITOR_NOTE)
         };
         let repaint = ctx.clone();
         let wake = move || repaint.request_repaint();
@@ -155,12 +159,13 @@ impl NavesApp {
                 tokio::io::split(stream),
                 &dir,
                 mcp,
+                no_editor_note,
                 wake,
             )),
-            None => AgentClient::start(&rt, &agent, &dir, mcp, wake),
+            None => AgentClient::start(&rt, &agent, &dir, mcp, no_editor_note, wake),
         };
         #[cfg(not(test))]
-        let started = AgentClient::start(&rt, &agent, &dir, mcp, wake);
+        let started = AgentClient::start(&rt, &agent, &dir, mcp, no_editor_note, wake);
         match started {
             Ok(client) => {
                 self.files_seen = Some(Files::read(&dir));

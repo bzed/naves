@@ -811,13 +811,33 @@ fn served() -> (Harness<'static, NavesApp>, TempDir) {
 fn the_connection_is_the_bare_entry_without_a_secret() {
     let (h, _root) = served();
     let (name, token) = h.state().agent.as_ref().unwrap().secrets();
-    let text = AgentServer::connection_json();
+    let text = AgentServer::connection_json(None);
     assert!(!text.contains(&name) && !text.contains(&token), "{text}");
     let value: Value = serde_json::from_str(&text).unwrap();
     let entry = &value["mcpServers"]["naves"];
     assert_eq!(entry["args"], json!(["mcp", "--attach"]));
     assert!(entry.get("env").is_none(), "{entry}");
     assert!(entry["command"].as_str().is_some_and(|c| !c.is_empty()));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_connection_says_naves_when_the_path_finds_this_program() {
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), dir.path().join("naves")).unwrap();
+    let command = |path: Option<&std::ffi::OsStr>| {
+        let value: Value = serde_json::from_str(&AgentServer::connection_json(path)).unwrap();
+        value["mcpServers"]["naves"]["command"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(command(Some(dir.path().as_os_str())), "naves");
+    // not on the path: the full path of this program, as the Add buttons write it
+    assert_eq!(
+        command(None),
+        std::env::current_exe().unwrap().to_string_lossy()
+    );
 }
 
 /// The discovery files in the editors folder that name `project`.

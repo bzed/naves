@@ -26,7 +26,7 @@ pub struct AgentServer {
         not(test),
         expect(
             dead_code,
-            reason = "the ACP session of the next task starts the agent with it"
+            reason = "dead until the chat of phase 4 starts the agent with it"
         )
     )]
     name: String,
@@ -35,7 +35,7 @@ pub struct AgentServer {
         not(test),
         expect(
             dead_code,
-            reason = "the ACP session of the next task starts the agent with it"
+            reason = "dead until the chat of phase 4 starts the agent with it"
         )
     )]
     token: String,
@@ -99,7 +99,7 @@ impl AgentServer {
         not(test),
         expect(
             dead_code,
-            reason = "the ACP session of the next task starts the agent with it"
+            reason = "dead until the chat of phase 4 starts the agent with it"
         )
     )]
     pub fn bridge_entry(&self) -> McpEntry {
@@ -111,10 +111,11 @@ impl AgentServer {
     }
 
     /// The entry that never changes, as the `mcpServers` JSON a client takes: `naves mcp --attach`, which finds
-    /// the running editor itself. Holds no secret.
+    /// the running editor itself. Holds no secret. The program is `naves` when `path` (the search path) finds this
+    /// program under that name, as with the Add buttons, else its full path.
     #[must_use]
-    pub fn connection_json() -> String {
-        let command = std::env::current_exe().unwrap_or_else(|_| "naves".into());
+    pub fn connection_json(path: Option<&std::ffi::OsStr>) -> String {
+        let command = crate::agent::register::naves_command_in(path);
         let value = json!({"mcpServers": {"naves": {
             "command": command.to_string_lossy(),
             "args": ["mcp", "--attach"],
