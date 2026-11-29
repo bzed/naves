@@ -110,9 +110,9 @@ An import (from the command line, the editor or an agent) is running, or one die
 the running one to end. If none runs, delete `osm/.import.lock`; an import also takes over a lock
 whose import is not running any more (on Linux at once, elsewhere once the lock is older than an hour).
 
-**``the extracts do not cover the whole map area ...``** (a warning of the import)
-The headers of the extracts in `sources.osm` together do not contain the area the import reads, so the copy has no
-data where no extract reaches. Add an extract that covers the rest and run `naves osm import --refresh`.
+**``the extracts do not cover the whole area to import ...``** (a warning of the import)
+The headers of the extracts in `sources.osm` together do not contain the area the import reads (the map and a margin
+around it), so the copy has no data where no extract reaches. Add an extract that covers the rest and run `naves osm import --refresh`.
 
 **`osm_source_changed` (information)**
 An extract listed in `sources.osm` is not the file the copy was imported from (its SHA-256 differs). The map still

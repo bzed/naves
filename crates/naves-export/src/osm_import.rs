@@ -52,8 +52,8 @@ pub enum ImportOutcome {
 pub struct ImportReport {
     /// What was done.
     pub outcome: ImportOutcome,
-    /// Things the person should know although the import went through: extracts that do not cover the whole map,
-    /// extracts in `naves.toml` that were not read, a lock that was taken over.
+    /// Things the person should know although the import went through: extracts that do not cover the whole
+    /// area to import (the map and its margin), extracts in `naves.toml` that were not read, a lock that was taken over.
     pub warnings: Vec<String>,
 }
 
@@ -526,7 +526,7 @@ fn coverage_warning(sources: &[Source], window: GeoWindow) -> Option<String> {
     let boxes: Option<Vec<GeoWindow>> = sources.iter().map(|s| s.bbox).collect();
     let missing = uncovered_by(&boxes?, window)?;
     Some(format!(
-        "the extracts do not cover the whole map area (not covered: latitude {:.5} to {:.5}, longitude {:.5} to {:.5}); the copy has no data there",
+        "the extracts do not cover the whole area to import (the map and its margin; not covered: latitude {:.5} to {:.5}, longitude {:.5} to {:.5}); the copy has no data there",
         missing.south, missing.north, missing.west, missing.east
     ))
 }

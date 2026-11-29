@@ -552,7 +552,8 @@ fn extracts_that_do_not_cover_the_area_are_a_warning_not_an_error() {
     assert!(matches!(report.outcome, ImportOutcome::Created(_)));
     assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
     assert!(
-        report.warnings[0].contains("do not cover the whole map area"),
+        report.warnings[0]
+            .contains("do not cover the whole area to import (the map and its margin"),
         "{:?}",
         report.warnings
     );
