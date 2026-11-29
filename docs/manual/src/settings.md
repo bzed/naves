@@ -50,11 +50,11 @@ next build; see [Installation](installation.md#external-tools).
 
 ## Agent
 
-**Let agents use the editor** (on by default) lets an MCP client that has the connection use the running editor: it
+**Let agents use the editor** (on by default) lets an MCP client that you run use the running editor: it
 reads the project, moves the view and edits roads in this window. Ctrl+Z undoes its edits. See
 [MCP server](mcp.md#in-the-editor).
 
-A line with a dot and words says the state: **On: clients with the connection can use this window.**, **Off: no client
+A line with a dot and words says the state: **On: programs you run can use this window.**, **Off: no client
 can reach this window.**, **Could not open the connection: ...** with the reason, or **The connection stopped. Switch it
 off and on to open it again.** when the connection broke while it was on. A damaged `settings.toml` keeps agents off
 (**Off: the settings file is damaged, so agents stay off.**) and the checkbox cannot be changed until the file is
@@ -72,8 +72,8 @@ now and reach the editor once you switch it on. See [the MCP server](mcp.md#addi
 **Other clients** has **Copy connection**, which puts the JSON entry for a client's MCP settings on the clipboard:
 it starts `naves mcp --attach`, which finds the running editor by itself and holds no password (see
 [the MCP server](mcp.md#in-the-editor)). The button reads **Copied** until the pointer leaves it. The editor's
-password is made when the connection opens and works until Náves closes; switching off and on makes a new one and
-disconnects every client. The connection is a private local socket (a named pipe on Windows), not a network port.
+password in the discovery file is made when the connection opens and works until Náves closes; switching off and on
+makes a new one and disconnects every client. Any program you run can use the editor while this is on. The connection is a private local socket (a named pipe on Windows), not a network port.
 
 ## The file
 

@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Settings → Agent and the manual say plainly that, while access is on, any program you run can use the open editor through `naves mcp --attach` (the entry holds no secret and the bare attach falls back to the newest editor).
+
 ### Added
 
 - The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.

@@ -48,10 +48,14 @@ rebuild.**, and **Ctrl+Z** undoes it like one of yours, in order with your own e
 (`view_go`) and read what the editor shows (`view_get`). Your half-drawn line and a drag you hold stay when the client
 edits.
 
-The connection holds a password that works until Náves closes: anyone who has it, and runs on your computer, can
-do what the client can. The client runs with your rights. Switching **Let agents use the editor** off and on makes a
-new password and disconnects every client; a call that is waiting then ends with "Agent access was switched off in
-the editor.", where closing the editor gives "The editor has closed."
+The entry holds no secret. While **Let agents use the editor** is on, any program that runs as you can start
+`naves mcp --attach`, find the open editor through its file and use it with your rights: read the project, move
+the view and edit roads. The password in the file only keeps out other users of the computer. Without a value
+and without a project, `--attach` falls back to the newest editor, whatever folder it runs in, so an entry in your
+user settings gives every agent session on this computer access to the map you have open. Switch **Let agents use
+the editor** off when you do not want that. Switching it off and on makes a new password and disconnects every
+client; a call that is waiting then ends with "Agent access was switched off in the editor.", where closing the
+editor gives "The editor has closed."
 
 ## Adding Náves to an agent
 

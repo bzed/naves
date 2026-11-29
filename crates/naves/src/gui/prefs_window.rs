@@ -591,7 +591,7 @@ fn agent_state_line(app: &NavesApp, ui: &mut egui::Ui) {
         state_line(
             ui,
             "●",
-            "On: clients with the connection can use this window.",
+            "On: programs you run can use this window.",
             active(ui.visuals()),
             false,
         );
@@ -630,8 +630,8 @@ fn agent_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.label(
                 RichText::new(
-                    "An MCP client you give the connection to can read the project, move the view and edit roads \
-                     in this window. Ctrl+Z undoes its edits.",
+                    "An MCP client you run can read the project, move the view and edit roads in this window. \
+                     Ctrl+Z undoes its edits.",
                 )
                 .weak(),
             );

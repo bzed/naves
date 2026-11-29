@@ -836,7 +836,7 @@ fn the_agent_tab_switches_the_endpoint() {
 fn the_agent_tab_says_the_state_in_words() {
     let root = tempfile::tempdir().unwrap();
     let (h, _) = agent_tab_open(root.path(), true);
-    h.get_by_label_contains("On: clients with the connection can use this window.");
+    h.get_by_label_contains("On: programs you run can use this window.");
     assert!(h.query_by_label_contains("Switch it on").is_none());
 
     let root = tempfile::tempdir().unwrap();
@@ -879,7 +879,7 @@ fn the_agent_tab_says_when_the_connection_stopped() {
     h.state_mut().set_agent_access(&ctx, false);
     h.state_mut().set_agent_access(&ctx, true);
     h.run_steps(3);
-    h.get_by_label_contains("On: clients with the connection can use this window.");
+    h.get_by_label_contains("On: programs you run can use this window.");
 }
 
 #[test]
