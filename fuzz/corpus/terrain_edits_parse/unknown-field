@@ -1,0 +1,9 @@
+format = 1
+next_id = 2
+[[stroke]]
+id = 1
+tool = "raise"
+points = [[47.5, 12.9]]
+radius_m = 5.0
+strength = 1.0
+bogus = 1

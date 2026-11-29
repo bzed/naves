@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, RichText};
+use naves_core::edits::{Height, Shape, ShapeKind, Stage};
 
 use super::{EditSession, Origin};
 use crate::gui::levels::roads::{ROAD_CLASSES, RoadClass};
@@ -34,8 +35,31 @@ pub enum WayChange {
     Keep(bool),
     /// `naves:plan`: road planning may route the way.
     Plan(bool),
+    /// `naves:earthwork`: whether the ground is shaped to fit the way; off is the tag `no`, on removes the tag.
+    Earthwork(bool),
     /// Removes the edit of an OpenStreetMap way.
     Reset,
+}
+
+/// A change of one property of an earthwork shape. Each is one edit, so one undo step.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShapeChange {
+    /// The height of a pad, cut, fill or terrace.
+    Target(Height),
+    /// The height at the start of a ramp.
+    From(Height),
+    /// The height at the end of a ramp.
+    To(Height),
+    /// The height of a mound or an embankment, the depth of a pit or a ditch, in real metres.
+    HeightM(f64),
+    /// The width of a line shape in real metres.
+    WidthM(f64),
+    /// The width of the soft edge in real metres.
+    BlendM(f64),
+    /// When the shape applies.
+    Stage(Stage),
+    /// Takes the shape away.
+    Delete,
 }
 
 /// Where a way comes from, for the last line of the properties.
@@ -131,6 +155,13 @@ pub fn changed_tags(
         WayChange::Plan(on) => {
             set_or_remove(&mut tags, "naves:plan", on.then(|| "yes".to_string()));
         }
+        WayChange::Earthwork(on) => {
+            set_or_remove(
+                &mut tags,
+                "naves:earthwork",
+                (!*on).then(|| "no".to_string()),
+            );
+        }
         WayChange::Reset => return None,
     }
     Some(tags)
@@ -163,8 +194,8 @@ pub fn way_properties(
         .num_columns(2)
         .spacing([10.0, 6.0])
         .show(ui, |ui| {
-            ui.label("Class");
-            egui::ComboBox::from_id_salt("way-class")
+            let label = ui.label("Class");
+            let class_box = egui::ComboBox::from_id_salt("way-class")
                 .selected_text(class_label(tags))
                 .show_ui(ui, |ui| {
                     let current = class_of(tags).map(|c| c.id);
@@ -177,11 +208,12 @@ pub fn way_properties(
                         }
                     }
                 });
+            class_box.response.labelled_by(label.id);
             ui.end_row();
 
-            ui.label("Surface");
+            let label = ui.label("Surface");
             let surface = tags.get("surface").map(String::as_str);
-            egui::ComboBox::from_id_salt("way-surface")
+            let surface_box = egui::ComboBox::from_id_salt("way-surface")
                 .selected_text(surface.unwrap_or("—"))
                 .show_ui(ui, |ui| {
                     for value in SURFACES {
@@ -196,16 +228,17 @@ pub fn way_properties(
                         change = Some(WayChange::Surface(None));
                     }
                 });
+            surface_box.response.labelled_by(label.id);
             ui.end_row();
 
-            ui.label("Bridge");
+            let label = ui.label("Bridge");
             let mut bridge = tags.get("bridge").is_some_and(|b| b != "no");
-            if ui.checkbox(&mut bridge, "").changed() {
+            if ui.checkbox(&mut bridge, "").labelled_by(label.id).changed() {
                 change = Some(WayChange::Bridge(bridge));
             }
             ui.end_row();
 
-            ui.label("Layer");
+            let label = ui.label("Layer");
             // the value being dragged or typed is kept until the drag ends or the field is left, so that
             // one gesture is one edit
             let memory = ui.make_persistent_id(("way-layer", raw));
@@ -216,7 +249,9 @@ pub fn way_properties(
                     .unwrap_or(0)
                     .clamp(-5, 5)
             });
-            let response = ui.add(egui::DragValue::new(&mut layer).range(-5..=5).speed(0.05));
+            let response = ui
+                .add(egui::DragValue::new(&mut layer).range(-5..=5).speed(0.05))
+                .labelled_by(label.id);
             if response.changed() {
                 ui.data_mut(|d| d.insert_temp(memory, layer));
             }
@@ -230,6 +265,19 @@ pub fn way_properties(
             }
             ui.end_row();
         });
+    change = flags(ui, tags).or(change);
+    if origin == Origin::EditedOsm {
+        ui.add_space(6.0);
+        if ui.button("Reset to OSM").clicked() {
+            change = Some(WayChange::Reset);
+        }
+    }
+    change
+}
+
+/// The two checkboxes below the grid: keep as drawn, and let road planning route it.
+fn flags(ui: &mut egui::Ui, tags: &BTreeMap<String, String>) -> Option<WayChange> {
+    let mut change = None;
     let mut keep = tags.get("naves:keep").is_some_and(|v| v == "yes");
     if ui.checkbox(&mut keep, "Keep as drawn").changed() {
         change = Some(WayChange::Keep(keep));
@@ -241,11 +289,13 @@ pub fn way_properties(
     {
         change = Some(WayChange::Plan(plan));
     }
-    if origin == Origin::EditedOsm {
-        ui.add_space(6.0);
-        if ui.button("Reset to OSM").clicked() {
-            change = Some(WayChange::Reset);
-        }
+    let mut earthwork = tags.get("naves:earthwork").is_none_or(|v| v != "no");
+    if ui
+        .checkbox(&mut earthwork, "Shape the ground to fit")
+        .on_hover_text("Off: the ground is left as it is around this road, and no cut or embankment is made for it.")
+        .changed()
+    {
+        change = Some(WayChange::Earthwork(earthwork));
     }
     change
 }
@@ -275,4 +325,239 @@ pub fn model_card(ui: &mut egui::Ui, item: &PaletteItem) {
         });
     ui.add_space(4.0);
     ui.label(RichText::new("Placing models comes in a later version.").color(tokens::INK_QUIET));
+}
+
+/// The two ways to measure a height, as the combo words them.
+const OFFSET_TEXT: &str = "Height above the ground here";
+const LEVEL_TEXT: &str = "Height above sea level";
+
+/// The ground of the DEM, in real metres, where each height of a shape is measured. `None` while the elevation
+/// data is not loaded, or for a height the kind does not have.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ShapeGround {
+    /// Where `target` is measured.
+    pub target: Option<f64>,
+    /// Where `from` is measured.
+    pub from: Option<f64>,
+    /// Where `to` is measured.
+    pub to: Option<f64>,
+}
+
+/// A number of metres that is one edit per gesture: the value being dragged or typed is held until the drag ends
+/// or the field is left. Right-aligned, with its unit. `Some` when the gesture ended with a new value.
+fn metres(
+    ui: &mut egui::Ui,
+    shape: u64,
+    key: &str,
+    label: &egui::Response,
+    value: f64,
+    range: std::ops::RangeInclusive<f64>,
+) -> Option<f64> {
+    let memory = ui.make_persistent_id((key, shape));
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let held: Option<f64> = ui.data(|d| d.get_temp(memory));
+        let mut shown = held.unwrap_or(value);
+        let response = ui
+            .add(
+                egui::DragValue::new(&mut shown)
+                    .range(range)
+                    .speed(0.05)
+                    .max_decimals(2)
+                    .suffix(" m"),
+            )
+            .labelled_by(label.id);
+        if response.changed() {
+            ui.data_mut(|d| d.insert_temp(memory, shown));
+        }
+        if response.drag_stopped() || response.lost_focus() {
+            ui.data_mut(|d| d.remove_temp::<f64>(memory));
+            return (held.is_some() || response.changed()).then_some(shown);
+        }
+        if held.is_some() && !response.dragged() && !response.has_focus() {
+            ui.data_mut(|d| d.remove_temp::<f64>(memory)); // the gesture was abandoned
+        }
+        None
+    })
+    .inner
+}
+
+/// A height row: the number, then how it is measured. Returns the new height, if the person changed one.
+fn height_rows(
+    ui: &mut egui::Ui,
+    shape: u64,
+    key: &str,
+    name: &str,
+    measured: &str,
+    height: Height,
+    ground: Option<f64>,
+) -> Option<Height> {
+    let (value, level) = match height {
+        Height::Offset(v) => (v, false),
+        Height::Level(v) => (v, true),
+    };
+    let mut change = None;
+    let label = ui.label(name);
+    let range = if level {
+        -500.0..=9000.0
+    } else {
+        -500.0..=500.0
+    };
+    if let Some(v) = metres(ui, shape, key, &label, value, range) {
+        change = Some(if level {
+            Height::Level(v)
+        } else {
+            Height::Offset(v)
+        });
+    }
+    ui.end_row();
+    let label = ui.label(measured);
+    // the same height, measured from the other reference: it needs the ground where the shape measures it
+    let combo = ui
+        .add_enabled_ui(ground.is_some(), |ui| {
+            egui::ComboBox::from_id_salt((key, "from", shape))
+                .selected_text(if level { LEVEL_TEXT } else { OFFSET_TEXT })
+                .show_ui(ui, |ui| {
+                    let g = ground.unwrap_or(0.0);
+                    if ui.selectable_label(!level, OFFSET_TEXT).clicked() && level {
+                        change = Some(Height::Offset((value - g).clamp(-500.0, 500.0)));
+                    }
+                    if ui.selectable_label(level, LEVEL_TEXT).clicked() && !level {
+                        change = Some(Height::Level((value + g).clamp(-500.0, 9000.0)));
+                    }
+                })
+        })
+        .inner;
+    if ground.is_none() {
+        combo
+            .response
+            .clone()
+            .on_hover_text("Waits for the elevation data");
+    }
+    combo.response.labelled_by(label.id);
+    ui.end_row();
+    change
+}
+
+/// The properties of a shape: what it serves, its heights or width, the soft edge, when it applies and Delete.
+/// `attached_name` is the id of the way the shape belongs to, if any; `ground` is the DEM where its heights are
+/// measured, for switching how a height is measured. Returns the change the person made, if any.
+pub fn shape_properties(
+    ui: &mut egui::Ui,
+    shape: &Shape,
+    attached_name: Option<String>,
+    ground: ShapeGround,
+) -> Option<ShapeChange> {
+    let mut change = None;
+    ui.add_space(14.0);
+    ui.label(RichText::new(super::shapes::kind_name(shape.kind)).strong());
+    let serves = attached_name.map_or_else(
+        || "Earthwork only".to_string(),
+        |way| format!("Shapes the ground for way {way}"),
+    );
+    ui.label(RichText::new(serves).color(tokens::INK_QUIET));
+    ui.add_space(6.0);
+    egui::Grid::new(("shape-properties", shape.id))
+        .num_columns(2)
+        .spacing([10.0, 6.0])
+        .show(ui, |ui| {
+            if let Some(h) = shape.target
+                && let Some(h) = height_rows(
+                    ui,
+                    shape.id,
+                    "target",
+                    "Height",
+                    "Measured from",
+                    h,
+                    ground.target,
+                )
+            {
+                change = Some(ShapeChange::Target(h));
+            }
+            if let (Some(from), Some(to)) = (shape.from, shape.to) {
+                if let Some(h) = height_rows(
+                    ui,
+                    shape.id,
+                    "from",
+                    "Height at start",
+                    "Start measured from",
+                    from,
+                    ground.from,
+                ) {
+                    change = Some(ShapeChange::From(h));
+                }
+                if let Some(h) = height_rows(
+                    ui,
+                    shape.id,
+                    "to",
+                    "Height at end",
+                    "End measured from",
+                    to,
+                    ground.to,
+                ) {
+                    change = Some(ShapeChange::To(h));
+                }
+            }
+            if let Some(v) = shape.height_m {
+                let name = if matches!(shape.kind, ShapeKind::Pit | ShapeKind::Ditch) {
+                    "Depth"
+                } else {
+                    "Height"
+                };
+                let label = ui.label(name);
+                if let Some(v) = metres(ui, shape.id, "height", &label, v, 0.0..=100.0) {
+                    change = Some(ShapeChange::HeightM(v));
+                }
+                ui.end_row();
+            }
+            if let Some(v) = shape.width_m {
+                let label = ui.label("Width");
+                if let Some(v) = metres(ui, shape.id, "width", &label, v, 0.5..=200.0) {
+                    change = Some(ShapeChange::WidthM(v));
+                }
+                ui.end_row();
+            }
+            let label = ui.label("Soft edge");
+            if let Some(v) = metres(ui, shape.id, "blend", &label, shape.blend_m, 0.0..=200.0) {
+                change = Some(ShapeChange::BlendM(v));
+            }
+            ui.end_row();
+        });
+    if let Some(stage) = stage_row(ui, shape.stage) {
+        change = Some(ShapeChange::Stage(stage));
+    }
+    ui.add_space(6.0);
+    if ui.button("Delete shape").clicked() {
+        change = Some(ShapeChange::Delete);
+    }
+    change
+}
+
+/// When the shape applies: the two choices, Ground and Finish. The one that was clicked, if it is not the current.
+fn stage_row(ui: &mut egui::Ui, current: Stage) -> Option<Stage> {
+    let mut picked = None;
+    ui.add_space(6.0);
+    ui.label("Applies");
+    ui.horizontal(|ui| {
+        for (stage, word, tip) in [
+            (
+                Stage::Ground,
+                "Ground",
+                "Corrects the ground the roads are fitted on; roads do not change it.",
+            ),
+            (
+                Stage::Finish,
+                "Finish",
+                "Shapes the finished terrain after the roads.",
+            ),
+        ] {
+            if ui
+                .selectable_label(current == stage, word)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                picked = Some(stage);
+            }
+        }
+    });
+    picked
 }

@@ -238,7 +238,7 @@ impl WayEdits {
             None => current_nodes.clone(),
         };
         work.modify_way(original, tags, nodes, by)?;
-        work.drop_unused_user_nodes(&current_nodes);
+        work.prune_nodes();
         *self = work;
         Ok(())
     }

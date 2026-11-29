@@ -397,6 +397,9 @@ fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
     // under the list of classes and models
     ui.add_space(8.0);
     match &app.roads {
+        RoadsState::NoDem => {
+            ui.label("Add elevation files first: the roads are placed on them.");
+        }
         RoadsState::NoOsm => {
             ui.label("No OpenStreetMap file: draw the roads yourself, or add one to sources.osm.");
         }

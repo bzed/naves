@@ -871,18 +871,17 @@ pub fn action_exists(action: Action, app: &NavesApp) -> bool {
         | Action::HideLevel
         | Action::ShowOthersInFull
         | Action::Settings
-        | Action::CommandPalette => true,
-        // built by the tasks and plans that bring the tools, selection, layers, problems and settings
-        Action::Tool(tool) => app.has_tool(tool),
-        Action::SearchItems => app.has_palette(),
-        Action::EarthworkShape
-        | Action::WorldAxes
-        | Action::FollowGround
-        | Action::Duplicate
-        | Action::BrushSmaller
+        | Action::CommandPalette
+        | Action::EarthworkShape => true,
+        Action::BrushSmaller
         | Action::BrushLarger
         | Action::BrushWeaker
-        | Action::BrushStronger => false,
+        | Action::BrushStronger => super::edit::brush::is_brush(app.tool),
+        // built by the tasks and plans that bring the tools, selection, layers, problems and settings
+        Action::Tool(ToolId::RAMP) => app.panel.active == Level::Terrain,
+        Action::Tool(tool) => app.has_tool(tool),
+        Action::SearchItems => app.has_palette(),
+        Action::WorldAxes | Action::FollowGround | Action::Duplicate => false,
         Action::Finish => !app.drawing.points.is_empty(),
         Action::Delete => app.selection.as_ref().is_some_and(|s| s.target.is_some()),
         // while a line is being drawn Ctrl+Z takes back its last point
@@ -898,7 +897,7 @@ fn ready(app: &NavesApp) -> bool {
     matches!(app.heightmap, super::worker::HeightmapState::Ready(_))
 }
 
-/// Whether a key still fires while a text field has focus: F-keys, Esc, Enter, and Ctrl+Tab and Ctrl+B.
+/// Whether a key still fires while a text field has focus: F-keys, Esc, and Ctrl+Tab and Ctrl+B.
 fn fires_while_typing(binding: Binding) -> bool {
     let ctrl = binding.modifiers.ctrl || binding.modifiers.command;
     matches!(
@@ -916,7 +915,6 @@ fn fires_while_typing(binding: Binding) -> bool {
             | Key::F11
             | Key::F12
             | Key::Escape
-            | Key::Enter
     ) || (ctrl && matches!(binding.key, Key::Tab | Key::B))
 }
 
@@ -1197,6 +1195,7 @@ pub fn sheet(app: &NavesApp, level: Level) -> Vec<(&'static str, String)> {
 pub fn action_built(action: Action, app: &NavesApp) -> bool {
     match action {
         Action::Level(level) => app.levels.iter().any(|d| d.level == level),
+        Action::Tool(ToolId::RAMP) => app.levels.iter().any(|d| d.level == Level::Terrain),
         Action::Tool(tool) => app.levels.iter().any(|d| {
             d.tools.iter().any(|t| t.tool == tool) || (tool == ToolId::SELECT && d.pick.is_some())
         }),
@@ -1223,14 +1222,12 @@ pub fn action_built(action: Action, app: &NavesApp) -> bool {
         | Action::Redo
         | Action::Regenerate
         | Action::Delete
-        | Action::Finish => true,
-        Action::EarthworkShape
-        | Action::WorldAxes
-        | Action::FollowGround
-        | Action::Duplicate
+        | Action::Finish
         | Action::BrushSmaller
         | Action::BrushLarger
         | Action::BrushWeaker
-        | Action::BrushStronger => false,
+        | Action::BrushStronger
+        | Action::EarthworkShape => true,
+        Action::WorldAxes | Action::FollowGround | Action::Duplicate => false,
     }
 }

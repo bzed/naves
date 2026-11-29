@@ -75,6 +75,9 @@ fn missing_tools_are_named_in_the_row() {
         h.query_by_label("▲ Roads need dayzmake: dayzmake not found; set DAYZMAKE")
             .is_some()
     );
+    // the list of the level is above the state of the roads: make it short
+    h.state_mut().palette.search = "no such item".to_string();
+    h.run_steps(3);
     h.get_by_label("Open settings").click();
     h.run_steps(3);
     assert!(h.state().prefs_window.is_some());
@@ -304,7 +307,7 @@ fn catalog_models_are_listed_once_the_catalog_is_read() {
         assert_eq!(item.default_tool, ToolId::SELECT);
     }
     // the same ids reach the Everything list once, with the classes of line first (not after the models)
-    let all = app.all_items();
+    let all = app.items();
     let listed =
         crate::gui::palette::in_scope(&all, Level::Roads, crate::gui::palette::Scope::Everything);
     let first_model = listed
@@ -375,4 +378,45 @@ fn drawing_works_without_osm() {
         )
         .is_some()
     );
+}
+
+#[test]
+fn without_elevation_files_the_roads_say_so() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut p = Project::load(&dir).unwrap();
+    p.sources.dem.clear();
+    p.save(&dir).unwrap();
+    let mut h = state_harness(app(root.path(), &dir));
+    h.run_steps(3);
+    go_to_roads(&mut h);
+    assert!(
+        h.query_by_label("Add elevation files first: the roads are placed on them.")
+            .is_some()
+    );
+    assert!(
+        h.query_by_label_contains("No OpenStreetMap file").is_none(),
+        "not the OpenStreetMap hint"
+    );
+}
+
+#[test]
+fn the_roads_start_after_the_source() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut app = app(root.path(), &dir);
+    assert!(app.roads_job.is_none(), "the source is still being read");
+    assert!(matches!(app.roads, RoadsState::Generating));
+    let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
+    while !matches!(app.edit, crate::gui::edit::EditState::Ready(_)) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the source"
+        );
+        app.poll_background();
+        std::thread::yield_now();
+    }
+    assert!(app.roads_job.is_some(), "the roads run with that source");
+    wait_for_the_roads(&mut app);
+    assert!(matches!(app.roads, RoadsState::Ready(_)));
 }

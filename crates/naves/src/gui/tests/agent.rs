@@ -1044,3 +1044,34 @@ fn an_agent_build_during_an_import_is_answered_at_once() {
     assert!(!a.app().building());
     step_briefly(&mut a, |a| !a.app().osm_import_running());
 }
+
+/// The id a stroke gets after an earlier stroke was undone: ids of the terrain edits are never given again either.
+#[test]
+fn undo_never_hands_out_a_terrain_id_again() {
+    use naves_core::edits::{BrushTool, NewStroke, Stage};
+    let stroke = || NewStroke {
+        tool: BrushTool::Raise,
+        points: vec![(47.5, 12.9), (47.5, 12.91)],
+        radius_m: 10.0,
+        strength: 1.0,
+        stage: Stage::Ground,
+        by: By::User,
+    };
+    let mut a = agent(true);
+    let mut first = 0;
+    a.app_mut()
+        .edit_terrain(|edits, _| {
+            first = edits.add_stroke(stroke())?;
+            Ok(())
+        })
+        .unwrap();
+    a.app_mut().undo();
+    let mut second = 0;
+    a.app_mut()
+        .edit_terrain(|edits, _| {
+            second = edits.add_stroke(stroke())?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(second > first, "{second} was handed out before ({first})");
+}

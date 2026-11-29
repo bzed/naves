@@ -15,12 +15,15 @@
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use naves_core::edits::{By, ElementId, USER_ID_BASE, WayEdits};
+use naves_core::edits::{
+    Attached, By, ElementId, Height, NewShape, ShapeKind, Stage, TerrainEdits, USER_ID_BASE,
+    WayEdits,
+};
 use naves_core::osm::OsmWay;
 use naves_core::project::Project;
 use naves_core::validate::Rule;
 use naves_export::build::{BuildError, build_with};
-use naves_export::generate::{Stages, generate_with, read_source};
+use naves_export::generate::{Stages, generate_from, generate_with, read_source};
 use naves_export::testing::FakeEnv;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
@@ -417,4 +420,263 @@ fn reapply_follows_the_edit_set() {
     source.reapply();
     assert!(source.ways.ways.iter().all(|w| w.id != 10));
     assert!(source.extract.ways.iter().any(|w| w.id == 10));
+}
+
+#[test]
+fn generate_from_does_not_read_the_extract_again() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let source = read_source(&proj, &p).unwrap();
+    // the extract on disk loses its road; a build that read it again would find no features
+    let nodes = [(50, lat_of(500.0), lon_of(100.0))];
+    std::fs::write(proj.join("osm/road.osm.pbf"), pbf(&nodes, &[])).unwrap();
+    let again = generate_from(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages::default(),
+        Some(source),
+        &quiet,
+    )
+    .unwrap();
+    assert!(again.features.iter().any(|f| f.way_id == 10));
+    let fresh = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert!(fresh.features.iter().all(|f| f.way_id != 10));
+}
+
+// ---- terrain edits (edits/terrain.toml) ----
+
+/// A square ring of half side `half` around the map point `(x, y)`, as `(lat, lon)`.
+fn square(x: f64, y: f64, half: f64) -> Vec<(f64, f64)> {
+    [(-half, -half), (half, -half), (half, half), (-half, half)]
+        .iter()
+        .map(|(dx, dy)| (lat_of(y + dy), lon_of(x + dx)))
+        .collect()
+}
+
+fn area(kind: ShapeKind, ring: Vec<(f64, f64)>, stage: Stage) -> NewShape {
+    NewShape {
+        kind,
+        ring,
+        line: Vec::new(),
+        width_m: None,
+        target: None,
+        from: None,
+        to: None,
+        height_m: None,
+        blend_m: 10.0,
+        stage,
+        attached: None,
+        by: By::User,
+    }
+}
+
+fn pad(ring: Vec<(f64, f64)>, offset: f64, stage: Stage) -> NewShape {
+    NewShape {
+        target: Some(Height::Offset(offset)),
+        ..area(ShapeKind::Pad, ring, stage)
+    }
+}
+
+fn pit(ring: Vec<(f64, f64)>, depth: f64, stage: Stage) -> NewShape {
+    NewShape {
+        height_m: Some(depth),
+        ..area(ShapeKind::Pit, ring, stage)
+    }
+}
+
+fn shapes(proj: &Path, new: Vec<NewShape>) {
+    let mut edits = TerrainEdits::default();
+    for n in new {
+        edits.add_shape(n).unwrap();
+    }
+    edits.save(proj).unwrap();
+}
+
+fn height(hm: &naves_core::heightmap::Heightmap, p: &Project, proj: &Path, at: (f64, f64)) -> f64 {
+    let frame = read_source(proj, p).unwrap().frame;
+    let (east, north) = frame.to_map(lat_of(at.1), lon_of(at.0)).unwrap();
+    f64::from(hm.sample(east, north).height)
+}
+
+#[test]
+fn a_ground_pad_lifts_the_ground_the_roads_are_fitted_on() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    shapes(
+        &proj,
+        vec![pad(square(750.0, 750.0, 40.0), 5.0, Stage::Ground)],
+    );
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let (dem, base, hm) = (
+        height(&g.dem, &p, &proj, (750.0, 750.0)),
+        height(&g.base, &p, &proj, (750.0, 750.0)),
+        height(&g.heightmap, &p, &proj, (750.0, 750.0)),
+    );
+    assert!((dem - 500.0).abs() < 0.01, "{dem}");
+    assert!((base - 505.0).abs() < 0.01, "{base}");
+    assert!((hm - 505.0).abs() < 0.01, "{hm}");
+    assert_eq!(g.terrain.applied, 1);
+    assert_eq!(g.terrain.issues.len(), 0);
+}
+
+#[test]
+fn a_pad_under_a_road_is_a_conflict() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    shapes(
+        &proj,
+        vec![pad(square(250.0, 500.0, 40.0), 5.0, Stage::Ground)],
+    );
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert!(
+        g.violations
+            .iter()
+            .any(|v| v.rule == Rule::RoadConflict && v.message.contains("by hand")),
+        "{:?}",
+        g.violations
+    );
+    let hm = height(&g.heightmap, &p, &proj, (250.0, 520.0));
+    let dem = height(&g.dem, &p, &proj, (250.0, 520.0));
+    assert!((hm - (dem + 5.0)).abs() < 0.05, "{hm} {dem}");
+}
+
+#[test]
+fn a_finish_shape_comes_after_the_roads() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let without = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    shapes(
+        &proj,
+        vec![pit(square(250.0, 500.0, 40.0), 4.0, Stage::Finish)],
+    );
+    let with = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let a = height(&without.heightmap, &p, &proj, (250.0, 500.0));
+    let b = height(&with.heightmap, &p, &proj, (250.0, 500.0));
+    assert!(b < a - 3.0, "{a} {b}");
+    assert_eq!(with.objects, without.objects);
+    assert!(
+        with.violations
+            .iter()
+            .any(|v| v.rule == Rule::RoadMissesTerrain),
+        "{:?}",
+        with.violations
+    );
+}
+
+#[test]
+fn a_terrain_edit_outside_the_map_is_kept() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, false);
+    shapes(
+        &proj,
+        vec![pad(square(500.0, 5500.0, 40.0), 5.0, Stage::Ground)],
+    );
+    let file = proj.join("edits/terrain.toml");
+    let before = std::fs::read(&file).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let found: Vec<_> = g
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::EditOutsideMap)
+        .collect();
+    assert_eq!(found.len(), 1, "{:?}", g.violations);
+    assert!(
+        found[0].message.contains("Terrain edit 1"),
+        "{}",
+        found[0].message
+    );
+    assert_eq!(g.terrain.applied, 0);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn a_shape_of_a_missing_way_is_broken() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, false);
+    let mut shape = pad(square(750.0, 750.0, 40.0), 5.0, Stage::Ground);
+    shape.attached = Some(Attached::Way(ElementId::Osm(424_242)));
+    shapes(&proj, vec![shape]);
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let found: Vec<_> = g
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::EditBroken)
+        .collect();
+    assert_eq!(found.len(), 1, "{:?}", g.violations);
+    assert!(
+        found[0].message.contains("belongs to way") && found[0].message.contains("424242"),
+        "{}",
+        found[0].message
+    );
+}
+
+#[test]
+fn earthwork_off_leaves_the_ground() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, false);
+    let mut edits = WayEdits::default();
+    let a = edits
+        .new_node(lat_of(500.0), lon_of(100.0), By::User)
+        .unwrap();
+    let b = edits
+        .new_node(lat_of(500.0), lon_of(400.0), By::User)
+        .unwrap();
+    let mut tags = highway("track");
+    tags.insert("naves:earthwork".into(), "no".into());
+    edits.add_way(tags, vec![a, b], By::User).unwrap();
+    edits.save(&proj).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert!(g.stats.pieces > 0);
+    assert_eq!(g.heightmap.h, g.base.h);
+    // the control: the same way with earthwork shapes the ground
+    let mut edits = WayEdits::default();
+    let a = edits
+        .new_node(lat_of(500.0), lon_of(100.0), By::User)
+        .unwrap();
+    let b = edits
+        .new_node(lat_of(500.0), lon_of(400.0), By::User)
+        .unwrap();
+    edits
+        .add_way(highway("track"), vec![a, b], By::User)
+        .unwrap();
+    edits.save(&proj).unwrap();
+    let control = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_ne!(control.heightmap.h, control.base.h);
+}
+
+#[test]
+fn a_build_without_terrain_edits_is_unchanged() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let none = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(none.base.h, none.dem.h);
+    assert_eq!(none.terrain.applied, 0);
+    TerrainEdits::default().save(&proj).unwrap();
+    let empty = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(empty.heightmap.h, none.heightmap.h);
+    assert_eq!(empty.objects, none.objects);
+    assert_eq!(empty.violations, none.violations);
+}
+
+#[test]
+fn the_report_counts_terrain_edits() {
+    let (_dir, env, proj) = setup();
+    project(&proj, false);
+    shapes(
+        &proj,
+        vec![
+            pad(square(750.0, 750.0, 40.0), 5.0, Stage::Ground),
+            pit(square(500.0, 5500.0, 40.0), 2.0, Stage::Finish),
+        ],
+    );
+    let out = build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["edits"]["terrain_applied"], 1);
+    assert_eq!(report["edits"]["terrain_broken"], 0);
+    assert_eq!(report["edits"]["terrain_outside"], 1);
+    let line = out.edits.as_deref().expect("an edits line");
+    assert!(line.contains("1 terrain edits applied"), "{line}");
 }

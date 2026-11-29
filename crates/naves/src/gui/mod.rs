@@ -52,7 +52,7 @@ use stack::LayerPanel;
 use viewport::{ViewEvent, ViewFrame, ViewportSet, default_views};
 use worker::{
     BuildMsg, BuildWorker, CatalogJob, HeightmapJob, HeightmapState, RoadJob, RoadsMsg, RoadsState,
-    SourceJob,
+    SourceJob, TerrainPreviewJob,
 };
 
 use theme::{active, on_active, problem};
@@ -63,6 +63,8 @@ const BAND_HEIGHT: f32 = 3.0;
 const FRAME_SPAN_M: f64 = 300.0;
 const STATUS_HEIGHT: f32 = 26.0;
 /// The second part of the status line while there are edits the roads were not built from.
+/// The room the Ground | Finish switch takes at the right end of the status line.
+const STAGE_SWITCH_WIDTH: f32 = 170.0;
 const EDITED_NOTICE: &str = "● Edited: press Ctrl+R to rebuild.";
 
 type ToolLocator = Box<dyn Fn() -> Result<Tools, String>>;
@@ -104,6 +106,8 @@ pub struct NavesApp {
     bindings: shortcuts::Bindings,
     /// What in the settings file's shortcuts could not be read.
     binding_notes: Vec<String>,
+    /// The values of the settings file that were replaced by their defaults, and why.
+    prefs_notes: Vec<String>,
     /// The per-user settings.
     prefs: Preferences,
     /// Where they are saved; without a path nothing is saved (tests, and a person without a configuration folder).
@@ -128,6 +132,12 @@ pub struct NavesApp {
     merge_problems: Vec<problems::Problem>,
     heightmap: HeightmapState,
     job: Option<HeightmapJob>,
+    /// The recomputing of the map's heights after a terrain edit.
+    preview_job: Option<TerrainPreviewJob>,
+    /// The terrain edits the map's heights show (or are being computed for).
+    previewed: naves_core::edits::TerrainEdits,
+    /// A preview that waits until nothing else holds the map data.
+    preview_ready: Option<naves_core::heightmap::Heightmap>,
     /// The roads behind the road layers.
     roads: RoadsState,
     roads_job: Option<RoadJob>,
@@ -140,6 +150,18 @@ pub struct NavesApp {
     edit: edit::EditState,
     /// The line Draw is drawing.
     drawing: edit::tools::Drawing,
+    /// The rectangle or circle an Area drag is making.
+    shape_drag: Option<edit::earthwork::Drag>,
+    /// The brush stroke being dragged.
+    brush_drag: Option<edit::brush::BrushDrag>,
+    /// The modifier keys held, as of the last frame of the map.
+    held: egui::Modifiers,
+    /// The kind of the earthwork shape picked last, for Shift+V.
+    last_shape: Option<naves_core::edits::ShapeKind>,
+    /// When the next stroke or shape applies; the status line's switch sets it. Not saved.
+    stage: naves_core::edits::Stage,
+    /// What the status line says instead of the tool's text, until the next click or pick.
+    notice: Option<&'static str>,
     /// What the agent asked of the editor; none when no agent connects.
     agent_calls: Option<crate::mcp::editor::EditorCalls>,
     /// The editor's MCP server, while agents may use the editor.
@@ -170,6 +192,11 @@ pub struct NavesApp {
     /// The id of the palette row under the pointer, if any (for tests).
     #[cfg(test)]
     pub hovered_row: Option<String>,
+    /// The items of every level, built at most once per frame; cleared at the start of `show`.
+    items_cache: Option<Arc<Vec<palette::PaletteItem>>>,
+    /// How often the items were built (for tests).
+    #[cfg(test)]
+    items_built: usize,
     worker: Option<BuildWorker>,
     /// The progress lines of the build that runs (or ran last).
     build_progress: Vec<String>,
@@ -224,6 +251,7 @@ impl NavesApp {
             palette: palette::Palette::default(),
             bindings: shortcuts::Bindings::default(),
             binding_notes: Vec::new(),
+            prefs_notes: Vec::new(),
             prefs: Preferences::default(),
             prefs_path: None,
             prefs_error: None,
@@ -243,6 +271,12 @@ impl NavesApp {
             catalog_tools: naves_core::prefs::ToolPaths::default(),
             edit: edit::EditState::None,
             drawing: edit::tools::Drawing::default(),
+            shape_drag: None,
+            brush_drag: None,
+            held: egui::Modifiers::NONE,
+            last_shape: None,
+            stage: naves_core::edits::Stage::default(),
+            notice: None,
             agent_calls: None,
             agent: None,
             agent_error: None,
@@ -253,6 +287,9 @@ impl NavesApp {
             road_problems: Vec::new(),
             job: None,
             reload_wanted: false,
+            preview_job: None,
+            previewed: naves_core::edits::TerrainEdits::default(),
+            preview_ready: None,
             heightmap_inputs: inputs,
             map_rect: egui::Rect::NOTHING,
             #[cfg(test)]
@@ -261,6 +298,9 @@ impl NavesApp {
             seen_rect: egui::Rect::NOTHING,
             #[cfg(test)]
             hovered_row: None,
+            items_cache: None,
+            #[cfg(test)]
+            items_built: 0,
             worker: None,
             build_progress: Vec::new(),
             build_replies: Vec::new(),
@@ -287,8 +327,11 @@ impl NavesApp {
     /// reported in the settings window and never overwritten.
     #[must_use]
     pub fn with_preferences(mut self, path: PathBuf) -> Self {
-        match Preferences::load(&path) {
-            Ok(prefs) => self.prefs = prefs,
+        match Preferences::load_with_notes(&path) {
+            Ok((prefs, notes)) => {
+                self.prefs = prefs;
+                self.prefs_notes = notes;
+            }
             Err(error) => self.prefs_error = Some(error.to_string()),
         }
         self.prefs_path = Some(path);
@@ -387,14 +430,32 @@ impl NavesApp {
         self.roads_job = None;
         self.road_problems.clear();
         let project = &self.form.project;
-        if project.sources.dem.is_empty()
-            || (project.sources.osm.is_empty() && !self.has_way_edits())
-        {
+        if project.sources.dem.is_empty() {
+            self.roads = RoadsState::NoDem;
+            return;
+        }
+        if project.sources.osm.is_empty() && !self.has_way_edits() {
             self.roads = RoadsState::NoOsm;
             return;
         }
         self.roads = RoadsState::Generating;
-        self.roads_job = Some(RoadJob::start(self.form.dir(), (self.locate_tools)()));
+        match &self.edit {
+            // the source is being read: the roads start with it (see `poll_source`), so the extract is read once
+            edit::EditState::Loading => {}
+            edit::EditState::Ready(session) => {
+                let source = Some((*session.source).clone());
+                self.start_roads(source);
+            }
+            _ => self.start_roads(None),
+        }
+    }
+
+    fn start_roads(&mut self, source: Option<naves_export::generate::Source>) {
+        self.roads_job = Some(RoadJob::start(
+            self.form.dir(),
+            (self.locate_tools)(),
+            source,
+        ));
     }
 
     /// Whether `edits/ways.toml` has way edits (a file that cannot be read counts, so that the build says why).
@@ -428,11 +489,33 @@ impl NavesApp {
         self.reload_roads();
     }
 
-    /// Makes an edit and saves it; a failure is written to the log.
+    /// Makes an edit of the ways and saves it; a failure is written to the log.
     fn edit_way(
         &mut self,
         op: impl FnOnce(
             &mut naves_core::edits::WayEdits,
+            &naves_export::generate::Source,
+        ) -> Result<(), naves_core::edits::EditsError>,
+    ) -> Result<(), String> {
+        self.edit_snapshot(|snapshot, source| op(&mut snapshot.ways, source))
+    }
+
+    /// Makes an edit of the terrain and saves it; a failure is written to the log.
+    pub(in crate::gui) fn edit_terrain(
+        &mut self,
+        op: impl FnOnce(
+            &mut naves_core::edits::TerrainEdits,
+            &naves_export::generate::Source,
+        ) -> Result<(), naves_core::edits::EditsError>,
+    ) -> Result<(), String> {
+        self.edit_snapshot(|snapshot, source| op(&mut snapshot.terrain, source))
+    }
+
+    /// Makes an edit of both edit files as one undo step; a failure is written to the log.
+    pub(in crate::gui) fn edit_snapshot(
+        &mut self,
+        op: impl FnOnce(
+            &mut edit::Snapshot,
             &naves_export::generate::Source,
         ) -> Result<(), naves_core::edits::EditsError>,
     ) -> Result<(), String> {
@@ -528,17 +611,30 @@ impl NavesApp {
             Ok(()) => {
                 self.edit_problems.clear();
                 // a road that is gone (taken back, joined away, deleted) is no longer selected
-                let gone = self.selection.as_ref().and_then(|s| match s.target? {
-                    edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. } => Some(way),
-                });
-                if let Some(way) = gone
-                    && self.edit.session().is_some_and(|s| s.way(way).is_none())
-                {
+                let gone = match self.selection.as_ref().and_then(|s| s.target) {
+                    Some(edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. }) => {
+                        self.edit.session().is_some_and(|s| s.way(way).is_none())
+                    }
+                    Some(edit::hit::Target::Shape(id)) => self
+                        .edit
+                        .session()
+                        .is_some_and(|s| !s.source.terrain.shapes.iter().any(|x| x.id == id)),
+                    None => false,
+                };
+                if gone {
                     self.selection = None;
                 }
             }
             Err(text) => {
                 self.log.push(Line::Warning(text.clone()));
+                if self
+                    .edit
+                    .session_mut()
+                    .is_some_and(edit::EditSession::take_outside_change)
+                {
+                    // the files are read again; that clears the problems, so the reason is set after it
+                    self.reload_source();
+                }
                 self.set_edit_problem(text.clone());
             }
         }
@@ -641,9 +737,21 @@ impl NavesApp {
             return;
         };
         self.source_job = None;
+        // the roads wait for the source (see `reload_roads`); without one they read it themselves
+        let roads_wait = matches!(self.roads, RoadsState::Generating) && self.roads_job.is_none();
         self.edit = match result {
-            Ok(source) => edit::EditState::Ready(Box::new(edit::EditSession::new(source))),
+            Ok(source) => {
+                if roads_wait {
+                    self.start_roads(Some(source.clone()));
+                }
+                let mut session = edit::EditSession::new(source);
+                session.watch(self.form.dir());
+                edit::EditState::Ready(Box::new(session))
+            }
             Err(error) => {
+                if roads_wait {
+                    self.start_roads(None);
+                }
                 let text = format!("The map data for editing could not be read: {error}");
                 self.log.push(Line::Warning(text.clone()));
                 self.set_edit_problem(text);
@@ -652,12 +760,59 @@ impl NavesApp {
         };
     }
 
+    /// Keeps the map's heights in step with the terrain edits of the session.
+    fn poll_preview(&mut self) {
+        if let Some(result) = self.preview_job.as_ref().and_then(TerrainPreviewJob::poll) {
+            self.preview_job = None;
+            match result {
+                Ok(heightmap) => self.preview_ready = Some(heightmap),
+                Err(error) => self.log.push(Line::Warning(format!(
+                    "The terrain preview failed: {error}"
+                ))),
+            }
+        }
+        let HeightmapState::Ready(data) = &mut self.heightmap else {
+            self.preview_ready = None;
+            return;
+        };
+        if let Some(heightmap) = self.preview_ready.take() {
+            // a new MapData with the new heights and the same everything else: the agent's host and the preview
+            // job may hold the old one, nobody has to wait for them
+            *data = Arc::new(worker::MapData {
+                dem: Arc::clone(&data.dem),
+                heightmap: Arc::new(heightmap),
+                surfaces: Arc::clone(&data.surfaces),
+                imagery: data.imagery.clone(),
+                copy_problem: data.copy_problem.clone(),
+            });
+            self.generation += 1;
+        }
+        let Some(session) = self.edit.session() else {
+            return;
+        };
+        if self.preview_job.is_some()
+            || self.preview_ready.is_some()
+            || session.source.terrain == self.previewed
+        {
+            return;
+        }
+        self.previewed = session.source.terrain.clone();
+        let way_ids = session.source.ways.ways.iter().map(|w| w.id).collect();
+        self.preview_job = Some(TerrainPreviewJob::start(
+            Arc::clone(data),
+            self.previewed.clone(),
+            self.form.project.clone(),
+            way_ids,
+        ));
+    }
+
     fn poll_background(&mut self) {
         self.poll_fetch();
         self.poll_osm_import();
         self.poll_roads();
         self.poll_catalog();
         self.poll_source();
+        self.poll_preview();
         if let Some(result) = self.job.as_ref().and_then(HeightmapJob::poll) {
             self.job = None;
             if std::mem::take(&mut self.reload_wanted) {
@@ -665,6 +820,10 @@ impl NavesApp {
             } else {
                 self.heightmap = match result {
                     Ok(data) => {
+                        // the job applied the saved edits; the preview starts anew from what the session holds
+                        self.previewed = naves_core::edits::TerrainEdits::default();
+                        self.preview_job = None;
+                        self.preview_ready = None;
                         self.merge_problems.clear();
                         if let Some(imagery) = &data.imagery {
                             self.log
@@ -762,6 +921,7 @@ impl NavesApp {
 
     /// Draws the whole window into `ui`.
     pub fn show(&mut self, ui: &mut egui::Ui) {
+        self.items_cache = None;
         self.apply_look(ui.ctx());
         self.refresh_problems();
         self.keyboard(ui.ctx());
@@ -948,6 +1108,15 @@ impl NavesApp {
             Action::ShowOthersInFull => {
                 self.panel.show_others_in_full = !self.panel.show_others_in_full;
             }
+            // Shift+R on the Terrain level: the ramp is a shape, drawn with Line
+            Action::Tool(shortcuts::ToolId::RAMP) => {
+                self.pick_shape(naves_core::edits::ShapeKind::Ramp);
+            }
+            Action::EarthworkShape => self.pick_last_shape(),
+            Action::BrushSmaller
+            | Action::BrushLarger
+            | Action::BrushWeaker
+            | Action::BrushStronger => self.brush_change(action),
             Action::Tool(tool) => {
                 self.tool = tool;
                 edit::tools::sync(self);
@@ -956,6 +1125,7 @@ impl NavesApp {
             Action::Settings => self.open_settings(),
             Action::CommandPalette => self.command_palette.toggle(),
             Action::Cancel => {
+                self.notice = None;
                 if self.help_open {
                     self.help_open = false;
                 } else if edit::tools::cancel(self) {
@@ -1011,6 +1181,7 @@ impl NavesApp {
     /// Makes a level the one you work on. A hidden level is shown again.
     fn activate(&mut self, level: levels::Level) {
         if self.panel.active != level {
+            self.notice = None;
             self.tool = shortcuts::ToolId::SELECT;
             self.item = None;
             self.item_level = None;
@@ -1087,14 +1258,13 @@ impl NavesApp {
         let Some(def) = self.levels.iter().find(|d| d.level == self.panel.active) else {
             return;
         };
-        if (def.items)(self).is_empty() {
-            (def.panel)(self, ui);
+        let (level, panel) = (def.level, def.panel);
+        if self.items().iter().all(|i| !i.fits.contains(&level)) {
+            panel(self, ui);
         } else {
-            let (level, panel) = (def.level, def.panel);
+            // the earthwork shapes fit every level: the list, then what the level has to say
             palette::palette_ui(self, ui);
-            if level == levels::Level::Roads {
-                panel(self, ui); // the state of the roads under the list
-            }
+            panel(self, ui);
         }
     }
 
@@ -1105,10 +1275,8 @@ impl NavesApp {
 
     /// Whether the active level shows the items panel.
     fn has_palette(&self) -> bool {
-        self.levels
-            .iter()
-            .find(|d| d.level == self.panel.active)
-            .is_some_and(|d| !(d.items)(self).is_empty())
+        // the earthwork shapes fit every built level
+        self.levels.iter().any(|d| d.level == self.panel.active)
     }
 
     /// The band, the view and the status line.
@@ -1126,17 +1294,41 @@ impl NavesApp {
             egui::pos2(full.max.x, status.min.y.max(band.max.y)),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(map), |ui| self.map_ui(ui));
-        let text = self.status_text();
+        let brush_text = self.notice.is_none().then(|| self.brush_status()).flatten();
+        let text = brush_text
+            .clone()
+            .unwrap_or(std::borrow::Cow::Borrowed(self.status_text()));
+        let staged = brush_text.is_some() || self.active_shape().is_some();
         let edited = self.edit.session().is_some_and(|s| s.dirty);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(status), |ui| {
+        if staged {
+            // the switch has the right end of the line to itself, whatever the text on the left says
+            let layout = egui::Layout::right_to_left(egui::Align::Center);
+            ui.scope_builder(
+                egui::UiBuilder::new().max_rect(status).layout(layout),
+                |ui| {
+                    ui.add_space(8.0);
+                    edit::stage::stage_switch(self, ui);
+                },
+            );
+        }
+        // the text stops where the switch starts
+        let mut text_rect = status;
+        if staged {
+            text_rect.max.x = (status.max.x - STAGE_SWITCH_WIDTH).max(status.min.x);
+        }
+        ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(text_rect));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                ui.label(text);
+                ui.add(egui::Label::new(text.as_ref()).truncate().selectable(false));
                 if edited {
                     ui.add_space(12.0);
                     let notice = ui.visuals().warn_fg_color;
-                    ui.label(RichText::new(EDITED_NOTICE).color(notice));
+                    ui.add(
+                        egui::Label::new(RichText::new(EDITED_NOTICE).color(notice))
+                            .selectable(false),
+                    );
                 }
             });
         });
@@ -1336,6 +1528,8 @@ impl NavesApp {
         let roads = self.generated_roads();
         let layers = self.drawn_layers();
         edit::tools::sync(self);
+        self.held = ui.input(|i| i.modifiers);
+        self.brush_wheel(ui);
         let overlay = self.overlay_shapes();
         self.map_rect = rect;
         let frame = ViewFrame {
@@ -1374,6 +1568,23 @@ impl NavesApp {
             }
             return;
         }
+        // a picked earthwork shape wins over the level's own tool of the same name
+        if matches!(event, ViewEvent::Click { .. } | ViewEvent::Press { .. }) {
+            self.notice = None;
+        }
+        if self.tool == shortcuts::ToolId::MOVE && edit::shapes::move_event(self, event) {
+            return;
+        }
+        if self.active_shape().is_some() {
+            let tool = edit::earthwork::EARTHWORK_TOOLS
+                .iter()
+                .find(|t| t.tool == self.tool)
+                .and_then(|t| t.on_event);
+            if let Some(on_event) = tool {
+                on_event(self, event);
+            }
+            return;
+        }
         // the active level's tool wins over the picked item's level's
         let tool = [Some(self.panel.active), self.item_level]
             .into_iter()
@@ -1390,6 +1601,24 @@ impl NavesApp {
     /// What the status line says first: the tool in use, or the level. After an edit the line adds
     /// [`EDITED_NOTICE`].
     fn status_text(&self) -> &'static str {
+        if let Some(notice) = self.notice {
+            return notice;
+        }
+        if self.active_shape().is_some()
+            && let Some(t) = edit::earthwork::EARTHWORK_TOOLS
+                .iter()
+                .find(|t| t.tool == self.tool)
+        {
+            return t.status;
+        }
+        if self.tool == shortcuts::ToolId::MOVE
+            && self.selected_shape().is_some()
+            && !self.levels.iter().any(|d| {
+                d.level == self.panel.active && d.tools.iter().any(|t| t.tool == self.tool)
+            })
+        {
+            return "Move: drag a corner of the shape.";
+        }
         let Some(def) = self.levels.iter().find(|d| d.level == self.panel.active) else {
             return "";
         };
@@ -1406,8 +1635,23 @@ impl NavesApp {
 
     /// The shapes of the editing overlay: on the Roads level, once the session is there.
     fn overlay_shapes(&self) -> Vec<edit::overlay::OverlayShape> {
+        let mut shapes = self.session_shapes();
+        shapes.extend(self.shape_outlines());
+        shapes.extend(self.brush_drag_shapes());
+        shapes.extend(self.brush_ring());
+        shapes
+    }
+
+    /// The shapes of the road session and of the shape or line being drawn.
+    fn session_shapes(&self) -> Vec<edit::overlay::OverlayShape> {
         // the line being drawn shows on every level its tool is used from
-        let drawing: Vec<viewport::WorldPoint> = self.drawing.points.iter().map(|p| p.0).collect();
+        let mut drawing: Vec<viewport::WorldPoint> =
+            self.drawing.points.iter().map(|p| p.0).collect();
+        if let Some(drag) = &self.shape_drag {
+            // the rectangle or circle being dragged, closed
+            drawing = drag.outline();
+            drawing.extend(drawing.first().copied());
+        }
         if self.panel.active != levels::Level::Roads && drawing.is_empty() {
             return Vec::new();
         }
@@ -1444,6 +1688,7 @@ impl NavesApp {
             edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. } => {
                 Some(edit::overlay::Hovered { way, ends_only })
             }
+            edit::hit::Target::Shape(_) => None,
         }
     }
 
@@ -1468,14 +1713,27 @@ impl NavesApp {
                 edit::hit::pick_source(session, at, self.hit_tolerance_m())
             })
             .flatten();
-        self.selection = match (source, piece) {
-            (Some(mut source), Some(piece)) => {
-                source.rows.push(("Built here".to_string(), String::new()));
-                source.rows.extend(piece.rows);
-                Some(source)
-            }
-            (Some(source), None) => Some(source),
-            (None, piece) => piece,
+        // on the Terrain level a shape comes before the point of the ground; on the others a shape is picked by
+        // its outline, and only when nothing of the level is there
+        let on_terrain = self.panel.active == levels::Level::Terrain && !modifiers.alt;
+        let shape_first = on_terrain.then(|| self.shape_at(at, true)).flatten();
+        self.selection = if shape_first.is_some() {
+            shape_first
+        } else {
+            let picked = match (source, piece) {
+                (Some(mut source), Some(piece)) => {
+                    source.rows.push(("Built here".to_string(), String::new()));
+                    source.rows.extend(piece.rows);
+                    Some(source)
+                }
+                (Some(source), None) => Some(source),
+                (None, piece) => piece,
+            };
+            picked.or_else(|| {
+                (!modifiers.alt && !on_terrain)
+                    .then(|| self.shape_at(at, false))
+                    .flatten()
+            })
         };
         if modifiers.alt
             && let Some(selection) = &self.selection
@@ -1560,9 +1818,29 @@ impl NavesApp {
 
     /// What the selection is, under the stack.
     fn properties_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(id) = self.selected_shape() {
+            let shape = self
+                .edit
+                .session()
+                .and_then(|s| s.source.terrain.shapes.iter().find(|x| x.id == id));
+            if let Some(shape) = shape {
+                let ground = self.shape_ground(shape);
+                let attached = shape
+                    .attached
+                    .map(|naves_core::edits::Attached::Way(w)| w.to_string());
+                if let Some(change) =
+                    edit::properties::shape_properties(ui, shape, attached, ground)
+                {
+                    // a failure is a problem and in the log already
+                    self.change_shape(id, &change).ok();
+                }
+                return;
+            }
+        }
         let way = self.selection.as_ref().and_then(|s| match s.target? {
             edit::hit::Target::Way(way) => Some((way, None)),
             edit::hit::Target::Node { node, way } => Some((way, Some(node))),
+            edit::hit::Target::Shape(_) => None,
         });
         if let Some((raw, node)) = way
             && let Some(session) = self.edit.session()
@@ -1593,13 +1871,14 @@ impl NavesApp {
             return;
         }
         let Some(selection) = &self.selection else {
+            let items = self.items();
             let model = self.item.as_deref().and_then(|id| {
-                self.all_items()
-                    .into_iter()
+                items
+                    .iter()
                     .find(|i| i.id == id && i.kind == palette::ItemKind::Model)
             });
             if let Some(model) = model {
-                edit::properties::model_card(ui, &model);
+                edit::properties::model_card(ui, model);
             }
             return;
         };

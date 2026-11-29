@@ -964,3 +964,46 @@ fn operations_refuse_bad_input_and_leave_the_set_unchanged() {
     assert!(full.add_way(tags(&[]), n, By::User).is_err());
     assert_eq!(full.next_id, (1 << 63) + 1);
 }
+
+#[test]
+fn a_deleted_drawn_way_leaves_no_nodes() {
+    let mut e = WayEdits::default();
+    let n = ops_nodes(&mut e, 3);
+    let id = e.add_way(tags(&[]), n, By::User).unwrap();
+    e.delete_way(&osm_way(id.raw().unwrap()), By::User).unwrap();
+    assert_eq!(e.nodes.len(), 0, "{:?}", e.nodes);
+}
+
+#[test]
+fn a_moved_osm_node_survives_pruning() {
+    let mut e = WayEdits::default();
+    e.move_node(ElementId::Osm(10), 47.5, 12.5, Some((47.0, 12.0)), By::User)
+        .unwrap();
+    let n = ops_nodes(&mut e, 2);
+    let id = e.add_way(tags(&[]), n, By::User).unwrap();
+    e.delete_way(&osm_way(id.raw().unwrap()), By::User).unwrap();
+    let ids: Vec<_> = e.nodes.iter().map(|x| x.id).collect();
+    assert_eq!(ids, vec![ElementId::Osm(10)]);
+}
+
+#[test]
+fn prune_drops_the_nodes_a_changed_way_no_longer_lists() {
+    let mut e = WayEdits::default();
+    let n = ops_nodes(&mut e, 3);
+    let id = e.add_way(tags(&[]), n.clone(), By::User).unwrap();
+    e.modify_way(
+        &osm_way(id.raw().unwrap()),
+        tags(&[]),
+        vec![n[0], n[1]],
+        By::User,
+    )
+    .unwrap();
+    assert_eq!(
+        e.nodes.len(),
+        3,
+        "modify_way alone keeps them for a later step"
+    );
+    e.prune_nodes();
+    let ids: Vec<_> = e.nodes.iter().map(|x| x.id).collect();
+    assert_eq!(ids, vec![n[0], n[1]]);
+}

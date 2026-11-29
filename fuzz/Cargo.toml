@@ -156,6 +156,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "terrain_edits_parse"
+path = "fuzz_targets/terrain_edits_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "road_line"
 path = "fuzz_targets/road_line.rs"
 test = false

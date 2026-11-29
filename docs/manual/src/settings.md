@@ -38,6 +38,9 @@ built is listed. The box at the top searches the names.
 - **Theme**: Dark (the default), Light, or Same as the system. The dark theme uses a colour-blind safe palette: problems are
   orange and always carry a ▲ and a word, notices are yellow with a ●, and what is on or selected is sky blue.
 - **Interface scale**, from 0.5 to 3.
+- **Terrain brushes**: the radius (20 m), the strength of Raise and Lower (2 m) and of Smooth and Flatten (50 %) a
+  brush starts with; the bracket keys change them and the new values are kept. A value in `settings.toml` outside the limits
+  (radius 0.5 to 500 m, raise 0.01 to 50 m, share 0.01 to 1) is replaced by its default, and this tab says so.
 - **Unfold without animation**: the stack's layers unfold in a tenth of a second; this switches the animation off.
 - **A project opens with**: the base map and the layers that are switched on.
 

@@ -32,6 +32,12 @@ All notable changes to this project are documented here. The format follows
   ground, the roads and the road data again, and nothing when it had nothing to do.
 - **Import OSM data** in the project settings (and in the build panel when a build says the copy is missing) imports
   in the background; **Refresh…** replaces the copy after a question.
+- Earthwork shapes can be selected, changed, moved and deleted; a road's properties can switch its earthwork off.
+- Terrain brushes: raise, lower, smooth and flatten, each stroke saved in `edits/terrain.toml` as ground or finish. `,` `.` and Ctrl with them (or Alt and Ctrl with the wheel) change radius and strength; the status line has a Ground | Finish switch and shows the brush ring; the Map tab of the settings holds the brush defaults.
+- Earthwork on every level: pick a shape (pad, cut, fill, mound, pit, ramp, ditch, embankment, terrace step) in the item list and draw it with Area or Line; Shift+V picks the last shape again and Shift+R on the Terrain level the ramp. Every level now shows the item list with its own panel under it.
+- `naves:earthwork=no` on a way switches the earthwork of that road off; the earthwork keeps ground shaped by hand and reports a `road_conflict` where a road wants another height there.
+- Builds apply `edits/terrain.toml`: ground edits before the roads (roads do not change their shapes), finish edits after them; the report counts them.
+- `edits/terrain.toml`: brush strokes and earthwork shapes, in latitude and longitude and real metres.
 - The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.
 - `naves mcp --attach` connects an MCP client to a running editor.
 - MCP in the editor: `view_get` tells what the editor shows (view, level, base map, layers, tool, selection, pointer) and `view_go` moves the view.
@@ -157,6 +163,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The editor no longer overwrites changes made to the edit files outside Náves; it reads them again.
+- An edit of the roads and the terrain together (deleting a road and the shapes attached to it) is one undo step; if the second file cannot be saved the first is put back.
+- Enter in a text field no longer finishes a line. Without elevation files the Roads level says so. The road
+  properties can be read by screen readers. The layer checkboxes are readable in the dark theme. The OpenStreetMap
+  extract is read once per reload instead of twice.
+- In Everything the road classes stay widest first; the sizes are no longer hidden by the scroll bar.
+- Join no longer drops the end of the second road when the two ends are apart. Bridge and Join on a junction take the
+  road under the pointer. Nodes of deleted or changed roads that no road uses any more are removed from
+  `edits/ways.toml`.
 - `roads_stats`, `validation_list` and the road layers of `render_topdown` in `naves mcp` follow changes of
   `edits/ways.toml`.
 - A lot entry holds the access road's end and only those joints inward that lie over the lot and within the entry's

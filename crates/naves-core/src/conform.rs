@@ -115,6 +115,8 @@ pub struct RoadConflict {
     pub height_difference_m: f64,
     /// Whether one side is the cut under a bridge's deck (the other is a road).
     pub bridge: bool,
+    /// Whether one side is ground the user shaped by hand and the road wants another height there.
+    pub held: bool,
 }
 
 /// The shaped terrain and what it took.
@@ -1083,12 +1085,46 @@ fn region(metres: f64) -> i64 {
     number
 }
 
+/// Hand-shaped ground keeps its height: it is a core at its own height that every road loses to. A road inside
+/// its width that wants more than the tolerance away from it at `vertex` is a conflict, kept per 50 m square at its
+/// worst.
+fn record_held(
+    clashes: &mut LotClashes,
+    wanting: &[Candidate],
+    area_start: usize,
+    base: &Heightmap,
+    grid: Grid,
+    vertex: usize,
+) {
+    let ground = base.h.get(vertex).copied().unwrap_or(0.0);
+    let at = grid.position(vertex);
+    for road in wanting
+        .iter()
+        .filter(|c| c.owner < area_start && c.edge <= 0.0)
+    {
+        let difference = f64::from((road.height - ground).abs());
+        if difference > CONFLICT_M {
+            let worst = clashes
+                .entry((0, 0, region(at.0), region(at.1)))
+                .or_insert((difference, at));
+            if difference > worst.0 {
+                *worst = (difference, at);
+            }
+        }
+    }
+}
+
 /// Gives every vertex near a road or a patch the height of what claims it. Where two want different heights
 /// the vertex goes to the one whose edge is nearer (so to the one that has it inside its own width), an exact
 /// tie to the higher rank; the height difference becomes a face between them. It is a clash only where the
 /// vertex is within the width of both.
+/// Vertices in `held` keep their height (see [`conform_held`]).
 /// Returns the cores, per pair of owners the worst clash and where it is, and the road-versus-lot differences per
 /// place (see [`LotClashes`]).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the inputs of one claim; a bundle would only rename them"
+)]
 fn claim_cores(
     strips: &[RoadStrip],
     patches: &[LevelPatch],
@@ -1097,10 +1133,13 @@ fn claim_cores(
     base: &Heightmap,
     under: &[Option<Under>],
     own: &[Vec<usize>],
-) -> (Vec<Option<Core>>, Clashes, LotClashes) {
+    held: &[bool],
+) -> (Vec<Option<Core>>, Clashes, LotClashes, LotClashes) {
     let mut cores: Vec<Option<Core>> = vec![None; grid.count()];
     let mut clashes: Clashes = BTreeMap::new();
     let mut lot_clashes: LotClashes = BTreeMap::new();
+    // a road that wants another height than the held ground it crosses: per 50 m square, the worst
+    let mut held_clashes: LotClashes = BTreeMap::new();
     let area_start = strips.len() + patches.len();
     // the worst difference per pair of owners, at the place where it is worst
     let mut record = |a: usize, b: usize, difference: f64, at: (f64, f64)| {
@@ -1168,17 +1207,25 @@ fn claim_cores(
                 }
             }
         }
+        let is_held = held.get(vertex).copied().unwrap_or(false);
+        if is_held {
+            record_held(&mut held_clashes, &wanting, area_start, base, grid, vertex);
+        }
         if let Some(slot) = cores.get_mut(vertex) {
             *slot = Some(Core {
-                height: winner.height,
+                height: if is_held {
+                    base.h.get(vertex).copied().unwrap_or(winner.height)
+                } else {
+                    winner.height
+                },
                 owner: winner.owner,
                 // between two roads at different heights the step is a face, as steep as the grid allows
-                cut: if contested {
+                cut: if contested && !is_held {
                     narrow(FACE_SLOPE)
                 } else {
                     winner.cut
                 },
-                fill: if contested {
+                fill: if contested && !is_held {
                     narrow(FACE_SLOPE)
                 } else {
                     winner.fill
@@ -1186,7 +1233,7 @@ fn claim_cores(
             });
         }
     }
-    (cores, clashes, lot_clashes)
+    (cores, clashes, lot_clashes, held_clashes)
 }
 
 /// The vertices connected to a core, or to ground under a deck, through ground that breaks the limits, and the
@@ -1198,19 +1245,20 @@ fn flood(
     fields: &Fields,
     under: &[Option<Under>],
     grid: Grid,
+    held: &[bool],
 ) -> (Vec<bool>, Vec<(f64, f64)>) {
     let mut flooded = vec![false; grid.count()];
-    let held = |index: usize| under.get(index).is_some_and(Option::is_some);
+    let deck = |index: usize| under.get(index).is_some_and(Option::is_some);
     let mut seen: Vec<bool> = cores
         .iter()
         .enumerate()
-        .map(|(index, core)| core.is_some() || held(index))
+        .map(|(index, core)| core.is_some() || deck(index))
         .collect();
     let mut queue: VecDeque<usize> = VecDeque::new();
     for (index, core) in cores.iter().enumerate() {
         if core.is_some() {
             queue.push_back(index);
-        } else if held(index) {
+        } else if deck(index) {
             let ground = base.h.get(index).copied().unwrap_or(0.0);
             let upper = fields.upper.get(index).copied().unwrap_or(f32::INFINITY);
             if let Some(flag) = flooded.get_mut(index) {
@@ -1234,6 +1282,10 @@ fn flood(
                 }
                 if let Some(flag) = seen.get_mut(next) {
                     *flag = true;
+                }
+                // hand-shaped ground is not reached by the earthworks
+                if held.get(next).copied().unwrap_or(false) {
+                    continue;
                 }
                 let ground = base.h.get(next).copied().unwrap_or(0.0);
                 let upper = fields.upper.get(next).copied().unwrap_or(f32::INFINITY);
@@ -1282,23 +1334,73 @@ pub fn conform_areas(
     areas: &[AreaPatch],
     bridges: &[BridgeSpan],
 ) -> Result<Conformed, ConformError> {
+    conform_held(base, strips, patches, areas, bridges, &[])
+}
+
+/// The conflicts of a shaping, in the order: roads, lots, held ground, flooded ground.
+fn all_conflicts(
+    clashes: Clashes,
+    lot_clashes: LotClashes,
+    held_clashes: LotClashes,
+    impossible: Vec<RoadConflict>,
+) -> Vec<RoadConflict> {
+    let made = |held: bool| {
+        move |(difference, at): (f64, (f64, f64))| RoadConflict {
+            at,
+            height_difference_m: difference,
+            bridge: false,
+            held,
+        }
+    };
+    let mut conflicts: Vec<RoadConflict> = clashes.into_values().map(made(false)).collect();
+    conflicts.extend(lot_clashes.into_values().map(made(false)));
+    conflicts.extend(held_clashes.into_values().map(made(true)));
+    conflicts.extend(impossible);
+    conflicts
+}
+
+/// `base` as it is: nothing to shape.
+fn unchanged(base: &Heightmap) -> Conformed {
+    Conformed {
+        heightmap: base.clone(),
+        max_cut_m: 0.0,
+        max_fill_m: 0.0,
+        conflicts: Vec::new(),
+        capped: Vec::new(),
+        buried: Vec::new(),
+        floating: Vec::new(),
+    }
+}
+
+/// [`conform_areas`] with ground the user shaped by hand held: `held` has one flag per vertex, in the order of
+/// [`Heightmap::h`] (south row first), or is empty when nothing is held. A held vertex keeps its height: where a
+/// road wants a height more than the conflict tolerance (0.3 m) away inside its width, the road loses and the
+/// place is reported in [`Conformed::conflicts`] with [`RoadConflict::held`] set (one record per 50 m square).
+/// The earthworks neither cross nor change held ground; on the free side they meet it by the slope limits.
+///
+/// # Errors
+/// [`ConformError::BadHeightmap`] if the heightmap is not `size * size`, or `held` is neither empty nor that long.
+pub fn conform_held(
+    base: &Heightmap,
+    strips: &[RoadStrip],
+    patches: &[LevelPatch],
+    areas: &[AreaPatch],
+    bridges: &[BridgeSpan],
+    held: &[bool],
+) -> Result<Conformed, ConformError> {
     let size = usize::try_from(base.size).unwrap_or(0);
-    if base.h.len() != size * size {
+    if base.h.len() != size * size || !(held.is_empty() || held.len() == base.h.len()) {
         return Err(ConformError::BadHeightmap {
             size: base.size,
-            len: base.h.len(),
+            len: if base.h.len() == size * size {
+                held.len()
+            } else {
+                base.h.len()
+            },
         });
     }
     if size == 0 {
-        return Ok(Conformed {
-            heightmap: base.clone(),
-            max_cut_m: 0.0,
-            max_fill_m: 0.0,
-            conflicts: Vec::new(),
-            capped: Vec::new(),
-            buried: Vec::new(),
-            floating: Vec::new(),
-        });
+        return Ok(unchanged(base));
     }
     let grid = Grid {
         size,
@@ -1306,21 +1408,20 @@ pub fn conform_areas(
     };
     let under = bridge_ceilings(bridges, grid);
     let own = own_strips(bridges, strips);
-    let (cores, clashes, lot_clashes) =
-        claim_cores(strips, patches, areas, grid, base, &under, &own);
+    let (cores, clashes, lot_clashes, held_clashes) =
+        claim_cores(strips, patches, areas, grid, base, &under, &own, held);
     if cores.iter().all(Option::is_none) && under.iter().all(Option::is_none) {
-        return Ok(Conformed {
-            heightmap: base.clone(),
-            max_cut_m: 0.0,
-            max_fill_m: 0.0,
-            conflicts: Vec::new(),
-            capped: Vec::new(),
-            buried: Vec::new(),
-            floating: Vec::new(),
-        });
+        return Ok(unchanged(base));
     }
     let fields = sweep(&cores, &under, base, grid);
-    let (flooded, capped) = flood(base, &cores, &fields, &under, grid);
+    let (mut flooded, capped) = flood(base, &cores, &fields, &under, grid, held);
+    for (flag, _) in flooded
+        .iter_mut()
+        .zip(held)
+        .filter(|(_, is_held)| **is_held)
+    {
+        *flag = false;
+    }
     let mut heights = base.h.clone();
     for (vertex, core) in cores.iter().enumerate() {
         if let (Some(core), Some(height)) = (core, heights.get_mut(vertex)) {
@@ -1330,9 +1431,10 @@ pub fn conform_areas(
     let impossible = clamp_flooded(base, &cores, &fields, &flooded, grid, &mut heights);
     round(base, &fields, &flooded, grid, &mut heights);
     // the ground under a deck is never raised above the original ground, whatever the rounding did
-    for (vertex, held) in under.iter().enumerate() {
-        if held.is_some()
+    for (vertex, deck) in under.iter().enumerate() {
+        if deck.is_some()
             && cores.get(vertex).is_some_and(Option::is_none)
+            && !held.get(vertex).copied().unwrap_or(false)
             && let (Some(height), Some(ground)) = (heights.get_mut(vertex), base.h.get(vertex))
         {
             *height = height.min(*ground);
@@ -1344,24 +1446,7 @@ pub fn conform_areas(
         max_cut = max_cut.max(old - new);
         max_fill = max_fill.max(new - old);
     }
-    let mut conflicts: Vec<RoadConflict> = clashes
-        .into_values()
-        .map(|(difference, at)| RoadConflict {
-            at,
-            height_difference_m: difference,
-            bridge: false,
-        })
-        .collect();
-    conflicts.extend(
-        lot_clashes
-            .into_values()
-            .map(|(difference, at)| RoadConflict {
-                at,
-                height_difference_m: difference,
-                bridge: false,
-            }),
-    );
-    conflicts.extend(impossible);
+    let conflicts = all_conflicts(clashes, lot_clashes, held_clashes, impossible);
     let buried = buried_under(bridges, patches, strips.len(), &cores, &heights, grid);
     let shaped = Heightmap {
         size: base.size,
@@ -1559,12 +1644,14 @@ fn clamp_flooded(
                     at,
                     height_difference_m: difference,
                     bridge,
+                    held: false,
                 });
             if difference > entry.height_difference_m {
                 *entry = RoadConflict {
                     at,
                     height_difference_m: difference,
                     bridge: bridge || entry.bridge,
+                    held: false,
                 };
             }
             let nearest = fields

@@ -228,7 +228,6 @@ impl WayEdits {
             return Ok(());
         }
         if let Some(index) = existing {
-            let dropped = self.ways.get(index).map(|w| w.nodes.clone());
             if let Some(edit) = self.ways.get_mut(index) {
                 if edit.base.is_none() {
                     edit.base = Some(fingerprint(&original.tags, &original.nodes));
@@ -237,9 +236,6 @@ impl WayEdits {
                 edit.tags.clear();
                 edit.nodes.clear();
                 edit.by = by;
-            }
-            if let Some(nodes) = dropped {
-                self.drop_unused_user_nodes(&nodes);
             }
         } else {
             if self.ways.len() >= MAX_WAY_EDITS {
@@ -254,6 +250,7 @@ impl WayEdits {
                 by,
             });
         }
+        self.prune_nodes();
         Ok(())
     }
 
@@ -266,21 +263,20 @@ impl WayEdits {
     }
 
     fn remove_way_at(&mut self, index: usize) {
-        let removed = self.ways.remove(index);
-        self.drop_unused_user_nodes(&removed.nodes);
+        self.ways.remove(index);
+        self.prune_nodes();
     }
 
-    pub(super) fn drop_unused_user_nodes(&mut self, candidates: &[ElementId]) {
+    /// Removes every node edit with a user id that no way edit lists. Node edits of OSM nodes stay. Called by
+    /// [`Self::delete_way`] and [`Self::reset_way`], and by the GUI once at the end of each edit; not by
+    /// [`Self::modify_way`], because an edit made of several steps (a cut) may list a node only in a later step.
+    pub fn prune_nodes(&mut self) {
         let used: BTreeSet<ElementId> = self
             .ways
             .iter()
             .flat_map(|w| w.nodes.iter().copied())
             .collect();
-        let gone: BTreeSet<ElementId> = candidates
-            .iter()
-            .copied()
-            .filter(|id| id.is_user() && !used.contains(id))
-            .collect();
-        self.nodes.retain(|n| !gone.contains(&n.id));
+        self.nodes
+            .retain(|n| !n.id.is_user() || used.contains(&n.id));
     }
 }

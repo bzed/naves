@@ -3594,6 +3594,7 @@ fn road_way(
             paving: None,
             held: false,
             plan: false,
+            earthwork: true,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),

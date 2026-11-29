@@ -175,9 +175,69 @@ pub struct MapPrefs {
     /// The map layers a project opens with, by id.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub start_layers: Vec<String>,
+    /// The terrain brushes' size and strength.
+    #[serde(skip_serializing_if = "BrushPrefs::is_default")]
+    pub brush: BrushPrefs,
     /// Keys of a newer version.
     #[serde(flatten)]
     pub other: BTreeMap<String, toml::Value>,
+}
+
+/// The defaults of the terrain brushes: what a new stroke gets, and what the brush keys change.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrushPrefs {
+    /// The radius, real metres (0.5 to 500).
+    pub radius_m: f64,
+    /// The strength of Raise and Lower, metres at the centre (0.01 to 50).
+    pub raise_m: f64,
+    /// The strength of Smooth and Flatten, a share (0.01 to 1).
+    pub strength: f64,
+}
+
+impl Default for BrushPrefs {
+    fn default() -> Self {
+        Self {
+            radius_m: 20.0,
+            raise_m: 2.0,
+            strength: 0.5,
+        }
+    }
+}
+
+impl BrushPrefs {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Replaces every value that is not usable (not a number, outside the limits of a stroke) with its default and
+    /// says so.
+    fn repair(&mut self, notes: &mut Vec<String>) {
+        use crate::edits::terrain::{RADIUS_M, STRENGTH_FRACTION, STRENGTH_RAISE_M};
+        let default = Self::default();
+        for (value, fallback, range, name) in [
+            (&mut self.radius_m, default.radius_m, &RADIUS_M, "radius"),
+            (
+                &mut self.raise_m,
+                default.raise_m,
+                &STRENGTH_RAISE_M,
+                "raise strength",
+            ),
+            (
+                &mut self.strength,
+                default.strength,
+                &STRENGTH_FRACTION,
+                "smooth and flatten strength",
+            ),
+        ] {
+            if !value.is_finite() || !range.contains(value) {
+                notes.push(format!(
+                    "The brush {name} in the settings is not usable; {fallback} is used."
+                ));
+                *value = fallback;
+            }
+        }
+    }
 }
 
 impl Default for MapPrefs {
@@ -191,6 +251,7 @@ impl Default for MapPrefs {
             selector_scope: BTreeMap::new(),
             start_base: "hillshade".to_string(),
             start_layers: Vec::new(),
+            brush: BrushPrefs::default(),
             other: BTreeMap::new(),
         }
     }
@@ -279,9 +340,20 @@ impl Preferences {
     ///
     /// [`PrefsError::Io`] if the file exists but cannot be read, [`PrefsError::Syntax`] if it is damaged.
     pub fn load(path: &Path) -> Result<Preferences, PrefsError> {
+        Self::load_with_notes(path).map(|(prefs, _)| prefs)
+    }
+
+    /// Like [`Preferences::load`], with what was replaced by a default because it was not usable.
+    ///
+    /// # Errors
+    ///
+    /// As [`Preferences::load`].
+    pub fn load_with_notes(path: &Path) -> Result<(Preferences, Vec<String>), PrefsError> {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Preferences::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Preferences::default(), Vec::new()));
+            }
             Err(source) => {
                 return Err(PrefsError::Io {
                     path: path.to_path_buf(),
@@ -289,7 +361,7 @@ impl Preferences {
                 });
             }
         };
-        Self::parse(&text).map_err(|e| PrefsError::Syntax {
+        Self::parse_with_notes(&text).map_err(|e| PrefsError::Syntax {
             path: path.to_path_buf(),
             message: e.to_string(),
         })
@@ -301,10 +373,21 @@ impl Preferences {
     ///
     /// The TOML error for a damaged file or a value of the wrong type.
     pub fn parse(text: &str) -> Result<Preferences, toml::de::Error> {
+        Self::parse_with_notes(text).map(|(prefs, _)| prefs)
+    }
+
+    /// Like [`Preferences::parse`], with a sentence for every value that was replaced by its default.
+    ///
+    /// # Errors
+    ///
+    /// As [`Preferences::parse`].
+    pub fn parse_with_notes(text: &str) -> Result<(Preferences, Vec<String>), toml::de::Error> {
         let mut prefs: Preferences = toml::from_str(text)?;
         prefs.migrate_armake2();
         prefs.clamp();
-        Ok(prefs)
+        let mut notes = Vec::new();
+        prefs.map.brush.repair(&mut notes);
+        Ok((prefs, notes))
     }
 
     /// The old `tools.armake2` becomes `tools.dayzmake` unless that is set; the old key is not written back.
@@ -338,6 +421,7 @@ impl Preferences {
     pub fn save(&self, path: &Path) -> Result<(), PrefsError> {
         let mut clamped = self.clone();
         clamped.clamp();
+        clamped.map.brush.repair(&mut Vec::new());
         let text =
             toml::to_string_pretty(&clamped).map_err(|e| PrefsError::Write(e.to_string()))?;
         let io = |path: &Path| {

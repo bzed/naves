@@ -157,7 +157,7 @@ impl NavesApp {
             let (way, node) = match s.target {
                 Some(Target::Way(way)) => (Some(id(way)), None),
                 Some(Target::Node { node, way }) => (Some(id(way)), Some(id(node))),
-                None => (None, None),
+                Some(Target::Shape(_)) | None => (None, None),
             };
             ViewSelection {
                 level: s.level.id().to_string(),
@@ -281,6 +281,12 @@ impl NavesApp {
             match &self.roads {
                 RoadsState::Ready(generated) => Some(Arc::clone(generated)),
                 RoadsState::NoOsm => None,
+                RoadsState::NoDem => {
+                    return Ready::Failed(
+                        "The project has no elevation data yet: add DEM files to sources.dem"
+                            .to_string(),
+                    );
+                }
                 RoadsState::Generating => {
                     return Ready::NotYet("The roads are being generated".to_string());
                 }

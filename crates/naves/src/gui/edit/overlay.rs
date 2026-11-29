@@ -18,6 +18,19 @@ pub enum LineStyle {
     Selected,
     /// The line being drawn.
     Drawing,
+    /// The path a brush stroke has swept so far.
+    Swept,
+}
+
+/// How an outline is dashed. A cue that does not depend on colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dash {
+    /// An unbroken line.
+    Solid,
+    /// Long dashes.
+    Dashed,
+    /// Dots.
+    Dotted,
 }
 
 /// A shape of the overlay.
@@ -29,6 +42,35 @@ pub enum OverlayShape {
         points: Vec<WorldPoint>,
         /// How it looks.
         style: LineStyle,
+    },
+    /// A circle, as an outline.
+    Circle {
+        /// Its centre.
+        at: WorldPoint,
+        /// Its radius in map metres.
+        radius_m: f64,
+        /// How the outline is dashed.
+        dash: Dash,
+        /// Drawn in the quiet ink instead of the ink.
+        quiet: bool,
+    },
+    /// The outline of an earthwork shape: a ring, or one edge of a line shape.
+    Ring {
+        /// Its points; a closed ring does not repeat the first.
+        points: Vec<WorldPoint>,
+        /// Whether the last point joins the first.
+        closed: bool,
+        /// Dashed: the shape applies after the roads (a cue that does not depend on colour).
+        dashed: bool,
+        /// The selected shape, in the accent and heavier.
+        selected: bool,
+    },
+    /// The soft edge of an earthwork shape, dotted.
+    Band {
+        /// Its points.
+        points: Vec<WorldPoint>,
+        /// Whether the last point joins the first.
+        closed: bool,
     },
     /// A node handle.
     Handle(WorldPoint),
@@ -63,6 +105,7 @@ pub fn overlay(
 ) -> Vec<OverlayShape> {
     let selected = selection.map(|target| match *target {
         Target::Way(way) | Target::Node { way, .. } => way,
+        Target::Shape(_) => 0, // a shape is selected: no way is
     });
     let (mut source, mut edited, mut chosen) = (Vec::new(), Vec::new(), Vec::new());
     let (mut ticks, mut handles) = (Vec::new(), Vec::new());
@@ -111,7 +154,7 @@ pub fn overlay(
 }
 
 /// The ticks at both ends of a line, along the direction of the line there.
-fn end_ticks(points: &[WorldPoint]) -> Vec<OverlayShape> {
+pub(super) fn end_ticks(points: &[WorldPoint]) -> Vec<OverlayShape> {
     let heading = |a: WorldPoint, b: WorldPoint| (b.y - a.y).atan2(b.x - a.x);
     match (
         points.first(),
@@ -162,7 +205,7 @@ mod tests {
         ]);
         let dir = tempfile::tempdir().unwrap();
         let original = s.original(2).unwrap().clone();
-        s.apply(dir.path(), |edits, source| {
+        s.apply_ways(dir.path(), |edits, source| {
             let mut tags = original.tags.clone();
             tags.insert("surface".into(), "asphalt".into());
             let nodes = original

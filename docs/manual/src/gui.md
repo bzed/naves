@@ -161,8 +161,8 @@ list the built piece under the click below *Built here*. A click on nothing pick
 
 ## The item selector
 
-A level that can add things (houses, trees, road classes, bridges) shows one list of items in the left panel instead
-of its settings. Every level uses the same list:
+Every level shows one list of items in the left panel, with the level's own settings or numbers under it. Every
+level uses the same list:
 
 - **Search** (**Ctrl+F**) narrows the list by name or group, over the items of the chosen scope.
 - Under the search a two-part switch picks the **scope**: the name of the level (for example *Buildings*) shows the
@@ -194,6 +194,53 @@ roads (placing, missing tools, errors, the numbers of the last build) or, withou
 - Picking a model shows its card in the properties: name, size, the levels it fits, and *Placing models comes in a
   later version.* Models cannot be placed yet.
 
+## Earthwork
+
+Every level ends its list with the group *Earthwork*: shapes that change the ground, for fixing what the elevation
+data got wrong and for making room. Area shapes: *Pad* (levels the ground), *Cut to a height*, *Fill to a height*,
+*Mound*, *Pit*. Line shapes: *Ramp*, *Ditch*, *Embankment*, *Terrace step*. The size at the right edge is the width of
+a line shape or the side of the default footprint of an area shape.
+
+Picking a shape switches to **Area** (`V`) or **Line** (`C`); the status line says how to draw it, and the shape is
+drawn on the level you are working on (a *Ditch* on the Roads level is a ditch, not a road).
+
+- **Area:** click the corners and finish with **Space**, **Enter**, a right click or a double click (at least three
+  points; with fewer the status line says *Click at least three points.* and nothing is saved). Drag for a
+  rectangle; **Alt+drag** for a circle of 32 points around the point where you pressed.
+- **Line:** click the points and finish the same way (at least two points). **Ctrl+Z** or **Backspace** takes the last
+  point back, **Esc** drops the line.
+
+A new shape gets defaults: a pad, cut, fill or terrace step is levelled to the ground as the elevation data has it
+(offset 0 m); a ramp rises from 0 to 3 m and is 6 m wide; a mound or pit is 2 m high or deep; a ditch is 1 m deep and
+2 m wide; an embankment is 2 m high and 6 m wide; a terrace step is 8 m wide; the soft edge is 10 m. Heights and sizes
+are real metres. The shape is saved at once to `edits/terrain.toml` and is one undo step. **Shift+V** picks the last
+shape again (*No shape used yet.* when there is none), **Shift+R** on the Terrain level picks the ramp.
+
+## Shaping the terrain
+
+The Terrain level has four tools in the rail besides Select: **Brush** (`B`, raises; hold **Shift** as you press the
+mouse button to lower), **Smooth** (`R`), **Flatten** (`T`) and **Ramp** (`Shift+R`, the ramp shape of the
+[Earthwork](#earthwork) list). Over the map the brush is a ring at the pointer: the outer ring is the radius, the dotted
+ring inside it is the half of the radius where the brush works at full strength. While you lower, the outer ring is
+dashed and the status line says *Lower*.
+
+- **Brush:** drag over the ground to raise it by the strength in metres at the centre of the brush; with Shift held when
+  you press the button, to lower it. The strength falls off to nothing at the edge.
+- **Smooth:** drag to even out the ground; the strength is the share of the way to the average of the surroundings.
+- **Flatten:** drag to pull the ground toward the height it had where you started the drag; the strength is a share.
+
+One drag is one stroke and one undo step, and a click without a drag is a stroke of one point. A stroke is saved at once
+to `edits/terrain.toml` with a point about every quarter of the radius. Radius and strength are real metres. **`,`**
+and **`.`** make the brush smaller (×0.8) and larger (×1.25), from 0.5 to 500 m; **Ctrl+`,`** and **Ctrl+`.`** make it
+weaker and stronger (Raise and Lower 0.01 to 50 m, Smooth and Flatten 1 to 100 %). **Alt** with the wheel changes the
+radius, **Ctrl** with the wheel the strength. The keys work only while a brush is the tool; the values are kept in the
+[settings](settings.md#map), and the status line shows them, for example *Raise: drag to raise the ground, Shift
+lowers. Radius 20 m, 2.0 m (, . and Ctrl+, .)*.
+
+**Ground and Finish.** At the right end of the status line, while a brush or a shape tool is active, the switch **Ground | Finish**
+says when the next stroke or shape applies. *Ground* corrects the ground the roads are fitted on; the roads do not change
+it. *Finish* shapes the finished terrain after the roads. The switch is not saved: Náves starts on Ground.
+
 ## Editing road lines
 
 The Roads level has five tools in the rail, and **X** (or **Delete**) for the selection. Every gesture is one
@@ -221,6 +268,27 @@ shared node twice).
 The status line names the tool and the key it needs. When you picked a road class while another level is active, the
 Roads tools join the rail until **Esc**, and a line you draw shows on that level too.
 
+### Selecting and changing a shape
+
+Every shape is drawn on the map on every level, with no fill: an area as a thin ring, a line shape as its two edges,
+and the soft edge outside as a dotted line. A shape of the *Finish* stage has dashed outlines, so ground and finish can
+be told apart without colour. The selected shape has a heavier outline in the accent colour and a square handle at
+each point.
+
+- On the **Terrain** level a click inside an area, or on the width of a line shape, selects the shape before it reads
+  the ground there.
+- On the other levels a click selects a shape only within a few pixels of its outline, and only when the level has
+  nothing of its own there: on the Roads level a road you click wins over a shape that crosses it.
+- **X** or **Delete** deletes the selected shape (one undo step).
+- **G** (Move) with a shape selected: press on one of its points, drag and let go. The point moves; the rest stays.
+  It is one edit, and a press away from every point moves nothing.
+
+The properties on the right show what the shape serves (*Earthwork only*, or *Shapes the ground for way u3* for a shape
+that belongs to a road and goes with it), the heights, the width of a line shape, the soft edge and when it applies
+(*Ground* or *Finish*), and **Delete shape**. A height is a number in real metres and is measured *Height above the
+ground here* (relative to the elevation data) or *Height above sea level*. Every change is one edit, so one undo step;
+dragging a number is one edit, made when you let go.
+
 ## The properties of a road
 
 Select a road or one of its nodes and the properties on the right show the road and let you change it. Each change
@@ -234,6 +302,7 @@ is one saved edit, taken back with **Ctrl+Z**.
 | Layer | -5 to 5, the `layer` tag; 0 removes it. Dragging the value is one edit, made when you let go. |
 | Keep as drawn | `naves:keep`. Unticked, it is written as `naves:keep=no`. |
 | Let road planning route it | `naves:plan=yes`; unticked, the tag is removed. |
+| Shape the ground to fit | Ticked by default. Unticked, the tag `naves:earthwork=no` is written and no cut, embankment or other earthwork is made for this road; ticking it removes the tag. |
 
 The second line, under the title, says where the road comes from: *OSM way 8421, unchanged*, *OSM way 8421, edited by you* or *Drawn by
 you*. For an edited OpenStreetMap road, **Reset to OSM** removes the edit and puts the nodes of the road you moved back, so the road is as OpenStreetMap has it (a node that another road you edited lists stays where it is);
@@ -247,6 +316,13 @@ again; the last 100 edits can be undone while the project is open and its map da
 elevation or OpenStreetMap files in the project starts the history anew). After an edit the status line adds, after the name of the tool, *● Edited: press
 Ctrl+R to rebuild.* **Ctrl+R** (or **F5**) builds the roads again from the saved edits. A project without
 OpenStreetMap files shows the roads of its edits.
+
+The road edits and the terrain edits (`edits/terrain.toml`) are one history: an edit that changes both (deleting a
+road also deletes the earthwork shapes attached to it) is one step, and **Ctrl+Z** brings both back. If you change
+`edits/ways.toml` or `edits/terrain.toml` with another program while the project is open, the next edit that would
+write that file is refused (the problems list names the file) and Náves reads the files again; nothing you did
+outside is overwritten. A terrain edit shows on the map as soon as the heights are recomputed; the roads layer keeps
+the last build until **Ctrl+R**.
 
 ## Settings
 

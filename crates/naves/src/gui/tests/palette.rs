@@ -197,3 +197,61 @@ fn thumbnails_share_one_scale() {
     };
     assert!((thumbnail_size(&short).x - 24.0).abs() < 1e-4);
 }
+
+/// The app on the Roads level with the items list shown.
+fn on_roads(root: &Path) -> Harness<'static, NavesApp> {
+    let dir = project(root);
+    let mut h = state_harness(app(root, &dir));
+    h.run_steps(3);
+    h.key_press(Key::Num4);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn the_items_are_built_once_per_frame() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = on_roads(root.path());
+    let before = h.state().items_built;
+    h.step();
+    assert_eq!(h.state().items_built - before, 1);
+}
+
+#[test]
+fn everything_keeps_the_road_classes_widest_first() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = on_roads(root.path());
+    everything(&mut h);
+    let items = h.state_mut().items();
+    let listed = in_scope(&items, Level::Roads, Scope::Everything);
+    let classes: Vec<&str> = listed
+        .iter()
+        .filter(|i| i.kind == crate::gui::palette::ItemKind::LineClass)
+        .map(|i| i.id.as_str())
+        .collect();
+    let expected: Vec<String> = crate::gui::levels::roads::ROAD_CLASSES
+        .iter()
+        .map(|c| format!("roads.class.{}", c.id))
+        .collect();
+    assert_eq!(classes, expected);
+}
+
+#[test]
+fn the_size_column_clears_the_scroll_bar() {
+    let root = tempfile::tempdir().unwrap();
+    let h = on_roads(root.path());
+    let size = h.get_all_by_label("12 m").next().expect("a 12 m item");
+    let right = size.rect().right();
+    // the search field spans the scroll area, so its right edge is where the scroll bar ends
+    let area_right = h
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .rect()
+        .right();
+    let spacing = &h.ctx.global_style().spacing.scroll;
+    let bar = spacing.bar_width + spacing.bar_outer_margin;
+    assert!(
+        right <= area_right - bar + 0.5,
+        "size ends at {right}, scroll bar starts at {}",
+        area_right - bar
+    );
+}

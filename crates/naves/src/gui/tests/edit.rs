@@ -25,7 +25,7 @@ fn first_way(session: &EditSession) -> OsmWay {
 
 fn delete(session: &mut EditSession, dir: &Path, way: &OsmWay) {
     session
-        .apply(dir, |edits, _| edits.delete_way(way, By::User))
+        .apply_ways(dir, |edits, _| edits.delete_way(way, By::User))
         .unwrap();
 }
 
@@ -83,7 +83,7 @@ fn a_moved_node_marks_its_way_as_changed() {
     assert_eq!(s.origin(7), Origin::Osm);
     let before = s.source.extract.ways[0].points[1];
     let (lat, lon) = s.source.frame.to_geo(550.0, 520.0).unwrap();
-    s.apply(dir.path(), |edits, _| {
+    s.apply_ways(dir.path(), |edits, _| {
         edits.move_node(ElementId::Osm(701), lat, lon, Some(before), By::User)
     })
     .unwrap();
@@ -120,7 +120,7 @@ fn the_undo_stack_holds_one_hundred() {
     for i in 0..=EditSession::UNDO_DEPTH {
         let lat = 47.5 + f64::from(u32::try_from(i).unwrap()) * 1e-5;
         session
-            .apply(&dir, |edits, _| {
+            .apply_ways(&dir, |edits, _| {
                 edits.new_node(lat, 12.9, By::User).map(|_| ())
             })
             .unwrap();
@@ -140,7 +140,7 @@ fn a_new_edit_clears_redo() {
     session.undo(&dir).unwrap();
     assert!(session.can_redo());
     session
-        .apply(&dir, |edits, _| {
+        .apply_ways(&dir, |edits, _| {
             edits.new_node(47.5, 12.9, By::User).map(|_| ())
         })
         .unwrap();
@@ -154,7 +154,7 @@ fn a_drawn_way_is_drawn() {
     let (mut session, dir) = session(root.path());
     let mut added = None;
     session
-        .apply(&dir, |edits, _| {
+        .apply_ways(&dir, |edits, _| {
             let a = edits.new_node(47.55, 12.97, By::User)?;
             let b = edits.new_node(47.551, 12.97, By::User)?;
             let tags = [("highway".to_string(), "track".to_string())].into();
@@ -173,7 +173,7 @@ fn an_edit_that_cannot_be_made_changes_nothing() {
     let root = tempfile::tempdir().unwrap();
     let (mut session, dir) = session(root.path());
     let error = session
-        .apply(&dir, |edits, _| {
+        .apply_ways(&dir, |edits, _| {
             edits.new_node(95.0, 12.9, By::User).map(|_| ())
         })
         .unwrap_err();
@@ -235,7 +235,7 @@ fn a_failed_save_undoes_the_edit() {
     std::fs::set_permissions(dir.join("edits"), std::fs::Permissions::from_mode(0o555)).unwrap();
     let before = session.source.edits.clone();
     let way = first_way(&session);
-    let result = session.apply(&dir, |edits, _| edits.delete_way(&way, By::User));
+    let result = session.apply_ways(&dir, |edits, _| edits.delete_way(&way, By::User));
     std::fs::set_permissions(dir.join("edits"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let error = result.unwrap_err();
     assert!(error.starts_with("Could not save the edit: "), "{error}");
@@ -244,7 +244,7 @@ fn a_failed_save_undoes_the_edit() {
     assert!(session.way(way.id).is_some());
 }
 
-fn wait_for_the_session(app: &mut NavesApp) {
+pub(super) fn wait_for_the_session(app: &mut NavesApp) {
     let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
     while !matches!(app.edit, EditState::Ready(_)) {
         assert!(
@@ -848,6 +848,70 @@ mod tools {
         assert_eq!(s.session().source.ways.ways.len(), 3);
     }
 
+    /// A drawn way of four nodes, clear of the fixture ways.
+    fn draw_four(s: &mut Setup) {
+        s.pick_class("Secondary");
+        s.clicks(&[
+            (520.0, 540.0),
+            (540.0, 560.0),
+            (560.0, 540.0),
+            (580.0, 560.0),
+        ]);
+        s.key(Key::Space);
+        assert_eq!(s.saved().nodes.len(), 4);
+    }
+
+    fn every_node_has_an_edit(saved: &WayEdits) {
+        for way in &saved.ways {
+            for node in way.nodes.iter().filter(|n| n.is_user()) {
+                assert!(saved.nodes.iter().any(|n| n.id == *node), "{node:?}");
+            }
+        }
+        for node in &saved.nodes {
+            assert!(saved.ways.iter().any(|w| w.nodes.contains(&node.id)));
+        }
+    }
+
+    #[test]
+    fn cutting_a_drawn_way_keeps_the_nodes_of_both_parts() {
+        let mut s = setup(false);
+        s.roads();
+        draw_four(&mut s);
+        s.key(Key::R);
+        s.click(540.0, 560.0);
+        let saved = s.saved();
+        assert_eq!(saved.ways.len(), 2);
+        assert_eq!(saved.nodes.len(), 4);
+        every_node_has_an_edit(&saved);
+    }
+
+    #[test]
+    fn a_bridge_on_a_drawn_way_keeps_all_nodes() {
+        let mut s = setup(false);
+        s.roads();
+        draw_four(&mut s);
+        s.key_with(Modifiers::SHIFT, Key::T);
+        s.clicks(&[(540.0, 560.0), (560.0, 540.0)]);
+        let saved = s.saved();
+        assert_eq!(saved.ways.len(), 3);
+        assert_eq!(saved.nodes.len(), 4);
+        every_node_has_an_edit(&saved);
+    }
+
+    #[test]
+    fn an_edit_that_drops_a_node_from_a_drawn_way_prunes_it() {
+        let mut s = setup(false);
+        s.roads();
+        draw_four(&mut s);
+        let way = s.saved().ways[0].clone();
+        let original = s.session().original(way.id.raw().unwrap()).unwrap().clone();
+        let kept = vec![way.nodes[0], way.nodes[1], way.nodes[3]];
+        s.h.state_mut()
+            .edit_way(|edits, _| edits.modify_way(&original, way.tags.clone(), kept, By::User))
+            .unwrap();
+        assert_eq!(s.saved().nodes.len(), 3);
+    }
+
     #[test]
     fn cut_at_an_end_node_does_nothing() {
         let mut s = setup(false);
@@ -871,7 +935,7 @@ mod tools {
             .find(|w| w.id == ElementId::Osm(7))
             .unwrap();
         assert_eq!(joined.action, WayAction::Modify);
-        assert_eq!(joined.nodes, osm(&[700, 701, 702, 703, 704, 801, 802]));
+        assert_eq!(joined.nodes, osm(&[700, 701, 702, 703, 704, 800, 801, 802]));
         let gone = saved
             .ways
             .iter()
@@ -974,6 +1038,30 @@ mod tools {
             .find(|w| tag(w, "bridge") == Some("yes"))
             .expect("the bridge was made on way 7");
         assert_eq!(bridge.nodes, osm(&[700, 701, 702, 703, 704]));
+    }
+
+    #[test]
+    fn bridge_at_a_junction_takes_the_road_under_the_pointer() {
+        let mut s = setup(false);
+        // way 8 starts at the end node 704 of way 7
+        reroute_eight(&mut s, &[704, 801, 802]);
+        s.roads();
+        s.key_with(Modifiers::SHIFT, Key::T);
+        hover(&mut s, 730.0, 500.0); // on way 8, off the node
+        s.click(700.0, 500.0);
+        assert_eq!(s.h.state().pending.first_click(), Some((704, 8)));
+    }
+
+    #[test]
+    fn join_at_a_junction_starts_on_the_road_under_the_pointer() {
+        let mut s = setup(false);
+        // way 8 starts at the end node 704 of way 7
+        reroute_eight(&mut s, &[704, 801, 802]);
+        s.roads();
+        s.key(Key::T);
+        hover(&mut s, 730.0, 500.0);
+        s.click(700.0, 500.0);
+        assert_eq!(s.h.state().pending.first_click(), Some((704, 8)));
     }
 
     fn handles(s: &Setup) -> usize {
@@ -1449,6 +1537,36 @@ fn one_drag_of_the_layer_is_one_change() {
 }
 
 #[test]
+fn the_way_properties_have_names() {
+    use crate::gui::edit::fixture::session as fixture_session;
+    use crate::gui::edit::properties::way_properties;
+
+    let way: &[(f64, f64)] = &[(500.0, 500.0), (600.0, 500.0)];
+    let mut h = Harness::builder().with_size((300.0, 400.0)).build_ui_state(
+        |ui, session: &mut EditSession| {
+            way_properties(ui, session, 7, None);
+        },
+        fixture_session(&[(7, way)]),
+    );
+    h.run_steps(3);
+    for name in [
+        "Class",
+        "Surface",
+        "Layer",
+        "Bridge",
+        "Keep as drawn",
+        "Let road planning route it",
+        "Shape the ground to fit",
+    ] {
+        assert_eq!(
+            h.query_all_by_label(name).count(),
+            1,
+            "{name} names exactly one widget"
+        );
+    }
+}
+
+#[test]
 fn the_source_is_shared_and_an_edit_leaves_a_handed_out_copy_alone() {
     let root = tempfile::tempdir().unwrap();
     let (mut session, dir) = session(root.path());
@@ -1457,7 +1575,7 @@ fn the_source_is_shared_and_an_edit_leaves_a_handed_out_copy_alone() {
     let way = first_way(&session);
     let value = session
         .apply(&dir, |edits, _| {
-            edits.delete_way(&way, By::User).map(|()| 7)
+            edits.ways.delete_way(&way, By::User).map(|()| 7)
         })
         .unwrap();
     assert_eq!(value, 7, "apply returns the op value");

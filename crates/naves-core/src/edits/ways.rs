@@ -335,20 +335,27 @@ pub const FINGERPRINT_KEYS: [&str; 14] = crate::osm::WAY_TAGS;
 /// OSM original of an edited way has changed since the edit was made.
 #[must_use]
 pub fn fingerprint(tags: &BTreeMap<String, String>, nodes: &[i64]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for (key, value) in tags {
+        writeln!(text, "{key}={value}").ok(); // writing to a String cannot fail
+    }
+    for node in nodes {
+        writeln!(text, "{node}").ok(); // writing to a String cannot fail
+    }
+    fingerprint_text(text.as_bytes())
+}
+
+/// The same 64-bit FNV-1a fingerprint, as 16 hex digits, of `bytes` (the text of a file, to tell whether it
+/// changed).
+#[must_use]
+pub fn fingerprint_text(bytes: &[u8]) -> String {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0100_0000_01b3;
     let mut hash = OFFSET;
-    let mut feed = |bytes: &[u8]| {
-        for &byte in bytes {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(PRIME);
-        }
-    };
-    for (key, value) in tags {
-        feed(format!("{key}={value}\n").as_bytes());
-    }
-    for node in nodes {
-        feed(format!("{node}\n").as_bytes());
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(PRIME);
     }
     format!("{hash:016x}")
 }

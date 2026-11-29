@@ -9,13 +9,14 @@ use std::thread::JoinHandle;
 
 use naves_core::catalog::PieceCatalog;
 use naves_core::dem::Dem;
-use naves_core::heightmap::{Heightmap, build_heightmap};
+use naves_core::edits::{ElementId, Stage, TerrainEdits, apply_terrain_edits};
+use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::imagery::{LoadedImagery, load_imagery};
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, project_surfaces_or_without_osm};
 use naves_export::build::BuildOutput;
 use naves_export::catalog_read::road_catalog;
-use naves_export::generate::{Generated, Source, generate, read_source};
+use naves_export::generate::{Generated, Source, Stages, generate_from, read_source};
 use naves_export::tools::Tools;
 
 /// What a build reports back.
@@ -132,7 +133,9 @@ impl BuildWorker {
 
 /// What the map view draws: the heightmap and the ground surfaces decided from it and the sources.
 pub struct MapData {
-    /// The heights.
+    /// The elevation data as sampled, before any edit.
+    pub dem: std::sync::Arc<Heightmap>,
+    /// The DEM with both stages of the terrain edits applied; no roads.
     pub heightmap: std::sync::Arc<Heightmap>,
     /// The ground class of every map cell.
     pub surfaces: std::sync::Arc<SurfaceGrid>,
@@ -170,12 +173,24 @@ impl HeightmapJob {
                 let project = Project::load(&dir).map_err(|e| e.to_string())?;
                 let files: Vec<PathBuf> = project.sources.dem.iter().map(|p| dir.join(p)).collect();
                 let dem = Dem::open(&files).map_err(|e| e.to_string())?;
-                let heightmap = build_heightmap(&project, &dem).map_err(|e| e.to_string())?;
+                let dem = build_heightmap(&project, &dem).map_err(|e| e.to_string())?;
+                // A terrain file that cannot be read leaves the map on the DEM: the map must not depend on an edit
+                // file. The reason reaches the user through the source layer, which reads the same file
+                // (`SourceJob`, "The map data for editing could not be read: ...").
+                let heightmap = match TerrainEdits::load(&dir) {
+                    Ok(terrain) => {
+                        // the saved edits only: a shape of a way that is gone is not told apart here (the
+                        // session's preview does)
+                        edited_heightmap(&project, &dem, &terrain, &|_| true)?
+                    }
+                    Err(_) => dem.clone(),
+                };
                 let (surfaces, copy_error) =
                     project_surfaces_or_without_osm(&project, &dir, &heightmap)
                         .map_err(|e| e.to_string())?;
                 let imagery = load_imagery(&project, &dir, &|_| {}).map_err(|e| e.to_string())?;
                 Ok(MapData {
+                    dem: std::sync::Arc::new(dem),
                     heightmap: std::sync::Arc::new(heightmap),
                     surfaces: std::sync::Arc::new(surfaces),
                     imagery: imagery.map(std::sync::Arc::new),
@@ -199,6 +214,7 @@ impl HeightmapJob {
                     project_surfaces_or_without_osm(&project, &dir, &old.heightmap)
                         .map_err(|e| e.to_string())?;
                 Ok(MapData {
+                    dem: std::sync::Arc::clone(&old.dem),
                     heightmap: std::sync::Arc::clone(&old.heightmap),
                     surfaces: std::sync::Arc::new(surfaces),
                     imagery: old.imagery.clone(),
@@ -216,8 +232,63 @@ impl HeightmapJob {
     }
 }
 
+/// The DEM with the ground and the finish edits of `terrain` applied, in this order, and no roads.
+fn edited_heightmap(
+    project: &Project,
+    dem: &Heightmap,
+    terrain: &TerrainEdits,
+    way_exists: &dyn Fn(ElementId) -> bool,
+) -> Result<Heightmap, String> {
+    let frame = MapGeo::new(project).map_err(|e| e.to_string())?;
+    let mut heightmap = dem.clone();
+    for stage in [Stage::Ground, Stage::Finish] {
+        // what the edits report is the build's business; the preview only shows the ground
+        apply_terrain_edits(
+            &mut heightmap,
+            dem,
+            terrain,
+            stage,
+            &frame,
+            &project.scale,
+            way_exists,
+        );
+    }
+    Ok(heightmap)
+}
+
+/// The recomputing of the edited heightmap after a terrain edit, on its own thread.
+pub struct TerrainPreviewJob {
+    rx: Receiver<Result<Heightmap, String>>,
+}
+
+impl TerrainPreviewJob {
+    /// Applies `edits` to the DEM of `data`. `way_ids` are the raw ids of the ways that exist (a shape of another
+    /// way is not applied, as in the build).
+    pub fn start(
+        data: std::sync::Arc<MapData>,
+        edits: TerrainEdits,
+        project: Project,
+        way_ids: std::collections::BTreeSet<i64>,
+    ) -> Self {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let way_exists = |id: ElementId| id.raw().is_some_and(|raw| way_ids.contains(&raw));
+            let result = edited_heightmap(&project, &data.dem, &edits, &way_exists);
+            tx.send(result).ok(); // the window may be gone already
+        });
+        Self { rx }
+    }
+
+    /// The result, once it is there.
+    pub fn poll(&self) -> Option<Result<Heightmap, String>> {
+        poll_result(&self.rx)
+    }
+}
+
 /// The state of the roads behind the road layers.
 pub enum RoadsState {
+    /// The project lists no elevation file: the roads are placed on it.
+    NoDem,
     /// The project lists no OpenStreetMap file.
     NoOsm,
     /// Waiting for the map, or being generated.
@@ -246,8 +317,9 @@ pub struct RoadJob {
 }
 
 impl RoadJob {
-    /// Generates the roads of the project in `dir` as saved on disk. `tools` is the result of locating them.
-    pub fn start(dir: &Path, tools: Result<Tools, String>) -> Self {
+    /// Generates the roads of the project in `dir` as saved on disk. `tools` is the result of locating them. With a
+    /// `source` (the editor's) the extract and the edits are not read again.
+    pub fn start(dir: &Path, tools: Result<Tools, String>, source: Option<Source>) -> Self {
         let (tx, rx) = channel();
         let dir = dir.to_path_buf();
         std::thread::spawn(move || {
@@ -255,7 +327,14 @@ impl RoadJob {
                 Err(error) => RoadsMsg::ToolsMissing(error),
                 Ok(tools) => match Project::load(&dir) {
                     Err(error) => RoadsMsg::Failed(error.to_string()),
-                    Ok(project) => match generate(&dir, &project, &tools, &|_| {}) {
+                    Ok(project) => match generate_from(
+                        &dir,
+                        &project,
+                        &tools,
+                        Stages::DEFAULT,
+                        source,
+                        &|_| {},
+                    ) {
                         Ok(generated) => RoadsMsg::Ready(Box::new(generated)),
                         Err(error) => RoadsMsg::Failed(error.to_string()),
                     },

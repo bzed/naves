@@ -402,7 +402,9 @@ The Sakhal archive (`sakhal/addons/structures_sakhal.pbo`) or the industrial arc
 **`edit_broken` (warning)**
 A way in `edits/ways.toml` uses a node that has no position: no node edit in the file and no way of the OpenStreetMap
 files has it, for example because the extract was replaced by a smaller one. The message names the way and the node.
-The way is left out of the build; the rest builds. Draw the way again, or remove it from the file.
+The way is left out of the build; the rest builds. Draw the way again, or remove it from the file. The same finding
+reports a shape of `edits/terrain.toml` that belongs to a way that is gone (`Terrain edit 3 belongs to way u3, which
+is gone`); the shape changes nothing until you remove it or draw the way again.
 
 **`edit_original_changed` (information)**
 The OpenStreetMap original of a `modify` or `delete` in `edits/ways.toml` is not what it was when you made the edit, or
@@ -412,7 +414,8 @@ and the position. Look at the place: if the change in OpenStreetMap is what you 
 **`edit_outside_map` (information)**
 A way you drew or changed has none of its nodes on the map, for example after you moved the centre or made the map
 smaller. It is kept in `edits/ways.toml` and not built; the message names the way. Move the map back or remove the
-edit.
+edit. A stroke or shape of `edits/terrain.toml` with nothing on the map is reported the same way (`Terrain edit 2 lies
+outside the map`) and kept in the file.
 
 ## Server mission
 
