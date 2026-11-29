@@ -155,8 +155,8 @@ imported (its `sha256` differs), extending stops and asks you to restore the old
 the whole area again and replaces the copy. Both files are written together; a copy with only one of them is
 reported as damaged; `--refresh` repairs it. An extract that has no data in the import window is an error that
 names the file. Keep both files in version control or back them up with the project. While an import runs, the file `osm/.import.lock`
-exists (leave it out of version control); a second import stops with a message naming it, and one older than an hour
-is taken to be left by an import that died. A manifest with more than 256 `[[import]]` entries is reported as damaged.
+exists (leave it out of version control); a second import stops with a message naming it, and one whose import is not running any more
+(on Linux at once, elsewhere after an hour) is taken over. A manifest with more than 256 `[[import]]` entries is reported as damaged.
 
 ### `[[sources.imagery]]`
 

@@ -132,7 +132,7 @@ its peak for the example (Oberbayern and Austria, 1.07 GB of extracts), growing 
 warns, and goes on, when the headers of the extracts together do not contain the whole area (there is no data in the
 copy where no extract reaches), and when the area is covered but `sources.osm` lists other extracts than the copy was
 made from (`--refresh` reads them). Only one import of a project runs at a time (the file `osm/.import.lock`); a lock
-left behind by an import that died is taken over after an hour. A build, the GUI or an MCP tool that meets a copy that
+left behind by an import that was stopped (Ctrl-C) is taken over at once on Linux, elsewhere after an hour. A build, the GUI or an MCP tool that meets a copy that
 is just being replaced waits a moment and looks again before it calls the copy damaged.
 
 `build/report.json` has an `osm` key: `kinds` (for every kind of feature on the map its `count`, and `length_km` for

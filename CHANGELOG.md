@@ -163,6 +163,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An `osm/.import.lock` left by an import that was stopped (Ctrl-C) is taken over at once on Linux (its process is
+  gone), not only after an hour; a project without OSM extracts no longer gets an empty `osm/` folder from an import.
 - The editor no longer overwrites changes made to the edit files outside Náves; it reads them again.
 - An edit of the roads and the terrain together (deleting a road and the shapes attached to it) is one undo step; if the second file cannot be saved the first is put back.
 - Enter in a text field no longer finishes a line. Without elevation files the Roads level says so. The road

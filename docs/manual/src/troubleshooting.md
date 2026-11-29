@@ -107,7 +107,8 @@ not cover the new area, add one that does to `sources.osm` and run `naves osm im
 
 **``another import of this project is running (osm/.import.lock) ...``**
 An import (from the command line, the editor or an agent) is running, or one died and left its lock file. Wait for
-the running one to end. If none runs, delete `osm/.import.lock`; an import also takes over a lock older than an hour.
+the running one to end. If none runs, delete `osm/.import.lock`; an import also takes over a lock
+whose import is not running any more (on Linux at once, elsewhere once the lock is older than an hour).
 
 **``the extracts do not cover the whole map area ...``** (a warning of the import)
 The headers of the extracts in `sources.osm` together do not contain the area the import reads, so the copy has no

@@ -126,8 +126,61 @@ struct ImportLock {
     path: PathBuf,
 }
 
+/// What a lock file held when it was judged stale: its content and its time, to tell it from a lock made after.
+#[derive(Debug, PartialEq, Eq)]
+struct SeenLock {
+    content: String,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl SeenLock {
+    /// The lock file at `path` as it is now; `None` when it cannot be read (it is gone).
+    fn read(path: &Path) -> Option<Self> {
+        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let content = std::fs::read_to_string(path).ok()?;
+        Some(Self { content, modified })
+    }
+
+    /// The process that wrote the lock, from its `pid <n>` line.
+    fn pid(&self) -> Option<u32> {
+        self.content
+            .trim()
+            .strip_prefix("pid ")?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    /// Why the lock is left over by an import that is not running any more, or `None` while it may be running: the
+    /// process that wrote it is gone (only where that can be told, see [`process_gone`]), or it is older than an
+    /// hour.
+    fn stale_because(&self) -> Option<&'static str> {
+        if self.pid().is_some_and(process_gone) {
+            return Some("the import that made it is not running any more");
+        }
+        self.modified
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > STALE_LOCK)
+            .then_some("it was older than an hour")
+    }
+}
+
+/// Whether the process `pid` is known to be gone: on Linux, `/proc/<pid>` is missing (while `/proc` is mounted).
+#[cfg(target_os = "linux")]
+fn process_gone(pid: u32) -> bool {
+    let proc = Path::new("/proc");
+    proc.join("self").exists() && !proc.join(pid.to_string()).exists()
+}
+
+/// Whether the process `pid` is known to be gone: never told here, the age of the lock decides.
+#[cfg(not(target_os = "linux"))]
+fn process_gone(_pid: u32) -> bool {
+    false
+}
+
 impl ImportLock {
-    /// Takes the lock. A lock older than an hour is taken over; `warnings` then says so.
+    /// Takes the lock. A lock left over by an import that is not running any more (its process is gone, or the
+    /// lock is older than an hour) is taken over; `warnings` then says so.
     fn take(project_dir: &Path, warnings: &mut Vec<String>) -> Result<Self, OsmImportError> {
         use std::io::Write as _;
         let path = project_dir.join(IMPORT_LOCK);
@@ -139,24 +192,7 @@ impl ImportLock {
                 .write(true)
                 .create_new(true)
                 .open(&path)
-        };
-        let mut file = match create() {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = std::fs::metadata(&path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|age| age > STALE_LOCK);
-                if !stale {
-                    return Err(OsmImportError::Locked { path });
-                }
-                warnings.push(format!(
-                    "{} was older than an hour and was taken over; an import that died left it behind",
-                    path.display()
-                ));
-                std::fs::remove_file(&path).map_err(io_error(&path))?;
-                create().map_err(|e| {
+                .map_err(|e| {
                     if e.kind() == std::io::ErrorKind::AlreadyExists {
                         OsmImportError::Locked { path: path.clone() }
                     } else {
@@ -165,13 +201,72 @@ impl ImportLock {
                             source: e,
                         }
                     }
-                })?
-            }
-            Err(source) => return Err(OsmImportError::Io { path, source }),
+                })
         };
-        // the content is for a person who looks at a stale lock; the lock is the file's existence
+        let mut file = match create() {
+            Err(OsmImportError::Locked { .. }) => match SeenLock::read(&path) {
+                // the lock went away between the two looks: try once more, `create_new` decides
+                None => create()?,
+                Some(seen) => {
+                    let Some(why) = seen.stale_because() else {
+                        return Err(OsmImportError::Locked { path });
+                    };
+                    take_over(&path, &seen)?;
+                    let file = create()?;
+                    warnings.push(format!(
+                        "{} was taken over ({why}); an import that was stopped left it behind",
+                        path.display()
+                    ));
+                    file
+                }
+            },
+            other => other?,
+        };
+        // the content is for a person who looks at a stale lock, and for the next import's liveness check
         writeln!(file, "pid {}", std::process::id()).ok();
         Ok(Self { path })
+    }
+}
+
+/// Moves the stale lock `seen` at `path` out of the way, so that `create_new` can make a new one.
+///
+/// The lock is first renamed to a name of this process alone: of two imports that take over the same lock, only one
+/// rename succeeds, and the other finds the file gone (`Ok`: the following `create_new` decides between the two). A
+/// lock that turns out to differ from `seen` was made after the look by an import that runs: it is put back and the
+/// answer is [`OsmImportError::Locked`].
+fn take_over(path: &Path, seen: &SeenLock) -> Result<(), OsmImportError> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let aside = path.with_extension(format!("lock.stale-{}-{nanos}", std::process::id()));
+    match std::fs::rename(path, &aside) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(OsmImportError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    }
+    if SeenLock::read(&aside).as_ref() == Some(seen) {
+        std::fs::remove_file(&aside).map_err(io_error(&aside))?;
+        return Ok(());
+    }
+    // a live lock: back to its place (a hard link does not replace a lock made meanwhile), then the moved name goes
+    let back = std::fs::hard_link(&aside, path);
+    std::fs::remove_file(&aside).ok(); // a left-over name is harmless; the lock is the file at `path`
+    match back {
+        Ok(()) => Err(OsmImportError::Locked {
+            path: path.to_path_buf(),
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(OsmImportError::Locked {
+            path: path.to_path_buf(),
+        }),
+        Err(source) => Err(OsmImportError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
     }
 }
 
@@ -489,6 +584,10 @@ pub fn import_with(
     refresh: bool,
     progress: &dyn Fn(&str),
 ) -> Result<ImportReport, OsmImportError> {
+    // before the lock, which makes `osm/`: a project without extracts is left as it is
+    if project.sources.osm.is_empty() {
+        return Err(OsmImportError::NoSources);
+    }
     let mut warnings = Vec::new();
     let _lock = ImportLock::take(project_dir, &mut warnings)?;
     let outcome = import_locked(project_dir, project, refresh, progress, &mut warnings)?;
@@ -580,7 +679,50 @@ fn import_locked(
 
 #[cfg(test)]
 mod tests {
-    use super::rfc3339;
+    use super::{OsmImportError, SeenLock, rfc3339, take_over};
+
+    fn lock_in(dir: &tempfile::TempDir, content: &str) -> std::path::PathBuf {
+        let path = dir.path().join(".import.lock");
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_taker_that_finds_the_stale_lock_gone_leaves_the_choice_to_create_new() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = lock_in(&dir, "pid 1\n");
+        let seen = SeenLock::read(&path).unwrap();
+        // the other taker renamed it first
+        std::fs::remove_file(&path).unwrap();
+        take_over(&path, &seen).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_lock_made_after_the_look_is_put_back_and_stays_locked() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = lock_in(&dir, "pid 1\n");
+        let seen = SeenLock::read(&path).unwrap();
+        // the other taker won and made its own lock before this rename
+        std::fs::write(&path, "pid 2\n").unwrap();
+        let err = take_over(&path, &seen).unwrap_err();
+        assert!(matches!(err, OsmImportError::Locked { .. }), "{err:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "pid 2\n");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "no name left aside"
+        );
+    }
+
+    #[test]
+    fn the_stale_lock_seen_is_removed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = lock_in(&dir, "pid 1\n");
+        let seen = SeenLock::read(&path).unwrap();
+        take_over(&path, &seen).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn rfc3339_known_dates() {

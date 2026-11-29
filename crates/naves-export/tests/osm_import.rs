@@ -634,7 +634,8 @@ fn only_one_import_runs_at_a_time() {
     let (dir, p) = setup();
     let lock = dir.path().join(IMPORT_LOCK);
     std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
-    std::fs::write(&lock, "pid 1\n").unwrap();
+    // a running process: this one
+    std::fs::write(&lock, format!("pid {}\n", std::process::id())).unwrap();
     let err = import(dir.path(), &p, false).unwrap_err();
     assert!(
         matches!(&err, OsmImportError::Locked { path } if path == &lock),
@@ -666,6 +667,44 @@ fn a_lock_older_than_an_hour_is_taken_over_with_a_warning() {
         report.warnings
     );
     assert!(!lock.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lock_of_a_stopped_import_is_taken_over_at_once() {
+    let (dir, p) = setup();
+    let lock = dir.path().join(IMPORT_LOCK);
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    // a fresh lock whose process does not exist (above the kernel's largest pid, 2^22)
+    std::fs::write(&lock, "pid 999999999\n").unwrap();
+    let report = import_with(dir.path(), &p, false, &|_| {}).unwrap();
+    assert!(matches!(report.outcome, ImportOutcome::Created(_)));
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("taken over") && w.contains("not running")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(!lock.exists());
+    let left: Vec<_> = std::fs::read_dir(lock.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n.to_string_lossy().contains("lock"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_project_without_extracts_gets_no_osm_folder() {
+    let dir = TempDir::new().unwrap();
+    let p = project_at(dir.path(), 47.0, &[]);
+    assert!(matches!(
+        import(dir.path(), &p, false),
+        Err(OsmImportError::NoSources)
+    ));
+    assert!(!dir.path().join("osm").exists());
 }
 
 #[test]
