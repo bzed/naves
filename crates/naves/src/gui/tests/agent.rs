@@ -1075,3 +1075,24 @@ fn undo_never_hands_out_a_terrain_id_again() {
         .unwrap();
     assert!(second > first, "{second} was handed out before ({first})");
 }
+
+#[test]
+fn an_agent_asking_for_the_surfaces_without_the_copy_is_refused() {
+    let mut a = agent(true);
+    // the copy goes; the editor reads its map again and draws it without the OpenStreetMap ground
+    std::fs::remove_file(a.dir.join("osm/copy.toml")).unwrap();
+    a.app_mut().reload_heightmap();
+    step_until(
+        &mut a.h,
+        |h| matches!(&h.state().heightmap, HeightmapState::Ready(d) if d.copy_problem.is_some()),
+    );
+    let args = json!({"x0": 0, "y0": 0, "x1": 750, "y1": 750, "px": 100, "overlay": "surface"});
+    let refused = a.call("render_topdown", &args);
+    assert_eq!(refused.is_error, Some(true));
+    let why = text(&refused);
+    assert!(why.contains("OpenStreetMap copy"), "{why}");
+    assert!(why.contains("osm_import tool"), "{why}");
+    // the heights do not need the copy
+    let args = json!({"x0": 0, "y0": 0, "x1": 750, "y1": 750, "px": 100, "overlay": "hillshade"});
+    assert_eq!(image_width(&a.call("render_topdown", &args)), 100);
+}
