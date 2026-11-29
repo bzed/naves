@@ -22,7 +22,8 @@ use naves_core::features::FeatureKind;
 use naves_core::features::road_features;
 use naves_core::features::water_lines;
 use naves_core::heightmap::{MapGeo, build_heightmap};
-use naves_core::osm::read_ways;
+use naves_core::osm::ways_from;
+use naves_core::osmcopy::project_data;
 use naves_core::project::Project;
 use naves_core::surface::LoadedSources;
 use naves_export::catalog_read::road_catalog;
@@ -74,11 +75,14 @@ fn main() -> Result<()> {
     let base = build_heightmap(&project, &dem)?;
     let frame = MapGeo::new(&project)?;
     let window = frame.window(100.0)?;
-    let files: Vec<_> = project.sources.osm.iter().map(|p| dir.join(p)).collect();
-    let ways = read_ways(&files, window)?;
+    let data = project_data(dir, &project)?;
+    let ways = data
+        .as_deref()
+        .map(|d| ways_from(d, window))
+        .unwrap_or_default();
     let features = road_features(&ways, &frame, project.map_size_m());
     let catalog = road_catalog(&tools, &tools.cache_dir)?;
-    let sources = LoadedSources::open(&project, dir, &|_| {})?;
+    let sources = LoadedSources::open_with(&project, dir, &|_| {}, data.as_deref())?;
     let lakes = sources
         .osm
         .as_ref()

@@ -281,6 +281,7 @@ fn the_other_rules_each_give_a_violation() {
         bridge: false,
         at: (70.0, 80.0),
         height_difference_m: 4.0,
+        held: false,
     });
     c.capped = vec![(90.0, 100.0), (91.0, 100.0), (500.0, 500.0)];
     let orphan = OrphanedEdit {
@@ -541,6 +542,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::EditBroken,
         Rule::EditOriginalChanged,
         Rule::EditOutsideMap,
+        Rule::OsmSourceChanged,
+        Rule::OsmSourcesChanged,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -551,6 +554,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), rules.len());
+    assert_eq!(Rule::OsmSourceChanged.id(), "osm_source_changed");
+    assert_eq!(Rule::OsmSourcesChanged.id(), "osm_sources_changed");
     assert_eq!(Rule::RoadNotDrivable.id(), "road_not_drivable");
     assert_eq!(Rule::RoadDuplicateDropped.id(), "road_duplicate_dropped");
     assert_eq!(Rule::BridgeClearance.id(), "bridge_clearance");
@@ -1320,6 +1325,7 @@ fn an_overlay_is_not_a_conflict_or_a_join_without_junction() {
             paving: None,
             held: false,
             plan: false,
+            earthwork: true,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1381,6 +1387,7 @@ fn roads_that_all_end_at_a_crossing_are_still_a_join_without_junction() {
             paving: None,
             held: false,
             plan: false,
+            earthwork: true,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1430,11 +1437,13 @@ fn a_conflict_that_the_cut_under_a_bridge_causes_names_the_bridge() {
         at: (10.0, 20.0),
         height_difference_m: 11.1,
         bridge: true,
+        held: false,
     });
     c.conflicts.push(RoadConflict {
         at: (30.0, 40.0),
         height_difference_m: 2.0,
         bridge: false,
+        held: false,
     });
     let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
     let found = only(Rule::RoadConflict, &v);
@@ -1889,7 +1898,12 @@ fn the_edit_rules_have_their_ids() {
         ],
     };
     let outside = [(ElementId::User(4), (47.60, 12.975))];
-    let found = edit_violations(&report, &outside, &frame);
+    let found = edit_violations(
+        &report,
+        &outside,
+        &naves_core::edits::TerrainReport::default(),
+        &frame,
+    );
     assert_eq!(found.len(), 4);
     assert_eq!(found[0].rule, Rule::EditBroken);
     assert!(found[0].message.contains("way u3"), "{}", found[0].message);
@@ -1912,4 +1926,21 @@ fn the_edit_rules_have_their_ids() {
     assert_eq!(found[3].rule, Rule::EditOutsideMap);
     assert!(found[3].message.contains("way u4"));
     assert!(found[3].at.1 > 1000.0, "{:?}", found[3].at);
+}
+
+#[test]
+fn a_conflict_with_hand_shaped_ground_says_so() {
+    let mut c = conformed();
+    c.conflicts.push(RoadConflict {
+        at: (10.0, 20.0),
+        height_difference_m: 3.04,
+        bridge: false,
+        held: true,
+    });
+    let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
+    let found = only(Rule::RoadConflict, &v);
+    assert_eq!(
+        found[0].message,
+        "A road meets ground you shaped by hand 3.0 m away from its height here"
+    );
 }

@@ -56,7 +56,8 @@ use naves_core::lot::{
     LOTS_ENABLED, LotArea, LotKind, LotReport, Outcome, centre, contains, edge_distance,
 };
 use naves_core::netclean::{CleanReport, CutAccess};
-use naves_core::osm::read_ways;
+use naves_core::osm::ways_from;
+use naves_core::osmcopy::project_data;
 use naves_core::profile::{
     HoldRule, RoadStrip, chain_holds, chain_holds_unchecked, solve_profiles,
 };
@@ -217,8 +218,11 @@ fn main() {
     }
     let frame = MapGeo::new(&project).expect("frame");
     let window = frame.window(100.0).expect("window");
-    let files: Vec<_> = project.sources.osm.iter().map(|p| dir.join(p)).collect();
-    let ways = read_ways(&files, window).expect("ways");
+    let data = project_data(dir, &project).expect("osm data");
+    let ways = data
+        .as_deref()
+        .map(|d| ways_from(d, window))
+        .unwrap_or_default();
     let mut features = road_features(&ways, &frame, project.map_size_m());
     if std::env::var("NO_RINGS").is_ok() {
         // the roads as they were placed before roundabouts were rings: every ring is a set of ordinary roads
@@ -230,7 +234,8 @@ fn main() {
     }
     let catalog = road_catalog(&tools, &tools.cache_dir).expect("catalog");
     let t_read = t0.elapsed();
-    let sources = LoadedSources::open(&project, dir, &|_| {}).expect("sources");
+    let sources =
+        LoadedSources::open_with(&project, dir, &|_| {}, data.as_deref()).expect("sources");
     let lakes = sources
         .osm
         .as_ref()

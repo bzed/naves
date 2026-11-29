@@ -17,9 +17,11 @@ use naves_core::project::Project;
 use naves_export::build::BuildOutput;
 use naves_export::generate::Source;
 use naves_export::imagery_fetch::FetchRequest;
+use naves_export::osm_import::ImportReport;
+use naves_formats::osm::OsmData;
 use tokio::sync::oneshot;
 
-use super::host::{MapData, MapNeeds, blocking, fetch_from_catalog};
+use super::host::{CopyCache, MapData, MapNeeds, blocking, fetch_from_catalog};
 
 /// Where the answer to a request goes.
 pub type Reply<T> = oneshot::Sender<T>;
@@ -87,6 +89,9 @@ impl Drop for CancelOnDrop {
 
 /// Where the answer to a build goes: the output and the progress lines, or why it failed.
 pub type BuildReply = Reply<Result<(BuildOutput, Vec<String>), String>>;
+
+/// Where the answer to an OSM import goes: what the import did, or why it failed.
+pub type ImportReply = Reply<Result<ImportReport, String>>;
 
 /// The view's rectangle in map metres, south-west corner and north-east corner.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
@@ -206,6 +211,15 @@ pub enum EditorRequest {
     },
     /// Starts a build as if the Build button was pressed; the answer comes when the build ends.
     Build(BuildReply),
+    /// Starts an OSM import as if the Import OSM data button was pressed; the answer comes when it ends.
+    OsmImport {
+        /// Replace the copy instead of extending it.
+        refresh: bool,
+        /// What the import did, or why it failed or was refused.
+        reply: ImportReply,
+    },
+    /// The project folder.
+    Dir(Reply<PathBuf>),
     /// An imagery fetch is about to run: the project folder to fetch into, or why it must not start.
     FetchStarting(Reply<Result<PathBuf, String>>),
     /// The fetch has saved new imagery into the project; the editor takes it over.
@@ -282,6 +296,8 @@ pub struct EditorHost {
     ask_deadline: Duration,
     /// Set by the editor when the person switched agent access off.
     switched_off: Arc<AtomicBool>,
+    /// The project's OSM copy.
+    copy: Arc<CopyCache>,
 }
 
 /// Ends an agent fetch when the call finishes, fails or is dropped: both flags are cleared by plain stores, so
@@ -316,6 +332,7 @@ pub fn editor_link(ctx: egui::Context) -> (EditorHost, EditorCalls) {
             shared_fetching: Arc::clone(&shared),
             ask_deadline: ASK_DEADLINE,
             switched_off: Arc::clone(&switched_off),
+            copy: Arc::new(CopyCache::default()),
         },
         EditorCalls {
             rx,
@@ -431,6 +448,19 @@ impl EditorHost {
     pub(super) async fn build(&self) -> Result<(BuildOutput, Vec<String>), String> {
         let answer = self.send(EditorRequest::Build)?;
         answer.await.map_err(|_| self.closed())?
+    }
+
+    /// Imports as the Import OSM data button does; waits for the end of the import. The editor reloads the map
+    /// data afterwards.
+    pub(super) async fn osm_import(&self, refresh: bool) -> Result<ImportReport, String> {
+        let answer = self.send(|reply| EditorRequest::OsmImport { refresh, reply })?;
+        answer.await.map_err(|_| self.closed())?
+    }
+
+    /// The project's copy of the OSM data, read again when `osm/copy.toml` changes.
+    pub(super) async fn osm_data(&self) -> Result<Arc<OsmData>, String> {
+        let dir = self.ask(EditorRequest::Dir).await?;
+        self.copy.get(&dir).await
     }
 
     /// Fetches imagery into the editor's project; the editor takes the new files over.

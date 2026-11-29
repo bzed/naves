@@ -61,6 +61,9 @@ async fn start_with(sources: bool) -> Fixture {
         p.sources.osm = vec!["osm/koenigssee.osm.pbf".into()];
     }
     p.save(&proj).unwrap();
+    if sources {
+        naves_export::osm_import::import(&proj, &p, false).unwrap();
+    }
 
     let home = root.path().to_path_buf();
     let command = tokio::process::Command::new(env!("CARGO_BIN_EXE_naves")).configure(|cmd| {
@@ -120,6 +123,7 @@ async fn start_roads_scaled(tools: bool, height: f64) -> Fixture {
     .unwrap();
     p.sources.osm = vec!["osm/roads.osm.pbf".into()];
     p.save(&proj).unwrap();
+    naves_export::osm_import::import(&proj, &p, false).unwrap();
 
     let home = root.path().to_path_buf();
     let command = tokio::process::Command::new(env!("CARGO_BIN_EXE_naves")).configure(|cmd| {
@@ -181,6 +185,9 @@ async fn lists_tools() {
             "heightmap_stats",
             "imagery_fetch",
             "imagery_options",
+            "osm_features",
+            "osm_import",
+            "osm_kinds",
             "project_get",
             "project_set",
             "render_topdown",
@@ -218,11 +225,46 @@ async fn every_rule_is_documented_where_rules_are_listed() {
             ("mcp.md", &mcp),
             ("troubleshooting.md", &troubleshooting),
         ] {
-            if !text.contains(id) {
+            // the build alone reports these; the MCP tools never list them
+            let skip = rule.is_build_only() && place != "troubleshooting.md";
+            if !skip && !text.contains(id) {
                 missing.push(format!("{id} is not in {place}"));
             }
         }
     }
+    assert!(missing.is_empty(), "{missing:#?}");
+}
+
+/// Every kind id is in the description of `osm_kinds` and in `mcp.md`: the lists drifted when a kind was added.
+#[tokio::test]
+async fn every_osm_kind_is_listed_where_kinds_are_listed() {
+    use naves_core::osmkind::Kind;
+    let f = start().await;
+    let tools = f.client.list_all_tools().await.unwrap();
+    let description = tools
+        .iter()
+        .find(|t| t.name == "osm_kinds")
+        .and_then(|t| t.description.as_deref().map(str::to_string))
+        .unwrap();
+    let manual = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/manual/src");
+    let mcp = std::fs::read_to_string(manual.join("mcp.md")).unwrap();
+    let listed: Vec<&str> = description
+        .split("Kinds: ")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .unwrap()
+        .split(", ")
+        .collect();
+    let mut missing = Vec::new();
+    for kind in Kind::ALL {
+        if !listed.contains(&kind.id()) {
+            missing.push(format!("{} is not in the osm_kinds description", kind.id()));
+        }
+        if !mcp.contains(&format!("`{}`", kind.id())) {
+            missing.push(format!("{} is not in mcp.md", kind.id()));
+        }
+    }
+    assert_eq!(listed.len(), Kind::ALL.len(), "{listed:?}");
     assert!(missing.is_empty(), "{missing:#?}");
 }
 
@@ -1323,4 +1365,259 @@ async fn the_standalone_server_has_no_view_tools() {
         .map(|t| t.name.to_string())
         .collect();
     assert!(!names.iter().any(|n| n == "view_get" || n == "view_go"));
+}
+
+// --- the project's OSM copy ----------------------------------------------------------------------------------------
+
+/// Adds `count` tracks to the extract of a [`start_roads`] project (two nodes each, inside the map).
+fn add_tracks_to_extract(f: &Fixture, count: i64) {
+    use naves_core::osmdata::read_copy;
+    use naves_formats::osm::{Node, Way};
+    let path = f.proj.join("osm/roads.osm.pbf");
+    let (mut data, header) = read_copy(&path).unwrap();
+    for i in 0..count {
+        let (a, b) = (9_000_000 + 2 * i, 9_000_001 + 2 * i);
+        #[expect(clippy::cast_precision_loss, reason = "a small test counter")]
+        let lat = 47.545 + 0.00001 * i as f64;
+        for (id, lon) in [(a, 12.970), (b, 12.971)] {
+            data.nodes.insert(
+                id,
+                Node {
+                    id,
+                    lat,
+                    lon,
+                    tags: std::collections::BTreeMap::new(),
+                },
+            );
+        }
+        data.ways.insert(
+            9_100_000 + i,
+            Way {
+                id: 9_100_000 + i,
+                nodes: vec![a, b],
+                tags: [("highway".to_string(), "track".to_string())].into(),
+            },
+        );
+    }
+    naves_formats::osm_pbf::write_pbf(&data, &header, std::fs::File::create(path).unwrap())
+        .unwrap();
+}
+
+async fn kind_counts(f: &Fixture) -> Value {
+    let result = call(f, "osm_kinds", json!({})).await;
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    json_of(&result)
+}
+
+const WHOLE: fn() -> Value = || json!({"x0": 0, "y0": 0, "x1": 1500, "y1": 1500});
+
+#[tokio::test]
+async fn osm_kinds_lists_counts() {
+    let f = start_roads(false).await;
+    let counts = kind_counts(&f).await;
+    let object = counts.as_object().unwrap();
+    assert!(object["road"].as_u64().unwrap() > 0, "{counts}");
+    assert!(object.values().all(|v| v.as_u64().unwrap() > 0), "{counts}");
+}
+
+#[tokio::test]
+async fn osm_kinds_without_a_copy_says_to_import() {
+    let f = start().await;
+    let result = call(&f, "osm_kinds", json!({})).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(text(&result).contains("osm_import"), "{}", text(&result));
+}
+
+#[tokio::test]
+async fn osm_features_pages() {
+    let f = start_roads(false).await;
+    add_tracks_to_extract(&f, 450);
+    let result = call(&f, "osm_import", json!({"refresh": true})).await;
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    let mut seen = std::collections::BTreeSet::new();
+    let mut more = true;
+    let mut pages = 0;
+    while more {
+        let mut args = WHOLE();
+        args["kind"] = json!("road");
+        args["page"] = json!(pages);
+        let result = call(&f, "osm_features", args).await;
+        assert_ne!(result.is_error, Some(true), "{}", text(&result));
+        let value = json_of(&result);
+        assert_eq!(value["page"], pages);
+        let features = value["features"].as_array().unwrap();
+        assert!(features.len() <= 200);
+        for feature in features {
+            let id = feature["id"].as_str().unwrap();
+            assert!(id.starts_with('w'), "{feature}");
+            assert!(feature["tags"]["highway"].is_string(), "{feature}");
+            assert!(
+                feature["points"].as_array().unwrap().len() >= 2,
+                "{feature}"
+            );
+            assert!(seen.insert(id.to_string()), "{id} twice");
+        }
+        more = value["more"].as_bool().unwrap();
+        assert!(more || features.len() <= 200);
+        pages += 1;
+        assert!(pages < 20);
+    }
+    assert!(pages >= 3, "450 tracks fill three pages: {pages}");
+    assert!(seen.len() >= 450);
+    // beyond the last page: nothing, and no more
+    let mut args = WHOLE();
+    args["kind"] = json!("road");
+    args["page"] = json!(50);
+    let past = json_of(&call(&f, "osm_features", args).await);
+    assert_eq!(past["features"], json!([]));
+    assert_eq!(past["more"], false);
+}
+
+#[tokio::test]
+async fn osm_features_takes_a_rectangle() {
+    let f = start_roads(false).await;
+    let mut all = WHOLE();
+    all["kind"] = json!("road");
+    let whole = json_of(&call(&f, "osm_features", all).await);
+    let mut corner = json!({"x0": 0, "y0": 0, "x1": 200, "y1": 200, "kind": "road"});
+    let part = json_of(&call(&f, "osm_features", corner.clone()).await);
+    assert!(
+        part["features"].as_array().unwrap().len() < whole["features"].as_array().unwrap().len()
+    );
+    for bad in [
+        json!({"x0": 5, "y0": 0, "x1": 5, "y1": 10}),
+        json!({"x0": 9000, "y0": 9000, "x1": 9100, "y1": 9100}),
+        json!({"x0": -300, "y0": -300, "x1": -100, "y1": -100}),
+    ] {
+        corner = bad;
+        corner["kind"] = json!("road");
+        let result = call(&f, "osm_features", corner.clone()).await;
+        assert_eq!(result.is_error, Some(true), "{corner}");
+    }
+}
+
+#[tokio::test]
+async fn osm_features_refuses_bounds_that_are_not_ordered() {
+    let f = start_roads(false).await;
+    for bad in [
+        json!({"x0": 10, "y0": 0, "x1": 5, "y1": 10, "kind": "road"}),
+        json!({"x0": 0, "y0": 10, "x1": 5, "y1": 10, "kind": "road"}),
+    ] {
+        let result = call(&f, "osm_features", bad.clone()).await;
+        assert_eq!(result.is_error, Some(true), "{bad}");
+        assert!(text(&result).contains("x0 < x1"), "{}", text(&result));
+    }
+}
+
+#[tokio::test]
+async fn osm_features_without_a_copy_says_to_import_with_the_command_too() {
+    let f = start().await;
+    let mut args = WHOLE();
+    args["kind"] = json!("road");
+    let result = call(&f, "osm_features", args).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(
+        text(&result).contains("naves osm import"),
+        "{}",
+        text(&result)
+    );
+}
+
+#[tokio::test]
+async fn an_error_that_names_the_command_names_the_tool_too() {
+    // the project lists an extract but has no copy: the build says which command, and that the tool does it too
+    let f = start_with(false).await;
+    let result = call(&f, "osm_kinds", json!({})).await;
+    assert_eq!(result.is_error, Some(true));
+    let message = text(&result);
+    assert!(
+        message.contains("naves osm import") && message.contains("osm_import tool"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn osm_features_unknown_kind_is_an_error() {
+    let f = start_roads(false).await;
+    let mut args = WHOLE();
+    args["kind"] = json!("spaceport");
+    let result = call(&f, "osm_features", args).await;
+    assert_eq!(result.is_error, Some(true));
+    let message = text(&result);
+    assert!(
+        message.contains("spaceport") && message.contains("building"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn osm_import_tool_runs() {
+    let f = start_with(true).await;
+    let up_to_date = json_of(&call(&f, "osm_import", json!({})).await);
+    assert_eq!(up_to_date["outcome"], "up_to_date", "{up_to_date}");
+    assert_eq!(up_to_date["nodes"], 0);
+    let refreshed = json_of(&call(&f, "osm_import", json!({"refresh": true})).await);
+    assert_eq!(refreshed["outcome"], "refreshed", "{refreshed}");
+    assert!(refreshed["nodes"].as_u64().unwrap() > 0, "{refreshed}");
+    assert_eq!(refreshed["changed_edits"], json!([]));
+    assert_eq!(refreshed["warnings"], json!([]));
+    // without extracts there is nothing to import
+    let none = start().await;
+    let result = call(&none, "osm_import", json!({})).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(text(&result).contains("sources"), "{}", text(&result));
+}
+
+#[tokio::test]
+async fn osm_import_refreshes_roads_list() {
+    let f = start_roads(false).await;
+    let (_, before) = list_roads(&f, WHOLE()).await;
+    add_tracks_to_extract(&f, 1);
+    // the server still has the old copy
+    let (_, same) = list_roads(&f, WHOLE()).await;
+    assert_eq!(same, before);
+    let result = call(&f, "osm_import", json!({"refresh": true})).await;
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    let (_, after) = list_roads(&f, WHOLE()).await;
+    assert_eq!(
+        after["ways"].as_array().unwrap().len(),
+        before["ways"].as_array().unwrap().len() + 1
+    );
+}
+
+#[tokio::test]
+async fn cli_import_while_server_runs_is_seen() {
+    let f = start_roads(false).await;
+    let before = kind_counts(&f).await["road"].as_u64().unwrap();
+    let (_, roads_before) = list_roads(&f, WHOLE()).await;
+    add_tracks_to_extract(&f, 1);
+    let home = f.proj.parent().unwrap();
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_naves"))
+        .args(["osm", "import", "--refresh"])
+        .arg(&f.proj)
+        .env_clear()
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("PATH", home.join("no-bin"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(kind_counts(&f).await["road"].as_u64().unwrap(), before + 1);
+    let (_, roads_after) = list_roads(&f, WHOLE()).await;
+    assert_eq!(
+        roads_after["ways"].as_array().unwrap().len(),
+        roads_before["ways"].as_array().unwrap().len() + 1
+    );
+}
+
+#[tokio::test]
+async fn validation_list_does_not_know_the_build_only_rules() {
+    let f = start_roads(true).await;
+    let result = call(&f, "validation_list", json!({"rule": "osm_source_changed"})).await;
+    assert_eq!(result.is_error, Some(true));
+    let message = text(&result);
+    assert!(!message.contains("osm_sources_changed"), "{message}");
+    assert!(message.contains("road_gap"), "{message}");
 }

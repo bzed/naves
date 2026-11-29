@@ -53,6 +53,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
             paving: None,
             held: false,
             plan: false,
+            earthwork: true,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -522,6 +523,7 @@ fn project_with(
     p.sources.dem = vec!["dem/hollow.tif".into()];
     p.sources.osm = vec!["osm/lot.osm.pbf".into()];
     p.save(proj).unwrap();
+    naves_export::osm_import::import(proj, &p, false).unwrap();
     p
 }
 

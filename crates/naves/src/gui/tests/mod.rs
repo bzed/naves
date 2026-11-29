@@ -19,18 +19,23 @@ use naves_core::prefs::ThemeChoice;
 
 mod agent;
 mod agent_chat;
+mod brush;
 mod command_palette;
 mod dock;
+mod earthwork;
 mod edit;
 mod layers;
 mod levels;
+mod osm_import;
 mod palette;
 mod prefs_window;
 mod rail;
 mod roads;
 mod selection;
+mod shapes;
 mod shortcuts;
 mod stack;
+mod terrain;
 mod theme;
 mod viewport;
 
@@ -102,6 +107,8 @@ fn with_roads(root: &Path) -> PathBuf {
     // top of the other, so the fixture has none at the real heights)
     p.scale.height = 2.0;
     p.save(&dir).unwrap();
+    // the roads are read from the project's own copy of the OSM data
+    naves_export::osm_import::import(&dir, &p, false).unwrap();
     dir
 }
 
@@ -139,10 +146,10 @@ fn editing_the_name_saves_naves_toml() {
     let mut app = app(root.path(), &dir);
     let mut harness = gui_harness(&mut app);
     harness.run_steps(4);
-    // the name is the first text field of the panel
+    // the name is the second text field: the search of the item list comes first
     let field = harness
         .get_all_by_role(egui::accesskit::Role::TextInput)
-        .next()
+        .nth(1)
         .unwrap();
     field.focus();
     field.type_text("X");
@@ -290,6 +297,7 @@ fn add_sources(dir: &Path) {
     p.sources.land_cover = vec!["landcover/koenigssee.tif".into()];
     p.sources.osm = vec!["osm/koenigssee.osm.pbf".into()];
     p.save(dir).unwrap();
+    naves_export::osm_import::import(dir, &p, false).unwrap();
 }
 
 #[test]

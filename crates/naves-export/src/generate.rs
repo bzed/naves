@@ -11,17 +11,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use naves_core::bridgefit::mark_placed;
 use naves_core::bridgeground::bridge_spans;
 use naves_core::bridgekind::{BridgeFit, choose, crossing_thickness, fit_bridges};
 use naves_core::catalog::{BridgeModel, PieceCatalog};
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
-use naves_core::conform::{AreaPatch, Conformed, LevelPatch, conform_areas};
+use naves_core::conform::{AreaPatch, Conformed, LevelPatch, conform_held};
 use naves_core::dem::Dem;
 use naves_core::dips::{Dip, DipAction, decide, find_dips};
 use naves_core::edits::{
-    EditReport, ElementId, WayAction, WayEdits, apply_lot_edits, apply_way_edits,
+    EditReport, ElementId, Stage, TerrainEdits, TerrainReport, WayAction, WayEdits,
+    apply_lot_edits, apply_terrain_edits, apply_way_edits,
 };
 use naves_core::features::{Feature, FeatureKind, road_features, water_lines};
 use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo, build_heightmap};
@@ -35,8 +37,10 @@ use naves_core::objects::{
     GeneratedObject, ObjectId, Overrides, PlacedObject, apply_overrides, bridge_object_height,
     panel_object_height, road_object_id, road_objects,
 };
-use naves_core::osm::{LandPolygon, OsmLand, OsmWays, read_ways};
-use naves_core::profile::{Profiles, solve_clearing};
+use naves_core::osm::{LandPolygon, OsmLand, OsmWays, ways_from};
+use naves_core::osmcopy::{project_copy, project_data};
+use naves_core::osmkind::{PlaceName, place_names};
+use naves_core::profile::{Profiles, RoadStrip, solve_clearing};
 use naves_core::project::Project;
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadnet::{
@@ -48,14 +52,16 @@ use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
     SMOOTH_ENABLED, SmoothParams, SmoothReport, WaterTest, min_radius, smooth_graph_in_water,
 };
-use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceError, SurfaceGrid, build_surfaces};
+use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
 use naves_core::validate::{
     Violation, check_roads, edit_violations, lot_violations, sort_violations, water_test,
 };
+use naves_formats::osm::OsmData;
 use serde::Serialize;
 
 use crate::build::BuildError;
 use crate::catalog_read::road_catalog;
+use crate::osm_report::{OsmSummary, summarize};
 use crate::tools::Tools;
 
 /// Share of the map that the land cover may leave undecided before the build says so.
@@ -63,7 +69,7 @@ const UNCOVERED_WARN_SHARE: f64 = 0.01;
 /// Extra width of the ground painted under a road, so that grass does not grow through it.
 const ROAD_BED_MARGIN_M: f64 = 2.0;
 /// Margin around the map in which OSM ways are read, in metres.
-const WAY_MARGIN_M: f64 = 100.0;
+pub(crate) const WAY_MARGIN_M: f64 = naves_core::osmcopy::READ_MARGIN_M;
 
 /// What the road network came to.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
@@ -100,7 +106,9 @@ pub struct RoadStats {
 /// Everything the build needs, and the editor shows.
 #[derive(Debug, Clone)]
 pub struct Generated {
-    /// The terrain from the DEM.
+    /// The DEM as sampled, before any edit: what `offset` heights of terrain edits are relative to.
+    pub dem: Heightmap,
+    /// The terrain the roads are fitted on: the DEM with the `ground` terrain edits.
     pub base: Heightmap,
     /// The terrain shaped to fit the roads (the base if there are none).
     pub heightmap: Heightmap,
@@ -124,10 +132,16 @@ pub struct Generated {
     pub used_land_cover: bool,
     /// OpenStreetMap was used.
     pub used_osm: bool,
+    /// The named places of the project's OSM copy on the map, for the world config's `class Names`.
+    pub place_names: Vec<PlaceName>,
+    /// What the project's OSM copy holds of the map, and when it was imported; `None` without OpenStreetMap.
+    pub osm: Option<OsmSummary>,
     /// What every OpenStreetMap bridge was built from, and why, in the order of their stretches.
     pub bridges: Vec<BridgeFit>,
     /// What the hand-made edits of `edits/ways.toml` did.
     pub edits: EditReport,
+    /// What the terrain edits of `edits/terrain.toml` did, both stages.
+    pub terrain: TerrainReport,
     /// The edited ways that lie outside the map, with the `(lat, lon)` of their first node.
     pub edits_outside: Vec<(ElementId, (f64, f64))>,
     /// What the smoothing of the road graph did; `None` when the stage is off or there are no roads.
@@ -165,6 +179,10 @@ struct Read {
     extract: OsmWays,
     /// The edits, for the lot stage.
     way_edits: WayEdits,
+    /// The terrain edits.
+    terrain: TerrainEdits,
+    /// The raw ids of the ways with the edits applied: what a shape attached to a way is checked against.
+    way_ids: BTreeSet<i64>,
 }
 
 /// The source layer of a project: the OpenStreetMap ways as read, the hand-made edits of `edits/ways.toml` and
@@ -184,6 +202,8 @@ pub struct Source {
     pub ways: OsmWays,
     /// What applying the edits did.
     pub report: EditReport,
+    /// The terrain strokes and earthwork shapes of `edits/terrain.toml`.
+    pub terrain: TerrainEdits,
 }
 
 impl Source {
@@ -195,31 +215,41 @@ impl Source {
     }
 }
 
-/// Reads the source layer of `project_dir`: the OpenStreetMap extract of the project, the edits of
+/// Reads the source layer of `project_dir`: the OpenStreetMap data of the project (its copy), the edits of
 /// `edits/ways.toml` and the ways with the edits applied.
 ///
 /// # Errors
 ///
-/// [`BuildError`] when the projection cannot be made, the extract cannot be read, or the edits file is damaged.
+/// [`BuildError`] when the projection cannot be made, the project's OSM copy is missing, does not cover the map or cannot
+/// be read ([`BuildError::OsmCopy`], whose message names `naves osm import`), or the edits file is damaged.
 pub fn read_source(project_dir: &Path, project: &Project) -> Result<Source, BuildError> {
+    let data = project_data(project_dir, project)?;
+    read_source_with(project_dir, project, data.as_deref())
+}
+
+/// As [`read_source`], with the project's OSM data already loaded (`None` for a project without OSM extracts).
+pub(crate) fn read_source_with(
+    project_dir: &Path,
+    project: &Project,
+    data: Option<&OsmData>,
+) -> Result<Source, BuildError> {
     let frame = MapGeo::new(project).map_err(HeightmapError::from)?;
-    let extract = if project.sources.osm.is_empty() {
-        OsmWays::default()
-    } else {
-        let window = frame.window(WAY_MARGIN_M).map_err(HeightmapError::from)?;
-        let files: Vec<PathBuf> = project
-            .sources
-            .osm
-            .iter()
-            .map(|p| project_dir.join(p))
-            .collect();
-        read_ways(&files, window).map_err(SurfaceError::from)?
+    let extract = match data {
+        Some(data) => {
+            let window = frame.window(WAY_MARGIN_M).map_err(HeightmapError::from)?;
+            ways_from(data, window)
+        }
+        None => OsmWays::default(),
     };
     let edits = WayEdits::load(project_dir).map_err(|source| BuildError::Edits {
         path: project_dir.join("edits/ways.toml"),
         source,
     })?;
     let (ways, report) = apply_way_edits(&extract, &edits);
+    let terrain = TerrainEdits::load(project_dir).map_err(|source| BuildError::Edits {
+        path: project_dir.join("edits/terrain.toml"),
+        source,
+    })?;
     Ok(Source {
         frame,
         map_size_m: project.map_size_m(),
@@ -227,6 +257,7 @@ pub fn read_source(project_dir: &Path, project: &Project) -> Result<Source, Buil
         edits,
         ways,
         report,
+        terrain,
     })
 }
 
@@ -234,12 +265,18 @@ fn read_features(
     project: &Project,
     project_dir: &Path,
     frame: &MapGeo,
+    source: Option<Source>,
+    data: Option<&OsmData>,
     progress: &dyn Fn(&str),
 ) -> Result<Read, BuildError> {
-    if !project.sources.osm.is_empty() {
-        progress("Reading the roads");
-    }
-    let source = read_source(project_dir, project)?;
+    let source = if let Some(source) = source {
+        source
+    } else {
+        if data.is_some() {
+            progress("Reading the roads");
+        }
+        read_source_with(project_dir, project, data)?
+    };
     let map_size = project.map_size_m();
     Ok(Read {
         features: road_features(&source.ways, frame, map_size),
@@ -248,6 +285,8 @@ fn read_features(
         edits: source.report,
         extract: source.extract,
         way_edits: source.edits,
+        terrain: source.terrain,
+        way_ids: source.ways.ways.iter().map(|w| w.id).collect(),
     })
 }
 
@@ -714,6 +753,7 @@ fn place_roads(
     lots: &[LotArea],
     lakes: &[LandPolygon],
     base: &Heightmap,
+    held: &[bool],
     frame: &MapGeo,
     tools: &Tools,
     stages: Stages,
@@ -726,7 +766,7 @@ fn place_roads(
     if !has_roads {
         // the stage is on: the lots (or their absence) are reported like any other build, never as "off"
         if stages.lots {
-            return lots_only(lots, features, lakes, base, frame, progress);
+            return lots_only(lots, features, lakes, base, held, frame, progress);
         }
         return Ok(empty_roads());
     }
@@ -759,7 +799,14 @@ fn place_roads(
         .map_or_else(Vec::new, |report| area_patches(&report.surfaces));
     // the ground under every placed deck is shaped for it, from the deck as placed
     let spans = bridge_spans(&net, &profiles.strips, &catalog, &plan.graph);
-    let conformed = conform_areas(base, &profiles.strips, &patches, &lot_patches, &spans)?;
+    let conformed = conform_held(
+        base,
+        &earthwork_strips(&profiles.strips, &net, &plan.graph),
+        &patches,
+        &lot_patches,
+        &spans,
+        held,
+    )?;
     Ok(Roads {
         net,
         graph: plan.graph,
@@ -800,6 +847,7 @@ fn lots_only(
     features: &[Feature],
     lakes: &[LandPolygon],
     base: &Heightmap,
+    held: &[bool],
     frame: &MapGeo,
     progress: &dyn Fn(&str),
 ) -> Result<Roads, BuildError> {
@@ -831,7 +879,7 @@ fn lots_only(
         lots_time.as_secs_f64()
     ));
     let patches = area_patches(&report.surfaces);
-    let conformed = conform_areas(base, &[], &[], &patches, &[])?;
+    let conformed = conform_held(base, &[], &[], &patches, &[], held)?;
     Ok(Roads {
         net: PlacedNetwork {
             lots: Some(report),
@@ -1244,15 +1292,31 @@ pub fn generate(
 ///
 /// # Errors
 /// As [`generate`].
-#[expect(
-    clippy::too_many_lines,
-    reason = "the pipeline is one list of steps, in the order they run, and each is a few lines"
-)]
 pub fn generate_with(
     project_dir: &Path,
     project: &Project,
     tools: &Tools,
     stages: Stages,
+    progress: &dyn Fn(&str),
+) -> Result<Generated, BuildError> {
+    generate_from(project_dir, project, tools, stages, None, progress)
+}
+
+/// [`generate_with`] with the source layer already read: with `Some(source)` the extract and the edits are not read
+/// again (the editor has them), with `None` they are read from `project_dir`. This is the one pipeline.
+///
+/// # Errors
+/// As [`generate`].
+#[expect(
+    clippy::too_many_lines,
+    reason = "the pipeline is one list of steps, in the order they run, and each is a few lines"
+)]
+pub fn generate_from(
+    project_dir: &Path,
+    project: &Project,
+    tools: &Tools,
+    stages: Stages,
+    source: Option<Source>,
     progress: &dyn Fn(&str),
 ) -> Result<Generated, BuildError> {
     if project.sources.dem.is_empty() {
@@ -1267,10 +1331,26 @@ pub fn generate_with(
         .collect();
     let dem = Dem::open(&dem_files)?;
     progress("Sampling the heightmap");
-    let base = build_heightmap(project, &dem)?;
-    let sources = LoadedSources::open(project, project_dir, progress)?;
+    let dem_map = build_heightmap(project, &dem)?;
+    // the project's OSM copy is loaded once for the surfaces, the place names and the roads
+    if !project.sources.osm.is_empty() {
+        progress("Reading the OpenStreetMap data");
+    }
+    let copy = project_copy(project_dir, project)?;
+    let osm_data = copy.as_ref().map(|(data, _)| Arc::clone(data));
+    let sources = LoadedSources::open_with(project, project_dir, progress, osm_data.as_deref())?;
     let frame = MapGeo::new(project).map_err(HeightmapError::from)?;
-    let mut read = read_features(project, project_dir, &frame, progress)?;
+    let place_names = osm_data.as_deref().map_or_else(Vec::new, |data| {
+        place_names(data, &frame, project.map_size_m())
+    });
+    let mut read = read_features(
+        project,
+        project_dir,
+        &frame,
+        source,
+        osm_data.as_deref(),
+        progress,
+    )?;
     let overrides = Overrides::load(project_dir)?;
     let lakes = sources
         .osm
@@ -1303,14 +1383,39 @@ pub fn generate_with(
     } else {
         0
     };
-    let roads = place_roads(&read, &lots, lakes, &base, &frame, tools, stages, progress)?;
-    let features = read.features;
-    let (edits, edits_outside) = (read.edits, read.outside);
-
-    let heightmap = roads
+    // the ground edits come before the roads, which are fitted on that ground and do not change those shapes
+    let way_exists = |id: ElementId| id.raw().is_some_and(|raw| read.way_ids.contains(&raw));
+    let mut base = dem_map.clone();
+    let (mut terrain, held) = apply_terrain_edits(
+        &mut base,
+        &dem_map,
+        &read.terrain,
+        Stage::Ground,
+        &frame,
+        &project.scale,
+        &way_exists,
+    );
+    let roads = place_roads(
+        &read, &lots, lakes, &base, &held, &frame, tools, stages, progress,
+    )?;
+    let mut heightmap = roads
         .conformed
         .as_ref()
         .map_or_else(|| base.clone(), |c| c.heightmap.clone());
+    // the finish edits shape the finished terrain; the objects and the surfaces are made on it
+    let (finish, _) = apply_terrain_edits(
+        &mut heightmap,
+        &dem_map,
+        &read.terrain,
+        Stage::Finish,
+        &frame,
+        &project.scale,
+        &way_exists,
+    );
+    terrain.merge(finish);
+    let features = read.features;
+    let (edits, edits_outside) = (read.edits, read.outside);
+
     let generated = road_objects(&roads.net);
     let (placed, orphans) = apply_overrides(&generated, &overrides);
     let objects = sorted(placed);
@@ -1386,17 +1491,24 @@ pub fn generate_with(
         violations.extend(lot_violations(report, &roads.net.clean));
         sort_violations(&mut violations);
     }
-    let found = edit_violations(&edits, &edits_outside, &frame);
+    let found = edit_violations(&edits, &edits_outside, &terrain, &frame);
     if !found.is_empty() {
         violations.extend(found);
         sort_violations(&mut violations);
     }
+    let osm = match copy.as_ref() {
+        Some((data, manifest)) => {
+            Some(summarize(data, manifest, &frame).map_err(HeightmapError::from)?)
+        }
+        None => None,
+    };
     if let Some(catalog) = roads.catalog.as_ref() {
         warnings.extend(catalog.warnings().iter().cloned());
     }
     warnings.extend(roads.net.warnings.iter().cloned());
     let stats = statistics(&roads, &pieces, &steep_paths);
     Ok(Generated {
+        dem: dem_map,
         base,
         heightmap,
         surfaces,
@@ -1409,8 +1521,11 @@ pub fn generate_with(
         warnings,
         used_land_cover: sources.land_cover.is_some(),
         used_osm: sources.osm.is_some(),
+        place_names,
+        osm,
         bridges: roads.net.bridge_fits.clone(),
         edits,
+        terrain,
         edits_outside,
         smooth: roads.net.smooth.clone(),
         reroute: roads.net.reroute.clone(),
@@ -1419,10 +1534,139 @@ pub fn generate_with(
     })
 }
 
+/// The strips as given to `conform`: a strip whose every segment lies on stretches tagged `naves:earthwork=no` is
+/// left without joints, so the ground is not shaped to it (it keeps its place in the list: the bridges refer to
+/// strips by index). The road still has its pieces and heights; `road_misses_terrain` reports where it misses the
+/// ground. A strip that also runs on a stretch with earthwork keeps its earthwork as a whole.
+fn earthwork_strips(
+    strips: &[RoadStrip],
+    net: &PlacedNetwork,
+    graph: &RoadGraph,
+) -> Vec<RoadStrip> {
+    let off: BTreeSet<&str> = graph
+        .stretches
+        .iter()
+        .filter(|s| !s.earthwork)
+        .map(|s| s.id.as_str())
+        .collect();
+    if off.is_empty() {
+        return strips.to_vec();
+    }
+    let no_earthwork = |strip: &RoadStrip| {
+        !strip.slots.is_empty()
+            && strip.slots.iter().all(|&slot| {
+                net.roads.get(slot).is_some_and(|road| {
+                    road.slot
+                        .stretch
+                        .split('|')
+                        .all(|id| off.contains(id.split('/').next().unwrap_or(id)))
+                })
+            })
+    };
+    strips
+        .iter()
+        .map(|strip| {
+            if no_earthwork(strip) {
+                RoadStrip {
+                    joints: Vec::new(),
+                    ..strip.clone()
+                }
+            } else {
+                strip.clone()
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn plain_stretch(id: &str, earthwork: bool) -> naves_core::roadnet::Stretch {
+        naves_core::roadnet::Stretch {
+            id: id.to_string(),
+            family: naves_core::catalog::Family::Asf3,
+            drivable: true,
+            bridge: false,
+            tunnel: false,
+            roundabout: false,
+            layer: 0,
+            points: Vec::new(),
+            start: 1,
+            end: 2,
+            bridge_kind: None,
+            bridge_offset: 0.0,
+            use_sidepath: false,
+            paved_m: 0.0,
+            unpaved_m: 0.0,
+            held: false,
+            plan: false,
+            earthwork,
+        }
+    }
+
+    fn placed(stretch: &str) -> naves_core::roadplace::PlacedRoad {
+        naves_core::roadplace::PlacedRoad {
+            slot: naves_core::roadplace::Slot {
+                stretch: stretch.to_string(),
+                index: 0,
+            },
+            kind: PlacedKind::Piece,
+            family: naves_core::catalog::Family::Asf3,
+            drivable: true,
+            model: String::new(),
+            origin: naves_core::roadfit::Pose {
+                x: 0.0,
+                y: 0.0,
+                heading: 0.0,
+            },
+            start: naves_core::roadfit::Pose {
+                x: 0.0,
+                y: 0.0,
+                heading: 0.0,
+            },
+            end: naves_core::roadfit::Pose {
+                x: 0.0,
+                y: 0.0,
+                heading: 0.0,
+            },
+            width: 7.0,
+            scale: 1.0,
+            abreast: 1,
+        }
+    }
+
+    fn strip_on(slot: usize) -> RoadStrip {
+        RoadStrip {
+            slots: vec![slot],
+            joints: vec![(0.0, 0.0, 1.0), (10.0, 0.0, 1.0)],
+            bridge: Vec::new(),
+            junction: Vec::new(),
+            side_slope: Vec::new(),
+            half_width: 3.5,
+            rank: 3,
+        }
+    }
+
+    #[test]
+    fn a_strip_of_an_earthwork_free_stretch_is_not_given_to_conform() {
+        let graph = RoadGraph {
+            stretches: vec![plain_stretch("1:1-2", false), plain_stretch("2:2-3", true)],
+            crossings: Vec::new(),
+        };
+        let net = PlacedNetwork {
+            roads: vec![placed("1:1-2"), placed("2:2-3"), placed("1:1-2|2:2-3")],
+            ..PlacedNetwork::default()
+        };
+        let strips = [strip_on(0), strip_on(1), strip_on(2)];
+        let given = earthwork_strips(&strips, &net, &graph);
+        assert_eq!(given.len(), 3);
+        assert_eq!(given[0].joints, Vec::new());
+        assert_eq!(given[1], strips[1]);
+        // a junction of an earthwork road and an earthwork-free one keeps its earthwork
+        assert_eq!(given[2], strips[2]);
+    }
 
     #[test]
     fn the_lot_time_is_the_span_less_the_clean_up() {

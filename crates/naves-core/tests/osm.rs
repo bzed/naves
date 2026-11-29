@@ -7,8 +7,47 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use naves_core::landcover::GeoWindow;
-use naves_core::osm::{LandPolygon, RawWay, assemble, read_land, read_land_from_bytes};
+use naves_core::osm::{
+    LandPolygon, OsmError, OsmLand, OsmWays, RawWay, assemble, land_from, ways_from,
+};
+use naves_core::osmcopy::select;
+use naves_core::osmdata::{read_copy, read_copy_from_bytes};
 use naves_core::surface::SurfaceClass;
+use naves_formats::osm::OsmData;
+
+/// A window grown by more than the margin the readers use, for [`select`].
+fn grown(w: GeoWindow) -> GeoWindow {
+    GeoWindow {
+        south: w.south - 0.01,
+        west: w.west - 0.015,
+        north: w.north + 0.01,
+        east: w.east + 0.015,
+    }
+}
+
+/// The data of one extract whole, of several selected over a window grown by a margin.
+fn data_of(paths: &[PathBuf], window: GeoWindow) -> Result<OsmData, OsmError> {
+    match paths {
+        [one] => Ok(read_copy(one)?.0),
+        _ => Ok(select(paths, grown(window), &OsmData::default(), &|_| {})?.data),
+    }
+}
+
+fn land_in(paths: &[PathBuf], window: GeoWindow) -> Result<OsmLand, OsmError> {
+    Ok(land_from(&data_of(paths, window)?, window))
+}
+
+fn ways_in(paths: &[PathBuf], window: GeoWindow) -> Result<OsmWays, OsmError> {
+    Ok(ways_from(&data_of(paths, window)?, window))
+}
+
+fn land_from_bytes(bytes: &[u8], window: GeoWindow) -> Result<OsmLand, OsmError> {
+    Ok(land_from(&read_copy_from_bytes(bytes)?.0, window))
+}
+
+fn ways_from_bytes(bytes: &[u8], window: GeoWindow) -> Result<OsmWays, OsmError> {
+    Ok(ways_from(&read_copy_from_bytes(bytes)?.0, window))
+}
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/osm/koenigssee.osm.pbf")
@@ -160,7 +199,7 @@ fn contains(polygon: &LandPolygon, lat: f64, lon: f64) -> bool {
 
 #[test]
 fn fixture_has_the_koenigssee() {
-    let land = read_land(&[fixture()], koenigssee_window()).unwrap();
+    let land = land_in(&[fixture()], koenigssee_window()).unwrap();
     let lake: Vec<_> = land
         .polygons
         .iter()
@@ -174,7 +213,7 @@ fn fixture_has_the_koenigssee() {
 #[test]
 fn irrelevant_tags_are_ignored() {
     // the fixture also holds natural=wood and landuse=forest areas: they are not read
-    let land = read_land(&[fixture()], koenigssee_window()).unwrap();
+    let land = land_in(&[fixture()], koenigssee_window()).unwrap();
     assert_ne!(land.polygons, [] as [naves_core::osm::LandPolygon; 0]);
     assert!(
         land.polygons
@@ -192,25 +231,22 @@ fn elements_outside_the_window_are_dropped() {
         north: 10.1,
         east: 10.1,
     };
-    let land = read_land(&[fixture()], far).unwrap();
+    let land = land_in(&[fixture()], far).unwrap();
     assert_eq!(land.polygons, [] as [naves_core::osm::LandPolygon; 0]);
 }
 
 #[test]
 fn result_does_not_depend_on_order() {
-    let a = read_land(&[fixture()], koenigssee_window()).unwrap();
-    let b = read_land(&[fixture()], koenigssee_window()).unwrap();
+    let a = land_in(&[fixture()], koenigssee_window()).unwrap();
+    let b = land_in(&[fixture()], koenigssee_window()).unwrap();
     assert_eq!(a, b);
     let bytes = std::fs::read(fixture()).unwrap();
-    assert_eq!(
-        read_land_from_bytes(&bytes, koenigssee_window()).unwrap(),
-        a
-    );
+    assert_eq!(land_from_bytes(&bytes, koenigssee_window()).unwrap(), a);
 }
 
 #[test]
 fn a_missing_file_names_itself() {
-    let err = read_land(
+    let err = land_in(
         &[PathBuf::from("/nonexistent/x.osm.pbf")],
         koenigssee_window(),
     )
@@ -221,15 +257,15 @@ fn a_missing_file_names_itself() {
 #[test]
 fn damaged_files_are_errors_not_panics() {
     let good = std::fs::read(fixture()).unwrap();
-    assert!(read_land_from_bytes(b"not a pbf", koenigssee_window()).is_err());
-    assert!(read_land_from_bytes(&good[..good.len() / 2], koenigssee_window()).is_err());
+    assert!(land_from_bytes(b"not a pbf", koenigssee_window()).is_err());
+    assert!(land_from_bytes(&good[..good.len() / 2], koenigssee_window()).is_err());
     // flip bytes all over the file; every outcome is Ok or Err
     for step in [7_usize, 13, 101] {
         let mut bytes = good.clone();
         for i in (0..bytes.len()).step_by(step) {
             bytes[i] ^= 0xa5;
         }
-        let _ = read_land_from_bytes(&bytes, koenigssee_window());
+        let _ = land_from_bytes(&bytes, koenigssee_window());
     }
 }
 
@@ -237,7 +273,7 @@ fn damaged_files_are_errors_not_panics() {
 #[ignore = "needs a large OSM extract: set NAVES_BIG_OSM to a .osm.pbf"]
 fn a_regional_extract_is_read() {
     let path = PathBuf::from(std::env::var("NAVES_BIG_OSM").unwrap());
-    let land = read_land(&[path], koenigssee_window()).unwrap();
+    let land = land_in(&[path], koenigssee_window()).unwrap();
     assert!(land.polygons.iter().any(|p| contains(p, 47.5534, 12.9765)));
 }
 
@@ -250,7 +286,7 @@ fn lake_polygons(files: &[&str]) -> Result<usize, naves_core::osm::OsmError> {
                 .join(name)
         })
         .collect();
-    Ok(read_land(&paths, koenigssee_window())?
+    Ok(land_in(&paths, koenigssee_window())?
         .polygons
         .iter()
         .filter(|p| contains(p, 47.5534, 12.9765))
@@ -295,19 +331,17 @@ fn cut_polygons_far_from_the_window_are_not_counted() {
         east: 10.1,
     };
     assert_eq!(
-        read_land(&cut, far).unwrap().skipped_rings,
+        land_in(&cut, far).unwrap().skipped_rings,
         0,
         "nothing of it is on this map"
     );
     assert!(
-        read_land(&cut, koenigssee_window()).unwrap().skipped_rings > 0,
+        land_in(&cut, koenigssee_window()).unwrap().skipped_rings > 0,
         "the cut lake is on this map"
     );
 }
 
 // --- highway ways -------------------------------------------------------------------------------------------------
-
-use naves_core::osm::{OsmWays, read_ways, read_ways_from_bytes};
 
 fn schoenau() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/osm/schoenau.osm.pbf")
@@ -326,7 +360,7 @@ fn village_window() -> GeoWindow {
     }
 }
 
-/// The tags `read_ways` keeps: the ones the road classification reads.
+/// The tags `ways_from` keeps: the ones the road classification reads.
 const KEPT_TAGS: [&str; 14] = [
     "highway",
     "tracktype",
@@ -349,7 +383,7 @@ const KEPT_TAGS: [&str; 14] = [
     reason = "test helper code; failing loudly is the point"
 )]
 fn ways_of(path: PathBuf, window: GeoWindow) -> OsmWays {
-    read_ways(&[path], window).unwrap()
+    ways_in(&[path], window).unwrap()
 }
 
 #[test]
@@ -415,8 +449,8 @@ fn ways_far_from_the_window_are_not_read() {
 
 #[test]
 fn the_order_and_the_repeats_of_the_files_do_not_matter() {
-    let a = read_ways(&[schoenau(), schoenau_cut()], village_window()).unwrap();
-    let b = read_ways(&[schoenau_cut(), schoenau(), schoenau()], village_window()).unwrap();
+    let a = ways_in(&[schoenau(), schoenau_cut()], village_window()).unwrap();
+    let b = ways_in(&[schoenau_cut(), schoenau(), schoenau()], village_window()).unwrap();
     assert_eq!(a, b);
     assert_eq!(a.ways, ways_of(schoenau(), village_window()).ways);
 }
@@ -424,20 +458,20 @@ fn the_order_and_the_repeats_of_the_files_do_not_matter() {
 #[test]
 fn ways_of_a_damaged_file_are_an_error() {
     let bytes = std::fs::read(schoenau_cut()).unwrap();
-    assert!(read_ways_from_bytes(&bytes, village_window()).is_ok());
-    assert!(read_ways_from_bytes(&bytes[..bytes.len() / 2], village_window()).is_err());
+    assert!(ways_from_bytes(&bytes, village_window()).is_ok());
+    assert!(ways_from_bytes(&bytes[..bytes.len() / 2], village_window()).is_err());
     let mut damaged = bytes.clone();
     for b in damaged.iter_mut().skip(40).step_by(7) {
         *b ^= 0x5a;
     }
     // an error or a (different) result, never a panic
-    drop(read_ways_from_bytes(&damaged, village_window()));
-    assert!(read_ways_from_bytes(b"not a pbf", village_window()).is_err());
+    drop(ways_from_bytes(&damaged, village_window()));
+    assert!(ways_from_bytes(b"not a pbf", village_window()).is_err());
 }
 
 #[test]
 fn a_missing_file_names_the_file() {
-    let e = read_ways(&[PathBuf::from("/nonexistent/x.osm.pbf")], village_window()).unwrap_err();
+    let e = ways_in(&[PathBuf::from("/nonexistent/x.osm.pbf")], village_window()).unwrap_err();
     assert!(e.to_string().contains("x.osm.pbf"), "{e}");
 }
 
@@ -485,7 +519,7 @@ fn lots_window() -> GeoWindow {
 
 #[test]
 fn lots_are_read_with_their_tags() {
-    let land = read_land(&[lots_fixture("lots.osm.pbf")], lots_window()).unwrap();
+    let land = land_in(&[lots_fixture("lots.osm.pbf")], lots_window()).unwrap();
     let ways: Vec<_> = land.lots.iter().filter(|l| !l.relation).collect();
     let ids: Vec<i64> = ways.iter().map(|l| l.id).collect();
     // parking, camp site, caravan site, rest area, bus parking, a layered building; not the bay and not the pitch
@@ -523,7 +557,7 @@ fn lots_are_read_with_their_tags() {
 
 #[test]
 fn a_multipolygon_lot_gives_one_polygon_per_outer_ring() {
-    let land = read_land(&[lots_fixture("lots.osm.pbf")], lots_window()).unwrap();
+    let land = land_in(&[lots_fixture("lots.osm.pbf")], lots_window()).unwrap();
     let parts: Vec<_> = land.lots.iter().filter(|l| l.relation).collect();
     assert_eq!(parts.len(), 2);
     assert!(parts.iter().all(|p| p.id == 900));
@@ -548,13 +582,13 @@ fn a_multipolygon_lot_gives_one_polygon_per_outer_ring() {
 fn lots_do_not_change_the_other_polygons_or_depend_on_the_file_order() {
     let lots = lots_fixture("lots.osm.pbf");
     let water = lots_fixture("water_only.osm.pbf");
-    let with = read_land(std::slice::from_ref(&lots), lots_window()).unwrap();
-    let without = read_land(std::slice::from_ref(&water), lots_window()).unwrap();
+    let with = land_in(std::slice::from_ref(&lots), lots_window()).unwrap();
+    let without = land_in(std::slice::from_ref(&water), lots_window()).unwrap();
     assert_eq!(with.polygons.len(), 1);
     assert_eq!(with.polygons, without.polygons);
     assert_eq!(without.lots, []);
-    let ab = read_land(&[lots.clone(), water.clone()], lots_window()).unwrap();
-    let ba = read_land(&[water, lots], lots_window()).unwrap();
+    let ab = land_in(&[lots.clone(), water.clone()], lots_window()).unwrap();
+    let ba = land_in(&[water, lots], lots_window()).unwrap();
     assert_eq!(ab, ba);
     assert_eq!(ab.lots, with.lots);
 }
@@ -567,13 +601,13 @@ fn lots_outside_the_window_are_dropped() {
         north: 10.1,
         east: 10.1,
     };
-    let land = read_land(&[lots_fixture("lots.osm.pbf")], far).unwrap();
+    let land = land_in(&[lots_fixture("lots.osm.pbf")], far).unwrap();
     assert_eq!(land.lots, []);
 }
 
 #[test]
 fn layer_building_and_location_are_kept() {
-    let land = read_land(&[lots_fixture("lots.osm.pbf")], lots_window()).unwrap();
+    let land = land_in(&[lots_fixture("lots.osm.pbf")], lots_window()).unwrap();
     let layered = land.lots.iter().find(|l| l.id == 109).unwrap();
     assert_eq!(
         layered.tags,
@@ -589,7 +623,7 @@ fn layer_building_and_location_are_kept() {
 #[test]
 fn a_broken_lot_ring_is_not_a_skipped_land_ring() {
     // an unclosed car park and a sound lake
-    let land = read_land(&[lots_fixture("lot_broken.osm.pbf")], lots_window()).unwrap();
+    let land = land_in(&[lots_fixture("lot_broken.osm.pbf")], lots_window()).unwrap();
     assert_eq!(land.polygons.len(), 1, "the lake");
     assert_eq!(land.lots, []);
     assert_eq!(land.skipped_rings, 0, "the land cover's warning reads this");
@@ -599,9 +633,23 @@ fn a_broken_lot_ring_is_not_a_skipped_land_ring() {
 #[test]
 fn a_broken_land_ring_is_not_a_skipped_lot_ring() {
     // an unclosed lake and a sound car park
-    let land = read_land(&[lots_fixture("water_broken.osm.pbf")], lots_window()).unwrap();
+    let land = land_in(&[lots_fixture("water_broken.osm.pbf")], lots_window()).unwrap();
     assert_eq!(land.polygons, []);
     assert_eq!(land.lots.len(), 1, "the car park");
     assert_eq!(land.skipped_rings, 1);
     assert_eq!(land.skipped_lot_rings, 0);
+}
+
+#[test]
+fn the_fingerprint_keys_are_the_way_tags() {
+    use naves_core::edits::ways::FINGERPRINT_KEYS;
+    assert_eq!(FINGERPRINT_KEYS, naves_core::osm::WAY_TAGS);
+    let found = ways_in(&[schoenau()], village_window()).unwrap();
+    assert!(
+        found
+            .ways
+            .iter()
+            .flat_map(|w| w.tags.keys())
+            .all(|k| FINGERPRINT_KEYS.contains(&k.as_str()))
+    );
 }

@@ -6,7 +6,10 @@
 
 use eframe::egui::{self, Align2, FontId, Sense, WidgetInfo};
 
+use naves_core::edits::ShapeKind;
+
 use super::NavesApp;
+use super::edit::earthwork::EARTHWORK_TOOLS;
 use super::shortcuts::{Action, ToolId};
 use super::theme::active as accent;
 
@@ -37,7 +40,15 @@ pub fn rail_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
             Action::Tool(tool)
         };
         let key = app.bindings.key_text(action, level).unwrap_or_default();
-        let active = app.tool == tool;
+        // the ramp is a shape drawn with Line: its button is active while the picked shape is the ramp
+        let active = if tool == ToolId::RAMP {
+            app.tool == ToolId::LINE
+                && app
+                    .picked_shape()
+                    .is_some_and(|s| s.kind == ShapeKind::Ramp)
+        } else {
+            app.tool == tool
+        };
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), BUTTON_HEIGHT),
             Sense::click(),
@@ -81,7 +92,11 @@ pub fn rail_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
             );
         }
         if response.clicked() {
-            app.tool = tool;
+            if tool == ToolId::RAMP {
+                app.run_action(Action::Tool(tool));
+            } else {
+                app.tool = tool;
+            }
         }
     }
 }
@@ -97,6 +112,23 @@ impl NavesApp {
             tools.push((ToolId::SELECT, "Select"));
         }
         tools.extend(def.tools.iter().map(|t| (t.tool, t.word)));
+        // the tool a picked earthwork shape is drawn with
+        if let Some(shape) = self.picked_shape() {
+            let tool = if shape.kind.is_area() {
+                ToolId::AREA
+            } else {
+                ToolId::LINE
+            };
+            if !tools.iter().any(|(id, _)| *id == tool)
+                && let Some(t) = EARTHWORK_TOOLS.iter().find(|t| t.tool == tool)
+            {
+                tools.push((t.tool, t.word));
+            }
+        }
+        // a selected shape can have a point moved, on every level
+        if self.selected_shape().is_some() && !tools.iter().any(|(id, _)| *id == ToolId::MOVE) {
+            tools.push((ToolId::MOVE, "Move"));
+        }
         // the tools of the picked item's level, when it is another one
         if let Some(other) = self
             .item_level
@@ -117,5 +149,6 @@ impl NavesApp {
             .iter()
             .filter(|d| d.level == self.panel.active || Some(d.level) == self.item_level)
             .any(|d| !d.tools.is_empty())
+            || self.picked_shape().is_some()
     }
 }

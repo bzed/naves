@@ -10,8 +10,8 @@ The defaults of the [GUI](gui.md); every key can be changed in the [settings](se
 Only what exists today does anything: a key whose action is not built yet is ignored. Letters are logical keys, so
 a tool's letter is what the keycap says, on a German keyboard too; no default needs Shift or AltGr for a symbol.
 
-While a text field has the keyboard, typing is typing: no single key fires. Only the F-keys, Esc, Enter,
-Ctrl+B and Ctrl+Tab still work.
+While a text field has the keyboard, typing is typing: no single key fires. Only the F-keys, Esc,
+Ctrl+B and Ctrl+Tab still work; Enter and Space belong to the field.
 
 **The left hand works the keyboard, the right hand stays on the mouse.** Every default you use while working with the
 mouse is on the left half of the keyboard (`1` to `6`, `Q W E R T`, `A S D F G`, `X C V B`, Esc, Tab, Space, Shift,
@@ -19,6 +19,10 @@ Ctrl and Alt). When the left half runs out, a whole set moves to the right half 
 visibility (`H`), the brush size (`,` and `.`), help and the settings. A second key for the same action has its own
 row: the digits `7`, `8`, `9` and `0` go to the same levels as `Alt+1` to `Alt+4`, `Delete` is a second key for
 Delete, `Enter` for Finish, `F5` for Regenerate.
+
+**The brush:** `,` and `.` make the brush smaller and larger, `Ctrl+,` and `Ctrl+.` weaker and stronger (Alt or Ctrl with the
+wheel do the same), while Brush, Smooth or Flatten is the tool; with another tool they do nothing. See
+[Shaping the terrain](gui.md#shaping-the-terrain).
 
 **Undo, redo and rebuild:** `Ctrl+Z` and `Ctrl+Shift+Z` undo and redo the edits of road lines (see
 [the GUI](gui.md#edits-undo-and-redo)); `Ctrl+R` and `F5` build the roads again. The keys do nothing while there is

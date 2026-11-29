@@ -224,18 +224,20 @@ fn input_that_cannot_be_fitted_is_an_error() {
 fn closure_rate_on_the_stretches_of_the_fixture() {
     use naves_core::features::road_features;
     use naves_core::heightmap::MapGeo;
-    use naves_core::osm::read_ways;
+    use naves_core::osm::ways_from;
+    use naves_core::osmdata::read_copy;
     use naves_core::project::Project;
     use naves_core::roadnet::build_graph;
 
     let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/osm/schoenau.osm.pbf");
     let catalog = synthetic_catalog();
+    let data = read_copy(&fixture).unwrap().0;
     for scale in [1.0, 0.5] {
         let mut project = Project::new("Fit", 47.601, 12.985, 900.0 / scale);
         project.scale.horizontal = scale;
         let frame = MapGeo::new(&project).unwrap();
-        let ways = read_ways(std::slice::from_ref(&fixture), frame.window(100.0).unwrap()).unwrap();
+        let ways = ways_from(&data, frame.window(100.0).unwrap());
         let size = project.map_size_m();
         let graph = build_graph(&road_features(&ways, &frame, size));
         let mut gaps = Vec::new();

@@ -12,7 +12,7 @@ use crate::bridgekind::Fallback;
 use crate::checks::{DriveState, PieceCheck, SteepPathSection};
 use crate::conform::{Buried, Conformed, Holder, POST_FLOATS_M, PostFloat};
 use crate::dips::{Dip, DipAction};
-use crate::edits::{EditIssue, EditReport, ElementId};
+use crate::edits::{EditIssue, EditReport, ElementId, TerrainIssue, TerrainReport};
 use crate::heightmap::MapGeo;
 use crate::junctions::{HOLD_M, JunctionKind, Junctions};
 use crate::limits::{CROSS_FALL_LIMIT, RAMP_JOINT_MIN_M, earthwork_allowance_m};
@@ -137,11 +137,15 @@ pub enum Rule {
     EditOriginalChanged,
     /// An edited or added way none of whose nodes lies on the map.
     EditOutsideMap,
+    /// An OSM extract listed in `[sources] osm` is not the file the project's copy was imported from (information).
+    OsmSourceChanged,
+    /// The extracts listed in `[sources] osm` are not the ones the project's copy was imported from (information).
+    OsmSourcesChanged,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 42] = [
+    pub const ALL: [Rule; 44] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -184,7 +188,16 @@ impl Rule {
         Rule::EditBroken,
         Rule::EditOriginalChanged,
         Rule::EditOutsideMap,
+        Rule::OsmSourceChanged,
+        Rule::OsmSourcesChanged,
     ];
+
+    /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
+    /// GUI findings and the MCP `validation_list` never list it.
+    #[must_use]
+    pub fn is_build_only(self) -> bool {
+        matches!(self, Rule::OsmSourceChanged | Rule::OsmSourcesChanged)
+    }
 
     /// The stable id of the rule.
     #[must_use]
@@ -232,6 +245,8 @@ impl Rule {
             Rule::EditBroken => "edit_broken",
             Rule::EditOriginalChanged => "edit_original_changed",
             Rule::EditOutsideMap => "edit_outside_map",
+            Rule::OsmSourceChanged => "osm_source_changed",
+            Rule::OsmSourcesChanged => "osm_sources_changed",
         }
     }
 }
@@ -251,14 +266,17 @@ fn violation(rule: Rule, at: (f64, f64), message: String) -> Violation {
     Violation { rule, at, message }
 }
 
-/// The findings about the hand-made road edits: `edit_broken` (a way that uses a node with no position, left out),
+/// The findings about the hand-made edits: `edit_broken` (a way that uses a node with no position, left out),
 /// `edit_original_changed` (the OSM original changed or is gone; the edit is applied anyway) and, for each way in
 /// `outside` (its id and the `(lat, lon)` of its first node), `edit_outside_map`. The position is the one in the
 /// report projected with `frame`; one that cannot be projected is placed at `(0.0, 0.0)` and the message says so.
+/// The terrain edits add `edit_outside_map` for a stroke or shape with no geometry on the map and `edit_broken`
+/// for a shape whose way is gone.
 #[must_use]
 pub fn edit_violations(
     report: &EditReport,
     outside: &[(ElementId, (f64, f64))],
+    terrain: &TerrainReport,
     frame: &MapGeo,
 ) -> Vec<Violation> {
     let place = |(lat, lon): (f64, f64)| match frame.to_map(lat, lon) {
@@ -306,6 +324,26 @@ pub fn edit_violations(
                  it onto the map or remove the edit{note}"
             ),
         ));
+    }
+    for (issue, position) in &terrain.issues {
+        let (at, note) = place(*position);
+        let (rule, message) = match issue {
+            TerrainIssue::Outside { id } => (
+                Rule::EditOutsideMap,
+                format!(
+                    "Terrain edit {id} lies outside the map: none of it is on the map, so it changes nothing; move \
+                     it onto the map or remove it{note}"
+                ),
+            ),
+            TerrainIssue::Detached { id, way } => (
+                Rule::EditBroken,
+                format!(
+                    "Terrain edit {id} belongs to way {way}, which is gone; it changes nothing, remove it or \
+                     draw the way again{note}"
+                ),
+            ),
+        };
+        out.push(violation(rule, at, message));
     }
     out
 }
@@ -1455,7 +1493,12 @@ pub fn check_roads(
         violation(
             Rule::RoadConflict,
             c.at,
-            if c.bridge {
+            if c.held {
+                format!(
+                    "A road meets ground you shaped by hand {:.1} m away from its height here",
+                    c.height_difference_m
+                )
+            } else if c.bridge {
                 format!(
                     "The cut under a bridge's deck and a road want heights {:.1} m apart here",
                     c.height_difference_m

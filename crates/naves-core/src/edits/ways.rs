@@ -323,26 +323,39 @@ impl WayEdits {
     }
 }
 
+/// The tag keys that go into a [`fingerprint`] of an OSM way: the keys the way reader keeps ([`crate::osm::WAY_TAGS`]).
+///
+/// A `base` is the fingerprint of the way as [`crate::osm::ways_from`] gives it, with only these tags. A change of
+/// this list changes every `base` already written to an `edits/ways.toml`.
+pub const FINGERPRINT_KEYS: [&str; 14] = crate::osm::WAY_TAGS;
+
 /// A stable 64-bit FNV-1a fingerprint, as 16 hex digits, of an OSM way's tags and nodes.
 ///
 /// The input is the `key=value` lines in key order, then the node ids as decimal lines. It tells whether the
 /// OSM original of an edited way has changed since the edit was made.
 #[must_use]
 pub fn fingerprint(tags: &BTreeMap<String, String>, nodes: &[i64]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for (key, value) in tags {
+        writeln!(text, "{key}={value}").ok(); // writing to a String cannot fail
+    }
+    for node in nodes {
+        writeln!(text, "{node}").ok(); // writing to a String cannot fail
+    }
+    fingerprint_text(text.as_bytes())
+}
+
+/// The same 64-bit FNV-1a fingerprint, as 16 hex digits, of `bytes` (the text of a file, to tell whether it
+/// changed).
+#[must_use]
+pub fn fingerprint_text(bytes: &[u8]) -> String {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0100_0000_01b3;
     let mut hash = OFFSET;
-    let mut feed = |bytes: &[u8]| {
-        for &byte in bytes {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(PRIME);
-        }
-    };
-    for (key, value) in tags {
-        feed(format!("{key}={value}\n").as_bytes());
-    }
-    for node in nodes {
-        feed(format!("{node}\n").as_bytes());
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(PRIME);
     }
     format!("{hash:016x}")
 }

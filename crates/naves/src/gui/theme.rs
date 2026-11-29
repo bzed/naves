@@ -94,6 +94,11 @@ pub fn apply_theme(ctx: &egui::Context, choice: ThemeChoice) {
     v.widgets.inactive.bg_fill = tokens::BOX;
     v.widgets.hovered.bg_fill = tokens::BOX_HOVERED;
     v.widgets.inactive.fg_stroke.color = tokens::INK;
+    // the tick of a checked box and the edge of an unchecked one read on the panel (3:1)
+    v.widgets.hovered.fg_stroke.color = tokens::INK;
+    v.widgets.active.fg_stroke.color = tokens::INK;
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, tokens::INK_QUIET);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, tokens::INK_QUIET);
     v.weak_text_color = Some(tokens::INK_QUIET);
     v.warn_fg_color = tokens::NOTICE;
     ctx.set_style_of(egui::Theme::Dark, dark);

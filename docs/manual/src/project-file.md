@@ -132,6 +132,32 @@ rejected with a message that says why. Files may be neighbouring tiles; heights 
 across the border between them. A spot that no file covers is an error when you build, not a hole in
 the map. The data licence is in [Credits and data licences](credits.md).
 
+### The `osm/` folder: the project's own copy of OpenStreetMap
+
+The extracts listed in `osm` are what an import reads from. The import cuts the part a map needs out of them,
+the map's area plus 1 km (real-world) on every side, and keeps it in two files of the project:
+
+| File | Content |
+|---|---|
+| `osm/copy.osm.pbf` | the elements of the area (all tags kept; user, changeset and timestamp dropped), written the same way every time |
+| `osm/copy.toml` | what the copy is made of: one `[[import]]` for every import |
+
+`copy.toml` starts with `format = 1` and `pbf_sha256`, the SHA-256 of `copy.osm.pbf`: a copy whose data
+is not the data the manifest describes (an import that was interrupted between the two files) is reported as damaged.
+An `[[import]]` has the `window` it read (south, west, north, east in degrees), the `sources` (path as written in
+`naves.toml`, the extract's `replication_timestamp` from its header or else its modification time as `modified`,
+and its `sha256`), how many nodes, ways and relations it `added`, and whether it was a `refresh`. The windows of all
+imports together are the area the copy covers.
+
+Importing a map that moved or grew reads only what the copy lacks; an element that is already in the copy is never
+changed, so a map built before and after differs only near the new parts. If an extract has changed since it was
+imported (its `sha256` differs), extending stops and asks you to restore the old file or to refresh. A refresh reads
+the whole area again and replaces the copy. Both files are written together; a copy with only one of them is
+reported as damaged; `--refresh` repairs it. An extract that has no data in the import window is an error that
+names the file. Keep both files in version control or back them up with the project. While an import runs, the file `osm/.import.lock`
+exists (leave it out of version control); a second import stops with a message naming it, and one whose import is not running any more
+(on Linux at once, elsewhere after an hour) is taken over. A manifest with more than 256 `[[import]]` entries is reported as damaged.
+
 ### `[[sources.imagery]]`
 
 Satellite or aerial images that become the satellite images of the terrain. One block per file, in priority
@@ -282,6 +308,12 @@ road planning keeps it too: a tight-curve zone that touches the way is kept with
 lets road planning re-route the way anyway (draw it roughly and let Náves route it); the clean-up, the smoothing and
 the lots still keep it. Road planning is switched off in this release, so today `naves:plan` changes nothing.
 
+**`naves:earthwork=no`.** A way tagged `naves:earthwork=no` gets no earthwork: the ground is not cut or filled to it. The
+road still gets pieces and heights, and where it then misses the ground the build reports `road_misses_terrain`. Absent or
+`yes` means the road gets earthwork. A road that runs on without a break into a way with earthwork keeps its earthwork as a
+whole. Ground you shaped by hand with a terrain stroke or shape is kept in every case: where a road wants another height
+there, the build reports `road_conflict` ("A road meets ground you shaped by hand ...").
+
 **Lots.** A closed way whose tags make a lot (`amenity=parking`, `amenity=tourist_bus_parking`, `highway=rest_area`,
 `tourism=camp_site`, `tourism=caravan_site`) is a lot, not a road: `add` draws a car park or camp site, `modify`
 replaces the outline of the lot with that way id, `delete` removes it. Give the way a node edit for **every node** of
@@ -294,3 +326,85 @@ with `naves:keep=yes`: a held road inside a lot, or a held access road, stays as
 Every number must be finite, the counts and lengths are limited, and ids must be as above. A file that breaks this
 stops the build with a message that names the file and the element.
 
+
+## `edits/terrain.toml`
+
+Not part of `naves.toml` either: the terrain brush strokes and earthwork shapes you made. A missing file means no
+edits. Positions are `[lat, lon]` in WGS84 degrees and every height and size is in **real metres**; the build projects
+the positions and multiplies heights and sizes by the project's scale, so the edits keep their meaning when you change
+the scale, the centre or the extent.
+
+```toml
+format = 1
+next_id = 4
+
+# a brush stroke: raise the ground by 1.5 m at the centre of a 12 m brush
+[[stroke]]
+id = 1
+tool = "raise"
+points = [[47.5500, 12.9700], [47.5504, 12.9708]]
+radius_m = 12.0
+strength = 1.5
+stage = "ground"
+by = "user"
+
+# an area: level it to 612 m above sea level
+[[shape]]
+id = 2
+kind = "pad"
+ring = [[47.5500, 12.9700], [47.5500, 12.9710], [47.5508, 12.9710]]
+target = { level = 612.0 }
+blend_m = 12.0
+
+# a line: a ramp from the ground as it is to 3 m above it, 5 m wide, for the way u3
+[[shape]]
+id = 3
+kind = "ramp"
+line = [[47.5500, 12.9700], [47.5510, 12.9700]]
+width_m = 5.0
+from = { offset = 0.0 }
+to = { offset = 3.0 }
+attached = { way = "u3" }
+```
+
+| Field | Valid values |
+|---|---|
+| `format` | `1` |
+| `next_id` | greater than every `id` in the file; strokes and shapes share the numbering |
+| `stroke.tool` | `raise`, `lower`, `smooth`, `flatten` |
+| `stroke.points` | 1 to 5 000 `[lat, lon]` points |
+| `stroke.radius_m` | 0.5 to 500 |
+| `stroke.strength` | `raise`, `lower`: metres at the centre, 0.01 to 50; `smooth`, `flatten`: a share, 0.01 to 1 |
+| `shape.kind` | `pad`, `cut`, `fill`, `mound`, `pit` (areas); `ramp`, `ditch`, `embankment`, `terrace` (lines) |
+| `shape.ring` | areas only: 3 to 2 000 different points, the last not repeating the first |
+| `shape.line` | lines only: 2 to 2 000 points |
+| `shape.width_m` | lines only, required: 0.5 to 200 |
+| `shape.target` | `pad`, `cut`, `fill`, `terrace`, required, and no other kind: a height |
+| `shape.from`, `shape.to` | `ramp`, both required, and no other kind: a height |
+| `shape.height_m` | `mound`, `pit`, `ditch`, `embankment`, required, and no other kind: 0 to 100 |
+| `shape.blend_m` | the soft edge, 0 to 200, default 10 |
+| `shape.attached` | `{ way = "u3" }`: the shape goes with that way of `edits/ways.toml` |
+| `stage` | `ground` (default: before the roads are placed, the roads follow it) or `finish` (after them) |
+| `by` | `user` (default) or `ai` |
+
+A **height** is `{ offset = metres }` (-500 to 500, relative to the elevation data at the shape's reference point, not
+to anything edited) or `{ level = metres }` (-500 to 9000, absolute). At most 10 000 strokes and 10 000 shapes. Within a
+stage the edits apply in ascending `id` order. An edit outside the map is kept and reported.
+
+### What the build does with the edits
+
+An edit has a `stage`, `ground` (the default) or `finish`. A build applies them in this order, each stage in the
+order of the ids:
+
+1. The DEM is sampled. `offset` heights are relative to this ground, never to an edited one.
+2. The `ground` edits shape it. This is the ground the roads are fitted on, and `terrain_changes` in the GUI and in
+   `render` shows what the edits and the roads did to it.
+3. The roads are placed and the ground is shaped to them. The core of a `ground` shape is held: a road does not
+   change its height, the earthwork does not cross it, and where a road wants another height than the shape has the
+   build reports `road_conflict` ("A road meets ground you shaped by hand ...").
+4. The `finish` edits shape the finished terrain. The roads keep their pieces and heights, so where a `finish` edit
+   moves the ground away from a road the build reports `road_misses_terrain`.
+
+An edit with nothing on the map is kept in the file and reported as `edit_outside_map`; a shape of a way that is gone
+is reported as `edit_broken`. `build/report.json` counts them in `edits` as `terrain_applied`, `terrain_broken` and
+`terrain_outside`.

@@ -92,6 +92,39 @@ again; otherwise copy the file back or take it off the list.
 A file touches the map but does not overlap any other image, so there is nothing to match its colours to. It is used
 as it is. Add a file that covers both, or accept the step in colour.
 
+## OpenStreetMap data
+
+**``the project has no copy of the OpenStreetMap data yet; run `naves osm import` once ...``**
+`[sources] osm` lists extracts but the project has no `osm/copy.osm.pbf` yet. Builds, the GUI and the MCP server read
+only the project's own copy, never the extracts. Run `naves osm import <project>` once; it needs the extracts the
+list names. This is also what an older project needs after updating Náves.
+
+**``the map's area left the imported OpenStreetMap area (not covered: latitude ... to ..., longitude ... to ...); run `naves osm import` to add it``**
+The map was moved or made larger after the import, so part of it is outside the area the copy covers (the map and
+1 km on every side at import time). The message gives the box that is missing. Run `naves osm import <project>`
+again: it reads the missing part from the extracts in `sources.osm` and keeps what the copy has. If the extracts do
+not cover the new area, add one that does to `sources.osm` and run `naves osm import --refresh`.
+
+**``another import of this project is running (osm/.import.lock) ...``**
+An import (from the command line, the editor or an agent) is running, or one died and left its lock file. Wait for
+the running one to end. If none runs, delete `osm/.import.lock`; an import also takes over a lock
+whose import is not running any more (on Linux at once, elsewhere once the lock is older than an hour).
+
+**``the extracts do not cover the whole area to import ...``** (a warning of the import)
+The headers of the extracts in `sources.osm` together do not contain the area the import reads (the map and a margin
+around it), so the copy has no data where no extract reaches. Add an extract that covers the rest and run `naves osm import --refresh`.
+
+**`osm_source_changed` (information)**
+An extract listed in `sources.osm` is not the file the copy was imported from (its SHA-256 differs). The map still
+uses the copy, so nothing is wrong; run `naves osm import --refresh` if the change should come in. Only the build
+reports it, not the GUI or the MCP tools.
+
+**`osm_sources_changed` (information)**
+The list in `sources.osm` is not the list of extracts the copy was imported from: one was added or one was removed.
+The map still uses the copy. Run `naves osm import --refresh` to bring a new extract in (a plain import reads only
+what a moved or larger map needs, not a new file), or to rebuild the copy from the list as it is now. Only the build
+reports it, not the GUI or the MCP tools.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**
@@ -370,7 +403,9 @@ The Sakhal archive (`sakhal/addons/structures_sakhal.pbo`) or the industrial arc
 **`edit_broken` (warning)**
 A way in `edits/ways.toml` uses a node that has no position: no node edit in the file and no way of the OpenStreetMap
 files has it, for example because the extract was replaced by a smaller one. The message names the way and the node.
-The way is left out of the build; the rest builds. Draw the way again, or remove it from the file.
+The way is left out of the build; the rest builds. Draw the way again, or remove it from the file. The same finding
+reports a shape of `edits/terrain.toml` that belongs to a way that is gone (`Terrain edit 3 belongs to way u3, which
+is gone`); the shape changes nothing until you remove it or draw the way again.
 
 **`edit_original_changed` (information)**
 The OpenStreetMap original of a `modify` or `delete` in `edits/ways.toml` is not what it was when you made the edit, or
@@ -380,7 +415,8 @@ and the position. Look at the place: if the change in OpenStreetMap is what you 
 **`edit_outside_map` (information)**
 A way you drew or changed has none of its nodes on the map, for example after you moved the centre or made the map
 smaller. It is kept in `edits/ways.toml` and not built; the message names the way. Move the map back or remove the
-edit.
+edit. A stroke or shape of `edits/terrain.toml` with nothing on the map is reported the same way (`Terrain edit 2 lies
+outside the map`) and kept in the file.
 
 ## Server mission
 

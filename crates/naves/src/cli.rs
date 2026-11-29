@@ -12,12 +12,14 @@ use naves_core::imagery::catalog::{
     ImageryOption, WHOLE_MAP, catalog, find_source, options_for, user_catalog_path,
 };
 use naves_core::landcover::GeoWindow;
+use naves_core::osmcopy::COPY_PBF;
 use naves_core::project::{PROJECT_FILE, Project};
 use naves_export::build::{BuildOutput, build};
 use naves_export::dem_fetch::{
     DemFetchRequest, MAPTERHORN, RealTiles, describe_dem_fetch, fetch_dem,
 };
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, describe_fetch, fetch};
+use naves_export::osm_import::{ImportOutcome, import_with};
 use naves_export::tools::Tools;
 
 use crate::output;
@@ -88,6 +90,11 @@ enum Command {
         #[command(subcommand)]
         action: DemAction,
     },
+    /// Keep the project's own copy of the OpenStreetMap data of its area.
+    Osm {
+        #[command(subcommand)]
+        action: OsmAction,
+    },
     /// Print the man page (roff) to standard output; used by the packaging.
     #[command(hide = true)]
     Man,
@@ -108,6 +115,18 @@ enum DemAction {
         /// Fetch the 30 m Copernicus GLO-30 fallback where Mapterhorn has nothing finer.
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum OsmAction {
+    /// Import the OpenStreetMap extracts of `[sources] osm` for the area of a project into `osm/copy.osm.pbf`.
+    Import {
+        /// The project folder (default: the current folder).
+        dir: Option<PathBuf>,
+        /// Read the extracts again and replace the copy, even when it covers the map.
+        #[arg(long)]
+        refresh: bool,
     },
 }
 
@@ -191,6 +210,11 @@ pub fn run(cli: Cli) -> Result<()> {
                     force,
                 },
             ),
+        },
+        Command::Osm { action } => match action {
+            OsmAction::Import { dir, refresh } => {
+                osm_import(&dir.unwrap_or_else(|| PathBuf::from(".")), refresh)
+            }
         },
         Command::Gui { dir } => crate::gui::run(&dir.unwrap_or_else(|| PathBuf::from("."))),
         Command::Man => {
@@ -291,6 +315,48 @@ fn run_mcp(dir: Option<&Path>, attach: Option<Option<&str>>, project: Option<&Pa
             result
         }
         _ => anyhow::bail!("give a project folder, or --attach to use a running editor"),
+    }
+}
+
+/// `naves osm import`: imports the OpenStreetMap extracts of the project into its own copy.
+fn osm_import(dir: &Path, refresh: bool) -> Result<()> {
+    let project = Project::load(dir)?;
+    let report = import_with(dir, &project, refresh, &output::note)?;
+    output::result(&describe_import(&report.outcome));
+    for warning in &report.warnings {
+        output::note(&format!("Warning: {warning}"));
+    }
+    Ok(())
+}
+
+/// The message of `naves osm import` for what an import did (the warnings are separate).
+pub(crate) fn describe_import(outcome: &ImportOutcome) -> String {
+    match outcome {
+        ImportOutcome::Created(added) => format!(
+            "Imported {} nodes, {} ways, {} relations into {COPY_PBF}.",
+            added.nodes, added.ways, added.relations
+        ),
+        ImportOutcome::Extended(added) => format!(
+            "Added {} nodes, {} ways, {} relations to {COPY_PBF}.",
+            added.nodes, added.ways, added.relations
+        ),
+        ImportOutcome::UpToDate => "The copy already covers the map; nothing to do.".to_string(),
+        ImportOutcome::Refreshed {
+            added,
+            changed_edits,
+        } => {
+            let mut lines = vec![format!(
+                "Refreshed: {} nodes, {} ways, {} relations in {COPY_PBF}.",
+                added.nodes, added.ways, added.relations
+            )];
+            if !changed_edits.is_empty() {
+                lines.push(format!(
+                    "These edits still apply, but their OpenStreetMap original changed (a way's tags or nodes, or a moved node's position) and they may no longer match it: {}.",
+                    changed_edits.join(", ")
+                ));
+            }
+            lines.join("\n")
+        }
     }
 }
 

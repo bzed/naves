@@ -191,6 +191,7 @@ fn project(dir: &Path, width_m: f64, depth_m: f64, streams: &[f64]) -> Project {
     p.sources.dem = vec!["dem/hollow.tif".into()];
     p.sources.osm = vec!["osm/road.osm.pbf".into()];
     p.save(&proj).unwrap();
+    naves_export::osm_import::import(&proj, &p, false).unwrap();
     p
 }
 

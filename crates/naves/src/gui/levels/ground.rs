@@ -9,6 +9,7 @@ use naves_core::surface::SurfaceClass;
 use super::{Level, LevelDef, no_items, number_row, ready_data, waiting};
 use crate::gui::selection::Selection;
 use crate::gui::stack::ground_shares;
+use crate::gui::theme::problem;
 use crate::gui::viewport::WorldPoint;
 use crate::gui::{NavesApp, ground_files_ui};
 
@@ -27,6 +28,15 @@ fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
     ui.heading("Ground");
     ui.add_space(6.0);
     if let Some(data) = waiting(app, ui) {
+        if data.copy_problem.is_some() {
+            // the banner over the map says why and holds the button; here only what the numbers lack
+            ui.colored_label(
+                problem(ui.visuals()),
+                "▲ Without OpenStreetMap: these shares leave out water, rock and built-up land. \
+                 Import OSM data to add them.",
+            );
+            ui.add_space(6.0);
+        }
         let shares = ground_shares(&data.surfaces, app.form.project.map_size_m());
         egui::Grid::new("ground-shares")
             .num_columns(3)

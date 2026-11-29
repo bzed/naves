@@ -355,12 +355,13 @@ impl NavesApp {
         match parsed {
             Ok(edits) => {
                 // while the source is being read, it reads the file itself
+                let dir = self.form.dir().to_path_buf();
                 let Some(session) = self.edit.session_mut() else {
                     return;
                 };
                 self.agent_problems.edits = None;
                 if session.source.edits != edits {
-                    session.adopt(&edits);
+                    session.adopt(&dir, &edits);
                 }
                 self.edit_result(Ok(())).ok(); // no error to report: this drops the selection of a gone road
             }

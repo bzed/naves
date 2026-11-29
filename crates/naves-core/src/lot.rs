@@ -3,7 +3,7 @@
 
 //! Lots: car parks, camp sites and similar areas.
 //!
-//! [`areas`] turns the [`LotPolygon`]s that [`crate::osm::read_land`] reads into map metres and says what each one
+//! [`areas`] turns the [`LotPolygon`]s that [`crate::osm::land_from`] reads into map metres and says what each one
 //! is ([`LotKind`]), whether it lies on the ground ([`Placement`]), how big it is and what its `surface` tag says.
 //! Inside means even-odd inside the outer ring and in no hole ([`contains`]); a self-intersecting ring is not
 //! rejected, and its area is the number of samples on a 1 m grid for which [`contains`] is true, counted

@@ -274,6 +274,58 @@ fn the_selector_scope_is_kept_per_level() {
 }
 
 #[test]
+fn brush_prefs_round_trip() {
+    use naves_core::prefs::BrushPrefs;
+    assert_eq!(Preferences::default().map.brush, BrushPrefs::default());
+    assert!((BrushPrefs::default().radius_m - 20.0).abs() < 1e-9);
+    assert!((BrushPrefs::default().raise_m - 2.0).abs() < 1e-9);
+    assert!((BrushPrefs::default().strength - 0.5).abs() < 1e-9);
+    let mut prefs = Preferences::default();
+    prefs.map.brush.radius_m = 31.25;
+    prefs.map.brush.raise_m = 0.5;
+    prefs.map.brush.strength = 0.25;
+    let d = dir();
+    let path = default_path(d.path());
+    prefs.save(&path).unwrap();
+    assert_eq!(Preferences::load(&path).unwrap().map.brush, prefs.map.brush);
+    // the default is not written
+    Preferences::default().save(&path).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("brush"));
+}
+
+#[test]
+fn bad_brush_prefs_fall_back() {
+    use naves_core::prefs::BrushPrefs;
+    let text = "[map.brush]\nradius_m = 0.0\nraise_m = 99.0\nstrength = 0.25\n";
+    let (prefs, notes) = Preferences::parse_with_notes(text).unwrap();
+    let default = BrushPrefs::default();
+    assert!((prefs.map.brush.radius_m - default.radius_m).abs() < 1e-9);
+    assert!((prefs.map.brush.raise_m - default.raise_m).abs() < 1e-9);
+    assert!(
+        (prefs.map.brush.strength - 0.25).abs() < 1e-9,
+        "a good value stays"
+    );
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].contains("radius"), "{notes:?}");
+    assert!(notes[1].contains("raise"), "{notes:?}");
+    let (prefs, notes) = Preferences::parse_with_notes("[map.brush]\nstrength = nan\n").unwrap();
+    assert!((prefs.map.brush.strength - default.strength).abs() < 1e-9);
+    assert_eq!(notes.len(), 1);
+    // `parse` falls back too
+    let parsed = Preferences::parse(text).unwrap();
+    assert!((parsed.map.brush.radius_m - default.radius_m).abs() < 1e-9);
+    let d = dir();
+    let path = default_path(d.path());
+    std::fs::write(&path, text).unwrap();
+    let (loaded, notes) = Preferences::load_with_notes(&path).unwrap();
+    assert_eq!(
+        loaded.map.brush.radius_m.to_bits(),
+        default.radius_m.to_bits()
+    );
+    assert_eq!(notes.len(), 2);
+}
+
+#[test]
 fn agent_prefs_round_trip() {
     let d = dir();
     let path = default_path(d.path());

@@ -46,8 +46,11 @@ use crate::config::{prefix, world_config_with};
 use crate::generate::{Generated, Stages, generate_with};
 use crate::layers::{LayerSet, build_layers};
 use crate::mission::{MissionError, write_mission};
+use crate::osm_report::{OsmSummary, source_notices};
 use crate::tools::{ToolError, Tools};
-use naves_core::edits::EditIssue;
+use naves_core::edits::{EditIssue, TerrainIssue};
+use naves_core::osmkind::PlaceName;
+use naves_core::validate::sort_violations;
 
 /// How long one `dayzmake` call may take.
 const DAYZMAKE_TIMEOUT: Duration = Duration::from_mins(30);
@@ -94,6 +97,9 @@ pub enum BuildError {
     /// The ground cannot be decided.
     #[error(transparent)]
     Surface(#[from] SurfaceError),
+    /// The project's copy of the OpenStreetMap data is missing, does not cover the map or cannot be read.
+    #[error(transparent)]
+    OsmCopy(#[from] naves_core::osmcopy::CopyError),
     /// The road pieces of the game cannot be read.
     #[error(transparent)]
     Catalog(#[from] CatalogReadError),
@@ -354,6 +360,7 @@ fn stage_world(
     heightmap: &Heightmap,
     layers: &LayerSet,
     objects: Vec<WorldObject>,
+    names: &[PlaceName],
 ) -> Result<(), BuildError> {
     let world_dir = &layout.world_dir;
     let has_roads = !objects.is_empty();
@@ -373,7 +380,7 @@ fn stage_world(
     write_file(&world_dir.join(format!("{}.wrp", layout.world)), &wrp)?;
     write_file(
         &world_dir.join("config.cpp"),
-        world_config_with(project, heightmap, has_roads).as_bytes(),
+        world_config_with(project, heightmap, has_roads, names).as_bytes(),
     )?;
 
     let png_dir = layout.staging.join("png");
@@ -527,7 +534,12 @@ fn licence_has(licence: &str, token: &str) -> bool {
 }
 
 /// The text of `ATTRIBUTION.txt`: only the sources this build used.
-fn attribution(land_cover: bool, osm: bool, imagery: &[ImageryFile]) -> String {
+fn attribution(
+    land_cover: bool,
+    osm: bool,
+    osm_dates: Option<&(String, String)>,
+    imagery: &[ImageryFile],
+) -> String {
     let mut text = String::new();
     if imagery.iter().any(|f| f.non_commercial) {
         text.push_str(NON_COMMERCIAL_NOTICE);
@@ -550,9 +562,16 @@ fn attribution(land_cover: bool, osm: bool, imagery: &[ImageryFile]) -> String {
         );
     }
     if osm {
+        let when = match osm_dates {
+            Some((from, to)) if from == to => format!(" (data of {from})"),
+            Some((from, to)) => format!(" (data of {from} to {to})"),
+            None => String::new(),
+        };
+        text.push_str("\nMap data: © OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright");
+        text.push_str(&when);
+        text.push('\n');
         text.push_str(
-            "\nMap data: © OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright\n\
-             This map contains OSM-derived data. The Open Database Licence requires that the derived database is\n\
+            "This map contains OSM-derived data. The Open Database Licence requires that the derived database is\n\
              shared alike.\n",
         );
     }
@@ -830,23 +849,45 @@ fn edit_counts(generated: &Generated) -> (usize, usize, usize, usize) {
     )
 }
 
-/// `edits` of `build/report.json`: what the hand-made road edits did.
+/// The counts of the terrain edits: `(applied, broken, outside)`.
+fn terrain_counts(generated: &Generated) -> (usize, usize, usize) {
+    let (mut broken, mut outside) = (0, 0);
+    for (issue, _) in &generated.terrain.issues {
+        match issue {
+            TerrainIssue::Detached { .. } => broken += 1,
+            TerrainIssue::Outside { .. } => outside += 1,
+        }
+    }
+    (generated.terrain.applied, broken, outside)
+}
+
+/// `edits` of `build/report.json`: what the hand-made edits did.
 fn edits_json(generated: &Generated) -> serde_json::Value {
     let (applied, broken, changed, outside) = edit_counts(generated);
+    let (terrain_applied, terrain_broken, terrain_outside) = terrain_counts(generated);
     serde_json::json!({
         "applied": applied,
         "broken": broken,
         "changed": changed,
         "outside": outside,
+        "terrain_applied": terrain_applied,
+        "terrain_broken": terrain_broken,
+        "terrain_outside": terrain_outside,
     })
 }
 
 /// The one line the build prints about the hand-made road edits; `None` when all four counts are zero.
 fn edits_summary(generated: &Generated) -> Option<String> {
     let (applied, broken, changed, outside) = edit_counts(generated);
-    (applied + broken + changed + outside > 0).then(|| {
+    let (t_applied, t_broken, t_outside) = terrain_counts(generated);
+    (applied + broken + changed + outside + t_applied + t_broken + t_outside > 0).then(|| {
+        let terrain = if t_applied + t_broken + t_outside > 0 {
+            format!("; {t_applied} terrain edits applied, {t_broken} broken, {t_outside} outside the map")
+        } else {
+            String::new()
+        };
         format!(
-            "Edits: {applied} applied, {broken} broken, {changed} changed since the edit, {outside} outside the map"
+            "Edits: {applied} applied, {broken} broken, {changed} changed since the edit, {outside} outside the map{terrain}"
         )
     })
 }
@@ -1000,6 +1041,7 @@ fn write_report(layout: &Layout, generated: &Generated) -> Result<(), BuildError
         "roads": roads,
         "bridges": bridges,
         "edits": edits_json(generated),
+        "osm": generated.osm.as_ref().map(OsmSummary::json),
         "violations": violations,
     });
     let text = serde_json::to_string_pretty(&sorted_keys(report)).map_err(|e| BuildError::Io {
@@ -1151,6 +1193,19 @@ pub fn build(
     build_with(project_dir, tools, Stages::DEFAULT, progress)
 }
 
+/// Adds the notices about changed OSM extracts to the violations. Only a build does this: it hashes every listed
+/// extract (seconds per gigabyte), which the GUI and the MCP tools do not.
+fn add_source_notices(project_dir: &Path, project: &Project, generated: &mut Generated) {
+    let Some(osm) = generated.osm.as_ref() else {
+        return;
+    };
+    let notices = source_notices(project_dir, project, &osm.imports);
+    if !notices.is_empty() {
+        generated.violations.extend(notices);
+        sort_violations(&mut generated.violations);
+    }
+}
+
 /// [`build`] with the stages of the generation switched on or off: the CLI, the GUI and MCP build with
 /// [`Stages::DEFAULT`]; the tests of a stage that is off in this release build with it on.
 ///
@@ -1167,7 +1222,8 @@ pub fn build_with(
     let project_dir = &std::path::absolute(project_dir).map_err(io_err(project_dir))?;
     let project = Project::load(project_dir)?;
     // All sources are read before anything is cleaned or any tool runs, so a bad file costs nothing.
-    let generated = generate_with(project_dir, &project, tools, stages, progress)?;
+    let mut generated = generate_with(project_dir, &project, tools, stages, progress)?;
+    add_source_notices(project_dir, &project, &mut generated);
     let heightmap = &generated.heightmap;
 
     let imagery = load_imagery(&project, project_dir, progress)?;
@@ -1216,7 +1272,8 @@ pub fn build_with(
     let objects = world_objects(&generated);
     let has_roads = !objects.is_empty();
     let models: BTreeSet<String> = objects.iter().map(|o| o.model.clone()).collect();
-    stage_world(&layout, tools, &project, heightmap, &layers, objects)?;
+    let names = &generated.place_names;
+    stage_world(&layout, tools, &project, heightmap, &layers, objects, names)?;
 
     progress("Binarizing the world (this takes a while)");
     let binarized = layout.staging.join("binarize");
@@ -1233,7 +1290,13 @@ pub fn build_with(
 
     progress("Packing and signing the mod");
     pack_mod(&layout, tools, &oprw, &new_mission)?;
-    let credits = attribution(generated.used_land_cover, generated.used_osm, used_imagery);
+    let osm_dates = generated.osm.as_ref().and_then(OsmSummary::dates);
+    let credits = attribution(
+        generated.used_land_cover,
+        generated.used_osm,
+        osm_dates.as_ref(),
+        used_imagery,
+    );
     write_file(&layout.new_mod.join("ATTRIBUTION.txt"), credits.as_bytes())?;
     // server owners install the mission separately from the mod
     write_file(&new_mission.join("ATTRIBUTION.txt"), credits.as_bytes())?;

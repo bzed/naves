@@ -7,7 +7,8 @@ use std::sync::Once;
 
 use libfuzzer_sys::fuzz_target;
 use naves_core::landcover::GeoWindow;
-use naves_core::osm::read_ways_from_bytes;
+use naves_core::osm::ways_from;
+use naves_core::osmdata::read_copy_from_bytes;
 
 static QUIET_PANICS: Once = Once::new();
 
@@ -21,5 +22,7 @@ fuzz_target!(|data: &[u8]| {
         north: 47.606,
         east: 12.992,
     };
-    let _ = read_ways_from_bytes(data, window);
+    if let Ok((data, _)) = read_copy_from_bytes(data) {
+        let _ = ways_from(&data, window);
+    }
 });

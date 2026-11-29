@@ -69,6 +69,9 @@ pub enum FeatureKind {
         /// Tagged `naves:plan=yes`: road planning may improve the road although it is held.
         #[serde(default)]
         plan: bool,
+        /// `false` when tagged `naves:earthwork=no`: the ground is not shaped to this road (default true).
+        #[serde(default = "earthwork_default")]
+        earthwork: bool,
     },
     /// A footpath, painted on the ground and never given road pieces.
     Path {
@@ -95,6 +98,11 @@ pub struct Feature {
     pub points: Vec<(f64, f64)>,
     /// Node id of each point; ends cut at the map's edge have negative ids. Same length as `points`.
     pub nodes: Vec<i64>,
+}
+
+/// The serde default of `earthwork` of a road: on.
+fn earthwork_default() -> bool {
+    true
 }
 
 fn flagged(tags: &BTreeMap<String, String>, key: &str) -> bool {
@@ -158,6 +166,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
             paving: get("surface").and_then(paving),
             held: get("naves:keep") == Some("yes"),
             plan: get("naves:plan") == Some("yes"),
+            earthwork: get("naves:earthwork") != Some("no"),
         })
     };
     match highway {

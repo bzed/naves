@@ -35,7 +35,7 @@ fn production_levels_show_no_rail_and_no_palette() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir));
-    for key in [egui::Key::Num0, egui::Key::Num1, egui::Key::Num2] {
+    for key in [egui::Key::Num0, egui::Key::Num2] {
         h.key_press(key);
         h.run_steps(3);
         assert!(h.query_by_label_contains(" Select").is_none(), "{key:?}");
@@ -212,11 +212,12 @@ fn hovering_a_row_keeps_it_interactive() {
 }
 
 #[test]
-fn the_palette_replaces_the_panel() {
+fn the_panel_stays_under_the_palette() {
     let root = tempfile::tempdir().unwrap();
     let h = started(root.path());
     assert!(h.query_by_label("Small house").is_some());
-    assert!(h.query_by_label("The panel of the fake level.").is_none());
+    let y = |label: &str| h.get_by_label(label).rect().min.y;
+    assert!(y("Small house") < y("The panel of the fake level."));
 }
 
 #[test]
@@ -314,7 +315,11 @@ fn groups_are_in_stable_order() {
 fn each_item_says_what_it_is() {
     let root = tempfile::tempdir().unwrap();
     let h = started(root.path());
-    assert_eq!(h.query_all_by_label("Preset").count(), 2);
+    // the two of the fake level and the earthwork shapes, which every level lists
+    assert_eq!(
+        h.query_all_by_label("Preset").count(),
+        2 + crate::gui::edit::earthwork::SHAPES.len()
+    );
     assert_eq!(h.query_all_by_label("Single model").count(), 1);
 }
 

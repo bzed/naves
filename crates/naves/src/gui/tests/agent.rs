@@ -528,7 +528,7 @@ fn a_build_from_the_agent_shows_in_the_build_tab() {
 #[test]
 fn a_second_build_is_refused() {
     let mut a = agent(false);
-    a.app_mut().start_build();
+    a.app_mut().start_build().unwrap();
     let result = a.call("build", &json!({}));
     assert_eq!(result.is_error, Some(true));
     assert_eq!(text(&result), "A build is already running");
@@ -1094,4 +1094,124 @@ fn a_dropped_edit_call_is_never_applied() {
     let session = a.app().edit.session().unwrap();
     assert!(!session.can_undo());
     assert!(!a.dir.join("edits/ways.toml").exists());
+}
+
+// ---- the project's OSM copy ----
+
+#[test]
+fn osm_import_through_the_editor_runs_once_and_the_editor_reloads() {
+    let mut a = agent(true);
+    let up_to_date =
+        serde_json::from_str::<Value>(&text(&a.call("osm_import", &json!({})))).unwrap();
+    assert_eq!(up_to_date["outcome"], "up_to_date", "{up_to_date}");
+    // the button's import is running: the agent's is refused, not queued
+    a.app_mut().start_osm_import(true).unwrap();
+    // no frame runs between the two calls, so the import cannot have ended
+    let (reply, mut refused) = tokio::sync::oneshot::channel();
+    a.app_mut().osm_import_for_agent(true, reply);
+    assert_eq!(
+        refused.try_recv().unwrap().unwrap_err(),
+        "An import is already running in the editor"
+    );
+    step_briefly(&mut a, |a| !a.app().osm_import_running());
+    // an agent's refresh runs as the button's and the editor reads its map data again
+    let refreshed =
+        serde_json::from_str::<Value>(&text(&a.call("osm_import", &json!({"refresh": true}))))
+            .unwrap();
+    assert_eq!(refreshed["outcome"], "refreshed", "{refreshed}");
+    assert!(refreshed["nodes"].as_u64().unwrap() > 0);
+    assert!(
+        a.app()
+            .osm
+            .status
+            .as_ref()
+            .is_some_and(|(failed, t)| !failed && t.starts_with("Refreshed"))
+    );
+    step_until(&mut a.h, |h| h.state().edit.session().is_some());
+}
+
+#[test]
+fn the_editor_answers_the_osm_tools() {
+    let mut a = agent(true);
+    let counts = serde_json::from_str::<Value>(&text(&a.call("osm_kinds", &json!({})))).unwrap();
+    assert!(counts["road"].as_u64().unwrap() > 0, "{counts}");
+    let features = a.call(
+        "osm_features",
+        &json!({"kind": "road", "x0": 0, "y0": 0, "x1": 1500, "y1": 1500}),
+    );
+    let features = serde_json::from_str::<Value>(&text(&features)).unwrap();
+    assert_ne!(features["features"].as_array().unwrap().len(), 0);
+    // without a manifest there is no copy
+    std::fs::remove_file(a.dir.join("osm/copy.toml")).unwrap();
+    let gone = a.call("osm_kinds", &json!({}));
+    assert_eq!(gone.is_error, Some(true));
+    assert!(text(&gone).contains("osm_import"));
+}
+
+#[test]
+fn an_agent_build_during_an_import_is_answered_at_once() {
+    let mut a = agent(true);
+    a.app_mut().start_osm_import(true).unwrap();
+    // no frame runs in between, so the import still runs; the call must not wait for a later build
+    let (reply, mut answer) = tokio::sync::oneshot::channel();
+    a.app_mut().build_for_agent(reply);
+    assert_eq!(
+        answer.try_recv().unwrap().unwrap_err(),
+        "An import is running; wait for it to end"
+    );
+    assert!(a.app().build_replies.is_empty());
+    assert!(!a.app().building());
+    step_briefly(&mut a, |a| !a.app().osm_import_running());
+}
+
+/// The id a stroke gets after an earlier stroke was undone: ids of the terrain edits are never given again either.
+#[test]
+fn undo_never_hands_out_a_terrain_id_again() {
+    use naves_core::edits::{BrushTool, NewStroke, Stage};
+    let stroke = || NewStroke {
+        tool: BrushTool::Raise,
+        points: vec![(47.5, 12.9), (47.5, 12.91)],
+        radius_m: 10.0,
+        strength: 1.0,
+        stage: Stage::Ground,
+        by: By::User,
+    };
+    let mut a = agent(true);
+    let mut first = 0;
+    a.app_mut()
+        .edit_terrain(|edits, _| {
+            first = edits.add_stroke(stroke())?;
+            Ok(())
+        })
+        .unwrap();
+    a.app_mut().undo();
+    let mut second = 0;
+    a.app_mut()
+        .edit_terrain(|edits, _| {
+            second = edits.add_stroke(stroke())?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(second > first, "{second} was handed out before ({first})");
+}
+
+#[test]
+fn an_agent_asking_for_the_surfaces_without_the_copy_is_refused() {
+    let mut a = agent(true);
+    // the copy goes; the editor reads its map again and draws it without the OpenStreetMap ground
+    std::fs::remove_file(a.dir.join("osm/copy.toml")).unwrap();
+    a.app_mut().reload_heightmap();
+    step_until(
+        &mut a.h,
+        |h| matches!(&h.state().heightmap, HeightmapState::Ready(d) if d.copy_problem.is_some()),
+    );
+    let args = json!({"x0": 0, "y0": 0, "x1": 750, "y1": 750, "px": 100, "overlay": "surface"});
+    let refused = a.call("render_topdown", &args);
+    assert_eq!(refused.is_error, Some(true));
+    let why = text(&refused);
+    assert!(why.contains("OpenStreetMap copy"), "{why}");
+    assert!(why.contains("osm_import tool"), "{why}");
+    // the heights do not need the copy
+    let args = json!({"x0": 0, "y0": 0, "x1": 750, "y1": 750, "px": 100, "overlay": "hillshade"});
+    assert_eq!(image_width(&a.call("render_topdown", &args)), 100);
 }

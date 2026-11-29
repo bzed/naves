@@ -12,6 +12,7 @@
 
 use naves_core::heightmap::Heightmap;
 use naves_core::ident::ascii_name;
+use naves_core::osmkind::PlaceName;
 use naves_core::project::Project;
 
 /// The map grid zoom levels of the in-game map.
@@ -40,6 +41,34 @@ const GRID_ZOOMS: &str = r#"            class Zoom1 {
                 stepY = -10000;
             };"#;
 
+/// A value of a config string: `"` is written doubled, a control character becomes a space.
+fn quoted(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .replace('"', "\"\"")
+}
+
+/// The `class Name_<id>` entries of `class Names`, one per place, each led by a line break.
+fn names_classes(names: &[PlaceName]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for place in names {
+        // the OSM id as a class name: `n123`; a negative id (an unsaved edit) has `m` for its sign
+        let id = place.osm_id.replace('-', "m");
+        let name = quoted(&place.name);
+        let kind = place.kind.config_type();
+        let (x, y) = (place.x, place.y);
+        // writing to a String cannot fail
+        let _ = write!(
+            out,
+            "\n            class Name_{id} {{\n                name = \"{name}\";\n                \
+             position[] = {{{x:.2}, {y:.2}}};\n                type = \"{kind}\";\n            }};"
+        );
+    }
+    out
+}
+
 /// The in-game path prefix of a world: `naves\worlds\<world>`.
 #[must_use]
 pub fn prefix(world: &str) -> String {
@@ -49,13 +78,19 @@ pub fn prefix(world: &str) -> String {
 /// The `config.cpp` text of the project's world; `hm` supplies the highest point for `centerPosition`.
 #[must_use]
 pub fn world_config(project: &Project, hm: &Heightmap) -> String {
-    world_config_with(project, hm, false)
+    world_config_with(project, hm, false, &[])
 }
 
 /// Like [`world_config`]. With `road_objects` the world lists the addon of the road pieces among the ones it
-/// requires, so that the game loads their models.
+/// requires, so that the game loads their models. `names` become the entries of `class Names` next to `Center`, which
+/// the in-game map shows as place names.
 #[must_use]
-pub fn world_config_with(project: &Project, hm: &Heightmap, road_objects: bool) -> String {
+pub fn world_config_with(
+    project: &Project,
+    hm: &Heightmap,
+    road_objects: bool,
+    names: &[PlaceName],
+) -> String {
     let addons = if road_objects {
         r#""DZ_Data", "DZ_Surfaces_Bliss", "DZ_Worlds_Enoch", "DZ_Structures_Roads""#
     } else {
@@ -72,6 +107,7 @@ pub fn world_config_with(project: &Project, hm: &Heightmap, road_objects: bool) 
         shown.as_str()
     };
     let path = prefix(world);
+    let names = names_classes(names);
     // the game counts latitude positive to the south (Livonia -54, Chernarus -56)
     let (lat, lon) = (-project.area.center_lat, project.area.center_lon);
     format!(
@@ -136,7 +172,7 @@ class CfgWorlds {{
                 name = "{shown}";
                 position[] = {{{half}, {half}}};
                 type = "Village";
-            }};
+            }};{names}
         }};
     }};
 }};

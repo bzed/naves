@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use naves_core::render::{LayerData, MapLayer, RenderRequest, render_layer, render_topdown};
 
 use super::{ViewEvent, ViewFocus, ViewFrame, Viewport, VisibleLayer, WorldPoint};
-use crate::gui::edit::overlay::{LineStyle, OverlayShape};
+use crate::gui::edit::brush;
+use crate::gui::edit::overlay::{Dash, LineStyle, OverlayShape};
 use crate::gui::map_view::MapView;
 use crate::gui::theme;
 
@@ -81,7 +82,8 @@ impl Viewport for MapViewport {
         }
         if let Some(pos) = response.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
+            // Alt and the wheel is the brush radius
+            if scroll != 0.0 && !ui.input(|i| i.modifiers.alt) {
                 let factor = super::zoom_factor(f64::from(scroll), frame.invert_zoom);
                 view.zoom_at(
                     f64::from(pos.x - rect.left()),
@@ -298,12 +300,68 @@ fn layer_data<'a>(frame: &'a ViewFrame<'_>) -> LayerData<'a> {
     match frame.roads {
         Some(roads) => LayerData {
             heightmap: &roads.heightmap,
-            base: Some(&roads.base),
+            base: Some(&roads.dem),
             features: &roads.features,
             pieces: &roads.pieces,
         },
         None => LayerData::new(&frame.data.heightmap),
     }
+}
+
+/// Paints an outline (a closed or open run of screen points) with its dash pattern; every outline of the overlay
+/// goes through here.
+fn paint_outline(
+    painter: &egui::Painter,
+    points: Vec<egui::Pos2>,
+    stroke: egui::Stroke,
+    dash: Dash,
+) {
+    match dash {
+        Dash::Solid => {
+            painter.add(egui::Shape::line(points, stroke));
+        }
+        Dash::Dashed => {
+            painter.extend(egui::Shape::dashed_line(&points, stroke, 6.0, 4.0));
+        }
+        Dash::Dotted => {
+            painter.extend(egui::Shape::dashed_line(&points, stroke, 1.5, 4.0));
+        }
+    }
+}
+
+/// Paints the outline of an earthwork shape: its ring or edge, or its dotted soft edge.
+fn paint_shape_outline(
+    painter: &egui::Painter,
+    shape: &OverlayShape,
+    accent: egui::Color32,
+    screen: impl Fn(WorldPoint) -> egui::Pos2,
+) {
+    let (points, closed, dash, stroke) = match shape {
+        OverlayShape::Ring {
+            points,
+            closed,
+            dashed,
+            selected,
+        } => {
+            let stroke = if *selected {
+                egui::Stroke::new(2.0, accent)
+            } else {
+                egui::Stroke::new(1.5, theme::tokens::INK_QUIET)
+            };
+            let dash = if *dashed { Dash::Dashed } else { Dash::Solid };
+            (points, *closed, dash, stroke)
+        }
+        OverlayShape::Band { points, closed } => (
+            points,
+            *closed,
+            Dash::Dotted,
+            egui::Stroke::new(1.0, theme::tokens::INK_QUIET),
+        ),
+        _ => return,
+    };
+    let mut points: Vec<egui::Pos2> = points.iter().map(|p| screen(*p)).collect();
+    points.extend(points.first().copied().filter(|_| closed));
+    paint_outline(painter, points, stroke, dash);
 }
 
 /// Paints the editing overlay: lines first, then ticks and handles. Source ways are thin and quiet, edited ones
@@ -338,6 +396,12 @@ fn paint_overlay(ui: &egui::Ui, rect: egui::Rect, shapes: &[OverlayShape], view:
                     LineStyle::Selected => {
                         painter.add(egui::Shape::line(points, egui::Stroke::new(3.0, accent)));
                     }
+                    LineStyle::Swept => {
+                        painter.add(egui::Shape::line(
+                            points,
+                            egui::Stroke::new(1.5, theme::tokens::INK_QUIET),
+                        ));
+                    }
                     LineStyle::Drawing => {
                         painter.extend(egui::Shape::dashed_line(
                             &points,
@@ -355,6 +419,26 @@ fn paint_overlay(ui: &egui::Ui, rect: egui::Rect, shapes: &[OverlayShape], view:
                 let across = egui::vec2(sin, cos) * 3.0;
                 let pos = screen(*at);
                 painter.line_segment([pos - across, pos + across], egui::Stroke::new(2.0, accent));
+            }
+            OverlayShape::Circle {
+                at,
+                radius_m,
+                dash,
+                quiet,
+            } => {
+                let ring: Vec<egui::Pos2> = brush::ring_points(*at, *radius_m)
+                    .into_iter()
+                    .map(screen)
+                    .collect();
+                let colour = if *quiet {
+                    theme::tokens::INK_QUIET
+                } else {
+                    theme::tokens::INK
+                };
+                paint_outline(&painter, ring, egui::Stroke::new(1.5, colour), *dash);
+            }
+            OverlayShape::Ring { .. } | OverlayShape::Band { .. } => {
+                paint_shape_outline(&painter, shape, accent, screen);
             }
             OverlayShape::Handle(at) => {
                 let square = egui::Rect::from_center_size(screen(*at), egui::vec2(7.0, 7.0));

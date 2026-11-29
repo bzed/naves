@@ -19,6 +19,8 @@ use naves_core::project::Project;
 
 include!("../../../fuzz/case/reroute_search.rs");
 include!("../../../fuzz/case/road_line.rs");
+include!("../../../fuzz/case/osm_copy_roundtrip.rs");
+include!("../../../fuzz/case/osm_select.rs");
 
 fn seeds(target: &str) -> Vec<(String, Vec<u8>)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -95,7 +97,8 @@ fn osm_read_seeds() {
     ))
     .unwrap();
     for (name, data) in seeds("osm_read") {
-        let result = naves_core::osm::read_land_from_bytes(&data, window);
+        let result = naves_core::osmdata::read_copy_from_bytes(&data)
+            .map(|(data, _)| naves_core::osm::land_from(&data, window));
         assert_eq!(
             result.is_ok(),
             name == "valid" || name == "valid_lots",
@@ -120,7 +123,8 @@ fn osm_ways_seeds() {
         east: 12.992,
     };
     for (name, data) in seeds("osm_ways") {
-        let result = naves_core::osm::read_ways_from_bytes(&data, window);
+        let result = naves_core::osmdata::read_copy_from_bytes(&data)
+            .map(|(data, _)| naves_core::osm::ways_from(&data, window));
         assert_eq!(
             result.is_ok(),
             name.starts_with("valid"),
@@ -143,6 +147,15 @@ fn way_edits_parse_seeds() {
     for (name, data) in seeds("way_edits_parse") {
         let text = String::from_utf8(data).unwrap();
         let result = naves_core::edits::WayEdits::parse(&text);
+        assert_eq!(result.is_ok(), name == "valid", "seed {name}: {result:?}");
+    }
+}
+
+#[test]
+fn terrain_edits_parse_seeds() {
+    for (name, data) in seeds("terrain_edits_parse") {
+        let text = String::from_utf8(data).unwrap();
+        let result = naves_core::edits::TerrainEdits::parse(&text);
         assert_eq!(result.is_ok(), name == "valid", "seed {name}: {result:?}");
     }
 }
@@ -293,6 +306,44 @@ fn road_line_seeds() {
 }
 
 #[test]
+fn osm_manifest_parse_seeds() {
+    for (name, data) in seeds("osm_manifest_parse") {
+        let result = naves_core::osmcopy::parse_manifest(
+            &String::from_utf8_lossy(&data),
+            std::path::Path::new("copy.toml"),
+        );
+        assert_eq!(result.is_ok(), name == "valid", "seed {name}: {result:?}");
+        if let Ok(manifest) = result {
+            let window = manifest.import[0].window;
+            assert!(naves_core::osmcopy::covers(&manifest, window));
+        }
+    }
+}
+
+#[test]
+fn osm_copy_roundtrip_seeds() {
+    // valid and nodes_only are written and read back; id_overflow is refused by the writer; the
+    // truncated and empty ones are not cases
+    for (name, data) in seeds("osm_copy_roundtrip") {
+        let expected = match name.as_str() {
+            "valid" | "nodes_only" => Some(true),
+            "id_overflow" => Some(false),
+            _ => None,
+        };
+        assert_eq!(osm_copy_roundtrip_case::run(&data), expected, "seed {name}");
+    }
+}
+
+#[test]
+fn osm_copy_read_seeds() {
+    for (name, data) in seeds("osm_copy_read") {
+        let (data, _) = naves_core::osmdata::read_copy_from_bytes(&data)
+            .unwrap_or_else(|e| panic!("seed {name}: {e}"));
+        assert!(!data.nodes.is_empty(), "seed {name}");
+    }
+}
+
+#[test]
 fn mcp_token_line_seeds() {
     let token = naves_core::mcp_token::Token::from_hex(&"a".repeat(64)).unwrap();
     for (name, data) in seeds("mcp_token_line") {
@@ -307,6 +358,18 @@ fn editor_discovery_seeds() {
         // The seeds hold Unix paths, which are not absolute on Windows: there only "no panic" is checked.
         if cfg!(unix) {
             assert_eq!(parsed.is_ok(), name == "valid", "seed {name}: {parsed:?}");
+        }
+    }
+}
+
+#[test]
+fn osm_select_seeds() {
+    for (name, data) in seeds("osm_select") {
+        let found = osm_select_case::run(&data);
+        // the two fixtures hold something in the window; the truncated file is refused
+        assert_eq!(found.is_some(), name != "truncated", "seed {name}");
+        if let Some(nodes) = found {
+            assert!(nodes > 0, "seed {name}: nothing selected");
         }
     }
 }

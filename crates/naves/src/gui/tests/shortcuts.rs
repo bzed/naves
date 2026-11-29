@@ -411,9 +411,17 @@ fn ctrl_b_builds_and_b_does_not() {
     assert!(h.state().worker.is_some() || !h.state().log.is_empty());
 }
 
-fn name_field<'a>(h: &'a Harness<'_, NavesApp>) -> egui_kittest::Node<'a> {
+/// The search of the item list: the first text field of every level.
+fn search_field<'a>(h: &'a Harness<'_, NavesApp>) -> egui_kittest::Node<'a> {
     h.get_all_by_role(egui::accesskit::Role::TextInput)
         .next()
+        .unwrap()
+}
+
+/// The name of the project: the second text field, after the search of the item list.
+fn name_field<'a>(h: &'a Harness<'_, NavesApp>) -> egui_kittest::Node<'a> {
+    h.get_all_by_role(egui::accesskit::Role::TextInput)
+        .nth(1)
         .unwrap()
 }
 
@@ -710,4 +718,55 @@ fn alt_digits_reach_the_upper_levels() {
     h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num4);
     h.run_steps(2);
     assert_eq!(level(&h), Level::Project, "Alt+4 is the Project (0)");
+}
+
+#[test]
+fn enter_in_a_text_field_does_not_finish_a_line() {
+    use crate::gui::shortcuts::ToolId;
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut app = app(root.path(), &dir);
+    let deadline = std::time::Instant::now() + crate::gui::testing::HANG_GUARD;
+    while !matches!(app.edit, crate::gui::edit::EditState::Ready(_)) {
+        assert!(std::time::Instant::now() < deadline, "timed out");
+        app.poll_background();
+        std::thread::yield_now();
+    }
+    let mut h = state_harness(app);
+    h.run_steps(3);
+    h.key_press(egui::Key::Num4);
+    h.run_steps(3);
+    h.state_mut().tool = ToolId::LINE;
+    h.state_mut().drawing.points = vec![
+        (
+            crate::gui::viewport::WorldPoint { x: 500.0, y: 500.0 },
+            None,
+        ),
+        (
+            crate::gui::viewport::WorldPoint { x: 550.0, y: 520.0 },
+            None,
+        ),
+    ];
+    h.run_steps(2);
+    assert_eq!(h.state().drawing.points.len(), 2);
+    search_field(&h).focus();
+    h.run_steps(2);
+    assert!(
+        h.ctx.text_edit_focused(),
+        "the search field has the keyboard"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().drawing.points.len(), 2, "Enter did not finish");
+    assert!(!dir.join("edits/ways.toml").exists());
+    // Enter ends the editing of the field; the next typing starts it again
+    search_field(&h).focus();
+    h.run_steps(2);
+    search_field(&h).type_text(" ");
+    h.run_steps(3);
+    assert_eq!(h.state().drawing.points.len(), 2, "Space typed a space");
+    assert!(h.state().palette.search.contains(' '));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().drawing.points.is_empty(), "Esc still cancels");
 }

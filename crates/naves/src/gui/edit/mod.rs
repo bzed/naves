@@ -3,18 +3,24 @@
 
 //! The edit session: the ways of the project with the hand-made edits, saved at once and undone step by step.
 
+pub mod brush;
+#[cfg(test)]
+mod e2e;
+pub mod earthwork;
 #[cfg(test)]
 pub mod fixture;
 pub mod hit;
 pub mod overlay;
 pub mod properties;
+pub mod shapes;
+pub mod stage;
 pub mod tools;
 
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use naves_core::edits::{EditsError, USER_ID_BASE, WayEdits};
+use naves_core::edits::{EditsError, TerrainEdits, USER_ID_BASE, WayEdits, fingerprint_text};
 use naves_core::osm::OsmWay;
 use naves_export::generate::Source;
 
@@ -75,15 +81,49 @@ pub struct ProjectedWay {
     pub origin: Origin,
 }
 
+/// Both edit files as one state: what one gesture changes, and one step of the undo stack.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    /// `edits/ways.toml`.
+    pub ways: WayEdits,
+    /// `edits/terrain.toml`.
+    pub terrain: TerrainEdits,
+}
+
+/// The fingerprints of the text of the edit files as last read or written, to notice a change made outside Náves.
+/// `None` is a file that is not there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    ways: Option<String>,
+    terrain: Option<String>,
+}
+
+const WAYS_FILE: &str = "ways.toml";
+const TERRAIN_FILE: &str = "terrain.toml";
+
+/// The fingerprint of the text of `edits/{name}` below `dir`; `None` when there is no such file. A file that
+/// cannot be read has a fingerprint that no text has.
+fn file_fingerprint(dir: &Path, name: &str) -> Option<String> {
+    match std::fs::read(dir.join("edits").join(name)) {
+        Ok(bytes) => Some(fingerprint_text(&bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(format!("unreadable: {e}")),
+    }
+}
+
 /// The source layer with its edits, and the steps to undo and redo.
 #[derive(Debug)]
 pub struct EditSession {
     /// The extract, the edits and the ways with the edits applied.
     pub source: Arc<Source>,
-    undo: Vec<WayEdits>,
-    redo: Vec<WayEdits>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
     /// Edits were made since the roads were built.
     pub dirty: bool,
+    /// The edit files as last read or written; `None` until [`EditSession::watch`] ran.
+    seen: Option<Seen>,
+    /// An edit was refused because a file was changed outside Náves: the session has to be read again.
+    outside_change: bool,
     /// The road ways in map metres, rebuilt only when the edits change.
     projected: Vec<ProjectedWay>,
     /// The raw ids of the OpenStreetMap ways that have an edit.
@@ -106,6 +146,8 @@ impl EditSession {
             undo: Vec::new(),
             redo: Vec::new(),
             dirty: false,
+            seen: None,
+            outside_change: false,
             projected: Vec::new(),
             edited: BTreeSet::new(),
             moved: BTreeSet::new(),
@@ -179,36 +221,138 @@ impl EditSession {
         !self.redo.is_empty()
     }
 
-    /// Makes an edit: `op` runs on a copy of the edits, the copy is saved to `dir`, and only then does it replace
-    /// the edits. Any error leaves the session and the file as they were.
+    /// Starts watching the edit files of `dir`: what they hold now is what the session has read.
+    pub fn watch(&mut self, dir: &Path) {
+        self.seen = Some(Seen {
+            ways: file_fingerprint(dir, WAYS_FILE),
+            terrain: file_fingerprint(dir, TERRAIN_FILE),
+        });
+    }
+
+    /// Whether an edit was refused because an edit file was changed outside Náves; the answer is reset.
+    pub fn take_outside_change(&mut self) -> bool {
+        std::mem::take(&mut self.outside_change)
+    }
+
+    /// The edits as they are now.
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            ways: self.source.edits.clone(),
+            terrain: self.source.terrain.clone(),
+        }
+    }
+
+    /// Makes an edit: `op` runs on a copy of both edit sets, the parts that changed are saved to `dir` (the ways
+    /// first), and only then do they replace the edits. Any error leaves the session and the files as they were.
+    /// One call is one undo step.
     ///
     /// # Errors
     ///
-    /// The text of what went wrong, starting with "The edit cannot be made: " or "Could not save the edit: ".
+    /// The text of what went wrong, starting with "The edit cannot be made: " or "Could not save the edit: ", or
+    /// "edits/... was changed outside Náves; it is read again" when a file is not what the session last saw.
     pub fn apply<T>(
         &mut self,
         dir: &Path,
-        op: impl FnOnce(&mut WayEdits, &Source) -> Result<T, EditsError>,
+        op: impl FnOnce(&mut Snapshot, &Source) -> Result<T, EditsError>,
     ) -> Result<T, String> {
-        let mut edits = self.source.edits.clone();
+        let mut next = self.snapshot();
         let value =
-            op(&mut edits, &self.source).map_err(|e| format!("The edit cannot be made: {e}"))?;
-        save(&edits, dir)?;
-        let before = std::mem::replace(&mut Arc::make_mut(&mut self.source).edits, edits);
+            op(&mut next, &self.source).map_err(|e| format!("The edit cannot be made: {e}"))?;
+        next.ways.prune_nodes(); // once per gesture: its steps may list a node only in a later step
+        let before = self.store(dir, next)?;
         push_capped(&mut self.undo, before);
         self.redo.clear();
-        self.changed();
         Ok(value)
     }
 
-    /// Takes `edits` (what the agent left in `edits/ways.toml`) as the session's edits: one undo step. The file is
-    /// not written; it is what it should be already.
-    pub fn adopt(&mut self, edits: &WayEdits) {
-        let edits = self.keeping_ids(edits);
-        let before = std::mem::replace(&mut Arc::make_mut(&mut self.source).edits, edits);
+    /// Takes `edits` (what the agent left in `edits/ways.toml` of `dir`) as the session's ways: one undo step, the
+    /// terrain as it is. The file is not written; it is what it should be already, and it counts as seen, so that
+    /// the next edit is not refused as a change made outside Náves.
+    pub fn adopt(&mut self, dir: &Path, edits: &WayEdits) {
+        let next = self.keeping_ids(&Snapshot {
+            ways: edits.clone(),
+            terrain: self.source.terrain.clone(),
+        });
+        let source = Arc::make_mut(&mut self.source);
+        let before = Snapshot {
+            ways: std::mem::replace(&mut source.edits, next.ways),
+            terrain: source.terrain.clone(),
+        };
         push_capped(&mut self.undo, before);
         self.redo.clear();
+        if let Some(seen) = &mut self.seen {
+            seen.ways = file_fingerprint(dir, WAYS_FILE);
+        }
         self.changed();
+    }
+
+    /// [`EditSession::apply`] for an edit of the ways alone (the tests of the session use it).
+    ///
+    /// # Errors
+    ///
+    /// As [`EditSession::apply`].
+    #[cfg(test)]
+    pub fn apply_ways(
+        &mut self,
+        dir: &Path,
+        op: impl FnOnce(&mut WayEdits, &Source) -> Result<(), EditsError>,
+    ) -> Result<(), String> {
+        self.apply(dir, |snapshot, source| op(&mut snapshot.ways, source))
+    }
+
+    /// Saves what differs between `next` and the current edits, makes `next` the current edits and returns the
+    /// edits that were. If the second file cannot be saved the first is written back.
+    fn store(&mut self, dir: &Path, next: Snapshot) -> Result<Snapshot, String> {
+        let ways_changed = next.ways != self.source.edits;
+        let terrain_changed = next.terrain != self.source.terrain;
+        self.check_outside(dir, ways_changed, terrain_changed)?;
+        let ways_text = ways_changed.then(|| read_text(dir, WAYS_FILE));
+        if ways_changed {
+            save(next.ways.save(dir))?;
+        }
+        if terrain_changed && let Err(error) = save(next.terrain.save(dir)) {
+            if let Some(Ok(text)) = ways_text {
+                // the first file goes back to the text it had; if that fails too the error below still tells
+                // that the edit was not made, and the next check finds the file changed
+                restore_text(dir, WAYS_FILE, text).ok(); // reported by the error that follows
+            }
+            return Err(error);
+        }
+        // what was just written is what the session has seen
+        if let Some(seen) = &mut self.seen {
+            if ways_changed {
+                seen.ways = file_fingerprint(dir, WAYS_FILE);
+            }
+            if terrain_changed {
+                seen.terrain = file_fingerprint(dir, TERRAIN_FILE);
+            }
+        }
+        let source = Arc::make_mut(&mut self.source);
+        let before = Snapshot {
+            ways: std::mem::replace(&mut source.edits, next.ways),
+            terrain: std::mem::replace(&mut source.terrain, next.terrain),
+        };
+        self.changed();
+        Ok(before)
+    }
+
+    /// Refuses a save of a file that is not what the session last saw.
+    fn check_outside(&mut self, dir: &Path, ways: bool, terrain: bool) -> Result<(), String> {
+        let Some(seen) = &self.seen else {
+            return Ok(());
+        };
+        for (name, wanted, seen) in [
+            (WAYS_FILE, ways, &seen.ways),
+            (TERRAIN_FILE, terrain, &seen.terrain),
+        ] {
+            if wanted && file_fingerprint(dir, name) != *seen {
+                self.outside_change = true;
+                return Err(format!(
+                    "edits/{name} was changed outside Náves; it is read again"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The source layer, shared (cheap to clone, for the editor's MCP host).
@@ -221,17 +365,15 @@ impl EditSession {
     ///
     /// # Errors
     ///
-    /// "Could not save the edit: ..." when the file cannot be written; nothing changes then.
+    /// "Could not save the edit: ..." when a file cannot be written; nothing changes then.
     pub fn undo(&mut self, dir: &Path) -> Result<bool, String> {
         let Some(last) = self.undo.last() else {
             return Ok(false);
         };
         let previous = self.keeping_ids(last);
-        save(&previous, dir)?;
+        let current = self.store(dir, previous)?;
         self.undo.pop();
-        let current = std::mem::replace(&mut Arc::make_mut(&mut self.source).edits, previous);
         self.redo.push(current);
-        self.changed();
         Ok(true)
     }
 
@@ -239,26 +381,25 @@ impl EditSession {
     ///
     /// # Errors
     ///
-    /// "Could not save the edit: ..." when the file cannot be written; nothing changes then.
+    /// "Could not save the edit: ..." when a file cannot be written; nothing changes then.
     pub fn redo(&mut self, dir: &Path) -> Result<bool, String> {
         let Some(last) = self.redo.last() else {
             return Ok(false);
         };
         let next = self.keeping_ids(last);
-        save(&next, dir)?;
+        let current = self.store(dir, next)?;
         self.redo.pop();
-        let current = std::mem::replace(&mut Arc::make_mut(&mut self.source).edits, next);
         push_capped(&mut self.undo, current);
-        self.changed();
         Ok(true)
     }
 
     /// The edits to go back (or forward) to, with the id counter of the present: an id that was handed out (to an
     /// agent, say) is never given again after an undo.
-    fn keeping_ids(&self, edits: &WayEdits) -> WayEdits {
-        let mut edits = edits.clone();
-        edits.next_id = edits.next_id.max(self.source.edits.next_id);
-        edits
+    fn keeping_ids(&self, snapshot: &Snapshot) -> Snapshot {
+        let mut snapshot = snapshot.clone();
+        snapshot.ways.next_id = snapshot.ways.next_id.max(self.source.edits.next_id);
+        snapshot.terrain.next_id = snapshot.terrain.next_id.max(self.source.terrain.next_id);
+        snapshot
     }
 
     fn changed(&mut self) {
@@ -306,13 +447,35 @@ impl EditSession {
     }
 }
 
-fn save(edits: &WayEdits, dir: &Path) -> Result<(), String> {
-    edits
-        .save(dir)
-        .map_err(|e| format!("Could not save the edit: {e}"))
+fn save(result: Result<(), EditsError>) -> Result<(), String> {
+    result.map_err(|e| format!("Could not save the edit: {e}"))
 }
 
-fn push_capped(stack: &mut Vec<WayEdits>, edits: WayEdits) {
+/// The text of `edits/{name}`; `None` when the file is not there.
+fn read_text(dir: &Path, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(dir.join("edits").join(name)) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes `text` back to `edits/{name}` atomically, or removes the file when it was not there.
+fn restore_text(dir: &Path, name: &str, text: Option<Vec<u8>>) -> std::io::Result<()> {
+    let folder = dir.join("edits");
+    let path = folder.join(name);
+    match text {
+        None => std::fs::remove_file(path),
+        Some(text) => {
+            // a file beside it, then a rename: the file is never half written
+            let temp = folder.join(format!(".{name}.restore"));
+            std::fs::write(&temp, text)?;
+            std::fs::rename(temp, path)
+        }
+    }
+}
+
+fn push_capped(stack: &mut Vec<Snapshot>, edits: Snapshot) {
     stack.push(edits);
     if stack.len() > EditSession::UNDO_DEPTH {
         stack.remove(0);

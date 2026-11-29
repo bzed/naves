@@ -7,21 +7,20 @@
 //! Forest and grass tags are deliberately not read: ESA `WorldCover` draws those edges better (10 m, every
 //! pixel), and `landuse=forest` polygons are large and coarse.
 //!
-//! A PBF file stores nodes, then ways, then relations, and a country-sized extract must not be held in
-//! memory. [`read_land`] therefore reads a file in three passes: the relations that describe areas, then
-//! the ways that are areas or relation members, then only the nodes those ways use.
+//! The areas and the highway ways are derived from the project's own copy of the OSM data ([`OsmData`], see
+//! [`crate::osmcopy`]): [`land_from`] and [`ways_from`] look up relations, ways and nodes by id in memory.
 //!
-//! The `osmpbf` crate can panic on a damaged file (unchecked delta sums, an unknown member type). The
-//! reader runs under `catch_unwind` and turns such a panic into [`OsmError::Malformed`]. The unit test of the
-//! guard, the damaged-file tests and the fuzz target `osm_read` (which silences libFuzzer's aborting panic hook, so
-//! that the guard can do its work) check that nothing else escapes.
+//! The `osmpbf` crate can panic on a damaged file (unchecked delta sums, an unknown member type). The readers of
+//! [`crate::osmdata`] and [`crate::osmcopy`] run under `catch_unwind` and turn such a panic into
+//! [`OsmError::Malformed`]. The unit test of the guard, the damaged-file tests and the fuzz targets `osm_read` and
+//! `osm_ways` (which silence libFuzzer's aborting panic hook, so that the guard can do its work) check that
+//! nothing else escapes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Cursor, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
-use osmpbf::{Element, ElementReader, RelMemberType};
+use naves_formats::osm::{MemberType, OsmData};
 
 use crate::landcover::GeoWindow;
 use crate::surface::SurfaceClass;
@@ -35,7 +34,7 @@ pub enum OsmError {
     /// The data made the decoder fail in a way it does not report itself (a damaged file).
     #[error("damaged OSM data: {0}")]
     Malformed(String),
-    /// An error in one of the files given to [`read_land`].
+    /// An error in one of the files that were read.
     #[error("{}: {source}", path.display())]
     File {
         /// The file concerned.
@@ -301,6 +300,11 @@ pub fn assemble(ways: &[RawWay], nodes: &BTreeMap<i64, (f64, f64)>) -> Rings {
     Rings { polygons, skipped }
 }
 
+/// Whether `tags` make an area that [`land_from`] looks at: a ground class or a lot.
+pub(crate) fn is_land_area<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> bool {
+    classify(tags.clone()).is_some() || lot_tags(tags).is_some()
+}
+
 /// A relation that describes an area.
 struct Relation {
     id: i64,
@@ -316,95 +320,6 @@ struct WayRecord {
     area: Option<(SurfaceClass, u8)>,
     lot: Option<BTreeMap<String, String>>,
     nodes: Vec<i64>,
-}
-
-fn relations_of<R: Read + Send>(reader: ElementReader<R>) -> Result<Vec<Relation>, OsmError> {
-    let found = reader.par_map_reduce(
-        |element| match element {
-            Element::Relation(relation) => {
-                let is_area = relation
-                    .tags()
-                    .any(|(key, value)| key == "type" && value == "multipolygon");
-                let area = classify(relation.tags());
-                let lot = lot_tags(relation.tags());
-                if is_area && (area.is_some() || lot.is_some()) {
-                    vec![Relation {
-                        id: relation.id(),
-                        area,
-                        lot,
-                        members: relation
-                            .members()
-                            .filter(|m| m.member_type == RelMemberType::Way)
-                            .map(|m| (m.member_id, m.role().is_ok_and(|role| role == "inner")))
-                            .collect(),
-                    }]
-                } else {
-                    Vec::new()
-                }
-            }
-            _ => Vec::new(),
-        },
-        Vec::new,
-        |mut a, mut b| {
-            a.append(&mut b);
-            a
-        },
-    )?;
-    Ok(found)
-}
-
-fn ways_of<R: Read + Send>(
-    reader: ElementReader<R>,
-    members: &BTreeSet<i64>,
-) -> Result<Vec<WayRecord>, OsmError> {
-    let found = reader.par_map_reduce(
-        |element| match element {
-            Element::Way(way) => {
-                let area = classify(way.tags());
-                let lot = lot_tags(way.tags());
-                if area.is_some() || lot.is_some() || members.contains(&way.id()) {
-                    vec![WayRecord {
-                        id: way.id(),
-                        area,
-                        lot,
-                        nodes: way.refs().collect(),
-                    }]
-                } else {
-                    Vec::new()
-                }
-            }
-            _ => Vec::new(),
-        },
-        Vec::new,
-        |mut a, mut b| {
-            a.append(&mut b);
-            a
-        },
-    )?;
-    Ok(found)
-}
-
-fn nodes_of<R: Read + Send>(
-    reader: ElementReader<R>,
-    wanted: &[i64],
-) -> Result<Vec<(i64, Point)>, OsmError> {
-    let found = reader.par_map_reduce(
-        |element| match element {
-            Element::Node(n) if wanted.binary_search(&n.id()).is_ok() => {
-                vec![(n.id(), (n.lat(), n.lon()))]
-            }
-            Element::DenseNode(n) if wanted.binary_search(&n.id()).is_ok() => {
-                vec![(n.id(), (n.lat(), n.lon()))]
-            }
-            _ => Vec::new(),
-        },
-        Vec::new,
-        |mut a, mut b| {
-            a.append(&mut b);
-            a
-        },
-    )?;
-    Ok(found)
 }
 
 fn touches(window: GeoWindow, ring: &[Point]) -> bool {
@@ -494,60 +409,15 @@ fn add_group(land: &mut OsmLand, group: &Group, nodes: &BTreeMap<i64, Point>, wi
     }
 }
 
-/// The three passes over every source (`count` of them); `open(i)` gives a fresh reader of source `i`, and
-/// `name(i)` its file for error messages. Relations, ways and nodes of all sources are merged before the
-/// rings are assembled, so a polygon that every extract cuts at its own border can still be whole.
-fn read_sources<R: Read + Send>(
-    count: usize,
-    open: impl Fn(usize) -> osmpbf::Result<ElementReader<R>>,
-    name: impl Fn(usize) -> Option<PathBuf>,
+/// The groups of ways that make an area, assembled into rings and cut to `window`.
+fn land_of(
+    relations: &[Relation],
+    ways: &[WayRecord],
+    nodes: &BTreeMap<i64, Point>,
     window: GeoWindow,
-) -> Result<OsmLand, OsmError> {
-    let at = |index: usize, error: OsmError| match name(index) {
-        Some(path) => OsmError::File {
-            path,
-            source: Box::new(error),
-        },
-        None => error,
-    };
-    let mut relations = Vec::new();
-    for index in 0..count {
-        let reader = open(index).map_err(|e| at(index, e.into()))?;
-        relations.extend(relations_of(reader).map_err(|e| at(index, e))?);
-    }
-    // the same id in several sources: keep one, the same one whatever the order of the sources
-    relations.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.members.cmp(&b.members)));
-    relations.dedup_by_key(|r| r.id);
-    let members: BTreeSet<i64> = relations
-        .iter()
-        .flat_map(|r| r.members.iter().map(|&(id, _)| id))
-        .collect();
-    let mut ways = Vec::new();
-    for index in 0..count {
-        let reader = open(index).map_err(|e| at(index, e.into()))?;
-        ways.extend(ways_of(reader, &members).map_err(|e| at(index, e))?);
-    }
-    ways.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.nodes.cmp(&b.nodes)));
-    ways.dedup_by_key(|w| w.id);
-    let mut wanted: Vec<i64> = ways.iter().flat_map(|w| w.nodes.iter().copied()).collect();
-    wanted.sort_unstable();
-    wanted.dedup();
-    let mut found = Vec::new();
-    for index in 0..count {
-        let reader = open(index).map_err(|e| at(index, e.into()))?;
-        found.extend(nodes_of(reader, &wanted).map_err(|e| at(index, e))?);
-    }
-    drop(wanted);
-    found.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.0.total_cmp(&b.1.0))
-            .then_with(|| a.1.1.total_cmp(&b.1.1))
-    });
-    found.dedup_by_key(|n| n.0);
-    let nodes: BTreeMap<i64, Point> = found.into_iter().collect();
-
+) -> OsmLand {
     let mut groups: Vec<Group> = Vec::new();
-    for way in &ways {
+    for way in ways {
         if way.area.is_some() || way.lot.is_some() {
             groups.push(Group {
                 area: way.area,
@@ -561,7 +431,7 @@ fn read_sources<R: Read + Send>(
         }
     }
     let by_id: BTreeMap<i64, &WayRecord> = ways.iter().map(|w| (w.id, w)).collect();
-    for relation in &relations {
+    for relation in relations {
         let mut group = Group {
             area: relation.area,
             lot: relation.lot.clone().map(|tags| (relation.id, true, tags)),
@@ -582,13 +452,71 @@ fn read_sources<R: Read + Send>(
 
     let mut land = OsmLand::default();
     for group in &groups {
-        add_group(&mut land, group, &nodes, window);
+        add_group(&mut land, group, nodes, window);
     }
-    Ok(land)
+    land
+}
+
+/// The areas of `data` that touch `window`: water, rock and built-up areas and the lots.
+///
+/// The same result as reading the extracts the data came from, as far as `data` holds them: relations, ways and
+/// nodes are looked up by id, rings are assembled from the ways of a polygon, and only areas that lie on `window`
+/// count, also in [`OsmLand::skipped_rings`]. A member way that is not in `data` makes its ring a skipped one.
+#[must_use]
+pub fn land_from(data: &OsmData, window: GeoWindow) -> OsmLand {
+    let relations: Vec<Relation> = data
+        .relations
+        .values()
+        .filter_map(|relation| {
+            let tags = || relation.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+            let is_area = relation
+                .tags
+                .get("type")
+                .is_some_and(|value| value == "multipolygon");
+            let area = classify(tags());
+            let lot = lot_tags(tags());
+            (is_area && (area.is_some() || lot.is_some())).then(|| Relation {
+                id: relation.id,
+                area,
+                lot,
+                members: relation
+                    .members
+                    .iter()
+                    .filter(|m| m.kind == MemberType::Way)
+                    .map(|m| (m.id, m.role == "inner"))
+                    .collect(),
+            })
+        })
+        .collect();
+    let members: BTreeSet<i64> = relations
+        .iter()
+        .flat_map(|r| r.members.iter().map(|&(id, _)| id))
+        .collect();
+    let ways: Vec<WayRecord> = data
+        .ways
+        .values()
+        .filter_map(|way| {
+            let tags = || way.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+            let area = classify(tags());
+            let lot = lot_tags(tags());
+            (area.is_some() || lot.is_some() || members.contains(&way.id)).then(|| WayRecord {
+                id: way.id,
+                area,
+                lot,
+                nodes: way.nodes.clone(),
+            })
+        })
+        .collect();
+    let nodes: BTreeMap<i64, Point> = ways
+        .iter()
+        .flat_map(|w| w.nodes.iter())
+        .filter_map(|id| data.nodes.get(id).map(|n| (*id, (n.lat, n.lon))))
+        .collect();
+    land_of(&relations, &ways, &nodes, window)
 }
 
 /// Runs `read` and turns a panic inside the PBF decoder into [`OsmError::Malformed`].
-fn guarded<T>(read: impl FnOnce() -> Result<T, OsmError>) -> Result<T, OsmError> {
+pub(crate) fn guarded<T>(read: impl FnOnce() -> Result<T, OsmError>) -> Result<T, OsmError> {
     catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(|_| {
         Err(OsmError::Malformed(
             "the decoder failed on this data".to_string(),
@@ -596,50 +524,10 @@ fn guarded<T>(read: impl FnOnce() -> Result<T, OsmError>) -> Result<T, OsmError>
     })
 }
 
-/// Reads water, rock and built-up areas that touch `window` from `.osm.pbf` files.
-///
-/// Elements are processed in id order, so the result does not depend on the order of the file's blocks or of the
-/// files. The relations, ways and nodes of all files are merged first: a polygon that each extract cuts at its own
-/// border is assembled from the parts of all of them. Only areas that lie on the window count, also in
-/// [`OsmLand::skipped_rings`].
-///
-/// # Errors
-///
-/// [`OsmError::File`], naming the first file that cannot be read or is damaged.
-pub fn read_land(paths: &[PathBuf], window: GeoWindow) -> Result<OsmLand, OsmError> {
-    guarded(|| {
-        read_sources(
-            paths.len(),
-            |i| match paths.get(i) {
-                Some(path) => ElementReader::from_path(path),
-                None => Err(osmpbf::Error::from(std::io::Error::other("no such source"))),
-            },
-            |i| paths.get(i).cloned(),
-            window,
-        )
-    })
-}
-
-/// Like [`read_land`] for data that is already in memory (the entry point of the fuzz target).
-///
-/// # Errors
-///
-/// [`OsmError::Pbf`] or [`OsmError::Malformed`] for damaged data.
-pub fn read_land_from_bytes(bytes: &[u8], window: GeoWindow) -> Result<OsmLand, OsmError> {
-    guarded(|| {
-        read_sources(
-            1,
-            |_| Ok(ElementReader::new(Cursor::new(bytes))),
-            |_| None,
-            window,
-        )
-    })
-}
-
 // --- highway ways -------------------------------------------------------------------------------------------------
 
 /// The tags of a highway way that are kept: the ones the road classification reads.
-const WAY_TAGS: [&str; 14] = [
+pub const WAY_TAGS: [&str; 14] = [
     "highway",
     "tracktype",
     "surface",
@@ -682,184 +570,58 @@ pub struct OsmWays {
     pub skipped: usize,
 }
 
-/// A highway way as read from a file, before its nodes are resolved.
-struct HighwayRecord {
-    id: i64,
-    tags: Vec<(String, String)>,
-    nodes: Vec<i64>,
+/// The tags of a way kept for the road classification, if it is a highway or a stream, river or canal.
+fn way_tags_of(tags: &BTreeMap<String, String>) -> Option<BTreeMap<String, String>> {
+    let wanted = tags.iter().any(|(key, value)| {
+        key == "highway" || (key == "waterway" && WATERWAYS.contains(&value.as_str()))
+    });
+    wanted.then(|| {
+        tags.iter()
+            .filter(|(key, _)| WAY_TAGS.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    })
 }
 
-fn window_nodes_of<R: Read + Send>(
-    reader: ElementReader<R>,
-    window: GeoWindow,
-) -> Result<Vec<i64>, OsmError> {
+/// The highway ways of `data` that touch `window`, with the positions of their nodes, and the streams, rivers and
+/// canals.
+///
+/// A way is kept if one of its nodes lies in the window; its other nodes may lie outside, so that a road can be
+/// clipped at the map's edge afterwards. The ways come in id order. Ways that miss nodes in `data` (an extract cut
+/// them) or have fewer than two are counted in [`OsmWays::skipped`].
+#[must_use]
+pub fn ways_from(data: &OsmData, window: GeoWindow) -> OsmWays {
     let inside = |lat: f64, lon: f64| {
         lat >= window.south && lat <= window.north && lon >= window.west && lon <= window.east
     };
-    let found = reader.par_map_reduce(
-        |element| match element {
-            Element::Node(n) if inside(n.lat(), n.lon()) => vec![n.id()],
-            Element::DenseNode(n) if inside(n.lat(), n.lon()) => vec![n.id()],
-            _ => Vec::new(),
-        },
-        Vec::new,
-        |mut a, mut b| {
-            a.append(&mut b);
-            a
-        },
-    )?;
-    Ok(found)
-}
-
-fn highways_of<R: Read + Send>(
-    reader: ElementReader<R>,
-    inside: &[i64],
-) -> Result<Vec<HighwayRecord>, OsmError> {
-    let found = reader.par_map_reduce(
-        |element| match element {
-            Element::Way(way)
-                if way.tags().any(|(key, value)| {
-                    key == "highway" || (key == "waterway" && WATERWAYS.contains(&value))
-                }) =>
-            {
-                if way.refs().any(|id| inside.binary_search(&id).is_ok()) {
-                    vec![HighwayRecord {
-                        id: way.id(),
-                        tags: way
-                            .tags()
-                            .filter(|(key, _)| WAY_TAGS.contains(key))
-                            .map(|(key, value)| (key.to_string(), value.to_string()))
-                            .collect(),
-                        nodes: way.refs().collect(),
-                    }]
-                } else {
-                    Vec::new()
-                }
-            }
-            _ => Vec::new(),
-        },
-        Vec::new,
-        |mut a, mut b| {
-            a.append(&mut b);
-            a
-        },
-    )?;
-    Ok(found)
-}
-
-/// Three passes over every source: the nodes inside the window, the highway ways that use one of them,
-/// then the positions of all nodes of those ways. Only the window's nodes and the ways that touch it are
-/// held, whatever the size of the extract.
-fn read_way_sources<R: Read + Send>(
-    count: usize,
-    open: impl Fn(usize) -> osmpbf::Result<ElementReader<R>>,
-    name: impl Fn(usize) -> Option<PathBuf>,
-    window: GeoWindow,
-) -> Result<OsmWays, OsmError> {
-    let at = |index: usize, error: OsmError| match name(index) {
-        Some(path) => OsmError::File {
-            path,
-            source: Box::new(error),
-        },
-        None => error,
-    };
-    let mut inside = Vec::new();
-    for index in 0..count {
-        let reader = open(index).map_err(|e| at(index, e.into()))?;
-        inside.extend(window_nodes_of(reader, window).map_err(|e| at(index, e))?);
-    }
-    inside.sort_unstable();
-    inside.dedup();
-    let mut records = Vec::new();
-    for index in 0..count {
-        let reader = open(index).map_err(|e| at(index, e.into()))?;
-        records.extend(highways_of(reader, &inside).map_err(|e| at(index, e))?);
-    }
-    drop(inside);
-    // the same id in several sources: keep one, the same one whatever the order of the sources
-    records.sort_by(|a, b| {
-        a.id.cmp(&b.id)
-            .then_with(|| a.nodes.cmp(&b.nodes))
-            .then_with(|| a.tags.cmp(&b.tags))
-    });
-    records.dedup_by_key(|r| r.id);
-    let mut wanted: Vec<i64> = records
-        .iter()
-        .flat_map(|w| w.nodes.iter().copied())
-        .collect();
-    wanted.sort_unstable();
-    wanted.dedup();
-    let mut found = Vec::new();
-    for index in 0..count {
-        let reader = open(index).map_err(|e| at(index, e.into()))?;
-        found.extend(nodes_of(reader, &wanted).map_err(|e| at(index, e))?);
-    }
-    drop(wanted);
-    found.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.0.total_cmp(&b.1.0))
-            .then_with(|| a.1.1.total_cmp(&b.1.1))
-    });
-    found.dedup_by_key(|n| n.0);
-    let nodes: BTreeMap<i64, Point> = found.into_iter().collect();
-
     let mut result = OsmWays::default();
-    for record in records {
-        let points: Option<Vec<Point>> = record
+    for way in data.ways.values() {
+        let Some(tags) = way_tags_of(&way.tags) else {
+            continue;
+        };
+        let touches_window = way
             .nodes
             .iter()
-            .map(|id| nodes.get(id).copied())
+            .any(|id| data.nodes.get(id).is_some_and(|n| inside(n.lat, n.lon)));
+        if !touches_window {
+            continue;
+        }
+        let points: Option<Vec<Point>> = way
+            .nodes
+            .iter()
+            .map(|id| data.nodes.get(id).map(|n| (n.lat, n.lon)))
             .collect();
         match points {
             Some(points) if points.len() >= 2 => result.ways.push(OsmWay {
-                id: record.id,
-                tags: record.tags.into_iter().collect(),
-                nodes: record.nodes,
+                id: way.id,
+                tags,
+                nodes: way.nodes.clone(),
                 points,
             }),
             _ => result.skipped += 1,
         }
     }
-    Ok(result)
-}
-
-/// Reads the highway ways that touch `window` from `.osm.pbf` files, with the positions of their nodes.
-///
-/// A way is kept if one of its nodes lies in the window; its other nodes may lie outside, so that a road
-/// can be clipped at the map's edge afterwards. The ways of all files are merged and come in id order, whatever
-/// the order of the files. Ways that miss nodes in every file are counted in [`OsmWays::skipped`].
-///
-/// # Errors
-///
-/// [`OsmError::File`], naming the first file that cannot be read or is damaged.
-pub fn read_ways(paths: &[PathBuf], window: GeoWindow) -> Result<OsmWays, OsmError> {
-    guarded(|| {
-        read_way_sources(
-            paths.len(),
-            |i| match paths.get(i) {
-                Some(path) => ElementReader::from_path(path),
-                None => Err(osmpbf::Error::from(std::io::Error::other("no such source"))),
-            },
-            |i| paths.get(i).cloned(),
-            window,
-        )
-    })
-}
-
-/// Like [`read_ways`] for data that is already in memory (the entry point of the fuzz target).
-///
-/// # Errors
-///
-/// [`OsmError::Pbf`] or [`OsmError::Malformed`] for damaged data.
-pub fn read_ways_from_bytes(bytes: &[u8], window: GeoWindow) -> Result<OsmWays, OsmError> {
-    guarded(|| {
-        read_way_sources(
-            1,
-            |_| Ok(ElementReader::new(Cursor::new(bytes))),
-            |_| None,
-            window,
-        )
-    })
+    result
 }
 
 #[cfg(test)]

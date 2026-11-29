@@ -73,6 +73,12 @@ impl NavesApp {
                 reply.send(self.map_for_agent(needs)).ok();
             }
             EditorRequest::Build(reply) => self.build_for_agent(reply),
+            EditorRequest::OsmImport { refresh, reply } => {
+                self.osm_import_for_agent(refresh, reply);
+            }
+            EditorRequest::Dir(reply) => {
+                reply.send(self.form.dir().to_path_buf()).ok();
+            }
             EditorRequest::FetchStarting(reply) => {
                 let answer = if self.fetch.is_some() || fetching.load(Ordering::Acquire) {
                     Err("A fetch is already running in the editor".to_string())
@@ -151,7 +157,7 @@ impl NavesApp {
             let (way, node) = match s.target {
                 Some(Target::Way(way)) => (Some(id(way)), None),
                 Some(Target::Node { node, way }) => (Some(id(way)), Some(id(node))),
-                None => (None, None),
+                Some(Target::Shape(_)) | None => (None, None),
             };
             ViewSelection {
                 level: s.level.id().to_string(),
@@ -256,6 +262,15 @@ impl NavesApp {
                 return Ready::Failed(format!("The map could not be made: {error}"));
             }
         };
+        if needs.surfaces
+            && let Some(problem) = &data.copy_problem
+        {
+            // the editor shows the map without OpenStreetMap ground; an agent must not take that for the truth
+            return Ready::Failed(format!(
+                "The ground surfaces need the project's OpenStreetMap copy: {}",
+                crate::mcp::with_tool_hint(problem)
+            ));
+        }
         let roads = if needs.roads {
             if self.edit.session().is_some_and(|s| s.dirty) {
                 self.regenerate();
@@ -266,6 +281,12 @@ impl NavesApp {
             match &self.roads {
                 RoadsState::Ready(generated) => Some(Arc::clone(generated)),
                 RoadsState::NoOsm => None,
+                RoadsState::NoDem => {
+                    return Ready::Failed(
+                        "The project has no elevation data yet: add DEM files to sources.dem"
+                            .to_string(),
+                    );
+                }
                 RoadsState::Generating => {
                     return Ready::NotYet("The roads are being generated".to_string());
                 }
@@ -287,16 +308,12 @@ impl NavesApp {
     }
 
     /// Starts a build as the Build button does and keeps the reply for the end of the build.
-    fn build_for_agent(&mut self, reply: BuildReply) {
-        if self.building() {
-            reply
-                .send(Err("A build is already running".to_string()))
-                .ok();
-        } else if let Some(error) = self.form.error.clone() {
-            reply.send(Err(error)).ok();
-        } else {
-            self.start_build();
-            self.build_replies.push(reply);
+    pub(super) fn build_for_agent(&mut self, reply: BuildReply) {
+        match self.start_build() {
+            Ok(()) => self.build_replies.push(reply),
+            Err(error) => {
+                reply.send(Err(error)).ok();
+            }
         }
     }
 

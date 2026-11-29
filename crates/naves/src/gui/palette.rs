@@ -7,10 +7,12 @@
 //! thumbnails share one scale (2 px per metre), so a 12 m road is visibly wider than a 5 m track.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use eframe::egui::{self, Color32};
 
 use super::NavesApp;
+use super::edit;
 use super::levels::Level;
 use super::shortcuts::ToolId;
 use super::theme::{self, tokens};
@@ -62,10 +64,6 @@ pub enum Thumbnail {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemKind {
     /// Goes through the generators and can regenerate.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the items of milestone 2 construct these")
-    )]
     Preset,
     /// A placed object that generators never touch.
     Model,
@@ -100,7 +98,6 @@ pub enum ItemSource {
     #[expect(dead_code, reason = "the items of milestone 2 construct these")]
     Mod,
     /// Made in this project.
-    #[expect(dead_code, reason = "the items of milestone 2 construct these")]
     Project,
 }
 
@@ -179,14 +176,18 @@ pub fn in_scope(items: &[PaletteItem], level: Level, scope: Scope) -> Vec<&Palet
                 let key = |i: &PaletteItem| {
                     (
                         !fits(i),
+                        i.group == edit::earthwork::GROUP,
                         i.kind != ItemKind::LineClass,
                         i.fits.iter().min().copied(),
                     )
                 };
-                key(a)
-                    .cmp(&key(b))
-                    .then_with(|| a.group.cmp(&b.group))
-                    .then_with(|| a.name.cmp(&b.name))
+                // classes of line keep the order their level gave them (widest first); the rest is by group, name
+                let by_name = if a.kind == ItemKind::LineClass && b.kind == ItemKind::LineClass {
+                    std::cmp::Ordering::Equal
+                } else {
+                    a.group.cmp(&b.group).then_with(|| a.name.cmp(&b.name))
+                };
+                key(a).cmp(&key(b)).then(by_name)
             });
             all
         }
@@ -194,9 +195,14 @@ pub fn in_scope(items: &[PaletteItem], level: Level, scope: Scope) -> Vec<&Palet
 }
 
 /// What the list sorts by in the level's scope: the classes of line first, then the group.
-fn list_order(item: &PaletteItem) -> (bool, &str) {
+fn list_order(item: &PaletteItem) -> (bool, bool, &str) {
     let class = item.kind == ItemKind::LineClass;
-    (!class, if class { "" } else { item.group.as_str() })
+    let earthwork = item.group == edit::earthwork::GROUP;
+    (
+        !class,
+        earthwork,
+        if class { "" } else { item.group.as_str() },
+    )
 }
 
 /// The size a thumbnail is drawn at, in pixels, on the one shared scale: at most the column wide and the row high.
@@ -245,7 +251,7 @@ pub fn palette_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
     }
     ui.add_space(6.0);
     let scope = app.selector_scope(level);
-    let all = app.all_items();
+    let all = app.items();
     let mut scoped = in_scope(&all, level, scope);
     if scope == Scope::Level {
         // a stable sort: the classes of line first, as the level gave them (the Roads level wants its classes above
@@ -364,6 +370,12 @@ fn scope_switch(ui: &mut egui::Ui, level: Level, current: Scope) -> Option<Scope
 
 /// One row: the thumbnail column, the name, and at the right the level chip and the size.
 fn item_row(ui: &mut egui::Ui, rect: egui::Rect, item: &PaletteItem, chip: Option<Level>) {
+    // keep clear of the scroll bar: it floats over the right edge of the rows and allocates no width of its own
+    let scroll = &ui.spacing().scroll;
+    let bar = scroll
+        .allocated_width()
+        .max(scroll.bar_width + scroll.bar_outer_margin);
+    let rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - bar, rect.bottom()));
     let right_w = SIZE_COLUMN_PX + if chip.is_some() { CHIP_PX + 4.0 } else { 0.0 };
     let thumb = egui::Rect::from_min_size(rect.min, egui::vec2(THUMB_COLUMN_PX, rect.height()));
     paint_thumbnail(ui, thumb, &item.thumbnail);
@@ -509,8 +521,23 @@ impl NavesApp {
         self.save_prefs();
     }
 
+    /// The items of every built level and the catalogue models, built at most once per frame (the cache is cleared
+    /// at the start of `show`). The one place items are built: later levels add theirs here.
+    pub(super) fn items(&mut self) -> Arc<Vec<PaletteItem>> {
+        if let Some(cached) = &self.items_cache {
+            return Arc::clone(cached);
+        }
+        #[cfg(test)]
+        {
+            self.items_built += 1;
+        }
+        let built = Arc::new(self.all_items());
+        self.items_cache = Some(Arc::clone(&built));
+        built
+    }
+
     /// The items of every built level, each id once. (Catalogue models are in the Roads level's own items too.)
-    pub(super) fn all_items(&self) -> Vec<PaletteItem> {
+    fn all_items(&self) -> Vec<PaletteItem> {
         let mut seen = BTreeSet::new();
         let mut all = Vec::new();
         for def in &self.levels {
@@ -518,6 +545,12 @@ impl NavesApp {
                 if seen.insert(item.id.clone()) {
                     all.push(item);
                 }
+            }
+        }
+        let built: Vec<Level> = self.levels.iter().map(|d| d.level).collect();
+        for item in edit::earthwork::items(&built) {
+            if seen.insert(item.id.clone()) {
+                all.push(item);
             }
         }
         for item in self.models() {
@@ -535,7 +568,16 @@ impl NavesApp {
         used.retain(|id| id != &item.id);
         used.insert(0, item.id.clone());
         used.truncate(LAST_USED);
+        if self.item.as_deref() != Some(item.id.as_str()) {
+            // another item: what was being drawn for the last one is dropped (a row that keeps the keyboard focus
+            // is picked again by Space, which must not undo the shape being finished)
+            self.notice = None;
+            self.drawing.points.clear();
+        }
         self.item = Some(item.id.clone());
+        if let Some(shape) = edit::earthwork::shape_of(&item.id) {
+            self.last_shape = Some(shape.kind);
+        }
         self.item_level = if item.fits.contains(&self.panel.active) {
             None
         } else {

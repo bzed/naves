@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use naves_core::edits::{By, EditsError, ElementId, USER_ID_BASE};
 use naves_core::osm::OsmWay;
 
-use super::hit::{Target, nodes_at};
+use super::hit::{Target, hit, nodes_at};
+use super::shapes::ShapeDrag;
 use crate::gui::NavesApp;
 use crate::gui::levels::roads::ROAD_CLASSES;
 use crate::gui::shortcuts::ToolId;
@@ -52,6 +53,7 @@ struct First {
 pub struct Pending {
     drag: Option<Drag>,
     first: Option<First>,
+    shape_drag: Option<ShapeDrag>,
 }
 
 impl Pending {
@@ -65,19 +67,54 @@ impl Pending {
             .collect()
     }
 
+    /// The node and way of the first click of Join or Bridge, for tests.
+    #[cfg(test)]
+    pub fn first_click(&self) -> Option<(i64, i64)> {
+        self.first.map(|f| (f.node, f.way))
+    }
+
     fn clear(&mut self) {
         self.drag = None;
         self.first = None;
+        self.shape_drag = None;
+    }
+
+    /// The point of a shape being moved.
+    #[must_use]
+    pub fn shape_drag(&self) -> Option<ShapeDrag> {
+        self.shape_drag
+    }
+
+    /// Starts or ends holding a point of a shape.
+    pub fn set_shape_drag(&mut self, drag: Option<ShapeDrag>) {
+        self.shape_drag = drag;
+    }
+
+    /// Follows the pointer; `true` when a point is held.
+    pub fn shape_drag_to(&mut self, at: WorldPoint) -> bool {
+        self.shape_drag.as_mut().map(|d| d.at = at).is_some()
+    }
+
+    /// Lets go of the held point.
+    pub fn take_shape_drag(&mut self) -> Option<ShapeDrag> {
+        self.shape_drag.take()
     }
 }
 
 /// Forgets what a tool holds when another tool is in use. Called every frame.
 pub fn sync(app: &mut NavesApp) {
-    if app.tool != ToolId::LINE {
+    if app.tool != ToolId::LINE && app.tool != ToolId::AREA {
         app.drawing.points.clear();
+    }
+    if app.tool != ToolId::AREA {
+        app.shape_drag = None;
+    }
+    if !super::brush::is_brush(app.tool) {
+        app.brush_drag = None;
     }
     if app.tool != ToolId::MOVE {
         app.pending.drag = None;
+        app.pending.shape_drag = None;
     }
     if app.pending.first.is_some_and(|f| f.tool != app.tool) {
         app.pending.first = None;
@@ -86,8 +123,12 @@ pub fn sync(app: &mut NavesApp) {
 
 /// Esc: drops what is held. `true` when there was something, so that the tool stays.
 pub fn cancel(app: &mut NavesApp) -> bool {
-    let held =
-        !app.drawing.points.is_empty() || app.pending.drag.is_some() || app.pending.first.is_some();
+    let held = app.shape_drag.take().is_some()
+        || app.brush_drag.take().is_some()
+        || !app.drawing.points.is_empty()
+        || app.pending.drag.is_some()
+        || app.pending.shape_drag.is_some()
+        || app.pending.first.is_some();
     app.drawing.points.clear();
     app.pending.clear();
     held
@@ -111,6 +152,18 @@ fn nodes_hit(app: &NavesApp, at: WorldPoint) -> Vec<(i64, i64)> {
         .session()
         .map(|s| nodes_at(s, at, app.hit_tolerance_m()))
         .unwrap_or_default()
+}
+
+/// Puts the road under the pointer first among `hits`; the rest keep their order. At a junction the pointer
+/// is on the road the user is working on.
+fn hovered_first(app: &NavesApp, hits: &mut [(i64, i64)]) {
+    let hovered = app.hover.zip(app.edit.session()).and_then(|(at, session)| {
+        match hit(session, at, app.hit_tolerance_m())? {
+            Target::Way(way) | Target::Node { way, .. } => Some(way),
+            Target::Shape(_) => None,
+        }
+    });
+    hits.sort_by_key(|&(_, way)| Some(way) != hovered);
 }
 
 /// The node a click at `at` hits, with the first way that has it.
@@ -264,6 +317,10 @@ fn add_point(app: &mut NavesApp, at: WorldPoint) {
 /// Ends the line: a node for each new point and the way with the tags of the class, in one step. With fewer than
 /// two points nothing happens and the point stays.
 pub fn finish_drawing(app: &mut NavesApp) {
+    if app.active_shape().is_some() {
+        super::earthwork::finish(app);
+        return;
+    }
     if app.drawing.points.len() < 2 {
         return;
     }
@@ -339,10 +396,11 @@ pub fn join_event(app: &mut NavesApp, event: &ViewEvent) {
         return;
     };
     // at a junction: the ways the node is an end of; the second click takes another way than the first
-    let ends: Vec<(i64, i64)> = nodes_hit(app, at)
+    let mut ends: Vec<(i64, i64)> = nodes_hit(app, at)
         .into_iter()
         .filter(|&(node, way)| is_end(app, way, node))
         .collect();
+    hovered_first(app, &mut ends);
     let first = app.pending.first.filter(|f| f.tool == ToolId::JOIN);
     let Some(&(node, way)) = ends
         .iter()
@@ -395,7 +453,8 @@ fn join(app: &mut NavesApp, a: (i64, i64), b: (i64, i64)) {
     }
     app.edit_way(|edits, _| {
         if same {
-            a_nodes.extend(b_nodes.iter().skip(1));
+            // a shared node is listed once; two ends that are apart both stay
+            a_nodes.extend(b_nodes.iter().skip(usize::from(a.0 == b.0)));
             edits.modify_way(&a_original, a_way.tags.clone(), ids(&a_nodes)?, By::User)?;
             edits.delete_way(&b_original, By::User)
         } else {
@@ -417,7 +476,8 @@ pub fn bridge_event(app: &mut NavesApp, event: &ViewEvent) {
         return;
     };
     // at a junction: the way of the first click if it has the node, else the first way that has it
-    let hits = nodes_hit(app, at);
+    let mut hits = nodes_hit(app, at);
+    hovered_first(app, &mut hits);
     let pending = app.pending.first.filter(|f| f.tool == ToolId::BRIDGE);
     let Some(&(node, way)) = hits
         .iter()
@@ -506,12 +566,12 @@ impl NavesApp {
                 let Some((_, original)) = way_pair(self, way) else {
                     return;
                 };
-                if self
-                    .edit_way(|edits, _| edits.delete_way(&original, By::User))
-                    .is_ok()
-                {
+                if self.delete_way(&original).is_ok() {
                     self.selection = None;
                 }
+            }
+            Target::Shape(id) => {
+                self.delete_shape(id).ok(); // an error is a problem already
             }
             Target::Node { node, way } => {
                 if node < USER_ID_BASE {
@@ -525,6 +585,17 @@ impl NavesApp {
         }
     }
 
+    /// Deletes a way and the terrain shapes attached to it, as one undo step.
+    fn delete_way(&mut self, original: &OsmWay) -> Result<(), String> {
+        self.edit_snapshot(|snapshot, _| {
+            snapshot.ways.delete_way(original, By::User)?;
+            if let Some(id) = ElementId::from_raw(original.id) {
+                snapshot.terrain.delete_attached(id);
+            }
+            Ok(())
+        })
+    }
+
     fn take_node_out(&mut self, node: i64, way: i64) {
         let Some((current, original)) = way_pair(self, way) else {
             return;
@@ -536,7 +607,7 @@ impl NavesApp {
             .filter(|&n| n != node)
             .collect();
         let result = if nodes.len() < 2 {
-            self.edit_way(|edits, _| edits.delete_way(&original, By::User))
+            self.delete_way(&original)
         } else {
             let tags = current.tags.clone();
             self.edit_way(|edits, _| {

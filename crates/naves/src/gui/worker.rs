@@ -9,13 +9,14 @@ use std::thread::JoinHandle;
 
 use naves_core::catalog::PieceCatalog;
 use naves_core::dem::Dem;
-use naves_core::heightmap::{Heightmap, build_heightmap};
+use naves_core::edits::{ElementId, Stage, TerrainEdits, apply_terrain_edits};
+use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::imagery::{LoadedImagery, load_imagery};
 use naves_core::project::Project;
-use naves_core::surface::{SurfaceGrid, project_surfaces};
+use naves_core::surface::{SurfaceGrid, project_surfaces_or_without_osm};
 use naves_export::build::BuildOutput;
 use naves_export::catalog_read::road_catalog;
-use naves_export::generate::{Generated, Source, generate, read_source};
+use naves_export::generate::{Generated, Source, Stages, generate_from, read_source};
 use naves_export::tools::Tools;
 
 /// What a build reports back.
@@ -26,7 +27,13 @@ pub enum BuildMsg {
     /// The build finished.
     Done(BuildOutput),
     /// The build failed.
-    Failed(String),
+    Failed {
+        /// Why.
+        error: String,
+        /// The project's copy of the OpenStreetMap data is missing, does not cover the map or is damaged: an
+        /// import helps.
+        needs_osm_copy: bool,
+    },
 }
 
 /// A build running on its own thread.
@@ -48,7 +55,10 @@ impl BuildWorker {
             let tools = match tools {
                 Ok(tools) => tools,
                 Err(error) => {
-                    send(BuildMsg::Failed(error));
+                    send(BuildMsg::Failed {
+                        error,
+                        needs_osm_copy: false,
+                    });
                     return;
                 }
             };
@@ -57,7 +67,13 @@ impl BuildWorker {
             });
             send(match result {
                 Ok(out) => BuildMsg::Done(out),
-                Err(error) => BuildMsg::Failed(error.to_string()),
+                Err(error) => BuildMsg::Failed {
+                    needs_osm_copy: matches!(
+                        error.downcast_ref::<naves_export::build::BuildError>(),
+                        Some(naves_export::build::BuildError::OsmCopy(_))
+                    ),
+                    error: error.to_string(),
+                },
             });
         });
         Self {
@@ -73,7 +89,7 @@ impl BuildWorker {
         loop {
             match self.rx.try_recv() {
                 Ok(msg) => {
-                    if matches!(msg, BuildMsg::Done(_) | BuildMsg::Failed(_)) {
+                    if matches!(msg, BuildMsg::Done(_) | BuildMsg::Failed { .. }) {
                         self.finished = true;
                     }
                     out.push(msg);
@@ -105,7 +121,7 @@ impl BuildWorker {
         let deadline = std::time::Instant::now() + timeout;
         while !self.finished && std::time::Instant::now() < deadline {
             if let Ok(msg) = self.rx.recv_timeout(std::time::Duration::from_millis(50)) {
-                if matches!(msg, BuildMsg::Done(_) | BuildMsg::Failed(_)) {
+                if matches!(msg, BuildMsg::Done(_) | BuildMsg::Failed { .. }) {
                     self.finished = true;
                 }
                 all.push(msg);
@@ -117,12 +133,17 @@ impl BuildWorker {
 
 /// What the map view draws: the heightmap and the ground surfaces decided from it and the sources.
 pub struct MapData {
-    /// The heights.
+    /// The elevation data as sampled, before any edit.
+    pub dem: std::sync::Arc<Heightmap>,
+    /// The DEM with both stages of the terrain edits applied; no roads.
     pub heightmap: std::sync::Arc<Heightmap>,
     /// The ground class of every map cell.
     pub surfaces: std::sync::Arc<SurfaceGrid>,
     /// The merged imagery, if the project lists any.
     pub imagery: Option<std::sync::Arc<LoadedImagery>>,
+    /// Why the project's OpenStreetMap copy could not be used (missing, not covering the map, damaged), when it
+    /// could not. The surfaces are then decided without OpenStreetMap: no water, rock or built-up land from it.
+    pub copy_problem: Option<String>,
 }
 
 /// The state of the heightmap behind the map view.
@@ -140,6 +161,9 @@ pub enum HeightmapState {
 /// A heightmap computation on its own thread.
 pub struct HeightmapJob {
     rx: Receiver<Result<MapData, String>>,
+    /// The job keeps the imagery of the map it replaces ([`HeightmapJob::start_surfaces`]): its warnings are
+    /// known already.
+    keeps_imagery: bool,
 }
 
 impl HeightmapJob {
@@ -152,29 +176,133 @@ impl HeightmapJob {
                 let project = Project::load(&dir).map_err(|e| e.to_string())?;
                 let files: Vec<PathBuf> = project.sources.dem.iter().map(|p| dir.join(p)).collect();
                 let dem = Dem::open(&files).map_err(|e| e.to_string())?;
-                let heightmap = build_heightmap(&project, &dem).map_err(|e| e.to_string())?;
-                let surfaces =
-                    project_surfaces(&project, &dir, &heightmap).map_err(|e| e.to_string())?;
+                let dem = build_heightmap(&project, &dem).map_err(|e| e.to_string())?;
+                // A terrain file that cannot be read leaves the map on the DEM: the map must not depend on an edit
+                // file. The reason reaches the user through the source layer, which reads the same file
+                // (`SourceJob`, "The map data for editing could not be read: ...").
+                let heightmap = match TerrainEdits::load(&dir) {
+                    Ok(terrain) => {
+                        // the saved edits only: a shape of a way that is gone is not told apart here (the
+                        // session's preview does)
+                        edited_heightmap(&project, &dem, &terrain, &|_| true)?
+                    }
+                    Err(_) => dem.clone(),
+                };
+                let (surfaces, copy_error) =
+                    project_surfaces_or_without_osm(&project, &dir, &heightmap)
+                        .map_err(|e| e.to_string())?;
                 let imagery = load_imagery(&project, &dir, &|_| {}).map_err(|e| e.to_string())?;
                 Ok(MapData {
+                    dem: std::sync::Arc::new(dem),
                     heightmap: std::sync::Arc::new(heightmap),
                     surfaces: std::sync::Arc::new(surfaces),
                     imagery: imagery.map(std::sync::Arc::new),
+                    copy_problem: copy_error.map(|e| e.to_string()),
                 })
             })();
             tx.send(result).ok(); // the window may be gone already
         });
-        Self { rx }
+        Self {
+            rx,
+            keeps_imagery: false,
+        }
+    }
+
+    /// Decides the ground surfaces again from the project's OpenStreetMap copy as saved on disk, keeping the
+    /// heightmap and the imagery of `old`: what an import changes, without reading the elevation files again.
+    pub fn start_surfaces(dir: &Path, old: std::sync::Arc<MapData>) -> Self {
+        let (tx, rx) = channel();
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let project = Project::load(&dir).map_err(|e| e.to_string())?;
+                let (surfaces, copy_error) =
+                    project_surfaces_or_without_osm(&project, &dir, &old.heightmap)
+                        .map_err(|e| e.to_string())?;
+                Ok(MapData {
+                    dem: std::sync::Arc::clone(&old.dem),
+                    heightmap: std::sync::Arc::clone(&old.heightmap),
+                    surfaces: std::sync::Arc::new(surfaces),
+                    imagery: old.imagery.clone(),
+                    copy_problem: copy_error.map(|e| e.to_string()),
+                })
+            })();
+            tx.send(result).ok(); // the window may be gone already
+        });
+        Self {
+            rx,
+            keeps_imagery: true,
+        }
     }
 
     /// The result, once it is there.
     pub fn poll(&self) -> Option<Result<MapData, String>> {
         poll_result(&self.rx)
     }
+
+    /// Whether the result holds the imagery of the map it replaces, whose warnings were taken in already.
+    pub fn keeps_imagery(&self) -> bool {
+        self.keeps_imagery
+    }
+}
+
+/// The DEM with the ground and the finish edits of `terrain` applied, in this order, and no roads.
+fn edited_heightmap(
+    project: &Project,
+    dem: &Heightmap,
+    terrain: &TerrainEdits,
+    way_exists: &dyn Fn(ElementId) -> bool,
+) -> Result<Heightmap, String> {
+    let frame = MapGeo::new(project).map_err(|e| e.to_string())?;
+    let mut heightmap = dem.clone();
+    for stage in [Stage::Ground, Stage::Finish] {
+        // what the edits report is the build's business; the preview only shows the ground
+        apply_terrain_edits(
+            &mut heightmap,
+            dem,
+            terrain,
+            stage,
+            &frame,
+            &project.scale,
+            way_exists,
+        );
+    }
+    Ok(heightmap)
+}
+
+/// The recomputing of the edited heightmap after a terrain edit, on its own thread.
+pub struct TerrainPreviewJob {
+    rx: Receiver<Result<Heightmap, String>>,
+}
+
+impl TerrainPreviewJob {
+    /// Applies `edits` to the DEM of `data`. `way_ids` are the raw ids of the ways that exist (a shape of another
+    /// way is not applied, as in the build).
+    pub fn start(
+        data: std::sync::Arc<MapData>,
+        edits: TerrainEdits,
+        project: Project,
+        way_ids: std::collections::BTreeSet<i64>,
+    ) -> Self {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let way_exists = |id: ElementId| id.raw().is_some_and(|raw| way_ids.contains(&raw));
+            let result = edited_heightmap(&project, &data.dem, &edits, &way_exists);
+            tx.send(result).ok(); // the window may be gone already
+        });
+        Self { rx }
+    }
+
+    /// The result, once it is there.
+    pub fn poll(&self) -> Option<Result<Heightmap, String>> {
+        poll_result(&self.rx)
+    }
 }
 
 /// The state of the roads behind the road layers.
 pub enum RoadsState {
+    /// The project lists no elevation file: the roads are placed on it.
+    NoDem,
     /// The project lists no OpenStreetMap file.
     NoOsm,
     /// Waiting for the map, or being generated.
@@ -203,8 +331,9 @@ pub struct RoadJob {
 }
 
 impl RoadJob {
-    /// Generates the roads of the project in `dir` as saved on disk. `tools` is the result of locating them.
-    pub fn start(dir: &Path, tools: Result<Tools, String>) -> Self {
+    /// Generates the roads of the project in `dir` as saved on disk. `tools` is the result of locating them. With a
+    /// `source` (the editor's) the extract and the edits are not read again.
+    pub fn start(dir: &Path, tools: Result<Tools, String>, source: Option<Source>) -> Self {
         let (tx, rx) = channel();
         let dir = dir.to_path_buf();
         std::thread::spawn(move || {
@@ -212,7 +341,14 @@ impl RoadJob {
                 Err(error) => RoadsMsg::ToolsMissing(error),
                 Ok(tools) => match Project::load(&dir) {
                     Err(error) => RoadsMsg::Failed(error.to_string()),
-                    Ok(project) => match generate(&dir, &project, &tools, &|_| {}) {
+                    Ok(project) => match generate_from(
+                        &dir,
+                        &project,
+                        &tools,
+                        Stages::DEFAULT,
+                        source,
+                        &|_| {},
+                    ) {
                         Ok(generated) => RoadsMsg::Ready(Box::new(generated)),
                         Err(error) => RoadsMsg::Failed(error.to_string()),
                     },
@@ -350,7 +486,9 @@ mod tests {
         let mut worker = BuildWorker::start(&proj, Ok(fakes.tools()));
         let msgs = worker.wait(crate::gui::testing::HANG_GUARD);
         match msgs.last() {
-            Some(BuildMsg::Failed(text)) => assert!(text.contains("sources.dem"), "{text}"),
+            Some(BuildMsg::Failed { error, .. }) => {
+                assert!(error.contains("sources.dem"), "{error}");
+            }
             other => panic!("expected Failed, got {other:?}"),
         }
     }
@@ -365,9 +503,10 @@ mod tests {
         let msgs = worker.wait(crate::gui::testing::HANG_GUARD);
         assert_eq!(
             msgs,
-            vec![BuildMsg::Failed(
-                "dayzmake not found; set DAYZMAKE".to_string()
-            )]
+            vec![BuildMsg::Failed {
+                error: "dayzmake not found; set DAYZMAKE".to_string(),
+                needs_osm_copy: false
+            }]
         );
     }
 

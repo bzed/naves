@@ -54,7 +54,7 @@ planning is on (it is off in this release), one line on it (zones, planned and k
 move, legs steeper than drawn; the numbers are in `roads.planning` of `build/report.json`, which says
 `{"enabled": false}` while it is off), and, when the road smoothing is on (it is off in this release), one line on it (chains,
 largest move, tight length before and after, curve zones reached; the numbers are in `roads.smoothing` of
-`build/report.json`, which says `{"enabled": false}` while it is off), and one line on the lots (the lots by kind, the smoothed ones by form and surface, the steep and move-limited ones, the roads removed and cut, and the entries lost; the numbers are in `roads.lots`). The last two lines on standard output are the folders to use:
+`build/report.json`, which says `{"enabled": false}` while it is off), and one line on the lots (the lots by kind, the smoothed ones by form and surface, the steep and move-limited ones, the roads removed and cut, and the entries lost; the numbers are in `roads.lots`). a line on the hand-made edits when there are any (`Edits: ...`, with `; N terrain edits applied, ...` for `edits/terrain.toml`; `edits` in `build/report.json` has `applied`, `broken`, `changed`, `outside` for the road edits and `terrain_applied`, `terrain_broken`, `terrain_outside` for the terrain edits). The last two lines on standard output are the folders to use:
 
 ```text
 Mod:     <DIR>/build/@naves_<world>
@@ -144,3 +144,26 @@ Shows which imagery sources have something for the area of the project in `DIR` 
 first, with how much of the map each covers, its pixel size, its licence and a **NON-COMMERCIAL** mark where the
 licence does not allow commercial use. Sources of the user's own `imagery-sources.toml` are included. Nothing is
 fetched. See [Imagery](imagery.md).
+
+## `naves osm import`
+
+```sh
+naves osm import [DIR] [--refresh]
+```
+
+Imports the OpenStreetMap extracts listed in `[sources] osm` of `naves.toml` into the project's own copy,
+`osm/copy.osm.pbf`, for the area of the project in `DIR` plus 1 km on every side. Builds, the GUI and the MCP server
+read only that copy, so run this once for a project that has extracts but no copy yet, and again when the map's area
+leaves the copy. It prints a progress line to standard error at the start of every pass over the extracts, then what it added, or
+that the copy already covers the map, and warnings (extracts that do not cover the whole area; extracts in
+`naves.toml` that the copy was not made from, which `--refresh` reads).
+
+| Option | Meaning |
+|---|---|
+| `DIR` | The project folder (default: the current folder) |
+| `--refresh` | Read the extracts again and replace the copy, even when it covers the map |
+
+When an extract has changed since the import, a plain import stops and names the extract; `--refresh` reads it again.
+A refresh lists the edits in `edits/ways.toml` whose OpenStreetMap original changed (`w<id>` for a way, `n<id>` for
+a node you moved whose original position is another now): they still apply, but may no
+longer match it. See [Troubleshooting](troubleshooting.md) and [Project file](project-file.md).

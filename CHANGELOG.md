@@ -26,6 +26,31 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Place names from OpenStreetMap on the in-game map: named cities, towns, villages, hamlets, farms and localities
+  of the project's copy become the world config's location names.
+- `naves osm import` keeps a copy of the OpenStreetMap data of the map's area in the project; builds read only that
+  copy (run it once for existing projects; `--refresh` reads the extracts again and replaces the copy). The build stops, naming the command, when there is no copy or the map's
+  area left it; `osm_source_changed` and `osm_sources_changed` (information) tell that the extracts changed since the
+  import. `build/report.json` gets `osm` with the features per kind (count, length, area) and the imports, and the
+  mod's credits name the date of the OpenStreetMap data.
+- MCP tools `osm_import`, `osm_kinds` and `osm_features` import the OpenStreetMap data into the project's copy, count
+  its features per kind and list the features of a kind in a rectangle, 200 to a page. `validation_list` no longer
+  names the two build-only rules.
+- `naves osm import` prints a progress line to standard error for every pass over the extracts, and the editor's
+  log shows them; it warns when the extracts do not cover the whole map area or when `sources.osm` lists other
+  extracts than the copy was made from; a refresh also lists moved nodes whose OpenStreetMap position changed. Only one
+  import of a project runs at a time (`osm/.import.lock`), and readers wait a moment for a copy that is being written.
+- A map whose OpenStreetMap copy is missing, does not cover the map or is damaged is still drawn in the editor, without
+  the ground that OpenStreetMap gives, under a banner with the **Import OSM data** button; an import reads only the
+  ground, the roads and the road data again, and nothing when it had nothing to do.
+- **Import OSM data** in the project settings (and in the build panel when a build says the copy is missing) imports
+  in the background; **Refresh…** replaces the copy after a question.
+- Earthwork shapes can be selected, changed, moved and deleted; a road's properties can switch its earthwork off.
+- Terrain brushes: raise, lower, smooth and flatten, each stroke saved in `edits/terrain.toml` as ground or finish. `,` `.` and Ctrl with them (or Alt and Ctrl with the wheel) change radius and strength; the status line has a Ground | Finish switch and shows the brush ring; the Map tab of the settings holds the brush defaults.
+- Earthwork on every level: pick a shape (pad, cut, fill, mound, pit, ramp, ditch, embankment, terrace step) in the item list and draw it with Area or Line; Shift+V picks the last shape again and Shift+R on the Terrain level the ramp. Every level now shows the item list with its own panel under it.
+- `naves:earthwork=no` on a way switches the earthwork of that road off; the earthwork keeps ground shaped by hand and reports a `road_conflict` where a road wants another height there.
+- Builds apply `edits/terrain.toml`: ground edits before the roads (roads do not change their shapes), finish edits after them; the report counts them.
+- `edits/terrain.toml`: brush strokes and earthwork shapes, in latitude and longitude and real metres.
 - The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.
 - Settings → Agent adds Náves to Claude Code, Codex, Gemini CLI, Mistral Vibe or OpenCode with one click.
 - The editor can start an ACP agent in the project folder and hand it its MCP server (the chat window follows).
@@ -154,6 +179,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An `osm/.import.lock` left by an import that was stopped (Ctrl-C) is taken over at once on Linux (its process is
+  gone), not only after an hour; a project without OSM extracts no longer gets an empty `osm/` folder from an import.
+- The editor no longer overwrites changes made to the edit files outside Náves; it reads them again.
+- An edit of the roads and the terrain together (deleting a road and the shapes attached to it) is one undo step; if the second file cannot be saved the first is put back.
+- Enter in a text field no longer finishes a line. Without elevation files the Roads level says so. The road
+  properties can be read by screen readers. The layer checkboxes are readable in the dark theme. The OpenStreetMap
+  extract is read once per reload instead of twice.
+- In Everything the road classes stay widest first; the sizes are no longer hidden by the scroll bar.
+- Join no longer drops the end of the second road when the two ends are apart. Bridge and Join on a junction take the
+  road under the pointer. Nodes of deleted or changed roads that no road uses any more are removed from
+  `edits/ways.toml`.
 - `roads_stats`, `validation_list` and the road layers of `render_topdown` in `naves mcp` follow changes of
   `edits/ways.toml`.
 - A lot entry holds the access road's end and only those joints inward that lie over the lot and within the entry's

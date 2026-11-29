@@ -743,3 +743,26 @@ fn the_osm_layer_is_painted_as_before_the_shared_scanline() {
     }
     assert_eq!(hash, 17_612_173_703_899_406_751);
 }
+
+#[test]
+fn without_a_copy_the_surfaces_are_made_without_osm_and_the_error_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = project();
+    p.sources.osm = vec!["osm/a.osm.pbf".into()];
+    let wall = heightmap(|x, _| if x < 500.0 { 100.0 } else { 900.0 });
+    let (grid, error) =
+        naves_core::surface::project_surfaces_or_without_osm(&p, dir.path(), &wall).unwrap();
+    assert!(
+        matches!(error, Some(naves_core::osmcopy::CopyError::Missing)),
+        "{error:?}"
+    );
+    // no OSM, no land cover: the default ground, not a failure
+    assert_eq!(grid, procedural_grid(&wall, grass_limit_m(p.scale.height)));
+    // the strict function still refuses
+    assert!(naves_core::surface::project_surfaces(&p, dir.path(), &wall).is_err());
+    // a project without OSM files has nothing to complain about
+    p.sources.osm.clear();
+    let (_, error) =
+        naves_core::surface::project_surfaces_or_without_osm(&p, dir.path(), &wall).unwrap();
+    assert!(error.is_none());
+}

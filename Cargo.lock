@@ -2645,6 +2645,7 @@ dependencies = [
  "image",
  "naves-core",
  "naves-export",
+ "naves-formats",
  "naves-ui",
  "proptest",
  "rmcp",
@@ -2673,11 +2674,13 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "sha2",
  "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tiff",
  "toml",
+ "tracing",
  "unicode-normalization",
 ]
 
@@ -2706,8 +2709,10 @@ dependencies = [
 name = "naves-formats"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "lzokay-native",
  "naves-formats",
+ "osmpbf",
  "thiserror 2.0.21",
 ]
 

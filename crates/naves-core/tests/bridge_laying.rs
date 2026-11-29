@@ -37,6 +37,7 @@ fn feature(way: i64, family: Family, bridge: bool, nodes: &[i64], pts: &[(f64, f
             paving: None,
             held: false,
             plan: false,
+            earthwork: true,
         },
         points: pts.to_vec(),
         nodes: nodes.to_vec(),

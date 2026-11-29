@@ -1216,6 +1216,7 @@ fn stretch_of(id: &str, start: i64, end: i64, bridge: bool) -> Stretch {
         unpaved_m: 0.0,
         held: false,
         plan: false,
+        earthwork: true,
     }
 }
 
