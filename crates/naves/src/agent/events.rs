@@ -4,9 +4,12 @@
 //! What the GUI sends to the agent session and what the session reports back. The views hold owned strings
 //! only, no SDK types, so that the GUI does not depend on the protocol crate.
 
-#![expect(
-    dead_code,
-    reason = "the prompt, answer and stream parts are used by the following tasks"
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the GUI uses the commands and events in a following task"
+    )
 )]
 
 /// What the GUI asks the session to do.
@@ -21,6 +24,8 @@ pub(crate) enum Command {
     },
     /// Cancel the running turn.
     Cancel,
+    /// Log in with one of the methods of [`Event::AuthNeeded`]; the conversation is opened afterwards.
+    Authenticate { method: String },
     /// Start a new conversation in the same agent.
     NewChat,
     /// End the agent.
@@ -42,17 +47,35 @@ pub(crate) enum AgentState {
     Stopped,
 }
 
-/// A tool call the agent made.
+/// A tool call the agent made, new or changed. `title`, `kind` and `status` are the merged state of the call;
+/// `content` is what the last message brought (empty when it brought none, so the conversation keeps what it has).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToolCallView {
     /// The agent's id for the call.
     pub id: String,
     /// What it shows as a title.
     pub title: String,
+    /// `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `switch_mode` or `other`.
+    pub kind: String,
     /// `pending`, `in_progress`, `completed` or `failed`.
     pub status: String,
-    /// The output, cut to 1 MiB.
-    pub output: String,
+    /// The output: text is cut to 1 MiB per message.
+    pub content: Vec<ToolContentView>,
+}
+
+/// One piece of a tool call's output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ToolContentView {
+    /// Text, or a note from Náves about something that was left out.
+    Text(String),
+    /// A picture of at most 8 MiB.
+    Image { mime: String, bytes: Vec<u8> },
+    /// A change to a file.
+    Diff {
+        path: String,
+        old: Option<String>,
+        new: String,
+    },
 }
 
 /// One step of the agent's plan.
@@ -71,6 +94,8 @@ pub(crate) struct QuestionOption {
     pub id: String,
     /// The text shown.
     pub name: String,
+    /// `allow_once`, `allow_always`, `reject_once` or `reject_always`.
+    pub kind: String,
 }
 
 /// A question the agent asks, for example a permission.

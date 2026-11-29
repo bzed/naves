@@ -15,7 +15,7 @@
     expect(dead_code, reason = "the GUI starts the client in a following task")
 )]
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -25,19 +25,42 @@ use std::time::Duration;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema as v1;
 use agent_client_protocol::{Client, ConnectTo, ConnectionTermination};
+use base64::Engine as _;
 use naves_core::prefs::AgentCommand;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command as Process};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
 
-use super::events::{AgentState, AuthMethodView, Command, Event};
+use super::events::{
+    AgentState, AuthMethodView, Command, Event, PlanStep, QuestionOption, QuestionView,
+    ToolCallView, ToolContentView,
+};
 use super::transport;
 
 /// How long `initialize` may take.
 const INITIALIZE_DEADLINE: Duration = Duration::from_secs(30);
 /// How long `session/new` may take.
 const SESSION_DEADLINE: Duration = Duration::from_secs(30);
+/// How long `authenticate` may take; the user may have to use a browser.
+const AUTH_DEADLINE: Duration = Duration::from_secs(120);
+/// How long the agent has to end a turn after `session/cancel` before a restart is offered.
+const CANCEL_GRACE: Duration = Duration::from_secs(5);
+/// How long a question answered at the end of a session may take to reach the agent.
+const ANSWER_GRACE: Duration = Duration::from_secs(1);
+/// How much text of one message is kept.
+const MAX_TEXT: usize = 1024 * 1024;
+/// The largest picture that is kept, after decoding.
+const MAX_IMAGE: usize = 8 * 1024 * 1024;
+/// How long a short text of the agent (an error, a name, a title) may be, in bytes.
+const MAX_SHORT: usize = 1024;
+/// How many parts a list of the agent (tool output, plan steps, options, login methods) may have.
+const MAX_ITEMS: usize = 100;
+/// How many messages and tool calls of one turn are tracked.
+const MAX_TRACKED: usize = 1000;
+/// What ends a text that was cut.
+const CUT: &str = "… (cut)";
 /// How long the child has after its standard input closed before it is killed.
 const KILL_AFTER: Duration = Duration::from_secs(3);
 /// How long to wait for the end of the child's standard error once the child is gone.
@@ -99,6 +122,8 @@ struct Session {
     emit: Emitter,
     project: PathBuf,
     mcp: Option<McpEntry>,
+    /// The agent program, for the texts that name it.
+    program: String,
 }
 
 /// How the session ended.
@@ -201,7 +226,11 @@ impl AgentClient {
         else {
             return Err(format!("Cannot start {}: no pipes", program.display()));
         };
-        let (client, session, commands) = Self::channels(wake, project, mcp);
+        let program = program.file_name().map_or_else(
+            || program.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let (client, session, commands) = Self::channels(wake, project, mcp, program);
         let tail = Arc::new(Mutex::new(Vec::new()));
         let reader = rt.spawn(read_stderr(stderr, Arc::clone(&tail)));
         rt.spawn(async move {
@@ -216,6 +245,7 @@ impl AgentClient {
         wake: impl Fn() + Send + Sync + 'static,
         project: &Path,
         mcp: Option<McpEntry>,
+        program: String,
     ) -> (Self, Session, UnboundedReceiver<Command>) {
         let (event_tx, event_rx) = mpsc::channel();
         let (command_tx, command_rx) = unbounded_channel();
@@ -227,6 +257,7 @@ impl AgentClient {
             emit,
             project: project.to_path_buf(),
             mcp,
+            program,
         };
         (
             Self {
@@ -250,7 +281,7 @@ impl AgentClient {
         mcp: Option<McpEntry>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let (client, session, commands) = Self::channels(wake, project, mcp);
+        let (client, session, commands) = Self::channels(wake, project, mcp, "fake".to_owned());
         rt.spawn(async move {
             let end = run_session(transport::lines(io.0, io.1), &session, commands).await;
             report_end(&end, &session.emit, None);
@@ -358,22 +389,38 @@ async fn run_session(
 ) -> End {
     session.emit.state(AgentState::Starting);
     let mut inbox = Inbox::new(commands);
+    let shared = Arc::new(Shared::new(session.emit.clone()));
+    let for_updates = Arc::clone(&shared);
+    let for_questions = Arc::clone(&shared);
     let outcome = Client
         .v1()
+        .on_receive_notification(
+            async move |notification: v1::SessionNotification, _cx| {
+                for_updates.update(notification.update);
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_request(
+            async move |request: v1::RequestPermissionRequest, responder, cx| {
+                for_questions.ask(&request, &cx, move |response| responder.respond(response))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
         .connect_with(transport, async |cx| {
-            Ok(drive(&cx, session, &mut inbox).await)
+            Ok(drive(&cx, session, &shared, &mut inbox).await)
         })
         .await;
     match outcome {
         Ok(end) => end,
-        Err(error) => End::Lost(Some(error.message)),
+        Err(error) => End::Lost(Some(describe(&error))),
     }
 }
 
 type Connection = agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Agent>;
 
 /// The session proper: `initialize`, `session/new`, then the commands.
-async fn drive(cx: &Connection, session: &Session, inbox: &mut Inbox) -> End {
+async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut Inbox) -> End {
     let emit = &session.emit;
     let request = v1::InitializeRequest::new(ProtocolVersion::V1)
         .client_info(v1::Implementation::new("naves", env!("CARGO_PKG_VERSION")));
@@ -399,35 +446,213 @@ async fn drive(cx: &Connection, session: &Session, inbox: &mut Inbox) -> End {
     }
     let (name, version) = init.agent_info.as_ref().map_or_else(
         || (String::from("the agent"), None),
-        |info| (info.name.clone(), Some(info.version.clone())),
+        |info| (short(&info.name), Some(short(&info.version))),
     );
     emit.emit(Event::Started { name, version });
     let methods: Vec<AuthMethodView> = init
         .auth_methods
         .iter()
+        .filter(|method| method.id().to_string().len() <= MAX_SHORT)
+        .take(MAX_ITEMS)
         .map(|method| AuthMethodView {
             id: method.id().to_string(),
-            name: method.name().to_owned(),
-            description: method.description().map(str::to_owned),
+            name: short(method.name()),
+            description: method.description().map(short),
         })
         .collect();
 
-    if let Err(end) = open_session(cx, session, &methods, inbox).await {
-        return end;
-    }
+    let mut conversation = match open_session(cx, session, &methods, inbox).await {
+        Ok(id) => id,
+        Err(end) => return end,
+    };
     loop {
         tokio::select! {
             command = inbox.next() => match command {
-                None | Some(Command::Stop) => return stopped(emit),
-                Some(Command::NewChat) => {
-                    if let Err(end) = open_session(cx, session, &methods, inbox).await {
-                        return end;
-                    }
+                None | Some(Command::Stop) => {
+                    settle(shared.cancel_pending()).await;
+                    return stopped(emit);
                 }
-                Some(other) => tracing::debug!("a command the session does not handle yet: {other:?}"),
+                Some(Command::NewChat) => {
+                    settle(shared.cancel_pending()).await;
+                    conversation = match open_session(cx, session, &methods, inbox).await {
+                        Ok(id) => id,
+                        Err(end) => return end,
+                    };
+                }
+                Some(Command::Authenticate { method }) => {
+                    conversation = match log_in(cx, session, &methods, inbox, method).await {
+                        Ok(id) => id,
+                        Err(end) => return end,
+                    };
+                }
+                Some(Command::Prompt { text, context }) => match &conversation {
+                    Some(id) => {
+                        if let Err(end) =
+                            turn(cx, session, shared, inbox, id, text, context).await
+                        {
+                            return end;
+                        }
+                    }
+                    None => emit.emit(Event::Error(
+                        "There is no conversation yet: log in first.".to_owned(),
+                    )),
+                },
+                Some(Command::Answer { request, option }) => shared.answer(request, option),
+                Some(Command::Cancel) => tracing::debug!("a cancel without a running turn"),
             },
             termination = cx.terminated() => return lost(&termination),
         }
+    }
+}
+
+/// One turn: the prompt goes out, and the answer is awaited while the commands are still handled. `Cancel`,
+/// `Answer` and `Stop` act at once; `NewChat` cancels the turn and runs afterwards; the rest waits its turn in
+/// the inbox. The turn has no deadline of its own: the user ends it, and a cancel that the agent ignores for
+/// [`CANCEL_GRACE`] makes the restart offer. Returns the end of the session when it ended meanwhile.
+async fn turn(
+    cx: &Connection,
+    session: &Session,
+    shared: &Shared,
+    inbox: &mut Inbox,
+    id: &v1::SessionId,
+    text: String,
+    context: String,
+) -> Result<(), End> {
+    let emit = &session.emit;
+    emit.state(AgentState::Working);
+    shared.begin_turn();
+    let mut blocks = Vec::new();
+    if !context.is_empty() {
+        blocks.push(v1::ContentBlock::from(context));
+    }
+    blocks.push(v1::ContentBlock::from(text));
+    let mut request = std::pin::pin!(
+        cx.send_request(v1::PromptRequest::new(id.clone(), blocks))
+            .block_task()
+    );
+    let mut restart_at: Option<tokio::time::Instant> = None;
+    loop {
+        tokio::select! {
+            answer = &mut request => return turn_over(cx, emit, shared, answer),
+            command = inbox.incoming() => match command {
+                None | Some(Command::Stop) => {
+                    settle(shared.cancel_pending()).await;
+                    return Err(stopped(emit));
+                }
+                Some(Command::Cancel) => {
+                    cancel_turn(cx, shared, id);
+                    restart_at.get_or_insert_with(|| tokio::time::Instant::now() + CANCEL_GRACE);
+                }
+                Some(Command::NewChat) => {
+                    cancel_turn(cx, shared, id);
+                    restart_at.get_or_insert_with(|| tokio::time::Instant::now() + CANCEL_GRACE);
+                    inbox.defer(Command::NewChat);
+                }
+                Some(Command::Answer { request, option }) => shared.answer(request, option),
+                Some(other) => inbox.defer(other),
+            },
+            () = at(restart_at) => {
+                restart_at = None;
+                emit.emit(Event::Note("The agent did not stop. Start it again?".to_owned()));
+            },
+            termination = cx.terminated() => return Err(lost(&termination)),
+        }
+    }
+}
+
+/// Sleeps until `when`; never when there is none.
+async fn at(when: Option<tokio::time::Instant>) {
+    match when {
+        Some(when) => tokio::time::sleep_until(when).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Asks the agent to stop the turn, and answers what it still asks as cancelled.
+fn cancel_turn(cx: &Connection, shared: &Shared, id: &v1::SessionId) {
+    // the answers are on their way; the agent ends the turn by itself
+    drop(shared.cancel_pending());
+    if let Err(error) = cx.send_notification(v1::CancelNotification::new(id.clone())) {
+        tracing::debug!("could not send the cancel: {}", error.message);
+    }
+}
+
+/// The agent answered the prompt, or the connection broke.
+fn turn_over(
+    cx: &Connection,
+    emit: &Emitter,
+    shared: &Shared,
+    answer: Result<v1::PromptResponse, agent_client_protocol::Error>,
+) -> Result<(), End> {
+    // a question that is still open belongs to the turn that is over
+    drop(shared.cancel_pending());
+    match answer {
+        Ok(response) => {
+            emit.emit(Event::TurnEnded {
+                stop: snake(&response.stop_reason),
+            });
+        }
+        Err(error)
+            if agent_client_protocol::is_incoming_transport_closed(&error)
+                || cx.termination().is_some() =>
+        {
+            return Err(failed(cx, emit, &error));
+        }
+        Err(error) => {
+            emit.emit(Event::Error(describe(&error)));
+            emit.emit(Event::TurnEnded {
+                stop: "error".to_owned(),
+            });
+        }
+    }
+    emit.state(AgentState::Ready);
+    Ok(())
+}
+
+/// Waits (briefly) until the agent has been told the answers that [`Shared::cancel_pending`] gave up.
+async fn settle(told: Vec<oneshot::Receiver<()>>) {
+    for done in told {
+        // an error means the task that answers is gone, which is as good
+        let _ = tokio::time::timeout(ANSWER_GRACE, done).await;
+    }
+}
+
+/// `authenticate` with a method the agent offered, then `session/new` again.
+async fn log_in(
+    cx: &Connection,
+    session: &Session,
+    methods: &[AuthMethodView],
+    inbox: &mut Inbox,
+    method: String,
+) -> Result<Option<v1::SessionId>, End> {
+    let emit = &session.emit;
+    let login_failed = |why: &str| {
+        failed_now(
+            emit,
+            format!(
+                "Log in with {} itself first, then start again: {why}",
+                session.program
+            ),
+        )
+    };
+    match wait_for(
+        cx.send_request(v1::AuthenticateRequest::new(method))
+            .block_task(),
+        AUTH_DEADLINE,
+        inbox,
+    )
+    .await
+    {
+        Waited::Done(Ok(_)) => open_session(cx, session, methods, inbox).await,
+        Waited::Done(Err(error))
+            if agent_client_protocol::is_incoming_transport_closed(&error)
+                || cx.termination().is_some() =>
+        {
+            Err(failed(cx, emit, &error))
+        }
+        Waited::Done(Err(error)) => Err(login_failed(&describe(&error))),
+        Waited::TimedOut => Err(login_failed("the agent did not answer within 120 seconds")),
+        Waited::Stop => Err(stopped(emit)),
     }
 }
 
@@ -438,7 +663,7 @@ async fn open_session(
     session: &Session,
     methods: &[AuthMethodView],
     inbox: &mut Inbox,
-) -> Result<(), End> {
+) -> Result<Option<v1::SessionId>, End> {
     let emit = &session.emit;
     let servers = if let Some(entry) = &session.mcp {
         let env = entry
@@ -463,13 +688,13 @@ async fn open_session(
     )
     .await
     {
-        Waited::Done(Ok(_)) => {
+        Waited::Done(Ok(opened)) => {
             emit.state(AgentState::Ready);
-            Ok(())
+            Ok(Some(opened.session_id))
         }
         Waited::Done(Err(error)) if error.code == v1::ErrorCode::AuthRequired => {
             emit.emit(Event::AuthNeeded(methods.to_vec()));
-            Ok(())
+            Ok(None)
         }
         Waited::Done(Err(error)) => Err(failed(cx, emit, &error)),
         Waited::TimedOut => Err(failed_now(
@@ -504,6 +729,19 @@ impl Inbox {
     }
 }
 
+impl Inbox {
+    /// The next command from the channel only, for a wait that handles the commands itself; the queue is for
+    /// what such a wait leaves for later. Cancel safe.
+    async fn incoming(&mut self) -> Option<Command> {
+        self.commands.recv().await
+    }
+
+    /// Keeps a command for the main loop.
+    fn defer(&mut self, command: Command) {
+        self.queued.push_back(command);
+    }
+}
+
 /// How a wait for an answer ended.
 enum Waited<T> {
     /// The agent answered (or the connection broke, which is an error answer).
@@ -516,8 +754,7 @@ enum Waited<T> {
 
 /// Awaits a request under a deadline while watching the commands, so that a Stop (or a dropped client) is
 /// honoured at once and not after the deadline. Every wait for the agent goes through here; other commands that
-/// arrive meanwhile are queued in the inbox and handled, in order, when the wait is over (the following task
-/// adds Cancel and the login here).
+/// arrive meanwhile are queued in the inbox and handled, in order, when the wait is over.
 async fn wait_for<T>(
     request: impl Future<Output = Result<T, agent_client_protocol::Error>>,
     deadline: Duration,
@@ -530,12 +767,424 @@ async fn wait_for<T>(
                 Ok(answer) => Waited::Done(answer),
                 Err(_) => Waited::TimedOut,
             },
-            command = inbox.commands.recv() => match command {
+            command = inbox.incoming() => match command {
                 None | Some(Command::Stop) => return Waited::Stop,
                 // kept in order; the main loop handles it once the wait is over
-                Some(other) => inbox.queued.push_back(other),
+                Some(other) => inbox.defer(other),
             },
         }
+    }
+}
+
+/// What the agent tells without being asked: the state the handlers of the connection keep between them and the
+/// session task. Everything the agent sends is capped here.
+struct Shared {
+    emit: Emitter,
+    state: Mutex<Tracked>,
+}
+
+/// What [`Shared`] tracks.
+#[derive(Default)]
+struct Tracked {
+    next_request: u64,
+    /// Questions the agent waits for an answer to.
+    pending: BTreeMap<u64, Pending>,
+    next_message: u64,
+    /// The message ids of the agent (text or thought, id) and the numbers they got.
+    messages: BTreeMap<(bool, String), u64>,
+    /// The message the chunks without an id belong to (text, thought).
+    current: [Option<u64>; 2],
+    /// How much of each message may still be kept.
+    budgets: BTreeMap<u64, Budget>,
+    /// What the tool calls of the turn showed last: title, kind, status.
+    tools: BTreeMap<String, (String, String, String)>,
+}
+
+/// A question that waits.
+struct Pending {
+    /// The option ids that were offered.
+    offered: Vec<String>,
+    /// Gives the answer to the task that answers the agent.
+    answer: oneshot::Sender<Option<String>>,
+    /// Ends when that task has handed the answer to the connection.
+    finished: oneshot::Receiver<()>,
+}
+
+/// How much text may still be kept, and whether some was cut.
+#[derive(Debug, Clone, Copy)]
+struct Budget {
+    left: usize,
+    cut: bool,
+}
+
+impl Budget {
+    const fn new(left: usize) -> Self {
+        Self { left, cut: false }
+    }
+
+    /// The part of `text` that fits, with [`CUT`] after it when not all of it did. `None` once text was cut.
+    fn take(&mut self, text: &str) -> Option<String> {
+        if self.cut {
+            return None;
+        }
+        if text.len() <= self.left {
+            self.left -= text.len();
+            return Some(text.to_owned());
+        }
+        let mut end = self.left;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.left = 0;
+        self.cut = true;
+        Some(format!("{}{CUT}", text.get(..end).unwrap_or_default()))
+    }
+}
+
+impl Tracked {
+    fn fresh(&mut self) -> u64 {
+        self.next_message = self.next_message.saturating_add(1);
+        self.next_message
+    }
+
+    /// The number of a message; `None` when the turn already has too many.
+    fn message(&mut self, thought: bool, wire: Option<&str>) -> Option<u64> {
+        let slot = usize::from(thought);
+        if let Some(wire) = wire {
+            let key = (thought, wire.to_owned());
+            if let Some(id) = self.messages.get(&key) {
+                return Some(*id);
+            }
+            if self.messages.len() >= MAX_TRACKED {
+                return None;
+            }
+            let id = self.fresh();
+            self.messages.insert(key, id);
+            return Some(id);
+        }
+        if let Some(id) = self.current.get(slot).copied().flatten() {
+            return Some(id);
+        }
+        let id = self.fresh();
+        if let Some(current) = self.current.get_mut(slot) {
+            *current = Some(id);
+        }
+        Some(id)
+    }
+}
+
+impl Shared {
+    fn new(emit: Emitter) -> Self {
+        Self {
+            emit,
+            state: Mutex::new(Tracked::default()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Tracked> {
+        // a handler that panicked leaves nothing half done that matters here
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A new turn: messages and tool calls start afresh.
+    fn begin_turn(&self) {
+        let mut state = self.lock();
+        state.messages.clear();
+        state.current = [None, None];
+        state.budgets.clear();
+        state.tools.clear();
+    }
+
+    /// One `session/update`.
+    fn update(&self, update: v1::SessionUpdate) {
+        match update {
+            v1::SessionUpdate::AgentMessageChunk(chunk) => self.chunk(chunk, false),
+            v1::SessionUpdate::AgentThoughtChunk(chunk) => self.chunk(chunk, true),
+            v1::SessionUpdate::ToolCall(call) => self.tool_call(&call),
+            v1::SessionUpdate::ToolCallUpdate(update) => self.tool_update(&update),
+            v1::SessionUpdate::Plan(plan) => {
+                let steps = plan
+                    .entries
+                    .iter()
+                    .take(MAX_ITEMS)
+                    .map(|entry| PlanStep {
+                        text: short(&entry.content),
+                        status: snake(&entry.status),
+                    })
+                    .collect();
+                self.emit.emit(Event::Plan(steps));
+            }
+            _ => tracing::debug!("a session update that Náves does not show"),
+        }
+    }
+
+    /// A piece of the agent's message or thoughts.
+    fn chunk(&self, chunk: v1::ContentChunk, thought: bool) {
+        let v1::ContentBlock::Text(block) = chunk.content else {
+            tracing::debug!("a message part that is not text");
+            return;
+        };
+        let wire = chunk.message_id.as_ref().map(|id| id.0.to_string());
+        let event = {
+            let mut state = self.lock();
+            let Some(message) = state.message(thought, wire.as_deref()) else {
+                return;
+            };
+            state
+                .budgets
+                .entry(message)
+                .or_insert_with(|| Budget::new(MAX_TEXT))
+                .take(&block.text)
+                .filter(|text| !text.is_empty())
+                .map(|text| {
+                    if thought {
+                        Event::Thought { message, text }
+                    } else {
+                        Event::Text { message, text }
+                    }
+                })
+        };
+        if let Some(event) = event {
+            self.emit.emit(event);
+        }
+    }
+
+    /// A new tool call.
+    fn tool_call(&self, call: &v1::ToolCall) {
+        let view = ToolCallView {
+            id: short(&call.tool_call_id.0),
+            title: short(&call.title),
+            kind: snake(&call.kind),
+            status: snake(&call.status),
+            content: content_views(&call.content),
+        };
+        self.show_tool(view);
+    }
+
+    /// A change to a tool call: what it does not say stays as the call showed it.
+    fn tool_update(&self, update: &v1::ToolCallUpdate) {
+        let id = short(&update.tool_call_id.0);
+        let known = self
+            .lock()
+            .tools
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| (String::new(), "other".to_owned(), "pending".to_owned()));
+        let fields = &update.fields;
+        let view = ToolCallView {
+            title: fields.title.as_deref().map_or(known.0, short),
+            kind: fields.kind.as_ref().map_or(known.1, snake),
+            status: fields.status.as_ref().map_or(known.2, snake),
+            content: fields
+                .content
+                .as_deref()
+                .map(content_views)
+                .unwrap_or_default(),
+            id,
+        };
+        self.show_tool(view);
+    }
+
+    fn show_tool(&self, view: ToolCallView) {
+        {
+            let mut state = self.lock();
+            // the text after a tool call is a new message
+            state.current = [None, None];
+            if state.tools.len() < MAX_TRACKED || state.tools.contains_key(&view.id) {
+                state.tools.insert(
+                    view.id.clone(),
+                    (view.title.clone(), view.kind.clone(), view.status.clone()),
+                );
+            }
+        }
+        self.emit.emit(Event::ToolCall(view));
+    }
+
+    /// The agent asks the user; `respond` hands the answer to the connection. The question waits in a task of its
+    /// own, so the connection goes on reading (the agent may cancel its own request, and the turn may end).
+    fn ask(
+        &self,
+        request: &v1::RequestPermissionRequest,
+        cx: &Connection,
+        respond: impl FnOnce(v1::RequestPermissionResponse) -> Result<(), agent_client_protocol::Error>
+        + Send
+        + 'static,
+    ) -> Result<(), agent_client_protocol::Error> {
+        let options: Vec<QuestionOption> = request
+            .options
+            .iter()
+            .filter(|option| option.option_id.0.len() <= MAX_SHORT)
+            .take(MAX_ITEMS)
+            .map(|option| QuestionOption {
+                id: option.option_id.0.to_string(),
+                name: short(&option.name),
+                kind: snake(&option.kind),
+            })
+            .collect();
+        let (answer, answered) = oneshot::channel::<Option<String>>();
+        let (finish, finished) = oneshot::channel::<()>();
+        let number = {
+            let mut state = self.lock();
+            state.next_request = state.next_request.saturating_add(1);
+            let number = state.next_request;
+            state.pending.insert(
+                number,
+                Pending {
+                    offered: options.iter().map(|option| option.id.clone()).collect(),
+                    answer,
+                    finished,
+                },
+            );
+            number
+        };
+        let title = request
+            .tool_call
+            .fields
+            .title
+            .as_deref()
+            .map_or_else(|| "The agent asks for permission".to_owned(), short);
+        self.emit.emit(Event::Question(QuestionView {
+            request: number,
+            title,
+            options,
+        }));
+        cx.spawn(async move {
+            // a dropped sender is a question that was given up: cancelled
+            let chosen = answered.await.ok().flatten();
+            let outcome = match chosen {
+                Some(option) => v1::RequestPermissionOutcome::Selected(
+                    v1::SelectedPermissionOutcome::new(option),
+                ),
+                None => v1::RequestPermissionOutcome::Cancelled,
+            };
+            if let Err(error) = respond(v1::RequestPermissionResponse::new(outcome)) {
+                tracing::debug!("could not answer a question: {}", error.message);
+            }
+            // nobody may wait for this any more
+            let _ = finish.send(());
+            Ok(())
+        })
+    }
+
+    /// The user's answer. An unknown question (answered before, or given up) and an option that was not offered
+    /// are ignored.
+    fn answer(&self, request: u64, option: Option<String>) {
+        let mut state = self.lock();
+        let Some(pending) = state.pending.get(&request) else {
+            tracing::debug!("an answer to a question that is not open");
+            return;
+        };
+        if option
+            .as_ref()
+            .is_some_and(|option| !pending.offered.contains(option))
+        {
+            tracing::debug!("an answer that was not offered");
+            return;
+        }
+        if let Some(pending) = state.pending.remove(&request) {
+            // the task that answers is gone when the connection ended
+            let _ = pending.answer.send(option);
+        }
+    }
+
+    /// Answers every open question as cancelled. The result ends when the agent has been told.
+    fn cancel_pending(&self) -> Vec<oneshot::Receiver<()>> {
+        let pending = std::mem::take(&mut self.lock().pending);
+        pending
+            .into_values()
+            .map(|pending| {
+                // the task that answers is gone when the connection ended
+                let _ = pending.answer.send(None);
+                pending.finished
+            })
+            .collect()
+    }
+}
+
+/// The name a serialisable enum of the protocol has on the wire (`in_progress`, `end_turn`, ...).
+fn snake(value: &impl serde::Serialize) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|name| name.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "other".to_owned())
+}
+
+/// `text`, cut to [`MAX_SHORT`] bytes with an ellipsis when longer.
+fn short(text: &str) -> String {
+    if text.len() <= MAX_SHORT {
+        return text.to_owned();
+    }
+    let mut end = MAX_SHORT - '…'.len_utf8();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", text.get(..end).unwrap_or_default())
+}
+
+/// The output of a tool call. All text of one message together is capped at [`MAX_TEXT`], the pictures at
+/// [`MAX_IMAGE`].
+fn content_views(content: &[v1::ToolCallContent]) -> Vec<ToolContentView> {
+    let mut text = Budget::new(MAX_TEXT);
+    let mut image_room = MAX_IMAGE;
+    let mut views = Vec::new();
+    for item in content.iter().take(MAX_ITEMS) {
+        match item {
+            v1::ToolCallContent::Content(content) => match &content.content {
+                v1::ContentBlock::Text(block) => {
+                    if let Some(shown) = text.take(&block.text) {
+                        views.push(ToolContentView::Text(shown));
+                    }
+                }
+                v1::ContentBlock::Image(image) => {
+                    views.push(image_view(image, &mut image_room));
+                }
+                _ => tracing::debug!("tool output that is not text or a picture"),
+            },
+            v1::ToolCallContent::Diff(diff) => {
+                let path = short(&diff.path.display().to_string());
+                let old = diff.old_text.as_deref().map(|old| text.take(old));
+                let new = text.take(&diff.new_text);
+                match (old, new) {
+                    (Some(None), _) | (_, None) => views.push(ToolContentView::Text(format!(
+                        "The change to {path} is too large and was left out."
+                    ))),
+                    (old, Some(new)) => views.push(ToolContentView::Diff {
+                        path,
+                        old: old.flatten(),
+                        new,
+                    }),
+                }
+            }
+            _ => tracing::debug!("tool output that Náves does not show"),
+        }
+    }
+    views
+}
+
+/// A picture of a tool call, or the note that it was left out. `room` is what the call may still hold.
+fn image_view(image: &v1::ImageContent, room: &mut usize) -> ToolContentView {
+    let too_big = || {
+        ToolContentView::Text(format!(
+            "A picture was left out: it is larger than {} MiB.",
+            MAX_IMAGE / (1024 * 1024)
+        ))
+    };
+    // the text is base64: 4 characters for 3 bytes. Checked before decoding, so that nothing big is allocated
+    if image.data.len() > MAX_IMAGE.div_ceil(3).saturating_mul(4) {
+        return too_big();
+    }
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&image.data) else {
+        return ToolContentView::Text("A picture was left out: it could not be read.".to_owned());
+    };
+    if bytes.len() > *room {
+        return too_big();
+    }
+    *room -= bytes.len();
+    ToolContentView::Image {
+        mime: short(&image.mime_type),
+        bytes,
     }
 }
 
@@ -576,14 +1225,16 @@ fn failed(cx: &Connection, emit: &Emitter, error: &agent_client_protocol::Error)
     if let Some(termination) = cx.termination() {
         return lost(&termination);
     }
+    failed_now(emit, describe(error))
+}
+
+/// What an error of the agent says, cut to a sane length: the message, and the data when it is text.
+fn describe(error: &agent_client_protocol::Error) -> String {
     let detail = error.data.as_ref().and_then(serde_json::Value::as_str);
-    failed_now(
-        emit,
-        detail.map_or_else(
-            || error.message.clone(),
-            |d| format!("{}: {d}", error.message),
-        ),
-    )
+    short(&detail.map_or_else(
+        || error.message.clone(),
+        |d| format!("{}: {d}", error.message),
+    ))
 }
 
 /// Reports an error and ends the session.
@@ -599,11 +1250,14 @@ fn lost(termination: &ConnectionTermination) -> End {
 
 /// Why a connection ended, when it did not end cleanly.
 fn lost_reason(termination: &ConnectionTermination) -> Option<String> {
-    termination.error().map(|error| error.message.clone())
+    termination.error().map(describe)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::events::{
+        PlanStep, QuestionOption, QuestionView, ToolCallView, ToolContentView,
+    };
     use super::*;
     use agent_client_protocol::Agent;
     use std::time::Instant;
@@ -617,9 +1271,19 @@ mod tests {
         client: AgentClient,
         notify: Arc<Notify>,
         seen: Vec<Event>,
+        deadline: Duration,
     }
 
     impl Harness {
+        fn new(client: AgentClient, notify: Arc<Notify>) -> Self {
+            Self {
+                client,
+                notify,
+                seen: Vec::new(),
+                deadline: DEADLINE,
+            }
+        }
+
         fn waker() -> (Arc<Notify>, impl Fn() + Send + Sync + 'static) {
             let notify = Arc::new(Notify::new());
             let wake = Arc::clone(&notify);
@@ -628,7 +1292,7 @@ mod tests {
 
         /// Waits (with a deadline) for an event that `pred` accepts and returns it.
         async fn until(&mut self, pred: impl Fn(&Event) -> bool) -> Event {
-            let end = Instant::now() + DEADLINE;
+            let end = Instant::now() + self.deadline;
             loop {
                 while let Some(event) = self.client.try_event() {
                     self.seen.push(event.clone());
@@ -658,16 +1322,92 @@ mod tests {
 
     type Requests = Arc<Mutex<Vec<v1::NewSessionRequest>>>;
 
-    /// An in-process agent: records the `session/new` requests, and with `auth` answers
-    /// them with "authentication required".
-    fn fake_agent(
+    /// What the fake agent does with a prompt.
+    #[derive(Clone)]
+    enum Mode {
+        /// No prompt is expected.
+        Quiet,
+        /// Sends these updates, then ends the turn.
+        Updates(Vec<v1::SessionUpdate>),
+        /// Asks for permission and ends the turn: "cancelled" when the question was, else "`end_turn`".
+        Ask,
+        /// Never answers the prompt and ignores `session/cancel`.
+        Hang,
+    }
+
+    /// How the fake agent behaves.
+    #[derive(Clone)]
+    struct Script {
+        mode: Mode,
+        /// `session/new` answers "authentication required" until `authenticate` succeeded.
         auth: bool,
+        /// `authenticate` fails with this message.
+        auth_error: Option<&'static str>,
+        /// `authenticate` never answers.
+        auth_hangs: bool,
+        /// `session/new` answers only when the test releases a permit.
         gate: Option<Arc<tokio::sync::Semaphore>>,
-    ) -> (tokio::io::DuplexStream, Requests) {
+    }
+
+    impl Script {
+        fn new(mode: Mode) -> Self {
+            Self {
+                mode,
+                auth: false,
+                auth_error: None,
+                auth_hangs: false,
+                gate: None,
+            }
+        }
+    }
+
+    /// What the fake agent saw.
+    #[derive(Clone, Default)]
+    struct Seen {
+        sessions: Requests,
+        prompts: Arc<Mutex<Vec<v1::PromptRequest>>>,
+        outcomes: Arc<Mutex<Vec<v1::RequestPermissionOutcome>>>,
+        cancels: Arc<std::sync::atomic::AtomicUsize>,
+        logins: Arc<Mutex<Vec<String>>>,
+        changed: Arc<Notify>,
+    }
+
+    impl Seen {
+        /// The first answer to a question, once there is one.
+        async fn outcome(&self) -> v1::RequestPermissionOutcome {
+            loop {
+                if let Some(outcome) = self.outcomes.lock().unwrap().first().cloned() {
+                    return outcome;
+                }
+                tokio::time::timeout(DEADLINE, self.changed.notified())
+                    .await
+                    .expect("the agent got no answer to its question");
+            }
+        }
+    }
+
+    fn chunk(text: &str) -> v1::SessionUpdate {
+        v1::SessionUpdate::AgentMessageChunk(
+            v1::ContentChunk::new(text.into()).message_id(v1::MessageId::new("m1")),
+        )
+    }
+
+    /// An in-process agent that does what `script` says.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fake agent: its handlers in a row"
+    )]
+    fn scripted_agent(script: Script) -> (tokio::io::DuplexStream, Seen) {
         let (client_end, agent_end) = tokio::io::duplex(64 * 1024);
         let (ar, aw) = tokio::io::split(agent_end);
-        let requests: Requests = Arc::new(Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&requests);
+        let seen = Seen::default();
+        let authed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (for_new, for_auth, for_prompt, for_cancel) = (
+            (seen.clone(), script.clone(), Arc::clone(&authed)),
+            (seen.clone(), script.clone(), Arc::clone(&authed)),
+            (seen.clone(), script.clone()),
+            (seen.clone(), script),
+        );
         tokio::spawn(
             Agent
                 .v1()
@@ -684,12 +1424,13 @@ mod tests {
                 )
                 .on_receive_request(
                     async move |request: v1::NewSessionRequest, responder, _cx| {
-                        recorded.lock().unwrap().push(request);
-                        if let Some(gate) = &gate {
+                        let (seen, script, authed) = &for_new;
+                        seen.sessions.lock().unwrap().push(request);
+                        if let Some(gate) = &script.gate {
                             // answers only when the test releases one
                             gate.acquire().await.unwrap().forget();
                         }
-                        if auth {
+                        if script.auth && !authed.load(std::sync::atomic::Ordering::SeqCst) {
                             responder
                                 .respond_with_error(agent_client_protocol::Error::auth_required())
                         } else {
@@ -698,13 +1439,117 @@ mod tests {
                     },
                     agent_client_protocol::on_receive_request!(),
                 )
+                .on_receive_request(
+                    async move |request: v1::AuthenticateRequest, responder, _cx| {
+                        let (seen, script, authed) = &for_auth;
+                        seen.logins
+                            .lock()
+                            .unwrap()
+                            .push(request.method_id.to_string());
+                        if script.auth_hangs {
+                            std::future::pending::<()>().await;
+                        }
+                        if let Some(message) = script.auth_error {
+                            return responder.respond_with_error(
+                                agent_client_protocol::Error::internal_error().data(message),
+                            );
+                        }
+                        authed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        responder.respond(v1::AuthenticateResponse::new())
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |request: v1::PromptRequest, responder, cx| {
+                        let (seen, script) = for_prompt.clone();
+                        seen.prompts.lock().unwrap().push(request);
+                        let connection = cx.clone();
+                        // the handler must return so that the agent keeps reading
+                        cx.spawn(async move {
+                            let mut stop = v1::StopReason::EndTurn;
+                            match script.mode {
+                                Mode::Quiet => {}
+                                Mode::Updates(updates) => {
+                                    for update in updates {
+                                        connection.send_notification(
+                                            v1::SessionNotification::new("s1", update),
+                                        )?;
+                                    }
+                                }
+                                Mode::Ask => {
+                                    let question = v1::RequestPermissionRequest::new(
+                                        "s1",
+                                        v1::ToolCallUpdate::new(
+                                            "t1",
+                                            v1::ToolCallUpdateFields::new().title("Run the tool"),
+                                        ),
+                                        vec![
+                                            v1::PermissionOption::new(
+                                                "allow-once",
+                                                "Allow once",
+                                                v1::PermissionOptionKind::AllowOnce,
+                                            ),
+                                            v1::PermissionOption::new(
+                                                "reject-once",
+                                                "Reject",
+                                                v1::PermissionOptionKind::RejectOnce,
+                                            ),
+                                        ],
+                                    );
+                                    let answer = connection
+                                        .send_request(question)
+                                        .block_task()
+                                        .await?
+                                        .outcome;
+                                    if matches!(answer, v1::RequestPermissionOutcome::Cancelled) {
+                                        stop = v1::StopReason::Cancelled;
+                                    }
+                                    seen.outcomes.lock().unwrap().push(answer);
+                                    seen.changed.notify_one();
+                                }
+                                Mode::Hang => std::future::pending::<()>().await,
+                            }
+                            responder.respond(v1::PromptResponse::new(stop))
+                        })
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_notification(
+                    async move |_: v1::CancelNotification, _cx| {
+                        for_cancel
+                            .0
+                            .cancels
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(())
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
                 .connect_to(transport::lines(ar, aw)),
         );
-        (client_end, requests)
+        (client_end, seen)
+    }
+
+    /// An agent that only opens conversations.
+    fn fake_agent(
+        auth: bool,
+        gate: Option<Arc<tokio::sync::Semaphore>>,
+    ) -> (tokio::io::DuplexStream, Requests) {
+        let mut script = Script::new(Mode::Quiet);
+        script.auth = auth;
+        script.gate = gate;
+        let (end, seen) = scripted_agent(script);
+        (end, seen.sessions)
     }
 
     fn in_process(auth: bool, mcp: Option<McpEntry>) -> (Harness, Requests) {
-        let (end, requests) = fake_agent(auth, None);
+        let mut script = Script::new(Mode::Quiet);
+        script.auth = auth;
+        let (h, seen) = in_process_with(script, mcp);
+        (h, seen.sessions)
+    }
+
+    fn in_process_with(script: Script, mcp: Option<McpEntry>) -> (Harness, Seen) {
+        let (end, seen) = scripted_agent(script);
         let (notify, wake) = Harness::waker();
         let client = AgentClient::start_in_process(
             &Handle::current(),
@@ -713,14 +1558,7 @@ mod tests {
             mcp,
             wake,
         );
-        (
-            Harness {
-                client,
-                notify,
-                seen: Vec::new(),
-            },
-            requests,
-        )
+        (Harness::new(client, notify), seen)
     }
 
     /// The example binary, built by `cargo test` next to the test executable.
@@ -773,15 +1611,7 @@ mod tests {
             options,
         )
         .unwrap();
-        (
-            Harness {
-                client,
-                notify,
-                seen: Vec::new(),
-            },
-            rx,
-            dir,
-        )
+        (Harness::new(client, notify), rx, dir)
     }
 
     #[tokio::test]
@@ -834,11 +1664,7 @@ mod tests {
             None,
             wake,
         );
-        let mut h = Harness {
-            client,
-            notify,
-            seen: Vec::new(),
-        };
+        let mut h = Harness::new(client, notify);
         let error = h.until(|e| matches!(e, Event::Error(_))).await;
         assert_eq!(
             error,
@@ -917,11 +1743,7 @@ mod tests {
             None,
             wake,
         );
-        let mut h = Harness {
-            client,
-            notify,
-            seen: Vec::new(),
-        };
+        let mut h = Harness::new(client, notify);
         h.until(|e| matches!(e, Event::Started { .. })).await;
         h.client.send(Command::NewChat);
         gate.add_permits(2);
@@ -1043,5 +1865,527 @@ mod tests {
             end.stderr_tail
         );
         assert!(!h.seen.iter().any(|e| matches!(e, Event::Exited { .. })));
+    }
+
+    // ---- prompts, streamed updates, questions, cancel, login ----
+
+    /// A client with the fake agent, ready for a prompt.
+    async fn ready(script: Script) -> (Harness, Seen) {
+        let (mut h, seen) = in_process_with(script, None);
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        (h, seen)
+    }
+
+    fn prompt(text: &str) -> Command {
+        Command::Prompt {
+            text: text.into(),
+            context: "the context".into(),
+        }
+    }
+
+    /// The text of the events of one message, in order.
+    fn text_of(events: &[Event]) -> String {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_streamed_answer_arrives_in_order() {
+        let updates = vec![chunk("Hel"), chunk("lo, "), chunk("world")];
+        let (mut h, _) = ready(Script::new(Mode::Updates(updates))).await;
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        assert_eq!(text_of(&h.seen), "Hello, world");
+        let ids: std::collections::BTreeSet<u64> = h
+            .seen
+            .iter()
+            .filter_map(|e| match e {
+                Event::Text { message, .. } => Some(*message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 1, "one message id for the three chunks");
+        let working = h
+            .seen
+            .iter()
+            .position(|e| *e == Event::State(AgentState::Working))
+            .unwrap();
+        let first = h
+            .seen
+            .iter()
+            .position(|e| matches!(e, Event::Text { .. }))
+            .unwrap();
+        assert!(working < first);
+        assert_eq!(
+            h.seen.last(),
+            Some(&Event::TurnEnded {
+                stop: "end_turn".into()
+            })
+        );
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+    }
+
+    #[tokio::test]
+    async fn a_prompt_sent_at_once_is_kept() {
+        let (mut h, _) = in_process_with(Script::new(Mode::Updates(vec![chunk("ok")])), None);
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        assert_eq!(text_of(&h.seen), "ok");
+    }
+
+    #[tokio::test]
+    async fn the_context_goes_before_the_text() {
+        let (mut h, seen) = ready(Script::new(Mode::Updates(Vec::new()))).await;
+        h.client.send(prompt("the question"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        let prompts = seen.prompts.lock().unwrap();
+        let request = prompts.first().unwrap();
+        assert_eq!(request.session_id.to_string(), "s1");
+        let blocks = serde_json::to_value(&request.prompt).unwrap();
+        assert_eq!(
+            blocks,
+            serde_json::json!([
+                {"type": "text", "text": "the context"},
+                {"type": "text", "text": "the question"},
+            ])
+        );
+    }
+
+    fn tool_updates() -> Vec<v1::SessionUpdate> {
+        use v1::{ToolCallContent, ToolCallStatus, ToolCallUpdateFields, ToolKind};
+        vec![
+            v1::SessionUpdate::ToolCall(
+                v1::ToolCall::new("t1", "Edit the file")
+                    .kind(ToolKind::Edit)
+                    .status(ToolCallStatus::InProgress),
+            ),
+            v1::SessionUpdate::ToolCallUpdate(v1::ToolCallUpdate::new(
+                "t1",
+                ToolCallUpdateFields::new()
+                    .status(ToolCallStatus::Completed)
+                    .content(vec![
+                        ToolCallContent::Diff(
+                            v1::Diff::new("/work/a.txt", "new text").old_text("old text"),
+                        ),
+                        ToolCallContent::from("done"),
+                        ToolCallContent::from(v1::ContentBlock::Image(v1::ImageContent::new(
+                            "AQID",
+                            "image/png",
+                        ))),
+                    ]),
+            )),
+            v1::SessionUpdate::Plan(v1::Plan::new(vec![
+                v1::PlanEntry::new(
+                    "Read the file",
+                    v1::PlanEntryPriority::High,
+                    v1::PlanEntryStatus::Completed,
+                ),
+                v1::PlanEntry::new(
+                    "Change it",
+                    v1::PlanEntryPriority::Low,
+                    v1::PlanEntryStatus::InProgress,
+                ),
+            ])),
+        ]
+    }
+
+    #[tokio::test]
+    async fn tool_calls_and_plans_become_events() {
+        let (mut h, _) = ready(Script::new(Mode::Updates(tool_updates()))).await;
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        let calls: Vec<&ToolCallView> = h
+            .seen
+            .iter()
+            .filter_map(|e| match e {
+                Event::ToolCall(call) => Some(call),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0],
+            &ToolCallView {
+                id: "t1".into(),
+                title: "Edit the file".into(),
+                kind: "edit".into(),
+                status: "in_progress".into(),
+                content: Vec::new(),
+            }
+        );
+        // the update keeps the title and the kind of the call
+        assert_eq!(
+            calls[1],
+            &ToolCallView {
+                id: "t1".into(),
+                title: "Edit the file".into(),
+                kind: "edit".into(),
+                status: "completed".into(),
+                content: vec![
+                    ToolContentView::Diff {
+                        path: "/work/a.txt".into(),
+                        old: Some("old text".into()),
+                        new: "new text".into()
+                    },
+                    ToolContentView::Text("done".into()),
+                    ToolContentView::Image {
+                        mime: "image/png".into(),
+                        bytes: vec![1, 2, 3]
+                    },
+                ],
+            }
+        );
+        assert!(h.seen.contains(&Event::Plan(vec![
+            PlanStep {
+                text: "Read the file".into(),
+                status: "completed".into()
+            },
+            PlanStep {
+                text: "Change it".into(),
+                status: "in_progress".into()
+            },
+        ])));
+    }
+
+    #[tokio::test]
+    async fn an_oversize_image_becomes_a_note() {
+        use base64::Engine as _;
+        let big = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 9 * 1024 * 1024]);
+        let update = v1::SessionUpdate::ToolCall(v1::ToolCall::new("t1", "Look").content(vec![
+            v1::ToolCallContent::from(v1::ContentBlock::Image(v1::ImageContent::new(
+                big,
+                "image/png",
+            ))),
+        ]));
+        let (mut h, _) = ready(Script::new(Mode::Updates(vec![update]))).await;
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        let Some(Event::ToolCall(call)) = h.seen.iter().find(|e| matches!(e, Event::ToolCall(_)))
+        else {
+            panic!("no tool call: {:?}", h.seen);
+        };
+        let [ToolContentView::Text(note)] = call.content.as_slice() else {
+            panic!("expected one note, got {:?}", call.content.len());
+        };
+        assert!(note.contains("8 MiB"), "{note}");
+    }
+
+    #[tokio::test]
+    async fn text_from_the_agent_that_is_long_is_cut_short() {
+        let long = "t".repeat(5000);
+        let update = v1::SessionUpdate::ToolCall(v1::ToolCall::new("t1", long));
+        let (mut h, _) = ready(Script::new(Mode::Updates(vec![update]))).await;
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        let Some(Event::ToolCall(call)) = h.seen.iter().find(|e| matches!(e, Event::ToolCall(_)))
+        else {
+            panic!("no tool call");
+        };
+        assert!(call.title.len() <= 1024, "{}", call.title.len());
+        assert!(call.title.ends_with('…'));
+    }
+
+    /// Waits for the question and returns it.
+    async fn question(h: &mut Harness) -> QuestionView {
+        let Event::Question(question) = h.until(|e| matches!(e, Event::Question(_))).await else {
+            unreachable!()
+        };
+        question
+    }
+
+    #[tokio::test]
+    async fn a_question_gets_the_users_answer() {
+        let (mut h, seen) = ready(Script::new(Mode::Ask)).await;
+        h.client.send(prompt("hi"));
+        let asked = question(&mut h).await;
+        assert_eq!(asked.title, "Run the tool");
+        assert_eq!(
+            asked.options,
+            vec![
+                QuestionOption {
+                    id: "allow-once".into(),
+                    name: "Allow once".into(),
+                    kind: "allow_once".into()
+                },
+                QuestionOption {
+                    id: "reject-once".into(),
+                    name: "Reject".into(),
+                    kind: "reject_once".into()
+                },
+            ]
+        );
+        // an option that was not offered changes nothing; the first real answer counts, the second is ignored
+        h.client.send(Command::Answer {
+            request: asked.request,
+            option: Some("nonsense".into()),
+        });
+        h.client.send(Command::Answer {
+            request: asked.request,
+            option: Some("allow-once".into()),
+        });
+        h.client.send(Command::Answer {
+            request: asked.request,
+            option: Some("reject-once".into()),
+        });
+        let outcome = seen.outcome().await;
+        let v1::RequestPermissionOutcome::Selected(selected) = outcome else {
+            panic!("expected a selection, got {outcome:?}");
+        };
+        assert_eq!(selected.option_id.to_string(), "allow-once");
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        assert_eq!(seen.outcomes.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn declining_a_question_cancels_it() {
+        let (mut h, seen) = ready(Script::new(Mode::Ask)).await;
+        h.client.send(prompt("hi"));
+        let asked = question(&mut h).await;
+        h.client.send(Command::Answer {
+            request: asked.request,
+            option: None,
+        });
+        assert!(matches!(
+            seen.outcome().await,
+            v1::RequestPermissionOutcome::Cancelled
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_question_is_cancelled_when_the_turn_is_cancelled() {
+        let (mut h, seen) = ready(Script::new(Mode::Ask)).await;
+        h.client.send(prompt("hi"));
+        question(&mut h).await;
+        h.client.send(Command::Cancel);
+        assert!(matches!(
+            seen.outcome().await,
+            v1::RequestPermissionOutcome::Cancelled
+        ));
+        let ended = h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        assert_eq!(
+            ended,
+            Event::TurnEnded {
+                stop: "cancelled".into()
+            }
+        );
+        assert_eq!(seen.cancels.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // the agent stopped by itself: no note about a stuck agent
+        assert!(!h.seen.contains(&Event::Note(
+            "The agent did not stop. Start it again?".into()
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_question_is_cancelled_by_a_new_chat() {
+        let (mut h, seen) = ready(Script::new(Mode::Ask)).await;
+        h.client.send(prompt("hi"));
+        question(&mut h).await;
+        h.client.send(Command::NewChat);
+        assert!(matches!(
+            seen.outcome().await,
+            v1::RequestPermissionOutcome::Cancelled
+        ));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        // the second Ready is the new conversation
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        assert_eq!(seen.sessions.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_question_is_cancelled_by_stop() {
+        let (mut h, seen) = ready(Script::new(Mode::Ask)).await;
+        h.client.send(prompt("hi"));
+        question(&mut h).await;
+        h.client.send(Command::Stop);
+        h.until(|e| *e == Event::State(AgentState::Stopped)).await;
+        assert!(matches!(
+            seen.outcome().await,
+            v1::RequestPermissionOutcome::Cancelled
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_cancel_offers_a_restart() {
+        let (mut h, seen) = ready(Script::new(Mode::Hang)).await;
+        h.client.send(prompt("hi"));
+        h.until(|e| *e == Event::State(AgentState::Working)).await;
+        let start = tokio::time::Instant::now();
+        h.client.send(Command::Cancel);
+        let note = h.until(|e| matches!(e, Event::Note(_))).await;
+        assert_eq!(
+            note,
+            Event::Note("The agent did not stop. Start it again?".into())
+        );
+        assert!(
+            start.elapsed() >= Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(seen.cancels.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // still working: only the restart is offered
+        assert_eq!(
+            h.seen.iter().rev().find(|e| matches!(e, Event::State(_))),
+            Some(&Event::State(AgentState::Working))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_flood_stays_within_the_caps() {
+        let mib = 1024 * 1024;
+        let updates = vec![
+            chunk(&"a".repeat(mib)),
+            chunk(&"b".repeat(mib)),
+            chunk("more"),
+        ];
+        let (mut h, _) = ready(Script::new(Mode::Updates(updates))).await;
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        let text = text_of(&h.seen);
+        assert_eq!(text.len(), mib + "… (cut)".len());
+        assert!(text.starts_with("aaaa"));
+        assert!(text.ends_with("a… (cut)"), "the cut comes once, at the cap");
+        assert!(!text.contains('b'));
+    }
+
+    /// An agent written by hand: answers `initialize` and `session/new`, then writes `after`.
+    async fn raw_agent(end: tokio::io::DuplexStream, after: Vec<u8>) {
+        let (read, mut write) = tokio::io::split(end);
+        let mut lines = tokio::io::BufReader::new(read).lines();
+        for result in [
+            serde_json::json!({"protocolVersion": 1}),
+            serde_json::json!({"sessionId": "s1"}),
+        ] {
+            let line = lines.next_line().await.unwrap().unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let answer =
+                serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+            write
+                .write_all(format!("{answer}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        // the reader may stop before the end of a long line: a broken pipe is expected then
+        let _ = write.write_all(&after).await;
+        // the stream stays open: the session must end because of what was written
+        std::future::pending::<()>().await;
+    }
+
+    fn with_raw_agent(after: Vec<u8>) -> Harness {
+        let (client_end, agent_end) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(raw_agent(agent_end, after));
+        let (notify, wake) = Harness::waker();
+        let client = AgentClient::start_in_process(
+            &Handle::current(),
+            tokio::io::split(client_end),
+            Path::new("/work/project"),
+            None,
+            wake,
+        );
+        Harness::new(client, notify)
+    }
+
+    #[tokio::test]
+    async fn a_line_over_16_mib_ends_the_session() {
+        let mut line = vec![b'a'; 16 * 1024 * 1024 + 1];
+        line.push(b'\n');
+        let mut h = with_raw_agent(line);
+        let error = h.until(|e| matches!(e, Event::Error(_))).await;
+        let Event::Error(text) = error else {
+            unreachable!()
+        };
+        assert!(
+            text.contains("The agent sent a message larger than 16 MiB"),
+            "{text}"
+        );
+        h.until(|e| *e == Event::State(AgentState::Stopped)).await;
+        assert!(h.seen.iter().any(|e| matches!(e, Event::Exited { .. })));
+    }
+
+    #[tokio::test]
+    async fn garbage_from_the_agent_ends_the_session() {
+        let mut h = with_raw_agent(b"not json\n".to_vec());
+        let error = h.until(|e| matches!(e, Event::Error(_))).await;
+        let Event::Error(text) = error else {
+            unreachable!()
+        };
+        assert_ne!(text, "");
+        h.until(|e| *e == Event::State(AgentState::Stopped)).await;
+    }
+
+    #[tokio::test]
+    async fn login_is_offered_and_used() {
+        let mut script = Script::new(Mode::Quiet);
+        script.auth = true;
+        let (mut h, seen) = in_process_with(script, None);
+        h.until(|e| matches!(e, Event::AuthNeeded(_))).await;
+        h.client.send(Command::Authenticate {
+            method: "key".into(),
+        });
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        assert_eq!(*seen.logins.lock().unwrap(), ["key"]);
+        assert_eq!(seen.sessions.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_login_says_what_to_do() {
+        let mut script = Script::new(Mode::Quiet);
+        script.auth = true;
+        script.auth_error = Some("bad key");
+        let (mut h, _) = in_process_with(script, None);
+        h.until(|e| matches!(e, Event::AuthNeeded(_))).await;
+        h.client.send(Command::Authenticate {
+            method: "key".into(),
+        });
+        let error = h.until(|e| matches!(e, Event::Error(_))).await;
+        assert_eq!(
+            error,
+            Event::Error(
+                "Log in with fake itself first, then start again: Internal error: bad key".into()
+            )
+        );
+        h.until(|e| *e == Event::State(AgentState::Stopped)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_login_that_never_answers_ends_after_120_seconds() {
+        let mut script = Script::new(Mode::Quiet);
+        script.auth = true;
+        script.auth_hangs = true;
+        let (mut h, _) = in_process_with(script, None);
+        h.deadline = Duration::from_secs(600);
+        h.until(|e| matches!(e, Event::AuthNeeded(_))).await;
+        let start = tokio::time::Instant::now();
+        h.client.send(Command::Authenticate {
+            method: "key".into(),
+        });
+        let error = h.until(|e| matches!(e, Event::Error(_))).await;
+        assert!(start.elapsed() >= Duration::from_secs(120));
+        let Event::Error(text) = error else {
+            unreachable!()
+        };
+        assert!(
+            text.starts_with("Log in with fake itself first, then start again: "),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_ends_a_login_that_waits() {
+        let mut script = Script::new(Mode::Quiet);
+        script.auth = true;
+        script.auth_hangs = true;
+        let (mut h, _) = in_process_with(script, None);
+        h.until(|e| matches!(e, Event::AuthNeeded(_))).await;
+        h.client.send(Command::Authenticate {
+            method: "key".into(),
+        });
+        h.client.send(Command::Stop);
+        h.until(|e| *e == Event::State(AgentState::Stopped)).await;
     }
 }

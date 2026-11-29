@@ -25,7 +25,7 @@ fn parts(
     let sink =
         SinkExt::<String>::sink_map_err(FramedWrite::new(write, LinesCodec::new()), codec_error);
     let stream = FramedRead::new(read, LinesCodec::new_with_max_length(MAX_LINE))
-        .map(|line| line.map_err(codec_error));
+        .map(|line| line.map_err(codec_error).and_then(json_line));
     (sink, stream)
 }
 
@@ -38,6 +38,18 @@ fn codec_error(error: LinesCodecError) -> io::Error {
         ),
         LinesCodecError::Io(error) => error,
     }
+}
+
+/// A line that is JSON, or an error. The SDK answers a line it cannot parse and goes on, so an agent that writes
+/// garbage would never end the session; checking here (without building a value) ends it.
+fn json_line(line: String) -> io::Result<String> {
+    serde_json::from_str::<serde::de::IgnoredAny>(&line).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "The agent sent something that is not JSON",
+        )
+    })?;
+    Ok(line)
 }
 
 /// A line transport over `read` and `write` that ends with an error on a line over [`MAX_LINE`].
@@ -60,12 +72,26 @@ mod tests {
         let (ours, mut theirs) = tokio::io::duplex(1024);
         let (read, write) = tokio::io::split(ours);
         let (mut sink, mut stream) = parts(read, write);
-        theirs.write_all(b"x\n").await.unwrap();
-        assert_eq!(stream.next().await.unwrap().unwrap(), "x");
+        theirs.write_all(b"1\n").await.unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap(), "1");
         sink.send("y".to_owned()).await.unwrap();
         let mut got = [0u8; 2];
         theirs.read_exact(&mut got).await.unwrap();
         assert_eq!(&got, b"y\n");
+    }
+
+    #[tokio::test]
+    async fn a_line_that_is_not_json_is_an_error() {
+        let (ours, mut theirs) = tokio::io::duplex(1024);
+        let (read, write) = tokio::io::split(ours);
+        let (_sink, mut stream) = parts(read, write);
+        theirs.write_all(b"{\"a\": 1}\nnot json\n").await.unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap(), "{\"a\": 1}");
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The agent sent something that is not JSON"
+        );
     }
 
     #[tokio::test]
