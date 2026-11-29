@@ -20,27 +20,91 @@ use naves_core::project::Project;
 
 use super::conversation::Entry;
 use super::levels::Level;
-use super::{Line, NavesApp, problems};
+use super::{NavesApp, problems};
 use crate::agent::client::AgentClient;
 use crate::agent::events::{AgentState, Command, Event};
 
 /// How many events one frame takes in; the rest wait for the next frame.
 const PER_FRAME: usize = 256;
 
+/// The most of a project file the editor reads after a turn; a file over it counts as damaged. The agent is
+/// untrusted, and the read is on the GUI thread. (The codebase has no limit of its own for these files.)
+const MAX_FILE: u64 = 16 * 1024 * 1024;
+
+/// A project file as the editor read it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum Seen {
+    #[default]
+    Missing,
+    Text(String),
+    /// It cannot be used as it is: too large, or not readable text. Says why.
+    Unusable(String),
+}
+
+impl Seen {
+    fn read(path: &Path) -> Self {
+        use std::io::Read;
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::Missing,
+            Err(e) => return Self::Unusable(format!("the file cannot be read: {e}")),
+        };
+        let too_big = || Self::Unusable("the file is larger than 16 MiB".to_string());
+        if file.metadata().is_ok_and(|m| m.len() > MAX_FILE) {
+            return too_big();
+        }
+        // a file that grows while it is read is cut one byte over the cap
+        let mut text = String::new();
+        match file.take(MAX_FILE + 1).read_to_string(&mut text) {
+            Ok(_) if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_FILE => too_big(),
+            Ok(_) => Self::Text(text),
+            Err(e) => Self::Unusable(format!("the file cannot be read: {e}")),
+        }
+    }
+}
+
 /// The two project files an agent may change, as they were when the editor last looked.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct Files {
-    project: Option<Vec<u8>>,
-    ways: Option<Vec<u8>>,
+    project: Seen,
+    ways: Seen,
 }
 
 impl Files {
     fn read(dir: &Path) -> Self {
-        // a file that is missing or cannot be read counts as "no content": a change is seen all the same
         Self {
-            project: std::fs::read(dir.join("naves.toml")).ok(),
-            ways: std::fs::read(dir.join("edits").join("ways.toml")).ok(),
+            project: Seen::read(&dir.join("naves.toml")),
+            ways: Seen::read(&dir.join("edits").join("ways.toml")),
         }
+    }
+}
+
+/// What is wrong with the files the agent left; each is a Problems row until the file is good again.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct AgentProblems {
+    project: Option<String>,
+    edits: Option<String>,
+}
+
+impl AgentProblems {
+    /// The rows for the Problems list.
+    pub(super) fn rows(&self) -> Vec<problems::Problem> {
+        let project = self.project.iter().cloned().map(problems::Problem::note);
+        let edits = self.edits.iter().cloned().map(|message| problems::Problem {
+            level: Some(Level::Roads),
+            ..problems::Problem::note(message)
+        });
+        project.chain(edits).collect()
+    }
+
+    /// The next edit rewrites `edits/ways.toml`: its row is obsolete.
+    pub(super) fn edits_rewritten(&mut self) {
+        self.edits = None;
+    }
+
+    /// The settings were saved: `naves.toml` is good again.
+    pub(super) fn project_saved(&mut self) {
+        self.project = None;
     }
 }
 
@@ -239,49 +303,66 @@ impl NavesApp {
         }
     }
 
-    /// The agent may have changed `naves.toml` and `edits/ways.toml` during the turn: the editor follows.
+    /// The agent may have changed `naves.toml` and `edits/ways.toml` during the turn: the editor follows. Each
+    /// file is read once, with a cap.
     fn read_files_after_turn(&mut self) {
         let dir = self.form.dir().to_path_buf();
         let now = Files::read(&dir);
         let before = self.files_seen.replace(now.clone()).unwrap_or_default();
         if now.project != before.project {
-            match Project::load(&dir) {
-                Ok(saved) => {
-                    if saved != self.form.project {
-                        self.form.project = saved;
-                        self.settings_changed();
-                    }
-                }
-                Err(error) => self.log.push(Line::Warning(format!(
-                    "The agent left naves.toml unreadable: {error}. The editor keeps its settings."
-                ))),
-            }
+            self.adopt_agent_project(&now.project);
         }
         if now.ways != before.ways {
-            self.adopt_agent_edits(&dir);
+            self.adopt_agent_edits(&now.ways);
+        }
+    }
+
+    /// Takes `naves.toml` as the agent left it into the form, or says it is damaged and keeps the form.
+    fn adopt_agent_project(&mut self, seen: &Seen) {
+        let parsed = match seen {
+            Seen::Text(text) => Project::parse(text).map_err(|e| e.to_string()),
+            Seen::Missing => Err("the file is missing".to_string()),
+            Seen::Unusable(why) => Err(why.clone()),
+        };
+        match parsed {
+            Ok(saved) => {
+                self.agent_problems.project = None;
+                if saved != self.form.project {
+                    self.form.project = saved;
+                    self.settings_changed();
+                }
+            }
+            Err(error) => {
+                self.agent_problems.project = Some(format!(
+                    "The agent left naves.toml damaged: {error}. The editor keeps its settings."
+                ));
+            }
         }
     }
 
     /// Takes `edits/ways.toml` as the agent left it: one undo step, or a problem when it is damaged.
-    fn adopt_agent_edits(&mut self, dir: &Path) {
-        match WayEdits::load(dir) {
+    fn adopt_agent_edits(&mut self, seen: &Seen) {
+        let parsed = match seen {
+            Seen::Text(text) => WayEdits::parse(text).map_err(|e| e.to_string()),
+            Seen::Missing => Ok(WayEdits::default()),
+            Seen::Unusable(why) => Err(why.clone()),
+        };
+        match parsed {
             Ok(edits) => {
                 // while the source is being read, it reads the file itself
                 let Some(session) = self.edit.session_mut() else {
                     return;
                 };
+                self.agent_problems.edits = None;
                 if session.source.edits != edits {
                     session.adopt(&edits);
                 }
-                self.edit_result(Ok(())).ok(); // no error to report: this clears the old row
+                self.edit_result(Ok(())).ok(); // no error to report: this drops the selection of a gone road
             }
             Err(error) => {
-                self.edit_problems = vec![problems::Problem {
-                    level: Some(Level::Roads),
-                    ..problems::Problem::note(format!(
-                        "The agent left edits/ways.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
-                    ))
-                }];
+                self.agent_problems.edits = Some(format!(
+                    "The agent left edits/ways.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
+                ));
             }
         }
     }

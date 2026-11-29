@@ -12,7 +12,7 @@ LOCKED = --locked
 # cargo-fuzz binaries from prebuilt releases default to a musl target, where sanitizers do not work.
 FUZZ_HOST = $(shell rustc +nightly -vV | sed -n "s/^host: //p")
 
-.PHONY: fmt fmt-check lint doc reuse deny ca-bundle test fuzz cover coverage-check docs miri deb check
+.PHONY: llvm-cov-examples fmtfmt-check lint doc reuse deny ca-bundle test fuzz cover coverage-check docs miri deb check
 
 fmt:
 	$(CARGO) fmt --all
@@ -46,13 +46,15 @@ fuzz:
 	  done; \
 	fi
 
-cover:
-	$(CARGO) llvm-cov --workspace $(LOCKED) --exclude naves-ui --lcov --output-path lcov.info
-
-coverage-check:
-	# the child-process tests need the example agent in the coverage target folder
+# The child-process tests need the example agent, built with the coverage flags, in the coverage target folder.
+llvm-cov-examples:
 	$(CARGO) llvm-cov clean --workspace
 	eval "$$($(CARGO) llvm-cov show-env --export-prefix)" && CARGO_TARGET_DIR=$(CARGO_TARGET_DIR)/llvm-cov-target $(CARGO) build --workspace --examples $(LOCKED)
+
+cover: llvm-cov-examples
+	$(CARGO) llvm-cov --no-clean --workspace $(LOCKED) --exclude naves-ui --lcov --output-path lcov.info
+
+coverage-check: llvm-cov-examples
 	$(CARGO) llvm-cov --no-clean --workspace $(LOCKED) --exclude naves-ui --fail-under-lines $(COVERAGE_MIN)
 
 docs:

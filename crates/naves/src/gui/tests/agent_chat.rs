@@ -442,3 +442,113 @@ fn an_answer_is_written_down_and_a_turn_end_closes_open_questions() {
     c.app_mut().agent_stop();
     assert_eq!(c.app().chat.state, AgentState::Stopped);
 }
+
+#[test]
+fn a_damaged_project_file_is_a_problem_and_the_form_stays() {
+    let mut c = chat(false, |dir| {
+        std::fs::write(dir.join("naves.toml"), "this is [not toml").unwrap();
+    });
+    let before = c.app().form.project.clone();
+    c.say("break it");
+    c.h.step();
+    let rows = &c.app().problems.rows;
+    let row = rows
+        .iter()
+        .find(|p| p.message.starts_with("The agent left naves.toml damaged: "))
+        .unwrap_or_else(|| panic!("{rows:?}"));
+    assert!(
+        row.message.ends_with(". The editor keeps its settings."),
+        "{}",
+        row.message
+    );
+    assert_eq!(c.app().form.project, before);
+}
+
+#[test]
+fn an_edit_file_over_the_cap_is_damaged_without_being_parsed() {
+    let mut c = chat(true, |dir| {
+        std::fs::create_dir_all(dir.join("edits")).unwrap();
+        // a comment parses as an empty edit set: only the size makes it damaged
+        let text = "#".repeat(16 * 1024 * 1024 + 1);
+        std::fs::write(dir.join("edits/ways.toml"), text).unwrap();
+    });
+    c.say("fill the disk");
+    c.h.step();
+    let rows = &c.app().problems.rows;
+    let row = rows
+        .iter()
+        .find(|p| {
+            p.message
+                .starts_with("The agent left edits/ways.toml damaged: ")
+        })
+        .unwrap_or_else(|| panic!("{rows:?}"));
+    assert!(
+        row.message.contains("larger than 16 MiB"),
+        "{}",
+        row.message
+    );
+}
+
+#[test]
+fn the_agents_row_keeps_the_other_edit_problems() {
+    let mut c = chat(true, |dir| {
+        std::fs::create_dir_all(dir.join("edits")).unwrap();
+        std::fs::write(dir.join("edits/ways.toml"), "this is [not toml").unwrap();
+    });
+    c.app_mut()
+        .set_edit_problem("The edit cannot be made: no".into());
+    c.say("break it");
+    c.h.step();
+    let messages: Vec<_> = c
+        .app()
+        .problems
+        .rows
+        .iter()
+        .map(|p| p.message.clone())
+        .collect();
+    assert!(
+        messages.iter().any(|m| m == "The edit cannot be made: no"),
+        "{messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.starts_with("The agent left edits/ways.toml")),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn a_message_during_a_turn_waits_its_turn() {
+    // the client keeps a prompt that comes during a turn and sends it after the turn: both reach the agent, in order
+    let mut c = chat(false, |_| {});
+    let ctx = c.h.ctx.clone();
+    assert!(c.app_mut().agent_send(&ctx, "first"));
+    assert!(c.app_mut().agent_send(&ctx, "second"));
+    step_until(&mut c.h, |h| {
+        h.state()
+            .chat
+            .entries
+            .iter()
+            .filter(|e| matches!(e, Entry::Agent { .. }))
+            .count()
+            >= 1
+            && h.state().chat.state == AgentState::Ready
+            && c_prompts(&c.fake) == 2
+    });
+    let prompts = c.fake.prompts.lock().unwrap();
+    let texts: Vec<_> = prompts.iter().filter_map(|p| p.last().cloned()).collect();
+    assert_eq!(texts, ["first", "second"]);
+    let users = c
+        .app()
+        .chat
+        .entries
+        .iter()
+        .filter(|e| matches!(e, Entry::User { .. }))
+        .count();
+    assert_eq!(users, 2);
+}
+
+fn c_prompts(fake: &Fake) -> usize {
+    fake.prompts.lock().unwrap().len()
+}

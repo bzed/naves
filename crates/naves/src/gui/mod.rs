@@ -148,6 +148,8 @@ pub struct NavesApp {
     chat: conversation::Conversation,
     /// The project files as the editor last looked at them, to see what the agent changed.
     files_seen: Option<agent_chat::Files>,
+    /// What is wrong with the files the agent left.
+    agent_problems: agent_chat::AgentProblems,
     /// To repaint for the agent's events that wait.
     agent_ctx: Option<egui::Context>,
     /// The stream of an in-process fake agent that `agent_start` uses instead of a program (tests).
@@ -266,6 +268,7 @@ impl NavesApp {
             agent_client: None,
             chat: conversation::Conversation::default(),
             files_seen: None,
+            agent_problems: agent_chat::AgentProblems::default(),
             agent_ctx: None,
             #[cfg(test)]
             agent_fake: None,
@@ -579,6 +582,7 @@ impl NavesApp {
         match &result {
             Ok(()) => {
                 self.edit_problems.clear();
+                self.agent_problems.edits_rewritten();
                 // a road that is gone (taken back, joined away, deleted) is no longer selected
                 let gone = self.selection.as_ref().and_then(|s| match s.target? {
                     edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. } => Some(way),
@@ -619,6 +623,7 @@ impl NavesApp {
     /// Saves changed settings; only what the heightmap depends on makes it load again.
     fn settings_changed(&mut self) {
         if self.form.commit() {
+            self.agent_problems.project_saved();
             // a setting can change how the map looks (the imagery brightness) without changing its data
             self.generation += 1;
             self.views.invalidate_all();
@@ -892,6 +897,7 @@ impl NavesApp {
         rows.extend(self.merge_problems.iter().cloned());
         rows.extend(self.road_problems.iter().cloned());
         rows.extend(self.edit_problems.iter().cloned());
+        rows.extend(self.agent_problems.rows());
         if let Some(error) = &self.form.error {
             rows.push(problems::Problem::note(format!("Not saved: {error}")));
         }
