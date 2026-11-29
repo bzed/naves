@@ -1991,7 +1991,12 @@ mod tests {
         let end = end.await.unwrap();
         // it left by itself when its standard input closed
         assert!(end.status.is_some_and(|s| s.success()), "{:?}", end.status);
-        let cwd = dir.path().canonicalize().unwrap();
+        // On Windows `canonicalize` adds `\\?\` and expands short names; the client sends the path as it is.
+        let cwd = if cfg!(windows) {
+            dir.path().to_path_buf()
+        } else {
+            dir.path().canonicalize().unwrap()
+        };
         assert!(
             end.stderr_tail.contains(&format!("cwd={}", cwd.display())),
             "{}",

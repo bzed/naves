@@ -7,17 +7,26 @@ use std::path::{Path, PathBuf};
 
 use naves_core::editor_discovery::{EditorFile, MAX_FILE, candidates, parse};
 
+/// A platform-absolute path for a Unix-style test path: Windows needs a drive letter to call it absolute.
+fn abs(path: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{path}")
+    } else {
+        path.to_owned()
+    }
+}
+
 fn file(project: &str, started: u64) -> EditorFile {
     EditorFile {
-        project: PathBuf::from(project),
+        project: PathBuf::from(abs(project)),
         endpoint: format!("/run/user/1000/naves-{started}/mcp.sock"),
         token: "ab".repeat(32),
         started,
     }
 }
 
-fn projects(files: &[EditorFile]) -> Vec<&Path> {
-    files.iter().map(|f| f.project.as_path()).collect()
+fn projects(files: &[EditorFile]) -> Vec<PathBuf> {
+    files.iter().map(|f| f.project.clone()).collect()
 }
 
 #[test]
@@ -44,7 +53,7 @@ fn bad_files_are_refused() {
     assert!(parse(b"not json").is_err());
     let short_token = good.replace(&"ab".repeat(32), "abcd");
     assert!(parse(short_token.as_bytes()).is_err());
-    let relative = good.replace("/work/a", "work/a");
+    let relative = file("work/a", 7).to_json();
     assert!(parse(relative.as_bytes()).is_err());
 }
 
@@ -66,27 +75,31 @@ fn the_editor_of_the_working_folder_comes_first() {
         file("/work/b/inner", 2),
         file("/work/c", 9),
     ];
-    let order = candidates(files, Path::new("/work/b/inner/deep"), None);
+    let order = candidates(files, Path::new(&abs("/work/b/inner/deep")), None);
     assert_eq!(
         projects(&order),
         // the editors that contain the folder, the deepest first; then the rest, newest first
-        ["/work/b/inner", "/work/b", "/work/c", "/work/a"].map(Path::new)
+        ["/work/b/inner", "/work/b", "/work/c", "/work/a"].map(|p| PathBuf::from(abs(p)))
     );
 }
 
 #[test]
 fn project_picks_exactly() {
     let files = vec![file("/work/a", 5), file("/work/b", 1), file("/work/ab", 9)];
-    let order = candidates(files, Path::new("/work/b"), Some(Path::new("/work/a")));
-    assert_eq!(projects(&order), [Path::new("/work/a")]);
+    let order = candidates(
+        files,
+        Path::new(&abs("/work/b")),
+        Some(Path::new(&abs("/work/a"))),
+    );
+    assert_eq!(projects(&order), [PathBuf::from(abs("/work/a"))]);
 }
 
 #[test]
 fn a_sibling_with_the_same_prefix_is_not_the_working_folder() {
     let files = vec![file("/work/ab", 9), file("/work/a", 1)];
-    let order = candidates(files, Path::new("/work/a/x"), None);
+    let order = candidates(files, Path::new(&abs("/work/a/x")), None);
     assert_eq!(
         projects(&order),
-        [Path::new("/work/a"), Path::new("/work/ab")]
+        ["/work/a", "/work/ab"].map(|p| PathBuf::from(abs(p)))
     );
 }

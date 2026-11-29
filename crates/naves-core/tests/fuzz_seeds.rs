@@ -304,6 +304,9 @@ fn mcp_token_line_seeds() {
 fn editor_discovery_seeds() {
     for (name, data) in seeds("editor_discovery") {
         let parsed = naves_core::editor_discovery::parse(&data);
-        assert_eq!(parsed.is_ok(), name == "valid", "seed {name}: {parsed:?}");
+        // The seeds hold Unix paths, which are not absolute on Windows: there only "no panic" is checked.
+        if cfg!(unix) {
+            assert_eq!(parsed.is_ok(), name == "valid", "seed {name}: {parsed:?}");
+        }
     }
 }
