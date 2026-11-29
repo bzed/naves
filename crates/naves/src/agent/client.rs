@@ -85,6 +85,20 @@ pub struct McpEntry {
     pub env: Vec<(String, String)>,
 }
 
+impl McpEntry {
+    /// What must never reach a log: the values of the environment and the arguments that follow `--attach`
+    /// (the endpoint).
+    fn secrets(&self) -> Vec<String> {
+        let endpoint = self
+            .args
+            .iter()
+            .skip_while(|a| *a != "--attach")
+            .skip(1)
+            .cloned();
+        self.env.iter().map(|(_, v)| v.clone()).chain(endpoint).collect()
+    }
+}
+
 impl std::fmt::Debug for McpEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // the arguments and the values of the environment name or open the editor: not shown
@@ -249,9 +263,14 @@ impl AgentClient {
             || program.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
         );
+        let secrets = mcp.as_ref().map(McpEntry::secrets).unwrap_or_default();
         let (mut client, session, commands) = Self::channels(wake, project, mcp, program);
         let tail = Arc::new(Mutex::new(Vec::new()));
-        let reader = rt.spawn(read_stderr(stderr, Arc::clone(&tail)));
+        let reader = rt.spawn(read_stderr(
+            stderr,
+            Arc::clone(&tail),
+            secrets,
+        ));
         let (over_tx, over) = mpsc::channel::<()>();
         client.child = child.id().map(|leader| ChildGroup { leader, over });
         rt.spawn(async move {
@@ -343,19 +362,101 @@ impl Drop for AgentClient {
     }
 }
 
-/// Reads the child's standard error into the last [`STDERR_KEEP`] bytes. It is logged at `debug` only.
-async fn read_stderr(mut stderr: impl AsyncRead + Unpin, tail: Arc<Mutex<Vec<u8>>>) {
-    let mut buffer = [0u8; 8192];
-    while let Ok(n @ 1..) = stderr.read(&mut buffer).await {
-        let chunk = buffer.get(..n).unwrap_or_default();
-        tracing::debug!(target: "naves::agent::stderr", "{}", String::from_utf8_lossy(chunk).trim_end());
-        let Ok(mut kept) = tail.lock() else { break };
-        kept.extend_from_slice(chunk);
-        if kept.len() > STDERR_KEEP {
-            let excess = kept.len() - STDERR_KEEP;
-            kept.drain(..excess);
+/// Takes the secrets of the MCP entry out of the agent's standard error: an agent that prints its MCP settings
+/// would otherwise put the token and the endpoint into the log and the kept tail. It works on the assembled
+/// stream, not on the raw chunks: the end of a chunk that could be the start of a secret is held back until the
+/// next chunk says whether it was.
+struct Redactor {
+    secrets: Vec<Vec<u8>>,
+    held: Vec<u8>,
+}
+
+/// What replaces a secret.
+const REDACTED: &str = "…";
+/// Secrets shorter than this are not worth hiding, and would damage ordinary text.
+const MIN_SECRET: usize = 4;
+
+impl Redactor {
+    fn new(secrets: &[String]) -> Self {
+        Self {
+            secrets: secrets
+                .iter()
+                .filter(|s| s.len() >= MIN_SECRET)
+                .map(|s| s.as_bytes().to_vec())
+                .collect(),
+            held: Vec::new(),
         }
     }
+
+    /// Takes in a chunk; returns what is safe to show now.
+    fn feed(&mut self, chunk: &[u8]) -> Vec<u8> {
+        self.held.extend_from_slice(chunk);
+        let held = std::mem::take(&mut self.held);
+        let mut text = self.replace(held);
+        // the end may be the start of a secret that the next chunk completes
+        let keep = (1..=text.len())
+            .rev()
+            .find(|&k| {
+                text.get(text.len() - k..).is_some_and(|end| {
+                    self.secrets
+                        .iter()
+                        .any(|secret| secret.len() > k && secret.starts_with(end))
+                })
+            })
+            .unwrap_or(0);
+        self.held = text.split_off(text.len() - keep);
+        text
+    }
+
+    /// The end of the stream: nothing more completes what is held.
+    fn finish(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.held)
+    }
+
+    fn replace(&self, mut text: Vec<u8>) -> Vec<u8> {
+        for secret in &self.secrets {
+            let mut out = Vec::with_capacity(text.len());
+            let mut rest = text.as_slice();
+            while let Some(at) = rest.windows(secret.len()).position(|w| w == secret.as_slice()) {
+                out.extend_from_slice(rest.get(..at).unwrap_or_default());
+                out.extend_from_slice(REDACTED.as_bytes());
+                rest = rest.get(at + secret.len()..).unwrap_or_default();
+            }
+            out.extend_from_slice(rest);
+            text = out;
+        }
+        text
+    }
+}
+
+/// Keeps the last [`STDERR_KEEP`] bytes.
+fn keep_tail(tail: &Mutex<Vec<u8>>, piece: &[u8]) {
+    if piece.is_empty() {
+        return;
+    }
+    tracing::debug!(target: "naves::agent::stderr", "{}", String::from_utf8_lossy(piece).trim_end());
+    let Ok(mut kept) = tail.lock() else { return };
+    kept.extend_from_slice(piece);
+    if kept.len() > STDERR_KEEP {
+        let excess = kept.len() - STDERR_KEEP;
+        kept.drain(..excess);
+    }
+}
+
+/// Reads the child's standard error into the last [`STDERR_KEEP`] bytes, without the `secrets`. It is logged at
+/// `debug` only, also without them.
+async fn read_stderr(
+    mut stderr: impl AsyncRead + Unpin,
+    tail: Arc<Mutex<Vec<u8>>>,
+    secrets: Vec<String>,
+) {
+    let mut redactor = Redactor::new(&secrets);
+    let mut buffer = [0u8; 8192];
+    while let Ok(n @ 1..) = stderr.read(&mut buffer).await {
+        let safe = redactor.feed(buffer.get(..n).unwrap_or_default());
+        keep_tail(&tail, &safe);
+    }
+    keep_tail(&tail, &redactor.finish());
 }
 
 /// Waits for the child after its standard input closed, kills it when it stays, and reports the end.
@@ -2088,6 +2189,43 @@ mod tests {
         };
         assert!(stderr_tail.contains("oops"), "{stderr_tail}");
         h.until(|e| *e == Event::State(AgentState::Stopped)).await;
+    }
+
+    #[tokio::test]
+    async fn the_agents_standard_error_never_holds_the_secrets() {
+        // the fake agent prints the MCP entry it was given
+        let (mut h, end, _dir) = child(&[], Some(mcp()), Duration::from_secs(60));
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        h.client.send(Command::Stop);
+        h.until(|e| *e == Event::State(AgentState::Stopped)).await;
+        let tail = end.await.unwrap().stderr_tail;
+        assert!(tail.contains("\"name\":\"naves\""), "{tail}");
+        assert!(tail.contains(REDACTED), "{tail}");
+        assert!(!tail.contains("the-token"), "{tail}");
+        assert!(!tail.contains("the-endpoint"), "{tail}");
+    }
+
+    #[test]
+    fn a_secret_split_over_chunks_is_still_hidden() {
+        let secrets = ["the-token".to_owned(), "the-endpoint".to_owned()];
+        let mut redactor = Redactor::new(&secrets);
+        let mut out = Vec::new();
+        for chunk in ["a the-to", "ken and the-end", "point\n", "the-t"] {
+            out.extend(redactor.feed(chunk.as_bytes()));
+        }
+        // what looked like the start of a secret is let go when it turns out to be something else
+        out.extend(redactor.feed(b"ea"));
+        out.extend(redactor.finish());
+        assert_eq!(String::from_utf8(out).unwrap(), "a … and …\nthe-tea");
+    }
+
+    #[test]
+    fn only_the_endpoint_after_attach_is_a_secret() {
+        let mut entry = mcp();
+        entry.args = vec!["mcp".into(), "--attach".into(), "/run/x.sock".into()];
+        assert_eq!(entry.secrets(), ["the-token", "/run/x.sock"]);
+        entry.args = vec!["mcp".into(), "--attach".into()];
+        assert_eq!(entry.secrets(), ["the-token"]);
     }
 
     #[tokio::test]
