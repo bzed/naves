@@ -5,5 +5,6 @@
 
 pub(crate) mod client;
 pub(crate) mod events;
+pub(crate) mod process;
 pub(crate) mod register;
 pub(crate) mod transport;

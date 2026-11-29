@@ -191,24 +191,12 @@ fn keep_tail(mut pipe: impl Read, tail: &Mutex<Vec<u8>>) {
     }
 }
 
-/// Stops the command and whatever it started. On Unix the command leads a process group of its own (see `run`),
-/// and the whole group gets SIGKILL through `kill(1)`: the standard library only kills the direct child, and
-/// `unsafe` (for `killpg`) is forbidden. Elsewhere only the direct child is killed: a program it started and that
-/// outlives it stays.
+/// Stops the command and whatever it started (see [`super::process`]).
 fn stop(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        let group = format!("-{}", child.id());
-        let sent = Command::new("kill")
-            .args(["-KILL", "--", &group])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if sent.is_ok_and(|s| s.success()) {
-            let _ = child.wait();
-            return;
-        }
+    if super::process::kill_group(child.id()) {
+        // reaped; the group is gone
+        let _ = child.wait();
+        return;
     }
     // killed and reaped; failures mean the process is already gone, which is what we want
     let _ = child.kill();
@@ -235,12 +223,8 @@ fn run(name: &str, program: &Path, args: &[OsString], deadline: Duration) -> Res
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // its own process group, so that `stop` can end the command together with what it started
-        command.process_group(0);
-    }
+    // its own process group, so that `stop` can end the command together with what it started
+    super::process::lead_group(&mut command);
     let mut child = command
         .spawn()
         .map_err(|e| format!("Cannot start {name}: {e}"))?;

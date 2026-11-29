@@ -169,7 +169,20 @@ struct ChildEnd {
 pub struct AgentClient {
     commands: UnboundedSender<Command>,
     events: Receiver<Event>,
+    /// The child process, for the end of the editor; `None` for a session without one.
+    child: Option<ChildGroup>,
 }
+
+/// The agent child as `Drop` sees it: the leader of its process group, and a channel that closes when the session
+/// task is over (the child is reaped by then).
+struct ChildGroup {
+    leader: u32,
+    over: Receiver<()>,
+}
+
+/// How long dropping a client waits for the agent to leave after its standard input closed. The editor closes the
+/// runtime right after, so an agent that is still there after this is killed with its group.
+const DROP_WAIT: Duration = Duration::from_millis(500);
 
 impl AgentClient {
     /// Starts `agent` in `project` and opens a conversation. The program is looked up and spawned here; the
@@ -208,13 +221,17 @@ impl AgentClient {
         let found =
             which::which_in(program, std::env::var_os("PATH"), cwd).map_err(|_| missing())?;
         let _guard = rt.enter();
-        let mut child = Process::new(found)
+        let mut process = Process::new(found);
+        process
             .args(&agent.args)
             .current_dir(project)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
+            .kill_on_drop(true);
+        // its own process group, so that the end can take what the agent started with it
+        super::process::lead_group(process.as_std_mut());
+        let mut child = process
             .spawn()
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
@@ -232,10 +249,14 @@ impl AgentClient {
             || program.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
         );
-        let (client, session, commands) = Self::channels(wake, project, mcp, program);
+        let (mut client, session, commands) = Self::channels(wake, project, mcp, program);
         let tail = Arc::new(Mutex::new(Vec::new()));
         let reader = rt.spawn(read_stderr(stderr, Arc::clone(&tail)));
+        let (over_tx, over) = mpsc::channel::<()>();
+        client.child = child.id().map(|leader| ChildGroup { leader, over });
         rt.spawn(async move {
+            // closes when the task ends, after the child is reaped
+            let _over = over_tx;
             let end = run_session(transport::lines(stdout, stdin), &session, commands).await;
             finish_child(child, end, reader, tail, &session.emit, options).await;
         });
@@ -265,6 +286,7 @@ impl AgentClient {
             Self {
                 commands: command_tx,
                 events: event_rx,
+                child: None,
             },
             session,
             command_rx,
@@ -305,9 +327,19 @@ impl AgentClient {
 
 impl Drop for AgentClient {
     fn drop(&mut self) {
-        // The end (standard input closed, 3 s, kill) runs in the session's own task; this never waits.
-        // A closed channel means the session ended already.
+        // The end (standard input closed, 3 s, kill) runs in the session's own task. A closed channel means the
+        // session ended already.
         let _ = self.commands.send(Command::Stop);
+        // The editor closes the runtime right after this, which would cut the 3 s short and leave the agent
+        // behind. So wait a little for it to leave, and kill its whole group when it does not.
+        if let Some(child) = self.child.take()
+            && matches!(
+                child.over.recv_timeout(DROP_WAIT),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            )
+        {
+            super::process::kill_group(child.leader);
+        }
     }
 }
 
@@ -339,6 +371,10 @@ async fn finish_child(
     let status = if let Ok(status) = tokio::time::timeout(options.kill_after, child.wait()).await {
         status.ok()
     } else {
+        // the whole group first: the agent may be a wrapper around the program that stays
+        if let Some(leader) = child.id() {
+            super::process::kill_group(leader);
+        }
         // `kill` kills and then waits
         if let Err(error) = child.kill().await {
             tracing::debug!("could not kill the agent: {error}");
@@ -1927,6 +1963,79 @@ mod tests {
         let end = end.await.unwrap();
         // killed: it did not leave by itself with code 0
         assert!(end.status.is_some_and(|s| !s.success()), "{:?}", end.status);
+    }
+
+    /// Whether the process exists (a zombie that nobody has reaped yet counts, so callers poll).
+    #[cfg(unix)]
+    fn alive(pid: &str) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// Waits until the process is gone, up to a generous deadline.
+    #[cfg(unix)]
+    async fn gone(pid: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while alive(pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "process {pid} is still there"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// An agent that starts a program of its own and stays when its standard input closes.
+    #[cfg(unix)]
+    fn with_grandchild(
+        kill_after: Duration,
+    ) -> (
+        Harness,
+        oneshot::Receiver<ChildEnd>,
+        PathBuf,
+        tempfile::TempDir,
+    ) {
+        let files = tempfile::tempdir().unwrap();
+        let pid_file = files.path().join("pid");
+        let script = pid_file.to_string_lossy().into_owned();
+        let (h, end, _dir) = child(&["with-grandchild", &script], Some(mcp()), kill_after);
+        (h, end, pid_file, files)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_programs_the_agent_started_are_killed_with_it() {
+        let (mut h, end, pid_file, _files) = with_grandchild(Duration::from_millis(300));
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(alive(&pid), "the program the agent started is not running");
+        h.client.send(Command::Stop);
+        h.until(|e| *e == Event::State(AgentState::Stopped)).await;
+        end.await.unwrap();
+        gone(&pid).await;
+    }
+
+    /// Dropping the client at the end of the editor must not leave the agent running: the runtime goes away right
+    /// after, so the agent is ended before the drop returns, and the drop does not wait for long.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropping_the_client_ends_a_stubborn_agent_and_what_it_started() {
+        let (mut h, _end, pid_file, _files) = with_grandchild(Duration::from_secs(60));
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(alive(&pid), "the program the agent started is not running");
+        let started = std::time::Instant::now();
+        drop(h.client);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the drop waited {:?}",
+            started.elapsed()
+        );
+        gone(&pid).await;
     }
 
     /// Stop (or dropping the client) while the agent never answers must end the child at once, not after the
