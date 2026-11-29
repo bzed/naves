@@ -97,7 +97,8 @@ changes nothing on the map.
 
 While the copy is missing, does not cover the map (after you moved it in Settings, or added an extract) or is damaged,
 the map is still drawn, with the ground decided without OpenStreetMap: no water, rock or built-up land from it, and
-nothing in its place. A banner above the map says why and has the **Import OSM data** button; the roads wait for the
+nothing in its place. A banner above the map says why and has the **Import OSM data** button, and the Ground panel
+says that its shares leave that ground out; the roads wait for the
 copy, and an agent that asks for the ground surfaces is told to import first. A build needs the copy: when it stops because there is none (or
 the map's area left it), the build panel offers the same **Import OSM data** button under **Build**.
 

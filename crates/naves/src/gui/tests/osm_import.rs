@@ -289,3 +289,28 @@ fn the_refresh_question_is_asked_once_where_refresh_was_clicked() {
     );
     assert_eq!(buttons(&h, "Refresh and replace the copy"), 1);
 }
+
+#[test]
+fn the_ground_panel_says_its_shares_lack_the_openstreetmap_ground() {
+    let root = tempfile::tempdir().unwrap();
+    let note = "Without OpenStreetMap";
+    for (dir, missing) in [
+        (without_copy(&root.path().join("a")), true),
+        (with_roads(&root.path().join("b")), false),
+    ] {
+        let mut h = state_harness(app(root.path(), &dir));
+        h.state_mut().panel.active = crate::gui::levels::Level::Ground;
+        step_until(&mut h, |h| ready(h).is_some());
+        h.run_steps(2);
+        assert!(
+            h.query_by_label_contains("Grass").is_some(),
+            "the shares are shown"
+        );
+        assert_eq!(
+            h.query_by_label_contains(note).is_some(),
+            missing,
+            "{}",
+            dir.display()
+        );
+    }
+}
