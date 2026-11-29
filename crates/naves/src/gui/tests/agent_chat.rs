@@ -265,6 +265,38 @@ fn the_conversation_keeps_its_cap() {
 }
 
 #[test]
+fn the_conversation_keeps_its_byte_budget() {
+    use crate::gui::conversation::MAX_BYTES;
+    let mut conversation = Conversation::default();
+    let mib = 1024 * 1024;
+    // far more than the budget, in messages of 1 MiB
+    for message in 0..(2 * MAX_BYTES / mib) as u64 {
+        conversation.apply(Event::Text {
+            message,
+            text: "x".repeat(mib),
+        });
+    }
+    assert!(conversation.bytes() <= MAX_BYTES, "{}", conversation.bytes());
+    assert!(conversation.dropped > 0);
+    // the newest message is the one that is kept
+    let Some(Entry::Agent { message, .. }) = conversation.entries.back() else {
+        panic!("{:?}", conversation.entries.back());
+    };
+    assert_eq!(*message, (2 * MAX_BYTES / mib) as u64 - 1);
+    // text that is added to a message counts too
+    let before = conversation.bytes();
+    conversation.apply(Event::Text {
+        message: *message,
+        text: "y".repeat(mib),
+    });
+    assert!(conversation.bytes() >= before.min(MAX_BYTES - mib));
+    assert!(conversation.bytes() <= MAX_BYTES);
+    // and starting over resets it
+    conversation.clear();
+    assert_eq!(conversation.bytes(), 0);
+}
+
+#[test]
 fn chunks_of_one_message_are_joined() {
     let mut conversation = Conversation::default();
     for (message, text) in [(1, "Hel"), (1, "lo"), (2, "again")] {

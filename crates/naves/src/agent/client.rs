@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -113,23 +114,61 @@ impl std::fmt::Debug for McpEntry {
     }
 }
 
+/// How many bytes of events may wait for the GUI. The GUI does not read while its window is hidden or a frame is
+/// long; an agent that floods it is then held back (the handlers wait, so the SDK stops reading its output) instead
+/// of filling memory. The limit is soft by one message: the one that crossed it is still queued.
+const QUEUE_CAP: usize = 16 * 1024 * 1024;
+
+/// What is queued for the GUI, shared by the session and the client.
+#[derive(Default)]
+struct Queue {
+    /// The weight of the events that were sent and not yet taken.
+    queued: AtomicUsize,
+    /// Set when the client was dropped: nobody reads any more, so nobody waits.
+    closed: AtomicBool,
+    /// Wakes the handlers that wait for room.
+    room: tokio::sync::Notify,
+}
+
 /// Sends events to the GUI and wakes it.
 #[derive(Clone)]
 struct Emitter {
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    budget: Arc<Queue>,
 }
 
 impl Emitter {
     fn emit(&self, event: Event) {
+        let weight = event.weight();
+        self.budget.queued.fetch_add(weight, Ordering::SeqCst);
         // a GUI that dropped its client no longer listens; the session ends with its commands
         if self.events.send(event).is_ok() {
             (self.wake)();
+        } else {
+            self.budget.queued.fetch_sub(weight, Ordering::SeqCst);
         }
     }
 
     fn state(&self, state: AgentState) {
         self.emit(Event::State(state));
+    }
+
+    /// Waits until the GUI has taken enough events for more to be queued. The handlers of what the agent sends
+    /// call it first: while it waits, the SDK does not read the agent's output, and the agent's pipe fills.
+    async fn room(&self) {
+        loop {
+            let notified = self.budget.room.notified();
+            tokio::pin!(notified);
+            // registered before the check, so that a wake between the check and the wait is not lost
+            notified.as_mut().enable();
+            if self.budget.closed.load(Ordering::SeqCst)
+                || self.budget.queued.load(Ordering::SeqCst) <= QUEUE_CAP
+            {
+                return;
+            }
+            notified.await;
+        }
     }
 }
 
@@ -183,6 +222,7 @@ struct ChildEnd {
 pub struct AgentClient {
     commands: UnboundedSender<Command>,
     events: Receiver<Event>,
+    budget: Arc<Queue>,
     /// The child process, for the end of the editor; `None` for a session without one.
     child: Option<ChildGroup>,
 }
@@ -291,9 +331,11 @@ impl AgentClient {
     ) -> (Self, Session, UnboundedReceiver<Command>) {
         let (event_tx, event_rx) = mpsc::channel();
         let (command_tx, command_rx) = unbounded_channel();
+        let budget = Arc::new(Queue::default());
         let emit = Emitter {
             events: event_tx,
             wake: Arc::new(wake),
+            budget: Arc::clone(&budget),
         };
         let session = Session {
             emit,
@@ -305,6 +347,7 @@ impl AgentClient {
             Self {
                 commands: command_tx,
                 events: event_rx,
+                budget,
                 child: None,
             },
             session,
@@ -340,7 +383,12 @@ impl AgentClient {
 
     /// The next event, when there is one.
     pub fn try_event(&mut self) -> Option<Event> {
-        self.events.try_recv().ok()
+        let event = self.events.try_recv().ok()?;
+        self.budget
+            .queued
+            .fetch_sub(event.weight(), Ordering::SeqCst);
+        self.budget.room.notify_waiters();
+        Some(event)
     }
 }
 
@@ -349,6 +397,9 @@ impl Drop for AgentClient {
         // The end (standard input closed, 3 s, kill) runs in the session's own task. A closed channel means the
         // session ended already.
         let _ = self.commands.send(Command::Stop);
+        // nobody reads any more: a handler that waits for room must not
+        self.budget.closed.store(true, Ordering::SeqCst);
+        self.budget.room.notify_waiters();
         // The editor closes the runtime right after this, which would cut the 3 s short and leave the agent
         // behind. So wait a little for it to leave, and kill its whole group when it does not.
         if let Some(child) = self.child.take()
@@ -535,6 +586,7 @@ async fn run_session(
         .v1()
         .on_receive_notification(
             async move |notification: v1::SessionNotification, _cx| {
+                for_updates.emit.room().await;
                 for_updates.update(&notification.session_id, notification.update);
                 Ok(())
             },
@@ -542,6 +594,7 @@ async fn run_session(
         )
         .on_receive_request(
             async move |request: v1::RequestPermissionRequest, responder, cx| {
+                for_questions.emit.room().await;
                 for_questions.ask(&request, &cx, move |response| responder.respond(response))
             },
             agent_client_protocol::on_receive_request!(),
@@ -2326,6 +2379,69 @@ mod tests {
         h.client.send(prompt("hi"));
         h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
         assert_eq!(text_of(&h.seen), "ok");
+    }
+
+    /// An agent that floods: `count` messages of 1 MiB each, every one with an id of its own.
+    fn flood(count: usize) -> Script {
+        let updates = (0..count)
+            .map(|i| {
+                v1::SessionUpdate::AgentMessageChunk(
+                    v1::ContentChunk::new("x".repeat(1024 * 1024).into())
+                        .message_id(v1::MessageId::new(format!("m{i}"))),
+                )
+            })
+            .collect();
+        Script::new(Mode::Updates(updates))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_that_floods_is_held_back_until_the_gui_reads() {
+        let count = 3 * QUEUE_CAP / (1024 * 1024);
+        let (mut h, _) = in_process_with(flood(count), None);
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        h.client.send(prompt("go"));
+        // the GUI does not read: the queue fills up to the limit and stays there
+        let budget = Arc::clone(&h.client.budget);
+        let queued = move || budget.queued.load(Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while queued() < QUEUE_CAP {
+            assert!(Instant::now() < deadline, "the queue never filled");
+            tokio::task::yield_now().await;
+        }
+        // it stays there while the agent has plenty left to send: watch for a while, and fail at once if it grows
+        let watch = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < watch {
+            // soft by the message that crossed the limit (and the one already on its way)
+            assert!(
+                queued() <= QUEUE_CAP + 3 * 1024 * 1024,
+                "{} bytes are queued",
+                queued()
+            );
+            tokio::task::yield_now().await;
+        }
+        // reading lets the agent go on, and nothing is lost
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        let texts = h
+            .seen
+            .iter()
+            .filter(|e| matches!(e, Event::Text { .. }))
+            .count();
+        assert_eq!(texts, count);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_client_does_not_hold_a_waiting_handler() {
+        let (notify, wake) = Harness::waker();
+        let _ = notify;
+        let (client, session, _commands) =
+            AgentClient::channels(wake, Path::new("/work/project"), None, "fake".to_owned());
+        for _ in 0..=QUEUE_CAP / (1024 * 1024) {
+            session.emit.emit(Event::Note("x".repeat(1024 * 1024)));
+        }
+        let mut waiting = Box::pin(session.emit.room());
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        drop(client);
+        waiting.await;
     }
 
     #[tokio::test]

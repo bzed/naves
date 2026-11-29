@@ -151,3 +151,51 @@ pub(crate) enum Event {
     /// The agent program ended without being asked to.
     Exited { stderr_tail: String },
 }
+
+impl Event {
+    /// About how many bytes the event holds, for the budget of the events that wait for the GUI.
+    pub(crate) fn weight(&self) -> usize {
+        /// What every event costs, whatever it holds.
+        const BASE: usize = 64;
+        let content = match self {
+            Self::State(_) | Self::TurnEnded { .. } => 0,
+            Self::Started { name, version } => name.len() + version.as_ref().map_or(0, String::len),
+            Self::Note(text)
+            | Self::Error(text)
+            | Self::Text { text, .. }
+            | Self::Thought { text, .. }
+            | Self::Exited { stderr_tail: text } => text.len(),
+            Self::ToolCall(call) => {
+                call.id.len()
+                    + call.title.len()
+                    + call.kind.len()
+                    + call.status.len()
+                    + call
+                        .content
+                        .iter()
+                        .map(|part| match part {
+                            ToolContentView::Text(text) => text.len(),
+                            ToolContentView::Image { mime, bytes } => mime.len() + bytes.len(),
+                            ToolContentView::Diff { path, old, new } => {
+                                path.len() + old.as_ref().map_or(0, String::len) + new.len()
+                            }
+                        })
+                        .sum::<usize>()
+            }
+            Self::Plan(steps) => steps.iter().map(|s| s.text.len() + s.status.len()).sum(),
+            Self::Question(question) => {
+                question.title.len()
+                    + question
+                        .options
+                        .iter()
+                        .map(|o| o.id.len() + o.name.len() + o.kind.len())
+                        .sum::<usize>()
+            }
+            Self::AuthNeeded(methods) => methods
+                .iter()
+                .map(|m| m.id.len() + m.name.len() + m.description.as_ref().map_or(0, String::len))
+                .sum(),
+        };
+        BASE.saturating_add(content)
+    }
+}

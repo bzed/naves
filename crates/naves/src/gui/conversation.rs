@@ -15,11 +15,15 @@
 use std::collections::VecDeque;
 
 use crate::agent::events::{
-    AgentState, AuthMethodView, Event, PlanStep, QuestionView, ToolCallView,
+    AgentState, AuthMethodView, Event, PlanStep, QuestionView, ToolCallView, ToolContentView,
 };
 
 /// How many entries are kept; the oldest are dropped.
 pub(crate) const MAX_ENTRIES: usize = 4_000;
+
+/// How many bytes of text the entries may hold together (64 MiB); the oldest entries are dropped beyond it, so that
+/// a flooding agent cannot fill memory with 4 000 entries of megabytes each. The newest entry is always kept.
+pub(crate) const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// One line of the conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +51,8 @@ pub(crate) struct Conversation {
     pub entries: VecDeque<Entry>,
     /// How many of the oldest entries were dropped.
     pub dropped: usize,
+    /// About how many bytes the entries hold.
+    held: usize,
     /// Where the session is.
     pub state: AgentState,
     /// The agent's name, once it said it.
@@ -60,6 +66,7 @@ impl Default for Conversation {
         Self {
             entries: VecDeque::new(),
             dropped: 0,
+            held: 0,
             state: AgentState::Stopped,
             agent_name: String::new(),
             login: None,
@@ -72,14 +79,29 @@ impl Conversation {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.dropped = 0;
+        self.held = 0;
         self.login = None;
+    }
+
+    /// About how many bytes the entries hold; at most [`MAX_BYTES`] unless the newest entry alone is larger.
+    pub fn bytes(&self) -> usize {
+        self.held
     }
 
     /// Adds a line.
     pub fn push(&mut self, entry: Entry) {
+        self.held = self.held.saturating_add(size(&entry));
         self.entries.push_back(entry);
-        while self.entries.len() > MAX_ENTRIES {
-            self.entries.pop_front();
+        self.trim();
+    }
+
+    /// Drops the oldest entries while there are too many or they hold too much.
+    fn trim(&mut self) {
+        while self.entries.len() > MAX_ENTRIES || (self.held > MAX_BYTES && self.entries.len() > 1)
+        {
+            if let Some(old) = self.entries.pop_front() {
+                self.held = self.held.saturating_sub(size(&old));
+            }
             self.dropped += 1;
         }
     }
@@ -111,14 +133,22 @@ impl Conversation {
                 Some(Entry::Agent {
                     message: last,
                     text: have,
-                }) if *last == message => have.push_str(&text),
+                }) if *last == message => {
+                    self.held = self.held.saturating_add(text.len());
+                    have.push_str(&text);
+                    self.trim();
+                }
                 _ => self.push(Entry::Agent { message, text }),
             },
             Event::Thought { message, text } => match self.entries.back_mut() {
                 Some(Entry::Thought {
                     message: last,
                     text: have,
-                }) if *last == message => have.push_str(&text),
+                }) if *last == message => {
+                    self.held = self.held.saturating_add(text.len());
+                    have.push_str(&text);
+                    self.trim();
+                }
                 _ => self.push(Entry::Thought { message, text }),
             },
             Event::ToolCall(call) => self.tool(call),
@@ -153,11 +183,15 @@ impl Conversation {
         });
         match existing {
             Some(view) => {
+                let before = size_tool(view);
                 let content = std::mem::take(&mut view.content);
                 *view = call;
                 if view.content.is_empty() {
                     view.content = content;
                 }
+                let after = size_tool(view);
+                self.held = self.held.saturating_sub(before).saturating_add(after);
+                self.trim();
             }
             None => self.push(Entry::Tool(call)),
         }
@@ -175,8 +209,57 @@ impl Conversation {
                 _ => None,
             });
         match current {
-            Some(old) => *old = steps,
+            Some(old) => {
+                let before = size_plan(old);
+                *old = steps;
+                let after = size_plan(old);
+                self.held = self.held.saturating_sub(before).saturating_add(after);
+                self.trim();
+            }
             None => self.push(Entry::Plan(steps)),
         }
     }
+}
+
+/// About how many bytes an entry holds.
+fn size(entry: &Entry) -> usize {
+    /// What every entry costs, whatever it holds.
+    const BASE: usize = 64;
+    BASE + match entry {
+        Entry::User { text, context } => text.len() + context.len(),
+        Entry::Agent { text, .. } | Entry::Thought { text, .. } | Entry::Note(text) => text.len(),
+        Entry::Tool(call) => size_tool(call),
+        Entry::Plan(steps) => size_plan(steps),
+        Entry::Question(question, answer) => {
+            question.title.len()
+                + question
+                    .options
+                    .iter()
+                    .map(|o| o.id.len() + o.name.len() + o.kind.len())
+                    .sum::<usize>()
+                + answer.as_ref().map_or(0, String::len)
+        }
+    }
+}
+
+fn size_tool(call: &ToolCallView) -> usize {
+    call.id.len()
+        + call.title.len()
+        + call.kind.len()
+        + call.status.len()
+        + call
+            .content
+            .iter()
+            .map(|part| match part {
+                ToolContentView::Text(text) => text.len(),
+                ToolContentView::Image { mime, bytes } => mime.len() + bytes.len(),
+                ToolContentView::Diff { path, old, new } => {
+                    path.len() + old.as_ref().map_or(0, String::len) + new.len()
+                }
+            })
+            .sum::<usize>()
+}
+
+fn size_plan(steps: &[PlanStep]) -> usize {
+    steps.iter().map(|s| s.text.len() + s.status.len()).sum()
 }
