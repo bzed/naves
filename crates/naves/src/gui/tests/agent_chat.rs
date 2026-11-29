@@ -320,7 +320,11 @@ fn the_conversation_keeps_its_byte_budget() {
             text: "x".repeat(mib),
         });
     }
-    assert!(conversation.bytes() <= MAX_BYTES, "{}", conversation.bytes());
+    assert!(
+        conversation.bytes() <= MAX_BYTES,
+        "{}",
+        conversation.bytes()
+    );
     assert!(conversation.dropped > 0);
     // the newest message is the one that is kept
     let Some(Entry::Agent { message, .. }) = conversation.entries.back() else {

@@ -18,8 +18,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -99,7 +99,11 @@ impl McpEntry {
             .skip_while(|a| *a != "--attach")
             .skip(1)
             .cloned();
-        self.env.iter().map(|(_, v)| v.clone()).chain(endpoint).collect()
+        self.env
+            .iter()
+            .map(|(_, v)| v.clone())
+            .chain(endpoint)
+            .collect()
     }
 }
 
@@ -300,15 +304,13 @@ impl AgentClient {
             .kill_on_drop(true);
         // its own process group, so that the end can take what the agent started with it
         super::process::lead_group(process.as_std_mut());
-        let mut child = process
-            .spawn()
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    missing()
-                } else {
-                    format!("Cannot start {}: {e}", program.display())
-                }
-            })?;
+        let mut child = process.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                missing()
+            } else {
+                format!("Cannot start {}: {e}", program.display())
+            }
+        })?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
@@ -319,13 +321,10 @@ impl AgentClient {
             |name| name.to_string_lossy().into_owned(),
         );
         let secrets = mcp.as_ref().map(McpEntry::secrets).unwrap_or_default();
-        let (mut client, session, commands) = Self::channels(wake, project, mcp, no_editor_note, program);
+        let (mut client, session, commands) =
+            Self::channels(wake, project, mcp, no_editor_note, program);
         let tail = Arc::new(Mutex::new(Vec::new()));
-        let reader = rt.spawn(read_stderr(
-            stderr,
-            Arc::clone(&tail),
-            secrets,
-        ));
+        let reader = rt.spawn(read_stderr(stderr, Arc::clone(&tail), secrets));
         let (over_tx, over) = mpsc::channel::<()>();
         client.child = child.id().map(|leader| ChildGroup { leader, over });
         rt.spawn(async move {
@@ -487,7 +486,10 @@ impl Redactor {
         for secret in &self.secrets {
             let mut out = Vec::with_capacity(text.len());
             let mut rest = text.as_slice();
-            while let Some(at) = rest.windows(secret.len()).position(|w| w == secret.as_slice()) {
+            while let Some(at) = rest
+                .windows(secret.len())
+                .position(|w| w == secret.as_slice())
+            {
                 out.extend_from_slice(rest.get(..at).unwrap_or_default());
                 out.extend_from_slice(REDACTED.as_bytes());
                 rest = rest.get(at + secret.len()..).unwrap_or_default();
@@ -2074,8 +2076,7 @@ mod tests {
             None,
             NO_EDITOR_NOTE,
             || {},
-        )
-        else {
+        ) else {
             panic!("a missing program started");
         };
         assert_eq!(
@@ -2495,14 +2496,13 @@ mod tests {
     async fn a_dropped_client_does_not_hold_a_waiting_handler() {
         let (notify, wake) = Harness::waker();
         let _ = notify;
-        let (client, session, _commands) =
-            AgentClient::channels(
-                wake,
-                Path::new("/work/project"),
-                None,
-                NO_EDITOR_NOTE,
-                "fake".to_owned(),
-            );
+        let (client, session, _commands) = AgentClient::channels(
+            wake,
+            Path::new("/work/project"),
+            None,
+            NO_EDITOR_NOTE,
+            "fake".to_owned(),
+        );
         for _ in 0..=QUEUE_CAP / (1024 * 1024) {
             session.emit.emit(Event::Note("x".repeat(1024 * 1024)));
         }
@@ -3030,7 +3030,9 @@ mod tests {
             h.seen.push(event);
         }
         assert!(
-            h.seen.iter().any(|e| matches!(e, Event::State(AgentState::Working))),
+            h.seen
+                .iter()
+                .any(|e| matches!(e, Event::State(AgentState::Working))),
             "{:?}",
             h.seen
         );
@@ -3049,7 +3051,10 @@ mod tests {
         gate.add_permits(1);
         let deadline = Instant::now() + Duration::from_secs(20);
         while seen.cancels.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-            assert!(Instant::now() < deadline, "the agent was never told to cancel");
+            assert!(
+                Instant::now() < deadline,
+                "the agent was never told to cancel"
+            );
             tokio::task::yield_now().await;
         }
     }
