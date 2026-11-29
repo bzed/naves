@@ -12,7 +12,7 @@ LOCKED = --locked
 # cargo-fuzz binaries from prebuilt releases default to a musl target, where sanitizers do not work.
 FUZZ_HOST = $(shell rustc +nightly -vV | sed -n "s/^host: //p")
 
-.PHONY: llvm-cov-examples fmtfmt-check lint doc reuse deny ca-bundle test fuzz cover coverage-check docs miri deb check
+.PHONY: llvm-cov-examples fmt fmt-check lint doc reuse deny ca-bundle test fuzz cover coverage-check docs miri deb check
 
 fmt:
 	$(CARGO) fmt --all
