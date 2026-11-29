@@ -25,6 +25,7 @@ fn parts(
     let sink =
         SinkExt::<String>::sink_map_err(FramedWrite::new(write, LinesCodec::new()), codec_error);
     let stream = FramedRead::new(read, LinesCodec::new_with_max_length(MAX_LINE))
+        .filter(|line| std::future::ready(!matches!(line, Ok(text) if text.trim().is_empty())))
         .map(|line| line.map_err(codec_error).and_then(json_line));
     (sink, stream)
 }
@@ -92,6 +93,15 @@ mod tests {
             error.to_string(),
             "The agent sent something that is not JSON"
         );
+    }
+
+    #[tokio::test]
+    async fn blank_lines_are_skipped() {
+        let (ours, mut theirs) = tokio::io::duplex(1024);
+        let (read, write) = tokio::io::split(ours);
+        let (_sink, mut stream) = parts(read, write);
+        theirs.write_all(b"\n\r\n   \n1\n").await.unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap(), "1");
     }
 
     #[tokio::test]

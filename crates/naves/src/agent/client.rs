@@ -59,6 +59,8 @@ const MAX_SHORT: usize = 1024;
 const MAX_ITEMS: usize = 100;
 /// How many messages and tool calls of one turn are tracked.
 const MAX_TRACKED: usize = 1000;
+/// How many questions may be open at once; the agent's others are answered as cancelled.
+const MAX_QUESTIONS: usize = 16;
 /// What ends a text that was cut.
 const CUT: &str = "… (cut)";
 /// How long the child has after its standard input closed before it is killed.
@@ -396,7 +398,7 @@ async fn run_session(
         .v1()
         .on_receive_notification(
             async move |notification: v1::SessionNotification, _cx| {
-                for_updates.update(notification.update);
+                for_updates.update(&notification.session_id, notification.update);
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -413,7 +415,7 @@ async fn run_session(
         .await;
     match outcome {
         Ok(end) => end,
-        Err(error) => End::Lost(Some(describe(&error))),
+        Err(error) => End::Lost(Some(describe_lost(&error))),
     }
 }
 
@@ -461,7 +463,7 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
         })
         .collect();
 
-    let mut conversation = match open_session(cx, session, &methods, inbox).await {
+    let mut conversation = match open_session(cx, session, shared, &methods, inbox).await {
         Ok(id) => id,
         Err(end) => return end,
     };
@@ -474,13 +476,13 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
                 }
                 Some(Command::NewChat) => {
                     settle(shared.cancel_pending()).await;
-                    conversation = match open_session(cx, session, &methods, inbox).await {
+                    conversation = match open_session(cx, session, shared, &methods, inbox).await {
                         Ok(id) => id,
                         Err(end) => return end,
                     };
                 }
                 Some(Command::Authenticate { method }) => {
-                    conversation = match log_in(cx, session, &methods, inbox, method).await {
+                    conversation = match log_in(cx, session, shared, &methods, inbox, method).await {
                         Ok(id) => id,
                         Err(end) => return end,
                     };
@@ -570,6 +572,8 @@ async fn at(when: Option<tokio::time::Instant>) {
 
 /// Asks the agent to stop the turn, and answers what it still asks as cancelled.
 fn cancel_turn(cx: &Connection, shared: &Shared, id: &v1::SessionId) {
+    // what the agent asks from now on is answered as cancelled, too
+    shared.set_cancelling();
     // the answers are on their way; the agent ends the turn by itself
     drop(shared.cancel_pending());
     if let Err(error) = cx.send_notification(v1::CancelNotification::new(id.clone())) {
@@ -611,16 +615,15 @@ fn turn_over(
 
 /// Waits (briefly) until the agent has been told the answers that [`Shared::cancel_pending`] gave up.
 async fn settle(told: Vec<oneshot::Receiver<()>>) {
-    for done in told {
-        // an error means the task that answers is gone, which is as good
-        let _ = tokio::time::timeout(ANSWER_GRACE, done).await;
-    }
+    // one deadline for all of them; an error means the task that answers is gone, which is as good
+    let _ = tokio::time::timeout(ANSWER_GRACE, futures::future::join_all(told)).await;
 }
 
 /// `authenticate` with a method the agent offered, then `session/new` again.
 async fn log_in(
     cx: &Connection,
     session: &Session,
+    shared: &Shared,
     methods: &[AuthMethodView],
     inbox: &mut Inbox,
     method: String,
@@ -643,7 +646,7 @@ async fn log_in(
     )
     .await
     {
-        Waited::Done(Ok(_)) => open_session(cx, session, methods, inbox).await,
+        Waited::Done(Ok(_)) => open_session(cx, session, shared, methods, inbox).await,
         Waited::Done(Err(error))
             if agent_client_protocol::is_incoming_transport_closed(&error)
                 || cx.termination().is_some() =>
@@ -661,10 +664,12 @@ async fn log_in(
 async fn open_session(
     cx: &Connection,
     session: &Session,
+    shared: &Shared,
     methods: &[AuthMethodView],
     inbox: &mut Inbox,
 ) -> Result<Option<v1::SessionId>, End> {
     let emit = &session.emit;
+    shared.set_session(None);
     let servers = if let Some(entry) = &session.mcp {
         let env = entry
             .env
@@ -689,6 +694,7 @@ async fn open_session(
     .await
     {
         Waited::Done(Ok(opened)) => {
+            shared.set_session(Some(opened.session_id.clone()));
             emit.state(AgentState::Ready);
             Ok(Some(opened.session_id))
         }
@@ -786,6 +792,10 @@ struct Shared {
 /// What [`Shared`] tracks.
 #[derive(Default)]
 struct Tracked {
+    /// The open conversation; what the agent says about another one is ignored.
+    session: Option<v1::SessionId>,
+    /// The turn is being cancelled: the agent's new questions are answered as cancelled.
+    cancelling: bool,
     next_request: u64,
     /// Questions the agent waits for an answer to.
     pending: BTreeMap<u64, Pending>,
@@ -851,6 +861,10 @@ impl Tracked {
     fn message(&mut self, thought: bool, wire: Option<&str>) -> Option<u64> {
         let slot = usize::from(thought);
         if let Some(wire) = wire {
+            // an id of any length would be kept as a key: too long ones are not tracked
+            if wire.len() > MAX_SHORT {
+                return None;
+            }
             let key = (thought, wire.to_owned());
             if let Some(id) = self.messages.get(&key) {
                 return Some(*id);
@@ -888,17 +902,32 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The conversation that is open now (`None` while there is none).
+    fn set_session(&self, session: Option<v1::SessionId>) {
+        self.lock().session = session;
+    }
+
+    /// The turn is being cancelled.
+    fn set_cancelling(&self) {
+        self.lock().cancelling = true;
+    }
+
     /// A new turn: messages and tool calls start afresh.
     fn begin_turn(&self) {
         let mut state = self.lock();
+        state.cancelling = false;
         state.messages.clear();
         state.current = [None, None];
         state.budgets.clear();
         state.tools.clear();
     }
 
-    /// One `session/update`.
-    fn update(&self, update: v1::SessionUpdate) {
+    /// One `session/update` for `session`.
+    fn update(&self, session: &v1::SessionId, update: v1::SessionUpdate) {
+        if self.lock().session.as_ref() != Some(session) {
+            tracing::debug!("a session update for another conversation");
+            return;
+        }
         match update {
             v1::SessionUpdate::AgentMessageChunk(chunk) => self.chunk(chunk, false),
             v1::SessionUpdate::AgentThoughtChunk(chunk) => self.chunk(chunk, true),
@@ -953,8 +982,12 @@ impl Shared {
 
     /// A new tool call.
     fn tool_call(&self, call: &v1::ToolCall) {
+        if call.tool_call_id.0.len() > MAX_SHORT {
+            tracing::debug!("a tool call with a very long id");
+            return;
+        }
         let view = ToolCallView {
-            id: short(&call.tool_call_id.0),
+            id: call.tool_call_id.0.to_string(),
             title: short(&call.title),
             kind: snake(&call.kind),
             status: snake(&call.status),
@@ -965,7 +998,11 @@ impl Shared {
 
     /// A change to a tool call: what it does not say stays as the call showed it.
     fn tool_update(&self, update: &v1::ToolCallUpdate) {
-        let id = short(&update.tool_call_id.0);
+        if update.tool_call_id.0.len() > MAX_SHORT {
+            tracing::debug!("a tool call with a very long id");
+            return;
+        }
+        let id = update.tool_call_id.0.to_string();
         let known = self
             .lock()
             .tools
@@ -1012,6 +1049,24 @@ impl Shared {
         + Send
         + 'static,
     ) -> Result<(), agent_client_protocol::Error> {
+        let refuse = {
+            let state = self.lock();
+            if state.session.as_ref() != Some(&request.session_id) {
+                Some("a question for another conversation")
+            } else if state.cancelling {
+                Some("a question while the turn is being cancelled")
+            } else if state.pending.len() >= MAX_QUESTIONS {
+                Some("too many open questions")
+            } else {
+                None
+            }
+        };
+        if let Some(why) = refuse {
+            tracing::debug!("{why}: answered as cancelled");
+            return respond(v1::RequestPermissionResponse::new(
+                v1::RequestPermissionOutcome::Cancelled,
+            ));
+        }
         let options: Vec<QuestionOption> = request
             .options
             .iter()
@@ -1237,6 +1292,15 @@ fn describe(error: &agent_client_protocol::Error) -> String {
     ))
 }
 
+/// Why a connection broke. A transport error (a line over the cap, something that is not JSON) is an internal
+/// error of the SDK with our text as its data: the text alone is what the user should read.
+fn describe_lost(error: &agent_client_protocol::Error) -> String {
+    match error.data.as_ref().and_then(serde_json::Value::as_str) {
+        Some(text) if error.code == v1::ErrorCode::InternalError => short(text),
+        _ => describe(error),
+    }
+}
+
 /// Reports an error and ends the session.
 fn failed_now(emit: &Emitter, message: String) -> End {
     emit.emit(Event::Error(message));
@@ -1250,7 +1314,7 @@ fn lost(termination: &ConnectionTermination) -> End {
 
 /// Why a connection ended, when it did not end cleanly.
 fn lost_reason(termination: &ConnectionTermination) -> Option<String> {
-    termination.error().map(describe)
+    termination.error().map(describe_lost)
 }
 
 #[cfg(test)]
@@ -1333,6 +1397,12 @@ mod tests {
         Ask,
         /// Never answers the prompt and ignores `session/cancel`.
         Hang,
+        /// Asks this many questions at once, then ends the turn.
+        Many(usize),
+        /// Sends an update and a question for a conversation that is not the open one, then ends the turn.
+        OtherSession,
+        /// Asks a question and ends the turn before it is answered.
+        EndWhileAsking,
     }
 
     /// How the fake agent behaves.
@@ -1345,6 +1415,8 @@ mod tests {
         auth_error: Option<&'static str>,
         /// `authenticate` never answers.
         auth_hangs: bool,
+        /// A `session/cancel` is answered with a question (the agent keeps asking while it stops).
+        ask_on_cancel: bool,
         /// `session/new` answers only when the test releases a permit.
         gate: Option<Arc<tokio::sync::Semaphore>>,
     }
@@ -1356,6 +1428,7 @@ mod tests {
                 auth: false,
                 auth_error: None,
                 auth_hangs: false,
+                ask_on_cancel: false,
                 gate: None,
             }
         }
@@ -1373,6 +1446,21 @@ mod tests {
     }
 
     impl Seen {
+        /// Waits until the agent has `count` answers to its questions.
+        async fn outcomes_reach(&self, count: usize) -> Vec<v1::RequestPermissionOutcome> {
+            loop {
+                {
+                    let outcomes = self.outcomes.lock().unwrap();
+                    if outcomes.len() >= count {
+                        return outcomes.clone();
+                    }
+                }
+                tokio::time::timeout(DEADLINE, self.changed.notified())
+                    .await
+                    .expect("the agent got too few answers to its questions");
+            }
+        }
+
         /// The first answer to a question, once there is one.
         async fn outcome(&self) -> v1::RequestPermissionOutcome {
             loop {
@@ -1384,6 +1472,25 @@ mod tests {
                     .expect("the agent got no answer to its question");
             }
         }
+    }
+
+    fn permission_request(session: &str) -> v1::RequestPermissionRequest {
+        v1::RequestPermissionRequest::new(
+            session.to_owned(),
+            v1::ToolCallUpdate::new("t1", v1::ToolCallUpdateFields::new().title("Run the tool")),
+            vec![
+                v1::PermissionOption::new(
+                    "allow-once",
+                    "Allow once",
+                    v1::PermissionOptionKind::AllowOnce,
+                ),
+                v1::PermissionOption::new(
+                    "reject-once",
+                    "Reject",
+                    v1::PermissionOptionKind::RejectOnce,
+                ),
+            ],
+        )
     }
 
     fn chunk(text: &str) -> v1::SessionUpdate {
@@ -1477,25 +1584,7 @@ mod tests {
                                     }
                                 }
                                 Mode::Ask => {
-                                    let question = v1::RequestPermissionRequest::new(
-                                        "s1",
-                                        v1::ToolCallUpdate::new(
-                                            "t1",
-                                            v1::ToolCallUpdateFields::new().title("Run the tool"),
-                                        ),
-                                        vec![
-                                            v1::PermissionOption::new(
-                                                "allow-once",
-                                                "Allow once",
-                                                v1::PermissionOptionKind::AllowOnce,
-                                            ),
-                                            v1::PermissionOption::new(
-                                                "reject-once",
-                                                "Reject",
-                                                v1::PermissionOptionKind::RejectOnce,
-                                            ),
-                                        ],
-                                    );
+                                    let question = permission_request("s1");
                                     let answer = connection
                                         .send_request(question)
                                         .block_task()
@@ -1508,6 +1597,43 @@ mod tests {
                                     seen.changed.notify_one();
                                 }
                                 Mode::Hang => std::future::pending::<()>().await,
+                                Mode::Many(count) => {
+                                    let asked = (0..count).map(|_| async {
+                                        let answer = connection
+                                            .send_request(permission_request("s1"))
+                                            .block_task()
+                                            .await?;
+                                        seen.outcomes.lock().unwrap().push(answer.outcome);
+                                        seen.changed.notify_one();
+                                        Ok::<(), agent_client_protocol::Error>(())
+                                    });
+                                    for done in futures::future::join_all(asked).await {
+                                        done?;
+                                    }
+                                }
+                                Mode::OtherSession => {
+                                    connection.send_notification(v1::SessionNotification::new(
+                                        "other",
+                                        chunk("not for this conversation"),
+                                    ))?;
+                                    let answer = connection
+                                        .send_request(permission_request("other"))
+                                        .block_task()
+                                        .await?
+                                        .outcome;
+                                    seen.outcomes.lock().unwrap().push(answer);
+                                    seen.changed.notify_one();
+                                }
+                                Mode::EndWhileAsking => {
+                                    let asked = connection
+                                        .send_request(permission_request("s1"))
+                                        .block_task();
+                                    responder.respond(v1::PromptResponse::new(stop))?;
+                                    let answer = asked.await?.outcome;
+                                    seen.outcomes.lock().unwrap().push(answer);
+                                    seen.changed.notify_one();
+                                    return Ok(());
+                                }
                             }
                             responder.respond(v1::PromptResponse::new(stop))
                         })
@@ -1515,11 +1641,23 @@ mod tests {
                     agent_client_protocol::on_receive_request!(),
                 )
                 .on_receive_notification(
-                    async move |_: v1::CancelNotification, _cx| {
-                        for_cancel
-                            .0
-                            .cancels
+                    async move |_: v1::CancelNotification, cx| {
+                        let (seen, script) = for_cancel.clone();
+                        seen.cancels
                             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if script.ask_on_cancel {
+                            let connection = cx.clone();
+                            cx.spawn(async move {
+                                let answer = connection
+                                    .send_request(permission_request("s1"))
+                                    .block_task()
+                                    .await?
+                                    .outcome;
+                                seen.outcomes.lock().unwrap().push(answer);
+                                seen.changed.notify_one();
+                                Ok(())
+                            })?;
+                        }
                         Ok(())
                     },
                     agent_client_protocol::on_receive_notification!(),
@@ -2299,10 +2437,7 @@ mod tests {
         let Event::Error(text) = error else {
             unreachable!()
         };
-        assert!(
-            text.contains("The agent sent a message larger than 16 MiB"),
-            "{text}"
-        );
+        assert_eq!(text, "The agent sent a message larger than 16 MiB");
         h.until(|e| *e == Event::State(AgentState::Stopped)).await;
         assert!(h.seen.iter().any(|e| matches!(e, Event::Exited { .. })));
     }
@@ -2314,7 +2449,7 @@ mod tests {
         let Event::Error(text) = error else {
             unreachable!()
         };
-        assert_ne!(text, "");
+        assert_eq!(text, "The agent sent something that is not JSON");
         h.until(|e| *e == Event::State(AgentState::Stopped)).await;
     }
 
@@ -2387,5 +2522,84 @@ mod tests {
         });
         h.client.send(Command::Stop);
         h.until(|e| *e == Event::State(AgentState::Stopped)).await;
+    }
+
+    #[tokio::test]
+    async fn ids_that_are_too_long_are_dropped() {
+        let long = "m".repeat(2000);
+        let updates = vec![
+            v1::SessionUpdate::AgentMessageChunk(
+                v1::ContentChunk::new("lost".into()).message_id(v1::MessageId::new(long.clone())),
+            ),
+            v1::SessionUpdate::ToolCall(v1::ToolCall::new(long.clone(), "lost")),
+            chunk("kept"),
+        ];
+        let (mut h, _) = ready(Script::new(Mode::Updates(updates))).await;
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        assert_eq!(text_of(&h.seen), "kept");
+        assert!(!h.seen.iter().any(|e| matches!(e, Event::ToolCall(_))));
+    }
+
+    #[tokio::test]
+    async fn too_many_open_questions_are_cancelled_at_once() {
+        let (mut h, seen) = ready(Script::new(Mode::Many(20))).await;
+        h.client.send(prompt("hi"));
+        // the four over the limit are answered without the user
+        let early = seen.outcomes_reach(4).await;
+        assert!(
+            early
+                .iter()
+                .all(|o| matches!(o, v1::RequestPermissionOutcome::Cancelled))
+        );
+        h.client.send(Command::Cancel);
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        let asked = h
+            .seen
+            .iter()
+            .filter(|e| matches!(e, Event::Question(_)))
+            .count();
+        assert_eq!(asked, 16);
+        assert_eq!(seen.outcomes_reach(20).await.len(), 20);
+    }
+
+    #[tokio::test]
+    async fn a_question_for_another_conversation_is_cancelled() {
+        let (mut h, seen) = ready(Script::new(Mode::OtherSession)).await;
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        assert!(matches!(
+            seen.outcome().await,
+            v1::RequestPermissionOutcome::Cancelled
+        ));
+        assert_eq!(text_of(&h.seen), "");
+        assert!(!h.seen.iter().any(|e| matches!(e, Event::Question(_))));
+    }
+
+    #[tokio::test]
+    async fn a_question_asked_after_a_cancel_is_cancelled() {
+        let mut script = Script::new(Mode::Hang);
+        script.ask_on_cancel = true;
+        let (mut h, seen) = ready(script).await;
+        h.client.send(prompt("hi"));
+        h.until(|e| *e == Event::State(AgentState::Working)).await;
+        h.client.send(Command::Cancel);
+        assert!(matches!(
+            seen.outcome().await,
+            v1::RequestPermissionOutcome::Cancelled
+        ));
+        assert!(!h.seen.iter().any(|e| matches!(e, Event::Question(_))));
+    }
+
+    #[tokio::test]
+    async fn a_question_is_cancelled_when_the_agent_ends_the_turn() {
+        let (mut h, seen) = ready(Script::new(Mode::EndWhileAsking)).await;
+        h.client.send(prompt("hi"));
+        question(&mut h).await;
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        assert!(matches!(
+            seen.outcome().await,
+            v1::RequestPermissionOutcome::Cancelled
+        ));
     }
 }
