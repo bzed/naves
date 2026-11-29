@@ -1258,12 +1258,12 @@ const MIN_IMPORT_MARGIN_MAP_M: f64 = 200.0;
 /// The OSM data a build of `project` reads, with the manifest of the copy it comes from.
 ///
 /// `None` when `[sources] osm` lists no extract. Otherwise the copy of `project_dir` ([`load_copy`]), which must
-/// cover the map's area (without margin).
+/// cover the area the readers look at: the map and [`READ_MARGIN_M`] around it.
 ///
 /// # Errors
 ///
-/// [`CopyError::Missing`] when extracts are listed but there is no copy, [`CopyError::NotCovering`] when the map's
-/// area is not inside the imported windows, and the errors of [`load_copy`].
+/// [`CopyError::Missing`] when extracts are listed but there is no copy, [`CopyError::NotCovering`] when the map and
+/// its read margin are not inside the imported windows, and the errors of [`load_copy`].
 pub fn project_copy(
     project_dir: &Path,
     project: &Project,
