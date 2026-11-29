@@ -427,9 +427,11 @@ fn generate_from_does_not_read_the_extract_again() {
     let (_dir, env, proj) = setup();
     let p = project(&proj, true);
     let source = read_source(&proj, &p).unwrap();
-    // the extract on disk loses its road; a build that read it again would find no features
+    // the project's copy loses its road (a refresh from an extract without it); a build that read it again would
+    // find no features
     let nodes = [(50, lat_of(500.0), lon_of(100.0))];
     std::fs::write(proj.join("osm/road.osm.pbf"), pbf(&nodes, &[])).unwrap();
+    naves_export::osm_import::import(&proj, &p, true).unwrap();
     let again = generate_from(
         &proj,
         &p,

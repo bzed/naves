@@ -20,6 +20,12 @@ fn without_copy(root: &Path) -> PathBuf {
     dir
 }
 
+/// Clicks the first widget labelled `label` through AccessKit, as a screen reader would: on the Project level the
+/// settings sit below the item list, out of the test window.
+fn press(h: &mut Harness<'_, NavesApp>, label: &str) {
+    h.get_all_by_label(label).next().unwrap().click_accesskit();
+}
+
 fn buttons(h: &Harness<'_, NavesApp>, label: &str) -> usize {
     h.query_all_by_label(label).count()
 }
@@ -30,10 +36,7 @@ fn the_settings_have_a_button_that_starts_an_import() {
     let dir = without_copy(root.path());
     let mut h = state_harness(app(root.path(), &dir));
     h.run_steps(4);
-    h.get_all_by_label("Import OSM data")
-        .next()
-        .unwrap()
-        .click();
+    press(&mut h, "Import OSM data");
     h.run_steps(2);
     step_until(&mut h, |h| {
         !h.state().osm_import_running() && h.state().osm.status.is_some()
@@ -75,10 +78,7 @@ fn a_missing_copy_leaves_the_map_and_offers_the_import() {
     );
     assert_eq!(buttons(&h, "Import OSM data"), 2);
     // importing from the banner makes the copy and takes the banner away; the elevation is not read again
-    h.get_all_by_label("Import OSM data")
-        .next()
-        .unwrap()
-        .click();
+    press(&mut h, "Import OSM data");
     step_until(&mut h, |h| h.state().osm.status.is_some());
     step_until(&mut h, |h| {
         ready(h).is_some_and(|d| d.copy_problem.is_none())
@@ -122,10 +122,7 @@ fn an_import_reports_its_progress_in_the_log() {
     let dir = without_copy(root.path());
     let mut h = state_harness(app(root.path(), &dir));
     h.run_steps(4);
-    h.get_all_by_label("Import OSM data")
-        .next()
-        .unwrap()
-        .click();
+    press(&mut h, "Import OSM data");
     step_until(&mut h, |h| h.state().osm.status.is_some());
     let log = log_text(h.state());
     assert!(log.contains("Reading the OSM extracts, pass 1:"), "{log}");
@@ -140,7 +137,7 @@ fn an_import_that_changes_nothing_does_not_reload_the_map() {
     step_until(&mut h, |h| ready(h).is_some());
     let before = ready(&h).unwrap();
     assert!(before.copy_problem.is_none());
-    h.get_by_label("Import OSM data").click();
+    press(&mut h, "Import OSM data");
     step_until(&mut h, |h| h.state().osm.status.is_some());
     h.run_steps(3);
     let (_, text) = h.state().osm.status.clone().unwrap();
@@ -167,17 +164,17 @@ fn a_refresh_asks_before_it_replaces_the_copy() {
     let dir = with_roads(root.path());
     let mut h = state_harness(app(root.path(), &dir));
     h.run_steps(4);
-    h.get_by_label("Refresh…").click();
+    press(&mut h, "Refresh…");
     h.run_steps(2);
     assert!(h.query_by_label_contains("replaces the copy").is_some());
     assert!(!h.state().osm_import_running());
-    h.get_by_label("Cancel").click();
+    press(&mut h, "Cancel");
     h.run_steps(2);
     assert!(h.query_by_label_contains("replaces the copy").is_none());
     assert!(h.state().osm.status.is_none());
-    h.get_by_label("Refresh…").click();
+    press(&mut h, "Refresh…");
     h.run_steps(2);
-    h.get_by_label("Refresh and replace the copy").click();
+    press(&mut h, "Refresh and replace the copy");
     h.run_steps(2);
     step_until(&mut h, |h| h.state().osm.status.is_some());
     let (failed, text) = h.state().osm.status.clone().unwrap();
@@ -194,10 +191,7 @@ fn a_failed_import_says_why_in_the_status_line() {
     std::fs::remove_file(dir.join("osm/roads.osm.pbf")).unwrap();
     let mut h = state_harness(app(root.path(), &dir));
     h.run_steps(4);
-    h.get_all_by_label("Import OSM data")
-        .next()
-        .unwrap()
-        .click();
+    press(&mut h, "Import OSM data");
     step_until(&mut h, |h| h.state().osm.status.is_some());
     let (failed, text) = h.state().osm.status.clone().unwrap();
     assert!(failed && text.contains("does not exist"), "{text}");
