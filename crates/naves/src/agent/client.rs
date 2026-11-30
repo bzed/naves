@@ -77,6 +77,8 @@ pub const NO_EDITOR_NOTE: &str =
 /// The note when editor access is on but the editor's connection did not start.
 pub const EDITOR_FAILED_NOTE: &str =
     "The agent cannot see the map: the editor's connection did not start. See Settings → Agent.";
+/// The note for a prompt that a cancel dropped while the session was still starting.
+const NOT_SENT_NOTE: &str = "Not sent: you stopped it before the agent was ready.";
 
 /// How an MCP client starts the bridge to this editor.
 #[derive(Clone, PartialEq, Eq)]
@@ -503,12 +505,22 @@ const MIN_SECRET: usize = 4;
 
 impl Redactor {
     fn new(secrets: &[String]) -> Self {
+        let mut forms: Vec<String> = Vec::new();
+        for secret in secrets.iter().filter(|secret| secret.len() >= MIN_SECRET) {
+            // an agent that prints the settings it was given logs them as JSON, which escapes the backslashes
+            // and the quotes of a Windows pipe name: that form must be hidden as well
+            if let Some(escaped) = json_escaped(secret)
+                && escaped.len() >= MIN_SECRET
+                && escaped != *secret
+            {
+                forms.push(escaped);
+            }
+            forms.push(secret.clone());
+        }
+        // the longer form first: replacing the plain one could otherwise cut an escaped one in two
+        forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
         Self {
-            secrets: secrets
-                .iter()
-                .filter(|s| s.len() >= MIN_SECRET)
-                .map(|s| s.as_bytes().to_vec())
-                .collect(),
+            secrets: forms.into_iter().map(String::into_bytes).collect(),
             held: Vec::new(),
         }
     }
@@ -555,6 +567,16 @@ impl Redactor {
         }
         text
     }
+}
+
+/// The form of `secret` that a JSON document shows: the same text, with the backslashes and quotes it may hold
+/// escaped. Removing the quotes of `serde_json::to_string` leaves just that.
+fn json_escaped(secret: &str) -> Option<String> {
+    let json = serde_json::to_string(secret).ok()?;
+    let body = json
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))?;
+    Some(body.to_owned())
 }
 
 /// Keeps the last [`STDERR_KEEP`] bytes.
@@ -697,6 +719,7 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
         cx.send_request(request).block_task(),
         INITIALIZE_DEADLINE,
         inbox,
+        emit,
     )
     .await
     {
@@ -942,6 +965,7 @@ async fn log_in(
             .block_task(),
         AUTH_DEADLINE,
         inbox,
+        emit,
     )
     .await
     {
@@ -989,6 +1013,7 @@ async fn open_session(
         cx.send_request(request).block_task(),
         SESSION_DEADLINE,
         inbox,
+        emit,
     )
     .await
     {
@@ -1045,6 +1070,20 @@ impl Inbox {
     fn defer(&mut self, command: Command) {
         self.queued.push_back(command);
     }
+
+    /// A cancel while the session is not open yet: the prompts that wait are never sent, and it says so for each
+    /// of them. The other commands keep their order.
+    fn drop_waiting_prompts(&mut self, emit: &Emitter) {
+        let mut kept = VecDeque::with_capacity(self.queued.len());
+        for command in self.queued.drain(..) {
+            if matches!(command, Command::Prompt { .. }) {
+                emit.emit(Event::Note(NOT_SENT_NOTE.to_owned()));
+            } else {
+                kept.push_back(command);
+            }
+        }
+        self.queued = kept;
+    }
 }
 
 /// How a wait for an answer ended.
@@ -1059,11 +1098,13 @@ enum Waited<T> {
 
 /// Awaits a request under a deadline while watching the commands, so that a Stop (or a dropped client) is
 /// honoured at once and not after the deadline. Every wait for the agent goes through here; other commands that
-/// arrive meanwhile are queued in the inbox and handled, in order, when the wait is over.
+/// arrive meanwhile are queued in the inbox and handled, in order, when the wait is over. A `Cancel` while the
+/// session is still starting can choose not to send what waits: the prompts that were queued so far are dropped.
 async fn wait_for<T>(
     request: impl Future<Output = Result<T, agent_client_protocol::Error>>,
     deadline: Duration,
     inbox: &mut Inbox,
+    emit: &Emitter,
 ) -> Waited<T> {
     let mut request = std::pin::pin!(tokio::time::timeout(deadline, request));
     loop {
@@ -1074,6 +1115,8 @@ async fn wait_for<T>(
             },
             command = inbox.incoming() => match command {
                 None | Some(Command::Stop) => return Waited::Stop,
+                // the session is not open yet: a prompt that was asked for is never sent
+                Some(Command::Cancel) => inbox.drop_waiting_prompts(emit),
                 // kept in order; the main loop handles it once the wait is over
                 Some(other) => inbox.defer(other),
             },
@@ -1498,8 +1541,12 @@ fn content_views(content: &[v1::ToolCallContent]) -> Vec<ToolContentView> {
             },
             v1::ToolCallContent::Diff(diff) => {
                 let path = short(&diff.path.display().to_string());
+                // the budget is shared with the text of the message; what it runs out on here is what this
+                // change lost
+                let before = text.cut;
                 let old = diff.old_text.as_deref().map(|old| text.take(old));
                 let new = text.take(&diff.new_text);
+                let cut = text.cut && !before;
                 match (old, new) {
                     (Some(None), _) | (_, None) => views.push(ToolContentView::Text(format!(
                         "The change to {path} is too large and was left out."
@@ -1508,6 +1555,7 @@ fn content_views(content: &[v1::ToolCallContent]) -> Vec<ToolContentView> {
                         path,
                         old: old.flatten(),
                         new,
+                        cut,
                     }),
                 }
             }
@@ -2460,6 +2508,28 @@ mod tests {
     }
 
     #[test]
+    fn a_json_escaped_secret_is_hidden() {
+        // the Windows pipe name of the editor's endpoint, as an agent's JSON log prints it
+        let secret = r"\\.\pipe\naves-0123abcd".to_owned();
+        let json = serde_json::to_string(&secret).unwrap();
+        let escaped = json
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .expect("a JSON string is quoted");
+        assert_ne!(escaped, secret, "the escaping changes the secret");
+        let mut redactor = Redactor::new(&[secret]);
+        let mut out = Vec::new();
+        // split inside the escaped pipe name: its start waits for the rest
+        let (head, tail) = escaped.split_at(escaped.len() - 8);
+        out.extend(redactor.feed(format!("{{\"endpoint\":\"{head}").as_bytes()));
+        out.extend(redactor.feed(format!("{tail}\"}}").as_bytes()));
+        out.extend(redactor.finish());
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("naves-0123abcd"), "{text}");
+        assert_eq!(text, format!("{{\"endpoint\":\"{REDACTED}\"}}"));
+    }
+
+    #[test]
     fn only_the_endpoint_after_attach_is_a_secret() {
         let mut entry = mcp();
         entry.args = vec!["mcp".into(), "--attach".into(), "/run/x.sock".into()];
@@ -2728,7 +2798,8 @@ mod tests {
                     ToolContentView::Diff {
                         path: "/work/a.txt".into(),
                         old: Some("old text".into()),
-                        new: "new text".into()
+                        new: "new text".into(),
+                        cut: false,
                     },
                     ToolContentView::Text("done".into()),
                     ToolContentView::Image {
@@ -2748,6 +2819,42 @@ mod tests {
                 status: "in_progress".into()
             },
         ])));
+    }
+
+    #[tokio::test]
+    async fn a_cut_diff_says_so() {
+        let updates = vec![
+            v1::SessionUpdate::ToolCall(v1::ToolCall::new("t1", "Write").content(vec![
+                v1::ToolCallContent::Diff(v1::Diff::new("/work/big.txt", "n".repeat(2 * MAX_TEXT))),
+            ])),
+            v1::SessionUpdate::ToolCall(v1::ToolCall::new("t2", "Write").content(vec![
+                v1::ToolCallContent::Diff(
+                    v1::Diff::new("/work/small.txt", "new text").old_text("old text"),
+                ),
+            ])),
+        ];
+        let (mut h, _) = ready(Script::new(Mode::Updates(updates))).await;
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        let calls: Vec<&ToolCallView> = h
+            .seen
+            .iter()
+            .filter_map(|e| match e {
+                Event::ToolCall(call) => Some(call),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 2);
+        let [ToolContentView::Diff { new, cut, .. }] = calls[0].content.as_slice() else {
+            panic!("not one change: {:?}", calls[0].content);
+        };
+        assert!(new.ends_with(CUT), "the text is cut short");
+        assert!(*cut, "the cut of the change is marked");
+        let [ToolContentView::Diff { new, cut, .. }] = calls[1].content.as_slice() else {
+            panic!("not one change: {:?}", calls[1].content);
+        };
+        assert_eq!(new, "new text");
+        assert!(!*cut, "a change that fits is not marked");
     }
 
     #[tokio::test]
@@ -3164,23 +3271,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cancel_sent_while_the_agent_starts_cancels_the_prompt_before_it() {
+    async fn a_cancel_while_starting_drops_the_queued_prompts() {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        let mut script = Script::new(Mode::Hang);
+        let mut script = Script::new(Mode::Quiet);
         script.gate = Some(Arc::clone(&gate));
-        let (h, seen) = in_process_with(script, None);
-        // both wait in the inbox while `session/new` is not answered
-        h.client.send(prompt("hi"));
+        let (mut h, seen) = in_process_with(script, Some(mcp()));
+        // all of them wait in the inbox while `session/new` is not answered
+        h.client.send(prompt("a"));
         h.client.send(Command::Cancel);
+        h.client.send(prompt("b"));
+        h.client.send(prompt("c"));
+        // the cancel reached the session while it was starting: the note says what it dropped
+        h.until(|e| matches!(e, Event::Note(_))).await;
         gate.add_permits(1);
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while seen.cancels.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "the agent was never told to cancel"
-            );
-            tokio::task::yield_now().await;
-        }
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        // the prompt before the cancel never went out; those after it keep their order
+        let sent: Vec<String> = seen
+            .prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|request| match request.prompt.last() {
+                Some(v1::ContentBlock::Text(text)) => Some(text.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, ["b", "c"]);
+        let notes: Vec<&str> = h
+            .seen
+            .iter()
+            .filter_map(|event| match event {
+                Event::Note(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notes,
+            ["Not sent: you stopped it before the agent was ready."]
+        );
+        // the turn of the dropped prompt is over without the agent having heard of it
+        assert_eq!(seen.cancels.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

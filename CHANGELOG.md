@@ -23,7 +23,10 @@ All notable changes to this project are documented here. The format follows
 - The agent's standard error is kept and logged without the editor's token and endpoint.
 - An agent that floods the editor with output is held back, and the chat keeps at most 64 MiB of text.
 - When the editor's connection did not start, the chat says so instead of saying that the setting is off.
-- A cancel that was sent while the agent was still starting now cancels the first prompt.
+- A cancel that arrives while the agent is still starting sends nothing: the prompts that wait are dropped, and the
+  chat says so for each of them.
+- The agent's standard error also hides the editor's token and endpoint when an agent prints them JSON-escaped, as
+  its JSON log does with a Windows pipe name.
 - Copy connection writes `naves` as the command when your `PATH` finds this program, like the Add buttons.
 
 ### Added

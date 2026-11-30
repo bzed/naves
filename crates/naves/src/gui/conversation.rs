@@ -253,7 +253,7 @@ fn size_tool(call: &ToolCallView) -> usize {
             .map(|part| match part {
                 ToolContentView::Text(text) => text.len(),
                 ToolContentView::Image { mime, bytes } => mime.len() + bytes.len(),
-                ToolContentView::Diff { path, old, new } => {
+                ToolContentView::Diff { path, old, new, .. } => {
                     path.len() + old.as_ref().map_or(0, String::len) + new.len()
                 }
             })

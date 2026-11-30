@@ -75,6 +75,8 @@ pub(crate) enum ToolContentView {
         path: String,
         old: Option<String>,
         new: String,
+        /// Whether the 1 MiB cap of the message cut what is shown.
+        cut: bool,
     },
 }
 
@@ -176,7 +178,7 @@ impl Event {
                         .map(|part| match part {
                             ToolContentView::Text(text) => text.len(),
                             ToolContentView::Image { mime, bytes } => mime.len() + bytes.len(),
-                            ToolContentView::Diff { path, old, new } => {
+                            ToolContentView::Diff { path, old, new, .. } => {
                                 path.len() + old.as_ref().map_or(0, String::len) + new.len()
                             }
                         })
