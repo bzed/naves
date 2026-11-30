@@ -20,6 +20,8 @@ pub enum LineStyle {
     Drawing,
     /// The path a brush stroke has swept so far.
     Swept,
+    /// The place a row of the chat points at: a closed outline in the accent, dashed.
+    Highlight,
 }
 
 /// How an outline is dashed. A cue that does not depend on colour.

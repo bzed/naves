@@ -1649,3 +1649,123 @@ fn the_source_is_shared_and_an_edit_leaves_a_handed_out_copy_alone() {
     assert_eq!(session.source.edits.ways.len(), 1);
     assert!(!std::sync::Arc::ptr_eq(&before, &session.source));
 }
+
+#[test]
+fn changed_bounds_cover_moved_added_and_deleted_ways() {
+    use crate::gui::edit::changed_bounds;
+    use crate::gui::edit::fixture::session as fixture_session;
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    // the first way is left alone: it would widen every box below if unchanged ways counted
+    let mut s = fixture_session(&[
+        (1, &[(100.0, 100.0), (150.0, 100.0)]),
+        (2, &[(500.0, 500.0), (600.0, 500.0)]),
+        (3, &[(300.0, 300.0), (350.0, 300.0)]),
+    ]);
+    let before = s.projected().to_vec();
+    assert_eq!(
+        changed_bounds(&before, s.projected()),
+        None,
+        "nothing changed: nothing to frame"
+    );
+
+    // a moved node: the box covers where the node was and where it is
+    let osm_at = s.source.extract.ways[1].points[1];
+    let (lat, lon) = s.source.frame.to_geo(600.0, 560.0).unwrap();
+    s.apply_ways(dir, |edits, _| {
+        edits.move_node(ElementId::Osm(201), lat, lon, Some(osm_at), By::User)
+    })
+    .unwrap();
+    let moved = changed_bounds(&before, s.projected()).expect("the moved way is framed");
+    assert_close(moved.x0, 500.0);
+    assert_close(moved.y0, 500.0);
+    assert_close(moved.x1, 600.0);
+    assert_close(moved.y1, 560.0);
+    // unchanged ways are not in it: way 1 is at 100 to 150, way 3 at 300 to 350
+    assert!(moved.x0 > 200.0, "{moved:?} holds no unchanged way");
+
+    // a deleted way: its place as it was
+    let before = s.projected().to_vec();
+    let way = s.original(3).unwrap().clone();
+    s.apply_ways(dir, |edits, _| edits.delete_way(&way, By::User))
+        .unwrap();
+    let deleted = changed_bounds(&before, s.projected()).expect("the deleted way is framed");
+    assert_close(deleted.x0, 300.0);
+    assert_close(deleted.y0, 300.0);
+    assert_close(deleted.x1, 350.0);
+    assert_close(deleted.y1, 300.0);
+
+    // an added way: its own place
+    let before = s.projected().to_vec();
+    s.apply_ways(dir, |edits, source| {
+        let tags = [("highway".to_string(), "track".to_string())].into();
+        let mut nodes = Vec::new();
+        for (x, y) in [(800.0, 800.0), (850.0, 800.0)] {
+            let (lat, lon) = source.frame.to_geo(x, y).unwrap();
+            nodes.push(edits.new_node(lat, lon, By::User)?);
+        }
+        edits.add_way(tags, nodes, By::User).map(|_| ())
+    })
+    .unwrap();
+    let added = changed_bounds(&before, s.projected()).expect("the added way is framed");
+    assert_close(added.x0, 800.0);
+    assert_close(added.y0, 800.0);
+    assert_close(added.x1, 850.0);
+    assert_close(added.y1, 800.0);
+}
+
+/// The box of a place that went through the projection: within a millimetre.
+fn assert_close(got: f64, want: f64) {
+    assert!((got - want).abs() < 1e-3, "{got} is not {want}");
+}
+
+#[test]
+fn step_ids_count_up_and_survive_redo() {
+    use crate::gui::edit::StepId;
+    use crate::gui::edit::fixture::session as fixture_session;
+
+    /// Deletes the way `raw` as the user: one step. Answers the id the step got.
+    fn delete_and_step(session: &mut EditSession, dir: &Path, raw: i64) -> StepId {
+        let way = session.original(raw).unwrap().clone();
+        session
+            .apply_ways(dir, |edits, _| edits.delete_way(&way, By::User))
+            .unwrap();
+        session.last_step().expect("an edit is a step")
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let mut s = fixture_session(&[
+        (1, &[(100.0, 100.0), (150.0, 100.0)]),
+        (2, &[(500.0, 500.0), (600.0, 500.0)]),
+        (3, &[(300.0, 300.0), (350.0, 300.0)]),
+    ]);
+    assert_eq!(s.last_step(), None, "nothing to undo yet");
+
+    let first = delete_and_step(&mut s, dir, 1);
+    let second = delete_and_step(&mut s, dir, 2);
+    assert!(second > first, "ids count up: {second:?} after {first:?}");
+
+    // an undo takes the step off the stack; a redo puts it back with the id it had
+    assert_eq!(s.undo(dir), Ok(true));
+    assert_eq!(s.last_step(), Some(first));
+    assert_eq!(s.redo(dir), Ok(true));
+    assert_eq!(s.last_step(), Some(second), "a redo keeps the step's id");
+
+    // an edit after an undo is a new step, never an id that was handed out
+    assert_eq!(s.undo(dir), Ok(true));
+    assert_eq!(s.last_step(), Some(first));
+    let third = delete_and_step(&mut s, dir, 3);
+    assert!(third > second, "a new step after an undo: {third:?}");
+    assert_ne!(third, second);
+
+    // taking in what an agent left counts as a step too
+    let taken = s.source.edits.clone();
+    s.adopt(dir, Some(&taken), None);
+    let fourth = s.last_step().expect("adopting is a step");
+    assert!(
+        fourth > third,
+        "the adopted edits are a new step: {fourth:?}"
+    );
+}

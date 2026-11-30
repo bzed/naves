@@ -17,6 +17,8 @@ use std::collections::VecDeque;
 use crate::agent::events::{
     AgentState, AuthMethodView, Event, PlanStep, QuestionView, ToolCallView, ToolContentView,
 };
+use crate::gui::edit::StepId;
+use crate::mcp::editor::ViewRect;
 
 /// How many entries are kept; the oldest are dropped.
 pub(crate) const MAX_ENTRIES: usize = 4_000;
@@ -26,7 +28,7 @@ pub(crate) const MAX_ENTRIES: usize = 4_000;
 pub(crate) const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// One line of the conversation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Entry {
     /// What the user wrote, with the context block that went with it.
     User { text: String, context: String },
@@ -40,6 +42,16 @@ pub(crate) enum Entry {
     Plan(Vec<PlanStep>),
     /// A question of the agent and, once there is one, what was answered.
     Question(QuestionView, Option<String>),
+    /// A change an agent made to the map, as the editor applied it: what changed, the undo step that has it and,
+    /// when the change left a place on the map, where it is.
+    MapEdit {
+        /// What changed, in the words of the tool ("Changed way 8421").
+        label: String,
+        /// The step of the undo stack that has the change; its row undoes it while it is the newest.
+        step: StepId,
+        /// Where the change is, in map metres.
+        at: Option<ViewRect>,
+    },
     /// A line from Náves itself.
     Note(String),
     /// The editor's connection went while the agent ran: the agent cannot see the map any more, and only a new
@@ -247,6 +259,7 @@ fn size(entry: &Entry) -> usize {
     BASE + match entry {
         Entry::User { text, context } => text.len() + context.len(),
         Entry::Agent { text, .. } | Entry::Thought { text, .. } | Entry::Note(text) => text.len(),
+        Entry::MapEdit { label, .. } => label.len(),
         Entry::Tool(call) => size_tool(call),
         Entry::Lost => 0,
         Entry::Plan(steps) => size_plan(steps),

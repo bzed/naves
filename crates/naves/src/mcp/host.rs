@@ -155,17 +155,21 @@ impl Host {
     /// saves them and returns what `op` returned with the source layer that has them applied. Nothing is
     /// written when `op` or the saving fails. Calls are made one at a time, so none is lost to another.
     ///
+    /// `label` says what the edit changed, in the words of the tool ("Changed way 8421"); the editor's chat
+    /// shows it as a row of its own. The standalone host has no chat and ignores it.
+    ///
     /// # Errors
     ///
     /// The source cannot be read, `op` refuses the edit (the message starts with "The edit cannot be made: ")
     /// or the edits cannot be saved.
     pub async fn edit_ways<T: Send + 'static>(
         &self,
+        label: String,
         op: impl FnOnce(&mut WayEdits, &Source) -> Result<T, EditsError> + Send + 'static,
     ) -> Result<(T, Arc<Source>), String> {
         match self {
             Self::Standalone(host) => host.edit_ways(op).await,
-            Self::Editor(host) => host.edit_ways(op).await,
+            Self::Editor(host) => host.edit_ways(label, op).await,
         }
     }
 

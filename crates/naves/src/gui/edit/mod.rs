@@ -16,6 +16,7 @@ pub mod shapes;
 pub mod stage;
 pub mod tools;
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -25,6 +26,7 @@ use naves_core::osm::OsmWay;
 use naves_export::generate::Source;
 
 use crate::gui::viewport::WorldPoint;
+use crate::mcp::editor::ViewRect;
 
 /// What the editor holds.
 #[derive(Debug, Default)]
@@ -81,6 +83,11 @@ pub struct ProjectedWay {
     pub origin: Origin,
 }
 
+/// The number of one undo step: handed out per session, never given twice, so that a row of the chat can name
+/// the step it made and undo it while it is still the newest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StepId(u64);
+
 /// Both edit files as one state: what one gesture changes, and one step of the undo stack.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
@@ -121,13 +128,85 @@ fn file_fingerprint(dir: &Path, name: &str) -> Option<String> {
     }
 }
 
+/// One node of a projected way: its raw id and where it is in map metres.
+type ProjectedPoint = (i64, WorldPoint);
+
+/// The box, in map metres, around every way whose line the two snapshots of the road ways differ in: the ways
+/// that were moved, added or deleted. `None` when the two hold the same ways and no place is left to frame.
+///
+/// Both are in id order, as [`EditSession::projected`] gives them, and each is walked once: a map with many ways
+/// costs no more than the ways there are.
+#[must_use]
+pub fn changed_bounds(before: &[ProjectedWay], after: &[ProjectedWay]) -> Option<ViewRect> {
+    let mut bounds: Option<(f64, f64, f64, f64)> = None;
+    let (mut i, mut j) = (0, 0);
+    loop {
+        let (was, is): (&[ProjectedPoint], &[ProjectedPoint]) = match (before.get(i), after.get(j))
+        {
+            (Some(was), Some(is)) => match was.id.cmp(&is.id) {
+                Ordering::Less => {
+                    i += 1;
+                    (was.points.as_slice(), &[])
+                }
+                Ordering::Greater => {
+                    j += 1;
+                    (&[], is.points.as_slice())
+                }
+                Ordering::Equal => {
+                    i += 1;
+                    j += 1;
+                    (was.points.as_slice(), is.points.as_slice())
+                }
+            },
+            (Some(was), None) => {
+                i += 1;
+                (was.points.as_slice(), &[])
+            }
+            (None, Some(is)) => {
+                j += 1;
+                (&[], is.points.as_slice())
+            }
+            (None, None) => break,
+        };
+        if same_line(was, is) {
+            continue;
+        }
+        for &(_, point) in was.iter().chain(is.iter()) {
+            bounds = Some(match bounds {
+                None => (point.x, point.y, point.x, point.y),
+                Some((x0, y0, x1, y1)) => (
+                    x0.min(point.x),
+                    y0.min(point.y),
+                    x1.max(point.x),
+                    y1.max(point.y),
+                ),
+            });
+        }
+    }
+    bounds.map(|(x0, y0, x1, y1)| ViewRect { x0, y0, x1, y1 })
+}
+
+/// Whether two lines have the same nodes at the same places (compared without the float `==`).
+fn same_line(a: &[ProjectedPoint], b: &[ProjectedPoint]) -> bool {
+    let same_point =
+        |p: &WorldPoint, q: &WorldPoint| p.x.total_cmp(&q.x).is_eq() && p.y.total_cmp(&q.y).is_eq();
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(&(node, p), &(other, q))| node == other && same_point(&p, &q))
+}
+
 /// The source layer with its edits, and the steps to undo and redo.
 #[derive(Debug)]
 pub struct EditSession {
     /// The extract, the edits and the ways with the edits applied.
     pub source: Arc<Source>,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    /// The steps that can be taken back, with the ids they were given.
+    undo: Vec<(StepId, Snapshot)>,
+    /// The steps that can be done again, with the ids they had.
+    redo: Vec<(StepId, Snapshot)>,
+    /// The id of the next step; it only counts up.
+    next_step: u64,
     /// Edits were made since the roads were built.
     pub dirty: bool,
     /// The edit files as last read or written; `None` until [`EditSession::watch`] ran.
@@ -157,6 +236,7 @@ impl EditSession {
             source: Arc::new(source),
             undo: Vec::new(),
             redo: Vec::new(),
+            next_step: 0,
             dirty: false,
             seen: None,
             outside_change: false,
@@ -228,6 +308,19 @@ impl EditSession {
         !self.undo.is_empty()
     }
 
+    /// The id of the step on top of the undo stack: the one Ctrl+Z takes back.
+    #[must_use]
+    pub fn last_step(&self) -> Option<StepId> {
+        self.undo.last().map(|(step, _)| *step)
+    }
+
+    /// The id of the next step; it only counts up, so an id that was handed out is never given again.
+    fn new_step(&mut self) -> StepId {
+        let step = StepId(self.next_step);
+        self.next_step = self.next_step.saturating_add(1);
+        step
+    }
+
     /// Whether there is a step to redo.
     #[must_use]
     pub fn can_redo(&self) -> bool {
@@ -278,7 +371,8 @@ impl EditSession {
             op(&mut next, &self.source).map_err(|e| format!("The edit cannot be made: {e}"))?;
         next.ways.prune_nodes(); // once per gesture: its steps may list a node only in a later step
         let before = self.store(dir, next)?;
-        push_capped(&mut self.undo, before);
+        let step = self.new_step();
+        push_capped(&mut self.undo, (step, before));
         self.redo.clear();
         Ok(value)
     }
@@ -301,7 +395,8 @@ impl EditSession {
             ways: std::mem::replace(&mut source.edits, next.ways),
             terrain: std::mem::replace(&mut source.terrain, next.terrain),
         };
-        push_capped(&mut self.undo, before);
+        let step = self.new_step();
+        push_capped(&mut self.undo, (step, before));
         self.redo.clear();
         if let Some(seen) = &mut self.seen {
             if ways.is_some() {
@@ -398,13 +493,13 @@ impl EditSession {
     ///
     /// "Could not save the edit: ..." when a file cannot be written; nothing changes then.
     pub fn undo(&mut self, dir: &Path) -> Result<bool, String> {
-        let Some(last) = self.undo.last() else {
+        let Some((step, last)) = self.undo.last().map(|(step, last)| (*step, last)) else {
             return Ok(false);
         };
         let previous = self.keeping_ids(last);
         let current = self.store(dir, previous)?;
         self.undo.pop();
-        self.redo.push(current);
+        self.redo.push((step, current));
         Ok(true)
     }
 
@@ -414,13 +509,13 @@ impl EditSession {
     ///
     /// "Could not save the edit: ..." when a file cannot be written; nothing changes then.
     pub fn redo(&mut self, dir: &Path) -> Result<bool, String> {
-        let Some(last) = self.redo.last() else {
+        let Some((step, last)) = self.redo.last().map(|(step, last)| (*step, last)) else {
             return Ok(false);
         };
         let next = self.keeping_ids(last);
         let current = self.store(dir, next)?;
         self.redo.pop();
-        push_capped(&mut self.undo, current);
+        push_capped(&mut self.undo, (step, current));
         Ok(true)
     }
 
@@ -506,8 +601,8 @@ fn restore_text(dir: &Path, name: &str, text: Option<Vec<u8>>) -> std::io::Resul
     }
 }
 
-fn push_capped(stack: &mut Vec<Snapshot>, edits: Snapshot) {
-    stack.push(edits);
+fn push_capped(stack: &mut Vec<(StepId, Snapshot)>, step: (StepId, Snapshot)) {
+    stack.push(step);
     if stack.len() > EditSession::UNDO_DEPTH {
         stack.remove(0);
     }

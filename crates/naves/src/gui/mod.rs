@@ -159,6 +159,9 @@ pub struct NavesApp {
     agents_stopping: Vec<crate::agent::client::Stopping>,
     /// The conversation with the agent.
     chat: conversation::Conversation,
+    /// Where the row of the chat under the pointer (or with the keyboard) points: outlined on the map, on every
+    /// level. The view sets it every frame.
+    chat_highlight: Option<crate::mcp::editor::ViewRect>,
     /// The project files as the editor last looked at them, to see what the agent changed.
     files_seen: Option<agent_chat::Files>,
     /// What is wrong with the files the agent left.
@@ -316,6 +319,7 @@ impl NavesApp {
             agent_client: None,
             agents_stopping: Vec::new(),
             chat: conversation::Conversation::default(),
+            chat_highlight: None,
             files_seen: None,
             agent_problems: agent_chat::AgentProblems::default(),
             agent_ctx: None,
@@ -1733,13 +1737,32 @@ impl NavesApp {
         tool.map_or(def.status, |t| t.status)
     }
 
-    /// The shapes of the editing overlay: on the Roads level, once the session is there.
+    /// The shapes of the editing overlay: on the Roads level, once the session is there, and the place a row of
+    /// the chat points at, on every level.
     fn overlay_shapes(&self) -> Vec<edit::overlay::OverlayShape> {
         let mut shapes = self.session_shapes();
         shapes.extend(self.shape_outlines());
         shapes.extend(self.brush_drag_shapes());
         shapes.extend(self.brush_ring());
+        shapes.extend(self.chat_highlight_shape());
         shapes
+    }
+
+    /// The closed outline of the place the chat points at, as an overlay line.
+    fn chat_highlight_shape(&self) -> Option<edit::overlay::OverlayShape> {
+        let at = self.chat_highlight?;
+        let corner = |x: f64, y: f64| viewport::WorldPoint { x, y };
+        let points = vec![
+            corner(at.x0, at.y0),
+            corner(at.x1, at.y0),
+            corner(at.x1, at.y1),
+            corner(at.x0, at.y1),
+            corner(at.x0, at.y0),
+        ];
+        Some(edit::overlay::OverlayShape::Line {
+            points,
+            style: edit::overlay::LineStyle::Highlight,
+        })
     }
 
     /// The shapes of the road session and of the shape or line being drawn.

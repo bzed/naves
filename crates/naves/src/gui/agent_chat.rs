@@ -272,6 +272,42 @@ impl NavesApp {
         }
     }
 
+    /// Frames the place of a map edit row on the map: the map keeps the shape of its view, and the place gets ten
+    /// per cent of its own width around it, or 50 m across when it is smaller than that.
+    pub(super) fn agent_go_to(&mut self, at: crate::mcp::editor::ViewRect) {
+        if !matches!(self.heightmap, super::worker::HeightmapState::Ready(_)) {
+            return; // there is no map to go to yet
+        }
+        let (cx, cy) = (f64::midpoint(at.x0, at.x1), f64::midpoint(at.y0, at.y1));
+        let half = |a: f64, b: f64| ((b - a).abs() / 2.0 * 1.2).max(25.0);
+        let (hx, hy) = (half(at.x0, at.x1), half(at.y0, at.y1));
+        if [cx, cy, hx, hy].into_iter().any(|v| !v.is_finite()) {
+            return;
+        }
+        let target = crate::mcp::editor::ViewTarget::Rect {
+            x0: cx - hx,
+            y0: cy - hy,
+            x1: cx + hx,
+            y1: cy + hy,
+        };
+        // a place the edit tools refuse is not on the map, and nothing moves then
+        self.view_go(target).ok();
+    }
+
+    /// Takes back the edit of this undo step, as Ctrl+Z does, when it is still the newest one: a row of an older
+    /// edit must never undo what the user did after it. Answers whether it was taken back.
+    pub(super) fn agent_undo(&mut self, step: edit::StepId) -> bool {
+        let Some(session) = self.edit.session() else {
+            return false;
+        };
+        if session.last_step() != Some(step) {
+            return false;
+        }
+        self.undo();
+        // it went through the undo the keys use; it is taken back unless that left the same step on top
+        self.edit.session().and_then(edit::EditSession::last_step) != Some(step)
+    }
+
     /// Cancels the running turn.
     pub(super) fn agent_cancel(&self) {
         if let Some(client) = &self.agent_client {
