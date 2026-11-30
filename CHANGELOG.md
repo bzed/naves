@@ -28,6 +28,8 @@ All notable changes to this project are documented here. The format follows
 - The agent's standard error also hides the editor's token and endpoint when an agent prints them JSON-escaped, as
   its JSON log does with a Windows pipe name.
 - Copy connection writes `naves` as the command when your `PATH` finds this program, like the Add buttons.
+- After a turn the editor reads `edits/terrain.toml` again as well, and two edit files that an agent changed in one
+  turn are one undo step; switching agent access while an agent runs says in the chat that it lost the editor.
 
 ### Added
 

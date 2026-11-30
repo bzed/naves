@@ -101,6 +101,16 @@ struct Seen {
 const WAYS_FILE: &str = "ways.toml";
 const TERRAIN_FILE: &str = "terrain.toml";
 
+/// The edit files the session wrote since the last question, so that a row about a damaged file that an agent left
+/// goes away with the write that makes it good again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Written {
+    /// `edits/ways.toml` was written.
+    pub ways: bool,
+    /// `edits/terrain.toml` was written.
+    pub terrain: bool,
+}
+
 /// The fingerprint of the text of `edits/{name}` below `dir`; `None` when there is no such file. A file that
 /// cannot be read has a fingerprint that no text has.
 fn file_fingerprint(dir: &Path, name: &str) -> Option<String> {
@@ -124,6 +134,8 @@ pub struct EditSession {
     seen: Option<Seen>,
     /// An edit was refused because a file was changed outside Náves: the session has to be read again.
     outside_change: bool,
+    /// The files written since [`EditSession::take_written`] last ran.
+    written: Written,
     /// The road ways in map metres, rebuilt only when the edits change.
     projected: Vec<ProjectedWay>,
     /// The raw ids of the OpenStreetMap ways that have an edit.
@@ -148,6 +160,7 @@ impl EditSession {
             dirty: false,
             seen: None,
             outside_change: false,
+            written: Written::default(),
             projected: Vec::new(),
             edited: BTreeSet::new(),
             moved: BTreeSet::new(),
@@ -234,6 +247,11 @@ impl EditSession {
         std::mem::take(&mut self.outside_change)
     }
 
+    /// Which edit files were written since this last ran; the answer is reset.
+    pub fn take_written(&mut self) -> Written {
+        std::mem::take(&mut self.written)
+    }
+
     /// The edits as they are now.
     fn snapshot(&self) -> Snapshot {
         Snapshot {
@@ -265,23 +283,33 @@ impl EditSession {
         Ok(value)
     }
 
-    /// Takes `edits` (what the agent left in `edits/ways.toml` of `dir`) as the session's ways: one undo step, the
-    /// terrain as it is. The file is not written; it is what it should be already, and it counts as seen, so that
-    /// the next edit is not refused as a change made outside Náves.
-    pub fn adopt(&mut self, dir: &Path, edits: &WayEdits) {
-        let next = self.keeping_ids(&Snapshot {
-            ways: edits.clone(),
-            terrain: self.source.terrain.clone(),
-        });
+    /// Takes `ways` (what the agent left in `edits/ways.toml` of `dir`) and `terrain` (what it left in
+    /// `edits/terrain.toml`) as the session's edits: one undo step, with every set that is `Some` and the rest as it
+    /// is. The files are not written; they are what they should be already, and they count as seen, so that the next
+    /// edit is not refused as a change made outside Náves.
+    pub fn adopt(&mut self, dir: &Path, ways: Option<&WayEdits>, terrain: Option<&TerrainEdits>) {
+        let mut next = self.snapshot();
+        if let Some(ways) = ways {
+            next.ways.clone_from(ways);
+        }
+        if let Some(terrain) = terrain {
+            next.terrain.clone_from(terrain);
+        }
+        let next = self.keeping_ids(&next);
         let source = Arc::make_mut(&mut self.source);
         let before = Snapshot {
             ways: std::mem::replace(&mut source.edits, next.ways),
-            terrain: source.terrain.clone(),
+            terrain: std::mem::replace(&mut source.terrain, next.terrain),
         };
         push_capped(&mut self.undo, before);
         self.redo.clear();
         if let Some(seen) = &mut self.seen {
-            seen.ways = file_fingerprint(dir, WAYS_FILE);
+            if ways.is_some() {
+                seen.ways = file_fingerprint(dir, WAYS_FILE);
+            }
+            if terrain.is_some() {
+                seen.terrain = file_fingerprint(dir, TERRAIN_FILE);
+            }
         }
         self.changed();
     }
@@ -319,6 +347,10 @@ impl EditSession {
             return Err(error);
         }
         // what was just written is what the session has seen
+        self.written = Written {
+            ways: ways_changed,
+            terrain: terrain_changed,
+        };
         if let Some(seen) = &mut self.seen {
             if ways_changed {
                 seen.ways = file_fingerprint(dir, WAYS_FILE);

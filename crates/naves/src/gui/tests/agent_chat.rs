@@ -433,6 +433,129 @@ fn an_edit_file_changed_by_the_agent_is_one_undo_step() {
     assert_eq!(WayEdits::load(&c.dir).unwrap().ways.len(), 0);
 }
 
+/// Writes one brush stroke to `edits/terrain.toml`, as an agent with file tools would.
+fn write_a_stroke(dir: &Path) {
+    use naves_core::edits::{BrushTool, NewStroke, Stage, TerrainEdits};
+    let mut edits = TerrainEdits::default();
+    edits
+        .add_stroke(NewStroke {
+            tool: BrushTool::Raise,
+            points: vec![(47.5, 12.9), (47.5, 12.91)],
+            radius_m: 10.0,
+            strength: 1.0,
+            stage: Stage::Ground,
+            by: By::Ai,
+        })
+        .unwrap();
+    edits.save(dir).unwrap();
+}
+
+#[test]
+fn a_terrain_file_changed_by_the_agent_is_one_undo_step() {
+    use naves_core::edits::TerrainEdits;
+    let mut c = chat(true, write_a_stroke);
+    assert!(!c.app().edit.session().unwrap().can_undo());
+    c.say("raise the ground");
+    let session = c.app().edit.session().unwrap();
+    assert_eq!(session.source.terrain.strokes.len(), 1);
+    assert!(session.can_undo() && session.dirty);
+    assert_eq!(TerrainEdits::load(&c.dir).unwrap().strokes.len(), 1);
+    c.app_mut().undo();
+    let session = c.app().edit.session().unwrap();
+    assert_eq!(session.source.terrain.strokes.len(), 0);
+    assert!(!session.can_undo(), "one step only");
+    assert_eq!(TerrainEdits::load(&c.dir).unwrap().strokes.len(), 0);
+}
+
+#[test]
+fn both_files_changed_are_one_undo_step() {
+    use naves_core::edits::TerrainEdits;
+    let mut c = chat(true, |dir| {
+        write_a_deletion(dir);
+        write_a_stroke(dir);
+    });
+    let ways_before = c.app().edit.session().unwrap().source.edits.clone();
+    assert_eq!(
+        c.app().edit.session().unwrap().source.terrain.strokes.len(),
+        0
+    );
+    c.say("delete a road and raise the ground");
+    let session = c.app().edit.session().unwrap();
+    assert_eq!(session.source.edits.ways.len(), 1);
+    assert_eq!(session.source.terrain.strokes.len(), 1);
+    c.app_mut().undo();
+    let session = c.app().edit.session().unwrap();
+    assert_eq!(session.source.edits.ways, ways_before.ways);
+    assert_eq!(
+        session.source.terrain.strokes.len(),
+        0,
+        "the stroke is taken back too"
+    );
+    assert!(!session.can_undo(), "one step for both files");
+    assert_eq!(WayEdits::load(&c.dir).unwrap().ways.len(), 0);
+    assert_eq!(TerrainEdits::load(&c.dir).unwrap().strokes.len(), 0);
+}
+
+#[test]
+fn a_damaged_terrain_file_is_a_problem() {
+    let mut c = chat(true, |dir| {
+        std::fs::create_dir_all(dir.join("edits")).unwrap();
+        std::fs::write(dir.join("edits/terrain.toml"), "this is [not toml").unwrap();
+    });
+    let before = c.app().edit.session().unwrap().source.terrain.clone();
+    c.say("break the ground");
+    c.h.step();
+    let rows = &c.app().problems.rows;
+    let row = rows
+        .iter()
+        .find(|p| {
+            p.message
+                .starts_with("The agent left edits/terrain.toml damaged: ")
+        })
+        .unwrap_or_else(|| panic!("{rows:?}"));
+    assert!(
+        row.message
+            .ends_with(". The editor keeps its edits; Ctrl+Z still works."),
+        "{}",
+        row.message
+    );
+    assert_eq!(row.level, Some(Level::Terrain), "{row:?}");
+    assert_eq!(c.app().edit.session().unwrap().source.terrain, before);
+    assert_eq!(
+        std::fs::read_to_string(c.dir.join("edits/terrain.toml")).unwrap(),
+        "this is [not toml",
+        "the file is not overwritten"
+    );
+}
+
+#[test]
+fn switching_access_during_a_chat_says_the_editor_is_lost() {
+    let mut c = chat(false, |_| {});
+    let ctx = c.h.ctx.clone();
+    assert!(c.app_mut().agent_send(&ctx, "hello"));
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Ready);
+    assert!(!c.app().chat.lost());
+    c.app_mut().set_agent_access(&ctx, false);
+    assert!(c.app().chat.lost());
+    assert_eq!(lost_entries(&c), 1, "the chat says it");
+    // switching on again is the same loss for the agent that is still running: said once per chat
+    c.app_mut().set_agent_access(&ctx, true);
+    assert_eq!(lost_entries(&c), 1);
+    c.app_mut().agent_new_chat();
+    assert!(!c.app().chat.lost(), "a new chat gives the editor again");
+    assert_eq!(lost_entries(&c), 0);
+}
+
+/// How many entries of the conversation say that the agent lost the editor.
+fn lost_entries(c: &Chat) -> usize {
+    c.app()
+        .chat
+        .entries
+        .iter()
+        .filter(|e| matches!(e, Entry::Lost))
+        .count()
+}
+
 #[test]
 fn a_damaged_edit_file_is_a_problem() {
     let mut c = chat(true, |dir| {

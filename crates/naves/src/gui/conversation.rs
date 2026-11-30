@@ -42,6 +42,9 @@ pub(crate) enum Entry {
     Question(QuestionView, Option<String>),
     /// A line from Náves itself.
     Note(String),
+    /// The editor's connection went while the agent ran: the agent cannot see the map any more, and only a new
+    /// chat gives it the editor again.
+    Lost,
 }
 
 /// The entries, and where the session is.
@@ -59,6 +62,8 @@ pub(crate) struct Conversation {
     pub agent_name: String,
     /// The ways to log in, while the agent waits for one.
     pub login: Option<Vec<AuthMethodView>>,
+    /// The agent lost the editor: said once per conversation.
+    lost: bool,
 }
 
 impl Default for Conversation {
@@ -70,6 +75,7 @@ impl Default for Conversation {
             state: AgentState::Stopped,
             agent_name: String::new(),
             login: None,
+            lost: false,
         }
     }
 }
@@ -81,6 +87,7 @@ impl Conversation {
         self.dropped = 0;
         self.held = 0;
         self.login = None;
+        self.lost = false;
     }
 
     /// About how many bytes the entries hold; at most [`MAX_BYTES`] unless the newest entry alone is larger.
@@ -88,8 +95,20 @@ impl Conversation {
         self.held
     }
 
-    /// Adds a line.
+    /// Whether the agent lost the editor since the conversation started: the words of the entry say that only a
+    /// new chat gives it the editor again.
+    pub fn lost(&self) -> bool {
+        self.lost
+    }
+
+    /// Adds a line. [`Entry::Lost`] is said once: a second one while [`Conversation::lost`] holds is dropped.
     pub fn push(&mut self, entry: Entry) {
+        if matches!(entry, Entry::Lost) {
+            if self.lost {
+                return;
+            }
+            self.lost = true;
+        }
         self.held = self.held.saturating_add(size(&entry));
         self.entries.push_back(entry);
         self.trim();
@@ -229,6 +248,7 @@ fn size(entry: &Entry) -> usize {
         Entry::User { text, context } => text.len() + context.len(),
         Entry::Agent { text, .. } | Entry::Thought { text, .. } | Entry::Note(text) => text.len(),
         Entry::Tool(call) => size_tool(call),
+        Entry::Lost => 0,
         Entry::Plan(steps) => size_plan(steps),
         Entry::Question(question, answer) => {
             question.title.len()

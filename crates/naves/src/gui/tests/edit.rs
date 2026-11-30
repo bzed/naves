@@ -45,6 +45,69 @@ fn an_edit_is_saved_at_once() {
 }
 
 #[test]
+fn which_file_an_edit_wrote_is_told_once() {
+    use crate::gui::edit::Written;
+    use naves_core::edits::{BrushTool, NewStroke, Stage};
+    let stroke = || NewStroke {
+        tool: BrushTool::Raise,
+        points: vec![(47.5, 12.9), (47.5, 12.91)],
+        radius_m: 10.0,
+        strength: 1.0,
+        stage: Stage::Ground,
+        by: By::User,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (mut session, dir) = session(root.path());
+    assert_eq!(session.take_written(), Written::default(), "nothing yet");
+    let way = first_way(&session);
+    delete(&mut session, &dir, &way);
+    assert_eq!(
+        session.take_written(),
+        Written {
+            ways: true,
+            terrain: false
+        }
+    );
+    assert_eq!(
+        session.take_written(),
+        Written::default(),
+        "the question resets it"
+    );
+    session
+        .apply(&dir, |snapshot, _| {
+            snapshot.terrain.add_stroke(stroke())?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        session.take_written(),
+        Written {
+            ways: false,
+            terrain: true
+        }
+    );
+    // one gesture that changes both files writes both
+    let second = session.source.extract.ways.get(1).unwrap().clone();
+    session
+        .apply(&dir, |snapshot, _| {
+            snapshot.terrain.add_stroke(stroke())?;
+            snapshot.ways.delete_way(&second, By::User)
+        })
+        .unwrap();
+    assert_eq!(
+        session.take_written(),
+        Written {
+            ways: true,
+            terrain: true
+        }
+    );
+    // taking the agent's files over writes nothing: they are what they should be already
+    let ways = session.source.edits.clone();
+    session.adopt(&dir, Some(&ways), Some(&session.source.terrain.clone()));
+    assert_eq!(session.take_written(), Written::default());
+}
+
+#[test]
 fn the_projected_ways_are_built_once_per_change_of_the_edits() {
     use crate::gui::edit::hit::{hit, tolerance_m};
     use crate::gui::edit::overlay::overlay;

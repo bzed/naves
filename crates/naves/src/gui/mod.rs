@@ -407,6 +407,10 @@ impl NavesApp {
     pub fn set_agent_access(&mut self, ctx: &egui::Context, on: bool) {
         // a damaged settings file keeps agents out: nothing is read from it and nothing is written to it
         let on = on && self.prefs_error.is_none();
+        if on != self.prefs.agent.editor_access && self.agent_client.is_some() {
+            // the connection the agent started is gone, and agents do not start it again (spec 5.6)
+            self.chat.push(conversation::Entry::Lost);
+        }
         self.prefs.agent.editor_access = on;
         if let Some(calls) = &self.agent_calls {
             // before the server goes: its clients hear why
@@ -687,7 +691,11 @@ impl NavesApp {
         match &result {
             Ok(()) => {
                 self.edit_problems.clear();
-                self.agent_problems.edits_rewritten();
+                let written = self.edit.session_mut().map(edit::EditSession::take_written);
+                if let Some(written) = written {
+                    // a file this write made good again has no row any more
+                    self.agent_problems.files_written(written);
+                }
                 // a road that is gone (taken back, joined away, deleted) is no longer selected
                 let gone = match self.selection.as_ref().and_then(|s| s.target) {
                     Some(edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. }) => {

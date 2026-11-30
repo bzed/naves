@@ -15,12 +15,12 @@
 use std::path::Path;
 
 use eframe::egui;
-use naves_core::edits::WayEdits;
+use naves_core::edits::{TerrainEdits, WayEdits};
 use naves_core::project::Project;
 
 use super::conversation::Entry;
 use super::levels::Level;
-use super::{NavesApp, problems};
+use super::{NavesApp, edit, problems};
 use crate::agent::client::AgentClient;
 use crate::agent::events::{AgentState, Command, Event};
 
@@ -68,6 +68,7 @@ impl Seen {
 pub(super) struct Files {
     project: Seen,
     ways: Seen,
+    terrain: Seen,
 }
 
 impl Files {
@@ -75,6 +76,7 @@ impl Files {
         Self {
             project: Seen::read(&dir.join("naves.toml")),
             ways: Seen::read(&dir.join("edits").join("ways.toml")),
+            terrain: Seen::read(&dir.join("edits").join("terrain.toml")),
         }
     }
 }
@@ -84,6 +86,7 @@ impl Files {
 pub(super) struct AgentProblems {
     project: Option<String>,
     edits: Option<String>,
+    terrain: Option<String>,
 }
 
 impl AgentProblems {
@@ -94,12 +97,25 @@ impl AgentProblems {
             level: Some(Level::Roads),
             ..problems::Problem::note(message)
         });
-        project.chain(edits).collect()
+        let terrain = self
+            .terrain
+            .iter()
+            .cloned()
+            .map(|message| problems::Problem {
+                level: Some(Level::Terrain),
+                ..problems::Problem::note(message)
+            });
+        project.chain(edits).chain(terrain).collect()
     }
 
-    /// The next edit rewrites `edits/ways.toml`: its row is obsolete.
-    pub(super) fn edits_rewritten(&mut self) {
-        self.edits = None;
+    /// The files the session wrote itself: their rows are obsolete.
+    pub(super) fn files_written(&mut self, written: edit::Written) {
+        if written.ways {
+            self.edits = None;
+        }
+        if written.terrain {
+            self.terrain = None;
+        }
     }
 
     /// The settings were saved: `naves.toml` is good again.
@@ -309,8 +325,8 @@ impl NavesApp {
         }
     }
 
-    /// The agent may have changed `naves.toml` and `edits/ways.toml` during the turn: the editor follows. Each
-    /// file is read once, with a cap.
+    /// The agent may have changed `naves.toml`, `edits/ways.toml` and `edits/terrain.toml` during the turn: the
+    /// editor follows. Each file is read once, with a cap.
     fn read_files_after_turn(&mut self) {
         let dir = self.form.dir().to_path_buf();
         let now = Files::read(&dir);
@@ -318,8 +334,8 @@ impl NavesApp {
         if now.project != before.project {
             self.adopt_agent_project(&now.project);
         }
-        if now.ways != before.ways {
-            self.adopt_agent_edits(&now.ways);
+        if now.ways != before.ways || now.terrain != before.terrain {
+            self.adopt_agent_edits(&before, &now);
         }
     }
 
@@ -346,31 +362,46 @@ impl NavesApp {
         }
     }
 
-    /// Takes `edits/ways.toml` as the agent left it: one undo step, or a problem when it is damaged.
-    fn adopt_agent_edits(&mut self, seen: &Seen) {
-        let parsed = match seen {
+    /// Takes `edits/ways.toml` and `edits/terrain.toml` as the agent left them: the files that can be read become one
+    /// undo step, the ones that cannot become a problem row and the editor keeps what it has.
+    fn adopt_agent_edits(&mut self, before: &Files, now: &Files) {
+        let ways = match &now.ways {
             Seen::Text(text) => WayEdits::parse(text).map_err(|e| e.to_string()),
             Seen::Missing => Ok(WayEdits::default()),
             Seen::Unusable(why) => Err(why.clone()),
         };
-        match parsed {
-            Ok(edits) => {
-                // while the source is being read, it reads the file itself
-                let dir = self.form.dir().to_path_buf();
-                let Some(session) = self.edit.session_mut() else {
-                    return;
-                };
-                self.agent_problems.edits = None;
-                if session.source.edits != edits {
-                    session.adopt(&dir, &edits);
-                }
-                self.edit_result(Ok(())).ok(); // no error to report: this drops the selection of a gone road
-            }
-            Err(error) => {
-                self.agent_problems.edits = Some(format!(
-                    "The agent left edits/ways.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
-                ));
-            }
+        let terrain = match &now.terrain {
+            Seen::Text(text) => TerrainEdits::parse(text).map_err(|e| e.to_string()),
+            Seen::Missing => Ok(TerrainEdits::default()),
+            Seen::Unusable(why) => Err(why.clone()),
+        };
+        self.agent_problems.edits = ways.as_ref().err().map(|error| {
+            format!(
+                "The agent left edits/ways.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
+            )
+        });
+        self.agent_problems.terrain = terrain.as_ref().err().map(|error| {
+            format!(
+                "The agent left edits/terrain.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
+            )
+        });
+        // a damaged file leaves the other problems of the edit session alone: its row is the one that says it
+        let healthy = ways.is_ok() && terrain.is_ok();
+        let (ways, terrain) = (ways.ok(), terrain.ok());
+        // while the source is being read, it reads the file itself
+        let dir = self.form.dir().to_path_buf();
+        let Some(session) = self.edit.session_mut() else {
+            return;
+        };
+        // only what the turn changed: a file that the agent left as it was is no new undo step
+        let ways = ways.filter(|edits| now.ways != before.ways && session.source.edits != *edits);
+        let terrain = terrain
+            .filter(|edits| now.terrain != before.terrain && session.source.terrain != *edits);
+        if ways.is_some() || terrain.is_some() {
+            session.adopt(&dir, ways.as_ref(), terrain.as_ref());
+        }
+        if healthy {
+            self.edit_result(Ok(())).ok(); // no error to report: this drops the selection of a gone road
         }
     }
 }
