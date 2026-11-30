@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Stopping an agent no longer holds up the editor while it leaves, and on Windows the whole tree of programs the
+  agent started is ended with it.
 - Ending the agent in the editor ends the programs it started too, also when the editor closes.
 - The agent's standard error is kept and logged without the editor's token and endpoint.
 - An agent that floods the editor with output is held back, and the chat keeps at most 64 MiB of text.

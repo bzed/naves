@@ -271,10 +271,11 @@ impl NavesApp {
         self.chat.clear();
     }
 
-    /// Ends the agent. The next message starts it again.
+    /// Ends the agent. The next message starts it again. The agent leaves in the session's own task, so that
+    /// stopping never holds up a frame; the editor checks each frame whether it is over.
     pub(super) fn agent_stop(&mut self) {
-        // dropping the client sends Stop
-        if self.agent_client.take().is_some() {
+        if let Some(client) = self.agent_client.take() {
+            self.agents_stopping.push(client.stop());
             self.chat.state = AgentState::Stopped;
         }
     }

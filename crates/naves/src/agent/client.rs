@@ -227,20 +227,54 @@ struct ChildEnd {
     stderr_tail: String,
 }
 
-/// A running agent session. Dropping it ends the agent in a task of its own.
+/// A running agent session. Dropping it ends the agent in a task of its own; [`AgentClient::stop`] hands the wait
+/// to the GUI instead.
 pub struct AgentClient {
     commands: UnboundedSender<Command>,
     events: Receiver<Event>,
     budget: Arc<Queue>,
-    /// The child process, for the end of the editor; `None` for a session without one.
-    child: Option<ChildGroup>,
+    /// How the session ends: its process group, and the end of the session task.
+    ending: Option<Ending>,
 }
 
-/// The agent child as `Drop` sees it: the leader of its process group, and a channel that closes when the session
-/// task is over (the child is reaped by then).
-struct ChildGroup {
-    leader: u32,
+/// How a session ends, as `Drop` and [`Stopping`] see it: the leader of the process group, and a channel that
+/// closes when the session task is over (the child is reaped by then).
+struct Ending {
+    /// The leader of the group that [`process::kill_group`] ends; `None` for a session without a child process (an
+    /// in-process agent in the tests).
+    leader: Option<u32>,
     over: Receiver<()>,
+}
+
+/// An agent that was told to stop and is still leaving: the session task closes its standard input, waits
+/// [`KILL_AFTER`] and then kills its whole group. The editor holds it and drops it once [`Stopping::is_over`] says
+/// the session is over, so that stopping never holds up a frame.
+pub struct Stopping {
+    ending: Option<Ending>,
+}
+
+impl Stopping {
+    /// Whether the session task is over; the agent is gone then. Does not wait.
+    pub fn is_over(&mut self) -> bool {
+        self.ending.as_mut().is_none_or(|ending| {
+            // the sender lives in the session task, so its end is the end of the session
+            !matches!(ending.over.try_recv(), Err(mpsc::TryRecvError::Empty))
+        })
+    }
+
+    /// Ends the agent now, for the editor's exit: the runtime goes away right after, which would cut the grace
+    /// short. Waits at most [`DROP_WAIT`] for the agent to leave after its standard input closed, then kills it
+    /// together with everything it started.
+    pub fn finish_now(self) {
+        let Some(ending) = self.ending else { return };
+        let Some(leader) = ending.leader else { return };
+        if matches!(
+            ending.over.recv_timeout(DROP_WAIT),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            super::process::kill_group(leader);
+        }
+    }
 }
 
 /// How long dropping a client waits for the agent to leave after its standard input closed. The editor closes the
@@ -326,7 +360,10 @@ impl AgentClient {
         let tail = Arc::new(Mutex::new(Vec::new()));
         let reader = rt.spawn(read_stderr(stderr, Arc::clone(&tail), secrets));
         let (over_tx, over) = mpsc::channel::<()>();
-        client.child = child.id().map(|leader| ChildGroup { leader, over });
+        client.ending = Some(Ending {
+            leader: child.id(),
+            over,
+        });
         rt.spawn(async move {
             // closes when the task ends, after the child is reaped
             let _over = over_tx;
@@ -364,7 +401,7 @@ impl AgentClient {
                 commands: command_tx,
                 events: event_rx,
                 budget,
-                child: None,
+                ending: None,
             },
             session,
             command_rx,
@@ -384,9 +421,13 @@ impl AgentClient {
         no_editor_note: &'static str,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let (client, session, commands) =
+        let (mut client, session, commands) =
             Self::channels(wake, project, mcp, no_editor_note, "fake".to_owned());
+        let (over_tx, over) = mpsc::channel::<()>();
+        client.ending = Some(Ending { leader: None, over });
         rt.spawn(async move {
+            // closes when the task ends
+            let _over = over_tx;
             let end = run_session(transport::lines(io.0, io.1), &session, commands).await;
             report_end(&end, &session.emit, None);
         });
@@ -408,26 +449,36 @@ impl AgentClient {
         self.budget.room.notify_waiters();
         Some(event)
     }
-}
 
-impl Drop for AgentClient {
-    fn drop(&mut self) {
-        // The end (standard input closed, 3 s, kill) runs in the session's own task. A closed channel means the
-        // session ended already.
+    /// Ends the agent without waiting for it, for Stop in the chat: the session task closes its standard input,
+    /// waits [`KILL_AFTER`] and then kills the agent's whole group. The returned [`Stopping`] says when that is
+    /// over, so that the GUI can check each frame instead of standing still.
+    pub fn stop(mut self) -> Stopping {
+        self.ask_to_end();
+        Stopping {
+            ending: self.ending.take(),
+        }
+    }
+
+    /// Tells the session to end and closes the queue: a closed channel means the session ended already.
+    fn ask_to_end(&self) {
+        // the end (standard input closed, 3 s, kill) runs in the session's own task
         let _ = self.commands.send(Command::Stop);
         // nobody reads any more: a handler that waits for room must not
         self.budget.closed.store(true, Ordering::SeqCst);
         self.budget.room.notify_waiters();
+    }
+}
+
+impl Drop for AgentClient {
+    fn drop(&mut self) {
+        self.ask_to_end();
         // The editor closes the runtime right after this, which would cut the 3 s short and leave the agent
         // behind. So wait a little for it to leave, and kill its whole group when it does not.
-        if let Some(child) = self.child.take()
-            && matches!(
-                child.over.recv_timeout(DROP_WAIT),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            )
-        {
-            super::process::kill_group(child.leader);
+        Stopping {
+            ending: self.ending.take(),
         }
+        .finish_now();
     }
 }
 
@@ -2253,6 +2304,45 @@ mod tests {
             started.elapsed()
         );
         gone(&pid).await;
+    }
+
+    /// Stopping an agent from the chat must not hold up the frame: the grace runs in the session's own task.
+    #[tokio::test]
+    async fn stop_returns_at_once_and_keeps_the_grace() {
+        // `tokio::time::pause` would also skip the wait for the child's pipes; a short real grace instead
+        let kill_after = Duration::from_secs(1);
+        let (mut h, end, _dir) = child(&["ignore-stdin-close"], Some(mcp()), kill_after);
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let started = std::time::Instant::now();
+        let mut stopping = h.client.stop();
+        assert!(
+            started.elapsed() < Duration::from_millis(50),
+            "stop() waited {:?}",
+            started.elapsed()
+        );
+        assert!(
+            !stopping.is_over(),
+            "the agent was ended at once, not after a grace"
+        );
+        let deadline = std::time::Instant::now() + DEADLINE;
+        while !stopping.is_over() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the agent did not end within the deadline"
+            );
+            tokio::task::yield_now().await;
+        }
+        // the child ignores its closed standard input: it was killed, and only after the grace
+        assert!(
+            started.elapsed() >= kill_after / 2,
+            "the grace was cut short: {:?}",
+            started.elapsed()
+        );
+        let end = tokio::time::timeout(Duration::from_secs(5), end)
+            .await
+            .expect("the end of the child was not reported")
+            .unwrap();
+        assert!(end.status.is_some_and(|s| !s.success()), "{:?}", end.status);
     }
 
     /// Stop (or dropping the client) while the agent never answers must end the child at once, not after the

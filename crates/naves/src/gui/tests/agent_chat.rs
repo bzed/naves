@@ -6,7 +6,7 @@
 
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent_client_protocol::Agent;
 use agent_client_protocol::schema::ProtocolVersion;
@@ -36,6 +36,12 @@ struct Fake {
 }
 
 fn fake(on_prompt: impl Fn() + Send + Sync + 'static) -> (Fake, DuplexStream) {
+    fake_with(true, on_prompt)
+}
+
+/// The fake agent of `fake()`; without `answer` it never answers a prompt, so that it is still working when the
+/// test stops it.
+fn fake_with(answer: bool, on_prompt: impl Fn() + Send + Sync + 'static) -> (Fake, DuplexStream) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -77,6 +83,10 @@ fn fake(on_prompt: impl Fn() + Send + Sync + 'static) -> (Fake, DuplexStream) {
                         .collect();
                     seen.lock().unwrap().push(blocks);
                     on_prompt();
+                    if !answer {
+                        // still working: the test stops the agent in the middle of the turn
+                        return std::future::pending().await;
+                    }
                     cx.send_notification(v1::SessionNotification::new(
                         "s1",
                         v1::SessionUpdate::AgentMessageChunk(
@@ -112,6 +122,11 @@ struct Chat {
 }
 
 fn chat(roads: bool, on_prompt: impl Fn(&Path) + Send + Sync + 'static) -> Chat {
+    chat_with(roads, |dir| fake(move || on_prompt(&dir)))
+}
+
+/// The app of `chat()`, with the fake the test builds.
+fn chat_with(roads: bool, make: impl FnOnce(PathBuf) -> (Fake, DuplexStream)) -> Chat {
     let root = tempfile::tempdir().unwrap();
     let dir = if roads {
         with_roads(root.path())
@@ -126,8 +141,7 @@ fn chat(roads: bool, on_prompt: impl Fn(&Path) + Send + Sync + 'static) -> Chat 
         command: "fake-agent".into(),
         args: Vec::new(),
     }];
-    let for_prompt = dir.clone();
-    let (fake, stream) = fake(move || on_prompt(&for_prompt));
+    let (fake, stream) = make(dir.clone());
     app.agent_fake = Some(stream);
     let mut h = state_harness(app);
     if roads {
@@ -484,6 +498,32 @@ fn a_new_chat_starts_empty() {
     c.app_mut().agent_new_chat();
     assert!(c.app().chat.entries.is_empty());
     assert_eq!(c.app().chat.dropped, 0);
+}
+
+#[test]
+fn stop_does_not_block_the_frame() {
+    // an agent that never answers: the session is still working when it is stopped
+    let mut c = chat_with(false, |_| fake_with(false, || {}));
+    let ctx = c.h.ctx.clone();
+    assert!(c.app_mut().agent_send(&ctx, "hello"));
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Working);
+    let started = Instant::now();
+    c.app_mut().agent_stop();
+    assert_eq!(c.app().chat.state, AgentState::Stopped);
+    assert_eq!(
+        c.app().agents_stopping.len(),
+        1,
+        "the agent is held until its session is over"
+    );
+    c.h.step();
+    let held = started.elapsed();
+    assert!(
+        held < Duration::from_millis(100),
+        "stopping held the frame for {held:?}"
+    );
+    // the session ends in its own task: the entry goes on a later frame
+    step_until(&mut c.h, |h| h.state().agents_stopping.is_empty());
+    assert!(c.app().agent_client.is_none());
 }
 
 #[test]

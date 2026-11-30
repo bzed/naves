@@ -155,6 +155,8 @@ pub struct NavesApp {
     drawing: edit::tools::Drawing,
     /// The chat's agent, while it runs. Declared before the runtime: it is dropped (and told to stop) first.
     agent_client: Option<crate::agent::client::AgentClient>,
+    /// The agents the user stopped that are still leaving; each is over in the session's own task.
+    agents_stopping: Vec<crate::agent::client::Stopping>,
     /// The conversation with the agent.
     chat: conversation::Conversation,
     /// The project files as the editor last looked at them, to see what the agent changed.
@@ -248,6 +250,17 @@ pub struct NavesApp {
     own_imagery_error: Option<String>,
 }
 
+impl Drop for NavesApp {
+    fn drop(&mut self) {
+        // The editor's exit: the agent runtime is closed right after, which would cut the grace of a stopped
+        // agent short and leave it running. So every one of them is ended now. An agent that still runs is ended
+        // by its own drop, which does the same.
+        for stopping in self.agents_stopping.drain(..) {
+            stopping.finish_now();
+        }
+    }
+}
+
 impl NavesApp {
     /// Opens the project in `dir`; `locate_tools` is called when a build starts.
     ///
@@ -301,6 +314,7 @@ impl NavesApp {
             edit: edit::EditState::None,
             drawing: edit::tools::Drawing::default(),
             agent_client: None,
+            agents_stopping: Vec::new(),
             chat: conversation::Conversation::default(),
             files_seen: None,
             agent_problems: agent_chat::AgentProblems::default(),
@@ -987,6 +1001,9 @@ impl NavesApp {
         self.poll_background();
         self.answer_agent();
         self.poll_agent_chat();
+        // a stopped agent is let go once its session task ended; the runtime must not be closed with one alive
+        self.agents_stopping
+            .retain_mut(crate::agent::client::Stopping::is_over);
     }
 
     /// Whether something runs that the window must be repainted for to see it end.
