@@ -347,10 +347,9 @@ impl EditSession {
             return Err(error);
         }
         // what was just written is what the session has seen
-        self.written = Written {
-            ways: ways_changed,
-            terrain: terrain_changed,
-        };
+        // added to what is not taken yet: two writes before the question must not lose the first
+        self.written.ways |= ways_changed;
+        self.written.terrain |= terrain_changed;
         if let Some(seen) = &mut self.seen {
             if ways_changed {
                 seen.ways = file_fingerprint(dir, WAYS_FILE);
