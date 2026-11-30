@@ -6,7 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Náves: talking to an agent in the editor (ACP client, chat, the editor's MCP server)
 
-Date: 2026-11-28. Status: draft for approval. Extends `2026-11-04-naves-design.md` (5.10 MCP server),
+Date: 2026-11-28, 5.6 revised 2026-11-30. Status: phases 1 to 3 built; 5.6 draft for approval. Extends `2026-11-04-naves-design.md` (5.10 MCP server),
 `2026-11-06-naves-editor-ui.md` (dock, settings, shortcuts) and `2026-11-27-editing-design.md` (5.7 and phase 5);
 where this document and those disagree, this one wins. UI parts made with the `frontend-design` skill.
 
@@ -116,8 +116,9 @@ Two smaller choices, both **[my call]**:
   `NavesMcp` caches) next to the editor's state; the two would disagree. Picked: a host seam (5.1). In the editor
   the tools ask the editor; standalone they do what they do today.
 - **Where the chat is.** Rejected: a floating window (the UI spec rejects floating panels: they cover the map); a
-  new side panel (the map loses width for good). Picked: a tab of the bottom dock (5.6), where the UI spec already
-  puts History and AI proposals.
+  tab of the bottom dock (the first draft: too low for a conversation). Picked, after the maintainer's word of
+  2026-11-28: a side panel that opens and closes, on either side, sharing its side's slot when the window is narrow
+  (5.6). The map loses width only while the panel is open.
 
 ## 5. Design
 
@@ -292,61 +293,130 @@ events out (text, thoughts, tool calls, plans, questions, state, errors).
 
 ### 5.6 The chat
 
-A third tab in the bottom dock, **Agent**, after Build and Problems. The dock is wide and low, so the tab has two
-columns: the conversation, held to a readable line length, and beside it what the agent **did**, as rows that go
-to the map. Wide lines of running text would be hard to read; a list of actions uses the width well, and it is the
-part that matters to someone who is watching the map.
+Revised 2026-11-30 (made with the `frontend-design` skill). The maintainer, 2026-11-28: "probably a side panel that
+can be opened/closed whenever needed, or switchable side panels depending on current needs on both sides". This
+replaces the dock tab of the first draft. **[decided]** that it is a side panel; the rest is **[my call]**.
+
+**The idea.** The chat is the agent's logbook of the map. What the agent says is read once; what it **changed** is
+what someone working on the map comes back to. So the panel is quiet text, and the one thing it does that nothing
+else in the editor does is tie its rows to places: pointing at a row that changed the map outlines that place on the
+map, a click frames it, and the newest one can be undone from the row.
+
+**Where it is.** A side panel at the outer edge of the window, on the right by default, outside the layer stack:
 
 ```
-+--------------------------------------------------------------------------------------------------+
-| Build | Problems 7 | Agent ●                                                          Settings   |
-+--------------------------------------------------+-----------------------------------------------+
-| You                                              | Claude Code            New chat   Start again |
-|   The road shown here is too steep. Lead it      |-----------------------------------------------|
-|   along the valley instead.                      | ✓ view_get                                    |
-|   ▸ sent with: view 4120,880 – 5300,1710, Roads  | ✓ render_topdown   slope, roads               |
-|                                                  | ✓ roads_list       14 ways                    |
-| Agent                                            | ✓ road_modify      way 8421      go to  undo  |
-|   The upper part climbs 19 %. I moved it to      | … road_add         new way                    |
-|   the east bank, where the slope stays under     | ? Run `curl …` in the project folder?         |
-|   9 %, and I am adding the link to the bridge.   |     Allow once   Always allow   Reject        |
-|                                                  |                                               |
-| [ Ask about the map, or say what to change   ] ⏎ |                                               |
-| Stop                                             |                                               |
-+--------------------------------------------------+-----------------------------------------------+
++-----------+---+-------------------------------+------------+--------------------------------+
+| level     | Q |                               | Base map   | Claude Code   Working    ⇆  ✕  |
+| panel     | W |                               | ...        |--------------------------------|
+| 300 px    | E |            the map            | stack      | Plan, 2 of 4 done            ▾ |
+|           | R |                               | 230 px     |--------------------------------|
+|           |   |        +- - - - - - - +       |            | You                            |
+|           |   |        :  outline of  :       |            | The road shown here is too     |
+|           |   |        :  the row the :       |            | steep. Lead it along the       |
+|           |   |        :  pointer is  :       |            | valley instead.                |
+|           |   |        :  on          :       |            | ▸ Sent with the view           |
+|           |   |        +- - - - - - - +       |            |                                |
+|           |   |                               |            | ✓ Looked at the view           |
+|           |   |                               |            | ✓ Rendered slope and roads     |
+|           |   |                               |            | ✎ Changed way 8421  Go to Undo |
+|           |   |                               |            | … Adding a way                 |
+|           |   |                               |            |                                |
+|           |   |                               |            | Claude Code                    |
+|           |   |                               |            | The upper part climbs 19 %. I  |
+|           |   |                               |            | moved it to the east bank ...  |
+|           |   |                               |            | ▸ Thought for a moment         |
+|           |   |                               |            |--------------------------------|
+|           |   |                               |            | ? Run `curl …` in the project  |
+|           |   |                               |            |   folder?                      |
+|           |   |                               |            | Allow once  Always allow  Reject|
+|           |   |                               |            |--------------------------------|
+|           |   |                               |            | [Ask about the map, or say   ] |
+|           |   |                               |            | [what to change              ] |
+|           |   |                               |            |                   Stop   Send  |
++-----------+---+-------------------------------+------------+--------------------------------+
+| Build | Problems 7                                                     Agent ●    Settings   |
++---------------------------------------------------------------------------------------------+
 ```
 
-- **Left column, the conversation.** At most about 70 characters wide. The user's and the agent's messages in
-  order, the agent's as Markdown (`egui_commonmark`, already in the tree through `naves-ui`; **[verify]** that it
-  can be used from the binary crate without a second copy). The agent's thoughts are one folded line, "Thought for
-  a moment", that unfolds. The text field is at the bottom: Enter sends, Shift+Enter is a new line. While a turn
-  runs, the send button is "Stop". The view follows new text unless the user scrolled up.
-- **Right column, what the agent did.** One row per tool call: a mark for its state, the tool's name, a few words
-  from the agent's title. Rows that changed the map have "go to" (frames the place, as a Problems row does) and the
-  newest of them has "undo" (the same as Ctrl+Z, offered only while that edit is the last one). A row unfolds to
-  the call's content: text, a picture (a render the agent looked at), a diff. A plan from the agent is a checklist
-  at the top of the column. A permission question is a row with the agent's options as buttons; it has the keyboard
-  focus when it appears, and the tab's dot turns into a question mark.
-- **The header of the right column** names the agent in use (a menu when several are set up) and has "New chat"
-  and, when the agent has stopped, "Start again".
-- **Narrow windows:** under about 900 px of dock width the right column goes away and its rows appear in the
-  conversation, between the messages, in the order they happened.
-- **The tab's label** is "Agent", with a dot while a turn runs and "?" while a question waits, so that it can be
-  seen from the Build or Problems tab. No sound, no animation other than the streaming text.
-- **State is never colour alone:** ✓ done, … running, ✗ failed, ? waiting for you, each also said in words for
-  screen readers (`WidgetInfo`), in the colours of `theme.rs` (`active`, `problem`), nothing new.
-- **Words on empty and failed states:**
-  - no agent set up: "No agent is set up. Choose one in Settings → Agent." with a button that opens that tab;
-  - program missing: "Cannot start gemini: the program was not found. Set its path in Settings → Agent.";
-  - no project open: "Open a project to talk about it.";
-  - the agent stopped: "The agent stopped." and the end of what it printed, with "Start again".
-- **Keys:** `Ctrl+E` opens the Agent tab and puts the cursor in the text field (left half, free in the table today;
-  **[verify]** with the test for double assignments). Esc in the text field gives the keyboard back to the map;
-  Esc while a turn runs does **not** stop it (too easy to hit while working on the map), "Stop" does. The action is
-  in the command palette and can be rebound like every other.
-- "Typing is typing": while the text field has the focus, no single-key shortcut fires (the existing rule).
+- **Open and close.** `Ctrl+E` (5.6, Keys), the "Agent" toggle at the right end of the dock's tab row, next to
+  Settings, and ✕ in the panel's header. Closed, the map gets the width back; nothing of the chat is lost, and a
+  running turn goes on. The toggle carries the state when the panel is closed: "Agent" when idle, "Agent ●" while a
+  turn runs, "Agent ?" while a question waits, each also in words for screen readers.
+- **Either side.** ⇆ in the header moves the panel to the other side of the window (outside the level panel on the
+  left); the side is remembered. Someone who works with the item list on the left can keep the chat on the right,
+  someone who watches the stack can put the chat on the left.
+- **Width.** 400 px by default, resizable from its inner edge between 320 px and half the window; remembered. The
+  text in it is held to about 70 characters, so a wide panel gets margins, not long lines.
+- **Narrow windows: the slot is shared.** When the map would get less than 360 px with the panel open (after the
+  existing folds of the dock and the left panel), the chat takes the place of the panel on its side instead of
+  standing beside it, and the top of that place gets two tabs, "Layers" and "Agent" on the right, "Level" and
+  "Agent" on the left. This is the "switchable side panel": the user picks what that side shows. The tabs go away
+  again when the window is wide enough.
+- **The panel is not floating** and never covers the map (anti-goal of section 2); the map is narrowed, not hidden.
+- **Open or closed** is remembered across runs, like the side and the width (5.7).
 
-The agent starts with the first message, not when the editor opens.
+**Inside the panel**, top to bottom:
+
+1. **Header:** the agent's name (a menu when several are set up, to switch: switching ends the running agent and
+   starts a new chat), its state in words ("Starting", "Ready", "Working", "Stopping", "Stopped"), "New chat", ⇆
+   and ✕. "Start again" takes the place of "New chat" when the agent has stopped or did not stop when asked.
+2. **The plan**, when the agent sent one: one line "Plan, 2 of 4 done" that unfolds into a checklist (✓ done,
+   … running, ○ to do). It stays at the top while the conversation scrolls.
+3. **The conversation**, one column, in the order things happened:
+   - **Messages:** a name line ("You", or the agent's name) and the text; the agent's as Markdown (through
+     `naves_ui`'s `markdown_ui`, which `naves` already depends on; no new dependency). Under a message of the user,
+     a folded line "Sent with the view" unfolds to the context block of 5.4.
+   - **Thoughts:** one folded line "Thought for a moment" that unfolds.
+   - **Tool calls of the agent** (from ACP): one line each, a mark and the agent's title for it; a click unfolds
+     the call's content: text (monospace, at most 40 lines shown, then "Show all"), a picture (PNG only, decoded
+     with the `image` crate already in the tree, at most 4 096 px on a side; anything else is the line
+     "A picture (image/jpeg), not shown"), a diff (old and new, monospace; a diff that was cut says "The change is
+     longer than 1 MiB; only its start is shown"). The chat never applies a diff: the agent made it already.
+   - **Map edits:** a row the **editor** adds whenever an agent's MCP call changed the map, as the edit is made:
+     ✎ and what changed ("Changed way 8421", "Added a way", "Deleted way 312", "Reset way 8421 to OpenStreetMap"),
+     with "Go to" (frames the place, as a Problems row does) and, on the newest edit while it is still the last undo
+     step, "Undo" (the same as Ctrl+Z). Pointing at the row, or giving it the keyboard focus, draws a dashed outline
+     of the place on the map in the GUI's `active` colour; the map's own items keep their look. These rows come from
+     the editor's MCP server, not from what the agent says, so they are right whatever the agent calls its tools,
+     and edits of an agent that the user started themselves (through `naves mcp --attach`) are listed too.
+   - **Notes** from Náves (5.4: the agent cannot see the map, it stopped, …), in the quiet text colour.
+   - The view follows new text unless the user scrolled up; then a line "New messages ▾" at the bottom brings it
+     back.
+4. **Waiting for the user**, pinned above the text field so that it never scrolls away: a permission question
+   (its title and the agent's options as buttons) or a login (the agent's methods as buttons). It takes the
+   keyboard focus when it appears, the first option has it; Tab moves between the options.
+5. **The text field**, three lines high, growing to eight. Enter sends, Shift+Enter is a new line. "Send" is
+   disabled while the field is empty; while a turn runs it is "Stop" (`session/cancel`) and Enter sends nothing.
+   Placeholder: "Ask about the map, or say what to change".
+
+**State is never colour alone:** ✓ done, … running, ✗ failed, ? waiting for you, ✎ changed the map, each also in
+words for screen readers (`WidgetInfo`), in the colours of `theme.rs` (`active`, `problem`, the quiet text colour),
+nothing new. No sound; no motion other than the streaming text and the unfolding of what the user unfolds.
+
+**Words on empty and failed states:**
+
+- no agent set up: "No agent is set up. Choose one in Settings → Agent." with the button "Open Settings → Agent";
+- set up, nothing said yet: "Ask about the map, or say what to change. {agent} starts with your first message.";
+- program missing: "Cannot start gemini: the program was not found. Set its path in Settings → Agent.";
+- no project open: "Open a project to talk about it." (the text field is disabled);
+- the agent stopped: "The agent stopped." and the end of what it printed, with "Start again";
+- it did not stop when asked: "The agent did not stop. Start it again?" with "Start again";
+- editor access was switched off or on while it ran: "The agent has lost the editor. Start a new chat to give it the
+  editor again." with "New chat" (the bridge it started is gone and agents do not start it again).
+
+**Keys:** `Ctrl+E` opens the panel and puts the cursor in the text field; pressed again while the field has the
+cursor, it closes the panel and gives the keyboard back to the map. Esc in the text field gives the keyboard back to
+the map; Esc while a turn runs does **not** stop it (too easy to hit while working on the map), "Stop" does. Both
+actions are in the command palette ("Agent: open or close the chat", "Agent: move the chat to the other side") and
+can be rebound like every other. "Typing is typing": while the text field has the focus, no single-key shortcut
+fires (the existing rule).
+
+The agent starts with the first message, not when the editor or the panel opens.
+
+**Rejected:** the dock tab of the first draft (the dock is low, the conversation scrolls in a slot of 150 px, and the
+maintainer asked for a side panel); a floating window (covers the map); a panel that replaces the layer stack for
+good (the stack is what says what the map shows); a second "what the agent did" column (the panel is narrow; the map
+edit rows in the conversation do that job, and the outline on the map is where the eye is anyway).
 
 ### 5.7 Settings
 
@@ -357,6 +427,9 @@ A tab **Agent** in the settings window (the UI spec planned it as "AI"), saved i
 [agent]
 use = "claude"            # which one the chat starts
 editor_access = true      # "Let agents use the editor": the MCP endpoint of 5.2
+panel = "right"           # where the chat panel is: "right" or "left"
+panel_width = 400         # 320 to 2000; the panel is held to half the window when drawn
+panel_open = false        # whether the chat panel is open
 
 [[agent.agents]]
 id = "claude"
@@ -404,9 +477,10 @@ args = []
   message over the cap, garbage), and one test with a real child process (a small test program built with the
   crate) that checks `session/new` carries the working directory and the `naves` MCP entry, and that the child is
   gone after the session ends. No test starts a real agent or uses the network.
-- **Chat:** kittest: the empty states, sending, streaming text, the rows, "go to" and "undo", a question gets the
-  focus and its answer is sent, the narrow layout, the tab's mark, `Ctrl+E`, and that typing does not fire tool
-  shortcuts.
+- **Chat:** kittest: the panel opens and closes (toggle, ✕, `Ctrl+E`) and moves to the other side; the narrow
+  window shares the slot with tabs; the empty states; sending, streaming text, the rows; a map edit row frames the
+  place, outlines it while pointed at, and undoes only while it is the last step; a question gets the focus and its
+  answer is sent; the toggle's mark; and that typing does not fire tool shortcuts.
 - **Settings:** round trip of `[agent]`, unknown keys kept, a damaged section is reported like the others.
 - **By hand, once per preset** (`#[ignore = "needs <agent>"]` where it can be automated): the agent starts, sees
   the tools, a road edit shows on the map.
@@ -422,7 +496,8 @@ Each phase has its own plan and ends with a working, tested state.
    the token, `naves mcp --attach`, the setting. Usable at once from any external MCP client that is given the
    bridge command, which is also how it is tested by hand before the chat exists.
 3. **The ACP client** (no chat yet): the dependency review, the module, the fake agent, the reload after a turn.
-4. **The chat and the settings tab**, the manual pages, the presets.
+4. **The chat panel and the settings tab** (5.6 as revised 2026-11-30), the manual pages, the presets, and the open
+   points of the phase 3 review.
 
 ## 8. Documentation
 
@@ -442,7 +517,7 @@ Each phase has its own plan and ends with a working, tested state.
   threads could share later.
 - The named-pipe details on Windows.
 - The exact wording of the server instructions and of the context block in front of a prompt.
-- The exact widths and the fold threshold of the Agent tab, within 5.6.
+- The exact paddings of the chat panel, within 5.6.
 
 ## 10. Calls I made (to check while reading)
 
@@ -452,7 +527,9 @@ Each phase has its own plan and ends with a working, tested state.
 4. `view_go`: the agent may move your view (5.3).
 5. A context block with view and selection goes in front of every prompt (5.4).
 6. Náves offers the agent no file or terminal service; agents use their own (2, 5.4).
-7. The chat is a dock tab with two columns, and Esc does not stop a turn (5.6).
+7. The chat is a side panel at the outer edge, right by default, movable to the left, sharing its side's slot in
+   narrow windows; the editor lists the agents' map edits in it; Esc does not stop a turn (5.6, revised
+   2026-11-30).
 8. No agent is preset as the default, no environment variables or keys in the settings, settings per user only
    (5.7).
 9. The conversation is lost when the editor closes (2).

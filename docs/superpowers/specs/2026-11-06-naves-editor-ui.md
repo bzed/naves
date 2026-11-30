@@ -187,6 +187,9 @@ These are the defaults: every shortcut can be changed in the settings (section 8
 
 The window scales down by folding the bottom dock, then the left panel. The map stays.
 
+The agent chat is a side panel that opens and closes at the outer edge of either side and shares its side's slot
+in narrow windows (`2026-11-28-agent-chat-design.md`, 5.6, revised 2026-11-30).
+
 ## 6. Look
 
 - **Palette:** keeps the manual's and today's GUI: ground `f2f5ec`, panel `e7ede0`, ink `1d2924`, village green `2e6a4c`,
