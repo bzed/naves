@@ -262,6 +262,11 @@ impl Stopping {
         })
     }
 
+    /// Drops the agents of `list` whose session is over and keeps those still leaving; does not wait.
+    pub fn prune(list: &mut Vec<Self>) {
+        list.retain_mut(|stopping| !stopping.is_over());
+    }
+
     /// Ends the agent now, for the editor's exit: the runtime goes away right after, which would cut the grace
     /// short. Waits at most [`DROP_WAIT`] for the agent to leave after its standard input closed, then kills it
     /// together with everything it started.
@@ -2304,6 +2309,35 @@ mod tests {
             started.elapsed()
         );
         gone(&pid).await;
+    }
+
+    /// Only the agents that are gone leave the list; one that is still leaving stays, so that the editor's exit
+    /// can still end it.
+    #[test]
+    fn prune_keeps_the_agents_still_leaving() {
+        let (alive_tx, alive) = mpsc::channel::<()>();
+        let (gone_tx, gone) = mpsc::channel::<()>();
+        drop(gone_tx);
+        let mut list = vec![
+            Stopping {
+                ending: Some(Ending {
+                    leader: None,
+                    over: alive,
+                }),
+            },
+            Stopping {
+                ending: Some(Ending {
+                    leader: None,
+                    over: gone,
+                }),
+            },
+        ];
+        Stopping::prune(&mut list);
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].is_over());
+        drop(alive_tx);
+        Stopping::prune(&mut list);
+        assert!(list.is_empty());
     }
 
     /// Stopping an agent from the chat must not hold up the frame: the grace runs in the session's own task.

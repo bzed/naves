@@ -1002,8 +1002,7 @@ impl NavesApp {
         self.answer_agent();
         self.poll_agent_chat();
         // a stopped agent is let go once its session task ended; the runtime must not be closed with one alive
-        self.agents_stopping
-            .retain_mut(crate::agent::client::Stopping::is_over);
+        crate::agent::client::Stopping::prune(&mut self.agents_stopping);
     }
 
     /// Whether something runs that the window must be repainted for to see it end.
