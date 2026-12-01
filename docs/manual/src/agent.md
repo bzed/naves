@@ -75,14 +75,34 @@ When the map would get less than 360 px beside the panel, the chat does not stan
 **Agent** on the left. That is the switchable side panel; the map keeps its width, and the tabs go away again when
 you widen the window.
 
+## The agent's model and its other settings
+
+The first line of the header is one menu, the strongest text in the panel: the agent's name, and beside it, in the
+quiet text, the model it answers with. An agent without a model setting stands there with its name alone. The
+menu lists every agent of the settings, and under each agent's name, indented, the models that agent offered the
+last time it ran; the model in use carries a **✓**. Choosing a model of the agent that runs changes it in the
+session at once. Choosing a model of another agent remembers it for that agent. Choosing another agent's name ends
+the agent that runs and begins a conversation with the new one.
+
+The second line carries the agent's other settings: **Thinking** first, then **Mode**, then whatever else the agent
+offers, each in the agent's own order; a setting that is yes or no is a checkbox with the agent's name for it.
+**New chat** stands at the right end of that line, and **Start again** takes its place once the agent has stopped.
+
+While a turn runs the menus are off, with **Change it when the turn is over** as their hover text: what an agent
+does with a change in the middle of its turn is nothing to rely on.
+
+What you choose is kept for each agent in its entry of `settings.toml`
+(see [Settings → Agent](settings.md#agent)), and its next session opens with it, as far as the agent still offers
+that value: a model the agent no longer lists is skipped without a word. An agent that refuses a change says
+**{agent} did not take this setting: {message}** in the conversation, and its menu goes back to what the agent has.
+
 ## Reading the conversation
 
 The panel is a logbook: the agent's name, its state and the conversation, in the order things happened.
 What the agent said is read once; what it **changed** is what you come back to, so its changes to the map get rows
-of their own. The top of the panel carries the agent's name (a menu while more than one agent is set up; choosing
-another ends the running one and begins a conversation with the new one), its state in one word (**Starting**,
-**Ready**, **Working**, **Stopping**, **Stopped**), **New chat** (or **Start again** once the agent has stopped),
-**↔** and **×**.
+of their own. The top of the panel has two lines: the menu of the agent and its model, with the state in one word
+(**Starting**, **Ready**, **Working**, **Stopping**, **Stopped**), **↔** and **×**, and under it the agent's other
+settings with **New chat** (or **Start again** once the agent has stopped) at the right end, as described above.
 
 - **Messages** carry a name line, **You** or the agent's, and the text. The agent's text is Markdown, so lists,
   code spans and emphasis are drawn as such. Under your own message, **▶ Sent with the view** unfolds what the

@@ -7,7 +7,8 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use crate::agent::events::{
-    AgentState, AuthMethodView, Event, PlanStep, QuestionView, ToolCallView, ToolContentView,
+    AgentState, AuthMethodView, Event, PlanStep, QuestionView, SettingView, ToolCallView,
+    ToolContentView,
 };
 use crate::gui::edit::StepId;
 use crate::mcp::editor::ViewRect;
@@ -66,6 +67,9 @@ pub(crate) struct Conversation {
     pub agent_name: String,
     /// The ways to log in, while the agent waits for one.
     pub login: Option<Vec<AuthMethodView>>,
+    /// The agent's settings as it last sent them, in its order: what the header's menus offer (spec 5.9). Empty
+    /// until the session opened, and once it is over.
+    pub settings: Vec<SettingView>,
     /// The agent lost the editor: said once per conversation.
     lost: bool,
     /// The agent kept its turn after it was asked to cancel it: the header starts it again then instead of
@@ -92,6 +96,7 @@ impl Default for Conversation {
             state: AgentState::Stopped,
             agent_name: String::new(),
             login: None,
+            settings: Vec::new(),
             lost: false,
             did_not_stop: false,
             stderr_tail: None,
@@ -230,6 +235,10 @@ impl Conversation {
                 if state == AgentState::Ready {
                     self.login = None;
                 }
+                if state == AgentState::Stopped {
+                    // the settings were the session's: a stopped agent has none to offer until it starts again
+                    self.settings.clear();
+                }
             }
             Event::Started { name, .. } => self.agent_name = name,
             Event::Note(text) => {
@@ -278,8 +287,7 @@ impl Conversation {
                 // stopped state of the panel, which shows it in a monospace font
                 self.stderr_tail = Some(stderr_tail);
             }
-            // the settings are the header's, not the conversation's
-            Event::Settings(_) => {}
+            Event::Settings(list) => self.settings = list,
             Event::SettingRefused(why) => {
                 let who = if self.agent_name.is_empty() {
                     "The agent"

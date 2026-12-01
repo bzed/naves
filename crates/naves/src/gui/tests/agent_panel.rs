@@ -10,10 +10,14 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use naves_core::prefs::{PanelSide, Preferences, ThemeChoice, default_path};
 use naves_ui::CommandPaletteProvider;
 
+use agent_client_protocol::v1::schema as v1;
+use naves_core::prefs::ChosenValue;
+
+use super::agent_chat;
 use super::*;
 use crate::agent::events::{AgentState, Event, QuestionOption, QuestionView};
 use crate::gui::conversation::Entry;
-use crate::gui::{agent_panel, command_palette};
+use crate::gui::{agent_panel, agent_view, command_palette};
 
 /// A window wide enough for the chat to stand beside its neighbour, and one narrow enough that it has to
 /// share its place: 1600 - 300 - 56 - 230 - 400 leaves the map 614 px, 1100 leaves it 114.
@@ -379,5 +383,250 @@ fn the_width_is_kept() {
     assert!(
         (back - after).abs() < 1.0,
         "the panel comes back at its width: {back} against {after}"
+    );
+}
+
+// The header: the picker for agent and model, and the line of the agent's other settings (spec 5.9).
+
+/// The settings `vibe-acp` 3.1.5 answers `session/new` with (spec 5.9), cut to what the chat needs.
+fn vibe() -> Vec<v1::SessionConfigOption> {
+    use v1::SessionConfigOptionCategory as Category;
+    let choice = |value: &str, name: &str| {
+        v1::SessionConfigSelectOption::new(value.to_owned(), name.to_owned())
+    };
+    vec![
+        v1::SessionConfigOption::select(
+            "mode",
+            "Mode",
+            "accept_edits",
+            vec![choice("ask", "Ask"), choice("accept_edits", "Accept edits")],
+        )
+        .category(Some(Category::Mode)),
+        v1::SessionConfigOption::select(
+            "model",
+            "Model",
+            "mistral-large-4",
+            vec![
+                choice("mistral-large-4", "Mistral Large 4"),
+                choice("zai-glm-5-3", "GLM 5.3"),
+                choice("deepseek-v4-flash", "DeepSeek V4.1 Flash"),
+            ],
+        )
+        .category(Some(Category::Model)),
+        v1::SessionConfigOption::select(
+            "thinking",
+            "Thinking",
+            "high",
+            vec![
+                choice("off", "Off"),
+                choice("low", "Low"),
+                choice("high", "High"),
+            ],
+        )
+        .category(Some(Category::Other("thinking".to_owned()))),
+    ]
+}
+
+/// An app whose agent is the fake, calling itself Mistral Vibe and offering `options` as its settings, with the
+/// chat panel open beside the stack of its side and its conversation started: wide enough that the panel is not
+/// sharing its place, so that what the header draws is inside the panel's own place.
+fn with_the_agent(options: Vec<v1::SessionConfigOption>) -> agent_chat::Chat {
+    let mut c = agent_chat::chat_with(false, move |_| {
+        agent_chat::fake_named("Mistral Vibe", true, options, || {})
+    });
+    c.h.set_size(egui::vec2(WIDE.0, WIDE.1));
+    c.app_mut().prefs.agent.agents[0].name = "Mistral Vibe".to_string();
+    c.app_mut().chat_ui.open = true;
+    c.h.run_steps(2);
+    c.say("hello");
+    c
+}
+
+/// The menus of the chat panel's header, in the order they stand: the picker of the first line, then the agent's
+/// other settings. The window has menus besides them, which are none of this test's business.
+fn header_menus<'a>(h: &'a Harness<'_, NavesApp>) -> Vec<egui_kittest::Node<'a>> {
+    let panel = h.state().seen_chat_rect;
+    h.get_all_by_role(Role::ComboBox)
+        .filter(|node| panel.contains_rect(node.rect()))
+        .collect()
+}
+
+/// What the header's picker shows, as screen readers read it: the agent's name and the model's.
+fn picker_text(h: &Harness<'_, NavesApp>) -> Option<String> {
+    header_menus(h)
+        .into_iter()
+        .filter_map(|node| node.value())
+        .find(|value| value.contains("Mistral Vibe"))
+}
+
+/// What the menus of the header show, in the order they stand.
+fn menu_values(h: &Harness<'_, NavesApp>) -> Vec<String> {
+    header_menus(h)
+        .into_iter()
+        .filter_map(|node| node.value())
+        .filter(|value| !value.contains("Mistral Vibe"))
+        .collect()
+}
+
+/// The picker's top edge, so that a test can tell the first line from the second.
+fn picker_top(h: &Harness<'_, NavesApp>) -> f32 {
+    header_menus(h)
+        .into_iter()
+        .find(|node| node.value().is_some_and(|v| v.contains("Mistral Vibe")))
+        .expect("the header has the picker")
+        .rect()
+        .min
+        .y
+}
+
+/// Opens the picker's menu.
+fn open_the_picker(h: &mut Harness<'_, NavesApp>) {
+    header_menus(h)
+        .into_iter()
+        .find(|node| node.value().is_some_and(|v| v.contains("Mistral Vibe")))
+        .expect("the header has the picker")
+        .click();
+    h.run_steps(2);
+}
+
+#[test]
+fn the_header_shows_the_agent_its_model_and_the_other_settings() {
+    let c = with_the_agent(vibe());
+    let shown = picker_text(&c.h).expect("the header has the picker");
+    assert!(shown.contains("Mistral Vibe"), "{shown}");
+    assert!(shown.contains("Mistral Large 4"), "{shown}");
+
+    // the second line: thinking first, then mode, each with its value, and New chat at the right end
+    for label in ["Thinking", "Mode"] {
+        assert!(c.h.query_by_label(label).is_some(), "{label} is missing");
+    }
+    let values = menu_values(&c.h);
+    for value in ["High", "Accept edits"] {
+        assert!(values.iter().any(|v| v == value), "{value} in {values:?}");
+    }
+    assert!(
+        values.iter().position(|v| v == "High") < values.iter().position(|v| v == "Accept edits"),
+        "thinking comes first: {values:?}"
+    );
+    let new_chat = c.h.get_by_role_and_label(Role::Button, "New chat").rect();
+    assert!(
+        new_chat.min.y > picker_top(&c.h),
+        "New chat stands on the second line: {new_chat:?}"
+    );
+}
+
+#[test]
+fn choosing_a_model_changes_the_agents_model() {
+    let mut c = with_the_agent(vibe());
+    open_the_picker(&mut c.h);
+    c.h.get_by_label("GLM 5.3").click();
+    c.h.run_steps(3);
+    let sent = c.fake.sets.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "model");
+    assert_eq!(
+        sent[0].1,
+        v1::SessionConfigOptionValue::value_id("zai-glm-5-3")
+    );
+    // what the user picked is remembered for the agent's next session
+    let agent = &c.app().prefs.agent.agents[0];
+    assert_eq!(
+        agent.chosen.get("model"),
+        Some(&ChosenValue::Value("zai-glm-5-3".into()))
+    );
+    let shown = picker_text(&c.h).expect("the picker");
+    assert!(shown.contains("GLM 5.3"), "the header follows: {shown}");
+}
+
+#[test]
+fn choosing_a_thinking_level_changes_it() {
+    let mut c = with_the_agent(vibe());
+    c.h.get_all_by_role(Role::ComboBox)
+        .find(|node| node.value().as_deref() == Some("High"))
+        .expect("the Thinking menu shows its value")
+        .click();
+    c.h.run_steps(2);
+    c.h.get_by_label("Low").click();
+    c.h.run_steps(3);
+    let sent = c.fake.sets.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "thinking");
+    assert_eq!(sent[0].1, v1::SessionConfigOptionValue::value_id("low"));
+    let agent = &c.app().prefs.agent.agents[0];
+    assert_eq!(
+        agent.chosen.get("thinking"),
+        Some(&ChosenValue::Value("low".into()))
+    );
+}
+
+#[test]
+fn the_settings_wait_for_the_turn_to_end() {
+    let mut c = with_the_agent(vibe());
+    c.app_mut().chat.state = AgentState::Working;
+    c.h.run_steps(2);
+    let menus = header_menus(&c.h);
+    assert_eq!(menus.len(), 3, "the picker and two menus");
+    for menu in &menus {
+        assert!(
+            menu.accesskit_node().is_disabled(),
+            "a menu is disabled while a turn runs"
+        );
+    }
+    // egui holds a tooltip back for half a second after the pointer moved: at 0.25 s a step, ten steps are
+    // enough for the one of a menu to be drawn
+    menus[0].hover();
+    c.h.run_steps(10);
+    assert!(
+        c.h.query_by_value("Change it when the turn is over")
+            .is_some(),
+        "the hover text of a menu while a turn runs"
+    );
+}
+
+#[test]
+fn without_settings_the_header_shows_the_name_and_new_chat() {
+    let c = with_the_agent(Vec::new());
+    assert_eq!(picker_text(&c.h).as_deref(), Some("Mistral Vibe"));
+    for label in ["Thinking", "Mode"] {
+        assert!(c.h.query_by_label(label).is_none(), "{label}");
+    }
+    let new_chat = c.h.get_by_role_and_label(Role::Button, "New chat").rect();
+    assert!(
+        new_chat.min.y > picker_top(&c.h),
+        "New chat stands on the second line, under the name: {new_chat:?}"
+    );
+}
+
+#[test]
+fn a_boolean_setting_is_a_checkbox() {
+    let mut c = with_the_agent(vec![v1::SessionConfigOption::boolean(
+        "fast",
+        "Answer fast",
+        true,
+    )]);
+    let checkbox = c.h.get_by_role_and_label(Role::CheckBox, "Answer fast");
+    checkbox.click();
+    c.h.run_steps(3);
+    let sent = c.fake.sets.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "fast");
+    assert_eq!(sent[0].1, v1::SessionConfigOptionValue::boolean(false));
+}
+
+#[test]
+fn the_current_model_carries_the_check_mark() {
+    let mut c = with_the_agent(vibe());
+    open_the_picker(&mut c.h);
+    let current = format!("{} Mistral Large 4", agent_view::DONE);
+    let marked = c.h.get_by_label(&current);
+    assert_eq!(
+        marked.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True),
+        "the model the agent answers with is the chosen one, also in words for screen readers"
+    );
+    let other = c.h.get_by_label("GLM 5.3");
+    assert_eq!(
+        other.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::False)
     );
 }

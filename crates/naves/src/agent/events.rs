@@ -22,15 +22,7 @@ pub(crate) enum Command {
     NewChat,
     /// End the agent.
     Stop,
-    /// Choose another value for one of the agent's settings (spec 5.9). The chat's menus send it from the task
-    /// that gives them the settings.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the chat's menus send it; until then only the tests construct it"
-        )
-    )]
+    /// Choose another value for one of the agent's settings (spec 5.9). The chat's menus send it.
     SetSetting { id: String, value: Chosen },
 }
 

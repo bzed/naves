@@ -989,7 +989,7 @@ fn switching_agents_cancels_the_question() {
             .any(|entry| matches!(entry, Entry::Question(_, None)))
     });
     let ctx = t.h.ctx.clone();
-    t.h.state_mut().agent_switch(&ctx, "other");
+    t.h.state_mut().agent_switch_to(&ctx, "other", None);
     assert!(
         t.h.state().chat.entries.is_empty(),
         "the conversation of the old agent goes"

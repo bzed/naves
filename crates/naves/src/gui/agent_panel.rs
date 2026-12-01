@@ -8,12 +8,14 @@
 //! instead, and that place gets two tabs; [`super::layout::slot_for`] decides which.
 
 use eframe::egui::accesskit::Role;
-use eframe::egui::{self, RichText, WidgetInfo};
-use naves_core::prefs::{PANEL_WIDTH, PANEL_WIDTH_DEFAULT, PanelSide};
+use eframe::egui::{self, IntoAtoms, RichText, WidgetInfo};
+use naves_core::prefs::{
+    AgentCommand, ChosenValue, ModelChoice, PANEL_WIDTH, PANEL_WIDTH_DEFAULT, PanelSide,
+};
 
 use super::conversation::Entry;
 use super::{NavesApp, agent_view, shortcuts, theme};
-use crate::agent::events::AgentState;
+use crate::agent::events::{AgentState, Chosen, SettingKind, SettingValue, SettingView};
 
 /// The id of the panel: it is one panel, which moves from side to side.
 const PANEL_ID: &str = "agent";
@@ -27,6 +29,12 @@ const WIDTH_EPSILON: f32 = 0.5;
 const MOVE_LABEL: &str = "Move to the other side";
 /// What the header says while no agent of the settings is chosen.
 const NAME: &str = "Agent";
+/// The id of the picker of the header, so that its menu is one menu across frames.
+const PICKER: &str = "agent-and-model";
+/// The option id the settings of an agent remember its model under while it does not run (spec 5.9).
+const MODEL: &str = "model";
+/// What a menu of the header says while a turn runs: the agents' behaviour mid-turn is nothing to rely on.
+const WAIT: &str = "Change it when the turn is over";
 /// What the header's close button says, in words.
 const CLOSE_LABEL: &str = "Close";
 /// The sign of the move button, and of the close button. The spec draws ⇆ and ✕, which the fonts of the editor
@@ -287,35 +295,251 @@ pub fn agent_name(app: &NavesApp) -> String {
         .map_or_else(|| NAME.to_string(), |agent| agent.name.clone())
 }
 
-/// The agent's name: a line while one agent is set up, a menu that talks to another one while several are.
-fn name(app: &mut NavesApp, ui: &mut egui::Ui) {
-    let name = agent_name(app);
-    if app.prefs.agent.agents.len() < 2 {
-        ui.label(RichText::new(name).strong());
-        return;
+/// What a row of the picker's menu asks for.
+enum Picked {
+    /// Talk to this agent from now on.
+    Agent(String),
+    /// Answer with this model, of this agent.
+    Model { agent: String, value: String },
+}
+
+/// The model setting of the session that runs, when it has one.
+fn model_setting(app: &NavesApp) -> Option<&SettingView> {
+    app.chat
+        .settings
+        .iter()
+        .find(|setting| setting.kind == SettingKind::Model)
+}
+
+/// The name of a model among the ones an agent offered; the value itself when the agent no longer offers it.
+fn model_name(models: &[ModelChoice], value: &str) -> String {
+    models
+        .iter()
+        .find(|model| model.value == value)
+        .map_or_else(|| value.to_string(), |model| model.name.clone())
+}
+
+/// The model an agent answers with: the value of the setting of its running session, or the one its settings
+/// remember for the next one (spec 5.9).
+fn model_of(app: &NavesApp, agent: &AgentCommand) -> Option<String> {
+    if app.prefs.agent.use_agent.as_deref() == Some(agent.id.as_str())
+        && let Some(setting) = model_setting(app)
+        && let SettingValue::Select { current, .. } = &setting.value
+    {
+        return Some(current.clone());
     }
-    let mut chosen = None;
-    egui::ComboBox::from_id_salt("agent-of-the-chat")
-        .selected_text(RichText::new(name).strong())
-        .show_ui(ui, |ui| {
-            for agent in &app.prefs.agent.agents {
-                let current = app.prefs.agent.use_agent.as_deref() == Some(agent.id.as_str());
-                if ui.selectable_label(current, &agent.name).clicked() {
-                    chosen = Some(agent.id.clone());
-                }
-            }
-        });
-    if let Some(id) = chosen {
-        app.agent_switch(ui.ctx(), &id);
+    match agent.chosen.get(MODEL) {
+        Some(ChosenValue::Value(value)) => Some(value.clone()),
+        _ => None,
     }
 }
 
-/// The agent's name, its state in words, and the way to the other side and to closing the panel.
+/// One row of a menu, saying which value is the one in use: the mark of the text, and the state in words for
+/// screen readers, since it is never the colour alone (spec 5.6). Returns whether the row was clicked.
+fn choice_row(ui: &mut egui::Ui, selected: bool, text: &str) -> bool {
+    let row = ui.selectable_label(selected, text);
+    row.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, text.to_owned()));
+    row.clicked()
+}
+
+/// The picker of the header's first line: the agent's name in the strong text next to its model in the quiet one,
+/// and a menu that lists every agent with the models it offered last time (spec 5.9).
+fn picker(app: &mut NavesApp, ui: &mut egui::Ui, enabled: bool) {
+    let name = agent_name(app);
+    if app.prefs.agent.agents.is_empty() {
+        // nothing to pick: there is no agent of the settings
+        ui.label(RichText::new(name).strong());
+        return;
+    }
+    let quiet = ui.visuals().weak_text_color();
+    let here = app.prefs.agent.use_agent.clone();
+    let model = app
+        .prefs
+        .agent
+        .agents
+        .iter()
+        .find(|agent| Some(agent.id.as_str()) == here.as_deref())
+        .and_then(|agent| model_of(app, agent).map(|value| model_name(&agent.models, &value)));
+    let shown = match model {
+        Some(model) => (
+            RichText::new(name).strong(),
+            RichText::new(model).color(quiet),
+        )
+            .into_atoms(),
+        None => RichText::new(name).strong().into_atoms(),
+    };
+    let mut picked = None;
+    let menu = ui.add_enabled_ui(enabled, |ui| {
+        egui::ComboBox::from_id_salt(PICKER)
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                for agent in &app.prefs.agent.agents {
+                    let current = Some(agent.id.as_str()) == here.as_deref();
+                    if choice_row(ui, current, &agent.name) {
+                        picked = Some(Picked::Agent(agent.id.clone()));
+                    }
+                    if agent.models.is_empty() {
+                        continue;
+                    }
+                    // the models of that agent, indented under its name, the one in use marked
+                    let now = model_of(app, agent);
+                    ui.indent((&agent.id, "models"), |ui| {
+                        for offered in &agent.models {
+                            let marked = now.as_deref() == Some(offered.value.as_str());
+                            let text = if marked {
+                                format!("{} {}", agent_view::DONE, offered.name)
+                            } else {
+                                offered.name.clone()
+                            };
+                            if choice_row(ui, marked, &text) {
+                                picked = Some(Picked::Model {
+                                    agent: agent.id.clone(),
+                                    value: offered.value.clone(),
+                                });
+                            }
+                        }
+                    });
+                }
+            })
+    });
+    if !enabled {
+        menu.inner.response.on_disabled_hover_text(WAIT);
+    }
+    match picked {
+        Some(Picked::Agent(id)) => app.agent_switch_to(ui.ctx(), &id, None),
+        Some(Picked::Model { agent, value }) => {
+            // a model of the running agent changes its session; one of another agent waits for its next session
+            let setting = if app.agent_client.is_some()
+                && app.prefs.agent.use_agent.as_deref() == Some(agent.as_str())
+            {
+                model_setting(app).map(|setting| setting.id.clone())
+            } else {
+                None
+            };
+            match setting {
+                Some(id) => app.agent_set_setting(&id, Chosen::Value(value)),
+                None => app.agent_switch_to(ui.ctx(), &agent, Some(&value)),
+            }
+        }
+        None => {}
+    }
+}
+
+/// The settings of the second line in the order spec 5.9 gives them: the model is the picker's, thinking comes
+/// first, then mode, then the rest in the agent's order.
+fn settings_order(app: &NavesApp) -> Vec<usize> {
+    let rank = |kind: SettingKind| match kind {
+        SettingKind::Thinking => 0,
+        SettingKind::Mode => 1,
+        SettingKind::Other => 2,
+        SettingKind::Model => 3,
+    };
+    let mut order: Vec<(u8, usize)> = app
+        .chat
+        .settings
+        .iter()
+        .enumerate()
+        .filter(|(_, setting)| setting.kind != SettingKind::Model)
+        .map(|(index, setting)| (rank(setting.kind), index))
+        .collect();
+    // a stable sort: the settings of one kind keep the agent's order
+    order.sort_by_key(|(rank, _)| *rank);
+    order.into_iter().map(|(_, index)| index).collect()
+}
+
+/// One of the agent's other settings: label and value as a menu of its choices, or, for a yes-or-no setting, as a
+/// checkbox with the agent's name for it (spec 5.9).
+fn setting_menu(ui: &mut egui::Ui, setting: &SettingView, enabled: bool) -> Option<Chosen> {
+    let mut picked = None;
+    match &setting.value {
+        SettingValue::Select { current, choices } => {
+            let quiet = ui.visuals().weak_text_color();
+            let shown = choices
+                .iter()
+                .find(|choice| &choice.value == current)
+                .map_or_else(|| current.clone(), |choice| choice.name.clone());
+            let menu = ui.add_enabled_ui(enabled, |ui| {
+                egui::ComboBox::new(("setting", &setting.id), setting.name.clone())
+                    .selected_text(RichText::new(shown).color(quiet))
+                    .show_ui(ui, |ui| {
+                        for choice in choices {
+                            let marked = &choice.value == current;
+                            if choice_row(ui, marked, &choice.name) {
+                                picked = Some(Chosen::Value(choice.value.clone()));
+                            }
+                        }
+                    })
+            });
+            if !enabled {
+                menu.inner.response.on_disabled_hover_text(WAIT);
+            }
+        }
+        SettingValue::Toggle(on) => {
+            let mut value = *on;
+            let toggle = ui.add_enabled(
+                enabled,
+                egui::Checkbox::new(&mut value, setting.name.clone()),
+            );
+            // only what the user changed, not what the agent has
+            if value != *on {
+                picked = Some(Chosen::Toggle(value));
+            }
+            if !enabled {
+                toggle.on_disabled_hover_text(WAIT);
+            }
+        }
+    }
+    picked
+}
+
+/// The header's second line: the agent's other settings, and the way to a new chat at the right end.
+fn settings_line(app: &mut NavesApp, ui: &mut egui::Ui) {
+    let enabled = app.chat.state != AgentState::Working;
+    let order = settings_order(app);
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        for index in order {
+            let Some(setting) = app.chat.settings.get(index) else {
+                continue;
+            };
+            if let Some(value) = setting_menu(ui, setting, enabled) {
+                picked = Some((setting.id.clone(), value));
+            }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            restart(app, ui);
+        });
+    });
+    if let Some((id, value)) = picked {
+        app.agent_set_setting(&id, value);
+    }
+}
+
+/// The button that starts a conversation over: "New chat", or "Start again" once the agent is gone, since it
+/// starts the agent again then (spec 5.6). It stands at the right end of the second line.
+fn restart(app: &mut NavesApp, ui: &mut egui::Ui) {
+    let again = restart_word(app);
+    let button = ui
+        .add(egui::Button::new(again).frame_when_inactive(false))
+        .on_hover_text("Begin a new conversation, with the same agent");
+    button.widget_info(|| WidgetInfo::labeled(Role::Button, true, again));
+    if button.clicked() {
+        if again == START_AGAIN {
+            app.agent_restart(ui.ctx());
+        } else {
+            app.agent_new_chat();
+        }
+    }
+}
+
+/// The header: the picker with the state in words and the way to the other side and to closing the panel, then
+/// the agent's other settings under it (spec 5.9).
 fn header(app: &mut NavesApp, ui: &mut egui::Ui) {
     let state = state_word(app.chat.state);
     let quiet = ui.visuals().weak_text_color();
+    let enabled = app.chat.state != AgentState::Working;
     ui.horizontal(|ui| {
-        name(app, ui);
+        picker(app, ui, enabled);
         ui.label(RichText::new(state).color(quiet));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let close = ui.button(CLOSE_GLYPH).on_hover_text("Close the chat");
@@ -330,20 +554,7 @@ fn header(app: &mut NavesApp, ui: &mut egui::Ui) {
             if switch.clicked() {
                 app.move_chat();
             }
-            // a conversation of its own, with the same agent: an agent that had stopped starts with the first
-            // message of the new one
-            let again = restart_word(app);
-            let restart = ui
-                .add(egui::Button::new(again).frame_when_inactive(false))
-                .on_hover_text("Begin a new conversation, with the same agent");
-            restart.widget_info(|| WidgetInfo::labeled(Role::Button, true, again));
-            if restart.clicked() {
-                if again == START_AGAIN {
-                    app.agent_restart(ui.ctx());
-                } else {
-                    app.agent_new_chat();
-                }
-            }
         });
     });
+    settings_line(app, ui);
 }

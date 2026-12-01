@@ -8,7 +8,7 @@ use std::path::Path;
 
 use eframe::egui;
 use naves_core::edits::{TerrainEdits, WayEdits};
-use naves_core::prefs::{ChosenValue, MAX_MODELS, ModelChoice};
+use naves_core::prefs::{ChosenValue, MAX_CHOSEN, MAX_MODELS, ModelChoice};
 use naves_core::project::Project;
 
 use super::conversation::Entry;
@@ -363,11 +363,17 @@ impl NavesApp {
     }
 
     /// Talks to another agent of the settings from now on: the running one is ended and the conversation goes, so
-    /// that the first message opens a conversation with the new agent.
-    pub(super) fn agent_switch(&mut self, ctx: &egui::Context, id: &str) {
-        if !self.prefs.agent.agents.iter().any(|agent| agent.id == id)
-            || self.prefs.agent.use_agent.as_deref() == Some(id)
-        {
+    /// that the first message opens a conversation with the new agent. A model chosen in the picker is remembered
+    /// for that agent (spec 5.9), also when it is the agent the chat already talks to.
+    pub(super) fn agent_switch_to(&mut self, ctx: &egui::Context, id: &str, model: Option<&str>) {
+        if !self.prefs.agent.agents.iter().any(|agent| agent.id == id) {
+            return;
+        }
+        if let Some(model) = model {
+            self.agent_remember(id, "model", &Chosen::Value(model.to_string()));
+        }
+        if self.prefs.agent.use_agent.as_deref() == Some(id) {
+            // the agent the chat talks to: nothing to switch, only the model was to remember
             return;
         }
         self.prefs.agent.use_agent = Some(id.to_string());
@@ -378,6 +384,46 @@ impl NavesApp {
         // the name of the agent that left is not the name of this one: the header says what the settings hold
         self.chat.agent_name.clear();
         ctx.request_repaint();
+    }
+
+    /// Chooses a value for one of the running agent's settings: the session takes it and the agent's settings
+    /// remember it, so that its next session opens with it (spec 5.9).
+    pub(super) fn agent_set_setting(&mut self, id: &str, value: Chosen) {
+        if let Some(agent) = self.prefs.agent.use_agent.clone() {
+            self.agent_remember(&agent, id, &value);
+        }
+        if let Some(client) = &self.agent_client {
+            client.send(Command::SetSetting {
+                id: id.to_string(),
+                value,
+            });
+        }
+    }
+
+    /// Writes down what the user chose for one of an agent's settings, so that its next session opens with it.
+    /// The menus offer at most [`MAX_CHOSEN`] settings, and a new one over the limit is not kept.
+    fn agent_remember(&mut self, agent: &str, setting: &str, value: &Chosen) {
+        let value = match value {
+            Chosen::Value(value) => ChosenValue::Value(value.clone()),
+            Chosen::Toggle(on) => ChosenValue::Toggle(*on),
+        };
+        let Some(agent) = self
+            .prefs
+            .agent
+            .agents
+            .iter_mut()
+            .find(|candidate| candidate.id == agent)
+        else {
+            return;
+        };
+        if agent.chosen.get(setting) == Some(&value) {
+            return;
+        }
+        if agent.chosen.len() >= MAX_CHOSEN && !agent.chosen.contains_key(setting) {
+            return;
+        }
+        agent.chosen.insert(setting.to_string(), value);
+        self.save_prefs();
     }
 
     /// Logs in with one of the methods the agent offered; the conversation is opened afterwards.
@@ -395,6 +441,8 @@ impl NavesApp {
         if let Some(client) = self.agent_client.take() {
             self.agents_stopping.push(client.stop());
             self.chat.state = AgentState::Stopped;
+            // the settings belonged to the session that ends: the header has none to offer until the next one
+            self.chat.settings.clear();
             // its questions cannot be answered any more: the session answers them as cancelled, and so does the
             // chat, so that nothing of the dead agent stays pinned above the field
             self.chat.cancelled();

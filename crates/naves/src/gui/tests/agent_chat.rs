@@ -28,12 +28,12 @@ use crate::gui::selection::Selection;
 use crate::gui::viewport::{ViewFocus, WorldPoint};
 
 /// The fake agent: it answers every prompt with "done" after it ran `on_prompt`.
-struct Fake {
+pub(super) struct Fake {
     _rt: Runtime,
     /// The text blocks of each prompt it got.
-    prompts: Arc<Mutex<Vec<Vec<String>>>>,
+    pub(super) prompts: Arc<Mutex<Vec<Vec<String>>>>,
     /// The settings it was asked to change, by option id.
-    sets: Arc<Mutex<Vec<(String, v1::SessionConfigOptionValue)>>>,
+    pub(super) sets: Arc<Mutex<Vec<(String, v1::SessionConfigOptionValue)>>>,
     /// Gets a message when the fake sees its input end.
     ended: Receiver<()>,
 }
@@ -45,6 +45,16 @@ fn fake(on_prompt: impl Fn() + Send + Sync + 'static) -> (Fake, DuplexStream) {
 /// The fake agent of `fake()`; without `answer` it never answers a prompt, so that it is still working when the
 /// test stops it. `options` is what it answers `session/new` with as its settings (spec 5.9).
 fn fake_with(
+    answer: bool,
+    options: Vec<v1::SessionConfigOption>,
+    on_prompt: impl Fn() + Send + Sync + 'static,
+) -> (Fake, DuplexStream) {
+    fake_named("fake", answer, options, on_prompt)
+}
+
+/// [`fake_with`], calling itself `name` when the editor asks who it is: the header shows that name.
+pub(super) fn fake_named(
+    name: &str,
     answer: bool,
     options: Vec<v1::SessionConfigOption>,
     on_prompt: impl Fn() + Send + Sync + 'static,
@@ -63,6 +73,8 @@ fn fake_with(
     let changed = Arc::clone(&sets);
     let on_prompt = Arc::new(on_prompt);
     let (ended_tx, ended) = channel();
+    // the reply the fake gives `initialize`, cloned per call: an agent answers it once per connection
+    let who = name.to_owned();
     rt.spawn(async move {
         let for_session = options.clone();
         let for_set = (options, Arc::clone(&changed));
@@ -72,7 +84,7 @@ fn fake_with(
                 async move |_: v1::InitializeRequest, responder, _cx| {
                     responder.respond(
                         v1::InitializeResponse::new(ProtocolVersion::V1)
-                            .agent_info(v1::Implementation::new("fake", "1")),
+                            .agent_info(v1::Implementation::new(who.clone(), "1")),
                     )
                 },
                 agent_client_protocol::on_receive_request!(),
@@ -169,10 +181,10 @@ fn with_current(
 }
 
 /// An app whose agent is the fake.
-struct Chat {
-    h: Harness<'static, NavesApp>,
-    fake: Fake,
-    dir: PathBuf,
+pub(super) struct Chat {
+    pub(super) h: Harness<'static, NavesApp>,
+    pub(super) fake: Fake,
+    pub(super) dir: PathBuf,
     _root: TempDir,
 }
 
@@ -191,7 +203,7 @@ fn chat_with_settings(
 }
 
 /// The app of `chat()`, with the fake the test builds.
-fn chat_with(roads: bool, make: impl FnOnce(PathBuf) -> (Fake, DuplexStream)) -> Chat {
+pub(super) fn chat_with(roads: bool, make: impl FnOnce(PathBuf) -> (Fake, DuplexStream)) -> Chat {
     let root = tempfile::tempdir().unwrap();
     let dir = if roads {
         with_roads(root.path())
@@ -223,16 +235,16 @@ fn chat_with(roads: bool, make: impl FnOnce(PathBuf) -> (Fake, DuplexStream)) ->
 }
 
 impl Chat {
-    fn app(&self) -> &NavesApp {
+    pub(super) fn app(&self) -> &NavesApp {
         self.h.state()
     }
 
-    fn app_mut(&mut self) -> &mut NavesApp {
+    pub(super) fn app_mut(&mut self) -> &mut NavesApp {
         self.h.state_mut()
     }
 
     /// Sends a message and steps until the fake answered and the turn is over.
-    fn say(&mut self, text: &str) {
+    pub(super) fn say(&mut self, text: &str) {
         let ctx = self.h.ctx.clone();
         assert!(self.app_mut().agent_send(&ctx, text));
         step_until(&mut self.h, |h| {
