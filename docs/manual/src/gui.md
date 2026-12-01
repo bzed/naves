@@ -11,7 +11,7 @@ naves gui [<project folder>]
 ```
 
 opens the project in the current folder (or the one you name) in a window titled *Náves – (project name)*.
-There is no object editing yet; the window shows the project, reads the terrain and builds it.
+The window shows the project, reads the terrain, lets you shape it and place models on it, and builds both.
 
 ![The editor: the Terrain level with the map, the project panel and the dock](images/editor.png)
 
@@ -28,6 +28,8 @@ the thick row in its own colour. A level appears when it can do something; today
 | 0 | Project | the project settings (below) |
 | 1 | Terrain | map size, vertex spacing, lowest and highest point, the elevation files |
 | 2 | Ground | the share of the map for each ground class, the land cover and OpenStreetMap files |
+| 4 | Roads and paths | the classes of line and every model of the game |
+| 7 | Objects | every model of the game |
 
 Hover a row to see its key; **F1** lists all [keyboard shortcuts](shortcuts.md) of the level you are in, and **Ctrl+B** builds.
 
@@ -192,8 +194,8 @@ roads (placing, missing tools, errors, the numbers of the last build) or, withou
   [External tools](settings.md)), the list also has the groups *Pieces* (one group for each road family, for example *Pieces, asphalt*), *Junctions* and *Bridges* with one row per
   model of the game; the thumbnail is the model's plan view at the shared scale. Without the tools these groups are
   left out and the panel says which tool is missing.
-- Picking a model shows its card in the properties: name, size, the levels it fits, and *Placing models comes in a
-  later version.* Models cannot be placed yet.
+- Picking a model switches to **Place** and shows its card in the properties: name, size, the levels it fits, and how
+  to put it down; see [Placing models](#placing-models).
 
 ## Earthwork
 
@@ -243,6 +245,39 @@ lowers. Radius 20 m, 2.0 m (, . and Ctrl+, .)*.
 **Ground and Finish.** At the right end of the status line, while a brush or a shape tool is active, the switch **Ground | Finish**
 says when the next stroke or shape applies. *Ground* corrects the ground the roads are fitted on; the roads do not change
 it. *Finish* shapes the finished terrain after the roads. The switch is not saved: Náves starts on Ground.
+
+## Placing models
+
+Level 7, **Objects**, puts any model of the game's catalogue on the map: road pieces, junctions, bridges and panels. The
+list is the one of the Roads level's models, grouped the same way; it needs dayzmake and DayZ Tools (see
+[External tools](settings.md)) and the panel says which tool is missing without them.
+
+- Pick a model in the list: the tool becomes **Place** and a dotted outline follows the pointer, turned the way the
+  model would stand. **Click** puts it down where the pointer is, on the ground, at scale 1. The status line says what
+  the next click places and how it is turned. Place stays the tool, so the next click puts another one down; **Esc**
+  goes back to Select.
+- **Alt+wheel** turns what Place would put down by 15°, **Shift+Alt+wheel** by 1°.
+- **R** (**Rotate**): press on the selected model, drag around it, let go; the turn is a whole degree and one undo
+  step. **Shift+R** (**Scale**): drag away from the model to grow it, towards it to shrink; the scale stays between
+  0.1 and 10, and one drag is one step.
+- **G** (**Move**): with a model selected, drag it where it should stand.
+- **Ctrl+G** puts a copy 5 m east of the selected model and selects the copy. **X** or **Delete** takes the selected
+  model away together with the earthwork the build made for it.
+- A model is drawn as its footprint from the catalogue — the plan outline the list shows — turned the way the build
+  turns it, with a short bar from its centre towards its front. The selected one is in the accent colour, heavier, with
+  a small square at its origin. A model the catalogue has no size for is a small square at its origin.
+
+A click picks a placed model inside its footprint, or within the usual 8 screen pixels of its origin. The models are
+saved at once to `edits/objects.toml` in latitude and longitude, and every gesture is one undo step (see
+[Edits, undo and redo](#edits-undo-and-redo)).
+
+Under the stack, the properties of a selected model have its name, the model path, **Yaw**, **Scale**, **Height**
+(*On the ground*, or *Above the ground by* so many metres), **Shape the ground to fit** and **Delete**. The switch is
+on for a road piece until you turn it off: the build levels a pad under its footprint. Other models stand on the ground
+as it is.
+
+Models fit the Objects level and the Roads level. Picking one on the Roads level puts **Place** on the rail and keeps
+the level's own keys (**T** stays *Join*); the model then turns with **Alt+wheel** or in its properties.
 
 ## Editing road lines
 

@@ -129,6 +129,16 @@ impl NavesApp {
         if self.selected_shape().is_some() && !tools.iter().any(|(id, _)| *id == ToolId::MOVE) {
             tools.push((ToolId::MOVE, "Move"));
         }
+        // and so can a selected model
+        if self.selected_model().is_some() && !tools.iter().any(|(id, _)| *id == ToolId::MOVE) {
+            tools.push((ToolId::MOVE, "Move"));
+        }
+        // Place, while a model is picked on a level that has no Place of its own
+        for tool in self.place_tools() {
+            if !tools.iter().any(|(id, _)| *id == tool.tool) {
+                tools.push((tool.tool, tool.word));
+            }
+        }
         // the tools of the picked item's level, when it is another one
         if let Some(other) = self
             .item_level

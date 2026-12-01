@@ -29,7 +29,12 @@ wheel do the same), while Brush, Smooth or Flatten is the tool; with another too
 *Ditch* for `C` before you used one; `Shift+V` picks the last shape again. On Roads and paths `C` is the level's own
 Draw, so a road is drawn there unless a shape is picked.
 
-**Undo, redo and rebuild:** `Ctrl+Z` and `Ctrl+Shift+Z` undo and redo the edits of road lines (see
+**The Objects level:** `T` places a model, `R` turns it and `Shift+R` scales it (see
+[Placing models](gui.md#placing-models)). With a placed model selected, `G` moves it, `Ctrl+G` puts a copy 5 m east of
+it and `X` or `Delete` takes it away. On the Roads level `T` stays *Join*: a model picked there puts *Place* on the
+rail, and Place has no key of its own there.
+
+**Undo, redo and rebuild:** `Ctrl+Z` and `Ctrl+Shift+Z` undo and redo your edits (see
 [the GUI](gui.md#edits-undo-and-redo)); `Ctrl+R` and `F5` build the roads again. The keys do nothing while there is
 nothing to undo or redo.
 

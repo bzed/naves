@@ -172,6 +172,10 @@ pub struct NavesApp {
     brush_drag: Option<edit::brush::BrushDrag>,
     /// The modifier keys held, as of the last frame of the map.
     held: egui::Modifiers,
+    /// The turn Place gives the model it puts down, in degrees clockwise from north. Not saved.
+    place_yaw: f64,
+    /// The placed model being turned, scaled or moved, between the press and the release.
+    model_drag: Option<edit::place::Drag>,
     /// The kind of the earthwork shape picked last, for Shift+V.
     last_shape: Option<naves_core::edits::ShapeKind>,
     /// The area shape used last, which V picks when the level has no Area of its own. Not saved.
@@ -314,6 +318,8 @@ impl NavesApp {
             shape_drag: None,
             brush_drag: None,
             held: egui::Modifiers::NONE,
+            place_yaw: 0.0,
+            model_drag: None,
             last_shape: None,
             last_area_shape: None,
             last_line_shape: None,
@@ -582,13 +588,6 @@ impl NavesApp {
 
     /// Makes an edit of the placed models, object edits and bridge replacements and saves it; a failure is written
     /// to the log. The first such edit of a project with an `edits/overrides.toml` moves its entries over.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the Objects level and the MCP tools use it (Task 9, Task 11)"
-        )
-    )]
     pub(in crate::gui) fn edit_objects<T>(
         &mut self,
         op: impl FnOnce(
@@ -601,10 +600,6 @@ impl NavesApp {
 
     /// Deletes the placed model, object edit or bridge replacement `id`, and the shapes attached to it (the
     /// earthwork the build made for it): one edit, one undo step. A failure is written to the log.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Objects level deletes with it (Task 9)")
-    )]
     pub(in crate::gui) fn delete_object(&mut self, id: u64) -> Result<(), String> {
         use naves_core::edits::Attached;
         self.edit_snapshot(|snapshot, _| {
@@ -727,6 +722,10 @@ impl NavesApp {
                         .edit
                         .session()
                         .is_some_and(|s| !s.source.terrain.shapes.iter().any(|x| x.id == id)),
+                    Some(edit::hit::Target::Model(id)) => self
+                        .edit
+                        .session()
+                        .is_some_and(|s| !s.source.objects.models.iter().any(|m| m.id == id)),
                     None => false,
                 };
                 if gone {
@@ -1295,6 +1294,7 @@ impl NavesApp {
             }
             Action::Finish => edit::tools::finish_drawing(self),
             Action::Delete => self.delete_selection(),
+            Action::Duplicate => self.duplicate_selection(),
             Action::Redo => self.redo(),
             Action::Regenerate => self.regenerate(),
             Action::Help => self.help_open = !self.help_open,
@@ -1405,6 +1405,18 @@ impl NavesApp {
         self.levels.iter().any(|d| d.level == self.panel.active)
     }
 
+    /// The tools Place brings to a level that is not Objects, while a model is picked in the list: the active level
+    /// keeps its own keys (on Roads T stays Join).
+    fn place_tools(&self) -> &'static [levels::ToolDef] {
+        let on_objects = self.panel.active == levels::Level::Objects
+            || self.item_level == Some(levels::Level::Objects);
+        if self.picked_model().is_some() && !on_objects {
+            levels::objects::PLACE_TOOLS
+        } else {
+            &[]
+        }
+    }
+
     /// The band, the view and the status line.
     fn middle(&mut self, ui: &mut egui::Ui) {
         let full = ui.available_rect_before_wrap();
@@ -1421,8 +1433,13 @@ impl NavesApp {
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(map), |ui| self.map_ui(ui));
         let brush_text = self.notice.is_none().then(|| self.brush_status()).flatten();
+        // the brush and Place say what they would do now, more than the tool of the level can say in one word
+        let place_text = (brush_text.is_none() && self.notice.is_none())
+            .then(|| self.place_status())
+            .flatten();
         let text = brush_text
             .clone()
+            .or(place_text)
             .unwrap_or(std::borrow::Cow::Borrowed(self.status_text()));
         let staged = brush_text.is_some() || self.active_shape().is_some();
         let edited = self.edit.session().is_some_and(|s| s.dirty);
@@ -1656,6 +1673,7 @@ impl NavesApp {
         edit::tools::sync(self);
         self.held = ui.input(|i| i.modifiers);
         self.brush_wheel(ui);
+        self.place_wheel(ui);
         let overlay = self.overlay_shapes();
         self.map_rect = rect;
         let frame = ViewFrame {
@@ -1698,7 +1716,9 @@ impl NavesApp {
         if matches!(event, ViewEvent::Click { .. } | ViewEvent::Press { .. }) {
             self.notice = None;
         }
-        if self.tool == shortcuts::ToolId::MOVE && edit::shapes::move_event(self, event) {
+        if self.tool == shortcuts::ToolId::MOVE
+            && (edit::shapes::move_event(self, event) || edit::place::move_event(self, event))
+        {
             return;
         }
         if self.active_shape().is_some() {
@@ -1711,12 +1731,13 @@ impl NavesApp {
             }
             return;
         }
-        // the active level's tool wins over the picked item's level's
+        // the active level's tool wins over the picked item's level's, and over Place while a model is picked
         let tool = [Some(self.panel.active), self.item_level]
             .into_iter()
             .flatten()
             .filter_map(|l| self.levels.iter().find(|d| d.level == l))
             .flat_map(|d| d.tools.iter())
+            .chain(self.place_tools())
             .find(|t| t.tool == self.tool)
             .and_then(|t| t.on_event);
         if let Some(on_event) = tool {
@@ -1739,11 +1760,15 @@ impl NavesApp {
         }
         if self.tool == shortcuts::ToolId::MOVE
             && self.selected_shape().is_some()
-            && !self.levels.iter().any(|d| {
-                d.level == self.panel.active && d.tools.iter().any(|t| t.tool == self.tool)
-            })
+            && !self.level_has_tool(self.tool)
         {
             return "Move: drag a corner of the shape.";
+        }
+        if self.tool == shortcuts::ToolId::MOVE
+            && self.selected_model().is_some()
+            && !self.level_has_tool(self.tool)
+        {
+            return "Move: drag the object where it should stand.";
         }
         let Some(def) = self.levels.iter().find(|d| d.level == self.panel.active) else {
             return "";
@@ -1755,6 +1780,7 @@ impl NavesApp {
             .into_iter()
             .flatten()
             .flat_map(|d| d.tools.iter())
+            .chain(self.place_tools())
             .find(|t| t.tool == self.tool);
         tool.map_or(def.status, |t| t.status)
     }
@@ -1763,6 +1789,7 @@ impl NavesApp {
     fn overlay_shapes(&self) -> Vec<edit::overlay::OverlayShape> {
         let mut shapes = self.session_shapes();
         shapes.extend(self.shape_outlines());
+        shapes.extend(self.model_shapes());
         shapes.extend(self.brush_drag_shapes());
         shapes.extend(self.brush_ring());
         shapes
@@ -1814,7 +1841,7 @@ impl NavesApp {
             edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. } => {
                 Some(edit::overlay::Hovered { way, ends_only })
             }
-            edit::hit::Target::Shape(_) => None,
+            edit::hit::Target::Shape(_) | edit::hit::Target::Model(_) => None,
         }
     }
 
@@ -1965,10 +1992,32 @@ impl NavesApp {
                 return;
             }
         }
+        let model = self.selected_model().and_then(|id| {
+            let session = self.edit.session()?;
+            session
+                .source
+                .objects
+                .models
+                .iter()
+                .find(|model| model.id == id)
+                .cloned()
+        });
+        if let Some(model) = model {
+            let is_road_part = self
+                .catalog
+                .as_deref()
+                .is_some_and(|catalog| catalog.is_road_part(&model.model));
+            let name = levels::roads::model_name(&model.model);
+            if let Some(change) = edit::place::model_properties(ui, &model, &name, is_road_part) {
+                // a failure is a problem and in the log already
+                self.change_model(model.id, &change).ok();
+            }
+            return;
+        }
         let way = self.selection.as_ref().and_then(|s| match s.target? {
             edit::hit::Target::Way(way) => Some((way, None)),
             edit::hit::Target::Node { node, way } => Some((way, Some(node))),
-            edit::hit::Target::Shape(_) => None,
+            edit::hit::Target::Shape(_) | edit::hit::Target::Model(_) => None,
         });
         if let Some((raw, node)) = way
             && let Some(session) = self.edit.session()

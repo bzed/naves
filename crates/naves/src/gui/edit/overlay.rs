@@ -72,6 +72,20 @@ pub enum OverlayShape {
         /// Whether the last point joins the first.
         closed: bool,
     },
+    /// A placed model as its footprint, or the one Place would put down.
+    Footprint {
+        /// Its corners in map metres, centred on `at`; empty when the catalogue has no size for the model (a small
+        /// square is drawn instead).
+        points: Vec<WorldPoint>,
+        /// Where the model stands.
+        at: WorldPoint,
+        /// Its heading, in radians clockwise from north: the tick runs from `at` towards it.
+        yaw_rad: f64,
+        /// The model that would be placed at the pointer: dotted, and not the model itself.
+        ghost: bool,
+        /// The selected model: in the accent and heavier.
+        selected: bool,
+    },
     /// A node handle.
     Handle(WorldPoint),
     /// A tick across the end of an edited way.
@@ -105,7 +119,8 @@ pub fn overlay(
 ) -> Vec<OverlayShape> {
     let selected = selection.map(|target| match *target {
         Target::Way(way) | Target::Node { way, .. } => way,
-        Target::Shape(_) => 0, // a shape is selected: no way is
+        // a shape or a model is selected: no way is
+        Target::Shape(_) | Target::Model(_) => 0,
     });
     let (mut source, mut edited, mut chosen) = (Vec::new(), Vec::new(), Vec::new());
     let (mut ticks, mut handles) = (Vec::new(), Vec::new());

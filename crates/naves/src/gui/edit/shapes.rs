@@ -223,7 +223,7 @@ fn distance_to(at: WorldPoint, points: &[WorldPoint], closed: bool) -> f64 {
 }
 
 /// Whether `at` is inside the ring (even-odd).
-fn inside(at: WorldPoint, ring: &[WorldPoint]) -> bool {
+pub(super) fn inside(at: WorldPoint, ring: &[WorldPoint]) -> bool {
     let mut odd = false;
     for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
         if (a.y > at.y) != (b.y > at.y) && at.x < (b.x - a.x) * (at.y - a.y) / (b.y - a.y) + a.x {

@@ -677,19 +677,6 @@ fn esc_is_select() {
     assert_eq!(h.state().tool, ToolId::SELECT);
 }
 
-/// A level 7 that only tests build.
-static FAKE_OBJECTS: crate::gui::levels::LevelDef = crate::gui::levels::LevelDef {
-    level: Level::Objects,
-    panel: |_, ui| {
-        ui.label("The panel of the fake objects level.");
-    },
-    layers: &[],
-    status: "Fake objects level.",
-    pick: None,
-    tools: &[],
-    items: |_| Vec::new(),
-};
-
 #[test]
 fn alt_digits_reach_the_upper_levels() {
     let root = tempfile::tempdir().unwrap();
@@ -697,14 +684,7 @@ fn alt_digits_reach_the_upper_levels() {
     h.run_steps(3);
     h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num1);
     h.run_steps(2);
-    assert_eq!(level(&h), Level::Project, "level 7 is not built");
-    let root = tempfile::tempdir().unwrap();
-    let dir = project(root.path());
-    let mut h = state_harness(app(root.path(), &dir).with_extra_level(&FAKE_OBJECTS));
-    h.run_steps(3);
-    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num1);
-    h.run_steps(2);
-    assert_eq!(level(&h), Level::Objects);
+    assert_eq!(level(&h), Level::Objects, "Alt+1 is level 7");
     h.key_press(egui::Key::Num1);
     h.run_steps(2);
     assert_eq!(

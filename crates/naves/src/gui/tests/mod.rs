@@ -29,6 +29,7 @@ mod levels;
 mod objects;
 mod osm_import;
 mod palette;
+mod place;
 mod prefs_window;
 mod rail;
 mod roads;

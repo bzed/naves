@@ -26,6 +26,8 @@ pub enum Target {
     },
     /// An earthwork shape, by id.
     Shape(u64),
+    /// A placed model, by id.
+    Model(u64),
 }
 
 /// How many metres a click may be off: [`HIT_PX`] pixels on a view that shows `view_span_m` metres in
@@ -103,7 +105,7 @@ pub fn pick_source(session: &EditSession, at: WorldPoint, tol_m: f64) -> Option<
     let (way_id, node) = match target {
         Target::Way(way) => (way, None),
         Target::Node { node, way } => (way, Some(node)),
-        Target::Shape(_) => return None, // hit() finds ways and nodes only
+        Target::Shape(_) | Target::Model(_) => return None, // hit() finds ways and nodes only
     };
     let way = session.way(way_id)?;
     let mut rows = Vec::new();

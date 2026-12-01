@@ -303,8 +303,12 @@ fn catalog_models_are_listed_once_the_catalog_is_read() {
         assert!(matches!(item.thumbnail, Thumbnail::Footprint { .. }));
         assert!(item.id.starts_with("model."));
         assert_eq!(item.source, ItemSource::Game);
-        assert_eq!(item.fits, [Level::Roads]);
-        assert_eq!(item.default_tool, ToolId::SELECT);
+        assert_eq!(item.fits, [Level::Objects, Level::Roads]);
+        assert_eq!(
+            item.default_tool,
+            ToolId::ADD,
+            "picking a model puts Place on the rail"
+        );
     }
     // the same ids reach the Everything list once, with the classes of line first (not after the models)
     let all = app.items();
@@ -344,10 +348,14 @@ fn picking_a_model_shows_its_card() {
     h.run_steps(3);
     h.get_by_label(&item.name).click();
     h.run_steps(3);
-    assert_eq!(h.state().tool, ToolId::SELECT);
+    assert_eq!(
+        h.state().tool,
+        ToolId::ADD,
+        "picking a model switches to Place"
+    );
     assert_eq!(h.state().item.as_deref(), Some(item.id.as_str()));
     assert!(
-        h.query_by_role_and_label(egui::accesskit::Role::Label, "Roads and paths")
+        h.query_by_role_and_label(egui::accesskit::Role::Label, "Objects, Roads and paths")
             .is_some(),
         "fits"
     );
@@ -355,7 +363,7 @@ fn picking_a_model_shows_its_card() {
     let size = format!("{:.0} m", item.size_m.unwrap());
     assert_eq!(h.query_all_by_label(&size).count(), 2);
     assert!(
-        h.query_by_label("Placing models comes in a later version.")
+        h.query_by_label_contains("Click on the map to place it")
             .is_some()
     );
 }

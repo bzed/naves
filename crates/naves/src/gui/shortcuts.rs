@@ -885,7 +885,8 @@ pub fn action_exists(action: Action, app: &NavesApp) -> bool {
         }
         Action::Tool(tool) => app.has_tool(tool),
         Action::SearchItems => app.has_palette(),
-        Action::WorldAxes | Action::FollowGround | Action::Duplicate => false,
+        Action::Duplicate => app.selected_model().is_some(),
+        Action::WorldAxes | Action::FollowGround => false,
         Action::Finish => !app.drawing.points.is_empty(),
         Action::Delete => app.selection.as_ref().is_some_and(|s| s.target.is_some()),
         // while a line is being drawn Ctrl+Z takes back its last point
@@ -1236,7 +1237,8 @@ pub fn action_built(action: Action, app: &NavesApp) -> bool {
         | Action::BrushLarger
         | Action::BrushWeaker
         | Action::BrushStronger
-        | Action::EarthworkShape => true,
-        Action::WorldAxes | Action::FollowGround | Action::Duplicate => false,
+        | Action::EarthworkShape
+        | Action::Duplicate => true,
+        Action::WorldAxes | Action::FollowGround => false,
     }
 }

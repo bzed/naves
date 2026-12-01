@@ -116,6 +116,9 @@ pub fn sync(app: &mut NavesApp) {
         app.pending.drag = None;
         app.pending.shape_drag = None;
     }
+    if !matches!(app.tool, ToolId::MOVE | ToolId::ROTATE | ToolId::SCALE) {
+        app.model_drag = None;
+    }
     if app.pending.first.is_some_and(|f| f.tool != app.tool) {
         app.pending.first = None;
     }
@@ -125,6 +128,7 @@ pub fn sync(app: &mut NavesApp) {
 pub fn cancel(app: &mut NavesApp) -> bool {
     let held = app.shape_drag.take().is_some()
         || app.brush_drag.take().is_some()
+        || app.model_drag.take().is_some()
         || !app.drawing.points.is_empty()
         || app.pending.drag.is_some()
         || app.pending.shape_drag.is_some()
@@ -160,7 +164,7 @@ fn hovered_first(app: &NavesApp, hits: &mut [(i64, i64)]) {
     let hovered = app.hover.zip(app.edit.session()).and_then(|(at, session)| {
         match hit(session, at, app.hit_tolerance_m())? {
             Target::Way(way) | Target::Node { way, .. } => Some(way),
-            Target::Shape(_) => None,
+            Target::Shape(_) | Target::Model(_) => None,
         }
     });
     hits.sort_by_key(|&(_, way)| Some(way) != hovered);
@@ -572,6 +576,11 @@ impl NavesApp {
             }
             Target::Shape(id) => {
                 self.delete_shape(id).ok(); // an error is a problem already
+            }
+            Target::Model(id) => {
+                if self.delete_object(id).is_ok() {
+                    self.selection = None;
+                }
             }
             Target::Node { node, way } => {
                 if node < USER_ID_BASE {

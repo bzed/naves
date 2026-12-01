@@ -157,7 +157,7 @@ impl NavesApp {
             let (way, node) = match s.target {
                 Some(Target::Way(way)) => (Some(id(way)), None),
                 Some(Target::Node { node, way }) => (Some(id(way)), Some(id(node))),
-                Some(Target::Shape(_)) | None => (None, None),
+                Some(Target::Shape(_) | Target::Model(_)) | None => (None, None),
             };
             ViewSelection {
                 level: s.level.id().to_string(),

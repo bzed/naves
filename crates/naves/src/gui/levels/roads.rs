@@ -222,13 +222,14 @@ pub fn items(app: &NavesApp) -> Vec<PaletteItem> {
 }
 
 /// The last part of a model path, without the extension: the name in the list.
-fn model_name(model: &str) -> String {
+pub(in crate::gui) fn model_name(model: &str) -> String {
     let file = model.rsplit(['\\', '/']).next().unwrap_or(model);
     file.strip_suffix(".p3d").unwrap_or(file).to_string()
 }
 
 /// The item of a model; `None` when its size from the game files is not a finite size above zero. Its thumbnail is
-/// the plan outline the catalog gives the same model ([`naves_core::catalog::model_outline`]).
+/// the plan outline the catalog gives the same model ([`naves_core::catalog::model_outline`]). A model fits the
+/// Objects level and this one; picking it puts Place on the rail.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "metres of a model, far inside f32"
@@ -249,9 +250,9 @@ pub(in crate::gui) fn model_item(
         group: group.to_string(),
         thumbnail: Thumbnail::Footprint { outline },
         kind: ItemKind::Model,
-        default_tool: ToolId::SELECT, // placing comes in a later version
+        default_tool: ToolId::ADD,
         source: ItemSource::Game,
-        fits: vec![Level::Roads],
+        fits: vec![Level::Objects, Level::Roads],
         size_m: Some(length_m),
     })
 }
