@@ -29,9 +29,9 @@ any other program can be typed in:
 | OpenCode | `opencode` | `acp` | https://github.com/anomalyco/opencode |
 
 Install the agent as its own documentation says; the program must then be on your `PATH`, or you give its full path
-in the row's **Command**. The programs change with the agents' releases: Zed's adapter is `claude-agent-acp` now,
-and Gemini CLI's old `--experimental-acp` is `--acp`. When one of them has changed, the address in the last column
-is where the agent says what it takes today.
+in the row's **Command**. The programs change with the agents' releases: Claude Code's adapter, once Zed's
+`claude-code-acp`, is `claude-agent-acp` now, and Gemini CLI's old `--experimental-acp` is `--acp`. When one of them
+has changed, the address in the last column is where the agent says what it takes today.
 
 The chat starts the agent whose row is marked **Use**. **Test** starts the agent, asks it who it is and ends it
 again, so that the row can say **✓** and its name and version, or **▲** and why it did not answer.
@@ -77,11 +77,12 @@ you widen the window.
 
 ## Reading the conversation
 
-The panel is a logbook: the agent's name, its state in words and the conversation, in the order things happened.
+The panel is a logbook: the agent's name, its state and the conversation, in the order things happened.
 What the agent said is read once; what it **changed** is what you come back to, so its changes to the map get rows
 of their own. The top of the panel carries the agent's name (a menu while more than one agent is set up; choosing
-another ends the running one and begins a conversation with the new one), its state, **New chat** (or **Start
-again** once the agent has stopped), **↔** and **×**.
+another ends the running one and begins a conversation with the new one), its state in one word (**Starting**,
+**Ready**, **Working**, **Stopping**, **Stopped**), **New chat** (or **Start again** once the agent has stopped),
+**↔** and **×**.
 
 - **Messages** carry a name line, **You** or the agent's, and the text. The agent's text is Markdown, so lists,
   code spans and emphasis are drawn as such. Under your own message, **▶ Sent with the view** unfolds what the
@@ -96,12 +97,13 @@ again** once the agent has stopped), **↔** and **×**.
   chat never applies a change: the agent made it already.
 - **Pictures** are drawn for PNG only, at most 4 096 px a side. Anything else is named instead,
   **A picture (image/jpeg), not shown**.
-- **Changes to the map** get a row the editor writes as the change happens: **◆ Changed way 8421**,
-  **Added a way**, **Deleted way 312**. **Go to** frames the place as a Problems row does, **Undo** takes the change
-  back the way Ctrl+Z does — and only while the change is still the newest edit, so that a row never undoes what you
-  did after it. Pointing at a row, or giving its buttons the keyboard, draws the place of the row on the map as a
-  dashed outline.
-- **Notes** from Náves are quiet lines among them: what the agent may do, why it stopped.
+- **Changes to the map** get a row the editor writes as the change happens, in the words of the tool that made it:
+  **◆ Changed way 8421**, **Added a way**, **Deleted way 312**, **Reset way 8421 to OpenStreetMap**. **Go to** frames
+  the place as a Problems row does, and **Undo** takes the change back the way Ctrl+Z does — only while the change is
+  still the newest edit, so that a row never undoes what you did after it. Pointing at a row, or giving its buttons
+  the keyboard, draws the place of the row on the map as a dashed outline.
+- **Notes** from Náves are quiet lines among them: what the agent may do, why it stopped, that a message was not
+  sent.
 
 The view follows new text. Scroll up to read something again and it stays where you left it; new text then waits
 behind **New messages ▼** at the bottom, which brings the view back.
@@ -114,9 +116,11 @@ while the field is empty. The agent starts with your first message, not with the
 which agent will answer.
 
 While a turn runs, **Send** becomes **Stop** and Enter sends nothing; **Stop** cancels the turn
-(`session/cancel`, so the agent keeps its conversation and its context). **Esc** in the field gives the keyboard back
-to the map and does **not** stop the turn, which is too easy to hit; **Ctrl+E** closes the panel while the cursor is
-in the field. Nothing else of the editor's keys fires while you type there.
+(`session/cancel`, so the agent keeps its conversation and its context). A message that was still waiting for the agent
+to start is not sent when you stop it, and the chat says **Not sent: you stopped it before the agent was ready.**
+**Esc** in the field gives the keyboard back to the map and does **not** stop the turn, which is too easy to hit;
+**Ctrl+E** closes the panel while the cursor is in the field. Otherwise typing is typing, as in every other text
+field: only the F-keys, Ctrl+B and Ctrl+Tab still fire (see [Keyboard shortcuts](shortcuts.md)).
 
 ### Questions and logging in
 
@@ -126,7 +130,8 @@ agent names them). The first option has the keyboard when the question appears, 
 question stays in the conversation with its answer.
 
 When the agent asks you to log in first, its methods are buttons in the same place; the agent uses its own login,
-Náves keeps no keys.
+Náves keeps no keys. If that does not get you in, log in with the agent's own program in a terminal, as its
+documentation says (see [Setting up an agent](#setting-up-an-agent)), and begin a new chat in the panel.
 
 ### When the agent stops
 
@@ -139,10 +144,25 @@ it and starts a fresh one.
 
 - No agent is set up yet: **No agent is set up. Choose one in Settings → Agent.** with the button **Open Settings →
   Agent**, which opens the settings on their agent tab.
+- An agent is set up and nothing is said yet: where the conversation will be, **Ask about the map, or say what to
+  change. {agent} starts with your first message.**
 - The agent's program is not there: **Cannot start gemini: the program was not found. Set its path in Settings →
   Agent.**
 - The agent lost the editor while it ran (you switched **Let agents use the editor** off or on): **The agent has
   lost the editor. Start a new chat to give it the editor again.** with **New chat**.
+
+### When the agent cannot see the map
+
+The agent never sees the picture of the map; it asks the editor through the MCP server what is at a place, and it
+changes roads through it. With **Let agents use the editor** off it has nothing to ask, and the chat says so when the
+agent starts: **The agent cannot see the map: Settings → Agent → Let agents use the editor is off.** Switch it on in
+[Settings → Agent](settings.md#agent) and start a new chat: an agent that already runs does not get the editor later,
+it only says that it lost it.
+
+With the setting on, the line under it can still name a reason (**Could not open the connection: ...**, or **The
+connection stopped. Switch it off and on to open it again.**). Then the connection to the editor did not start, and
+the chat says **The agent cannot see the map: the editor's connection did not start. See Settings → Agent.** Switch
+access off and on again, and start a new chat.
 
 ## The agent runs with your rights
 

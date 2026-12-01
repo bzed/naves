@@ -20,13 +20,12 @@ All notable changes to this project are documented here. The format follows
 - Stopping an agent no longer holds up the editor while it leaves, and on Windows the whole tree of programs the
   agent started is ended with it.
 - Ending the agent in the editor ends the programs it started too, also when the editor closes.
-- The agent's standard error is kept and logged without the editor's token and endpoint.
+- The agent's standard error is kept and logged without the editor's token and endpoint, also when an agent prints
+  them JSON-escaped as its JSON log does with a Windows pipe name.
 - An agent that floods the editor with output is held back, and the chat keeps at most 64 MiB of text.
 - When the editor's connection did not start, the chat says so instead of saying that the setting is off.
 - A cancel that arrives while the agent is still starting sends nothing: the prompts that wait are dropped, and the
   chat says so for each of them.
-- The agent's standard error also hides the editor's token and endpoint when an agent prints them JSON-escaped, as
-  its JSON log does with a Windows pipe name.
 - Copy connection writes `naves` as the command when your `PATH` finds this program, like the Add buttons.
 - After a turn the editor reads `edits/terrain.toml` again as well, and two edit files that an agent changed in one
   turn are one undo step; switching agent access while an agent runs says in the chat that it lost the editor.
@@ -78,10 +77,12 @@ All notable changes to this project are documented here. The format follows
 - Builds apply `edits/terrain.toml`: ground edits before the roads (roads do not change their shapes), finish edits after them; the report counts them.
 - `edits/terrain.toml`: brush strokes and earthwork shapes, in latitude and longitude and real metres.
 - The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.
-- Settings → Agent adds Náves to Claude Code, Codex, Gemini CLI, Mistral Vibe or OpenCode with one click.
-- The editor can start an ACP agent in the project folder and hand it its MCP server (the chat window follows).
-- `naves mcp --attach` connects an MCP client to a running editor.
-- `naves mcp --attach` finds the running editor by itself (`--project` picks one of several); the client entry never changes and holds no password, and "Copy connection" copies it.
+- Settings → Agent adds Náves to the settings of Claude Code, Codex, Gemini CLI, Mistral Vibe or OpenCode with one
+  click, which is for the agents you start yourself, outside the chat.
+- The editor can start an ACP agent in the project folder and hand it its MCP server; the chat panel is where you
+  talk to it.
+- `naves mcp --attach` connects an MCP client to a running editor, and finds it by itself (`--project` picks one of
+  several): the client entry never changes and holds no password, and "Copy connection" copies it.
 - MCP in the editor: `view_get` tells what the editor shows (view, level, base map, layers, tool, selection, pointer) and `view_go` moves the view.
 - `naves mcp` tells its clients how its coordinates, ids and edits work.
 - `naves mcp` lists the roads of a part of the map (`roads_list`).
