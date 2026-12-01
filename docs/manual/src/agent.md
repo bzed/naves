@@ -13,11 +13,13 @@ the map looks like at a place, what a change did, what to build next. The agent 
 
 ## Opening and closing
 
-Three things open the panel, and all of them close it again:
+Three things open the panel, and close it again:
 
 - **Ctrl+E**, everywhere in the editor. The cursor goes into the text field, so that you can type at once.
 - The **Agent** toggle at the right end of the dock's tab row, left of **Settings**.
-- The **×** in the panel's header.
+- **Agent: open or close the chat** in the command palette.
+
+The **×** in the panel's header closes it as well.
 
 Whether the panel is open is kept for the next time you start Náves. Closing it costs nothing: the map gets
 the width back, the conversation stays, and a turn that runs goes on.
