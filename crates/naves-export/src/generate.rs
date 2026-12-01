@@ -1282,7 +1282,8 @@ fn resolve_object_edits<'a>(
 
 /// The blend of the pad under a placed road part, in real metres.
 const FIT_PAD_BLEND_M: f64 = 3.0;
-/// The length of the pad at a port of a replaced bridge, in real metres: half of it on either side of the port.
+/// The length of the pad at a port of a replaced bridge, in map metres: half of it on either side of the port. It
+/// belongs to the bridge's game geometry, as the deck width does, not to the project's scale.
 const FIT_PORT_LENGTH_M: f64 = 6.0;
 /// The blend of the pad at a port of a replaced bridge, in real metres.
 const FIT_PORT_BLEND_M: f64 = 10.0;
@@ -1351,8 +1352,11 @@ fn fit_pad(id: u64, ring: Vec<(f64, f64)>, blend_m: f64, level: f64, attached: A
 /// either off.
 ///
 /// The heights are read from `heightmap`, which must be the terrain the finish edits made and the fit not yet: a pad
-/// leaves the ground at the model's origin as it found it. Sizes are given back in real metres, which
-/// [`apply_terrain_edits`] scales once; a ring's points are map metres, as they are.
+/// leaves the ground at the model's origin as it found it. A model's own `scale` brings its outline, which a catalog
+/// gives in the model's game metres, to map metres, as does the deck the bridge was built with: those sizes are not
+/// scaled by `project.scale.horizontal`, which says how big the map is, not how big the game's models are. The heights
+/// are given back in real metres, which [`apply_terrain_edits`] scales once; a ring's points are map metres, as they
+/// are.
 fn fit_shapes(
     models: &[(u64, &PlacedModel, (f64, f64))],
     bridges: &[(u64, &BridgeReplacement, &BuiltSpan)],
@@ -1374,9 +1378,9 @@ fn fit_shapes(
         let Some(outline) = catalog.and_then(|catalog| catalog.footprint(&entry.model)) else {
             continue;
         };
-        // the outline is in the model's metres, centred on its origin, its length along the local x axis; the model's
-        // scale and the project's horizontal scale bring it to map metres, turned by the yaw
-        let unit = entry.scale * scale.horizontal;
+        // the outline is in the model's game metres, centred on its origin, its length along the local x axis; those
+        // are map metres, so only the model's own scale comes on top, turned by the yaw
+        let unit = entry.scale;
         let (sin, cos) = entry.yaw_deg.to_radians().sin_cos();
         let mut ring = Vec::with_capacity(outline.len());
         for &(x, y) in &outline {
@@ -1404,7 +1408,8 @@ fn fit_shapes(
         if entry.earthwork != Earthwork::Fit {
             continue;
         }
-        let half_length = FIT_PORT_LENGTH_M / 2.0 * scale.horizontal;
+        // the pad at a port is as wide as the deck, which the build made in game metres: map metres, like the length
+        let half_length = FIT_PORT_LENGTH_M / 2.0;
         let half_width = span.width / 2.0;
         for (port, deck) in span.ports.iter().zip(span.port_decks) {
             let Some(ring) = turned_rectangle(*port, span.heading, half_length, half_width, frame)

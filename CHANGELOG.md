@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The footprints of placed models and of what the build placed, and the pads the build levels under them, keep the size the game's models have on a map whose horizontal scale is not 1: they were drawn, hit-tested and fitted at `scale.horizontal` times their size.
+- A generated object you took away keeps its dashed outline also after the roads were built again and the object is no longer generated.
 - Undoing your first object edit no longer takes the edits the editor moved over from `edits/overrides.toml` with it.
 - Ending the agent in the editor ends the programs it started too, also when the editor closes.
 - V and C pick an earthwork shape when none is picked. Buttons and fields have no edge in the dark theme; checkboxes

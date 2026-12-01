@@ -288,7 +288,7 @@ pub fn pick(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
             x: object.x,
             y: object.y,
         };
-        let unit = object.scale * app.form.project.scale.horizontal;
+        let unit = object.scale;
         if !app.piece_hit(&object.model, origin, object.yaw.to_degrees(), unit, at) {
             continue;
         }
@@ -375,6 +375,51 @@ fn model_length(catalog: Option<&PieceCatalog>, model: &str) -> Option<f64> {
     (length.is_finite() && length > 0.0).then_some(length)
 }
 
+/// The dashed outline of every generated object an edit took away, where the edit pinned it: what was taken away stays
+/// visible after the build stops generating that object, because the edit keeps its place and its model. Everything the
+/// build places stands at scale 1, which is all the edit's pin needs.
+fn removed_shapes(
+    session: &EditSession,
+    edits: &ObjectEdits,
+    selected: Option<&ObjectId>,
+    catalog: Option<&PieceCatalog>,
+) -> Vec<OverlayShape> {
+    let mut shapes = Vec::new();
+    for edit in edits
+        .objects
+        .iter()
+        .filter(|edit| matches!(edit.edit, ObjectAction::Deleted))
+    {
+        let Ok((x, y)) = session
+            .source
+            .frame
+            .to_map(edit.generated_at.0, edit.generated_at.1)
+        else {
+            continue;
+        };
+        let at = WorldPoint { x, y };
+        let is_selected = selected == Some(&edit.object);
+        let points = place::outline_of(
+            catalog,
+            &edit.generated_model,
+            at,
+            edit.generated_yaw_deg,
+            1.0,
+        )
+        .unwrap_or_default();
+        shapes.push(OverlayShape::Outline {
+            points,
+            at,
+            selected: is_selected,
+            removed: true,
+        });
+        if is_selected {
+            shapes.push(OverlayShape::Handle(at));
+        }
+    }
+    shapes
+}
+
 /// The bridge replacement of `span`: among the entries of `objects` that share a way with the span, the one whose
 /// middle is nearest to the span's, within [`BRIDGE_MATCH_M`]; with none of those, the nearest of all within the same
 /// distance. The build matches an entry to its span the same way.
@@ -440,7 +485,7 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
                 x: object.x,
                 y: object.y,
             };
-            let unit = object.scale * app.form.project.scale.horizontal;
+            let unit = object.scale;
             if !app.piece_hit(&object.model, origin, object.yaw.to_degrees(), unit, at) {
                 return false;
             }
@@ -557,8 +602,9 @@ impl NavesApp {
     }
 
     /// The shapes of what the build made: the outline of each generated object that was edited or is selected, with
-    /// the ticks an edited way carries at its ends, and a dashed quiet outline where a deleted one was; the outline of
-    /// each bridge span that was replaced or is selected. What nobody touched is left to the road layers.
+    /// the ticks an edited way carries at its ends, and a dashed quiet outline where a deleted one was — also once the
+    /// build does not generate it any more, because that outline comes from the edit; the outline of each bridge span
+    /// that was replaced or is selected. What nobody touched is left to the road layers.
     #[must_use]
     pub(in crate::gui) fn built_shapes(&self) -> Vec<OverlayShape> {
         let (Some(session), Some(generated)) = (self.edit.session(), self.generated_roads()) else {
@@ -577,30 +623,37 @@ impl NavesApp {
             if edit.is_none() && !selected {
                 continue;
             }
+            // what an edit took away is drawn from the edit, which stays when the build stops generating it
+            if matches!(edit.map(|edit| &edit.edit), Some(ObjectAction::Deleted)) {
+                continue;
+            }
             let at = WorldPoint {
                 x: object.x,
                 y: object.y,
             };
             let yaw_deg = object.yaw.to_degrees();
-            let unit = object.scale * self.form.project.scale.horizontal;
+            let unit = object.scale;
             let points =
                 place::outline_of(self.catalog.as_deref(), &object.model, at, yaw_deg, unit)
                     .unwrap_or_default();
-            let removed = matches!(edit.map(|edit| &edit.edit), Some(ObjectAction::Deleted));
             shapes.push(OverlayShape::Outline {
                 points,
                 at,
                 selected,
-                removed,
+                removed: false,
             });
             if selected {
                 shapes.push(OverlayShape::Handle(at));
             }
-            if !removed {
-                let length = model_length(self.catalog.as_deref(), &object.model).map(|l| l * unit);
-                shapes.extend(end_marks(at, yaw_deg, length));
-            }
+            let length = model_length(self.catalog.as_deref(), &object.model).map(|l| l * unit);
+            shapes.extend(end_marks(at, yaw_deg, length));
         }
+        shapes.extend(removed_shapes(
+            session,
+            edits,
+            selected_built.as_ref(),
+            self.catalog.as_deref(),
+        ));
         for span in &generated.spans {
             let selected = selected_span.as_deref() == Some(span.id.as_str());
             let replaced = replacement_of(edits, &session.source.frame, span).is_some();

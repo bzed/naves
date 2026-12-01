@@ -117,8 +117,13 @@ fn make_a_bridge(app: &mut NavesApp) {
 }
 
 fn setup_with(bridge: bool) -> Setup {
+    setup_at(bridge, 1.0)
+}
+
+/// The same for a project whose map is `horizontal` map metres per real metre.
+fn setup_at(bridge: bool, horizontal: f64) -> Setup {
     let root = tempfile::tempdir().unwrap();
-    let dir = with_roads(root.path());
+    let dir = with_roads_at(root.path(), horizontal);
     let mut app = app(root.path(), &dir);
     wait_for_the_session(&mut app);
     wait_for_the_catalog(&mut app);
@@ -261,6 +266,60 @@ fn span(h: &Harness<'_, NavesApp>) -> BuiltSpan {
         .expect("the build laid a bridge")
 }
 
+/// How far the catalogue's outline of `model` reaches along its length, in map metres: half of it.
+fn half_length(h: &Harness<'_, NavesApp>, model: &str) -> f64 {
+    let outline = h
+        .state()
+        .catalog
+        .as_deref()
+        .expect("the catalogue of the fake tools")
+        .footprint(model)
+        .expect("the catalogue knows the model");
+    outline
+        .iter()
+        .map(|&(x, _)| x.abs())
+        .fold(0.0_f64, f64::max)
+}
+
+/// The piece of the last build with the longest outline: a footprint drawn at half its size is off by its whole other
+/// half, not by a rounding.
+fn longest_piece(h: &Harness<'_, NavesApp>) -> GeneratedObject {
+    h.state()
+        .built_objects()
+        .into_iter()
+        .max_by(|a, b| half_length(h, &a.model).total_cmp(&half_length(h, &b.model)))
+        .expect("the build placed pieces")
+}
+
+/// A piece of the last build that a point three quarters of the way along it is nearest to: a click or a press there
+/// is on no other piece, so that what it picks or moves is this one.
+fn piece_with_a_clear_far_end(h: &Harness<'_, NavesApp>) -> GeneratedObject {
+    let objects = h.state().built_objects();
+    objects
+        .iter()
+        .find(|piece| {
+            let (along, across) = far_end(h, piece);
+            let at = (piece.x + along, piece.y + across);
+            objects
+                .iter()
+                .min_by(|a, b| {
+                    (at.0 - a.x)
+                        .hypot(at.1 - a.y)
+                        .total_cmp(&(at.0 - b.x).hypot(at.1 - b.y))
+                })
+                .is_some_and(|nearest| nearest.id == piece.id)
+        })
+        .cloned()
+        .expect("a piece whose far end is clear")
+}
+
+/// How far three quarters of the way along `piece` is from its origin, as east and north in map metres.
+fn far_end(h: &Harness<'_, NavesApp>, piece: &GeneratedObject) -> (f64, f64) {
+    let (sin, cos) = piece.yaw.sin_cos();
+    let along = 0.75 * half_length(h, &piece.model);
+    (along * sin, along * cos)
+}
+
 /// The setup with a bridge of the last build picked on the Roads level and replaced by a bridge model.
 fn replaced_span() -> (Setup, BuiltSpan) {
     let mut s = setup_with_a_bridge();
@@ -381,6 +440,99 @@ fn reset_removes_the_edit() {
     // one step
     s.key_with(Modifiers::CTRL, Key::Z);
     assert_eq!(s.saved().objects.len(), 1);
+}
+
+#[test]
+fn a_deleted_piece_is_outlined_after_the_roads_are_built_again() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.key(Key::X);
+    assert_eq!(s.saved().objects.len(), 1, "the piece is deleted");
+    // the build lays the roads again without it
+    s.h.state_mut().reload_roads();
+    wait_for_the_roads(s.h.state_mut());
+    assert!(
+        !s.h.state()
+            .built_objects()
+            .iter()
+            .any(|object| object.id == piece.id),
+        "the build does not generate the deleted piece any more"
+    );
+    // what was taken away stays visible: the edit says where it was
+    let shapes = s.h.state().built_shapes();
+    let removed = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            OverlayShape::Outline {
+                points,
+                removed: true,
+                ..
+            } => Some(points.clone()),
+            _ => None,
+        })
+        .expect("the outline of the piece that is gone");
+    assert!(!removed.is_empty(), "the footprint it had");
+    assert!(
+        removed
+            .iter()
+            .any(|p| (p.x - piece.x).hypot(p.y - piece.y) < 40.0),
+        "where it was"
+    );
+}
+
+#[test]
+fn a_click_further_along_a_built_piece_picks_it_at_a_half_scale() {
+    let mut s = setup_at(false, 0.5);
+    let piece = piece_with_a_clear_far_end(&s.h);
+    let (east, north) = far_end(&s.h, &piece);
+    let at = (piece.x + east, piece.y + north);
+    s.level(Key::Num7);
+    s.click(at.0, at.1);
+    assert_eq!(
+        s.target(),
+        Some(Target::Built(piece.id.clone())),
+        "the piece keeps the size the game gives it, also on a map of half the real extent"
+    );
+    // and Move presses there too
+    s.key(Key::G);
+    s.drag(at, (at.0 + 10.0, at.1 + 20.0));
+    let edits = s.saved().objects;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(edits[0].object, piece.id);
+}
+
+#[test]
+fn a_built_piece_is_outlined_at_its_game_size_on_a_half_scale_map() {
+    let mut s = setup_at(false, 0.5);
+    let piece = longest_piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    assert_eq!(s.target(), Some(Target::Built(piece.id.clone())));
+    let points =
+        s.h.state()
+            .built_shapes()
+            .into_iter()
+            .find_map(|shape| match shape {
+                OverlayShape::Outline {
+                    points,
+                    selected: true,
+                    ..
+                } => Some(points),
+                _ => None,
+            })
+            .expect("the outline of the selected piece");
+    let (sin, cos) = piece.yaw.sin_cos();
+    let reach = points
+        .iter()
+        .map(|p| ((p.x - piece.x) * sin + (p.y - piece.y) * cos).abs())
+        .fold(0.0_f64, f64::max);
+    let half = half_length(&s.h, &piece.model);
+    assert!(
+        (reach - half).abs() < 0.5,
+        "the outline reaches {reach:.1} m along the piece, not the {half:.1} m of its game size"
+    );
 }
 
 #[test]

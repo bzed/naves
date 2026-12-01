@@ -72,9 +72,9 @@ pub struct Drag {
     pub scale: f64,
 }
 
-/// The footprint of `model` in map metres: the catalogue's outline (in the model's metres, centred on its origin, its
-/// length along the local x axis) turned by `yaw_deg` the way the build turns it, times `unit` — the model's scale and
-/// the project's horizontal scale. `None` when the catalogue does not know the model's size.
+/// The footprint of `model` in map metres: the catalogue's outline (in the model's game metres, centred on its origin,
+/// its length along the local x axis) turned by `yaw_deg` the way the build turns it, times `unit` — the model's own
+/// scale, because a game metre is a map metre. `None` when the catalogue does not know the model's size.
 #[must_use]
 pub(super) fn outline_of(
     catalog: Option<&PieceCatalog>,
@@ -526,7 +526,7 @@ impl NavesApp {
         origin: WorldPoint,
         at: WorldPoint,
     ) -> bool {
-        let unit = model.scale * self.form.project.scale.horizontal;
+        let unit = model.scale;
         self.piece_hit(&model.model, origin, model.yaw_deg, unit, at)
     }
 
@@ -691,7 +691,7 @@ impl NavesApp {
             let Some(origin) = self.model_origin(model) else {
                 continue;
             };
-            let unit = model.scale * self.form.project.scale.horizontal;
+            let unit = model.scale;
             let is_selected = selected == Some(model.id);
             shapes.push(OverlayShape::Footprint {
                 points: outline_of(
@@ -720,7 +720,8 @@ impl NavesApp {
                     model,
                     pointer,
                     self.place_yaw,
-                    self.form.project.scale.horizontal,
+                    // the ghost would be placed at scale 1
+                    1.0,
                 )
                 .unwrap_or_default(),
                 at: pointer,

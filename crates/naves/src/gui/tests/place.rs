@@ -12,6 +12,7 @@ use naves_core::edits::{By, Earthwork, HeightMode, ObjectEdits, PlacedModel};
 
 use super::edit::wait_for_the_session;
 use super::*;
+use crate::gui::edit::hit::Target;
 use crate::gui::edit::overlay::OverlayShape;
 use crate::gui::edit::place::{ModelChange, model_properties};
 use crate::gui::levels::{Level, roads};
@@ -77,8 +78,13 @@ struct Setup {
 }
 
 fn setup() -> Setup {
+    setup_at(1.0)
+}
+
+/// The same for a project whose map is `horizontal` map metres per real metre.
+fn setup_at(horizontal: f64) -> Setup {
     let root = tempfile::tempdir().unwrap();
-    let dir = with_roads(root.path());
+    let dir = with_roads_at(root.path(), horizontal);
     let mut app = app(root.path(), &dir);
     wait_for_the_session(&mut app);
     wait_for_the_catalog(&mut app);
@@ -460,6 +466,50 @@ fn a_placed_model_is_drawn_as_its_footprint() {
             OverlayShape::Handle(p) if (p.x - origin.x).hypot(p.y - origin.y) < 1e-9
         )),
         "one handle at the origin"
+    );
+}
+
+#[test]
+fn a_click_further_along_a_model_hits_it_at_a_half_scale() {
+    let mut s = setup_at(0.5);
+    let model = bridge(&s.h);
+    s.place(&model, 650.0, 550.0);
+    s.key(Key::Escape);
+    assert_eq!(s.h.state().tool, ToolId::SELECT);
+    // the model keeps the size the game gives it, also on a map of half the real extent: three quarters of the way
+    // along it from its origin is on it
+    let along = 0.75 * model.size_m / 2.0;
+    s.click(650.0, 550.0 + along);
+    let picked =
+        s.h.state()
+            .selection
+            .clone()
+            .expect("the click is on the model");
+    assert_eq!(picked.target, Some(Target::Model(s.models()[0].id)));
+    // and it is drawn at that size, not at half of it
+    let points =
+        s.h.state()
+            .model_shapes()
+            .into_iter()
+            .find_map(|shape| match shape {
+                OverlayShape::Footprint {
+                    ghost: false,
+                    points,
+                    ..
+                } => Some(points),
+                _ => None,
+            })
+            .expect("the footprint of the placed model");
+    let yaw_deg = s.models()[0].yaw_deg;
+    let (sin, cos) = yaw_deg.to_radians().sin_cos();
+    let reach = points
+        .iter()
+        .map(|p| ((p.x - 650.0) * sin + (p.y - 550.0) * cos).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(
+        (reach - model.size_m / 2.0).abs() < 0.5,
+        "the outline reaches {reach:.1} m along the model, not the {:.1} m of its game size",
+        model.size_m / 2.0
     );
 }
 

@@ -265,7 +265,9 @@ list is the one of the Roads level's models, grouped the same way; it needs dayz
   model away together with the earthwork the build made for it.
 - A model is drawn as its footprint from the catalogue — the plan outline the list shows — turned the way the build
   turns it, with a short bar from its centre towards its front. The selected one is in the accent colour, heavier, with
-  a small square at its origin. A model the catalogue has no size for is a small square at its origin.
+  a small square at its origin. A model the catalogue has no size for is a small square at its origin. A model keeps the
+  size the game gives it, times its own scale: the project's horizontal scale says how big the map is, not how big the
+  models are.
 
 A click picks a placed model inside its footprint, or within the usual 8 screen pixels of its origin. The models are
 saved at once to `edits/objects.toml` in latitude and longitude, and every gesture is one undo step (see

@@ -44,13 +44,18 @@ mod viewport;
 
 /// A project with the Königssee DEM below `root`.
 fn project(root: &Path) -> PathBuf {
+    project_at(root, 1.0)
+}
+
+/// The same with `horizontal` map metres per real metre: 1500 m on 256 vertices are terrain cells the game client
+/// can show at 1.0 (`Project::check_game_grid`), a map of half that width at 0.5.
+fn project_at(root: &Path, horizontal: f64) -> PathBuf {
     let dir = root.join("proj");
     std::fs::create_dir_all(dir.join("dem")).unwrap();
     let mut p = Project::new("Test", 47.55, 12.975, 1500.0);
     p.grid.terrain_size = 256;
     p.grid.land_size = 32;
-    // 1500 m on 256 vertices: terrain cells the game client can show (`Project::check_game_grid`)
-    p.scale.horizontal = 1.0;
+    p.scale.horizontal = horizontal;
     p.sources.dem = vec!["dem/koenigssee.tif".into()];
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/dem/koenigssee.tif");
@@ -99,7 +104,12 @@ fn app(root: &Path, dir: &Path) -> NavesApp {
 
 /// The project with the OSM highways of the area listed as a source.
 fn with_roads(root: &Path) -> PathBuf {
-    let dir = project(root);
+    with_roads_at(root, 1.0)
+}
+
+/// The same with `horizontal` map metres per real metre.
+fn with_roads_at(root: &Path, horizontal: f64) -> PathBuf {
+    let dir = project_at(root, horizontal);
     std::fs::create_dir_all(dir.join("osm")).unwrap();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/osm/koenigssee_roads.osm.pbf");

@@ -245,6 +245,11 @@ fn slope_dem() -> Vec<u8> {
 /// A project of 1000 m with the sloped DEM and the service road from x = 100 to x = 400 along y = 500: a map with
 /// the catalog of road pieces (it needs a road for that) and ground a model can be fitted into.
 fn slope_project(proj: &Path) -> Project {
+    slope_project_at(proj, 1.0)
+}
+
+/// The same with `horizontal` map metres per real metre, so that the map is `MAP_M * horizontal` metres wide.
+fn slope_project_at(proj: &Path, horizontal: f64) -> Project {
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::write(proj.join("dem/slope.tif"), slope_dem()).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
@@ -255,7 +260,7 @@ fn slope_project(proj: &Path) -> Project {
     let ways = [(10, vec![50, 51], vec![("highway", "service")])];
     std::fs::write(proj.join("osm/road.osm.pbf"), pbf(&nodes, &ways)).unwrap();
     let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
-    p.scale.horizontal = 1.0;
+    p.scale.horizontal = horizontal;
     p.scale.height = 1.0;
     p.grid.terrain_size = 512;
     p.grid.land_size = 64;
@@ -1389,6 +1394,62 @@ fn a_placed_piece_flattens_its_footprint() {
     // a piece whose length was laid across its width would leave the ends of the outline outside the pad
     assert!(inside >= 8, "only {inside} vertices lie inside the outline");
     assert!(outside >= 8, "only {outside} vertices lie outside the pad");
+}
+
+#[test]
+fn a_fitted_piece_keeps_its_game_size_on_a_half_scale_map() {
+    let (_dir, env, proj) = setup();
+    // half the real extent onto the map: the outline of a game model is map metres all the same, so the pad it gets
+    // is the same size as on a map of 1 map metre per real metre
+    let p = slope_project_at(&proj, 0.5);
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let piece = straight_piece(Family::Asf3, "_25");
+    let (half_length, half_width) = outline_halves(&piece);
+    assert!(
+        half_length - half_width > 5.0,
+        "the outline is not that of a long piece: {half_length} by {half_width}"
+    );
+    let centre = p.map_size_m() / 2.0;
+    let origin = (centre, centre);
+    // north, so that the piece runs along +y
+    let yaw_deg = 0.0;
+    let at = frame.to_geo(origin.0, origin.1).unwrap();
+    let mut edits = ObjectEdits::default();
+    assert_eq!(
+        edits
+            .add_model(new_model(&piece, at, yaw_deg, 1.0))
+            .unwrap(),
+        1
+    );
+    edits.save(&proj).unwrap();
+
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(g.objects_report.placed, 1);
+    let target = f64::from(g.heightmap.sample(origin.0, origin.1).height);
+    let cell = f64::from(g.heightmap.cell_m);
+    let mut reached = 0.0_f64;
+    for row in 0..g.heightmap.size {
+        for col in 0..g.heightmap.size {
+            let point = (f64::from(col) * cell, f64::from(row) * cell);
+            if (point.0 - origin.0).abs() > 30.0 || (point.1 - origin.1).abs() > 30.0 {
+                continue;
+            }
+            let (along, across) = local(point, origin, yaw_deg);
+            if across.abs() > half_width || along.abs() > half_length {
+                continue;
+            }
+            if (f64::from(g.heightmap.at(col, row)) - target).abs() < 0.05 {
+                reached = reached.max(along.abs());
+            }
+        }
+    }
+    // the pad reaches the ends of the piece, not half of them
+    assert!(
+        reached > half_length * 0.8,
+        "the pad reaches {reached:.1} m along the piece, not the {half_length:.1} m of its game size: the \
+         footprint was fitted at {:.0} % of the model's size",
+        reached / half_length * 100.0
+    );
 }
 
 #[test]

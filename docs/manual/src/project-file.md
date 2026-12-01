@@ -348,7 +348,8 @@ stored: it is not in any edit file, and it is not counted in the report as one o
 A placed **road part** — a road piece, a junction or a concrete panel, the models the catalog has an outline for — gets
 a pad under that outline, at the ground at its origin: the outline is levelled to the height the ground has where the
 model stands, with a 3 m soft edge, so the piece does not stand on a slope with one end in the air. The pad is turned
-with `yaw_deg` and scaled by `scale`.
+with `yaw_deg` and scaled by `scale`; the outline itself is the size the game's model has, and a game metre is a map
+metre, so `[scale] horizontal` does not change it.
 
 A **replaced bridge** gets a pad at each of its ports: as wide as the deck and 6 m long, at the deck surface there, with
 a 10 m soft edge, so the ground meets the end of the deck.
