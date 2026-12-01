@@ -6,6 +6,7 @@
 use eframe::egui::{self, RichText, WidgetInfo};
 
 use super::NavesApp;
+use super::agent_panel;
 use super::theme::active;
 
 /// A tab of the dock.
@@ -126,6 +127,11 @@ pub fn tab_row(ui: &mut egui::Ui, tabs: &[DockTabDef], app: &mut NavesApp) {
                 .clicked()
             {
                 app.open_settings();
+            }
+            // left of Settings: the chat's toggle, which carries its state while the panel is closed
+            ui.add_space(8.0);
+            if agent_panel::toggle(app, ui).clicked() {
+                app.toggle_chat();
             }
         });
     });

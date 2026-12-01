@@ -4,19 +4,13 @@
 //! The conversation with the agent, as data: what the chat window of the editor shows. Only
 //! [`Conversation::apply`] turns the session's events into entries.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the chat window of the next phase reads the conversation"
-    )
-)]
-
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use crate::agent::events::{
     AgentState, AuthMethodView, Event, PlanStep, QuestionView, ToolCallView, ToolContentView,
 };
+use crate::gui::edit::StepId;
+use crate::mcp::editor::ViewRect;
 
 /// How many entries are kept; the oldest are dropped.
 pub(crate) const MAX_ENTRIES: usize = 4_000;
@@ -26,7 +20,7 @@ pub(crate) const MAX_ENTRIES: usize = 4_000;
 pub(crate) const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// One line of the conversation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Entry {
     /// What the user wrote, with the context block that went with it.
     User { text: String, context: String },
@@ -40,8 +34,21 @@ pub(crate) enum Entry {
     Plan(Vec<PlanStep>),
     /// A question of the agent and, once there is one, what was answered.
     Question(QuestionView, Option<String>),
+    /// A change an agent made to the map, as the editor applied it: what changed, the undo step that has it and,
+    /// when the change left a place on the map, where it is.
+    MapEdit {
+        /// What changed, in the words of the tool ("Changed way 8421").
+        label: String,
+        /// The step of the undo stack that has the change; its row undoes it while it is the newest.
+        step: StepId,
+        /// Where the change is, in map metres.
+        at: Option<ViewRect>,
+    },
     /// A line from Náves itself.
     Note(String),
+    /// The editor's connection went while the agent ran: the agent cannot see the map any more, and only a new
+    /// chat gives it the editor again.
+    Lost,
 }
 
 /// The entries, and where the session is.
@@ -59,6 +66,21 @@ pub(crate) struct Conversation {
     pub agent_name: String,
     /// The ways to log in, while the agent waits for one.
     pub login: Option<Vec<AuthMethodView>>,
+    /// The agent lost the editor: said once per conversation.
+    lost: bool,
+    /// The agent kept its turn after it was asked to cancel it: the header starts it again then instead of
+    /// beginning a new chat (spec 5.6, the words on empty and failed states).
+    pub did_not_stop: bool,
+    /// The end of what the agent printed before it ended, once it did; the panel shows it while the agent is gone.
+    pub stderr_tail: Option<String>,
+    /// The entries whose content is shown, by absolute index (the position in the conversation plus the ones that
+    /// were dropped), so that a fold survives the trimming of the oldest entries.
+    unfolded: BTreeSet<usize>,
+    /// The tool calls whose whole text is shown instead of its first lines, by absolute index.
+    shown_all: BTreeSet<usize>,
+    /// How many conversations this session has had: a new chat is the next one, and nothing of the old one is used
+    /// again, since the indices of its entries start over.
+    generation: u64,
 }
 
 impl Default for Conversation {
@@ -70,26 +92,94 @@ impl Default for Conversation {
             state: AgentState::Stopped,
             agent_name: String::new(),
             login: None,
+            lost: false,
+            did_not_stop: false,
+            stderr_tail: None,
+            unfolded: BTreeSet::new(),
+            shown_all: BTreeSet::new(),
+            generation: 0,
         }
     }
 }
 
 impl Conversation {
-    /// Starts over: no entries, nothing dropped. The state stays.
+    /// Starts over: no entries, nothing dropped, nothing unfolded. The state stays.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.dropped = 0;
         self.held = 0;
         self.login = None;
+        self.lost = false;
+        self.did_not_stop = false;
+        self.stderr_tail = None;
+        self.unfolded.clear();
+        self.shown_all.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Which conversation this is: a new chat is the next one. The panel keeps what it decoded per entry by it, so
+    /// that a picture of the conversation before is not drawn for one of this one.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Whether the entry at this absolute index shows what it holds.
+    pub fn is_unfolded(&self, index: usize) -> bool {
+        self.unfolded.contains(&index)
+    }
+
+    /// Folds the entry at this absolute index away, or unfolds it.
+    pub fn toggle_unfolded(&mut self, index: usize) {
+        if !self.unfolded.remove(&index) {
+            self.unfolded.insert(index);
+        }
+    }
+
+    /// Whether the whole text of the tool call at this absolute index is shown, past its first lines.
+    pub fn is_shown_all(&self, index: usize) -> bool {
+        self.shown_all.contains(&index)
+    }
+
+    /// Shows the whole text of the tool call at this absolute index.
+    pub fn show_all(&mut self, index: usize) {
+        self.shown_all.insert(index);
+    }
+
+    /// The agent's plan of the running turn, when it sent one: the newest plan after the last message of the user,
+    /// with the absolute index of its entry (the fold of the plan is kept by it).
+    pub fn plan(&self) -> Option<(usize, &[PlanStep])> {
+        self.entries
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, entry)| !matches!(entry, Entry::User { .. }))
+            .find_map(|(position, entry)| match entry {
+                Entry::Plan(steps) => Some((self.dropped + position, steps.as_slice())),
+                _ => None,
+            })
     }
 
     /// About how many bytes the entries hold; at most [`MAX_BYTES`] unless the newest entry alone is larger.
+    #[cfg(test)]
     pub fn bytes(&self) -> usize {
         self.held
     }
 
-    /// Adds a line.
+    /// Whether the agent lost the editor since the conversation started: the words of the entry say that only a
+    /// new chat gives it the editor again.
+    #[cfg(test)]
+    pub fn lost(&self) -> bool {
+        self.lost
+    }
+
+    /// Adds a line. [`Entry::Lost`] is said once: a second one while [`Conversation::lost`] holds is dropped.
     pub fn push(&mut self, entry: Entry) {
+        if matches!(entry, Entry::Lost) {
+            if self.lost {
+                return;
+            }
+            self.lost = true;
+        }
         self.held = self.held.saturating_add(size(&entry));
         self.entries.push_back(entry);
         self.trim();
@@ -103,6 +193,16 @@ impl Conversation {
                 self.held = self.held.saturating_sub(size(&old));
             }
             self.dropped += 1;
+        }
+    }
+
+    /// Answers the questions that are still open with "Cancelled": the turn is over or the agent is gone, so
+    /// nothing waits for the user any more.
+    pub fn cancelled(&mut self) {
+        for entry in &mut self.entries {
+            if let Entry::Question(_, answered @ None) = entry {
+                *answered = Some("Cancelled".to_string());
+            }
         }
     }
 
@@ -123,12 +223,21 @@ impl Conversation {
         match event {
             Event::State(state) => {
                 self.state = state;
+                if state != AgentState::Working {
+                    // the turn is over, so whatever kept it going no longer does
+                    self.did_not_stop = false;
+                }
                 if state == AgentState::Ready {
                     self.login = None;
                 }
             }
             Event::Started { name, .. } => self.agent_name = name,
-            Event::Note(text) | Event::Error(text) => self.push(Entry::Note(text)),
+            Event::Note(text) => {
+                // the one note Naves writes while a turn runs says that the agent did not stop when it was asked
+                self.did_not_stop = text == crate::agent::client::NOT_STOPPED_NOTE;
+                self.push(Entry::Note(text));
+            }
+            Event::Error(text) => self.push(Entry::Note(text)),
             Event::Text { message, text } => match self.entries.back_mut() {
                 Some(Entry::Agent {
                     message: last,
@@ -152,7 +261,7 @@ impl Conversation {
                 _ => self.push(Entry::Thought { message, text }),
             },
             Event::ToolCall(call) => self.tool(call),
-            Event::Plan(steps) => self.plan(steps),
+            Event::Plan(steps) => self.set_plan(steps),
             Event::Question(question) => self.push(Entry::Question(question, None)),
             Event::AuthNeeded(methods) => {
                 self.login = Some(methods);
@@ -162,15 +271,12 @@ impl Conversation {
             }
             Event::TurnEnded { .. } => {
                 // the session answers the questions that are still open when the turn ends
-                for entry in &mut self.entries {
-                    if let Entry::Question(_, answered @ None) = entry {
-                        *answered = Some("Cancelled".to_string());
-                    }
-                }
+                self.cancelled();
             }
-            Event::Exited { .. } => {
-                // the reason came with an `Error`; the agent's standard error is not shown
-                self.push(Entry::Note("The agent ended.".to_string()));
+            Event::Exited { stderr_tail } => {
+                // the reason, if there was one, came with an `Error`; what the agent printed last is kept for the
+                // stopped state of the panel, which shows it in a monospace font
+                self.stderr_tail = Some(stderr_tail);
             }
         }
     }
@@ -198,7 +304,7 @@ impl Conversation {
     }
 
     /// The agent's plan replaces its earlier plan of the same turn.
-    fn plan(&mut self, steps: Vec<PlanStep>) {
+    fn set_plan(&mut self, steps: Vec<PlanStep>) {
         let current = self
             .entries
             .iter_mut()
@@ -228,7 +334,9 @@ fn size(entry: &Entry) -> usize {
     BASE + match entry {
         Entry::User { text, context } => text.len() + context.len(),
         Entry::Agent { text, .. } | Entry::Thought { text, .. } | Entry::Note(text) => text.len(),
+        Entry::MapEdit { label, .. } => label.len(),
         Entry::Tool(call) => size_tool(call),
+        Entry::Lost => 0,
         Entry::Plan(steps) => size_plan(steps),
         Entry::Question(question, answer) => {
             question.title.len()
@@ -253,7 +361,7 @@ fn size_tool(call: &ToolCallView) -> usize {
             .map(|part| match part {
                 ToolContentView::Text(text) => text.len(),
                 ToolContentView::Image { mime, bytes } => mime.len() + bytes.len(),
-                ToolContentView::Diff { path, old, new } => {
+                ToolContentView::Diff { path, old, new, .. } => {
                     path.len() + old.as_ref().map_or(0, String::len) + new.len()
                 }
             })

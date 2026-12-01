@@ -195,6 +195,8 @@ pub enum EditorRequest {
     Source(Reply<Ready<Arc<Source>>>),
     /// One road edit, one undo step.
     Edit {
+        /// What the edit changed, in the words of the tool ("Changed way 8421"); the chat shows it.
+        label: String,
         /// The edit.
         op: EditOp,
         /// Run the edit only when [`EditClaim::start`] says so.
@@ -485,16 +487,18 @@ impl EditorHost {
 
     pub(super) async fn edit_ways<T: Send + 'static>(
         &self,
+        label: String,
         op: impl FnOnce(&mut WayEdits, &Source) -> Result<T, EditsError> + Send + 'static,
     ) -> Result<(T, Arc<Source>), String> {
         // an edit needs the map data; wait for it before taking the turn
         self.source().await?;
-        self.edit_request(op).await
+        self.edit_request(label, op).await
     }
 
     /// Asks the editor for the edit. When the wait runs out the edit is given up for good: the editor skips it.
     pub(crate) async fn edit_request<T: Send + 'static>(
         &self,
+        label: String,
         op: impl FnOnce(&mut WayEdits, &Source) -> Result<T, EditsError> + Send + 'static,
     ) -> Result<(T, Arc<Source>), String> {
         let _turn = self.writes.lock().await;
@@ -508,6 +512,7 @@ impl EditorHost {
         let claim = Arc::new(EditClaim::default());
         let guard = CancelOnDrop(Arc::clone(&claim));
         let mut answer = self.send(|reply| EditorRequest::Edit {
+            label,
             op,
             claim: Arc::clone(&claim),
             reply,

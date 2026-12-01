@@ -22,22 +22,8 @@ pub struct AgentServer {
     /// The socket's private directory (Unix), removed at once when the server is dropped.
     dir: Option<std::path::PathBuf>,
     /// A secret: never logged, never shown.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "dead until the chat of phase 4 starts the agent with it"
-        )
-    )]
     name: String,
     /// A secret: never logged, never shown.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "dead until the chat of phase 4 starts the agent with it"
-        )
-    )]
     token: String,
     /// The discovery file that lets `naves mcp --attach` find this editor; removed with the server.
     _registration: Registration,
@@ -95,13 +81,6 @@ impl AgentServer {
     /// What an MCP client needs to start the bridge to exactly this editor: the command, its arguments and the
     /// token in its environment. Holds a secret: only for the agent the editor starts itself.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "dead until the chat of phase 4 starts the agent with it"
-        )
-    )]
     pub fn bridge_entry(&self) -> McpEntry {
         McpEntry {
             command: std::env::current_exe().unwrap_or_else(|_| "naves".into()),

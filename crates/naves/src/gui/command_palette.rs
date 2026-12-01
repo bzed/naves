@@ -23,6 +23,10 @@ pub enum Command {
     Tool(ToolId),
     /// Build the project.
     Build,
+    /// Open or close the chat panel.
+    AgentChat,
+    /// Move the chat panel to the other side of the window.
+    AgentMove,
 }
 
 impl Command {
@@ -38,6 +42,9 @@ impl Command {
                 .find(|s| s.action == Action::Tool(*tool) && s.scope.applies(level))
                 .map(|s| s.id),
             Command::Build => Some("build"),
+            Command::AgentChat => Some("agent.chat"),
+            // the move is in the palette and the header, and has no key of its own
+            Command::AgentMove => None,
         }
     }
 }
@@ -89,6 +96,16 @@ impl Provider {
             text: "Build the project".to_string(),
             kb_shortcut: key_of(&command),
         });
+        for (command, text) in [
+            (Command::AgentChat, "Agent: open or close the chat"),
+            (Command::AgentMove, "Agent: move the chat to the other side"),
+        ] {
+            entries.push(Entry {
+                command: command.clone(),
+                text: text.to_string(),
+                kb_shortcut: key_of(&command),
+            });
+        }
         Self { entries }
     }
 }
@@ -150,6 +167,8 @@ pub fn run(app: &mut NavesApp, command: &Command) {
         Command::Level(level) => Action::Level(level),
         Command::Tool(tool) => Action::Tool(tool),
         Command::Build => Action::Build,
+        Command::AgentChat => Action::AgentChat,
+        Command::AgentMove => Action::AgentMove,
     };
     app.run_action(action);
 }

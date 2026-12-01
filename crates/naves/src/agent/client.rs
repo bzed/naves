@@ -10,11 +10,6 @@
 //!
 //! The agent is untrusted: lines are capped by the transport, and everything it says is parsed by the SDK.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the GUI starts the client in a following task")
-)]
-
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -42,6 +37,8 @@ use super::transport;
 
 /// How long `initialize` may take.
 const INITIALIZE_DEADLINE: Duration = Duration::from_secs(30);
+/// How long a probe (the Test button) may take in all: `initialize` and the end of the agent.
+const PROBE_DEADLINE: Duration = Duration::from_secs(33);
 /// How long `session/new` may take.
 const SESSION_DEADLINE: Duration = Duration::from_secs(30);
 /// How long `authenticate` may take; the user may have to use a browser.
@@ -77,6 +74,10 @@ pub const NO_EDITOR_NOTE: &str =
 /// The note when editor access is on but the editor's connection did not start.
 pub const EDITOR_FAILED_NOTE: &str =
     "The agent cannot see the map: the editor's connection did not start. See Settings → Agent.";
+/// The note for a prompt that a cancel dropped while the session was still starting.
+const NOT_SENT_NOTE: &str = "Not sent: you stopped it before the agent was ready.";
+/// The note when the agent kept its turn after it was asked to cancel it: the chat offers to start it again.
+pub const NOT_STOPPED_NOTE: &str = "The agent did not stop. Start it again?";
 
 /// How an MCP client starts the bridge to this editor.
 #[derive(Clone, PartialEq, Eq)]
@@ -188,6 +189,9 @@ struct Session {
     program: String,
     /// What the conversation says when there is no editor entry for the agent.
     no_editor_note: &'static str,
+    /// Only `initialize`: the session ends after the agent said who it is, without opening a conversation (the
+    /// Test button of Settings → Agent).
+    probe: bool,
 }
 
 /// How the session ended.
@@ -205,6 +209,8 @@ enum End {
 struct Options {
     /// How long the child has after its standard input closed.
     kill_after: Duration,
+    /// Ends the session right after `initialize`: no conversation is opened.
+    probe: bool,
     /// Receives how the child ended, once it is gone and before `Stopped`.
     #[cfg(test)]
     child_end: Option<tokio::sync::oneshot::Sender<ChildEnd>>,
@@ -214,6 +220,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             kill_after: KILL_AFTER,
+            probe: false,
             #[cfg(test)]
             child_end: None,
         }
@@ -227,20 +234,59 @@ struct ChildEnd {
     stderr_tail: String,
 }
 
-/// A running agent session. Dropping it ends the agent in a task of its own.
+/// A running agent session. Dropping it ends the agent in a task of its own; [`AgentClient::stop`] hands the wait
+/// to the GUI instead.
 pub struct AgentClient {
     commands: UnboundedSender<Command>,
     events: Receiver<Event>,
     budget: Arc<Queue>,
-    /// The child process, for the end of the editor; `None` for a session without one.
-    child: Option<ChildGroup>,
+    /// How the session ends: its process group, and the end of the session task.
+    ending: Option<Ending>,
 }
 
-/// The agent child as `Drop` sees it: the leader of its process group, and a channel that closes when the session
-/// task is over (the child is reaped by then).
-struct ChildGroup {
-    leader: u32,
+/// How a session ends, as `Drop` and [`Stopping`] see it: the leader of the process group, and a channel that
+/// closes when the session task is over (the child is reaped by then).
+struct Ending {
+    /// The leader of the group that [`super::process::kill_group`] ends; `None` for a session without a child
+    /// process (an in-process agent in the tests).
+    leader: Option<u32>,
     over: Receiver<()>,
+}
+
+/// An agent that was told to stop and is still leaving: the session task closes its standard input, waits
+/// [`KILL_AFTER`] and then kills its whole group. The editor holds it and drops it once [`Stopping::is_over`] says
+/// the session is over, so that stopping never holds up a frame.
+pub struct Stopping {
+    ending: Option<Ending>,
+}
+
+impl Stopping {
+    /// Whether the session task is over; the agent is gone then. Does not wait.
+    pub fn is_over(&mut self) -> bool {
+        self.ending.as_mut().is_none_or(|ending| {
+            // the sender lives in the session task, so its end is the end of the session
+            !matches!(ending.over.try_recv(), Err(mpsc::TryRecvError::Empty))
+        })
+    }
+
+    /// Drops the agents of `list` whose session is over and keeps those still leaving; does not wait.
+    pub fn prune(list: &mut Vec<Self>) {
+        list.retain_mut(|stopping| !stopping.is_over());
+    }
+
+    /// Ends the agent now, for the editor's exit: the runtime goes away right after, which would cut the grace
+    /// short. Waits at most [`DROP_WAIT`] for the agent to leave after its standard input closed, then kills it
+    /// together with everything it started.
+    pub fn finish_now(self) {
+        let Some(ending) = self.ending else { return };
+        let Some(leader) = ending.leader else { return };
+        if matches!(
+            ending.over.recv_timeout(DROP_WAIT),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            super::process::kill_group(leader);
+        }
+    }
 }
 
 /// How long dropping a client waits for the agent to leave after its standard input closed. The editor closes the
@@ -272,6 +318,81 @@ impl AgentClient {
             wake,
             Options::default(),
         )
+    }
+
+    /// Starts `agent` in `dir`, asks it who it is (`initialize`, at most [`INITIALIZE_DEADLINE`]) and ends it again;
+    /// no conversation is opened. For **Test** in Settings → Agent. Runs on the agent runtime, so that the button
+    /// never holds up a frame.
+    ///
+    /// # Errors
+    ///
+    /// Why the agent did not answer: its program was not found or could not be started, it answered with an error,
+    /// or it ended before it said who it is.
+    pub async fn probe(
+        rt: &Handle,
+        agent: &AgentCommand,
+        dir: &Path,
+    ) -> Result<(String, Option<String>), String> {
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let wake = {
+            let notify = Arc::clone(&notify);
+            move || notify.notify_one()
+        };
+        let mut client = Self::start_with(
+            rt,
+            agent,
+            dir,
+            None,
+            NO_EDITOR_NOTE,
+            wake,
+            Options {
+                probe: true,
+                ..Options::default()
+            },
+        )?;
+        let answer = client.await_answer(&notify).await;
+        // standard input closed, a short wait, then the group: off the runtime's workers, since the wait blocks
+        let stopping = client.stop();
+        if let Err(error) = tokio::task::spawn_blocking(move || stopping.finish_now()).await {
+            tracing::warn!(%error, "ending the probed agent failed");
+        }
+        answer
+    }
+
+    /// Waits for what the agent says about itself, whatever else the session reports meanwhile.
+    async fn await_answer(
+        &mut self,
+        notify: &tokio::sync::Notify,
+    ) -> Result<(String, Option<String>), String> {
+        let end = tokio::time::Instant::now() + PROBE_DEADLINE;
+        // what the session says itself when `initialize` is not answered; a session that says nothing at all is
+        // given up on after the same time
+        let too_slow = || {
+            format!(
+                "The agent did not answer within {} seconds.",
+                INITIALIZE_DEADLINE.as_secs()
+            )
+        };
+        let mut end_text = None;
+        loop {
+            while let Some(event) = self.try_event() {
+                match event {
+                    Event::Started { name, version } => return Ok((name, version)),
+                    Event::Error(reason) => return Err(reason),
+                    Event::Exited { stderr_tail } => {
+                        end_text = Some(stderr_tail);
+                    }
+                    Event::State(AgentState::Stopped) => {
+                        return Err(ended_before_answer(end_text.as_deref().unwrap_or_default()));
+                    }
+                    _ => {}
+                }
+            }
+            let left = end.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() || tokio::time::timeout(left, notify.notified()).await.is_err() {
+                return Err(too_slow());
+            }
+        }
     }
 
     fn start_with(
@@ -322,11 +443,14 @@ impl AgentClient {
         );
         let secrets = mcp.as_ref().map(McpEntry::secrets).unwrap_or_default();
         let (mut client, session, commands) =
-            Self::channels(wake, project, mcp, no_editor_note, program);
+            Self::channels(wake, project, mcp, no_editor_note, program, options.probe);
         let tail = Arc::new(Mutex::new(Vec::new()));
         let reader = rt.spawn(read_stderr(stderr, Arc::clone(&tail), secrets));
         let (over_tx, over) = mpsc::channel::<()>();
-        client.child = child.id().map(|leader| ChildGroup { leader, over });
+        client.ending = Some(Ending {
+            leader: child.id(),
+            over,
+        });
         rt.spawn(async move {
             // closes when the task ends, after the child is reaped
             let _over = over_tx;
@@ -343,6 +467,7 @@ impl AgentClient {
         mcp: Option<McpEntry>,
         no_editor_note: &'static str,
         program: String,
+        probe: bool,
     ) -> (Self, Session, UnboundedReceiver<Command>) {
         let (event_tx, event_rx) = mpsc::channel();
         let (command_tx, command_rx) = unbounded_channel();
@@ -358,13 +483,14 @@ impl AgentClient {
             mcp,
             program,
             no_editor_note,
+            probe,
         };
         (
             Self {
                 commands: command_tx,
                 events: event_rx,
                 budget,
-                child: None,
+                ending: None,
             },
             session,
             command_rx,
@@ -384,9 +510,13 @@ impl AgentClient {
         no_editor_note: &'static str,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let (client, session, commands) =
-            Self::channels(wake, project, mcp, no_editor_note, "fake".to_owned());
+        let (mut client, session, commands) =
+            Self::channels(wake, project, mcp, no_editor_note, "fake".to_owned(), false);
+        let (over_tx, over) = mpsc::channel::<()>();
+        client.ending = Some(Ending { leader: None, over });
         rt.spawn(async move {
+            // closes when the task ends
+            let _over = over_tx;
             let end = run_session(transport::lines(io.0, io.1), &session, commands).await;
             report_end(&end, &session.emit, None);
         });
@@ -408,26 +538,36 @@ impl AgentClient {
         self.budget.room.notify_waiters();
         Some(event)
     }
-}
 
-impl Drop for AgentClient {
-    fn drop(&mut self) {
-        // The end (standard input closed, 3 s, kill) runs in the session's own task. A closed channel means the
-        // session ended already.
+    /// Ends the agent without waiting for it, for Stop in the chat: the session task closes its standard input,
+    /// waits [`KILL_AFTER`] and then kills the agent's whole group. The returned [`Stopping`] says when that is
+    /// over, so that the GUI can check each frame instead of standing still.
+    pub fn stop(mut self) -> Stopping {
+        self.ask_to_end();
+        Stopping {
+            ending: self.ending.take(),
+        }
+    }
+
+    /// Tells the session to end and closes the queue: a closed channel means the session ended already.
+    fn ask_to_end(&self) {
+        // the end (standard input closed, 3 s, kill) runs in the session's own task
         let _ = self.commands.send(Command::Stop);
         // nobody reads any more: a handler that waits for room must not
         self.budget.closed.store(true, Ordering::SeqCst);
         self.budget.room.notify_waiters();
+    }
+}
+
+impl Drop for AgentClient {
+    fn drop(&mut self) {
+        self.ask_to_end();
         // The editor closes the runtime right after this, which would cut the 3 s short and leave the agent
         // behind. So wait a little for it to leave, and kill its whole group when it does not.
-        if let Some(child) = self.child.take()
-            && matches!(
-                child.over.recv_timeout(DROP_WAIT),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            )
-        {
-            super::process::kill_group(child.leader);
+        Stopping {
+            ending: self.ending.take(),
         }
+        .finish_now();
     }
 }
 
@@ -447,12 +587,22 @@ const MIN_SECRET: usize = 4;
 
 impl Redactor {
     fn new(secrets: &[String]) -> Self {
+        let mut forms: Vec<String> = Vec::new();
+        for secret in secrets.iter().filter(|secret| secret.len() >= MIN_SECRET) {
+            // an agent that prints the settings it was given logs them as JSON, which escapes the backslashes
+            // and the quotes of a Windows pipe name: that form must be hidden as well
+            if let Some(escaped) = json_escaped(secret)
+                && escaped.len() >= MIN_SECRET
+                && escaped != *secret
+            {
+                forms.push(escaped);
+            }
+            forms.push(secret.clone());
+        }
+        // the longer form first: replacing the plain one could otherwise cut an escaped one in two
+        forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
         Self {
-            secrets: secrets
-                .iter()
-                .filter(|s| s.len() >= MIN_SECRET)
-                .map(|s| s.as_bytes().to_vec())
-                .collect(),
+            secrets: forms.into_iter().map(String::into_bytes).collect(),
             held: Vec::new(),
         }
     }
@@ -499,6 +649,16 @@ impl Redactor {
         }
         text
     }
+}
+
+/// The form of `secret` that a JSON document shows: the same text, with the backslashes and quotes it may hold
+/// escaped. Removing the quotes of `serde_json::to_string` leaves just that.
+fn json_escaped(secret: &str) -> Option<String> {
+    let json = serde_json::to_string(secret).ok()?;
+    let body = json
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))?;
+    Some(body.to_owned())
 }
 
 /// Keeps the last [`STDERR_KEEP`] bytes.
@@ -641,6 +801,7 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
         cx.send_request(request).block_task(),
         INITIALIZE_DEADLINE,
         inbox,
+        emit,
     )
     .await
     {
@@ -662,6 +823,10 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
         |info| (short(&info.name), Some(short(&info.version))),
     );
     emit.emit(Event::Started { name, version });
+    if session.probe {
+        // the Test button asked who the agent is: there is no conversation to open, and the probe ends the agent
+        return End::Asked;
+    }
     let methods: Vec<AuthMethodView> = init
         .auth_methods
         .iter()
@@ -790,7 +955,7 @@ async fn turn_loop(
             },
             () = at(restart_at) => {
                 restart_at = None;
-                emit.emit(Event::Note("The agent did not stop. Start it again?".to_owned()));
+                emit.emit(Event::Note(NOT_STOPPED_NOTE.to_owned()));
             },
             termination = cx.terminated() => return Err(lost(&termination)),
         }
@@ -886,6 +1051,7 @@ async fn log_in(
             .block_task(),
         AUTH_DEADLINE,
         inbox,
+        emit,
     )
     .await
     {
@@ -933,6 +1099,7 @@ async fn open_session(
         cx.send_request(request).block_task(),
         SESSION_DEADLINE,
         inbox,
+        emit,
     )
     .await
     {
@@ -989,6 +1156,20 @@ impl Inbox {
     fn defer(&mut self, command: Command) {
         self.queued.push_back(command);
     }
+
+    /// A cancel while the session is not open yet: the prompts that wait are never sent, and it says so for each
+    /// of them. The other commands keep their order.
+    fn drop_waiting_prompts(&mut self, emit: &Emitter) {
+        let mut kept = VecDeque::with_capacity(self.queued.len());
+        for command in self.queued.drain(..) {
+            if matches!(command, Command::Prompt { .. }) {
+                emit.emit(Event::Note(NOT_SENT_NOTE.to_owned()));
+            } else {
+                kept.push_back(command);
+            }
+        }
+        self.queued = kept;
+    }
 }
 
 /// How a wait for an answer ended.
@@ -1003,11 +1184,13 @@ enum Waited<T> {
 
 /// Awaits a request under a deadline while watching the commands, so that a Stop (or a dropped client) is
 /// honoured at once and not after the deadline. Every wait for the agent goes through here; other commands that
-/// arrive meanwhile are queued in the inbox and handled, in order, when the wait is over.
+/// arrive meanwhile are queued in the inbox and handled, in order, when the wait is over. A `Cancel` while the
+/// session is still starting can choose not to send what waits: the prompts that were queued so far are dropped.
 async fn wait_for<T>(
     request: impl Future<Output = Result<T, agent_client_protocol::Error>>,
     deadline: Duration,
     inbox: &mut Inbox,
+    emit: &Emitter,
 ) -> Waited<T> {
     let mut request = std::pin::pin!(tokio::time::timeout(deadline, request));
     loop {
@@ -1018,6 +1201,8 @@ async fn wait_for<T>(
             },
             command = inbox.incoming() => match command {
                 None | Some(Command::Stop) => return Waited::Stop,
+                // the session is not open yet: a prompt that was asked for is never sent
+                Some(Command::Cancel) => inbox.drop_waiting_prompts(emit),
                 // kept in order; the main loop handles it once the wait is over
                 Some(other) => inbox.defer(other),
             },
@@ -1442,8 +1627,12 @@ fn content_views(content: &[v1::ToolCallContent]) -> Vec<ToolContentView> {
             },
             v1::ToolCallContent::Diff(diff) => {
                 let path = short(&diff.path.display().to_string());
+                // the budget is shared with the text of the message; what it runs out on here is what this
+                // change lost
+                let before = text.cut;
                 let old = diff.old_text.as_deref().map(|old| text.take(old));
                 let new = text.take(&diff.new_text);
+                let cut = text.cut && !before;
                 match (old, new) {
                     (Some(None), _) | (_, None) => views.push(ToolContentView::Text(format!(
                         "The change to {path} is too large and was left out."
@@ -1452,6 +1641,7 @@ fn content_views(content: &[v1::ToolCallContent]) -> Vec<ToolContentView> {
                         path,
                         old: old.flatten(),
                         new,
+                        cut,
                     }),
                 }
             }
@@ -1483,6 +1673,16 @@ fn image_view(image: &v1::ImageContent, room: &mut usize) -> ToolContentView {
     ToolContentView::Image {
         mime: short(&image.mime_type),
         bytes,
+    }
+}
+
+/// What a probe says when the agent ended before it said who it is.
+fn ended_before_answer(tail: &str) -> String {
+    let tail = tail.trim();
+    if tail.is_empty() {
+        "The agent ended before it said who it is.".to_string()
+    } else {
+        format!("The agent ended before it said who it is. It printed: {tail}")
     }
 }
 
@@ -1983,6 +2183,7 @@ mod tests {
         let options = Options {
             kill_after,
             child_end: Some(tx),
+            ..Options::default()
         };
         let client = AgentClient::start_with(
             &Handle::current(),
@@ -2255,6 +2456,74 @@ mod tests {
         gone(&pid).await;
     }
 
+    /// Only the agents that are gone leave the list; one that is still leaving stays, so that the editor's exit
+    /// can still end it.
+    #[test]
+    fn prune_keeps_the_agents_still_leaving() {
+        let (alive_tx, alive) = mpsc::channel::<()>();
+        let (gone_tx, gone) = mpsc::channel::<()>();
+        drop(gone_tx);
+        let mut list = vec![
+            Stopping {
+                ending: Some(Ending {
+                    leader: None,
+                    over: alive,
+                }),
+            },
+            Stopping {
+                ending: Some(Ending {
+                    leader: None,
+                    over: gone,
+                }),
+            },
+        ];
+        Stopping::prune(&mut list);
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].is_over());
+        drop(alive_tx);
+        Stopping::prune(&mut list);
+        assert!(list.is_empty());
+    }
+
+    /// Stopping an agent from the chat must not hold up the frame: the grace runs in the session's own task.
+    #[tokio::test]
+    async fn stop_returns_at_once_and_keeps_the_grace() {
+        // `tokio::time::pause` would also skip the wait for the child's pipes; a short real grace instead
+        let kill_after = Duration::from_secs(1);
+        let (mut h, end, _dir) = child(&["ignore-stdin-close"], Some(mcp()), kill_after);
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let started = std::time::Instant::now();
+        let mut stopping = h.client.stop();
+        assert!(
+            started.elapsed() < Duration::from_millis(50),
+            "stop() waited {:?}",
+            started.elapsed()
+        );
+        assert!(
+            !stopping.is_over(),
+            "the agent was ended at once, not after a grace"
+        );
+        let deadline = std::time::Instant::now() + DEADLINE;
+        while !stopping.is_over() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the agent did not end within the deadline"
+            );
+            tokio::task::yield_now().await;
+        }
+        // the child ignores its closed standard input: it was killed, and only after the grace
+        assert!(
+            started.elapsed() >= kill_after / 2,
+            "the grace was cut short: {:?}",
+            started.elapsed()
+        );
+        let end = tokio::time::timeout(Duration::from_secs(5), end)
+            .await
+            .expect("the end of the child was not reported")
+            .unwrap();
+        assert!(end.status.is_some_and(|s| !s.success()), "{:?}", end.status);
+    }
+
     /// Stop (or dropping the client) while the agent never answers must end the child at once, not after the
     /// 30 s of the request deadline.
     async fn a_hung_start_ends(script: &str, ready_first: bool, drop_client: bool) {
@@ -2297,6 +2566,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn probe_reports_name_and_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = AgentClient::probe(&Handle::current(), &command(&[]), dir.path()).await;
+        assert_eq!(
+            answer,
+            Ok(("fake-acp-agent".to_string(), Some("1.2.3".to_string())))
+        );
+        // no conversation is opened: the probe ends the agent after `initialize`
+        let answer = AgentClient::probe(&Handle::current(), &command(&[]), dir.path()).await;
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+
+    #[tokio::test]
+    async fn probe_names_a_missing_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = AgentCommand {
+            id: "none".into(),
+            name: "None".into(),
+            command: "no-such-agent".into(),
+            args: Vec::new(),
+        };
+        assert_eq!(
+            AgentClient::probe(&Handle::current(), &missing, dir.path()).await,
+            Err("Cannot start no-such-agent: the program was not found. Set its path in Settings → Agent."
+                .to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_says_when_the_agent_ends_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = AgentClient::probe(
+            &Handle::current(),
+            &command(&["exit-after-init", "3"]),
+            dir.path(),
+        )
+        .await;
+        assert!(
+            matches!(&answer, Err(text) if text.contains("ended")),
+            "{answer:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_child_that_dies_is_reported() {
         let (mut h, _end, _dir) = child(&["exit-after-init", "3"], None, KILL_AFTER);
         let exited = h.until(|e| matches!(e, Event::Exited { .. })).await;
@@ -2333,6 +2646,28 @@ mod tests {
         out.extend(redactor.feed(b"ea"));
         out.extend(redactor.finish());
         assert_eq!(String::from_utf8(out).unwrap(), "a … and …\nthe-tea");
+    }
+
+    #[test]
+    fn a_json_escaped_secret_is_hidden() {
+        // the Windows pipe name of the editor's endpoint, as an agent's JSON log prints it
+        let secret = r"\\.\pipe\naves-0123abcd".to_owned();
+        let json = serde_json::to_string(&secret).unwrap();
+        let escaped = json
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .expect("a JSON string is quoted");
+        assert_ne!(escaped, secret, "the escaping changes the secret");
+        let mut redactor = Redactor::new(&[secret]);
+        let mut out = Vec::new();
+        // split inside the escaped pipe name: its start waits for the rest
+        let (head, tail) = escaped.split_at(escaped.len() - 8);
+        out.extend(redactor.feed(format!("{{\"endpoint\":\"{head}").as_bytes()));
+        out.extend(redactor.feed(format!("{tail}\"}}").as_bytes()));
+        out.extend(redactor.finish());
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("naves-0123abcd"), "{text}");
+        assert_eq!(text, format!("{{\"endpoint\":\"{REDACTED}\"}}"));
     }
 
     #[test]
@@ -2502,6 +2837,7 @@ mod tests {
             None,
             NO_EDITOR_NOTE,
             "fake".to_owned(),
+            false,
         );
         for _ in 0..=QUEUE_CAP / (1024 * 1024) {
             session.emit.emit(Event::Note("x".repeat(1024 * 1024)));
@@ -2604,7 +2940,8 @@ mod tests {
                     ToolContentView::Diff {
                         path: "/work/a.txt".into(),
                         old: Some("old text".into()),
-                        new: "new text".into()
+                        new: "new text".into(),
+                        cut: false,
                     },
                     ToolContentView::Text("done".into()),
                     ToolContentView::Image {
@@ -2624,6 +2961,42 @@ mod tests {
                 status: "in_progress".into()
             },
         ])));
+    }
+
+    #[tokio::test]
+    async fn a_cut_diff_says_so() {
+        let updates = vec![
+            v1::SessionUpdate::ToolCall(v1::ToolCall::new("t1", "Write").content(vec![
+                v1::ToolCallContent::Diff(v1::Diff::new("/work/big.txt", "n".repeat(2 * MAX_TEXT))),
+            ])),
+            v1::SessionUpdate::ToolCall(v1::ToolCall::new("t2", "Write").content(vec![
+                v1::ToolCallContent::Diff(
+                    v1::Diff::new("/work/small.txt", "new text").old_text("old text"),
+                ),
+            ])),
+        ];
+        let (mut h, _) = ready(Script::new(Mode::Updates(updates))).await;
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        let calls: Vec<&ToolCallView> = h
+            .seen
+            .iter()
+            .filter_map(|e| match e {
+                Event::ToolCall(call) => Some(call),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 2);
+        let [ToolContentView::Diff { new, cut, .. }] = calls[0].content.as_slice() else {
+            panic!("not one change: {:?}", calls[0].content);
+        };
+        assert!(new.ends_with(CUT), "the text is cut short");
+        assert!(*cut, "the cut of the change is marked");
+        let [ToolContentView::Diff { new, cut, .. }] = calls[1].content.as_slice() else {
+            panic!("not one change: {:?}", calls[1].content);
+        };
+        assert_eq!(new, "new text");
+        assert!(!*cut, "a change that fits is not marked");
     }
 
     #[tokio::test]
@@ -3040,23 +3413,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cancel_sent_while_the_agent_starts_cancels_the_prompt_before_it() {
+    async fn a_cancel_while_starting_drops_the_queued_prompts() {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        let mut script = Script::new(Mode::Hang);
+        let mut script = Script::new(Mode::Quiet);
         script.gate = Some(Arc::clone(&gate));
-        let (h, seen) = in_process_with(script, None);
-        // both wait in the inbox while `session/new` is not answered
-        h.client.send(prompt("hi"));
+        let (mut h, seen) = in_process_with(script, Some(mcp()));
+        // all of them wait in the inbox while `session/new` is not answered
+        h.client.send(prompt("a"));
         h.client.send(Command::Cancel);
+        h.client.send(prompt("b"));
+        h.client.send(prompt("c"));
+        // the cancel reached the session while it was starting: the note says what it dropped
+        h.until(|e| matches!(e, Event::Note(_))).await;
         gate.add_permits(1);
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while seen.cancels.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "the agent was never told to cancel"
-            );
-            tokio::task::yield_now().await;
-        }
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        // the prompt before the cancel never went out; those after it keep their order
+        let sent: Vec<String> = seen
+            .prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|request| match request.prompt.last() {
+                Some(v1::ContentBlock::Text(text)) => Some(text.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, ["b", "c"]);
+        let notes: Vec<&str> = h
+            .seen
+            .iter()
+            .filter_map(|event| match event {
+                Event::Note(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notes,
+            ["Not sent: you stopped it before the agent was ready."]
+        );
+        // the turn of the dropped prompt is over without the agent having heard of it
+        assert_eq!(seen.cancels.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

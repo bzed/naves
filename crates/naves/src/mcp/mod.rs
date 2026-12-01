@@ -490,7 +490,7 @@ impl NavesMcp {
         let tags = params.tags;
         let result = self
             .host
-            .edit_ways(move |edits, source| {
+            .edit_ways("Added a way".to_string(), move |edits, source| {
                 let index = NodeIndex::new(&source.ways, &source.frame);
                 edits.add_line(&index, &source.frame, tags, &points, By::Ai)
             })
@@ -513,7 +513,7 @@ impl NavesMcp {
         let tags = params.tags;
         let result = self
             .host
-            .edit_ways(move |edits, source| {
+            .edit_ways(format!("Changed way {id}"), move |edits, source| {
                 let (original, current) =
                     find_way(edits, source, id, "is deleted; road_reset brings it back")?;
                 let index = NodeIndex::new(&source.ways, &source.frame);
@@ -545,7 +545,7 @@ impl NavesMcp {
         };
         let result = self
             .host
-            .edit_ways(move |edits, source| {
+            .edit_ways(format!("Deleted way {id}"), move |edits, source| {
                 let (original, _) = find_way(edits, source, id, "is already deleted")?;
                 edits.delete_way(original, By::Ai)?;
                 Ok(id)
@@ -568,9 +568,11 @@ impl NavesMcp {
             Ok(id) => id,
             Err(e) => return Ok(failure(e)),
         };
-        let result =
-            self.host
-                .edit_ways(move |edits, source| {
+        let result = self
+            .host
+            .edit_ways(
+                format!("Reset way {id} to OpenStreetMap"),
+                move |edits, source| {
                     let raw = id.raw();
                     let now = raw.and_then(|raw| roads::way_by_raw(&source.ways, raw));
                     let in_extract = raw.and_then(|raw| roads::way_by_raw(&source.extract, raw));
@@ -596,8 +598,9 @@ impl NavesMcp {
                     }
                     edits.reset_way(id);
                     Ok(id)
-                })
-                .await;
+                },
+            )
+            .await;
         Ok(match result {
             // a drawn way, or an edit of an OpenStreetMap way that is not in the extract (any more)
             Ok((id, source))

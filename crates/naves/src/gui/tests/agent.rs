@@ -20,20 +20,21 @@ use crate::gui::edit::EditState;
 use crate::gui::edit::hit::Target;
 use crate::gui::levels::Level;
 use crate::gui::selection::Selection;
+use crate::gui::testing::HANG_GUARD;
 use crate::gui::viewport::{ViewFocus, WorldPoint};
 use crate::mcp::NavesMcp;
 use crate::mcp::editor::{ViewTarget, editor_link};
 use crate::mcp::host::Host;
 
 /// The editor, a server for it on one half of a duplex stream and a client on the other.
-struct Agent {
-    h: Harness<'static, NavesApp>,
-    rt: Runtime,
-    peer: Peer<RoleClient>,
-    client: RunningService<RoleClient, ()>,
-    host: crate::mcp::editor::EditorHost,
-    dir: PathBuf,
-    _root: TempDir,
+pub(super) struct Agent {
+    pub(super) h: Harness<'static, NavesApp>,
+    pub(super) rt: Runtime,
+    pub(super) peer: Peer<RoleClient>,
+    pub(super) client: RunningService<RoleClient, ()>,
+    pub(super) host: crate::mcp::editor::EditorHost,
+    pub(super) dir: PathBuf,
+    pub(super) _root: TempDir,
 }
 
 fn runtime() -> Runtime {
@@ -45,7 +46,7 @@ fn runtime() -> Runtime {
 }
 
 /// An app on the roads fixture; `ready` waits for the map data first.
-fn agent(ready: bool) -> Agent {
+pub(super) fn agent(ready: bool) -> Agent {
     agent_with(ready, app)
 }
 
@@ -54,7 +55,13 @@ fn agent_with(ready: bool, make: impl FnOnce(&Path, &Path) -> NavesApp) -> Agent
     let root = tempfile::tempdir().unwrap();
     let dir = with_roads(root.path());
     let mut h = state_harness(make(root.path(), &dir));
+    // an answer of the editor is waited for as long as any other background work of a test: under coverage
+    // instrumentation on a loaded machine a frame that does real work takes minutes of wall time (`HANG_GUARD`).
+    // The two tests that want the wait to run out give their own copy of the host a short deadline.
     let (host, calls) = editor_link(h.ctx.clone());
+    let host = host
+        .with_ask_deadline(HANG_GUARD)
+        .with_edit_deadline(HANG_GUARD);
     h.state_mut().agent_calls = Some(calls);
     let rt = runtime();
     let for_server = host.clone();
@@ -86,7 +93,7 @@ fn agent_with(ready: bool, make: impl FnOnce(&Path, &Path) -> NavesApp) -> Agent
 
 impl Agent {
     /// Calls a tool and steps the editor until the answer is there.
-    fn call(&mut self, tool: &'static str, args: &Value) -> CallToolResult {
+    pub(super) fn call(&mut self, tool: &'static str, args: &Value) -> CallToolResult {
         let params =
             CallToolRequestParams::new(tool).with_arguments(args.as_object().unwrap().clone());
         let peer = self.peer.clone();
@@ -95,16 +102,16 @@ impl Agent {
         self.rt.block_on(call).unwrap().unwrap()
     }
 
-    fn app(&self) -> &NavesApp {
+    pub(super) fn app(&self) -> &NavesApp {
         self.h.state()
     }
 
-    fn app_mut(&mut self) -> &mut NavesApp {
+    pub(super) fn app_mut(&mut self) -> &mut NavesApp {
         self.h.state_mut()
     }
 
     /// The raw ids of the first two roads.
-    fn roads(&self) -> (OsmWay, OsmWay) {
+    pub(super) fn roads(&self) -> (OsmWay, OsmWay) {
         let session = self.app().edit.session().unwrap();
         let way = |i: usize| {
             let raw = session.projected()[i].id;
@@ -125,7 +132,7 @@ impl Agent {
     }
 }
 
-fn text(result: &CallToolResult) -> String {
+pub(super) fn text(result: &CallToolResult) -> String {
     result
         .content
         .iter()
@@ -134,7 +141,7 @@ fn text(result: &CallToolResult) -> String {
         .join("\n")
 }
 
-fn json_of(result: &CallToolResult) -> Value {
+pub(super) fn json_of(result: &CallToolResult) -> Value {
     assert_ne!(result.is_error, Some(true), "{}", text(result));
     serde_json::from_str(&text(result)).unwrap()
 }
@@ -440,8 +447,11 @@ fn an_edit_that_timed_out_is_never_applied_later() {
     let (way, _) = a.roads();
     let way = way.clone();
     // the editor does not step: the wait runs out
-    let result =
-        a.rt.block_on(host.edit_request(move |edits, _| edits.delete_way(&way, By::Ai)));
+    let result = a.rt.block_on(
+        host.edit_request("Deleted a way".to_string(), move |edits, _| {
+            edits.delete_way(&way, By::Ai)
+        }),
+    );
     assert_eq!(
         result.err().as_deref(),
         Some("The editor did not answer in time, try again")
@@ -555,11 +565,15 @@ fn agent_fetch_flag(a: &Agent) -> Arc<std::sync::atomic::AtomicBool> {
     a.app().agent_calls.as_ref().unwrap().fetch_flag()
 }
 
-/// Steps the editor until `done` holds or 30 s pass.
+/// Steps the editor until `done` holds or [`HANG_GUARD`] passes: an import, a fetch or a build of the agent runs
+/// on a thread of its own, and under coverage instrumentation on a loaded machine it can take minutes.
 fn step_briefly(a: &mut Agent, done: impl Fn(&Agent) -> bool) {
-    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = Instant::now() + HANG_GUARD;
     while !done(a) {
-        assert!(Instant::now() < deadline, "timed out after 30 s");
+        assert!(
+            Instant::now() < deadline,
+            "the editor did not get there in time"
+        );
         a.h.step();
         std::thread::yield_now();
     }
@@ -1085,7 +1099,11 @@ fn a_dropped_edit_call_is_never_applied() {
     let host = a.host.clone();
     {
         let _in_runtime = a.rt.enter();
-        let mut call = Box::pin(host.edit_request(move |edits, _| edits.delete_way(&way, By::Ai)));
+        let mut call = Box::pin(
+            host.edit_request("Deleted a way".to_string(), move |edits, _| {
+                edits.delete_way(&way, By::Ai)
+            }),
+        );
         // one poll queues the request; then the call is dropped, as when the agent hangs up
         let mut cx = Context::from_waker(Waker::noop());
         assert!(matches!(call.as_mut().poll(&mut cx), Poll::Pending));

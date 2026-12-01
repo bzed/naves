@@ -4,23 +4,15 @@
 //! The editor's side of the agent chat: starting the agent with the first message, handing it what the editor
 //! shows, taking in what it reports, and reading the project files again after every turn.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the chat window of the next phase calls the chat's commands"
-    )
-)]
-
 use std::path::Path;
 
 use eframe::egui;
-use naves_core::edits::WayEdits;
+use naves_core::edits::{TerrainEdits, WayEdits};
 use naves_core::project::Project;
 
 use super::conversation::Entry;
 use super::levels::Level;
-use super::{NavesApp, problems};
+use super::{NavesApp, edit, problems};
 use crate::agent::client::AgentClient;
 use crate::agent::events::{AgentState, Command, Event};
 
@@ -68,6 +60,7 @@ impl Seen {
 pub(super) struct Files {
     project: Seen,
     ways: Seen,
+    terrain: Seen,
 }
 
 impl Files {
@@ -75,6 +68,7 @@ impl Files {
         Self {
             project: Seen::read(&dir.join("naves.toml")),
             ways: Seen::read(&dir.join("edits").join("ways.toml")),
+            terrain: Seen::read(&dir.join("edits").join("terrain.toml")),
         }
     }
 }
@@ -84,6 +78,7 @@ impl Files {
 pub(super) struct AgentProblems {
     project: Option<String>,
     edits: Option<String>,
+    terrain: Option<String>,
 }
 
 impl AgentProblems {
@@ -94,12 +89,25 @@ impl AgentProblems {
             level: Some(Level::Roads),
             ..problems::Problem::note(message)
         });
-        project.chain(edits).collect()
+        let terrain = self
+            .terrain
+            .iter()
+            .cloned()
+            .map(|message| problems::Problem {
+                level: Some(Level::Terrain),
+                ..problems::Problem::note(message)
+            });
+        project.chain(edits).chain(terrain).collect()
     }
 
-    /// The next edit rewrites `edits/ways.toml`: its row is obsolete.
-    pub(super) fn edits_rewritten(&mut self) {
-        self.edits = None;
+    /// The files the session wrote itself: their rows are obsolete.
+    pub(super) fn files_written(&mut self, written: edit::Written) {
+        if written.ways {
+            self.edits = None;
+        }
+        if written.terrain {
+            self.terrain = None;
+        }
     }
 
     /// The settings were saved: `naves.toml` is good again.
@@ -172,6 +180,8 @@ impl NavesApp {
                 self.agent_ctx = Some(ctx.clone());
                 self.chat.agent_name = agent.name;
                 self.chat.state = AgentState::Starting;
+                // the words of the session that ended are none of this one's
+                self.chat.stderr_tail = None;
                 self.agent_client = Some(client);
                 true
             }
@@ -256,6 +266,42 @@ impl NavesApp {
         }
     }
 
+    /// Frames the place of a map edit row on the map: the map keeps the shape of its view, and the place gets ten
+    /// per cent of its own width around it, or 50 m across when it is smaller than that.
+    pub(super) fn agent_go_to(&mut self, at: crate::mcp::editor::ViewRect) {
+        if !matches!(self.heightmap, super::worker::HeightmapState::Ready(_)) {
+            return; // there is no map to go to yet
+        }
+        let (cx, cy) = (f64::midpoint(at.x0, at.x1), f64::midpoint(at.y0, at.y1));
+        let half = |a: f64, b: f64| ((b - a).abs() / 2.0 * 1.2).max(25.0);
+        let (hx, hy) = (half(at.x0, at.x1), half(at.y0, at.y1));
+        if [cx, cy, hx, hy].into_iter().any(|v| !v.is_finite()) {
+            return;
+        }
+        let target = crate::mcp::editor::ViewTarget::Rect {
+            x0: cx - hx,
+            y0: cy - hy,
+            x1: cx + hx,
+            y1: cy + hy,
+        };
+        // a place the edit tools refuse is not on the map, and nothing moves then
+        self.view_go(target).ok();
+    }
+
+    /// Takes back the edit of this undo step, as Ctrl+Z does, when it is still the newest one: a row of an older
+    /// edit must never undo what the user did after it. Answers whether it was taken back.
+    pub(super) fn agent_undo(&mut self, step: edit::StepId) -> bool {
+        let Some(session) = self.edit.session() else {
+            return false;
+        };
+        if session.last_step() != Some(step) {
+            return false;
+        }
+        self.undo();
+        // it went through the undo the keys use; it is taken back unless that left the same step on top
+        self.edit.session().and_then(edit::EditSession::last_step) != Some(step)
+    }
+
     /// Cancels the running turn.
     pub(super) fn agent_cancel(&self) {
         if let Some(client) = &self.agent_client {
@@ -269,13 +315,52 @@ impl NavesApp {
             client.send(Command::NewChat);
         }
         self.chat.clear();
+        // the next question gives its first option the keyboard, whatever request number it has
+        self.chat_ui.question_focus = None;
     }
 
-    /// Ends the agent. The next message starts it again.
+    /// Starts the agent again after it stopped: the old session ends and the next message opens a new one.
+    pub(super) fn agent_restart(&mut self, ctx: &egui::Context) {
+        self.agent_stop();
+        self.agent_start(ctx);
+    }
+
+    /// Talks to another agent of the settings from now on: the running one is ended and the conversation goes, so
+    /// that the first message opens a conversation with the new agent.
+    pub(super) fn agent_switch(&mut self, ctx: &egui::Context, id: &str) {
+        if !self.prefs.agent.agents.iter().any(|agent| agent.id == id)
+            || self.prefs.agent.use_agent.as_deref() == Some(id)
+        {
+            return;
+        }
+        self.prefs.agent.use_agent = Some(id.to_string());
+        self.save_prefs();
+        self.agent_stop();
+        self.chat.clear();
+        self.chat_ui.question_focus = None;
+        // the name of the agent that left is not the name of this one: the header says what the settings hold
+        self.chat.agent_name.clear();
+        ctx.request_repaint();
+    }
+
+    /// Logs in with one of the methods the agent offered; the conversation is opened afterwards.
+    pub(super) fn agent_log_in(&mut self, method: &str) {
+        if let Some(client) = &self.agent_client {
+            client.send(Command::Authenticate {
+                method: method.to_string(),
+            });
+        }
+    }
+
+    /// Ends the agent. The next message starts it again. The agent leaves in the session's own task, so that
+    /// stopping never holds up a frame; the editor checks each frame whether it is over.
     pub(super) fn agent_stop(&mut self) {
-        // dropping the client sends Stop
-        if self.agent_client.take().is_some() {
+        if let Some(client) = self.agent_client.take() {
+            self.agents_stopping.push(client.stop());
             self.chat.state = AgentState::Stopped;
+            // its questions cannot be answered any more: the session answers them as cancelled, and so does the
+            // chat, so that nothing of the dead agent stays pinned above the field
+            self.chat.cancelled();
         }
     }
 
@@ -308,8 +393,8 @@ impl NavesApp {
         }
     }
 
-    /// The agent may have changed `naves.toml` and `edits/ways.toml` during the turn: the editor follows. Each
-    /// file is read once, with a cap.
+    /// The agent may have changed `naves.toml`, `edits/ways.toml` and `edits/terrain.toml` during the turn: the
+    /// editor follows. Each file is read once, with a cap.
     fn read_files_after_turn(&mut self) {
         let dir = self.form.dir().to_path_buf();
         let now = Files::read(&dir);
@@ -317,8 +402,8 @@ impl NavesApp {
         if now.project != before.project {
             self.adopt_agent_project(&now.project);
         }
-        if now.ways != before.ways {
-            self.adopt_agent_edits(&now.ways);
+        if now.ways != before.ways || now.terrain != before.terrain {
+            self.adopt_agent_edits(&before, &now);
         }
     }
 
@@ -345,31 +430,46 @@ impl NavesApp {
         }
     }
 
-    /// Takes `edits/ways.toml` as the agent left it: one undo step, or a problem when it is damaged.
-    fn adopt_agent_edits(&mut self, seen: &Seen) {
-        let parsed = match seen {
+    /// Takes `edits/ways.toml` and `edits/terrain.toml` as the agent left them: the files that can be read become one
+    /// undo step, the ones that cannot become a problem row and the editor keeps what it has.
+    fn adopt_agent_edits(&mut self, before: &Files, now: &Files) {
+        let ways = match &now.ways {
             Seen::Text(text) => WayEdits::parse(text).map_err(|e| e.to_string()),
             Seen::Missing => Ok(WayEdits::default()),
             Seen::Unusable(why) => Err(why.clone()),
         };
-        match parsed {
-            Ok(edits) => {
-                // while the source is being read, it reads the file itself
-                let dir = self.form.dir().to_path_buf();
-                let Some(session) = self.edit.session_mut() else {
-                    return;
-                };
-                self.agent_problems.edits = None;
-                if session.source.edits != edits {
-                    session.adopt(&dir, &edits);
-                }
-                self.edit_result(Ok(())).ok(); // no error to report: this drops the selection of a gone road
-            }
-            Err(error) => {
-                self.agent_problems.edits = Some(format!(
-                    "The agent left edits/ways.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
-                ));
-            }
+        let terrain = match &now.terrain {
+            Seen::Text(text) => TerrainEdits::parse(text).map_err(|e| e.to_string()),
+            Seen::Missing => Ok(TerrainEdits::default()),
+            Seen::Unusable(why) => Err(why.clone()),
+        };
+        self.agent_problems.edits = ways.as_ref().err().map(|error| {
+            format!(
+                "The agent left edits/ways.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
+            )
+        });
+        self.agent_problems.terrain = terrain.as_ref().err().map(|error| {
+            format!(
+                "The agent left edits/terrain.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
+            )
+        });
+        // a damaged file leaves the other problems of the edit session alone: its row is the one that says it
+        let healthy = ways.is_ok() && terrain.is_ok();
+        let (ways, terrain) = (ways.ok(), terrain.ok());
+        // while the source is being read, it reads the file itself
+        let dir = self.form.dir().to_path_buf();
+        let Some(session) = self.edit.session_mut() else {
+            return;
+        };
+        // only what the turn changed: a file that the agent left as it was is no new undo step
+        let ways = ways.filter(|edits| now.ways != before.ways && session.source.edits != *edits);
+        let terrain = terrain
+            .filter(|edits| now.terrain != before.terrain && session.source.terrain != *edits);
+        if ways.is_some() || terrain.is_some() {
+            session.adopt(&dir, ways.as_ref(), terrain.as_ref());
+        }
+        if healthy {
+            self.edit_result(Ok(())).ok(); // no error to report: this drops the selection of a gone road
         }
     }
 }

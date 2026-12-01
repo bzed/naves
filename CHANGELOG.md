@@ -17,15 +17,40 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Stopping an agent no longer holds up the editor while it leaves, and on Windows the whole tree of programs the
+  agent started is ended with it.
 - Ending the agent in the editor ends the programs it started too, also when the editor closes.
-- The agent's standard error is kept and logged without the editor's token and endpoint.
+- The agent's standard error is kept and logged without the editor's token and endpoint, also when an agent prints
+  them JSON-escaped as its JSON log does with a Windows pipe name.
 - An agent that floods the editor with output is held back, and the chat keeps at most 64 MiB of text.
 - When the editor's connection did not start, the chat says so instead of saying that the setting is off.
-- A cancel that was sent while the agent was still starting now cancels the first prompt.
+- A cancel that arrives while the agent is still starting sends nothing: the prompts that wait are dropped, and the
+  chat says so for each of them.
 - Copy connection writes `naves` as the command when your `PATH` finds this program, like the Add buttons.
+- After a turn the editor reads `edits/terrain.toml` again as well, and two edit files that an agent changed in one
+  turn are one undo step; switching agent access while an agent runs says in the chat that it lost the editor.
 
 ### Added
 
+- Settings → Agent sets up the agents the chat starts: one row per agent with **Use**, **Test**, **Change** and
+  **Remove**, and **Add** with the presets of Claude Agent, Codex, Gemini CLI, Mistral Vibe and OpenCode (the
+  installed ones first) or any other program. A row with arguments is edited one argument at a time, **Test** starts
+  the agent, asks it who it is and ends it again, and nothing is saved while a row does not pass: the row says
+  which field to fix instead.
+- The chat panel of the editor: **Ctrl+E**, the palette or the **Agent** toggle at the right end of the dock opens
+  it, on either side of the window and as wide as you drag it (320 px to half the window); in a narrow window it
+  shares the place of the panel on its side, with two tabs, so that the map keeps 360 px. Open or closed, the side
+  and the width are kept in `settings.toml`.
+- You talk to the agent in the chat panel: Enter sends what you wrote and Shift+Enter begins a new line, **Send**
+  turns into **Stop** while a turn runs (Enter then sends nothing), and Esc gives the keyboard back to the map
+  without stopping the turn. A question or a login the agent waits for is pinned above the field with its options as
+  buttons, the first one focused; Ctrl+E closes the panel while the cursor is in the field; the header's agent name
+  is a menu while more than one agent is set up, and **Start again** starts a stopped agent with the end of what it
+  printed in the chat.
+- The chat panel shows the conversation: your messages and the agent's, the agent's thoughts and its tool calls
+  (a click unfolds the text, a picture or a change to a file), the plan of the running turn at the top, and one row
+  per change the agent made to the map with **Go to** and, while it is the newest edit, **Undo**; pointing at such a
+  row draws its place on the map as a dashed outline. **New chat** in the header begins a conversation over.
 - Place names from OpenStreetMap on the in-game map: named cities, towns, villages, hamlets, farms and localities
   of the project's copy become the world config's location names.
 - `naves osm import` keeps a copy of the OpenStreetMap data of the map's area in the project; builds read only that
@@ -52,10 +77,12 @@ All notable changes to this project are documented here. The format follows
 - Builds apply `edits/terrain.toml`: ground edits before the roads (roads do not change their shapes), finish edits after them; the report counts them.
 - `edits/terrain.toml`: brush strokes and earthwork shapes, in latitude and longitude and real metres.
 - The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.
-- Settings → Agent adds Náves to Claude Code, Codex, Gemini CLI, Mistral Vibe or OpenCode with one click.
-- The editor can start an ACP agent in the project folder and hand it its MCP server (the chat window follows).
-- `naves mcp --attach` connects an MCP client to a running editor.
-- `naves mcp --attach` finds the running editor by itself (`--project` picks one of several); the client entry never changes and holds no password, and "Copy connection" copies it.
+- Settings → Agent adds Náves to the settings of Claude Code, Codex, Gemini CLI, Mistral Vibe or OpenCode with one
+  click, which is for the agents you start yourself, outside the chat.
+- The editor can start an ACP agent in the project folder and hand it its MCP server; the chat panel is where you
+  talk to it.
+- `naves mcp --attach` connects an MCP client to a running editor, and finds it by itself (`--project` picks one of
+  several): the client entry never changes and holds no password, and "Copy connection" copies it.
 - MCP in the editor: `view_get` tells what the editor shows (view, level, base map, layers, tool, selection, pointer) and `view_go` moves the view.
 - `naves mcp` tells its clients how its coordinates, ids and edits work.
 - `naves mcp` lists the roads of a part of the map (`roads_list`).

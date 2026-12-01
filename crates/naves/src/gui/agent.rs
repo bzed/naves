@@ -15,7 +15,7 @@ use super::edit::hit::Target;
 use super::stack;
 use super::viewport::{ViewFocus, WorldPoint};
 use super::worker::{HeightmapState, RoadsState};
-use super::{NavesApp, edit};
+use super::{NavesApp, conversation, edit};
 use crate::mcp::editor::{
     BuildReply, EditorRequest, Ready, ViewRect, ViewSelection, ViewState, ViewTarget, round_cm,
 };
@@ -96,21 +96,53 @@ impl NavesApp {
                 self.adopt_saved_imagery();
                 reply.send(()).ok();
             }
-            EditorRequest::Edit { op, claim, reply } => {
+            EditorRequest::Edit {
+                label,
+                op,
+                claim,
+                reply,
+            } => {
                 if !claim.start() {
                     // the agent was told the edit timed out: it is never made
                     reply.send(Err("The edit was given up.".to_string())).ok();
                     return;
                 }
+                // the ways as they were, to see what the edit changed on the map
+                let before = self.projected_ways();
                 let result = self.edit_way(op).and_then(|()| {
                     self.edit
                         .session()
                         .map(edit::EditSession::source_arc)
                         .ok_or_else(|| "The edit cannot be made: the map is not ready".to_string())
                 });
+                if result.is_ok() {
+                    self.record_map_edit(label, &before);
+                }
                 reply.send(result).ok();
             }
         }
+    }
+
+    /// The road ways as the session shows them; empty without a session.
+    fn projected_ways(&self) -> Vec<edit::ProjectedWay> {
+        self.edit
+            .session()
+            .map(|session| session.projected().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// Adds the chat's row for an edit an agent just made: what it changed, the undo step that has it and where
+    /// the change is. The rows come from the editor, so they say what really happened whatever the agent calls its
+    /// tools, and they are there whether or not the chat has an agent of its own.
+    fn record_map_edit(&mut self, label: String, before: &[edit::ProjectedWay]) {
+        let Some((step, at)) = self.edit.session().and_then(|session| {
+            let step = session.last_step()?;
+            Some((step, edit::changed_bounds(before, session.projected())))
+        }) else {
+            return;
+        };
+        self.chat
+            .push(conversation::Entry::MapEdit { label, step, at });
     }
 
     /// The aspect (width over height) of the active view; 1 before it was drawn.

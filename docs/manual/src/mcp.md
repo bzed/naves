@@ -46,7 +46,9 @@ editors that are gone, and files that are damaged or too large, are skipped.
 What changes in the editor: an edit by the client is drawn at once, the status line says **Edited: press Ctrl+R to
 rebuild.**, and **Ctrl+Z** undoes it like one of yours, in order with your own edits. The client can move the view
 (`view_go`) and read what the editor shows (`view_get`). Your half-drawn line and a drag you hold stay when the client
-edits.
+edits. After every turn of an agent that the chat runs, the editor reads `naves.toml` and both edit files
+(`edits/ways.toml` and `edits/terrain.toml`) again, so an agent that changes them with its own file tools is followed
+too.
 
 The entry holds no secret. While **Let agents use the editor** is on, any program that runs as you can start
 `naves mcp --attach`, find the open editor through its file and use it with your rights: read the project, move

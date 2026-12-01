@@ -9,8 +9,10 @@
 
 mod agent;
 mod agent_chat;
+mod agent_panel;
 mod agent_runtime;
 mod agent_server;
+mod agent_view;
 mod command_palette;
 mod conversation;
 mod dock;
@@ -22,6 +24,8 @@ mod levels;
 mod map_view;
 mod osm_import;
 mod palette;
+mod picture;
+mod prefs_agents;
 mod prefs_window;
 mod problems;
 mod rail;
@@ -41,7 +45,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use naves_core::imagery::catalog::ImageryOption;
-use naves_core::prefs::{Preferences, ToolPaths};
+use naves_core::prefs::{PanelSide, Preferences, ToolPaths};
 use naves_core::project::{Area, Grid, ImageryFile, LAND_RATIO, Project, Scale};
 use naves_core::render::Overlay;
 use naves_export::build::BuildOutput;
@@ -60,6 +64,8 @@ use worker::{
 
 use theme::{active, on_active, problem};
 const SETTINGS_WIDTH: f32 = 300.0;
+/// The strip the left panel folds to in a narrow window.
+const LEFT_STRIP_WIDTH: f32 = 22.0;
 const RIGHT_WIDTH: f32 = 230.0;
 const BAND_HEIGHT: f32 = 3.0;
 /// How many metres Frame selection shows when neither the selection nor the view says.
@@ -155,8 +161,15 @@ pub struct NavesApp {
     drawing: edit::tools::Drawing,
     /// The chat's agent, while it runs. Declared before the runtime: it is dropped (and told to stop) first.
     agent_client: Option<crate::agent::client::AgentClient>,
+    /// The agents the user stopped that are still leaving; each is over in the session's own task.
+    agents_stopping: Vec<crate::agent::client::Stopping>,
     /// The conversation with the agent.
     chat: conversation::Conversation,
+    /// Where the chat panel is, how wide, and what is typed into it.
+    chat_ui: agent_panel::ChatUi,
+    /// Where the row of the chat under the pointer (or with the keyboard) points: outlined on the map, on every
+    /// level. The view sets it every frame.
+    chat_highlight: Option<crate::mcp::editor::ViewRect>,
     /// The project files as the editor last looked at them, to see what the agent changed.
     files_seen: Option<agent_chat::Files>,
     /// What is wrong with the files the agent left.
@@ -214,6 +227,9 @@ pub struct NavesApp {
     /// The rectangle the active view was given (for tests).
     #[cfg(test)]
     seen_rect: egui::Rect,
+    /// The rectangle the chat panel was given (for tests).
+    #[cfg(test)]
+    seen_chat_rect: egui::Rect,
     /// The id of the palette row under the pointer, if any (for tests).
     #[cfg(test)]
     pub hovered_row: Option<String>,
@@ -246,6 +262,17 @@ pub struct NavesApp {
     /// The file of your own that is being filled in, and why it was not added.
     own_imagery: OwnFile,
     own_imagery_error: Option<String>,
+}
+
+impl Drop for NavesApp {
+    fn drop(&mut self) {
+        // The editor's exit: the agent runtime is closed right after, which would cut the grace of a stopped
+        // agent short and leave it running. So every one of them is ended now. An agent that still runs is ended
+        // by its own drop, which does the same.
+        for stopping in self.agents_stopping.drain(..) {
+            stopping.finish_now();
+        }
+    }
 }
 
 impl NavesApp {
@@ -301,7 +328,10 @@ impl NavesApp {
             edit: edit::EditState::None,
             drawing: edit::tools::Drawing::default(),
             agent_client: None,
+            agents_stopping: Vec::new(),
             chat: conversation::Conversation::default(),
+            chat_ui: agent_panel::ChatUi::default(),
+            chat_highlight: None,
             files_seen: None,
             agent_problems: agent_chat::AgentProblems::default(),
             agent_ctx: None,
@@ -337,6 +367,8 @@ impl NavesApp {
             seen_events: Vec::new(),
             #[cfg(test)]
             seen_rect: egui::Rect::NOTHING,
+            #[cfg(test)]
+            seen_chat_rect: egui::Rect::NOTHING,
             #[cfg(test)]
             hovered_row: None,
             items_cache: None,
@@ -384,6 +416,7 @@ impl NavesApp {
         }
         self.prefs_path = Some(path);
         self.apply_prefs();
+        self.chat_ui = agent_panel::ChatUi::from_prefs(&self.prefs.agent);
         self.panel = stack::LayerPanel::from_prefs(&self.prefs.map);
         self
     }
@@ -393,6 +426,10 @@ impl NavesApp {
     pub fn set_agent_access(&mut self, ctx: &egui::Context, on: bool) {
         // a damaged settings file keeps agents out: nothing is read from it and nothing is written to it
         let on = on && self.prefs_error.is_none();
+        if on != self.prefs.agent.editor_access && self.agent_client.is_some() {
+            // the connection the agent started is gone, and agents do not start it again (spec 5.6)
+            self.chat.push(conversation::Entry::Lost);
+        }
         self.prefs.agent.editor_access = on;
         if let Some(calls) = &self.agent_calls {
             // before the server goes: its clients hear why
@@ -673,7 +710,11 @@ impl NavesApp {
         match &result {
             Ok(()) => {
                 self.edit_problems.clear();
-                self.agent_problems.edits_rewritten();
+                let written = self.edit.session_mut().map(edit::EditSession::take_written);
+                if let Some(written) = written {
+                    // a file this write made good again has no row any more
+                    self.agent_problems.files_written(written);
+                }
                 // a road that is gone (taken back, joined away, deleted) is no longer selected
                 let gone = match self.selection.as_ref().and_then(|s| s.target) {
                     Some(edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. }) => {
@@ -987,6 +1028,8 @@ impl NavesApp {
         self.poll_background();
         self.answer_agent();
         self.poll_agent_chat();
+        // a stopped agent is let go once its session task ended; the runtime must not be closed with one alive
+        crate::agent::client::Stopping::prune(&mut self.agents_stopping);
     }
 
     /// Whether something runs that the window must be repainted for to see it end.
@@ -995,12 +1038,25 @@ impl NavesApp {
     }
 
     /// Draws the whole window into `ui`.
+    ///
+    /// The panels are added outermost first: the chat panel stands outside the panel of its side, and in a window
+    /// too narrow for the map it takes that panel's place instead (`layout::slot_for`).
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.items_cache = None;
+        // the place a row of the chat points at is drawn in this frame only: the view sets it again while the
+        // pointer is on a row
+        self.chat_highlight = None;
         self.apply_look(ui.ctx());
         self.refresh_problems();
         self.keyboard(ui.ctx());
-        let fold = layout::fold_for(ui.max_rect().size());
+        // the field of the chat says in this frame whether it takes the keyboard; while it is not drawn (a panel
+        // that is closed, a place that shows its neighbour) no key of it is the field's
+        self.chat_ui.field_focused = false;
+        let window = ui.max_rect().size();
+        let fold = layout::fold_for(window);
+        let left_folded = fold.left && !self.left_open;
+        let shared = self.chat_ui.open
+            && layout::slot_for(window.x, left_folded, self.chat_ui.width) == layout::Slot::Shared;
         egui::Panel::bottom("build")
             .resizable(!fold.dock)
             .default_size(if fold.dock { 40.0 } else { 150.0 })
@@ -1014,10 +1070,44 @@ impl NavesApp {
                     }
                 }
             });
-        if fold.left && !self.left_open {
+        self.side_panels(ui, window, left_folded, shared);
+        egui::CentralPanel::default()
+            .frame(theme::ground_frame(ui.visuals()))
+            .show(ui, |ui| self.middle(ui));
+        if self.help_open {
+            self.help_ui(ui.ctx());
+        }
+        prefs_window::show(self, ui.ctx());
+        let mut provider = command_palette::Provider::new(self);
+        if let Some(command) = self.command_palette.show(ui.ctx(), &mut provider) {
+            command_palette::run(self, &command);
+        }
+    }
+
+    /// The chat panel, the level panel and the rail on the left, and the stack on the right.
+    ///
+    /// The chat panel is added before the panel of its side, so that it is the outer one.
+    fn side_panels(
+        &mut self,
+        ui: &mut egui::Ui,
+        window: egui::Vec2,
+        left_folded: bool,
+        shared: bool,
+    ) {
+        let chat_left = self.chat_ui.side == PanelSide::Left;
+        if self.chat_ui.open && !shared {
+            agent_panel::show(self, ui, window.x);
+        }
+        let left_shared = shared && chat_left;
+        let left_width = if left_shared && agent_panel::shows_the_chat(self) {
+            layout::shared_width(window.x, left_folded, self.chat_ui.width)
+        } else {
+            SETTINGS_WIDTH
+        };
+        if left_folded && !left_shared {
             egui::Panel::left("settings-strip")
                 .resizable(false)
-                .exact_size(22.0)
+                .exact_size(LEFT_STRIP_WIDTH)
                 .frame(theme::panel_frame(ui.visuals()))
                 .show(ui, |ui| {
                     if ui
@@ -1031,13 +1121,9 @@ impl NavesApp {
         } else {
             egui::Panel::left("settings")
                 .resizable(false)
-                .exact_size(SETTINGS_WIDTH)
+                .exact_size(left_width)
                 .frame(theme::panel_frame(ui.visuals()).inner_margin(12.0))
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| self.left_panel(ui));
-                });
+                .show(ui, |ui| self.slot(ui, PanelSide::Left, left_shared));
         }
         if self.has_rail() {
             egui::Panel::left("rail")
@@ -1046,29 +1132,38 @@ impl NavesApp {
                 .frame(theme::panel_frame(ui.visuals()))
                 .show(ui, |ui| rail::rail_ui(self, ui));
         }
+        let right_shared = shared && !chat_left;
+        let right_width = if right_shared && agent_panel::shows_the_chat(self) {
+            layout::shared_width(window.x, left_folded, self.chat_ui.width)
+        } else {
+            RIGHT_WIDTH
+        };
         egui::Panel::right("stack")
             .resizable(false)
-            .exact_size(RIGHT_WIDTH)
+            .exact_size(right_width)
             .frame(theme::panel_frame(ui.visuals()).inner_margin(12.0))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        stack::stack_ui(self, ui);
-                        self.properties_ui(ui);
-                    });
+            .show(ui, |ui| self.slot(ui, PanelSide::Right, right_shared));
+    }
+
+    /// One place of a side: the two tabs when the chat shares it, then what the tabs picked.
+    fn slot(&mut self, ui: &mut egui::Ui, side: PanelSide, shared: bool) {
+        if shared {
+            agent_panel::slot_tabs(self, ui, side);
+            ui.add_space(4.0);
+        }
+        if shared && agent_panel::shows_the_chat(self) {
+            agent_panel::inside(self, ui);
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| match side {
+                PanelSide::Left => self.left_panel(ui),
+                PanelSide::Right => {
+                    stack::stack_ui(self, ui);
+                    self.properties_ui(ui);
+                }
             });
-        egui::CentralPanel::default()
-            .frame(theme::ground_frame(ui.visuals()))
-            .show(ui, |ui| self.middle(ui));
-        if self.help_open {
-            self.help_ui(ui.ctx());
-        }
-        prefs_window::show(self, ui.ctx());
-        let mut provider = command_palette::Provider::new(self);
-        if let Some(command) = self.command_palette.show(ui.ctx(), &mut provider) {
-            command_palette::run(self, &command);
-        }
     }
 
     /// The interface scale and the animation time of the settings.
@@ -1137,8 +1232,11 @@ impl NavesApp {
             return; // the palette owns the keyboard while it is open
         }
         let typing = shortcuts::typing(ctx);
+        // the chat's own field has keys of its own while the cursor is in it
+        let typing_in_chat = self.chat_ui.open && self.chat_ui.field_focused;
         let level = self.panel.active;
-        if let Some(action) = ctx.input(|i| shortcuts::action_for(i, &self.bindings, level, typing))
+        if let Some(action) =
+            ctx.input(|i| shortcuts::action_for(i, &self.bindings, level, typing, typing_in_chat))
             && shortcuts::action_exists(action, self)
         {
             self.run_action(action);
@@ -1199,6 +1297,8 @@ impl NavesApp {
             }
             Action::SearchItems => self.palette.focus_search = true,
             Action::Settings => self.open_settings(),
+            Action::AgentChat => self.toggle_chat(),
+            Action::AgentMove => self.move_chat(),
             Action::CommandPalette => self.command_palette.toggle(),
             Action::Cancel => {
                 self.notice = None;
@@ -1270,6 +1370,30 @@ impl NavesApp {
         if self.prefs_window.is_none() {
             self.prefs_window = Some(prefs_window::PrefsWindow::default());
         }
+    }
+
+    /// Opens or closes the chat panel and keeps the choice. Opening puts the cursor in the field, and a place
+    /// the panel has to share with its neighbour shows the chat.
+    fn toggle_chat(&mut self) {
+        self.chat_ui.open = !self.chat_ui.open;
+        self.chat_ui.focus_field = self.chat_ui.open;
+        self.chat_ui.shared_tab = if self.chat_ui.open {
+            agent_panel::SharedTab::Agent
+        } else {
+            agent_panel::SharedTab::Neighbour
+        };
+        self.prefs.agent.panel_open = self.chat_ui.open;
+        self.save_prefs();
+    }
+
+    /// Moves the chat panel to the other side of the window and keeps the side.
+    fn move_chat(&mut self) {
+        self.chat_ui.side = match self.chat_ui.side {
+            PanelSide::Left => PanelSide::Right,
+            PanelSide::Right => PanelSide::Left,
+        };
+        self.prefs.agent.panel = self.chat_ui.side;
+        self.save_prefs();
     }
 
     /// Starts a build.
@@ -1709,13 +1833,32 @@ impl NavesApp {
         tool.map_or(def.status, |t| t.status)
     }
 
-    /// The shapes of the editing overlay: on the Roads level, once the session is there.
+    /// The shapes of the editing overlay: on the Roads level, once the session is there, and the place a row of
+    /// the chat points at, on every level.
     fn overlay_shapes(&self) -> Vec<edit::overlay::OverlayShape> {
         let mut shapes = self.session_shapes();
         shapes.extend(self.shape_outlines());
         shapes.extend(self.brush_drag_shapes());
         shapes.extend(self.brush_ring());
+        shapes.extend(self.chat_highlight_shape());
         shapes
+    }
+
+    /// The closed outline of the place the chat points at, as an overlay line.
+    fn chat_highlight_shape(&self) -> Option<edit::overlay::OverlayShape> {
+        let at = self.chat_highlight?;
+        let corner = |x: f64, y: f64| viewport::WorldPoint { x, y };
+        let points = vec![
+            corner(at.x0, at.y0),
+            corner(at.x1, at.y0),
+            corner(at.x1, at.y1),
+            corner(at.x0, at.y1),
+            corner(at.x0, at.y0),
+        ];
+        Some(edit::overlay::OverlayShape::Line {
+            points,
+            style: edit::overlay::LineStyle::Highlight,
+        })
     }
 
     /// The shapes of the road session and of the shape or line being drawn.

@@ -410,6 +410,14 @@ fn paint_overlay(ui: &egui::Ui, rect: egui::Rect, shapes: &[OverlayShape], view:
                             4.0,
                         ));
                     }
+                    LineStyle::Highlight => {
+                        painter.extend(egui::Shape::dashed_line(
+                            &points,
+                            egui::Stroke::new(2.0, accent),
+                            8.0,
+                            5.0,
+                        ));
+                    }
                 }
             }
             OverlayShape::Tick { at, heading } => {

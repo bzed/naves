@@ -11,7 +11,12 @@ Only what exists today does anything: a key whose action is not built yet is ign
 a tool's letter is what the keycap says, on a German keyboard too; no default needs Shift or AltGr for a symbol.
 
 While a text field has the keyboard, typing is typing: no single key fires. Only the F-keys, Esc,
-Ctrl+B and Ctrl+Tab still work; Enter and Space belong to the field.
+Ctrl+B and Ctrl+Tab still work; Enter and Space belong to the field. In the [chat](agent.md)'s own field Enter sends
+and Shift+Enter begins a new line, Esc gives the keyboard back to the map without stopping the turn, and Ctrl+E
+closes the panel.
+
+**Ctrl+E** opens the [agent chat](agent.md) and puts the cursor in its field, so the first thing you type is
+your question.
 
 **The left hand works the keyboard, the right hand stays on the mouse.** Every default you use while working with the
 mouse is on the left half of the keyboard (`1` to `6`, `Q W E R T`, `A S D F G`, `X C V B`, Esc, Tab, Space, Shift,
@@ -113,3 +118,4 @@ the map, the **wheel** zooms. **Space** finishes a line, so it does not pan.
 | `Shift+F8` | Previous problem | Everywhere |
 | `F1` | Show all shortcuts for this level | Everywhere |
 | `F2` | Open the settings | Everywhere |
+| `Ctrl+E` | Open or close the chat | Everywhere |
