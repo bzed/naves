@@ -312,7 +312,8 @@ the lots still keep it. Road planning is switched off in this release, so today 
 road still gets pieces and heights, and where it then misses the ground the build reports `road_misses_terrain`. Absent or
 `yes` means the road gets earthwork. A road that runs on without a break into a way with earthwork keeps its earthwork as a
 whole. Ground you shaped by hand with a terrain stroke or shape is kept in every case: where a road wants another height
-there, the build reports `road_conflict` ("A road meets ground you shaped by hand ...").
+there, the build reports `road_conflict` ("A road meets ground you shaped by hand ..."), and where a lot wants one there,
+it reports the same rule for the lot ("A lot meets ground you shaped by hand ...").
 
 **Lots.** A closed way whose tags make a lot (`amenity=parking`, `amenity=tourist_bus_parking`, `highway=rest_area`,
 `tourism=camp_site`, `tourism=caravan_site`) is a lot, not a road: `add` draws a car park or camp site, `modify`
@@ -401,7 +402,9 @@ order of the ids:
    `render` shows what the edits and the roads did to it.
 3. The roads are placed and the ground is shaped to them. The core of a `ground` shape is held: a road does not
    change its height, the earthwork does not cross it, and where a road wants another height than the shape has the
-   build reports `road_conflict` ("A road meets ground you shaped by hand ...").
+   build reports `road_conflict` ("A road meets ground you shaped by hand ..."). A lot does not change it either: where a
+   lot covers the shape and wants another height there, the build reports `road_conflict` for the lot ("A lot meets
+   ground you shaped by hand ...").
 4. The `finish` edits shape the finished terrain. The roads keep their pieces and heights, so where a `finish` edit
    moves the ground away from a road the build reports `road_misses_terrain`.
 

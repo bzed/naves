@@ -1493,7 +1493,12 @@ pub fn check_roads(
         violation(
             Rule::RoadConflict,
             c.at,
-            if c.held {
+            if c.held && c.lot {
+                format!(
+                    "A lot meets ground you shaped by hand {:.1} m away from its height here",
+                    c.height_difference_m
+                )
+            } else if c.held {
                 format!(
                     "A road meets ground you shaped by hand {:.1} m away from its height here",
                     c.height_difference_m

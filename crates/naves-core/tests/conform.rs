@@ -1602,6 +1602,39 @@ fn a_road_over_held_ground_is_a_conflict() {
 }
 
 #[test]
+fn a_lot_over_held_ground_is_a_conflict() {
+    // the block keeps the ground's own height and a lot 2 m above it covers it: the lot is what is reported, and the
+    // block is not lifted to it
+    let (base, held) = held_block(0.0);
+    let lot = plane_patch(
+        vec![(ring(300.0, 320.0, 344.0, 344.0), Vec::new())],
+        (322.0, 332.0),
+        102.0,
+        (0.0, 0.0),
+        1.0,
+    );
+    let out = conform_held(&base, &[], &[], std::slice::from_ref(&lot), &[], &held).unwrap();
+    assert_eq!(out.conflicts.len(), 1, "{:?}", out.conflicts);
+    let conflict = &out.conflicts[0];
+    assert!(conflict.held && conflict.lot, "{conflict:?}");
+    assert!(
+        (conflict.height_difference_m - 2.0).abs() < 0.05,
+        "{conflict:?}"
+    );
+    assert_held_unchanged(&base, &out, &held);
+    // a lot within the tolerance of the held ground is no conflict
+    let close = plane_patch(
+        vec![(ring(300.0, 320.0, 344.0, 344.0), Vec::new())],
+        (322.0, 332.0),
+        100.2,
+        (0.0, 0.0),
+        1.0,
+    );
+    let out = conform_held(&base, &[], &[], &[close], &[], &held).unwrap();
+    assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+}
+
+#[test]
 fn held_ground_is_not_flooded() {
     // a held cliff: the block is 20 m above the road, beside it; the road runs along its south foot
     let mut base = terrain(120, 6.25, |_, _| 100.0);

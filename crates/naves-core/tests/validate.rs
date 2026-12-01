@@ -282,6 +282,7 @@ fn the_other_rules_each_give_a_violation() {
         at: (70.0, 80.0),
         height_difference_m: 4.0,
         held: false,
+        lot: false,
     });
     c.capped = vec![(90.0, 100.0), (91.0, 100.0), (500.0, 500.0)];
     let orphan = OrphanedEdit {
@@ -1438,12 +1439,14 @@ fn a_conflict_that_the_cut_under_a_bridge_causes_names_the_bridge() {
         height_difference_m: 11.1,
         bridge: true,
         held: false,
+        lot: false,
     });
     c.conflicts.push(RoadConflict {
         at: (30.0, 40.0),
         height_difference_m: 2.0,
         bridge: false,
         held: false,
+        lot: false,
     });
     let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
     let found = only(Rule::RoadConflict, &v);
@@ -1936,11 +1939,31 @@ fn a_conflict_with_hand_shaped_ground_says_so() {
         height_difference_m: 3.04,
         bridge: false,
         held: true,
+        lot: false,
     });
     let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
     let found = only(Rule::RoadConflict, &v);
     assert_eq!(
         found[0].message,
         "A road meets ground you shaped by hand 3.0 m away from its height here"
+    );
+}
+
+#[test]
+fn a_lot_over_hand_shaped_ground_says_so() {
+    let mut c = conformed();
+    c.conflicts.push(RoadConflict {
+        at: (10.0, 20.0),
+        height_difference_m: 2.04,
+        bridge: false,
+        held: true,
+        lot: true,
+    });
+    let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
+    let found = only(Rule::RoadConflict, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert_eq!(
+        found[0].message,
+        "A lot meets ground you shaped by hand 2.0 m away from its height here"
     );
 }

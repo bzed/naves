@@ -25,6 +25,7 @@ All notable changes to this project are documented here. The format follows
 - When the editor's connection did not start, the chat says so instead of saying that the setting is off.
 - A cancel that was sent while the agent was still starting now cancels the first prompt.
 - Copy connection writes `naves` as the command when your `PATH` finds this program, like the Add buttons.
+- A car park or other lot over ground you shaped by hand is reported.
 
 ### Added
 

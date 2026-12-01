@@ -331,7 +331,9 @@ a square boundary can give two records and a long parallel road gives one per 50
 the place usually reports a `road_conflict` at least that large nearby (the square keeps its worst record, so a
 boundary between the end and the lot's edge can take that record to the neighbouring square). A street directly beside
 a lot is not pulled to the lot: where the lot's surface differs from the street by more than 0.3 m at the street's
-edge, the difference stays as a face and is reported (`road_conflict`).
+edge, the difference stays as a face and is reported (`road_conflict`). Ground you shaped by hand that a lot covers is
+kept too: where the lot's surface differs from it by more than 0.3 m, the lot is reported once per 50 m square ("A lot
+meets ground you shaped by hand ...").
 
 **Other road findings: `road_not_drivable`, `path_too_steep`, `road_in_water`, `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `road_duplicate_dropped`**
 Each finding names its rule and a position in map metres. `road_not_drivable` is explained above (steeper or more tilted

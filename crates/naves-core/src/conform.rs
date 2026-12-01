@@ -115,8 +115,10 @@ pub struct RoadConflict {
     pub height_difference_m: f64,
     /// Whether one side is the cut under a bridge's deck (the other is a road).
     pub bridge: bool,
-    /// Whether one side is ground the user shaped by hand and the road wants another height there.
+    /// Whether one side is ground the user shaped by hand and the other wants another height there.
     pub held: bool,
+    /// Whether the side that lost to ground shaped by hand is a lot (`held` and not a road).
+    pub lot: bool,
 }
 
 /// The shaped terrain and what it took.
@@ -1074,6 +1076,9 @@ type Clashes = BTreeMap<(usize, usize), (f64, (f64, f64))>;
 /// The worst road-versus-lot difference per road and lot and [`CONFLICT_REGION_M`] square, at the place of the
 /// conflict (the point on the road's edge).
 type LotClashes = BTreeMap<(usize, usize, i64, i64), (f64, (f64, f64))>;
+/// The worst difference between ground shaped by hand and what wants another height there, per
+/// [`CONFLICT_REGION_M`] square and side (a lot, or a road), at the place of the conflict.
+type HeldClashes = BTreeMap<(bool, i64, i64), (f64, (f64, f64))>;
 
 /// The number of the [`CONFLICT_REGION_M`] square a place lies in, as the flooded-ground conflicts are bucketed.
 fn region(metres: f64) -> i64 {
@@ -1085,11 +1090,11 @@ fn region(metres: f64) -> i64 {
     number
 }
 
-/// Hand-shaped ground keeps its height: it is a core at its own height that every road loses to. A road inside
-/// its width that wants more than the tolerance away from it at `vertex` is a conflict, kept per 50 m square at its
-/// worst.
+/// Hand-shaped ground keeps its height: it is a core at its own height that every road and lot loses to. Whatever has
+/// the `vertex` inside its own width or patch and wants more than the tolerance away from it is a conflict, kept per
+/// 50 m square and side at its worst.
 fn record_held(
-    clashes: &mut LotClashes,
+    clashes: &mut HeldClashes,
     wanting: &[Candidate],
     area_start: usize,
     base: &Heightmap,
@@ -1098,18 +1103,16 @@ fn record_held(
 ) {
     let ground = base.h.get(vertex).copied().unwrap_or(0.0);
     let at = grid.position(vertex);
-    for road in wanting
-        .iter()
-        .filter(|c| c.owner < area_start && c.edge <= 0.0)
-    {
-        let difference = f64::from((road.height - ground).abs());
-        if difference > CONFLICT_M {
-            let worst = clashes
-                .entry((0, 0, region(at.0), region(at.1)))
-                .or_insert((difference, at));
-            if difference > worst.0 {
-                *worst = (difference, at);
-            }
+    for other in wanting.iter().filter(|c| c.edge <= 0.0) {
+        let difference = f64::from((other.height - ground).abs());
+        if difference <= CONFLICT_M {
+            continue;
+        }
+        let worst = clashes
+            .entry((other.owner >= area_start, region(at.0), region(at.1)))
+            .or_insert((difference, at));
+        if difference > worst.0 {
+            *worst = (difference, at);
         }
     }
 }
@@ -1119,8 +1122,9 @@ fn record_held(
 /// tie to the higher rank; the height difference becomes a face between them. It is a clash only where the
 /// vertex is within the width of both.
 /// Vertices in `held` keep their height (see [`conform_held`]).
-/// Returns the cores, per pair of owners the worst clash and where it is, and the road-versus-lot differences per
-/// place (see [`LotClashes`]).
+/// Returns the cores, per pair of owners the worst clash and where it is, the road-versus-lot differences per
+/// place (see [`LotClashes`]), and the ground the user shaped by hand that a road or a lot parts from (see
+/// [`HeldClashes`]).
 #[expect(
     clippy::too_many_arguments,
     reason = "the inputs of one claim; a bundle would only rename them"
@@ -1134,12 +1138,12 @@ fn claim_cores(
     under: &[Option<Under>],
     own: &[Vec<usize>],
     held: &[bool],
-) -> (Vec<Option<Core>>, Clashes, LotClashes, LotClashes) {
+) -> (Vec<Option<Core>>, Clashes, LotClashes, HeldClashes) {
     let mut cores: Vec<Option<Core>> = vec![None; grid.count()];
     let mut clashes: Clashes = BTreeMap::new();
     let mut lot_clashes: LotClashes = BTreeMap::new();
-    // a road that wants another height than the held ground it crosses: per 50 m square, the worst
-    let mut held_clashes: LotClashes = BTreeMap::new();
+    // a road or a lot that wants another height than the held ground it crosses: per 50 m square and side, the worst
+    let mut held_clashes: HeldClashes = BTreeMap::new();
     let area_start = strips.len() + patches.len();
     // the worst difference per pair of owners, at the place where it is worst
     let mut record = |a: usize, b: usize, difference: f64, at: (f64, f64)| {
@@ -1341,20 +1345,30 @@ pub fn conform_areas(
 fn all_conflicts(
     clashes: Clashes,
     lot_clashes: LotClashes,
-    held_clashes: LotClashes,
+    held_clashes: HeldClashes,
     impossible: Vec<RoadConflict>,
 ) -> Vec<RoadConflict> {
-    let made = |held: bool| {
-        move |(difference, at): (f64, (f64, f64))| RoadConflict {
-            at,
-            height_difference_m: difference,
-            bridge: false,
-            held,
-        }
+    let made = |held: bool, lot: bool, (difference, at): (f64, (f64, f64))| RoadConflict {
+        at,
+        height_difference_m: difference,
+        bridge: false,
+        held,
+        lot,
     };
-    let mut conflicts: Vec<RoadConflict> = clashes.into_values().map(made(false)).collect();
-    conflicts.extend(lot_clashes.into_values().map(made(false)));
-    conflicts.extend(held_clashes.into_values().map(made(true)));
+    let mut conflicts: Vec<RoadConflict> = clashes
+        .into_values()
+        .map(|worst| made(false, false, worst))
+        .collect();
+    conflicts.extend(
+        lot_clashes
+            .into_values()
+            .map(|worst| made(false, false, worst)),
+    );
+    conflicts.extend(
+        held_clashes
+            .into_iter()
+            .map(|((lot, _, _), worst)| made(true, lot, worst)),
+    );
     conflicts.extend(impossible);
     conflicts
 }
@@ -1374,8 +1388,9 @@ fn unchanged(base: &Heightmap) -> Conformed {
 
 /// [`conform_areas`] with ground the user shaped by hand held: `held` has one flag per vertex, in the order of
 /// [`Heightmap::h`] (south row first), or is empty when nothing is held. A held vertex keeps its height: where a
-/// road wants a height more than the conflict tolerance (0.3 m) away inside its width, the road loses and the
-/// place is reported in [`Conformed::conflicts`] with [`RoadConflict::held`] set (one record per 50 m square).
+/// road wants a height more than the conflict tolerance (0.3 m) away inside its width, or a lot wants one inside its
+/// patch, the claim loses and the place is reported in [`Conformed::conflicts`] with [`RoadConflict::held`] set and
+/// [`RoadConflict::lot`] telling a lot from a road (one record per 50 m square and side).
 /// The earthworks neither cross nor change held ground; on the free side they meet it by the slope limits.
 ///
 /// # Errors
@@ -1645,6 +1660,7 @@ fn clamp_flooded(
                     height_difference_m: difference,
                     bridge,
                     held: false,
+                    lot: false,
                 });
             if difference > entry.height_difference_m {
                 *entry = RoadConflict {
@@ -1652,6 +1668,7 @@ fn clamp_flooded(
                     height_difference_m: difference,
                     bridge: bridge || entry.bridge,
                     held: false,
+                    lot: false,
                 };
             }
             let nearest = fields
