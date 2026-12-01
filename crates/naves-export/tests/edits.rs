@@ -9,20 +9,22 @@
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::type_complexity,
+    clippy::panic,
     reason = "test helper code; failing loudly is the point, and the protobuf helpers are one-off"
 )]
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
+use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::edits::{
-    Attached, By, ElementId, Height, NewObjectEdit, NewShape, ObjectAction, ObjectEdits, ShapeKind,
-    Stage, TerrainEdits, USER_ID_BASE, WayEdits,
+    Attached, By, Earthwork, ElementId, Height, HeightMode, NewBridge, NewModel, NewObjectEdit,
+    NewShape, ObjectAction, ObjectEdits, ShapeKind, Stage, TerrainEdits, USER_ID_BASE, WayEdits,
 };
 use naves_core::objects::{Override, Overrides, PinnedEdit, PlacedObject};
 use naves_core::osm::OsmWay;
 use naves_core::project::Project;
-use naves_core::validate::Rule;
+use naves_core::validate::{Rule, Violation};
 use naves_export::build::{BuildError, build_with};
 use naves_export::generate::{Stages, generate_from, generate_with, read_source};
 use naves_export::testing::FakeEnv;
@@ -778,4 +780,359 @@ fn objects_win_over_old_overrides() {
         "{:?}",
         after.violations
     );
+}
+
+// ---- object builds (the models and bridge replacements of edits/objects.toml) ----
+
+/// The model of a placed model in these tests: a rock that is not a road part.
+const ROCK: &str = "dz\\rocks\\rock_big.p3d";
+/// A second placed model.
+const STONE: &str = "dz\\rocks\\stone_small.p3d";
+
+/// The catalog's path for the bridge model whose name holds `name`.
+fn catalog_bridge(name: &str) -> String {
+    synthetic_catalog()
+        .bridges()
+        .iter()
+        .map(|b| b.model.clone())
+        .find(|model| model.contains(name))
+        .unwrap_or_else(|| panic!("no bridge model {name}"))
+}
+
+/// The catalog's entry for `model`.
+fn bridge_model(model: &str) -> naves_core::catalog::BridgeModel {
+    synthetic_catalog()
+        .bridges()
+        .iter()
+        .find(|b| b.model == model)
+        .cloned()
+        .unwrap_or_else(|| panic!("no bridge model {model}"))
+}
+
+/// A project of 1000 m with a gravel track east to west along y = 500 whose 30 m middle (way 11) is a bridge, on
+/// the DEM with the hollow and at half the height scale.
+fn bridge_project(proj: &Path) -> Project {
+    std::fs::create_dir_all(proj.join("dem")).unwrap();
+    std::fs::create_dir_all(proj.join("osm")).unwrap();
+    std::fs::write(proj.join("dem/hollow.tif"), dem()).unwrap();
+    let nodes = [
+        (50, lat_of(500.0), lon_of(100.0)),
+        (51, lat_of(500.0), lon_of(400.0)),
+        (52, lat_of(500.0), lon_of(430.0)),
+        (53, lat_of(500.0), lon_of(900.0)),
+    ];
+    let track = vec![("highway", "track"), ("tracktype", "grade2")];
+    let mut deck = track.clone();
+    deck.push(("bridge", "yes"));
+    let ways = [
+        (10, vec![50, 51], track.clone()),
+        (11, vec![51, 52], deck),
+        (12, vec![52, 53], track),
+    ];
+    std::fs::write(proj.join("osm/bridge.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+    let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
+    p.scale.horizontal = 1.0;
+    p.scale.height = 0.5;
+    p.grid.terrain_size = 512;
+    p.grid.land_size = 64;
+    p.sources.dem = vec!["dem/hollow.tif".into()];
+    p.sources.osm = vec!["osm/bridge.osm.pbf".into()];
+    p.save(proj).unwrap();
+    naves_export::osm_import::import(proj, &p, false).unwrap();
+    p
+}
+
+/// A model the user places, on the ground unless `height` says otherwise.
+fn new_model(model: &str, at: (f64, f64), yaw_deg: f64, scale: f64) -> NewModel {
+    NewModel {
+        model: model.to_string(),
+        at,
+        yaw_deg,
+        scale,
+        height: HeightMode::Ground,
+        earthwork: None,
+        by: By::User,
+    }
+}
+
+/// A bridge replacement by `model` at `at`, scaled to the span.
+fn new_bridge(at: (f64, f64), ways: Vec<ElementId>, model: &str) -> NewBridge {
+    NewBridge {
+        at,
+        ways,
+        model: model.to_string(),
+        scale: None,
+        yaw_deg: None,
+        offset_m: 0.0,
+        earthwork: Earthwork::Fit,
+        by: By::User,
+    }
+}
+
+#[test]
+fn a_placed_model_is_in_the_world() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let first = (lat_of(500.0), lon_of(750.0));
+    let second = (lat_of(750.0), lon_of(250.0));
+    let mut edits = ObjectEdits::default();
+    let mut offset = new_model(ROCK, first, 30.0, 1.5);
+    offset.height = HeightMode::Offset(2.0);
+    assert_eq!(edits.add_model(offset).unwrap(), 1);
+    assert_eq!(
+        edits.add_model(new_model(STONE, second, 0.0, 1.0)).unwrap(),
+        2
+    );
+    edits.save(&proj).unwrap();
+
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    // the placed models come after the generated ones, by id
+    let placed: Vec<usize> = g
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.model == ROCK || o.model == STONE)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(placed.len(), 2, "{:?}", g.objects);
+    let first_placed = placed.first().copied().unwrap();
+    let last = g.objects.len() - 1;
+    assert_eq!(placed.last().copied().unwrap(), last);
+    assert!(
+        g.objects.iter().take(first_placed).all(|o| o.id.is_some()),
+        "a generated object stands before the placed ones"
+    );
+    assert_eq!(g.objects.last().unwrap().model, STONE);
+    // the first: where it was given, turned, scaled and 2 m above the ground at half the height scale
+    let (x, y) = frame.to_map(first.0, first.1).unwrap();
+    let (object, height) = g
+        .objects
+        .iter()
+        .zip(&g.heights)
+        .find(|(o, _)| o.model == ROCK)
+        .unwrap();
+    assert!(object.id.is_none());
+    assert!(
+        (object.x - x).abs() < 1e-6 && (object.y - y).abs() < 1e-6,
+        "{} {}",
+        object.x,
+        object.y
+    );
+    assert!((object.yaw - 30.0_f64.to_radians()).abs() < 1e-9);
+    assert!((object.scale - 1.5).abs() < 1e-9);
+    let ground = f64::from(g.heightmap.sample(x, y).height);
+    assert!(
+        (f64::from(*height) - (ground + 1.0)).abs() < 0.01,
+        "{height} is not {ground} plus 1 m"
+    );
+    // the second stands on the ground
+    let (x, y) = frame.to_map(second.0, second.1).unwrap();
+    let (_, height) = g
+        .objects
+        .iter()
+        .zip(&g.heights)
+        .find(|(o, _)| o.model == STONE)
+        .unwrap();
+    let ground = f64::from(g.heightmap.sample(x, y).height);
+    assert!(
+        (f64::from(*height) - ground).abs() < 0.01,
+        "{height} {ground}"
+    );
+    assert_eq!(g.objects_report.placed, 2);
+    assert_eq!(g.objects_report.outside, Vec::<u64>::new());
+    assert_eq!(g.heights.len(), g.objects.len());
+}
+
+#[test]
+fn a_bridge_replacement_takes_the_whole_span() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(before.spans.len(), 1, "{:?}", before.spans);
+    let span = before.spans.first().unwrap().clone();
+    assert_eq!(span.ways, vec![11], "{}", span.id);
+    assert_ne!(span.objects.len(), 0);
+    let model = catalog_bridge("metal_25");
+    let port_distance = bridge_model(&model).length;
+    // the span is not the replacement model's own length, so the scale is not the model's 1
+    assert!(
+        (span.length - port_distance).abs() > 1.0,
+        "{} {port_distance}",
+        span.length
+    );
+
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let at = frame.to_geo(span.at.0, span.at.1).unwrap();
+    let mut edits = ObjectEdits::default();
+    edits
+        .set_bridge(new_bridge(at, vec![ElementId::Osm(11)], &model))
+        .unwrap();
+    edits.save(&proj).unwrap();
+
+    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    // none of the span's objects remains
+    for id in &span.objects {
+        assert!(
+            after.objects.iter().all(|o| o.id.as_ref() != Some(id)),
+            "{id} is still built"
+        );
+    }
+    // one object of the new model, at the span's centre, turned with it and scaled to its ports
+    let replaced: Vec<&PlacedObject> = after.objects.iter().filter(|o| o.model == model).collect();
+    assert_eq!(replaced.len(), 1, "{:?}", after.objects);
+    let object = replaced.first().unwrap();
+    assert!(object.id.is_none());
+    assert!(
+        (object.x - span.at.0).abs() < 1e-6 && (object.y - span.at.1).abs() < 1e-6,
+        "{} {} vs {:?}",
+        object.x,
+        object.y,
+        span.at
+    );
+    assert!((object.yaw - span.heading).abs() < 1e-6);
+    let expected = span.length / port_distance;
+    assert!(
+        (object.scale - expected).abs() < 1e-6,
+        "{} is not {expected}",
+        object.scale
+    );
+    assert!((0.5..=2.0).contains(&object.scale), "{}", object.scale);
+    // its height is the deck less the model's deck height at that scale
+    let (_, height) = after
+        .objects
+        .iter()
+        .zip(&after.heights)
+        .find(|(o, _)| o.model == model)
+        .unwrap();
+    let expected = span.deck - object.scale * bridge_model(&model).deck_height;
+    assert!(
+        (f64::from(*height) - expected).abs() < 1e-3,
+        "{height} is not {expected}"
+    );
+    assert_eq!(after.objects_report.replaced_bridges, 1);
+    assert_eq!(after.objects_report.broken, Vec::<u64>::new());
+    assert!(after.violations.iter().all(|v| v.rule != Rule::EditBroken));
+    // the span is still listed, so the editor can say what replaced it
+    assert_eq!(after.spans.len(), before.spans.len());
+}
+
+#[test]
+fn a_replacement_without_its_bridge_is_kept() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let span = before.spans.first().unwrap().clone();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    // 40 m along the road from the span's middle: no bridge there
+    let at = frame.to_geo(span.at.0 + 40.0, span.at.1).unwrap();
+    let model = catalog_bridge("metal_25");
+    let mut edits = ObjectEdits::default();
+    edits
+        .set_bridge(new_bridge(at, vec![ElementId::Osm(11)], &model))
+        .unwrap();
+    edits.save(&proj).unwrap();
+    let file = proj.join("edits/objects.toml");
+    let bytes = std::fs::read(&file).unwrap();
+
+    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let found: Vec<&Violation> = after
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::EditBroken)
+        .collect();
+    assert_eq!(found.len(), 1, "{:?}", after.violations);
+    assert!(
+        found
+            .first()
+            .unwrap()
+            .message
+            .contains("Bridge replacement 1 finds no bridge within 25 m"),
+        "{}",
+        found.first().unwrap().message
+    );
+    // the bridge is built as generated, and the file is untouched
+    assert!(
+        span.objects
+            .iter()
+            .all(|id| after.objects.iter().any(|o| o.id.as_ref() == Some(id))),
+        "the bridge of the span is not built"
+    );
+    assert!(after.objects.iter().all(|o| o.model != model));
+    assert_eq!(after.objects_report.replaced_bridges, 0);
+    assert_eq!(after.objects_report.broken, vec![1]);
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+}
+
+#[test]
+fn a_model_outside_the_map_is_kept_and_not_built() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    let at = (lat_of(5500.0), lon_of(500.0));
+    let mut edits = ObjectEdits::default();
+    edits.add_model(new_model(ROCK, at, 0.0, 1.0)).unwrap();
+    edits.save(&proj).unwrap();
+    let file = proj.join("edits/objects.toml");
+    let bytes = std::fs::read(&file).unwrap();
+
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert!(g.objects.iter().all(|o| o.model != ROCK), "{:?}", g.objects);
+    let found: Vec<&Violation> = g
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::EditOutsideMap)
+        .collect();
+    assert_eq!(found.len(), 1, "{:?}", g.violations);
+    assert!(
+        found
+            .first()
+            .unwrap()
+            .message
+            .contains("Placed model 1 lies outside the map"),
+        "{}",
+        found.first().unwrap().message
+    );
+    assert_eq!(g.objects_report.placed, 0);
+    assert_eq!(g.objects_report.outside, vec![1]);
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+}
+
+#[test]
+fn the_report_counts_object_edits() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let span = before.spans.first().unwrap().clone();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let model = catalog_bridge("metal_25");
+    let mut edits = ObjectEdits::default();
+    // one model inside the map, one outside it
+    edits
+        .add_model(new_model(ROCK, (lat_of(500.0), lon_of(750.0)), 0.0, 1.0))
+        .unwrap();
+    edits
+        .add_model(new_model(STONE, (lat_of(5500.0), lon_of(500.0)), 0.0, 1.0))
+        .unwrap();
+    // the bridge of the fixture, and a replacement with no bridge near it
+    let at = frame.to_geo(span.at.0, span.at.1).unwrap();
+    edits
+        .set_bridge(new_bridge(at, vec![ElementId::Osm(11)], &model))
+        .unwrap();
+    let off = frame.to_geo(span.at.0 + 40.0, span.at.1).unwrap();
+    edits
+        .set_bridge(new_bridge(off, vec![ElementId::Osm(99)], &model))
+        .unwrap();
+    edits.save(&proj).unwrap();
+
+    let out = build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["edits"]["models_placed"], 1, "{report}");
+    assert_eq!(report["edits"]["bridges_replaced"], 1, "{report}");
+    assert_eq!(report["edits"]["objects_broken"], 1, "{report}");
+    assert_eq!(report["edits"]["objects_outside"], 1, "{report}");
+    let line = out.edits.as_deref().expect("an edits line");
+    assert!(line.contains("models placed"), "{line}");
+    assert!(line.contains("bridges replaced"), "{line}");
 }

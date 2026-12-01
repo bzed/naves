@@ -221,42 +221,33 @@ pub fn items(app: &NavesApp) -> Vec<PaletteItem> {
     items
 }
 
-/// The plan view of a model: the rectangle of its width between its ports, lying along the row.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "metres of a model, far inside f32"
-)]
-fn footprint(length_m: f64, width_m: f64) -> Thumbnail {
-    let (x, y) = ((length_m / 2.0) as f32, (width_m / 2.0) as f32);
-    Thumbnail::Footprint {
-        outline: vec![(-x, -y), (x, -y), (x, y), (-x, y)],
-    }
-}
-
 /// The last part of a model path, without the extension: the name in the list.
 fn model_name(model: &str) -> String {
     let file = model.rsplit(['\\', '/']).next().unwrap_or(model);
     file.strip_suffix(".p3d").unwrap_or(file).to_string()
 }
 
-/// The item of a model; `None` when its size from the game files is not a finite size above zero.
+/// The item of a model; `None` when its size from the game files is not a finite size above zero. Its thumbnail is
+/// the plan outline the catalog gives the same model ([`naves_core::catalog::model_outline`]).
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "metres of a model, far inside f32"
+)]
 pub(in crate::gui) fn model_item(
     model: &str,
     group: &str,
     length_m: f64,
     width_m: f64,
 ) -> Option<PaletteItem> {
-    if ![length_m, width_m]
+    let outline: Vec<(f32, f32)> = naves_core::catalog::model_outline(length_m, width_m)?
         .iter()
-        .all(|m| m.is_finite() && *m > 0.0)
-    {
-        return None;
-    }
+        .map(|&(x, y)| (x as f32, y as f32))
+        .collect();
     Some(PaletteItem {
         id: format!("model.{model}"),
         name: model_name(model),
         group: group.to_string(),
-        thumbnail: footprint(length_m, width_m),
+        thumbnail: Thumbnail::Footprint { outline },
         kind: ItemKind::Model,
         default_tool: ToolId::SELECT, // placing comes in a later version
         source: ItemSource::Game,

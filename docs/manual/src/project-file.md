@@ -320,6 +320,23 @@ The same rules apply to the entries of `edits/overrides.toml`, which is the old 
 A terrain shape can be attached to either: `attached = { model = 1 }` in `edits/terrain.toml` goes with the placed
 model 1, `attached = { bridge = 2 }` with the bridge replacement 2, and deleting the entry deletes its shapes.
 
+### What the build does with the models and bridges
+
+A **placed model** stands where its `at` is, turned by its `yaw_deg` and scaled by its `scale`, on the finished terrain
+at that point; `height = { offset = m }` lifts it by real metres, so with a height scale of 0.5 an offset of 2 m lifts it
+1 map metre. The placed models come after the objects the build generates in the world file, in the order of their ids.
+
+A **bridge replacement** takes a whole span — a bridge OpenStreetMap drew, or one the build put over a dip: the span
+whose middle is nearest to `at` within 25 m, and of two such spans the one that shares a way with `ways`. Every object
+the span was built from is removed, and the model stands at the middle of the span, turned with it unless `yaw_deg`
+says otherwise. Left out, `scale` makes a catalog bridge span the deck: the length of the span over the model's port
+distance, kept between 0.5 and 2.0; any other model is not scaled. It stands at the deck level, less the deck height of
+the model at that scale for a catalog bridge, and `offset_m` above or below that.
+
+An entry that finds no bridge within 25 m is reported as `edit_broken` and the bridge stays as the build makes it; an
+entry that lies outside the map is reported as `edit_outside_map` and is not built. Both are kept in the file exactly
+as they are, as is a placed model outside the map. `build/report.json` counts what happened in `edits`.
+
 ## `edits/ways.toml`
 
 Not part of `naves.toml` either: the roads you drew or changed, in the way OpenStreetMap itself stores them (nodes and

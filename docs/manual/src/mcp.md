@@ -178,7 +178,7 @@ the tools are missing, the error starts with "Roads need dayzmake" and says what
 
 **`build`** runs the same build as [`naves build`](cli.md), which can take minutes. The result lists the
 progress lines the build printed, `planning`, the one-line summary of road planning, `smoothing`, the one-line summary of the road smoothing, `lots`, the one-line
-summary of the lot stage, and `edits`, the one-line summary of the hand-made road edits (left out when there are none). `planning` and `smoothing` are `null` while their stages are off, as they are in this release; `lots` is left out of
+summary of the lot stage, and `edits`, the one-line summary of the hand-made edits, of the roads, of `edits/terrain.toml` and of `edits/objects.toml` (left out when there are none). `planning` and `smoothing` are `null` while their stages are off, as they are in this release; `lots` is left out of
 the result if the lot stage did not run. With road planning on, `planning` has the zones, planned and kept, tight length before and after, largest move and legs steeper than drawn, the numbers in `roads.planning` of `build/report.json`. With the smoothing on, `smoothing` has the chains, largest move, tight length before and after and the zones
 reached, the numbers in `roads.smoothing` of `build/report.json`; `lots` has the lots by kind,
 the smoothed ones by form and surface, the steep and move-limited ones, the removed and cut roads and the entries lost, the numbers in

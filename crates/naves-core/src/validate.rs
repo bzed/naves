@@ -348,6 +348,60 @@ pub fn edit_violations(
     out
 }
 
+/// The findings about the models and bridges of `edits/objects.toml`, each with the entry's id and its `(lat, lon)`:
+/// `edit_outside_map` for a placed model (`models_outside`) or a bridge replacement (`bridges_outside`) that lies
+/// outside the map, and `edit_broken` for a bridge replacement (`bridges_broken`) that finds no bridge. None of them
+/// is built, and none is taken out of the file. The position is projected with `frame`; one that cannot be projected
+/// is placed at `(0.0, 0.0)` and the message says so.
+#[must_use]
+pub fn object_violations(
+    models_outside: &[(u64, (f64, f64))],
+    bridges_outside: &[(u64, (f64, f64))],
+    bridges_broken: &[(u64, (f64, f64))],
+    frame: &MapGeo,
+) -> Vec<Violation> {
+    let place = |(lat, lon): (f64, f64)| match frame.to_map(lat, lon) {
+        Ok(at) => (at, String::new()),
+        Err(_) => (
+            (0.0, 0.0),
+            " (its position cannot be projected, so it is shown at 0, 0)".to_string(),
+        ),
+    };
+    let mut out = Vec::new();
+    for (id, position) in models_outside {
+        let (at, note) = place(*position);
+        out.push(violation(
+            Rule::EditOutsideMap,
+            at,
+            format!(
+                "Placed model {id} lies outside the map: it is not built; move it onto the map or remove it{note}"
+            ),
+        ));
+    }
+    for (id, position) in bridges_outside {
+        let (at, note) = place(*position);
+        out.push(violation(
+            Rule::EditOutsideMap,
+            at,
+            format!(
+                "Bridge replacement {id} lies outside the map: it is not built; move it onto the map or remove it{note}"
+            ),
+        ));
+    }
+    for (id, position) in bridges_broken {
+        let (at, note) = place(*position);
+        out.push(violation(
+            Rule::EditBroken,
+            at,
+            format!(
+                "Bridge replacement {id} finds no bridge within 25 m: the bridge is built as generated; move the \
+                 entry onto a bridge or remove it{note}"
+            ),
+        ));
+    }
+    out
+}
+
 /// The roads that miss what they have to meet (`road_gap`) and the ones that meet a bridge turned (`road_kink`).
 fn meeting_violations(net: &PlacedNetwork) -> Vec<Violation> {
     let mut out = Vec::new();

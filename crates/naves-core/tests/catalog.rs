@@ -439,3 +439,39 @@ fn junctions_lists_the_t_and_the_x_junctions() {
     let t = c.t_junction(Family::Asf2, Family::Asf2).unwrap();
     assert!(c.junctions().any(|j| j.model == t.model));
 }
+
+#[test]
+fn the_footprint_is_the_selector_outline() {
+    let c = synthetic_catalog();
+    // a straight piece: the rectangle of its width between its ports, centred on the origin
+    let straight = piece(&c, Family::Asf3, "asf3_25");
+    let (length, width) = (straight.chord(), straight.width);
+    let outline = c.footprint(&straight.model).unwrap();
+    let (hx, hy) = (length / 2.0, width / 2.0);
+    let corners = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)];
+    assert_eq!(outline.len(), corners.len(), "{outline:?}");
+    for (point, corner) in outline.iter().zip(corners) {
+        assert!(
+            near(point.0, corner.0, 1e-9) && near(point.1, corner.1, 1e-9),
+            "{point:?} is not {corner:?}"
+        );
+    }
+    // a bridge is outlined between its ports, a panel by its sides
+    let bridge = c.bridges().first().unwrap();
+    let outline = c.footprint(&bridge.model).unwrap();
+    let long = outline.iter().map(|p| p.0.abs()).fold(0.0, f64::max);
+    assert!(near(long, bridge.length / 2.0, 1e-9), "{long}");
+    let panel = c.panels().first().unwrap();
+    let outline = c.footprint(&panel.model).unwrap();
+    let along = outline.iter().map(|p| p.0.abs()).fold(0.0, f64::max);
+    assert!(near(along, panel.along / 2.0, 1e-9), "{along}");
+    // a model the catalog does not know has no outline
+    assert!(c.footprint("dz\\rocks\\rock_big.p3d").is_none());
+    // and a road part is a piece, a junction or a panel: a bridge is not
+    assert!(c.is_road_part(&straight.model));
+    assert!(c.is_road_part(&panel.model));
+    let junction = c.t_junction(Family::Asf3, Family::Asf3).unwrap();
+    assert!(c.is_road_part(&junction.model));
+    assert!(!c.is_road_part(&bridge.model));
+    assert!(!c.is_road_part("dz\\rocks\\rock_big.p3d"));
+}

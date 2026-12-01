@@ -463,6 +463,25 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
     })
 }
 
+/// The OpenStreetMap ways a stretch id was made from (see the id `canonical` writes): `"123:1-5"` is way 123, a
+/// part cut from it (`"123:1-5/bridge0"`, `"123:1-5/after1"`) names its way too, and a junction of two stretches
+/// (`"123:1-5|124:5-6"`) both of theirs. A part that names no way is left out; the order is the order of the id,
+/// without repeats.
+#[must_use]
+pub fn stretch_ways(id: &str) -> Vec<i64> {
+    let mut ways: Vec<i64> = Vec::new();
+    for part in id.split('|') {
+        let head = part.split('/').next().unwrap_or(part);
+        let way = head.split(':').next().unwrap_or(head);
+        if let Ok(way) = way.parse::<i64>()
+            && !ways.contains(&way)
+        {
+            ways.push(way);
+        }
+    }
+    ways
+}
+
 /// A node's position and the stretches that end there.
 type NodeEntry = (Option<(f64, f64)>, BTreeSet<usize>);
 
