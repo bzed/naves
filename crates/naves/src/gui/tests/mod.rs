@@ -26,6 +26,7 @@ mod earthwork;
 mod edit;
 mod layers;
 mod levels;
+mod objects;
 mod osm_import;
 mod palette;
 mod prefs_window;

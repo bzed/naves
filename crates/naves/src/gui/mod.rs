@@ -580,14 +580,50 @@ impl NavesApp {
         self.edit_snapshot(|snapshot, source| op(&mut snapshot.terrain, source))
     }
 
-    /// Makes an edit of both edit files as one undo step; a failure is written to the log.
-    pub(in crate::gui) fn edit_snapshot(
+    /// Makes an edit of the placed models, object edits and bridge replacements and saves it; a failure is written
+    /// to the log. The first such edit of a project with an `edits/overrides.toml` moves its entries over.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the Objects level and the MCP tools use it (Task 9, Task 11)"
+        )
+    )]
+    pub(in crate::gui) fn edit_objects<T>(
+        &mut self,
+        op: impl FnOnce(
+            &mut naves_core::edits::ObjectEdits,
+            &naves_export::generate::Source,
+        ) -> Result<T, naves_core::edits::EditsError>,
+    ) -> Result<T, String> {
+        self.edit_snapshot(|snapshot, source| op(&mut snapshot.objects, source))
+    }
+
+    /// Deletes the placed model, object edit or bridge replacement `id`, and the shapes attached to it (the
+    /// earthwork the build made for it): one edit, one undo step. A failure is written to the log.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the Objects level deletes with it (Task 9)")
+    )]
+    pub(in crate::gui) fn delete_object(&mut self, id: u64) -> Result<(), String> {
+        use naves_core::edits::Attached;
+        self.edit_snapshot(|snapshot, _| {
+            snapshot.objects.delete(id)?;
+            // the ids of the three kinds of entry are unique, so only one of them can have shapes
+            snapshot.terrain.delete_attached_to(&Attached::Model(id));
+            snapshot.terrain.delete_attached_to(&Attached::Bridge(id));
+            Ok(())
+        })
+    }
+
+    /// Makes an edit of all three edit files as one undo step; a failure is written to the log.
+    pub(in crate::gui) fn edit_snapshot<T>(
         &mut self,
         op: impl FnOnce(
             &mut edit::Snapshot,
             &naves_export::generate::Source,
-        ) -> Result<(), naves_core::edits::EditsError>,
-    ) -> Result<(), String> {
+        ) -> Result<T, naves_core::edits::EditsError>,
+    ) -> Result<T, String> {
         let dir = self.form.dir().to_path_buf();
         let Some(session) = self.edit.session_mut() else {
             // the reason is already a problem when the map data could not be read
@@ -675,9 +711,11 @@ impl NavesApp {
         }
     }
 
-    fn edit_result(&mut self, result: Result<(), String>) -> Result<(), String> {
+    /// Reports the end of an edit: a failure is written to the log, a change that took a selected road or shape away
+    /// clears the selection.
+    fn edit_result<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
         match &result {
-            Ok(()) => {
+            Ok(_) => {
                 self.edit_problems.clear();
                 self.agent_problems.edits_rewritten();
                 // a road that is gone (taken back, joined away, deleted) is no longer selected
