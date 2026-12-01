@@ -247,8 +247,8 @@ pub struct AgentClient {
 /// How a session ends, as `Drop` and [`Stopping`] see it: the leader of the process group, and a channel that
 /// closes when the session task is over (the child is reaped by then).
 struct Ending {
-    /// The leader of the group that [`process::kill_group`] ends; `None` for a session without a child process (an
-    /// in-process agent in the tests).
+    /// The leader of the group that [`super::process::kill_group`] ends; `None` for a session without a child
+    /// process (an in-process agent in the tests).
     leader: Option<u32>,
     over: Receiver<()>,
 }
