@@ -394,10 +394,13 @@ impl NavesApp {
             let earlier = self.chat.transcript(&self.agent_leaving_name());
             if !earlier.is_empty() {
                 self.carry = Some(earlier);
-                self.chat.push(Entry::Note(format!(
-                    "Now talking to {name}. It gets the conversation so far with your next message."
-                )));
             }
+        }
+        // every switch says who the chat talks to now, also a second one before a message was sent
+        if self.carry.is_some() {
+            self.chat.push(Entry::Note(format!(
+                "Now talking to {name}. It gets the conversation so far with your next message."
+            )));
         }
         self.prefs.agent.use_agent = Some(id.to_string());
         self.save_prefs();

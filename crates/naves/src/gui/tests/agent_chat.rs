@@ -1202,10 +1202,11 @@ fn switching_twice_keeps_one_block() {
     c.app_mut().agent_fake = Some(stream);
     c.app_mut().agent_switch_to(&ctx, "third", None);
     step_until(&mut c.h, |h| h.state().chat.state == AgentState::Ready);
+    // each switch says who the chat talks to now, but the block stays one
     assert_eq!(
         switch_notes(&c),
-        [switched_to("Other")],
-        "one note, not two"
+        [switched_to("Other"), switched_to("Third")],
+        "a note for each switch"
     );
     let carry = c
         .app()
