@@ -15,6 +15,7 @@ use naves_core::surface::{SurfaceClass, SurfaceGrid};
 
 use super::levels::Level;
 use super::theme::active as accent;
+use super::theme::checkbox;
 use super::{NavesApp, shortcuts};
 
 /// The base maps, in the order they are listed.
@@ -133,8 +134,7 @@ pub fn stack_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
     }
     ui.add_space(6.0);
     let label = super::dock::problems_label(app);
-    ui.checkbox(&mut app.problems.markers, label)
-        .on_hover_text("Mark the problems on the map");
+    checkbox(ui, &mut app.problems.markers, label).on_hover_text("Mark the problems on the map");
     ui.add_space(14.0);
     ui.spacing_mut().item_spacing.y = 0.0;
     let levels: Vec<Level> = app.levels.iter().map(|d| d.level).rev().collect();
@@ -259,8 +259,7 @@ fn layers_ui(app: &mut NavesApp, ui: &mut egui::Ui, level: Level, unfolded: f32)
             ui.add_space(4.0);
             for layer in def.layers {
                 let mut on = app.panel.on.contains(&layer.layer);
-                if ui
-                    .checkbox(&mut on, layer.name)
+                if checkbox(ui, &mut on, layer.name)
                     .on_hover_text((layer.tooltip)())
                     .changed()
                 {

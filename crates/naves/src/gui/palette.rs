@@ -576,7 +576,7 @@ impl NavesApp {
         }
         self.item = Some(item.id.clone());
         if let Some(shape) = edit::earthwork::shape_of(&item.id) {
-            self.last_shape = Some(shape.kind);
+            self.remember_shape(shape.kind);
         }
         self.item_level = if item.fits.contains(&self.panel.active) {
             None

@@ -12,7 +12,7 @@ use naves_core::edits::{Height, Shape, ShapeKind, Stage};
 use super::{EditSession, Origin};
 use crate::gui::levels::roads::{ROAD_CLASSES, RoadClass};
 use crate::gui::palette::PaletteItem;
-use crate::gui::theme::tokens;
+use crate::gui::theme::{checkbox, tokens};
 
 /// The surfaces the combo offers, in the order of the combo.
 pub const SURFACES: &[&str] = &["asphalt", "paved", "gravel", "compacted", "dirt", "grass"];
@@ -233,7 +233,10 @@ pub fn way_properties(
 
             let label = ui.label("Bridge");
             let mut bridge = tags.get("bridge").is_some_and(|b| b != "no");
-            if ui.checkbox(&mut bridge, "").labelled_by(label.id).changed() {
+            if checkbox(ui, &mut bridge, "")
+                .labelled_by(label.id)
+                .changed()
+            {
                 change = Some(WayChange::Bridge(bridge));
             }
             ui.end_row();
@@ -279,19 +282,15 @@ pub fn way_properties(
 fn flags(ui: &mut egui::Ui, tags: &BTreeMap<String, String>) -> Option<WayChange> {
     let mut change = None;
     let mut keep = tags.get("naves:keep").is_some_and(|v| v == "yes");
-    if ui.checkbox(&mut keep, "Keep as drawn").changed() {
+    if checkbox(ui, &mut keep, "Keep as drawn").changed() {
         change = Some(WayChange::Keep(keep));
     }
     let mut plan = tags.get("naves:plan").is_some_and(|v| v == "yes");
-    if ui
-        .checkbox(&mut plan, "Let road planning route it")
-        .changed()
-    {
+    if checkbox(ui, &mut plan, "Let road planning route it").changed() {
         change = Some(WayChange::Plan(plan));
     }
     let mut earthwork = tags.get("naves:earthwork").is_none_or(|v| v != "no");
-    if ui
-        .checkbox(&mut earthwork, "Shape the ground to fit")
+    if checkbox(ui, &mut earthwork, "Shape the ground to fit")
         .on_hover_text("Off: the ground is left as it is around this road, and no cut or embankment is made for it.")
         .changed()
     {

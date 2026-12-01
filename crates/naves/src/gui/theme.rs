@@ -4,7 +4,7 @@
 
 //! The look of the editor: the Náves design system's theme with the dark chrome palette on top.
 
-use eframe::egui::{self, Color32};
+use eframe::egui::{self, Color32, Widget};
 pub use naves_core::prefs::ThemeChoice;
 
 /// The chrome palette of the dark theme. Colour is never the only cue: a problem carries `▲` and a word, a
@@ -74,6 +74,29 @@ pub fn ground_frame(visuals: &egui::Visuals) -> egui::Frame {
     egui::Frame::new().fill(visuals.extreme_bg_color)
 }
 
+/// The edge of the box of a checkbox: 1 px of [`tokens::INK_QUIET`], which reads on the panel.
+pub const BOX_EDGE: egui::Stroke = egui::Stroke {
+    width: 1.0,
+    color: tokens::INK_QUIET,
+};
+
+/// A checkbox of the chrome: [`egui::Ui::checkbox`] with [`BOX_EDGE`] as the edge of its box. The design system
+/// draws no edge on a widget, and a button or a field must stay without one, so the edge is scoped to this widget
+/// and not set in the global visuals.
+pub fn checkbox(
+    ui: &mut egui::Ui,
+    value: &mut bool,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.bg_stroke = BOX_EDGE;
+        widgets.hovered.bg_stroke = BOX_EDGE;
+        egui::Checkbox::new(value, text).ui(ui)
+    })
+    .inner
+}
+
 /// Sets the theme: the design system installs its tokens (fills, text, spacing, the Inter font) for both
 /// themes, then the dark one gets the chrome palette and `choice` picks the one in use. Call it once; to
 /// change the choice later call [`set_choice`].
@@ -90,15 +113,14 @@ pub fn apply_theme(ctx: &egui::Context, choice: ThemeChoice) {
     v.widgets.active.bg_stroke = egui::Stroke::new(1.0, tokens::ACTIVE);
     v.widgets.noninteractive.fg_stroke.color = tokens::INK;
     // the design system draws no edge on a widget, so the box of an unticked checkbox or radio button is its
-    // fill: a slate that is 3:1 against the panel and keeps the check mark 3:1 against it
+    // fill: a slate that is 3:1 against the panel and keeps the check mark 3:1 against it. A checkbox of the
+    // chrome draws its own edge ([`BOX_EDGE`]); buttons, fields and combo boxes stay without one.
     v.widgets.inactive.bg_fill = tokens::BOX;
     v.widgets.hovered.bg_fill = tokens::BOX_HOVERED;
     v.widgets.inactive.fg_stroke.color = tokens::INK;
-    // the tick of a checked box and the edge of an unchecked one read on the panel (3:1)
+    // the tick of a checked box reads on the panel (3:1)
     v.widgets.hovered.fg_stroke.color = tokens::INK;
     v.widgets.active.fg_stroke.color = tokens::INK;
-    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, tokens::INK_QUIET);
-    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, tokens::INK_QUIET);
     v.weak_text_color = Some(tokens::INK_QUIET);
     v.warn_fg_color = tokens::NOTICE;
     ctx.set_style_of(egui::Theme::Dark, dark);

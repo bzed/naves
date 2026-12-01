@@ -24,6 +24,11 @@ Delete, `Enter` for Finish, `F5` for Regenerate.
 wheel do the same), while Brush, Smooth or Flatten is the tool; with another tool they do nothing. See
 [Shaping the terrain](gui.md#shaping-the-terrain).
 
+**Area and Line:** `V` and `C` draw an [earthwork](gui.md#earthwork) shape. On a level that has no Line of its own
+(every level but Roads and paths) they pick the shape of their kind that you used last, and a *Pad* for `V` or a
+*Ditch* for `C` before you used one; `Shift+V` picks the last shape again. On Roads and paths `C` is the level's own
+Draw, so a road is drawn there unless a shape is picked.
+
 **Undo, redo and rebuild:** `Ctrl+Z` and `Ctrl+Shift+Z` undo and redo the edits of road lines (see
 [the GUI](gui.md#edits-undo-and-redo)); `Ctrl+R` and `F5` build the roads again. The keys do nothing while there is
 nothing to undo or redo.

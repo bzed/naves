@@ -203,7 +203,9 @@ data got wrong and for making room. Area shapes: *Pad* (levels the ground), *Cut
 a line shape or the side of the default footprint of an area shape.
 
 Picking a shape switches to **Area** (`V`) or **Line** (`C`); the status line says how to draw it, and the shape is
-drawn on the level you are working on (a *Ditch* on the Roads level is a ditch, not a road).
+drawn on the level you are working on (a *Ditch* on the Roads level is a ditch, not a road). **V** and **C** pick the
+shape of their kind you used last, and a *Pad* or a *Ditch* before you used one; on the Roads level **C** is its own
+Draw, and a shape is drawn there only once it is picked.
 
 - **Area:** click the corners and finish with **Space**, **Enter**, a right click or a double click (at least three
   points; with fewer the status line says *Click at least three points.* and nothing is saved). Drag for a

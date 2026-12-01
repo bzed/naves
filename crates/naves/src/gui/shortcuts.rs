@@ -879,6 +879,10 @@ pub fn action_exists(action: Action, app: &NavesApp) -> bool {
         | Action::BrushStronger => super::edit::brush::is_brush(app.tool),
         // built by the tasks and plans that bring the tools, selection, layers, problems and settings
         Action::Tool(ToolId::RAMP) => app.panel.active == Level::Terrain,
+        // V and C have something to draw with on every level: the level's own tool, or a shape of that geometry
+        Action::Tool(tool @ (ToolId::AREA | ToolId::LINE)) => {
+            app.has_tool(tool) || !app.level_has_tool(tool)
+        }
         Action::Tool(tool) => app.has_tool(tool),
         Action::SearchItems => app.has_palette(),
         Action::WorldAxes | Action::FollowGround | Action::Duplicate => false,
@@ -1196,9 +1200,14 @@ pub fn action_built(action: Action, app: &NavesApp) -> bool {
     match action {
         Action::Level(level) => app.levels.iter().any(|d| d.level == level),
         Action::Tool(ToolId::RAMP) => app.levels.iter().any(|d| d.level == Level::Terrain),
-        Action::Tool(tool) => app.levels.iter().any(|d| {
-            d.tools.iter().any(|t| t.tool == tool) || (tool == ToolId::SELECT && d.pick.is_some())
-        }),
+        Action::Tool(tool) => {
+            // V and C draw a shape of that geometry where the level has no tool of its own
+            matches!(tool, ToolId::AREA | ToolId::LINE)
+                || app.levels.iter().any(|d| {
+                    d.tools.iter().any(|t| t.tool == tool)
+                        || (tool == ToolId::SELECT && d.pick.is_some())
+                })
+        }
         Action::SwitchView => app.views.can_switch(),
         Action::SearchItems => app.levels.iter().any(|d| !(d.items)(app).is_empty()),
         Action::HideLevel

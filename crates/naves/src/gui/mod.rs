@@ -137,10 +137,10 @@ pub struct NavesApp {
     job: Option<HeightmapJob>,
     /// The recomputing of the map's heights after a terrain edit.
     preview_job: Option<TerrainPreviewJob>,
-    /// The terrain edits the map's heights show (or are being computed for).
+    /// The terrain edits the map's heights and ground show (or are being computed for).
     previewed: naves_core::edits::TerrainEdits,
     /// A preview that waits until nothing else holds the map data.
-    preview_ready: Option<naves_core::heightmap::Heightmap>,
+    preview_ready: Option<worker::Preview>,
     /// The roads behind the road layers.
     roads: RoadsState,
     roads_job: Option<RoadJob>,
@@ -174,6 +174,10 @@ pub struct NavesApp {
     held: egui::Modifiers,
     /// The kind of the earthwork shape picked last, for Shift+V.
     last_shape: Option<naves_core::edits::ShapeKind>,
+    /// The area shape used last, which V picks when the level has no Area of its own. Not saved.
+    last_area_shape: Option<naves_core::edits::ShapeKind>,
+    /// The line shape used last, which C picks when the level has no Line of its own. Not saved.
+    last_line_shape: Option<naves_core::edits::ShapeKind>,
     /// When the next stroke or shape applies; the status line's switch sets it. Not saved.
     stage: naves_core::edits::Stage,
     /// What the status line says instead of the tool's text, until the next click or pick.
@@ -311,6 +315,8 @@ impl NavesApp {
             brush_drag: None,
             held: egui::Modifiers::NONE,
             last_shape: None,
+            last_area_shape: None,
+            last_line_shape: None,
             stage: naves_core::edits::Stage::default(),
             notice: None,
             agent_calls: None,
@@ -825,12 +831,12 @@ impl NavesApp {
         };
     }
 
-    /// Keeps the map's heights in step with the terrain edits of the session.
+    /// Keeps the map's heights and the ground decided from them in step with the terrain edits of the session.
     fn poll_preview(&mut self) {
         if let Some(result) = self.preview_job.as_ref().and_then(TerrainPreviewJob::poll) {
             self.preview_job = None;
             match result {
-                Ok(heightmap) => self.preview_ready = Some(heightmap),
+                Ok(preview) => self.preview_ready = Some(preview),
                 Err(error) => self.log.push(Line::Warning(format!(
                     "The terrain preview failed: {error}"
                 ))),
@@ -840,13 +846,13 @@ impl NavesApp {
             self.preview_ready = None;
             return;
         };
-        if let Some(heightmap) = self.preview_ready.take() {
-            // a new MapData with the new heights and the same everything else: the agent's host and the preview
-            // job may hold the old one, nobody has to wait for them
+        if let Some(preview) = self.preview_ready.take() {
+            // a new MapData with the new heights, the ground decided from them and the same everything else: the
+            // agent's host and the preview job may hold the old one, nobody has to wait for them
             *data = Arc::new(worker::MapData {
                 dem: Arc::clone(&data.dem),
-                heightmap: Arc::new(heightmap),
-                surfaces: Arc::clone(&data.surfaces),
+                heightmap: Arc::new(preview.heightmap),
+                surfaces: Arc::new(preview.surfaces),
                 imagery: data.imagery.clone(),
                 copy_problem: data.copy_problem.clone(),
             });
@@ -867,6 +873,7 @@ impl NavesApp {
             Arc::clone(data),
             self.previewed.clone(),
             self.form.project.clone(),
+            self.form.dir().to_path_buf(),
             way_ids,
         ));
     }
@@ -1194,8 +1201,13 @@ impl NavesApp {
             | Action::BrushWeaker
             | Action::BrushStronger => self.brush_change(action),
             Action::Tool(tool) => {
-                self.tool = tool;
-                edit::tools::sync(self);
+                // V and C draw a shape on a level that has no Area or Line of its own
+                if let Some(kind) = self.shape_for_tool(tool) {
+                    self.pick_shape(kind);
+                } else {
+                    self.tool = tool;
+                    edit::tools::sync(self);
+                }
             }
             Action::SearchItems => self.palette.focus_search = true,
             Action::Settings => self.open_settings(),

@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - Ending the agent in the editor ends the programs it started too, also when the editor closes.
+- V and C pick an earthwork shape when none is picked. Buttons and fields have no edge in the dark theme; checkboxes
+  keep theirs. The ground colours follow a terrain edit at once.
 - The agent's standard error is kept and logged without the editor's token and endpoint.
 - An agent that floods the editor with output is held back, and the chat keeps at most 64 MiB of text.
 - When the editor's connection did not start, the chat says so instead of saying that the setting is off.

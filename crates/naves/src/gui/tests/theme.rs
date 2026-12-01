@@ -5,6 +5,7 @@
 //! The look: the design system's theme, with the dark chrome palette on top of it.
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use naves_ui::egui::{self, Color32};
 
 use naves_core::prefs::ThemeChoice;
@@ -172,18 +173,42 @@ fn unticked_boxes_read() {
 }
 
 /// The tick of a checked box and the edge of an unchecked one read on the dark panel: the stack's layer checkboxes
-/// sit on it.
+/// sit on it. The edge is the one `theme::checkbox` draws; the design system's own widgets have none.
 #[test]
 fn stack_checkboxes_are_readable_on_dark() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = super::project(root.path());
+    let mut h = super::state_harness(super::app(root.path(), &dir));
+    h.run_steps(3);
+    h.key_press(egui::Key::Num1);
+    h.run_steps(3);
+    assert!(
+        h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Terrain changes")
+            .is_some(),
+        "the stack's layer boxes are there"
+    );
+    let edge = crate::gui::theme::BOX_EDGE;
+    assert_eq!(edge.width, 1.0, "a border is drawn");
+    assert!(
+        contrast(edge.color, tokens::PANEL) >= 3.0,
+        "unchecked border"
+    );
+    let v = h.ctx.global_style().visuals.clone();
+    let check = v.widgets.active.fg_stroke.color;
+    assert!(contrast(check, tokens::PANEL) >= 3.0, "check mark");
+}
+
+/// A button, a field or a combo box has no edge in the dark theme: the design system's fills alone. Only a
+/// checkbox keeps one, and only where `theme::checkbox` draws it.
+#[test]
+fn buttons_have_no_edge_on_dark() {
     let ctx = egui::Context::default();
     crate::gui::theme::apply_theme(&ctx, ThemeChoice::Dark);
     let v = ctx.style_of(egui::Theme::Dark).visuals.clone();
-    let check = v.widgets.active.fg_stroke.color;
-    assert!(contrast(check, tokens::PANEL) >= 3.0, "check mark");
-    let border = v.widgets.inactive.bg_stroke.color;
-    assert!(
-        v.widgets.inactive.bg_stroke.width > 0.0,
-        "a border is drawn"
-    );
-    assert!(contrast(border, tokens::PANEL) >= 3.0, "unchecked border");
+    for (state, w) in [
+        ("inactive", v.widgets.inactive),
+        ("hovered", v.widgets.hovered),
+    ] {
+        assert_eq!(w.bg_stroke.width, 0.0, "{state}");
+    }
 }
