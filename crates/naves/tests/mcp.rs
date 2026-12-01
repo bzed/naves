@@ -26,6 +26,8 @@ struct Fixture {
     _root: tempfile::TempDir,
     proj: PathBuf,
     client: Client,
+    /// The fake tools the server finds, as a test needs them to make the same build.
+    fakes: FakeEnv,
 }
 
 /// A project with the Königssee DEM and a running `naves mcp` on it, using fake external tools.
@@ -87,6 +89,7 @@ async fn start_with(sources: bool) -> Fixture {
         _root: root,
         proj,
         client,
+        fakes,
     }
 }
 
@@ -149,6 +152,7 @@ async fn start_roads_scaled(tools: bool, height: f64) -> Fixture {
         _root: root,
         proj,
         client,
+        fakes,
     }
 }
 
@@ -181,10 +185,17 @@ async fn lists_tools() {
     assert_eq!(
         names,
         [
+            "bridge_replace",
             "build",
+            "catalog_search",
             "heightmap_stats",
             "imagery_fetch",
             "imagery_options",
+            "model_change",
+            "model_place",
+            "object_delete",
+            "object_edit",
+            "objects_list",
             "osm_features",
             "osm_import",
             "osm_kinds",
@@ -197,6 +208,11 @@ async fn lists_tools() {
             "road_reset",
             "roads_list",
             "roads_stats",
+            "terrain_delete",
+            "terrain_list",
+            "terrain_shape_add",
+            "terrain_shape_change",
+            "terrain_stroke_add",
             "validation_list"
         ]
     );
@@ -1303,6 +1319,545 @@ async fn parallel_road_adds_all_arrive() {
     ids.dedup();
     assert_eq!(ids.len(), 8);
     assert_eq!(way_edits(&f).ways.len(), 8);
+}
+
+// --- terrain and object edits --------------------------------------------------------------------------------------
+
+fn terrain_edits(f: &Fixture) -> naves_core::edits::TerrainEdits {
+    naves_core::edits::TerrainEdits::load(&f.proj).unwrap()
+}
+
+fn object_edits(f: &Fixture) -> naves_core::edits::ObjectEdits {
+    naves_core::edits::ObjectEdits::load(&f.proj).unwrap()
+}
+
+async fn list_terrain(f: &Fixture, rect: Value) -> Value {
+    json_of(&call(f, "terrain_list", rect).await)
+}
+
+async fn list_objects(f: &Fixture, rect: Value) -> Value {
+    json_of(&call(f, "objects_list", rect).await)
+}
+
+#[tokio::test]
+async fn an_agent_adds_a_pad_and_lists_it() {
+    use naves_core::edits::{By, Height, ShapeKind};
+
+    let f = start_roads(false).await;
+    let args = json!({
+        "kind": "pad",
+        "points": [[700, 700], [760, 700], [760, 760], [700, 760]],
+        "target": {"level": 610.0},
+    });
+    let added = json_of(&call(&f, "terrain_shape_add", args).await);
+    assert_eq!(added["kind"], "pad");
+    assert_eq!(added["by"], "ai");
+    assert_eq!(added["stage"], "ground");
+    assert_eq!(added["target"], json!({"level": 610.0}));
+    assert_eq!(added["width_m"], Value::Null);
+    assert_eq!(added["points"].as_array().unwrap().len(), 4);
+
+    let listed = list_terrain(&f, json!({"x0": 650, "y0": 650, "x1": 800, "y1": 800})).await;
+    assert_eq!(listed["shapes"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["shapes"][0], added);
+    assert_eq!(listed["strokes"].as_array().unwrap().len(), 0);
+    // a rectangle beside the pad lists nothing
+    let beside = list_terrain(&f, json!({"x0": 0, "y0": 0, "x1": 300, "y1": 300})).await;
+    assert_eq!(beside["shapes"].as_array().unwrap().len(), 0, "{beside}");
+
+    let edits = terrain_edits(&f);
+    assert_eq!(edits.shapes.len(), 1);
+    assert_eq!(edits.shapes[0].by, By::Ai);
+    assert_eq!(edits.shapes[0].kind, ShapeKind::Pad);
+    assert!(
+        matches!(edits.shapes[0].target, Some(Height::Level(level)) if (level - 610.0).abs() < 1e-9),
+        "{:?}",
+        edits.shapes[0].target
+    );
+    assert_eq!(edits.strokes.len(), 0);
+
+    // a line kind needs its width, and a pad has no width
+    let bad =
+        json!({"kind": "terrace", "points": [[700, 700], [760, 700]], "target": {"offset": 0.5}});
+    let result = call(&f, "terrain_shape_add", bad).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(text(&result).contains("width"), "{}", text(&result));
+    assert_eq!(terrain_edits(&f).shapes.len(), 1, "nothing was added");
+}
+
+#[tokio::test]
+async fn an_agent_stroke_is_ai() {
+    use naves_core::edits::{BrushTool, By, Stage};
+
+    let f = start_roads(false).await;
+    let args = json!({
+        "tool": "raise",
+        "points": [[700, 700], [720, 710]],
+        "radius_m": 12.0,
+        "strength": 1.5,
+    });
+    let added = json_of(&call(&f, "terrain_stroke_add", args).await);
+    assert_eq!(added["tool"], "raise");
+    assert_eq!(added["by"], "ai");
+    assert_eq!(added["radius_m"], 12.0);
+    assert_eq!(added["strength"], 1.5);
+    assert_eq!(added["stage"], "ground");
+
+    let listed = list_terrain(&f, json!({"x0": 690, "y0": 690, "x1": 800, "y1": 800})).await;
+    assert_eq!(listed["strokes"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["strokes"][0], added);
+
+    let edits = terrain_edits(&f);
+    assert_eq!(edits.strokes.len(), 1);
+    assert_eq!(edits.strokes[0].by, By::Ai);
+    assert_eq!(edits.strokes[0].tool, BrushTool::Raise);
+    assert_eq!(edits.strokes[0].stage, Stage::Ground);
+
+    // a smooth stroke's strength is a share, not metres
+    let bad = json!({"tool": "smooth", "points": [[700, 700]], "radius_m": 4.0, "strength": 12.0});
+    let result = call(&f, "terrain_stroke_add", bad).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(text(&result).contains("strength"), "{}", text(&result));
+    assert_eq!(terrain_edits(&f).strokes.len(), 1, "nothing was added");
+}
+
+#[tokio::test]
+async fn terrain_delete_removes_one() {
+    let f = start_roads(false).await;
+    let add = |y: f64| {
+        call(
+            &f,
+            "terrain_shape_add",
+            json!({
+                "kind": "mound",
+                "points": [[700, y], [760, y], [760, y + 60.0], [700, y + 60.0]],
+                "height_m": 3.0,
+                "stage": "finish",
+            }),
+        )
+    };
+    let first = json_of(&add(700.0).await)["id"].as_u64().unwrap();
+    let second = json_of(&add(900.0).await)["id"].as_u64().unwrap();
+    assert_eq!(terrain_edits(&f).shapes.len(), 2);
+
+    let deleted = json_of(&call(&f, "terrain_delete", json!({"id": first})).await);
+    assert_eq!(deleted, json!({"deleted": first}));
+    let edits = terrain_edits(&f);
+    assert_eq!(edits.shapes.len(), 1);
+    assert_eq!(edits.shapes[0].id, second);
+    assert_eq!(edits.shapes[0].by, naves_core::edits::By::Ai);
+
+    let again = call(&f, "terrain_delete", json!({"id": first})).await;
+    assert_eq!(again.is_error, Some(true));
+    let message = text(&again);
+    assert!(message.contains(&first.to_string()), "{message}");
+    assert!(message.contains("unknown stroke or shape"), "{message}");
+}
+
+#[tokio::test]
+async fn an_agent_changes_a_shape_and_its_stage() {
+    let f = start_roads(false).await;
+    let args = json!({
+        "kind": "ditch",
+        "points": [[700, 700], [760, 700]],
+        "width_m": 2.0,
+        "height_m": 0.8,
+    });
+    let added = json_of(&call(&f, "terrain_shape_add", args).await);
+    let id = added["id"].as_u64().unwrap();
+    assert_eq!(added["stage"], "ground");
+
+    let changed = json_of(
+        &call(
+            &f,
+            "terrain_shape_change",
+            json!({"id": id, "width_m": 3.5, "stage": "finish"}),
+        )
+        .await,
+    );
+    assert_eq!(changed["id"], added["id"]);
+    assert_eq!(changed["width_m"], 3.5);
+    assert_eq!(changed["height_m"], 0.8, "what is left out stays");
+    assert_eq!(changed["stage"], "finish");
+    let edits = terrain_edits(&f);
+    assert_eq!(edits.shapes.len(), 1);
+    assert_eq!(edits.shapes[0].width_m, Some(3.5));
+
+    let unknown = call(
+        &f,
+        "terrain_shape_change",
+        json!({"id": 99, "width_m": 2.0}),
+    )
+    .await;
+    assert_eq!(unknown.is_error, Some(true));
+    assert!(
+        text(&unknown).contains("unknown shape"),
+        "{}",
+        text(&unknown)
+    );
+}
+
+#[tokio::test]
+async fn an_agent_places_a_model_found_by_search() {
+    use naves_core::edits::{By, HeightMode};
+
+    let f = start_roads(true).await;
+    let found = json_of(&call(&f, "catalog_search", json!({"query": "asf1 6"})).await);
+    let models = found["models"].as_array().unwrap();
+    assert!(!models.is_empty(), "{found}");
+    let first = &models[0];
+    let path = first["path"].as_str().unwrap().to_string();
+    assert!(
+        path.to_lowercase().contains("asf1") && path.to_lowercase().contains('6'),
+        "{first}"
+    );
+    assert!(
+        first["group"].as_str().unwrap().starts_with("Pieces"),
+        "{first}"
+    );
+    assert!(first["length_m"].as_f64().unwrap() > 0.0, "{first}");
+    assert!(first["width_m"].as_f64().unwrap() > 0.0, "{first}");
+    assert_eq!(
+        first["footprint"].as_array().unwrap().len(),
+        4,
+        "a rectangle: {first}"
+    );
+
+    let placed = json_of(
+        &call(
+            &f,
+            "model_place",
+            json!({"model": path, "point": [700, 700], "yaw_deg": 45.0, "scale": 1.5}),
+        )
+        .await,
+    );
+    assert_eq!(placed["model"], path.as_str());
+    assert_eq!(placed["yaw_deg"], 45.0);
+    assert_eq!(placed["scale"], 1.5);
+    assert_eq!(placed["by"], "ai");
+    assert_eq!(placed["height"], "ground");
+
+    let edits = object_edits(&f);
+    assert_eq!(edits.models.len(), 1);
+    assert_eq!(edits.models[0].by, By::Ai);
+    assert_eq!(edits.models[0].model, path);
+    assert_eq!(edits.models[0].scale, 1.5);
+    assert_eq!(edits.models[0].height, HeightMode::Ground);
+
+    let listed = list_objects(&f, json!({"x0": 650, "y0": 650, "x1": 800, "y1": 800})).await;
+    assert_eq!(listed["models"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["models"][0], placed);
+
+    // a model 1.5 m above the ground
+    let raised = json_of(
+        &call(
+            &f,
+            "model_place",
+            json!({"model": path, "point": [800, 800], "height": 1.5}),
+        )
+        .await,
+    );
+    assert_eq!(raised["height"], json!({"offset": 1.5}));
+    assert_eq!(object_edits(&f).models.len(), 2);
+}
+
+#[tokio::test]
+async fn a_bad_model_path_is_refused_and_nothing_is_saved() {
+    let f = start_roads(false).await;
+    let result = call(
+        &f,
+        "model_place",
+        json!({"model": "P:/dz/structures/x.p3d", "point": [700, 700]}),
+    )
+    .await;
+    assert_eq!(result.is_error, Some(true));
+    let message = text(&result);
+    assert!(message.contains("model"), "{message}");
+    assert!(message.contains("drive letter"), "{message}");
+    assert!(!f.proj.join("edits/objects.toml").exists(), "{message}");
+
+    // a point outside the map is refused too
+    let outside = call(
+        &f,
+        "model_place",
+        json!({"model": "dz\\structures\\roads\\parts\\asf1_25.p3d", "point": [-20, 700]}),
+    )
+    .await;
+    assert_eq!(outside.is_error, Some(true));
+    assert!(
+        text(&outside).contains("outside the map"),
+        "{}",
+        text(&outside)
+    );
+    assert!(!f.proj.join("edits/objects.toml").exists());
+}
+
+#[tokio::test]
+async fn an_agent_replaces_a_bridge_by_its_span() {
+    use naves_core::edits::By;
+
+    let f = start_roads(true).await;
+    // one of the roads becomes a bridge: the build lays a span for it
+    let way = all_roads(&f)
+        .await
+        .into_iter()
+        .filter(|way| way["points"].as_array().unwrap().len() >= 3)
+        .find(|way| {
+            let tags: std::collections::BTreeMap<String, String> =
+                serde_json::from_value(way["tags"].clone()).unwrap();
+            matches!(
+                naves_core::features::classify(&tags),
+                Some(naves_core::features::FeatureKind::Road { bridge: false, .. })
+            )
+        })
+        .expect("a road with three nodes");
+    let id = way["id"].as_str().unwrap().to_string();
+    let mut tags = way["tags"].clone();
+    tags["bridge"] = json!("yes");
+    tags["layer"] = json!("1");
+    json_of(&call(&f, "road_modify", json!({"id": id, "tags": tags})).await);
+    // the build the spans come from
+    json_of(&call(&f, "roads_stats", json!({})).await);
+
+    let listed = list_objects(&f, WHOLE()).await;
+    let spans = listed["spans"].as_array().unwrap();
+    assert!(!spans.is_empty(), "{listed}");
+    let span = spans[0].clone();
+    assert!(span["id"].is_string(), "{span}");
+    assert!(
+        span["at"][0].is_number() && span["at"][1].is_number(),
+        "{span}"
+    );
+    assert!(!span["ways"].as_array().unwrap().is_empty(), "{span}");
+    assert!(span["length"].as_f64().unwrap() > 0.0, "{span}");
+
+    let path = json_of(&call(&f, "catalog_search", json!({"query": "bridge"})).await)["models"][0]
+        ["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let span_id = span["id"].as_str().unwrap().to_string();
+    let replaced = json_of(
+        &call(
+            &f,
+            "bridge_replace",
+            json!({"span": span_id, "model": path, "scale": 1.25, "offset_m": 0.2}),
+        )
+        .await,
+    );
+    assert_eq!(replaced["model"], path.as_str());
+    assert_eq!(replaced["span"], span_id.as_str());
+
+    let edits = object_edits(&f);
+    assert_eq!(edits.bridges.len(), 1);
+    assert_eq!(edits.bridges[0].by, By::Ai);
+    assert_eq!(edits.bridges[0].model, path);
+    assert_eq!(edits.bridges[0].scale, Some(1.25));
+    assert!((edits.bridges[0].offset_m - 0.2).abs() < 1e-9);
+    assert_eq!(
+        edits.bridges[0].ways.len(),
+        span["ways"].as_array().unwrap().len()
+    );
+
+    // the list shows the replacement beside the span
+    let listed = list_objects(&f, WHOLE()).await;
+    assert_eq!(listed["bridges"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["bridges"][0]["model"], path.as_str());
+
+    // a span that is not in the last build is an error that names it
+    let unknown = call(
+        &f,
+        "bridge_replace",
+        json!({"span": "no such span", "model": path}),
+    )
+    .await;
+    assert_eq!(unknown.is_error, Some(true));
+    assert!(
+        text(&unknown).contains("no such span"),
+        "{}",
+        text(&unknown)
+    );
+    assert_eq!(object_edits(&f).bridges.len(), 1);
+}
+
+/// The objects of the build the server makes for this project, made here the same way: a build is deterministic,
+/// so these are the ids the server's build hands out.
+fn built_objects(f: &Fixture) -> Vec<naves_core::objects::PlacedObject> {
+    use naves_export::generate::{Stages, generate_from, read_source};
+
+    let project = naves_core::project::Project::load(&f.proj).unwrap();
+    let source = read_source(&f.proj, &project).unwrap();
+    let generated = generate_from(
+        &f.proj,
+        &project,
+        &f.fakes.tools(),
+        Stages::DEFAULT,
+        Some(source),
+        &|_| {},
+    )
+    .unwrap();
+    generated.objects
+}
+
+#[tokio::test]
+async fn an_agent_edits_a_generated_object() {
+    use naves_core::edits::{By, ObjectAction};
+
+    let f = start_roads(true).await;
+    // the build the objects come from
+    json_of(&call(&f, "roads_stats", json!({})).await);
+    let objects = built_objects(&f);
+    let placed = objects
+        .iter()
+        .find(|object| object.id.is_some())
+        .expect("the build places objects");
+    let object = placed.id.clone().unwrap();
+    let to = [placed.x + 5.0, placed.y + 5.0];
+    let args = json!({
+        "object": object.to_string(),
+        "action": "moved",
+        "point": to,
+        "yaw_deg": 90.0,
+    });
+    let moved = json_of(&call(&f, "object_edit", args).await);
+    assert_eq!(moved["object"], object.to_string());
+    assert_eq!(moved["action"]["kind"], "moved");
+    assert_eq!(moved["action"]["yaw_deg"], 90.0);
+    assert_eq!(moved["model"], placed.model.as_str());
+    assert_eq!(moved["by"], "ai");
+
+    let edits = object_edits(&f);
+    assert_eq!(edits.objects.len(), 1);
+    assert_eq!(edits.objects[0].by, By::Ai);
+    assert_eq!(edits.objects[0].object, object);
+    assert_eq!(edits.objects[0].generated_model, placed.model);
+    assert!(matches!(edits.objects[0].edit, ObjectAction::Moved { .. }));
+
+    // deleting is the same entry, back at what the build made
+    let deleted = json_of(
+        &call(
+            &f,
+            "object_edit",
+            json!({"object": object.to_string(), "action": "deleted"}),
+        )
+        .await,
+    );
+    assert_eq!(deleted["action"]["kind"], "deleted");
+    let edits = object_edits(&f);
+    assert_eq!(edits.objects.len(), 1, "one entry per object");
+    assert_eq!(edits.objects[0].id, moved["id"].as_u64().unwrap());
+    assert_eq!(edits.objects[0].edit, ObjectAction::Deleted);
+
+    // an object of the last build is needed
+    let unknown = call(
+        &f,
+        "object_edit",
+        json!({"object": "road/no such stretch/9", "action": "deleted"}),
+    )
+    .await;
+    assert_eq!(unknown.is_error, Some(true));
+    assert!(
+        text(&unknown).contains("road/no such stretch/9"),
+        "{}",
+        text(&unknown)
+    );
+    // and an action needs what it needs
+    let no_point = call(
+        &f,
+        "object_edit",
+        json!({"object": object.to_string(), "action": "moved"}),
+    )
+    .await;
+    assert_eq!(no_point.is_error, Some(true));
+    assert!(text(&no_point).contains("point"), "{}", text(&no_point));
+}
+
+#[tokio::test]
+async fn an_agent_deletes_an_object_with_the_earthwork_of_it() {
+    use naves_core::edits::{Attached, By, Height, NewShape, ShapeKind, Stage};
+
+    let f = start_roads(false).await;
+    let placed = json_of(
+        &call(
+            &f,
+            "model_place",
+            json!({"model": "dz\\structures\\roads\\parts\\asf1_25.p3d", "point": [700, 700]}),
+        )
+        .await,
+    );
+    let id = placed["id"].as_u64().unwrap();
+    // the earthwork the build makes for it: a shape attached to the model, written by hand
+    let mut terrain = terrain_edits(&f);
+    terrain
+        .add_shape(NewShape {
+            kind: ShapeKind::Pad,
+            ring: vec![
+                (47.55, 12.97),
+                (47.551, 12.97),
+                (47.551, 12.971),
+                (47.55, 12.971),
+            ],
+            line: Vec::new(),
+            width_m: None,
+            target: Some(Height::Offset(0.0)),
+            from: None,
+            to: None,
+            height_m: None,
+            blend_m: 4.0,
+            stage: Stage::Ground,
+            attached: Some(Attached::Model(id)),
+            by: By::User,
+        })
+        .unwrap();
+    terrain.save(&f.proj).unwrap();
+    assert_eq!(terrain_edits(&f).shapes.len(), 1);
+
+    let deleted = json_of(&call(&f, "object_delete", json!({"id": id})).await);
+    assert_eq!(deleted, json!({"deleted": id}));
+    assert_eq!(object_edits(&f).models.len(), 0);
+    assert_eq!(
+        terrain_edits(&f).shapes.len(),
+        0,
+        "its earthwork went with it"
+    );
+
+    let again = call(&f, "object_delete", json!({"id": id})).await;
+    assert_eq!(again.is_error, Some(true));
+    assert!(text(&again).contains("unknown model"), "{}", text(&again));
+}
+
+#[tokio::test]
+async fn objects_list_says_to_build_the_roads_without_a_build() {
+    let f = start_roads(false).await;
+    let listed = list_objects(&f, WHOLE()).await;
+    assert_eq!(listed["spans"], json!([]));
+    assert_eq!(listed["note"], "build the roads to list the bridges");
+    assert_eq!(listed["models"], json!([]));
+}
+
+#[tokio::test]
+async fn a_catalog_search_needs_the_game_s_models() {
+    let f = start_roads(false).await;
+    let result = call(&f, "catalog_search", json!({"query": "asf1"})).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(text(&result).contains("dayzmake"), "{}", text(&result));
+
+    // an empty query lists the first models, and the limit is at most 50
+    let f = start_roads(true).await;
+    let all = json_of(&call(&f, "catalog_search", json!({"query": "", "limit": 500})).await);
+    assert_eq!(all["models"].as_array().unwrap().len(), 50);
+    assert_eq!(all["more"], true);
+    let paths: Vec<&str> = all["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["path"].as_str().unwrap())
+        .collect();
+    let mut sorted = paths.clone();
+    sorted.sort_unstable();
+    assert_eq!(paths, sorted, "sorted by path");
+    let zero = call(&f, "catalog_search", json!({"query": "", "limit": 0})).await;
+    assert_eq!(zero.is_error, Some(true));
 }
 
 fn total_km(stats: &Value) -> f64 {

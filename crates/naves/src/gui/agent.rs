@@ -29,6 +29,9 @@ const VIEW_REACH: f64 = 10.0;
 /// How many requests one frame answers; the rest wait for the next frame.
 const PER_FRAME: usize = 32;
 
+/// What an edit request hears when the agent gave it up before the editor ran it.
+const GIVEN_UP: &str = "The edit was given up.";
+
 impl NavesApp {
     /// Answers the waiting requests of the agent (at most [`PER_FRAME`]).
     pub(super) fn answer_agent(&mut self) {
@@ -99,18 +102,60 @@ impl NavesApp {
             EditorRequest::Edit { op, claim, reply } => {
                 if !claim.start() {
                     // the agent was told the edit timed out: it is never made
-                    reply.send(Err("The edit was given up.".to_string())).ok();
+                    reply.send(Err(GIVEN_UP.to_string())).ok();
                     return;
                 }
-                let result = self.edit_way(op).and_then(|()| {
-                    self.edit
-                        .session()
-                        .map(edit::EditSession::source_arc)
-                        .ok_or_else(|| "The edit cannot be made: the map is not ready".to_string())
-                });
+                let result = self.edit_way(op).and_then(|()| self.source_after_edit());
                 reply.send(result).ok();
             }
+            EditorRequest::EditTerrain { op, claim, reply } => {
+                if !claim.start() {
+                    reply.send(Err(GIVEN_UP.to_string())).ok();
+                    return;
+                }
+                let result = self
+                    .edit_terrain(op)
+                    .and_then(|()| self.source_after_edit());
+                reply.send(result).ok();
+            }
+            EditorRequest::EditObjects { op, claim, reply } => {
+                if !claim.start() {
+                    reply.send(Err(GIVEN_UP.to_string())).ok();
+                    return;
+                }
+                let result = self
+                    .edit_objects(op)
+                    .and_then(|()| self.source_after_edit());
+                reply.send(result).ok();
+            }
+            EditorRequest::DeleteObject { id, reply } => {
+                let result = self
+                    .delete_object(id)
+                    .and_then(|()| self.source_after_edit());
+                reply.send(result).ok();
+            }
+            EditorRequest::Catalog(reply) => {
+                let answer = match (self.catalog.as_ref(), self.catalog_job.is_some()) {
+                    (Some(catalog), _) => Ready::Now(Arc::clone(catalog)),
+                    (None, true) => {
+                        Ready::NotYet("The game's models are still being read".to_string())
+                    }
+                    (None, false) => Ready::Failed(
+                        "The game's models could not be read; the Roads and Objects lists say why"
+                            .to_string(),
+                    ),
+                };
+                reply.send(answer).ok();
+            }
         }
+    }
+
+    /// The source layer after an edit the editor just made, as the answer of the edit's request.
+    fn source_after_edit(&mut self) -> Result<Arc<Source>, String> {
+        self.edit
+            .session()
+            .map(edit::EditSession::source_arc)
+            .ok_or_else(|| "The edit cannot be made: the map is not ready".to_string())
     }
 
     /// The aspect (width over height) of the active view; 1 before it was drawn.

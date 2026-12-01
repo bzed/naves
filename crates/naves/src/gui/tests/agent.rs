@@ -1196,6 +1196,134 @@ fn undo_never_hands_out_a_terrain_id_again() {
 }
 
 #[test]
+fn an_agent_object_edit_is_one_undo_step() {
+    use naves_core::edits::ObjectEdits;
+
+    let mut a = agent(true);
+    let args = json!({
+        "model": "dz\\structures\\roads\\parts\\asf1_25.p3d",
+        "point": [750, 750],
+        "yaw_deg": 30,
+    });
+    let placed = json_of(&a.call("model_place", &args));
+    assert_eq!(placed["by"], "ai");
+    // on the map at once: the editor draws the models of its session
+    assert_eq!(a.app().model_shapes().len(), 1);
+    {
+        let session = a.app().edit.session().unwrap();
+        assert_eq!(session.source.objects.models.len(), 1);
+        assert_eq!(session.source.objects.models[0].scale, 1.0);
+        assert!(session.can_undo(), "one edit, one undo step");
+    }
+    let saved = ObjectEdits::load(&a.dir).unwrap();
+    assert_eq!(saved.models.len(), 1);
+    assert_eq!(saved.models[0].by, By::Ai);
+
+    a.app_mut().undo();
+    assert!(a.app().model_shapes().is_empty(), "the undo takes it away");
+    assert_eq!(ObjectEdits::load(&a.dir).unwrap().models.len(), 0);
+}
+
+#[test]
+fn an_agent_terrain_edit_shows_at_once_and_is_one_undo_step() {
+    use naves_core::edits::{By, TerrainEdits};
+
+    let mut a = agent(true);
+    let args = json!({
+        "kind": "pad",
+        "points": [[700, 700], [760, 700], [760, 760], [700, 760]],
+        "target": {"offset": 0.0},
+    });
+    let added = json_of(&a.call("terrain_shape_add", &args));
+    assert_eq!(added["by"], "ai");
+    let id = added["id"].as_u64().unwrap();
+    {
+        let session = a.app().edit.session().unwrap();
+        assert!(
+            session.source.terrain.shapes.iter().any(|s| s.id == id),
+            "the editor holds the shape"
+        );
+        assert!(session.can_undo());
+    }
+    assert_eq!(TerrainEdits::load(&a.dir).unwrap().shapes.len(), 1);
+
+    // the delete of the shape is one step of its own
+    let deleted = json_of(&a.call("terrain_delete", &json!({ "id": id })));
+    assert_eq!(deleted, json!({ "deleted": id }));
+    assert_eq!(
+        a.app().edit.session().unwrap().source.terrain.shapes.len(),
+        0,
+        "the delete took the shape away"
+    );
+    a.app_mut().undo();
+    assert_eq!(
+        a.app().edit.session().unwrap().source.terrain.shapes.len(),
+        1,
+        "the undo brings it back"
+    );
+    assert_eq!(TerrainEdits::load(&a.dir).unwrap().shapes[0].by, By::Ai);
+}
+
+#[test]
+fn an_agent_object_delete_takes_its_earthwork_with_it() {
+    use naves_core::edits::{Attached, Height, NewShape, ObjectEdits, ShapeKind, Stage};
+
+    let mut a = agent(true);
+    let args = json!({
+        "model": "dz\\structures\\roads\\parts\\asf1_25.p3d",
+        "point": [750, 750],
+    });
+    let id = json_of(&a.call("model_place", &args))["id"]
+        .as_u64()
+        .unwrap();
+    // the earthwork the build makes for a placed piece: a pad attached to the model
+    a.app_mut()
+        .edit_snapshot(|snapshot, _| {
+            snapshot
+                .terrain
+                .add_shape(NewShape {
+                    kind: ShapeKind::Pad,
+                    ring: vec![
+                        (47.55, 12.97),
+                        (47.551, 12.97),
+                        (47.551, 12.971),
+                        (47.55, 12.971),
+                    ],
+                    line: Vec::new(),
+                    width_m: None,
+                    target: Some(Height::Offset(0.0)),
+                    from: None,
+                    to: None,
+                    height_m: None,
+                    blend_m: 4.0,
+                    stage: Stage::Ground,
+                    attached: Some(Attached::Model(id)),
+                    by: By::User,
+                })
+                .map(|_| ())
+        })
+        .unwrap();
+
+    let deleted = json_of(&a.call("object_delete", &json!({ "id": id })));
+    assert_eq!(deleted, json!({ "deleted": id }));
+    {
+        let session = a.app().edit.session().unwrap();
+        assert_eq!(session.source.objects.models.len(), 0, "the model went");
+        assert_eq!(
+            session.source.terrain.shapes.len(),
+            0,
+            "its earthwork went with it"
+        );
+    }
+    assert_eq!(ObjectEdits::load(&a.dir).unwrap().models.len(), 0);
+    // one undo step puts both back
+    a.app_mut().undo();
+    let session = a.app().edit.session().unwrap();
+    assert_eq!(session.source.objects.models.len(), 1);
+    assert_eq!(session.source.terrain.shapes.len(), 1);
+}
+
+#[test]
 fn an_agent_asking_for_the_surfaces_without_the_copy_is_refused() {
     let mut a = agent(true);
     // the copy goes; the editor reads its map again and draws it without the OpenStreetMap ground

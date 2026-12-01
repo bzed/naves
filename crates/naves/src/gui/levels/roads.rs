@@ -505,7 +505,7 @@ pub fn problems(generated: &Generated) -> Vec<Problem> {
         .collect()
 }
 
-fn family_name(family: Family) -> &'static str {
+pub(crate) fn family_name(family: Family) -> &'static str {
     match family {
         Family::Asf1 => "Wide asphalt",
         Family::Asf2 => "Asphalt",

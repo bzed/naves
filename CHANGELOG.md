@@ -35,6 +35,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- MCP tools for terrain edits, placed models, object edits, bridge replacements and a catalog search.
 - The Objects level: place any catalog model, move, turn, scale, duplicate and delete it.
 - Generated objects can be moved, deleted and replaced on the Objects level; a bridge is replaced
   as a whole from the Roads level (Alt+click).

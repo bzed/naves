@@ -18,7 +18,7 @@ mod edit;
 mod imagery;
 mod layers;
 mod layout;
-mod levels;
+pub(crate) mod levels;
 mod map_view;
 mod osm_import;
 mod palette;

@@ -12,10 +12,11 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::Duration;
 
 use eframe::egui;
-use naves_core::edits::{EditsError, WayEdits};
+use naves_core::catalog::PieceCatalog;
+use naves_core::edits::{EditsError, ObjectEdits, TerrainEdits, WayEdits};
 use naves_core::project::Project;
 use naves_export::build::BuildOutput;
-use naves_export::generate::Source;
+use naves_export::generate::{Generated, Source};
 use naves_export::imagery_fetch::FetchRequest;
 use naves_export::osm_import::ImportReport;
 use naves_formats::osm::OsmData;
@@ -28,6 +29,12 @@ pub type Reply<T> = oneshot::Sender<T>;
 
 /// An edit of the road edits, run by the GUI through its edit session.
 pub type EditOp = Box<dyn FnOnce(&mut WayEdits, &Source) -> Result<(), EditsError> + Send>;
+
+/// An edit of the terrain edits, run by the GUI through its edit session.
+pub type TerrainOp = Box<dyn FnOnce(&mut TerrainEdits, &Source) -> Result<(), EditsError> + Send>;
+
+/// An edit of the placed models, object edits and bridge replacements, run by the GUI through its edit session.
+pub type ObjectOp = Box<dyn FnOnce(&mut ObjectEdits, &Source) -> Result<(), EditsError> + Send>;
 
 /// What the editor has of a thing the agent waits for.
 #[derive(Debug)]
@@ -202,6 +209,34 @@ pub enum EditorRequest {
         /// The source layer after the edit, or why it was not made.
         reply: Reply<Result<Arc<Source>, String>>,
     },
+    /// One terrain edit, one undo step.
+    EditTerrain {
+        /// The edit.
+        op: TerrainOp,
+        /// Run the edit only when [`EditClaim::start`] says so.
+        claim: Arc<EditClaim>,
+        /// The source layer after the edit, or why it was not made.
+        reply: Reply<Result<Arc<Source>, String>>,
+    },
+    /// One edit of the placed models, object edits or bridge replacements, one undo step.
+    EditObjects {
+        /// The edit.
+        op: ObjectOp,
+        /// Run the edit only when [`EditClaim::start`] says so.
+        claim: Arc<EditClaim>,
+        /// The source layer after the edit, or why it was not made.
+        reply: Reply<Result<Arc<Source>, String>>,
+    },
+    /// Deletes a placed model, object edit or bridge replacement with the earthwork attached to it, as one undo
+    /// step.
+    DeleteObject {
+        /// The entry.
+        id: u64,
+        /// The source layer after the edit, or why it was not made.
+        reply: Reply<Result<Arc<Source>, String>>,
+    },
+    /// The game's road pieces, junctions, bridges and panels, as the editor read them.
+    Catalog(Reply<Ready<Arc<PieceCatalog>>>),
     /// The heightmap and what `needs` asks for, as the editor holds them.
     Map {
         /// What the caller needs besides the heightmap.
@@ -492,26 +527,104 @@ impl EditorHost {
         self.edit_request(op).await
     }
 
-    /// Asks the editor for the edit. When the wait runs out the edit is given up for good: the editor skips it.
-    pub(crate) async fn edit_request<T: Send + 'static>(
+    pub(super) async fn edit_terrain<T: Send + 'static>(
         &self,
-        op: impl FnOnce(&mut WayEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+        op: impl FnOnce(&mut TerrainEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        // an edit needs the map data; wait for it before taking the turn
+        self.source().await?;
+        self.terrain_request(op).await
+    }
+
+    pub(super) async fn edit_objects<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut ObjectEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        self.source().await?;
+        self.objects_request(op).await
+    }
+
+    /// Asks the editor for the delete of `id`. When the wait runs out nothing is deleted.
+    pub(super) async fn delete_object(&self, id: u64) -> Result<(), String> {
+        self.source().await?;
+        let _turn = self.writes.lock().await;
+        self.ask(|reply| EditorRequest::DeleteObject { id, reply })
+            .await?
+            .map(|_| ())
+    }
+
+    /// The roads of the last build: what the editor has, or nothing while it makes them (and nothing while they
+    /// failed, so that a project without the build tools still lists what it has).
+    pub(super) async fn built_roads(&self) -> Result<Option<Arc<Generated>>, String> {
+        let needs = MapNeeds {
+            roads: true,
+            ..MapNeeds::default()
+        };
+        match self
+            .ask(|reply| EditorRequest::Map { needs, reply })
+            .await?
+        {
+            Ready::Now(data) => Ok(data.roads),
+            Ready::NotYet(_) | Ready::Failed(_) => Ok(None),
+        }
+    }
+
+    /// The game's models; waits while the editor reads them.
+    pub(super) async fn catalog(&self) -> Result<Arc<PieceCatalog>, String> {
+        self.wait(EditorRequest::Catalog).await
+    }
+
+    /// Asks the editor for the terrain edit `op`. When the wait runs out the edit is given up for good.
+    async fn terrain_request<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut TerrainEdits, &Source) -> Result<T, EditsError> + Send + 'static,
     ) -> Result<(T, Arc<Source>), String> {
         let _turn = self.writes.lock().await;
         let (value_tx, value_rx) = oneshot::channel();
-        let op: EditOp = Box::new(move |edits, source| {
+        let op: TerrainOp = Box::new(move |edits, source| {
             let value = op(edits, source)?;
             // the receiver is gone when the call was dropped; the edit is made all the same
             value_tx.send(value).ok();
             Ok(())
         });
+        self.wait_edit(value_rx, |claim, reply| EditorRequest::EditTerrain {
+            op,
+            claim,
+            reply,
+        })
+        .await
+    }
+
+    /// Asks the editor for the object edit `op`. When the wait runs out the edit is given up for good.
+    async fn objects_request<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut ObjectEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        let _turn = self.writes.lock().await;
+        let (value_tx, value_rx) = oneshot::channel();
+        let op: ObjectOp = Box::new(move |edits, source| {
+            let value = op(edits, source)?;
+            value_tx.send(value).ok();
+            Ok(())
+        });
+        self.wait_edit(value_rx, |claim, reply| EditorRequest::EditObjects {
+            op,
+            claim,
+            reply,
+        })
+        .await
+    }
+
+    /// Sends what `make` builds from the claim and the reply, and waits for the answer and the value the edit left in
+    /// `value_rx`. A wait that runs out gives the edit up for good.
+    async fn wait_edit<T: Send + 'static>(
+        &self,
+        value_rx: oneshot::Receiver<T>,
+        make: impl FnOnce(Arc<EditClaim>, Reply<Result<Arc<Source>, String>>) -> EditorRequest,
+    ) -> Result<(T, Arc<Source>), String> {
         let claim = Arc::new(EditClaim::default());
         let guard = CancelOnDrop(Arc::clone(&claim));
-        let mut answer = self.send(|reply| EditorRequest::Edit {
-            op,
-            claim: Arc::clone(&claim),
-            reply,
-        })?;
+        let mut answer = self.send(|reply| make(Arc::clone(&claim), reply))?;
         let source = match tokio::time::timeout(self.edit_deadline, &mut answer).await {
             Ok(answered) => answered.map_err(|_| self.closed())??,
             Err(_) if claim.cancel() => {
@@ -525,5 +638,27 @@ impl EditorHost {
             .await
             .map_err(|_| "internal error: the edit returned no value".to_string())?;
         Ok((value, source))
+    }
+
+    /// Asks the editor for the road edit. When the wait runs out the edit is given up for good: the editor skips
+    /// it.
+    pub(crate) async fn edit_request<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut WayEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        let _turn = self.writes.lock().await;
+        let (value_tx, value_rx) = oneshot::channel();
+        let op: EditOp = Box::new(move |edits, source| {
+            let value = op(edits, source)?;
+            // the receiver is gone when the call was dropped; the edit is made all the same
+            value_tx.send(value).ok();
+            Ok(())
+        });
+        self.wait_edit(value_rx, |claim, reply| EditorRequest::Edit {
+            op,
+            claim,
+            reply,
+        })
+        .await
     }
 }
