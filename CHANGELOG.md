@@ -32,6 +32,8 @@ All notable changes to this project are documented here. The format follows
 - A car park or other lot over ground you shaped by hand is reported.
 - A bridge span ends where its stretch ends: two bridges that follow each other in the road network are two spans, so a
   replacement takes only the bridge it was made for.
+- A `naves mcp` server reads `edits/terrain.toml` and `edits/objects.toml` again before its next edit, so an edit the
+  editor or you made meanwhile is kept instead of overwritten.
 
 ### Added
 

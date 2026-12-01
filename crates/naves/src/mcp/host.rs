@@ -623,8 +623,9 @@ impl StandaloneHost {
         })
     }
 
-    /// The source layer. The extract is read again only when the project file has changed; the edits are
-    /// applied again only when `edits/ways.toml` differs from what the cached source was made with.
+    /// The source layer. The extract is read again only when the project file has changed; the edits are taken
+    /// from the files again, and the ways applied again only when `edits/ways.toml` differs from what the cached
+    /// source was made with.
     async fn source(&self) -> Result<Arc<Source>, String> {
         Ok(self.source_of_project().await?.2)
     }
@@ -641,13 +642,23 @@ impl StandaloneHost {
                 && cached_project == project
                 && cached_stamp == stamp
             {
+                // the three edit files are read again: an edit made outside this server (by the editor, by hand)
+                // is otherwise overwritten by the next one saved here. Only the ways need applying again; the
+                // terrain and the objects are read as they are and nothing is derived from them in the source.
                 let edits = load_edits(&dir)?;
-                if edits == source.edits {
+                let terrain = load_terrain(&dir)?;
+                let objects = load_objects(&dir)?;
+                let ways_changed = edits != source.edits;
+                if !ways_changed && terrain == source.terrain && objects == source.objects {
                     return Ok((project, stamp, source));
                 }
                 let mut next = (*source).clone();
                 next.edits = edits;
-                next.reapply();
+                if ways_changed {
+                    next.reapply();
+                }
+                next.terrain = terrain;
+                next.objects = objects;
                 return Ok((project, stamp, Arc::new(next)));
             }
             let source = read_source(&dir, &project).map_err(|e| e.to_string())?;

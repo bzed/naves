@@ -179,9 +179,11 @@ is already deleted (`road_reset` brings it back) and a `road_reset` of a way wit
 has only moved nodes has no edit of its own: its nodes stay moved). A `road_reset` of an edit whose OpenStreetMap
 way is no longer in the extract removes the edit and answers `{"removed": id}`. Every edit is
 written at once to `edits/ways.toml`, marked `by = "ai"`; when a tool reports an error nothing was written, and a damaged
-`edits/ways.toml` is never overwritten. There is no undo in `naves mcp <dir>` (the editor has one). The edits are
-in the generated roads of `roads_stats`, `validation_list` and the road layers of `render_topdown` at once, but the
-game changes only with the next `build`.
+`edits/ways.toml` is never overwritten. There is no undo in `naves mcp <dir>` (the editor has one). An edit made
+meanwhile by another program — the editor or you in a text editor — is read from `edits/ways.toml`,
+`edits/terrain.toml` and `edits/objects.toml` before the server's next edit, which is saved together with it instead
+of over it. The edits are in the generated roads of `roads_stats`, `validation_list` and the road layers of
+`render_topdown` at once, but the game changes only with the next `build`.
 
 **`terrain_list`, `terrain_shape_add`, `terrain_shape_change`, `terrain_stroke_add` and `terrain_delete`** work on
 `edits/terrain.toml`: earthwork shapes (a pad, cut, fill, mound, pit, ramp, ditch, embankment or terrace) and brush

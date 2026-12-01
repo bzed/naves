@@ -1835,6 +1835,122 @@ async fn objects_list_says_to_build_the_roads_without_a_build() {
     assert_eq!(listed["models"], json!([]));
 }
 
+/// Places one road piece at the map point `point` through the server.
+async fn place_a_piece(f: &Fixture, point: Value) -> Value {
+    let args = json!({"model": "dz\\structures\\roads\\parts\\asf1_25.p3d", "point": point});
+    json_of(&call(f, "model_place", args).await)
+}
+
+/// Adds a pad of 60 m at the map point `(x, 700)` through the server.
+async fn add_a_pad(f: &Fixture, x: f64) -> Value {
+    let args = json!({
+        "kind": "pad",
+        "points": [[x, 700.0], [x + 60.0, 700.0], [x + 60.0, 760.0], [x, 760.0]],
+        "target": {"level": 610.0},
+    });
+    json_of(&call(f, "terrain_shape_add", args).await)
+}
+
+#[tokio::test]
+async fn an_outside_object_edit_is_not_overwritten() {
+    use naves_core::edits::{By, HeightMode, NewModel};
+
+    let f = start_roads(false).await;
+    let first = place_a_piece(&f, json!([700, 700])).await;
+    assert_eq!(object_edits(&f).models.len(), 1);
+
+    // the editor places a piece while the server holds the source it read for the first one
+    let mut outside = object_edits(&f);
+    let second = outside
+        .add_model(NewModel {
+            model: "dz\\structures\\roads\\parts\\asf3_6.p3d".to_string(),
+            at: (47.552, 12.977),
+            yaw_deg: 0.0,
+            scale: 1.0,
+            height: HeightMode::Ground,
+            earthwork: None,
+            by: By::User,
+        })
+        .unwrap();
+    outside.save(&f.proj).unwrap();
+
+    let third = place_a_piece(&f, json!([1100, 1100])).await;
+    let edits = object_edits(&f);
+    assert_eq!(edits.models.len(), 3, "{:?}", edits.models);
+    assert_eq!(edits.models[0].id, first["id"].as_u64().unwrap());
+    assert_eq!(edits.models[2].id, third["id"].as_u64().unwrap());
+    assert!(
+        edits
+            .models
+            .iter()
+            .any(|m| m.id == second && m.by == By::User),
+        "the piece of the editor is still there: {:?}",
+        edits.models
+    );
+    let ids: std::collections::BTreeSet<u64> = edits.models.iter().map(|m| m.id).collect();
+    assert_eq!(
+        ids.len(),
+        3,
+        "each piece has its own id: {:?}",
+        edits.models
+    );
+}
+
+#[tokio::test]
+async fn an_outside_terrain_edit_is_not_overwritten() {
+    use naves_core::edits::{By, NewShape, ShapeKind, Stage};
+
+    let f = start_roads(false).await;
+    let first = add_a_pad(&f, 700.0).await;
+    assert_eq!(terrain_edits(&f).shapes.len(), 1);
+
+    // the editor adds a mound while the server holds the source it read for the pad
+    let mut outside = terrain_edits(&f);
+    let second = outside
+        .add_shape(NewShape {
+            kind: ShapeKind::Mound,
+            ring: vec![
+                (47.552, 12.977),
+                (47.5525, 12.977),
+                (47.5525, 12.9775),
+                (47.552, 12.9775),
+            ],
+            line: Vec::new(),
+            width_m: None,
+            target: None,
+            from: None,
+            to: None,
+            height_m: Some(2.0),
+            blend_m: 4.0,
+            stage: Stage::Ground,
+            attached: None,
+            by: By::User,
+        })
+        .unwrap();
+    outside.save(&f.proj).unwrap();
+
+    let third = add_a_pad(&f, 1100.0).await;
+    let edits = terrain_edits(&f);
+    assert_eq!(edits.shapes.len(), 3, "{:?}", edits.shapes);
+    assert_eq!(edits.shapes[0].id, first["id"].as_u64().unwrap());
+    assert_eq!(edits.shapes[2].id, third["id"].as_u64().unwrap());
+    assert!(
+        edits
+            .shapes
+            .iter()
+            .any(|s| s.id == second && s.by == By::User),
+        "the mound of the editor is still there: {:?}",
+        edits.shapes
+    );
+    let ids: std::collections::BTreeSet<u64> = edits.shapes.iter().map(|s| s.id).collect();
+    assert_eq!(
+        ids.len(),
+        3,
+        "each shape has its own id: {:?}",
+        edits.shapes
+    );
+}
+
 #[tokio::test]
 async fn a_catalog_search_needs_the_game_s_models() {
     let f = start_roads(false).await;
