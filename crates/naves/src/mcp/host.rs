@@ -691,7 +691,8 @@ mod tests {
 
     #[test]
     fn the_guide_is_filled_in_from_a_checkout_with_windows_line_ends() {
-        let crlf = GUIDE.replace('\n', "\r\n");
+        // the same text with Windows line ends, whichever ends this checkout gave the file
+        let crlf = GUIDE.replace("\r\n", "\n").replace('\n', "\r\n");
         let filled = fill_guide(&crlf, EDITOR_TOOLS, EDITOR_PARAGRAPH);
         assert!(!filled.contains("<!--"), "a placeholder was left in");
         assert_eq!(filled, *EDITOR_GUIDE);
