@@ -10,11 +10,6 @@
 //!
 //! The agent is untrusted: lines are capped by the transport, and everything it says is parsed by the SDK.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the GUI starts the client in a following task")
-)]
-
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

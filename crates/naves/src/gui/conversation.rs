@@ -160,20 +160,14 @@ impl Conversation {
     }
 
     /// About how many bytes the entries hold; at most [`MAX_BYTES`] unless the newest entry alone is larger.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the test of the budget reads it")
-    )]
+    #[cfg(test)]
     pub fn bytes(&self) -> usize {
         self.held
     }
 
     /// Whether the agent lost the editor since the conversation started: the words of the entry say that only a
     /// new chat gives it the editor again.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the waiting block of the next task reads it")
-    )]
+    #[cfg(test)]
     pub fn lost(&self) -> bool {
         self.lost
     }

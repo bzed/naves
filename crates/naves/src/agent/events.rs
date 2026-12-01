@@ -4,14 +4,6 @@
 //! What the GUI sends to the agent session and what the session reports back. The views hold owned strings
 //! only, no SDK types, so that the GUI does not depend on the protocol crate.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the GUI uses the commands and events in a following task"
-    )
-)]
-
 /// What the GUI asks the session to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
