@@ -356,8 +356,11 @@ impl AgentClient {
             },
         )?;
         let answer = client.await_answer(&notify).await;
-        // the regular end: standard input closed, the grace of the session, then the group
-        client.stop().finish_now();
+        // standard input closed, a short wait, then the group: off the runtime's workers, since the wait blocks
+        let stopping = client.stop();
+        if let Err(error) = tokio::task::spawn_blocking(move || stopping.finish_now()).await {
+            tracing::warn!(%error, "ending the probed agent failed");
+        }
         answer
     }
 
