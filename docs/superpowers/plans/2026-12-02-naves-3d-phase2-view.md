@@ -190,7 +190,7 @@ texture each, blended in the shader by opacity uniforms (spike note, section 3).
   And a non-ignored `without_an_adapter_offscreen_says_so` that forces a backend set with no adapter
   (`wgpu::Backends::empty()` through a test-only option) → `Err(RenderError::NoAdapter)`.
 - [ ] **Step 2:** `NAVES_GPU_TESTS=1 make test` locally (`mesa-vulkan-drivers` is installed on the maintainer's
-  machine; force lavapipe with `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`) → FAIL.
+  machine; force lavapipe with `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`) → FAIL.
 - [ ] **Step 3:** implement. **Step 4:** PASS locally on lavapipe and on the maintainer's radv; CI change in the same
   commit. **Step 5: Commit** `feat: the 3D renderer drapes the map with one texture per layer`.
 
