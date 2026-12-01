@@ -1,0 +1,9 @@
+format = 1
+next_id = 2
+
+[[model]]
+id = 1
+model = "dz/x.p3d"
+at = [47.55, 12.9]
+yaw_deg = 0.0
+scale = 0.05

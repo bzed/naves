@@ -177,15 +177,17 @@ impl Overrides {
     ///
     /// # Errors
     /// [`OverridesError::Parse`] if the text is not a valid list of edits, [`OverridesError::Invalid`] if an
-    /// edit holds a number that is not finite (TOML allows `nan` and `inf`) or a model name that is empty or
-    /// not ASCII.
+    /// edit holds a number that is not finite (TOML allows `nan` and `inf`) or a model path that cannot be
+    /// used (see [`crate::edits::objects::check_model_path`]).
     pub fn parse(text: &str) -> Result<Overrides, OverridesError> {
         let overrides: Overrides = toml::from_str(text)?;
         overrides.validate()?;
         Ok(overrides)
     }
 
-    /// Checks that every edit can be used: finite numbers, and model names that are not empty and are ASCII.
+    /// Checks that every edit can be used: finite numbers, and model paths the build can join to its folder
+    /// (relative, printable ASCII, no empty part, no `..`, no drive letter; see
+    /// [`crate::edits::objects::check_model_path`]).
     ///
     /// # Errors
     /// [`OverridesError::Invalid`] for the first edit that cannot be used.
@@ -203,14 +205,8 @@ impl Overrides {
                     Err(bad(field, "a number that is not finite"))
                 }
             };
-            let model = |field: &'static str, name: &str| {
-                if name.is_empty() {
-                    Err(bad(field, "an empty name"))
-                } else if !name.is_ascii() {
-                    Err(bad(field, "a name with characters other than ASCII"))
-                } else {
-                    Ok(())
-                }
+            let model = |field: &'static str, path: &str| {
+                crate::edits::objects::check_model_path(path).map_err(|problem| bad(field, problem))
             };
             finite("generated_at", edit.generated_at.0)?;
             finite("generated_at", edit.generated_at.1)?;

@@ -54,6 +54,7 @@ All notable changes to this project are documented here. The format follows
 - `naves:earthwork=no` on a way switches the earthwork of that road off; the earthwork keeps ground shaped by hand and reports a `road_conflict` where a road wants another height there.
 - Builds apply `edits/terrain.toml`: ground edits before the roads (roads do not change their shapes), finish edits after them; the report counts them.
 - `edits/terrain.toml`: brush strokes and earthwork shapes, in latitude and longitude and real metres.
+- `edits/objects.toml`: placed models, edits of generated objects and bridge replacements, in latitude and longitude.
 - The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.
 - Settings → Agent adds Náves to Claude Code, Codex, Gemini CLI, Mistral Vibe or OpenCode with one click.
 - The editor can start an ACP agent in the project folder and hand it its MCP server (the chat window follows).

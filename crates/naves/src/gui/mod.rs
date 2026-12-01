@@ -1913,9 +1913,11 @@ impl NavesApp {
                 .and_then(|s| s.source.terrain.shapes.iter().find(|x| x.id == id));
             if let Some(shape) = shape {
                 let ground = self.shape_ground(shape);
-                let attached = shape
-                    .attached
-                    .map(|naves_core::edits::Attached::Way(w)| w.to_string());
+                let attached = shape.attached.map(|attached| match attached {
+                    naves_core::edits::Attached::Way(way) => way.to_string(),
+                    naves_core::edits::Attached::Model(id) => format!("model {id}"),
+                    naves_core::edits::Attached::Bridge(id) => format!("bridge {id}"),
+                });
                 if let Some(change) =
                     edit::properties::shape_properties(ui, shape, attached, ground)
                 {

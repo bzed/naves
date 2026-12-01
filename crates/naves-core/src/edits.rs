@@ -9,6 +9,7 @@
 pub mod apply;
 pub mod ids;
 pub mod lines;
+pub mod objects;
 pub mod ops;
 pub mod shape;
 pub mod terrain;
@@ -19,6 +20,11 @@ use std::path::PathBuf;
 pub use apply::{EditIssue, EditReport, apply_lot_edits, apply_way_edits};
 pub use ids::{ElementId, ElementIdError, USER_ID_BASE};
 pub use lines::{MAX_LISTED_WAYS, NodeIndex, SNAP_M, check_line};
+pub use objects::{
+    BridgeReplacement, Earthwork, HeightMode, MAX_BRIDGE_WAYS, MAX_BRIDGES, MAX_MODEL_PATH,
+    MAX_MODELS, MAX_OBJECT_EDITS, NewBridge, NewModel, NewObjectEdit, ObjectAction, ObjectEdit,
+    ObjectEdits, PlacedModel, check_model_path,
+};
 pub use shape::{HeightSlot, TerrainIssue, TerrainReport, apply_terrain_edits, height_reference};
 pub use terrain::{
     Attached, BrushTool, Height, MAX_SHAPE_POINTS, MAX_SHAPES, MAX_STROKE_POINTS, MAX_STROKES,

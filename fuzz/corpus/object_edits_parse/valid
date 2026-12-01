@@ -1,0 +1,33 @@
+format = 1
+next_id = 4
+
+[[model]]
+id = 1
+model = "dz\\structures\\roads\\parts\\asf1_6.p3d"
+at = [47.5500, 12.9700]
+yaw_deg = 90.0
+scale = 1.5
+height = { offset = 2.0 }
+earthwork = "none"
+by = "ai"
+
+[[object]]
+id = 2
+object = "road/123:1-5/4"
+generated_model = "dz\\structures\\roads\\parts\\asf3_25.p3d"
+generated_at = [10.5, 20.25]
+generated_yaw_deg = 12.5
+
+[object.edit]
+kind = "moved"
+at = [47.5501, 12.9702]
+yaw_deg = 270.0
+
+[[bridge]]
+id = 3
+at = [47.5600, 12.9800]
+ways = [9, "u2"]
+model = "dz\\bridges\\bridge_stone_25.p3d"
+scale = 1.5
+offset_m = -1.25
+earthwork = "fit"

@@ -118,6 +118,23 @@ pub enum Height {
 pub enum Attached {
     /// A way of `edits/ways.toml`.
     Way(ElementId),
+    /// A placed model of `edits/objects.toml`.
+    Model(u64),
+    /// A bridge replacement of `edits/objects.toml`.
+    Bridge(u64),
+}
+
+/// Checks an `attached` of a shape: it must name an entry an edit file can give out.
+fn check_attached(what: &str, attached: Option<Attached>) -> Result<(), EditsError> {
+    match attached {
+        Some(Attached::Way(way)) if way.raw().is_none() => {
+            Err(invalid(what, "the attached way's id cannot be used"))
+        }
+        Some(Attached::Model(id) | Attached::Bridge(id)) if id == 0 => {
+            Err(invalid(what, "the attached entry's id cannot be used"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// A brush stroke.
@@ -494,11 +511,7 @@ impl TerrainEdits {
             if !ids.insert(shape.id) {
                 return Err(invalid(&what, "id is used twice"));
             }
-            if let Some(Attached::Way(way)) = shape.attached
-                && way.raw().is_none()
-            {
-                return Err(invalid(&what, "the attached way's id cannot be used"));
-            }
+            check_attached(&what, shape.attached)?;
             check_shape_fields(
                 &what,
                 &NewShape {
@@ -587,11 +600,7 @@ impl TerrainEdits {
     pub fn add_shape(&mut self, new: NewShape) -> Result<u64, EditsError> {
         let what = "new shape";
         check_shape_fields(what, &new)?;
-        if let Some(Attached::Way(way)) = new.attached
-            && way.raw().is_none()
-        {
-            return Err(invalid(what, "the attached way's id cannot be used"));
-        }
+        check_attached(what, new.attached)?;
         if self.shapes.len() >= MAX_SHAPES {
             return Err(invalid(what, "too many shapes"));
         }
@@ -607,11 +616,7 @@ impl TerrainEdits {
     pub fn replace_shape(&mut self, id: u64, new: NewShape) -> Result<(), EditsError> {
         let what = format!("shape {id}");
         check_shape_fields(&what, &new)?;
-        if let Some(Attached::Way(way)) = new.attached
-            && way.raw().is_none()
-        {
-            return Err(invalid(&what, "the attached way's id cannot be used"));
-        }
+        check_attached(&what, new.attached)?;
         let slot = self
             .shapes
             .iter_mut()
@@ -637,11 +642,16 @@ impl TerrainEdits {
         Err(invalid(&format!("element {id}"), "unknown stroke or shape"))
     }
 
-    /// Deletes every shape attached to `way` and returns how many there were.
-    pub fn delete_attached(&mut self, way: ElementId) -> usize {
+    /// Deletes every shape attached to `attached` and returns how many there were.
+    pub fn delete_attached_to(&mut self, attached: &Attached) -> usize {
         let before = self.shapes.len();
         self.shapes
-            .retain(|s| s.attached != Some(Attached::Way(way)));
+            .retain(|s| s.attached.as_ref() != Some(attached));
         before - self.shapes.len()
+    }
+
+    /// Deletes every shape attached to `way` and returns how many there were.
+    pub fn delete_attached(&mut self, way: ElementId) -> usize {
+        self.delete_attached_to(&Attached::Way(way))
     }
 }
