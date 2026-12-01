@@ -9,7 +9,7 @@ use naves_core::osm::OsmWay;
 
 use super::*;
 use crate::gui::edit::{EditSession, EditState, Origin};
-use crate::gui::worker::RoadsState;
+use crate::gui::worker::{HeightmapState, RoadsState};
 
 /// A session on the roads of the Königssee fixture.
 fn session(root: &Path) -> (EditSession, PathBuf) {
@@ -380,6 +380,12 @@ fn a_click_in_select_picks_the_source_way() {
     h.key_press(egui::Key::Num4);
     h.run_steps(3);
     assert_eq!(h.state().panel.active, Level::Roads);
+    // the map has to be drawn before a click can be read off it: the rectangle the map is given decides how far off
+    // a click may be, and the view only gets the click while the map is drawn at all
+    step_until(&mut h, |h| {
+        matches!(h.state().heightmap, HeightmapState::Ready(_))
+            && h.state().seen_rect != egui::Rect::NOTHING
+    });
     let map = h.state().form.project.map_size_m();
     let focus = ViewFocus {
         center: WorldPoint {
