@@ -79,6 +79,8 @@ pub const EDITOR_FAILED_NOTE: &str =
     "The agent cannot see the map: the editor's connection did not start. See Settings → Agent.";
 /// The note for a prompt that a cancel dropped while the session was still starting.
 const NOT_SENT_NOTE: &str = "Not sent: you stopped it before the agent was ready.";
+/// The note when the agent kept its turn after it was asked to cancel it: the chat offers to start it again.
+pub const NOT_STOPPED_NOTE: &str = "The agent did not stop. Start it again?";
 
 /// How an MCP client starts the bridge to this editor.
 #[derive(Clone, PartialEq, Eq)]
@@ -869,7 +871,7 @@ async fn turn_loop(
             },
             () = at(restart_at) => {
                 restart_at = None;
-                emit.emit(Event::Note("The agent did not stop. Start it again?".to_owned()));
+                emit.emit(Event::Note(NOT_STOPPED_NOTE.to_owned()));
             },
             termination = cx.terminated() => return Err(lost(&termination)),
         }

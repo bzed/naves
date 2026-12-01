@@ -4,14 +4,6 @@
 //! The editor's side of the agent chat: starting the agent with the first message, handing it what the editor
 //! shows, taking in what it reports, and reading the project files again after every turn.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the chat window of the next phase calls the chat's commands"
-    )
-)]
-
 use std::path::Path;
 
 use eframe::egui;
@@ -188,6 +180,8 @@ impl NavesApp {
                 self.agent_ctx = Some(ctx.clone());
                 self.chat.agent_name = agent.name;
                 self.chat.state = AgentState::Starting;
+                // the words of the session that ended are none of this one's
+                self.chat.stderr_tail = None;
                 self.agent_client = Some(client);
                 true
             }
@@ -321,6 +315,41 @@ impl NavesApp {
             client.send(Command::NewChat);
         }
         self.chat.clear();
+        // the next question gives its first option the keyboard, whatever request number it has
+        self.chat_ui.question_focus = None;
+    }
+
+    /// Starts the agent again after it stopped: the old session ends and the next message opens a new one.
+    pub(super) fn agent_restart(&mut self, ctx: &egui::Context) {
+        self.agent_stop();
+        self.agent_start(ctx);
+    }
+
+    /// Talks to another agent of the settings from now on: the running one is ended and the conversation goes, so
+    /// that the first message opens a conversation with the new agent.
+    pub(super) fn agent_switch(&mut self, ctx: &egui::Context, id: &str) {
+        if !self.prefs.agent.agents.iter().any(|agent| agent.id == id)
+            || self.prefs.agent.use_agent.as_deref() == Some(id)
+        {
+            return;
+        }
+        self.prefs.agent.use_agent = Some(id.to_string());
+        self.save_prefs();
+        self.agent_stop();
+        self.chat.clear();
+        self.chat_ui.question_focus = None;
+        // the name of the agent that left is not the name of this one: the header says what the settings hold
+        self.chat.agent_name.clear();
+        ctx.request_repaint();
+    }
+
+    /// Logs in with one of the methods the agent offered; the conversation is opened afterwards.
+    pub(super) fn agent_log_in(&mut self, method: &str) {
+        if let Some(client) = &self.agent_client {
+            client.send(Command::Authenticate {
+                method: method.to_string(),
+            });
+        }
     }
 
     /// Ends the agent. The next message starts it again. The agent leaves in the session's own task, so that
@@ -329,6 +358,9 @@ impl NavesApp {
         if let Some(client) = self.agent_client.take() {
             self.agents_stopping.push(client.stop());
             self.chat.state = AgentState::Stopped;
+            // its questions cannot be answered any more: the session answers them as cancelled, and so does the
+            // chat, so that nothing of the dead agent stays pinned above the field
+            self.chat.cancelled();
         }
     }
 

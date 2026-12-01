@@ -12,12 +12,13 @@ use eframe::egui::accesskit::Role;
 use eframe::egui::{self, RichText, TextEdit, WidgetInfo};
 use naves_ui::UiExt;
 
+use super::agent_panel::NEW_CHAT;
 #[cfg(test)]
 use super::agent_panel::{CLOSE_GLYPH, MOVE_GLYPH};
 use super::conversation::{Conversation, Entry};
 use super::edit::StepId;
 use super::{NavesApp, picture, theme};
-use crate::agent::events::{ToolCallView, ToolContentView};
+use crate::agent::events::{AgentState, ToolCallView, ToolContentView};
 use crate::mcp::editor::ViewRect;
 
 /// The sign in front of a row whose content is folded away, and of one whose content is shown.
@@ -84,6 +85,16 @@ const WAITING: &str = "Waiting for your answer.";
 /// The two buttons at the end of a map edit row.
 const GO_TO: &str = "Go to";
 const UNDO: &str = "Undo";
+/// What the chat says while no agent of the settings is chosen, and the button that opens the settings on their tab.
+const NO_AGENT: &str = "No agent is set up. Choose one in Settings → Agent.";
+const OPEN_SETTINGS: &str = "Open Settings → Agent";
+/// What the chat says while nothing was said yet: the agent starts with the first message, not with the panel.
+const FIRST_MESSAGE: &str = "starts with your first message.";
+/// What the chat says when the agent ended on its own, and the conversation starts over.
+const STOPPED: &str = "The agent stopped.";
+/// The button that sends what is typed, and the one that takes the place of Send while a turn runs.
+const SEND: &str = "Send";
+const STOP: &str = "Stop";
 
 /// The space between two entries.
 const GAP: f32 = 6.0;
@@ -98,6 +109,8 @@ enum Action {
     GoTo(ViewRect),
     /// Take the edit of an undo step back.
     Undo(StepId),
+    /// Begin a new conversation: the agent lost the editor, and only a new chat gives it back.
+    NewChat,
 }
 
 /// The width the panel's text is held to: about 70 characters of the body font, so that a wide panel gets
@@ -122,6 +135,9 @@ pub fn body(app: &mut NavesApp, ui: &mut egui::Ui) {
             if !app.chat_ui.follow {
                 newest_line(app, ui);
             }
+            // what waits for the user stands above the field, where it never scrolls away
+            stopped(app, ui);
+            waiting(app, ui);
             field(app, ui);
         });
 
@@ -136,7 +152,9 @@ pub fn body(app: &mut NavesApp, ui: &mut egui::Ui) {
         app.chat_ui.follow,
         std::mem::take(&mut app.chat_ui.jump_to_bottom),
     );
-    {
+    if app.chat.entries.is_empty() {
+        empty_state(app, ui);
+    } else {
         let chat = &app.chat;
         plan(chat, ui, &mut actions);
         app.chat_ui.follow = conversation(
@@ -158,7 +176,118 @@ pub fn body(app: &mut NavesApp, ui: &mut egui::Ui) {
             Action::Undo(step) => {
                 app.agent_undo(step);
             }
+            Action::NewChat => app.agent_new_chat(),
         }
+    }
+}
+
+/// What the panel says while the conversation is empty: which agent answers the first message, or where one is
+/// set up (spec 5.6, the words on empty and failed states).
+fn empty_state(app: &mut NavesApp, ui: &mut egui::Ui) {
+    let Some(name) = chosen_agent(app) else {
+        ui.label(NO_AGENT);
+        let settings = ui.add(egui::Button::new(OPEN_SETTINGS).frame_when_inactive(false));
+        settings.widget_info(|| WidgetInfo::labeled(Role::Button, true, OPEN_SETTINGS));
+        if settings.clicked() {
+            open_agent_settings(app);
+        }
+        return;
+    };
+    ui.label(format!("{PLACEHOLDER}. {name} {FIRST_MESSAGE}"));
+}
+
+/// The name of the agent the settings choose, while they choose one that is there.
+fn chosen_agent(app: &NavesApp) -> Option<String> {
+    let chosen = app.prefs.agent.use_agent.as_deref();
+    app.prefs
+        .agent
+        .agents
+        .iter()
+        .find(|agent| Some(agent.id.as_str()) == chosen)
+        .map(|agent| agent.name.clone())
+}
+
+/// Opens the settings on the tab where the agents are set up.
+fn open_agent_settings(app: &mut NavesApp) {
+    let mut window = super::prefs_window::PrefsWindow::default();
+    window.tab = super::prefs_window::PrefsTab::Agent;
+    app.prefs_window = Some(window);
+}
+
+/// A hairline with room around it: it says where one part of the panel ends and the next begins.
+fn hairline(ui: &mut egui::Ui) {
+    ui.add_space(GAP);
+    ui.separator();
+    ui.add_space(GAP);
+}
+
+/// The words of the session that ended on its own, and the end of what the agent printed, above the field: the
+/// header's "Start again" starts it again.
+fn stopped(app: &mut NavesApp, ui: &mut egui::Ui) {
+    let Some(tail) = app.chat.stderr_tail.clone() else {
+        return;
+    };
+    hairline(ui);
+    ui.label(STOPPED);
+    let tail = tail.trim_end();
+    if !tail.is_empty() {
+        ui.label(RichText::new(tail).monospace().color(quiet(ui)));
+    }
+}
+
+/// What the agent waits for: its newest question, with the options as buttons, or the ways to log in it offered.
+/// It is pinned above the field, and the first option of a question takes the keyboard once (spec 5.6).
+fn waiting(app: &mut NavesApp, ui: &mut egui::Ui) {
+    let question = app.chat.entries.iter().rev().find_map(|entry| match entry {
+        Entry::Question(question, None) => Some(question.clone()),
+        _ => None,
+    });
+    if let Some(question) = question {
+        hairline(ui);
+        ui.label(&question.title);
+        let first_focus = app.chat_ui.question_focus != Some(question.request);
+        let (mut answered, mut gave_focus) = (None, false);
+        ui.horizontal_wrapped(|ui| {
+            for (position, option) in question.options.iter().enumerate() {
+                let button = ui.add(egui::Button::new(&option.name));
+                button.widget_info(|| WidgetInfo::labeled(Role::Button, true, &option.name));
+                // one option per question takes the keyboard, so that Tab walks them from the first one
+                if first_focus && position == 0 {
+                    button.request_focus();
+                    gave_focus = true;
+                }
+                if button.clicked() {
+                    answered = Some(option.id.clone());
+                }
+            }
+        });
+        if gave_focus {
+            app.chat_ui.question_focus = Some(question.request);
+        }
+        if let Some(option) = answered {
+            app.agent_answer(question.request, Some(option));
+        }
+        return;
+    }
+    let Some(methods) = app.chat.login.clone() else {
+        return;
+    };
+    hairline(ui);
+    let mut chosen = None;
+    ui.horizontal_wrapped(|ui| {
+        for method in &methods {
+            let mut button = ui.add(egui::Button::new(&method.name));
+            if let Some(description) = &method.description {
+                button = button.on_hover_text(description);
+            }
+            button.widget_info(|| WidgetInfo::labeled(Role::Button, true, &method.name));
+            if button.clicked() {
+                chosen = Some(method.id.clone());
+            }
+        }
+    });
+    if let Some(method) = chosen {
+        app.agent_log_in(&method);
     }
 }
 
@@ -297,7 +426,17 @@ fn row(
             ui.label(RichText::new(text).color(quiet(ui)));
         }
         Entry::Lost => {
-            ui.label(RichText::new(LOST).color(quiet(ui)));
+            // the bridge the agent started is gone, and agents do not start it again: only a new chat helps
+            let mut again = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(LOST).color(quiet(ui)));
+                let button = ui.add(egui::Button::new(NEW_CHAT).frame_when_inactive(false));
+                button.widget_info(|| WidgetInfo::labeled(Role::Button, true, NEW_CHAT));
+                again = button.clicked();
+            });
+            if again {
+                actions.push(Action::NewChat);
+            }
         }
     }
     ui.add_space(GAP);
@@ -519,17 +658,62 @@ fn newest_line(app: &mut NavesApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The field you write into: three lines, growing to eight.
+/// The field you write into: three lines, growing to eight, and the one button below it. Enter sends and
+/// Shift+Enter breaks the line; while a turn runs the button is Stop and Enter sends nothing. Esc gives the
+/// keyboard back to the map, and Ctrl+E closes the panel: both are the field's own keys (spec 5.6, Keys).
 fn field(app: &mut NavesApp, ui: &mut egui::Ui) {
+    hairline(ui);
     let rows = app.chat_ui.draft.lines().count().clamp(ROWS, ROWS_MAX);
     let response = ui.add(
         TextEdit::multiline(&mut app.chat_ui.draft)
+            .id_salt("agent-draft")
             .hint_text(PLACEHOLDER)
             .desired_rows(rows)
-            .desired_width(f32::INFINITY),
+            .desired_width(f32::INFINITY)
+            // a new line is the one key that is not the field's own: Enter sends what is typed
+            .return_key(egui::KeyboardShortcut::new(
+                egui::Modifiers::SHIFT,
+                egui::Key::Enter,
+            )),
     );
+    app.chat_ui.field_focused = response.has_focus();
     if app.chat_ui.focus_field {
         response.request_focus();
         app.chat_ui.focus_field = false;
+    }
+    if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        ui.memory_mut(|memory| memory.surrender_focus(response.id));
+    }
+
+    let working = app.chat.state == AgentState::Working;
+    let (mut clicked_send, mut clicked_stop) = (false, false);
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if working {
+                let stop = ui.button(STOP).on_hover_text("Cancel the turn");
+                stop.widget_info(|| WidgetInfo::labeled(Role::Button, true, STOP));
+                clicked_stop = stop.clicked();
+            } else {
+                let empty = app.chat_ui.draft.trim().is_empty();
+                let send = ui
+                    .add_enabled(!empty, egui::Button::new(SEND))
+                    .on_hover_text("Send what you wrote (Enter)");
+                send.widget_info(|| WidgetInfo::labeled(Role::Button, !empty, SEND));
+                clicked_send = send.clicked();
+            }
+        });
+    });
+    let entered = response.has_focus()
+        && ui.input(|input| input.key_pressed(egui::Key::Enter) && !input.modifiers.shift);
+    if !working && (clicked_send || entered) {
+        let text = app.chat_ui.draft.trim().to_string();
+        // a message that could not be sent stays in the field: the conversation says why
+        if !text.is_empty() && app.agent_send(ui.ctx(), &text) {
+            app.chat_ui.draft.clear();
+            app.chat_ui.focus_field = true;
+        }
+    }
+    if clicked_stop {
+        app.agent_cancel();
     }
 }

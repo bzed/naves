@@ -68,6 +68,11 @@ pub(crate) struct Conversation {
     pub login: Option<Vec<AuthMethodView>>,
     /// The agent lost the editor: said once per conversation.
     lost: bool,
+    /// The agent kept its turn after it was asked to cancel it: the header starts it again then instead of
+    /// beginning a new chat (spec 5.6, the words on empty and failed states).
+    pub did_not_stop: bool,
+    /// The end of what the agent printed before it ended, once it did; the panel shows it while the agent is gone.
+    pub stderr_tail: Option<String>,
     /// The entries whose content is shown, by absolute index (the position in the conversation plus the ones that
     /// were dropped), so that a fold survives the trimming of the oldest entries.
     unfolded: BTreeSet<usize>,
@@ -88,6 +93,8 @@ impl Default for Conversation {
             agent_name: String::new(),
             login: None,
             lost: false,
+            did_not_stop: false,
+            stderr_tail: None,
             unfolded: BTreeSet::new(),
             shown_all: BTreeSet::new(),
             generation: 0,
@@ -103,6 +110,8 @@ impl Conversation {
         self.held = 0;
         self.login = None;
         self.lost = false;
+        self.did_not_stop = false;
+        self.stderr_tail = None;
         self.unfolded.clear();
         self.shown_all.clear();
         self.generation = self.generation.wrapping_add(1);
@@ -193,6 +202,16 @@ impl Conversation {
         }
     }
 
+    /// Answers the questions that are still open with "Cancelled": the turn is over or the agent is gone, so
+    /// nothing waits for the user any more.
+    pub fn cancelled(&mut self) {
+        for entry in &mut self.entries {
+            if let Entry::Question(_, answered @ None) = entry {
+                *answered = Some("Cancelled".to_string());
+            }
+        }
+    }
+
     /// Writes down what the user answered to the question `request`.
     pub fn answered(&mut self, request: u64, answer: &str) {
         for entry in self.entries.iter_mut().rev() {
@@ -210,12 +229,21 @@ impl Conversation {
         match event {
             Event::State(state) => {
                 self.state = state;
+                if state != AgentState::Working {
+                    // the turn is over, so whatever kept it going no longer does
+                    self.did_not_stop = false;
+                }
                 if state == AgentState::Ready {
                     self.login = None;
                 }
             }
             Event::Started { name, .. } => self.agent_name = name,
-            Event::Note(text) | Event::Error(text) => self.push(Entry::Note(text)),
+            Event::Note(text) => {
+                // the one note Naves writes while a turn runs says that the agent did not stop when it was asked
+                self.did_not_stop = text == crate::agent::client::NOT_STOPPED_NOTE;
+                self.push(Entry::Note(text));
+            }
+            Event::Error(text) => self.push(Entry::Note(text)),
             Event::Text { message, text } => match self.entries.back_mut() {
                 Some(Entry::Agent {
                     message: last,
@@ -249,15 +277,12 @@ impl Conversation {
             }
             Event::TurnEnded { .. } => {
                 // the session answers the questions that are still open when the turn ends
-                for entry in &mut self.entries {
-                    if let Entry::Question(_, answered @ None) = entry {
-                        *answered = Some("Cancelled".to_string());
-                    }
-                }
+                self.cancelled();
             }
-            Event::Exited { .. } => {
-                // the reason came with an `Error`; the agent's standard error is not shown
-                self.push(Entry::Note("The agent ended.".to_string()));
+            Event::Exited { stderr_tail } => {
+                // the reason, if there was one, came with an `Error`; what the agent printed last is kept for the
+                // stopped state of the panel, which shows it in a monospace font
+                self.stderr_tail = Some(stderr_tail);
             }
         }
     }

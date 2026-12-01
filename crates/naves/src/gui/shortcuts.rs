@@ -911,6 +911,23 @@ fn ready(app: &NavesApp) -> bool {
     matches!(app.heightmap, super::worker::HeightmapState::Ready(_))
 }
 
+/// Whether an action's key still fires while a text field has the keyboard: the F-keys, Esc, and Ctrl+Tab and
+/// Ctrl+B. In the chat's own field, Ctrl+E closes the panel, and Esc is the field's alone: it gives the keyboard
+/// back to the map instead of cancelling there (spec 5.6, Keys).
+fn fires(action: Action, binding: Binding, typing: bool, typing_in_chat: bool) -> bool {
+    if typing_in_chat {
+        // egui lets go of a field's focus before the keys of the frame are read, so the Esc that gives the chat's
+        // field back the map is already one while nothing is typed any more: it must not cancel there as well
+        match action {
+            Action::Cancel => return false,
+            // the panel's own key closes it while the cursor is in its field
+            Action::AgentChat => return true,
+            _ => {}
+        }
+    }
+    !typing || fires_while_typing(binding)
+}
+
 /// Whether a key still fires while a text field has focus: F-keys, Esc, and Ctrl+Tab and Ctrl+B.
 fn fires_while_typing(binding: Binding) -> bool {
     let ctrl = binding.modifiers.ctrl || binding.modifiers.command;
@@ -1103,19 +1120,21 @@ fn pressed_once(input: &InputState, key: Key) -> bool {
 }
 
 /// The action whose key was pressed in this frame, in the level `level`. Modifiers must match exactly, so that
-/// Ctrl+B is not B. While `typing`, only keys that cannot be typed fire.
+/// Ctrl+B is not B. While `typing`, only keys that cannot be typed fire; `typing_in_chat` says whether the field
+/// that has the keyboard is the chat's, which lets Ctrl+E through and keeps Esc from cancelling.
 #[must_use]
 pub fn action_for(
     input: &InputState,
     bindings: &Bindings,
     level: Level,
     typing: bool,
+    typing_in_chat: bool,
 ) -> Option<Action> {
     SHORTCUTS
         .iter()
         .filter(|s| s.scope.applies(level) && !s.action.is_held())
         .filter_map(|s| bindings.get(s).map(|b| (s, b)))
-        .filter(|(_, b)| !typing || fires_while_typing(*b))
+        .filter(|(s, b)| fires(s.action, *b, typing, typing_in_chat))
         .find(|(_, b)| pressed_once(input, b.key) && input.modifiers.matches_exact(b.modifiers))
         .map(|(s, _)| s.action)
 }

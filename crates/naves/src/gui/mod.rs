@@ -1048,6 +1048,9 @@ impl NavesApp {
         self.apply_look(ui.ctx());
         self.refresh_problems();
         self.keyboard(ui.ctx());
+        // the field of the chat says in this frame whether it takes the keyboard; while it is not drawn (a panel
+        // that is closed, a place that shows its neighbour) no key of it is the field's
+        self.chat_ui.field_focused = false;
         let window = ui.max_rect().size();
         let fold = layout::fold_for(window);
         let left_folded = fold.left && !self.left_open;
@@ -1228,8 +1231,11 @@ impl NavesApp {
             return; // the palette owns the keyboard while it is open
         }
         let typing = shortcuts::typing(ctx);
+        // the chat's own field has keys of its own while the cursor is in it
+        let typing_in_chat = self.chat_ui.open && self.chat_ui.field_focused;
         let level = self.panel.active;
-        if let Some(action) = ctx.input(|i| shortcuts::action_for(i, &self.bindings, level, typing))
+        if let Some(action) =
+            ctx.input(|i| shortcuts::action_for(i, &self.bindings, level, typing, typing_in_chat))
             && shortcuts::action_exists(action, self)
         {
             self.run_action(action);

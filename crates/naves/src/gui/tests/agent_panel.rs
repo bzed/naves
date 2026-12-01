@@ -298,7 +298,19 @@ fn the_header_starts_a_conversation_over() {
             .is_some(),
         "nothing was said yet, so the agent is not started again"
     );
-    // the agent is gone: the next message starts it, and the header says so
+    // a conversation of its own, with the same agent
+    h.state_mut().chat.state = AgentState::Ready;
+    h.state_mut()
+        .chat
+        .push(Entry::Note("Something was said.".into()));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "New chat").click();
+    h.run_steps(2);
+    assert!(
+        h.state().chat.entries.is_empty(),
+        "the conversation starts over"
+    );
+    // the agent is gone: the header starts it again instead, and the next message opens the conversation
     h.state_mut()
         .chat
         .push(Entry::Note("The agent ended.".into()));
@@ -308,17 +320,6 @@ fn the_header_starts_a_conversation_over() {
         h.query_by_role_and_label(Role::Button, "Start again")
             .is_some(),
         "the agent stopped"
-    );
-    h.get_by_role_and_label(Role::Button, "Start again").click();
-    h.run_steps(2);
-    assert!(
-        h.state().chat.entries.is_empty(),
-        "the conversation starts over"
-    );
-    assert!(
-        h.query_by_role_and_label(Role::Button, "New chat")
-            .is_some(),
-        "and the header offers a new chat"
     );
 }
 

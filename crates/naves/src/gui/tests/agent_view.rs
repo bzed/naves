@@ -4,16 +4,25 @@
 //! The conversation in the chat panel: messages, thoughts, tool calls, map edits, the plan, and what the panel
 //! does with content that was written to make it fail.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use agent_client_protocol::Agent;
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::schema as v1;
 use egui::accesskit::Role;
-use egui::{Modifiers, MouseWheelUnit};
+use egui::{Key, Modifiers, MouseWheelUnit};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use naves_core::prefs::ThemeChoice;
+use naves_core::prefs::{AgentCommand, ThemeChoice};
 use serde_json::json;
+use tempfile::TempDir;
+use tokio::io::DuplexStream;
+use tokio::runtime::Runtime;
 
 use super::agent::{agent, json_of};
 use super::*;
-use crate::agent::events::{PlanStep, ToolCallView, ToolContentView};
+use crate::agent::events::{AgentState, Event, PlanStep, ToolCallView, ToolContentView};
 use crate::gui::agent_view;
 use crate::gui::conversation::Entry;
 use crate::mcp::editor::ViewRect;
@@ -544,4 +553,677 @@ fn the_panel_signs_are_in_the_font() {
             "{sign:?} is not drawn"
         );
     }
+}
+
+/// What the fake agent of these tests does with a prompt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Says "done" and ends the turn.
+    Answers,
+    /// Never answers, so that the turn still runs when the test stops it.
+    Hangs,
+    /// Asks for permission and ends the turn when the question is answered.
+    Asks,
+}
+
+/// What the fake agent saw.
+#[derive(Clone, Default)]
+struct Seen {
+    /// The text blocks of every prompt, the editor's context block first.
+    prompts: Arc<Mutex<Vec<Vec<String>>>>,
+    /// Its questions as they were answered: `selected:<option>`, or `cancelled`.
+    outcomes: Arc<Mutex<Vec<String>>>,
+    /// How many `session/cancel` notifications arrived.
+    cancels: Arc<AtomicUsize>,
+    /// How many conversations were opened.
+    sessions: Arc<AtomicUsize>,
+    /// The methods of the logins it was given.
+    logins: Arc<Mutex<Vec<String>>>,
+}
+
+impl Seen {
+    fn prompts(&self) -> Vec<Vec<String>> {
+        self.prompts.lock().unwrap().clone()
+    }
+
+    /// The message of the newest prompt, without the editor's context block.
+    fn last_message(&self) -> Option<String> {
+        self.prompts()
+            .last()
+            .and_then(|blocks| blocks.last().cloned())
+    }
+
+    fn outcomes(&self) -> Vec<String> {
+        self.outcomes.lock().unwrap().clone()
+    }
+
+    fn cancels(&self) -> usize {
+        self.cancels.load(Ordering::SeqCst)
+    }
+
+    fn sessions(&self) -> usize {
+        self.sessions.load(Ordering::SeqCst)
+    }
+
+    fn logins(&self) -> Vec<String> {
+        self.logins.lock().unwrap().clone()
+    }
+}
+
+/// A fake agent in this process: it speaks ACP over a stream that an app's client is given.
+struct Fake {
+    _rt: Runtime,
+    seen: Seen,
+    /// The half the editor's client talks to, until an app has it.
+    stream: Option<DuplexStream>,
+}
+
+impl Fake {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fake agent: its handlers in a row, as the client's own fake has them"
+    )]
+    fn new(mode: Mode, auth: bool) -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime for the fake agent");
+        let (client_end, agent_end) = tokio::io::duplex(64 * 1024);
+        let (read, write) = tokio::io::split(agent_end);
+        let seen = Seen::default();
+        let authed = Arc::new(AtomicUsize::new(0));
+        let (for_new, for_auth, for_prompt, for_cancel) =
+            (seen.clone(), seen.clone(), seen.clone(), seen.clone());
+        let (was_authed, is_authed) = (Arc::clone(&authed), Arc::clone(&authed));
+        rt.spawn(async move {
+            // the connection ends when the test's app stops the agent
+            let _ = Agent
+                .v1()
+                .on_receive_request(
+                    async move |_: v1::InitializeRequest, responder, _cx| {
+                        let mut response = v1::InitializeResponse::new(ProtocolVersion::V1)
+                            .agent_info(v1::Implementation::new("Fake", "1.0"));
+                        if auth {
+                            response.auth_methods = vec![
+                                v1::AuthMethod::Agent(v1::AuthMethodAgent::new("a", "API key")),
+                                v1::AuthMethod::Agent(v1::AuthMethodAgent::new("b", "Browser")),
+                            ];
+                        }
+                        responder.respond(response)
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |_: v1::NewSessionRequest, responder, _cx| {
+                        if auth && is_authed.load(Ordering::SeqCst) == 0 {
+                            return responder
+                                .respond_with_error(agent_client_protocol::Error::auth_required());
+                        }
+                        for_new.sessions.fetch_add(1, Ordering::SeqCst);
+                        responder.respond(v1::NewSessionResponse::new("s1"))
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |request: v1::AuthenticateRequest, responder, _cx| {
+                        for_auth
+                            .logins
+                            .lock()
+                            .unwrap()
+                            .push(request.method_id.to_string());
+                        was_authed.fetch_add(1, Ordering::SeqCst);
+                        responder.respond(v1::AuthenticateResponse::new())
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |request: v1::PromptRequest, responder, cx| {
+                        let (seen, mode) = (for_prompt.clone(), mode);
+                        let blocks = request
+                            .prompt
+                            .iter()
+                            .filter_map(|block| match block {
+                                v1::ContentBlock::Text(text) => Some(text.text.clone()),
+                                _ => None,
+                            })
+                            .collect();
+                        seen.prompts.lock().unwrap().push(blocks);
+                        let connection = cx.clone();
+                        cx.spawn(async move {
+                            let mut stop = v1::StopReason::EndTurn;
+                            match mode {
+                                Mode::Answers => {
+                                    connection.send_notification(v1::SessionNotification::new(
+                                        "s1",
+                                        v1::SessionUpdate::AgentMessageChunk(
+                                            v1::ContentChunk::new("done".into())
+                                                .message_id(v1::MessageId::new("m1")),
+                                        ),
+                                    ))?;
+                                }
+                                Mode::Hangs => std::future::pending::<()>().await,
+                                Mode::Asks => {
+                                    let answer = connection
+                                        .send_request(question())
+                                        .block_task()
+                                        .await?
+                                        .outcome;
+                                    seen.outcomes.lock().unwrap().push(outcome_word(&answer));
+                                    if answer == v1::RequestPermissionOutcome::Cancelled {
+                                        stop = v1::StopReason::Cancelled;
+                                    }
+                                }
+                            }
+                            responder.respond(v1::PromptResponse::new(stop))
+                        })
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_notification(
+                    async move |_: v1::CancelNotification, _cx| {
+                        for_cancel.cancels.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
+                .connect_to(crate::agent::transport::lines(read, write))
+                .await;
+        });
+        Self {
+            _rt: rt,
+            seen,
+            stream: Some(client_end),
+        }
+    }
+
+    /// Hands the stream to an app: the next message starts this agent.
+    fn take(&mut self) -> DuplexStream {
+        self.stream.take().expect("the stream of the fake agent")
+    }
+}
+
+/// A question of the fake agent: the three options of a permission request.
+fn question() -> v1::RequestPermissionRequest {
+    v1::RequestPermissionRequest::new(
+        "s1".to_owned(),
+        v1::ToolCallUpdate::new(
+            "t1",
+            v1::ToolCallUpdateFields::new().title("Run `curl` in the project folder?"),
+        ),
+        vec![
+            v1::PermissionOption::new("once", "Allow once", v1::PermissionOptionKind::AllowOnce),
+            v1::PermissionOption::new(
+                "always",
+                "Always allow",
+                v1::PermissionOptionKind::AllowAlways,
+            ),
+            v1::PermissionOption::new("reject", "Reject", v1::PermissionOptionKind::RejectOnce),
+        ],
+    )
+}
+
+/// How the fake agent's question was answered, in a word for the assertions.
+fn outcome_word(outcome: &v1::RequestPermissionOutcome) -> String {
+    match outcome {
+        v1::RequestPermissionOutcome::Selected(selected) => {
+            format!("selected:{}", selected.option_id)
+        }
+        _ => "cancelled".to_string(),
+    }
+}
+
+/// An app on the test project whose agent is the fake, in a window wide enough for the panel to stand beside
+/// its neighbour.
+struct Talk {
+    h: Harness<'static, NavesApp>,
+    fake: Fake,
+    _root: TempDir,
+}
+
+/// The app of a project with two agents set up, the first one chosen.
+fn talking(mode: Mode, auth: bool) -> Talk {
+    talk_with(
+        mode,
+        auth,
+        &[("fake", "Fake"), ("other", "Other")],
+        Some("fake"),
+    )
+}
+
+/// The app of a project with `agents` set up and `use_agent` chosen; the agent is the fake.
+fn talk_with(mode: Mode, auth: bool, agents: &[(&str, &str)], use_agent: Option<&str>) -> Talk {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut app = app(root.path(), &dir);
+    app.prefs.agent.use_agent = use_agent.map(str::to_string);
+    app.prefs.agent.agents = agents
+        .iter()
+        .map(|(id, name)| AgentCommand {
+            id: (*id).to_string(),
+            name: (*name).to_string(),
+            command: format!("{id}-agent").into(),
+            args: Vec::new(),
+        })
+        .collect();
+    let mut fake = Fake::new(mode, auth);
+    app.agent_fake = Some(fake.take());
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| crate::gui::theme::apply_theme(ctx, ThemeChoice::Dark))
+        .with_size(WIDE)
+        .build_ui_state(
+            |ui, state: &mut NavesApp| {
+                state.tick();
+                state.show(ui);
+            },
+            app,
+        );
+    h.run_steps(2);
+    Talk {
+        h,
+        fake,
+        _root: root,
+    }
+}
+
+impl Talk {
+    /// Opens the panel with the toggle at the end of the dock.
+    fn open(&mut self) {
+        self.h.get_by_role_and_label(Role::Button, "Agent").click();
+        self.h.run_steps(3);
+        assert!(self.h.state().chat_ui.open, "the panel is open");
+    }
+
+    /// Sends a message as the field does.
+    fn say(&mut self, text: &str) {
+        let ctx = self.h.ctx.clone();
+        assert!(self.h.state_mut().agent_send(&ctx, text));
+    }
+
+    /// The rectangle of the panel's text field.
+    fn field_rect(&self) -> egui::Rect {
+        let chat = self.h.state().seen_chat_rect;
+        self.h
+            .get_all_by_role(Role::MultilineTextInput)
+            .find(|node| chat.contains_rect(node.rect()))
+            .expect("the panel has a text field")
+            .rect()
+    }
+
+    /// Types into the field that has the keyboard.
+    fn type_into_field(&mut self, text: &str) {
+        let field = self
+            .h
+            .get_all_by_role(Role::MultilineTextInput)
+            .find(egui_kittest::Node::is_focused)
+            .expect("the field has the keyboard");
+        field.type_text(text);
+        self.h.run_steps(2);
+    }
+}
+
+#[test]
+fn enter_sends_and_shift_enter_breaks() {
+    let mut t = talking(Mode::Answers, false);
+    t.open();
+    t.type_into_field("a");
+    t.h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+    t.h.run_steps(2);
+    t.type_into_field("b");
+    t.h.key_press(Key::Enter);
+    step_until(&mut t.h, |_| t.fake.seen.last_message().is_some());
+    assert_eq!(
+        t.fake.seen.last_message().as_deref(),
+        Some("a\nb"),
+        "Enter sends the whole text, Shift+Enter breaks the line"
+    );
+    t.h.run_steps(2);
+    assert_eq!(t.h.state().chat_ui.draft, "", "the field is empty again");
+}
+
+#[test]
+fn while_working_the_button_is_stop() {
+    let mut t = talking(Mode::Hangs, false);
+    t.open();
+    t.say("first");
+    step_until(&mut t.h, |h| h.state().chat.state == AgentState::Working);
+    t.h.run_steps(2);
+    assert!(
+        t.h.query_by_role_and_label(Role::Button, "Send").is_none(),
+        "Send makes way for Stop while the turn runs"
+    );
+    // Enter sends nothing while the turn runs
+    t.type_into_field("more");
+    t.h.key_press(Key::Enter);
+    t.h.run_steps(2);
+    assert_eq!(t.fake.seen.prompts().len(), 1, "nothing was sent");
+    assert_eq!(
+        t.h.state().chat_ui.draft,
+        "more",
+        "the text stays in the field"
+    );
+    // Stop cancels the turn
+    t.h.get_by_role_and_label(Role::Button, "Stop").click();
+    step_until(&mut t.h, |_| t.fake.seen.cancels() == 1);
+    assert_eq!(
+        t.h.state().chat.state,
+        AgentState::Working,
+        "the agent never answered, so the turn still runs"
+    );
+}
+
+#[test]
+fn a_question_is_pinned_and_focused() {
+    let mut t = talking(Mode::Asks, false);
+    t.open();
+    t.say("run it");
+    step_until(&mut t.h, |h| {
+        h.state()
+            .chat
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Question(_, None)))
+    });
+    t.h.run_steps(3);
+    // the options stand above the field
+    let field = t.field_rect();
+    for name in ["Allow once", "Always allow", "Reject"] {
+        let option = t.h.get_by_role_and_label(Role::Button, name);
+        assert!(
+            option.rect().max.y <= field.min.y,
+            "{name} is not pinned above the field"
+        );
+    }
+    // the first option has the keyboard, once for this question
+    let focused =
+        t.h.get_all_by_role(Role::Button)
+            .find(egui_kittest::Node::is_focused)
+            .expect("an option has the keyboard");
+    assert_eq!(
+        focused.accesskit_node().label().as_deref(),
+        Some("Allow once"),
+        "the first option is focused"
+    );
+    // the answer goes to the agent and the pin goes
+    t.h.get_by_role_and_label(Role::Button, "Allow once")
+        .click();
+    step_until(&mut t.h, |_| t.fake.seen.outcomes() == ["selected:once"]);
+    t.h.run_steps(3);
+    assert!(
+        t.h.query_by_role_and_label(Role::Button, "Allow once")
+            .is_none(),
+        "an answered question leaves the pinned block"
+    );
+}
+
+#[test]
+fn login_buttons_authenticate() {
+    let mut t = talking(Mode::Answers, true);
+    t.open();
+    t.say("hello");
+    step_until(&mut t.h, |h| h.state().chat.login.is_some());
+    t.h.run_steps(3);
+    assert!(
+        t.h.query_by_role_and_label(Role::Button, "API key")
+            .is_some(),
+        "the agent's methods are buttons"
+    );
+    t.h.get_by_role_and_label(Role::Button, "Browser").click();
+    step_until(&mut t.h, |_| !t.fake.seen.logins().is_empty());
+    assert_eq!(t.fake.seen.logins(), ["b"], "the method is sent as it is");
+}
+
+#[test]
+fn switching_agents_cancels_the_question() {
+    let mut t = talking(Mode::Asks, false);
+    t.open();
+    t.say("run it");
+    step_until(&mut t.h, |h| {
+        h.state()
+            .chat
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Question(_, None)))
+    });
+    let ctx = t.h.ctx.clone();
+    t.h.state_mut().agent_switch(&ctx, "other");
+    assert!(
+        t.h.state().chat.entries.is_empty(),
+        "the conversation of the old agent goes"
+    );
+    assert_eq!(t.h.state().prefs.agent.use_agent.as_deref(), Some("other"));
+    step_until(&mut t.h, |_| t.fake.seen.outcomes() == ["cancelled"]);
+    t.h.run_steps(3);
+    assert!(
+        t.h.query_by_role_and_label(Role::Button, "Allow once")
+            .is_none(),
+        "no button of the dead agent is left"
+    );
+}
+
+#[test]
+fn stopping_takes_the_question_away() {
+    let mut t = talking(Mode::Asks, false);
+    t.open();
+    t.say("run it");
+    step_until(&mut t.h, |h| {
+        h.state()
+            .chat
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Question(_, None)))
+    });
+    t.h.run_steps(3);
+    assert!(
+        t.h.query_by_role_and_label(Role::Button, "Allow once")
+            .is_some(),
+        "the question is pinned"
+    );
+    // a stopped agent's question cannot be answered, so it leaves the pinned block
+    t.h.state_mut().agent_stop();
+    step_until(&mut t.h, |_| t.fake.seen.outcomes() == ["cancelled"]);
+    t.h.run_steps(3);
+    assert!(
+        t.h.query_by_role_and_label(Role::Button, "Allow once")
+            .is_none(),
+        "the pin of the stopped agent goes"
+    );
+    assert!(
+        t.h.query_by_label_contains("Cancelled").is_some(),
+        "the row says the question was cancelled"
+    );
+}
+
+#[test]
+fn start_again_restarts() {
+    let mut t = talking(Mode::Hangs, false);
+    t.open();
+    t.say("hello");
+    step_until(&mut t.h, |h| h.state().chat.state == AgentState::Working);
+    // the agent ends on its own, with something on its standard error
+    t.h.state_mut().chat.apply(Event::Exited {
+        stderr_tail: "boom".to_string(),
+    });
+    t.h.state_mut()
+        .chat
+        .apply(Event::State(AgentState::Stopped));
+    t.h.state_mut().agent_client = None;
+    t.h.run_steps(3);
+    assert!(
+        t.h.query_by_label_contains("The agent stopped.").is_some(),
+        "the chat says the agent stopped"
+    );
+    assert!(
+        t.h.query_by_label_contains("boom").is_some(),
+        "and what it printed last"
+    );
+    // Start again starts a new session
+    let mut second = Fake::new(Mode::Answers, false);
+    t.h.state_mut().agent_fake = Some(second.take());
+    t.h.get_by_role_and_label(Role::Button, "Start again")
+        .click();
+    step_until(&mut t.h, |_| second.seen.sessions() == 1);
+    assert!(t.h.state().agent_client.is_some(), "a new session runs");
+    assert!(
+        t.h.query_by_label_contains("The agent stopped.").is_none(),
+        "the words of the old session go"
+    );
+}
+
+#[test]
+fn a_turn_that_does_not_stop_offers_start_again() {
+    let mut t = talking(Mode::Hangs, false);
+    t.open();
+    t.say("hello");
+    step_until(&mut t.h, |h| h.state().chat.state == AgentState::Working);
+    // the note the session writes when the agent kept its turn after it was asked to cancel it
+    t.h.state_mut().chat.apply(Event::Note(
+        crate::agent::client::NOT_STOPPED_NOTE.to_string(),
+    ));
+    t.h.run_steps(2);
+    assert!(
+        t.h.query_by_role_and_label(Role::Button, "New chat")
+            .is_none(),
+        "a turn that did not stop is not begun again but started again"
+    );
+    let mut second = Fake::new(Mode::Answers, false);
+    t.h.state_mut().agent_fake = Some(second.take());
+    t.h.get_by_role_and_label(Role::Button, "Start again")
+        .click();
+    step_until(&mut t.h, |_| second.seen.sessions() == 1);
+    assert!(t.h.state().agent_client.is_some(), "a new session runs");
+    t.h.run_steps(3);
+    assert!(
+        t.h.query_by_role_and_label(Role::Button, "Start again")
+            .is_none(),
+        "the new session is a chat of its own again"
+    );
+}
+
+#[test]
+fn the_empty_states_say_what_to_do() {
+    // no agent set up
+    let mut t = talk_with(Mode::Answers, false, &[], None);
+    t.open();
+    assert!(
+        t.h.query_by_label_contains("No agent is set up. Choose one in Settings → Agent.")
+            .is_some(),
+        "the chat says where an agent is set up"
+    );
+    t.h.get_by_role_and_label(Role::Button, "Open Settings → Agent")
+        .click();
+    t.h.run_steps(3);
+    assert_eq!(
+        t.h.state().prefs_window.as_ref().map(|w| w.tab),
+        Some(crate::gui::prefs_window::PrefsTab::Agent),
+        "the button opens the settings on their agent tab"
+    );
+
+    // set up, nothing said yet: the agent starts with the first message
+    let mut t = talking(Mode::Answers, false);
+    t.open();
+    assert!(
+        t.h.query_by_label_contains(
+            "Ask about the map, or say what to change. Fake starts with your first message."
+        )
+        .is_some(),
+        "the chat says what to do"
+    );
+    assert!(
+        t.h.state().agent_client.is_none(),
+        "nothing is started that was not asked for"
+    );
+}
+
+#[test]
+fn typing_fires_no_shortcut() {
+    let mut t = talking(Mode::Answers, false);
+    t.h.key_press_modifiers(Modifiers::CTRL, Key::E);
+    t.h.run_steps(3);
+    assert!(t.h.ctx.text_edit_focused(), "the cursor is in the field");
+    let (level, tool, view) = (
+        t.h.state().panel.active,
+        t.h.state().tool,
+        t.h.state().view_state().rect,
+    );
+    t.type_into_field("wasdqe123gcvbx");
+    assert_eq!(
+        t.h.state().chat_ui.draft,
+        "wasdqe123gcvbx",
+        "every letter type"
+    );
+    assert_eq!(t.h.state().panel.active, level, "no level was picked");
+    assert_eq!(t.h.state().tool, tool, "no tool was picked");
+    assert_eq!(t.h.state().view_state().rect, view, "the view did not move");
+}
+
+#[test]
+fn esc_gives_back_the_map_without_stopping() {
+    let mut t = talking(Mode::Hangs, false);
+    t.open();
+    t.say("hello");
+    step_until(&mut t.h, |h| h.state().chat.state == AgentState::Working);
+    t.h.run_steps(2);
+    assert!(t.h.ctx.text_edit_focused(), "the cursor is in the field");
+    // something the Esc of the map would take away
+    t.h.state_mut().notice = Some("a notice");
+    t.h.key_press(Key::Escape);
+    t.h.run_steps(3);
+    assert!(
+        !t.h.ctx.text_edit_focused(),
+        "the field gives the keyboard back to the map"
+    );
+    assert!(t.h.state().chat_ui.open, "the panel stays open");
+    assert_eq!(
+        t.h.state().chat.state,
+        AgentState::Working,
+        "the turn goes on"
+    );
+    assert_eq!(t.fake.seen.cancels(), 0, "no cancel was sent");
+    assert_eq!(
+        t.h.state().notice,
+        Some("a notice"),
+        "one Esc press in the field does not also cancel on the map"
+    );
+}
+
+#[test]
+fn ctrl_e_in_the_field_closes_the_panel() {
+    let mut t = talking(Mode::Answers, false);
+    t.h.key_press_modifiers(Modifiers::CTRL, Key::E);
+    t.h.run_steps(3);
+    assert!(t.h.state().chat_ui.open, "Ctrl+E opens the panel");
+    assert!(t.h.ctx.text_edit_focused(), "the cursor is in the field");
+    t.h.key_press_modifiers(Modifiers::CTRL, Key::E);
+    t.h.run_steps(3);
+    assert!(
+        !t.h.state().chat_ui.open,
+        "Ctrl+E closes the panel while the field has the cursor"
+    );
+    assert!(
+        !t.h.ctx.text_edit_focused(),
+        "the keyboard is back with the map"
+    );
+}
+
+#[test]
+fn ctrl_e_in_another_field_does_nothing() {
+    let mut t = talking(Mode::Answers, false);
+    // the project's name field, the second text field of the window
+    let field =
+        t.h.get_all_by_role(Role::TextInput)
+            .nth(1)
+            .expect("the name field");
+    field.focus();
+    t.h.run_steps(2);
+    assert!(
+        t.h.ctx.text_edit_focused(),
+        "the name field has the keyboard"
+    );
+    t.h.key_press_modifiers(Modifiers::CTRL, Key::E);
+    t.h.run_steps(3);
+    assert!(
+        !t.h.state().chat_ui.open,
+        "Ctrl+E in another text field does nothing"
+    );
 }

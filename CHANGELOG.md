@@ -37,6 +37,12 @@ All notable changes to this project are documented here. The format follows
   it, on either side of the window and as wide as you drag it (320 px to half the window); in a narrow window it
   shares the place of the panel on its side, with two tabs, so that the map keeps 360 px. Open or closed, the side
   and the width are kept in `settings.toml`.
+- You talk to the agent in the chat panel: Enter sends what you wrote and Shift+Enter begins a new line, **Send**
+  turns into **Stop** while a turn runs (Enter then sends nothing), and Esc gives the keyboard back to the map
+  without stopping the turn. A question or a login the agent waits for is pinned above the field with its options as
+  buttons, the first one focused; Ctrl+E closes the panel while the cursor is in the field; the header's agent name
+  is a menu while more than one agent is set up, and **Start again** starts a stopped agent with the end of what it
+  printed in the chat.
 - The chat panel shows the conversation: your messages and the agent's, the agent's thoughts and its tool calls
   (a click unfolds the text, a picture or a change to a file), the plan of the running turn at the top, and one row
   per change the agent made to the map with **Go to** and, while it is the newest edit, **Undo**; pointing at such a

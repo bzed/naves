@@ -50,8 +50,9 @@ you widen the window.
 
 The panel is a logbook: the agent's name, its state in words and the conversation, in the order things happened.
 What the agent said is read once; what it **changed** is what you come back to, so its changes to the map get rows
-of their own. The top of the panel carries the agent's state, **New chat** (or **Start again** once the agent has
-stopped), **↔** and **×**.
+of their own. The top of the panel carries the agent's name (a menu while more than one agent is set up; choosing
+another ends the running one and begins a conversation with the new one), its state, **New chat** (or **Start
+again** once the agent has stopped), **↔** and **×**.
 
 - **Messages** carry a name line, **You** or the agent's, and the text. The agent's text is Markdown, so lists,
   code spans and emphasis are drawn as such. Under your own message, **▶ Sent with the view** unfolds what the
@@ -75,6 +76,44 @@ stopped), **↔** and **×**.
 
 The view follows new text. Scroll up to read something again and it stays where you left it; new text then waits
 behind **New messages ▼** at the bottom, which brings the view back.
+
+## Talking to the agent
+
+The field at the bottom of the panel is where you talk. **Enter** sends what you wrote, **Shift+Enter** begins a new
+line, and the field grows from three lines to eight as you type. **Send** does the same as Enter, and is greyed out
+while the field is empty. The agent starts with your first message, not with the panel: until then the chat says
+which agent will answer.
+
+While a turn runs, **Send** becomes **Stop** and Enter sends nothing; **Stop** cancels the turn
+(`session/cancel`, so the agent keeps its conversation and its context). **Esc** in the field gives the keyboard back
+to the map and does **not** stop the turn, which is too easy to hit; **Ctrl+E** closes the panel while the cursor is
+in the field. Nothing else of the editor's keys fires while you type there.
+
+### Questions and logging in
+
+While the agent waits for you, its question is pinned above the field, above everything else, so that it never
+scrolls away: what it wants to do, and its options as buttons (**Allow once**, **Always allow**, **Reject**, as the
+agent names them). The first option has the keyboard when the question appears, and Tab walks the rest. An answered
+question stays in the conversation with its answer.
+
+When the agent asks you to log in first, its methods are buttons in the same place; the agent uses its own login,
+Náves keeps no keys.
+
+### When the agent stops
+
+An agent that ends on its own leaves **The agent stopped.** and the end of what it printed above the field, and the
+header offers **Start again**. That starts a new session; the conversation you already had stays. The same word is
+there when the agent kept its turn after **Stop** (**The agent did not stop. Start it again?**): **Start again** ends
+it and starts a fresh one.
+
+### What the chat says when there is nothing to do
+
+- No agent is set up yet: **No agent is set up. Choose one in Settings → Agent.** with the button **Open Settings →
+  Agent**, which opens the settings on their agent tab.
+- The agent's program is not there: **Cannot start gemini: the program was not found. Set its path in Settings →
+  Agent.**
+- The agent lost the editor while it ran (you switched **Let agents use the editor** off or on): **The agent has
+  lost the editor. Start a new chat to give it the editor again.** with **New chat**.
 
 ## The agent runs with your rights
 

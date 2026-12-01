@@ -25,6 +25,8 @@ const GAP: f32 = 6.0;
 const WIDTH_EPSILON: f32 = 0.5;
 /// What the header's move button says, in words, since it is drawn as a sign.
 const MOVE_LABEL: &str = "Move to the other side";
+/// What the header says while no agent of the settings is chosen.
+const NAME: &str = "Agent";
 /// What the header's close button says, in words.
 const CLOSE_LABEL: &str = "Close";
 /// The sign of the move button, and of the close button. The spec draws ⇆ and ✕, which the fonts of the editor
@@ -69,6 +71,11 @@ pub struct ChatUi {
     pub draft: String,
     /// The field takes the cursor in the next frame.
     pub focus_field: bool,
+    /// The field of the panel had the keyboard in the last frame: the keys it fires are not those of the map. The
+    /// view sets it every frame it draws the field, and the window clears it before drawing.
+    pub field_focused: bool,
+    /// The question whose first option was given the keyboard, so that it is given once.
+    pub question_focus: Option<u64>,
 }
 
 impl Default for ChatUi {
@@ -82,6 +89,8 @@ impl Default for ChatUi {
             jump_to_bottom: false,
             draft: String::new(),
             focus_field: false,
+            field_focused: false,
+            question_focus: None,
         }
     }
 }
@@ -155,14 +164,20 @@ pub fn toggle(app: &NavesApp, ui: &mut egui::Ui) -> egui::Response {
     response
 }
 
-/// The button that starts a conversation over: "New chat", or "Start again" once the agent is gone, since the next
-/// message then starts it again (spec 5.6).
+/// The word of a conversation that begins over, while the agent is there; the lost-editor row uses it too.
+pub(super) const NEW_CHAT: &str = "New chat";
+/// The word of the same button once the agent is gone, since it starts the agent again then (spec 5.6).
+const START_AGAIN: &str = "Start again";
+
+/// The button that starts a conversation over: "New chat", or "Start again" once the agent is gone or did not stop
+/// when it was asked to, since the next message then starts it again (spec 5.6).
 #[must_use]
 pub fn restart_word(app: &NavesApp) -> &'static str {
-    if app.chat.state == AgentState::Stopped && !app.chat.entries.is_empty() {
-        "Start again"
+    let stopped = app.chat.state == AgentState::Stopped && !app.chat.entries.is_empty();
+    if stopped || app.chat.did_not_stop {
+        START_AGAIN
     } else {
-        "New chat"
+        NEW_CHAT
     }
 }
 
@@ -257,17 +272,50 @@ pub fn inside(app: &mut NavesApp, ui: &mut egui::Ui) {
     agent_view::body(app, ui);
 }
 
+/// The name the header shows: the agent of the running session, or the one the settings name.
+#[must_use]
+pub fn agent_name(app: &NavesApp) -> String {
+    if !app.chat.agent_name.is_empty() {
+        return app.chat.agent_name.clone();
+    }
+    let chosen = app.prefs.agent.use_agent.as_deref();
+    app.prefs
+        .agent
+        .agents
+        .iter()
+        .find(|agent| Some(agent.id.as_str()) == chosen)
+        .map_or_else(|| NAME.to_string(), |agent| agent.name.clone())
+}
+
+/// The agent's name: a line while one agent is set up, a menu that talks to another one while several are.
+fn name(app: &mut NavesApp, ui: &mut egui::Ui) {
+    let name = agent_name(app);
+    if app.prefs.agent.agents.len() < 2 {
+        ui.label(RichText::new(name).strong());
+        return;
+    }
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt("agent-of-the-chat")
+        .selected_text(RichText::new(name).strong())
+        .show_ui(ui, |ui| {
+            for agent in &app.prefs.agent.agents {
+                let current = app.prefs.agent.use_agent.as_deref() == Some(agent.id.as_str());
+                if ui.selectable_label(current, &agent.name).clicked() {
+                    chosen = Some(agent.id.clone());
+                }
+            }
+        });
+    if let Some(id) = chosen {
+        app.agent_switch(ui.ctx(), &id);
+    }
+}
+
 /// The agent's name, its state in words, and the way to the other side and to closing the panel.
 fn header(app: &mut NavesApp, ui: &mut egui::Ui) {
-    let name = if app.chat.agent_name.is_empty() {
-        "Agent".to_string()
-    } else {
-        app.chat.agent_name.clone()
-    };
     let state = state_word(app.chat.state);
     let quiet = ui.visuals().weak_text_color();
     ui.horizontal(|ui| {
-        ui.label(RichText::new(name).strong());
+        name(app, ui);
         ui.label(RichText::new(state).color(quiet));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let close = ui.button(CLOSE_GLYPH).on_hover_text("Close the chat");
@@ -290,7 +338,11 @@ fn header(app: &mut NavesApp, ui: &mut egui::Ui) {
                 .on_hover_text("Begin a new conversation, with the same agent");
             restart.widget_info(|| WidgetInfo::labeled(Role::Button, true, again));
             if restart.clicked() {
-                app.agent_new_chat();
+                if again == START_AGAIN {
+                    app.agent_restart(ui.ctx());
+                } else {
+                    app.agent_new_chat();
+                }
             }
         });
     });
