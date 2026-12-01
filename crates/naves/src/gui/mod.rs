@@ -24,6 +24,7 @@ mod levels;
 mod map_view;
 mod osm_import;
 mod palette;
+mod picture;
 mod prefs_window;
 mod problems;
 mod rail;
@@ -1041,6 +1042,9 @@ impl NavesApp {
     /// too narrow for the map it takes that panel's place instead (`layout::slot_for`).
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.items_cache = None;
+        // the place a row of the chat points at is drawn in this frame only: the view sets it again while the
+        // pointer is on a row
+        self.chat_highlight = None;
         self.apply_look(ui.ctx());
         self.refresh_problems();
         self.keyboard(ui.ctx());

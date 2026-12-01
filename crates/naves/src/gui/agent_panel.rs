@@ -32,6 +32,9 @@ const CLOSE_LABEL: &str = "Close";
 pub const MOVE_GLYPH: &str = "↔";
 /// The sign of the close button; see [`MOVE_GLYPH`].
 pub const CLOSE_GLYPH: &str = "×";
+/// The signs the header draws, for the test that checks that the fonts of the editor have them.
+#[cfg(test)]
+pub const SIGNS: [&str; 2] = [MOVE_GLYPH, CLOSE_GLYPH];
 
 /// What the place the chat shares with the panel of its side shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -44,6 +47,10 @@ pub enum SharedTab {
 }
 
 /// The chat panel's own state. What the conversation holds is [`super::conversation::Conversation`]'s.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four separate choices of one panel: open, the view follows, it goes to the newest entry now, and the field takes the cursor"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatUi {
     /// The panel is open.
@@ -56,6 +63,8 @@ pub struct ChatUi {
     pub shared_tab: SharedTab,
     /// The conversation follows new text; `false` while the user reads further up.
     pub follow: bool,
+    /// The view goes to the newest entry in this frame: "New messages ▾" was clicked.
+    pub jump_to_bottom: bool,
     /// What is typed into the field.
     pub draft: String,
     /// The field takes the cursor in the next frame.
@@ -70,6 +79,7 @@ impl Default for ChatUi {
             width: PANEL_WIDTH_DEFAULT,
             shared_tab: SharedTab::default(),
             follow: true,
+            jump_to_bottom: false,
             draft: String::new(),
             focus_field: false,
         }
@@ -143,6 +153,17 @@ pub fn toggle(app: &NavesApp, ui: &mut egui::Ui) -> egui::Response {
     response
         .widget_info(|| WidgetInfo::selected(Role::Button, true, app.chat_ui.open, words.clone()));
     response
+}
+
+/// The button that starts a conversation over: "New chat", or "Start again" once the agent is gone, since the next
+/// message then starts it again (spec 5.6).
+#[must_use]
+pub fn restart_word(app: &NavesApp) -> &'static str {
+    if app.chat.state == AgentState::Stopped && !app.chat.entries.is_empty() {
+        "Start again"
+    } else {
+        "New chat"
+    }
 }
 
 /// Draws the panel at the outer edge of its side, with the width the user dragged it to.
@@ -260,6 +281,16 @@ fn header(app: &mut NavesApp, ui: &mut egui::Ui) {
             switch.widget_info(|| WidgetInfo::labeled(Role::Button, true, MOVE_LABEL));
             if switch.clicked() {
                 app.move_chat();
+            }
+            // a conversation of its own, with the same agent: an agent that had stopped starts with the first
+            // message of the new one
+            let again = restart_word(app);
+            let restart = ui
+                .add(egui::Button::new(again).frame_when_inactive(false))
+                .on_hover_text("Begin a new conversation, with the same agent");
+            restart.widget_info(|| WidgetInfo::labeled(Role::Button, true, again));
+            if restart.clicked() {
+                app.agent_new_chat();
             }
         });
     });

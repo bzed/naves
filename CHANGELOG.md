@@ -37,6 +37,10 @@ All notable changes to this project are documented here. The format follows
   it, on either side of the window and as wide as you drag it (320 px to half the window); in a narrow window it
   shares the place of the panel on its side, with two tabs, so that the map keeps 360 px. Open or closed, the side
   and the width are kept in `settings.toml`.
+- The chat panel shows the conversation: your messages and the agent's, the agent's thoughts and its tool calls
+  (a click unfolds the text, a picture or a change to a file), the plan of the running turn at the top, and one row
+  per change the agent made to the map with **Go to** and, while it is the newest edit, **Undo**; pointing at such a
+  row draws its place on the map as a dashed outline. **New chat** in the header begins a conversation over.
 - Place names from OpenStreetMap on the in-game map: named cities, towns, villages, hamlets, farms and localities
   of the project's copy become the world config's location names.
 - `naves osm import` keeps a copy of the OpenStreetMap data of the map's area in the project; builds read only that

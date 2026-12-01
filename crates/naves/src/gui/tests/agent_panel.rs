@@ -289,12 +289,50 @@ fn agent_chat_is_in_the_palette_and_rebindable() {
 }
 
 #[test]
-fn the_header_signs_are_in_the_font() {
-    // a sign that no font of the editor has is drawn as a box, and the header would carry no information then
+fn the_header_starts_a_conversation_over() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = started(root.path(), WIDE, None);
+    open_the_panel(&mut h);
+    assert!(
+        h.query_by_role_and_label(Role::Button, "New chat")
+            .is_some(),
+        "nothing was said yet, so the agent is not started again"
+    );
+    // the agent is gone: the next message starts it, and the header says so
+    h.state_mut()
+        .chat
+        .push(Entry::Note("The agent ended.".into()));
+    h.state_mut().chat.state = AgentState::Stopped;
+    h.run_steps(2);
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Start again")
+            .is_some(),
+        "the agent stopped"
+    );
+    h.get_by_role_and_label(Role::Button, "Start again").click();
+    h.run_steps(2);
+    assert!(
+        h.state().chat.entries.is_empty(),
+        "the conversation starts over"
+    );
+    assert!(
+        h.query_by_role_and_label(Role::Button, "New chat")
+            .is_some(),
+        "and the header offers a new chat"
+    );
+}
+
+#[test]
+fn the_panel_signs_are_in_the_font() {
+    // a sign that no font of the editor has is drawn as a box, and the header and the rows would carry no
+    // information then; `agent_view::SIGNS` holds every sign the panel draws
     let root = tempfile::tempdir().unwrap();
     let (h, _) = started(root.path(), WIDE, None);
     let font = egui::FontId::proportional(14.0);
-    for sign in [agent_panel::MOVE_GLYPH, agent_panel::CLOSE_GLYPH] {
+    for sign in agent_panel::SIGNS
+        .into_iter()
+        .chain(crate::gui::agent_view::SIGNS)
+    {
         assert!(
             h.ctx.fonts_mut(|f| f.has_glyphs(&font, sign)),
             "{sign:?} is not drawn"

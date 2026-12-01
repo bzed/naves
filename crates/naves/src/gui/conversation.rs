@@ -4,15 +4,7 @@
 //! The conversation with the agent, as data: what the chat window of the editor shows. Only
 //! [`Conversation::apply`] turns the session's events into entries.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the chat window of the next phase reads the conversation"
-    )
-)]
-
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use crate::agent::events::{
     AgentState, AuthMethodView, Event, PlanStep, QuestionView, ToolCallView, ToolContentView,
@@ -76,6 +68,14 @@ pub(crate) struct Conversation {
     pub login: Option<Vec<AuthMethodView>>,
     /// The agent lost the editor: said once per conversation.
     lost: bool,
+    /// The entries whose content is shown, by absolute index (the position in the conversation plus the ones that
+    /// were dropped), so that a fold survives the trimming of the oldest entries.
+    unfolded: BTreeSet<usize>,
+    /// The tool calls whose whole text is shown instead of its first lines, by absolute index.
+    shown_all: BTreeSet<usize>,
+    /// How many conversations this session has had: a new chat is the next one, and nothing of the old one is used
+    /// again, since the indices of its entries start over.
+    generation: u64,
 }
 
 impl Default for Conversation {
@@ -88,27 +88,83 @@ impl Default for Conversation {
             agent_name: String::new(),
             login: None,
             lost: false,
+            unfolded: BTreeSet::new(),
+            shown_all: BTreeSet::new(),
+            generation: 0,
         }
     }
 }
 
 impl Conversation {
-    /// Starts over: no entries, nothing dropped. The state stays.
+    /// Starts over: no entries, nothing dropped, nothing unfolded. The state stays.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.dropped = 0;
         self.held = 0;
         self.login = None;
         self.lost = false;
+        self.unfolded.clear();
+        self.shown_all.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Which conversation this is: a new chat is the next one. The panel keeps what it decoded per entry by it, so
+    /// that a picture of the conversation before is not drawn for one of this one.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Whether the entry at this absolute index shows what it holds.
+    pub fn is_unfolded(&self, index: usize) -> bool {
+        self.unfolded.contains(&index)
+    }
+
+    /// Folds the entry at this absolute index away, or unfolds it.
+    pub fn toggle_unfolded(&mut self, index: usize) {
+        if !self.unfolded.remove(&index) {
+            self.unfolded.insert(index);
+        }
+    }
+
+    /// Whether the whole text of the tool call at this absolute index is shown, past its first lines.
+    pub fn is_shown_all(&self, index: usize) -> bool {
+        self.shown_all.contains(&index)
+    }
+
+    /// Shows the whole text of the tool call at this absolute index.
+    pub fn show_all(&mut self, index: usize) {
+        self.shown_all.insert(index);
+    }
+
+    /// The agent's plan of the running turn, when it sent one: the newest plan after the last message of the user,
+    /// with the absolute index of its entry (the fold of the plan is kept by it).
+    pub fn plan(&self) -> Option<(usize, &[PlanStep])> {
+        self.entries
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, entry)| !matches!(entry, Entry::User { .. }))
+            .find_map(|(position, entry)| match entry {
+                Entry::Plan(steps) => Some((self.dropped + position, steps.as_slice())),
+                _ => None,
+            })
     }
 
     /// About how many bytes the entries hold; at most [`MAX_BYTES`] unless the newest entry alone is larger.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the test of the budget reads it")
+    )]
     pub fn bytes(&self) -> usize {
         self.held
     }
 
     /// Whether the agent lost the editor since the conversation started: the words of the entry say that only a
     /// new chat gives it the editor again.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the waiting block of the next task reads it")
+    )]
     pub fn lost(&self) -> bool {
         self.lost
     }
@@ -183,7 +239,7 @@ impl Conversation {
                 _ => self.push(Entry::Thought { message, text }),
             },
             Event::ToolCall(call) => self.tool(call),
-            Event::Plan(steps) => self.plan(steps),
+            Event::Plan(steps) => self.set_plan(steps),
             Event::Question(question) => self.push(Entry::Question(question, None)),
             Event::AuthNeeded(methods) => {
                 self.login = Some(methods);
@@ -229,7 +285,7 @@ impl Conversation {
     }
 
     /// The agent's plan replaces its earlier plan of the same turn.
-    fn plan(&mut self, steps: Vec<PlanStep>) {
+    fn set_plan(&mut self, steps: Vec<PlanStep>) {
         let current = self
             .entries
             .iter_mut()

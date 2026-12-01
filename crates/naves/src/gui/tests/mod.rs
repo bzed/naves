@@ -21,6 +21,7 @@ mod agent;
 mod agent_chat;
 mod agent_edits;
 mod agent_panel;
+mod agent_view;
 mod brush;
 mod command_palette;
 mod dock;
