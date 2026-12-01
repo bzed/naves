@@ -27,6 +27,8 @@ All notable changes to this project are documented here. The format follows
 - A cancel that was sent while the agent was still starting now cancels the first prompt.
 - Copy connection writes `naves` as the command when your `PATH` finds this program, like the Add buttons.
 - A car park or other lot over ground you shaped by hand is reported.
+- A bridge span ends where its stretch ends: two bridges that follow each other in the road network are two spans, so a
+  replacement takes only the bridge it was made for.
 
 ### Added
 

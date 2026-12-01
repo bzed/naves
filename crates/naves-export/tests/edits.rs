@@ -26,7 +26,7 @@ use naves_core::osm::OsmWay;
 use naves_core::project::Project;
 use naves_core::validate::{Rule, Violation};
 use naves_export::build::{BuildError, build_with};
-use naves_export::generate::{Stages, generate_from, generate_with, read_source};
+use naves_export::generate::{Stages, built_spans, generate_from, generate_with, read_source};
 use naves_export::testing::FakeEnv;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
@@ -1095,6 +1095,101 @@ fn a_model_outside_the_map_is_kept_and_not_built() {
     assert_eq!(g.objects_report.placed, 0);
     assert_eq!(g.objects_report.outside, vec![1]);
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
+}
+
+/// A road of a hand-built network, from `from` to `to` in map metres: enough of a [`PlacedRoad`] for the grouping of
+/// spans, which reads the kind, the pose the road enters and leaves and its identity.
+fn network_road(
+    stretch: &str,
+    index: u32,
+    kind: naves_core::roadplace::PlacedKind,
+    from: (f64, f64),
+    to: (f64, f64),
+) -> naves_core::roadplace::PlacedRoad {
+    let pose = |at: (f64, f64)| naves_core::roadfit::Pose {
+        x: at.0,
+        y: at.1,
+        heading: 0.0,
+    };
+    naves_core::roadplace::PlacedRoad {
+        slot: naves_core::roadplace::Slot {
+            stretch: stretch.to_string(),
+            index,
+        },
+        kind,
+        family: naves_core::catalog::Family::Mud,
+        drivable: true,
+        model: "dz\\roads\\road_2l.p3d".to_string(),
+        origin: pose(from),
+        start: pose(from),
+        end: pose(to),
+        width: 6.0,
+        scale: 1.0,
+        abreast: 1,
+    }
+}
+
+#[test]
+fn a_span_ends_where_its_stretch_ends() {
+    let piece = naves_core::roadplace::PlacedKind::Piece;
+    let bridge = naves_core::roadplace::PlacedKind::Bridge;
+    let flat = naves_core::heightmap::Heightmap {
+        size: 2,
+        cell_m: 10.0,
+        h: vec![0.0; 4],
+    };
+    // where `ports` has to be, to 1e-9 m
+    let at = |ports: [(f64, f64); 2], want: [(f64, f64); 2]| {
+        ports
+            .iter()
+            .zip(want.iter())
+            .all(|(have, want)| (have.0 - want.0).abs() < 1e-9 && (have.1 - want.1).abs() < 1e-9)
+    };
+    // the end of one stretch's bridge is followed by the start of the next stretch's bridge in the network: two
+    // bridges back to back, and each replacement may take only its own
+    let net = naves_core::roadplace::PlacedNetwork {
+        roads: vec![
+            network_road("100:1-2", 0, piece, (0.0, 0.0), (40.0, 0.0)),
+            network_road("100:1-2/bridge0", 0, bridge, (40.0, 0.0), (80.0, 0.0)),
+            network_road("200:1-2", 0, bridge, (80.0, 0.0), (110.0, 0.0)),
+            network_road("200:1-2", 1, piece, (110.0, 0.0), (150.0, 0.0)),
+        ],
+        ..naves_core::roadplace::PlacedNetwork::default()
+    };
+    let spans = built_spans(&net, &std::collections::BTreeMap::new(), &flat, None);
+    assert_eq!(spans.len(), 2, "{spans:?}");
+    let first = &spans[0];
+    let second = &spans[1];
+    assert_eq!(first.id, "100:1-2/bridge0");
+    assert_eq!(first.ways, vec![100]);
+    assert_eq!(first.objects.len(), 1, "{first:?}");
+    assert!((first.length - 40.0).abs() < 1e-9, "{}", first.length);
+    assert!(
+        at(first.ports, [(40.0, 0.0), (80.0, 0.0)]),
+        "{:?}",
+        first.ports
+    );
+    assert_eq!(second.id, "200:1-2");
+    assert_eq!(second.ways, vec![200]);
+    assert_eq!(second.objects.len(), 1, "{second:?}");
+    assert!((second.length - 30.0).abs() < 1e-9, "{}", second.length);
+    assert!(
+        at(second.ports, [(80.0, 0.0), (110.0, 0.0)]),
+        "{:?}",
+        second.ports
+    );
+    // two objects of one stretch that follow each other are still one span
+    let net = naves_core::roadplace::PlacedNetwork {
+        roads: vec![
+            network_road("300:1-2/bridge0", 0, bridge, (0.0, 0.0), (30.0, 0.0)),
+            network_road("300:1-2/bridge0", 1, bridge, (30.0, 0.0), (60.0, 0.0)),
+        ],
+        ..naves_core::roadplace::PlacedNetwork::default()
+    };
+    let spans = built_spans(&net, &std::collections::BTreeMap::new(), &flat, None);
+    assert_eq!(spans.len(), 1, "{spans:?}");
+    assert!((spans[0].length - 60.0).abs() < 1e-9, "{}", spans[0].length);
+    assert_eq!(spans[0].objects.len(), 2);
 }
 
 #[test]

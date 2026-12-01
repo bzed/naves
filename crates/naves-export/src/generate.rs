@@ -1107,6 +1107,9 @@ fn span_of(
 
 /// Every run of bridge objects of `net`, in the order of the network: what a bridge replacement matches, and what
 /// the editor lists as the bridges of the map, whether OpenStreetMap drew them or the build put them over a dip.
+///
+/// A run is one stretch of one bridge: two bridges that follow each other in the network belong to one span each,
+/// so a replacement takes the one it was made for.
 #[must_use]
 pub fn built_spans(
     net: &PlacedNetwork,
@@ -1118,6 +1121,13 @@ pub fn built_spans(
     let mut run: Vec<&PlacedRoad> = Vec::new();
     for road in &net.roads {
         if road.kind == PlacedKind::Bridge {
+            if run
+                .last()
+                .is_some_and(|last| last.slot.stretch != road.slot.stretch)
+            {
+                spans.push(span_of(&run, decks, heightmap, catalog));
+                run.clear();
+            }
             run.push(road);
         } else if !run.is_empty() {
             spans.push(span_of(&run, decks, heightmap, catalog));
@@ -1136,9 +1146,9 @@ fn on_map(at: (f64, f64), frame: &MapGeo, map_size_m: f64) -> Option<(f64, f64)>
     ((0.0..=map_size_m).contains(&x) && (0.0..=map_size_m).contains(&y)).then_some((x, y))
 }
 
-/// The span a bridge replacement means: the one whose middle is nearest to `at` within [`BRIDGE_MATCH_M`], a span
-/// that shares a way with the entry first, whatever its distance. A span an earlier entry already replaced is not
-/// offered again.
+/// The span a bridge replacement means: among the spans that share a way with the entry, the one whose middle is
+/// nearest to `at` within [`BRIDGE_MATCH_M`]; with no such span, the nearest of all within the same distance. A span
+/// an earlier entry already replaced is not offered again.
 fn matching_span(
     spans: &[BuiltSpan],
     at: (f64, f64),
