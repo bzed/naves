@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
-# Náves: the 3D view, editing in 3D, the road list and mouse navigation
+# Náves: the 3D view, editing in 3D, the model browser, mods and mouse navigation
 
 Date: 2026-12-01. Status: design, agreed with the maintainer in conversation. Builds on
 `2026-11-06-naves-editor-ui.md` (levels, rail, shortcuts, the `Viewport` seam), `2026-11-27-editing-design.md`
@@ -25,10 +25,18 @@ the game's own model with its textures (the "in-game layer"). A placement is jud
 there, without a trip into the game. The ground is first draped with the 2D map's picture; the game's own ground
 textures come in a later phase (maintainer, 2026-12-02).
 
-Two smaller things come with it, because they get in the way today:
+More comes with it, because it gets in the way today or the 3D work needs it:
 
 - **The road list** on the left (the item selector of the Roads level) lists every catalog piece as the same grey
-  rectangle with its file name; the pieces cannot be told apart.
+  rectangle with its file name; the pieces cannot be told apart. It becomes a **model browser** like the DayZ
+  Editor's: on the left, with a preview, quick to scroll through, and searchable by class name, in-game name and
+  description (maintainer, 2026-12-02).
+- **Mods**: the project chooses which mods new models may come from; the generators use their models too, and the
+  map then requires those mods (maintainer, 2026-12-02).
+- **Agents see the models**: the agent (MCP and agent chat) can fetch previews of models so that it can decide how to
+  place them (maintainer, 2026-12-02).
+- **Reusable parts go to dayzmake-core first** (maintainer, 2026-12-02): format readers and game-install indexes that
+  are not specific to making maps are added to `dayzmake-core` and released before the Náves phase that needs them.
 - **Mouse navigation** in the 2D map: only the middle button pans. The maintainer wants the habits of a 3D editor;
   agreed: the scheme of Enfusion's Workbench, which DayZ modders know.
 
@@ -43,7 +51,10 @@ Two smaller things come with it, because they get in the way today:
 - The terrain tools of editing phase 3, the object tools of phase 4 and the vegetation brush work in the 3D view
   and in the 2D map alike, and store the same edits.
 - A Workbench-style camera in 3D and the matching mouse rules in 2D.
-- A road list whose entries can be told apart at a glance.
+- A model browser whose entries can be told apart at a glance, with a preview, fast scrolling and search over
+  class names, in-game names and descriptions.
+- A per-project list of mods; their models placed by hand and used by the generators; the map declares them.
+- Model previews for the agent.
 - Fast enough for the Berchtesgaden example at `terrain_size` 2048 with its forests (see 5.8).
 
 **Non-goals**
@@ -51,7 +62,6 @@ Two smaller things come with it, because they get in the way today:
 - Animations of any kind (doors, windmills, trees in the wind): every model in its resting pose (maintainer).
 - Time of day, weather, dynamic shadows, water simulation, physics, sound.
 - Editing model meshes; reading MLOD (unbinarized) models.
-- Models from mods. The catalog and the model cache must not rule them out (main design 5.11).
 
 **Anti-goals** (failures even if it technically works)
 
@@ -65,9 +75,12 @@ Two smaller things come with it, because they get in the way today:
 ## 3. Constraints
 
 - AGENTS.md in full. In particular: `unsafe_code = "forbid"` (wgpu and `egui_wgpu` are safe APIs; the spike needed no
-  `unsafe`); every new file format reader (visual LODs, rvmat, compressed textures, the vegetation edit file) is
-  untrusted input with a fuzz target and limits; crates are searched for and reviewed before writing our own
+  `unsafe`); every new file format reader (in dayzmake-core: visual LODs, rvmat stages, PAA mipmaps, stringtables;
+  in Náves: the vegetation edit file and the project's mods list) is untrusted input with a fuzz target and limits; crates are searched for and reviewed before writing our own
   (candidates named in section 8); coverage stays ≥ 85 %; same input, same output.
+- What is reusable outside map making lives in `dayzmake-core` (section 5.0); gaps there become issues in
+  `bzed/dayzmake` (duplicates checked first with `gh issue list -R bzed/dayzmake --state all`), as in the
+  dayzmake-core plan.
 - Clean-room: formats from public documentation and observation of game files, no BI tool code.
 - Linux first, must build on Windows (wgpu picks Vulkan, DX12 or GL at run time).
 - Keys follow the UI spec section 4 as revised 2026-11-28: defaults on the left half of the keyboard, WASD and Q/E
@@ -93,36 +106,91 @@ single trees. For the mouse: **the Workbench scheme**.
 
 ## 5. The design
 
-### 5.1 The road list
+### 5.0 What goes into dayzmake-core first
 
-The Roads level's selector (editing design 5.6) keeps its groups and scope switch. What changes:
+Checked against `dayzmake-core` 0.4.0 and the `dayzmake` program (2026-12-02). Already there: PAA reading with DXT
+decoding (`Paa::to_dynamic_image`), reading rapified configs (so `.rvmat`), an ODOL listing per LOD (textures,
+materials, proxies, named selections, no geometry), PBO reading. To add, each with tests and a fuzz target, in
+dayzmake's own standards:
+
+1. **ODOL geometry**: per LOD the vertices, normals, UV set 0, triangles and sections (texture, material, face range),
+   and the proxy transforms.
+2. **Náves's ODOL reader moves there**: what `naves-formats::odol` reads (memory points, Geometry LOD, Roadway LOD)
+   is built on item 1 in dayzmake-core; Náves drops its copy.
+3. **Material stages**: an `.rvmat` as its stages (texture path, UV source); procedural textures
+   (`#(argb,8,8,3)color(…)`) as a colour.
+4. **Raw PAA mipmaps**: a mipmap's compressed DXT blocks, so that they can be uploaded to the GPU without decoding.
+5. **An install index**: every `.p3d` of a game or mod folder with its full path (prefix + path) and the archive it is
+   in.
+6. **The config index and mod discovery move from the `dayzmake` program into the library**
+   (`src/api/config_index.rs`, `source.rs`, `steam.rs`): the merged classes of the game and the selected mods in the
+   engine's load order, cached, and the Workshop mods found on the machine.
+7. **Stringtables**: the `stringtable.csv` files of the game and the mods, so that `$STR_…` resolves to the in-game
+   text; English unless the setting says otherwise.
+
+Rendering, the per-user cache of meshes and textures, and everything about maps stay in Náves.
+
+### 5.1 The model browser (left pane)
+
+The item selector (editing design 5.6) stays on the left and keeps one list for every level. Small items of a level
+(road classes, ground surfaces, fill presets, earthwork shapes) stay at the top as today. Models get a browser after
+the pattern of the DayZ Editor's object list:
 
 ```
-Search roads                       Ctrl+F
-Last used
- ━━━━  Secondary, asphalt
-Road classes
- ━━━━━ Primary   ━━━━ Secondary  …            (the line at true width, as today)
-▾ Asphalt road, 9 m          (52)  [Straight][Curve][End]
-   ▬▬▬▬▬▬   Straight 12 m
-   ◜◜◜◜     Curve R 25, 15°
-▸ Narrow asphalt, 7 m        (38)
-▸ Junctions                  (12)
-   ┳  T junction, asphalt 9 m into gravel 6 m
-▸ Bridges                    (9)
++--------------------------------+
+| Search models          Ctrl+F  |
+| [Roads][Buildings][Plants]     |  categories from the game's folders,
+| [Props][Military][Mod: …][All] |  one per chosen mod; grid/list toggle
+|                         ▦ ☰    |
++--------------------------------+
+| Last used  ▣ ▣ ▣ ▣ ▣           |
++--------------------------------+
+| ▾ Residential (214)          A |  right edge: jump index of the groups
+|  ▣ Two-storey house        F |  (click, or drag along it)
+|    Land_House_2W01  12×9 m   H |
+|  ▣ house_1w02        10×8 m  M |  no in-game name: the file name
+| ▸ Industrial (380)           W |
++--------------------------------+
+|        turning 3D preview      |  the hovered or highlighted model
+|     figure 1.8 m      drag     |  a figure for scale; drag to turn it
+| Two-storey house  12 × 9 × 8 m |
+| description, class, path       |
++--------------------------------+
 ```
 
-- **Each piece is drawn in its plan shape** from the catalog's ports: a straight as a bar, an arc as an arc segment,
-  an end cap as a bar with a rounded end, a junction as its T or X; filled with a surface colour per family (dark
-  asphalt, town grey, light gravel, brown dirt), all at one scale so that lengths compare.
-- **Names say what the piece is**: "Straight 12 m", "Curve R 25, 15°", "End", "T junction, asphalt 9 m into gravel
-  6 m", "Bridge 24 m, concrete". The file name moves to the tooltip and the properties.
-- **Groups fold**, show their count, and remember open/closed per level (settings). The family groups get filter
-  chips for the piece kinds they contain.
-- **Search** matches name, kind and file name.
-- Once real meshes are read (phase 4 of this design), pieces, bridges and every catalog model get a **rendered
-  top-down thumbnail** from the offscreen renderer, cached per user; the plan shapes stay as the fallback without
-  a GPU or before the cache is filled.
+- **Rows**: the in-game name, the class name below it in `ink-quiet`; without an in-game name the file name. The
+  size on the right. A mod's models carry the mod's chip. Grid mode shows larger thumbnails only.
+- **Moving quickly**: the list draws only the visible rows (virtualised) and scrolls smoothly at any length; the
+  group index on the right edge jumps between groups by click or drag; typing in the list filters at once; Up/Down
+  move the highlight and the preview follows without a click; the wheel scrolls. Groups fold, show their count and
+  remember open/closed per level.
+- **Thumbnails**: rendered once by the offscreen renderer and cached per user; road pieces and junctions from above
+  (their plan matters), everything else at an angle from the south-east (houses and trees are recognised that way).
+  Until a thumbnail exists, the **plan shape** stands in: a straight as a bar, an arc as an arc segment, an end cap
+  rounded, a junction as its T or X, filled with a colour per road family (dark asphalt, town grey, light gravel,
+  brown dirt), all at one scale; other models their footprint.
+- **Road pieces get readable names** where the game has none: "Straight 12 m", "Curve R 25, 15°", "End",
+  "T junction, asphalt 9 m into gravel 6 m", "Bridge 24 m, concrete"; the file name is in the tooltip and the
+  preview. Family groups get filter chips for the piece kinds they hold.
+- **The preview** is the one bold element of the browser: the real model turning slowly in the bottom of the left
+  pane, with a 1.8 m figure beside it for scale; drag turns it, the wheel zooms. Below: in-game name, size
+  (L × W × H), description, class names, path. Tiles are flat, without shadows; the selected one has a thin `active`
+  outline. Before phase 4 the preview shows the stand-in box.
+- **Picking a model switches to Place**, as in phase 4.
+- **The categories** come from the model's folder in the install index (e.g. `structures/residential` →
+  Buildings, `plants` → Plants) through a small mapping table in Náves **[my call]**; unknown folders go to Props.
+  The scope switch of the editing design stays: the level's own items, or Everything.
+
+**Search** (Ctrl+F, or typing in the list) looks in, from the config index and the install index (5.0):
+
+- every class whose `model` is the `.p3d` (`Land_…`, item and vehicle classes),
+- the in-game name (`displayName`, resolved through the stringtables),
+- the description (`descriptionShort`, resolved),
+- the file name and the path.
+
+Many map objects (trees, rocks) have no class; for them only file name and path match. Case is ignored, words match
+in any order and all must match; results rank class or file name first, then in-game name, then description, then
+path **[my call]**.
 
 ### 5.2 Mouse and camera
 
@@ -187,15 +255,13 @@ view falls back to whenever a model's mesh is not (yet) readable.
 
 **Real models** (phase 4):
 
-- **A reader for the visual LODs** in `naves_formats::odol`: vertices, normals, UV set 0, faces and sections (each
-  with its texture and material), and the named proxies. Animations, skeletons and the other UV sets are skipped.
-  Limits on every count, fuzz target, tests on synthetic ODOL files written by our own test helper.
+- **The visual LODs** from dayzmake-core (5.0 item 1): vertices, normals, UV set 0, faces and sections (each with
+  its texture and material), and the proxies. Animations, skeletons and the other UV sets are not used.
 - **Proxies** (windows, doors and fittings of houses are proxies) are resolved recursively up to a depth limit and
   drawn as instances of their models; doors in their resting pose.
-- **Textures**: PAA mipmaps decoded (DXT1, DXT5, ARGB formats) **[my call: upload BC-compressed data directly when
-  the adapter supports it, decode on the CPU otherwise]**. The PAA module today only completes what we write; it
-  gains a reader.
-- **Materials**: the rapified `.rvmat` read for its stages; the shader uses the diffuse texture (`_co`, `_ca` with
+- **Textures**: PAA mipmaps from dayzmake-core (5.0 item 4) **[my call: uploaded BC-compressed when the adapter
+  supports it, decoded with `Paa::to_dynamic_image` otherwise]**.
+- **Materials**: the `.rvmat` stages from dayzmake-core (5.0 item 3); the shader uses the diffuse texture (`_co`, `_ca` with
   alpha test for foliage) and, where present, the normal map (`_nohq`) **[my call: diffuse + alpha test + normal map;
   specular and the rest not]**. Procedural textures (`#(argb,…)`) are understood for the plain-colour case.
 - **LOD**: the model's own visual LODs, chosen by screen size; beyond a view distance **[my call: 2000 m at full
@@ -206,11 +272,11 @@ view falls back to whenever a model's mesh is not (yet) readable.
 - **Reading archives**: through `dayzmake-core` in process (not one `dayzmake cat` per file, which would not scale to
   thousands of models).
 
-**The general catalog**: placing "all kinds of models" needs a catalog of every model in the install, not only the
-road pieces: model path, the archive it is in, bounding box, footprint, and a group from its folder (e.g.
-`structures/residential`). Built by scanning the archives with `dayzmake-core`, cached per user. The vegetation
-design's fill model lists and the later houses work use the same catalog. The selector's **Everything** scope lists
-it (editing design 5.6), with search over path and group.
+**The general catalog**: placing "all kinds of models" needs a catalog of every model in the install and the chosen
+mods, not only the road pieces: model path, the archive and mod it is in, bounding box, footprint, a category from
+its folder, and from the config index its class names, in-game name and description. Built from dayzmake-core's
+install index and config index (5.0 items 5–7), cached per user. The vegetation design's fill model lists, the later
+houses work, the browser (5.1) and the agent's tools (5.10) use the same catalog.
 
 ### 5.5 Picking and the view events
 
@@ -270,11 +336,43 @@ Target **[my call]**: at least 30 frames per second on the maintainer's machine 
 example at `terrain_size` 2048 with its generated forests, looking along a valley from 50 m above ground; at
 least 60 with only terrain and roads. The plan includes a benchmark scene and records the numbers.
 
-### 5.10 The agent's view (phase 6)
+### 5.10 The agent's view and model previews
 
 The MCP tool "3D view from a given camera" (main design 5.10) renders `naves-render`'s scene offscreen and returns a
 PNG, as the spike note section 4 describes (no surface, `spawn_blocking`, a tool error without an adapter). The camera
-is the view's camera type; the agent can also ask for "what the user sees now".
+is the view's camera type; the agent can also ask for "what the user sees now" (phase 6).
+
+**Model previews for the agent** (maintainer, 2026-12-02: agents must be able to fetch previews of models to decide
+how to place them), with phase 4:
+
+- `model_info { model }`: in-game name, description, class names, size and footprint, the mod it comes from, the
+  ports of a road piece.
+- `model_preview { model, views (from above, from the side, at an angle; default all three), size_px (≤ 1024) }`: PNG
+  renders from the offscreen renderer, with a 1 m grid on the ground for scale; a tool error without a GPU, as for the
+  3D view tool.
+- `catalog_search` (named in the agent chat design) searches the same fields as the browser (5.1).
+
+In approval mode they are read-only and need no approval.
+
+### 5.11 Mods
+
+- **Per project**, in Project settings (level 0): a list of mods to take new models from, picked from the Workshop mods
+  found on the machine (`steamapps/workshop/content/221100/<id>/`, through 5.0 item 6) or added as a folder. The
+  project file stores each mod's Workshop id and name; the folder is found on each machine, so the project stays
+  portable. A folder-only mod stores its folder name and is found under a per-user mods path (settings).
+- **The indexes** (models, configs, stringtables) cover the chosen mods; the browser gets a category per mod, and every
+  model from a mod carries its chip.
+- **Generators use mod models** (maintainer, 2026-12-02): presets, fill model lists and tag files may name models from
+  mods. A preset that names a model from a mod the project has not chosen, or one not found on this machine, is a
+  problem (warning) and the generator leaves that model out of the list; the vegetation and houses designs take this
+  rule over.
+- **The build declares what it uses**: the generated `config.cpp`'s `requiredAddons` gets the `CfgPatches` of every mod
+  a placed or generated model comes from; the build output lists the mods players need (Workshop ids), and a chosen
+  mod that ends up unused is a note, not a requirement. The order of the mods is the config index's load order.
+- **A mod that goes missing**: its placed models stay in the edit file byte for byte, are shown as stand-ins and are
+  reported as a problem, as phase 4 does with a broken edit. The build fails with a clear error naming the mod and
+  where to get it **[my call]**, because a map that requires a missing mod cannot be tested.
+- **The in-game check** (`tools/ingame-check`) loads the project's mods into the test server and client.
 
 ## 6. Testing
 
@@ -284,7 +382,7 @@ is the view's camera type; the agent can also ask for "what the user sees now".
   `#[ignore = "needs a Vulkan device"]` locally only where no device exists; **CI installs a software Vulkan driver
   (lavapipe, `mesa-vulkan-drivers`) and runs them** **[my call]**, so the drawing code is tested and counts towards the
   85 % floor. A faked renderer seam covers the GUI side.
-- Readers (visual LODs, rvmat stages, PAA mipmaps, `vegetation.toml`) get fuzz targets and synthetic fixtures made by
+- Readers in Náves (`vegetation.toml`, the mods list in the project file; the format readers are tested in dayzmake-core) get fuzz targets and synthetic fixtures made by
   our own writers in the test helpers; no game data.
 - **The anti-goal test**: `object_transform` is the only transform; a test places objects with pitch, roll, scale and
   offset and checks that the WRP writer and the view's instance matrices agree.
@@ -295,17 +393,22 @@ is the view's camera type; the agent can also ask for "what the user sees now".
 
 Each phase has its own plan and ends in a working, tested state.
 
-0. **`dayzmake-core`** first (maintainer, 2026-12-02): its plan is merged (`2026-11-28-naves-dayzmake-core.md`,
-   worktree `/var/tmp/naves-dzcore/wt`); it is implemented and merged before phase 3. Phases 1 and 2 do not need it
-   and may run in parallel.
-1. **Road list and 2D mouse** (5.1 without thumbnails, 5.2's 2D column). No new dependencies; can start now. It touches
-   the selector, which phase 4 of the editing work also changes: start after `gui-editing-4` is merged, or rebase.
+0. **`dayzmake-core`** first (maintainer, 2026-12-02): (a) the existing plan `2026-11-28-naves-dayzmake-core.md`
+   (worktree `/var/tmp/naves-dzcore/wt`) switches Náves to the crate; (b) the additions of 5.0 are made in the
+   dayzmake repository and released, items 5–7 before phase 1b, items 1–4 before phase 4. Phases 1a and 2 do not need
+   them and may run in parallel.
+1. **a. 2D mouse and the browser's shape** (5.2's 2D column; 5.1 with plan shapes, readable piece names, the
+   virtualised list, the group index and folding, no preview yet). It touches the selector, which editing phase 4
+   also changes: start after `gui-editing-4` is merged, or rebase.
+   **b. Search and mods**: the config index, stringtables and install index from dayzmake-core; search over classes,
+   names and descriptions; categories; the mods list in the project and its build declaration (5.11).
 2. **The 3D view**: backend switch, `naves-render` with terrain and per-layer drape, the Workbench camera, overlays,
    picking with heights, the terrain tools in 3D (5.6), Ctrl+Tab.
 3. **Objects as stand-ins and placing in 3D**: the in-game check of road-piece draping (5.4), `object_transform`, the general catalog (needs `dayzmake-core`), stand-in
    boxes, the gizmo, free rotation in `objects.toml` and the WRP writer (needs editing phase 4 merged).
-4. **Real models**: the visual LOD reader, proxies, PAA reader, rvmat, the material shader, LOD, instancing, the
-   cache, rendered thumbnails in the selector.
+4. **Real models**: on dayzmake-core's geometry, materials and mipmaps (5.0 items 1–4), proxies, the material
+   shader, LOD, instancing, the cache, rendered thumbnails and the turning preview in the browser, the agent's
+   `model_info` and `model_preview` (5.10).
 5. **The vegetation brush**: `vegetation.toml`, the tools, the preview. Needs the vegetation generator (its plan is not
    written yet; this phase waits for it or its plan includes the generator's fill API first).
 6. **The agent's 3D view tool.**
@@ -323,7 +426,7 @@ Each phase has its own plan and ends in a working, tested state.
 
 ## 9. Designer's calls to check
 
-1. A new crate `naves-render` for the scene (5.3).
+1. A new crate `naves-render` for the scene (5.3); it also renders the browser's thumbnails and the agent's previews.
 2. Fixed noon sun, no shadows, plain sky (5.3).
 3. Diffuse + alpha test + normal map; no specular (5.4). Upload BC textures directly where supported (5.4).
 4. View distance 2000 m at full scale, a setting (5.4).
@@ -338,3 +441,7 @@ Each phase has its own plan and ends in a working, tested state.
 12. Road pieces follow the engine's own placement, checked in the game at the start of phase 3, and get no free
     rotation (5.4, 5.7).
 13. CI runs the drawing tests on lavapipe (6).
+14. Browser categories from a folder mapping in Náves; unknown folders under Props (5.1).
+15. Search ranking and matching rules (5.1).
+16. A build with a missing chosen-and-used mod fails; an unused chosen mod is a note (5.11).
+17. The agent's preview views and the 1 m grid; preview tools need no approval (5.10).
