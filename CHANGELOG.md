@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The in-game check records what the client itself reports about each camera move in `probes/`, so a shot of nothing can be told from a camera that missed the site.
 - The footprints of placed models and of what the build placed, and the pads the build levels under them, keep the size the game's models have on a map whose horizontal scale is not 1: they were drawn, hit-tested and fitted at `scale.horizontal` times their size.
 - A generated object you took away keeps its dashed outline also after the roads were built again and the object is no longer generated.
 - Undoing your first object edit no longer takes the edits the editor moved over from `edits/overrides.toml` with it.

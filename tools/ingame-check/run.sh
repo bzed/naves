@@ -67,7 +67,7 @@ MISSION=$BUILD/missions/dayzOffline.$WORLD
 avail=$(free -g | awk '/^Mem:/ {print $7}')
 [ "$avail" -ge "${MIN_FREE_GB:-20}" ] || die "only $avail GB of memory available (MIN_FREE_GB=${MIN_FREE_GB:-20})"
 "$SCRIPTS/dayz-client-headless.sh" status >/dev/null || die "a DayZ client is already running; one game at a time"
-for f in nc_cam.txt nc_cam.txt.tmp nc_ack.txt; do
+for f in nc_cam.txt nc_cam.txt.tmp nc_ack.txt nc_client.txt; do
   [ ! -e "$CLIENT_PROFILE/$f" ] || die "$CLIENT_PROFILE/$f exists and is not ours; look at it before running"
 done
 
@@ -112,7 +112,8 @@ cleanup() {
   for _ in $(seq 1 30); do pgrep -f '[D]ayZ_x64\.exe' >/dev/null || break; sleep 1; done
   for pid in $(pgrep -f '[D]ayZ_x64\.exe'); do echo "warning: the client is still running, killing $pid" >&2; kill -9 "$pid"; done
   for l in "${LINKS[@]}"; do [ -L "$l" ] && rm -f "$l"; done
-  rm -f "$CLIENT_PROFILE/nc_cam.txt" "$CLIENT_PROFILE/nc_cam.txt.tmp" "$CLIENT_PROFILE/nc_ack.txt"
+  rm -f "$CLIENT_PROFILE/nc_cam.txt" "$CLIENT_PROFILE/nc_cam.txt.tmp" "$CLIENT_PROFILE/nc_ack.txt" \
+    "$CLIENT_PROFILE/nc_client.txt"
   check_settings || status=1
   exit $status
 }
