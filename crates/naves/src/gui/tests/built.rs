@@ -27,7 +27,7 @@ use crate::gui::palette::ItemKind;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::{FakeHandle, FakeViewport};
 use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
-use crate::gui::worker::HeightmapState;
+use crate::gui::worker::{HeightmapState, RoadsState};
 
 fn at(x: f64, y: f64) -> WorldPoint {
     WorldPoint { x, y }
@@ -133,9 +133,16 @@ fn setup_at(bridge: bool, horizontal: f64) -> Setup {
     let (fake, handle) = FakeViewport::new();
     let views: Vec<Box<dyn Viewport>> = vec![Box::new(fake)];
     let mut h = state_harness(app.with_views(views));
+    // The heightmap and the roads are read in separate background jobs, and every test here looks at what the roads
+    // build made: without that build there is no generated object at all, so the setup waits for both.
     step_until(&mut h, |h| {
         matches!(h.state().heightmap, HeightmapState::Ready(_))
+            && !matches!(h.state().roads, RoadsState::Generating)
     });
+    assert!(
+        matches!(h.state().roads, RoadsState::Ready(_)),
+        "the roads are built"
+    );
     handle.borrow_mut().focus = Some(ViewFocus {
         center: at(650.0, 550.0),
         span_m: 100.0,
