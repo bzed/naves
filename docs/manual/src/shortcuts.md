@@ -13,6 +13,9 @@ a tool's letter is what the keycap says, on a German keyboard too; no default ne
 While a text field has the keyboard, typing is typing: no single key fires. Only the F-keys, Esc,
 Ctrl+B and Ctrl+Tab still work; Enter and Space belong to the field.
 
+**Ctrl+E** opens the [agent chat](agent.md) and puts the cursor in its field, so the first thing you type is
+your question.
+
 **The left hand works the keyboard, the right hand stays on the mouse.** Every default you use while working with the
 mouse is on the left half of the keyboard (`1` to `6`, `Q W E R T`, `A S D F G`, `X C V B`, Esc, Tab, Space, Shift,
 Ctrl and Alt). When the left half runs out, a whole set moves to the right half together: the problem keys, the level
@@ -113,3 +116,4 @@ the map, the **wheel** zooms. **Space** finishes a line, so it does not pan.
 | `Shift+F8` | Previous problem | Everywhere |
 | `F1` | Show all shortcuts for this level | Everywhere |
 | `F2` | Open the settings | Everywhere |
+| `Ctrl+E` | Open or close the chat | Everywhere |

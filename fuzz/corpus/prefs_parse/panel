@@ -1,0 +1,4 @@
+[agent]
+panel = "left"
+panel_width = 250
+panel_open = true

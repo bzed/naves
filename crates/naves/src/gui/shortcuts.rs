@@ -113,6 +113,10 @@ pub enum Action {
     ZoomIn,
     /// Earthwork: pick the last used shape again.
     EarthworkShape,
+    /// Open or close the chat panel.
+    AgentChat,
+    /// Move the chat panel to the other side of the window.
+    AgentMove,
 }
 
 impl Action {
@@ -838,6 +842,14 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "Open the settings",
         Scope::Everywhere,
     ),
+    row(
+        "agent.chat",
+        Key::E,
+        Modifiers::CTRL,
+        Action::AgentChat,
+        "Open or close the chat",
+        Scope::Everywhere,
+    ),
 ];
 
 impl Scope {
@@ -872,6 +884,8 @@ pub fn action_exists(action: Action, app: &NavesApp) -> bool {
         | Action::ShowOthersInFull
         | Action::Settings
         | Action::CommandPalette
+        | Action::AgentChat
+        | Action::AgentMove
         | Action::EarthworkShape => true,
         Action::BrushSmaller
         | Action::BrushLarger
@@ -1227,6 +1241,8 @@ pub fn action_built(action: Action, app: &NavesApp) -> bool {
         | Action::BrushLarger
         | Action::BrushWeaker
         | Action::BrushStronger
+        | Action::AgentChat
+        | Action::AgentMove
         | Action::EarthworkShape => true,
         Action::WorldAxes | Action::FollowGround | Action::Duplicate => false,
     }

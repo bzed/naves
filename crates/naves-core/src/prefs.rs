@@ -95,6 +95,10 @@ const MAX_ID_LEN: usize = 64;
 const MAX_TEXT_LEN: usize = 1024;
 /// Most arguments an agent is started with.
 const MAX_ARGS: usize = 64;
+/// How wide the chat panel may be, in pixels: its least and its greatest width.
+pub const PANEL_WIDTH: (f32, f32) = (320.0, 2000.0);
+/// The width the chat panel has until it is dragged.
+pub const PANEL_WIDTH_DEFAULT: f32 = 400.0;
 
 /// The Agent tab.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112,9 +116,39 @@ pub struct AgentPrefs {
         deserialize_with = "bounded_agents"
     )]
     pub agents: Vec<AgentCommand>,
+    /// Where the chat panel is.
+    #[serde(skip_serializing_if = "PanelSide::is_default")]
+    pub panel: PanelSide,
+    /// How wide the chat panel is, in pixels (320 to 2000).
+    #[serde(skip_serializing_if = "is_default_panel_width")]
+    pub panel_width: f32,
+    /// Whether the chat panel is open.
+    #[serde(skip_serializing_if = "is_false")]
+    pub panel_open: bool,
     /// Keys of a newer version.
     #[serde(flatten)]
     pub other: BTreeMap<String, toml::Value>,
+}
+
+/// Which side of the window the chat panel is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelSide {
+    /// The left, outside the level panel.
+    Left,
+    /// The right, outside the stack (the default).
+    #[default]
+    Right,
+}
+
+impl PanelSide {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes a reference"
+    )]
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Default for AgentPrefs {
@@ -123,6 +157,9 @@ impl Default for AgentPrefs {
             editor_access: true,
             use_agent: None,
             agents: Vec::new(),
+            panel: PanelSide::default(),
+            panel_width: PANEL_WIDTH_DEFAULT,
+            panel_open: false,
             other: BTreeMap::new(),
         }
     }
@@ -400,6 +437,14 @@ fn is_false(v: &bool) -> bool {
     clippy::trivially_copy_pass_by_ref,
     reason = "serde's skip_serializing_if passes a reference"
 )]
+fn is_default_panel_width(v: &f32) -> bool {
+    (*v - PANEL_WIDTH_DEFAULT).abs() < f32::EPSILON
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
 fn is_default_fade(v: &u8) -> bool {
     *v == MapPrefs::default().fade_percent
 }
@@ -500,6 +545,13 @@ impl Preferences {
             1.0
         } else {
             scale.clamp(SCALE_RANGE.0, SCALE_RANGE.1)
+        };
+        // a width outside the limits is pulled back, not an error: the panel must fit
+        let width = self.agent.panel_width;
+        self.agent.panel_width = if width.is_nan() {
+            PANEL_WIDTH_DEFAULT
+        } else {
+            width.clamp(PANEL_WIDTH.0, PANEL_WIDTH.1)
         };
     }
 

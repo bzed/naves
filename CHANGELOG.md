@@ -33,6 +33,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The chat panel of the editor: **Ctrl+E**, the palette or the **Agent** toggle at the right end of the dock opens
+  it, on either side of the window and as wide as you drag it (320 px to half the window); in a narrow window it
+  shares the place of the panel on its side, with two tabs, so that the map keeps 360 px. Open or closed, the side
+  and the width are kept in `settings.toml`.
 - Place names from OpenStreetMap on the in-game map: named cities, towns, villages, hamlets, farms and localities
   of the project's copy become the world config's location names.
 - `naves osm import` keeps a copy of the OpenStreetMap data of the map's area in the project; builds read only that

@@ -101,7 +101,14 @@ dayzmake = "/home/me/bin/dayzmake"
 
 [agent]
 editor_access = false   # true (default): the editor serves its MCP server to local clients
+panel = "left"          # "right" (default) or "left": the side of the agent chat
+panel_width = 500       # 320 to 2000, default 400; the panel is held to half the window when it is drawn
+panel_open = true       # false (default): whether the agent chat is open
 ```
+
+The three panel values are written when you open, move or widen the [agent chat](agent.md); a width outside 320
+to 2000 is pulled back to the limit, not an error, and a `panel` that is neither `left` nor `right` makes the
+`[agent]` section damaged like the other values there.
 
 Ids and keys that this version does not know are kept when the file is saved, so that a file can be shared between
 versions. A key name that is not understood keeps its default, and the window says so. Two actions on one key are

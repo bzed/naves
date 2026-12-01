@@ -20,6 +20,7 @@ use naves_core::prefs::ThemeChoice;
 mod agent;
 mod agent_chat;
 mod agent_edits;
+mod agent_panel;
 mod brush;
 mod command_palette;
 mod dock;

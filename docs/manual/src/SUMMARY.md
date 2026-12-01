@@ -16,6 +16,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - [GUI](gui.md)
   - [Keyboard shortcuts](shortcuts.md)
   - [Settings](settings.md)
+  - [The agent chat](agent.md)
 - [MCP server](mcp.md)
 - [Troubleshooting](troubleshooting.md)
 - [Credits and data licences](credits.md)

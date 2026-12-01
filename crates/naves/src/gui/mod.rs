@@ -9,8 +9,10 @@
 
 mod agent;
 mod agent_chat;
+mod agent_panel;
 mod agent_runtime;
 mod agent_server;
+mod agent_view;
 mod command_palette;
 mod conversation;
 mod dock;
@@ -41,7 +43,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use naves_core::imagery::catalog::ImageryOption;
-use naves_core::prefs::{Preferences, ToolPaths};
+use naves_core::prefs::{PanelSide, Preferences, ToolPaths};
 use naves_core::project::{Area, Grid, ImageryFile, LAND_RATIO, Project, Scale};
 use naves_core::render::Overlay;
 use naves_export::build::BuildOutput;
@@ -60,6 +62,8 @@ use worker::{
 
 use theme::{active, on_active, problem};
 const SETTINGS_WIDTH: f32 = 300.0;
+/// The strip the left panel folds to in a narrow window.
+const LEFT_STRIP_WIDTH: f32 = 22.0;
 const RIGHT_WIDTH: f32 = 230.0;
 const BAND_HEIGHT: f32 = 3.0;
 /// How many metres Frame selection shows when neither the selection nor the view says.
@@ -159,6 +163,8 @@ pub struct NavesApp {
     agents_stopping: Vec<crate::agent::client::Stopping>,
     /// The conversation with the agent.
     chat: conversation::Conversation,
+    /// Where the chat panel is, how wide, and what is typed into it.
+    chat_ui: agent_panel::ChatUi,
     /// Where the row of the chat under the pointer (or with the keyboard) points: outlined on the map, on every
     /// level. The view sets it every frame.
     chat_highlight: Option<crate::mcp::editor::ViewRect>,
@@ -219,6 +225,9 @@ pub struct NavesApp {
     /// The rectangle the active view was given (for tests).
     #[cfg(test)]
     seen_rect: egui::Rect,
+    /// The rectangle the chat panel was given (for tests).
+    #[cfg(test)]
+    seen_chat_rect: egui::Rect,
     /// The id of the palette row under the pointer, if any (for tests).
     #[cfg(test)]
     pub hovered_row: Option<String>,
@@ -319,6 +328,7 @@ impl NavesApp {
             agent_client: None,
             agents_stopping: Vec::new(),
             chat: conversation::Conversation::default(),
+            chat_ui: agent_panel::ChatUi::default(),
             chat_highlight: None,
             files_seen: None,
             agent_problems: agent_chat::AgentProblems::default(),
@@ -355,6 +365,8 @@ impl NavesApp {
             seen_events: Vec::new(),
             #[cfg(test)]
             seen_rect: egui::Rect::NOTHING,
+            #[cfg(test)]
+            seen_chat_rect: egui::Rect::NOTHING,
             #[cfg(test)]
             hovered_row: None,
             items_cache: None,
@@ -402,6 +414,7 @@ impl NavesApp {
         }
         self.prefs_path = Some(path);
         self.apply_prefs();
+        self.chat_ui = agent_panel::ChatUi::from_prefs(&self.prefs.agent);
         self.panel = stack::LayerPanel::from_prefs(&self.prefs.map);
         self
     }
@@ -1023,12 +1036,19 @@ impl NavesApp {
     }
 
     /// Draws the whole window into `ui`.
+    ///
+    /// The panels are added outermost first: the chat panel stands outside the panel of its side, and in a window
+    /// too narrow for the map it takes that panel's place instead (`layout::slot_for`).
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.items_cache = None;
         self.apply_look(ui.ctx());
         self.refresh_problems();
         self.keyboard(ui.ctx());
-        let fold = layout::fold_for(ui.max_rect().size());
+        let window = ui.max_rect().size();
+        let fold = layout::fold_for(window);
+        let left_folded = fold.left && !self.left_open;
+        let shared = self.chat_ui.open
+            && layout::slot_for(window.x, left_folded, self.chat_ui.width) == layout::Slot::Shared;
         egui::Panel::bottom("build")
             .resizable(!fold.dock)
             .default_size(if fold.dock { 40.0 } else { 150.0 })
@@ -1042,10 +1062,44 @@ impl NavesApp {
                     }
                 }
             });
-        if fold.left && !self.left_open {
+        self.side_panels(ui, window, left_folded, shared);
+        egui::CentralPanel::default()
+            .frame(theme::ground_frame(ui.visuals()))
+            .show(ui, |ui| self.middle(ui));
+        if self.help_open {
+            self.help_ui(ui.ctx());
+        }
+        prefs_window::show(self, ui.ctx());
+        let mut provider = command_palette::Provider::new(self);
+        if let Some(command) = self.command_palette.show(ui.ctx(), &mut provider) {
+            command_palette::run(self, &command);
+        }
+    }
+
+    /// The chat panel, the level panel and the rail on the left, and the stack on the right.
+    ///
+    /// The chat panel is added before the panel of its side, so that it is the outer one.
+    fn side_panels(
+        &mut self,
+        ui: &mut egui::Ui,
+        window: egui::Vec2,
+        left_folded: bool,
+        shared: bool,
+    ) {
+        let chat_left = self.chat_ui.side == PanelSide::Left;
+        if self.chat_ui.open && !shared {
+            agent_panel::show(self, ui, window.x);
+        }
+        let left_shared = shared && chat_left;
+        let left_width = if left_shared && agent_panel::shows_the_chat(self) {
+            layout::shared_width(window.x, left_folded, self.chat_ui.width)
+        } else {
+            SETTINGS_WIDTH
+        };
+        if left_folded && !left_shared {
             egui::Panel::left("settings-strip")
                 .resizable(false)
-                .exact_size(22.0)
+                .exact_size(LEFT_STRIP_WIDTH)
                 .frame(theme::panel_frame(ui.visuals()))
                 .show(ui, |ui| {
                     if ui
@@ -1059,13 +1113,9 @@ impl NavesApp {
         } else {
             egui::Panel::left("settings")
                 .resizable(false)
-                .exact_size(SETTINGS_WIDTH)
+                .exact_size(left_width)
                 .frame(theme::panel_frame(ui.visuals()).inner_margin(12.0))
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| self.left_panel(ui));
-                });
+                .show(ui, |ui| self.slot(ui, PanelSide::Left, left_shared));
         }
         if self.has_rail() {
             egui::Panel::left("rail")
@@ -1074,29 +1124,38 @@ impl NavesApp {
                 .frame(theme::panel_frame(ui.visuals()))
                 .show(ui, |ui| rail::rail_ui(self, ui));
         }
+        let right_shared = shared && !chat_left;
+        let right_width = if right_shared && agent_panel::shows_the_chat(self) {
+            layout::shared_width(window.x, left_folded, self.chat_ui.width)
+        } else {
+            RIGHT_WIDTH
+        };
         egui::Panel::right("stack")
             .resizable(false)
-            .exact_size(RIGHT_WIDTH)
+            .exact_size(right_width)
             .frame(theme::panel_frame(ui.visuals()).inner_margin(12.0))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        stack::stack_ui(self, ui);
-                        self.properties_ui(ui);
-                    });
+            .show(ui, |ui| self.slot(ui, PanelSide::Right, right_shared));
+    }
+
+    /// One place of a side: the two tabs when the chat shares it, then what the tabs picked.
+    fn slot(&mut self, ui: &mut egui::Ui, side: PanelSide, shared: bool) {
+        if shared {
+            agent_panel::slot_tabs(self, ui, side);
+            ui.add_space(4.0);
+        }
+        if shared && agent_panel::shows_the_chat(self) {
+            agent_panel::inside(self, ui);
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| match side {
+                PanelSide::Left => self.left_panel(ui),
+                PanelSide::Right => {
+                    stack::stack_ui(self, ui);
+                    self.properties_ui(ui);
+                }
             });
-        egui::CentralPanel::default()
-            .frame(theme::ground_frame(ui.visuals()))
-            .show(ui, |ui| self.middle(ui));
-        if self.help_open {
-            self.help_ui(ui.ctx());
-        }
-        prefs_window::show(self, ui.ctx());
-        let mut provider = command_palette::Provider::new(self);
-        if let Some(command) = self.command_palette.show(ui.ctx(), &mut provider) {
-            command_palette::run(self, &command);
-        }
     }
 
     /// The interface scale and the animation time of the settings.
@@ -1227,6 +1286,8 @@ impl NavesApp {
             }
             Action::SearchItems => self.palette.focus_search = true,
             Action::Settings => self.open_settings(),
+            Action::AgentChat => self.toggle_chat(),
+            Action::AgentMove => self.move_chat(),
             Action::CommandPalette => self.command_palette.toggle(),
             Action::Cancel => {
                 self.notice = None;
@@ -1298,6 +1359,30 @@ impl NavesApp {
         if self.prefs_window.is_none() {
             self.prefs_window = Some(prefs_window::PrefsWindow::default());
         }
+    }
+
+    /// Opens or closes the chat panel and keeps the choice. Opening puts the cursor in the field, and a place
+    /// the panel has to share with its neighbour shows the chat.
+    fn toggle_chat(&mut self) {
+        self.chat_ui.open = !self.chat_ui.open;
+        self.chat_ui.focus_field = self.chat_ui.open;
+        self.chat_ui.shared_tab = if self.chat_ui.open {
+            agent_panel::SharedTab::Agent
+        } else {
+            agent_panel::SharedTab::Neighbour
+        };
+        self.prefs.agent.panel_open = self.chat_ui.open;
+        self.save_prefs();
+    }
+
+    /// Moves the chat panel to the other side of the window and keeps the side.
+    fn move_chat(&mut self) {
+        self.chat_ui.side = match self.chat_ui.side {
+            PanelSide::Left => PanelSide::Right,
+            PanelSide::Right => PanelSide::Left,
+        };
+        self.prefs.agent.panel = self.chat_ui.side;
+        self.save_prefs();
     }
 
     /// Starts a build.
