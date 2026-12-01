@@ -196,8 +196,9 @@ Both sections are left out of the file while they are empty or default.
 The old file of `edits/objects.toml` below: it is still read, so an existing project keeps working, and an entry of
 `edits/objects.toml` for the same object wins over one here. The editor moves the entries over the first time you
 change an object, and keeps the old file as `overrides.toml.migrated` (`overrides.toml.migrated.1`, `.2`, … when that
-name is taken); undoing that step puts `edits/objects.toml` back, but the old file stays renamed. New edits are written
-to `edits/objects.toml`. A missing file means no edits.
+name is taken). Undoing that first change takes back only what you did, not the entries the editor moved over: they
+stay in `edits/objects.toml`, and the old file stays renamed. New edits are written to `edits/objects.toml`. A missing
+file means no edits.
 
 Every object that Náves generates has a name that says where it comes from, such as `road/123:1-5/4` (the fifth
 object along the road stretch `123:1-5`; the numbers are OpenStreetMap way and node ids). An edit is pinned to that

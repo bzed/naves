@@ -247,6 +247,64 @@ fn the_first_object_edit_migrates_overrides() {
 }
 
 #[test]
+fn undo_after_the_migration_keeps_the_old_edits() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let project = Project::load(&dir).unwrap();
+    let tools = FakeEnv::new(&root.path().join("fake")).unwrap().tools();
+    let quiet = |_: &str| {};
+    // two objects of the build take an edit of the old file
+    let plain = generate(&dir, &project, &tools, &quiet).unwrap();
+    let mut generated = plain.objects.iter().filter(|o| o.id.is_some());
+    let moved = generated.next().unwrap().clone();
+    let deleted = generated.next().unwrap().clone();
+    let overrides = Overrides {
+        edits: vec![
+            pinned_edit(
+                &moved,
+                Override::Moved {
+                    x: moved.x + 5.0,
+                    y: moved.y,
+                    yaw: 1.0,
+                },
+            ),
+            pinned_edit(&deleted, Override::Deleted),
+        ],
+    };
+    overrides.save(&dir).unwrap();
+    let source = naves_export::generate::read_source(&dir, &project).unwrap();
+    let mut session = EditSession::new(source);
+    session.watch(&dir);
+    let frame = session.source.frame.clone();
+    // the first object edit moves the old file over in the same step
+    session
+        .apply(&dir, |snapshot, _| {
+            snapshot.objects.add_model(model_at(&frame, 750.0, 750.0))
+        })
+        .unwrap();
+    let saved = ObjectEdits::load(&dir).unwrap();
+    assert_eq!(saved.objects.len(), 2, "the old file was migrated");
+    assert_eq!(saved.models.len(), 1);
+    // undo takes back the model, not the entries the migration moved over
+    assert!(session.undo(&dir).unwrap());
+    let undone = ObjectEdits::load(&dir).unwrap();
+    assert_eq!(undone.objects, saved.objects, "the migrated entries stay");
+    assert!(undone.models.is_empty(), "the placed model is gone");
+    assert_eq!(
+        session.source.objects.objects, saved.objects,
+        "the session kept them too"
+    );
+    assert!(dir.join("edits/overrides.toml.migrated").is_file());
+    assert!(
+        !dir.join("edits/overrides.toml").exists(),
+        "the old file does not come back"
+    );
+    // redo gives the model back, with the id it had
+    assert!(session.redo(&dir).unwrap());
+    assert_eq!(ObjectEdits::load(&dir).unwrap(), saved);
+}
+
+#[test]
 fn an_outside_change_to_objects_is_not_overwritten() {
     let root = tempfile::tempdir().unwrap();
     let dir = with_roads(root.path());

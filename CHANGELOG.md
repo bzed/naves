@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Undoing your first object edit no longer takes the edits the editor moved over from `edits/overrides.toml` with it.
 - Ending the agent in the editor ends the programs it started too, also when the editor closes.
 - V and C pick an earthwork shape when none is picked. Buttons and fields have no edge in the dark theme; checkboxes
   keep theirs. The ground colours follow a terrain edit at once.

@@ -24,7 +24,7 @@ use std::sync::Arc;
 use naves_core::edits::{
     EditsError, ObjectEdits, TerrainEdits, USER_ID_BASE, WayEdits, fingerprint_text,
 };
-use naves_core::objects::Overrides;
+use naves_core::objects::{ObjectId, Overrides};
 use naves_core::osm::OsmWay;
 use naves_export::generate::Source;
 
@@ -319,7 +319,8 @@ impl EditSession {
     /// Saves what differs between `next` and the current edits, makes `next` the current edits and returns the
     /// edits that were. The ways go first, then the terrain, then the objects: a file that cannot be saved leaves
     /// every file saved before it as it was. The first save of the objects also moves the entries of the old
-    /// `edits/overrides.toml` over and renames that file.
+    /// `edits/overrides.toml` over and renames that file; the edits this returns keep the entries it moved over, so
+    /// that undo takes back only the change that triggered the migration.
     fn store(&mut self, dir: &Path, mut next: Snapshot) -> Result<Snapshot, String> {
         let ways_changed = next.ways != self.source.edits;
         let terrain_changed = next.terrain != self.source.terrain;
@@ -330,10 +331,30 @@ impl EditSession {
         } else {
             None
         };
+        // The entries of the old file join `next` in this step, so they are part of what undo puts back: what undo
+        // restores keeps them, with the ids and the counter `next` gave them, and only the user's own change goes
+        // away. Renaming `overrides.toml` is not undone, so a step that dropped them would lose them from the map.
+        let mut restored = None;
         if let Some(old) = &old {
+            let edited: BTreeSet<ObjectId> = next
+                .objects
+                .objects
+                .iter()
+                .map(|edit| edit.object.clone())
+                .collect();
             next.objects
                 .migrate(old, &self.source.frame)
                 .map_err(|e| format!("The edit cannot be made: {e}"))?;
+            let mut before = self.source.objects.clone();
+            before.objects.extend(
+                next.objects
+                    .objects
+                    .iter()
+                    .filter(|edit| !edited.contains(&edit.object))
+                    .cloned(),
+            );
+            before.next_id = before.next_id.max(next.objects.next_id);
+            restored = Some(before);
         }
         let ways_text = ways_changed.then(|| read_text(dir, WAYS_FILE));
         let terrain_text = terrain_changed.then(|| read_text(dir, TERRAIN_FILE));
@@ -371,10 +392,11 @@ impl EditSession {
             }
         }
         let source = Arc::make_mut(&mut self.source);
+        let was = std::mem::replace(&mut source.objects, next.objects);
         let before = Snapshot {
             ways: std::mem::replace(&mut source.edits, next.ways),
             terrain: std::mem::replace(&mut source.terrain, next.terrain),
-            objects: std::mem::replace(&mut source.objects, next.objects),
+            objects: restored.unwrap_or(was),
         };
         self.changed();
         Ok(before)
