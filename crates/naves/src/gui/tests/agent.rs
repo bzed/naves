@@ -20,6 +20,7 @@ use crate::gui::edit::EditState;
 use crate::gui::edit::hit::Target;
 use crate::gui::levels::Level;
 use crate::gui::selection::Selection;
+use crate::gui::testing::HANG_GUARD;
 use crate::gui::viewport::{ViewFocus, WorldPoint};
 use crate::mcp::NavesMcp;
 use crate::mcp::editor::{ViewTarget, editor_link};
@@ -54,7 +55,13 @@ fn agent_with(ready: bool, make: impl FnOnce(&Path, &Path) -> NavesApp) -> Agent
     let root = tempfile::tempdir().unwrap();
     let dir = with_roads(root.path());
     let mut h = state_harness(make(root.path(), &dir));
+    // an answer of the editor is waited for as long as any other background work of a test: under coverage
+    // instrumentation on a loaded machine a frame that does real work takes minutes of wall time (`HANG_GUARD`).
+    // The two tests that want the wait to run out give their own copy of the host a short deadline.
     let (host, calls) = editor_link(h.ctx.clone());
+    let host = host
+        .with_ask_deadline(HANG_GUARD)
+        .with_edit_deadline(HANG_GUARD);
     h.state_mut().agent_calls = Some(calls);
     let rt = runtime();
     let for_server = host.clone();
@@ -558,11 +565,15 @@ fn agent_fetch_flag(a: &Agent) -> Arc<std::sync::atomic::AtomicBool> {
     a.app().agent_calls.as_ref().unwrap().fetch_flag()
 }
 
-/// Steps the editor until `done` holds or 30 s pass.
+/// Steps the editor until `done` holds or [`HANG_GUARD`] passes: an import, a fetch or a build of the agent runs
+/// on a thread of its own, and under coverage instrumentation on a loaded machine it can take minutes.
 fn step_briefly(a: &mut Agent, done: impl Fn(&Agent) -> bool) {
-    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = Instant::now() + HANG_GUARD;
     while !done(a) {
-        assert!(Instant::now() < deadline, "timed out after 30 s");
+        assert!(
+            Instant::now() < deadline,
+            "the editor did not get there in time"
+        );
         a.h.step();
         std::thread::yield_now();
     }
