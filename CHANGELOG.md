@@ -34,6 +34,8 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - Agents get a guide to the editor, its data and its tools (the MCP tool `guide`).
+- The editor remembers what you last picked for each agent's settings and the models it offered, in the agent's
+  entry of `settings.toml`; a session of that agent opens with them again, as far as the agent still offers them.
 - Settings → Agent sets up the agents the chat starts: one row per agent with **Use**, **Test**, **Change** and
   **Remove**, and **Add** with the presets of Claude Agent, Codex, Gemini CLI, Mistral Vibe and OpenCode (the
   installed ones first) or any other program. A row with arguments is edited one argument at a time, **Test** starts

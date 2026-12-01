@@ -8,13 +8,16 @@ use std::path::Path;
 
 use eframe::egui;
 use naves_core::edits::{TerrainEdits, WayEdits};
+use naves_core::prefs::{ChosenValue, MAX_MODELS, ModelChoice};
 use naves_core::project::Project;
 
 use super::conversation::Entry;
 use super::levels::Level;
 use super::{NavesApp, edit, problems};
 use crate::agent::client::AgentClient;
-use crate::agent::events::{AgentState, Command, Event};
+use crate::agent::events::{
+    AgentState, Chosen, Command, Event, SettingKind, SettingValue, SettingView,
+};
 
 /// How many events one frame takes in; the rest wait for the next frame.
 const PER_FRAME: usize = 256;
@@ -116,6 +119,27 @@ impl AgentProblems {
     }
 }
 
+/// The models an agent's settings offer: the choices of its model setting, at most [`MAX_MODELS`] of them. `None`
+/// when the agent has no model select, so that what was remembered earlier stays.
+fn models_of(settings: &[SettingView]) -> Option<Vec<ModelChoice>> {
+    let setting = settings
+        .iter()
+        .find(|setting| setting.kind == SettingKind::Model)?;
+    let SettingValue::Select { choices, .. } = &setting.value else {
+        return None;
+    };
+    Some(
+        choices
+            .iter()
+            .take(MAX_MODELS)
+            .map(|choice| ModelChoice {
+                value: choice.value.clone(),
+                name: choice.name.clone(),
+            })
+            .collect(),
+    )
+}
+
 impl NavesApp {
     /// Starts the agent of the settings in the project folder. Without one, the conversation gets the note that
     /// says where to set it up. Returns whether an agent is running now.
@@ -161,7 +185,17 @@ impl NavesApp {
         let wake = move || repaint.request_repaint();
         let dir = self.form.dir().to_path_buf();
         // what the user last picked for this agent's settings (spec 5.9): the settings remember them
-        let remembered = Vec::new();
+        let remembered: Vec<(String, Chosen)> = agent
+            .chosen
+            .iter()
+            .map(|(id, value)| {
+                let value = match value {
+                    ChosenValue::Value(value) => Chosen::Value(value.clone()),
+                    ChosenValue::Toggle(on) => Chosen::Toggle(*on),
+                };
+                (id.clone(), value)
+            })
+            .collect();
         #[cfg(test)]
         let started = match self.agent_fake.take() {
             Some(stream) => Ok(AgentClient::start_in_process(
@@ -374,17 +408,25 @@ impl NavesApp {
             return;
         };
         let (mut taken, mut turn_ended, mut stopped) = (0, false, false);
+        // the last list of settings this frame, taken in after the session's borrow ends
+        let mut settings = None;
         while taken < PER_FRAME
             && let Some(event) = client.try_event()
         {
             taken += 1;
             turn_ended |= matches!(event, Event::TurnEnded { .. });
             stopped |= matches!(event, Event::State(AgentState::Stopped));
+            if let Event::Settings(list) = &event {
+                settings = Some(list.clone());
+            }
             self.chat.apply(event);
         }
         if stopped {
             // the session is over: the next message starts the agent again
             self.agent_client = None;
+        }
+        if let Some(list) = settings {
+            self.remember_models(&list);
         }
         if taken == PER_FRAME
             && let Some(ctx) = &self.agent_ctx
@@ -394,6 +436,29 @@ impl NavesApp {
         if turn_ended {
             self.read_files_after_turn();
         }
+    }
+
+    /// Takes the models the running agent offered into its settings, so that the chat can offer them while it is
+    /// not running (spec 5.9). What the user picks is written by the chat's menus, not from here.
+    fn remember_models(&mut self, settings: &[SettingView]) {
+        let Some(models) = models_of(settings) else {
+            return;
+        };
+        let id = self.prefs.agent.use_agent.clone();
+        let Some(agent) = self
+            .prefs
+            .agent
+            .agents
+            .iter_mut()
+            .find(|agent| Some(&agent.id) == id.as_ref())
+        else {
+            return;
+        };
+        if agent.models == models {
+            return;
+        }
+        agent.models = models;
+        self.save_prefs();
     }
 
     /// The agent may have changed `naves.toml`, `edits/ways.toml` and `edits/terrain.toml` during the turn: the

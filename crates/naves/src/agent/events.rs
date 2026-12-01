@@ -175,13 +175,6 @@ pub(crate) struct SettingView {
 
 /// A value the GUI sets or remembers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the chat's menus build it; until then only the tests do"
-    )
-)]
 pub(crate) enum Chosen {
     /// A choice of a select.
     Value(String),

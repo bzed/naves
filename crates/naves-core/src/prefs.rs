@@ -95,6 +95,10 @@ const MAX_ID_LEN: usize = 64;
 const MAX_TEXT_LEN: usize = 1024;
 /// Most arguments an agent is started with.
 const MAX_ARGS: usize = 64;
+/// Most of an agent's settings whose value is remembered.
+pub const MAX_CHOSEN: usize = 16;
+/// Most models remembered for one agent.
+pub const MAX_MODELS: usize = 128;
 /// How wide the chat panel may be, in pixels: its least and its greatest width.
 pub const PANEL_WIDTH: (f32, f32) = (320.0, 2000.0);
 /// The width the chat panel has until it is dragged.
@@ -178,6 +182,34 @@ pub struct AgentCommand {
     pub command: PathBuf,
     /// Its arguments: at most 64, each at most 1 024 characters. Blank ones are dropped when the file is read.
     pub args: Vec<String>,
+    /// The value the user last chose for the agent's settings, by option id: at most 16, and one whose id or value
+    /// is empty or over 1 024 characters is dropped when the file is read.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub chosen: BTreeMap<String, ChosenValue>,
+    /// The models the agent offered last time, at most 128, so that the chat can offer them while it is not
+    /// running. An entry whose value or name is empty or over 1 024 characters is dropped when the file is read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelChoice>,
+}
+
+/// What the user last chose for one of an agent's settings (spec 5.9): a choice of a select, or the state of a
+/// toggle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ChosenValue {
+    /// The value of a select.
+    Value(String),
+    /// Whether a toggle is on.
+    Toggle(bool),
+}
+
+/// One model an agent offered last time (spec 5.9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelChoice {
+    /// The value the agent is sent.
+    pub value: String,
+    /// The name shown.
+    pub name: String,
 }
 
 /// The file form of [`AgentCommand`]; the limits are checked when it is converted.
@@ -188,6 +220,10 @@ struct RawAgentCommand {
     command: PathBuf,
     #[serde(default)]
     args: Vec<String>,
+    #[serde(default)]
+    chosen: BTreeMap<String, ChosenValue>,
+    #[serde(default)]
+    models: Vec<ModelChoice>,
 }
 
 impl TryFrom<RawAgentCommand> for AgentCommand {
@@ -204,10 +240,44 @@ impl TryFrom<RawAgentCommand> for AgentCommand {
                 .into_iter()
                 .filter(|arg| !arg.trim().is_empty())
                 .collect(),
+            chosen: bounded_chosen(raw.chosen),
+            models: bounded_models(raw.models),
         };
         agent.check()?;
         Ok(agent)
     }
+}
+
+/// Whether a text of the settings can be kept as it is: not empty, and at most [`MAX_TEXT_LEN`] characters like the
+/// names and arguments.
+fn is_short(text: &str) -> bool {
+    !text.is_empty() && text.chars().count() <= MAX_TEXT_LEN
+}
+
+/// The remembered values of one agent: an id or value that is empty or over the limit is dropped, and the rest is
+/// held to [`MAX_CHOSEN`]. More than the limit is not an error: the menus only ever offer that many.
+fn bounded_chosen(chosen: BTreeMap<String, ChosenValue>) -> BTreeMap<String, ChosenValue> {
+    chosen
+        .into_iter()
+        .filter(|(id, value)| {
+            is_short(id)
+                && match value {
+                    ChosenValue::Value(value) => is_short(value),
+                    ChosenValue::Toggle(_) => true,
+                }
+        })
+        .take(MAX_CHOSEN)
+        .collect()
+}
+
+/// The models of one agent: an entry whose value or name is empty or over the limit is dropped, and the rest is held
+/// to [`MAX_MODELS`].
+fn bounded_models(models: Vec<ModelChoice>) -> Vec<ModelChoice> {
+    models
+        .into_iter()
+        .filter(|model| is_short(&model.value) && is_short(&model.name))
+        .take(MAX_MODELS)
+        .collect()
 }
 
 impl AgentCommand {

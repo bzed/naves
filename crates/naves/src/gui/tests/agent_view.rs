@@ -4,6 +4,7 @@
 //! The conversation in the chat panel: messages, thoughts, tool calls, map edits, the plan, and what the panel
 //! does with content that was written to make it fail.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -804,6 +805,8 @@ fn talk_with(mode: Mode, auth: bool, agents: &[(&str, &str)], use_agent: Option<
             name: (*name).to_string(),
             command: format!("{id}-agent").into(),
             args: Vec::new(),
+            chosen: BTreeMap::default(),
+            models: Vec::new(),
         })
         .collect();
     let mut fake = Fake::new(mode, auth);

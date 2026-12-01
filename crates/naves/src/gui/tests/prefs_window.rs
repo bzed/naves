@@ -1370,6 +1370,38 @@ fn an_empty_argument_row_is_not_saved() {
 }
 
 #[test]
+fn the_remembered_values_of_a_row_survive_an_edit() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let mut text = agent_settings(
+        &[("claude", "Claude Agent", "claude-agent-acp", &[])],
+        Some("claude"),
+    );
+    text.push_str(
+        "[agent.agents.chosen]\nmodel = \"claude-opus-5-5\"\n\n[[agent.agents.models]]\n\
+         value = \"claude-opus-5-5\"\nname = \"Opus 5.5\"\n",
+    );
+    let (mut h, path) = agent_section(root.path(), Some(&text), bin.path());
+    // the row has no field for what the chat remembers, and editing the row does not drop it
+    h.get_by_role_and_label(Role::Button, "Change Claude Agent")
+        .click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Add argument")
+        .click();
+    h.run_steps(3);
+    let argument = h.get_by_label("Argument 1 of Claude Agent");
+    argument.focus();
+    h.run_steps(2);
+    let argument = h.get_by_label("Argument 1 of Claude Agent");
+    argument.type_text("--acp");
+    h.run_steps(4);
+    let agent = &saved(&path).agent.agents[0];
+    assert_eq!(agent.args, ["--acp"]);
+    assert_eq!(agent.chosen.len(), 1, "the remembered setting is kept");
+    assert_eq!(agent.models[0].name, "Opus 5.5");
+}
+
+#[test]
 fn a_new_row_without_a_command_is_not_saved() {
     let root = tempfile::tempdir().unwrap();
     let bin = tempfile::tempdir().unwrap();

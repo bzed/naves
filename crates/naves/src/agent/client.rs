@@ -2618,6 +2618,8 @@ mod tests {
             name: "Fake".into(),
             command: fake_agent_program(),
             args: script.iter().map(|s| (*s).to_owned()).collect(),
+            chosen: BTreeMap::default(),
+            models: Vec::new(),
         }
     }
 
@@ -2720,6 +2722,8 @@ mod tests {
             name: "X".into(),
             command: PathBuf::from("no-such-agent"),
             args: Vec::new(),
+            chosen: BTreeMap::default(),
+            models: Vec::new(),
         };
         let dir = tempfile::tempdir().unwrap();
         let Err(error) = AgentClient::start(
@@ -3040,6 +3044,8 @@ mod tests {
             name: "None".into(),
             command: "no-such-agent".into(),
             args: Vec::new(),
+            chosen: BTreeMap::default(),
+            models: Vec::new(),
         };
         assert_eq!(
             AgentClient::probe(&Handle::current(), &missing, dir.path()).await,

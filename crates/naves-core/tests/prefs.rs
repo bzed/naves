@@ -8,6 +8,8 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
+use std::collections::BTreeMap;
+
 use naves_core::prefs::{AgentCommand, PanelSide, Preferences, PrefsError, default_path};
 use naves_core::project::Project;
 
@@ -365,12 +367,16 @@ fn agents_round_trip() {
             name: "Claude Code".into(),
             command: "/usr/bin/claude-acp".into(),
             args: vec!["--acp".into()],
+            chosen: BTreeMap::default(),
+            models: Vec::new(),
         },
         AgentCommand {
             id: "codex-1".into(),
             name: "Codex".into(),
             command: "codex".into(),
             args: Vec::new(),
+            chosen: BTreeMap::default(),
+            models: Vec::new(),
         },
     ];
     prefs.save(&path).unwrap();
@@ -434,6 +440,8 @@ fn agent_command_check_names_the_field() {
         name: "A".to_string(),
         command: command.into(),
         args,
+        chosen: BTreeMap::default(),
+        models: Vec::new(),
     };
     assert!(
         entry("claude", "claude-agent-acp", Vec::new())
@@ -531,6 +539,138 @@ fn old_agent_sections_still_load() {
     prefs.save(&path).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     for needle in ["future_key = 1", "x = \"y\""] {
+        assert!(text.contains(needle), "{needle} is lost: {text}");
+    }
+}
+
+#[test]
+fn an_agents_remembered_settings_round_trip() {
+    use naves_core::prefs::{ChosenValue, ModelChoice};
+    let d = dir();
+    let path = default_path(d.path());
+    let mut prefs = Preferences::default();
+    prefs.agent.agents = vec![AgentCommand {
+        id: "claude".into(),
+        name: "Claude Code".into(),
+        command: "claude-agent-acp".into(),
+        args: Vec::new(),
+        chosen: [
+            (
+                "model".to_string(),
+                ChosenValue::Value("claude-opus-5-5".into()),
+            ),
+            ("fast".to_string(), ChosenValue::Toggle(true)),
+        ]
+        .into_iter()
+        .collect(),
+        models: vec![ModelChoice {
+            value: "claude-opus-5-5".into(),
+            name: "Opus 5.5".into(),
+        }],
+    }];
+    prefs.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    // the shape of spec 5.7
+    for needle in [
+        "[agent.agents.chosen]",
+        "model = \"claude-opus-5-5\"",
+        "fast = true",
+        "[[agent.agents.models]]",
+        "name = \"Opus 5.5\"",
+    ] {
+        assert!(text.contains(needle), "{needle} is lost: {text}");
+    }
+    assert_eq!(Preferences::load(&path).unwrap(), prefs);
+}
+
+#[test]
+fn an_agent_without_remembered_values_writes_neither_key() {
+    let d = dir();
+    let path = default_path(d.path());
+    let mut prefs = Preferences::default();
+    prefs.agent.agents = vec![AgentCommand {
+        id: "claude".into(),
+        name: "Claude Code".into(),
+        command: "claude-agent-acp".into(),
+        args: Vec::new(),
+        chosen: BTreeMap::default(),
+        models: Vec::new(),
+    }];
+    prefs.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !text.contains("chosen") && !text.contains("models"),
+        "{text}"
+    );
+    // a file from before the two keys still loads, and the rest of its agent survives
+    std::fs::write(
+        &path,
+        "[[agent.agents]]\nid = \"claude\"\nname = \"Claude Code\"\ncommand = \"a\"\nargs = [\"--acp\"]\n",
+    )
+    .unwrap();
+    let prefs = Preferences::load(&path).unwrap();
+    assert_eq!(prefs.agent.agents[0].args, ["--acp".to_string()]);
+    assert_eq!(prefs.agent.agents[0].chosen, BTreeMap::new());
+    assert_eq!(prefs.agent.agents[0].models, Vec::new());
+}
+
+#[test]
+fn the_remembered_values_are_limited_not_refused() {
+    use naves_core::prefs::{MAX_CHOSEN, MAX_MODELS};
+    use std::fmt::Write;
+    let mut text =
+        String::from("[[agent.agents]]\nid = \"claude\"\nname = \"A\"\ncommand = \"a\"\n");
+    text.push_str("[agent.agents.chosen]\n");
+    for i in 0..MAX_CHOSEN + 4 {
+        let _ = writeln!(text, "k{i:02} = \"v{i}\"");
+    }
+    // an id and a value of no use are dropped, not counted
+    text.push_str("\"\" = \"empty id\"\n");
+    let _ = writeln!(text, "\"{}\" = \"long id\"", "i".repeat(1025));
+    let _ = writeln!(text, "short = \"{}\"", "v".repeat(1025));
+    for i in 0..MAX_MODELS + 8 {
+        let _ = writeln!(
+            text,
+            "[[agent.agents.models]]\nvalue = \"m{i:03}\"\nname = \"M {i}\""
+        );
+    }
+    // likewise for a model: its value names what is sent, so it cannot be empty or over the limit
+    text.push_str("[[agent.agents.models]]\nvalue = \"\"\nname = \"Nameless\"\n");
+    let _ = writeln!(
+        text,
+        "[[agent.agents.models]]\nvalue = \"{}\"\nname = \"Long\"",
+        "m".repeat(1025)
+    );
+    let prefs = Preferences::parse(&text).unwrap();
+    let agent = &prefs.agent.agents[0];
+    assert_eq!(agent.chosen.len(), MAX_CHOSEN);
+    assert_eq!(
+        agent.chosen.keys().map(String::as_str).collect::<Vec<_>>(),
+        (0..MAX_CHOSEN)
+            .map(|i| format!("k{i:02}"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(agent.models.len(), MAX_MODELS);
+    assert_eq!(agent.models[0].value, "m000");
+    assert_eq!(agent.models[MAX_MODELS - 1].value, "m127");
+}
+
+#[test]
+fn the_remembered_values_do_not_disturb_the_keys_of_a_newer_version() {
+    let d = dir();
+    let path = default_path(d.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "[agent]\nfuture_key = 1\n[[agent.agents]]\nid = \"claude\"\nname = \"A\"\ncommand = \"a\"\n\
+         [agent.agents.chosen]\nmodel = \"m\"\n[[agent.agents.models]]\nvalue = \"m\"\nname = \"M\"\n",
+    )
+    .unwrap();
+    let prefs = Preferences::load(&path).unwrap();
+    assert_eq!(prefs.agent.agents[0].models.len(), 1);
+    prefs.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    for needle in ["future_key = 1", "model = \"m\"", "name = \"M\""] {
         assert!(text.contains(needle), "{needle} is lost: {text}");
     }
 }

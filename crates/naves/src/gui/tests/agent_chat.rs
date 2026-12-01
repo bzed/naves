@@ -4,6 +4,7 @@
 //! The agent chat in the editor: the conversation, the first message that starts the agent, and the project files
 //! that the agent changed during a turn. The agent is an in-process fake behind `AgentClient::start_in_process`.
 
+use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,17 +32,23 @@ struct Fake {
     _rt: Runtime,
     /// The text blocks of each prompt it got.
     prompts: Arc<Mutex<Vec<Vec<String>>>>,
+    /// The settings it was asked to change, by option id.
+    sets: Arc<Mutex<Vec<(String, v1::SessionConfigOptionValue)>>>,
     /// Gets a message when the fake sees its input end.
     ended: Receiver<()>,
 }
 
 fn fake(on_prompt: impl Fn() + Send + Sync + 'static) -> (Fake, DuplexStream) {
-    fake_with(true, on_prompt)
+    fake_with(true, Vec::new(), on_prompt)
 }
 
 /// The fake agent of `fake()`; without `answer` it never answers a prompt, so that it is still working when the
-/// test stops it.
-fn fake_with(answer: bool, on_prompt: impl Fn() + Send + Sync + 'static) -> (Fake, DuplexStream) {
+/// test stops it. `options` is what it answers `session/new` with as its settings (spec 5.9).
+fn fake_with(
+    answer: bool,
+    options: Vec<v1::SessionConfigOption>,
+    on_prompt: impl Fn() + Send + Sync + 'static,
+) -> (Fake, DuplexStream) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -51,9 +58,14 @@ fn fake_with(answer: bool, on_prompt: impl Fn() + Send + Sync + 'static) -> (Fak
     let (read, write) = tokio::io::split(agent_end);
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&prompts);
+    let sets: Arc<Mutex<Vec<(String, v1::SessionConfigOptionValue)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let changed = Arc::clone(&sets);
     let on_prompt = Arc::new(on_prompt);
     let (ended_tx, ended) = channel();
     rt.spawn(async move {
+        let for_session = options.clone();
+        let for_set = (options, Arc::clone(&changed));
         let _ended = Agent
             .v1()
             .on_receive_request(
@@ -67,7 +79,22 @@ fn fake_with(answer: bool, on_prompt: impl Fn() + Send + Sync + 'static) -> (Fak
             )
             .on_receive_request(
                 async move |_: v1::NewSessionRequest, responder, _cx| {
-                    responder.respond(v1::NewSessionResponse::new("s1"))
+                    responder.respond(
+                        v1::NewSessionResponse::new("s1").config_options(for_session.clone()),
+                    )
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |request: v1::SetSessionConfigOptionRequest, responder, _cx| {
+                    let (options, changed) = &for_set;
+                    changed
+                        .lock()
+                        .unwrap()
+                        .push((request.config_id.to_string(), request.value.clone()));
+                    responder.respond(v1::SetSessionConfigOptionResponse::new(with_current(
+                        options, &request,
+                    )))
                 },
                 agent_client_protocol::on_receive_request!(),
             )
@@ -107,10 +134,38 @@ fn fake_with(answer: bool, on_prompt: impl Fn() + Send + Sync + 'static) -> (Fak
         Fake {
             _rt: rt,
             prompts,
+            sets,
             ended,
         },
         client_end,
     )
+}
+
+/// The settings of the fake after it was asked to change one: the option that was named carries the new value.
+fn with_current(
+    options: &[v1::SessionConfigOption],
+    request: &v1::SetSessionConfigOptionRequest,
+) -> Vec<v1::SessionConfigOption> {
+    let current = request
+        .value
+        .as_value_id()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    options
+        .iter()
+        .map(|option| {
+            let mut option = option.clone();
+            if option.id == request.config_id
+                && let v1::SessionConfigKind::Select(select) = &option.kind
+            {
+                option.kind = v1::SessionConfigKind::Select(v1::SessionConfigSelect::new(
+                    current.clone(),
+                    select.options.clone(),
+                ));
+            }
+            option
+        })
+        .collect()
 }
 
 /// An app whose agent is the fake.
@@ -123,6 +178,16 @@ struct Chat {
 
 fn chat(roads: bool, on_prompt: impl Fn(&Path) + Send + Sync + 'static) -> Chat {
     chat_with(roads, |dir| fake(move || on_prompt(&dir)))
+}
+
+/// The app of `chat()`, whose agent answers `session/new` with `options` as its settings (spec 5.9).
+fn chat_with_settings(
+    options: Vec<v1::SessionConfigOption>,
+    on_prompt: impl Fn(&Path) + Send + Sync + 'static,
+) -> Chat {
+    chat_with(false, move |dir| {
+        fake_with(true, options, move || on_prompt(&dir))
+    })
 }
 
 /// The app of `chat()`, with the fake the test builds.
@@ -140,6 +205,8 @@ fn chat_with(roads: bool, make: impl FnOnce(PathBuf) -> (Fake, DuplexStream)) ->
         name: "Fake".into(),
         command: "fake-agent".into(),
         args: Vec::new(),
+        chosen: BTreeMap::default(),
+        models: Vec::new(),
     }];
     let (fake, stream) = make(dir.clone());
     app.agent_fake = Some(stream);
@@ -626,7 +693,7 @@ fn a_new_chat_starts_empty() {
 #[test]
 fn stop_does_not_block_the_frame() {
     // an agent that never answers: the session is still working when it is stopped
-    let mut c = chat_with(false, |_| fake_with(false, || {}));
+    let mut c = chat_with(false, |_| fake_with(false, Vec::new(), || {}));
     let ctx = c.h.ctx.clone();
     assert!(c.app_mut().agent_send(&ctx, "hello"));
     step_until(&mut c.h, |h| h.state().chat.state == AgentState::Working);
@@ -813,4 +880,85 @@ fn a_refused_setting_names_the_agent_in_the_conversation() {
             &Entry::Note("Mistral Vibe did not take this setting: the model is gone".into()),
         ]
     );
+}
+
+/// The settings `vibe-acp` 3.1.5 answers `session/new` with, cut to what the chat needs (spec 5.9).
+fn options() -> Vec<v1::SessionConfigOption> {
+    use v1::SessionConfigOptionCategory as Category;
+    let choice = |value: &str, name: &str| {
+        v1::SessionConfigSelectOption::new(value.to_owned(), name.to_owned())
+    };
+    vec![
+        v1::SessionConfigOption::select(
+            "mode",
+            "Mode",
+            "accept_edits",
+            vec![choice("ask", "Ask"), choice("accept_edits", "Accept Edits")],
+        )
+        .category(Some(Category::Mode)),
+        v1::SessionConfigOption::select(
+            "model",
+            "Model",
+            "mistral-large-4",
+            vec![
+                choice("mistral-large-4", "Mistral Large 4"),
+                choice("zai-glm-5-3", "GLM 5.3"),
+            ],
+        )
+        .category(Some(Category::Model)),
+        v1::SessionConfigOption::select(
+            "thinking",
+            "Thinking",
+            "high",
+            vec![choice("off", "Off"), choice("high", "High")],
+        )
+        .category(Some(Category::Other("thinking".to_owned()))),
+    ]
+}
+
+#[test]
+fn the_agents_models_are_remembered_and_its_model_is_sent() {
+    use naves_core::prefs::ChosenValue;
+    let mut c = chat_with_settings(options(), |_| {});
+    c.say("hello");
+    // the models the agent offered are in its settings, for the picker of the next start
+    let agent = &c.app().prefs.agent.agents[0];
+    assert_eq!(
+        agent
+            .models
+            .iter()
+            .map(|model| model.value.as_str())
+            .collect::<Vec<_>>(),
+        ["mistral-large-4", "zai-glm-5-3"]
+    );
+    assert_eq!(agent.models[1].name, "GLM 5.3");
+    assert_eq!(agent.chosen, BTreeMap::new(), "nothing was chosen yet");
+
+    // what the user picks for the agent is what its next session starts with
+    c.app_mut().prefs.agent.agents[0]
+        .chosen
+        .insert("model".into(), ChosenValue::Value("zai-glm-5-3".into()));
+    c.app_mut().agent_stop();
+    step_until(&mut c.h, |h| h.state().agents_stopping.is_empty());
+    let (second, stream) = fake_with(true, options(), || {});
+    let sets = Arc::clone(&second.sets);
+    c.app_mut().agent_fake = Some(stream);
+    let ctx = c.h.ctx.clone();
+    assert!(c.app_mut().agent_send(&ctx, "again"));
+    step_until(&mut c.h, |_| !sets.lock().unwrap().is_empty());
+    let made = second.sets.lock().unwrap().clone();
+    assert_eq!(made.len(), 1, "only the remembered value is sent");
+    assert_eq!(made[0].0, "model");
+    assert_eq!(
+        made[0].1,
+        v1::SessionConfigOptionValue::value_id("zai-glm-5-3")
+    );
+}
+
+#[test]
+fn an_agent_without_a_model_setting_remembers_no_models() {
+    let mut c = chat(false, |_| {});
+    c.say("hello");
+    assert_eq!(c.app().prefs.agent.agents[0].models, Vec::new());
+    assert_eq!(c.app().prefs.agent.agents[0].chosen, BTreeMap::new());
 }
