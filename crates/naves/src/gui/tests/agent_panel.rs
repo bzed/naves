@@ -3,11 +3,15 @@
 
 //! The chat panel: opening and closing it, its side, its width and the place it shares with its neighbour.
 
+use std::collections::BTreeMap;
+
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use naves_core::prefs::{PanelSide, Preferences, ThemeChoice, default_path};
+use naves_core::prefs::{
+    AgentCommand, ModelChoice, PanelSide, Preferences, ThemeChoice, default_path,
+};
 use naves_ui::CommandPaletteProvider;
 
 use agent_client_protocol::v1::schema as v1;
@@ -624,6 +628,56 @@ fn a_boolean_setting_is_a_checkbox() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, "fast");
     assert_eq!(sent[0].1, v1::SessionConfigOptionValue::boolean(false));
+}
+
+#[test]
+fn choosing_a_model_of_another_agent_switches_to_it() {
+    let mut c = with_the_agent(vibe());
+    // the agent the test switches to, with the models it offered the last time it ran
+    c.app_mut().prefs.agent.agents.push(AgentCommand {
+        id: "other".into(),
+        name: "Other".into(),
+        command: "other-agent".into(),
+        args: Vec::new(),
+        chosen: BTreeMap::default(),
+        models: vec![ModelChoice {
+            value: "m1".into(),
+            name: "Other Model".into(),
+        }],
+    });
+    let (second, stream) = agent_chat::fake_named("Other", true, others(), || {});
+    c.app_mut().agent_fake = Some(stream);
+    open_the_picker(&mut c.h);
+    c.h.get_by_label("Other Model").click();
+    c.h.run_steps(3);
+    // the chat talks to the other agent from now on, and the model it was given is remembered for it
+    assert_eq!(c.app().prefs.agent.use_agent.as_deref(), Some("other"));
+    assert_eq!(
+        c.app().prefs.agent.agents[1].chosen.get("model"),
+        Some(&ChosenValue::Value("m1".into()))
+    );
+    // and its session opens with that model
+    step_until(&mut c.h, |_| !second.sets.lock().unwrap().is_empty());
+    let sent = second.sets.lock().unwrap().clone();
+    assert_eq!(sent[0].0, "model");
+    assert_eq!(sent[0].1, v1::SessionConfigOptionValue::value_id("m1"));
+}
+
+/// The settings of the agent the test switches to: a model select that offers the remembered model.
+fn others() -> Vec<v1::SessionConfigOption> {
+    use v1::SessionConfigOptionCategory as Category;
+    vec![
+        v1::SessionConfigOption::select(
+            "model",
+            "Model",
+            "m1",
+            vec![v1::SessionConfigSelectOption::new(
+                "m1".to_owned(),
+                "Other Model".to_owned(),
+            )],
+        )
+        .category(Some(Category::Model)),
+    ]
 }
 
 #[test]

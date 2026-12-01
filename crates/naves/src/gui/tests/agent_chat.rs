@@ -974,3 +974,272 @@ fn an_agent_without_a_model_setting_remembers_no_models() {
     assert_eq!(c.app().prefs.agent.agents[0].models, Vec::new());
     assert_eq!(c.app().prefs.agent.agents[0].chosen, BTreeMap::new());
 }
+
+// The conversation carried to the agent the chat switches to (spec 5.9).
+
+/// The words the chat says when it switches (spec 5.9).
+fn switched_to(name: &str) -> String {
+    format!("Now talking to {name}. It gets the conversation so far with your next message.")
+}
+
+/// A step of the undo stack, taken from the app: a map edit row names one.
+fn a_step(c: &mut Chat) -> crate::gui::edit::StepId {
+    let way = c.app().edit.session().unwrap().source.extract.ways[0].clone();
+    c.app_mut()
+        .edit_way(|edits, _| edits.delete_way(&way, By::User))
+        .unwrap();
+    c.app()
+        .edit
+        .session()
+        .unwrap()
+        .last_step()
+        .expect("the edit is a step")
+}
+
+#[test]
+fn the_transcript_holds_what_was_said_and_changed() {
+    let mut c = chat(true, |_| {});
+    let step = a_step(&mut c);
+    let mut conversation = Conversation::default();
+    conversation.push(Entry::User {
+        text: "make it flatter".into(),
+        context: "View: x 0 to 1".into(),
+        earlier: String::new(),
+    });
+    conversation.push(Entry::Thought {
+        message: 1,
+        text: "the north bank is steeper".into(),
+    });
+    conversation.apply(Event::Text {
+        message: 1,
+        text: "Flattened it.".into(),
+    });
+    conversation.apply(Event::ToolCall(ToolCallView {
+        id: "t1".into(),
+        title: "Raise the ground".into(),
+        kind: "other".into(),
+        status: "completed".into(),
+        content: vec![ToolContentView::Text("raised".into())],
+    }));
+    conversation.push(Entry::MapEdit {
+        label: "Changed way 8421".into(),
+        step,
+        at: None,
+    });
+    conversation.push(Entry::Note("A note".into()));
+    // the words of the user and of the agent, and what the editor changed: no thoughts, tools or notes
+    assert_eq!(
+        conversation.transcript("Mistral Vibe"),
+        "Earlier in this conversation the user talked to another agent, Mistral Vibe. What was said, oldest first:\n\
+         User: make it flatter\n\
+         Mistral Vibe: Flattened it.\n\
+         Editor: Changed way 8421"
+    );
+    // an agent that never said who it is is named in no line
+    let mut one = Conversation::default();
+    one.apply(Event::Text {
+        message: 1,
+        text: "done".into(),
+    });
+    assert_eq!(
+        one.transcript(""),
+        "Earlier in this conversation the user talked to another agent. What was said, oldest first:\n\
+         The agent: done"
+    );
+    // nothing was said: nothing is carried
+    assert_eq!(Conversation::default().transcript("Mistral Vibe"), "");
+}
+
+#[test]
+fn the_transcript_keeps_its_newest_lines() {
+    let mut conversation = Conversation::default();
+    for i in 0..40 {
+        conversation.apply(Event::Text {
+            message: i,
+            text: format!("{i} {}", "x".repeat(1_000)),
+        });
+    }
+    let text = conversation.transcript("Mistral Vibe");
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(text.chars().count() <= 32_000, "{}", text.chars().count());
+    assert!(
+        text.chars().count() > 30_000,
+        "the whole budget is used: {}",
+        text.chars().count()
+    );
+    assert!(
+        lines[0].starts_with("Earlier in this conversation"),
+        "{text}"
+    );
+    assert_eq!(lines[1], "(earlier messages left out)");
+    // what is kept is the newest, and every line of it is whole
+    assert!(
+        lines
+            .last()
+            .is_some_and(|l| l.starts_with("Mistral Vibe: 39 ")),
+        "{text}"
+    );
+    for line in &lines[2..] {
+        assert!(line.starts_with("Mistral Vibe: "), "a line was cut: {line}");
+    }
+}
+
+/// Adds an agent to the settings; the chat switches to it by its id.
+fn add_agent(c: &mut Chat, id: &str, name: &str) {
+    c.app_mut().prefs.agent.agents.push(AgentCommand {
+        id: id.into(),
+        name: name.into(),
+        command: format!("{id}-agent").into(),
+        args: Vec::new(),
+        chosen: BTreeMap::default(),
+        models: Vec::new(),
+    });
+}
+
+/// Sends a message and steps until `fake` has it and its turn is over.
+fn say_to(c: &mut Chat, fake: &Fake, text: &str) {
+    let before = fake.prompts.lock().unwrap().len();
+    let ctx = c.h.ctx.clone();
+    assert!(c.app_mut().agent_send(&ctx, text));
+    step_until(&mut c.h, |h| {
+        h.state().chat.state == AgentState::Ready && fake.prompts.lock().unwrap().len() > before
+    });
+}
+
+/// The notes of the conversation that say the chat talks to another agent now.
+fn switch_notes(c: &Chat) -> Vec<String> {
+    c.app()
+        .chat
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Note(text) if text.starts_with("Now talking to") => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn switching_keeps_the_conversation_and_carries_it_once() {
+    let mut c = chat(false, |_| {});
+    c.say("hello");
+    add_agent(&mut c, "other", "Other");
+    let (second, stream) = fake_named("Other", true, Vec::new(), || {});
+    c.app_mut().agent_fake = Some(stream);
+    let ctx = c.h.ctx.clone();
+    c.app_mut().agent_switch_to(&ctx, "other", None);
+    // the agent that ran is over, and the new one starts at once so that its menus fill
+    assert_eq!(c.app().agents_stopping.len(), 1, "the old agent leaves");
+    assert!(
+        c.app().agent_client.is_some(),
+        "the new agent starts at once"
+    );
+    assert_eq!(c.app().prefs.agent.use_agent.as_deref(), Some("other"));
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Ready);
+    // the conversation stays on screen, with the note at its end
+    let entries: Vec<&Entry> = c.app().chat.entries.iter().collect();
+    assert!(
+        entries
+            .iter()
+            .any(|e| matches!(e, Entry::User { text, .. } if text == "hello")),
+        "the message of the user stays: {entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| matches!(e, Entry::Agent { text, .. } if text == "done")),
+        "the answer of the old agent stays: {entries:?}"
+    );
+    assert_eq!(switch_notes(&c), [switched_to("Other")]);
+
+    // the next message carries the block, in front of the context
+    say_to(&mut c, &second, "what did we talk about?");
+    let blocks = second.prompts.lock().unwrap()[0].clone();
+    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    // it names the agent that answered, as that agent called itself
+    assert_eq!(
+        blocks[0],
+        "Earlier in this conversation the user talked to another agent, fake. What was said, oldest first:\n\
+         User: hello\n\
+         fake: done"
+    );
+    assert!(blocks[1].starts_with("Project: Test"), "{}", blocks[1]);
+    assert_eq!(blocks[2], "what did we talk about?");
+    // what went with the message says that it carried the conversation as well
+    let context = c
+        .app()
+        .chat
+        .entries
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Entry::User { context, .. } => Some(context.clone()),
+            _ => None,
+        })
+        .expect("the message is in the conversation");
+    assert!(context.starts_with("Project: Test"), "{context}");
+
+    // and the message after it goes without the block
+    say_to(&mut c, &second, "and now?");
+    let blocks = second.prompts.lock().unwrap()[1].clone();
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert_eq!(blocks.last().map(String::as_str), Some("and now?"));
+}
+
+#[test]
+fn switching_twice_keeps_one_block() {
+    let mut c = chat(false, |_| {});
+    c.say("hello");
+    add_agent(&mut c, "other", "Other");
+    add_agent(&mut c, "third", "Third");
+    let (_second, stream) = fake_named("Other", true, Vec::new(), || {});
+    c.app_mut().agent_fake = Some(stream);
+    let ctx = c.h.ctx.clone();
+    c.app_mut().agent_switch_to(&ctx, "other", None);
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Ready);
+    // the second agent has not answered yet: the block names the one that did, and there is one of it
+    let (third, stream) = fake_named("Third", true, Vec::new(), || {});
+    c.app_mut().agent_fake = Some(stream);
+    c.app_mut().agent_switch_to(&ctx, "third", None);
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Ready);
+    assert_eq!(
+        switch_notes(&c),
+        [switched_to("Other")],
+        "one note, not two"
+    );
+    let carry = c
+        .app()
+        .carry
+        .clone()
+        .expect("a block waits for the message");
+    assert!(
+        carry.starts_with(
+            "Earlier in this conversation the user talked to another agent, fake. What was said, oldest first:\n"
+        ),
+        "{carry}"
+    );
+    say_to(&mut c, &third, "again");
+    let blocks = third.prompts.lock().unwrap()[0].clone();
+    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    assert_eq!(blocks[0], carry, "the one block goes with the next message");
+}
+
+#[test]
+fn a_new_chat_after_a_switch_drops_the_block() {
+    let mut c = chat(false, |_| {});
+    c.say("hello");
+    add_agent(&mut c, "other", "Other");
+    let (second, stream) = fake_named("Other", true, Vec::new(), || {});
+    c.app_mut().agent_fake = Some(stream);
+    let ctx = c.h.ctx.clone();
+    c.app_mut().agent_switch_to(&ctx, "other", None);
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Ready);
+    assert!(c.app().carry.is_some(), "a block waits for the message");
+    // a new chat is a clean start: the block goes with the conversation of the old agent
+    c.app_mut().agent_new_chat();
+    assert!(c.app().carry.is_none());
+    say_to(&mut c, &second, "fresh");
+    let blocks = second.prompts.lock().unwrap()[0].clone();
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert_eq!(blocks.last().map(String::as_str), Some("fresh"));
+}

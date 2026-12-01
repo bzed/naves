@@ -82,7 +82,8 @@ quiet text, the model it answers with. An agent without a model setting stands t
 menu lists every agent of the settings, and under each agent's name, indented, the models that agent offered the
 last time it ran; the model in use carries a **✓**. Choosing a model of the agent that runs changes it in the
 session at once. Choosing a model of another agent remembers it for that agent. Choosing another agent's name ends
-the agent that runs and begins a conversation with the new one.
+the agent that runs and starts the new one, and the conversation stays (see
+[Switching to another agent](#switching-to-another-agent)).
 
 The second line carries the agent's other settings: **Thinking** first, then **Mode**, then whatever else the agent
 offers, each in the agent's own order; a setting that is yes or no is a checkbox with the agent's name for it.
@@ -96,6 +97,23 @@ What you choose is kept for each agent in its entry of `settings.toml`
 that value: a model the agent no longer lists is skipped without a word. An agent that refuses a change says
 **{agent} did not take this setting: {message}** in the conversation, and its menu goes back to what the agent has.
 
+## Switching to another agent
+
+Choosing another agent's name in the header's menu, or one of the models under it, ends the agent that runs and
+starts the new one at once, so that its settings and its model stand in the header. The conversation **stays**:
+nothing you said goes away, and the map changes of the agent before keep their rows, with **Go to** and, while one
+of them is the newest edit, **Undo**.
+
+What was said so far reaches the new agent with your next message, once: your messages, the answers of the agents
+and the map changes, in the order they happened, without thoughts, tool output or pictures. The chat says so at the
+end of the conversation, **Now talking to {agent}. It gets the conversation so far with your next message.** Under
+the message you send next, **▶ Sent with the view and the conversation so far** unfolds what went with it: the
+conversation, and what the editor showed.
+
+At most the last 32 000 characters are carried; when something of it was left out, the line under the first one
+says **(earlier messages left out)**. Switching again before you send a message keeps the one block, named for the
+agent that last answered. **New chat** drops it: a new chat is a clean start.
+
 ## Reading the conversation
 
 The panel is a logbook: the agent's name, its state and the conversation, in the order things happened.
@@ -107,7 +125,9 @@ settings with **New chat** (or **Start again** once the agent has stopped) at th
 - **Messages** carry a name line, **You** or the agent's, and the text. The agent's text is Markdown, so lists,
   code spans and emphasis are drawn as such. Under your own message, **▶ Sent with the view** unfolds what the
   editor showed the agent with it: the project, the part of the map the view covers, the level, the selection and
-  where the pointer was.
+  where the pointer was. The first message after a switch says **▶ Sent with the view and the conversation so far**
+  instead, and unfolds the conversation with it
+  (see [Switching to another agent](#switching-to-another-agent)).
 - **The plan**, when the agent sent one, stays at the top while the conversation scrolls: one line,
   **▶ Plan, 2 of 4 done**, that unfolds into the steps, **✓** done, **…** running, **○** to do.
 - **Thoughts** are folded into **▶ Thought for a moment**.

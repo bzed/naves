@@ -7,8 +7,13 @@
 /// What the GUI asks the session to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
-    /// Send a prompt; `context` is what the editor adds (selection, view).
-    Prompt { text: String, context: String },
+    /// Send a prompt; `context` is what the editor adds (selection, view), and `earlier` the conversation the user
+    /// had with another agent before a switch, when this is the first message after it (spec 5.9).
+    Prompt {
+        text: String,
+        context: String,
+        earlier: String,
+    },
     /// Answer a question of the agent; `None` declines.
     Answer {
         request: u64,

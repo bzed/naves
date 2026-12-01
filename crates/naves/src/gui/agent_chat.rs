@@ -236,14 +236,18 @@ impl NavesApp {
             return false;
         }
         let context = self.agent_context();
+        // the first message after a switch carries the conversation the user had before it, once (spec 5.9)
+        let earlier = self.carry.take().unwrap_or_default();
         self.chat.push(Entry::User {
             text: text.to_string(),
             context: context.clone(),
+            earlier: earlier.clone(),
         });
         if let Some(client) = &self.agent_client {
             client.send(Command::Prompt {
                 text: text.to_string(),
                 context,
+                earlier,
             });
         }
         true
@@ -352,6 +356,8 @@ impl NavesApp {
             client.send(Command::NewChat);
         }
         self.chat.clear();
+        // a new chat is a clean start: the conversation of the agent before goes with it (spec 5.9)
+        self.carry = None;
         // the next question gives its first option the keyboard, whatever request number it has
         self.chat_ui.question_focus = None;
     }
@@ -362,13 +368,20 @@ impl NavesApp {
         self.agent_start(ctx);
     }
 
-    /// Talks to another agent of the settings from now on: the running one is ended and the conversation goes, so
-    /// that the first message opens a conversation with the new agent. A model chosen in the picker is remembered
-    /// for that agent (spec 5.9), also when it is the agent the chat already talks to.
+    /// Talks to another agent of the settings from now on: the running one is ended, the new one starts, and the
+    /// conversation stays on screen. Its first message carries the conversation so far, once (spec 5.9). A model
+    /// chosen in the picker is remembered for that agent, also when it is the agent the chat already talks to.
     pub(super) fn agent_switch_to(&mut self, ctx: &egui::Context, id: &str, model: Option<&str>) {
-        if !self.prefs.agent.agents.iter().any(|agent| agent.id == id) {
+        let Some(name) = self
+            .prefs
+            .agent
+            .agents
+            .iter()
+            .find(|agent| agent.id == id)
+            .map(|agent| agent.name.clone())
+        else {
             return;
-        }
+        };
         if let Some(model) = model {
             self.agent_remember(id, "model", &Chosen::Value(model.to_string()));
         }
@@ -376,14 +389,39 @@ impl NavesApp {
             // the agent the chat talks to: nothing to switch, only the model was to remember
             return;
         }
+        // the conversation so far, named for the agent that last answered: one block, whatever came before it
+        if self.carry.is_none() {
+            let earlier = self.chat.transcript(&self.agent_leaving_name());
+            if !earlier.is_empty() {
+                self.carry = Some(earlier);
+                self.chat.push(Entry::Note(format!(
+                    "Now talking to {name}. It gets the conversation so far with your next message."
+                )));
+            }
+        }
         self.prefs.agent.use_agent = Some(id.to_string());
         self.save_prefs();
         self.agent_stop();
-        self.chat.clear();
         self.chat_ui.question_focus = None;
         // the name of the agent that left is not the name of this one: the header says what the settings hold
         self.chat.agent_name.clear();
+        // it starts at once, so that its settings and its model fill the header
+        self.agent_start(ctx);
         ctx.request_repaint();
+    }
+
+    /// The name of the agent the chat talks to now: what it called itself, or else what the settings call it.
+    fn agent_leaving_name(&self) -> String {
+        if !self.chat.agent_name.is_empty() {
+            return self.chat.agent_name.clone();
+        }
+        let chosen = self.prefs.agent.use_agent.as_deref();
+        self.prefs
+            .agent
+            .agents
+            .iter()
+            .find(|agent| Some(agent.id.as_str()) == chosen)
+            .map_or_else(String::new, |agent| agent.name.clone())
     }
 
     /// Chooses a value for one of the running agent's settings: the session takes it and the agent's settings

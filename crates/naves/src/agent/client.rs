@@ -947,14 +947,20 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
                             Err(end) => return end,
                         };
                 }
-                Some(Command::Prompt { text, context }) => match &conversation {
+                Some(Command::Prompt {
+                    text,
+                    context,
+                    earlier,
+                }) => match &conversation {
                     Some(id) => {
                         // the first message of the conversation carries the guide when the agent takes no system
                         // prompt; the one after it goes without it
-                        let owed = std::mem::take(&mut guide.owed);
-                        if let Err(end) =
-                            turn(cx, session, shared, inbox, id, text, context, owed).await
-                        {
+                        let before = Before {
+                            guide: std::mem::take(&mut guide.owed),
+                            earlier,
+                            context,
+                        };
+                        if let Err(end) = turn(cx, session, shared, inbox, id, text, before).await {
                             return end;
                         }
                     }
@@ -977,14 +983,20 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
     }
 }
 
+/// What goes in front of the user's text of a prompt, in this order (spec 5.9 and 5.6).
+struct Before {
+    /// The guide, when the conversation still owes it to this prompt because the agent takes no system prompt.
+    guide: bool,
+    /// The conversation the user had with another agent before a switch, when this is the first message after it.
+    earlier: String,
+    /// What the editor shows: the selection, the view and the level.
+    context: String,
+}
+
 /// One turn: the prompt goes out, and the answer is awaited while the commands are still handled. `Cancel`,
 /// `Answer` and `Stop` act at once; `NewChat` cancels the turn and runs afterwards; the rest waits its turn in
 /// the inbox. The turn has no deadline of its own: the user ends it, and a cancel that the agent ignores for
 /// [`CANCEL_GRACE`] makes the restart offer. Returns the end of the session when it ended meanwhile.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the turn's context, passed on from `drive` to `turn_loop`"
-)]
 async fn turn(
     cx: &Connection,
     session: &Session,
@@ -992,16 +1004,12 @@ async fn turn(
     inbox: &mut Inbox,
     id: &v1::SessionId,
     text: String,
-    context: String,
-    guide: bool,
+    before: Before,
 ) -> Result<(), End> {
     // What arrived while the agent was starting and waits behind this prompt (a cancel, for example) belongs to
     // this turn: it is handled first, in order. What the turn does not use goes back to the inbox.
     let mut early = std::mem::take(&mut inbox.queued);
-    let result = turn_loop(
-        cx, session, shared, inbox, &mut early, id, text, context, guide,
-    )
-    .await;
+    let result = turn_loop(cx, session, shared, inbox, &mut early, id, text, &before).await;
     while let Some(command) = early.pop_back() {
         inbox.queued.push_front(command);
     }
@@ -1020,19 +1028,24 @@ async fn turn_loop(
     early: &mut VecDeque<Command>,
     id: &v1::SessionId,
     text: String,
-    context: String,
-    guide: bool,
+    before: &Before,
 ) -> Result<(), End> {
     let emit = &session.emit;
     emit.state(AgentState::Working);
     shared.begin_turn();
     let mut blocks = Vec::new();
-    // what the agent has to know first: the guide, when its session could not carry it
-    if guide && let Some(text) = session.guide() {
+    // what the agent has to know first: the guide, when its session could not carry it, then the conversation it
+    // gets from the agent before, then what the editor shows, and last what the user wrote
+    if before.guide
+        && let Some(text) = session.guide()
+    {
         blocks.push(v1::ContentBlock::from(text.to_owned()));
     }
-    if !context.is_empty() {
-        blocks.push(v1::ContentBlock::from(context));
+    if !before.earlier.is_empty() {
+        blocks.push(v1::ContentBlock::from(before.earlier.clone()));
+    }
+    if !before.context.is_empty() {
+        blocks.push(v1::ContentBlock::from(before.context.clone()));
     }
     blocks.push(v1::ContentBlock::from(text));
     let mut request = std::pin::pin!(
@@ -3181,6 +3194,16 @@ mod tests {
         Command::Prompt {
             text: text.into(),
             context: "the context".into(),
+            earlier: String::new(),
+        }
+    }
+
+    /// A prompt that carries the conversation the user had with another agent (spec 5.9).
+    fn carried(text: &str) -> Command {
+        Command::Prompt {
+            text: text.into(),
+            context: "the context".into(),
+            earlier: "the earlier conversation".into(),
         }
     }
 
@@ -3407,6 +3430,38 @@ mod tests {
                 {"type": "text", "text": "the guide"},
                 {"type": "text", "text": "the context"},
                 {"type": "text", "text": "third"},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_carried_conversation_goes_after_the_guide_and_before_the_context() {
+        let (mut h, seen) = in_process_with(Script::new(Mode::Quiet), Some(mcp()));
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        // the first prompt of the conversation owes the guide, and carries the conversation of the agent before
+        h.client.send(carried("first"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        // the message after it carries no block again
+        h.client.send(prompt("second"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let prompts = seen.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(
+            blocks(&prompts[0]),
+            serde_json::json!([
+                {"type": "text", "text": "the guide"},
+                {"type": "text", "text": "the earlier conversation"},
+                {"type": "text", "text": "the context"},
+                {"type": "text", "text": "first"},
+            ])
+        );
+        assert_eq!(
+            blocks(&prompts[1]),
+            serde_json::json!([
+                {"type": "text", "text": "the context"},
+                {"type": "text", "text": "second"},
             ])
         );
     }
