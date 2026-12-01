@@ -1131,6 +1131,12 @@ fn the_bridge_entry_names_the_running_editor() {
         "the token, and nothing else"
     );
     assert!(!entry.command.as_os_str().is_empty());
+    // the agent is told the guide of the editor (`Host::guide`), filled in, not the standalone one
+    assert_eq!(entry.guide, crate::mcp::host::editor_guide());
+    assert!(
+        entry.guide.contains("## Tools"),
+        "the guide, not an empty text"
+    );
 }
 
 #[test]

@@ -135,6 +135,13 @@ static STANDALONE_GUIDE: LazyLock<String> = LazyLock::new(|| guide_text("", STAN
 static EDITOR_GUIDE: LazyLock<String> =
     LazyLock::new(|| guide_text(EDITOR_TOOLS, EDITOR_PARAGRAPH));
 
+/// The guide of the editor's host, for the editor itself when it starts an agent (spec 5.9): the same text the
+/// `guide` tool returns there.
+#[must_use]
+pub fn editor_guide() -> &'static str {
+    &EDITOR_GUIDE
+}
+
 /// What the standalone server tells its clients on initialize.
 static STANDALONE_INSTRUCTIONS: LazyLock<String> =
     LazyLock::new(|| instructions_for(&STANDALONE_GUIDE));

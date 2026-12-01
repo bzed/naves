@@ -88,6 +88,9 @@ pub struct McpEntry {
     pub args: Vec<String>,
     /// Its environment; holds the token, so it is never logged.
     pub env: Vec<(String, String)>,
+    /// The guide of the editor's host (spec 5.9): what the agent is told about the project, its data and its
+    /// tools. Long, and no secret, so it is neither cut nor hidden, but it is never logged.
+    pub guide: String,
 }
 
 impl McpEntry {
@@ -118,6 +121,7 @@ impl std::fmt::Debug for McpEntry {
                 "env",
                 &self.env.iter().map(|(name, _)| name).collect::<Vec<_>>(),
             )
+            .field("guide", &format_args!("<{} bytes>", self.guide.len()))
             .finish()
     }
 }
@@ -192,6 +196,41 @@ struct Session {
     /// Only `initialize`: the session ends after the agent said who it is, without opening a conversation (the
     /// Test button of Settings → Agent).
     probe: bool,
+}
+
+impl Session {
+    /// The guide this session's agent is told (spec 5.9), when there is one: without the editor's entry the agent
+    /// has no tools, so the guide has nothing to explain.
+    fn guide(&self) -> Option<&str> {
+        self.mcp
+            .as_ref()
+            .map(|entry| entry.guide.as_str())
+            .filter(|guide| !guide.is_empty())
+    }
+}
+
+/// How the guide reaches the agent (spec 5.9). An agent that advertises `sessionCapabilities.systemPrompt` gets it
+/// with `session/new`; the others get it in front of the first prompt of each conversation, because the protocol
+/// forbids sending it to them.
+struct Guide {
+    /// Whether the agent takes it as its system prompt.
+    as_system_prompt: bool,
+    /// Whether the conversation that is open still owes it to its first prompt.
+    owed: bool,
+}
+
+impl Guide {
+    /// What the agent's answer to `initialize` says about it.
+    fn new(init: &v1::InitializeResponse) -> Self {
+        Self {
+            as_system_prompt: init
+                .agent_capabilities
+                .session_capabilities
+                .system_prompt
+                .is_some(),
+            owed: false,
+        }
+    }
 }
 
 /// How the session ended.
@@ -838,11 +877,13 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
             description: method.description().map(short),
         })
         .collect();
+    let mut guide = Guide::new(&init);
 
-    let mut conversation = match open_session(cx, session, shared, &methods, inbox).await {
-        Ok(id) => id,
-        Err(end) => return end,
-    };
+    let mut conversation =
+        match open_session(cx, session, shared, &methods, inbox, &mut guide).await {
+            Ok(id) => id,
+            Err(end) => return end,
+        };
     loop {
         tokio::select! {
             command = inbox.next() => match command {
@@ -852,21 +893,28 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
                 }
                 Some(Command::NewChat) => {
                     settle(shared.cancel_pending()).await;
-                    conversation = match open_session(cx, session, shared, &methods, inbox).await {
-                        Ok(id) => id,
-                        Err(end) => return end,
-                    };
+                    conversation =
+                        match open_session(cx, session, shared, &methods, inbox, &mut guide).await {
+                            Ok(id) => id,
+                            Err(end) => return end,
+                        };
                 }
                 Some(Command::Authenticate { method }) => {
-                    conversation = match log_in(cx, session, shared, &methods, inbox, method).await {
-                        Ok(id) => id,
-                        Err(end) => return end,
-                    };
+                    conversation =
+                        match log_in(cx, session, shared, &methods, inbox, method, &mut guide)
+                            .await
+                        {
+                            Ok(id) => id,
+                            Err(end) => return end,
+                        };
                 }
                 Some(Command::Prompt { text, context }) => match &conversation {
                     Some(id) => {
+                        // the first message of the conversation carries the guide when the agent takes no system
+                        // prompt; the one after it goes without it
+                        let owed = std::mem::take(&mut guide.owed);
                         if let Err(end) =
-                            turn(cx, session, shared, inbox, id, text, context).await
+                            turn(cx, session, shared, inbox, id, text, context, owed).await
                         {
                             return end;
                         }
@@ -887,6 +935,10 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
 /// `Answer` and `Stop` act at once; `NewChat` cancels the turn and runs afterwards; the rest waits its turn in
 /// the inbox. The turn has no deadline of its own: the user ends it, and a cancel that the agent ignores for
 /// [`CANCEL_GRACE`] makes the restart offer. Returns the end of the session when it ended meanwhile.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the turn's context, passed on from `drive` to `turn_loop`"
+)]
 async fn turn(
     cx: &Connection,
     session: &Session,
@@ -895,11 +947,15 @@ async fn turn(
     id: &v1::SessionId,
     text: String,
     context: String,
+    guide: bool,
 ) -> Result<(), End> {
     // What arrived while the agent was starting and waits behind this prompt (a cancel, for example) belongs to
     // this turn: it is handled first, in order. What the turn does not use goes back to the inbox.
     let mut early = std::mem::take(&mut inbox.queued);
-    let result = turn_loop(cx, session, shared, inbox, &mut early, id, text, context).await;
+    let result = turn_loop(
+        cx, session, shared, inbox, &mut early, id, text, context, guide,
+    )
+    .await;
     while let Some(command) = early.pop_back() {
         inbox.queued.push_front(command);
     }
@@ -919,11 +975,16 @@ async fn turn_loop(
     id: &v1::SessionId,
     text: String,
     context: String,
+    guide: bool,
 ) -> Result<(), End> {
     let emit = &session.emit;
     emit.state(AgentState::Working);
     shared.begin_turn();
     let mut blocks = Vec::new();
+    // what the agent has to know first: the guide, when its session could not carry it
+    if guide && let Some(text) = session.guide() {
+        blocks.push(v1::ContentBlock::from(text.to_owned()));
+    }
     if !context.is_empty() {
         blocks.push(v1::ContentBlock::from(context));
     }
@@ -1035,6 +1096,7 @@ async fn log_in(
     methods: &[AuthMethodView],
     inbox: &mut Inbox,
     method: String,
+    guide: &mut Guide,
 ) -> Result<Option<v1::SessionId>, End> {
     let emit = &session.emit;
     let login_failed = |why: &str| {
@@ -1055,7 +1117,7 @@ async fn log_in(
     )
     .await
     {
-        Waited::Done(Ok(_)) => open_session(cx, session, shared, methods, inbox).await,
+        Waited::Done(Ok(_)) => open_session(cx, session, shared, methods, inbox, guide).await,
         Waited::Done(Err(error))
             if agent_client_protocol::is_incoming_transport_closed(&error)
                 || cx.termination().is_some() =>
@@ -1068,14 +1130,15 @@ async fn log_in(
     }
 }
 
-/// `session/new` with the folder and the editor's MCP server. On "authentication required" the methods go to
-/// the GUI and the session waits for a login.
+/// `session/new` with the folder, the editor's MCP server and, when the agent takes one, the guide as its system
+/// prompt. On "authentication required" the methods go to the GUI and the session waits for a login.
 async fn open_session(
     cx: &Connection,
     session: &Session,
     shared: &Shared,
     methods: &[AuthMethodView],
     inbox: &mut Inbox,
+    guide: &mut Guide,
 ) -> Result<Option<v1::SessionId>, End> {
     let emit = &session.emit;
     shared.set_session(None);
@@ -1094,7 +1157,14 @@ async fn open_session(
         emit.emit(Event::Note(session.no_editor_note.to_owned()));
         Vec::new()
     };
-    let request = v1::NewSessionRequest::new(session.project.clone()).mcp_servers(servers);
+    let mut request = v1::NewSessionRequest::new(session.project.clone()).mcp_servers(servers);
+    if guide.as_system_prompt
+        && let Some(text) = session.guide()
+    {
+        request = request.system_prompt(v1::SystemPrompt::new(vec![v1::ContentBlock::from(
+            text.to_owned(),
+        )]));
+    }
     match wait_for(
         cx.send_request(request).block_task(),
         SESSION_DEADLINE,
@@ -1105,6 +1175,8 @@ async fn open_session(
     {
         Waited::Done(Ok(opened)) => {
             shared.set_session(Some(opened.session_id.clone()));
+            // an agent that takes no system prompt is told the guide with its first prompt instead
+            guide.owed = session.guide().is_some() && !guide.as_system_prompt;
             emit.state(AgentState::Ready);
             Ok(Some(opened.session_id))
         }
@@ -1824,6 +1896,7 @@ mod tests {
             command: PathBuf::from("/usr/bin/naves"),
             args: vec!["mcp".into(), "--attach".into(), "the-endpoint".into()],
             env: vec![("NAVES_MCP_TOKEN".into(), "the-token".into())],
+            guide: "the guide".into(),
         }
     }
 
@@ -1849,6 +1922,10 @@ mod tests {
     }
 
     /// How the fake agent behaves.
+    #[expect(
+        clippy::struct_excessive_bools,
+        reason = "one switch per behaviour of the fake agent: login, a hanging login, a question while stopping, and the system prompt"
+    )]
     #[derive(Clone)]
     struct Script {
         mode: Mode,
@@ -1860,6 +1937,9 @@ mod tests {
         auth_hangs: bool,
         /// A `session/cancel` is answered with a question (the agent keeps asking while it stops).
         ask_on_cancel: bool,
+        /// `initialize` advertises `sessionCapabilities.systemPrompt` (`{}`), so that `session/new` may carry the
+        /// guide as the agent's system prompt.
+        system_prompt: bool,
         /// `session/new` answers only when the test releases a permit.
         gate: Option<Arc<tokio::sync::Semaphore>>,
     }
@@ -1872,6 +1952,7 @@ mod tests {
                 auth_error: None,
                 auth_hangs: false,
                 ask_on_cancel: false,
+                system_prompt: false,
                 gate: None,
             }
         }
@@ -1952,6 +2033,8 @@ mod tests {
         let (ar, aw) = tokio::io::split(agent_end);
         let seen = Seen::default();
         let authed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // read before the script goes into the handlers below
+        let system_prompt = script.system_prompt;
         let (for_new, for_auth, for_prompt, for_cancel) = (
             (seen.clone(), script.clone(), Arc::clone(&authed)),
             (seen.clone(), script.clone(), Arc::clone(&authed)),
@@ -1968,6 +2051,13 @@ mod tests {
                         response.auth_methods = vec![v1::AuthMethod::Agent(
                             v1::AuthMethodAgent::new("key", "API key"),
                         )];
+                        if system_prompt {
+                            response.agent_capabilities = v1::AgentCapabilities::new()
+                                .session_capabilities(
+                                    v1::SessionCapabilities::new()
+                                        .system_prompt(v1::SessionSystemPromptCapabilities::new()),
+                                );
+                        }
                         responder.respond(response)
                     },
                     agent_client_protocol::on_receive_request!(),
@@ -2862,6 +2952,110 @@ mod tests {
             serde_json::json!([
                 {"type": "text", "text": "the context"},
                 {"type": "text", "text": "the question"},
+            ])
+        );
+    }
+
+    /// The text blocks of a prompt, as JSON: what goes on the wire, in order.
+    fn blocks(request: &v1::PromptRequest) -> serde_json::Value {
+        serde_json::to_value(&request.prompt).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_takes_a_system_prompt_gets_the_guide_there() {
+        let mut script = Script::new(Mode::Quiet);
+        script.system_prompt = true;
+        let (mut h, seen) = in_process_with(script, Some(mcp()));
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let system_prompt = seen.sessions.lock().unwrap()[0]
+            .system_prompt
+            .clone()
+            .expect("the guide as the system prompt of the session");
+        assert_eq!(
+            serde_json::to_value(&system_prompt).unwrap(),
+            serde_json::json!({
+                "mode": "append",
+                "content": [{"type": "text", "text": "the guide"}],
+            })
+        );
+        // the guide is the agent's already: the first message goes without it
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let prompts = seen.prompts.lock().unwrap();
+        assert_eq!(
+            blocks(&prompts[0]),
+            serde_json::json!([
+                {"type": "text", "text": "the context"},
+                {"type": "text", "text": "hi"},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_takes_no_system_prompt_gets_the_guide_with_the_first_message() {
+        let (mut h, seen) = in_process_with(Script::new(Mode::Quiet), Some(mcp()));
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        // the protocol forbids sending it to an agent that does not advertise it
+        assert!(seen.sessions.lock().unwrap()[0].system_prompt.is_none());
+        h.client.send(prompt("first"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        h.client.send(prompt("second"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        {
+            let prompts = seen.prompts.lock().unwrap();
+            assert_eq!(prompts.len(), 2);
+            assert_eq!(
+                blocks(&prompts[0]),
+                serde_json::json!([
+                    {"type": "text", "text": "the guide"},
+                    {"type": "text", "text": "the context"},
+                    {"type": "text", "text": "first"},
+                ])
+            );
+            assert_eq!(
+                blocks(&prompts[1]),
+                serde_json::json!([
+                    {"type": "text", "text": "the context"},
+                    {"type": "text", "text": "second"},
+                ])
+            );
+        }
+        // the next conversation is told again
+        h.client.send(Command::NewChat);
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        h.client.send(prompt("third"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let prompts = seen.prompts.lock().unwrap();
+        assert_eq!(
+            blocks(&prompts[2]),
+            serde_json::json!([
+                {"type": "text", "text": "the guide"},
+                {"type": "text", "text": "the context"},
+                {"type": "text", "text": "third"},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn without_the_editor_the_agent_is_not_told_the_guide() {
+        let mut script = Script::new(Mode::Quiet);
+        script.system_prompt = true;
+        let (mut h, seen) = in_process_with(script, None);
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        assert!(seen.sessions.lock().unwrap()[0].system_prompt.is_none());
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let prompts = seen.prompts.lock().unwrap();
+        assert_eq!(
+            blocks(&prompts[0]),
+            serde_json::json!([
+                {"type": "text", "text": "the context"},
+                {"type": "text", "text": "hi"},
             ])
         );
     }
