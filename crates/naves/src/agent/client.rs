@@ -1738,13 +1738,21 @@ fn short(text: &str) -> String {
 fn settings(options: &[v1::SessionConfigOption]) -> Vec<SettingView> {
     options
         .iter()
+        .filter(|option| fits(&option.id.to_string()))
         .take(MAX_OPTIONS)
         .filter_map(|option| {
             let value = match &option.kind {
-                v1::SessionConfigKind::Select(select) => SettingValue::Select {
-                    current: short(&select.current_value.to_string()),
-                    choices: choices(&select.options),
-                },
+                v1::SessionConfigKind::Select(select) => {
+                    let current = select.current_value.to_string();
+                    if !fits(&current) {
+                        tracing::debug!("a setting whose value is too long to send back");
+                        return None;
+                    }
+                    SettingValue::Select {
+                        current,
+                        choices: choices(&select.options),
+                    }
+                }
                 v1::SessionConfigKind::Boolean(toggle) => {
                     SettingValue::Toggle(toggle.current_value)
                 }
@@ -1754,7 +1762,7 @@ fn settings(options: &[v1::SessionConfigOption]) -> Vec<SettingView> {
                 }
             };
             Some(SettingView {
-                id: short(&option.id.to_string()),
+                id: option.id.to_string(),
                 name: short(&option.name),
                 kind: setting_kind(option),
                 value,
@@ -1797,12 +1805,23 @@ fn push_choice(
     if choices.len() >= MAX_CHOICES {
         return false;
     }
+    let value = choice.value.to_string();
+    if !fits(&value) {
+        // a cut value sent back would name nothing: the choice is left out
+        return true;
+    }
     choices.push(SettingChoice {
-        value: short(&choice.value.to_string()),
+        value,
         name: short(&choice.name),
         group: group.map(short),
     });
     true
+}
+
+/// Whether an id or value of the agent can be shown and sent back as it is: not empty and at most [`MAX_SHORT`]
+/// bytes. Names are cut for showing; ids and values cannot be, since they go back to the agent.
+fn fits(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_SHORT
 }
 
 /// What a setting is for: its category first, then its id (spec 5.9).
@@ -1893,11 +1912,6 @@ async fn change_setting(
         .err()
 }
 
-/// The note for a setting the agent did not take (spec 5.9).
-fn not_taken(session: &Session, why: &str) -> String {
-    format!("{} did not take this setting: {why}", session.program)
-}
-
 /// Sends one change of a setting and reports the list the agent answers with. `Ok(None)` is a refusal: the note
 /// says so and the session goes on with the agent's own value.
 async fn set_config(
@@ -1934,16 +1948,13 @@ async fn set_config(
             Err(failed(cx, emit, &error))
         }
         Waited::Done(Err(error)) => {
-            emit.emit(Event::Note(not_taken(session, &describe(&error))));
+            emit.emit(Event::SettingRefused(describe(&error)));
             Ok(None)
         }
         Waited::TimedOut => {
-            emit.emit(Event::Note(not_taken(
-                session,
-                &format!(
-                    "the agent did not answer within {} seconds",
-                    LIGHT_DEADLINE.as_secs()
-                ),
+            emit.emit(Event::SettingRefused(format!(
+                "the agent did not answer within {} seconds",
+                LIGHT_DEADLINE.as_secs()
             )));
             Ok(None)
         }
@@ -3561,6 +3572,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_toggle_goes_to_the_agent_as_a_boolean() {
+        assert_eq!(
+            serde_json::to_value(protocol_value(&Chosen::Toggle(true))).unwrap(),
+            serde_json::json!({"type": "boolean", "value": true})
+        );
+        assert_eq!(
+            serde_json::to_value(protocol_value(&Chosen::Value("high".into()))).unwrap(),
+            serde_json::json!({"value": "high"})
+        );
+    }
+
     #[tokio::test]
     async fn a_refused_setting_is_a_note_and_the_session_goes_on() {
         let mut script = Script::new(Mode::Quiet);
@@ -3572,10 +3595,10 @@ mod tests {
             id: "model".into(),
             value: Chosen::Value("gone".into()),
         });
-        let note = h.until(|e| matches!(e, Event::Note(_))).await;
+        let refused = h.until(|e| matches!(e, Event::SettingRefused(_))).await;
         assert_eq!(
-            note,
-            Event::Note("fake did not take this setting: Internal error: the model is gone".into())
+            refused,
+            Event::SettingRefused("Internal error: the model is gone".into())
         );
         // the session goes on
         h.client.send(prompt("still there?"));
@@ -3707,9 +3730,14 @@ mod tests {
 
         // an id and a name over the limit are cut like every other short text
         let long = "x".repeat(MAX_SHORT * 2);
-        let view = settings(&[v1::SessionConfigOption::boolean(long.clone(), long, true)]);
-        assert_eq!(view[0].id.len(), MAX_SHORT);
-        assert!(view[0].id.ends_with('…'));
+        // an id that would have to be cut is dropped: sent back cut, it would name nothing
+        let view = settings(&[
+            v1::SessionConfigOption::boolean(long.clone(), "too long", true),
+            v1::SessionConfigOption::boolean("fast", long, true),
+        ]);
+        assert_eq!(view.len(), 1);
+        assert_eq!(view[0].id, "fast");
+        assert!(view[0].name.ends_with('…'));
         assert_eq!(view[0].value, SettingValue::Toggle(true));
 
         // a current value that is not among the choices stays the current value
@@ -3742,16 +3770,24 @@ mod tests {
         assert_eq!(choices[1].value, "b");
         assert_eq!(choices[1].group.as_deref(), Some("Slow"));
 
-        // an empty id and an empty name are kept as they are
-        let view = settings(&[v1::SessionConfigOption::select(
-            "",
-            "",
-            "v",
-            vec![choice("v", "V")],
-        )]);
-        assert_eq!(view[0].id, "");
+        // an empty id names nothing and is dropped; an empty name is kept as it is
+        let view = settings(&[
+            v1::SessionConfigOption::select("", "Nameless id", "v", vec![choice("v", "V")]),
+            v1::SessionConfigOption::select(
+                "z",
+                "",
+                "v",
+                vec![choice("v", "V"), choice("", "Empty")],
+            ),
+        ]);
+        assert_eq!(view.len(), 1);
+        assert_eq!(view[0].id, "z");
         assert_eq!(view[0].name, "");
         assert_eq!(view[0].kind, SettingKind::Other);
+        let SettingValue::Select { choices, .. } = &view[0].value else {
+            panic!("a select");
+        };
+        assert_eq!(choices.len(), 1, "a choice with an empty value is left out");
 
         // the kind comes from the category first, then from the id
         let none = Vec::<v1::SessionConfigSelectOption>::new();

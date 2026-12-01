@@ -795,3 +795,22 @@ fn a_message_during_a_turn_waits_its_turn() {
 fn c_prompts(fake: &Fake) -> usize {
     fake.prompts.lock().unwrap().len()
 }
+
+#[test]
+fn a_refused_setting_names_the_agent_in_the_conversation() {
+    let mut conversation = Conversation::default();
+    conversation.apply(Event::SettingRefused("the model is gone".into()));
+    conversation.apply(Event::Started {
+        name: "Mistral Vibe".into(),
+        version: None,
+    });
+    conversation.apply(Event::SettingRefused("the model is gone".into()));
+    let notes: Vec<&Entry> = conversation.entries.iter().collect();
+    assert_eq!(
+        notes,
+        [
+            &Entry::Note("The agent did not take this setting: the model is gone".into()),
+            &Entry::Note("Mistral Vibe did not take this setting: the model is gone".into()),
+        ]
+    );
+}

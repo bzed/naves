@@ -24,9 +24,12 @@ pub(crate) enum Command {
     Stop,
     /// Choose another value for one of the agent's settings (spec 5.9). The chat's menus send it from the task
     /// that gives them the settings.
-    #[allow(
-        dead_code,
-        reason = "the chat's menus send it; until then only the tests construct it"
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the chat's menus send it; until then only the tests construct it"
+        )
     )]
     SetSetting { id: String, value: Chosen },
 }
@@ -172,9 +175,12 @@ pub(crate) struct SettingView {
 
 /// A value the GUI sets or remembers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "the chat's menus build it; until then only the tests do"
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the chat's menus build it; until then only the tests do"
+    )
 )]
 pub(crate) enum Chosen {
     /// A choice of a select.
@@ -209,6 +215,8 @@ pub(crate) enum Event {
     AuthNeeded(Vec<AuthMethodView>),
     /// The agent's settings, the whole list each time (spec 5.9).
     Settings(Vec<SettingView>),
+    /// The agent did not take a change of one of its settings; the text says why (spec 5.9).
+    SettingRefused(String),
     /// The turn is over.
     TurnEnded { stop: String },
     /// Something failed; the text is for people.
@@ -226,6 +234,7 @@ impl Event {
             Self::State(_) | Self::TurnEnded { .. } => 0,
             Self::Started { name, version } => name.len() + version.as_ref().map_or(0, String::len),
             Self::Note(text)
+            | Self::SettingRefused(text)
             | Self::Error(text)
             | Self::Text { text, .. }
             | Self::Thought { text, .. }

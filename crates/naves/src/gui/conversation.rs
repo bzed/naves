@@ -280,6 +280,16 @@ impl Conversation {
             }
             // the settings are the header's, not the conversation's
             Event::Settings(_) => {}
+            Event::SettingRefused(why) => {
+                let who = if self.agent_name.is_empty() {
+                    "The agent"
+                } else {
+                    self.agent_name.as_str()
+                };
+                self.push(Entry::Note(format!(
+                    "{who} did not take this setting: {why}"
+                )));
+            }
         }
     }
 
