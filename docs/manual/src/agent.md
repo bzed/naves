@@ -164,6 +164,26 @@ connection stopped. Switch it off and on to open it again.**). Then the connecti
 the chat says **The agent cannot see the map: the editor's connection did not start. See Settings → Agent.** Switch
 access off and on again, and start a new chat.
 
+## What the agent is told
+
+Every agent gets a guide that Náves wrote for it: what Náves is, the project folder and `naves.toml`, how the
+coordinates work, where the OpenStreetMap, elevation and imagery data comes from, what the levels and the layers
+are, one line per [tool of the MCP server](mcp.md) with what it is for and which to use first, how road ids and
+tags work, and what the tools cannot do (so that it asks instead of editing project files by hand). It comes with
+Náves, so it is never stale: an update of Náves brings the guide of that version. It is not a skill you install into
+the agent.
+
+Read it in one of these places:
+
+- in the agent's own answer, by asking what Náves is or which tool to use;
+- with the MCP tool `guide` of the server that the editor runs (the same text you get from any MCP client);
+- in the source, as `crates/naves/src/mcp/guide.md`.
+
+The chat does not show the guide; it is the same for every conversation. An agent that takes a system prompt gets
+it that way when its session starts. An agent that takes none gets the guide as the first text block of the first
+message of each conversation, together with the view the editor sends (see **▶ Sent with the view** above). Both
+only happen while **Let agents use the editor** is on: without the tools the guide has nothing to explain.
+
 ## The agent runs with your rights
 
 The agent is a program you started, and **it runs with your rights**: Náves does not sandbox it. An agent with its

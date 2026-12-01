@@ -33,6 +33,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Agents get a guide to the editor, its data and its tools (the MCP tool `guide`).
 - Settings → Agent sets up the agents the chat starts: one row per agent with **Use**, **Test**, **Change** and
   **Remove**, and **Add** with the presets of Claude Agent, Codex, Gemini CLI, Mistral Vibe and OpenCode (the
   installed ones first) or any other program. A row with arguments is edited one argument at a time, **Test** starts

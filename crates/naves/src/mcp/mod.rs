@@ -295,6 +295,13 @@ impl NavesMcp {
     }
 
     #[tool(
+        description = "The guide to this editor, its project, its data and its tools: what Náves is, the project folder and naves.toml, the coordinates, where the OpenStreetMap, elevation and imagery data comes from, the levels and the layers, and one line per tool with what it is for and which to use when. Call it first. Takes no arguments."
+    )]
+    async fn guide(&self) -> Result<CallToolResult, McpError> {
+        Ok(success(self.host.guide().to_string()))
+    }
+
+    #[tool(
         description = "The project (naves.toml) as JSON: name, area, scales, grid sizes and sources."
     )]
     async fn project_get(&self) -> Result<CallToolResult, McpError> {

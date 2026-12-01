@@ -14,6 +14,13 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
+# The guide the MCP server hands to agents (spec 5.9): served as it is, so it carries no header comment.
+[[annotations]]
+path = "crates/naves/src/mcp/guide.md"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
 # Generated mdBook output (git-ignored; only present after `make docs`).
 [[annotations]]
 path = "docs/manual/book/**"
