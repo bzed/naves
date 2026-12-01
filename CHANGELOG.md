@@ -17,6 +17,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- An empty argument row in Settings → Agent is no longer passed to the agent program.
 - Stopping an agent no longer holds up the editor while it leaves, and on Windows the whole tree of programs the
   agent started is ended with it.
 - Ending the agent in the editor ends the programs it started too, also when the editor closes.

@@ -73,13 +73,18 @@ impl Draft {
         }
     }
 
-    /// The entry the fields hold.
+    /// The entry the fields hold. An argument row left empty says nothing and is not passed on.
     fn agent(&self) -> AgentCommand {
         AgentCommand {
             id: self.id.clone(),
             name: self.name.clone(),
             command: self.command.trim().into(),
-            args: self.args.iter().map(|a| a.trim().to_string()).collect(),
+            args: self
+                .args
+                .iter()
+                .map(|a| a.trim().to_string())
+                .filter(|a| !a.is_empty())
+                .collect(),
         }
     }
 

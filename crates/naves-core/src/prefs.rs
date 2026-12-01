@@ -176,7 +176,7 @@ pub struct AgentCommand {
     pub name: String,
     /// The program to start.
     pub command: PathBuf,
-    /// Its arguments: at most 64, each at most 1 024 characters.
+    /// Its arguments: at most 64, each at most 1 024 characters. Blank ones are dropped when the file is read.
     pub args: Vec<String>,
 }
 
@@ -198,7 +198,12 @@ impl TryFrom<RawAgentCommand> for AgentCommand {
             id: raw.id,
             name: raw.name,
             command: raw.command,
-            args: raw.args,
+            // no agent needs an empty argument, and phase 4 wrote one for an argument row left empty
+            args: raw
+                .args
+                .into_iter()
+                .filter(|arg| !arg.trim().is_empty())
+                .collect(),
         };
         agent.check()?;
         Ok(agent)

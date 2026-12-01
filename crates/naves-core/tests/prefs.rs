@@ -383,6 +383,19 @@ fn agents_round_trip() {
 }
 
 #[test]
+fn a_blank_argument_is_dropped_on_load() {
+    // phase 4 wrote `args = [""]` for an argument row left empty, and no agent needs one
+    let text = "[[agent.agents]]\nid = \"claude\"\nname = \"Claude Code\"\ncommand = \
+                \"claude-agent-acp\"\nargs = [\"\", \"--acp\", \"  \", \"a b\"]\n";
+    let prefs = Preferences::parse(text).unwrap();
+    assert_eq!(
+        prefs.agent.agents[0].args,
+        ["--acp".to_string(), "a b".to_string()],
+        "blank arguments go, one with spaces inside stays as it is"
+    );
+}
+
+#[test]
 fn agent_limits_are_checked() {
     let entry = |id: &str, name: &str, args: &str| {
         format!(

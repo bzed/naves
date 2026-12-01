@@ -1335,6 +1335,41 @@ fn a_bad_row_is_not_saved() {
 }
 
 #[test]
+fn an_empty_argument_row_is_not_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let text = agent_settings(
+        &[("claude", "Claude Agent", "claude-agent-acp", &["--acp"])],
+        Some("claude"),
+    );
+    let (mut h, path) = agent_section(root.path(), Some(&text), bin.path());
+    h.get_by_role_and_label(Role::Button, "Change Claude Agent")
+        .click();
+    h.run_steps(3);
+    // one row is left empty, the next holds only spaces: neither is passed on
+    h.get_by_role_and_label(Role::Button, "Add argument")
+        .click();
+    h.run_steps(3);
+    let spaces = h.get_by_label("Argument 2 of Claude Agent");
+    spaces.focus();
+    spaces.type_text("   ");
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Add argument")
+        .click();
+    h.run_steps(3);
+    assert_eq!(
+        saved(&path).agent.agents[0].args,
+        ["--acp"],
+        "only the argument that says something is passed to the program"
+    );
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !written.contains("\"\""),
+        "an empty argument is never written: {written}"
+    );
+}
+
+#[test]
 fn a_new_row_without_a_command_is_not_saved() {
     let root = tempfile::tempdir().unwrap();
     let bin = tempfile::tempdir().unwrap();
