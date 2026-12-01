@@ -85,6 +85,7 @@ fn messages_are_drawn_with_names() {
     });
     h.state_mut().chat.push(Entry::Agent {
         message: 1,
+        name: "Claude Code".to_string(),
         text: "The upper part climbs 19 %.".to_string(),
     });
     h.run_steps(3);
@@ -161,6 +162,7 @@ fn markdown_is_rendered() {
     let mut h = chat(root.path());
     h.state_mut().chat.push(Entry::Agent {
         message: 1,
+        name: "Claude Code".to_string(),
         text: "The **upper** part climbs `19 %`.".to_string(),
     });
     h.run_steps(3);
@@ -589,6 +591,7 @@ fn hostile_content_is_drawn_safely() {
     ));
     h.state_mut().chat.push(Entry::Agent {
         message: 9,
+        name: "Claude Code".to_string(),
         text: format!("{}deep", "> ".repeat(500)),
     });
     h.run_steps(4);

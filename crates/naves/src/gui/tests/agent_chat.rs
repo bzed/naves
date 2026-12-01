@@ -1243,3 +1243,36 @@ fn a_new_chat_after_a_switch_drops_the_block() {
     assert_eq!(blocks.len(), 2, "{blocks:?}");
     assert_eq!(blocks.last().map(String::as_str), Some("fresh"));
 }
+
+#[test]
+fn each_answer_keeps_the_name_of_the_agent_that_gave_it() {
+    let mut conversation = Conversation::default();
+    conversation.apply(Event::Started {
+        name: "Mistral Vibe".into(),
+        version: None,
+    });
+    conversation.apply(Event::Text {
+        message: 1,
+        text: "from vibe".into(),
+    });
+    conversation.apply(Event::Started {
+        name: "OpenCode".into(),
+        version: None,
+    });
+    conversation.apply(Event::Text {
+        message: 1,
+        text: "from opencode".into(),
+    });
+    let names: Vec<&str> = conversation
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Agent { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["Mistral Vibe", "OpenCode"]);
+    let carried = conversation.transcript("OpenCode");
+    assert!(carried.contains("\nMistral Vibe: from vibe\n"), "{carried}");
+    assert!(carried.ends_with("\nOpenCode: from opencode"), "{carried}");
+}

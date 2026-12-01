@@ -38,7 +38,13 @@ pub(crate) enum Entry {
         earlier: String,
     },
     /// The agent's answer; `message` is the session's number of the agent message.
-    Agent { message: u64, text: String },
+    Agent {
+        message: u64,
+        /// Who answered, as the agent called itself when it started; empty when it never said. Kept per answer, so
+        /// that the answers of an agent the user switched away from keep its name.
+        name: String,
+        text: String,
+    },
     /// The agent's thoughts.
     Thought { message: u64, text: String },
     /// A tool call, kept up to date by its id.
@@ -183,7 +189,14 @@ impl Conversation {
         for entry in &self.entries {
             match entry {
                 Entry::User { text, .. } => lines.push(format!("User: {text}")),
-                Entry::Agent { text, .. } => lines.push(format!("{who}: {text}")),
+                Entry::Agent { name, text, .. } => {
+                    let name = if name.trim().is_empty() {
+                        who
+                    } else {
+                        name.trim()
+                    };
+                    lines.push(format!("{name}: {text}"));
+                }
                 Entry::MapEdit { label, .. } => lines.push(format!("Editor: {label}")),
                 _ => {}
             }
@@ -321,15 +334,24 @@ impl Conversation {
             }
             Event::Error(text) => self.push(Entry::Note(text)),
             Event::Text { message, text } => match self.entries.back_mut() {
+                // the same message of the same agent: another agent counts its messages from 1 again
                 Some(Entry::Agent {
                     message: last,
+                    name,
                     text: have,
-                }) if *last == message => {
+                }) if *last == message && *name == self.agent_name => {
                     self.held = self.held.saturating_add(text.len());
                     have.push_str(&text);
                     self.trim();
                 }
-                _ => self.push(Entry::Agent { message, text }),
+                _ => {
+                    let name = self.agent_name.clone();
+                    self.push(Entry::Agent {
+                        message,
+                        name,
+                        text,
+                    });
+                }
             },
             Event::Thought { message, text } => match self.entries.back_mut() {
                 Some(Entry::Thought {

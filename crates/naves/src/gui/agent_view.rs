@@ -406,15 +406,9 @@ fn row(
                 }
             }
         }
-        Entry::Agent { text, .. } => {
-            who(
-                ui,
-                if chat.agent_name.is_empty() {
-                    AGENT
-                } else {
-                    &chat.agent_name
-                },
-            );
+        Entry::Agent { name, text, .. } => {
+            // the agent that gave this answer, which is not the one that runs now after a switch
+            who(ui, if name.is_empty() { AGENT } else { name });
             ui.markdown_ui(text);
         }
         Entry::Thought { text, .. } => {
