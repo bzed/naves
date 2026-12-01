@@ -6,7 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Náves: talking to an agent in the editor (ACP client, chat, the editor's MCP server)
 
-Date: 2026-11-28, 5.6 revised 2026-11-30. Status: phases 1 to 3 built; 5.6 draft for approval. Extends `2026-11-04-naves-design.md` (5.10 MCP server),
+Date: 2026-11-28, 5.6 revised 2026-11-30, 5.9 added 2026-12-01. Status: phases 1 to 4 built; 5.9 draft for approval. Extends `2026-11-04-naves-design.md` (5.10 MCP server),
 `2026-11-06-naves-editor-ui.md` (dock, settings, shortcuts) and `2026-11-27-editing-design.md` (5.7 and phase 5);
 where this document and those disagree, this one wins. UI parts made with the `frontend-design` skill.
 
@@ -357,8 +357,8 @@ map, a click frames it, and the newest one can be undone from the row.
 
 **Inside the panel**, top to bottom:
 
-1. **Header:** the agent's name (a menu when several are set up, to switch: switching ends the running agent and
-   starts a new chat), its state in words ("Starting", "Ready", "Working", "Stopping", "Stopped"), "New chat", ⇆
+1. **Header:** the agent's name (revised in 5.9: the picker for agent and model, which keeps the conversation
+   when it switches agents, and a second line with the agent's other settings), its state in words ("Starting", "Ready", "Working", "Stopping", "Stopped"), "New chat", ⇆
    and ✕. "Start again" takes the place of "New chat" when the agent has stopped or did not stop when asked.
 2. **The plan**, when the agent sent one: one line "Plan, 2 of 4 done" that unfolds into a checklist (✓ done,
    … running, ○ to do). It stays at the top while the conversation scrolls.
@@ -436,6 +436,11 @@ id = "claude"
 name = "Claude Code"
 command = "claude-code-acp"
 args = []
+[agent.agents.chosen]     # 5.9: what the user last chose for the agent's settings, by option id
+model = "claude-opus-5-5"
+[[agent.agents.models]]   # 5.9: the models the agent offered last time (at most 128)
+value = "claude-opus-5-5"
+name = "Opus 5.5"
 ```
 
 - The tab lists the agents (name, command, arguments), with add, remove and "Test", which starts the agent, does
@@ -460,6 +465,122 @@ args = []
 - All waits have deadlines: connecting, `initialize` (30 s), a request to the GUI (10 s for light requests; a
   build has the build's own timeout), ending the child.
 - Errors shown to the user name what failed and what to do; they never contain the token.
+
+### 5.9 Model, thinking, switching agents, and what the agent is told
+
+Added 2026-12-01 after the maintainer's first use of phase 4 (made with the `frontend-design` skill). The
+maintainer: "model and thinking settings are missing", "agent instructions or maybe a skill is needed to inform it
+properly about the features, osm data sources and similar items", "changing model (even across different acp tools)
+should be possible"; and, asked whether a different agent gets the conversation so far: "yes". **[decided]** those
+four; the rest is **[my call]**.
+
+What the agents offer (checked 2026-12-01 against `vibe-acp` 3.1.5): `session/new` answers with `configOptions`, each
+a select with its choices. Vibe sends `mode` (category `mode`: Ask, Accept Edits, Smart Approve, Auto Approve),
+`model` (category `model`: Mistral Large 4, GLM 5.3, GLM 5.3 Flash, DeepSeek V4.1 Flash) and `thinking` (category
+`thinking`, which is **not** the protocol's `thought_level`: Off, Low, High, Max). Vibe does **not** advertise
+`sessionCapabilities.systemPrompt`. Session config options, `session/set_config_option`, the `config_option_update`
+notification and `systemPrompt` are all stable protocol v1; nothing here needs an `unstable_*` feature.
+
+#### The agent's settings
+
+- **What the client takes:** the `configOptions` of `session/new`, of every `session/set_config_option` answer and of
+  every `config_option_update`; each time the whole list, which replaces the one before. Selects (flat or grouped) and
+  booleans; at most 16 options, 128 choices each, ids and names cut like the other short texts. Anything else is
+  dropped and logged at `debug`.
+- **What it calls them:** by category first, then by id: **model** (category `model`, or id `model`), **thinking**
+  (category `thought_level`, or category or id `thinking`, `thought_level`, `reasoning`, `effort`), **mode**
+  (category `mode`, or id `mode`); the rest keep the agent's name for them.
+- **Changing one** sends `session/set_config_option` with the option's id and the value; the answer's list is what
+  the menus show. A refused change leaves the menu at the agent's value and adds the note
+  "{agent} did not take this setting: {message}".
+- **Remembered per agent** in the settings (5.7): the value the user last chose for each option id. When a session
+  opens, the remembered values are sent, model first, then the rest in the order the agent listed them, each only if
+  the agent offers that option and that value now (a model that is gone is skipped without a note). A refusal is
+  the note above, and the session goes on.
+- **Not during a turn:** the menus are disabled while a turn runs, with the hover text "Change it when the turn is
+  over". (The protocol would allow it; the agents' behaviour mid-turn is not something to test against.)
+- **The model lists of all agents** are remembered too (the last `model` choices each agent sent, at most 128), so
+  that the picker below can offer the models of an agent that is not running.
+
+#### The header: one picker for agent and model
+
+The header's first line becomes the picker, the one strong element of the panel; everything else in the header
+stays quiet:
+
+```
++--------------------------------------------------+
+| Mistral Vibe  DeepSeek V4.1 Flash ▼  Ready  ↔  × |
+| Thinking High ▼  Mode Accept edits ▼    New chat |
+|--------------------------------------------------|
+```
+
+- **The picker** shows the agent's name (strong) and its model's name (the quiet text colour); without a model
+  option, the name alone. Its menu lists every agent of the settings; under each agent's name, indented, its
+  remembered models, the current one marked with ✓ (and in words for screen readers). An agent with no remembered
+  models is the name alone; its models appear after its first session.
+- **Choosing a model of the running agent** changes it in the session (above). Choosing one of an agent that is not
+  running remembers it for that agent's next session.
+- **Choosing another agent** (its name, or one of its models): the running agent is ended, the new one **starts at
+  once** (so that its menus fill), the chosen model is applied when its session opens, and the conversation **stays
+  on screen** with the note "Now talking to {agent}. It gets the conversation so far with your next message."
+- **The second line** has the other options as small menus, label and value ("Thinking High ▼", "Mode Accept
+  edits ▼"), thinking first, then mode, then the rest in the agent's order; a boolean is a checkbox with its name.
+  "New chat" moves here, at the right end. Without options the second line holds "New chat" alone.
+- No middle dots, no colour of its own: the same theme colours, the weak text colour for values.
+
+#### Switching agents keeps the conversation
+
+The first prompt to the new agent carries, in front of the context block, one text block written by Náves:
+
+```
+Earlier in this conversation the user talked to another agent, Mistral Vibe. What was said, oldest first:
+User: …
+Mistral Vibe: …
+Editor: Mistral Vibe changed way 8421 (Changed way 8421)
+…
+```
+
+- Messages of the user and of the agents, and the map edit rows, in order; not thoughts, tool output, pictures or
+  notes. At most the last 32 000 characters (cut at a line start, with "(earlier messages left out)" at the top when
+  it was cut).
+- Under the user's message, the folded line says "Sent with the view and the conversation so far" and unfolds both.
+- Only once: the prompt after it goes without. "New chat" drops it (a new chat is a clean start). Switching again
+  before a message was sent keeps one block, naming the agent that last answered.
+- The undo steps of the earlier agent's map edits stay where they are: the rows keep their "Go to" and "Undo".
+
+#### What the agent is told: the guide
+
+- **One text, `crates/naves/src/mcp/guide.md`**, in plain English, at most 12 000 bytes (a test checks), written for a
+  model, not for people: what Náves is (a DayZ terrain generator and map editor), the project folder and
+  `naves.toml`, coordinates, the data and where it comes from (OpenStreetMap extracts copied into the project, the
+  Copernicus GLO-30 DEM or Mapterhorn, the imagery catalogue with its licences), the levels of the map, what each
+  tool is for and which to use first (`view_get` when the user says "here", `render_topdown` to look,
+  `roads_list` then the road tools, `osm_kinds` and `osm_features` for other features, `road_report` and
+  `road_problems` after a change, `build` last), road ids and tags, edits and undo, what the agent cannot do through
+  the tools (and that it should say so instead of editing files by hand), and to keep answers short. The facts come
+  from the manual and the tool descriptions. Its section "Tools" has one line per tool, starting with the tool's
+  name in backticks; a test checks that these names are exactly the tools the host serves, so the guide cannot name
+  a tool that does not exist or miss a new one.
+- **Two variants** like the server instructions: the editor's (the user sees the map, edits are undoable, `view_get`
+  and `view_go`) and the standalone one of `naves mcp <dir>` (no undo, no view).
+- **Served three ways:**
+  1. a new MCP tool **`guide`** in both hosts, no arguments, returning the text: every agent can call it, whatever it
+     does with server instructions;
+  2. the server instructions shrink to the first paragraph of the guide and the sentence "Call the tool `guide`
+     first: it explains the project, the data and which tool to use when.";
+  3. through ACP: when the agent advertises `sessionCapabilities.systemPrompt`, `session/new` carries the guide as
+     `systemPrompt` in `append` mode; otherwise the **first prompt of each conversation** carries the guide as its
+     first text block. The chat does not show it (it is the same for every conversation); the manual says so, and
+     where to read the guide. Only while agents may use the editor (`editor_access`): without the tools, the guide
+     has nothing to explain.
+- **Not a skill:** a skill would have to be installed into each agent's own configuration, differently for each,
+  and would be stale after an update of Náves. The guide travels with the program.
+
+#### Arguments in Settings → Agent
+
+An empty argument is never saved (the editor's argument rows are trimmed and empty ones dropped), and an empty
+argument in the settings file is dropped on load: no agent needs one, and phase 4 wrote `args = [""]` for an argument
+row left empty.
 
 ## 6. Tests
 
@@ -498,6 +619,9 @@ Each phase has its own plan and ends with a working, tested state.
 3. **The ACP client** (no chat yet): the dependency review, the module, the fake agent, the reload after a turn.
 4. **The chat panel and the settings tab** (5.6 as revised 2026-11-30), the manual pages, the presets, and the open
    points of the phase 3 review.
+5. **The agent's settings and the guide** (5.9): model, thinking and the other options; the picker for agent and
+   model; the conversation carried over to another agent; the guide as an MCP tool, the server instructions and
+   the system prompt; empty arguments.
 
 ## 8. Documentation
 
@@ -535,3 +659,8 @@ Each phase has its own plan and ends with a working, tested state.
 9. The conversation is lost when the editor closes (2).
 10. The model search (`catalog_search`) that I first counted in is left to the placed-models phase: today's
     catalogue holds road pieces, junctions and bridges only.
+11. The agent's settings menus are disabled during a turn; a different agent starts at once when picked (5.9).
+12. The conversation carried to another agent is a transcript of the last 32 000 characters, not a summary made by
+    a model (5.9).
+13. The guide goes in front of the first prompt when the agent takes no system prompt, and is also an MCP tool
+    `guide`; no skill (5.9).

@@ -159,17 +159,21 @@ impl Host {
     /// saves them and returns what `op` returned with the source layer that has them applied. Nothing is
     /// written when `op` or the saving fails. Calls are made one at a time, so none is lost to another.
     ///
+    /// `label` says what the edit changed, in the words of the tool ("Changed way 8421"); the editor's chat
+    /// shows it as a row of its own. The standalone host has no chat and ignores it.
+    ///
     /// # Errors
     ///
     /// The source cannot be read, `op` refuses the edit (the message starts with "The edit cannot be made: ")
     /// or the edits cannot be saved.
     pub async fn edit_ways<T: Send + 'static>(
         &self,
+        label: String,
         op: impl FnOnce(&mut WayEdits, &Source) -> Result<T, EditsError> + Send + 'static,
     ) -> Result<(T, Arc<Source>), String> {
         match self {
             Self::Standalone(host) => host.edit_ways(op).await,
-            Self::Editor(host) => host.edit_ways(op).await,
+            Self::Editor(host) => host.edit_ways(label, op).await,
         }
     }
 
@@ -177,17 +181,21 @@ impl Host {
     /// succeeds, saves them. Nothing is written when `op` or the saving fails. Calls are made one at a time, so
     /// none is lost to another.
     ///
+    /// `label` says what the edit changed, in the words of the tool ("Added a brush stroke"); the editor's chat
+    /// shows it as a row of its own. The standalone host has no chat and ignores it.
+    ///
     /// # Errors
     ///
     /// The edit files cannot be read, `op` refuses the edit (the message starts with "The edit cannot be made: ")
     /// or the file cannot be saved.
     pub async fn edit_terrain<T: Send + 'static>(
         &self,
+        label: String,
         op: impl FnOnce(&mut TerrainEdits, &Source) -> Result<T, EditsError> + Send + 'static,
     ) -> Result<(T, Arc<Source>), String> {
         match self {
             Self::Standalone(host) => host.edit_terrain(op).await,
-            Self::Editor(host) => host.edit_terrain(op).await,
+            Self::Editor(host) => host.edit_terrain(label, op).await,
         }
     }
 
@@ -198,25 +206,29 @@ impl Host {
     /// As [`Host::edit_terrain`].
     pub async fn edit_objects<T: Send + 'static>(
         &self,
+        label: String,
         op: impl FnOnce(&mut ObjectEdits, &Source) -> Result<T, EditsError> + Send + 'static,
     ) -> Result<(T, Arc<Source>), String> {
         match self {
             Self::Standalone(host) => host.edit_objects(op).await,
-            Self::Editor(host) => host.edit_objects(op).await,
+            Self::Editor(host) => host.edit_objects(label, op).await,
         }
     }
 
     /// Deletes the placed model, object edit or bridge replacement `id` and the terrain shapes attached to it (the
     /// earthwork the build made for it), in one step.
     ///
+    /// `label` says what the edit changed, in the words of the tool ("Deleted object 12"); the editor's chat shows
+    /// it as a row of its own. The standalone host has no chat and ignores it.
+    ///
     /// # Errors
     ///
     /// There is no such entry, or an edit file cannot be read or written (the messages start with "The edit cannot
     /// be made: " and "Could not save the edit: ").
-    pub async fn delete_object(&self, id: u64) -> Result<(), String> {
+    pub async fn delete_object(&self, label: String, id: u64) -> Result<(), String> {
         match self {
             Self::Standalone(host) => host.delete_object(id).await,
-            Self::Editor(host) => host.delete_object(id).await,
+            Self::Editor(host) => host.delete_object(label, id).await,
         }
     }
 

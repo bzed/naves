@@ -433,8 +433,13 @@ mod tests {
     /// Reads until the server closes the connection; fails (instead of hanging) when it does not, or when
     /// it sends anything. Callers send nothing the server leaves unread, so the close is no reset.
     async fn expect_closed_silently(stream: &mut Stream) {
+        expect_closed_silently_within(stream, Duration::from_secs(2)).await;
+    }
+
+    /// [`expect_closed_silently`], with a wait of `wait`.
+    async fn expect_closed_silently_within(stream: &mut Stream, wait: Duration) {
         let mut buf = Vec::new();
-        let n = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut buf))
+        let n = tokio::time::timeout(wait, stream.read_to_end(&mut buf))
             .await
             .expect("the server did not close the connection");
         n.unwrap();
@@ -458,7 +463,14 @@ mod tests {
             .await
             .unwrap();
         stream.shutdown().await.unwrap();
-        expect_closed_silently(&mut stream).await;
+        if cfg!(windows) {
+            // a named pipe cannot be half-closed: `shutdown` does not end the server's input there, so the server
+            // ends the connection when the token deadline runs out instead
+            expect_closed_silently_within(&mut stream, TOKEN_DEADLINE + Duration::from_secs(2))
+                .await;
+        } else {
+            expect_closed_silently(&mut stream).await;
+        }
     }
 
     /// A reader with `bytes`, then end of input.

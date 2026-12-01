@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The settings window: shortcuts, the map, the external tools and the agent connection. It belongs to the person, not to the map, so it
-//! applies to every project. The code says `Preferences` because `settings.rs` is the project's form.
+//! The settings window: shortcuts, the map, the external tools and the agents. It belongs to the person, not to the
+//! map, so it applies to every project. The code says `Preferences` because `settings.rs` is the project's form. The
+//! agents the chat starts are in `prefs_agents.rs`.
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -77,6 +78,8 @@ pub struct PrefsWindow {
     clis: Option<Vec<Option<PathBuf>>>,
     /// How each agent's "Add" stands.
     adds: [Adding; CLIS.len()],
+    /// The agents the chat starts, as the tab edits them; read again when the tab opens.
+    pub(super) chat_agents: Option<super::prefs_agents::Rows>,
 }
 
 impl Default for PrefsWindow {
@@ -92,6 +95,7 @@ impl Default for PrefsWindow {
             copied: false,
             clis: None,
             adds: std::array::from_fn(|_| Adding::Idle),
+            chat_agents: None,
         }
     }
 }
@@ -223,6 +227,7 @@ fn content(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
                     window.origins = None;
                     window.copied = false;
                     window.clis = None;
+                    window.chat_agents = None;
                 }
             }
         });
@@ -593,7 +598,13 @@ fn tools_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
 
 /// The state line: a dot and words, so that colour is never the only sign. With `whole` the words have the
 /// colour of the dot (a failure).
-fn state_line(ui: &mut egui::Ui, dot: &str, words: &str, colour: egui::Color32, whole: bool) {
+pub(super) fn state_line(
+    ui: &mut egui::Ui,
+    dot: &str,
+    words: &str,
+    colour: egui::Color32,
+    whole: bool,
+) {
     let mut job = egui::text::LayoutJob::default();
     let font = egui::TextStyle::Body.resolve(ui.style());
     job.append(
@@ -608,8 +619,9 @@ fn state_line(ui: &mut egui::Ui, dot: &str, words: &str, colour: egui::Color32, 
     };
     job.append(words, 0.0, egui::TextFormat::simple(font, ink));
     let r = ui.add(egui::Label::new(job));
-    let words = words.to_string();
-    r.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, words.clone()));
+    // the sign is in the words for screen readers too: it says what the colour says
+    let said = format!("{dot} {words}");
+    r.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, said.clone()));
 }
 
 /// Says the state of the connection in a line.
@@ -662,6 +674,10 @@ fn agent_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
     // the text is held to the tab's width: the window is 640 px, the tab list and its separator take the rest
     ui.set_max_width(480.0);
     let ctx = ui.ctx().clone();
+    super::prefs_agents::section(app, window, ui);
+    ui.add_space(10.0);
+    ui.separator();
+    ui.add_space(6.0);
     let mut on = app.prefs.agent.editor_access;
     let damaged = app.prefs_error.is_some();
     if ui

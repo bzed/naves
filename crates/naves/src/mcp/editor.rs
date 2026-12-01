@@ -202,6 +202,8 @@ pub enum EditorRequest {
     Source(Reply<Ready<Arc<Source>>>),
     /// One road edit, one undo step.
     Edit {
+        /// What the edit changed, in the words of the tool ("Changed way 8421"); the chat shows it.
+        label: String,
         /// The edit.
         op: EditOp,
         /// Run the edit only when [`EditClaim::start`] says so.
@@ -211,6 +213,8 @@ pub enum EditorRequest {
     },
     /// One terrain edit, one undo step.
     EditTerrain {
+        /// What the edit changed, in the words of the tool ("Added a brush stroke"); the chat shows it.
+        label: String,
         /// The edit.
         op: TerrainOp,
         /// Run the edit only when [`EditClaim::start`] says so.
@@ -220,6 +224,8 @@ pub enum EditorRequest {
     },
     /// One edit of the placed models, object edits or bridge replacements, one undo step.
     EditObjects {
+        /// What the edit changed, in the words of the tool ("Placed a model"); the chat shows it.
+        label: String,
         /// The edit.
         op: ObjectOp,
         /// Run the edit only when [`EditClaim::start`] says so.
@@ -230,6 +236,8 @@ pub enum EditorRequest {
     /// Deletes a placed model, object edit or bridge replacement with the earthwork attached to it, as one undo
     /// step.
     DeleteObject {
+        /// What the edit changed, in the words of the tool ("Deleted object 12"); the chat shows it.
+        label: String,
         /// The entry.
         id: u64,
         /// The source layer after the edit, or why it was not made.
@@ -520,35 +528,38 @@ impl EditorHost {
 
     pub(super) async fn edit_ways<T: Send + 'static>(
         &self,
+        label: String,
         op: impl FnOnce(&mut WayEdits, &Source) -> Result<T, EditsError> + Send + 'static,
     ) -> Result<(T, Arc<Source>), String> {
         // an edit needs the map data; wait for it before taking the turn
         self.source().await?;
-        self.edit_request(op).await
+        self.edit_request(label, op).await
     }
 
     pub(super) async fn edit_terrain<T: Send + 'static>(
         &self,
+        label: String,
         op: impl FnOnce(&mut TerrainEdits, &Source) -> Result<T, EditsError> + Send + 'static,
     ) -> Result<(T, Arc<Source>), String> {
         // an edit needs the map data; wait for it before taking the turn
         self.source().await?;
-        self.terrain_request(op).await
+        self.terrain_request(label, op).await
     }
 
     pub(super) async fn edit_objects<T: Send + 'static>(
         &self,
+        label: String,
         op: impl FnOnce(&mut ObjectEdits, &Source) -> Result<T, EditsError> + Send + 'static,
     ) -> Result<(T, Arc<Source>), String> {
         self.source().await?;
-        self.objects_request(op).await
+        self.objects_request(label, op).await
     }
 
     /// Asks the editor for the delete of `id`. When the wait runs out nothing is deleted.
-    pub(super) async fn delete_object(&self, id: u64) -> Result<(), String> {
+    pub(super) async fn delete_object(&self, label: String, id: u64) -> Result<(), String> {
         self.source().await?;
         let _turn = self.writes.lock().await;
-        self.ask(|reply| EditorRequest::DeleteObject { id, reply })
+        self.ask(|reply| EditorRequest::DeleteObject { label, id, reply })
             .await?
             .map(|_| ())
     }
@@ -577,6 +588,7 @@ impl EditorHost {
     /// Asks the editor for the terrain edit `op`. When the wait runs out the edit is given up for good.
     async fn terrain_request<T: Send + 'static>(
         &self,
+        label: String,
         op: impl FnOnce(&mut TerrainEdits, &Source) -> Result<T, EditsError> + Send + 'static,
     ) -> Result<(T, Arc<Source>), String> {
         let _turn = self.writes.lock().await;
@@ -588,6 +600,7 @@ impl EditorHost {
             Ok(())
         });
         self.wait_edit(value_rx, |claim, reply| EditorRequest::EditTerrain {
+            label,
             op,
             claim,
             reply,
@@ -598,6 +611,7 @@ impl EditorHost {
     /// Asks the editor for the object edit `op`. When the wait runs out the edit is given up for good.
     async fn objects_request<T: Send + 'static>(
         &self,
+        label: String,
         op: impl FnOnce(&mut ObjectEdits, &Source) -> Result<T, EditsError> + Send + 'static,
     ) -> Result<(T, Arc<Source>), String> {
         let _turn = self.writes.lock().await;
@@ -608,6 +622,7 @@ impl EditorHost {
             Ok(())
         });
         self.wait_edit(value_rx, |claim, reply| EditorRequest::EditObjects {
+            label,
             op,
             claim,
             reply,
@@ -644,6 +659,7 @@ impl EditorHost {
     /// it.
     pub(crate) async fn edit_request<T: Send + 'static>(
         &self,
+        label: String,
         op: impl FnOnce(&mut WayEdits, &Source) -> Result<T, EditsError> + Send + 'static,
     ) -> Result<(T, Arc<Source>), String> {
         let _turn = self.writes.lock().await;
@@ -655,6 +671,7 @@ impl EditorHost {
             Ok(())
         });
         self.wait_edit(value_rx, |claim, reply| EditorRequest::Edit {
+            label,
             op,
             claim,
             reply,

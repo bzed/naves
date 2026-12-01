@@ -15,7 +15,7 @@ use super::edit::hit::Target;
 use super::stack;
 use super::viewport::{ViewFocus, WorldPoint};
 use super::worker::{HeightmapState, RoadsState};
-use super::{NavesApp, edit};
+use super::{NavesApp, conversation, edit};
 use crate::mcp::editor::{
     BuildReply, EditorRequest, Ready, ViewRect, ViewSelection, ViewState, ViewTarget, round_cm,
 };
@@ -99,39 +99,48 @@ impl NavesApp {
                 self.adopt_saved_imagery();
                 reply.send(()).ok();
             }
-            EditorRequest::Edit { op, claim, reply } => {
+            EditorRequest::Edit {
+                label,
+                op,
+                claim,
+                reply,
+            } => {
                 if !claim.start() {
                     // the agent was told the edit timed out: it is never made
                     reply.send(Err(GIVEN_UP.to_string())).ok();
                     return;
                 }
-                let result = self.edit_way(op).and_then(|()| self.source_after_edit());
+                let result = self.recorded_edit(label, |app| app.edit_way(op));
                 reply.send(result).ok();
             }
-            EditorRequest::EditTerrain { op, claim, reply } => {
+            EditorRequest::EditTerrain {
+                label,
+                op,
+                claim,
+                reply,
+            } => {
                 if !claim.start() {
                     reply.send(Err(GIVEN_UP.to_string())).ok();
                     return;
                 }
-                let result = self
-                    .edit_terrain(op)
-                    .and_then(|()| self.source_after_edit());
+                let result = self.recorded_edit(label, |app| app.edit_terrain(op));
                 reply.send(result).ok();
             }
-            EditorRequest::EditObjects { op, claim, reply } => {
+            EditorRequest::EditObjects {
+                label,
+                op,
+                claim,
+                reply,
+            } => {
                 if !claim.start() {
                     reply.send(Err(GIVEN_UP.to_string())).ok();
                     return;
                 }
-                let result = self
-                    .edit_objects(op)
-                    .and_then(|()| self.source_after_edit());
+                let result = self.recorded_edit(label, |app| app.edit_objects(op));
                 reply.send(result).ok();
             }
-            EditorRequest::DeleteObject { id, reply } => {
-                let result = self
-                    .delete_object(id)
-                    .and_then(|()| self.source_after_edit());
+            EditorRequest::DeleteObject { label, id, reply } => {
+                let result = self.recorded_edit(label, |app| app.delete_object(id));
                 reply.send(result).ok();
             }
             EditorRequest::Catalog(reply) => {
@@ -150,12 +159,51 @@ impl NavesApp {
         }
     }
 
+    /// Makes the edit an agent asked for and records it as a row of the chat: what it changed, the undo step that
+    /// has it and where the change is on the map (a change of `edits/terrain.toml` or `edits/objects.toml` leaves the
+    /// roads alone, so it frames no place). Answers the source layer after the edit, as the request's answer.
+    fn recorded_edit(
+        &mut self,
+        label: String,
+        edit: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<Arc<Source>, String> {
+        // the ways as they were, to see what the edit changed on the map
+        let before = self.projected_ways();
+        let result = edit(self).and_then(|()| self.source_after_edit());
+        if result.is_ok() {
+            self.record_map_edit(label, &before);
+        }
+        result
+    }
+
     /// The source layer after an edit the editor just made, as the answer of the edit's request.
     fn source_after_edit(&mut self) -> Result<Arc<Source>, String> {
         self.edit
             .session()
             .map(edit::EditSession::source_arc)
             .ok_or_else(|| "The edit cannot be made: the map is not ready".to_string())
+    }
+
+    /// The road ways as the session shows them; empty without a session.
+    fn projected_ways(&self) -> Vec<edit::ProjectedWay> {
+        self.edit
+            .session()
+            .map(|session| session.projected().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// Adds the chat's row for an edit an agent just made: what it changed, the undo step that has it and where
+    /// the change is. The rows come from the editor, so they say what really happened whatever the agent calls its
+    /// tools, and they are there whether or not the chat has an agent of its own.
+    fn record_map_edit(&mut self, label: String, before: &[edit::ProjectedWay]) {
+        let Some((step, at)) = self.edit.session().and_then(|session| {
+            let step = session.last_step()?;
+            Some((step, edit::changed_bounds(before, session.projected())))
+        }) else {
+            return;
+        };
+        self.chat
+            .push(conversation::Entry::MapEdit { label, step, at });
     }
 
     /// The aspect (width over height) of the active view; 1 before it was drawn.

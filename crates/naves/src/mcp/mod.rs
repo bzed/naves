@@ -594,7 +594,7 @@ impl NavesMcp {
         let tags = params.tags;
         let result = self
             .host
-            .edit_ways(move |edits, source| {
+            .edit_ways("Added a way".to_string(), move |edits, source| {
                 let index = NodeIndex::new(&source.ways, &source.frame);
                 edits.add_line(&index, &source.frame, tags, &points, By::Ai)
             })
@@ -617,7 +617,7 @@ impl NavesMcp {
         let tags = params.tags;
         let result = self
             .host
-            .edit_ways(move |edits, source| {
+            .edit_ways(format!("Changed way {id}"), move |edits, source| {
                 let (original, current) =
                     find_way(edits, source, id, "is deleted; road_reset brings it back")?;
                 let index = NodeIndex::new(&source.ways, &source.frame);
@@ -649,7 +649,7 @@ impl NavesMcp {
         };
         let result = self
             .host
-            .edit_ways(move |edits, source| {
+            .edit_ways(format!("Deleted way {id}"), move |edits, source| {
                 let (original, _) = find_way(edits, source, id, "is already deleted")?;
                 edits.delete_way(original, By::Ai)?;
                 Ok(id)
@@ -672,9 +672,11 @@ impl NavesMcp {
             Ok(id) => id,
             Err(e) => return Ok(failure(e)),
         };
-        let result =
-            self.host
-                .edit_ways(move |edits, source| {
+        let result = self
+            .host
+            .edit_ways(
+                format!("Reset way {id} to OpenStreetMap"),
+                move |edits, source| {
                     let raw = id.raw();
                     let now = raw.and_then(|raw| roads::way_by_raw(&source.ways, raw));
                     let in_extract = raw.and_then(|raw| roads::way_by_raw(&source.extract, raw));
@@ -700,8 +702,9 @@ impl NavesMcp {
                     }
                     edits.reset_way(id);
                     Ok(id)
-                })
-                .await;
+                },
+            )
+            .await;
         Ok(match result {
             // a drawn way, or an edit of an OpenStreetMap way that is not in the extract (any more)
             Ok((id, source))
@@ -784,31 +787,34 @@ impl NavesMcp {
         };
         let result = self
             .host
-            .edit_terrain(move |edits, source| {
-                let what = "new shape";
-                let mut shape = NewShape {
-                    kind,
-                    ring: Vec::new(),
-                    line: Vec::new(),
-                    width_m: params.width_m,
-                    target: params.target.map(Height::from),
-                    from: params.from.map(Height::from),
-                    to: params.to.map(Height::from),
-                    height_m: params.height_m,
-                    blend_m: params.blend_m.unwrap_or(terrain::DEFAULT_BLEND_M),
-                    stage,
-                    attached: None,
-                    by: By::Ai,
-                };
-                terrain::set_points(&mut shape, geo_points(source, what, &params.points)?);
-                let id = edits.add_shape(shape)?;
-                let added = edits
-                    .shapes
-                    .iter()
-                    .find(|shape| shape.id == id)
-                    .ok_or_else(|| invalid(what, "internal error: the shape is missing"))?;
-                Ok(terrain::shape_json(source, added))
-            })
+            .edit_terrain(
+                "Added an earthwork shape".to_string(),
+                move |edits, source| {
+                    let what = "new shape";
+                    let mut shape = NewShape {
+                        kind,
+                        ring: Vec::new(),
+                        line: Vec::new(),
+                        width_m: params.width_m,
+                        target: params.target.map(Height::from),
+                        from: params.from.map(Height::from),
+                        to: params.to.map(Height::from),
+                        height_m: params.height_m,
+                        blend_m: params.blend_m.unwrap_or(terrain::DEFAULT_BLEND_M),
+                        stage,
+                        attached: None,
+                        by: By::Ai,
+                    };
+                    terrain::set_points(&mut shape, geo_points(source, what, &params.points)?);
+                    let id = edits.add_shape(shape)?;
+                    let added = edits
+                        .shapes
+                        .iter()
+                        .find(|shape| shape.id == id)
+                        .ok_or_else(|| invalid(what, "internal error: the shape is missing"))?;
+                    Ok(terrain::shape_json(source, added))
+                },
+            )
             .await;
         Ok(entry_result(result))
     }
@@ -836,56 +842,59 @@ impl NavesMcp {
         };
         let result = self
             .host
-            .edit_terrain(move |edits, source| {
-                let what = format!("shape {}", params.id);
-                let shape = edits
-                    .shapes
-                    .iter()
-                    .find(|shape| shape.id == params.id)
-                    .cloned()
-                    .ok_or_else(|| invalid(&what, "unknown shape"))?;
-                let new_kind = kind.unwrap_or(shape.kind);
-                let mut changed = terrain::new_shape_of(&shape, new_kind);
-                if let Some(stage) = stage {
-                    changed.stage = stage;
-                }
-                if let Some(width_m) = params.width_m {
-                    changed.width_m = Some(width_m);
-                }
-                if let Some(target) = params.target {
-                    changed.target = Some(target.into());
-                }
-                if let Some(from) = params.from {
-                    changed.from = Some(from.into());
-                }
-                if let Some(to) = params.to {
-                    changed.to = Some(to.into());
-                }
-                if let Some(height_m) = params.height_m {
-                    changed.height_m = Some(height_m);
-                }
-                if let Some(blend_m) = params.blend_m {
-                    changed.blend_m = blend_m;
-                }
-                if let Some(points) = &params.points {
-                    terrain::set_points(&mut changed, geo_points(source, &what, points)?);
-                } else if new_kind.is_area() != shape.kind.is_area() {
-                    // the same points, in the field the new kind takes them in
-                    let points: Vec<(f64, f64)> = if shape.kind.is_area() {
-                        shape.ring.clone()
-                    } else {
-                        shape.line.clone()
-                    };
-                    terrain::set_points(&mut changed, points);
-                }
-                edits.replace_shape(params.id, changed)?;
-                let changed = edits
-                    .shapes
-                    .iter()
-                    .find(|shape| shape.id == params.id)
-                    .ok_or_else(|| invalid(&what, "internal error: the shape is missing"))?;
-                Ok(terrain::shape_json(source, changed))
-            })
+            .edit_terrain(
+                format!("Changed shape {}", params.id),
+                move |edits, source| {
+                    let what = format!("shape {}", params.id);
+                    let shape = edits
+                        .shapes
+                        .iter()
+                        .find(|shape| shape.id == params.id)
+                        .cloned()
+                        .ok_or_else(|| invalid(&what, "unknown shape"))?;
+                    let new_kind = kind.unwrap_or(shape.kind);
+                    let mut changed = terrain::new_shape_of(&shape, new_kind);
+                    if let Some(stage) = stage {
+                        changed.stage = stage;
+                    }
+                    if let Some(width_m) = params.width_m {
+                        changed.width_m = Some(width_m);
+                    }
+                    if let Some(target) = params.target {
+                        changed.target = Some(target.into());
+                    }
+                    if let Some(from) = params.from {
+                        changed.from = Some(from.into());
+                    }
+                    if let Some(to) = params.to {
+                        changed.to = Some(to.into());
+                    }
+                    if let Some(height_m) = params.height_m {
+                        changed.height_m = Some(height_m);
+                    }
+                    if let Some(blend_m) = params.blend_m {
+                        changed.blend_m = blend_m;
+                    }
+                    if let Some(points) = &params.points {
+                        terrain::set_points(&mut changed, geo_points(source, &what, points)?);
+                    } else if new_kind.is_area() != shape.kind.is_area() {
+                        // the same points, in the field the new kind takes them in
+                        let points: Vec<(f64, f64)> = if shape.kind.is_area() {
+                            shape.ring.clone()
+                        } else {
+                            shape.line.clone()
+                        };
+                        terrain::set_points(&mut changed, points);
+                    }
+                    edits.replace_shape(params.id, changed)?;
+                    let changed = edits
+                        .shapes
+                        .iter()
+                        .find(|shape| shape.id == params.id)
+                        .ok_or_else(|| invalid(&what, "internal error: the shape is missing"))?;
+                    Ok(terrain::shape_json(source, changed))
+                },
+            )
             .await;
         Ok(entry_result(result))
     }
@@ -907,7 +916,7 @@ impl NavesMcp {
         };
         let result = self
             .host
-            .edit_terrain(move |edits, source| {
+            .edit_terrain("Added a brush stroke".to_string(), move |edits, source| {
                 let what = "new stroke";
                 let stroke = NewStroke {
                     tool,
@@ -939,7 +948,10 @@ impl NavesMcp {
         let id = params.id;
         let result = self
             .host
-            .edit_terrain(move |edits, _source| edits.delete(id).map(|()| id))
+            .edit_terrain(
+                format!("Deleted terrain edit {id}"),
+                move |edits, _source| edits.delete(id).map(|()| id),
+            )
             .await;
         Ok(match result {
             Ok((id, _)) => json_text(&json!({ "deleted": id })),
@@ -1045,7 +1057,7 @@ impl NavesMcp {
     ) -> Result<CallToolResult, McpError> {
         let result = self
             .host
-            .edit_objects(move |edits, source| {
+            .edit_objects("Placed a model".to_string(), move |edits, source| {
                 let what = "new model";
                 let id = edits.add_model(NewModel {
                     model: params.model,
@@ -1076,46 +1088,49 @@ impl NavesMcp {
     ) -> Result<CallToolResult, McpError> {
         let result = self
             .host
-            .edit_objects(move |edits, source| {
-                let what = format!("model {}", params.id);
-                let model = edits
-                    .models
-                    .iter()
-                    .find(|model| model.id == params.id)
-                    .cloned()
-                    .ok_or_else(|| invalid(&what, "unknown model"))?;
-                let mut changed = NewModel {
-                    model: model.model,
-                    at: model.at,
-                    yaw_deg: model.yaw_deg,
-                    scale: model.scale,
-                    height: model.height,
-                    earthwork: model.earthwork,
-                    by: model.by,
-                };
-                if let Some(name) = params.model {
-                    changed.model = name;
-                }
-                if let Some(point) = params.point {
-                    changed.at = geo_point(source, &what, point)?;
-                }
-                if let Some(yaw_deg) = params.yaw_deg {
-                    changed.yaw_deg = yaw_deg;
-                }
-                if let Some(scale) = params.scale {
-                    changed.scale = scale;
-                }
-                if let Some(height) = params.height {
-                    changed.height = objects::height_of(Some(height));
-                }
-                edits.replace_model(params.id, changed)?;
-                let changed = edits
-                    .models
-                    .iter()
-                    .find(|model| model.id == params.id)
-                    .ok_or_else(|| invalid(&what, "internal error: the model is missing"))?;
-                Ok(objects::model_json(source, changed))
-            })
+            .edit_objects(
+                format!("Changed model {}", params.id),
+                move |edits, source| {
+                    let what = format!("model {}", params.id);
+                    let model = edits
+                        .models
+                        .iter()
+                        .find(|model| model.id == params.id)
+                        .cloned()
+                        .ok_or_else(|| invalid(&what, "unknown model"))?;
+                    let mut changed = NewModel {
+                        model: model.model,
+                        at: model.at,
+                        yaw_deg: model.yaw_deg,
+                        scale: model.scale,
+                        height: model.height,
+                        earthwork: model.earthwork,
+                        by: model.by,
+                    };
+                    if let Some(name) = params.model {
+                        changed.model = name;
+                    }
+                    if let Some(point) = params.point {
+                        changed.at = geo_point(source, &what, point)?;
+                    }
+                    if let Some(yaw_deg) = params.yaw_deg {
+                        changed.yaw_deg = yaw_deg;
+                    }
+                    if let Some(scale) = params.scale {
+                        changed.scale = scale;
+                    }
+                    if let Some(height) = params.height {
+                        changed.height = objects::height_of(Some(height));
+                    }
+                    edits.replace_model(params.id, changed)?;
+                    let changed = edits
+                        .models
+                        .iter()
+                        .find(|model| model.id == params.id)
+                        .ok_or_else(|| invalid(&what, "internal error: the model is missing"))?;
+                    Ok(objects::model_json(source, changed))
+                },
+            )
             .await;
         Ok(entry_result(result))
     }
@@ -1148,7 +1163,7 @@ impl NavesMcp {
         };
         let result = self
             .host
-            .edit_objects(move |edits, source| {
+            .edit_objects(format!("Changed object {object}"), move |edits, source| {
                 let what = object.to_string();
                 let edit = match params.action.to_ascii_lowercase().as_str() {
                     "moved" => {
@@ -1224,37 +1239,42 @@ impl NavesMcp {
         };
         let result = self
             .host
-            .edit_objects(move |edits, source| {
-                let what = format!("span {}", span.id);
-                let at = source
-                    .frame
-                    .to_geo(span.at.0, span.at.1)
-                    .map_err(|_| invalid(&what, "its place cannot be projected"))?;
-                let id = edits.set_bridge(NewBridge {
-                    at,
-                    ways: span
-                        .ways
+            .edit_objects(
+                format!("Replaced bridge {}", span.id),
+                move |edits, source| {
+                    let what = format!("span {}", span.id);
+                    let at = source
+                        .frame
+                        .to_geo(span.at.0, span.at.1)
+                        .map_err(|_| invalid(&what, "its place cannot be projected"))?;
+                    let id = edits.set_bridge(NewBridge {
+                        at,
+                        ways: span
+                            .ways
+                            .iter()
+                            .filter_map(|&raw| ElementId::from_raw(raw))
+                            .collect(),
+                        model: params.model,
+                        scale: params.scale,
+                        yaw_deg: None,
+                        offset_m: params.offset_m.unwrap_or(0.0),
+                        earthwork: Earthwork::Fit,
+                        by: By::Ai,
+                    })?;
+                    let entry = edits
+                        .bridges
                         .iter()
-                        .filter_map(|&raw| ElementId::from_raw(raw))
-                        .collect(),
-                    model: params.model,
-                    scale: params.scale,
-                    yaw_deg: None,
-                    offset_m: params.offset_m.unwrap_or(0.0),
-                    earthwork: Earthwork::Fit,
-                    by: By::Ai,
-                })?;
-                let entry = edits
-                    .bridges
-                    .iter()
-                    .find(|bridge| bridge.id == id)
-                    .ok_or_else(|| invalid(&what, "internal error: the replacement is missing"))?;
-                let mut value = objects::bridge_json(source, entry);
-                if let Some(object) = value.as_object_mut() {
-                    object.insert("span".to_string(), json!(span.id));
-                }
-                Ok(value)
-            })
+                        .find(|bridge| bridge.id == id)
+                        .ok_or_else(|| {
+                            invalid(&what, "internal error: the replacement is missing")
+                        })?;
+                    let mut value = objects::bridge_json(source, entry);
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("span".to_string(), json!(span.id));
+                    }
+                    Ok(value)
+                },
+            )
             .await;
         Ok(entry_result(result))
     }
@@ -1267,10 +1287,16 @@ impl NavesMcp {
         Parameters(params): Parameters<objects::IdParams>,
     ) -> Result<CallToolResult, McpError> {
         let id = params.id;
-        Ok(match self.host.delete_object(id).await {
-            Ok(()) => json_text(&json!({ "deleted": id })),
-            Err(e) => failure(e),
-        })
+        Ok(
+            match self
+                .host
+                .delete_object(format!("Deleted object {id}"), id)
+                .await
+            {
+                Ok(()) => json_text(&json!({ "deleted": id })),
+                Err(e) => failure(e),
+            },
+        )
     }
 
     #[tool(

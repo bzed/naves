@@ -8,7 +8,7 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
-use naves_core::prefs::{AgentCommand, Preferences, PrefsError, default_path};
+use naves_core::prefs::{AgentCommand, PanelSide, Preferences, PrefsError, default_path};
 use naves_core::project::Project;
 
 fn dir() -> tempfile::TempDir {
@@ -408,10 +408,93 @@ fn agent_limits_are_checked() {
     let err = Preferences::parse(&entry("claude", "A", &args.join(", ")))
         .unwrap_err()
         .to_string();
-    assert!(err.contains("args"), "{err}");
+    assert!(err.contains("arguments"), "{err}");
 
     let ok = Preferences::parse(&entry("claude", &"n".repeat(1024), "\"-x\"")).unwrap();
     assert_eq!(ok.agent.agents.len(), 1);
+}
+
+#[test]
+fn agent_command_check_names_the_field() {
+    let entry = |id: &str, command: &str, args: Vec<String>| AgentCommand {
+        id: id.to_string(),
+        name: "A".to_string(),
+        command: command.into(),
+        args,
+    };
+    assert!(
+        entry("claude", "claude-agent-acp", Vec::new())
+            .check()
+            .is_ok()
+    );
+
+    // the limits the file is read with, said the way the tab under the row says them
+    let err = entry("Claude!", "claude", Vec::new()).check().unwrap_err();
+    assert!(err.contains("id"), "{err}");
+    let err = entry(
+        "claude",
+        "claude",
+        (0..65).map(|i| format!("-a{i}")).collect(),
+    )
+    .check()
+    .unwrap_err();
+    assert!(err.contains("arguments"), "{err}");
+    let err = entry("claude", "", Vec::new()).check().unwrap_err();
+    assert!(err.contains("command"), "{err}");
+    // the loader uses the same check: a file with an empty command is damaged
+    let err =
+        Preferences::parse("[[agent.agents]]\nid = \"claude\"\nname = \"A\"\ncommand = \"\"\n")
+            .unwrap_err()
+            .to_string();
+    assert!(err.contains("command"), "{err}");
+}
+
+#[test]
+fn panel_keys_round_trip_and_clamp() {
+    let d = dir();
+    let path = default_path(d.path());
+    Preferences::default().save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("panel"), "defaults are not written: {text}");
+
+    // the three keys: a width below the limit is clamped on load, and `250` is read like `250.0`
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "[agent]\npanel = \"left\"\npanel_width = 250\npanel_open = true\n",
+    )
+    .unwrap();
+    let prefs = Preferences::load(&path).unwrap();
+    assert_eq!(prefs.agent.panel, PanelSide::Left);
+    assert!((prefs.agent.panel_width - 320.0).abs() < f32::EPSILON);
+    assert!(prefs.agent.panel_open);
+
+    let width = |text: &str| Preferences::parse(text).unwrap().agent.panel_width;
+    assert!((width("[agent]\npanel_width = 400\n") - 400.0).abs() < f32::EPSILON);
+    assert!((width("[agent]\npanel_width = 400.0\n") - 400.0).abs() < f32::EPSILON);
+    assert!((width("[agent]\npanel_width = 9000.0\n") - 2000.0).abs() < f32::EPSILON);
+
+    // what differs from the default is written and read back
+    let mut prefs = Preferences::default();
+    prefs.agent.panel = PanelSide::Left;
+    prefs.agent.panel_width = 500.0;
+    prefs.agent.panel_open = true;
+    prefs.save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    for needle in [
+        "panel = \"left\"",
+        "panel_width = 500.0",
+        "panel_open = true",
+    ] {
+        assert!(text.contains(needle), "{needle} is lost: {text}");
+    }
+    assert_eq!(Preferences::load(&path).unwrap(), prefs);
+
+    // a side that is neither left nor right is a damaged section, as the other agent values are
+    let err = Preferences::parse("[agent]\npanel = \"up\"\n")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("panel"), "{err}");
 }
 
 #[test]

@@ -76,7 +76,8 @@ and **Imagery**.
   a gap cannot be mistaken for ground. Without imagery files the map says how to add them.
 
 On a small window the bottom dock folds to its button row (below 560 px of height), then the left panel to
-a thin strip with a button that opens it (below 900 px of width). The map stays.
+a thin strip with a button that opens it (below 900 px of width). The map stays. The
+[agent chat](agent.md) shares the place of the panel on its side when the window is too narrow for it.
 
 ## Project settings (level 0, left)
 
@@ -395,6 +396,20 @@ road also deletes the earthwork shapes attached to it) is one step, and **Ctrl+Z
 write that file is refused (the problems list names the file) and Náves reads the files again; nothing you did
 outside is overwritten. A terrain edit shows on the map as soon as the heights are recomputed; the roads layer keeps
 the last build until **Ctrl+R**.
+
+## The agent chat (side panel)
+
+**Ctrl+E**, or the **Agent** toggle at the right end of the dock left of **Settings**, opens the chat with the
+agent of [Settings → Agent](settings.md#agent): a side panel at the outer edge of the window, right of the stack by
+default, in which you talk about the map. The **×** in its header closes it again and the **↔** moves it to the
+other side. Open or closed, the side and the width you drag are kept; the panel is 320 px to half the window wide,
+and the text in it is held to about 70 characters. Closed, the map gets the width back and a running turn goes on.
+
+In a window where the map would get less than 360 px, the chat takes the place of the panel of its side instead of
+standing beside it, and that place gets the tabs **Layers** and **Agent** (right) or **Level** and **Agent** (left).
+
+The agent is a program you chose and **it runs with your rights**: Náves does not sandbox it. It starts with your
+first message, not when the panel opens. See [the agent chat](agent.md).
 
 ## Settings
 

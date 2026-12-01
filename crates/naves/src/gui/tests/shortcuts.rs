@@ -132,6 +132,7 @@ const SPEC: &[(&str, &str, &str)] = &[
     ("problem.previous", "Shift+F8", "all"),
     ("help", "F1", "all"),
     ("settings", "F2", "all"),
+    ("agent.chat", "Ctrl+E", "all"),
 ];
 
 fn scope_name(scope: Scope) -> String {
@@ -321,6 +322,7 @@ fn ids_are_unique_and_pinned() {
         "problem.previous",
         "help",
         "settings",
+        "agent.chat",
     ];
     assert_eq!(ids, pinned);
 }

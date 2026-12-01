@@ -4,14 +4,6 @@
 //! What the GUI sends to the agent session and what the session reports back. The views hold owned strings
 //! only, no SDK types, so that the GUI does not depend on the protocol crate.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the GUI uses the commands and events in a following task"
-    )
-)]
-
 /// What the GUI asks the session to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -75,6 +67,8 @@ pub(crate) enum ToolContentView {
         path: String,
         old: Option<String>,
         new: String,
+        /// Whether the 1 MiB cap of the message cut what is shown.
+        cut: bool,
     },
 }
 
@@ -176,7 +170,7 @@ impl Event {
                         .map(|part| match part {
                             ToolContentView::Text(text) => text.len(),
                             ToolContentView::Image { mime, bytes } => mime.len() + bytes.len(),
-                            ToolContentView::Diff { path, old, new } => {
+                            ToolContentView::Diff { path, old, new, .. } => {
                                 path.len() + old.as_ref().map_or(0, String::len) + new.len()
                             }
                         })

@@ -6,12 +6,13 @@
 
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent_client_protocol::Agent;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema as v1;
-use naves_core::edits::{By, WayEdits};
+use naves_core::edits::{By, HeightMode, NewModel, ObjectEdits, WayEdits};
+use naves_core::heightmap::MapGeo;
 use naves_core::prefs::AgentCommand;
 use tempfile::TempDir;
 use tokio::io::DuplexStream;
@@ -36,6 +37,12 @@ struct Fake {
 }
 
 fn fake(on_prompt: impl Fn() + Send + Sync + 'static) -> (Fake, DuplexStream) {
+    fake_with(true, on_prompt)
+}
+
+/// The fake agent of `fake()`; without `answer` it never answers a prompt, so that it is still working when the
+/// test stops it.
+fn fake_with(answer: bool, on_prompt: impl Fn() + Send + Sync + 'static) -> (Fake, DuplexStream) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -77,6 +84,10 @@ fn fake(on_prompt: impl Fn() + Send + Sync + 'static) -> (Fake, DuplexStream) {
                         .collect();
                     seen.lock().unwrap().push(blocks);
                     on_prompt();
+                    if !answer {
+                        // still working: the test stops the agent in the middle of the turn
+                        return std::future::pending().await;
+                    }
                     cx.send_notification(v1::SessionNotification::new(
                         "s1",
                         v1::SessionUpdate::AgentMessageChunk(
@@ -112,6 +123,11 @@ struct Chat {
 }
 
 fn chat(roads: bool, on_prompt: impl Fn(&Path) + Send + Sync + 'static) -> Chat {
+    chat_with(roads, |dir| fake(move || on_prompt(&dir)))
+}
+
+/// The app of `chat()`, with the fake the test builds.
+fn chat_with(roads: bool, make: impl FnOnce(PathBuf) -> (Fake, DuplexStream)) -> Chat {
     let root = tempfile::tempdir().unwrap();
     let dir = if roads {
         with_roads(root.path())
@@ -126,8 +142,7 @@ fn chat(roads: bool, on_prompt: impl Fn(&Path) + Send + Sync + 'static) -> Chat 
         command: "fake-agent".into(),
         args: Vec::new(),
     }];
-    let for_prompt = dir.clone();
-    let (fake, stream) = fake(move || on_prompt(&for_prompt));
+    let (fake, stream) = make(dir.clone());
     app.agent_fake = Some(stream);
     let mut h = state_harness(app);
     if roads {
@@ -419,6 +434,192 @@ fn an_edit_file_changed_by_the_agent_is_one_undo_step() {
     assert_eq!(WayEdits::load(&c.dir).unwrap().ways.len(), 0);
 }
 
+/// Writes one brush stroke to `edits/terrain.toml`, as an agent with file tools would.
+fn write_a_stroke(dir: &Path) {
+    use naves_core::edits::{BrushTool, NewStroke, Stage, TerrainEdits};
+    let mut edits = TerrainEdits::default();
+    edits
+        .add_stroke(NewStroke {
+            tool: BrushTool::Raise,
+            points: vec![(47.5, 12.9), (47.5, 12.91)],
+            radius_m: 10.0,
+            strength: 1.0,
+            stage: Stage::Ground,
+            by: By::Ai,
+        })
+        .unwrap();
+    edits.save(dir).unwrap();
+}
+
+#[test]
+fn a_terrain_file_changed_by_the_agent_is_one_undo_step() {
+    use naves_core::edits::TerrainEdits;
+    let mut c = chat(true, write_a_stroke);
+    assert!(!c.app().edit.session().unwrap().can_undo());
+    c.say("raise the ground");
+    let session = c.app().edit.session().unwrap();
+    assert_eq!(session.source.terrain.strokes.len(), 1);
+    assert!(session.can_undo() && session.dirty);
+    assert_eq!(TerrainEdits::load(&c.dir).unwrap().strokes.len(), 1);
+    c.app_mut().undo();
+    let session = c.app().edit.session().unwrap();
+    assert_eq!(session.source.terrain.strokes.len(), 0);
+    assert!(!session.can_undo(), "one step only");
+    assert_eq!(TerrainEdits::load(&c.dir).unwrap().strokes.len(), 0);
+}
+
+#[test]
+fn both_files_changed_are_one_undo_step() {
+    use naves_core::edits::TerrainEdits;
+    let mut c = chat(true, |dir| {
+        write_a_deletion(dir);
+        write_a_stroke(dir);
+    });
+    let ways_before = c.app().edit.session().unwrap().source.edits.clone();
+    assert_eq!(
+        c.app().edit.session().unwrap().source.terrain.strokes.len(),
+        0
+    );
+    c.say("delete a road and raise the ground");
+    let session = c.app().edit.session().unwrap();
+    assert_eq!(session.source.edits.ways.len(), 1);
+    assert_eq!(session.source.terrain.strokes.len(), 1);
+    c.app_mut().undo();
+    let session = c.app().edit.session().unwrap();
+    assert_eq!(session.source.edits.ways, ways_before.ways);
+    assert_eq!(
+        session.source.terrain.strokes.len(),
+        0,
+        "the stroke is taken back too"
+    );
+    assert!(!session.can_undo(), "one step for both files");
+    assert_eq!(WayEdits::load(&c.dir).unwrap().ways.len(), 0);
+    assert_eq!(TerrainEdits::load(&c.dir).unwrap().strokes.len(), 0);
+}
+
+/// A model of the fixture's `(750, 750)`, placed by `by`.
+fn a_model(frame: &MapGeo, by: By) -> NewModel {
+    NewModel {
+        model: "dz\\structures\\roads\\parts\\asf1_25.p3d".to_string(),
+        at: frame.to_geo(750.0, 750.0).unwrap(),
+        yaw_deg: 0.0,
+        scale: 1.0,
+        height: HeightMode::Ground,
+        earthwork: None,
+        by,
+    }
+}
+
+/// Places one model in `edits/objects.toml`, as an agent with file tools would.
+fn write_a_model(dir: &Path) {
+    let project = Project::load(dir).unwrap();
+    let source = naves_export::generate::read_source(dir, &project).unwrap();
+    let mut edits = ObjectEdits::default();
+    edits.add_model(a_model(&source.frame, By::Ai)).unwrap();
+    edits.save(dir).unwrap();
+}
+
+#[test]
+fn an_objects_file_changed_by_the_agent_is_one_undo_step() {
+    let mut c = chat(true, write_a_model);
+    assert!(!c.app().edit.session().unwrap().can_undo());
+    c.say("place a model");
+    let session = c.app().edit.session().unwrap();
+    assert_eq!(session.source.objects.models.len(), 1);
+    assert!(session.can_undo() && session.dirty);
+    assert_eq!(ObjectEdits::load(&c.dir).unwrap().models.len(), 1);
+    c.app_mut().undo();
+    let session = c.app().edit.session().unwrap();
+    assert_eq!(session.source.objects.models.len(), 0);
+    assert!(!session.can_undo(), "one step only");
+    assert_eq!(ObjectEdits::load(&c.dir).unwrap().models.len(), 0);
+}
+
+#[test]
+fn a_damaged_objects_file_is_a_problem() {
+    let mut c = chat(true, |dir| {
+        std::fs::create_dir_all(dir.join("edits")).unwrap();
+        std::fs::write(dir.join("edits/objects.toml"), "this is [not toml").unwrap();
+    });
+    let before = c.app().edit.session().unwrap().source.objects.clone();
+    c.say("break the models");
+    c.h.step();
+    let rows = &c.app().problems.rows;
+    let row = rows
+        .iter()
+        .find(|p| {
+            p.message
+                .starts_with("The agent left edits/objects.toml damaged: ")
+        })
+        .expect("the damaged file is a problem");
+    assert_eq!(row.level, Some(Level::Objects));
+    assert_eq!(
+        c.app().edit.session().unwrap().source.objects,
+        before,
+        "the editor keeps its edits"
+    );
+}
+
+#[test]
+fn a_damaged_terrain_file_is_a_problem() {
+    let mut c = chat(true, |dir| {
+        std::fs::create_dir_all(dir.join("edits")).unwrap();
+        std::fs::write(dir.join("edits/terrain.toml"), "this is [not toml").unwrap();
+    });
+    let before = c.app().edit.session().unwrap().source.terrain.clone();
+    c.say("break the ground");
+    c.h.step();
+    let rows = &c.app().problems.rows;
+    let row = rows
+        .iter()
+        .find(|p| {
+            p.message
+                .starts_with("The agent left edits/terrain.toml damaged: ")
+        })
+        .unwrap_or_else(|| panic!("{rows:?}"));
+    assert!(
+        row.message
+            .ends_with(". The editor keeps its edits; Ctrl+Z still works."),
+        "{}",
+        row.message
+    );
+    assert_eq!(row.level, Some(Level::Terrain), "{row:?}");
+    assert_eq!(c.app().edit.session().unwrap().source.terrain, before);
+    assert_eq!(
+        std::fs::read_to_string(c.dir.join("edits/terrain.toml")).unwrap(),
+        "this is [not toml",
+        "the file is not overwritten"
+    );
+}
+
+#[test]
+fn switching_access_during_a_chat_says_the_editor_is_lost() {
+    let mut c = chat(false, |_| {});
+    let ctx = c.h.ctx.clone();
+    assert!(c.app_mut().agent_send(&ctx, "hello"));
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Ready);
+    assert!(!c.app().chat.lost());
+    c.app_mut().set_agent_access(&ctx, false);
+    assert!(c.app().chat.lost());
+    assert_eq!(lost_entries(&c), 1, "the chat says it");
+    // switching on again is the same loss for the agent that is still running: said once per chat
+    c.app_mut().set_agent_access(&ctx, true);
+    assert_eq!(lost_entries(&c), 1);
+    c.app_mut().agent_new_chat();
+    assert!(!c.app().chat.lost(), "a new chat gives the editor again");
+    assert_eq!(lost_entries(&c), 0);
+}
+
+/// How many entries of the conversation say that the agent lost the editor.
+fn lost_entries(c: &Chat) -> usize {
+    c.app()
+        .chat
+        .entries
+        .iter()
+        .filter(|e| matches!(e, Entry::Lost))
+        .count()
+}
+
 #[test]
 fn a_damaged_edit_file_is_a_problem() {
     let mut c = chat(true, |dir| {
@@ -484,6 +685,32 @@ fn a_new_chat_starts_empty() {
     c.app_mut().agent_new_chat();
     assert!(c.app().chat.entries.is_empty());
     assert_eq!(c.app().chat.dropped, 0);
+}
+
+#[test]
+fn stop_does_not_block_the_frame() {
+    // an agent that never answers: the session is still working when it is stopped
+    let mut c = chat_with(false, |_| fake_with(false, || {}));
+    let ctx = c.h.ctx.clone();
+    assert!(c.app_mut().agent_send(&ctx, "hello"));
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Working);
+    let started = Instant::now();
+    c.app_mut().agent_stop();
+    assert_eq!(c.app().chat.state, AgentState::Stopped);
+    assert_eq!(
+        c.app().agents_stopping.len(),
+        1,
+        "the agent is held until its session is over"
+    );
+    c.h.step();
+    let held = started.elapsed();
+    assert!(
+        held < Duration::from_millis(100),
+        "stopping held the frame for {held:?}"
+    );
+    // the session ends in its own task: the entry goes on a later frame
+    step_until(&mut c.h, |h| h.state().agents_stopping.is_empty());
+    assert!(c.app().agent_client.is_none());
 }
 
 #[test]
