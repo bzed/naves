@@ -4,13 +4,14 @@
 //! The settings window, the shortcut bindings and the per-user file behind them.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use naves_core::prefs::{Preferences, ToolPaths, default_path};
+use naves_core::prefs::{AgentCommand, Preferences, ToolPaths, default_path};
 use naves_core::render::MapLayer;
 use naves_export::tools::{Origin, ToolOrigin};
 
@@ -1017,7 +1018,7 @@ fn the_row_says_the_result() {
     // another tab resets nothing of the result
     tab(&mut h, "Map");
     tab(&mut h, "Agent");
-    h.get_by_label("In your user settings.");
+    h.get_by_label("✓ In your user settings.");
 }
 
 #[cfg(unix)]
@@ -1157,5 +1158,329 @@ fn every_text_of_the_agent_tab_fits_the_window() {
             seen += 1;
         }
         assert!(seen > 5, "state {state}: the tab shows something");
+    }
+}
+
+// ---- the agents the chat starts ----
+
+/// The settings of an install with these agents set up, and `use` naming one of them.
+fn agent_settings(agents: &[(&str, &str, &str, &[&str])], use_agent: Option<&str>) -> String {
+    let mut text = String::from("[agent]\n");
+    if let Some(id) = use_agent {
+        let _ = writeln!(text, "use = {id:?}");
+    }
+    for (id, name, command, args) in agents {
+        let quoted: Vec<String> = args.iter().map(|a| format!("{a:?}")).collect();
+        let _ = write!(
+            text,
+            "\n[[agent.agents]]\nid = {id:?}\nname = {name:?}\ncommand = {command:?}\nargs = [{}]\n",
+            quoted.join(", ")
+        );
+    }
+    text
+}
+
+/// The Agent tab of an install whose settings are `text`; every agent program is looked up in the empty `bin`, so
+/// that the presets are "not installed" whatever this machine has.
+fn agent_section(
+    root: &Path,
+    text: Option<&str>,
+    bin: &Path,
+) -> (Harness<'static, NavesApp>, PathBuf) {
+    let dir = project(root);
+    let path = settings_file(root);
+    if let Some(text) = text {
+        write_settings(&path, text);
+    }
+    let app = app(root, &dir)
+        .with_preferences(path.clone())
+        .with_search_path(bin);
+    let mut h = state_harness(app);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut().set_agent_access(&ctx, true);
+    open_window(&mut h);
+    tab(&mut h, "Agent");
+    (h, path)
+}
+
+/// Opens the **Add** menu of the section: the last combo box of the tree, behind the project form's own.
+fn open_add_menu(h: &mut Harness<'_, NavesApp>) {
+    h.get_all_by_role(Role::ComboBox).last().unwrap().click();
+}
+
+/// Clicks the entry of the open **Add** menu that says `name`: the entries are buttons, while the list of the agents
+/// you start yourself has labels with the same names.
+fn choose_preset(h: &mut Harness<'_, NavesApp>, name: &str) {
+    h.get_by_role_and_label(Role::Button, name).click();
+}
+
+/// The example binary of the fake ACP agent, built by `cargo test --all-targets` next to the test executable.
+fn fake_acp_agent() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let name = format!("fake_acp_agent{}", std::env::consts::EXE_SUFFIX);
+    let path = exe
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("examples")
+        .join(name);
+    assert!(
+        path.exists(),
+        "{} is missing; run `cargo build --examples`",
+        path.display()
+    );
+    path
+}
+
+#[test]
+fn the_section_comes_first_on_the_agent_tab() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let (h, _) = agent_section(root.path(), None, bin.path());
+    let y = |label: &str| h.get_by_label(label).rect().top();
+    assert!(y("Agents for the chat") < y("Let agents use the editor"));
+    assert!(
+        y("Agents for the chat") < y("Use Náves from an agent you start yourself"),
+        "the agents of the chat come before the ones you start yourself"
+    );
+}
+
+#[test]
+fn a_fresh_install_has_no_agent() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let (h, path) = agent_section(root.path(), None, bin.path());
+    h.get_by_label("No agent yet. Add one to talk to it in the chat panel.");
+    let prefs = if path.exists() {
+        saved(&path)
+    } else {
+        Preferences::default()
+    };
+    assert_eq!(prefs.agent.agents, [] as [AgentCommand; 0]);
+    assert!(prefs.agent.use_agent.is_none(), "nothing is started");
+    assert!(h.state().agent_client.is_none(), "no agent runs");
+}
+
+#[test]
+fn adding_a_preset_fills_the_row() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let (mut h, path) = agent_section(root.path(), None, bin.path());
+    open_add_menu(&mut h);
+    h.run_steps(4);
+    choose_preset(&mut h, "Codex");
+    h.run_steps(4);
+    let prefs = saved(&path);
+    assert_eq!(prefs.agent.agents.len(), 1);
+    let agent = &prefs.agent.agents[0];
+    assert_eq!((agent.id.as_str(), agent.name.as_str()), ("codex", "Codex"));
+    assert_eq!(agent.command, PathBuf::from("codex-acp"));
+    assert_eq!(agent.args, [] as [String; 0]);
+    assert_eq!(prefs.agent.use_agent.as_deref(), Some("codex"));
+    // the row is on screen, unfolded, with the program it starts
+    h.get_by_role_and_label(Role::RadioButton, "Use Codex");
+    h.get_by_label("Command of Codex");
+}
+
+#[test]
+fn adding_a_preset_with_an_argument_keeps_it_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let (mut h, path) = agent_section(root.path(), None, bin.path());
+    open_add_menu(&mut h);
+    h.run_steps(4);
+    choose_preset(&mut h, "Gemini CLI");
+    h.run_steps(4);
+    let prefs = saved(&path);
+    let agent = &prefs.agent.agents[0];
+    assert_eq!(agent.command, PathBuf::from("gemini"));
+    assert_eq!(agent.args, ["--acp"]);
+}
+
+#[test]
+fn a_bad_row_is_not_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let text = agent_settings(
+        &[("claude", "Claude Agent", "claude-agent-acp", &[])],
+        Some("claude"),
+    );
+    let (mut h, path) = agent_section(root.path(), Some(&text), bin.path());
+    // the fields of the row unfold on "Change"
+    h.get_by_role_and_label(Role::Button, "Change Claude Agent")
+        .click();
+    h.run_steps(3);
+    h.get_by_label("Command of Claude Agent").focus();
+    h.run_steps(2);
+    // every character but the last one, and the field keeps the keyboard while the sentence comes and goes
+    for _ in 0..24 {
+        h.key_press(Key::Backspace);
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("The command of the agent is empty")
+            .is_some(),
+        "the row says what to fix"
+    );
+    let saved_now = saved(&path);
+    assert_eq!(saved_now.agent.agents.len(), 1, "the row stays in the file");
+    assert!(
+        !saved_now.agent.agents[0].command.as_os_str().is_empty(),
+        "an empty command is never written: the chat would start nothing"
+    );
+    assert_eq!(saved_now.agent.use_agent.as_deref(), Some("claude"));
+}
+
+#[test]
+fn a_new_row_without_a_command_is_not_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let (mut h, path) = agent_section(root.path(), None, bin.path());
+    let before = std::fs::read(&path).unwrap();
+    open_add_menu(&mut h);
+    h.run_steps(4);
+    choose_preset(&mut h, "Other program…");
+    h.run_steps(4);
+    assert!(
+        h.query_by_label_contains("The command of the agent is empty")
+            .is_some(),
+        "the new row says what it needs"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "nothing is saved while a row does not pass"
+    );
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Test Another agent")
+            .accesskit_node()
+            .is_disabled(),
+        "a row without a command cannot be tested"
+    );
+}
+
+#[test]
+fn a_long_row_stays_inside_the_window() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let long = "/home/someone/.local/share/npm-global/lib/node_modules/@agentclientprotocol/claude-agent-acp/bin/claude-agent-acp";
+    let text = agent_settings(
+        &[(
+            "claude",
+            "Claude Agent with a long name",
+            long,
+            &[
+                "--acp",
+                "--a-long-argument-whose-text-would-reach-past-the-window",
+            ],
+        )],
+        Some("claude"),
+    );
+    let (mut h, _) = agent_section(root.path(), Some(&text), bin.path());
+    h.get_by_role_and_label(Role::Button, "Change Claude Agent with a long name")
+        .click();
+    h.run_steps(3);
+    let left = h
+        .get_by_label_contains("These apply to every project")
+        .rect()
+        .left();
+    let (left, edge) = (f64::from(left), f64::from(left) + 640.0);
+    let mut seen = 0;
+    for node in h.query_all_by_label_contains("") {
+        let Some(rect) = node.accesskit_node().bounding_box() else {
+            continue;
+        };
+        let (x0, x1) = (rect.x0, rect.x1);
+        if x0 < left || x0 >= edge {
+            continue; // the window behind
+        }
+        assert!(
+            x1 <= edge + 1.0,
+            "{:?} reaches {x1} of {edge}",
+            node.accesskit_node().label(),
+        );
+        seen += 1;
+    }
+    assert!(seen > 5, "the tab shows something");
+}
+
+#[test]
+fn use_picks_the_agent_of_the_chat() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let text = agent_settings(
+        &[
+            ("claude", "Claude Agent", "claude-agent-acp", &[]),
+            ("codex", "Codex", "codex-acp", &[]),
+        ],
+        Some("claude"),
+    );
+    let (mut h, path) = agent_section(root.path(), Some(&text), bin.path());
+    h.get_by_role_and_label(Role::RadioButton, "Use Codex")
+        .click();
+    h.run_steps(3);
+    assert_eq!(saved(&path).agent.use_agent.as_deref(), Some("codex"));
+    h.get_by_role_and_label(Role::RadioButton, "Use Claude Agent");
+}
+
+#[test]
+fn removing_the_agent_the_chat_uses_picks_none() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let text = agent_settings(
+        &[("claude", "Claude Agent", "claude-agent-acp", &[])],
+        Some("claude"),
+    );
+    let (mut h, path) = agent_section(root.path(), Some(&text), bin.path());
+    h.get_by_role_and_label(Role::Button, "Remove Claude Agent")
+        .click();
+    h.run_steps(3);
+    let prefs = saved(&path);
+    assert_eq!(prefs.agent.agents, [] as [AgentCommand; 0]);
+    assert!(prefs.agent.use_agent.is_none(), "nothing is started");
+    h.get_by_label("No agent yet. Add one to talk to it in the chat panel.");
+}
+
+#[test]
+fn test_shows_the_answer() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let program = fake_acp_agent();
+    let text = agent_settings(
+        &[("fake", "Fake", program.to_str().unwrap(), &[])],
+        Some("fake"),
+    );
+    let (mut h, _) = agent_section(root.path(), Some(&text), bin.path());
+    h.get_by_role_and_label(Role::Button, "Test Fake").click();
+    wait_for_label(&mut h, "✓ fake-acp-agent 1.2.3");
+
+    // a program that is not there says so, with the sign and the words
+    let text = agent_settings(&[("none", "None", "no-such-agent", &[])], Some("none"));
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = agent_section(root.path(), Some(&text), bin.path());
+    h.get_by_role_and_label(Role::Button, "Test None").click();
+    wait_for_label(
+        &mut h,
+        "▲ Cannot start no-such-agent: the program was not found. Set its path in Settings → Agent.",
+    );
+}
+
+#[test]
+fn the_settings_signs_are_in_the_font() {
+    // egui_kittest panics on a sign the editor's fonts do not have: check the ones this tab draws. The plan draws
+    // the argument's remove as ✕, which no font of the editor has (it is checked here and is not); × says the same
+    // and is drawn.
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let (h, _) = agent_section(root.path(), None, bin.path());
+    let font = egui::FontId::proportional(14.0);
+    for sign in ["✓", "▲", "×"] {
+        assert!(
+            h.ctx.fonts_mut(|f| f.has_glyphs(&font, sign)),
+            "{sign:?} is not drawn"
+        );
     }
 }

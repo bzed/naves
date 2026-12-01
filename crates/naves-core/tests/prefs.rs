@@ -408,10 +408,45 @@ fn agent_limits_are_checked() {
     let err = Preferences::parse(&entry("claude", "A", &args.join(", ")))
         .unwrap_err()
         .to_string();
-    assert!(err.contains("args"), "{err}");
+    assert!(err.contains("arguments"), "{err}");
 
     let ok = Preferences::parse(&entry("claude", &"n".repeat(1024), "\"-x\"")).unwrap();
     assert_eq!(ok.agent.agents.len(), 1);
+}
+
+#[test]
+fn agent_command_check_names_the_field() {
+    let entry = |id: &str, command: &str, args: Vec<String>| AgentCommand {
+        id: id.to_string(),
+        name: "A".to_string(),
+        command: command.into(),
+        args,
+    };
+    assert!(
+        entry("claude", "claude-agent-acp", Vec::new())
+            .check()
+            .is_ok()
+    );
+
+    // the limits the file is read with, said the way the tab under the row says them
+    let err = entry("Claude!", "claude", Vec::new()).check().unwrap_err();
+    assert!(err.contains("id"), "{err}");
+    let err = entry(
+        "claude",
+        "claude",
+        (0..65).map(|i| format!("-a{i}")).collect(),
+    )
+    .check()
+    .unwrap_err();
+    assert!(err.contains("arguments"), "{err}");
+    let err = entry("claude", "", Vec::new()).check().unwrap_err();
+    assert!(err.contains("command"), "{err}");
+    // the loader uses the same check: a file with an empty command is damaged
+    let err =
+        Preferences::parse("[[agent.agents]]\nid = \"claude\"\nname = \"A\"\ncommand = \"\"\n")
+            .unwrap_err()
+            .to_string();
+    assert!(err.contains("command"), "{err}");
 }
 
 #[test]

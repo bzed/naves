@@ -42,6 +42,8 @@ use super::transport;
 
 /// How long `initialize` may take.
 const INITIALIZE_DEADLINE: Duration = Duration::from_secs(30);
+/// How long a probe (the Test button) may take in all: `initialize` and the end of the agent.
+const PROBE_DEADLINE: Duration = Duration::from_secs(33);
 /// How long `session/new` may take.
 const SESSION_DEADLINE: Duration = Duration::from_secs(30);
 /// How long `authenticate` may take; the user may have to use a browser.
@@ -192,6 +194,9 @@ struct Session {
     program: String,
     /// What the conversation says when there is no editor entry for the agent.
     no_editor_note: &'static str,
+    /// Only `initialize`: the session ends after the agent said who it is, without opening a conversation (the
+    /// Test button of Settings → Agent).
+    probe: bool,
 }
 
 /// How the session ended.
@@ -209,6 +214,8 @@ enum End {
 struct Options {
     /// How long the child has after its standard input closed.
     kill_after: Duration,
+    /// Ends the session right after `initialize`: no conversation is opened.
+    probe: bool,
     /// Receives how the child ended, once it is gone and before `Stopped`.
     #[cfg(test)]
     child_end: Option<tokio::sync::oneshot::Sender<ChildEnd>>,
@@ -218,6 +225,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             kill_after: KILL_AFTER,
+            probe: false,
             #[cfg(test)]
             child_end: None,
         }
@@ -317,6 +325,78 @@ impl AgentClient {
         )
     }
 
+    /// Starts `agent` in `dir`, asks it who it is (`initialize`, at most [`INITIALIZE_DEADLINE`]) and ends it again;
+    /// no conversation is opened. For **Test** in Settings → Agent. Runs on the agent runtime, so that the button
+    /// never holds up a frame.
+    ///
+    /// # Errors
+    ///
+    /// Why the agent did not answer: its program was not found or could not be started, it answered with an error,
+    /// or it ended before it said who it is.
+    pub async fn probe(
+        rt: &Handle,
+        agent: &AgentCommand,
+        dir: &Path,
+    ) -> Result<(String, Option<String>), String> {
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let wake = {
+            let notify = Arc::clone(&notify);
+            move || notify.notify_one()
+        };
+        let mut client = Self::start_with(
+            rt,
+            agent,
+            dir,
+            None,
+            NO_EDITOR_NOTE,
+            wake,
+            Options {
+                probe: true,
+                ..Options::default()
+            },
+        )?;
+        let answer = client.await_answer(&notify).await;
+        // the regular end: standard input closed, the grace of the session, then the group
+        client.stop().finish_now();
+        answer
+    }
+
+    /// Waits for what the agent says about itself, whatever else the session reports meanwhile.
+    async fn await_answer(
+        &mut self,
+        notify: &tokio::sync::Notify,
+    ) -> Result<(String, Option<String>), String> {
+        let end = tokio::time::Instant::now() + PROBE_DEADLINE;
+        // what the session says itself when `initialize` is not answered; a session that says nothing at all is
+        // given up on after the same time
+        let too_slow = || {
+            format!(
+                "The agent did not answer within {} seconds.",
+                INITIALIZE_DEADLINE.as_secs()
+            )
+        };
+        let mut end_text = None;
+        loop {
+            while let Some(event) = self.try_event() {
+                match event {
+                    Event::Started { name, version } => return Ok((name, version)),
+                    Event::Error(reason) => return Err(reason),
+                    Event::Exited { stderr_tail } => {
+                        end_text = Some(stderr_tail);
+                    }
+                    Event::State(AgentState::Stopped) => {
+                        return Err(ended_before_answer(end_text.as_deref().unwrap_or_default()));
+                    }
+                    _ => {}
+                }
+            }
+            let left = end.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() || tokio::time::timeout(left, notify.notified()).await.is_err() {
+                return Err(too_slow());
+            }
+        }
+    }
+
     fn start_with(
         rt: &Handle,
         agent: &AgentCommand,
@@ -365,7 +445,7 @@ impl AgentClient {
         );
         let secrets = mcp.as_ref().map(McpEntry::secrets).unwrap_or_default();
         let (mut client, session, commands) =
-            Self::channels(wake, project, mcp, no_editor_note, program);
+            Self::channels(wake, project, mcp, no_editor_note, program, options.probe);
         let tail = Arc::new(Mutex::new(Vec::new()));
         let reader = rt.spawn(read_stderr(stderr, Arc::clone(&tail), secrets));
         let (over_tx, over) = mpsc::channel::<()>();
@@ -389,6 +469,7 @@ impl AgentClient {
         mcp: Option<McpEntry>,
         no_editor_note: &'static str,
         program: String,
+        probe: bool,
     ) -> (Self, Session, UnboundedReceiver<Command>) {
         let (event_tx, event_rx) = mpsc::channel();
         let (command_tx, command_rx) = unbounded_channel();
@@ -404,6 +485,7 @@ impl AgentClient {
             mcp,
             program,
             no_editor_note,
+            probe,
         };
         (
             Self {
@@ -431,7 +513,7 @@ impl AgentClient {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (mut client, session, commands) =
-            Self::channels(wake, project, mcp, no_editor_note, "fake".to_owned());
+            Self::channels(wake, project, mcp, no_editor_note, "fake".to_owned(), false);
         let (over_tx, over) = mpsc::channel::<()>();
         client.ending = Some(Ending { leader: None, over });
         rt.spawn(async move {
@@ -743,6 +825,10 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
         |info| (short(&info.name), Some(short(&info.version))),
     );
     emit.emit(Event::Started { name, version });
+    if session.probe {
+        // the Test button asked who the agent is: there is no conversation to open, and the probe ends the agent
+        return End::Asked;
+    }
     let methods: Vec<AuthMethodView> = init
         .auth_methods
         .iter()
@@ -1592,6 +1678,16 @@ fn image_view(image: &v1::ImageContent, room: &mut usize) -> ToolContentView {
     }
 }
 
+/// What a probe says when the agent ended before it said who it is.
+fn ended_before_answer(tail: &str) -> String {
+    let tail = tail.trim();
+    if tail.is_empty() {
+        "The agent ended before it said who it is.".to_string()
+    } else {
+        format!("The agent ended before it said who it is. It printed: {tail}")
+    }
+}
+
 /// The GUI asked for the end.
 fn stopped(emit: &Emitter) -> End {
     emit.state(AgentState::Stopping);
@@ -2089,6 +2185,7 @@ mod tests {
         let options = Options {
             kill_after,
             child_end: Some(tx),
+            ..Options::default()
         };
         let client = AgentClient::start_with(
             &Handle::current(),
@@ -2471,6 +2568,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn probe_reports_name_and_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = AgentClient::probe(&Handle::current(), &command(&[]), dir.path()).await;
+        assert_eq!(
+            answer,
+            Ok(("fake-acp-agent".to_string(), Some("1.2.3".to_string())))
+        );
+        // no conversation is opened: the probe ends the agent after `initialize`
+        let answer = AgentClient::probe(&Handle::current(), &command(&[]), dir.path()).await;
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+
+    #[tokio::test]
+    async fn probe_names_a_missing_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = AgentCommand {
+            id: "none".into(),
+            name: "None".into(),
+            command: "no-such-agent".into(),
+            args: Vec::new(),
+        };
+        assert_eq!(
+            AgentClient::probe(&Handle::current(), &missing, dir.path()).await,
+            Err("Cannot start no-such-agent: the program was not found. Set its path in Settings → Agent."
+                .to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_says_when_the_agent_ends_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = AgentClient::probe(
+            &Handle::current(),
+            &command(&["exit-after-init", "3"]),
+            dir.path(),
+        )
+        .await;
+        assert!(
+            matches!(&answer, Err(text) if text.contains("ended")),
+            "{answer:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_child_that_dies_is_reported() {
         let (mut h, _end, _dir) = child(&["exit-after-init", "3"], None, KILL_AFTER);
         let exited = h.until(|e| matches!(e, Event::Exited { .. })).await;
@@ -2698,6 +2839,7 @@ mod tests {
             None,
             NO_EDITOR_NOTE,
             "fake".to_owned(),
+            false,
         );
         for _ in 0..=QUEUE_CAP / (1024 * 1024) {
             session.emit.emit(Event::Note("x".repeat(1024 * 1024)));

@@ -33,6 +33,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Settings → Agent sets up the agents the chat starts: one row per agent with **Use**, **Test**, **Change** and
+  **Remove**, and **Add** with the presets of Claude Agent, Codex, Gemini CLI, Mistral Vibe and OpenCode (the
+  installed ones first) or any other program. A row with arguments is edited one argument at a time, **Test** starts
+  the agent, asks it who it is and ends it again, and nothing is saved while a row does not pass: the row says
+  which field to fix instead.
 - The chat panel of the editor: **Ctrl+E**, the palette or the **Agent** toggle at the right end of the dock opens
   it, on either side of the window and as wide as you drag it (320 px to half the window); in a narrow window it
   shares the place of the panel on its side, with two tabs, so that the map keeps 360 px. Open or closed, the side

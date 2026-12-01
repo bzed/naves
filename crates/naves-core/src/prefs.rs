@@ -88,7 +88,7 @@ pub struct Preferences {
 }
 
 /// Most ACP agents that can be listed.
-const MAX_AGENTS: usize = 32;
+pub const MAX_AGENTS: usize = 32;
 /// Longest agent id, in characters.
 const MAX_ID_LEN: usize = 64;
 /// Longest agent name and longest argument, in characters.
@@ -194,31 +194,57 @@ impl TryFrom<RawAgentCommand> for AgentCommand {
     type Error = String;
 
     fn try_from(raw: RawAgentCommand) -> Result<Self, String> {
-        let id_ok = (1..=MAX_ID_LEN).contains(&raw.id.chars().count())
-            && raw
-                .id
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-        if !id_ok {
-            return Err("agent id: 1 to 64 characters of a-z, 0-9 and -".to_string());
-        }
-        if raw.name.chars().count() > MAX_TEXT_LEN {
-            return Err(format!("agent name: at most {MAX_TEXT_LEN} characters"));
-        }
-        if raw.args.len() > MAX_ARGS {
-            return Err(format!("agent args: at most {MAX_ARGS} arguments"));
-        }
-        if raw.args.iter().any(|a| a.chars().count() > MAX_TEXT_LEN) {
-            return Err(format!(
-                "agent args: each argument at most {MAX_TEXT_LEN} characters"
-            ));
-        }
-        Ok(Self {
+        let agent = Self {
             id: raw.id,
             name: raw.name,
             command: raw.command,
             args: raw.args,
-        })
+        };
+        agent.check()?;
+        Ok(agent)
+    }
+}
+
+impl AgentCommand {
+    /// Whether this is a usable entry, as the sentence that says what to fix: the same limits the file is read
+    /// with, so that the settings window cannot save what the loader would refuse.
+    ///
+    /// # Errors
+    ///
+    /// The first field that is not usable, named with what a usable one looks like.
+    pub fn check(&self) -> Result<(), String> {
+        let id_ok = (1..=MAX_ID_LEN).contains(&self.id.chars().count())
+            && self
+                .id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !id_ok {
+            return Err(format!(
+                "The id of the agent must be 1 to {MAX_ID_LEN} characters of a-z, 0-9 and -."
+            ));
+        }
+        if self.name.chars().count() > MAX_TEXT_LEN {
+            return Err(format!(
+                "The name of the agent may be at most {MAX_TEXT_LEN} characters long."
+            ));
+        }
+        if self.command.as_os_str().is_empty() {
+            return Err(
+                "The command of the agent is empty. Type the program's name, or its full path."
+                    .to_string(),
+            );
+        }
+        if self.args.len() > MAX_ARGS {
+            return Err(format!(
+                "The agent may be started with at most {MAX_ARGS} arguments."
+            ));
+        }
+        if self.args.iter().any(|a| a.chars().count() > MAX_TEXT_LEN) {
+            return Err(format!(
+                "An argument may be at most {MAX_TEXT_LEN} characters long."
+            ));
+        }
+        Ok(())
     }
 }
 

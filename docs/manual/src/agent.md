@@ -11,6 +11,35 @@ the map looks like at a place, what a change did, what to build next. The agent 
 [Settings → Agent](settings.md#agent), and it works on the project with the tools of
 [the MCP server](mcp.md).
 
+## Setting up an agent
+
+The chat starts one of the agents you set up in [Settings → Agent](settings.md#agent). A fresh install has none:
+nothing is started that you did not choose, and the chat says **No agent is set up. Choose one in Settings →
+Agent.**
+
+An agent is a program on your computer that speaks ACP, the Agent Client Protocol. **Add** offers these five, and
+any other program can be typed in:
+
+| Agent | Program | Arguments | Where its ACP command is documented |
+|---|---|---|---|
+| Claude Agent | `claude-agent-acp` | — | https://github.com/agentclientprotocol/claude-agent-acp |
+| Codex | `codex-acp` | — | https://github.com/agentclientprotocol/codex-acp |
+| Gemini CLI | `gemini` | `--acp` | https://geminicli.com/docs/cli/acp-mode/ |
+| Mistral Vibe | `vibe-acp` | — | https://github.com/mistralai/mistral-vibe |
+| OpenCode | `opencode` | `acp` | https://github.com/anomalyco/opencode |
+
+Install the agent as its own documentation says; the program must then be on your `PATH`, or you give its full path
+in the row's **Command**. The programs change with the agents' releases: Zed's adapter is `claude-agent-acp` now,
+and Gemini CLI's old `--experimental-acp` is `--acp`. When one of them has changed, the address in the last column
+is where the agent says what it takes today.
+
+The chat starts the agent whose row is marked **Use**. **Test** starts the agent, asks it who it is and ends it
+again, so that the row can say **✓** and its name and version, or **▲** and why it did not answer.
+
+Náves keeps no keys for the agent and gives it no environment of its own: it inherits yours and uses its own login.
+The agents are kept in `settings.toml`, per user and never in a project, so that a shared project never starts a
+program on someone else's machine.
+
 ## Opening and closing
 
 Three things open the panel, and close it again:

@@ -61,8 +61,14 @@ const STDERR_KEEP: usize = 64 * 1024;
 /// Where the CLI is: a lookup in the `PATH` given (`None` finds nothing).
 #[must_use]
 pub fn find_in(cli: &AgentCli, path: Option<&OsStr>) -> Option<PathBuf> {
+    find_program_in(cli.program, path)
+}
+
+/// Where `program` is: a lookup in the `PATH` given (`None` finds nothing). A full path is taken as it is.
+#[must_use]
+pub fn find_program_in(program: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     let cwd = std::env::current_dir().unwrap_or_default();
-    which::which_in(cli.program, path, cwd).ok()
+    which::which_in(program, path, cwd).ok()
 }
 
 /// What the agent runs: `naves` when the given `PATH` resolves it to this program, else this program's full path.

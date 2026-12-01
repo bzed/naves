@@ -25,6 +25,7 @@ mod map_view;
 mod osm_import;
 mod palette;
 mod picture;
+mod prefs_agents;
 mod prefs_window;
 mod problems;
 mod rail;
