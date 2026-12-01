@@ -160,6 +160,8 @@ impl NavesApp {
         let repaint = ctx.clone();
         let wake = move || repaint.request_repaint();
         let dir = self.form.dir().to_path_buf();
+        // what the user last picked for this agent's settings (spec 5.9): the settings remember them
+        let remembered = Vec::new();
         #[cfg(test)]
         let started = match self.agent_fake.take() {
             Some(stream) => Ok(AgentClient::start_in_process(
@@ -168,12 +170,13 @@ impl NavesApp {
                 &dir,
                 mcp,
                 no_editor_note,
+                remembered.clone(),
                 wake,
             )),
-            None => AgentClient::start(&rt, &agent, &dir, mcp, no_editor_note, wake),
+            None => AgentClient::start(&rt, &agent, &dir, mcp, no_editor_note, remembered, wake),
         };
         #[cfg(not(test))]
-        let started = AgentClient::start(&rt, &agent, &dir, mcp, no_editor_note, wake);
+        let started = AgentClient::start(&rt, &agent, &dir, mcp, no_editor_note, remembered, wake);
         match started {
             Ok(client) => {
                 self.files_seen = Some(Files::read(&dir));

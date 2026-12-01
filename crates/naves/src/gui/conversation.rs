@@ -278,6 +278,8 @@ impl Conversation {
                 // stopped state of the panel, which shows it in a monospace font
                 self.stderr_tail = Some(stderr_tail);
             }
+            // the settings are the header's, not the conversation's
+            Event::Settings(_) => {}
         }
     }
 
