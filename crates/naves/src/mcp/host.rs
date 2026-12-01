@@ -97,9 +97,18 @@ const TOOLS_LINE: &str = "<!-- the tools only the editor serves -->\n";
 const HOST_LINE: &str = "<!-- how looking and undo work in this host -->\n";
 
 /// The guide of one host: [`GUIDE`] with its two placeholder lines filled in. `tools` and `host` end with a
-/// newline of their own, so that a replaced line leaves no blank one behind.
+/// newline of their own, so that a replaced line leaves no blank one behind. A checkout with Windows line ends
+/// (`core.autocrlf`) gives the file `\r\n`: the lines are made plain first, or the placeholders would not match.
 fn guide_text(tools: &str, host: &str) -> String {
-    GUIDE.replace(TOOLS_LINE, tools).replace(HOST_LINE, host)
+    fill_guide(GUIDE, tools, host)
+}
+
+/// [`guide_text`] for any source text.
+fn fill_guide(guide: &str, tools: &str, host: &str) -> String {
+    guide
+        .replace("\r\n", "\n")
+        .replace(TOOLS_LINE, tools)
+        .replace(HOST_LINE, host)
 }
 
 /// What the server tells its clients on initialize: what Náves is, the coordinates (some clients show nothing but
@@ -666,5 +675,18 @@ impl StandaloneHost {
             Ok::<_, String>((out, progress))
         })
         .await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_guide_is_filled_in_from_a_checkout_with_windows_line_ends() {
+        let crlf = GUIDE.replace('\n', "\r\n");
+        let filled = fill_guide(&crlf, EDITOR_TOOLS, EDITOR_PARAGRAPH);
+        assert!(!filled.contains("<!--"), "a placeholder was left in");
+        assert_eq!(filled, *EDITOR_GUIDE);
     }
 }
