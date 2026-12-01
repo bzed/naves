@@ -17,6 +17,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use naves_core::catalog::testing::synthetic_catalog;
+use naves_core::catalog::{Family, PieceKind};
 use naves_core::edits::{
     Attached, By, Earthwork, ElementId, Height, HeightMode, NewBridge, NewModel, NewObjectEdit,
     NewShape, ObjectAction, ObjectEdits, ShapeKind, Stage, TerrainEdits, USER_ID_BASE, WayEdits,
@@ -148,7 +149,7 @@ fn lat_of(y: f64) -> f64 {
 
 /// A GeoTIFF of 0.00005 degree pixels around the map with a hollow at its middle.
 fn dem() -> Vec<u8> {
-    let (west, north, pixel) = (12.96, 47.56, 0.00005);
+    let (west, pixel) = (12.96, 0.00005);
     let (columns, rows) = (600_u32, 400_u32);
     let mut data = Vec::new();
     for _ in 0..rows {
@@ -158,6 +159,13 @@ fn dem() -> Vec<u8> {
             data.push(FLAT_M - (DEPTH_M * (1.0 - across).max(0.0)) as f32);
         }
     }
+    geotiff(&data)
+}
+
+/// The GeoTIFF of a 0.00005 degree pixel DEM around the map, `data` row first from the north, 600 x 400 pixels.
+fn geotiff(data: &[f32]) -> Vec<u8> {
+    let (west, north, pixel) = (12.96, 47.56, 0.00005);
+    let (columns, rows) = (600_u32, 400_u32);
     let mut cur = Cursor::new(Vec::new());
     {
         let mut enc = TiffEncoder::new(&mut cur).unwrap();
@@ -177,7 +185,7 @@ fn dem() -> Vec<u8> {
         img.encoder()
             .write_tag(Tag::GeoKeyDirectoryTag, &keys[..])
             .unwrap();
-        img.write_data(&data).unwrap();
+        img.write_data(data).unwrap();
     }
     cur.into_inner()
 }
@@ -208,6 +216,53 @@ fn project(proj: &Path, road: bool) -> Project {
     if road {
         naves_export::osm_import::import(proj, &p, false).unwrap();
     }
+    p
+}
+
+/// The slope of [`slope_dem`], in metres per metre up to the north: 10 %.
+const SLOPE: f64 = 0.10;
+
+/// The map y in metres of a latitude: the inverse of [`lat_of`].
+fn map_y_of(lat: f64) -> f64 {
+    MAP_M / 2.0 - (lat - CENTRE.0) * 111_000.0
+}
+
+/// A GeoTIFF of the flat height with a 10 % slope up to the north: ground that is not flat, so a pad under a model
+/// shows.
+fn slope_dem() -> Vec<u8> {
+    let (north, pixel) = (47.56, 0.00005);
+    let (columns, rows) = (600_u32, 400_u32);
+    let mut data = Vec::new();
+    for row in 0..rows {
+        let lat = north - (f64::from(row) + 0.5) * pixel;
+        for _ in 0..columns {
+            data.push(FLAT_M + (SLOPE * map_y_of(lat)) as f32);
+        }
+    }
+    geotiff(&data)
+}
+
+/// A project of 1000 m with the sloped DEM and the service road from x = 100 to x = 400 along y = 500: a map with
+/// the catalog of road pieces (it needs a road for that) and ground a model can be fitted into.
+fn slope_project(proj: &Path) -> Project {
+    std::fs::create_dir_all(proj.join("dem")).unwrap();
+    std::fs::write(proj.join("dem/slope.tif"), slope_dem()).unwrap();
+    std::fs::create_dir_all(proj.join("osm")).unwrap();
+    let nodes = [
+        (50, lat_of(500.0), lon_of(100.0)),
+        (51, lat_of(500.0), lon_of(400.0)),
+    ];
+    let ways = [(10, vec![50, 51], vec![("highway", "service")])];
+    std::fs::write(proj.join("osm/road.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+    let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
+    p.scale.horizontal = 1.0;
+    p.scale.height = 1.0;
+    p.grid.terrain_size = 512;
+    p.grid.land_size = 64;
+    p.sources.dem = vec!["dem/slope.tif".into()];
+    p.sources.osm = vec!["osm/road.osm.pbf".into()];
+    p.save(proj).unwrap();
+    naves_export::osm_import::import(proj, &p, false).unwrap();
     p
 }
 
@@ -1230,4 +1285,207 @@ fn the_report_counts_object_edits() {
     let line = out.edits.as_deref().expect("an edits line");
     assert!(line.contains("models placed"), "{line}");
     assert!(line.contains("bridges replaced"), "{line}");
+}
+
+// ---- fit shapes: the earthwork the build makes for placed road parts and replaced bridges ----
+
+/// The catalog's straight road piece of `family` whose path holds `name`.
+fn straight_piece(family: Family, name: &str) -> String {
+    synthetic_catalog()
+        .pieces(family)
+        .iter()
+        .filter(|piece| piece.kind == PieceKind::Straight)
+        .map(|piece| piece.model.clone())
+        .find(|model| model.contains(name))
+        .unwrap_or_else(|| panic!("no straight piece {name} in {family:?}"))
+}
+
+/// The half length and the half width of the catalog outline of `model`.
+fn outline_halves(model: &str) -> (f64, f64) {
+    let outline = synthetic_catalog()
+        .footprint(model)
+        .unwrap_or_else(|| panic!("no outline for {model}"));
+    let half = |along: bool| {
+        outline
+            .iter()
+            .map(|p| if along { p.0.abs() } else { p.1.abs() })
+            .fold(0.0_f64, f64::max)
+    };
+    (half(true), half(false))
+}
+
+/// Where `point` (map metres) lies in the frame of a model at `origin` turned by `yaw_deg` (degrees clockwise from
+/// north): the local x runs along the model, its length, and the local y across it, its width.
+fn local(point: (f64, f64), origin: (f64, f64), yaw_deg: f64) -> (f64, f64) {
+    let (sin, cos) = yaw_deg.to_radians().sin_cos();
+    let (dx, dy) = (point.0 - origin.0, point.1 - origin.1);
+    (dx * sin + dy * cos, dx * cos - dy * sin)
+}
+
+#[test]
+fn a_placed_piece_flattens_its_footprint() {
+    let (_dir, env, proj) = setup();
+    let p = slope_project(&proj);
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let piece = straight_piece(Family::Asf3, "_25");
+    let (half_length, half_width) = outline_halves(&piece);
+    assert!(
+        half_length - half_width > 5.0,
+        "the outline is not that of a long piece: {half_length} by {half_width}"
+    );
+    let origin = (600.0, 700.0);
+    let yaw_deg = 30.0;
+    let at = frame.to_geo(origin.0, origin.1).unwrap();
+    let mut edits = ObjectEdits::default();
+    // the earthwork is left out: a road part is fitted by default
+    assert_eq!(
+        edits
+            .add_model(new_model(&piece, at, yaw_deg, 1.0))
+            .unwrap(),
+        1
+    );
+    edits.save(&proj).unwrap();
+
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(g.objects_report.placed, 1);
+    // the pad is the ground at the origin, which the pad leaves as it was
+    let target = f64::from(g.heightmap.sample(origin.0, origin.1).height);
+    let slope = f64::from(g.dem.sample(origin.0, origin.1).height);
+    assert!(
+        (target - slope).abs() < 1e-3,
+        "the ground at the origin is {target}, not the {slope} of the slope"
+    );
+    let cell = f64::from(g.heightmap.cell_m);
+    let mut inside = 0;
+    let mut outside = 0;
+    for row in 0..g.heightmap.size {
+        for col in 0..g.heightmap.size {
+            let point = (f64::from(col) * cell, f64::from(row) * cell);
+            if (point.0 - origin.0).abs() > 40.0 || (point.1 - origin.1).abs() > 40.0 {
+                continue;
+            }
+            let (along, across) = local(point, origin, yaw_deg);
+            let out =
+                ((along.abs() - half_length).max(0.0)).hypot((across.abs() - half_width).max(0.0));
+            let height = f64::from(g.heightmap.at(col, row));
+            if out == 0.0 && half_length - along.abs() >= cell && half_width - across.abs() >= cell
+            {
+                assert!(
+                    (height - target).abs() < 0.05,
+                    "the vertex at {point:?} ({along:.1} along, {across:.1} across) is {height}, not the pad's \
+                     {target}"
+                );
+                inside += 1;
+            } else if out > 3.0 + cell {
+                let dem = f64::from(g.dem.at(col, row));
+                assert!(
+                    (height - dem).abs() < 1e-3,
+                    "the vertex at {point:?} is {height}, not the ground's {dem}"
+                );
+                outside += 1;
+            }
+        }
+    }
+    // a piece whose length was laid across its width would leave the ends of the outline outside the pad
+    assert!(inside >= 8, "only {inside} vertices lie inside the outline");
+    assert!(outside >= 8, "only {outside} vertices lie outside the pad");
+}
+
+#[test]
+fn earthwork_none_leaves_the_ground() {
+    let (_dir, env, proj) = setup();
+    let p = slope_project(&proj);
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let plain = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let piece = straight_piece(Family::Asf3, "_25");
+    let at = frame.to_geo(600.0, 700.0).unwrap();
+    let mut edits = ObjectEdits::default();
+    let mut entry = new_model(&piece, at, 30.0, 1.0);
+    entry.earthwork = Some(Earthwork::None);
+    edits.add_model(entry).unwrap();
+    edits.save(&proj).unwrap();
+
+    let off = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(off.objects_report.placed, 1);
+    assert_eq!(
+        off.heightmap.h, plain.heightmap.h,
+        "a model with earthwork none changed the ground"
+    );
+}
+
+#[test]
+fn other_models_have_no_fit() {
+    let (_dir, env, proj) = setup();
+    let p = slope_project(&proj);
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let plain = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let mut edits = ObjectEdits::default();
+    // a model the catalog does not know, and a bridge model: the catalog knows it, but it is no road part
+    edits
+        .add_model(new_model(
+            ROCK,
+            frame.to_geo(600.0, 700.0).unwrap(),
+            30.0,
+            1.0,
+        ))
+        .unwrap();
+    let bridge = catalog_bridge("metal_25");
+    edits
+        .add_model(new_model(
+            &bridge,
+            frame.to_geo(650.0, 350.0).unwrap(),
+            15.0,
+            1.0,
+        ))
+        .unwrap();
+    edits.save(&proj).unwrap();
+
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(g.objects_report.placed, 2);
+    assert_eq!(
+        g.heightmap.h, plain.heightmap.h,
+        "a model that is no road part got the ground shaped to it"
+    );
+}
+
+#[test]
+fn a_replaced_bridge_meets_the_ground_at_its_ports() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let span = before.spans.first().unwrap().clone();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let model = catalog_bridge("metal_25");
+    let mut edits = ObjectEdits::default();
+    let at = frame.to_geo(span.at.0, span.at.1).unwrap();
+    edits
+        .set_bridge(new_bridge(at, vec![ElementId::Osm(11)], &model))
+        .unwrap();
+    edits.save(&proj).unwrap();
+
+    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(after.objects_report.replaced_bridges, 1);
+    let (sin, cos) = span.heading.sin_cos();
+    for (port, deck) in span.ports.iter().zip(span.port_decks) {
+        let ground = f64::from(after.heightmap.sample(port.0, port.1).height);
+        assert!(
+            (ground - deck).abs() < 0.1,
+            "the ground at {port:?} is {ground}, not the deck's {deck}"
+        );
+        // 2.5 m into the span from the port, on the middle of the deck: the ground under a bridge keeps its height, so
+        // the pad is what brings it up to the deck there
+        let (dx, dy) = (span.at.0 - port.0, span.at.1 - port.1);
+        let inward = if dx * sin + dy * cos > 0.0 { 1.0 } else { -1.0 };
+        let into = (port.0 + inward * 2.5 * sin, port.1 + inward * 2.5 * cos);
+        let was = f64::from(before.heightmap.sample(into.0, into.1).height);
+        assert!(
+            was + 0.3 < deck,
+            "the ground at {into:?} was {was}, not well below the deck's {deck}: the pad is not what is seen"
+        );
+        let now = f64::from(after.heightmap.sample(into.0, into.1).height);
+        assert!(
+            (now - deck).abs() < 0.1,
+            "the ground at {into:?} is {now}, not the deck's {deck}"
+        );
+    }
 }

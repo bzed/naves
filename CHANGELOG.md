@@ -59,6 +59,7 @@ All notable changes to this project are documented here. The format follows
 - `edits/terrain.toml`: brush strokes and earthwork shapes, in latitude and longitude and real metres.
 - `edits/objects.toml`: placed models, edits of generated objects and bridge replacements, in latitude and longitude.
 - Builds place the models of `edits/objects.toml` and replace whole bridges by a model scaled to the span.
+- Placed road pieces and replaced bridges get the ground shaped to them (switch off with `earthwork = "none"`).
 - The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.
 - Settings → Agent adds Náves to Claude Code, Codex, Gemini CLI, Mistral Vibe or OpenCode with one click.
 - The editor can start an ACP agent in the project folder and hand it its MCP server (the chat window follows).

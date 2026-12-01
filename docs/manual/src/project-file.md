@@ -337,6 +337,23 @@ An entry that finds no bridge within 25 m is reported as `edit_broken` and the b
 entry that lies outside the map is reported as `edit_outside_map` and is not built. Both are kept in the file exactly
 as they are, as is a placed model outside the map. `build/report.json` counts what happened in `edits`.
 
+### Earthwork of placed models
+
+The build shapes the ground to what it places there. This earthwork is made by the build on every build and never
+stored: it is not in any edit file, and it is not counted in the report as one of your edits.
+
+A placed **road part** — a road piece, a junction or a concrete panel, the models the catalog has an outline for — gets
+a pad under that outline, at the ground at its origin: the outline is levelled to the height the ground has where the
+model stands, with a 3 m soft edge, so the piece does not stand on a slope with one end in the air. The pad is turned
+with `yaw_deg` and scaled by `scale`.
+
+A **replaced bridge** gets a pad at each of its ports: as wide as the deck and 6 m long, at the deck surface there, with
+a 10 m soft edge, so the ground meets the end of the deck.
+
+`earthwork = "none"` switches either off. Left out, a road part is fitted and any other model is not; `earthwork =
+"fit"` on a model the catalog knows (a bridge model placed as a model, for example) uses the catalog's outline, and a
+model the catalog does not know has no outline, so it gets no shape.
+
 ## `edits/ways.toml`
 
 Not part of `naves.toml` either: the roads you drew or changed, in the way OpenStreetMap itself stores them (nodes and
