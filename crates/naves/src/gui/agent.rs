@@ -154,10 +154,11 @@ impl NavesApp {
         let id =
             |raw: i64| ElementId::from_raw(raw).map_or_else(|| raw.to_string(), |i| i.to_string());
         let selection = self.selection.as_ref().map(|s| {
-            let (way, node) = match s.target {
-                Some(Target::Way(way)) => (Some(id(way)), None),
-                Some(Target::Node { node, way }) => (Some(id(way)), Some(id(node))),
-                Some(Target::Shape(_) | Target::Model(_)) | None => (None, None),
+            let (way, node) = match s.target.as_ref() {
+                Some(Target::Way(way)) => (Some(id(*way)), None),
+                Some(Target::Node { node, way }) => (Some(id(*way)), Some(id(*node))),
+                Some(Target::Shape(_) | Target::Model(_) | Target::Built(_) | Target::Span(_))
+                | None => (None, None),
             };
             ViewSelection {
                 level: s.level.id().to_string(),

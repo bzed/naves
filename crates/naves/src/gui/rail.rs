@@ -129,8 +129,9 @@ impl NavesApp {
         if self.selected_shape().is_some() && !tools.iter().any(|(id, _)| *id == ToolId::MOVE) {
             tools.push((ToolId::MOVE, "Move"));
         }
-        // and so can a selected model
-        if self.selected_model().is_some() && !tools.iter().any(|(id, _)| *id == ToolId::MOVE) {
+        // and so can a selected model, or a piece the build made
+        let movable = self.selected_model().is_some() || self.selected_built().is_some();
+        if movable && !tools.iter().any(|(id, _)| *id == ToolId::MOVE) {
             tools.push((ToolId::MOVE, "Move"));
         }
         // Place, while a model is picked on a level that has no Place of its own

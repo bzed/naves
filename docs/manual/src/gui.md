@@ -279,6 +279,38 @@ as it is.
 Models fit the Objects level and the Roads level. Picking one on the Roads level puts **Place** on the rail and keeps
 the level's own keys (**T** stays *Join*); the model then turns with **Alt+wheel** or in its properties.
 
+## Changing what the build made
+
+The objects the build placed — road pieces, junctions, bridge parts — are the build's, not yours, so they are edited
+where they are instead of being deleted: an edit follows its object when the roads are placed again. They are there
+once the roads are built; until then the Objects level has only the models you placed and says so.
+
+- A click on the Objects level picks a model you placed first, then a piece the build placed: the nearest one whose
+  footprint is under the pointer, or whose origin is within the usual 8 screen pixels.
+- **G** moves it: press on it, drag, let go. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at
+  once to `edits/objects.toml`, and one undo step.
+- The properties name the model, the road stretch the build made it for, and **Replace with the picked model**: pick a
+  model in the list and press it. **Reset** drops the edit and the build generates the object again.
+- On the map a piece you changed carries the same tick across both of its ends as a road you changed, and one you took
+  away stays visible as a dashed grey outline where it was, so that you can see what you took away. The selected one is
+  drawn in the accent colour with a small square at its middle.
+
+## Replacing a bridge
+
+A bridge is replaced as a whole, not piece by piece: on the Roads level **Alt+click** a bridge and its span — the run
+of bridge parts between its two ends — is picked, with the status line saying *Pick a bridge in the list to replace this
+one.* The source road under the click is still what a plain click picks.
+
+- Picking a bridge model in the list replaces the span at once, with one edit: the entry in `edits/objects.toml` holds
+  the middle of the span and the OpenStreetMap ways it was made from, so that the next build finds the same bridge.
+  Picking another bridge model replaces the replacement. A model that is not one of the catalogue's bridges leaves the
+  span as it is.
+- The properties name the span (*Concrete panels, 42 m*) and the model that replaced it, with **Scale**, **Fit the
+  bridge to the span** (on: a bridge model is stretched over the whole span; off: the scale decides), the height offset
+  above the deck in real metres, **Shape the ground to fit** and **Reset**. Each change is one edit, so one undo step;
+  **Reset** takes the replacement away and the bridge is built as generated.
+- On the map a replaced span is outlined with the ticks of an edited road, and the selected one in the accent colour.
+
 ## Editing road lines
 
 The Roads level has five tools in the rail, and **X** (or **Delete**) for the selection. Every gesture is one

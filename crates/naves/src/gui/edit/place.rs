@@ -76,7 +76,7 @@ pub struct Drag {
 /// length along the local x axis) turned by `yaw_deg` the way the build turns it, times `unit` — the model's scale and
 /// the project's horizontal scale. `None` when the catalogue does not know the model's size.
 #[must_use]
-fn outline_of(
+pub(super) fn outline_of(
     catalog: Option<&PieceCatalog>,
     model: &str,
     origin: WorldPoint,
@@ -503,8 +503,8 @@ impl NavesApp {
     /// The placed model that is selected, when one is.
     #[must_use]
     pub(in crate::gui) fn selected_model(&self) -> Option<u64> {
-        match self.selection.as_ref()?.target? {
-            Target::Model(id) => Some(id),
+        match self.selection.as_ref()?.target.as_ref()? {
+            Target::Model(id) => Some(*id),
             _ => None,
         }
     }
@@ -526,18 +526,27 @@ impl NavesApp {
         origin: WorldPoint,
         at: WorldPoint,
     ) -> bool {
+        let unit = model.scale * self.form.project.scale.horizontal;
+        self.piece_hit(&model.model, origin, model.yaw_deg, unit, at)
+    }
+
+    /// Whether `at` hits a piece of `model` that stands at `origin`, turned by `yaw_deg` and `unit` map metres per
+    /// model metre: inside its footprint, or within the hit tolerance of its origin. A model the catalogue has no
+    /// size for is only hit at its origin.
+    #[must_use]
+    pub(in crate::gui) fn piece_hit(
+        &self,
+        model: &str,
+        origin: WorldPoint,
+        yaw_deg: f64,
+        unit: f64,
+        at: WorldPoint,
+    ) -> bool {
         if (at.x - origin.x).hypot(at.y - origin.y) <= self.hit_tolerance_m() {
             return true;
         }
-        let unit = model.scale * self.form.project.scale.horizontal;
-        outline_of(
-            self.catalog.as_deref(),
-            &model.model,
-            origin,
-            model.yaw_deg,
-            unit,
-        )
-        .is_some_and(|points| points.len() >= 3 && super::shapes::inside(at, &points))
+        outline_of(self.catalog.as_deref(), model, origin, yaw_deg, unit)
+            .is_some_and(|points| points.len() >= 3 && super::shapes::inside(at, &points))
     }
 
     /// Selects the placed model `id`, as a click on it would.

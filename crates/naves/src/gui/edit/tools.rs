@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use naves_core::edits::{By, EditsError, ElementId, USER_ID_BASE};
 use naves_core::osm::OsmWay;
 
+use super::built::BuiltChange;
 use super::hit::{Target, hit, nodes_at};
 use super::shapes::ShapeDrag;
 use crate::gui::NavesApp;
@@ -119,6 +120,9 @@ pub fn sync(app: &mut NavesApp) {
     if !matches!(app.tool, ToolId::MOVE | ToolId::ROTATE | ToolId::SCALE) {
         app.model_drag = None;
     }
+    if app.tool != ToolId::MOVE {
+        app.built_drag = None;
+    }
     if app.pending.first.is_some_and(|f| f.tool != app.tool) {
         app.pending.first = None;
     }
@@ -129,6 +133,7 @@ pub fn cancel(app: &mut NavesApp) -> bool {
     let held = app.shape_drag.take().is_some()
         || app.brush_drag.take().is_some()
         || app.model_drag.take().is_some()
+        || app.built_drag.take().is_some()
         || !app.drawing.points.is_empty()
         || app.pending.drag.is_some()
         || app.pending.shape_drag.is_some()
@@ -164,7 +169,7 @@ fn hovered_first(app: &NavesApp, hits: &mut [(i64, i64)]) {
     let hovered = app.hover.zip(app.edit.session()).and_then(|(at, session)| {
         match hit(session, at, app.hit_tolerance_m())? {
             Target::Way(way) | Target::Node { way, .. } => Some(way),
-            Target::Shape(_) | Target::Model(_) => None,
+            Target::Shape(_) | Target::Model(_) | Target::Built(_) | Target::Span(_) => None,
         }
     });
     hits.sort_by_key(|&(_, way)| Some(way) != hovered);
@@ -562,7 +567,7 @@ fn make_bridge(app: &mut NavesApp, current: &OsmWay, original: &OsmWay, i: usize
 impl NavesApp {
     /// Delete: the selected way, or the selected node of a drawn way. An OpenStreetMap node is only moved.
     pub(in crate::gui) fn delete_selection(&mut self) {
-        let Some(target) = self.selection.as_ref().and_then(|s| s.target) else {
+        let Some(target) = self.selection.as_ref().and_then(|s| s.target.clone()) else {
             return;
         };
         match target {
@@ -582,6 +587,15 @@ impl NavesApp {
                     self.selection = None;
                 }
             }
+            Target::Built(id) => {
+                // taken away by an edit of the object, so that Reset in its properties brings it back
+                let piece = self.built_objects().into_iter().find(|o| o.id == id);
+                if let Some(piece) = piece {
+                    self.change_built(&piece, &BuiltChange::Delete).ok(); // an error is a problem already
+                }
+            }
+            // a bridge span is replaced, not taken away: Reset in its properties drops the replacement
+            Target::Span(_) => {}
             Target::Node { node, way } => {
                 if node < USER_ID_BASE {
                     self.set_edit_problem(

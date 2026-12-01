@@ -86,6 +86,19 @@ pub enum OverlayShape {
         /// The selected model: in the accent and heavier.
         selected: bool,
     },
+    /// The outline of what the build made: the extent of a bridge span, or where a generated object was until it
+    /// was deleted. An outline only, like every shape of this overlay.
+    Outline {
+        /// Its corners in map metres, closed; empty for something the catalogue has no size for (a small square
+        /// is drawn at `at` instead).
+        points: Vec<WorldPoint>,
+        /// Where it is: the small square of what has no outline.
+        at: WorldPoint,
+        /// The selected one: in the accent and dashed.
+        selected: bool,
+        /// Gone: a dashed quiet outline, where a deleted generated object was.
+        removed: bool,
+    },
     /// A node handle.
     Handle(WorldPoint),
     /// A tick across the end of an edited way.
@@ -117,10 +130,10 @@ pub fn overlay(
     drawing: &[WorldPoint],
     hovered: Option<Hovered>,
 ) -> Vec<OverlayShape> {
-    let selected = selection.map(|target| match *target {
-        Target::Way(way) | Target::Node { way, .. } => way,
-        // a shape or a model is selected: no way is
-        Target::Shape(_) | Target::Model(_) => 0,
+    let selected = selection.and_then(|target| match target {
+        Target::Way(way) | Target::Node { way, .. } => Some(*way),
+        // a shape, a model, a built object or a span is selected: no way is
+        Target::Shape(_) | Target::Model(_) | Target::Built(_) | Target::Span(_) => None,
     });
     let (mut source, mut edited, mut chosen) = (Vec::new(), Vec::new(), Vec::new());
     let (mut ticks, mut handles) = (Vec::new(), Vec::new());

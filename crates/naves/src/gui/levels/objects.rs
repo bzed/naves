@@ -7,7 +7,7 @@ use eframe::egui;
 
 use super::{Level, LevelDef, ToolDef};
 use crate::gui::NavesApp;
-use crate::gui::edit::place;
+use crate::gui::edit::{built, place};
 use crate::gui::palette::PaletteItem;
 use crate::gui::selection::Selection;
 use crate::gui::shortcuts::ToolId;
@@ -76,8 +76,14 @@ fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
         1 => ui.label("One model placed."),
         many => ui.label(format!("{many} models placed.")),
     };
+    // without a build there is nothing of it to edit: only the placed models are here
+    if app.generated_roads().is_none() {
+        ui.add_space(8.0);
+        ui.label("Build the roads to edit what the build made.");
+    }
 }
 
+/// A placed model comes first, then the objects the last build made.
 fn pick(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
-    place::pick(app, at)
+    place::pick(app, at).or_else(|| built::pick(app, at))
 }

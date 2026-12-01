@@ -332,8 +332,8 @@ fn changed(shape: &Shape, change: &ShapeChange) -> Option<NewShape> {
 impl NavesApp {
     /// The shape selected, when one is.
     pub(in crate::gui) fn selected_shape(&self) -> Option<u64> {
-        match self.selection.as_ref()?.target? {
-            Target::Shape(id) => Some(id),
+        match self.selection.as_ref()?.target.as_ref()? {
+            Target::Shape(id) => Some(*id),
             _ => None,
         }
     }

@@ -156,7 +156,7 @@ impl Setup {
     }
 
     fn selected(&self) -> Option<Target> {
-        self.app().selection.as_ref().and_then(|s| s.target)
+        self.app().selection.as_ref().and_then(|s| s.target.clone())
     }
 
     fn ring_ring(&self, edge: usize) -> (f64, f64) {

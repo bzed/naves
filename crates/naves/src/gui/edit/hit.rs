@@ -3,6 +3,8 @@
 
 //! Hit-testing the source ways in map metres.
 
+use naves_core::objects::ObjectId;
+
 use super::EditSession;
 use super::properties::{origin_line, way_title};
 use crate::gui::levels::Level;
@@ -13,7 +15,7 @@ use crate::gui::viewport::WorldPoint;
 pub const HIT_PX: f64 = 8.0;
 
 /// A thing of the source layer a click can pick.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// A way, by raw id.
     Way(i64),
@@ -28,6 +30,10 @@ pub enum Target {
     Shape(u64),
     /// A placed model, by id.
     Model(u64),
+    /// An object the last build of the roads placed.
+    Built(ObjectId),
+    /// The span of a bridge of the last build, by the id of its run.
+    Span(String),
 }
 
 /// How many metres a click may be off: [`HIT_PX`] pixels on a view that shows `view_span_m` metres in
@@ -60,7 +66,7 @@ pub fn hit(session: &EditSession, at: WorldPoint, tol_m: f64) -> Option<Target> 
         let points = &w.points;
         for &(id, p) in points {
             let d = (p.x - at.x).hypot(p.y - at.y);
-            if d <= tol_m && node.is_none_or(|(best, _)| d <= best) {
+            if d <= tol_m && node.as_ref().is_none_or(|(best, _)| d <= *best) {
                 node = Some((
                     d,
                     Target::Node {
@@ -73,7 +79,7 @@ pub fn hit(session: &EditSession, at: WorldPoint, tol_m: f64) -> Option<Target> 
         for pair in points.windows(2) {
             if let [(_, a), (_, b)] = pair {
                 let d = segment_distance(at, *a, *b);
-                if d <= tol_m && way.is_none_or(|(best, _)| d <= best) {
+                if d <= tol_m && way.as_ref().is_none_or(|(best, _)| d <= *best) {
                     way = Some((d, Target::Way(w.id)));
                 }
             }
@@ -105,7 +111,8 @@ pub fn pick_source(session: &EditSession, at: WorldPoint, tol_m: f64) -> Option<
     let (way_id, node) = match target {
         Target::Way(way) => (way, None),
         Target::Node { node, way } => (way, Some(node)),
-        Target::Shape(_) | Target::Model(_) => return None, // hit() finds ways and nodes only
+        // hit() finds ways and nodes only
+        Target::Shape(_) | Target::Model(_) | Target::Built(_) | Target::Span(_) => return None,
     };
     let way = session.way(way_id)?;
     let mut rows = Vec::new();

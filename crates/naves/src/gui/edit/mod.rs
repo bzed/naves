@@ -5,6 +5,7 @@
 //! at once and undone step by step.
 
 pub mod brush;
+pub mod built;
 #[cfg(test)]
 mod e2e;
 pub mod earthwork;

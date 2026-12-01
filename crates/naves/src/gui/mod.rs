@@ -176,6 +176,8 @@ pub struct NavesApp {
     place_yaw: f64,
     /// The placed model being turned, scaled or moved, between the press and the release.
     model_drag: Option<edit::place::Drag>,
+    /// The generated object being moved, between the press and the release.
+    built_drag: Option<edit::built::Drag>,
     /// The kind of the earthwork shape picked last, for Shift+V.
     last_shape: Option<naves_core::edits::ShapeKind>,
     /// The area shape used last, which V picks when the level has no Area of its own. Not saved.
@@ -320,6 +322,7 @@ impl NavesApp {
             held: egui::Modifiers::NONE,
             place_yaw: 0.0,
             model_drag: None,
+            built_drag: None,
             last_shape: None,
             last_area_shape: None,
             last_line_shape: None,
@@ -714,19 +717,20 @@ impl NavesApp {
                 self.edit_problems.clear();
                 self.agent_problems.edits_rewritten();
                 // a road that is gone (taken back, joined away, deleted) is no longer selected
-                let gone = match self.selection.as_ref().and_then(|s| s.target) {
+                let gone = match self.selection.as_ref().and_then(|s| s.target.as_ref()) {
                     Some(edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. }) => {
-                        self.edit.session().is_some_and(|s| s.way(way).is_none())
+                        self.edit.session().is_some_and(|s| s.way(*way).is_none())
                     }
                     Some(edit::hit::Target::Shape(id)) => self
                         .edit
                         .session()
-                        .is_some_and(|s| !s.source.terrain.shapes.iter().any(|x| x.id == id)),
+                        .is_some_and(|s| !s.source.terrain.shapes.iter().any(|x| x.id == *id)),
                     Some(edit::hit::Target::Model(id)) => self
                         .edit
                         .session()
-                        .is_some_and(|s| !s.source.objects.models.iter().any(|m| m.id == id)),
-                    None => false,
+                        .is_some_and(|s| !s.source.objects.models.iter().any(|m| m.id == *id)),
+                    // a built object and a span stay selected after an edit: their properties offer Reset
+                    Some(edit::hit::Target::Built(_) | edit::hit::Target::Span(_)) | None => false,
                 };
                 if gone {
                     self.selection = None;
@@ -1717,7 +1721,9 @@ impl NavesApp {
             self.notice = None;
         }
         if self.tool == shortcuts::ToolId::MOVE
-            && (edit::shapes::move_event(self, event) || edit::place::move_event(self, event))
+            && (edit::shapes::move_event(self, event)
+                || edit::place::move_event(self, event)
+                || edit::built::move_event(self, event))
         {
             return;
         }
@@ -1770,6 +1776,15 @@ impl NavesApp {
         {
             return "Move: drag the object where it should stand.";
         }
+        if self.tool == shortcuts::ToolId::MOVE
+            && self.selected_built().is_some()
+            && !self.level_has_tool(self.tool)
+        {
+            return "Move: drag the piece where it should stand.";
+        }
+        if let Some(status) = self.span_status() {
+            return status;
+        }
         let Some(def) = self.levels.iter().find(|d| d.level == self.panel.active) else {
             return "";
         };
@@ -1790,6 +1805,7 @@ impl NavesApp {
         let mut shapes = self.session_shapes();
         shapes.extend(self.shape_outlines());
         shapes.extend(self.model_shapes());
+        shapes.extend(self.built_shapes());
         shapes.extend(self.brush_drag_shapes());
         shapes.extend(self.brush_ring());
         shapes
@@ -1841,7 +1857,10 @@ impl NavesApp {
             edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. } => {
                 Some(edit::overlay::Hovered { way, ends_only })
             }
-            edit::hit::Target::Shape(_) | edit::hit::Target::Model(_) => None,
+            edit::hit::Target::Shape(_)
+            | edit::hit::Target::Model(_)
+            | edit::hit::Target::Built(_)
+            | edit::hit::Target::Span(_) => None,
         }
     }
 
@@ -1860,6 +1879,10 @@ impl NavesApp {
     /// Roads level a source way or node comes first, with the built piece under the click listed after it.
     fn select(&mut self, at: viewport::WorldPoint, modifiers: egui::Modifiers) {
         let piece = selection::pick_at(self, at, modifiers);
+        // Alt on the Roads level picks the bridge span under the click, before the piece the road layer shows
+        let span = (self.panel.active == levels::Level::Roads && modifiers.alt)
+            .then(|| edit::built::pick_span(self, at))
+            .flatten();
         let source = (self.panel.active == levels::Level::Roads && !modifiers.alt)
             .then(|| {
                 let session = self.edit.session()?;
@@ -1870,7 +1893,9 @@ impl NavesApp {
         // its outline, and only when nothing of the level is there
         let on_terrain = self.panel.active == levels::Level::Terrain && !modifiers.alt;
         let shape_first = on_terrain.then(|| self.shape_at(at, true)).flatten();
-        self.selection = if shape_first.is_some() {
+        self.selection = if span.is_some() {
+            span
+        } else if shape_first.is_some() {
             shape_first
         } else {
             let picked = match (source, piece) {
@@ -1969,6 +1994,60 @@ impl NavesApp {
         });
     }
 
+    /// The properties of the generated object or bridge span that is selected, with the changes they offer; `true`
+    /// when one of them is selected.
+    fn built_properties_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let piece = self
+            .selected_built()
+            .and_then(|id| self.built_objects().into_iter().find(|o| o.id == id));
+        if let Some(piece) = piece {
+            let edit = self.object_edit(&piece.id);
+            let picked = self.picked_model().map(str::to_owned);
+            if let Some(change) =
+                edit::built::built_properties(ui, &piece, edit.as_ref(), picked.as_deref())
+            {
+                // a failure is a problem and in the log already
+                self.change_built(&piece, &change).ok();
+            }
+            return true;
+        }
+        let span = self.selected_span().and_then(|id| {
+            let generated = self.generated_roads()?;
+            generated.spans.iter().find(|span| span.id == id).cloned()
+        });
+        let Some(span) = span else {
+            return false;
+        };
+        let replacement = self.span_replacement(&span);
+        if let Some(change) = edit::built::span_properties(ui, &span, replacement.as_ref()) {
+            // a failure is a problem and in the log already
+            self.change_span(&span, &change).ok();
+        }
+        true
+    }
+
+    /// The piece of the last build that a click on a way listed below it, under the way's own properties.
+    fn built_here_ui(&self, ui: &mut egui::Ui) {
+        let rows = self.selection.as_ref().map(|s| {
+            let from = s.rows.iter().position(|(name, _)| name == "Built here");
+            from.map_or_else(Vec::new, |i| s.rows.iter().skip(i).cloned().collect())
+        });
+        let Some(rows) = rows.filter(|rows| !rows.is_empty()) else {
+            return;
+        };
+        ui.add_space(8.0);
+        egui::Grid::new("built-here")
+            .num_columns(2)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                for (name, value) in &rows {
+                    ui.label(name);
+                    ui.label(value);
+                    ui.end_row();
+                }
+            });
+    }
+
     /// What the selection is, under the stack.
     fn properties_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(id) = self.selected_shape() {
@@ -2014,11 +2093,20 @@ impl NavesApp {
             }
             return;
         }
-        let way = self.selection.as_ref().and_then(|s| match s.target? {
-            edit::hit::Target::Way(way) => Some((way, None)),
-            edit::hit::Target::Node { node, way } => Some((way, Some(node))),
-            edit::hit::Target::Shape(_) | edit::hit::Target::Model(_) => None,
-        });
+        if self.built_properties_ui(ui) {
+            return;
+        }
+        let way = self
+            .selection
+            .as_ref()
+            .and_then(|s| match s.target.as_ref()? {
+                edit::hit::Target::Way(way) => Some((*way, None)),
+                edit::hit::Target::Node { node, way } => Some((*way, Some(*node))),
+                edit::hit::Target::Shape(_)
+                | edit::hit::Target::Model(_)
+                | edit::hit::Target::Built(_)
+                | edit::hit::Target::Span(_) => None,
+            });
         if let Some((raw, node)) = way
             && let Some(session) = self.edit.session()
             && session.way(raw).is_some()
@@ -2027,24 +2115,7 @@ impl NavesApp {
                 // a failure is a problem and in the log already
                 self.change_way(raw, &change).ok();
             }
-            // the built piece under the click, listed after the way
-            let built = self.selection.as_ref().map(|s| {
-                let from = s.rows.iter().position(|(name, _)| name == "Built here");
-                from.map_or_else(Vec::new, |i| s.rows.iter().skip(i).cloned().collect())
-            });
-            if let Some(rows) = built.filter(|r| !r.is_empty()) {
-                ui.add_space(8.0);
-                egui::Grid::new("built-here")
-                    .num_columns(2)
-                    .spacing([10.0, 4.0])
-                    .show(ui, |ui| {
-                        for (name, value) in &rows {
-                            ui.label(name);
-                            ui.label(value);
-                            ui.end_row();
-                        }
-                    });
-            }
+            self.built_here_ui(ui);
             return;
         }
         let Some(selection) = &self.selection else {

@@ -1192,7 +1192,13 @@ mod tools {
         s.click(600.0, 500.0);
         s.key(Key::Escape);
         s.click(650.0, 500.0);
-        let picked = match s.h.state().selection.as_ref().and_then(|x| x.target) {
+        let picked = match s
+            .h
+            .state()
+            .selection
+            .as_ref()
+            .and_then(|x| x.target.clone())
+        {
             Some(crate::gui::edit::hit::Target::Node { way, .. }) => way,
             other => panic!("the new way is picked: {other:?}"),
         };
