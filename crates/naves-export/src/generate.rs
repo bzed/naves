@@ -1365,10 +1365,11 @@ pub fn generate_from(
     // still read for a project that was not migrated, and what `objects.toml` has wins
     let old_overrides = Overrides::load(project_dir)?;
     let (mut overrides, unprojected) = read.objects.to_overrides(&frame);
+    let new_ids: BTreeSet<&ObjectId> = read.objects.objects.iter().map(|e| &e.object).collect();
     overrides.edits = old_overrides
         .edits
         .into_iter()
-        .filter(|edit| !read.objects.objects.iter().any(|e| e.object == edit.id))
+        .filter(|edit| !new_ids.contains(&edit.id))
         .chain(overrides.edits)
         .collect();
     let lakes = sources

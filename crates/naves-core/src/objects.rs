@@ -8,7 +8,6 @@
 //! regenerating the map keeps it. If the object it was made for is gone, or has become something else, the
 //! edit is kept exactly as it is and becomes an object of its own; a warning points at it.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -322,32 +321,37 @@ pub fn apply_overrides(
         .map(|object| edits.get(&object.id).copied().filter(|e| near(e, object)))
         .collect();
     let mut taken: BTreeSet<&ObjectId> = assigned.iter().flatten().map(|e| &e.id).collect();
-    // then by place, for the edits that did not find their object
+    // then by place, for the edits that did not find their object: every pair of an untaken edit and an untaken
+    // object of its model within reach, nearest first, and each takes what is still free, so that the nearer edit
+    // wins and not the one whose id sorts first
+    let mut pairs: Vec<(f64, &ObjectId, &ObjectId, usize)> = Vec::new();
     for (&id, &edit) in &edits {
         if taken.contains(&id) {
             continue;
         }
-        let mut best: Option<(f64, &ObjectId, usize)> = None;
-        for (index, (object, slot)) in generated.iter().zip(assigned.iter()).enumerate() {
+        for (index, (object, slot)) in generated.iter().zip(&assigned).enumerate() {
             if slot.is_some() || object.model != edit.generated_model {
                 continue;
             }
             let distance = (object.x - edit.generated_at.0).hypot(object.y - edit.generated_at.1);
-            if distance > SAME_OBJECT_M {
-                continue;
-            }
-            let better = best.as_ref().is_none_or(|(nearest, nearest_id, _)| {
-                distance
-                    .total_cmp(nearest)
-                    .then_with(|| object.id.cmp(nearest_id))
-                    == Ordering::Less
-            });
-            if better {
-                best = Some((distance, &object.id, index));
+            if distance <= SAME_OBJECT_M {
+                pairs.push((distance, id, &object.id, index));
             }
         }
-        if let Some((_, _, index)) = best
-            && let Some(slot) = assigned.get_mut(index)
+    }
+    pairs.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.cmp(b.1))
+            .then_with(|| a.2.cmp(b.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+    for (_, id, _, index) in pairs {
+        if taken.contains(&id) {
+            continue;
+        }
+        if let Some(slot) = assigned.get_mut(index)
+            && slot.is_none()
+            && let Some(&edit) = edits.get(id)
         {
             *slot = Some(edit);
             taken.insert(id);

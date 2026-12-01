@@ -354,6 +354,49 @@ fn a_fallback_takes_one_object_once() {
 }
 
 #[test]
+fn the_nearer_edit_takes_the_object() {
+    // one object, wanted by two edits: the one whose id sorts first is the further away
+    let g = vec![generated("a", 0, "m1", 10.0, 20.0)];
+    let o = Overrides {
+        edits: vec![
+            edit(
+                "b",
+                0,
+                "m1",
+                (20.0, 20.0),
+                Override::Moved {
+                    x: 30.0,
+                    y: 40.0,
+                    yaw: 1.0,
+                },
+            ),
+            edit(
+                "c",
+                0,
+                "m1",
+                (13.0, 20.0),
+                Override::Moved {
+                    x: 50.0,
+                    y: 60.0,
+                    yaw: 2.0,
+                },
+            ),
+        ],
+    };
+    let (placed, orphans) = apply_overrides(&g, &o);
+    assert_eq!(placed.len(), 2, "{placed:?}");
+    assert!(
+        placed
+            .iter()
+            .any(|p| p.id == Some(id("a", 0)) && p.x.to_bits() == 50.0_f64.to_bits()),
+        "{placed:?}"
+    );
+    // the edit further away is kept as an object of its own
+    assert_eq!(orphans.len(), 1, "{orphans:?}");
+    assert_eq!(orphans[0].id, id("b", 0));
+}
+
+#[test]
 fn orphan_stays_exactly_where_it_was() {
     let o = Overrides {
         edits: vec![edit(
