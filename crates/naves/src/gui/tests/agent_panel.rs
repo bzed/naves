@@ -508,6 +508,19 @@ fn the_header_shows_the_agent_its_model_and_the_other_settings() {
         values.iter().position(|v| v == "High") < values.iter().position(|v| v == "Accept edits"),
         "thinking comes first: {values:?}"
     );
+    // each name stands in front of its value, as the spec draws it ("Thinking High ▼")
+    for (label, value) in [("Thinking", "High"), ("Mode", "Accept edits")] {
+        let name = c.h.get_by_label(label).rect();
+        let menu = header_menus(&c.h)
+            .into_iter()
+            .find(|node| node.value().as_deref() == Some(value))
+            .expect("the menu of the setting")
+            .rect();
+        assert!(
+            name.max.x <= menu.min.x,
+            "{label} {name:?} is not in front of {value} {menu:?}"
+        );
+    }
     let new_chat = c.h.get_by_role_and_label(Role::Button, "New chat").rect();
     assert!(
         new_chat.min.y > picker_top(&c.h),

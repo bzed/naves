@@ -459,7 +459,9 @@ fn setting_menu(ui: &mut egui::Ui, setting: &SettingView, enabled: bool) -> Opti
                 .find(|choice| &choice.value == current)
                 .map_or_else(|| current.clone(), |choice| choice.name.clone());
             let menu = ui.add_enabled_ui(enabled, |ui| {
-                egui::ComboBox::new(("setting", &setting.id), setting.name.clone())
+                // the name in front of its value, as the spec draws it: egui puts a combo box's own label behind it
+                ui.label(setting.name.clone());
+                egui::ComboBox::from_id_salt(("setting", &setting.id))
                     .selected_text(RichText::new(shown).color(quiet))
                     .show_ui(ui, |ui| {
                         for choice in choices {
