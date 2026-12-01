@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use super::ways::{check_position, invalid};
 use super::{By, EditsError, ElementId};
-use crate::objects::ObjectId;
+use crate::heightmap::MapGeo;
+use crate::objects::{ObjectId, Override, Overrides, PinnedEdit};
 
 /// Most placed models in one file.
 pub const MAX_MODELS: usize = 20_000;
@@ -711,5 +712,108 @@ impl ObjectEdits {
         let before = self.objects.len();
         self.objects.retain(|e| &e.object != object);
         before != self.objects.len()
+    }
+
+    /// The edits of generated objects as `edits/overrides.toml` has them, in map metres and radians, for the build:
+    /// the edits, and the entries whose position cannot be projected with the `(lat, lon)` that fails. Those are
+    /// kept in the file and are not applied.
+    #[must_use]
+    #[expect(
+        clippy::type_complexity,
+        reason = "the pair is what the build needs: the edits, and the entries it cannot place"
+    )]
+    pub fn to_overrides(&self, frame: &MapGeo) -> (Overrides, Vec<(u64, (f64, f64))>) {
+        let mut overrides = Overrides::default();
+        let mut unprojected = Vec::new();
+        for entry in &self.objects {
+            let edit = match &entry.edit {
+                ObjectAction::Moved { at, yaw_deg } => {
+                    let Ok((x, y)) = frame.to_map(at.0, at.1) else {
+                        unprojected.push((entry.id, *at));
+                        continue;
+                    };
+                    Override::Moved {
+                        x,
+                        y,
+                        yaw: yaw_deg.to_radians(),
+                    }
+                }
+                ObjectAction::Deleted => Override::Deleted,
+                ObjectAction::Replaced { model } => Override::Replaced {
+                    model: model.clone(),
+                },
+            };
+            let Ok((x, y)) = frame.to_map(entry.generated_at.0, entry.generated_at.1) else {
+                unprojected.push((entry.id, entry.generated_at));
+                continue;
+            };
+            overrides.edits.push(PinnedEdit {
+                id: entry.object.clone(),
+                generated_model: entry.generated_model.clone(),
+                generated_at: (x, y),
+                generated_yaw: entry.generated_yaw_deg.to_radians(),
+                edit,
+            });
+        }
+        (overrides, unprojected)
+    }
+
+    /// The edits of `old` as entries of this file, in latitude and longitude and in degrees, as the user made them.
+    ///
+    /// # Errors
+    /// [`EditsError::Invalid`] for an edit whose position cannot be projected: it cannot be written in degrees.
+    pub fn from_overrides(
+        old: &Overrides,
+        frame: &MapGeo,
+    ) -> Result<Vec<NewObjectEdit>, EditsError> {
+        let mut edits = Vec::with_capacity(old.edits.len());
+        for entry in &old.edits {
+            let what = format!("object {}", entry.id);
+            let project = |x: f64, y: f64| {
+                frame
+                    .to_geo(x, y)
+                    .map_err(|_| invalid(&what, "the position cannot be projected"))
+            };
+            let (lat, lon) = project(entry.generated_at.0, entry.generated_at.1)?;
+            let edit = match &entry.edit {
+                Override::Moved { x, y, yaw } => ObjectAction::Moved {
+                    at: project(*x, *y)?,
+                    yaw_deg: yaw.to_degrees(),
+                },
+                Override::Deleted => ObjectAction::Deleted,
+                Override::Replaced { model } => ObjectAction::Replaced {
+                    model: model.clone(),
+                },
+            };
+            edits.push(NewObjectEdit {
+                object: entry.id.clone(),
+                generated_model: entry.generated_model.clone(),
+                generated_at: (lat, lon),
+                generated_yaw_deg: entry.generated_yaw.to_degrees(),
+                edit,
+                by: By::User,
+            });
+        }
+        Ok(edits)
+    }
+
+    /// Moves the edits of `old` over into this set and returns how many were added: an edit of an object this set
+    /// already edits is left out, because what is here is newer.
+    ///
+    /// # Errors
+    /// [`EditsError`] as [`ObjectEdits::from_overrides`] and [`ObjectEdits::set_object_edit`]; the set is unchanged
+    /// then.
+    pub fn migrate(&mut self, old: &Overrides, frame: &MapGeo) -> Result<usize, EditsError> {
+        let mut work = self.clone();
+        let mut added = 0;
+        for new in Self::from_overrides(old, frame)? {
+            if work.objects.iter().any(|e| e.object == new.object) {
+                continue;
+            }
+            work.set_object_edit(new)?;
+            added += 1;
+        }
+        *self = work;
+        Ok(added)
     }
 }

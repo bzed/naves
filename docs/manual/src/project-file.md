@@ -193,8 +193,9 @@ Both sections are left out of the file while they are empty or default.
 
 ## `edits/overrides.toml`
 
-Not part of `naves.toml`: a file of its own in the project folder, for the changes you make by hand to what Náves
-generates. The editor will write it; for now you edit it by hand. A missing file means no edits.
+The old file of `edits/objects.toml` below: it is still read, so an existing project keeps working, but the editor
+moves its entries into `edits/objects.toml` when you open the project and save, and an entry of `edits/objects.toml`
+for the same object wins over one here. New edits are written there. A missing file means no edits.
 
 Every object that Náves generates has a name that says where it comes from, such as `road/123:1-5/4` (the fifth
 object along the road stretch `123:1-5`; the numbers are OpenStreetMap way and node ids). An edit is pinned to that
@@ -226,9 +227,98 @@ Every number must be finite (TOML also allows `nan` and `inf`, which are rejecte
 non-empty and ASCII. A file that breaks this is refused when it is read, with a message that names the object and the
 field.
 
-If the object an edit was made for is gone, has become another model, or is more than 25 m from where it was, the edit
-was made for something else. It is **kept exactly as it is**, as an object of its own, and the build warns about it.
-A deletion with no object left to delete is dropped without a warning.
+How an edit finds its object is the same for both files; see *How an edit finds its object* under
+`edits/objects.toml` below.
+
+## `edits/objects.toml`
+
+Not part of `naves.toml` either: the models you placed yourself, the changes you made to objects Náves generates,
+and the bridges you replaced by a model. A missing file means no edits. Positions are `[lat, lon]` in WGS84 degrees,
+rotations are degrees clockwise from north as the editor shows them, and scales are multipliers. Moving the centre,
+the extent or the scale of the project keeps everything where it was in the world.
+
+```toml
+format = 1
+next_id = 4
+
+# a model you placed: a rock, 2.5 times its size, turned by 90 degrees, 1.5 m above the ground
+[[model]]
+id = 1
+model = "dz\\rocks\\rock_big.p3d"
+at = [47.5500, 12.9700]
+yaw_deg = 90.0
+scale = 2.5
+height = { offset = 1.5 }
+earthwork = "none"
+by = "user"
+
+# an object Náves generated, moved and turned a little
+[[object]]
+id = 2
+object = "road/123:1-5/4"
+generated_model = "dz\\structures\\roads\\parts\\asf3_25.p3d"
+generated_at = [47.5500, 12.9700]
+generated_yaw_deg = 0.0
+
+[object.edit]
+kind = "moved"
+at = [47.5501, 12.9702]
+yaw_deg = 270.0
+
+# a bridge replaced by another model, stretched to the span
+[[bridge]]
+id = 3
+at = [47.5600, 12.9800]
+ways = [9, "u2"]
+model = "dz\\bridges\\bridge_stone_25.p3d"
+scale = 1.5
+offset_m = -1.25
+```
+
+| Field | Valid values |
+|---|---|
+| `format` | `1` |
+| `next_id` | the id the next entry gets; greater than every `id` in the file, and the three lists share the numbering |
+| `model.model` | a model path: relative, `/` or `\\` between its parts, 1 to 256 bytes of printable ASCII, no empty part, no `..`, no drive letter |
+| `model.at` | `[lat, lon]`, where it stands |
+| `model.yaw_deg` | degrees clockwise from north, -360 to 720; the editor writes 0 to 360 |
+| `model.scale` | 0.1 to 10, default 1 |
+| `model.height` | `"ground"` (default) or `{ offset = metres }`, -100 to 100, above (or below) the ground |
+| `model.earthwork` | `"fit"` or `"none"`; left out for the default of the kind |
+| `object.object` | the name of the generated object, such as `road/123:1-5/4` |
+| `object.generated_model`, `generated_at`, `generated_yaw_deg` | the model, the position `[lat, lon]` in WGS84 degrees and the rotation in degrees that object had when you edited it; they tell whether the object is still the one the edit was made for |
+| `object.edit.kind` | `moved` (with `at` in `[lat, lon]` and `yaw_deg`), `deleted`, or `replaced` (with `model`) |
+| `bridge.at` | `[lat, lon]` near the middle of the span |
+| `bridge.ways` | 1 to 16 way ids of the span: `9` for an OpenStreetMap way, `"u2"` for one you drew |
+| `bridge.model` | the model that replaces the bridge |
+| `bridge.scale` | 0.5 to 2.0; left out to fit a bridge model to the span |
+| `bridge.yaw_deg` | degrees clockwise from north; left out to follow the span |
+| `bridge.offset_m` | -100 to 100, default 0: above (or below) the deck, in real metres |
+| `bridge.earthwork` | `"fit"` (default) or `"none"` |
+| `by` | `user` (default) or `ai`: who made the entry |
+
+At most 20 000 placed models, 20 000 object edits and 2 000 bridge replacements. Every number must be finite (TOML
+also allows `nan` and `inf`, which are rejected) and a model path that is absolute, has a drive letter, holds `..` or
+an empty part, or is not printable ASCII is refused when the file is read, with a message that names the entry.
+
+There is one edit per generated object and one replacement per span: writing a second edit of the same object replaces
+the first, and a second replacement within a metre of the first that shares a way replaces it too.
+
+### How an edit finds its object
+
+A build looks for the object an edit names, still with the model the edit recorded and within 25 m of where it was;
+the edit is applied to that one. When the name is gone, because the road was redrawn or the stretch was numbered
+differently, the edit follows its object by place: it takes the nearest generated object of the same model that no
+other edit took, when that one lies within 25 m of where the edit's object was. An object takes at most one edit.
+
+An edit that finds no object at all was made for something that is gone: it is **kept exactly as it is** in the file,
+stands as an object of its own and is reported as `orphaned_edit`. A deletion with no object left to delete is dropped
+without a warning.
+
+The same rules apply to the entries of `edits/overrides.toml`, which is the old form of the same edits.
+
+A terrain shape can be attached to either: `attached = { model = 1 }` in `edits/terrain.toml` goes with the placed
+model 1, `attached = { bridge = 2 }` with the bridge replacement 2, and deleting the entry deletes its shapes.
 
 ## `edits/ways.toml`
 
@@ -411,80 +501,3 @@ order of the ids:
 An edit with nothing on the map is kept in the file and reported as `edit_outside_map`; a shape of a way that is gone
 is reported as `edit_broken`. `build/report.json` counts them in `edits` as `terrain_applied`, `terrain_broken` and
 `terrain_outside`.
-
-## `edits/objects.toml`
-
-Not part of `naves.toml` either: the models you placed yourself, the changes you made to objects Náves generates,
-and the bridges you replaced by a model. A missing file means no edits. Positions are `[lat, lon]` in WGS84 degrees,
-rotations are degrees clockwise from north as the editor shows them, and scales are multipliers. Moving the centre,
-the extent or the scale of the project keeps everything where it was in the world.
-
-```toml
-format = 1
-next_id = 4
-
-# a model you placed: a rock, 2.5 times its size, turned by 90 degrees, 1.5 m above the ground
-[[model]]
-id = 1
-model = "dz\\rocks\\rock_big.p3d"
-at = [47.5500, 12.9700]
-yaw_deg = 90.0
-scale = 2.5
-height = { offset = 1.5 }
-earthwork = "none"
-by = "user"
-
-# an object Náves generated, moved and turned a little
-[[object]]
-id = 2
-object = "road/123:1-5/4"
-generated_model = "dz\\structures\\roads\\parts\\asf3_25.p3d"
-generated_at = [10.5, 20.25]
-generated_yaw_deg = 0.0
-
-[object.edit]
-kind = "moved"
-at = [47.5501, 12.9702]
-yaw_deg = 270.0
-
-# a bridge replaced by another model, stretched to the span
-[[bridge]]
-id = 3
-at = [47.5600, 12.9800]
-ways = [9, "u2"]
-model = "dz\\bridges\\bridge_stone_25.p3d"
-scale = 1.5
-offset_m = -1.25
-```
-
-| Field | Valid values |
-|---|---|
-| `format` | `1` |
-| `next_id` | the id the next entry gets; greater than every `id` in the file, and the three lists share the numbering |
-| `model.model` | a model path: relative, `/` or `\\` between its parts, 1 to 256 bytes of printable ASCII, no empty part, no `..`, no drive letter |
-| `model.at` | `[lat, lon]`, where it stands |
-| `model.yaw_deg` | degrees clockwise from north, -360 to 720; the editor writes 0 to 360 |
-| `model.scale` | 0.1 to 10, default 1 |
-| `model.height` | `"ground"` (default) or `{ offset = metres }`, -100 to 100, above (or below) the ground |
-| `model.earthwork` | `"fit"` or `"none"`; left out for the default of the kind |
-| `object.object` | the name of the generated object, such as `road/123:1-5/4` (see `edits/overrides.toml` above) |
-| `object.generated_model`, `generated_at`, `generated_yaw_deg` | the model, the position `[east, north]` in map metres and the rotation in degrees that object had when you edited it; they tell whether the object is still the one the edit was made for |
-| `object.edit.kind` | `moved` (with `at` in `[lat, lon]` and `yaw_deg`), `deleted`, or `replaced` (with `model`) |
-| `bridge.at` | `[lat, lon]` near the middle of the span |
-| `bridge.ways` | 1 to 16 way ids of the span: `9` for an OpenStreetMap way, `"u2"` for one you drew |
-| `bridge.model` | the model that replaces the bridge |
-| `bridge.scale` | 0.5 to 2.0; left out to fit a bridge model to the span |
-| `bridge.yaw_deg` | degrees clockwise from north; left out to follow the span |
-| `bridge.offset_m` | -100 to 100, default 0: above (or below) the deck, in real metres |
-| `bridge.earthwork` | `"fit"` (default) or `"none"` |
-| `by` | `user` (default) or `ai`: who made the entry |
-
-At most 20 000 placed models, 20 000 object edits and 2 000 bridge replacements. Every number must be finite (TOML
-also allows `nan` and `inf`, which are rejected) and a model path that is absolute, has a drive letter, holds `..` or
-an empty part, or is not printable ASCII is refused when the file is read, with a message that names the entry.
-
-There is one edit per generated object and one replacement per span: writing a second edit of the same object replaces
-the first, and a second replacement within a metre of the first that shares a way replaces it too.
-
-A terrain shape can be attached to either: `attached = { model = 1 }` in `edits/terrain.toml` goes with the placed
-model 1, `attached = { bridge = 2 }` with the bridge replacement 2, and deleting the entry deletes its shapes.

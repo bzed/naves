@@ -8,7 +8,8 @@
 //! regenerating the map keeps it. If the object it was made for is gone, or has become something else, the
 //! edit is kept exactly as it is and becomes an object of its own; a warning points at it.
 
-use std::collections::BTreeMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -292,9 +293,14 @@ pub struct OrphanedEdit {
 
 /// Applies the edits to the generated objects.
 ///
-/// An edit whose object is gone, has another model, or lies more than 25 m from where it was generated was
-/// made for something else: it is kept exactly as it is and becomes an object of its own, and is reported.
-/// A deletion with no object left has nothing to keep and is dropped silently.
+/// An edit takes the object it names when that object still is the one the edit was made for: the same model, within
+/// 25 m of where it was. An edit whose object was renamed keeps following it by place: it takes the nearest object of
+/// the same model that no other edit has taken, when that one lies within 25 m of where the edit's object was. An
+/// object takes at most one edit; of two edits that want the same object the nearer one wins, and on the same distance
+/// the one whose object id sorts first.
+///
+/// An edit that finds no object at all was made for something that is gone: it is kept exactly as it is and becomes
+/// an object of its own, and is reported. A deletion with no object left has nothing to keep and is dropped silently.
 #[must_use]
 pub fn apply_overrides(
     generated: &[GeneratedObject],
@@ -305,13 +311,50 @@ pub fn apply_overrides(
     for edit in &overrides.edits {
         edits.insert(&edit.id, edit);
     }
+    let near = |edit: &PinnedEdit, object: &GeneratedObject| {
+        edit.generated_model == object.model
+            && (object.x - edit.generated_at.0).hypot(object.y - edit.generated_at.1)
+                <= SAME_OBJECT_M
+    };
+    // the edit each object takes, first by name
+    let mut assigned: Vec<Option<&PinnedEdit>> = generated
+        .iter()
+        .map(|object| edits.get(&object.id).copied().filter(|e| near(e, object)))
+        .collect();
+    let mut taken: BTreeSet<&ObjectId> = assigned.iter().flatten().map(|e| &e.id).collect();
+    // then by place, for the edits that did not find their object
+    for (&id, &edit) in &edits {
+        if taken.contains(&id) {
+            continue;
+        }
+        let mut best: Option<(f64, &ObjectId, usize)> = None;
+        for (index, (object, slot)) in generated.iter().zip(assigned.iter()).enumerate() {
+            if slot.is_some() || object.model != edit.generated_model {
+                continue;
+            }
+            let distance = (object.x - edit.generated_at.0).hypot(object.y - edit.generated_at.1);
+            if distance > SAME_OBJECT_M {
+                continue;
+            }
+            let better = best.as_ref().is_none_or(|(nearest, nearest_id, _)| {
+                distance
+                    .total_cmp(nearest)
+                    .then_with(|| object.id.cmp(nearest_id))
+                    == Ordering::Less
+            });
+            if better {
+                best = Some((distance, &object.id, index));
+            }
+        }
+        if let Some((_, _, index)) = best
+            && let Some(slot) = assigned.get_mut(index)
+        {
+            *slot = Some(edit);
+            taken.insert(id);
+        }
+    }
     let mut placed = Vec::new();
-    let mut used: Vec<&ObjectId> = Vec::new();
-    for object in generated {
-        let edit = edits.get(&object.id).filter(|e| {
-            e.generated_model == object.model
-                && (object.x - e.generated_at.0).hypot(object.y - e.generated_at.1) <= SAME_OBJECT_M
-        });
+    for (object, edit) in generated.iter().zip(assigned) {
         let mut object = PlacedObject {
             id: Some(object.id.clone()),
             model: object.model.clone(),
@@ -321,7 +364,6 @@ pub fn apply_overrides(
             scale: object.scale,
         };
         if let Some(edit) = edit {
-            used.push(&edit.id);
             match &edit.edit {
                 Override::Deleted => continue,
                 Override::Moved { x, y, yaw } => (object.x, object.y, object.yaw) = (*x, *y, *yaw),
@@ -336,7 +378,7 @@ pub fn apply_overrides(
     }
     let mut orphans = Vec::new();
     for (id, edit) in edits {
-        if used.contains(&id) {
+        if taken.contains(&id) {
             continue;
         }
         let object = match &edit.edit {

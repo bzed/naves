@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - Settings → Agent and the manual say plainly that, while access is on, any program you run can use the open editor through `naves mcp --attach` (the entry holds no secret and the bare attach falls back to the newest editor).
+- Edits of generated objects live in `edits/objects.toml` in latitude and longitude and follow their object by place when its name changed; `edits/overrides.toml` is still read and is moved over by the editor.
 
 ### Fixed
 

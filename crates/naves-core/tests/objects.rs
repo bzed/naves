@@ -279,6 +279,81 @@ fn moved_far_makes_an_orphan() {
 }
 
 #[test]
+fn an_edit_follows_its_object_by_place() {
+    // regenerated: the object is now generated under another name, 3 m from where the edit made it
+    let g = vec![generated("a", 0, "m1", 13.0, 20.0)];
+    let o = Overrides {
+        edits: vec![edit(
+            "old",
+            2,
+            "m1",
+            (10.0, 20.0),
+            Override::Moved {
+                x: 30.0,
+                y: 40.0,
+                yaw: 1.0,
+            },
+        )],
+    };
+    let (placed, orphans) = apply_overrides(&g, &o);
+    assert_eq!(orphans.len(), 0, "{orphans:?}");
+    assert_eq!(placed.len(), 1);
+    assert_eq!(placed[0].id, Some(id("a", 0)));
+    assert_eq!((placed[0].x, placed[0].y, placed[0].yaw), (30.0, 40.0, 1.0));
+}
+
+#[test]
+fn a_fallback_takes_one_object_once() {
+    let g = vec![generated("a", 0, "m1", 10.0, 20.0)];
+    let o = Overrides {
+        edits: vec![
+            edit(
+                "b",
+                0,
+                "m1",
+                (10.0, 20.0),
+                Override::Moved {
+                    x: 30.0,
+                    y: 40.0,
+                    yaw: 1.0,
+                },
+            ),
+            edit(
+                "c",
+                0,
+                "m1",
+                (12.0, 20.0),
+                Override::Moved {
+                    x: 50.0,
+                    y: 60.0,
+                    yaw: 2.0,
+                },
+            ),
+        ],
+    };
+    let (placed, orphans) = apply_overrides(&g, &o);
+    // the object takes one edit, and it is the nearer one
+    assert_eq!(
+        placed.iter().filter(|p| p.id == Some(id("a", 0))).count(),
+        1
+    );
+    assert_eq!(placed.len(), 2, "{placed:?}");
+    assert!(
+        placed
+            .iter()
+            .any(|p| p.id == Some(id("a", 0)) && p.x.to_bits() == 30.0_f64.to_bits())
+    );
+    // the other is kept as an object of its own
+    assert_eq!(orphans.len(), 1, "{orphans:?}");
+    assert_eq!(orphans[0].id, id("c", 0));
+    assert!(
+        placed
+            .iter()
+            .any(|p| p.id.is_none() && p.x.to_bits() == 50.0_f64.to_bits())
+    );
+}
+
+#[test]
 fn orphan_stays_exactly_where_it_was() {
     let o = Overrides {
         edits: vec![edit(

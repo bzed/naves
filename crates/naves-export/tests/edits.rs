@@ -16,9 +16,10 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use naves_core::edits::{
-    Attached, By, ElementId, Height, NewShape, ShapeKind, Stage, TerrainEdits, USER_ID_BASE,
-    WayEdits,
+    Attached, By, ElementId, Height, NewObjectEdit, NewShape, ObjectAction, ObjectEdits, ShapeKind,
+    Stage, TerrainEdits, USER_ID_BASE, WayEdits,
 };
+use naves_core::objects::{Override, Overrides, PinnedEdit, PlacedObject};
 use naves_core::osm::OsmWay;
 use naves_core::project::Project;
 use naves_core::validate::Rule;
@@ -681,4 +682,100 @@ fn the_report_counts_terrain_edits() {
     assert_eq!(report["edits"]["terrain_outside"], 1);
     let line = out.edits.as_deref().expect("an edits line");
     assert!(line.contains("1 terrain edits applied"), "{line}");
+}
+
+/// The edit of a generated object in the old `edits/overrides.toml` for `object`, in map metres.
+fn pinned_edit(object: &PlacedObject, what: Override) -> PinnedEdit {
+    PinnedEdit {
+        id: object.id.clone().unwrap(),
+        generated_model: object.model.clone(),
+        generated_at: (object.x, object.y),
+        generated_yaw: object.yaw,
+        edit: what,
+    }
+}
+
+#[test]
+fn a_build_with_only_overrides_is_unchanged() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let object = before.objects.first().unwrap().clone();
+
+    let mut overrides = Overrides::default();
+    overrides
+        .edits
+        .push(pinned_edit(&object, Override::Deleted));
+    overrides.save(&proj).unwrap();
+
+    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert!(
+        after.objects.iter().all(|o| o.id != object.id),
+        "{:?}",
+        after.objects
+    );
+    assert_eq!(after.objects.len() + 1, before.objects.len());
+    assert!(
+        after
+            .violations
+            .iter()
+            .all(|v| v.rule != Rule::OrphanedEdit),
+        "{:?}",
+        after.violations
+    );
+}
+
+#[test]
+fn objects_win_over_old_overrides() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let object = before.objects.first().unwrap().clone();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let (lat, lon) = frame.to_geo(object.x, object.y).unwrap();
+    let target = frame.to_geo(object.x + 5.0, object.y + 5.0).unwrap();
+
+    // the old file deletes the object, the new one moves it: the new one wins, and only once
+    let mut overrides = Overrides::default();
+    overrides
+        .edits
+        .push(pinned_edit(&object, Override::Deleted));
+    overrides.save(&proj).unwrap();
+    let mut objects = ObjectEdits::default();
+    objects
+        .set_object_edit(NewObjectEdit {
+            object: object.id.clone().unwrap(),
+            generated_model: object.model.clone(),
+            generated_at: (lat, lon),
+            generated_yaw_deg: object.yaw.to_degrees(),
+            edit: ObjectAction::Moved {
+                at: target,
+                yaw_deg: 90.0,
+            },
+            by: By::User,
+        })
+        .unwrap();
+    objects.save(&proj).unwrap();
+
+    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let found: Vec<&PlacedObject> = after.objects.iter().filter(|o| o.id == object.id).collect();
+    assert_eq!(found.len(), 1, "{:?}", after.objects);
+    assert_eq!(after.objects.len(), before.objects.len());
+    assert!(
+        (found[0].x - (object.x + 5.0)).abs() < 0.01
+            && (found[0].y - (object.y + 5.0)).abs() < 0.01,
+        "{} {} vs {} {}",
+        found[0].x,
+        found[0].y,
+        object.x,
+        object.y
+    );
+    assert!(
+        after
+            .violations
+            .iter()
+            .all(|v| v.rule != Rule::OrphanedEdit),
+        "{:?}",
+        after.violations
+    );
 }

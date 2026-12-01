@@ -208,7 +208,7 @@ half a bridge model, a model would reach a junction or the end of the road, or t
 straight line of a model. The road is left as it was solved, and the
 ground under it as the build leaves it (a fill, as for any road); the position is the middle of the run and the number
 is how far the road stands above the ground. Look at it in the game or the map: replace the pieces by a bridge in
-`edits/overrides.toml`, move the OSM line, or accept it. Dips without water are filled and not reported.
+`edits/objects.toml`, move the OSM line, or accept it. Dips without water are filled and not reported.
 
 **`bridge_clearance`: "A bridge clears the road below by only 1.6 m, the minimum is 4.5 m"**
 A bridge crosses another road without a shared node and there are not 4.5 m between that road and the deck

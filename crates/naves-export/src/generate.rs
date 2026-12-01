@@ -22,7 +22,7 @@ use naves_core::conform::{AreaPatch, Conformed, LevelPatch, conform_held};
 use naves_core::dem::Dem;
 use naves_core::dips::{Dip, DipAction, decide, find_dips};
 use naves_core::edits::{
-    EditReport, ElementId, Stage, TerrainEdits, TerrainReport, WayAction, WayEdits,
+    EditReport, ElementId, ObjectEdits, Stage, TerrainEdits, TerrainReport, WayAction, WayEdits,
     apply_lot_edits, apply_terrain_edits, apply_way_edits,
 };
 use naves_core::features::{Feature, FeatureKind, road_features, water_lines};
@@ -181,6 +181,8 @@ struct Read {
     way_edits: WayEdits,
     /// The terrain edits.
     terrain: TerrainEdits,
+    /// The placed models, the edits of generated objects and the bridge replacements of `edits/objects.toml`.
+    objects: ObjectEdits,
     /// The raw ids of the ways with the edits applied: what a shape attached to a way is checked against.
     way_ids: BTreeSet<i64>,
 }
@@ -204,6 +206,8 @@ pub struct Source {
     pub report: EditReport,
     /// The terrain strokes and earthwork shapes of `edits/terrain.toml`.
     pub terrain: TerrainEdits,
+    /// The placed models, the edits of generated objects and the bridge replacements of `edits/objects.toml`.
+    pub objects: ObjectEdits,
 }
 
 impl Source {
@@ -250,6 +254,10 @@ pub(crate) fn read_source_with(
         path: project_dir.join("edits/terrain.toml"),
         source,
     })?;
+    let objects = ObjectEdits::load(project_dir).map_err(|source| BuildError::Edits {
+        path: project_dir.join("edits/objects.toml"),
+        source,
+    })?;
     Ok(Source {
         frame,
         map_size_m: project.map_size_m(),
@@ -258,6 +266,7 @@ pub(crate) fn read_source_with(
         ways,
         report,
         terrain,
+        objects,
     })
 }
 
@@ -286,6 +295,7 @@ fn read_features(
         extract: source.extract,
         way_edits: source.edits,
         terrain: source.terrain,
+        objects: source.objects,
         way_ids: source.ways.ways.iter().map(|w| w.id).collect(),
     })
 }
@@ -1351,7 +1361,16 @@ pub fn generate_from(
         osm_data.as_deref(),
         progress,
     )?;
-    let overrides = Overrides::load(project_dir)?;
+    // `edits/objects.toml` is where an edit of a generated object lives now; `edits/overrides.toml` is the old file,
+    // still read for a project that was not migrated, and what `objects.toml` has wins
+    let old_overrides = Overrides::load(project_dir)?;
+    let (mut overrides, unprojected) = read.objects.to_overrides(&frame);
+    overrides.edits = old_overrides
+        .edits
+        .into_iter()
+        .filter(|edit| !read.objects.objects.iter().any(|e| e.object == edit.id))
+        .chain(overrides.edits)
+        .collect();
     let lakes = sources
         .osm
         .as_ref()
@@ -1428,6 +1447,13 @@ pub fn generate_from(
     );
 
     let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
+    if !unprojected.is_empty() {
+        warnings.push(format!(
+            "{} edit(s) in edits/objects.toml cannot be placed on the map: their position cannot be projected; they \
+             are kept in the file and are not applied",
+            unprojected.len()
+        ));
+    }
     let skipped = skipped_lots + skipped_lot_rings;
     if skipped > 0 {
         warnings.push(format!(

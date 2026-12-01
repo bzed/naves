@@ -12,7 +12,9 @@ use naves_core::edits::{
     BridgeReplacement, By, Earthwork, EditsError, ElementId, HeightMode, MAX_BRIDGE_WAYS,
     NewBridge, NewModel, NewObjectEdit, ObjectAction, ObjectEdit, ObjectEdits, PlacedModel,
 };
-use naves_core::objects::ObjectId;
+use naves_core::heightmap::MapGeo;
+use naves_core::objects::{ObjectId, Override, Overrides, PinnedEdit};
+use naves_core::project::Project;
 
 fn model(file: &str) -> NewModel {
     NewModel {
@@ -465,4 +467,138 @@ fn ops_leave_the_set_unchanged_on_error() {
         .unwrap();
     assert!(edits.reset_object(&object));
     assert_eq!(edits.objects.len(), 0);
+}
+
+fn frame() -> MapGeo {
+    MapGeo::new(&Project::new("Migration", 47.55, 12.9, 1000.0)).unwrap()
+}
+
+fn pinned(object: &str, at: (f64, f64), what: Override) -> PinnedEdit {
+    PinnedEdit {
+        id: object.parse().unwrap(),
+        generated_model: "dz/roads/asf1_6.p3d".to_string(),
+        generated_at: at,
+        generated_yaw: 0.0,
+        edit: what,
+    }
+}
+
+#[test]
+fn migration_takes_only_what_is_missing() {
+    let frame = frame();
+    let at = frame.to_map(47.55, 12.9).unwrap();
+    let mut edits = ObjectEdits::default();
+    edits
+        .set_object_edit(edit("road/1:1-2/0", ObjectAction::Deleted))
+        .unwrap();
+    let old = Overrides {
+        edits: vec![
+            pinned("road/1:1-2/0", at, Override::Deleted),
+            pinned(
+                "road/1:1-2/1",
+                at,
+                Override::Moved {
+                    x: at.0 + 12.0,
+                    y: at.1 - 5.0,
+                    yaw: 0.5,
+                },
+            ),
+            pinned(
+                "road/1:1-2/2",
+                at,
+                Override::Replaced {
+                    model: "dz/roads/asf3_25.p3d".to_string(),
+                },
+            ),
+        ],
+    };
+
+    assert_eq!(edits.migrate(&old, &frame).unwrap(), 2);
+    assert_eq!(edits.objects.len(), 3);
+    // what the set had keeps its id and its action, the two new ones follow in the file's order
+    assert_eq!(edits.objects[0].id, 1);
+    assert_eq!(edits.objects[0].edit, ObjectAction::Deleted);
+    assert_eq!(edits.objects[1].object.to_string(), "road/1:1-2/1");
+    assert_eq!(edits.objects[2].object.to_string(), "road/1:1-2/2");
+    assert!(edits.objects.iter().all(|e| e.by == By::User));
+    assert_eq!(edits.next_id, 4);
+
+    // ... and the positions come back through the other direction
+    let (back, unprojected) = edits.to_overrides(&frame);
+    assert!(unprojected.is_empty(), "{unprojected:?}");
+    assert_eq!(back.edits.len(), 3);
+    let before = &old.edits[0].generated_at;
+    let after = back.edits[0].generated_at;
+    assert!(
+        (after.0 - before.0).hypot(after.1 - before.1) < 0.01,
+        "{after:?} {before:?}"
+    );
+    match (&old.edits[1].edit, &back.edits[1].edit) {
+        (
+            Override::Moved { x, y, yaw },
+            Override::Moved {
+                x: back_x,
+                y: back_y,
+                yaw: back_yaw,
+            },
+        ) => {
+            assert!(
+                (back_x - x).hypot(back_y - y) < 0.01,
+                "{back_x} {back_y} vs {x} {y}"
+            );
+            assert!((back_yaw - yaw).abs() < 1e-9, "{back_yaw} {yaw}");
+        }
+        other => panic!("not both moved: {other:?}"),
+    }
+    assert_eq!(back.edits[1].id.to_string(), "road/1:1-2/1");
+}
+
+#[test]
+fn a_position_outside_the_projection_is_reported() {
+    let frame = frame();
+    // positions that cannot be projected (`validate` refuses them, so these are built by hand)
+    let mut far = ObjectEdit::from_new(1, edit("road/1:1-2/0", ObjectAction::Deleted));
+    far.generated_at = (f64::NAN, 12.9);
+    let mut moved = ObjectEdit::from_new(
+        2,
+        edit(
+            "road/1:1-2/1",
+            ObjectAction::Moved {
+                at: (f64::NAN, 0.0),
+                yaw_deg: 0.0,
+            },
+        ),
+    );
+    moved.generated_at = (47.55, 12.9);
+    let edits = ObjectEdits {
+        next_id: 3,
+        objects: vec![far, moved],
+        ..ObjectEdits::default()
+    };
+
+    let (overrides, unprojected) = edits.to_overrides(&frame);
+    assert!(overrides.edits.is_empty(), "{:?}", overrides.edits);
+    assert_eq!(unprojected.len(), 2, "{unprojected:?}");
+    assert_eq!(unprojected[0].0, 1);
+    assert!(unprojected[0].1.0.is_nan(), "{:?}", unprojected[0].1);
+    assert_eq!(unprojected[1].0, 2);
+    assert!(unprojected[1].1.0.is_nan(), "{:?}", unprojected[1].1);
+
+    // the other direction refuses to invent a position, and leaves the set alone
+    let old = Overrides {
+        edits: vec![pinned("road/1:1-2/0", (-1.0e7, 0.0), Override::Deleted)],
+    };
+    assert!(matches!(
+        ObjectEdits::from_overrides(&old, &frame),
+        Err(EditsError::Invalid { .. })
+    ));
+    let mut set = ObjectEdits::default();
+    set.set_object_edit(edit("road/1:1-2/9", ObjectAction::Deleted))
+        .unwrap();
+    let before = set.clone();
+    assert!(matches!(
+        set.migrate(&old, &frame),
+        Err(EditsError::Invalid { .. })
+    ));
+    assert_eq!(set, before);
 }

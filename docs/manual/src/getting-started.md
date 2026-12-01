@@ -628,16 +628,16 @@ filled, as before, and one with a stream
 (`waterway=stream`, `river` or `canal` crossing the road), a river or a lake under it is left as it is and reported as
 `road_over_water` for you to look at. Only after the heights are solved is the dips' bridging decided, so **when a dip gets a
 bridge the roads are placed a second time and the road part of the build takes about twice as long** (there are no
-further rounds). The bridges of a dip are objects like any other and can be changed in `edits/overrides.toml`; their
+further rounds). The bridges of a dip are objects like any other and can be changed in `edits/objects.toml`; their
 ids are `road/<stretch>/bridge<n>/<slot>`.
 
 The ground under the pieces that were placed (not under the OSM line, which they may leave by some metres) is painted
 as soil, 2 m wider than the road.
 
-**Roads in the game.** `binarize` is given the game's road models (the build unpacks `structures_roads.pbo` and puts the models on its `P:` drive for the run, and removes them afterwards), and roads, junctions and bridges have been looked at in the game. The vehicle limits are less tested. If a bridge misbehaves, replace it in `edits/overrides.toml`.
+**Roads in the game.** `binarize` is given the game's road models (the build unpacks `structures_roads.pbo` and puts the models on its `P:` drive for the run, and removes them afterwards), and roads, junctions and bridges have been looked at in the game. The vehicle limits are less tested. If a bridge misbehaves, replace it in `edits/objects.toml`.
 
-Your own changes to what was generated are kept in `edits/overrides.toml`
-([the project file](project-file.md#editsoverridestoml)).
+Your own changes to what was generated are kept in `edits/objects.toml`
+([the project file](project-file.md#editsobjectstoml)).
 
 **The terrain changes where there are roads, so a [navigation mesh](navmesh.md) made earlier no longer fits.**
 `naves build` warns about that when the project has one.
