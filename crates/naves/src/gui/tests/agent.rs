@@ -463,6 +463,46 @@ fn an_edit_that_timed_out_is_never_applied_later() {
     assert!(!a.dir.join("edits/ways.toml").exists());
 }
 
+#[test]
+fn a_delete_that_timed_out_is_never_made_later() {
+    let mut a = agent(true);
+    // a model the agent placed, so that there is something to delete
+    let args = json!({
+        "model": "dz\\structures\\roads\\parts\\asf1_25.p3d",
+        "point": [750, 750],
+    });
+    let id = json_of(&a.call("model_place", &args))["id"]
+        .as_u64()
+        .unwrap();
+    let host = a
+        .host
+        .clone()
+        .with_edit_deadline(std::time::Duration::from_millis(50));
+    // the editor does not step: the wait runs out, and nothing may be deleted later
+    let result =
+        a.rt.block_on(host.delete_request("Deleted object 1".to_string(), id));
+    assert_eq!(
+        result.err().as_deref(),
+        Some("The editor did not answer in time, try again")
+    );
+    // now the editor steps and finds the request
+    a.h.run_steps(3);
+    let session = a.app().edit.session().unwrap();
+    assert_eq!(
+        session.source.objects.models.len(),
+        1,
+        "the model is still there"
+    );
+    assert_eq!(
+        naves_core::edits::ObjectEdits::load(&a.dir)
+            .unwrap()
+            .models
+            .len(),
+        1,
+        "the file is untouched"
+    );
+}
+
 fn image_width(result: &CallToolResult) -> u32 {
     use base64::Engine;
     assert_ne!(result.is_error, Some(true), "{}", text(result));

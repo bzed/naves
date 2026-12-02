@@ -240,6 +240,8 @@ pub enum EditorRequest {
         label: String,
         /// The entry.
         id: u64,
+        /// Run the delete only when [`EditClaim::start`] says so.
+        claim: Arc<EditClaim>,
         /// The source layer after the edit, or why it was not made.
         reply: Reply<Result<Arc<Source>, String>>,
     },
@@ -557,11 +559,23 @@ impl EditorHost {
 
     /// Asks the editor for the delete of `id`. When the wait runs out nothing is deleted.
     pub(super) async fn delete_object(&self, label: String, id: u64) -> Result<(), String> {
+        // a delete needs the map data; wait for it before taking the turn
         self.source().await?;
+        self.delete_request(label, id).await
+    }
+
+    /// Asks the editor for the delete of `id`. When the wait runs out the delete is given up for good: the editor
+    /// skips it.
+    pub(crate) async fn delete_request(&self, label: String, id: u64) -> Result<(), String> {
         let _turn = self.writes.lock().await;
-        self.ask(|reply| EditorRequest::DeleteObject { label, id, reply })
-            .await?
-            .map(|_| ())
+        self.wait_claim(|claim, reply| EditorRequest::DeleteObject {
+            label,
+            id,
+            claim,
+            reply,
+        })
+        .await
+        .map(|_| ())
     }
 
     /// The roads of the last build: what the editor has, or nothing while it makes them (and nothing while they
@@ -637,6 +651,19 @@ impl EditorHost {
         value_rx: oneshot::Receiver<T>,
         make: impl FnOnce(Arc<EditClaim>, Reply<Result<Arc<Source>, String>>) -> EditorRequest,
     ) -> Result<(T, Arc<Source>), String> {
+        let source = self.wait_claim(make).await?;
+        let value = value_rx
+            .await
+            .map_err(|_| "internal error: the edit returned no value".to_string())?;
+        Ok((value, source))
+    }
+
+    /// Sends what `make` builds from the claim and the reply, and waits for the answer. A wait that runs out gives the
+    /// request up for good: the editor skips it.
+    async fn wait_claim(
+        &self,
+        make: impl FnOnce(Arc<EditClaim>, Reply<Result<Arc<Source>, String>>) -> EditorRequest,
+    ) -> Result<Arc<Source>, String> {
         let claim = Arc::new(EditClaim::default());
         let guard = CancelOnDrop(Arc::clone(&claim));
         let mut answer = self.send(|reply| make(Arc::clone(&claim), reply))?;
@@ -649,10 +676,7 @@ impl EditorHost {
             Err(_) => answer.await.map_err(|_| self.closed())??,
         };
         drop(guard);
-        let value = value_rx
-            .await
-            .map_err(|_| "internal error: the edit returned no value".to_string())?;
-        Ok((value, source))
+        Ok(source)
     }
 
     /// Asks the editor for the road edit. When the wait runs out the edit is given up for good: the editor skips

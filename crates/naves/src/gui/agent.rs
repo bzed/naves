@@ -17,7 +17,8 @@ use super::viewport::{ViewFocus, WorldPoint};
 use super::worker::{HeightmapState, RoadsState};
 use super::{NavesApp, conversation, edit};
 use crate::mcp::editor::{
-    BuildReply, EditorRequest, Ready, ViewRect, ViewSelection, ViewState, ViewTarget, round_cm,
+    BuildReply, EditClaim, EditorRequest, Ready, ViewRect, ViewSelection, ViewState, ViewTarget,
+    round_cm,
 };
 use crate::mcp::host::{MapData, MapNeeds};
 use naves_core::edits::ElementId;
@@ -105,12 +106,7 @@ impl NavesApp {
                 claim,
                 reply,
             } => {
-                if !claim.start() {
-                    // the agent was told the edit timed out: it is never made
-                    reply.send(Err(GIVEN_UP.to_string())).ok();
-                    return;
-                }
-                let result = self.recorded_edit(label, |app| app.edit_way(op));
+                let result = self.claimed_edit(&claim, label, |app| app.edit_way(op));
                 reply.send(result).ok();
             }
             EditorRequest::EditTerrain {
@@ -119,11 +115,7 @@ impl NavesApp {
                 claim,
                 reply,
             } => {
-                if !claim.start() {
-                    reply.send(Err(GIVEN_UP.to_string())).ok();
-                    return;
-                }
-                let result = self.recorded_edit(label, |app| app.edit_terrain(op));
+                let result = self.claimed_edit(&claim, label, |app| app.edit_terrain(op));
                 reply.send(result).ok();
             }
             EditorRequest::EditObjects {
@@ -132,15 +124,16 @@ impl NavesApp {
                 claim,
                 reply,
             } => {
-                if !claim.start() {
-                    reply.send(Err(GIVEN_UP.to_string())).ok();
-                    return;
-                }
-                let result = self.recorded_edit(label, |app| app.edit_objects(op));
+                let result = self.claimed_edit(&claim, label, |app| app.edit_objects(op));
                 reply.send(result).ok();
             }
-            EditorRequest::DeleteObject { label, id, reply } => {
-                let result = self.recorded_edit(label, |app| app.delete_object(id));
+            EditorRequest::DeleteObject {
+                label,
+                id,
+                claim,
+                reply,
+            } => {
+                let result = self.claimed_edit(&claim, label, |app| app.delete_object(id));
                 reply.send(result).ok();
             }
             EditorRequest::Catalog(reply) => {
@@ -157,6 +150,20 @@ impl NavesApp {
                 reply.send(answer).ok();
             }
         }
+    }
+
+    /// Makes the edit an agent asked for, unless the agent was told its wait ran out: then it is never made (the
+    /// editor skipped the request). Answers the source layer after the edit.
+    fn claimed_edit(
+        &mut self,
+        claim: &EditClaim,
+        label: String,
+        edit: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<Arc<Source>, String> {
+        if !claim.start() {
+            return Err(GIVEN_UP.to_string());
+        }
+        self.recorded_edit(label, edit)
     }
 
     /// Makes the edit an agent asked for and records it as a row of the chat: what it changed, the undo step that
