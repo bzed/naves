@@ -26,6 +26,7 @@ mod brush;
 mod built;
 mod command_palette;
 mod dock;
+mod e2e;
 mod earthwork;
 mod edit;
 mod layers;

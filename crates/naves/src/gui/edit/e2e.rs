@@ -1,28 +1,26 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The end-to-end check of the terrain and object edits on the real working example (Berchtesgaden,
-//! `terrain_size` 2048). Not run by `make test`: it needs the project, the installed DayZ tools and many minutes.
+//! The end-to-end checks of the edits: what a person does with the GUI's tools, made through the same
+//! [`EditSession`], built and undone again.
+//!
+//! [`terrain_edits`] draws five edits next to and across real roads. [`object_edits`] starts from an
+//! `edits/overrides.toml` of two entries, places three road pieces, moves one generated piece, deletes another and
+//! replaces a bridge span, has an MCP agent place one model through the standalone host, and undoes and redoes every
+//! step.
+//!
+//! Both take their project folder, project and tools as parameters, so that `crates/naves/src/gui/tests/e2e.rs` runs
+//! them on a synthetic project with the fake tools in every `make test`, together with the images of the Terrain
+//! changes layer and the `expected.json` that the world check of `naves build` compares against — small ones there.
+//! The `#[ignore]`d wrappers at the end of this file bring what only the real working example (Berchtesgaden,
+//! `terrain_size` 2048) has: the folders from `NAVES_E2E_PROJECT` and `NAVES_E2E_OUT`, and the full-sized images.
 //!
 //! ```text
 //! NAVES_E2E_PROJECT=<copy of the project> NAVES_E2E_OUT=<folder for the images> \
 //!   cargo test -p naves --release e2e_terrain_edits -- --ignored --nocapture
-//! ```
-//!
-//! [`e2e_terrain_edits`] generates the map without edits, draws five edits next to and across real roads (the edits
-//! a person would draw with the GUI tools, made through the same [`EditSession`]), generates again, writes the
-//! Terrain changes layer and a map with the outlines to `NAVES_E2E_OUT`, and undoes every step.
-//!
-//! ```text
 //! NAVES_E2E_PROJECT=<copy of the project> NAVES_E2E_OUT=<folder for the images> \
 //!   cargo test -p naves --release e2e_object_edits -- --ignored --nocapture
 //! ```
-//!
-//! [`e2e_object_edits`] starts from an `edits/overrides.toml` of two entries, places three road pieces, moves one
-//! generated piece, deletes another and replaces a bridge through the same [`EditSession`] the GUI uses, has an MCP
-//! agent place one model through the standalone host, checks that undo and redo give the three edit files back byte
-//! for byte, generates again, writes the Terrain changes layer to `NAVES_E2E_OUT`, and leaves the edits in place for
-//! `naves build` to make the world from.
 
 #![expect(
     clippy::print_stdout,
@@ -63,13 +61,87 @@ use crate::mcp::host::{Host, StandaloneHost, ToolLocator};
 
 type P = (f64, f64);
 
+/// What a check needs to know about the map it runs on: the sites it picks have to suit it.
+pub(crate) struct Tuning {
+    /// How far inside the map's edge a site has to lie.
+    pub margin_m: f64,
+    /// A road site's distance to every other feature's point, and to the other sites, from the clearest to the
+    /// closest: the first tier that finds five sites is used.
+    pub site_tiers: &'static [(f64, f64)],
+    /// How far a slope site has to be from every road point.
+    pub clear_m: f64,
+}
+
+/// The real working example (Berchtesgaden): a 2048 m map with a dense network of roads.
+pub(crate) const EXAMPLE: Tuning = Tuning {
+    margin_m: 800.0,
+    site_tiers: &[(90.0, 600.0), (60.0, 400.0), (40.0, 300.0), (25.0, 200.0)],
+    clear_m: 60.0,
+};
+
+/// The project of the tests (the Königssee roads with a drawn bridge, a 1500 m map): the same checks, with the sites
+/// nearer to the edge and closer to each other.
+pub(crate) const SYNTHETIC: Tuning = Tuning {
+    margin_m: 100.0,
+    site_tiers: &[(60.0, 400.0), (40.0, 250.0), (25.0, 150.0), (15.0, 100.0)],
+    clear_m: 40.0,
+};
+
+/// One check's project, the tools it is built with, and what its map allows.
+pub(crate) struct Check<'a> {
+    dir: &'a Path,
+    project: &'a Project,
+    tools: &'a Tools,
+    tuning: Tuning,
+}
+
+impl<'a> Check<'a> {
+    /// The check of the project in `dir`, built with `tools` and picking its sites as `tuning` allows.
+    pub(crate) fn new(
+        dir: &'a Path,
+        project: &'a Project,
+        tools: &'a Tools,
+        tuning: Tuning,
+    ) -> Self {
+        Self {
+            dir,
+            project,
+            tools,
+            tuning,
+        }
+    }
+
+    /// The build of the project: with the session's source, or — with `None` — with the files as they are, as
+    /// `naves build` reads them. Also how long it took.
+    fn generate(&self, source: Option<naves_export::generate::Source>) -> (Generated, f64) {
+        let t = Instant::now();
+        let generated = generate_from(
+            self.dir,
+            self.project,
+            self.tools,
+            Stages::DEFAULT,
+            source,
+            &|m| println!("  {m}"),
+        )
+        .unwrap();
+        (generated, t.elapsed().as_secs_f64())
+    }
+}
+
+/// The folder named by the environment variable `name`: the wrappers' way in.
 fn env_path(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("set {name}")))
 }
 
 /// A straight stretch of a drivable road that is far from every other road or path: its middle, its unit
 /// direction and the feature id.
-fn sites(generated: &Generated, map_m: f64, clear: f64, spacing: f64) -> Vec<(P, P, String)> {
+fn sites(
+    generated: &Generated,
+    map_m: f64,
+    margin: f64,
+    clear: f64,
+    spacing: f64,
+) -> Vec<(P, P, String)> {
     let all: Vec<P> = generated
         .features
         .iter()
@@ -110,7 +182,8 @@ fn sites(generated: &Generated, map_m: f64, clear: f64, spacing: f64) -> Vec<(P,
                 continue;
             }
             let mid = (f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1));
-            if mid.0 < 800.0 || mid.1 < 800.0 || mid.0 > map_m - 800.0 || mid.1 > map_m - 800.0 {
+            if mid.0 < margin || mid.1 < margin || mid.0 > map_m - margin || mid.1 > map_m - margin
+            {
                 continue;
             }
             let dir = ((b.0 - a.0) / len, (b.1 - a.1) / len);
@@ -169,25 +242,6 @@ fn shape(kind: ShapeKind, stage: Stage) -> NewShape {
     }
 }
 
-fn generate_timed(
-    dir: &Path,
-    project: &Project,
-    tools: &Tools,
-    session: &EditSession,
-) -> (Generated, f64) {
-    let t = Instant::now();
-    let g = generate_from(
-        dir,
-        project,
-        tools,
-        Stages::DEFAULT,
-        Some((*session.source).clone()),
-        &|m| println!("  {m}"),
-    )
-    .unwrap();
-    (g, t.elapsed().as_secs_f64())
-}
-
 fn edit_files(dir: &Path) -> (String, String) {
     let read = |n: &str| std::fs::read_to_string(dir.join("edits").join(n)).unwrap_or_default();
     (read("ways.toml"), read("terrain.toml"))
@@ -202,52 +256,33 @@ fn is_empty_edits(dir: &Path) -> bool {
     ways_empty && terrain_empty
 }
 
-fn draw_line(img: &mut image::RgbaImage, req: &RenderRequest, a: P, b: P, colour: [u8; 4]) {
-    let scale = f64::from(img.width()) / (req.x1 - req.x0);
-    let to_px = |p: P| {
-        (
-            (p.0 - req.x0) * scale,
-            f64::from(img.height()) - (p.1 - req.y0) * scale,
-        )
-    };
-    let (pa, pb) = (to_px(a), to_px(b));
-    let steps = (pb.0 - pa.0).hypot(pb.1 - pa.1).ceil().max(1.0) as u32;
-    for i in 0..=steps {
-        let t = f64::from(i) / f64::from(steps);
-        let (x, y) = (pa.0 + (pb.0 - pa.0) * t, pa.1 + (pb.1 - pa.1) * t);
-        for dx in 0..2_i64 {
-            for dy in 0..2_i64 {
-                let (px, py) = (x as i64 + dx, y as i64 + dy);
-                if px >= 0
-                    && py >= 0
-                    && let Some(p) = img.get_pixel_mut_checked(px as u32, py as u32)
-                {
-                    *p = Rgba(colour);
-                }
-            }
-        }
-    }
+// ---- the terrain edits --------------------------------------------------------------------------------------
+
+/// What [`terrain_edits`] leaves for the wrapper's images.
+pub(crate) struct TerrainCheck {
+    /// The build with the five edits.
+    pub generated: Generated,
+    /// The sites the edits were drawn at: their middle, their direction and the road.
+    pub sites: Vec<(P, P, String)>,
+    /// The outlines of the edits in map metres: the points, the colour and whether the line closes.
+    pub outlines: Vec<(Vec<P>, [u8; 4], bool)>,
 }
 
-#[test]
-#[ignore = "needs the example project"]
-fn e2e_terrain_edits() {
-    let dir = env_path("NAVES_E2E_PROJECT");
-    let out = env_path("NAVES_E2E_OUT");
-    std::fs::create_dir_all(&out).unwrap();
-    let project = Project::load(&dir).unwrap();
-    let tools = Tools::locate().unwrap();
+/// Five edits next to and across the real roads of the project, made through the [`EditSession`] the GUI's tools use:
+/// two ground pads, a finish ditch and two brush strokes. Builds the map before and after them, undoes every step and
+/// redoes them. Panics when the project has no five sites clear of its roads, which the project of a check must have.
+pub(crate) fn terrain_edits(check: &Check<'_>) -> TerrainCheck {
+    let dir = check.dir;
+    let project = check.project;
     let map_m = project.map_size_m();
-    println!("map {map_m} m, scale {:?}", project.scale);
 
-    let source = read_source(&dir, &project).unwrap();
+    let source = read_source(dir, project).unwrap();
     let frame = source.frame.clone();
     let mut session = EditSession::new(source);
-    session.watch(&dir);
-    assert!(is_empty_edits(&dir), "the project must start without edits");
+    session.watch(dir);
 
     println!("baseline generation");
-    let (base, base_s) = generate_timed(&dir, &project, &tools, &session);
+    let (base, base_s) = check.generate(Some((*session.source).clone()));
     let conflicts_before = base
         .violations
         .iter()
@@ -261,8 +296,8 @@ fn e2e_terrain_edits() {
     );
 
     let mut sites = Vec::new();
-    for (clear, spacing) in [(90.0, 600.0), (60.0, 400.0), (40.0, 300.0), (25.0, 200.0)] {
-        sites = self::sites(&base, map_m, clear, spacing);
+    for &(clear, spacing) in check.tuning.site_tiers {
+        sites = self::sites(&base, map_m, check.tuning.margin_m, clear, spacing);
         println!("sites with {clear} m clear: {}", sites.len());
         if sites.len() == 5 {
             break;
@@ -329,7 +364,7 @@ fn e2e_terrain_edits() {
         stage: Stage::Ground,
         by: By::User,
     };
-    let rings: Vec<(Vec<P>, [u8; 4], bool)> = vec![
+    let outlines: Vec<(Vec<P>, [u8; 4], bool)> = vec![
         (pad_beside.ring.clone(), [255, 40, 40, 255], true),
         (pad_across.ring.clone(), [255, 40, 40, 255], true),
         (ditch.line.clone(), [40, 120, 255, 255], false),
@@ -338,25 +373,25 @@ fn e2e_terrain_edits() {
     ];
 
     session
-        .apply(&dir, |s, _| s.terrain.add_shape(pad_beside).map(drop))
+        .apply(dir, |s, _| s.terrain.add_shape(pad_beside).map(drop))
         .unwrap();
     session
-        .apply(&dir, |s, _| s.terrain.add_shape(pad_across).map(drop))
+        .apply(dir, |s, _| s.terrain.add_shape(pad_across).map(drop))
         .unwrap();
     session
-        .apply(&dir, |s, _| s.terrain.add_shape(ditch).map(drop))
+        .apply(dir, |s, _| s.terrain.add_shape(ditch).map(drop))
         .unwrap();
     session
-        .apply(&dir, |s, _| s.terrain.add_stroke(raise).map(drop))
+        .apply(dir, |s, _| s.terrain.add_stroke(raise).map(drop))
         .unwrap();
     session
-        .apply(&dir, |s, _| s.terrain.add_stroke(smooth).map(drop))
+        .apply(dir, |s, _| s.terrain.add_stroke(smooth).map(drop))
         .unwrap();
-    assert!(!is_empty_edits(&dir));
-    println!("edits/terrain.toml:\n{}", edit_files(&dir).1);
+    assert!(!is_empty_edits(dir));
+    println!("edits/terrain.toml:\n{}", edit_files(dir).1);
 
     println!("generation with five terrain edits");
-    let (g, edit_s) = generate_timed(&dir, &project, &tools, &session);
+    let (g, edit_s) = check.generate(Some((*session.source).clone()));
     let conflicts: Vec<_> = g
         .violations
         .iter()
@@ -381,93 +416,54 @@ fn e2e_terrain_edits() {
         "no road_conflict that names hand-shaped ground"
     );
 
-    // the layers
-    let data = LayerData {
-        heightmap: &g.heightmap,
-        base: Some(&g.dem),
-        features: &g.features,
-        pieces: &g.pieces,
-    };
-    let layer_png = |name: &str, req: &RenderRequest, with_outlines: bool| {
-        let under = render_topdown(&g.heightmap, req, None, None).unwrap();
-        let mut over = render_layer(MapLayer::TerrainChanges, &data, req).unwrap();
-        if with_outlines {
-            let roads = render_layer(MapLayer::Roads, &data, req).unwrap();
-            over = composite(&roads, &over);
-        }
-        let mut img = composite(&under, &over);
-        if with_outlines {
-            for (pts, colour, closed) in &rings {
-                let m: Vec<P> = pts
-                    .iter()
-                    .map(|p| frame.to_map(p.0, p.1).unwrap())
-                    .collect();
-                for (i, a) in m.iter().enumerate() {
-                    let b = if i + 1 < m.len() {
-                        Some(m[i + 1])
-                    } else if *closed {
-                        Some(m[0])
-                    } else {
-                        None
-                    };
-                    if let Some(b) = b {
-                        draw_line(&mut img, req, *a, b, *colour);
-                    }
-                }
-            }
-        }
-        img.save(out.join(name)).unwrap();
-    };
-    let full = RenderRequest {
-        x0: 0.0,
-        y0: 0.0,
-        x1: map_m,
-        y1: map_m,
-        px: 2048,
-        overlay: Overlay::Hillshade,
-    };
-    layer_png("terrain-changes-map.png", &full, false);
-    for (i, (m, _, _)) in sites.iter().enumerate() {
-        let req = RenderRequest {
-            x0: m.0 - 90.0,
-            y0: m.1 - 90.0,
-            x1: m.0 + 90.0,
-            y1: m.1 + 90.0,
-            px: 1200,
-            overlay: Overlay::Hillshade,
-        };
-        layer_png(&format!("site{}-terrain-changes.png", i + 1), &req, false);
-        layer_png(&format!("site{}-outlines.png", i + 1), &req, true);
-    }
-
     // undo every step
     for step in (0..5).rev() {
-        assert!(session.undo(&dir).unwrap());
+        assert!(session.undo(dir).unwrap());
         println!(
             "undo, {step} edits left, edits empty: {}",
-            is_empty_edits(&dir)
+            is_empty_edits(dir)
         );
     }
     assert!(
-        is_empty_edits(&dir),
+        is_empty_edits(dir),
         "undo of every step must restore empty edit files"
     );
-    let (w, t) = edit_files(&dir);
+    let (w, t) = edit_files(dir);
     println!("after undo, ways.toml:\n{w}\nterrain.toml:\n{t}");
-    assert!(!session.undo(&dir).unwrap());
+    assert!(!session.undo(dir).unwrap());
     // redo all, then undo all again
     for _ in 0..5 {
-        assert!(session.redo(&dir).unwrap());
+        assert!(session.redo(dir).unwrap());
     }
-    assert!(!is_empty_edits(&dir));
+    assert!(!is_empty_edits(dir));
     for _ in 0..5 {
-        assert!(session.undo(&dir).unwrap());
+        assert!(session.undo(dir).unwrap());
     }
-    assert!(is_empty_edits(&dir));
+    assert!(is_empty_edits(dir));
     println!("timing: baseline {base_s:.0} s, edited {edit_s:.0} s");
+
+    // the outlines in map metres, for the wrapper to draw: the edits themselves are in map coordinates
+    let outlines = outlines
+        .iter()
+        .map(|(points, colour, closed)| {
+            (
+                points
+                    .iter()
+                    .map(|p| frame.to_map(p.0, p.1).unwrap())
+                    .collect(),
+                *colour,
+                *closed,
+            )
+        })
+        .collect();
+    TerrainCheck {
+        generated: g,
+        sites,
+        outlines,
+    }
 }
 
-// ---- phase 4: the object edits on the example ---------------------------------------------------------------
+// ---- the object edits ---------------------------------------------------------------------------------------
 
 /// An rmcp client on one half of a duplex stream to the standalone MCP server of the project folder: the agent of
 /// the check, the way `crates/naves/tests/mcp.rs` drives `naves mcp` by name, only without a child process.
@@ -479,14 +475,15 @@ struct Agent {
 }
 
 impl Agent {
-    fn start(dir: &Path) -> Self {
+    /// The server of the project folder in `dir`, on the tools `tools`.
+    fn start(dir: &Path, tools: &Tools) -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
-        let locate: ToolLocator =
-            Arc::new(|| crate::user_prefs::locate_tools().map_err(|e| e.to_string()));
+        let tools = tools.clone();
+        let locate: ToolLocator = Arc::new(move || Ok(tools.clone()));
         let host = Host::Standalone(Box::new(StandaloneHost::new(dir, locate)));
         let (client_half, server_half) = tokio::io::duplex(1 << 20);
         let client = rt.block_on(async {
@@ -579,13 +576,31 @@ fn print_three_files(dir: &Path) {
 
 /// Where to put three straight pieces: the steepest fall line of the map that is clear of the edges, its three
 /// points 6.5 m apart down the slope, and the heading in degrees clockwise from north. The site keeps `clear`
-/// metres from every point of a road or path, so that the pads of the pieces touch no road.
+/// metres from every point of a road or path, so that the pads of the pieces touch no road; a map whose roads leave
+/// no such place is searched with half the distance and then with 15 m.
 fn steep_site(
     dem: &naves_core::heightmap::Heightmap,
     map_m: f64,
+    margin: f64,
     features: &[P],
     clear: f64,
 ) -> (P, [P; 3], f64) {
+    for clear in [clear, clear / 2.0, 15.0] {
+        if let Some(found) = steep_site_with(dem, map_m, margin, features, clear) {
+            return found;
+        }
+    }
+    panic!("no slope between 12 and 30 degrees on the map, clear of the roads");
+}
+
+/// [`steep_site`] with one distance to the roads.
+fn steep_site_with(
+    dem: &naves_core::heightmap::Heightmap,
+    map_m: f64,
+    margin: f64,
+    features: &[P],
+    clear: f64,
+) -> Option<(P, [P; 3], f64)> {
     // the road points in cells of `clear` metres, so that a candidate looks only at its neighbours
     let cell = |p: P| ((p.0 / clear) as i32, (p.1 / clear) as i32);
     let mut roads: std::collections::BTreeMap<(i32, i32), Vec<P>> =
@@ -606,10 +621,10 @@ fn steep_site(
         })
     };
     let mut best: Option<(f64, P)> = None;
-    let mut y = 1000.0;
-    while y < map_m - 1000.0 {
-        let mut x = 1000.0;
-        while x < map_m - 1000.0 {
+    let mut y = margin;
+    while y < map_m - margin {
+        let mut x = margin;
+        while x < map_m - margin {
             let slope = f64::from(dem.sample(x, y).slope_deg());
             if (12.0..=30.0).contains(&slope)
                 && best.is_none_or(|(s, _)| slope > s)
@@ -621,8 +636,7 @@ fn steep_site(
         }
         y += 100.0;
     }
-    let (slope, at) =
-        best.expect("a slope between 12 and 30 degrees on the map, clear of the roads");
+    let (slope, at) = best?;
     let step = 2.0;
     let rise_east = f64::from(dem.sample(at.0 + step, at.1).height)
         - f64::from(dem.sample(at.0 - step, at.1).height);
@@ -644,15 +658,16 @@ fn steep_site(
         "the pieces: three on a {slope:.1} degree slope at ({:.0}, {:.0}), heading {yaw:.1} degrees",
         at.0, at.1
     );
-    (at, points, yaw)
+    Some((at, points, yaw))
 }
 
 /// The generated object of the build to edit: a road piece of a stretch, at least `clear` metres from every place
-/// in `taken` — the pieces are far enough apart not to share a stretch — and inside the map by 100 m. A map as
+/// in `taken` — the pieces are far enough apart not to share a stretch — and inside the map by `margin`m. A map as
 /// full of roads as this one may leave no piece that far away: the check takes half the distance, then 200 m.
 fn generated_piece<'a>(
     generated: &'a Generated,
     map_m: f64,
+    margin: f64,
     taken: &[P],
     clear: f64,
 ) -> (&'a naves_core::objects::PlacedObject, P) {
@@ -661,10 +676,10 @@ fn generated_piece<'a>(
         .iter()
         .filter(|object| object.id.is_some() && object.model.contains("roads\\parts"))
         .filter(|object| {
-            object.x > 100.0
-                && object.y > 100.0
-                && object.x < map_m - 100.0
-                && object.y < map_m - 100.0
+            object.x > margin
+                && object.y > margin
+                && object.x < map_m - margin
+                && object.y < map_m - margin
         })
         .collect();
     for clear in [clear, clear / 2.0, 200.0] {
@@ -731,23 +746,35 @@ fn placed_at<'a>(
         .map(|(i, object)| (object, generated.heights[i]))
 }
 
-#[test]
-#[ignore = "needs the example project"]
-fn e2e_object_edits() {
-    let dir = env_path("NAVES_E2E_PROJECT");
-    let out = env_path("NAVES_E2E_OUT");
-    std::fs::create_dir_all(&out).unwrap();
-    let project = Project::load(&dir).unwrap();
-    let tools = Tools::locate().unwrap();
-    let map_m = project.map_size_m();
-    println!("map {map_m} m, scale {:?}", project.scale);
+/// What [`object_edits`] leaves for the wrapper's images and for `naves build`.
+pub(crate) struct ObjectCheck {
+    /// The build with every edit.
+    pub generated: Generated,
+    /// Where the three pieces were put.
+    pub site: P,
+    /// The middle of the replaced bridge span.
+    pub span: P,
+    /// What `naves build` must put into the world file: the counts, the models, the bridge and the edits.
+    pub expected: Value,
+}
 
-    let source = read_source(&dir, &project).unwrap();
+/// The object edits of the example: an `edits/overrides.toml` of two entries that the first save moves over, three
+/// placed road pieces, one moved and one deleted generated piece, a replaced bridge span and one model an agent
+/// places through the standalone MCP host — each one edit and one undo step, undone and redone byte for byte.
+/// Panics when the project has no piece or span to edit, which the project of a check must have.
+pub(crate) fn object_edits(check: &Check<'_>) -> ObjectCheck {
+    let dir = check.dir;
+    let project = check.project;
+    let tools = check.tools;
+    let map_m = project.map_size_m();
+    let margin = check.tuning.margin_m;
+
+    let source = read_source(dir, project).unwrap();
     let frame = source.frame.clone();
     let mut session = EditSession::new(source);
-    session.watch(&dir);
+    session.watch(dir);
     assert!(
-        is_empty_edits(&dir),
+        is_empty_edits(dir),
         "the project must start without ways or terrain edits"
     );
     assert!(
@@ -761,7 +788,7 @@ fn e2e_object_edits() {
     println!("edits: no ways, no terrain, no objects.toml, no overrides.toml");
 
     println!("baseline generation");
-    let (base, base_s) = generate_timed(&dir, &project, &tools, &session);
+    let (base, base_s) = check.generate(Some((*session.source).clone()));
     assert_eq!(base.objects_report.placed, 0, "no model placed yet");
     assert_eq!(
         base.objects_report.replaced_bridges, 0,
@@ -773,7 +800,7 @@ fn e2e_object_edits() {
         "nothing outside the map"
     );
 
-    let agent = Agent::start(&dir);
+    let agent = Agent::start(dir, tools);
     let piece = agent.model("asf3_6", "asf3_6.p3d");
     let bridge_model = agent.model("bridge_wood2", "bridge_wood2.p3d");
     let agent_piece = agent.model("asf1_6", "asf1_6.p3d");
@@ -782,13 +809,14 @@ fn e2e_object_edits() {
         .iter()
         .flat_map(|feature| feature.points.iter().copied())
         .collect();
-    let (site, points, yaw) = steep_site(&base.dem, map_m, &road_points, 60.0);
-    let (moved, moved_at) = generated_piece(&base, map_m, &[site], 400.0);
+    let (site, points, yaw) =
+        steep_site(&base.dem, map_m, margin, &road_points, check.tuning.clear_m);
+    let (moved, moved_at) = generated_piece(&base, map_m, margin, &[site], 400.0);
     let moved_id = moved.id.clone().unwrap();
     let moved_model = moved.model.clone();
     let moved_yaw = moved.yaw.to_degrees();
     let moved_geo = frame.to_geo(moved_at.0, moved_at.1).unwrap();
-    let (deleted, deleted_at) = generated_piece(&base, map_m, &[site, moved_at], 400.0);
+    let (deleted, deleted_at) = generated_piece(&base, map_m, margin, &[site, moved_at], 400.0);
     let deleted_id = deleted.id.clone().unwrap();
     let deleted_model = deleted.model.clone();
     let deleted_yaw = deleted.yaw.to_degrees();
@@ -806,10 +834,11 @@ fn e2e_object_edits() {
 
     // ---- the old file of the phase before: two moved edits of generated pieces ----
     let (old_first, old_first_at) =
-        generated_piece(&base, map_m, &[site, moved_at, deleted_at], 400.0);
+        generated_piece(&base, map_m, margin, &[site, moved_at, deleted_at], 400.0);
     let (old_second, old_second_at) = generated_piece(
         &base,
         map_m,
+        margin,
         &[site, moved_at, deleted_at, old_first_at],
         400.0,
     );
@@ -837,9 +866,9 @@ fn e2e_object_edits() {
             at.1
         );
     }
-    old.save(&dir).unwrap();
+    old.save(dir).unwrap();
     assert_eq!(
-        Overrides::load(&dir).unwrap().edits.len(),
+        Overrides::load(dir).unwrap().edits.len(),
         2,
         "edits/overrides.toml has the two entries"
     );
@@ -872,13 +901,13 @@ fn e2e_object_edits() {
     };
 
     let first_piece = session
-        .apply(&dir, |snapshot, _| {
+        .apply(dir, |snapshot, _| {
             snapshot
                 .objects
                 .add_model(place(frame.to_geo(points[0].0, points[0].1).unwrap(), yaw))
         })
         .unwrap();
-    let after_step_one = three_files(&dir);
+    let after_step_one = three_files(dir);
     // the first save of edits/objects.toml moves the entries of the old file over and renames it
     assert!(
         dir.join("edits/overrides.toml.migrated").is_file(),
@@ -893,7 +922,7 @@ fn e2e_object_edits() {
     )
     .unwrap();
     assert_eq!(migrated.edits.len(), 2, "the old file is kept as it was");
-    let now = ObjectEdits::load(&dir).unwrap();
+    let now = ObjectEdits::load(dir).unwrap();
     assert_eq!(
         now.objects.len(),
         2,
@@ -906,15 +935,15 @@ fn e2e_object_edits() {
         now.models.len()
     );
     // undo of the migrating step takes the piece back but keeps what it moved over
-    assert!(session.undo(&dir).unwrap());
-    let after_migration = three_files(&dir);
-    print_three_files(&dir);
-    assert!(session.redo(&dir).unwrap());
+    assert!(session.undo(dir).unwrap());
+    let after_migration = three_files(dir);
+    print_three_files(dir);
+    assert!(session.redo(dir).unwrap());
 
     // the GUI's Delete of a placed model: the entry and the shapes attached to it. Taking it back leaves the three
     // files as they were
     session
-        .apply(&dir, |snapshot, _| {
+        .apply(dir, |snapshot, _| {
             snapshot.objects.delete(first_piece)?;
             snapshot
                 .terrain
@@ -923,19 +952,19 @@ fn e2e_object_edits() {
         })
         .unwrap();
     assert!(
-        ObjectEdits::load(&dir).unwrap().models.is_empty(),
+        ObjectEdits::load(dir).unwrap().models.is_empty(),
         "the first piece is deleted"
     );
-    assert!(session.undo(&dir).unwrap());
+    assert!(session.undo(dir).unwrap());
     assert_eq!(
-        three_files(&dir),
+        three_files(dir),
         after_step_one,
         "undo of the delete gives the three files back byte for byte"
     );
     println!("Delete of a placed model and its undo left the three files as they were");
 
     session
-        .apply(&dir, |snapshot, _| {
+        .apply(dir, |snapshot, _| {
             snapshot
                 .objects
                 .add_model(place(frame.to_geo(points[1].0, points[1].1).unwrap(), yaw))
@@ -943,7 +972,7 @@ fn e2e_object_edits() {
         })
         .unwrap();
     session
-        .apply(&dir, |snapshot, _| {
+        .apply(dir, |snapshot, _| {
             snapshot
                 .objects
                 .add_model(place(frame.to_geo(points[2].0, points[2].1).unwrap(), yaw))
@@ -951,7 +980,7 @@ fn e2e_object_edits() {
         })
         .unwrap();
     session
-        .apply(&dir, |snapshot, _| {
+        .apply(dir, |snapshot, _| {
             snapshot
                 .objects
                 .set_object_edit(object_edit(
@@ -968,7 +997,7 @@ fn e2e_object_edits() {
         })
         .unwrap();
     session
-        .apply(&dir, |snapshot, _| {
+        .apply(dir, |snapshot, _| {
             snapshot
                 .objects
                 .set_object_edit(object_edit(
@@ -987,7 +1016,7 @@ fn e2e_object_edits() {
         .filter_map(|&raw| ElementId::from_raw(raw))
         .collect();
     session
-        .apply(&dir, |snapshot, _| {
+        .apply(dir, |snapshot, _| {
             snapshot
                 .objects
                 .set_bridge(NewBridge {
@@ -1003,9 +1032,9 @@ fn e2e_object_edits() {
                 .map(drop)
         })
         .unwrap();
-    let edited = three_files(&dir);
-    print_three_files(&dir);
-    let in_file = ObjectEdits::load(&dir).unwrap();
+    let edited = three_files(dir);
+    print_three_files(dir);
+    let in_file = ObjectEdits::load(dir).unwrap();
     assert_eq!(in_file.models.len(), 3, "three placed pieces");
     assert_eq!(
         in_file.objects.len(),
@@ -1029,10 +1058,10 @@ fn e2e_object_edits() {
 
     // ---- undo and redo of every step ----
     for step in (0..6).rev() {
-        assert!(session.undo(&dir).unwrap(), "step {step} cannot be undone");
+        assert!(session.undo(dir).unwrap(), "step {step} cannot be undone");
     }
     assert!(!session.can_undo());
-    let undone = three_files(&dir);
+    let undone = three_files(dir);
     assert_eq!(
         undone[0], after_migration[0],
         "undo of every step gives edits/ways.toml back byte for byte"
@@ -1046,7 +1075,7 @@ fn e2e_object_edits() {
     let reference =
         ObjectEdits::parse(&String::from_utf8(after_migration[2].clone().unwrap()).unwrap())
             .unwrap();
-    let now = ObjectEdits::load(&dir).unwrap();
+    let now = ObjectEdits::load(dir).unwrap();
     assert_eq!(now.models, reference.models, "the models are as they were");
     assert_eq!(
         now.objects, reference.objects,
@@ -1072,11 +1101,11 @@ fn e2e_object_edits() {
         reference.next_id
     );
     for step in 0..6 {
-        assert!(session.redo(&dir).unwrap(), "step {step} cannot be redone");
+        assert!(session.redo(dir).unwrap(), "step {step} cannot be redone");
     }
     assert!(!session.can_redo());
     assert_eq!(
-        three_files(&dir),
+        three_files(dir),
         edited,
         "redo of every step gives the three files back byte for byte"
     );
@@ -1097,7 +1126,7 @@ fn e2e_object_edits() {
     ));
     println!("the agent placed: {placed_json}");
     assert_eq!(placed_json["by"], "ai");
-    let after_agent = ObjectEdits::load(&dir).unwrap();
+    let after_agent = ObjectEdits::load(dir).unwrap();
     assert_eq!(
         after_agent.models.len(),
         4,
@@ -1110,19 +1139,12 @@ fn e2e_object_edits() {
             .any(|model| model.by == By::Ai && model.model == agent_piece),
         "the agent's model is in edits/objects.toml"
     );
-    print_three_files(&dir);
+    print_three_files(dir);
 
     // ---- the build with every edit ----
     println!("generation with the object edits");
     // as `naves build` reads them: the files, not the session's memory
-    let (g, edit_s) = {
-        let t = Instant::now();
-        let g = generate_from(&dir, &project, &tools, Stages::DEFAULT, None, &|m| {
-            println!("  {m}");
-        })
-        .unwrap();
-        (g, t.elapsed().as_secs_f64())
-    };
+    let (g, edit_s) = check.generate(None);
     let report = &g.objects_report;
     println!(
         "edited: {edit_s:.0} s, {} models placed, {} bridges replaced, broken {:?}, outside the map {:?}",
@@ -1300,60 +1322,6 @@ fn e2e_object_edits() {
         "the object edits added {conflicts} road conflicts to the {conflicts_before} of the baseline"
     );
 
-    // ---- the Terrain changes layer: the fit pads ----
-    let data = LayerData {
-        heightmap: &g.heightmap,
-        base: Some(&g.dem),
-        features: &g.features,
-        pieces: &g.pieces,
-    };
-    let layer_png = |name: &str, req: &RenderRequest, roads: bool| {
-        let under = render_topdown(&g.heightmap, req, None, None).unwrap();
-        let mut over = render_layer(MapLayer::TerrainChanges, &data, req).unwrap();
-        if roads {
-            let lines = render_layer(MapLayer::Roads, &data, req).unwrap();
-            over = composite(&lines, &over);
-        }
-        composite(&under, &over).save(out.join(name)).unwrap();
-        println!("wrote {}", out.join(name).display());
-    };
-    layer_png(
-        "object-edits-map-terrain-changes.png",
-        &RenderRequest {
-            x0: 0.0,
-            y0: 0.0,
-            x1: map_m,
-            y1: map_m,
-            px: 2048,
-            overlay: Overlay::Hillshade,
-        },
-        false,
-    );
-    layer_png(
-        "object-edits-pieces-terrain-changes.png",
-        &RenderRequest {
-            x0: site.0 - 70.0,
-            y0: site.1 - 70.0,
-            x1: site.0 + 70.0,
-            y1: site.1 + 70.0,
-            px: 1200,
-            overlay: Overlay::Hillshade,
-        },
-        true,
-    );
-    layer_png(
-        "object-edits-bridge-terrain-changes.png",
-        &RenderRequest {
-            x0: span.at.0 - 60.0,
-            y0: span.at.1 - 60.0,
-            x1: span.at.0 + 60.0,
-            y1: span.at.1 + 60.0,
-            px: 1200,
-            overlay: Overlay::Hillshade,
-        },
-        true,
-    );
-
     // what `naves build` must put into the world file: the check of the world reads this
     let expected = json!({
         "map_m": map_m,
@@ -1392,23 +1360,241 @@ fn e2e_object_edits() {
         "object_edits": applied,
         "timing": { "baseline_s": base_s, "edited_s": edit_s },
     });
-    std::fs::write(
-        out.join("expected.json"),
-        serde_json::to_string_pretty(&expected).unwrap(),
-    )
-    .unwrap();
-    println!("wrote {}", out.join("expected.json").display());
     println!(
         "timing: baseline generation {base_s:.0} s, with the object edits {edit_s:.0} s \
          ({:.1} % of the baseline)",
         100.0 * edit_s / base_s
     );
     // the edits stay in place: `naves build` makes the world from them
-    let left = ObjectEdits::load(&dir).unwrap();
+    let left = ObjectEdits::load(dir).unwrap();
     println!(
         "left for `naves build`: {} models, {} object edits, {} bridges",
         left.models.len(),
         left.objects.len(),
         left.bridges.len()
     );
+    ObjectCheck {
+        generated: g,
+        site,
+        span: span.at,
+        expected,
+    }
+}
+
+// ---- the images of the Terrain changes layer -----------------------------------------------------------------
+
+/// The Terrain changes layer of `generated` as a PNG `name` in `out`, with the roads when `roads` and the outlines of
+/// the edits in `outlines` drawn over it. Returns the file written.
+fn write_layer(
+    out: &Path,
+    name: &str,
+    generated: &Generated,
+    req: &RenderRequest,
+    roads: bool,
+    outlines: &[(Vec<P>, [u8; 4], bool)],
+) -> PathBuf {
+    let data = LayerData {
+        heightmap: &generated.heightmap,
+        base: Some(&generated.dem),
+        features: &generated.features,
+        pieces: &generated.pieces,
+    };
+    let under = render_topdown(&generated.heightmap, req, None, None).unwrap();
+    let mut over = render_layer(MapLayer::TerrainChanges, &data, req).unwrap();
+    if roads || !outlines.is_empty() {
+        let lines = render_layer(MapLayer::Roads, &data, req).unwrap();
+        over = composite(&lines, &over);
+    }
+    let mut img = composite(&under, &over);
+    for (points, colour, closed) in outlines {
+        for (i, a) in points.iter().enumerate() {
+            let b = if i + 1 < points.len() {
+                Some(points[i + 1])
+            } else if *closed {
+                Some(points[0])
+            } else {
+                None
+            };
+            if let Some(b) = b {
+                draw_line(&mut img, req, *a, b, *colour);
+            }
+        }
+    }
+    img.save(out.join(name)).unwrap();
+    println!("wrote {}", out.join(name).display());
+    out.join(name)
+}
+
+/// A line of `colour` from `a` to `b` in the picture of `req`, two pixels wide.
+fn draw_line(img: &mut image::RgbaImage, req: &RenderRequest, a: P, b: P, colour: [u8; 4]) {
+    let scale = f64::from(img.width()) / (req.x1 - req.x0);
+    let to_px = |p: P| {
+        (
+            (p.0 - req.x0) * scale,
+            f64::from(img.height()) - (p.1 - req.y0) * scale,
+        )
+    };
+    let (pa, pb) = (to_px(a), to_px(b));
+    let steps = (pb.0 - pa.0).hypot(pb.1 - pa.1).ceil().max(1.0) as u32;
+    for i in 0..=steps {
+        let t = f64::from(i) / f64::from(steps);
+        let (x, y) = (pa.0 + (pb.0 - pa.0) * t, pa.1 + (pb.1 - pa.1) * t);
+        for dx in 0..2_i64 {
+            for dy in 0..2_i64 {
+                let (px, py) = (x as i64 + dx, y as i64 + dy);
+                if px >= 0
+                    && py >= 0
+                    && let Some(p) = img.get_pixel_mut_checked(px as u32, py as u32)
+                {
+                    *p = Rgba(colour);
+                }
+            }
+        }
+    }
+}
+
+/// The Terrain changes layer of the whole map and of each site of `done`, as PNGs in `out`: the map `map_px` pixels
+/// across, a 180 m view of a site `site_px` across, each site once plain and once with the roads and its outlines
+/// drawn over the layer. Returns the files written.
+pub(crate) fn write_terrain_layers(
+    out: &Path,
+    map_m: f64,
+    done: &TerrainCheck,
+    map_px: u32,
+    site_px: u32,
+) -> Vec<PathBuf> {
+    let mut written = vec![write_layer(
+        out,
+        "terrain-changes-map.png",
+        &done.generated,
+        &RenderRequest {
+            x0: 0.0,
+            y0: 0.0,
+            x1: map_m,
+            y1: map_m,
+            px: map_px,
+            overlay: Overlay::Hillshade,
+        },
+        false,
+        &[],
+    )];
+    for (i, (m, _, _)) in done.sites.iter().enumerate() {
+        let req = RenderRequest {
+            x0: m.0 - 90.0,
+            y0: m.1 - 90.0,
+            x1: m.0 + 90.0,
+            y1: m.1 + 90.0,
+            px: site_px,
+            overlay: Overlay::Hillshade,
+        };
+        written.push(write_layer(
+            out,
+            &format!("site{}-terrain-changes.png", i + 1),
+            &done.generated,
+            &req,
+            false,
+            &[],
+        ));
+        written.push(write_layer(
+            out,
+            &format!("site{}-outlines.png", i + 1),
+            &done.generated,
+            &req,
+            true,
+            &done.outlines,
+        ));
+    }
+    written
+}
+
+/// The Terrain changes layer of the whole map, of the three pieces and of the replaced bridge of `done`, as PNGs in
+/// `out`, sized as [`write_terrain_layers`] sizes them: the map and a piece view 140 m, a bridge view 120 m across.
+pub(crate) fn write_object_layers(
+    out: &Path,
+    map_m: f64,
+    done: &ObjectCheck,
+    map_px: u32,
+    site_px: u32,
+) -> Vec<PathBuf> {
+    let view = |at: P, half: f64| RenderRequest {
+        x0: at.0 - half,
+        y0: at.1 - half,
+        x1: at.0 + half,
+        y1: at.1 + half,
+        px: site_px,
+        overlay: Overlay::Hillshade,
+    };
+    vec![
+        write_layer(
+            out,
+            "object-edits-map-terrain-changes.png",
+            &done.generated,
+            &RenderRequest {
+                x0: 0.0,
+                y0: 0.0,
+                x1: map_m,
+                y1: map_m,
+                px: map_px,
+                overlay: Overlay::Hillshade,
+            },
+            false,
+            &[],
+        ),
+        write_layer(
+            out,
+            "object-edits-pieces-terrain-changes.png",
+            &done.generated,
+            &view(done.site, 70.0),
+            true,
+            &[],
+        ),
+        write_layer(
+            out,
+            "object-edits-bridge-terrain-changes.png",
+            &done.generated,
+            &view(done.span, 60.0),
+            true,
+            &[],
+        ),
+    ]
+}
+
+/// `expected.json` in `out`: what the world check of `naves build` compares the built world against. Returns the file
+/// written.
+pub(crate) fn write_expected(out: &Path, done: &ObjectCheck) -> PathBuf {
+    let path = out.join("expected.json");
+    std::fs::write(&path, serde_json::to_string_pretty(&done.expected).unwrap()).unwrap();
+    println!("wrote {}", path.display());
+    path
+}
+
+// ---- the wrappers on the real working example ---------------------------------------------------------------
+
+/// The example's folder from `NAVES_E2E_PROJECT`, and the folder its images go to from `NAVES_E2E_OUT`.
+fn example() -> (PathBuf, PathBuf, Project, Tools) {
+    let dir = env_path("NAVES_E2E_PROJECT");
+    let out = env_path("NAVES_E2E_OUT");
+    std::fs::create_dir_all(&out).unwrap();
+    let project = Project::load(&dir).unwrap();
+    let tools = Tools::locate().unwrap();
+    println!("map {} m, scale {:?}", project.map_size_m(), project.scale);
+    (dir, out, project, tools)
+}
+
+#[test]
+#[ignore = "needs the example project"]
+fn e2e_terrain_edits() {
+    let (dir, out, project, tools) = example();
+    assert!(is_empty_edits(&dir), "the project must start without edits");
+    let done = terrain_edits(&Check::new(&dir, &project, &tools, EXAMPLE));
+    write_terrain_layers(&out, project.map_size_m(), &done, 2048, 1200);
+}
+
+#[test]
+#[ignore = "needs the example project"]
+fn e2e_object_edits() {
+    let (dir, out, project, tools) = example();
+    let done = object_edits(&Check::new(&dir, &project, &tools, EXAMPLE));
+    write_object_layers(&out, project.map_size_m(), &done, 2048, 1200);
+    write_expected(&out, &done);
 }

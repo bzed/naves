@@ -7,7 +7,7 @@
 pub mod brush;
 pub mod built;
 #[cfg(test)]
-mod e2e;
+pub(crate) mod e2e;
 pub mod earthwork;
 #[cfg(test)]
 pub mod fixture;
