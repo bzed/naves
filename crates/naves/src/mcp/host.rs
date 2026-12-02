@@ -6,7 +6,7 @@
 //! All errors are the message text that the tools hand to the client.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use naves_core::dem::Dem;
 use naves_core::edits::{EditsError, WayEdits};
@@ -64,38 +64,107 @@ pub enum Host {
     Editor(EditorHost),
 }
 
-/// The start of what the server tells its clients, the same in both hosts.
-macro_rules! common_instructions {
-    () => {
-        "Coordinates are map metres from the south-west corner of the map: x \
-east, y north. The tools that take a rectangle (render_topdown, roads_list) and the road tools use them. \
-Look at the map with render_topdown, and find roads with roads_list. Road ids are strings: \"812\" for a way \
-from OpenStreetMap, \"u3\" for a way drawn here. Road edits are written at once to edits/ways.toml in the \
-project; "
-    };
+/// The guide every client can call up (spec 5.9): what the project is, where its data comes from, and which tool
+/// to use when. It carries no host-specific text; the variants below fill in the two placeholders.
+const GUIDE: &str = include_str!("guide.md");
+
+/// The lines of the guide's "## Tools" section that only the editor serves, in its place there.
+const EDITOR_TOOLS: &str = "\
+- `view_get`: what the editor shows: the rectangle, the level, the base map, the layers, the tool, the selection
+  and the pointer. When the user says \"here\" or \"the shown area\", read this first.
+- `view_go`: move the editor's view to a rectangle or to a point, so that the user sees what you are talking
+  about.
+";
+
+/// What only the editor can say about looking and undo.
+const EDITOR_PARAGRAPH: &str = "\
+The user watches this in the editor: the map, the levels and the layers, and your change appears at once, a changed
+road drawn in blue. The status line then says **Edited: press Ctrl+R to rebuild.**, and **Ctrl+Z** takes your edit
+back, in the order it happened with the user's own edits. Look before you change, and say that the change is on the
+map. A build is what puts it into the game.
+";
+
+/// The same for `naves mcp <dir>`, which has neither a view nor an undo.
+const STANDALONE_PARAGRAPH: &str = "\
+Nothing shows this: this server edits the project folder on its own, without the editor, so an edit is written to
+`edits/ways.toml` at once and stays, and there is no undo. A build is what puts the change into the game.
+";
+
+/// The line where [`EDITOR_TOOLS`] goes: the standalone guide drops it, the editor's replaces it.
+const TOOLS_LINE: &str = "<!-- the tools only the editor serves -->\n";
+
+/// The line where the paragraph of the host goes: how the user sees an edit, and how it is taken back.
+const HOST_LINE: &str = "<!-- how looking and undo work in this host -->\n";
+
+/// The guide of one host: [`GUIDE`] with its two placeholder lines filled in. `tools` and `host` end with a
+/// newline of their own, so that a replaced line leaves no blank one behind. A checkout with Windows line ends
+/// (`core.autocrlf`) gives the file `\r\n`: the lines are made plain first, or the placeholders would not match.
+fn guide_text(tools: &str, host: &str) -> String {
+    fill_guide(GUIDE, tools, host)
 }
 
-/// What the server tells its clients about coordinates, ids and edits.
-const STANDALONE_INSTRUCTIONS: &str = concat!(
-    common_instructions!(),
-    "there is no undo in this server. A build is needed to see the edits in the game."
-);
+/// [`guide_text`] for any source text.
+fn fill_guide(guide: &str, tools: &str, host: &str) -> String {
+    guide
+        .replace("\r\n", "\n")
+        .replace(TOOLS_LINE, tools)
+        .replace(HOST_LINE, host)
+}
 
-/// What the editor tells its clients: the same, and what the user sees.
-const EDITOR_INSTRUCTIONS: &str = concat!(
-    common_instructions!(),
-    "edits appear on the map at once and the user can undo each with Ctrl+Z. A rebuild (Ctrl+R) shows them in \
-the generated roads. view_get says what the user sees: when they say \"here\" or \"the shown area\", they \
-mean that."
-);
+/// What the server tells its clients on initialize: what Náves is, the coordinates (some clients show nothing but
+/// this) and where the rest is.
+fn instructions_for(guide: &str) -> String {
+    // the first paragraph is the short answer to "what is this"; the guide wraps its lines, the instructions do
+    // not
+    let first = guide
+        .split("\n\n")
+        .next()
+        .unwrap_or(guide)
+        .replace('\n', " ");
+    format!(
+        "{first} Coordinates are map metres from the south-west corner of the map: x east, y north; \
+render_topdown, roads_list and the road tools take them. Call the tool `guide` first: it explains the project, \
+the data and which tool to use when."
+    )
+}
+
+/// The guide of `naves mcp <dir>`: no view, no undo.
+static STANDALONE_GUIDE: LazyLock<String> = LazyLock::new(|| guide_text("", STANDALONE_PARAGRAPH));
+
+/// The guide of the editor: what the user sees, and the tools that read the view.
+static EDITOR_GUIDE: LazyLock<String> =
+    LazyLock::new(|| guide_text(EDITOR_TOOLS, EDITOR_PARAGRAPH));
+
+/// The guide of the editor's host, for the editor itself when it starts an agent (spec 5.9): the same text the
+/// `guide` tool returns there.
+#[must_use]
+pub fn editor_guide() -> &'static str {
+    &EDITOR_GUIDE
+}
+
+/// What the standalone server tells its clients on initialize.
+static STANDALONE_INSTRUCTIONS: LazyLock<String> =
+    LazyLock::new(|| instructions_for(&STANDALONE_GUIDE));
+
+/// What the editor tells its clients on initialize.
+static EDITOR_INSTRUCTIONS: LazyLock<String> = LazyLock::new(|| instructions_for(&EDITOR_GUIDE));
 
 impl Host {
-    /// The text the server sends to its clients on initialize.
+    /// The text the server sends to its clients on initialize: shorter than the guide, which it points to.
     #[must_use]
     pub fn instructions(&self) -> &'static str {
         match self {
-            Self::Standalone(_) => STANDALONE_INSTRUCTIONS,
-            Self::Editor(_) => EDITOR_INSTRUCTIONS,
+            Self::Standalone(_) => &STANDALONE_INSTRUCTIONS,
+            Self::Editor(_) => &EDITOR_INSTRUCTIONS,
+        }
+    }
+
+    /// The guide of this host, which the `guide` tool returns (spec 5.9).
+    #[must_use]
+    pub fn guide(&self) -> &'static str {
+        match self {
+            Self::Standalone(_) => &STANDALONE_GUIDE,
+            Self::Editor(_) => &EDITOR_GUIDE,
         }
     }
 
@@ -613,5 +682,19 @@ impl StandaloneHost {
             Ok::<_, String>((out, progress))
         })
         .await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_guide_is_filled_in_from_a_checkout_with_windows_line_ends() {
+        // the same text with Windows line ends, whichever ends this checkout gave the file
+        let crlf = GUIDE.replace("\r\n", "\n").replace('\n', "\r\n");
+        let filled = fill_guide(&crlf, EDITOR_TOOLS, EDITOR_PARAGRAPH);
+        assert!(!filled.contains("<!--"), "a placeholder was left in");
+        assert_eq!(filled, *EDITOR_GUIDE);
     }
 }

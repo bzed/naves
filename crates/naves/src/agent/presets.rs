@@ -7,6 +7,7 @@
 //! The programs change with the agents' releases, so the table is checked against each agent's documentation
 //! whenever it is touched, and the manual says where to look when one of them has changed.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
@@ -89,6 +90,8 @@ impl Preset {
             name: self.name.to_string(),
             command: PathBuf::from(self.program),
             args: self.args.iter().map(|arg| (*arg).to_string()).collect(),
+            chosen: BTreeMap::new(),
+            models: Vec::new(),
         }
     }
 }

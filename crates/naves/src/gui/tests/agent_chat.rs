@@ -4,6 +4,7 @@
 //! The agent chat in the editor: the conversation, the first message that starts the agent, and the project files
 //! that the agent changed during a turn. The agent is an in-process fake behind `AgentClient::start_in_process`.
 
+use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,21 +28,37 @@ use crate::gui::selection::Selection;
 use crate::gui::viewport::{ViewFocus, WorldPoint};
 
 /// The fake agent: it answers every prompt with "done" after it ran `on_prompt`.
-struct Fake {
+pub(super) struct Fake {
     _rt: Runtime,
     /// The text blocks of each prompt it got.
-    prompts: Arc<Mutex<Vec<Vec<String>>>>,
+    pub(super) prompts: Arc<Mutex<Vec<Vec<String>>>>,
+    /// The settings it was asked to change, by option id.
+    pub(super) sets: Arc<Mutex<Vec<(String, v1::SessionConfigOptionValue)>>>,
     /// Gets a message when the fake sees its input end.
     ended: Receiver<()>,
 }
 
 fn fake(on_prompt: impl Fn() + Send + Sync + 'static) -> (Fake, DuplexStream) {
-    fake_with(true, on_prompt)
+    fake_with(true, Vec::new(), on_prompt)
 }
 
 /// The fake agent of `fake()`; without `answer` it never answers a prompt, so that it is still working when the
-/// test stops it.
-fn fake_with(answer: bool, on_prompt: impl Fn() + Send + Sync + 'static) -> (Fake, DuplexStream) {
+/// test stops it. `options` is what it answers `session/new` with as its settings (spec 5.9).
+fn fake_with(
+    answer: bool,
+    options: Vec<v1::SessionConfigOption>,
+    on_prompt: impl Fn() + Send + Sync + 'static,
+) -> (Fake, DuplexStream) {
+    fake_named("fake", answer, options, on_prompt)
+}
+
+/// [`fake_with`], calling itself `name` when the editor asks who it is: the header shows that name.
+pub(super) fn fake_named(
+    name: &str,
+    answer: bool,
+    options: Vec<v1::SessionConfigOption>,
+    on_prompt: impl Fn() + Send + Sync + 'static,
+) -> (Fake, DuplexStream) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -51,23 +68,45 @@ fn fake_with(answer: bool, on_prompt: impl Fn() + Send + Sync + 'static) -> (Fak
     let (read, write) = tokio::io::split(agent_end);
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&prompts);
+    let sets: Arc<Mutex<Vec<(String, v1::SessionConfigOptionValue)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let changed = Arc::clone(&sets);
     let on_prompt = Arc::new(on_prompt);
     let (ended_tx, ended) = channel();
+    // the reply the fake gives `initialize`, cloned per call: an agent answers it once per connection
+    let who = name.to_owned();
     rt.spawn(async move {
+        let for_session = options.clone();
+        let for_set = (options, Arc::clone(&changed));
         let _ended = Agent
             .v1()
             .on_receive_request(
                 async move |_: v1::InitializeRequest, responder, _cx| {
                     responder.respond(
                         v1::InitializeResponse::new(ProtocolVersion::V1)
-                            .agent_info(v1::Implementation::new("fake", "1")),
+                            .agent_info(v1::Implementation::new(who.clone(), "1")),
                     )
                 },
                 agent_client_protocol::on_receive_request!(),
             )
             .on_receive_request(
                 async move |_: v1::NewSessionRequest, responder, _cx| {
-                    responder.respond(v1::NewSessionResponse::new("s1"))
+                    responder.respond(
+                        v1::NewSessionResponse::new("s1").config_options(for_session.clone()),
+                    )
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |request: v1::SetSessionConfigOptionRequest, responder, _cx| {
+                    let (options, changed) = &for_set;
+                    changed
+                        .lock()
+                        .unwrap()
+                        .push((request.config_id.to_string(), request.value.clone()));
+                    responder.respond(v1::SetSessionConfigOptionResponse::new(with_current(
+                        options, &request,
+                    )))
                 },
                 agent_client_protocol::on_receive_request!(),
             )
@@ -107,17 +146,45 @@ fn fake_with(answer: bool, on_prompt: impl Fn() + Send + Sync + 'static) -> (Fak
         Fake {
             _rt: rt,
             prompts,
+            sets,
             ended,
         },
         client_end,
     )
 }
 
+/// The settings of the fake after it was asked to change one: the option that was named carries the new value.
+fn with_current(
+    options: &[v1::SessionConfigOption],
+    request: &v1::SetSessionConfigOptionRequest,
+) -> Vec<v1::SessionConfigOption> {
+    let current = request
+        .value
+        .as_value_id()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    options
+        .iter()
+        .map(|option| {
+            let mut option = option.clone();
+            if option.id == request.config_id
+                && let v1::SessionConfigKind::Select(select) = &option.kind
+            {
+                option.kind = v1::SessionConfigKind::Select(v1::SessionConfigSelect::new(
+                    current.clone(),
+                    select.options.clone(),
+                ));
+            }
+            option
+        })
+        .collect()
+}
+
 /// An app whose agent is the fake.
-struct Chat {
-    h: Harness<'static, NavesApp>,
-    fake: Fake,
-    dir: PathBuf,
+pub(super) struct Chat {
+    pub(super) h: Harness<'static, NavesApp>,
+    pub(super) fake: Fake,
+    pub(super) dir: PathBuf,
     _root: TempDir,
 }
 
@@ -125,8 +192,18 @@ fn chat(roads: bool, on_prompt: impl Fn(&Path) + Send + Sync + 'static) -> Chat 
     chat_with(roads, |dir| fake(move || on_prompt(&dir)))
 }
 
+/// The app of `chat()`, whose agent answers `session/new` with `options` as its settings (spec 5.9).
+fn chat_with_settings(
+    options: Vec<v1::SessionConfigOption>,
+    on_prompt: impl Fn(&Path) + Send + Sync + 'static,
+) -> Chat {
+    chat_with(false, move |dir| {
+        fake_with(true, options, move || on_prompt(&dir))
+    })
+}
+
 /// The app of `chat()`, with the fake the test builds.
-fn chat_with(roads: bool, make: impl FnOnce(PathBuf) -> (Fake, DuplexStream)) -> Chat {
+pub(super) fn chat_with(roads: bool, make: impl FnOnce(PathBuf) -> (Fake, DuplexStream)) -> Chat {
     let root = tempfile::tempdir().unwrap();
     let dir = if roads {
         with_roads(root.path())
@@ -140,6 +217,8 @@ fn chat_with(roads: bool, make: impl FnOnce(PathBuf) -> (Fake, DuplexStream)) ->
         name: "Fake".into(),
         command: "fake-agent".into(),
         args: Vec::new(),
+        chosen: BTreeMap::default(),
+        models: Vec::new(),
     }];
     let (fake, stream) = make(dir.clone());
     app.agent_fake = Some(stream);
@@ -156,16 +235,16 @@ fn chat_with(roads: bool, make: impl FnOnce(PathBuf) -> (Fake, DuplexStream)) ->
 }
 
 impl Chat {
-    fn app(&self) -> &NavesApp {
+    pub(super) fn app(&self) -> &NavesApp {
         self.h.state()
     }
 
-    fn app_mut(&mut self) -> &mut NavesApp {
+    pub(super) fn app_mut(&mut self) -> &mut NavesApp {
         self.h.state_mut()
     }
 
     /// Sends a message and steps until the fake answered and the turn is over.
-    fn say(&mut self, text: &str) {
+    pub(super) fn say(&mut self, text: &str) {
         let ctx = self.h.ctx.clone();
         assert!(self.app_mut().agent_send(&ctx, text));
         step_until(&mut self.h, |h| {
@@ -626,7 +705,7 @@ fn a_new_chat_starts_empty() {
 #[test]
 fn stop_does_not_block_the_frame() {
     // an agent that never answers: the session is still working when it is stopped
-    let mut c = chat_with(false, |_| fake_with(false, || {}));
+    let mut c = chat_with(false, |_| fake_with(false, Vec::new(), || {}));
     let ctx = c.h.ctx.clone();
     assert!(c.app_mut().agent_send(&ctx, "hello"));
     step_until(&mut c.h, |h| h.state().chat.state == AgentState::Working);
@@ -794,4 +873,407 @@ fn a_message_during_a_turn_waits_its_turn() {
 
 fn c_prompts(fake: &Fake) -> usize {
     fake.prompts.lock().unwrap().len()
+}
+
+#[test]
+fn a_refused_setting_names_the_agent_in_the_conversation() {
+    let mut conversation = Conversation::default();
+    conversation.apply(Event::SettingRefused("the model is gone".into()));
+    conversation.apply(Event::Started {
+        name: "Mistral Vibe".into(),
+        version: None,
+    });
+    conversation.apply(Event::SettingRefused("the model is gone".into()));
+    let notes: Vec<&Entry> = conversation.entries.iter().collect();
+    assert_eq!(
+        notes,
+        [
+            &Entry::Note("The agent did not take this setting: the model is gone".into()),
+            &Entry::Note("Mistral Vibe did not take this setting: the model is gone".into()),
+        ]
+    );
+}
+
+/// The settings `vibe-acp` 3.1.5 answers `session/new` with, cut to what the chat needs (spec 5.9).
+fn options() -> Vec<v1::SessionConfigOption> {
+    use v1::SessionConfigOptionCategory as Category;
+    let choice = |value: &str, name: &str| {
+        v1::SessionConfigSelectOption::new(value.to_owned(), name.to_owned())
+    };
+    vec![
+        v1::SessionConfigOption::select(
+            "mode",
+            "Mode",
+            "accept_edits",
+            vec![choice("ask", "Ask"), choice("accept_edits", "Accept Edits")],
+        )
+        .category(Some(Category::Mode)),
+        v1::SessionConfigOption::select(
+            "model",
+            "Model",
+            "mistral-large-4",
+            vec![
+                choice("mistral-large-4", "Mistral Large 4"),
+                choice("zai-glm-5-3", "GLM 5.3"),
+            ],
+        )
+        .category(Some(Category::Model)),
+        v1::SessionConfigOption::select(
+            "thinking",
+            "Thinking",
+            "high",
+            vec![choice("off", "Off"), choice("high", "High")],
+        )
+        .category(Some(Category::Other("thinking".to_owned()))),
+    ]
+}
+
+#[test]
+fn the_agents_models_are_remembered_and_its_model_is_sent() {
+    use naves_core::prefs::ChosenValue;
+    let mut c = chat_with_settings(options(), |_| {});
+    c.say("hello");
+    // the models the agent offered are in its settings, for the picker of the next start
+    let agent = &c.app().prefs.agent.agents[0];
+    assert_eq!(
+        agent
+            .models
+            .iter()
+            .map(|model| model.value.as_str())
+            .collect::<Vec<_>>(),
+        ["mistral-large-4", "zai-glm-5-3"]
+    );
+    assert_eq!(agent.models[1].name, "GLM 5.3");
+    assert_eq!(agent.chosen, BTreeMap::new(), "nothing was chosen yet");
+
+    // what the user picks for the agent is what its next session starts with
+    c.app_mut().prefs.agent.agents[0]
+        .chosen
+        .insert("model".into(), ChosenValue::Value("zai-glm-5-3".into()));
+    c.app_mut().agent_stop();
+    step_until(&mut c.h, |h| h.state().agents_stopping.is_empty());
+    let (second, stream) = fake_with(true, options(), || {});
+    let sets = Arc::clone(&second.sets);
+    c.app_mut().agent_fake = Some(stream);
+    let ctx = c.h.ctx.clone();
+    assert!(c.app_mut().agent_send(&ctx, "again"));
+    step_until(&mut c.h, |_| !sets.lock().unwrap().is_empty());
+    let made = second.sets.lock().unwrap().clone();
+    assert_eq!(made.len(), 1, "only the remembered value is sent");
+    assert_eq!(made[0].0, "model");
+    assert_eq!(
+        made[0].1,
+        v1::SessionConfigOptionValue::value_id("zai-glm-5-3")
+    );
+}
+
+#[test]
+fn an_agent_without_a_model_setting_remembers_no_models() {
+    let mut c = chat(false, |_| {});
+    c.say("hello");
+    assert_eq!(c.app().prefs.agent.agents[0].models, Vec::new());
+    assert_eq!(c.app().prefs.agent.agents[0].chosen, BTreeMap::new());
+}
+
+// The conversation carried to the agent the chat switches to (spec 5.9).
+
+/// The words the chat says when it switches (spec 5.9).
+fn switched_to(name: &str) -> String {
+    format!("Now talking to {name}. It gets the conversation so far with your next message.")
+}
+
+/// A step of the undo stack, taken from the app: a map edit row names one.
+fn a_step(c: &mut Chat) -> crate::gui::edit::StepId {
+    let way = c.app().edit.session().unwrap().source.extract.ways[0].clone();
+    c.app_mut()
+        .edit_way(|edits, _| edits.delete_way(&way, By::User))
+        .unwrap();
+    c.app()
+        .edit
+        .session()
+        .unwrap()
+        .last_step()
+        .expect("the edit is a step")
+}
+
+#[test]
+fn the_transcript_holds_what_was_said_and_changed() {
+    let mut c = chat(true, |_| {});
+    let step = a_step(&mut c);
+    let mut conversation = Conversation::default();
+    conversation.push(Entry::User {
+        text: "make it flatter".into(),
+        context: "View: x 0 to 1".into(),
+        earlier: String::new(),
+    });
+    conversation.push(Entry::Thought {
+        message: 1,
+        text: "the north bank is steeper".into(),
+    });
+    conversation.apply(Event::Text {
+        message: 1,
+        text: "Flattened it.".into(),
+    });
+    conversation.apply(Event::ToolCall(ToolCallView {
+        id: "t1".into(),
+        title: "Raise the ground".into(),
+        kind: "other".into(),
+        status: "completed".into(),
+        content: vec![ToolContentView::Text("raised".into())],
+    }));
+    conversation.push(Entry::MapEdit {
+        label: "Changed way 8421".into(),
+        step,
+        at: None,
+    });
+    conversation.push(Entry::Note("A note".into()));
+    // the words of the user and of the agent, and what the editor changed: no thoughts, tools or notes
+    assert_eq!(
+        conversation.transcript("Mistral Vibe"),
+        "Earlier in this conversation the user talked to another agent, Mistral Vibe. What was said, oldest first:\n\
+         User: make it flatter\n\
+         Mistral Vibe: Flattened it.\n\
+         Editor: Changed way 8421"
+    );
+    // an agent that never said who it is is named in no line
+    let mut one = Conversation::default();
+    one.apply(Event::Text {
+        message: 1,
+        text: "done".into(),
+    });
+    assert_eq!(
+        one.transcript(""),
+        "Earlier in this conversation the user talked to another agent. What was said, oldest first:\n\
+         The agent: done"
+    );
+    // nothing was said: nothing is carried
+    assert_eq!(Conversation::default().transcript("Mistral Vibe"), "");
+}
+
+#[test]
+fn the_transcript_keeps_its_newest_lines() {
+    let mut conversation = Conversation::default();
+    for i in 0..40 {
+        conversation.apply(Event::Text {
+            message: i,
+            text: format!("{i} {}", "x".repeat(1_000)),
+        });
+    }
+    let text = conversation.transcript("Mistral Vibe");
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(text.chars().count() <= 32_000, "{}", text.chars().count());
+    assert!(
+        text.chars().count() > 30_000,
+        "the whole budget is used: {}",
+        text.chars().count()
+    );
+    assert!(
+        lines[0].starts_with("Earlier in this conversation"),
+        "{text}"
+    );
+    assert_eq!(lines[1], "(earlier messages left out)");
+    // what is kept is the newest, and every line of it is whole
+    assert!(
+        lines
+            .last()
+            .is_some_and(|l| l.starts_with("Mistral Vibe: 39 ")),
+        "{text}"
+    );
+    for line in &lines[2..] {
+        assert!(line.starts_with("Mistral Vibe: "), "a line was cut: {line}");
+    }
+}
+
+/// Adds an agent to the settings; the chat switches to it by its id.
+fn add_agent(c: &mut Chat, id: &str, name: &str) {
+    c.app_mut().prefs.agent.agents.push(AgentCommand {
+        id: id.into(),
+        name: name.into(),
+        command: format!("{id}-agent").into(),
+        args: Vec::new(),
+        chosen: BTreeMap::default(),
+        models: Vec::new(),
+    });
+}
+
+/// Sends a message and steps until `fake` has it and its turn is over.
+fn say_to(c: &mut Chat, fake: &Fake, text: &str) {
+    let before = fake.prompts.lock().unwrap().len();
+    let ctx = c.h.ctx.clone();
+    assert!(c.app_mut().agent_send(&ctx, text));
+    step_until(&mut c.h, |h| {
+        h.state().chat.state == AgentState::Ready && fake.prompts.lock().unwrap().len() > before
+    });
+}
+
+/// The notes of the conversation that say the chat talks to another agent now.
+fn switch_notes(c: &Chat) -> Vec<String> {
+    c.app()
+        .chat
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Note(text) if text.starts_with("Now talking to") => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn switching_keeps_the_conversation_and_carries_it_once() {
+    let mut c = chat(false, |_| {});
+    c.say("hello");
+    add_agent(&mut c, "other", "Other");
+    let (second, stream) = fake_named("Other", true, Vec::new(), || {});
+    c.app_mut().agent_fake = Some(stream);
+    let ctx = c.h.ctx.clone();
+    c.app_mut().agent_switch_to(&ctx, "other", None);
+    // the agent that ran is over, and the new one starts at once so that its menus fill
+    assert_eq!(c.app().agents_stopping.len(), 1, "the old agent leaves");
+    assert!(
+        c.app().agent_client.is_some(),
+        "the new agent starts at once"
+    );
+    assert_eq!(c.app().prefs.agent.use_agent.as_deref(), Some("other"));
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Ready);
+    // the conversation stays on screen, with the note at its end
+    let entries: Vec<&Entry> = c.app().chat.entries.iter().collect();
+    assert!(
+        entries
+            .iter()
+            .any(|e| matches!(e, Entry::User { text, .. } if text == "hello")),
+        "the message of the user stays: {entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| matches!(e, Entry::Agent { text, .. } if text == "done")),
+        "the answer of the old agent stays: {entries:?}"
+    );
+    assert_eq!(switch_notes(&c), [switched_to("Other")]);
+
+    // the next message carries the block, in front of the context
+    say_to(&mut c, &second, "what did we talk about?");
+    let blocks = second.prompts.lock().unwrap()[0].clone();
+    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    // it names the agent that answered, as that agent called itself
+    assert_eq!(
+        blocks[0],
+        "Earlier in this conversation the user talked to another agent, fake. What was said, oldest first:\n\
+         User: hello\n\
+         fake: done"
+    );
+    assert!(blocks[1].starts_with("Project: Test"), "{}", blocks[1]);
+    assert_eq!(blocks[2], "what did we talk about?");
+    // what went with the message says that it carried the conversation as well
+    let context = c
+        .app()
+        .chat
+        .entries
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Entry::User { context, .. } => Some(context.clone()),
+            _ => None,
+        })
+        .expect("the message is in the conversation");
+    assert!(context.starts_with("Project: Test"), "{context}");
+
+    // and the message after it goes without the block
+    say_to(&mut c, &second, "and now?");
+    let blocks = second.prompts.lock().unwrap()[1].clone();
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert_eq!(blocks.last().map(String::as_str), Some("and now?"));
+}
+
+#[test]
+fn switching_twice_keeps_one_block() {
+    let mut c = chat(false, |_| {});
+    c.say("hello");
+    add_agent(&mut c, "other", "Other");
+    add_agent(&mut c, "third", "Third");
+    let (_second, stream) = fake_named("Other", true, Vec::new(), || {});
+    c.app_mut().agent_fake = Some(stream);
+    let ctx = c.h.ctx.clone();
+    c.app_mut().agent_switch_to(&ctx, "other", None);
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Ready);
+    // the second agent has not answered yet: the block names the one that did, and there is one of it
+    let (third, stream) = fake_named("Third", true, Vec::new(), || {});
+    c.app_mut().agent_fake = Some(stream);
+    c.app_mut().agent_switch_to(&ctx, "third", None);
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Ready);
+    // each switch says who the chat talks to now, but the block stays one
+    assert_eq!(
+        switch_notes(&c),
+        [switched_to("Other"), switched_to("Third")],
+        "a note for each switch"
+    );
+    let carry = c
+        .app()
+        .carry
+        .clone()
+        .expect("a block waits for the message");
+    assert!(
+        carry.starts_with(
+            "Earlier in this conversation the user talked to another agent, fake. What was said, oldest first:\n"
+        ),
+        "{carry}"
+    );
+    say_to(&mut c, &third, "again");
+    let blocks = third.prompts.lock().unwrap()[0].clone();
+    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    assert_eq!(blocks[0], carry, "the one block goes with the next message");
+}
+
+#[test]
+fn a_new_chat_after_a_switch_drops_the_block() {
+    let mut c = chat(false, |_| {});
+    c.say("hello");
+    add_agent(&mut c, "other", "Other");
+    let (second, stream) = fake_named("Other", true, Vec::new(), || {});
+    c.app_mut().agent_fake = Some(stream);
+    let ctx = c.h.ctx.clone();
+    c.app_mut().agent_switch_to(&ctx, "other", None);
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Ready);
+    assert!(c.app().carry.is_some(), "a block waits for the message");
+    // a new chat is a clean start: the block goes with the conversation of the old agent
+    c.app_mut().agent_new_chat();
+    assert!(c.app().carry.is_none());
+    say_to(&mut c, &second, "fresh");
+    let blocks = second.prompts.lock().unwrap()[0].clone();
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert_eq!(blocks.last().map(String::as_str), Some("fresh"));
+}
+
+#[test]
+fn each_answer_keeps_the_name_of_the_agent_that_gave_it() {
+    let mut conversation = Conversation::default();
+    conversation.apply(Event::Started {
+        name: "Mistral Vibe".into(),
+        version: None,
+    });
+    conversation.apply(Event::Text {
+        message: 1,
+        text: "from vibe".into(),
+    });
+    conversation.apply(Event::Started {
+        name: "OpenCode".into(),
+        version: None,
+    });
+    conversation.apply(Event::Text {
+        message: 1,
+        text: "from opencode".into(),
+    });
+    let names: Vec<&str> = conversation
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Agent { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["Mistral Vibe", "OpenCode"]);
+    let carried = conversation.transcript("OpenCode");
+    assert!(carried.contains("\nMistral Vibe: from vibe\n"), "{carried}");
+    assert!(carried.ends_with("\nOpenCode: from opencode"), "{carried}");
 }

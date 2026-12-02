@@ -69,6 +69,9 @@ const AGENT: &str = "Agent";
 const YOU: &str = "You";
 /// The folded line under a message of the user: what the editor showed the agent with it.
 const SENT_WITH_THE_VIEW: &str = "Sent with the view";
+/// The folded line under the first message after a switch: what the editor showed the agent with it, and the
+/// conversation the user had with the agent before (spec 5.9).
+const SENT_WITH_THE_CONVERSATION: &str = "Sent with the view and the conversation so far";
 /// The folded line of the agent's thoughts.
 const THOUGHT: &str = "Thought for a moment";
 /// The line at the bottom that brings the view back when the user read further up. The spec draws ▾, which no font
@@ -375,27 +378,37 @@ fn row(
     actions: &mut Vec<Action>,
 ) {
     match entry {
-        Entry::User { text, context } => {
+        Entry::User {
+            text,
+            context,
+            earlier,
+        } => {
             who(ui, YOU);
             ui.label(text);
-            if !context.is_empty() {
-                if fold_line(ui, chat.is_unfolded(index), SENT_WITH_THE_VIEW) {
+            // the carried conversation of the agent before is folded away with the view (spec 5.9)
+            let folded = if earlier.is_empty() {
+                SENT_WITH_THE_VIEW
+            } else {
+                SENT_WITH_THE_CONVERSATION
+            };
+            if !(earlier.is_empty() && context.is_empty()) {
+                if fold_line(ui, chat.is_unfolded(index), folded) {
                     actions.push(Action::Fold(index));
                 }
                 if chat.is_unfolded(index) {
-                    ui.label(RichText::new(context).monospace());
+                    if !earlier.is_empty() {
+                        // the words the agent got, like the context block below them
+                        ui.label(RichText::new(earlier).monospace());
+                    }
+                    if !context.is_empty() {
+                        ui.label(RichText::new(context).monospace());
+                    }
                 }
             }
         }
-        Entry::Agent { text, .. } => {
-            who(
-                ui,
-                if chat.agent_name.is_empty() {
-                    AGENT
-                } else {
-                    &chat.agent_name
-                },
-            );
+        Entry::Agent { name, text, .. } => {
+            // the agent that gave this answer, which is not the one that runs now after a switch
+            who(ui, if name.is_empty() { AGENT } else { name });
             ui.markdown_ui(text);
         }
         Entry::Thought { text, .. } => {

@@ -86,6 +86,8 @@ impl AgentServer {
             command: std::env::current_exe().unwrap_or_else(|_| "naves".into()),
             args: vec!["mcp".into(), "--attach".into(), self.name.clone()],
             env: vec![(TOKEN_ENV.to_string(), self.token.clone())],
+            // what the agent is told about the editor, its data and its tools
+            guide: crate::mcp::host::editor_guide().to_owned(),
         }
     }
 

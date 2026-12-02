@@ -7,8 +7,13 @@
 /// What the GUI asks the session to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
-    /// Send a prompt; `context` is what the editor adds (selection, view).
-    Prompt { text: String, context: String },
+    /// Send a prompt; `context` is what the editor adds (selection, view), and `earlier` the conversation the user
+    /// had with another agent before a switch, when this is the first message after it (spec 5.9).
+    Prompt {
+        text: String,
+        context: String,
+        earlier: String,
+    },
     /// Answer a question of the agent; `None` declines.
     Answer {
         request: u64,
@@ -22,6 +27,8 @@ pub(crate) enum Command {
     NewChat,
     /// End the agent.
     Stop,
+    /// Choose another value for one of the agent's settings (spec 5.9). The chat's menus send it.
+    SetSetting { id: String, value: Chosen },
 }
 
 /// Where the session is.
@@ -114,6 +121,64 @@ pub(crate) struct AuthMethodView {
     pub description: Option<String>,
 }
 
+/// What a setting is for, so that the GUI can place it (spec 5.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingKind {
+    /// The model the agent answers with.
+    Model,
+    /// How much the agent thinks before it answers.
+    Thinking,
+    /// How far the agent may go without asking.
+    Mode,
+    /// Anything else; the agent's name for it is what is shown.
+    Other,
+}
+
+/// One choice of a select.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SettingChoice {
+    /// The value sent back.
+    pub value: String,
+    /// The name shown.
+    pub name: String,
+    /// The group it belongs to, when the agent grouped its choices.
+    pub group: Option<String>,
+}
+
+/// The value of a setting, and what it can be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SettingValue {
+    /// One of `choices`; `current` is the agent's value, which need not be one of them.
+    Select {
+        current: String,
+        choices: Vec<SettingChoice>,
+    },
+    /// On or off.
+    Toggle(bool),
+}
+
+/// One setting of the agent's session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SettingView {
+    /// The id sent back with [`Command::SetSetting`].
+    pub id: String,
+    /// The agent's name for it.
+    pub name: String,
+    /// What it is for.
+    pub kind: SettingKind,
+    /// Its value and what it can be.
+    pub value: SettingValue,
+}
+
+/// A value the GUI sets or remembers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Chosen {
+    /// A choice of a select.
+    Value(String),
+    /// The state of a toggle.
+    Toggle(bool),
+}
+
 /// What the session reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Event {
@@ -138,6 +203,10 @@ pub(crate) enum Event {
     Question(QuestionView),
     /// The agent wants a login first.
     AuthNeeded(Vec<AuthMethodView>),
+    /// The agent's settings, the whole list each time (spec 5.9).
+    Settings(Vec<SettingView>),
+    /// The agent did not take a change of one of its settings; the text says why (spec 5.9).
+    SettingRefused(String),
     /// The turn is over.
     TurnEnded { stop: String },
     /// Something failed; the text is for people.
@@ -155,6 +224,7 @@ impl Event {
             Self::State(_) | Self::TurnEnded { .. } => 0,
             Self::Started { name, version } => name.len() + version.as_ref().map_or(0, String::len),
             Self::Note(text)
+            | Self::SettingRefused(text)
             | Self::Error(text)
             | Self::Text { text, .. }
             | Self::Thought { text, .. }
@@ -188,6 +258,27 @@ impl Event {
             Self::AuthNeeded(methods) => methods
                 .iter()
                 .map(|m| m.id.len() + m.name.len() + m.description.as_ref().map_or(0, String::len))
+                .sum(),
+            Self::Settings(settings) => settings
+                .iter()
+                .map(|s| {
+                    s.id.len()
+                        + s.name.len()
+                        + match &s.value {
+                            SettingValue::Select { current, choices } => {
+                                current.len()
+                                    + choices
+                                        .iter()
+                                        .map(|c| {
+                                            c.value.len()
+                                                + c.name.len()
+                                                + c.group.as_ref().map_or(0, String::len)
+                                        })
+                                        .sum::<usize>()
+                            }
+                            SettingValue::Toggle(_) => 0,
+                        }
+                })
                 .sum(),
         };
         BASE.saturating_add(content)

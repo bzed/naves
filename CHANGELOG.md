@@ -13,10 +13,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Switching to another agent in the chat keeps the conversation, and the new agent gets it with your next message.
 - Settings → Agent and the manual say plainly that, while access is on, any program you run can use the open editor through `naves mcp --attach` (the entry holds no secret and the bare attach falls back to the newest editor).
 
 ### Fixed
 
+- An empty argument row in Settings → Agent is no longer passed to the agent program.
 - Stopping an agent no longer holds up the editor while it leaves, and on Windows the whole tree of programs the
   agent started is ended with it.
 - Ending the agent in the editor ends the programs it started too, also when the editor closes.
@@ -32,6 +34,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Agents get a guide to the editor, its data and its tools (the MCP tool `guide`).
+- The chat's header lets you choose the agent's model, thinking level and its other settings; they are remembered
+  per agent.
+- An agent's entry in `settings.toml` keeps what you chose for its settings and the models it offered last time:
+  its next session opens with the choices it still offers, and the picker of the chat can name the models of an
+  agent that is not running.
 - Settings → Agent sets up the agents the chat starts: one row per agent with **Use**, **Test**, **Change** and
   **Remove**, and **Add** with the presets of Claude Agent, Codex, Gemini CLI, Mistral Vibe and OpenCode (the
   installed ones first) or any other program. A row with arguments is edited one argument at a time, **Test** starts

@@ -1,0 +1,21 @@
+[agent]
+use = "claude"
+
+[[agent.agents]]
+id = "claude"
+name = "Claude Code"
+command = "/usr/bin/claude-acp"
+args = ["--acp"]
+
+[agent.agents.chosen]
+model = "claude-opus-5-5"
+thinking = "low"
+accept_all = false
+
+[[agent.agents.models]]
+value = "claude-opus-5-5"
+name = "Opus 5.5"
+
+[[agent.agents.models]]
+value = "claude-haiku-4-5"
+name = "Haiku 4.5"

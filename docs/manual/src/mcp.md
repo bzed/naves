@@ -14,8 +14,12 @@ starts a [Model Context Protocol](https://modelcontextprotocol.io/) server for o
 standard input and output, so it is local only: there is no network port. An AI client uses it to read the
 project, look at the map and run a build.
 
-The server sends its instructions to every client when the client connects: how the coordinates work (map metres
-from the south-west corner), how road ids look and that edits are written at once, without undo.
+The server sends short instructions to every client when the client connects: what Náves is, how the coordinates
+work (map metres from the south-west corner) and the sentence that the rest is in the tool `guide`. Call that tool
+to read the guide: what the project is, where its data comes from, what the levels and the layers are, which tool to
+use when, how road ids and tags work and what the tools cannot do. It is the same text for every client, a few pages
+long, and it is written for a model, not for people. The editor's variant of it says what the user sees and how
+Ctrl+Z takes an edit back; `naves mcp <dir>` has no undo and no view, and its variant says so.
 
 ## Two ways to run it
 
@@ -99,6 +103,7 @@ Give the full path of the project folder. The environment variables from [Instal
 
 | Tool | Arguments | Result |
 |---|---|---|
+| `guide` | none | the guide to the editor, its project, its data and its tools (see above): one line per tool with what it is for and when to use it. The editor's variant says what the user sees and that Ctrl+Z undoes an edit; the standalone one that there is no undo and no view |
 | `project_get` | none | the project as JSON (name, area, scale, grid, sources) |
 | `project_set` | `path`, `value` | sets one field, for example `{"path": "scale.height", "value": 0.75}`; returns the new project |
 | `heightmap_stats` | none | `{min, max, size, cell_m, map_size_m}` of the heightmap |

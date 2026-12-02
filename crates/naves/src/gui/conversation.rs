@@ -7,7 +7,8 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use crate::agent::events::{
-    AgentState, AuthMethodView, Event, PlanStep, QuestionView, ToolCallView, ToolContentView,
+    AgentState, AuthMethodView, Event, PlanStep, QuestionView, SettingView, ToolCallView,
+    ToolContentView,
 };
 use crate::gui::edit::StepId;
 use crate::mcp::editor::ViewRect;
@@ -19,13 +20,31 @@ pub(crate) const MAX_ENTRIES: usize = 4_000;
 /// a flooding agent cannot fill memory with 4 000 entries of megabytes each. The newest entry is always kept.
 pub(crate) const MAX_BYTES: usize = 64 * 1024 * 1024;
 
+/// How many characters of the conversation the agent the chat switches to gets with the next message, at the
+/// most (spec 5.9).
+pub(crate) const MAX_CARRIED: usize = 32_000;
+
+/// What the carried conversation says at its top when its oldest lines were left out.
+const LEFT_OUT: &str = "(earlier messages left out)";
+
 /// One line of the conversation.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Entry {
-    /// What the user wrote, with the context block that went with it.
-    User { text: String, context: String },
+    /// What the user wrote, with the context block that went with it and, after a switch to another agent, the
+    /// conversation it carried (spec 5.9).
+    User {
+        text: String,
+        context: String,
+        earlier: String,
+    },
     /// The agent's answer; `message` is the session's number of the agent message.
-    Agent { message: u64, text: String },
+    Agent {
+        message: u64,
+        /// Who answered, as the agent called itself when it started; empty when it never said. Kept per answer, so
+        /// that the answers of an agent the user switched away from keep its name.
+        name: String,
+        text: String,
+    },
     /// The agent's thoughts.
     Thought { message: u64, text: String },
     /// A tool call, kept up to date by its id.
@@ -66,6 +85,9 @@ pub(crate) struct Conversation {
     pub agent_name: String,
     /// The ways to log in, while the agent waits for one.
     pub login: Option<Vec<AuthMethodView>>,
+    /// The agent's settings as it last sent them, in its order: what the header's menus offer (spec 5.9). Empty
+    /// until the session opened, and once it is over.
+    pub settings: Vec<SettingView>,
     /// The agent lost the editor: said once per conversation.
     lost: bool,
     /// The agent kept its turn after it was asked to cancel it: the header starts it again then instead of
@@ -92,6 +114,7 @@ impl Default for Conversation {
             state: AgentState::Stopped,
             agent_name: String::new(),
             login: None,
+            settings: Vec::new(),
             lost: false,
             did_not_stop: false,
             stderr_tail: None,
@@ -143,6 +166,74 @@ impl Conversation {
     /// Shows the whole text of the tool call at this absolute index.
     pub fn show_all(&mut self, index: usize) {
         self.shown_all.insert(index);
+    }
+
+    /// The conversation so far, in the words the agent the chat switches to gets it: first the line that says what
+    /// it is, then the user's messages, the agents' answers and the map edits, oldest first, at most
+    /// [`MAX_CARRIED`] characters (spec 5.9). Empty when there is nothing to carry.
+    pub fn transcript(&self, agent: &str) -> String {
+        /// What the answers are labelled with when the agent never said who it is.
+        const UNNAMED: &str = "The agent";
+        let name = agent.trim();
+        let head = if name.is_empty() {
+            "Earlier in this conversation the user talked to another agent. What was said, oldest first:"
+                .to_string()
+        } else {
+            format!(
+                "Earlier in this conversation the user talked to another agent, {name}. What was said, oldest \
+                 first:"
+            )
+        };
+        let who = if name.is_empty() { UNNAMED } else { name };
+        let mut lines: Vec<String> = Vec::new();
+        for entry in &self.entries {
+            match entry {
+                Entry::User { text, .. } => lines.push(format!("User: {text}")),
+                Entry::Agent { name, text, .. } => {
+                    let name = if name.trim().is_empty() {
+                        who
+                    } else {
+                        name.trim()
+                    };
+                    lines.push(format!("{name}: {text}"));
+                }
+                Entry::MapEdit { label, .. } => lines.push(format!("Editor: {label}")),
+                _ => {}
+            }
+        }
+        let Some(newest) = lines.last() else {
+            return String::new();
+        };
+        // the room the lines have, with the head and the line that says a part was left out
+        let room =
+            MAX_CARRIED.saturating_sub(head.chars().count() + 1 + LEFT_OUT.chars().count() + 1);
+        let mut kept: Vec<&str> = Vec::new();
+        let mut used = 0;
+        for line in lines.iter().rev() {
+            let cost = line.chars().count() + usize::from(!kept.is_empty());
+            if used + cost > room {
+                break;
+            }
+            used += cost;
+            kept.push(line);
+        }
+        kept.reverse();
+        let mut text = head;
+        if kept.len() < lines.len() {
+            text.push('\n');
+            text.push_str(LEFT_OUT);
+        }
+        if kept.is_empty() {
+            // a single line longer than all the room there is: its end is what fits
+            let long = newest.chars().count();
+            text.push('\n');
+            text.extend(newest.chars().skip(long.saturating_sub(room)));
+        }
+        for line in kept {
+            text.push('\n');
+            text.push_str(line);
+        }
+        text
     }
 
     /// The agent's plan of the running turn, when it sent one: the newest plan after the last message of the user,
@@ -230,6 +321,10 @@ impl Conversation {
                 if state == AgentState::Ready {
                     self.login = None;
                 }
+                if state == AgentState::Stopped {
+                    // the settings were the session's: a stopped agent has none to offer until it starts again
+                    self.settings.clear();
+                }
             }
             Event::Started { name, .. } => self.agent_name = name,
             Event::Note(text) => {
@@ -239,15 +334,24 @@ impl Conversation {
             }
             Event::Error(text) => self.push(Entry::Note(text)),
             Event::Text { message, text } => match self.entries.back_mut() {
+                // the same message of the same agent: another agent counts its messages from 1 again
                 Some(Entry::Agent {
                     message: last,
+                    name,
                     text: have,
-                }) if *last == message => {
+                }) if *last == message && *name == self.agent_name => {
                     self.held = self.held.saturating_add(text.len());
                     have.push_str(&text);
                     self.trim();
                 }
-                _ => self.push(Entry::Agent { message, text }),
+                _ => {
+                    let name = self.agent_name.clone();
+                    self.push(Entry::Agent {
+                        message,
+                        name,
+                        text,
+                    });
+                }
             },
             Event::Thought { message, text } => match self.entries.back_mut() {
                 Some(Entry::Thought {
@@ -277,6 +381,17 @@ impl Conversation {
                 // the reason, if there was one, came with an `Error`; what the agent printed last is kept for the
                 // stopped state of the panel, which shows it in a monospace font
                 self.stderr_tail = Some(stderr_tail);
+            }
+            Event::Settings(list) => self.settings = list,
+            Event::SettingRefused(why) => {
+                let who = if self.agent_name.is_empty() {
+                    "The agent"
+                } else {
+                    self.agent_name.as_str()
+                };
+                self.push(Entry::Note(format!(
+                    "{who} did not take this setting: {why}"
+                )));
             }
         }
     }
@@ -332,7 +447,11 @@ fn size(entry: &Entry) -> usize {
     /// What every entry costs, whatever it holds.
     const BASE: usize = 64;
     BASE + match entry {
-        Entry::User { text, context } => text.len() + context.len(),
+        Entry::User {
+            text,
+            context,
+            earlier,
+        } => text.len() + context.len() + earlier.len(),
         Entry::Agent { text, .. } | Entry::Thought { text, .. } | Entry::Note(text) => text.len(),
         Entry::MapEdit { label, .. } => label.len(),
         Entry::Tool(call) => size_tool(call),
