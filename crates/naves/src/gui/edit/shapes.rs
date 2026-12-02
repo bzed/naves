@@ -223,7 +223,7 @@ fn distance_to(at: WorldPoint, points: &[WorldPoint], closed: bool) -> f64 {
 }
 
 /// Whether `at` is inside the ring (even-odd).
-fn inside(at: WorldPoint, ring: &[WorldPoint]) -> bool {
+pub(super) fn inside(at: WorldPoint, ring: &[WorldPoint]) -> bool {
     let mut odd = false;
     for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
         if (a.y > at.y) != (b.y > at.y) && at.x < (b.x - a.x) * (at.y - a.y) / (b.y - a.y) + a.x {
@@ -332,8 +332,8 @@ fn changed(shape: &Shape, change: &ShapeChange) -> Option<NewShape> {
 impl NavesApp {
     /// The shape selected, when one is.
     pub(in crate::gui) fn selected_shape(&self) -> Option<u64> {
-        match self.selection.as_ref()?.target? {
-            Target::Shape(id) => Some(id),
+        match self.selection.as_ref()?.target.as_ref()? {
+            Target::Shape(id) => Some(*id),
             _ => None,
         }
     }

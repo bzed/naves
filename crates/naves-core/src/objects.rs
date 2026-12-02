@@ -8,7 +8,7 @@
 //! regenerating the map keeps it. If the object it was made for is gone, or has become something else, the
 //! edit is kept exactly as it is and becomes an object of its own; a warning points at it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -177,15 +177,17 @@ impl Overrides {
     ///
     /// # Errors
     /// [`OverridesError::Parse`] if the text is not a valid list of edits, [`OverridesError::Invalid`] if an
-    /// edit holds a number that is not finite (TOML allows `nan` and `inf`) or a model name that is empty or
-    /// not ASCII.
+    /// edit holds a number that is not finite (TOML allows `nan` and `inf`) or a model path that cannot be
+    /// used (see [`crate::edits::objects::check_model_path`]).
     pub fn parse(text: &str) -> Result<Overrides, OverridesError> {
         let overrides: Overrides = toml::from_str(text)?;
         overrides.validate()?;
         Ok(overrides)
     }
 
-    /// Checks that every edit can be used: finite numbers, and model names that are not empty and are ASCII.
+    /// Checks that every edit can be used: finite numbers, and model paths the build can join to its folder
+    /// (relative, printable ASCII, no empty part, no `..`, no drive letter; see
+    /// [`crate::edits::objects::check_model_path`]).
     ///
     /// # Errors
     /// [`OverridesError::Invalid`] for the first edit that cannot be used.
@@ -203,14 +205,8 @@ impl Overrides {
                     Err(bad(field, "a number that is not finite"))
                 }
             };
-            let model = |field: &'static str, name: &str| {
-                if name.is_empty() {
-                    Err(bad(field, "an empty name"))
-                } else if !name.is_ascii() {
-                    Err(bad(field, "a name with characters other than ASCII"))
-                } else {
-                    Ok(())
-                }
+            let model = |field: &'static str, path: &str| {
+                crate::edits::objects::check_model_path(path).map_err(|problem| bad(field, problem))
             };
             finite("generated_at", edit.generated_at.0)?;
             finite("generated_at", edit.generated_at.1)?;
@@ -296,26 +292,77 @@ pub struct OrphanedEdit {
 
 /// Applies the edits to the generated objects.
 ///
-/// An edit whose object is gone, has another model, or lies more than 25 m from where it was generated was
-/// made for something else: it is kept exactly as it is and becomes an object of its own, and is reported.
-/// A deletion with no object left has nothing to keep and is dropped silently.
+/// An edit takes the object it names when that object still is the one the edit was made for: the same model, within
+/// 25 m of where it was. An edit whose object was renamed keeps following it by place: it takes the nearest object of
+/// the same model that no other edit has taken, when that one lies within 25 m of where the edit's object was. An
+/// object takes at most one edit; of two edits that want the same object the nearer one wins, and on the same distance
+/// the one whose object id sorts first.
+///
+/// An edit that finds no object at all was made for something that is gone: it is kept exactly as it is and becomes
+/// an object of its own, and is reported. A deletion with no object left has nothing to keep and is dropped silently.
+///
+/// Gives back the objects of the world in the order of the generated objects, the edits that found no object, and the
+/// ids of the edits that took one, in the order of their ids (a deletion that found nothing to delete is not among
+/// them).
 #[must_use]
 pub fn apply_overrides(
     generated: &[GeneratedObject],
     overrides: &Overrides,
-) -> (Vec<PlacedObject>, Vec<OrphanedEdit>) {
+) -> (Vec<PlacedObject>, Vec<OrphanedEdit>, Vec<ObjectId>) {
     // a later edit of the same object replaces an earlier one
     let mut edits: BTreeMap<&ObjectId, &PinnedEdit> = BTreeMap::new();
     for edit in &overrides.edits {
         edits.insert(&edit.id, edit);
     }
+    let near = |edit: &PinnedEdit, object: &GeneratedObject| {
+        edit.generated_model == object.model
+            && (object.x - edit.generated_at.0).hypot(object.y - edit.generated_at.1)
+                <= SAME_OBJECT_M
+    };
+    // the edit each object takes, first by name
+    let mut assigned: Vec<Option<&PinnedEdit>> = generated
+        .iter()
+        .map(|object| edits.get(&object.id).copied().filter(|e| near(e, object)))
+        .collect();
+    let mut taken: BTreeSet<&ObjectId> = assigned.iter().flatten().map(|e| &e.id).collect();
+    // then by place, for the edits that did not find their object: every pair of an untaken edit and an untaken
+    // object of its model within reach, nearest first, and each takes what is still free, so that the nearer edit
+    // wins and not the one whose id sorts first
+    let mut pairs: Vec<(f64, &ObjectId, &ObjectId, usize)> = Vec::new();
+    for (&id, &edit) in &edits {
+        if taken.contains(&id) {
+            continue;
+        }
+        for (index, (object, slot)) in generated.iter().zip(&assigned).enumerate() {
+            if slot.is_some() || object.model != edit.generated_model {
+                continue;
+            }
+            let distance = (object.x - edit.generated_at.0).hypot(object.y - edit.generated_at.1);
+            if distance <= SAME_OBJECT_M {
+                pairs.push((distance, id, &object.id, index));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.cmp(b.1))
+            .then_with(|| a.2.cmp(b.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+    for (_, id, _, index) in pairs {
+        if taken.contains(&id) {
+            continue;
+        }
+        if let Some(slot) = assigned.get_mut(index)
+            && slot.is_none()
+            && let Some(&edit) = edits.get(id)
+        {
+            *slot = Some(edit);
+            taken.insert(id);
+        }
+    }
     let mut placed = Vec::new();
-    let mut used: Vec<&ObjectId> = Vec::new();
-    for object in generated {
-        let edit = edits.get(&object.id).filter(|e| {
-            e.generated_model == object.model
-                && (object.x - e.generated_at.0).hypot(object.y - e.generated_at.1) <= SAME_OBJECT_M
-        });
+    for (object, edit) in generated.iter().zip(assigned) {
         let mut object = PlacedObject {
             id: Some(object.id.clone()),
             model: object.model.clone(),
@@ -325,7 +372,6 @@ pub fn apply_overrides(
             scale: object.scale,
         };
         if let Some(edit) = edit {
-            used.push(&edit.id);
             match &edit.edit {
                 Override::Deleted => continue,
                 Override::Moved { x, y, yaw } => (object.x, object.y, object.yaw) = (*x, *y, *yaw),
@@ -340,7 +386,7 @@ pub fn apply_overrides(
     }
     let mut orphans = Vec::new();
     for (id, edit) in edits {
-        if used.contains(&id) {
+        if taken.contains(&id) {
             continue;
         }
         let object = match &edit.edit {
@@ -369,7 +415,8 @@ pub fn apply_overrides(
         });
         placed.push(object);
     }
-    (placed, orphans)
+    // the edits that took an object, in the order of their ids
+    (placed, orphans, taken.into_iter().cloned().collect())
 }
 
 /// The road objects of a placed network: one per piece, junction, bridge and end cap, identified by the

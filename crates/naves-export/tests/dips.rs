@@ -354,3 +354,45 @@ fn a_dip_under_the_bridge_depth_is_filled_or_reported_and_never_bridged() {
         generated.violations
     );
 }
+
+#[test]
+fn dip_bridges_are_spans() {
+    let dir = tempfile::tempdir().unwrap();
+    let generated = build(dir.path(), &project(dir.path(), 40.0, 12.0, &[]));
+    assert!(!generated.spans.is_empty(), "{:?}", generated.warnings);
+    for span in &generated.spans {
+        // a dip bridge is a part cut from its stretch, so the ways are the way's
+        assert!(span.id.contains("/bridge"), "{}", span.id);
+        assert_eq!(span.ways, vec![10], "{}", span.id);
+        // every object of the span is one the build laid, and its ports are the deck's ends
+        assert!(!span.objects.is_empty(), "{}", span.id);
+        for id in &span.objects {
+            assert!(
+                generated.objects.iter().any(|o| o.id.as_ref() == Some(id)),
+                "{id} of {} is not an object of the build",
+                span.id
+            );
+        }
+        let (from, to) = (span.ports.first().unwrap(), span.ports.last().unwrap());
+        let length = (to.0 - from.0).hypot(to.1 - from.1);
+        assert!(
+            (span.length - length).abs() < 1e-9,
+            "{} {length}",
+            span.length
+        );
+        assert!(span.width > 0.0 && span.deck > 0.0, "{span:?}");
+        assert!(!span.kind.is_empty(), "{}", span.id);
+    }
+    // every bridge object of the build is in a span
+    for (index, object) in generated.objects.iter().enumerate() {
+        if object.model.contains("bridge") {
+            assert!(
+                generated
+                    .spans
+                    .iter()
+                    .any(|s| s.objects.iter().any(|id| object.id.as_ref() == Some(id))),
+                "the bridge object {index} is in no span"
+            );
+        }
+    }
+}

@@ -861,10 +861,14 @@ fn terrain_counts(generated: &Generated) -> (usize, usize, usize) {
     (generated.terrain.applied, broken, outside)
 }
 
-/// `edits` of `build/report.json`: what the hand-made edits did.
+/// `edits` of `build/report.json`: what the hand-made edits did. The last five are the models, object edits and
+/// bridges of `edits/objects.toml`: the placed models that are in the world file, the bridges a model replaced, the
+/// object edits the build applied to a generated object, and the entries that lie outside the map or found no bridge
+/// (kept in the file, not built).
 fn edits_json(generated: &Generated) -> serde_json::Value {
     let (applied, broken, changed, outside) = edit_counts(generated);
     let (terrain_applied, terrain_broken, terrain_outside) = terrain_counts(generated);
+    let objects = &generated.objects_report;
     serde_json::json!({
         "applied": applied,
         "broken": broken,
@@ -873,23 +877,44 @@ fn edits_json(generated: &Generated) -> serde_json::Value {
         "terrain_applied": terrain_applied,
         "terrain_broken": terrain_broken,
         "terrain_outside": terrain_outside,
+        "models_placed": objects.placed,
+        "bridges_replaced": objects.replaced_bridges,
+        "objects_edited": objects.edited,
+        "objects_broken": objects.broken.len(),
+        "objects_outside": objects.outside.len(),
     })
 }
 
-/// The one line the build prints about the hand-made road edits; `None` when all four counts are zero.
+/// The one line the build prints about the hand-made road edits; `None` when all counts are zero.
 fn edits_summary(generated: &Generated) -> Option<String> {
     let (applied, broken, changed, outside) = edit_counts(generated);
     let (t_applied, t_broken, t_outside) = terrain_counts(generated);
-    (applied + broken + changed + outside + t_applied + t_broken + t_outside > 0).then(|| {
-        let terrain = if t_applied + t_broken + t_outside > 0 {
-            format!("; {t_applied} terrain edits applied, {t_broken} broken, {t_outside} outside the map")
-        } else {
-            String::new()
-        };
-        format!(
-            "Edits: {applied} applied, {broken} broken, {changed} changed since the edit, {outside} outside the map{terrain}"
-        )
-    })
+    let objects = &generated.objects_report;
+    let (o_placed, o_replaced) = (objects.placed, objects.replaced_bridges);
+    let (o_edited, o_broken) = (objects.edited, objects.broken.len());
+    let o_outside = objects.outside.len();
+    (applied + broken + changed + outside + t_applied + t_broken + t_outside + o_placed + o_replaced
+        + o_edited
+        + o_broken
+        + o_outside
+        > 0)
+        .then(|| {
+            let terrain = if t_applied + t_broken + t_outside > 0 {
+                format!("; {t_applied} terrain edits applied, {t_broken} broken, {t_outside} outside the map")
+            } else {
+                String::new()
+            };
+            let objects = if o_placed + o_replaced + o_edited + o_broken + o_outside > 0 {
+                format!(
+                    "; {o_placed} models placed, {o_replaced} bridges replaced, {o_edited} object edits applied, {o_broken} broken, {o_outside} outside the map"
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "Edits: {applied} applied, {broken} broken, {changed} changed since the edit, {outside} outside the map{terrain}{objects}"
+            )
+        })
 }
 
 /// `roads.lots` of `build/report.json`: what the lot stage did, or that it is off. `clean` is the clean-up of the

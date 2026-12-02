@@ -22,8 +22,10 @@ use naves_core::render::{
 };
 
 use naves_core::edits::{
-    By, EditsError, ElementId, MAX_LISTED_WAYS, NodeIndex, WayAction, WayEdits,
+    By, Earthwork, EditsError, ElementId, Height, MAX_LISTED_WAYS, NewBridge, NewModel,
+    NewObjectEdit, NewShape, NewStroke, NodeIndex, ObjectAction, WayAction, WayEdits,
 };
+use naves_core::objects::ObjectId;
 use naves_core::osm::OsmWay;
 use naves_core::validate::Rule;
 use naves_export::build::BuildOutput;
@@ -42,8 +44,10 @@ pub mod discovery;
 pub mod editor;
 pub mod endpoint;
 pub mod host;
+pub mod objects;
 pub mod osm;
 pub mod roads;
+pub mod terrain;
 use editor::{ViewState, ViewTarget};
 use host::{Host, MapData, MapNeeds, StandaloneHost, ToolLocator, blocking};
 
@@ -244,6 +248,114 @@ fn json_text(value: &serde_json::Value) -> CallToolResult {
     success(value.to_string())
 }
 
+/// What `objects_list` notes when the host has no build to take the spans from.
+const SPANS_WITHOUT_BUILD: &str = "build the roads to list the bridges";
+
+/// What `object_edit` needs and does not have: the objects of a build.
+const NO_OBJECTS: &str =
+    "the objects of the last build are needed: build the roads first (roads_stats, or Ctrl+R)";
+
+/// What `bridge_replace` needs and does not have: the spans of a build.
+const NO_SPANS: &str =
+    "the bridges of the last build are needed: build the roads first (roads_stats, or Ctrl+R)";
+
+/// The refusal of an edit on an entry that is not a way, worded as the edit API words its own: what it is, and the
+/// problem.
+fn invalid(what: &str, problem: &'static str) -> EditsError {
+    EditsError::Invalid {
+        what: what.to_string(),
+        problem,
+    }
+}
+
+/// The map point `point` as `(lat, lon)` in the map of `source`.
+///
+/// # Errors
+/// The point is not finite, is outside the map or cannot be projected.
+fn geo_point(source: &Source, what: &str, point: [f64; 2]) -> Result<(f64, f64), EditsError> {
+    let [x, y] = point;
+    let size = source.map_size_m;
+    if !x.is_finite() || !y.is_finite() {
+        return Err(invalid(what, "a point is not a finite number"));
+    }
+    if !(0.0..=size).contains(&x) || !(0.0..=size).contains(&y) {
+        return Err(invalid(what, "a point is outside the map"));
+    }
+    source
+        .frame
+        .to_geo(x, y)
+        .map_err(|_| invalid(what, "a point cannot be projected"))
+}
+
+/// The map points `points` as `(lat, lon)` in the map of `source`.
+///
+/// # Errors
+/// As [`geo_point`].
+fn geo_points(
+    source: &Source,
+    what: &str,
+    points: &[[f64; 2]],
+) -> Result<Vec<(f64, f64)>, EditsError> {
+    points
+        .iter()
+        .map(|&point| geo_point(source, what, point))
+        .collect()
+}
+
+/// The rectangle the list tools take: four finite corners with `x0 < x1` and `y0 < y1`.
+fn rect_of(params: &roads::RectParams) -> Result<(f64, f64, f64, f64), String> {
+    let finite = [params.x0, params.y0, params.x1, params.y1]
+        .iter()
+        .all(|v| v.is_finite());
+    if !finite || params.x1 <= params.x0 || params.y1 <= params.y0 {
+        return Err("the bounds must be finite with x0 < x1 and y0 < y1".to_string());
+    }
+    Ok((params.x0, params.y0, params.x1, params.y1))
+}
+
+/// How many entries a list tool may return: 1 up to 1000, the maximum being the default.
+fn listed(limit: Option<u32>) -> Result<usize, String> {
+    if limit == Some(0) {
+        return Err("the limit must be at least 1".to_string());
+    }
+    Ok(limit
+        .and_then(|l| usize::try_from(l).ok())
+        .map_or(MAX_LISTED_WAYS, |l| l.min(MAX_LISTED_WAYS)))
+}
+
+/// The first `limit` of `items`; `more` says whether there were more.
+fn capped<T>(items: impl Iterator<Item = T>, limit: usize, more: &mut bool) -> Vec<T> {
+    let mut out: Vec<T> = items.take(limit + 1).collect();
+    if out.len() > limit {
+        out.truncate(limit);
+        *more = true;
+    }
+    out
+}
+
+/// Whether the entry at `at` (degrees) lies in `rect` (map metres).
+fn in_rect(source: &Source, at: (f64, f64), rect: (f64, f64, f64, f64)) -> bool {
+    let Ok((x, y)) = source.frame.to_map(at.0, at.1) else {
+        return false;
+    };
+    let (x0, y0, x1, y1) = rect;
+    x.is_finite() && y.is_finite() && x >= x0 && x <= x1 && y >= y0 && y <= y1
+}
+
+/// Whether the map position `at` (metres) lies in `rect` (map metres).
+fn in_rect_metres(at: (f64, f64), rect: (f64, f64, f64, f64)) -> bool {
+    let (x0, y0, x1, y1) = rect;
+    at.0.is_finite() && at.1.is_finite() && at.0 >= x0 && at.0 <= x1 && at.1 >= y0 && at.1 <= y1
+}
+
+/// The JSON of an edit that returns one entry, or why it was not made.
+fn entry_result(result: Result<(serde_json::Value, Arc<Source>), String>) -> CallToolResult {
+    match result {
+        Ok((value, _)) => json_text(&value),
+        Err(e) => failure(e),
+    }
+}
+
 /// The layers named in a request, in the order they are drawn.
 fn parse_layers(ids: Option<&[String]>) -> Result<Vec<MapLayer>, String> {
     let Some(ids) = ids else {
@@ -434,22 +546,14 @@ impl NavesMcp {
         &self,
         Parameters(params): Parameters<roads::RectParams>,
     ) -> Result<CallToolResult, McpError> {
-        let rect = (params.x0, params.y0, params.x1, params.y1);
-        let finite = [params.x0, params.y0, params.x1, params.y1]
-            .iter()
-            .all(|v| v.is_finite());
-        if !finite || params.x1 <= params.x0 || params.y1 <= params.y0 {
-            return Ok(failure(
-                "the bounds must be finite with x0 < x1 and y0 < y1",
-            ));
-        }
-        if params.limit == Some(0) {
-            return Ok(failure("the limit must be at least 1"));
-        }
-        let limit = params
-            .limit
-            .and_then(|l| usize::try_from(l).ok())
-            .map_or(MAX_LISTED_WAYS, |l| l.min(MAX_LISTED_WAYS));
+        let rect = match rect_of(&params) {
+            Ok(rect) => rect,
+            Err(e) => return Ok(failure(e)),
+        };
+        let limit = match listed(params.limit) {
+            Ok(limit) => limit,
+            Err(e) => return Ok(failure(e)),
+        };
         let source = match self.host.source().await {
             Ok(source) => source,
             Err(e) => return Ok(failure(e)),
@@ -620,6 +724,615 @@ impl NavesMcp {
                 json_text(&json!({"removed": id.to_string()}))
             }
             other => road_result(other),
+        })
+    }
+
+    #[tool(
+        description = "The brush strokes and earthwork shapes of edits/terrain.toml that touch a rectangle of the map in map metres: {shapes, strokes, more}, each entry as terrain_shape_add and terrain_stroke_add return it. Shapes come first, in the order of their ids. A shape's `attached` is null, or the way, model or bridge it belongs to."
+    )]
+    async fn terrain_list(
+        &self,
+        Parameters(params): Parameters<roads::RectParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let rect = match rect_of(&params) {
+            Ok(rect) => rect,
+            Err(e) => return Ok(failure(e)),
+        };
+        let limit = match listed(params.limit) {
+            Ok(limit) => limit,
+            Err(e) => return Ok(failure(e)),
+        };
+        let source = match self.host.source().await {
+            Ok(source) => source,
+            Err(e) => return Ok(failure(e)),
+        };
+        let listed = blocking(move || {
+            let mut more = false;
+            let shapes: Vec<serde_json::Value> = capped(
+                source
+                    .terrain
+                    .shapes
+                    .iter()
+                    .filter(|shape| roads::touches(&terrain::shape_points(&source, shape), rect))
+                    .map(|shape| terrain::shape_json(&source, shape)),
+                limit,
+                &mut more,
+            );
+            let strokes: Vec<serde_json::Value> = capped(
+                source
+                    .terrain
+                    .strokes
+                    .iter()
+                    .filter(|stroke| roads::touches(&terrain::stroke_points(&source, stroke), rect))
+                    .map(|stroke| terrain::stroke_json(&source, stroke)),
+                limit,
+                &mut more,
+            );
+            json!({"shapes": shapes, "strokes": strokes, "more": more})
+        })
+        .await;
+        Ok(match listed {
+            Ok(value) => json_text(&value),
+            Err(e) => failure(e),
+        })
+    }
+
+    #[tool(
+        description = "Adds an earthwork shape: `kind` is pad, cut, fill, mound or pit (an area, its outline three points or more) or ramp, ditch, embankment or terrace (a line, its centre line two points or more), `points` are [x, y] in map metres. `width_m` is the width of a line kind, in real metres; `target` the height of a pad, cut, fill or terrace as {\"offset\": metres} (relative to the ground) or {\"level\": metres} (above the datum); `from` and `to` the heights at the ends of a ramp; `height_m` the height of a mound or an embankment, the depth of a pit or a ditch; `blend_m` the width of the soft edge (default 10). `stage` is ground (before the roads, the default) or finish (after them). Written to edits/terrain.toml at once; there is no undo here. Returns the shape as terrain_list shows it."
+    )]
+    async fn terrain_shape_add(
+        &self,
+        Parameters(params): Parameters<terrain::ShapeAddParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let kind = match terrain::parse_kind(&params.kind) {
+            Ok(kind) => kind,
+            Err(e) => return Ok(failure(e)),
+        };
+        let stage = match terrain::stage_of(params.stage.as_deref()) {
+            Ok(stage) => stage,
+            Err(e) => return Ok(failure(e)),
+        };
+        let result = self
+            .host
+            .edit_terrain(
+                "Added an earthwork shape".to_string(),
+                move |edits, source| {
+                    let what = "new shape";
+                    let mut shape = NewShape {
+                        kind,
+                        ring: Vec::new(),
+                        line: Vec::new(),
+                        width_m: params.width_m,
+                        target: params.target.map(Height::from),
+                        from: params.from.map(Height::from),
+                        to: params.to.map(Height::from),
+                        height_m: params.height_m,
+                        blend_m: params.blend_m.unwrap_or(terrain::DEFAULT_BLEND_M),
+                        stage,
+                        attached: None,
+                        by: By::Ai,
+                    };
+                    terrain::set_points(&mut shape, geo_points(source, what, &params.points)?);
+                    let id = edits.add_shape(shape)?;
+                    let added = edits
+                        .shapes
+                        .iter()
+                        .find(|shape| shape.id == id)
+                        .ok_or_else(|| invalid(what, "internal error: the shape is missing"))?;
+                    Ok(terrain::shape_json(source, added))
+                },
+            )
+            .await;
+        Ok(entry_result(result))
+    }
+
+    #[tool(
+        description = "Changes an earthwork shape, by the id terrain_list gives. What is left out stays as it is: `kind`, `points` ([x, y] in map metres), `width_m`, `target`, `from`, `to`, `height_m`, `blend_m` and `stage`. A change that makes the shape invalid is refused and edits/terrain.toml stays as it was. Returns the shape as terrain_list shows it."
+    )]
+    async fn terrain_shape_change(
+        &self,
+        Parameters(params): Parameters<terrain::ShapeChangeParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let kind = match params.kind.as_deref() {
+            Some(text) => match terrain::parse_kind(text) {
+                Ok(kind) => Some(kind),
+                Err(e) => return Ok(failure(e)),
+            },
+            None => None,
+        };
+        let stage = match params.stage.as_deref() {
+            Some(text) => match terrain::parse_stage(text) {
+                Ok(stage) => Some(stage),
+                Err(e) => return Ok(failure(e)),
+            },
+            None => None,
+        };
+        let result = self
+            .host
+            .edit_terrain(
+                format!("Changed shape {}", params.id),
+                move |edits, source| {
+                    let what = format!("shape {}", params.id);
+                    let shape = edits
+                        .shapes
+                        .iter()
+                        .find(|shape| shape.id == params.id)
+                        .cloned()
+                        .ok_or_else(|| invalid(&what, "unknown shape"))?;
+                    let new_kind = kind.unwrap_or(shape.kind);
+                    let mut changed = terrain::new_shape_of(&shape, new_kind);
+                    if let Some(stage) = stage {
+                        changed.stage = stage;
+                    }
+                    if let Some(width_m) = params.width_m {
+                        changed.width_m = Some(width_m);
+                    }
+                    if let Some(target) = params.target {
+                        changed.target = Some(target.into());
+                    }
+                    if let Some(from) = params.from {
+                        changed.from = Some(from.into());
+                    }
+                    if let Some(to) = params.to {
+                        changed.to = Some(to.into());
+                    }
+                    if let Some(height_m) = params.height_m {
+                        changed.height_m = Some(height_m);
+                    }
+                    if let Some(blend_m) = params.blend_m {
+                        changed.blend_m = blend_m;
+                    }
+                    if let Some(points) = &params.points {
+                        terrain::set_points(&mut changed, geo_points(source, &what, points)?);
+                    } else if new_kind.is_area() != shape.kind.is_area() {
+                        // the same points, in the field the new kind takes them in
+                        let points: Vec<(f64, f64)> = if shape.kind.is_area() {
+                            shape.ring.clone()
+                        } else {
+                            shape.line.clone()
+                        };
+                        terrain::set_points(&mut changed, points);
+                    }
+                    edits.replace_shape(params.id, changed)?;
+                    let changed = edits
+                        .shapes
+                        .iter()
+                        .find(|shape| shape.id == params.id)
+                        .ok_or_else(|| invalid(&what, "internal error: the shape is missing"))?;
+                    Ok(terrain::shape_json(source, changed))
+                },
+            )
+            .await;
+        Ok(entry_result(result))
+    }
+
+    #[tool(
+        description = "Adds a brush stroke: `tool` is raise, lower, smooth or flatten, `points` the path of the brush ([x, y] in map metres, one point or more), `radius_m` its radius (0.5 to 500), `strength` metres at the centre of a raise or a lower stroke (0.01 to 50) or the share of a smooth or flatten stroke (0.01 to 1). `stage` is ground (before the roads, the default) or finish (after them). Written to edits/terrain.toml at once; there is no undo here. Returns the stroke as terrain_list shows it."
+    )]
+    async fn terrain_stroke_add(
+        &self,
+        Parameters(params): Parameters<terrain::StrokeParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let tool = match terrain::parse_tool(&params.tool) {
+            Ok(tool) => tool,
+            Err(e) => return Ok(failure(e)),
+        };
+        let stage = match terrain::stage_of(params.stage.as_deref()) {
+            Ok(stage) => stage,
+            Err(e) => return Ok(failure(e)),
+        };
+        let result = self
+            .host
+            .edit_terrain("Added a brush stroke".to_string(), move |edits, source| {
+                let what = "new stroke";
+                let stroke = NewStroke {
+                    tool,
+                    points: geo_points(source, what, &params.points)?,
+                    radius_m: params.radius_m,
+                    strength: params.strength,
+                    stage,
+                    by: By::Ai,
+                };
+                let id = edits.add_stroke(stroke)?;
+                let added = edits
+                    .strokes
+                    .iter()
+                    .find(|stroke| stroke.id == id)
+                    .ok_or_else(|| invalid(what, "internal error: the stroke is missing"))?;
+                Ok(terrain::stroke_json(source, added))
+            })
+            .await;
+        Ok(entry_result(result))
+    }
+
+    #[tool(
+        description = "Deletes a brush stroke or an earthwork shape, by the id terrain_list gives. Written to edits/terrain.toml at once; no undo here. Returns {\\\"deleted\\\": id}."
+    )]
+    async fn terrain_delete(
+        &self,
+        Parameters(params): Parameters<terrain::IdParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = params.id;
+        let result = self
+            .host
+            .edit_terrain(
+                format!("Deleted terrain edit {id}"),
+                move |edits, _source| edits.delete(id).map(|()| id),
+            )
+            .await;
+        Ok(match result {
+            Ok((id, _)) => json_text(&json!({ "deleted": id })),
+            Err(e) => failure(e),
+        })
+    }
+
+    #[tool(
+        description = "What edits/objects.toml places and replaces: the placed models, the edits of generated objects and the bridge replacements that touch a rectangle of the map in map metres, and the bridge spans of the last build, each with its id (the span a bridge_replace takes), its centre in map metres, its ways, its length and width. The spans are empty with a note when the roads were not built yet. Contains {models, objects, bridges, spans, more}, and `note` when the spans are missing."
+    )]
+    async fn objects_list(
+        &self,
+        Parameters(params): Parameters<roads::RectParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let rect = match rect_of(&params) {
+            Ok(rect) => rect,
+            Err(e) => return Ok(failure(e)),
+        };
+        let limit = match listed(params.limit) {
+            Ok(limit) => limit,
+            Err(e) => return Ok(failure(e)),
+        };
+        let source = match self.host.source().await {
+            Ok(source) => source,
+            Err(e) => return Ok(failure(e)),
+        };
+        let built = match self.host.built_roads().await {
+            Ok(built) => built,
+            Err(e) => return Ok(failure(e)),
+        };
+        let listed = blocking(move || {
+            let mut more = false;
+            let models: Vec<serde_json::Value> = capped(
+                source
+                    .objects
+                    .models
+                    .iter()
+                    .filter(|model| in_rect(&source, model.at, rect))
+                    .map(|model| objects::model_json(&source, model)),
+                limit,
+                &mut more,
+            );
+            let edits: Vec<serde_json::Value> = capped(
+                source
+                    .objects
+                    .objects
+                    .iter()
+                    .filter(|edit| in_rect(&source, edit.generated_at, rect))
+                    .map(|edit| objects::object_edit_json(&source, edit)),
+                limit,
+                &mut more,
+            );
+            let bridges: Vec<serde_json::Value> = capped(
+                source
+                    .objects
+                    .bridges
+                    .iter()
+                    .filter(|bridge| in_rect(&source, bridge.at, rect))
+                    .map(|bridge| objects::bridge_json(&source, bridge)),
+                limit,
+                &mut more,
+            );
+            let (spans, note): (Vec<serde_json::Value>, Option<&str>) = match built.as_deref() {
+                Some(generated) => (
+                    capped(
+                        generated
+                            .spans
+                            .iter()
+                            .filter(|span| in_rect_metres(span.at, rect))
+                            .map(objects::span_json),
+                        limit,
+                        &mut more,
+                    ),
+                    None,
+                ),
+                None => (Vec::new(), Some(SPANS_WITHOUT_BUILD)),
+            };
+            let mut value = json!({
+                "models": models,
+                "objects": edits,
+                "bridges": bridges,
+                "spans": spans,
+                "more": more,
+            });
+            if let (Some(note), Some(entry)) = (note, value.as_object_mut()) {
+                entry.insert("note".to_string(), json!(note));
+            }
+            value
+        })
+        .await;
+        Ok(match listed {
+            Ok(value) => json_text(&value),
+            Err(e) => failure(e),
+        })
+    }
+
+    #[tool(
+        description = "Places a model of the game's files, as catalog_search gives its path: `point` is [x, y] in map metres, `yaw_deg` the rotation in degrees clockwise from north (default 0), `scale` the uniform scale (0.1 to 10, default 1), `height` how high it stands above the ground in real metres (default: on the ground). Written to edits/objects.toml at once; there is no undo here. Returns the model as objects_list shows it."
+    )]
+    async fn model_place(
+        &self,
+        Parameters(params): Parameters<objects::PlaceParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self
+            .host
+            .edit_objects("Placed a model".to_string(), move |edits, source| {
+                let what = "new model";
+                let id = edits.add_model(NewModel {
+                    model: params.model,
+                    at: geo_point(source, what, params.point)?,
+                    yaw_deg: params.yaw_deg.unwrap_or(0.0),
+                    scale: params.scale.unwrap_or(1.0),
+                    height: objects::height_of(params.height),
+                    earthwork: None,
+                    by: By::Ai,
+                })?;
+                let placed = edits
+                    .models
+                    .iter()
+                    .find(|model| model.id == id)
+                    .ok_or_else(|| invalid(what, "internal error: the model is missing"))?;
+                Ok(objects::model_json(source, placed))
+            })
+            .await;
+        Ok(entry_result(result))
+    }
+
+    #[tool(
+        description = "Changes a placed model, by the id objects_list gives. What is left out stays as it is: `model` (as catalog_search gives its path), `point` ([x, y] in map metres), `yaw_deg`, `scale` and `height` (0 puts it on the ground). Returns the model as objects_list shows it."
+    )]
+    async fn model_change(
+        &self,
+        Parameters(params): Parameters<objects::ChangeParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self
+            .host
+            .edit_objects(
+                format!("Changed model {}", params.id),
+                move |edits, source| {
+                    let what = format!("model {}", params.id);
+                    let model = edits
+                        .models
+                        .iter()
+                        .find(|model| model.id == params.id)
+                        .cloned()
+                        .ok_or_else(|| invalid(&what, "unknown model"))?;
+                    let mut changed = NewModel {
+                        model: model.model,
+                        at: model.at,
+                        yaw_deg: model.yaw_deg,
+                        scale: model.scale,
+                        height: model.height,
+                        earthwork: model.earthwork,
+                        by: model.by,
+                    };
+                    if let Some(name) = params.model {
+                        changed.model = name;
+                    }
+                    if let Some(point) = params.point {
+                        changed.at = geo_point(source, &what, point)?;
+                    }
+                    if let Some(yaw_deg) = params.yaw_deg {
+                        changed.yaw_deg = yaw_deg;
+                    }
+                    if let Some(scale) = params.scale {
+                        changed.scale = scale;
+                    }
+                    if let Some(height) = params.height {
+                        changed.height = objects::height_of(Some(height));
+                    }
+                    edits.replace_model(params.id, changed)?;
+                    let changed = edits
+                        .models
+                        .iter()
+                        .find(|model| model.id == params.id)
+                        .ok_or_else(|| invalid(&what, "internal error: the model is missing"))?;
+                    Ok(objects::model_json(source, changed))
+                },
+            )
+            .await;
+        Ok(entry_result(result))
+    }
+
+    #[tool(
+        description = "Edits an object of the last build, by the id the build gave it (`road/123:1-5/4`, as the editor shows it): `action` is moved (needs `point`, [x, y] in map metres, and takes `yaw_deg`, default: as generated), deleted or replaced (needs `model`, as catalog_search gives its path). One entry per object: an edit of the same object again replaces it. The objects are the last build's, so build the roads first. Returns the entry as objects_list shows it."
+    )]
+    async fn object_edit(
+        &self,
+        Parameters(params): Parameters<objects::EditParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let object: ObjectId = match params.object.parse() {
+            Ok(object) => object,
+            Err(e) => return Ok(failure(e.to_string())),
+        };
+        let built = match self.host.built_roads().await {
+            Ok(Some(generated)) => generated,
+            Ok(None) => return Ok(failure(NO_OBJECTS)),
+            Err(e) => return Ok(failure(e)),
+        };
+        let placed = built
+            .objects
+            .iter()
+            .find(|placed| placed.id.as_ref() == Some(&object))
+            .cloned();
+        let Some(placed) = placed else {
+            return Ok(failure(format!(
+                "there is no object {object} in the last build"
+            )));
+        };
+        let result = self
+            .host
+            .edit_objects(format!("Changed object {object}"), move |edits, source| {
+                let what = object.to_string();
+                let edit = match params.action.to_ascii_lowercase().as_str() {
+                    "moved" => {
+                        let point = params.point.ok_or_else(|| {
+                            invalid(&what, "a move needs point, [x, y] in map metres")
+                        })?;
+                        ObjectAction::Moved {
+                            at: geo_point(source, &what, point)?,
+                            yaw_deg: params.yaw_deg.unwrap_or_else(|| placed.yaw.to_degrees()),
+                        }
+                    }
+                    "deleted" => ObjectAction::Deleted,
+                    "replaced" => ObjectAction::Replaced {
+                        model: params.model.clone().ok_or_else(|| {
+                            invalid(
+                                &what,
+                                "a replacement needs model, a path of the game's files",
+                            )
+                        })?,
+                    },
+                    _ => {
+                        return Err(invalid(
+                            &what,
+                            "the action is not moved, deleted or replaced",
+                        ));
+                    }
+                };
+                let at = source
+                    .frame
+                    .to_geo(placed.x, placed.y)
+                    .map_err(|_| invalid(&what, "the object's place cannot be projected"))?;
+                let id = edits.set_object_edit(NewObjectEdit {
+                    object: object.clone(),
+                    generated_model: placed.model,
+                    generated_at: at,
+                    generated_yaw_deg: placed.yaw.to_degrees(),
+                    edit,
+                    by: By::Ai,
+                })?;
+                let entry = edits
+                    .objects
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .ok_or_else(|| invalid(&what, "internal error: the edit is missing"))?;
+                Ok(objects::object_edit_json(source, entry))
+            })
+            .await;
+        Ok(entry_result(result))
+    }
+
+    #[tool(
+        description = "Replaces a bridge of the last build by a model, as a whole: `span` is the id objects_list gives the span (`\\\"123:1-5\\\"`), `model` the bridge model as catalog_search gives its path, `scale` the uniform scale (0.5 to 2.0; left out to scale a bridge model to the span), `offset_m` how far above the deck it stands in real metres (default 0). The spans are the last build's, so build the roads first. Returns the entry as objects_list shows it, with the span it took."
+    )]
+    async fn bridge_replace(
+        &self,
+        Parameters(params): Parameters<objects::BridgeParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let built = match self.host.built_roads().await {
+            Ok(Some(generated)) => generated,
+            Ok(None) => return Ok(failure(NO_SPANS)),
+            Err(e) => return Ok(failure(e)),
+        };
+        let found = built
+            .spans
+            .iter()
+            .find(|span| span.id == params.span)
+            .cloned();
+        let Some(span) = found else {
+            return Ok(failure(format!(
+                "there is no span {} in the last build; objects_list lists them",
+                params.span
+            )));
+        };
+        let result = self
+            .host
+            .edit_objects(
+                format!("Replaced bridge {}", span.id),
+                move |edits, source| {
+                    let what = format!("span {}", span.id);
+                    let at = source
+                        .frame
+                        .to_geo(span.at.0, span.at.1)
+                        .map_err(|_| invalid(&what, "its place cannot be projected"))?;
+                    let id = edits.set_bridge(NewBridge {
+                        at,
+                        ways: span
+                            .ways
+                            .iter()
+                            .filter_map(|&raw| ElementId::from_raw(raw))
+                            .collect(),
+                        model: params.model,
+                        scale: params.scale,
+                        yaw_deg: None,
+                        offset_m: params.offset_m.unwrap_or(0.0),
+                        earthwork: Earthwork::Fit,
+                        by: By::Ai,
+                    })?;
+                    let entry = edits
+                        .bridges
+                        .iter()
+                        .find(|bridge| bridge.id == id)
+                        .ok_or_else(|| {
+                            invalid(&what, "internal error: the replacement is missing")
+                        })?;
+                    let mut value = objects::bridge_json(source, entry);
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("span".to_string(), json!(span.id));
+                    }
+                    Ok(value)
+                },
+            )
+            .await;
+        Ok(entry_result(result))
+    }
+
+    #[tool(
+        description = "Deletes a placed model, an object edit or a bridge replacement, by the id objects_list gives, with the earthwork shapes attached to it in the same step. Written to edits/objects.toml and edits/terrain.toml at once; no undo here. Returns {\\\"deleted\\\": id}."
+    )]
+    async fn object_delete(
+        &self,
+        Parameters(params): Parameters<objects::IdParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = params.id;
+        Ok(
+            match self
+                .host
+                .delete_object(format!("Deleted object {id}"), id)
+                .await
+            {
+                Ok(()) => json_text(&json!({ "deleted": id })),
+                Err(e) => failure(e),
+            },
+        )
+    }
+
+    #[tool(
+        description = "Searches the models of the game's files: the `query` words must each be in a model's path or in the group the editor lists it in, whatever the case. `limit` is at most 50 (the default). Returns {models, more}: each model's `path` (for model_place, model_change, object_edit and bridge_replace), the `group` it is listed in, its `length_m` and `width_m` and its `footprint` as [x, y] points in metres, which are null for a model whose size cannot be read. Needs dayzmake."
+    )]
+    async fn catalog_search(
+        &self,
+        Parameters(params): Parameters<objects::SearchParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let limit = match params.limit {
+            Some(0) => return Ok(failure("the limit must be at least 1")),
+            Some(limit) => usize::try_from(limit).map_or(objects::SEARCH_LIMIT, |limit| {
+                limit.min(objects::SEARCH_LIMIT)
+            }),
+            None => objects::SEARCH_LIMIT,
+        };
+        let catalog = match self.host.catalog().await {
+            Ok(catalog) => catalog,
+            Err(e) => return Ok(failure(e)),
+        };
+        let query = params.query;
+        let found = blocking(move || {
+            let (models, more) = objects::search(&catalog, &query, limit);
+            json!({"models": models, "more": more})
+        })
+        .await;
+        Ok(match found {
+            Ok(value) => json_text(&value),
+            Err(e) => failure(e),
         })
     }
 

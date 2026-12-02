@@ -253,13 +253,20 @@ fn rows_are_grouped_by_level_in_the_stack_s_order_and_only_what_exists() {
     open_window(&mut h);
     let y = |label: &str| h.get_by_label(label).rect().min.y;
     assert!(y("Everywhere") < y("Buildings"));
-    assert!(h.query_by_label("Make a composition").is_some());
+    assert_eq!(
+        h.query_all_by_label("Make a composition").count(),
+        2,
+        "Buildings and Objects both have one"
+    );
     assert_eq!(
         h.query_all_by_label("Ramp").count(),
         2, // the item of the list and the key row
         "Terrain has Shift+R for the ramp"
     );
-    assert!(h.query_by_label("Duplicate").is_none(), "not built");
+    assert!(
+        h.query_by_label("Duplicate").is_some(),
+        "a placed model is duplicated with Ctrl+G"
+    );
     assert!(h.query_by_label("Undo").is_some());
     assert!(h.query_by_label("Go to Terrain").is_some());
 }

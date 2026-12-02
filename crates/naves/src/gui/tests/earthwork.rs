@@ -275,6 +275,44 @@ fn shift_v_picks_the_last_shape_again() {
     assert_eq!(s.h.state().tool, ToolId::LINE);
 }
 
+/// V with nothing picked picks the last area shape, or a pad the first time; C the last line shape, or a ditch.
+#[test]
+fn v_and_c_pick_a_shape_when_none_is_picked() {
+    let mut s = setup();
+    s.level(Key::Num1);
+    s.key(Key::V);
+    assert_eq!(s.h.state().item.as_deref(), Some("earthwork.pad"));
+    assert_eq!(s.h.state().tool, ToolId::AREA);
+    // the mound is drawn, and V brings it back on another level
+    s.pick("Mound");
+    s.drag((600.0, 600.0), (640.0, 640.0), Modifiers::NONE);
+    s.level(Key::Num2);
+    assert_eq!(s.h.state().item, None, "a level change picks nothing");
+    s.key(Key::V);
+    assert_eq!(s.h.state().item.as_deref(), Some("earthwork.mound"));
+    assert_eq!(s.h.state().tool, ToolId::AREA);
+}
+
+/// C picks the ditch on the levels that have no Line of their own; on Roads it stays the level's Draw.
+#[test]
+fn c_picks_the_ditch_where_the_level_has_no_line() {
+    let mut s = setup();
+    for key in [Key::Num1, Key::Num2, Key::Num0] {
+        s.level(key);
+        s.key(Key::C);
+        assert_eq!(
+            s.h.state().item.as_deref(),
+            Some("earthwork.ditch"),
+            "{key:?}"
+        );
+        assert_eq!(s.h.state().tool, ToolId::LINE, "{key:?}");
+    }
+    s.level(Key::Num4);
+    s.key(Key::C);
+    assert_eq!(s.h.state().item, None, "Roads draws roads with Line");
+    assert_eq!(s.h.state().tool, ToolId::LINE);
+}
+
 #[test]
 fn shift_r_picks_the_ramp() {
     let mut s = setup();

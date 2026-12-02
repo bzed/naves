@@ -91,6 +91,88 @@ fn an_agent_edit_adds_a_map_edit_row() {
     assert_eq!(a.app().edit.session().unwrap().last_step(), Some(step));
 }
 
+/// The rows of the chat's map edits, oldest first.
+fn map_edit_rows(a: &Agent) -> Vec<(String, Option<ViewRect>)> {
+    a.app()
+        .chat
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::MapEdit { label, at, .. } => Some((label.clone(), *at)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_agent_terrain_edit_adds_a_row_without_a_place() {
+    let mut a = agent(true);
+    let args = json!({
+        "tool": "raise",
+        "points": [[700, 700], [720, 710]],
+        "radius_m": 12.0,
+        "strength": 1.5,
+    });
+    let added = json_of(&a.call("terrain_stroke_add", &args));
+    assert_eq!(added["by"], "ai");
+
+    let rows = map_edit_rows(&a);
+    assert_eq!(rows.len(), 1, "one row for the agent's stroke: {rows:?}");
+    let (label, at) = rows.first().expect("one row");
+    assert_eq!(label, "Added a brush stroke");
+    assert_eq!(*at, None, "the roads do not frame a terrain edit");
+    assert!(
+        a.app().edit.session().unwrap().last_step().is_some(),
+        "the row names the undo step the edit made"
+    );
+}
+
+#[test]
+fn an_agent_object_edit_adds_a_row_without_a_place() {
+    let mut a = agent(true);
+    let args = json!({
+        "model": "dz\\structures\\roads\\parts\\asf1_25.p3d",
+        "point": [750, 750],
+        "yaw_deg": 30,
+    });
+    let placed = json_of(&a.call("model_place", &args));
+    let id = placed["id"].clone();
+    {
+        let rows = map_edit_rows(&a);
+        assert_eq!(rows.len(), 1, "one row for the placed model: {rows:?}");
+        let (label, at) = rows.first().expect("one row");
+        assert_eq!(label, "Placed a model");
+        assert_eq!(*at, None, "the roads do not frame a placed model");
+    }
+
+    // a refused tool call leaves the rows as they are
+    let refused = a.call("object_delete", &json!({ "id": 999_999 }));
+    assert_eq!(refused.is_error, Some(true));
+    assert_eq!(map_edit_rows(&a).len(), 1, "the refused call added no row");
+
+    // the delete of the model is a row of its own, and its step undoes it
+    let step = a.app().edit.session().unwrap().last_step();
+    let deleted = json_of(&a.call("object_delete", &json!({ "id": id })));
+    assert_eq!(deleted["deleted"], id);
+    let rows = map_edit_rows(&a);
+    assert_eq!(rows.len(), 2, "the delete adds its own row: {rows:?}");
+    let (label, at) = rows.last().expect("two rows");
+    assert_eq!(
+        label.as_str(),
+        format!("Deleted object {}", id.as_u64().unwrap_or_default())
+    );
+    assert_eq!(*at, None);
+    let last = a
+        .app()
+        .edit
+        .session()
+        .unwrap()
+        .last_step()
+        .expect("the delete is a step");
+    assert_ne!(Some(last), step, "a new step for the delete");
+    assert!(a.app_mut().agent_undo(last), "its row takes it back");
+}
+
 #[test]
 fn go_to_frames_the_place() {
     let mut a = agent(true);

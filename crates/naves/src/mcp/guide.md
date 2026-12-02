@@ -23,8 +23,10 @@ does not take is an error and the file stays as it was.
 
 Positions are map metres from the south-west corner of the map: x grows east, y grows north, and the map spans 0 to
 `map_size_m` (in `heightmap_stats`). A rectangle is `x0, y0` for its south-west and `x1, y1` for its north-east
-corner. The tools turn these into latitude and longitude with the project's projection, so a place the user names,
-a place on the map and an OpenStreetMap feature are the same place.
+corner, and that is what `render_topdown`, `roads_list`, `terrain_list` and `objects_list` take. The tools turn
+these into latitude and longitude with the project's projection, so a place the user names, a place on the map and
+an OpenStreetMap feature are the same place. Road ids are strings (`"812"`, `"u3"`); terrain ids and object ids are
+numbers.
 
 ## The data and where it comes from
 
@@ -53,9 +55,11 @@ a place on the map and an OpenStreetMap feature are the same place.
 ## Levels and layers
 
 The editor arranges its work in levels, one kind of object each, and a level appears when it can do something: 0
-Project (the fields of `naves.toml`), 1 Terrain (the heightmap), 2 Ground (the ground classes) and 4 Roads and
-paths. A level has layers, drawn over the map: on Terrain `terrain_changes`, the cut and fill the roads did, and
-`too_steep_to_walk`; on Roads and paths `roads`, `paths` and `drivable`. `render_topdown` takes those ids in
+Project (the fields of `naves.toml`), 1 Terrain (the heightmap), 2 Ground (the ground classes), 4 Roads and
+paths and 7 Objects (the models `edits/objects.toml` places, and the generated objects and bridges it moves,
+deletes or replaces; no layers). A level has layers, drawn over the map: on Terrain `terrain_changes`, the
+cut and fill the roads and the earthwork did, and `too_steep_to_walk`; on Roads and paths `roads`, `paths` and
+`drivable`. `render_topdown` takes those ids in
 `layers` and draws them in its own fixed order. Its `overlay` is the base map the editor offers: `hillshade`
 (relief), `slope`, `height`, `surface` (the ground classes) and `imagery`.
 
@@ -86,6 +90,24 @@ Look first, then change, then check, and build last.
 - `road_reset`: drop the edit of a road, so that OpenStreetMap has it again.
 - `roads_stats`: the numbers of the generated roads: kilometres per surface, pieces and stretches, the steepest
   grade, the deepest cut and highest fill, the length no vehicle can drive. Generates the roads.
+- `terrain_list`: the earthwork shapes and brush strokes of `edits/terrain.toml` in a rectangle, each with its id
+  and points. Read them before you add to the ground.
+- `terrain_shape_add`: an earthwork shape from its outline (pad, cut, fill, mound, pit) or its centre line (ramp,
+  ditch, embankment, terrace) and its target height, height or width.
+- `terrain_shape_change`: replace the points, the height, the width or the stage of a shape; the rest stays.
+- `terrain_stroke_add`: a brush stroke, `raise`, `lower`, `smooth` or `flatten`, along points with a radius and a
+  strength.
+- `terrain_delete`: take a shape or a stroke away, so that the ground is as it was.
+- `catalog_search`: the game's models whose path or group holds every word, with their length, width and
+  footprint. `model_place` takes a path from here.
+- `objects_list`: what `edits/objects.toml` places and changes in a rectangle: placed models, edits of generated
+  objects and bridge replacements; with the bridge spans of the last build.
+- `model_place`: place a model of the catalogue at a point, turned, scaled and over the ground.
+- `model_change`: move, turn, scale or remove a model you placed.
+- `object_edit`: move, delete or replace an object the build generated (a building, a tree, a road part) by the
+  id `objects_list` gives it.
+- `bridge_replace`: replace a whole bridge span of the last build with a model.
+- `object_delete`: drop a placed model, an object edit or a bridge replacement, and the earthwork made for it.
 - `validation_list`: what is wrong with the generated roads, each finding with its rule and its position. Use it
   after you changed a road, together with a `render_topdown` that has the road layers on.
 - `imagery_options`: the imagery the area has, with its licences and credits.
@@ -111,8 +133,11 @@ joined.
 
 ## What the tools cannot do
 
-Roads are the only objects the tools change. Buildings, trees, water, the land cover, the elevation files and the
-imagery files cannot be added or moved: `project_set` can list another file in `sources`, it cannot fetch one, and
+The tools change three things: the roads, the ground (the earthwork shapes and the brush strokes of
+`edits/terrain.toml`) and the objects (the models you place from the catalogue, and the objects and bridges the
+build generated, which the entries of `edits/objects.toml` move, delete or replace). Nothing else: the
+OpenStreetMap features of every other kind, the land cover, the elevation files and the imagery files cannot be
+added to the project or moved — `project_set` can list another file in `sources`, it cannot fetch one, and
 `imagery_fetch` is the only tool that downloads anything. When the user wants something the tools cannot do, say
 what it is and what would do it in the editor or with `naves` on the command line. Do not edit `naves.toml`,
 `edits/ways.toml` or the other project files with your own file tools instead.

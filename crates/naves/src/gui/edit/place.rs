@@ -1,0 +1,735 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The models placed on the ground: Place, Rotate, Scale and Move on the map, Duplicate and Delete, the footprint the
+//! overlay draws for each of them and the properties of one. Every gesture is one edit, so one undo step.
+//!
+//! A model is drawn as the footprint of the game's catalogue (the plan outline the item list draws), turned the way
+//! the build turns it, with a short tick towards its heading; a model the catalogue has no size for is a small square
+//! at its origin.
+
+use std::borrow::Cow;
+
+use eframe::egui::{self, RichText};
+use naves_core::catalog::PieceCatalog;
+use naves_core::edits::objects::MODEL_SCALE;
+use naves_core::edits::{By, Earthwork, HeightMode, NewModel, PlacedModel};
+
+use super::EditSession;
+use super::hit::Target;
+use super::overlay::OverlayShape;
+use super::properties::{Number, gesture_value};
+use crate::gui::NavesApp;
+use crate::gui::levels::Level;
+use crate::gui::levels::roads::model_name;
+use crate::gui::selection::Selection;
+use crate::gui::shortcuts::ToolId;
+use crate::gui::theme::{checkbox, tokens};
+use crate::gui::viewport::{ViewEvent, WorldPoint};
+
+/// The prefix of the id of a model in the item list.
+const MODEL_ITEM: &str = "model.";
+/// How far east Ctrl+G puts the copy of a model, in map metres.
+pub const DUPLICATE_OFFSET_M: f64 = 5.0;
+/// How far Alt+wheel turns the model that is about to be placed, in degrees.
+pub const TURN_DEG: f64 = 15.0;
+/// The same with Shift held, for a fine turn.
+pub const TURN_FINE_DEG: f64 = 1.0;
+/// What a turn snaps to when the drag lets go, in degrees.
+pub const SNAP_DEG: f64 = 1.0;
+/// The shortest arm a Scale drag measures from, in map metres: a press on the origin would divide by zero.
+const SCALE_ARM_M: f64 = 0.5;
+/// The choices of the height of a placed model, and the row of the metres above the ground.
+const ON_THE_GROUND: &str = "On the ground";
+const ABOVE_THE_GROUND: &str = "Above the ground";
+const ABOVE_THE_GROUND_BY: &str = "Above the ground by";
+
+/// What a drag of a placed model does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gesture {
+    /// Turn it around its origin.
+    Rotate,
+    /// Grow or shrink it.
+    Scale,
+    /// Put it down where it is let go.
+    Move,
+}
+
+/// A placed model being turned, scaled or moved: what the press found, until the release saves it.
+#[derive(Debug, Clone, Copy)]
+pub struct Drag {
+    /// The model.
+    pub id: u64,
+    /// What the gesture does.
+    pub gesture: Gesture,
+    /// Where it stands, in map metres.
+    pub origin: WorldPoint,
+    /// Where the pointer went down.
+    pub from: WorldPoint,
+    /// The turn it had when the press was.
+    pub yaw_deg: f64,
+    /// The scale it had when the press was.
+    pub scale: f64,
+}
+
+/// The footprint of `model` in map metres: the catalogue's outline (in the model's game metres, centred on its origin,
+/// its length along the local x axis) turned by `yaw_deg` the way the build turns it, times `unit` — the model's own
+/// scale, because a game metre is a map metre. `None` when the catalogue does not know the model's size.
+#[must_use]
+pub(super) fn outline_of(
+    catalog: Option<&PieceCatalog>,
+    model: &str,
+    origin: WorldPoint,
+    yaw_deg: f64,
+    unit: f64,
+) -> Option<Vec<WorldPoint>> {
+    let outline = catalog?.footprint(model)?;
+    let (sin, cos) = yaw_deg.to_radians().sin_cos();
+    Some(
+        outline
+            .iter()
+            .map(|&(x, y)| WorldPoint {
+                x: origin.x + unit * (x * sin + y * cos),
+                y: origin.y + unit * (x * cos - y * sin),
+            })
+            .collect(),
+    )
+}
+
+/// `deg` in `0..360`, the way the edit files store a turn.
+fn wrap_yaw(deg: f64) -> f64 {
+    let turned = deg.rem_euclid(360.0);
+    if turned >= 360.0 { 0.0 } else { turned }
+}
+
+/// The angle of `at` around `origin`, in degrees counter-clockwise from east.
+fn angle_deg(origin: WorldPoint, at: WorldPoint) -> f64 {
+    (at.y - origin.y).atan2(at.x - origin.x).to_degrees()
+}
+
+/// The distance from `origin` to `at`, never shorter than [`SCALE_ARM_M`].
+fn arm(origin: WorldPoint, at: WorldPoint) -> f64 {
+    (at.x - origin.x).hypot(at.y - origin.y).max(SCALE_ARM_M)
+}
+
+/// The model as a [`NewModel`], to store a changed copy of it.
+fn to_new(model: &PlacedModel) -> NewModel {
+    NewModel {
+        model: model.model.clone(),
+        at: model.at,
+        yaw_deg: model.yaw_deg,
+        scale: model.scale,
+        height: model.height,
+        earthwork: model.earthwork,
+        by: model.by,
+    }
+}
+
+/// The metres a model stands above the ground; 0 for one on it.
+fn offset_of(height: HeightMode) -> f64 {
+    match height {
+        HeightMode::Offset(metres) => metres,
+        HeightMode::Ground => 0.0,
+    }
+}
+
+/// A change of one property of a placed model. Each is one edit, so one undo step.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModelChange {
+    /// The turn, in degrees clockwise from north.
+    Yaw(f64),
+    /// The uniform scale of the model.
+    Scale(f64),
+    /// How high it stands.
+    Height(HeightMode),
+    /// Whether the ground is shaped to it.
+    Earthwork(Earthwork),
+    /// Takes the model and the shapes attached to it away.
+    Delete,
+}
+
+/// The model `model` with `change` made; `None` for a change that does not apply.
+fn changed(model: &PlacedModel, change: &ModelChange) -> Option<NewModel> {
+    let mut new = to_new(model);
+    match *change {
+        ModelChange::Yaw(yaw) => new.yaw_deg = wrap_yaw(yaw),
+        ModelChange::Scale(scale) => {
+            new.scale = scale.clamp(*MODEL_SCALE.start(), *MODEL_SCALE.end());
+        }
+        ModelChange::Height(height) => new.height = height,
+        ModelChange::Earthwork(earthwork) => new.earthwork = Some(earthwork),
+        ModelChange::Delete => return None,
+    }
+    Some(new)
+}
+
+/// What a click on the placed model `id` of `session` selects.
+fn selection_of(session: &EditSession, id: u64) -> Option<Selection> {
+    let model = session
+        .source
+        .objects
+        .models
+        .iter()
+        .find(|model| model.id == id)?;
+    let (x, y) = session.source.frame.to_map(model.at.0, model.at.1).ok()?;
+    Some(Selection {
+        level: Level::Objects,
+        title: model_name(&model.model),
+        rows: Vec::new(),
+        origin: None,
+        at: WorldPoint { x, y },
+        span_m: None,
+        target: Some(Target::Model(id)),
+    })
+}
+
+/// What a click on the placed model `id` selects, once the map is read.
+#[must_use]
+fn selection(app: &NavesApp, id: u64) -> Option<Selection> {
+    selection_of(app.edit.session()?, id)
+}
+
+/// The placed model a click at `at` picks: the nearest whose footprint — or, for a model the catalogue has no size
+/// for, whose origin — is under the pointer.
+#[must_use]
+pub fn pick(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
+    let session = app.edit.session()?;
+    let mut found: Option<(u64, f64)> = None;
+    for model in &session.source.objects.models {
+        let Some(origin) = app.model_origin(model) else {
+            continue;
+        };
+        if !app.model_hit(model, origin, at) {
+            continue;
+        }
+        let distance = (at.x - origin.x).hypot(at.y - origin.y);
+        if found.is_none_or(|(_, best)| distance <= best) {
+            found = Some((model.id, distance));
+        }
+    }
+    let (id, _) = found?;
+    selection(app, id)
+}
+
+/// Place: a click puts the picked model down at the pointer, turned by [`NavesApp::place_yaw`], and stays in Place.
+pub fn place_event(app: &mut NavesApp, event: &ViewEvent) {
+    let ViewEvent::Click { at, .. } = *event else {
+        return;
+    };
+    let Some(model) = app.picked_model().map(str::to_owned) else {
+        app.notice = Some("Place: pick a model in the list, then click on the map.");
+        return;
+    };
+    place(app, &model, at);
+}
+
+fn place(app: &mut NavesApp, model: &str, at: WorldPoint) {
+    let geo = app
+        .edit
+        .session()
+        .map(|session| session.source.frame.to_geo(at.x, at.y));
+    let at = match geo {
+        Some(Ok(at)) => at,
+        Some(Err(error)) => {
+            app.set_edit_problem(format!("The edit cannot be made: {error}"));
+            return;
+        }
+        None => return,
+    };
+    let new = NewModel {
+        model: model.to_string(),
+        at,
+        yaw_deg: app.place_yaw,
+        scale: 1.0,
+        height: HeightMode::Ground,
+        earthwork: None,
+        by: By::User,
+    };
+    if let Ok(id) = app.edit_objects(|objects, _| objects.add_model(new)) {
+        app.select_model(id);
+    }
+}
+
+/// Rotate: press on the selected model, drag around its origin, release; the turn snaps to [`SNAP_DEG`].
+pub fn rotate_event(app: &mut NavesApp, event: &ViewEvent) {
+    drag_event(app, event, Gesture::Rotate);
+}
+
+/// Scale: drag away from the model to grow it, towards it to shrink; the model's limits stop it.
+pub fn scale_event(app: &mut NavesApp, event: &ViewEvent) {
+    drag_event(app, event, Gesture::Scale);
+}
+
+/// Move: press on the selected model, drag, release where it should stand. `true` when the event was for the model, so
+/// that the level's own Move does not also see it.
+pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
+    app.tool == ToolId::MOVE && drag_event(app, event, Gesture::Move)
+}
+
+/// The press, drag and release of one gesture of a model; `true` while one is in progress or ends here.
+fn drag_event(app: &mut NavesApp, event: &ViewEvent, gesture: Gesture) -> bool {
+    match *event {
+        ViewEvent::Press { at, .. } => {
+            let model = app.selected_model().and_then(|id| {
+                app.edit.session().and_then(|session| {
+                    session
+                        .source
+                        .objects
+                        .models
+                        .iter()
+                        .find(|model| model.id == id)
+                        .cloned()
+                })
+            });
+            let Some(model) = model else {
+                return false;
+            };
+            let Some(origin) = app.model_origin(&model) else {
+                return false;
+            };
+            if !app.model_hit(&model, origin, at) {
+                return false;
+            }
+            app.model_drag = Some(Drag {
+                id: model.id,
+                gesture,
+                origin,
+                from: at,
+                yaw_deg: model.yaw_deg,
+                scale: model.scale,
+            });
+            true
+        }
+        ViewEvent::Drag { .. } => app.model_drag.is_some(),
+        ViewEvent::Release { at, .. } => match app.model_drag.take() {
+            Some(drag) => {
+                finish(app, &drag, at);
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// The one edit the drag makes when it lets go at `to`.
+fn finish(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
+    match drag.gesture {
+        Gesture::Rotate => {
+            let turned = angle_deg(drag.origin, to) - angle_deg(drag.origin, drag.from);
+            let yaw = wrap_yaw(((drag.yaw_deg - turned) / SNAP_DEG).round() * SNAP_DEG);
+            app.change_model(drag.id, &ModelChange::Yaw(yaw)).ok(); // an error is a problem already
+        }
+        Gesture::Scale => {
+            let ratio = arm(drag.origin, to) / arm(drag.origin, drag.from);
+            let scale = (drag.scale * ratio).clamp(*MODEL_SCALE.start(), *MODEL_SCALE.end());
+            app.change_model(drag.id, &ModelChange::Scale(scale)).ok(); // an error is a problem already
+        }
+        Gesture::Move => move_model(app, drag, to),
+    }
+}
+
+/// Puts the model where the drag let go: by as much as the pointer moved.
+fn move_model(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
+    let (dx, dy) = (to.x - drag.from.x, to.y - drag.from.y);
+    if dx.hypot(dy) < 0.01 {
+        return; // not moved
+    }
+    let geo = app.edit.session().map(|session| {
+        session
+            .source
+            .frame
+            .to_geo(drag.origin.x + dx, drag.origin.y + dy)
+    });
+    let at = match geo {
+        Some(Ok(at)) => at,
+        Some(Err(error)) => {
+            app.set_edit_problem(format!("The edit cannot be made: {error}"));
+            return;
+        }
+        None => return,
+    };
+    let model = app.edit.session().and_then(|session| {
+        session
+            .source
+            .objects
+            .models
+            .iter()
+            .find(|model| model.id == drag.id)
+            .cloned()
+    });
+    let Some(model) = model else {
+        return;
+    };
+    let new = NewModel {
+        at,
+        ..to_new(&model)
+    };
+    app.edit_objects(|objects, _| objects.replace_model(drag.id, new))
+        .ok(); // an error is a problem already
+}
+
+/// The properties of the placed model `model`: its name, the model path in the quiet ink, the turn, the scale, how
+/// high it stands, the switch that shapes the ground to it, and Delete. `is_road_part` says whether its kind has the
+/// earthwork on while the file says nothing (a road piece does). Every widget's label is its accessible name. Returns
+/// the change the person made, if any.
+pub fn model_properties(
+    ui: &mut egui::Ui,
+    model: &PlacedModel,
+    name: &str,
+    is_road_part: bool,
+) -> Option<ModelChange> {
+    ui.add_space(14.0);
+    ui.label(RichText::new(name).strong());
+    ui.label(RichText::new(&model.model).small().color(tokens::INK_QUIET));
+    ui.add_space(6.0);
+    let mut change = property_rows(ui, model);
+    let mut fit = model.earthwork.unwrap_or(if is_road_part {
+        Earthwork::Fit
+    } else {
+        Earthwork::None
+    }) == Earthwork::Fit;
+    if checkbox(ui, &mut fit, "Shape the ground to fit")
+        .on_hover_text(
+            "Off: the model stands on the ground as it is, and the build shapes nothing for it.",
+        )
+        .changed()
+    {
+        change = Some(ModelChange::Earthwork(if fit {
+            Earthwork::Fit
+        } else {
+            Earthwork::None
+        }));
+    }
+    ui.add_space(6.0);
+    if ui.button("Delete").clicked() {
+        change = Some(ModelChange::Delete);
+    }
+    change
+}
+
+/// The rows of the properties grid: the turn, the scale and the height, under the name and over the path of the model.
+fn property_rows(ui: &mut egui::Ui, model: &PlacedModel) -> Option<ModelChange> {
+    let mut change = None;
+    egui::Grid::new(("model-properties", model.id))
+        .num_columns(2)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            let label = ui.label("Yaw");
+            if let Some(yaw) = gesture_value(
+                ui,
+                model.id,
+                "yaw",
+                &label,
+                model.yaw_deg,
+                Number {
+                    range: 0.0..=360.0,
+                    speed: 0.5,
+                    suffix: "°",
+                },
+            ) {
+                change = Some(ModelChange::Yaw(yaw));
+            }
+            ui.end_row();
+
+            let label = ui.label("Scale");
+            let scale = gesture_value(
+                ui,
+                model.id,
+                "scale",
+                &label,
+                model.scale,
+                Number {
+                    range: MODEL_SCALE,
+                    speed: 0.01,
+                    suffix: "",
+                },
+            );
+            if let Some(scale) = scale {
+                change = Some(ModelChange::Scale(scale));
+            }
+            ui.end_row();
+
+            let label = ui.label("Height");
+            let above = matches!(model.height, HeightMode::Offset(_));
+            let combo = egui::ComboBox::from_id_salt(("model-height", model.id))
+                .selected_text(if above {
+                    ABOVE_THE_GROUND
+                } else {
+                    ON_THE_GROUND
+                })
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(!above, ON_THE_GROUND).clicked() {
+                        change = Some(ModelChange::Height(HeightMode::Ground));
+                    }
+                    if ui.selectable_label(above, ABOVE_THE_GROUND).clicked() {
+                        change = Some(ModelChange::Height(HeightMode::Offset(offset_of(
+                            model.height,
+                        ))));
+                    }
+                });
+            combo.response.labelled_by(label.id);
+            ui.end_row();
+
+            if let HeightMode::Offset(metres) = model.height {
+                let label = ui.label(ABOVE_THE_GROUND_BY);
+                if let Some(metres) = gesture_value(
+                    ui,
+                    model.id,
+                    "offset",
+                    &label,
+                    metres,
+                    Number {
+                        range: -100.0..=100.0,
+                        speed: 0.05,
+                        suffix: " m",
+                    },
+                ) {
+                    change = Some(ModelChange::Height(HeightMode::Offset(metres)));
+                }
+                ui.end_row();
+            }
+        });
+    change
+}
+
+impl NavesApp {
+    /// The model of the picked item, when the item is one.
+    #[must_use]
+    pub(in crate::gui) fn picked_model(&self) -> Option<&str> {
+        self.item.as_deref()?.strip_prefix(MODEL_ITEM)
+    }
+
+    /// The placed model that is selected, when one is.
+    #[must_use]
+    pub(in crate::gui) fn selected_model(&self) -> Option<u64> {
+        match self.selection.as_ref()?.target.as_ref()? {
+            Target::Model(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Where the placed model `model` stands, in map metres.
+    #[must_use]
+    pub(in crate::gui) fn model_origin(&self, model: &PlacedModel) -> Option<WorldPoint> {
+        let session = self.edit.session()?;
+        let (x, y) = session.source.frame.to_map(model.at.0, model.at.1).ok()?;
+        Some(WorldPoint { x, y })
+    }
+
+    /// Whether `at` hits the model `model`, which stands at `origin`: inside its footprint, or within the hit
+    /// tolerance of its origin. A model the catalogue has no size for is only hit at its origin.
+    #[must_use]
+    pub(in crate::gui) fn model_hit(
+        &self,
+        model: &PlacedModel,
+        origin: WorldPoint,
+        at: WorldPoint,
+    ) -> bool {
+        let unit = model.scale;
+        self.piece_hit(&model.model, origin, model.yaw_deg, unit, at)
+    }
+
+    /// Whether `at` hits a piece of `model` that stands at `origin`, turned by `yaw_deg` and `unit` map metres per
+    /// model metre: inside its footprint, or within the hit tolerance of its origin. A model the catalogue has no
+    /// size for is only hit at its origin.
+    #[must_use]
+    pub(in crate::gui) fn piece_hit(
+        &self,
+        model: &str,
+        origin: WorldPoint,
+        yaw_deg: f64,
+        unit: f64,
+        at: WorldPoint,
+    ) -> bool {
+        if (at.x - origin.x).hypot(at.y - origin.y) <= self.hit_tolerance_m() {
+            return true;
+        }
+        outline_of(self.catalog.as_deref(), model, origin, yaw_deg, unit)
+            .is_some_and(|points| points.len() >= 3 && super::shapes::inside(at, &points))
+    }
+
+    /// Selects the placed model `id`, as a click on it would.
+    fn select_model(&mut self, id: u64) {
+        let selected = self
+            .edit
+            .session()
+            .and_then(|session| selection_of(session, id));
+        if selected.is_some() {
+            self.selection = selected;
+        }
+    }
+
+    /// The status line while Place is the tool and a model is picked: what it would put down and how it is turned.
+    #[must_use]
+    pub(in crate::gui) fn place_status(&self) -> Option<Cow<'static, str>> {
+        if self.tool != ToolId::ADD {
+            return None;
+        }
+        let model = self.picked_model()?;
+        Some(Cow::Owned(format!(
+            "Place: click to place {}. Alt+wheel turns it ({:.0}°).",
+            model_name(model),
+            self.place_yaw
+        )))
+    }
+
+    /// Alt+wheel turns what Place would put down, while the pointer is over the map; Shift+Alt turns it by
+    /// [`TURN_FINE_DEG`] instead of [`TURN_DEG`].
+    pub(in crate::gui) fn place_wheel(&mut self, ui: &egui::Ui) {
+        if self.tool != ToolId::ADD || self.hover.is_none() {
+            return;
+        }
+        // the wheel's own events, as the brush takes them: the smoothed scroll is spread over later frames
+        let (modifiers, turned) = ui.input(|input| {
+            let turned = input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                    _ => None,
+                })
+                .sum::<f32>();
+            (input.modifiers, turned)
+        });
+        if turned == 0.0 || !modifiers.alt {
+            return;
+        }
+        let step = if modifiers.shift {
+            TURN_FINE_DEG
+        } else {
+            TURN_DEG
+        };
+        let step = if turned > 0.0 { step } else { -step };
+        self.place_yaw = wrap_yaw(self.place_yaw + step);
+    }
+
+    /// Ctrl+G: the selected placed model, copied as it is, [`DUPLICATE_OFFSET_M`] map metres east; the copy is
+    /// selected. One edit.
+    pub(in crate::gui) fn duplicate_selection(&mut self) {
+        let model = self.selected_model().and_then(|id| {
+            self.edit
+                .session()?
+                .source
+                .objects
+                .models
+                .iter()
+                .find(|model| model.id == id)
+                .cloned()
+        });
+        let Some(model) = model else {
+            return;
+        };
+        let Some(origin) = self.model_origin(&model) else {
+            return;
+        };
+        let geo = self.edit.session().map(|session| {
+            session
+                .source
+                .frame
+                .to_geo(origin.x + DUPLICATE_OFFSET_M, origin.y)
+        });
+        let at = match geo {
+            Some(Ok(at)) => at,
+            Some(Err(error)) => {
+                self.set_edit_problem(format!("The edit cannot be made: {error}"));
+                return;
+            }
+            None => return,
+        };
+        let new = NewModel {
+            at,
+            by: By::User,
+            ..to_new(&model)
+        };
+        if let Ok(copy) = self.edit_objects(|objects, _| objects.add_model(new)) {
+            self.select_model(copy);
+        }
+    }
+
+    /// Changes one property of the placed model `id`: one edit, one undo step. A change that changes nothing is not
+    /// an edit; Delete takes the model and the shapes attached to it away.
+    pub(in crate::gui) fn change_model(
+        &mut self,
+        id: u64,
+        change: &ModelChange,
+    ) -> Result<(), String> {
+        let model = self.edit.session().and_then(|session| {
+            session
+                .source
+                .objects
+                .models
+                .iter()
+                .find(|model| model.id == id)
+                .cloned()
+        });
+        let Some(model) = model else {
+            return Err("The edit cannot be made: the model is not there any more".to_string());
+        };
+        if *change == ModelChange::Delete {
+            return self.delete_object(id);
+        }
+        let Some(new) = changed(&model, change) else {
+            return Ok(());
+        };
+        if PlacedModel::from_new(id, new.clone()) == model {
+            return Ok(());
+        }
+        self.edit_objects(|objects, _| objects.replace_model(id, new))
+    }
+
+    /// The footprints of the placed models, the selected one with a handle at its origin, and the ghost of the model
+    /// Place would put down at the pointer.
+    #[must_use]
+    pub(in crate::gui) fn model_shapes(&self) -> Vec<OverlayShape> {
+        let Some(session) = self.edit.session() else {
+            return Vec::new();
+        };
+        let selected = self.selected_model();
+        let mut shapes = Vec::new();
+        for model in &session.source.objects.models {
+            let Some(origin) = self.model_origin(model) else {
+                continue;
+            };
+            let unit = model.scale;
+            let is_selected = selected == Some(model.id);
+            shapes.push(OverlayShape::Footprint {
+                points: outline_of(
+                    self.catalog.as_deref(),
+                    &model.model,
+                    origin,
+                    model.yaw_deg,
+                    unit,
+                )
+                .unwrap_or_default(),
+                at: origin,
+                yaw_rad: model.yaw_deg.to_radians(),
+                ghost: false,
+                selected: is_selected,
+            });
+            if is_selected {
+                shapes.push(OverlayShape::Handle(origin));
+            }
+        }
+        if self.tool == ToolId::ADD
+            && let (Some(model), Some(pointer)) = (self.picked_model(), self.hover)
+        {
+            shapes.push(OverlayShape::Footprint {
+                points: outline_of(
+                    self.catalog.as_deref(),
+                    model,
+                    pointer,
+                    self.place_yaw,
+                    // the ghost would be placed at scale 1
+                    1.0,
+                )
+                .unwrap_or_default(),
+                at: pointer,
+                yaw_rad: self.place_yaw.to_radians(),
+                ghost: true,
+                selected: false,
+            });
+        }
+        shapes
+    }
+}

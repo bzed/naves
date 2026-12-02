@@ -1,0 +1,346 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The edit session holds the object edits as its third file: one gesture is one undo step across the three files, a
+//! failed save leaves the others as they were, and the first object edit moves `edits/overrides.toml` over.
+
+use naves_core::catalog::testing::synthetic_catalog;
+use naves_core::catalog::{Family, PieceKind};
+use naves_core::edits::{
+    Attached, By, Height, HeightMode, NewModel, NewShape, ObjectEdits, ShapeKind, Stage,
+};
+use naves_core::heightmap::MapGeo;
+use naves_core::objects::{Override, Overrides, PinnedEdit, PlacedObject};
+use naves_export::generate::generate;
+use naves_export::testing::FakeEnv;
+
+use super::*;
+use crate::gui::edit::{EditSession, EditState};
+
+/// A straight road piece of the synthetic catalog, so that the build can place the model.
+fn straight_piece() -> String {
+    synthetic_catalog()
+        .pieces(Family::Asf3)
+        .iter()
+        .filter(|piece| piece.kind == PieceKind::Straight)
+        .map(|piece| piece.model.clone())
+        .find(|model| model.contains("_25"))
+        .unwrap()
+}
+
+/// A placed model of the fixture project at the map point `(x, y)`.
+fn model_at(frame: &MapGeo, x: f64, y: f64) -> NewModel {
+    NewModel {
+        model: straight_piece(),
+        at: frame.to_geo(x, y).unwrap(),
+        yaw_deg: 30.0,
+        scale: 1.0,
+        height: HeightMode::Ground,
+        earthwork: None,
+        by: By::User,
+    }
+}
+
+/// A flat pad of 100 m by 100 m around `(750, 750)`, to be attached to something.
+fn pad(frame: &MapGeo) -> NewShape {
+    let ring = [
+        (700.0, 700.0),
+        (800.0, 700.0),
+        (800.0, 800.0),
+        (700.0, 800.0),
+    ]
+    .iter()
+    .map(|&(x, y)| frame.to_geo(x, y).unwrap())
+    .collect();
+    NewShape {
+        kind: ShapeKind::Pad,
+        ring,
+        line: Vec::new(),
+        width_m: None,
+        target: Some(Height::Offset(3.0)),
+        from: None,
+        to: None,
+        height_m: None,
+        blend_m: 10.0,
+        stage: Stage::Ground,
+        attached: None,
+        by: By::User,
+    }
+}
+
+/// A session on the roads of the Königssee fixture, watching its edit files.
+fn session(root: &Path) -> (EditSession, PathBuf) {
+    let dir = with_roads(root);
+    let project = Project::load(&dir).unwrap();
+    let source = naves_export::generate::read_source(&dir, &project).unwrap();
+    let mut session = EditSession::new(source);
+    session.watch(&dir);
+    (session, dir)
+}
+
+/// One gesture that writes all three edit files: a drawn way with a pad, and a placed model.
+fn write_all_three(session: &mut EditSession, dir: &Path) -> Result<(), String> {
+    session.apply(dir, |snap, source| {
+        let a = snap.ways.new_node(47.55, 12.97, By::User)?;
+        let b = snap.ways.new_node(47.551, 12.97, By::User)?;
+        let tags = [("highway".to_string(), "track".to_string())].into();
+        let way = snap.ways.add_way(tags, vec![a, b], By::User)?;
+        let mut shape = pad(&source.frame);
+        shape.attached = Some(Attached::Way(way));
+        snap.terrain.add_shape(shape)?;
+        snap.objects
+            .add_model(model_at(&source.frame, 750.0, 750.0))?;
+        Ok(())
+    })
+}
+
+/// The `overrides.toml` entry of `object`, in map metres.
+fn pinned_edit(object: &PlacedObject, what: Override) -> PinnedEdit {
+    PinnedEdit {
+        id: object.id.clone().unwrap(),
+        generated_model: object.model.clone(),
+        generated_at: (object.x, object.y),
+        generated_yaw: object.yaw,
+        edit: what,
+    }
+}
+
+#[test]
+fn undo_restores_three_files() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut app = app(root.path(), &dir);
+    super::edit::wait_for_the_session(&mut app);
+    let frame = app.edit.session().unwrap().source.frame.clone();
+    let model = model_at(&frame, 750.0, 750.0);
+    let id = app
+        .edit_objects(|objects, _| objects.add_model(model))
+        .unwrap();
+    // a shape under the model, drawn by hand: the same session
+    app.edit_snapshot(|snapshot, _| {
+        let mut shape = pad(&frame);
+        shape.attached = Some(Attached::Model(id));
+        snapshot.terrain.add_shape(shape).map(|_| ())
+    })
+    .unwrap();
+    let objects = std::fs::read(dir.join("edits/objects.toml")).unwrap();
+    let terrain = std::fs::read(dir.join("edits/terrain.toml")).unwrap();
+    app.delete_object(id).unwrap();
+    {
+        let session = app.edit.session().unwrap();
+        assert!(
+            session.source.objects.models.is_empty(),
+            "the model is gone"
+        );
+        assert!(
+            session.source.terrain.shapes.is_empty(),
+            "its shape went with it"
+        );
+    }
+    app.undo();
+    assert_eq!(
+        std::fs::read(dir.join("edits/objects.toml")).unwrap(),
+        objects
+    );
+    assert_eq!(
+        std::fs::read(dir.join("edits/terrain.toml")).unwrap(),
+        terrain
+    );
+    let session = app.edit.session().unwrap();
+    assert_eq!(session.source.objects.models.len(), 1);
+    assert_eq!(session.source.terrain.shapes.len(), 1);
+}
+
+#[test]
+fn a_failed_third_save_restores_the_others() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut session, dir) = session(root.path());
+    write_all_three(&mut session, &dir).unwrap();
+    let ways = std::fs::read(dir.join("edits/ways.toml")).unwrap();
+    let terrain = std::fs::read(dir.join("edits/terrain.toml")).unwrap();
+    // the objects file cannot be replaced: it is a directory now
+    std::fs::remove_file(dir.join("edits/objects.toml")).unwrap();
+    std::fs::create_dir(dir.join("edits/objects.toml")).unwrap();
+    session.watch(&dir);
+    let before = session.source.objects.clone();
+    let error = write_all_three(&mut session, &dir).unwrap_err();
+    assert!(error.starts_with("Could not save the edit: "), "{error}");
+    assert_eq!(std::fs::read(dir.join("edits/ways.toml")).unwrap(), ways);
+    assert_eq!(
+        std::fs::read(dir.join("edits/terrain.toml")).unwrap(),
+        terrain
+    );
+    assert_eq!(session.source.objects, before);
+    assert_eq!(session.source.terrain.shapes.len(), 1, "the session too");
+}
+
+#[test]
+fn the_first_object_edit_migrates_overrides() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let project = Project::load(&dir).unwrap();
+    let tools = FakeEnv::new(&root.path().join("fake")).unwrap().tools();
+    let quiet = |_: &str| {};
+    // the objects the build makes: two of them take an edit of the old file
+    let plain = generate(&dir, &project, &tools, &quiet).unwrap();
+    let mut generated = plain.objects.iter().filter(|o| o.id.is_some());
+    let moved = generated.next().unwrap().clone();
+    let deleted = generated.next().unwrap().clone();
+    let overrides = Overrides {
+        edits: vec![
+            pinned_edit(
+                &moved,
+                Override::Moved {
+                    x: moved.x + 5.0,
+                    y: moved.y,
+                    yaw: 1.0,
+                },
+            ),
+            pinned_edit(&deleted, Override::Deleted),
+        ],
+    };
+    overrides.save(&dir).unwrap();
+    // the build as the old file has it
+    let before = generate(&dir, &project, &tools, &quiet).unwrap();
+    let mut app = app(root.path(), &dir);
+    super::edit::wait_for_the_session(&mut app);
+    let frame = app.edit.session().unwrap().source.frame.clone();
+    let model = model_at(&frame, 750.0, 750.0);
+    app.edit_objects(|objects, _| objects.add_model(model.clone()))
+        .unwrap();
+    // the entries of the old file are in the new one, and the old file is kept
+    let saved = ObjectEdits::load(&dir).unwrap();
+    assert_eq!(saved.objects.len(), 2, "the two edits moved over");
+    assert_eq!(saved.models.len(), 1);
+    assert_eq!(saved.models.first().unwrap().model, model.model);
+    assert!(
+        dir.join("edits/overrides.toml.migrated").is_file(),
+        "the old file is kept, renamed"
+    );
+    assert!(!dir.join("edits/overrides.toml").exists());
+    // the next edit does not rename over the file that is already there
+    let other = model_at(&frame, 800.0, 800.0);
+    app.edit_objects(|objects, _| objects.add_model(other).map(|_| ()))
+        .unwrap();
+    assert!(dir.join("edits/overrides.toml.migrated").is_file());
+    assert!(!dir.join("edits/overrides.toml.migrated.1").exists());
+    // and the build makes the objects it made before, plus the two models
+    let after = generate(&dir, &project, &tools, &quiet).unwrap();
+    assert_eq!(after.objects.len(), before.objects.len() + 2);
+    for object in &before.objects {
+        // the position of an edit comes back through degrees, so it is compared as a distance
+        let now = after
+            .objects
+            .iter()
+            .find(|o| o.id == object.id && o.model == object.model)
+            .unwrap_or_else(|| panic!("{object:?} is not in the build any more"));
+        let moved = (now.x - object.x).hypot(now.y - object.y);
+        assert!(moved < 1e-3, "{object:?} moved by {moved} m");
+        assert!(
+            (now.yaw - object.yaw).abs() < 1e-6,
+            "{object:?} was turned to {}",
+            now.yaw
+        );
+        assert!((now.scale - object.scale).abs() < 1e-9, "{object:?} scaled");
+    }
+    assert_eq!(after.objects_report.placed, 2, "the placed models");
+}
+
+#[test]
+fn undo_after_the_migration_keeps_the_old_edits() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let project = Project::load(&dir).unwrap();
+    let tools = FakeEnv::new(&root.path().join("fake")).unwrap().tools();
+    let quiet = |_: &str| {};
+    // two objects of the build take an edit of the old file
+    let plain = generate(&dir, &project, &tools, &quiet).unwrap();
+    let mut generated = plain.objects.iter().filter(|o| o.id.is_some());
+    let moved = generated.next().unwrap().clone();
+    let deleted = generated.next().unwrap().clone();
+    let overrides = Overrides {
+        edits: vec![
+            pinned_edit(
+                &moved,
+                Override::Moved {
+                    x: moved.x + 5.0,
+                    y: moved.y,
+                    yaw: 1.0,
+                },
+            ),
+            pinned_edit(&deleted, Override::Deleted),
+        ],
+    };
+    overrides.save(&dir).unwrap();
+    let source = naves_export::generate::read_source(&dir, &project).unwrap();
+    let mut session = EditSession::new(source);
+    session.watch(&dir);
+    let frame = session.source.frame.clone();
+    // the first object edit moves the old file over in the same step
+    session
+        .apply(&dir, |snapshot, _| {
+            snapshot.objects.add_model(model_at(&frame, 750.0, 750.0))
+        })
+        .unwrap();
+    let saved = ObjectEdits::load(&dir).unwrap();
+    assert_eq!(saved.objects.len(), 2, "the old file was migrated");
+    assert_eq!(saved.models.len(), 1);
+    // undo takes back the model, not the entries the migration moved over
+    assert!(session.undo(&dir).unwrap());
+    let undone = ObjectEdits::load(&dir).unwrap();
+    assert_eq!(undone.objects, saved.objects, "the migrated entries stay");
+    assert!(undone.models.is_empty(), "the placed model is gone");
+    assert_eq!(
+        session.source.objects.objects, saved.objects,
+        "the session kept them too"
+    );
+    assert!(dir.join("edits/overrides.toml.migrated").is_file());
+    assert!(
+        !dir.join("edits/overrides.toml").exists(),
+        "the old file does not come back"
+    );
+    // redo gives the model back, with the id it had
+    assert!(session.redo(&dir).unwrap());
+    assert_eq!(ObjectEdits::load(&dir).unwrap(), saved);
+}
+
+#[test]
+fn an_outside_change_to_objects_is_not_overwritten() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut app = app(root.path(), &dir);
+    super::edit::wait_for_the_session(&mut app);
+    let frame = app.edit.session().unwrap().source.frame.clone();
+    let model = model_at(&frame, 750.0, 750.0);
+    let id = app
+        .edit_objects(|objects, _| objects.add_model(model))
+        .unwrap();
+    // somebody else writes the file
+    let written = "format = 1\nnext_id = 1\n";
+    std::fs::write(dir.join("edits/objects.toml"), written).unwrap();
+    let error = app
+        .edit_objects(|objects, _| objects.delete(id))
+        .unwrap_err();
+    assert!(
+        error.contains("edits/objects.toml was changed outside Náves; it is read again"),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("edits/objects.toml")).unwrap(),
+        written
+    );
+    assert!(matches!(app.edit, EditState::Loading));
+    super::edit::wait_for_the_session(&mut app);
+    assert_eq!(
+        app.edit.session().unwrap().source.objects.models.len(),
+        0,
+        "the file the session read again has no model"
+    );
+    app.refresh_problems();
+    assert!(
+        app.problems
+            .rows
+            .iter()
+            .any(|p| p.message.contains("edits/objects.toml was changed outside"))
+    );
+}

@@ -9,6 +9,7 @@ use naves_core::edits::{
 };
 use naves_core::heightmap::MapGeo;
 use naves_core::osm::OsmWay;
+use naves_core::surface::SurfaceClass;
 
 use super::*;
 use crate::gui::edit::{EditSession, EditState};
@@ -180,6 +181,47 @@ fn a_terrain_edit_previews_on_the_map() {
             break; // height scale 2.0 in the project
         }
         assert!(Instant::now() < deadline, "the preview did not arrive");
+        std::thread::yield_now();
+    }
+}
+
+/// The ground colours follow a terrain edit: the ground is decided from the heights, and a pad that steep turns the
+/// procedural ground to rock in its soft edge.
+#[test]
+fn a_terrain_preview_paints_the_ground_again() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut app = app(root.path(), &dir);
+    super::edit::wait_for_the_session(&mut app);
+    super::wait_for_the_job(&mut app);
+    // the pad's footprint (700 m to 800 m) and its soft edge, every metre
+    let points: Vec<(f64, f64)> = (0..=130)
+        .flat_map(|i| (0..=130).map(move |j| (685.0 + f64::from(i), 685.0 + f64::from(j))))
+        .collect();
+    let ground = |app: &NavesApp| -> Vec<SurfaceClass> {
+        let HeightmapState::Ready(data) = &app.heightmap else {
+            panic!("no heightmap");
+        };
+        points
+            .iter()
+            .map(|&(x, y)| data.surfaces.at(x, y))
+            .collect()
+    };
+    let before = ground(&app);
+    let frame = app.edit.session().unwrap().source.frame.clone();
+    app.edit_terrain(|terrain, _| terrain.add_shape(pad(&frame, None, 30.0)).map(|_| ()))
+        .unwrap();
+    let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
+    loop {
+        app.poll_background();
+        let shown = ground(&app);
+        if before.iter().zip(&shown).any(|(a, b)| a != b) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the ground did not follow the edit"
+        );
         std::thread::yield_now();
     }
 }

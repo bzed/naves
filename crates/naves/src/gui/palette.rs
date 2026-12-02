@@ -576,7 +576,7 @@ impl NavesApp {
         }
         self.item = Some(item.id.clone());
         if let Some(shape) = edit::earthwork::shape_of(&item.id) {
-            self.last_shape = Some(shape.kind);
+            self.remember_shape(shape.kind);
         }
         self.item_level = if item.fits.contains(&self.panel.active) {
             None
@@ -585,7 +585,13 @@ impl NavesApp {
         };
         self.tool = item.default_tool;
         if item.kind == ItemKind::Model {
-            self.selection = None; // the card of the model takes the properties
+            // a bridge model picked while a span is selected replaces it at once (spec 5.6); a generated object
+            // keeps its properties, where the picked model is what replaces it
+            let picked = self.picked_model().map(str::to_owned);
+            let replaced = picked.is_some_and(|model| self.replace_selected_span(&model));
+            if !replaced && self.selected_span().is_none() && self.selected_built().is_none() {
+                self.selection = None; // the card of the model takes the properties
+            }
         }
     }
 }

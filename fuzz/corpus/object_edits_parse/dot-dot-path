@@ -1,0 +1,8 @@
+format = 1
+next_id = 2
+
+[[bridge]]
+id = 1
+at = [47.55, 12.9]
+ways = [9]
+model = "dz/../x.p3d"

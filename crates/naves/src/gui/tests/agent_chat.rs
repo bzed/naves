@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use agent_client_protocol::Agent;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema as v1;
-use naves_core::edits::{By, WayEdits};
+use naves_core::edits::{By, HeightMode, NewModel, ObjectEdits, WayEdits};
+use naves_core::heightmap::MapGeo;
 use naves_core::prefs::AgentCommand;
 use tempfile::TempDir;
 use tokio::io::DuplexStream;
@@ -575,6 +576,69 @@ fn both_files_changed_are_one_undo_step() {
     assert_eq!(TerrainEdits::load(&c.dir).unwrap().strokes.len(), 0);
 }
 
+/// A model of the fixture's `(750, 750)`, placed by `by`.
+fn a_model(frame: &MapGeo, by: By) -> NewModel {
+    NewModel {
+        model: "dz\\structures\\roads\\parts\\asf1_25.p3d".to_string(),
+        at: frame.to_geo(750.0, 750.0).unwrap(),
+        yaw_deg: 0.0,
+        scale: 1.0,
+        height: HeightMode::Ground,
+        earthwork: None,
+        by,
+    }
+}
+
+/// Places one model in `edits/objects.toml`, as an agent with file tools would.
+fn write_a_model(dir: &Path) {
+    let project = Project::load(dir).unwrap();
+    let source = naves_export::generate::read_source(dir, &project).unwrap();
+    let mut edits = ObjectEdits::default();
+    edits.add_model(a_model(&source.frame, By::Ai)).unwrap();
+    edits.save(dir).unwrap();
+}
+
+#[test]
+fn an_objects_file_changed_by_the_agent_is_one_undo_step() {
+    let mut c = chat(true, write_a_model);
+    assert!(!c.app().edit.session().unwrap().can_undo());
+    c.say("place a model");
+    let session = c.app().edit.session().unwrap();
+    assert_eq!(session.source.objects.models.len(), 1);
+    assert!(session.can_undo() && session.dirty);
+    assert_eq!(ObjectEdits::load(&c.dir).unwrap().models.len(), 1);
+    c.app_mut().undo();
+    let session = c.app().edit.session().unwrap();
+    assert_eq!(session.source.objects.models.len(), 0);
+    assert!(!session.can_undo(), "one step only");
+    assert_eq!(ObjectEdits::load(&c.dir).unwrap().models.len(), 0);
+}
+
+#[test]
+fn a_damaged_objects_file_is_a_problem() {
+    let mut c = chat(true, |dir| {
+        std::fs::create_dir_all(dir.join("edits")).unwrap();
+        std::fs::write(dir.join("edits/objects.toml"), "this is [not toml").unwrap();
+    });
+    let before = c.app().edit.session().unwrap().source.objects.clone();
+    c.say("break the models");
+    c.h.step();
+    let rows = &c.app().problems.rows;
+    let row = rows
+        .iter()
+        .find(|p| {
+            p.message
+                .starts_with("The agent left edits/objects.toml damaged: ")
+        })
+        .expect("the damaged file is a problem");
+    assert_eq!(row.level, Some(Level::Objects));
+    assert_eq!(
+        c.app().edit.session().unwrap().source.objects,
+        before,
+        "the editor keeps its edits"
+    );
+}
+
 #[test]
 fn a_damaged_terrain_file_is_a_problem() {
     let mut c = chat(true, |dir| {
@@ -1026,6 +1090,17 @@ fn the_transcript_holds_what_was_said_and_changed() {
         step,
         at: None,
     });
+    // an edit of the ground and one of the objects are carried the same way: the row says what changed
+    conversation.push(Entry::MapEdit {
+        label: "Added a brush stroke".into(),
+        step,
+        at: None,
+    });
+    conversation.push(Entry::MapEdit {
+        label: "Placed a model".into(),
+        step,
+        at: None,
+    });
     conversation.push(Entry::Note("A note".into()));
     // the words of the user and of the agent, and what the editor changed: no thoughts, tools or notes
     assert_eq!(
@@ -1033,7 +1108,9 @@ fn the_transcript_holds_what_was_said_and_changed() {
         "Earlier in this conversation the user talked to another agent, Mistral Vibe. What was said, oldest first:\n\
          User: make it flatter\n\
          Mistral Vibe: Flattened it.\n\
-         Editor: Changed way 8421"
+         Editor: Changed way 8421\n\
+         Editor: Added a brush stroke\n\
+         Editor: Placed a model"
     );
     // an agent that never said who it is is named in no line
     let mut one = Conversation::default();

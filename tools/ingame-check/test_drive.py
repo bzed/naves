@@ -55,5 +55,41 @@ class IndexAndSheets(unittest.TestCase):
                              ["sheet1.png", "sheet2.png"])
 
 
+class CameraProbe(unittest.TestCase):
+    def test_a_camera_that_went_where_it_was_asked_has_no_offset(self):
+        text = ("304822 asked 1524.3 448.59 7319.0 122.1 -2.0\r\n"
+                "cam 1524.3 448.59 7319.0 ori 122.1 -2.0 0.0\r\n"
+                "objects 0\r\n")
+        self.assertAlmostEqual(drive.camera_offset(text), 0.0)
+
+    def test_the_offset_is_the_distance_between_asked_and_reported(self):
+        text = ("1 asked 0.0 100.0 0.0 0.0 -2.0\r\n"
+                "cam 3.0 104.0 0.0 ori 0.0 -2.0 0.0\r\n")
+        self.assertAlmostEqual(drive.camera_offset(text), 5.0)
+
+    def test_a_probe_without_both_lines_gives_no_offset(self):
+        self.assertIsNone(drive.camera_offset(""))
+        self.assertIsNone(drive.camera_offset("1 asked 0.0 100.0 0.0 0.0 -2.0\r\n"))
+        self.assertIsNone(drive.camera_offset("cam 1.0 2.0 3.0 ori 0.0 0.0 0.0\r\n"))
+
+    def test_keep_probe_copies_the_file_and_reports_the_offset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prof = os.path.join(tmp, "profile")
+            os.mkdir(prof)
+            with open(os.path.join(prof, "nc_client.txt"), "w") as f:
+                f.write("1 asked 0.0 100.0 0.0 0.0 -2.0\ncam 0.0 100.0 0.0 ori 0.0 -2.0 0.0\n")
+            folder = os.path.join(tmp, "probes")
+            self.assertAlmostEqual(drive.keep_probe(prof, folder, "01-x-eye"), 0.0)
+            self.assertEqual(os.listdir(folder), ["01-x-eye.txt"])
+
+    def test_keep_probe_without_a_probe_file_gives_no_offset_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prof = os.path.join(tmp, "profile")
+            os.mkdir(prof)
+            folder = os.path.join(tmp, "probes")
+            self.assertIsNone(drive.keep_probe(prof, folder, "01-x-eye"))
+            self.assertFalse(os.path.exists(folder))
+
+
 if __name__ == "__main__":
     unittest.main()

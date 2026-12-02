@@ -17,7 +17,8 @@ use super::viewport::{ViewFocus, WorldPoint};
 use super::worker::{HeightmapState, RoadsState};
 use super::{NavesApp, conversation, edit};
 use crate::mcp::editor::{
-    BuildReply, EditorRequest, Ready, ViewRect, ViewSelection, ViewState, ViewTarget, round_cm,
+    BuildReply, EditClaim, EditorRequest, Ready, ViewRect, ViewSelection, ViewState, ViewTarget,
+    round_cm,
 };
 use crate::mcp::host::{MapData, MapNeeds};
 use naves_core::edits::ElementId;
@@ -28,6 +29,9 @@ const VIEW_REACH: f64 = 10.0;
 
 /// How many requests one frame answers; the rest wait for the next frame.
 const PER_FRAME: usize = 32;
+
+/// What an edit request hears when the agent gave it up before the editor ran it.
+const GIVEN_UP: &str = "The edit was given up.";
 
 impl NavesApp {
     /// Answers the waiting requests of the agent (at most [`PER_FRAME`]).
@@ -102,25 +106,89 @@ impl NavesApp {
                 claim,
                 reply,
             } => {
-                if !claim.start() {
-                    // the agent was told the edit timed out: it is never made
-                    reply.send(Err("The edit was given up.".to_string())).ok();
-                    return;
-                }
-                // the ways as they were, to see what the edit changed on the map
-                let before = self.projected_ways();
-                let result = self.edit_way(op).and_then(|()| {
-                    self.edit
-                        .session()
-                        .map(edit::EditSession::source_arc)
-                        .ok_or_else(|| "The edit cannot be made: the map is not ready".to_string())
-                });
-                if result.is_ok() {
-                    self.record_map_edit(label, &before);
-                }
+                let result = self.claimed_edit(&claim, label, |app| app.edit_way(op));
                 reply.send(result).ok();
             }
+            EditorRequest::EditTerrain {
+                label,
+                op,
+                claim,
+                reply,
+            } => {
+                let result = self.claimed_edit(&claim, label, |app| app.edit_terrain(op));
+                reply.send(result).ok();
+            }
+            EditorRequest::EditObjects {
+                label,
+                op,
+                claim,
+                reply,
+            } => {
+                let result = self.claimed_edit(&claim, label, |app| app.edit_objects(op));
+                reply.send(result).ok();
+            }
+            EditorRequest::DeleteObject {
+                label,
+                id,
+                claim,
+                reply,
+            } => {
+                let result = self.claimed_edit(&claim, label, |app| app.delete_object(id));
+                reply.send(result).ok();
+            }
+            EditorRequest::Catalog(reply) => {
+                let answer = match (self.catalog.as_ref(), self.catalog_job.is_some()) {
+                    (Some(catalog), _) => Ready::Now(Arc::clone(catalog)),
+                    (None, true) => {
+                        Ready::NotYet("The game's models are still being read".to_string())
+                    }
+                    (None, false) => Ready::Failed(
+                        "The game's models could not be read; the Roads and Objects lists say why"
+                            .to_string(),
+                    ),
+                };
+                reply.send(answer).ok();
+            }
         }
+    }
+
+    /// Makes the edit an agent asked for, unless the agent was told its wait ran out: then it is never made (the
+    /// editor skipped the request). Answers the source layer after the edit.
+    fn claimed_edit(
+        &mut self,
+        claim: &EditClaim,
+        label: String,
+        edit: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<Arc<Source>, String> {
+        if !claim.start() {
+            return Err(GIVEN_UP.to_string());
+        }
+        self.recorded_edit(label, edit)
+    }
+
+    /// Makes the edit an agent asked for and records it as a row of the chat: what it changed, the undo step that
+    /// has it and where the change is on the map (a change of `edits/terrain.toml` or `edits/objects.toml` leaves the
+    /// roads alone, so it frames no place). Answers the source layer after the edit, as the request's answer.
+    fn recorded_edit(
+        &mut self,
+        label: String,
+        edit: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<Arc<Source>, String> {
+        // the ways as they were, to see what the edit changed on the map
+        let before = self.projected_ways();
+        let result = edit(self).and_then(|()| self.source_after_edit());
+        if result.is_ok() {
+            self.record_map_edit(label, &before);
+        }
+        result
+    }
+
+    /// The source layer after an edit the editor just made, as the answer of the edit's request.
+    fn source_after_edit(&mut self) -> Result<Arc<Source>, String> {
+        self.edit
+            .session()
+            .map(edit::EditSession::source_arc)
+            .ok_or_else(|| "The edit cannot be made: the map is not ready".to_string())
     }
 
     /// The road ways as the session shows them; empty without a session.
@@ -186,10 +254,11 @@ impl NavesApp {
         let id =
             |raw: i64| ElementId::from_raw(raw).map_or_else(|| raw.to_string(), |i| i.to_string());
         let selection = self.selection.as_ref().map(|s| {
-            let (way, node) = match s.target {
-                Some(Target::Way(way)) => (Some(id(way)), None),
-                Some(Target::Node { node, way }) => (Some(id(way)), Some(id(node))),
-                Some(Target::Shape(_)) | None => (None, None),
+            let (way, node) = match s.target.as_ref() {
+                Some(Target::Way(way)) => (Some(id(*way)), None),
+                Some(Target::Node { node, way }) => (Some(id(*way)), Some(id(*node))),
+                Some(Target::Shape(_) | Target::Model(_) | Target::Built(_) | Target::Span(_))
+                | None => (None, None),
             };
             ViewSelection {
                 level: s.level.id().to_string(),

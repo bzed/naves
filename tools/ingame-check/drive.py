@@ -21,6 +21,7 @@ EYE_M = 1.7  # camera height above the road surface for the eye-level shot
 TOP_M = 22.0  # and for the overhead shot, which looks 45 degrees down from as far back
 BACK_M = 12.0  # distance before the site for the eye-level shot
 BRIDGE_BACK_M = 30.0
+MAX_OFFSET_M = 0.5  # how far the camera may be from the asked position before the run says so
 CROP = os.environ.get("SHOT_CROP", "3,29 1274x688")  # the game's window inside the headless output
 SHEET = 6  # sites per contact sheet
 
@@ -30,6 +31,38 @@ def write(path, text):
     with open(tmp, "w") as f:
         f.write(text + "\n")
     os.replace(tmp, path)
+
+
+def camera_offset(text):
+    """Distance in metres between the asked camera position and the one the camera reports, or None.
+
+    The helper mod writes both to nc_client.txt (``<seq> asked x y z yaw pitch`` and
+    ``cam x y z ori ...``). A shot of nothing but sky means something else when the camera is not
+    where the site asked for it, and without this the shots cannot tell the two apart.
+    """
+    asked = cam = None
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 5 and parts[1] == "asked":
+            asked = [float(v) for v in parts[2:5]]
+        elif len(parts) >= 5 and parts[0] == "cam":
+            cam = [float(v) for v in parts[1:4]]
+    if asked is None or cam is None:
+        return None
+    return math.dist(asked, cam)
+
+
+def keep_probe(client_prof, folder, name):
+    """Copy the client's probe of the last camera move next to its shot and return the offset."""
+    try:
+        with open(os.path.join(client_prof, "nc_client.txt")) as f:
+            text = f.read()
+    except OSError:
+        return None
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, name + ".txt"), "w") as f:
+        f.write(text)
+    return camera_offset(text)
 
 
 def wait_ack(path, seq, timeout=40):
@@ -86,6 +119,12 @@ def main():
             file = f"{name}-{kind}.png"
             subprocess.run(["grim", "-g", CROP, os.path.join(shots, file)], env=env, check=True)
             files.append(file)
+            offset = keep_probe(client_prof, os.path.join(out, "probes"), f"{name}-{kind}")
+            if offset is None:
+                print(f"site {s['id']} {kind}: the client wrote no probe", flush=True)
+            elif offset > MAX_OFFSET_M:
+                print(f"site {s['id']} {kind}: the camera is {offset:.1f} m from the asked position",
+                      flush=True)
         print(f"site {s['id']} {s['category']}: {', '.join(files)}", flush=True)
         rows.append((s, files))
     seq += 1

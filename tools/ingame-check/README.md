@@ -32,8 +32,8 @@ it, because it needs the game.
    tools/ingame-check/run.sh examples/berchtesgaden/build /var/tmp/roadlook/sites.json /var/tmp/roadlook/test 1 2 3  # only sites 1 to 3
    ```
 
-   The out folder gets `shots/`, `index.md`, `sheet1.png` ... (six sites per contact sheet), `sites.json`, the
-   server tree with its logs, and `settings.diff`.
+   The out folder gets `shots/`, `index.md`, `sheet1.png` ... (six sites per contact sheet), `probes/`,
+   `sites.json`, the server tree with its logs, and `settings.diff`.
 
 ## What it does
 
@@ -44,7 +44,10 @@ it, because it needs the game.
 - Starts the client only inside a headless sway (`dayz-client-headless.sh` of the `dayz-dev` skill; set
   `DAYZ_DEV_SCRIPTS` if the skill is somewhere else), with `-mod=@naves_<world>;@NavesCam` and no `-name=` and no
   `-profiles=`. The mod folders are symlinked into the DayZ install for the run.
-- Takes an eye-level and an overhead shot at each site with `grim`.
+- Takes an eye-level and an overhead shot at each site with `grim`, and keeps what the client itself reports
+  about each camera move in `probes/`: the position the camera ended up at against the asked one (the run says
+  so when they differ by more than half a metre) and the objects the client finds around it. A shot of nothing
+  can then be told from a camera that missed.
 
 ## What it protects
 
@@ -53,5 +56,6 @@ it, because it needs the game.
 - It copies the player's files in `Documents/DayZ/` before and compares `steamuser_settings.DayZProfile` after:
   any difference apart from the `lastMP*` lines that the game writes when it connects fails the run. It never
   edits, replaces or deletes those files.
-- Its only files in the client's profile folder are `nc_cam.txt` and `nc_ack.txt`, removed at the end.
+- Its only files in the client's profile folder are `nc_cam.txt`, `nc_ack.txt` and `nc_client.txt`, removed
+  at the end.
 - A `trap` stops client, server and sway and removes the symlinks in the install on every exit, also on failure.

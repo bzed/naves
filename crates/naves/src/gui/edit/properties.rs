@@ -12,7 +12,7 @@ use naves_core::edits::{Height, Shape, ShapeKind, Stage};
 use super::{EditSession, Origin};
 use crate::gui::levels::roads::{ROAD_CLASSES, RoadClass};
 use crate::gui::palette::PaletteItem;
-use crate::gui::theme::tokens;
+use crate::gui::theme::{checkbox, tokens};
 
 /// The surfaces the combo offers, in the order of the combo.
 pub const SURFACES: &[&str] = &["asphalt", "paved", "gravel", "compacted", "dirt", "grass"];
@@ -233,7 +233,10 @@ pub fn way_properties(
 
             let label = ui.label("Bridge");
             let mut bridge = tags.get("bridge").is_some_and(|b| b != "no");
-            if ui.checkbox(&mut bridge, "").labelled_by(label.id).changed() {
+            if checkbox(ui, &mut bridge, "")
+                .labelled_by(label.id)
+                .changed()
+            {
                 change = Some(WayChange::Bridge(bridge));
             }
             ui.end_row();
@@ -279,19 +282,15 @@ pub fn way_properties(
 fn flags(ui: &mut egui::Ui, tags: &BTreeMap<String, String>) -> Option<WayChange> {
     let mut change = None;
     let mut keep = tags.get("naves:keep").is_some_and(|v| v == "yes");
-    if ui.checkbox(&mut keep, "Keep as drawn").changed() {
+    if checkbox(ui, &mut keep, "Keep as drawn").changed() {
         change = Some(WayChange::Keep(keep));
     }
     let mut plan = tags.get("naves:plan").is_some_and(|v| v == "yes");
-    if ui
-        .checkbox(&mut plan, "Let road planning route it")
-        .changed()
-    {
+    if checkbox(ui, &mut plan, "Let road planning route it").changed() {
         change = Some(WayChange::Plan(plan));
     }
     let mut earthwork = tags.get("naves:earthwork").is_none_or(|v| v != "no");
-    if ui
-        .checkbox(&mut earthwork, "Shape the ground to fit")
+    if checkbox(ui, &mut earthwork, "Shape the ground to fit")
         .on_hover_text("Off: the ground is left as it is around this road, and no cut or embankment is made for it.")
         .changed()
     {
@@ -306,7 +305,7 @@ fn fits_text(item: &PaletteItem) -> String {
     names.join(", ")
 }
 
-/// The card of a model picked in the list: its name, size and levels, and what it cannot do yet.
+/// The card of a model picked in the list: its name, size and levels, and how it is placed.
 pub fn model_card(ui: &mut egui::Ui, item: &PaletteItem) {
     ui.add_space(14.0);
     ui.label(RichText::new(&item.name).strong());
@@ -324,7 +323,12 @@ pub fn model_card(ui: &mut egui::Ui, item: &PaletteItem) {
             ui.end_row();
         });
     ui.add_space(4.0);
-    ui.label(RichText::new("Placing models comes in a later version.").color(tokens::INK_QUIET));
+    ui.label(
+        RichText::new(
+            "Click on the map to place it. Alt+wheel turns it, R and Shift+R change it afterwards.",
+        )
+        .color(tokens::INK_QUIET),
+    );
 }
 
 /// The two ways to measure a height, as the combo words them.
@@ -343,17 +347,34 @@ pub struct ShapeGround {
     pub to: Option<f64>,
 }
 
-/// A number of metres that is one edit per gesture: the value being dragged or typed is held until the drag ends
-/// or the field is left. Right-aligned, with its unit. `Some` when the gesture ended with a new value.
-fn metres(
+/// How a number of a property is shown and kept: the range it stays in, how fast a drag changes it, and its unit.
+pub(super) struct Number {
+    /// The value is kept in this range.
+    pub range: std::ops::RangeInclusive<f64>,
+    /// How much a drag changes the value per pixel.
+    pub speed: f64,
+    /// The unit shown after the number.
+    pub suffix: &'static str,
+}
+
+/// A number of one property that is one edit per gesture: the value being dragged or typed is held until the drag
+/// ends or the field is left, so that one gesture is one undo step. Right-aligned, with the unit of `number`. `id` is
+/// the entry the number belongs to, so that two of them do not share a gesture. `Some` when the gesture ended with a
+/// new value.
+pub(super) fn gesture_value(
     ui: &mut egui::Ui,
-    shape: u64,
+    id: u64,
     key: &str,
     label: &egui::Response,
     value: f64,
-    range: std::ops::RangeInclusive<f64>,
+    number: Number,
 ) -> Option<f64> {
-    let memory = ui.make_persistent_id((key, shape));
+    let Number {
+        range,
+        speed,
+        suffix,
+    } = number;
+    let memory = ui.make_persistent_id((key, id));
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let held: Option<f64> = ui.data(|d| d.get_temp(memory));
         let mut shown = held.unwrap_or(value);
@@ -361,9 +382,9 @@ fn metres(
             .add(
                 egui::DragValue::new(&mut shown)
                     .range(range)
-                    .speed(0.05)
+                    .speed(speed)
                     .max_decimals(2)
-                    .suffix(" m"),
+                    .suffix(suffix),
             )
             .labelled_by(label.id);
         if response.changed() {
@@ -379,6 +400,29 @@ fn metres(
         None
     })
     .inner
+}
+
+/// [`gesture_value`] in metres.
+fn metres(
+    ui: &mut egui::Ui,
+    id: u64,
+    key: &str,
+    label: &egui::Response,
+    value: f64,
+    range: std::ops::RangeInclusive<f64>,
+) -> Option<f64> {
+    gesture_value(
+        ui,
+        id,
+        key,
+        label,
+        value,
+        Number {
+            range,
+            speed: 0.05,
+            suffix: " m",
+        },
+    )
 }
 
 /// A height row: the number, then how it is measured. Returns the new height, if the person changed one.

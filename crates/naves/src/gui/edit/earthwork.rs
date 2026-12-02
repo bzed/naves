@@ -26,6 +26,10 @@ const MIN_DRAG_M: f64 = 1.0;
 const FOOTPRINT_M: f32 = 20.0;
 /// The width of the soft edge of a new shape, real metres.
 const BLEND_M: f64 = 10.0;
+/// What Area draws when no area shape was used yet.
+pub const DEFAULT_AREA: ShapeKind = ShapeKind::Pad;
+/// What Line draws when no line shape was used yet.
+pub const DEFAULT_LINE: ShapeKind = ShapeKind::Ditch;
 
 /// A shape of the list.
 #[derive(Debug, Clone, Copy)]
@@ -240,6 +244,39 @@ impl NavesApp {
             None => self.notice = Some("No shape used yet."),
         }
     }
+
+    /// Remembers `kind` as the shape Shift+V brings back and as the last one of its geometry, which V and C pick.
+    /// Not saved.
+    pub(in crate::gui) fn remember_shape(&mut self, kind: ShapeKind) {
+        self.last_shape = Some(kind);
+        if kind.is_area() {
+            self.last_area_shape = Some(kind);
+        } else {
+            self.last_line_shape = Some(kind);
+        }
+    }
+
+    /// The shape the tool `tool` picks: Area and Line draw a shape of their geometry on a level that has no tool
+    /// of that id of its own, the last one used or the default. `None` for every other tool, and for Area and
+    /// Line where the level has its own.
+    pub(in crate::gui) fn shape_for_tool(&self, tool: ToolId) -> Option<ShapeKind> {
+        if self.level_has_tool(tool) {
+            return None;
+        }
+        match tool {
+            ToolId::AREA => Some(self.last_area_shape.unwrap_or(DEFAULT_AREA)),
+            ToolId::LINE => Some(self.last_line_shape.unwrap_or(DEFAULT_LINE)),
+            _ => None,
+        }
+    }
+
+    /// Whether the active level has `tool` of its own, apart from what a picked shape brings to the rail.
+    pub(in crate::gui) fn level_has_tool(&self, tool: ToolId) -> bool {
+        self.levels
+            .iter()
+            .find(|d| d.level == self.panel.active)
+            .is_some_and(|d| d.tools.iter().any(|t| t.tool == tool))
+    }
 }
 
 /// Area: clicks make the corners, Space, Enter, a right click or a double click finish; a drag makes a rectangle,
@@ -333,7 +370,7 @@ fn add_shape(app: &mut NavesApp, points: &[WorldPoint]) -> bool {
         .edit_terrain(|edits, _| edits.add_shape(new).map(|_| ()))
         .is_ok();
     if saved {
-        app.last_shape = Some(shape.kind);
+        app.remember_shape(shape.kind);
         app.notice = None;
     }
     saved

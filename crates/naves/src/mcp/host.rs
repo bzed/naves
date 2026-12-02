@@ -8,8 +8,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use naves_core::catalog::PieceCatalog;
 use naves_core::dem::Dem;
-use naves_core::edits::{EditsError, WayEdits};
+use naves_core::edits::{Attached, EditsError, ObjectEdits, TerrainEdits, WayEdits};
 use naves_core::heightmap::{Heightmap, build_heightmap};
 use naves_core::imagery::catalog::{catalog, find_source, user_catalog_path};
 use naves_core::imagery::{LoadedImagery, load_imagery};
@@ -17,6 +18,7 @@ use naves_core::osmcopy::{COPY_MANIFEST, load_copy_settled};
 use naves_core::project::{ImageryFile, Project};
 use naves_core::surface::{SurfaceGrid, project_surfaces};
 use naves_export::build::BuildOutput;
+use naves_export::catalog_read::road_catalog;
 use naves_export::generate::{Generated, Source, generate, read_source};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, fetch};
 use naves_export::osm_import::{ImportOutcome, ImportReport, import_with};
@@ -78,16 +80,17 @@ const EDITOR_TOOLS: &str = "\
 
 /// What only the editor can say about looking and undo.
 const EDITOR_PARAGRAPH: &str = "\
-The user watches this in the editor: the map, the levels and the layers, and your change appears at once, a changed
-road drawn in blue. The status line then says **Edited: press Ctrl+R to rebuild.**, and **Ctrl+Z** takes your edit
-back, in the order it happened with the user's own edits. Look before you change, and say that the change is on the
-map. A build is what puts it into the game.
+The user watches this in the editor: the map, the levels and the layers, and your change appears at once, a
+changed road drawn in blue and a placed or moved model where you put it. The status line then says **Edited:
+press Ctrl+R to rebuild.**, and **Ctrl+Z** takes your edit back, in the order it happened with the user's own
+edits. Look before you change, and say that the change is on the map. A build is what puts it into the game.
 ";
 
 /// The same for `naves mcp <dir>`, which has neither a view nor an undo.
 const STANDALONE_PARAGRAPH: &str = "\
-Nothing shows this: this server edits the project folder on its own, without the editor, so an edit is written to
-`edits/ways.toml` at once and stays, and there is no undo. A build is what puts the change into the game.
+Nothing shows this: this server edits the project folder on its own, without the editor, so an edit is written
+to its file at once (`edits/ways.toml`, `edits/terrain.toml` or `edits/objects.toml`) and stays, and there is no
+undo. A build is what puts the change into the game.
 ";
 
 /// The line where [`EDITOR_TOOLS`] goes: the standalone guide drops it, the editor's replaces it.
@@ -123,7 +126,7 @@ fn instructions_for(guide: &str) -> String {
         .replace('\n', " ");
     format!(
         "{first} Coordinates are map metres from the south-west corner of the map: x east, y north; \
-render_topdown, roads_list and the road tools take them. Call the tool `guide` first: it explains the project, \
+render_topdown, roads_list, terrain_list, objects_list and the edit tools take them. Call the tool `guide` first: it explains the project, \
 the data and which tool to use when."
     )
 }
@@ -239,6 +242,87 @@ impl Host {
         match self {
             Self::Standalone(host) => host.edit_ways(op).await,
             Self::Editor(host) => host.edit_ways(label, op).await,
+        }
+    }
+
+    /// Changes the terrain edits: runs `op` on a copy of `edits/terrain.toml` of the saved project and, when it
+    /// succeeds, saves them. Nothing is written when `op` or the saving fails. Calls are made one at a time, so
+    /// none is lost to another.
+    ///
+    /// `label` says what the edit changed, in the words of the tool ("Added a brush stroke"); the editor's chat
+    /// shows it as a row of its own. The standalone host has no chat and ignores it.
+    ///
+    /// # Errors
+    ///
+    /// The edit files cannot be read, `op` refuses the edit (the message starts with "The edit cannot be made: ")
+    /// or the file cannot be saved.
+    pub async fn edit_terrain<T: Send + 'static>(
+        &self,
+        label: String,
+        op: impl FnOnce(&mut TerrainEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        match self {
+            Self::Standalone(host) => host.edit_terrain(op).await,
+            Self::Editor(host) => host.edit_terrain(label, op).await,
+        }
+    }
+
+    /// Changes the object edits: like [`Host::edit_terrain`], for `edits/objects.toml`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Host::edit_terrain`].
+    pub async fn edit_objects<T: Send + 'static>(
+        &self,
+        label: String,
+        op: impl FnOnce(&mut ObjectEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        match self {
+            Self::Standalone(host) => host.edit_objects(op).await,
+            Self::Editor(host) => host.edit_objects(label, op).await,
+        }
+    }
+
+    /// Deletes the placed model, object edit or bridge replacement `id` and the terrain shapes attached to it (the
+    /// earthwork the build made for it), in one step.
+    ///
+    /// `label` says what the edit changed, in the words of the tool ("Deleted object 12"); the editor's chat shows
+    /// it as a row of its own. The standalone host has no chat and ignores it.
+    ///
+    /// # Errors
+    ///
+    /// There is no such entry, or an edit file cannot be read or written (the messages start with "The edit cannot
+    /// be made: " and "Could not save the edit: ").
+    pub async fn delete_object(&self, label: String, id: u64) -> Result<(), String> {
+        match self {
+            Self::Standalone(host) => host.delete_object(id).await,
+            Self::Editor(host) => host.delete_object(label, id).await,
+        }
+    }
+
+    /// The roads of the last build, when the host has them, for the spans a bridge replacement takes: the standalone
+    /// server does not generate them for this alone ([`Host::map`] does), so a `None` there means the roads have to
+    /// be built first.
+    ///
+    /// # Errors
+    ///
+    /// The project cannot be read, or the editor does not answer.
+    pub async fn built_roads(&self) -> Result<Option<Arc<Generated>>, String> {
+        match self {
+            Self::Standalone(host) => host.built_roads().await,
+            Self::Editor(host) => host.built_roads().await,
+        }
+    }
+
+    /// The game's road pieces, junctions, bridges and panels.
+    ///
+    /// # Errors
+    ///
+    /// The game's files cannot be read: dayzmake or the DayZ Server install is missing, or a model cannot be read.
+    pub async fn catalog(&self) -> Result<Arc<PieceCatalog>, String> {
+        match self {
+            Self::Standalone(host) => host.catalog().await,
+            Self::Editor(host) => host.catalog().await,
         }
     }
 
@@ -395,6 +479,8 @@ pub struct StandaloneHost {
     source: tokio::sync::Mutex<CachedSource>,
     /// The project's OSM copy.
     copy: CopyCache,
+    /// The game's models, read once: the tools ask for them for every search.
+    catalog: tokio::sync::Mutex<Option<Arc<PieceCatalog>>>,
     /// Held by what changes the project or its build folder, so that these run one at a time.
     ///
     /// An `Arc`, and taken with `lock_owned`, so that the guard moves into the blocking closure: a request that
@@ -430,13 +516,61 @@ pub(super) fn fetch_from_catalog(
     Ok((files, warnings.into_inner().unwrap_or_default()))
 }
 
-/// The road edits of the project folder; an error names `edits/ways.toml`.
-fn load_edits(dir: &Path) -> Result<WayEdits, String> {
-    WayEdits::load(dir).map_err(|e| match e {
+/// The edit file `name` of the project folder, read by `load`; an error names the file.
+fn load_edit_file<T>(
+    dir: &Path,
+    name: &str,
+    load: impl FnOnce(&Path) -> Result<T, EditsError>,
+) -> Result<T, String> {
+    load(dir).map_err(|e| match e {
         // an I/O error already names the file; the others do not
         EditsError::Io { .. } => e.to_string(),
-        _ => format!("{}: {e}", dir.join("edits/ways.toml").display()),
+        _ => format!("{}: {e}", dir.join("edits").join(name).display()),
     })
+}
+
+/// The road edits of the project folder; an error names `edits/ways.toml`.
+fn load_edits(dir: &Path) -> Result<WayEdits, String> {
+    load_edit_file(dir, "ways.toml", WayEdits::load)
+}
+
+/// The terrain edits of the project folder; an error names `edits/terrain.toml`.
+fn load_terrain(dir: &Path) -> Result<TerrainEdits, String> {
+    load_edit_file(dir, "terrain.toml", TerrainEdits::load)
+}
+
+/// The object edits of the project folder; an error names `edits/objects.toml`.
+fn load_objects(dir: &Path) -> Result<ObjectEdits, String> {
+    load_edit_file(dir, "objects.toml", ObjectEdits::load)
+}
+
+/// The text of `edits/{name}` below `dir`; `None` when the file is not there.
+fn read_edit_text(dir: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
+    let path = dir.join("edits").join(name);
+    match std::fs::read(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(EditsError::Io { path, source }.to_string()),
+    }
+}
+
+/// Puts `edits/{name}` back to `text`, or removes it when it was not there.
+fn restore_edit_text(dir: &Path, name: &str, text: Option<&[u8]>) -> Result<(), String> {
+    let folder = dir.join("edits");
+    let path = folder.join(name);
+    let done = match text {
+        None => match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        },
+        Some(text) => {
+            // a file beside it, then a rename: the file is never half written
+            let temp = folder.join(format!(".{name}.restore"));
+            std::fs::write(&temp, text).and_then(|()| std::fs::rename(temp, &path))
+        }
+    };
+    done.map_err(|source| EditsError::Io { path, source }.to_string())
 }
 
 fn compute_heightmap(dir: &Path, project: &Project) -> Result<Heightmap, String> {
@@ -458,6 +592,7 @@ impl StandaloneHost {
             heightmap: tokio::sync::Mutex::new(None),
             source: tokio::sync::Mutex::new(None),
             copy: CopyCache::default(),
+            catalog: tokio::sync::Mutex::new(None),
             writes: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -568,8 +703,9 @@ impl StandaloneHost {
         })
     }
 
-    /// The source layer. The extract is read again only when the project file has changed; the edits are
-    /// applied again only when `edits/ways.toml` differs from what the cached source was made with.
+    /// The source layer. The extract is read again only when the project file has changed; the edits are taken
+    /// from the files again, and the ways applied again only when `edits/ways.toml` differs from what the cached
+    /// source was made with.
     async fn source(&self) -> Result<Arc<Source>, String> {
         Ok(self.source_of_project().await?.2)
     }
@@ -586,13 +722,23 @@ impl StandaloneHost {
                 && cached_project == project
                 && cached_stamp == stamp
             {
+                // the three edit files are read again: an edit made outside this server (by the editor, by hand)
+                // is otherwise overwritten by the next one saved here. Only the ways need applying again; the
+                // terrain and the objects are read as they are and nothing is derived from them in the source.
                 let edits = load_edits(&dir)?;
-                if edits == source.edits {
+                let terrain = load_terrain(&dir)?;
+                let objects = load_objects(&dir)?;
+                let ways_changed = edits != source.edits;
+                if !ways_changed && terrain == source.terrain && objects == source.objects {
                     return Ok((project, stamp, source));
                 }
                 let mut next = (*source).clone();
                 next.edits = edits;
-                next.reapply();
+                if ways_changed {
+                    next.reapply();
+                }
+                next.terrain = terrain;
+                next.objects = objects;
                 return Ok((project, stamp, Arc::new(next)));
             }
             let source = read_source(&dir, &project).map_err(|e| e.to_string())?;
@@ -627,6 +773,132 @@ impl StandaloneHost {
         .await??;
         *self.source.lock().await = Some((project, stamp, Arc::clone(&next)));
         Ok((value, next))
+    }
+
+    async fn edit_terrain<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut TerrainEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        let writing = Arc::clone(&self.writes).lock_owned().await;
+        let (project, stamp, source) = self.source_of_project().await?;
+        let dir = self.dir.clone();
+        let (value, next) = blocking(move || -> Result<(T, Arc<Source>), String> {
+            let _writing = writing;
+            let mut edits = source.terrain.clone();
+            let value =
+                op(&mut edits, &source).map_err(|e| format!("The edit cannot be made: {e}"))?;
+            edits
+                .save(&dir)
+                .map_err(|e| format!("Could not save the edit: {e}"))?;
+            let mut next = (*source).clone();
+            next.terrain = edits;
+            Ok((value, Arc::new(next)))
+        })
+        .await??;
+        *self.source.lock().await = Some((project, stamp, Arc::clone(&next)));
+        Ok((value, next))
+    }
+
+    async fn edit_objects<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut ObjectEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        let writing = Arc::clone(&self.writes).lock_owned().await;
+        let (project, stamp, source) = self.source_of_project().await?;
+        let dir = self.dir.clone();
+        let (value, next) = blocking(move || -> Result<(T, Arc<Source>), String> {
+            let _writing = writing;
+            let mut edits = source.objects.clone();
+            let value =
+                op(&mut edits, &source).map_err(|e| format!("The edit cannot be made: {e}"))?;
+            edits
+                .save(&dir)
+                .map_err(|e| format!("Could not save the edit: {e}"))?;
+            let mut next = (*source).clone();
+            next.objects = edits;
+            Ok((value, Arc::new(next)))
+        })
+        .await??;
+        *self.source.lock().await = Some((project, stamp, Arc::clone(&next)));
+        Ok((value, next))
+    }
+
+    async fn delete_object(&self, id: u64) -> Result<(), String> {
+        let writing = Arc::clone(&self.writes).lock_owned().await;
+        let dir = self.dir.clone();
+        blocking(move || -> Result<(), String> {
+            let _writing = writing;
+            let mut objects = load_objects(&dir)?;
+            let mut terrain = load_terrain(&dir)?;
+            objects
+                .delete(id)
+                .map_err(|e| format!("The edit cannot be made: {e}"))?;
+            // the ids of the three kinds of entry are unique, so only one of them can have shapes
+            terrain.delete_attached_to(&Attached::Model(id));
+            terrain.delete_attached_to(&Attached::Bridge(id));
+            // the terrain first, then the objects: a second save that fails puts the terrain back
+            let before = read_edit_text(&dir, "terrain.toml")?;
+            terrain
+                .save(&dir)
+                .map_err(|e| format!("Could not save the edit: {e}"))?;
+            if let Err(error) = objects.save(&dir) {
+                restore_edit_text(&dir, "terrain.toml", before.as_deref())?;
+                return Err(format!("Could not save the edit: {error}"));
+            }
+            Ok(())
+        })
+        .await??;
+        // the files changed behind the source cache; the next call reads them again
+        *self.source.lock().await = None;
+        Ok(())
+    }
+
+    /// The roads of the last build that is in the cache, when they are the roads of the saved project and its edits:
+    /// nothing is generated for this alone.
+    async fn built_roads(&self) -> Result<Option<Arc<Generated>>, String> {
+        let (roads, project, edits, copy) = {
+            let cache = self.heightmap.lock().await;
+            let Some(cached) = cache.as_ref() else {
+                return Ok(None);
+            };
+            (
+                cached.roads.clone(),
+                cached.project.clone(),
+                cached.roads_edits.clone(),
+                cached.roads_copy.clone(),
+            )
+        };
+        let Some(roads) = roads else {
+            return Ok(None);
+        };
+        let dir = self.dir.clone();
+        let same = blocking(move || -> Result<bool, String> {
+            let saved = Project::load(&dir).map_err(|e| e.to_string())?;
+            if saved != project || copy_stamp(&dir) != copy {
+                return Ok(false);
+            }
+            // a damaged `edits/ways.toml` is not the one the roads were made with
+            Ok(load_edits(&dir).ok() == edits)
+        })
+        .await??;
+        Ok(same.then_some(roads))
+    }
+
+    async fn catalog(&self) -> Result<Arc<PieceCatalog>, String> {
+        let mut cached = self.catalog.lock().await;
+        if let Some(catalog) = cached.as_ref() {
+            return Ok(Arc::clone(catalog));
+        }
+        let locate = Arc::clone(&self.locate_tools);
+        let catalog = blocking(move || {
+            let tools = locate().map_err(|e| format!("The game's models need dayzmake: {e}"))?;
+            road_catalog(&tools, &tools.cache_dir)
+                .map(Arc::new)
+                .map_err(|e| format!("The game's models could not be read: {e}"))
+        })
+        .await??;
+        *cached = Some(Arc::clone(&catalog));
+        Ok(catalog)
     }
 
     async fn fetch_imagery(

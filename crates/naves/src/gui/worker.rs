@@ -270,31 +270,51 @@ fn edited_heightmap(
     Ok(heightmap)
 }
 
-/// The recomputing of the edited heightmap after a terrain edit, on its own thread.
+/// What a terrain edit makes: the heights, and the ground decided from them.
+pub struct Preview {
+    /// The DEM with both stages of the edits applied.
+    pub heightmap: Heightmap,
+    /// The ground class of every map cell of those heights.
+    pub surfaces: SurfaceGrid,
+}
+
+/// The recomputing of the edited heightmap and the ground after a terrain edit, on its own thread.
 pub struct TerrainPreviewJob {
-    rx: Receiver<Result<Heightmap, String>>,
+    rx: Receiver<Result<Preview, String>>,
 }
 
 impl TerrainPreviewJob {
-    /// Applies `edits` to the DEM of `data`. `way_ids` are the raw ids of the ways that exist (a shape of another
-    /// way is not applied, as in the build).
+    /// Applies `edits` to the DEM of `data` and decides the ground from the new heights. `way_ids` are the raw ids
+    /// of the ways that exist (a shape of another way is not applied, as in the build).
     pub fn start(
         data: std::sync::Arc<MapData>,
         edits: TerrainEdits,
         project: Project,
+        dir: PathBuf,
         way_ids: std::collections::BTreeSet<i64>,
     ) -> Self {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let way_exists = |id: ElementId| id.raw().is_some_and(|raw| way_ids.contains(&raw));
-            let result = edited_heightmap(&project, &data.dem, &edits, &way_exists);
+            let result = (|| {
+                let heightmap = edited_heightmap(&project, &data.dem, &edits, &way_exists)?;
+                // the ground follows the heights: what the sources give over the map, and rock on what the edit
+                // made steep. A copy of the OpenStreetMap data that cannot be read is not the preview's business;
+                // the map says so already.
+                let (surfaces, _) = project_surfaces_or_without_osm(&project, &dir, &heightmap)
+                    .map_err(|e| e.to_string())?;
+                Ok(Preview {
+                    heightmap,
+                    surfaces,
+                })
+            })();
             tx.send(result).ok(); // the window may be gone already
         });
         Self { rx }
     }
 
     /// The result, once it is there.
-    pub fn poll(&self) -> Option<Result<Heightmap, String>> {
+    pub fn poll(&self) -> Option<Result<Preview, String>> {
         poll_result(&self.rx)
     }
 }

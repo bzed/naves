@@ -193,8 +193,12 @@ Both sections are left out of the file while they are empty or default.
 
 ## `edits/overrides.toml`
 
-Not part of `naves.toml`: a file of its own in the project folder, for the changes you make by hand to what Náves
-generates. The editor will write it; for now you edit it by hand. A missing file means no edits.
+The old file of `edits/objects.toml` below: it is still read, so an existing project keeps working, and an entry of
+`edits/objects.toml` for the same object wins over one here. The editor moves the entries over the first time you
+change an object, and keeps the old file as `overrides.toml.migrated` (`overrides.toml.migrated.1`, `.2`, … when that
+name is taken). Undoing that first change takes back only what you did, not the entries the editor moved over: they
+stay in `edits/objects.toml`, and the old file stays renamed. New edits are written to `edits/objects.toml`. A missing
+file means no edits.
 
 Every object that Náves generates has a name that says where it comes from, such as `road/123:1-5/4` (the fifth
 object along the road stretch `123:1-5`; the numbers are OpenStreetMap way and node ids). An edit is pinned to that
@@ -226,9 +230,133 @@ Every number must be finite (TOML also allows `nan` and `inf`, which are rejecte
 non-empty and ASCII. A file that breaks this is refused when it is read, with a message that names the object and the
 field.
 
-If the object an edit was made for is gone, has become another model, or is more than 25 m from where it was, the edit
-was made for something else. It is **kept exactly as it is**, as an object of its own, and the build warns about it.
-A deletion with no object left to delete is dropped without a warning.
+How an edit finds its object is the same for both files; see *How an edit finds its object* under
+`edits/objects.toml` below.
+
+## `edits/objects.toml`
+
+Not part of `naves.toml` either: the models you placed yourself, the changes you made to objects Náves generates,
+and the bridges you replaced by a model. A missing file means no edits. Positions are `[lat, lon]` in WGS84 degrees,
+rotations are degrees clockwise from north as the editor shows them, and scales are multipliers. Moving the centre,
+the extent or the scale of the project keeps everything where it was in the world.
+
+```toml
+format = 1
+next_id = 4
+
+# a model you placed: a rock, 2.5 times its size, turned by 90 degrees, 1.5 m above the ground
+[[model]]
+id = 1
+model = "dz\\rocks\\rock_big.p3d"
+at = [47.5500, 12.9700]
+yaw_deg = 90.0
+scale = 2.5
+height = { offset = 1.5 }
+earthwork = "none"
+by = "user"
+
+# an object Náves generated, moved and turned a little
+[[object]]
+id = 2
+object = "road/123:1-5/4"
+generated_model = "dz\\structures\\roads\\parts\\asf3_25.p3d"
+generated_at = [47.5500, 12.9700]
+generated_yaw_deg = 0.0
+
+[object.edit]
+kind = "moved"
+at = [47.5501, 12.9702]
+yaw_deg = 270.0
+
+# a bridge replaced by another model, stretched to the span
+[[bridge]]
+id = 3
+at = [47.5600, 12.9800]
+ways = [9, "u2"]
+model = "dz\\bridges\\bridge_stone_25.p3d"
+scale = 1.5
+offset_m = -1.25
+```
+
+| Field | Valid values |
+|---|---|
+| `format` | `1` |
+| `next_id` | the id the next entry gets; greater than every `id` in the file, and the three lists share the numbering |
+| `model.model` | a model path: relative, `/` or `\\` between its parts, 1 to 256 bytes of printable ASCII, no empty part, no `..`, no drive letter |
+| `model.at` | `[lat, lon]`, where it stands |
+| `model.yaw_deg` | degrees clockwise from north, -360 to 720; the editor writes 0 to 360 |
+| `model.scale` | 0.1 to 10, default 1 |
+| `model.height` | `"ground"` (default) or `{ offset = metres }`, -100 to 100, above (or below) the ground |
+| `model.earthwork` | `"fit"` or `"none"`; left out for the default of the kind |
+| `object.object` | the name of the generated object, such as `road/123:1-5/4` |
+| `object.generated_model`, `generated_at`, `generated_yaw_deg` | the model, the position `[lat, lon]` in WGS84 degrees and the rotation in degrees that object had when you edited it; they tell whether the object is still the one the edit was made for |
+| `object.edit.kind` | `moved` (with `at` in `[lat, lon]` and `yaw_deg`), `deleted`, or `replaced` (with `model`) |
+| `bridge.at` | `[lat, lon]` near the middle of the span |
+| `bridge.ways` | 1 to 16 way ids of the span: `9` for an OpenStreetMap way, `"u2"` for one you drew |
+| `bridge.model` | the model that replaces the bridge |
+| `bridge.scale` | 0.5 to 2.0; left out to fit a bridge model to the span |
+| `bridge.yaw_deg` | degrees clockwise from north; left out to follow the span |
+| `bridge.offset_m` | -100 to 100, default 0: above (or below) the deck, in real metres |
+| `bridge.earthwork` | `"fit"` (default) or `"none"` |
+| `by` | `user` (default) or `ai`: who made the entry |
+
+At most 20 000 placed models, 20 000 object edits and 2 000 bridge replacements. Every number must be finite (TOML
+also allows `nan` and `inf`, which are rejected) and a model path that is absolute, has a drive letter, holds `..` or
+an empty part, or is not printable ASCII is refused when the file is read, with a message that names the entry.
+
+There is one edit per generated object and one replacement per span: writing a second edit of the same object replaces
+the first, and a second replacement within a metre of the first that shares a way replaces it too.
+
+### How an edit finds its object
+
+A build looks for the object an edit names, still with the model the edit recorded and within 25 m of where it was;
+the edit is applied to that one. When the name is gone, because the road was redrawn or the stretch was numbered
+differently, the edit follows its object by place: it takes the nearest generated object of the same model that no
+other edit took, when that one lies within 25 m of where the edit's object was. An object takes at most one edit.
+
+An edit that finds no object at all was made for something that is gone: it is **kept exactly as it is** in the file,
+stands as an object of its own and is reported as `orphaned_edit`. A deletion with no object left to delete is dropped
+without a warning.
+
+The same rules apply to the entries of `edits/overrides.toml`, which is the old form of the same edits.
+
+A terrain shape can be attached to either: `attached = { model = 1 }` in `edits/terrain.toml` goes with the placed
+model 1, `attached = { bridge = 2 }` with the bridge replacement 2, and deleting the entry deletes its shapes.
+
+### What the build does with the models and bridges
+
+A **placed model** stands where its `at` is, turned by its `yaw_deg` and scaled by its `scale`, on the finished terrain
+at that point; `height = { offset = m }` lifts it by real metres, so with a height scale of 0.5 an offset of 2 m lifts it
+1 map metre. The placed models come after the objects the build generates in the world file, in the order of their ids.
+
+A **bridge replacement** takes a whole span — a bridge OpenStreetMap drew, or one the build put over a dip: the span
+whose middle is nearest to `at` within 25 m, and of two such spans the one that shares a way with `ways`. Every object
+the span was built from is removed, and the model stands at the middle of the span, turned with it unless `yaw_deg`
+says otherwise. Left out, `scale` makes a catalog bridge span the deck: the length of the span over the model's port
+distance, kept between 0.5 and 2.0; any other model is not scaled. It stands at the deck level, less the deck height of
+the model at that scale for a catalog bridge, and `offset_m` above or below that.
+
+An entry that finds no bridge within 25 m is reported as `edit_broken` and the bridge stays as the build makes it; an
+entry that lies outside the map is reported as `edit_outside_map` and is not built. Both are kept in the file exactly
+as they are, as is a placed model outside the map. `build/report.json` counts what happened in `edits`.
+
+### Earthwork of placed models
+
+The build shapes the ground to what it places there. This earthwork is made by the build on every build and never
+stored: it is not in any edit file, and it is not counted in the report as one of your edits.
+
+A placed **road part** — a road piece, a junction or a concrete panel, the models the catalog has an outline for — gets
+a pad under that outline, at the ground at its origin: the outline is levelled to the height the ground has where the
+model stands, with a 3 m soft edge, so the piece does not stand on a slope with one end in the air. The pad is turned
+with `yaw_deg` and scaled by `scale`; the outline itself is the size the game's model has, and a game metre is a map
+metre, so `[scale] horizontal` does not change it.
+
+A **replaced bridge** gets a pad at each of its ports: as wide as the deck and 6 m long, at the deck surface there, with
+a 10 m soft edge, so the ground meets the end of the deck.
+
+`earthwork = "none"` switches either off. Left out, a road part is fitted and any other model is not; `earthwork =
+"fit"` on a model the catalog knows (a bridge model placed as a model, for example) uses the catalog's outline, and a
+model the catalog does not know has no outline, so it gets no shape.
 
 ## `edits/ways.toml`
 
@@ -312,7 +440,8 @@ the lots still keep it. Road planning is switched off in this release, so today 
 road still gets pieces and heights, and where it then misses the ground the build reports `road_misses_terrain`. Absent or
 `yes` means the road gets earthwork. A road that runs on without a break into a way with earthwork keeps its earthwork as a
 whole. Ground you shaped by hand with a terrain stroke or shape is kept in every case: where a road wants another height
-there, the build reports `road_conflict` ("A road meets ground you shaped by hand ...").
+there, the build reports `road_conflict` ("A road meets ground you shaped by hand ..."), and where a lot wants one there,
+it reports the same rule for the lot ("A lot meets ground you shaped by hand ...").
 
 **Lots.** A closed way whose tags make a lot (`amenity=parking`, `amenity=tourist_bus_parking`, `highway=rest_area`,
 `tourism=camp_site`, `tourism=caravan_site`) is a lot, not a road: `add` draws a car park or camp site, `modify`
@@ -383,7 +512,7 @@ attached = { way = "u3" }
 | `shape.from`, `shape.to` | `ramp`, both required, and no other kind: a height |
 | `shape.height_m` | `mound`, `pit`, `ditch`, `embankment`, required, and no other kind: 0 to 100 |
 | `shape.blend_m` | the soft edge, 0 to 200, default 10 |
-| `shape.attached` | `{ way = "u3" }`: the shape goes with that way of `edits/ways.toml` |
+| `shape.attached` | `{ way = "u3" }`: the shape goes with that way of `edits/ways.toml`; `{ model = 1 }` or `{ bridge = 2 }`: with that entry of `edits/objects.toml` |
 | `stage` | `ground` (default: before the roads are placed, the roads follow it) or `finish` (after them) |
 | `by` | `user` (default) or `ai` |
 
@@ -401,7 +530,9 @@ order of the ids:
    `render` shows what the edits and the roads did to it.
 3. The roads are placed and the ground is shaped to them. The core of a `ground` shape is held: a road does not
    change its height, the earthwork does not cross it, and where a road wants another height than the shape has the
-   build reports `road_conflict` ("A road meets ground you shaped by hand ...").
+   build reports `road_conflict` ("A road meets ground you shaped by hand ..."). A lot does not change it either: where a
+   lot covers the shape and wants another height there, the build reports `road_conflict` for the lot ("A lot meets
+   ground you shaped by hand ...").
 4. The `finish` edits shape the finished terrain. The roads keep their pieces and heights, so where a `finish` edit
    moves the ground away from a road the build reports `road_misses_terrain`.
 

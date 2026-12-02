@@ -21,9 +21,11 @@ use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_w
 use naves_core::conform::{AreaPatch, Conformed, LevelPatch, conform_held};
 use naves_core::dem::Dem;
 use naves_core::dips::{Dip, DipAction, decide, find_dips};
+use naves_core::edits::objects::{BRIDGE_SCALE, BridgeReplacement, Earthwork, PlacedModel};
 use naves_core::edits::{
-    EditReport, ElementId, Stage, TerrainEdits, TerrainReport, WayAction, WayEdits,
-    apply_lot_edits, apply_terrain_edits, apply_way_edits,
+    Attached, By, EditReport, ElementId, Height, HeightMode, ObjectEdits, Shape, ShapeKind, Stage,
+    TerrainEdits, TerrainReport, WayAction, WayEdits, apply_lot_edits, apply_terrain_edits,
+    apply_way_edits,
 };
 use naves_core::features::{Feature, FeatureKind, road_features, water_lines};
 use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo, build_heightmap};
@@ -41,20 +43,21 @@ use naves_core::osm::{LandPolygon, OsmLand, OsmWays, ways_from};
 use naves_core::osmcopy::{project_copy, project_data};
 use naves_core::osmkind::{PlaceName, place_names};
 use naves_core::profile::{Profiles, RoadStrip, solve_clearing};
-use naves_core::project::Project;
+use naves_core::project::{Project, Scale};
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadnet::{
-    DroppedDuplicate, RoadGraph, build_graph, collapse_small_rings, drop_duplicates,
+    DroppedDuplicate, RoadGraph, build_graph, collapse_small_rings, drop_duplicates, stretch_ways,
     with_bridge_spans,
 };
-use naves_core::roadplace::{PlacedKind, PlacedNetwork, longest_bridge, place_network};
+use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, longest_bridge, place_network};
 use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
     SMOOTH_ENABLED, SmoothParams, SmoothReport, WaterTest, min_radius, smooth_graph_in_water,
 };
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
 use naves_core::validate::{
-    Violation, check_roads, edit_violations, lot_violations, sort_violations, water_test,
+    Violation, check_roads, edit_violations, lot_violations, object_violations, sort_violations,
+    water_test,
 };
 use naves_formats::osm::OsmData;
 use serde::Serialize;
@@ -103,6 +106,53 @@ pub struct RoadStats {
     pub paths_too_steep_m: f64,
 }
 
+/// A bridge the placement built: one run of bridge objects, an OpenStreetMap bridge or one over a dip alike. It is
+/// what a bridge replacement of `edits/objects.toml` takes as a whole, and what the editor lists.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuiltSpan {
+    /// The id of the stretch the run belongs to: `123:1-5`, or a part cut from it, `123:1-5/bridge0`.
+    pub id: String,
+    /// The OpenStreetMap ways that stretch was made from (see [`naves_core::roadnet::stretch_ways`]).
+    pub ways: Vec<i64>,
+    /// The middle between the ports, in map metres.
+    pub at: (f64, f64),
+    /// The heading of the deck, in radians clockwise from north.
+    pub heading: f64,
+    /// The distance between the ports, in map metres.
+    pub length: f64,
+    /// The deck level at [`BuiltSpan::at`], in map metres.
+    pub deck: f64,
+    /// The width of the deck, in map metres: the widest object of the run.
+    pub width: f64,
+    /// Where the road enters and where it leaves, in map metres.
+    pub ports: [(f64, f64); 2],
+    /// The deck level at each of [`BuiltSpan::ports`], in map metres.
+    pub port_decks: [f64; 2],
+    /// The generated objects of the run: the ones a replacement removes.
+    pub objects: Vec<ObjectId>,
+    /// What the span looks like: the model's name without its folder and extension (`bridge_wood2`), or
+    /// `Concrete panels` for a panel grid, which is not one model.
+    pub kind: String,
+}
+
+/// What the models and bridge replacements of `edits/objects.toml` came to.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct ObjectsReport {
+    /// The placed models that are in the world file.
+    pub placed: usize,
+    /// The bridges a model replaced.
+    pub replaced_bridges: usize,
+    /// The `[[object]]` entries of `edits/objects.toml` that the build applied to a generated object: moved, deleted or
+    /// replaced. An entry that found no object is not counted, and neither is an edit of the old
+    /// `edits/overrides.toml`.
+    pub edited: usize,
+    /// The ids of the entries that lie outside the map: kept in the file, not built.
+    pub outside: Vec<u64>,
+    /// The ids of the bridge replacements that found no bridge within [`BRIDGE_MATCH_M`]: the bridge is built as
+    /// generated and the entry is kept as it is.
+    pub broken: Vec<u64>,
+}
+
 /// Everything the build needs, and the editor shows.
 #[derive(Debug, Clone)]
 pub struct Generated {
@@ -138,6 +188,10 @@ pub struct Generated {
     pub osm: Option<OsmSummary>,
     /// What every OpenStreetMap bridge was built from, and why, in the order of their stretches.
     pub bridges: Vec<BridgeFit>,
+    /// Every bridge the build laid, in the order of the network: the OpenStreetMap bridges and the ones over a dip.
+    pub spans: Vec<BuiltSpan>,
+    /// What the models and bridge replacements of `edits/objects.toml` did.
+    pub objects_report: ObjectsReport,
     /// What the hand-made edits of `edits/ways.toml` did.
     pub edits: EditReport,
     /// What the terrain edits of `edits/terrain.toml` did, both stages.
@@ -181,6 +235,8 @@ struct Read {
     way_edits: WayEdits,
     /// The terrain edits.
     terrain: TerrainEdits,
+    /// The placed models, the edits of generated objects and the bridge replacements of `edits/objects.toml`.
+    objects: ObjectEdits,
     /// The raw ids of the ways with the edits applied: what a shape attached to a way is checked against.
     way_ids: BTreeSet<i64>,
 }
@@ -204,6 +260,8 @@ pub struct Source {
     pub report: EditReport,
     /// The terrain strokes and earthwork shapes of `edits/terrain.toml`.
     pub terrain: TerrainEdits,
+    /// The placed models, the edits of generated objects and the bridge replacements of `edits/objects.toml`.
+    pub objects: ObjectEdits,
 }
 
 impl Source {
@@ -250,6 +308,10 @@ pub(crate) fn read_source_with(
         path: project_dir.join("edits/terrain.toml"),
         source,
     })?;
+    let objects = ObjectEdits::load(project_dir).map_err(|source| BuildError::Edits {
+        path: project_dir.join("edits/objects.toml"),
+        source,
+    })?;
     Ok(Source {
         frame,
         map_size_m: project.map_size_m(),
@@ -258,6 +320,7 @@ pub(crate) fn read_source_with(
         ways,
         report,
         terrain,
+        objects,
     })
 }
 
@@ -286,6 +349,7 @@ fn read_features(
         extract: source.extract,
         way_edits: source.edits,
         terrain: source.terrain,
+        objects: source.objects,
         way_ids: source.ways.ways.iter().map(|w| w.id).collect(),
     })
 }
@@ -976,6 +1040,478 @@ fn sorted(mut objects: Vec<PlacedObject>) -> Vec<PlacedObject> {
     objects
 }
 
+/// A bridge replacement matches the span whose middle lies within this of the entry, in map metres.
+pub const BRIDGE_MATCH_M: f64 = 25.0;
+
+/// What a bridge of `model` is shown as: the model's name without its folder and extension, or `Concrete panels`
+/// for a panel grid, which no single model is.
+fn span_kind(model: &str, catalog: Option<&PieceCatalog>) -> String {
+    if catalog.is_some_and(|c| c.panels().iter().any(|panel| panel.model == model)) {
+        return "Concrete panels".to_string();
+    }
+    let name = model.rsplit(['\\', '/']).next().unwrap_or(model);
+    name.strip_suffix(".p3d").unwrap_or(name).to_string()
+}
+
+/// One run of bridge objects as a [`BuiltSpan`]: its ports are where the run enters and where it leaves, and its deck
+/// level the one between the level of the first object and of the last (the ground at the middle where the profiles
+/// give none).
+fn span_of(
+    run: &[&PlacedRoad],
+    decks: &BTreeMap<ObjectId, f64>,
+    heightmap: &Heightmap,
+    catalog: Option<&PieceCatalog>,
+) -> BuiltSpan {
+    let id = run
+        .first()
+        .map_or_else(String::new, |road| road.slot.stretch.clone());
+    let model = run
+        .first()
+        .map_or_else(String::new, |road| road.model.clone());
+    let mut objects = Vec::new();
+    let mut levels: Vec<f64> = Vec::new();
+    let mut width = 0.0_f64;
+    for road in run {
+        width = width.max(road.width);
+        for column in 0..road.abreast.max(1) {
+            let object = road_object_id(road, column);
+            if let Some(&level) = decks.get(&object) {
+                levels.push(level);
+            }
+            objects.push(object);
+        }
+    }
+    let ports = match (run.first(), run.last()) {
+        (Some(from), Some(to)) => [(from.start.x, from.start.y), (to.end.x, to.end.y)],
+        // a run is never empty; a span of no run has no ports
+        _ => [(0.0, 0.0), (0.0, 0.0)],
+    };
+    let [from, to] = ports;
+    let length = (to.0 - from.0).hypot(to.1 - from.1);
+    let at = (f64::midpoint(from.0, to.0), f64::midpoint(from.1, to.1));
+    // the level at each port is the level of the first and of the last object of the run; without one, the ground at
+    // the middle
+    let (port_decks, deck) = if let (Some(from), Some(to)) = (levels.first(), levels.last()) {
+        ([*from, *to], f64::midpoint(*from, *to))
+    } else {
+        let ground = f64::from(heightmap.sample(at.0, at.1).height);
+        ([ground, ground], ground)
+    };
+    let heading = if length > 0.0 {
+        (to.0 - from.0).atan2(to.1 - from.1)
+    } else {
+        run.first().map_or(0.0, |road| road.start.heading)
+    };
+    BuiltSpan {
+        ways: stretch_ways(&id),
+        id,
+        at,
+        heading,
+        length,
+        deck,
+        width,
+        ports,
+        port_decks,
+        objects,
+        kind: span_kind(&model, catalog),
+    }
+}
+
+/// Every run of bridge objects of `net`, in the order of the network: what a bridge replacement matches, and what
+/// the editor lists as the bridges of the map, whether OpenStreetMap drew them or the build put them over a dip.
+///
+/// A run is one stretch of one bridge: two bridges that follow each other in the network belong to one span each,
+/// so a replacement takes the one it was made for.
+#[must_use]
+pub fn built_spans(
+    net: &PlacedNetwork,
+    decks: &BTreeMap<ObjectId, f64>,
+    heightmap: &Heightmap,
+    catalog: Option<&PieceCatalog>,
+) -> Vec<BuiltSpan> {
+    let mut spans = Vec::new();
+    let mut run: Vec<&PlacedRoad> = Vec::new();
+    for road in &net.roads {
+        if road.kind == PlacedKind::Bridge {
+            if run
+                .last()
+                .is_some_and(|last| last.slot.stretch != road.slot.stretch)
+            {
+                spans.push(span_of(&run, decks, heightmap, catalog));
+                run.clear();
+            }
+            run.push(road);
+        } else if !run.is_empty() {
+            spans.push(span_of(&run, decks, heightmap, catalog));
+            run.clear();
+        }
+    }
+    if !run.is_empty() {
+        spans.push(span_of(&run, decks, heightmap, catalog));
+    }
+    spans
+}
+
+/// Where `at` is on the map, or `None` when it is not on it: the map reaches from 0 to `map_size_m` on both axes.
+fn on_map(at: (f64, f64), frame: &MapGeo, map_size_m: f64) -> Option<(f64, f64)> {
+    let (x, y) = frame.to_map(at.0, at.1).ok()?;
+    ((0.0..=map_size_m).contains(&x) && (0.0..=map_size_m).contains(&y)).then_some((x, y))
+}
+
+/// The span a bridge replacement means: among the spans that share a way with the entry, the one whose middle is
+/// nearest to `at` within [`BRIDGE_MATCH_M`]; with no such span, the nearest of all within the same distance. A span
+/// an earlier entry already replaced is not offered again.
+fn matching_span(
+    spans: &[BuiltSpan],
+    at: (f64, f64),
+    ways: &BTreeSet<i64>,
+    taken: &BTreeSet<usize>,
+) -> Option<usize> {
+    let nearest = |shared_only: bool| {
+        spans
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !taken.contains(index))
+            .filter(|(_, span)| !shared_only || span.ways.iter().any(|way| ways.contains(way)))
+            .filter_map(|(index, span)| {
+                let distance = (span.at.0 - at.0).hypot(span.at.1 - at.1);
+                (distance <= BRIDGE_MATCH_M).then_some((distance, index))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+    };
+    nearest(true)
+        .or_else(|| nearest(false))
+        .map(|(_, index)| index)
+}
+
+/// The scale of a bridge replacement: the one the entry gives, else the span's length over the model's port distance
+/// for a catalog bridge (1 for any other model), never outside [`BRIDGE_SCALE`].
+fn bridge_scale(entry: &BridgeReplacement, span_length: f64, model: Option<&BridgeModel>) -> f64 {
+    let scale = match (entry.scale, model) {
+        (Some(scale), _) => scale,
+        (None, Some(model)) if model.length.is_finite() && model.length > 0.0 => {
+            span_length / model.length
+        }
+        (None, _) => 1.0,
+    };
+    scale.clamp(*BRIDGE_SCALE.start(), *BRIDGE_SCALE.end())
+}
+
+/// What `edits/objects.toml` places and replaces, in the order the world file gets it.
+struct PlacedEdits {
+    /// The placed models, by id, then the model that replaced each bridge, by the entry's id.
+    objects: Vec<PlacedObject>,
+    /// The height of each of `objects`.
+    heights: Vec<f32>,
+    /// How many of `objects` are placed models.
+    placed: usize,
+    /// How many of `objects` replaced a bridge.
+    replaced_bridges: usize,
+    /// The placed models that lie outside the map, with their `(lat, lon)`.
+    models_outside: Vec<(u64, (f64, f64))>,
+    /// The bridge replacements that lie outside the map, with their `(lat, lon)`.
+    bridges_outside: Vec<(u64, (f64, f64))>,
+    /// The bridge replacements that found no bridge, with their `(lat, lon)`.
+    broken: Vec<(u64, (f64, f64))>,
+}
+
+/// What `edits/objects.toml` places and replaces, resolved against the spans the build laid: where each placed model
+/// stands and which span each bridge replacement takes. The terrain is fitted to it before anything stands on it.
+struct ResolvedEdits<'a> {
+    /// The placed models on the map, in the order of their ids: the entry's id, the entry and its `(x, y)` in map
+    /// metres.
+    models: Vec<(u64, &'a PlacedModel, (f64, f64))>,
+    /// The bridge replacements on the map, in the order of their ids: the entry's id, the entry and the span it takes.
+    bridges: Vec<(u64, &'a BridgeReplacement, &'a BuiltSpan)>,
+    /// The placed models that lie outside the map, with their `(lat, lon)`.
+    models_outside: Vec<(u64, (f64, f64))>,
+    /// The bridge replacements that lie outside the map, with their `(lat, lon)`.
+    bridges_outside: Vec<(u64, (f64, f64))>,
+    /// The bridge replacements that found no bridge, with their `(lat, lon)`.
+    broken: Vec<(u64, (f64, f64))>,
+}
+
+/// Resolves the entries of `edits` against the spans the build laid, in the order of their ids: which models are on
+/// the map, at which position, and which span each bridge replacement takes.
+///
+/// A bridge replacement that lies outside the map or finds no bridge is not resolved and is left in the file; so is a
+/// placed model outside the map. The entries are untrusted: nothing here panics.
+fn resolve_object_edits<'a>(
+    spans: &'a [BuiltSpan],
+    edits: &'a ObjectEdits,
+    frame: &MapGeo,
+    map_size_m: f64,
+) -> ResolvedEdits<'a> {
+    let mut taken: BTreeSet<usize> = BTreeSet::new();
+    let mut bridges = Vec::new();
+    let mut bridges_outside = Vec::new();
+    let mut broken = Vec::new();
+    let mut entries: Vec<&BridgeReplacement> = edits.bridges.iter().collect();
+    entries.sort_by_key(|entry| entry.id);
+    for entry in entries {
+        let Some(at) = on_map(entry.at, frame, map_size_m) else {
+            bridges_outside.push((entry.id, entry.at));
+            continue;
+        };
+        let ways: BTreeSet<i64> = entry.ways.iter().filter_map(|way| way.raw()).collect();
+        let Some(index) = matching_span(spans, at, &ways, &taken) else {
+            broken.push((entry.id, entry.at));
+            continue;
+        };
+        taken.insert(index);
+        let Some(span) = spans.get(index) else {
+            continue;
+        };
+        bridges.push((entry.id, entry, span));
+    }
+    let mut models = Vec::new();
+    let mut models_outside = Vec::new();
+    let mut entries: Vec<&PlacedModel> = edits.models.iter().collect();
+    entries.sort_by_key(|entry| entry.id);
+    for entry in entries {
+        let Some(at) = on_map(entry.at, frame, map_size_m) else {
+            models_outside.push((entry.id, entry.at));
+            continue;
+        };
+        models.push((entry.id, entry, at));
+    }
+    ResolvedEdits {
+        models,
+        bridges,
+        models_outside,
+        bridges_outside,
+        broken,
+    }
+}
+
+/// The blend of the pad under a placed road part, in real metres.
+const FIT_PAD_BLEND_M: f64 = 3.0;
+/// The length of the pad at a port of a replaced bridge, in map metres: half of it on either side of the port. It
+/// belongs to the bridge's game geometry, as the deck width does, not to the project's scale.
+const FIT_PORT_LENGTH_M: f64 = 6.0;
+/// The blend of the pad at a port of a replaced bridge, in real metres.
+const FIT_PORT_BLEND_M: f64 = 10.0;
+
+/// The earthwork of a placed model that does not say: [`Earthwork::Fit`] for a road part (a piece, a junction or a
+/// panel), [`Earthwork::None`] for any other model.
+fn default_earthwork(model: &str, catalog: Option<&PieceCatalog>) -> Earthwork {
+    if catalog.is_some_and(|catalog| catalog.is_road_part(model)) {
+        Earthwork::Fit
+    } else {
+        Earthwork::None
+    }
+}
+
+/// The rectangle of half `half_length` along `heading` (radians clockwise from north) and half `half_width` across it,
+/// around `origin`, in map metres, as `(lat, lon)`; `None` if a corner cannot be projected.
+fn turned_rectangle(
+    origin: (f64, f64),
+    heading: f64,
+    half_length: f64,
+    half_width: f64,
+    frame: &MapGeo,
+) -> Option<Vec<(f64, f64)>> {
+    let (sin, cos) = heading.sin_cos();
+    let mut ring = Vec::with_capacity(4);
+    for (along, across) in [
+        (-half_length, -half_width),
+        (half_length, -half_width),
+        (half_length, half_width),
+        (-half_length, half_width),
+    ] {
+        let x = origin.0 + along * sin + across * cos;
+        let y = origin.1 + along * cos - across * sin;
+        ring.push(frame.to_geo(x, y).ok()?);
+    }
+    Some(ring)
+}
+
+/// A pad levelling `ring` (map metres) to `level` (real metres) with `blend_m` of soft edge, attached to `attached`.
+fn fit_pad(id: u64, ring: Vec<(f64, f64)>, blend_m: f64, level: f64, attached: Attached) -> Shape {
+    Shape {
+        id,
+        kind: ShapeKind::Pad,
+        ring,
+        line: Vec::new(),
+        width_m: None,
+        target: Some(Height::Level(level)),
+        from: None,
+        to: None,
+        height_m: None,
+        blend_m,
+        stage: Stage::Finish,
+        attached: Some(attached),
+        by: By::default(),
+    }
+}
+
+/// The fit shapes of the models and bridges of `edits/objects.toml`: the earthwork the build makes for them, in
+/// `lat`/`lon`, on the `Finish` stage, each attached to its entry and numbered from 1 in the order of the entries.
+///
+/// A placed road part (a piece, a junction or a panel) gets a pad under its catalog outline at the ground at its
+/// origin, [`FIT_PAD_BLEND_M`] of blend. A placed model's earthwork that is left out follows
+/// [`default_earthwork`]; with `fit` the ground is shaped to the outline the catalog has for it, and a model without
+/// an outline in the catalog gets no shape. A replaced bridge gets a pad at each port, as wide as the deck and
+/// [`FIT_PORT_LENGTH_M`] long, at the deck surface there, [`FIT_PORT_BLEND_M`] of blend. `earthwork = "none"` switches
+/// either off.
+///
+/// The heights are read from `heightmap`, which must be the terrain the finish edits made and the fit not yet: a pad
+/// leaves the ground at the model's origin as it found it. A model's own `scale` brings its outline, which a catalog
+/// gives in the model's game metres, to map metres, as does the deck the bridge was built with: those sizes are not
+/// scaled by `project.scale.horizontal`, which says how big the map is, not how big the game's models are. The heights
+/// are given back in real metres, which [`apply_terrain_edits`] scales once; a ring's points are map metres, as they
+/// are.
+fn fit_shapes(
+    models: &[(u64, &PlacedModel, (f64, f64))],
+    bridges: &[(u64, &BridgeReplacement, &BuiltSpan)],
+    catalog: Option<&PieceCatalog>,
+    frame: &MapGeo,
+    heightmap: &Heightmap,
+    scale: &Scale,
+) -> TerrainEdits {
+    let mut edits = TerrainEdits::default();
+    let mut id = 1_u64;
+    let mut shapes = Vec::new();
+    for (entry_id, entry, origin) in models {
+        let earthwork = entry
+            .earthwork
+            .unwrap_or_else(|| default_earthwork(&entry.model, catalog));
+        if earthwork != Earthwork::Fit {
+            continue;
+        }
+        let Some(outline) = catalog.and_then(|catalog| catalog.footprint(&entry.model)) else {
+            continue;
+        };
+        // the outline is in the model's game metres, centred on its origin, its length along the local x axis; those
+        // are map metres, so only the model's own scale comes on top, turned by the yaw
+        let unit = entry.scale;
+        let (sin, cos) = entry.yaw_deg.to_radians().sin_cos();
+        let mut ring = Vec::with_capacity(outline.len());
+        for &(x, y) in &outline {
+            let east = origin.0 + unit * (x * sin + y * cos);
+            let north = origin.1 + unit * (x * cos - y * sin);
+            let Ok(at) = frame.to_geo(east, north) else {
+                ring.clear();
+                break;
+            };
+            ring.push(at);
+        }
+        let ground = f64::from(heightmap.sample(origin.0, origin.1).height);
+        if ring.len() >= 3 {
+            shapes.push(fit_pad(
+                id,
+                ring,
+                FIT_PAD_BLEND_M,
+                height_in_metres(ground, scale.height),
+                Attached::Model(*entry_id),
+            ));
+            id += 1;
+        }
+    }
+    for (entry_id, entry, span) in bridges {
+        if entry.earthwork != Earthwork::Fit {
+            continue;
+        }
+        // the pad at a port is as wide as the deck, which the build made in game metres: map metres, like the length
+        let half_length = FIT_PORT_LENGTH_M / 2.0;
+        let half_width = span.width / 2.0;
+        for (port, deck) in span.ports.iter().zip(span.port_decks) {
+            let Some(ring) = turned_rectangle(*port, span.heading, half_length, half_width, frame)
+            else {
+                continue;
+            };
+            shapes.push(fit_pad(
+                id,
+                ring,
+                FIT_PORT_BLEND_M,
+                height_in_metres(deck, scale.height),
+                Attached::Bridge(*entry_id),
+            ));
+            id += 1;
+        }
+    }
+    edits.next_id = id;
+    edits.shapes = shapes;
+    edits
+}
+
+/// A height of the heightmap, which is in map metres, in the real metres a terrain edit is given in.
+fn height_in_metres(height: f64, height_scale: f64) -> f64 {
+    if height_scale > 0.0 {
+        height / height_scale
+    } else {
+        height
+    }
+}
+
+/// Places the models of `resolved` and replaces whole bridges by their entries, taking the objects of a replaced span
+/// out of `generated`, and returns what the world file gets.
+///
+/// `heightmap` is the terrain the fit shapes made: a placed model stands on the ground at its position, a replaced
+/// bridge at the deck less the model's deck height. `height_scale` is the project's height multiplier: an offset in
+/// metres is that many map metres times it.
+fn apply_object_edits(
+    generated: &mut Vec<GeneratedObject>,
+    resolved: ResolvedEdits,
+    heightmap: &Heightmap,
+    height_scale: f64,
+    catalog: Option<&PieceCatalog>,
+) -> PlacedEdits {
+    let mut gone: BTreeSet<ObjectId> = BTreeSet::new();
+    let mut replaced: Vec<PlacedObject> = Vec::new();
+    let mut replaced_heights: Vec<f32> = Vec::new();
+    for (_, entry, span) in &resolved.bridges {
+        let model = catalog.and_then(|c| c.bridges().iter().find(|b| b.model == entry.model));
+        let scale = bridge_scale(entry, span.length, model);
+        let deck = span.deck + entry.offset_m * height_scale;
+        let height = model.map_or(deck, |model| bridge_object_height(deck, model, scale));
+        let yaw = entry.yaw_deg.map_or(span.heading, f64::to_radians);
+        gone.extend(span.objects.iter().cloned());
+        replaced.push(PlacedObject {
+            id: None,
+            model: entry.model.clone(),
+            x: span.at.0,
+            y: span.at.1,
+            yaw,
+            scale,
+        });
+        replaced_heights.push(narrow(height));
+    }
+    generated.retain(|object| !gone.contains(&object.id));
+
+    let mut objects = Vec::with_capacity(resolved.models.len());
+    let mut heights = Vec::with_capacity(resolved.models.len());
+    for (_, entry, (x, y)) in &resolved.models {
+        let offset = match entry.height {
+            HeightMode::Ground => 0.0,
+            HeightMode::Offset(metres) => metres * height_scale,
+        };
+        let ground = f64::from(heightmap.sample(*x, *y).height);
+        objects.push(PlacedObject {
+            id: None,
+            model: entry.model.clone(),
+            x: *x,
+            y: *y,
+            yaw: entry.yaw_deg.to_radians(),
+            scale: entry.scale,
+        });
+        heights.push(narrow(ground + offset));
+    }
+    let placed = objects.len();
+    let replaced_bridges = replaced.len();
+    objects.extend(replaced);
+    heights.extend(replaced_heights);
+    PlacedEdits {
+        objects,
+        heights,
+        placed,
+        replaced_bridges,
+        models_outside: resolved.models_outside,
+        bridges_outside: resolved.bridges_outside,
+        broken: resolved.broken,
+    }
+}
+
 fn object_heights(
     objects: &[PlacedObject],
     heightmap: &Heightmap,
@@ -1351,7 +1887,17 @@ pub fn generate_from(
         osm_data.as_deref(),
         progress,
     )?;
-    let overrides = Overrides::load(project_dir)?;
+    // `edits/objects.toml` is where an edit of a generated object lives now; `edits/overrides.toml` is the old file,
+    // still read for a project that was not migrated, and what `objects.toml` has wins
+    let old_overrides = Overrides::load(project_dir)?;
+    let (mut overrides, unprojected) = read.objects.to_overrides(&frame);
+    let new_ids: BTreeSet<&ObjectId> = read.objects.objects.iter().map(|e| &e.object).collect();
+    overrides.edits = old_overrides
+        .edits
+        .into_iter()
+        .filter(|edit| !new_ids.contains(&edit.id))
+        .chain(overrides.edits)
+        .collect();
     let lakes = sources
         .osm
         .as_ref()
@@ -1416,18 +1962,64 @@ pub fn generate_from(
     let features = read.features;
     let (edits, edits_outside) = (read.edits, read.outside);
 
-    let generated = road_objects(&roads.net);
-    let (placed, orphans) = apply_overrides(&generated, &overrides);
-    let objects = sorted(placed);
-    let heights = object_heights(
+    let decks = deck_levels(&roads);
+    let spans = built_spans(&roads.net, &decks, &heightmap, roads.catalog.as_ref());
+    // the entries of edits/objects.toml, resolved before the ground is fitted to them: which models are on the map and
+    // which span each bridge replacement takes (the spans are made from the terrain before the fit, as before)
+    let resolved = resolve_object_edits(&spans, &read.objects, &frame, project.map_size_m());
+    // the earthwork the build makes for them — a pad under a placed road part and at the ports of a replaced bridge —
+    // after the finish edits and before anything stands on that ground (spec 5.4); it is made here, never stored, so
+    // it is not part of the user's terrain report
+    let fits = fit_shapes(
+        &resolved.models,
+        &resolved.bridges,
+        roads.catalog.as_ref(),
+        &frame,
+        &heightmap,
+        &project.scale,
+    );
+    // the fit pads are the build's own earthwork, not the user's edits: what they come to is not part of the terrain
+    // report
+    let (_fit_report, _held) = apply_terrain_edits(
+        &mut heightmap,
+        &dem_map,
+        &fits,
+        Stage::Finish,
+        &frame,
+        &project.scale,
+        &way_exists,
+    );
+    let mut generated = road_objects(&roads.net);
+    let placed_edits = apply_object_edits(
+        &mut generated,
+        resolved,
+        &heightmap,
+        project.scale.height,
+        roads.catalog.as_ref(),
+    );
+    let (placed, orphans, applied) = apply_overrides(&generated, &overrides);
+    // what the build applied of these objects: the edits of the old `edits/overrides.toml` are not objects.toml entries
+    let edited = applied.iter().filter(|id| new_ids.contains(id)).count();
+    let mut objects = sorted(placed);
+    let mut heights = object_heights(
         &objects,
         &heightmap,
-        &deck_levels(&roads),
+        &decks,
         roads.catalog.as_ref(),
         &generated,
     );
+    // the placed models come after the generated objects, the replaced bridges after them
+    objects.extend(placed_edits.objects);
+    heights.extend(placed_edits.heights);
 
     let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
+    if !unprojected.is_empty() {
+        warnings.push(format!(
+            "{} edit(s) in edits/objects.toml cannot be placed on the map: their position cannot be projected; they \
+             are kept in the file and are not applied",
+            unprojected.len()
+        ));
+    }
     let skipped = skipped_lots + skipped_lot_rings;
     if skipped > 0 {
         warnings.push(format!(
@@ -1496,6 +2088,16 @@ pub fn generate_from(
         violations.extend(found);
         sort_violations(&mut violations);
     }
+    let objects_found = object_violations(
+        &placed_edits.models_outside,
+        &placed_edits.bridges_outside,
+        &placed_edits.broken,
+        &frame,
+    );
+    if !objects_found.is_empty() {
+        violations.extend(objects_found);
+        sort_violations(&mut violations);
+    }
     let osm = match copy.as_ref() {
         Some((data, manifest)) => {
             Some(summarize(data, manifest, &frame).map_err(HeightmapError::from)?)
@@ -1507,6 +2109,23 @@ pub fn generate_from(
     }
     warnings.extend(roads.net.warnings.iter().cloned());
     let stats = statistics(&roads, &pieces, &steep_paths);
+    // the entries that were kept in the file and not built, by id, models and replacements together
+    let mut outside: Vec<u64> = placed_edits
+        .models_outside
+        .iter()
+        .chain(&placed_edits.bridges_outside)
+        .map(|(id, _)| *id)
+        .collect();
+    outside.sort_unstable();
+    let mut broken: Vec<u64> = placed_edits.broken.iter().map(|(id, _)| *id).collect();
+    broken.sort_unstable();
+    let objects_report = ObjectsReport {
+        placed: placed_edits.placed,
+        replaced_bridges: placed_edits.replaced_bridges,
+        edited,
+        outside,
+        broken,
+    };
     Ok(Generated {
         dem: dem_map,
         base,
@@ -1524,6 +2143,8 @@ pub fn generate_from(
         place_names,
         osm,
         bridges: roads.net.bridge_fits.clone(),
+        spans,
+        objects_report,
         edits,
         terrain,
         edits_outside,

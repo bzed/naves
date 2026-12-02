@@ -295,6 +295,78 @@ fn delete_attached_removes_only_that_ways_shapes() {
 }
 
 #[test]
+fn attached_to_a_model_round_trips() {
+    let text = r#"
+format = 1
+next_id = 3
+
+[[shape]]
+id = 1
+kind = "pad"
+ring = [[47.5, 12.9], [47.501, 12.9], [47.501, 12.901]]
+target = { offset = 0.0 }
+attached = { model = 3 }
+
+[[shape]]
+id = 2
+kind = "ditch"
+line = [[47.5, 12.9], [47.51, 12.9]]
+width_m = 4.0
+height_m = 1.0
+attached = { bridge = 4 }
+"#;
+    let edits = TerrainEdits::parse(text).unwrap();
+    assert_eq!(edits.shapes[0].attached, Some(Attached::Model(3)));
+    assert_eq!(edits.shapes[1].attached, Some(Attached::Bridge(4)));
+
+    let dir = tempfile::tempdir().unwrap();
+    edits.save(dir.path()).unwrap();
+    let written = std::fs::read_to_string(dir.path().join("edits/terrain.toml")).unwrap();
+    assert!(written.contains("model = 3"), "{written}");
+    assert!(written.contains("bridge = 4"), "{written}");
+    assert_eq!(TerrainEdits::load(dir.path()).unwrap(), edits);
+
+    // an id of 0 is not one any edit file gives out
+    let bad = text.replace("model = 3", "model = 0");
+    assert!(matches!(
+        TerrainEdits::parse(&bad),
+        Err(EditsError::Invalid { .. })
+    ));
+    let mut edits = TerrainEdits::default();
+    let mut zero = shape(ShapeKind::Ditch);
+    zero.attached = Some(Attached::Bridge(0));
+    assert!(edits.add_shape(zero).is_err());
+    assert_eq!(edits, TerrainEdits::default());
+}
+
+#[test]
+fn deleting_a_model_deletes_its_shapes() {
+    let mut edits = TerrainEdits::default();
+    let mut mine = shape(ShapeKind::Pad);
+    mine.attached = Some(Attached::Model(3));
+    let mut bridge = shape(ShapeKind::Ditch);
+    bridge.attached = Some(Attached::Bridge(4));
+    let mut other = shape(ShapeKind::Pad);
+    other.attached = Some(Attached::Way(ElementId::Osm(55)));
+    edits.add_shape(mine.clone()).unwrap();
+    edits.add_shape(bridge.clone()).unwrap();
+    let keep = edits.add_shape(other).unwrap();
+    edits.add_shape(mine).unwrap();
+    assert_eq!(edits.delete_attached_to(&Attached::Bridge(4)), 1);
+    let ids: Vec<u64> = edits.shapes.iter().map(|s| s.id).collect();
+    assert_eq!(ids, vec![1, keep, 4]);
+    assert_eq!(edits.delete_attached_to(&Attached::Model(3)), 2);
+    assert_eq!(edits.shapes.len(), 1);
+    assert_eq!(edits.delete_attached_to(&Attached::Model(3)), 0);
+    // the way form is the same call
+    assert_eq!(
+        edits.delete_attached_to(&Attached::Way(ElementId::Osm(55))),
+        1
+    );
+    assert_eq!(edits.shapes.len(), 0);
+}
+
+#[test]
 fn the_ids_come_in_creation_order() {
     let mut edits = TerrainEdits::default();
     assert_eq!(edits.add_stroke(stroke(BrushTool::Lower, 1.0)).unwrap(), 1);

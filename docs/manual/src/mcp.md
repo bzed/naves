@@ -17,9 +17,10 @@ project, look at the map and run a build.
 The server sends short instructions to every client when the client connects: what Náves is, how the coordinates
 work (map metres from the south-west corner) and the sentence that the rest is in the tool `guide`. Call that tool
 to read the guide: what the project is, where its data comes from, what the levels and the layers are, which tool to
-use when, how road ids and tags work and what the tools cannot do. It is the same text for every client, a few pages
-long, and it is written for a model, not for people. The editor's variant of it says what the user sees and how
-Ctrl+Z takes an edit back; `naves mcp <dir>` has no undo and no view, and its variant says so.
+use when, how road ids and tags work, that terrain and object ids are numbers, which edit file each kind of edit is
+written to and what the tools cannot do. It is the same text for every client, a few pages long, and it is written
+for a model, not for people. The editor's variant of it says what the user sees and how Ctrl+Z takes an edit back;
+`naves mcp <dir>` has no undo and no view, and its variant says so.
 
 ## Two ways to run it
 
@@ -50,9 +51,9 @@ editors that are gone, and files that are damaged or too large, are skipped.
 What changes in the editor: an edit by the client is drawn at once, the status line says **Edited: press Ctrl+R to
 rebuild.**, and **Ctrl+Z** undoes it like one of yours, in order with your own edits. The client can move the view
 (`view_go`) and read what the editor shows (`view_get`). Your half-drawn line and a drag you hold stay when the client
-edits. After every turn of an agent that the chat runs, the editor reads `naves.toml` and both edit files
-(`edits/ways.toml` and `edits/terrain.toml`) again, so an agent that changes them with its own file tools is followed
-too.
+edits. After every turn of an agent that the chat runs, the editor reads `naves.toml` and the edit files
+(`edits/ways.toml`, `edits/terrain.toml` and `edits/objects.toml`) again, so an agent that changes them with its own
+file tools is followed too.
 
 The entry holds no secret. While **Let agents use the editor** is on, any program that runs as you can start
 `naves mcp --attach`, find the open editor through its file and use it with your rights: read the project, move
@@ -120,6 +121,18 @@ Give the full path of the project folder. The environment variables from [Instal
 | `road_reset` | `id` | the way as OpenStreetMap has it, or `{"removed": id}` for a way that was added; the edit is dropped, nodes that were moved stay moved |
 | `roads_stats` | none | the numbers of the generated roads: `km_by_family`, `pieces`, `stretches`, `open`, `median_deviation_m`, `max_grade`, `max_cut_m`, `max_fill_m`, `not_drivable_m`, `largest_miss_m`, `paths_too_steep_m` |
 | `validation_list` | `rule`? | `{violations}`: what is wrong with the roads, each with `rule`, `x`, `y` (map metres) and `message` |
+| `terrain_list` | `x0, y0, x1, y1`, `limit`? | `{shapes, strokes, more}`: the earthwork shapes and brush strokes of `edits/terrain.toml` that touch the rectangle, each as the edit tools return it |
+| `terrain_shape_add` | `kind`, `points`, `width_m`?, `target`?, `from`?, `to`?, `height_m`?, `blend_m`?, `stage`? | the new earthwork shape; `kind` is `pad`, `cut`, `fill`, `mound`, `pit`, `ramp`, `ditch`, `embankment` or `terrace`, `points` are `[x, y]` in map metres, a height is `{"offset": metres}` or `{"level": metres}`, `stage` is `ground` (before the roads, the default) or `finish` |
+| `terrain_shape_change` | `id`, and any of the above | the shape after the change; what is left out stays |
+| `terrain_stroke_add` | `tool`, `points`, `radius_m`, `strength`, `stage`? | the new brush stroke; `tool` is `raise`, `lower`, `smooth` or `flatten`, `strength` metres at the centre of a raise or a lower stroke and the share (0.01 to 1) of a smooth or a flatten stroke |
+| `terrain_delete` | `id` | `{"deleted": id}` |
+| `objects_list` | `x0, y0, x1, y1`, `limit`? | `{models, objects, bridges, spans, more}`: what `edits/objects.toml` places and replaces in the rectangle, and the bridge spans of the last build (`id`, `at`, `ways`, `length`, `width`, `kind`); `spans` is empty with a `note` until the roads are built |
+| `model_place` | `model`, `point`, `yaw_deg`?, `scale`?, `height`? | the placed model; `model` is a path from `catalog_search`, `point` is `[x, y]` in map metres, `height` in metres above the ground (default: on the ground) |
+| `model_change` | `id`, and any of the above | the model after the change; what is left out stays |
+| `object_edit` | `object`, `action`, `point`?, `yaw_deg`?, `model`? | the entry as `objects_list` shows it; `object` is the id the build gave it (`road/123:1-5/4`), `action` is `moved`, `deleted` or `replaced` |
+| `bridge_replace` | `span`, `model`, `scale`?, `offset_m`? | the entry as `objects_list` shows it, with the `span` it took |
+| `object_delete` | `id` | `{"deleted": id}`; the earthwork attached to it goes in the same step |
+| `catalog_search` | `query`, `limit`? | `{models, more}`: the models of the game's files whose path or the group the editor lists them in holds every word, each with `path`, `group`, `length_m`, `width_m` and `footprint`; at most 50 |
 | `view_get` | none | editor only: what the editor shows, `{rect: {x0, y0, x1, y1}, level, base_map, layers, tool, selection, pointer}` (map metres, rounded to 0.01 m; `selection` and `pointer` are `null` when there is none) |
 | `view_go` | `x0, y0, x1, y1` or `x, y` | editor only: moves the view. A rectangle is fitted so that all of it shows; a point centres on it and keeps the zoom. Returns what `view_get` returns after the move. A target more than ten map sizes away is refused: "the rectangle is far outside the map" |
 | `build` | none | `{mod_dir, mission_dir, warnings, bridges, progress}` after the build; `bridges` has one line per OpenStreetMap bridge: what it was built from |
@@ -173,9 +186,71 @@ is already deleted (`road_reset` brings it back) and a `road_reset` of a way wit
 has only moved nodes has no edit of its own: its nodes stay moved). A `road_reset` of an edit whose OpenStreetMap
 way is no longer in the extract removes the edit and answers `{"removed": id}`. Every edit is
 written at once to `edits/ways.toml`, marked `by = "ai"`; when a tool reports an error nothing was written, and a damaged
-`edits/ways.toml` is never overwritten. There is no undo in `naves mcp <dir>` (the editor has one). The edits are
-in the generated roads of `roads_stats`, `validation_list` and the road layers of `render_topdown` at once, but the
-game changes only with the next `build`.
+`edits/ways.toml` is never overwritten. There is no undo in `naves mcp <dir>` (the editor has one). An edit made
+meanwhile by another program — the editor or you in a text editor — is read from `edits/ways.toml`,
+`edits/terrain.toml` and `edits/objects.toml` before the server's next edit, which is saved together with it instead
+of over it. The edits are in the generated roads of `roads_stats`, `validation_list` and the road layers of
+`render_topdown` at once, but the game changes only with the next `build`.
+
+**`terrain_list`, `terrain_shape_add`, `terrain_shape_change`, `terrain_stroke_add` and `terrain_delete`** work on
+`edits/terrain.toml`: earthwork shapes (a pad, cut, fill, mound, pit, ramp, ditch, embankment or terrace) and brush
+strokes. `terrain_list` takes the rectangle like `roads_list` and answers `{shapes, strokes, more}`: a shape as
+`{id, kind, points, width_m, target, from, to, height_m, blend_m, stage, attached, by}`, a stroke as
+`{id, tool, points, radius_m, strength, stage, by}`, both with numeric ids, `points` in map metres rounded to
+0.01 m and `by` the `user` or the `ai` that made them. `attached` is `null`, or the `way`, `model` or `bridge` the
+build made the shape for. An area kind (`pad`, `cut`, `fill`, `mound`, `pit`) takes an outline of three points or
+more; a line kind (`ramp`, `ditch`, `embankment`, `terrace`) takes a centre line and needs `width_m`. A pad, cut,
+fill or terrace needs `target`, a mound, pit, ditch or embankment `height_m`, a ramp `from` and `to`.
+
+```json
+{"kind": "pad", "points": [[700, 700], [760, 700], [760, 760], [700, 760]], "target": {"level": 610.0}}
+```
+
+levels that square to 610 m above the datum (`{"offset": metres}` is relative to the ground as it is there).
+`terrain_stroke_add {"tool": "raise", "points": [[700, 700], [720, 710]], "radius_m": 12, "strength": 1.5}`
+raises the ground 1.5 m at the centre of a 12 m brush, `terrain_shape_change {"id": 3, "width_m": 3.5, "stage":
+"finish"}` changes a shape and leaves the rest as it is, and `terrain_delete {"id": 3}` takes a shape or a stroke
+away. `stage` is `ground` (before the roads shape the terrain, the default) or `finish` (after them), and `blend_m`
+the soft edge (default 10 m).
+
+The limits are those of the file: 10 000 strokes of at most 5000 points and 10 000 shapes of at most 2000 points, a
+radius of 0.5 to 500 m, a strength of 0.01 to 50 m (raise, lower) or 0.01 to 1 (smooth, flatten), a width of 0.5 to
+200 m, a soft edge of 0 to 200 m, a height of 0 to 100 m, and a target between -500 and 500 m relative to the ground
+or between -500 and 9000 m above the datum. Every point must be finite and inside the map. Each edit is written to
+`edits/terrain.toml` at once, marked `by = "ai"`; an edit that is refused writes nothing and its error names the
+entry and the problem.
+
+**`objects_list`, `model_place`, `model_change`, `object_edit`, `bridge_replace` and `object_delete`** work on
+`edits/objects.toml`. `objects_list` takes the rectangle like `roads_list` and answers `{models, objects, bridges,
+spans, more}`: the placed models (`{id, model, point, yaw_deg, scale, height, earthwork, by}`), the edits of
+generated objects (`{id, object, model, at, action, by}`), the bridge replacements (`{id, at, ways, model, scale,
+yaw_deg, offset_m, earthwork, by}`) and the bridge spans of the last build (`{id, at, ways, length, width, kind}`).
+Ids are numbers; `height` is `"ground"` or `{"offset": metres}`; `yaw_deg` is degrees clockwise from north; `scale`
+is a multiplier. Where the spans come from: `naves mcp <dir>` lists the spans of the roads it generated last
+(`roads_stats`, `validation_list` or a `render_topdown` with a road layer), as long as `naves.toml` and
+`edits/ways.toml` are as they were; it generates nothing for `objects_list` alone, so until then `spans` is empty and
+the answer carries the note "build the roads to list the bridges". The editor lists the spans it has generated (open
+the Roads level, or press Ctrl+R); before that the note is there too.
+
+```json
+{"query": "asf1 6"}
+```
+
+is a `catalog_search`: it answers `{models, more}` with the models of the game's files whose path or group holds
+every word — `{"path": "dz\\structures\\roads\\parts\\asf1_6.p3d", "group": "Pieces, wide asphalt", "length_m":
+25.0, "width_m": 8.0, "footprint": [[-4, -12.5], ...]}`, the size and the outline of the model in metres — and
+takes a `limit` of at most 50. It needs `dayzmake` and the DayZ install, as the editor's model lists do.
+
+`model_place {"model": "dz\\structures\\roads\\parts\\asf1_6.p3d", "point": [700, 700], "yaw_deg": 45, "scale":
+1.5}` places a model, `model_change {"id": 3, "point": [720, 700]}` moves it, `object_edit {"object":
+"road/123:1-5/4", "action": "moved", "point": [700, 700], "yaw_deg": 90}` moves an object of the last build
+(`"action": "deleted"` takes it away, `{"action": "replaced", "model": "..."}` puts another model in its place) and
+`bridge_replace {"span": "123:1-5", "model": "dz\\structures\\bridges\\bridge_wood2.p3d", "scale": 1.25,
+"offset_m": 0.2}` replaces a whole span, as Alt+click does in the editor. An object takes one entry: an edit of the
+same object again replaces the entry and keeps its id. `object_edit` and `bridge_replace` take the objects and
+spans of the last build, so they answer "the objects of the last build are needed" (or the bridges) until the roads
+were built. `object_delete {"id": 3}` deletes a placed model, an object edit or a bridge replacement together with
+the earthwork shapes attached to it, in one step.
 
 **`roads_stats`** and **`validation_list`** generate the roads too. A project without OpenStreetMap files has
 empty numbers and no violations, not an error. `validation_list` takes an optional `rule` (`road_not_drivable`,
@@ -185,7 +260,7 @@ the tools are missing, the error starts with "Roads need dayzmake" and says what
 
 **`build`** runs the same build as [`naves build`](cli.md), which can take minutes. The result lists the
 progress lines the build printed, `planning`, the one-line summary of road planning, `smoothing`, the one-line summary of the road smoothing, `lots`, the one-line
-summary of the lot stage, and `edits`, the one-line summary of the hand-made road edits (left out when there are none). `planning` and `smoothing` are `null` while their stages are off, as they are in this release; `lots` is left out of
+summary of the lot stage, and `edits`, the one-line summary of the hand-made edits, of the roads, of `edits/terrain.toml` and of `edits/objects.toml` (left out when there are none). `planning` and `smoothing` are `null` while their stages are off, as they are in this release; `lots` is left out of
 the result if the lot stage did not run. With road planning on, `planning` has the zones, planned and kept, tight length before and after, largest move and legs steeper than drawn, the numbers in `roads.planning` of `build/report.json`. With the smoothing on, `smoothing` has the chains, largest move, tight length before and after and the zones
 reached, the numbers in `roads.smoothing` of `build/report.json`; `lots` has the lots by kind,
 the smoothed ones by form and surface, the steep and move-limited ones, the removed and cut roads and the entries lost, the numbers in

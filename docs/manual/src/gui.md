@@ -11,7 +11,7 @@ naves gui [<project folder>]
 ```
 
 opens the project in the current folder (or the one you name) in a window titled *Náves – (project name)*.
-There is no object editing yet; the window shows the project, reads the terrain and builds it.
+The window shows the project, reads the terrain, lets you shape it and place models on it, and builds both.
 
 ![The editor: the Terrain level with the map, the project panel and the dock](images/editor.png)
 
@@ -28,6 +28,8 @@ the thick row in its own colour. A level appears when it can do something; today
 | 0 | Project | the project settings (below) |
 | 1 | Terrain | map size, vertex spacing, lowest and highest point, the elevation files |
 | 2 | Ground | the share of the map for each ground class, the land cover and OpenStreetMap files |
+| 4 | Roads and paths | the classes of line and every model of the game |
+| 7 | Objects | every model of the game |
 
 Hover a row to see its key; **F1** lists all [keyboard shortcuts](shortcuts.md) of the level you are in, and **Ctrl+B** builds.
 
@@ -193,8 +195,8 @@ roads (placing, missing tools, errors, the numbers of the last build) or, withou
   [External tools](settings.md)), the list also has the groups *Pieces* (one group for each road family, for example *Pieces, asphalt*), *Junctions* and *Bridges* with one row per
   model of the game; the thumbnail is the model's plan view at the shared scale. Without the tools these groups are
   left out and the panel says which tool is missing.
-- Picking a model shows its card in the properties: name, size, the levels it fits, and *Placing models comes in a
-  later version.* Models cannot be placed yet.
+- Picking a model switches to **Place** and shows its card in the properties: name, size, the levels it fits, and how
+  to put it down; see [Placing models](#placing-models).
 
 ## Earthwork
 
@@ -204,7 +206,9 @@ data got wrong and for making room. Area shapes: *Pad* (levels the ground), *Cut
 a line shape or the side of the default footprint of an area shape.
 
 Picking a shape switches to **Area** (`V`) or **Line** (`C`); the status line says how to draw it, and the shape is
-drawn on the level you are working on (a *Ditch* on the Roads level is a ditch, not a road).
+drawn on the level you are working on (a *Ditch* on the Roads level is a ditch, not a road). **V** and **C** pick the
+shape of their kind you used last, and a *Pad* or a *Ditch* before you used one; on the Roads level **C** is its own
+Draw, and a shape is drawn there only once it is picked.
 
 - **Area:** click the corners and finish with **Space**, **Enter**, a right click or a double click (at least three
   points; with fewer the status line says *Click at least three points.* and nothing is saved). Drag for a
@@ -242,6 +246,73 @@ lowers. Radius 20 m, 2.0 m (, . and Ctrl+, .)*.
 **Ground and Finish.** At the right end of the status line, while a brush or a shape tool is active, the switch **Ground | Finish**
 says when the next stroke or shape applies. *Ground* corrects the ground the roads are fitted on; the roads do not change
 it. *Finish* shapes the finished terrain after the roads. The switch is not saved: Náves starts on Ground.
+
+## Placing models
+
+Level 7, **Objects**, puts any model of the game's catalogue on the map: road pieces, junctions, bridges and panels. The
+list is the one of the Roads level's models, grouped the same way; it needs dayzmake and DayZ Tools (see
+[External tools](settings.md)) and the panel says which tool is missing without them.
+
+- Pick a model in the list: the tool becomes **Place** and a dotted outline follows the pointer, turned the way the
+  model would stand. **Click** puts it down where the pointer is, on the ground, at scale 1. The status line says what
+  the next click places and how it is turned. Place stays the tool, so the next click puts another one down; **Esc**
+  goes back to Select.
+- **Alt+wheel** turns what Place would put down by 15°, **Shift+Alt+wheel** by 1°.
+- **R** (**Rotate**): press on the selected model, drag around it, let go; the turn is a whole degree and one undo
+  step. **Shift+R** (**Scale**): drag away from the model to grow it, towards it to shrink; the scale stays between
+  0.1 and 10, and one drag is one step.
+- **G** (**Move**): with a model selected, drag it where it should stand.
+- **Ctrl+G** puts a copy 5 m east of the selected model and selects the copy. **X** or **Delete** takes the selected
+  model away together with the earthwork the build made for it.
+- A model is drawn as its footprint from the catalogue — the plan outline the list shows — turned the way the build
+  turns it, with a short bar from its centre towards its front. The selected one is in the accent colour, heavier, with
+  a small square at its origin. A model the catalogue has no size for is a small square at its origin. A model keeps the
+  size the game gives it, times its own scale: the project's horizontal scale says how big the map is, not how big the
+  models are.
+
+A click picks a placed model inside its footprint, or within the usual 8 screen pixels of its origin. The models are
+saved at once to `edits/objects.toml` in latitude and longitude, and every gesture is one undo step (see
+[Edits, undo and redo](#edits-undo-and-redo)).
+
+Under the stack, the properties of a selected model have its name, the model path, **Yaw**, **Scale**, **Height**
+(*On the ground*, or *Above the ground by* so many metres), **Shape the ground to fit** and **Delete**. The switch is
+on for a road piece until you turn it off: the build levels a pad under its footprint. Other models stand on the ground
+as it is.
+
+Models fit the Objects level and the Roads level. Picking one on the Roads level puts **Place** on the rail and keeps
+the level's own keys (**T** stays *Join*); the model then turns with **Alt+wheel** or in its properties.
+
+## Changing what the build made
+
+The objects the build placed — road pieces, junctions, bridge parts — are the build's, not yours, so they are edited
+where they are instead of being deleted: an edit follows its object when the roads are placed again. They are there
+once the roads are built; until then the Objects level has only the models you placed and says so.
+
+- A click on the Objects level picks a model you placed first, then a piece the build placed: the nearest one whose
+  footprint is under the pointer, or whose origin is within the usual 8 screen pixels.
+- **G** moves it: press on it, drag, let go. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at
+  once to `edits/objects.toml`, and one undo step.
+- The properties name the model, the road stretch the build made it for, and **Replace with the picked model**: pick a
+  model in the list and press it. **Reset** drops the edit and the build generates the object again.
+- On the map a piece you changed carries the same tick across both of its ends as a road you changed, and one you took
+  away stays visible as a dashed grey outline where it was, so that you can see what you took away. The selected one is
+  drawn in the accent colour with a small square at its middle.
+
+## Replacing a bridge
+
+A bridge is replaced as a whole, not piece by piece: on the Roads level **Alt+click** a bridge and its span — the run
+of bridge parts between its two ends — is picked, with the status line saying *Pick a bridge in the list to replace this
+one.* The source road under the click is still what a plain click picks.
+
+- Picking a bridge model in the list replaces the span at once, with one edit: the entry in `edits/objects.toml` holds
+  the middle of the span and the OpenStreetMap ways it was made from, so that the next build finds the same bridge.
+  Picking another bridge model replaces the replacement. A model that is not one of the catalogue's bridges leaves the
+  span as it is.
+- The properties name the span (*Concrete panels, 42 m*) and the model that replaced it, with **Scale**, **Fit the
+  bridge to the span** (on: a bridge model is stretched over the whole span; off: the scale decides), the height offset
+  above the deck in real metres, **Shape the ground to fit** and **Reset**. Each change is one edit, so one undo step;
+  **Reset** takes the replacement away and the bridge is built as generated.
+- On the map a replaced span is outlined with the ticks of an edited road, and the selected one in the accent colour.
 
 ## Editing road lines
 

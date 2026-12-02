@@ -45,5 +45,6 @@ pub fn session(ways: &[(i64, &[(f64, f64)])]) -> EditSession {
         ways,
         report,
         terrain: naves_core::edits::TerrainEdits::default(),
+        objects: naves_core::edits::ObjectEdits::default(),
     })
 }

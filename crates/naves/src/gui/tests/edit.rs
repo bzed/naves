@@ -4,12 +4,12 @@
 //! The edit session: edits are saved at once, undone and redone, and a source change keeps them.
 
 use egui_kittest::kittest::Queryable;
-use naves_core::edits::{By, ElementId, WayEdits};
+use naves_core::edits::{By, ElementId, HeightMode, NewModel, WayEdits};
 use naves_core::osm::OsmWay;
 
 use super::*;
 use crate::gui::edit::{EditSession, EditState, Origin};
-use crate::gui::worker::RoadsState;
+use crate::gui::worker::{HeightmapState, RoadsState};
 
 /// A session on the roads of the Königssee fixture.
 fn session(root: &Path) -> (EditSession, PathBuf) {
@@ -65,7 +65,8 @@ fn which_file_an_edit_wrote_is_told_once() {
         session.take_written(),
         Written {
             ways: true,
-            terrain: false
+            terrain: false,
+            objects: false,
         }
     );
     assert_eq!(
@@ -83,7 +84,8 @@ fn which_file_an_edit_wrote_is_told_once() {
         session.take_written(),
         Written {
             ways: false,
-            terrain: true
+            terrain: true,
+            objects: false,
         }
     );
     // one gesture that changes both files writes both
@@ -98,12 +100,39 @@ fn which_file_an_edit_wrote_is_told_once() {
         session.take_written(),
         Written {
             ways: true,
-            terrain: true
+            terrain: true,
+            objects: false,
+        }
+    );
+    // the objects file is told apart as well: a placed model writes it alone
+    let model = NewModel {
+        model: "naves\\asf3\\asf3_25.p3d".to_string(),
+        at: session.source.frame.to_geo(750.0, 750.0).unwrap(),
+        yaw_deg: 0.0,
+        scale: 1.0,
+        height: HeightMode::Ground,
+        earthwork: None,
+        by: By::User,
+    };
+    session
+        .apply(&dir, |snapshot, _| {
+            snapshot.objects.add_model(model)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        session.take_written(),
+        Written {
+            ways: false,
+            terrain: false,
+            objects: true,
         }
     );
     // taking the agent's files over writes nothing: they are what they should be already
     let ways = session.source.edits.clone();
-    session.adopt(&dir, Some(&ways), Some(&session.source.terrain.clone()));
+    let terrain = session.source.terrain.clone();
+    let objects = session.source.objects.clone();
+    session.adopt(&dir, Some(&ways), Some(&terrain), Some(&objects));
     assert_eq!(session.take_written(), Written::default());
 }
 
@@ -443,6 +472,12 @@ fn a_click_in_select_picks_the_source_way() {
     h.key_press(egui::Key::Num4);
     h.run_steps(3);
     assert_eq!(h.state().panel.active, Level::Roads);
+    // the map has to be drawn before a click can be read off it: the rectangle the map is given decides how far off
+    // a click may be, and the view only gets the click while the map is drawn at all
+    step_until(&mut h, |h| {
+        matches!(h.state().heightmap, HeightmapState::Ready(_))
+            && h.state().seen_rect != egui::Rect::NOTHING
+    });
     let map = h.state().form.project.map_size_m();
     let focus = ViewFocus {
         center: WorldPoint {
@@ -1249,7 +1284,13 @@ mod tools {
         s.click(600.0, 500.0);
         s.key(Key::Escape);
         s.click(650.0, 500.0);
-        let picked = match s.h.state().selection.as_ref().and_then(|x| x.target) {
+        let picked = match s
+            .h
+            .state()
+            .selection
+            .as_ref()
+            .and_then(|x| x.target.clone())
+        {
             Some(crate::gui::edit::hit::Target::Node { way, .. }) => way,
             other => panic!("the new way is picked: {other:?}"),
         };
@@ -1762,7 +1803,7 @@ fn step_ids_count_up_and_survive_redo() {
 
     // taking in what an agent left counts as a step too
     let taken = s.source.edits.clone();
-    s.adopt(dir, Some(&taken), None);
+    s.adopt(dir, Some(&taken), None, None);
     let fourth = s.last_step().expect("adopting is a step");
     assert!(
         fourth > third,

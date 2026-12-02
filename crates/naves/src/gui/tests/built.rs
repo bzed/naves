@@ -1,0 +1,835 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! What the build made: a generated piece is picked, moved, deleted and replaced on the Objects level, and a
+//! bridge span is picked with Alt on the Roads level and replaced, scaled, offset, given earthwork and reset.
+
+use std::collections::BTreeSet;
+
+use egui::accesskit::Role;
+use egui::{Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use naves_core::edits::objects::{BridgeReplacement, ObjectAction, ObjectEdit, ObjectEdits};
+use naves_core::edits::{By, Earthwork, ElementId};
+use naves_core::objects::{GeneratedObject, ObjectId};
+use naves_export::generate::BuiltSpan;
+
+use super::edit::wait_for_the_session;
+use super::*;
+use crate::gui::edit::built::{
+    BuiltChange, SPAN_STATUS, SpanChange, built_properties, span_properties,
+};
+use crate::gui::edit::hit::Target;
+use crate::gui::edit::overlay::OverlayShape;
+use crate::gui::levels::{Level, roads};
+use crate::gui::palette::ItemKind;
+use crate::gui::shortcuts::ToolId;
+use crate::gui::testing::{FakeHandle, FakeViewport};
+use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+use crate::gui::worker::{HeightmapState, RoadsState};
+
+fn at(x: f64, y: f64) -> WorldPoint {
+    WorldPoint { x, y }
+}
+
+/// A bridge model of the catalogue, as the list offers it.
+struct Model {
+    /// Its name in the list.
+    name: String,
+    /// Its path, as the file stores it.
+    path: String,
+}
+
+fn bridge_model(h: &Harness<'_, NavesApp>) -> Model {
+    let item = roads::items(h.state())
+        .into_iter()
+        .find(|i| i.group == "Bridges" && i.kind == ItemKind::Model)
+        .expect("the catalogue of the fake tools has bridges");
+    Model {
+        path: item
+            .id
+            .strip_prefix("model.")
+            .expect("a model item")
+            .to_string(),
+        name: item.name,
+    }
+}
+
+/// The catalogue of the game's models must be read before a model can be listed or drawn.
+fn wait_for_the_catalog(app: &mut NavesApp) {
+    let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
+    while app.catalog_job.is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the catalog"
+        );
+        app.poll_background();
+        std::thread::yield_now();
+    }
+    assert!(app.catalog.is_some(), "the models of the fake tools");
+}
+
+struct Setup {
+    h: Harness<'static, NavesApp>,
+    fake: FakeHandle,
+    dir: PathBuf,
+    _root: tempfile::TempDir,
+}
+
+/// The project with one of its roads made a bridge, so that the build lays a span: the roads are placed again
+/// with it.
+fn make_a_bridge(app: &mut NavesApp) {
+    let original = {
+        let session = app.edit.session().expect("the source is read");
+        session
+            .projected()
+            .iter()
+            .filter(|way| way.points.len() >= 3)
+            .filter_map(|way| session.original(way.id))
+            .filter(|way| {
+                matches!(
+                    naves_core::features::classify(&way.tags),
+                    Some(naves_core::features::FeatureKind::Road { .. })
+                )
+            })
+            .find(|way| !way.tags.contains_key("bridge"))
+            .cloned()
+            .expect("a road with three nodes")
+    };
+    let mut tags = original.tags.clone();
+    tags.insert("bridge".to_string(), "yes".to_string());
+    tags.insert("layer".to_string(), "1".to_string());
+    let nodes: Vec<ElementId> = original
+        .nodes
+        .iter()
+        .filter_map(|&node| ElementId::from_raw(node))
+        .collect();
+    app.edit_way(|edits, _| edits.modify_way(&original, tags, nodes, By::User))
+        .expect("the bridge is one edit");
+    app.reload_roads();
+    wait_for_the_roads(app);
+    assert!(
+        app.generated_roads()
+            .is_some_and(|generated| !generated.spans.is_empty()),
+        "the bridge way is a span"
+    );
+}
+
+fn setup_with(bridge: bool) -> Setup {
+    setup_at(bridge, 1.0)
+}
+
+/// The same for a project whose map is `horizontal` map metres per real metre.
+fn setup_at(bridge: bool, horizontal: f64) -> Setup {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads_at(root.path(), horizontal);
+    let mut app = app(root.path(), &dir);
+    wait_for_the_session(&mut app);
+    wait_for_the_catalog(&mut app);
+    if bridge {
+        make_a_bridge(&mut app);
+    }
+    let (fake, handle) = FakeViewport::new();
+    let views: Vec<Box<dyn Viewport>> = vec![Box::new(fake)];
+    let mut h = state_harness(app.with_views(views));
+    // The heightmap and the roads are read in separate background jobs, and every test here looks at what the roads
+    // build made: without that build there is no generated object at all, so the setup waits for both.
+    step_until(&mut h, |h| {
+        matches!(h.state().heightmap, HeightmapState::Ready(_))
+            && !matches!(h.state().roads, RoadsState::Generating)
+    });
+    assert!(
+        matches!(h.state().roads, RoadsState::Ready(_)),
+        "the roads are built"
+    );
+    handle.borrow_mut().focus = Some(ViewFocus {
+        center: at(650.0, 550.0),
+        span_m: 100.0,
+    });
+    h.run_steps(3);
+    Setup {
+        h,
+        fake: handle,
+        dir,
+        _root: root,
+    }
+}
+
+/// The project as the other tasks leave it: the roads built, and a model of the catalogue read.
+fn setup() -> Setup {
+    setup_with(false)
+}
+
+/// The same, with a bridge in it: the span tests need one.
+fn setup_with_a_bridge() -> Setup {
+    setup_with(true)
+}
+
+impl Setup {
+    fn level(&mut self, key: Key) {
+        self.h.key_press(key);
+        self.h.run_steps(3);
+    }
+
+    fn key(&mut self, key: Key) {
+        self.h.key_press(key);
+        self.h.run_steps(3);
+    }
+
+    fn key_with(&mut self, modifiers: Modifiers, key: Key) {
+        self.h.key_press_modifiers(modifiers, key);
+        self.h.run_steps(3);
+    }
+
+    /// Picks `name` in the list.
+    fn pick(&mut self, name: &str) {
+        // hundreds of models: narrow the list so that the row is in view
+        self.h.state_mut().palette.search = name.to_string();
+        self.h.run_steps(2);
+        self.h.get_by_label(name).click();
+        self.h.run_steps(3);
+        self.h.state_mut().palette.search.clear();
+        self.h.run_steps(2);
+    }
+
+    fn send(&mut self, events: &[ViewEvent]) {
+        self.fake.borrow_mut().queued.extend_from_slice(events);
+        self.h.run_steps(3);
+    }
+
+    fn click(&mut self, x: f64, y: f64) {
+        self.send(&[ViewEvent::Click {
+            at: at(x, y),
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    fn alt_click(&mut self, x: f64, y: f64) {
+        self.send(&[ViewEvent::Click {
+            at: at(x, y),
+            modifiers: Modifiers::ALT,
+        }]);
+    }
+
+    fn drag(&mut self, from: (f64, f64), to: (f64, f64)) {
+        self.send(&[
+            ViewEvent::Press {
+                at: at(from.0, from.1),
+                modifiers: Modifiers::NONE,
+            },
+            ViewEvent::Drag {
+                at: at(to.0, to.1),
+                modifiers: Modifiers::NONE,
+            },
+            ViewEvent::Release {
+                at: at(to.0, to.1),
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+    }
+
+    fn saved(&self) -> ObjectEdits {
+        ObjectEdits::load(&self.dir).unwrap()
+    }
+
+    fn frame(&self) -> naves_core::heightmap::MapGeo {
+        self.h.state().edit.session().unwrap().source.frame.clone()
+    }
+
+    fn target(&self) -> Option<Target> {
+        self.h.state().selection.as_ref()?.target.clone()
+    }
+
+    /// The map metres of a `(lat, lon)`.
+    fn position(&self, at: (f64, f64)) -> (f64, f64) {
+        self.frame().to_map(at.0, at.1).unwrap()
+    }
+}
+
+/// A generated object of the last build that is no bridge part: a road piece or a junction.
+fn piece(h: &Harness<'_, NavesApp>) -> GeneratedObject {
+    let generated = h.state().generated_roads().expect("the roads are built");
+    let in_span: BTreeSet<&ObjectId> = generated
+        .spans
+        .iter()
+        .flat_map(|span| span.objects.iter())
+        .collect();
+    h.state()
+        .built_objects()
+        .into_iter()
+        .find(|object| !in_span.contains(&object.id))
+        .expect("the build placed pieces")
+}
+
+/// A bridge span of the last build.
+fn span(h: &Harness<'_, NavesApp>) -> BuiltSpan {
+    h.state()
+        .generated_roads()
+        .expect("the roads are built")
+        .spans
+        .first()
+        .cloned()
+        .expect("the build laid a bridge")
+}
+
+/// How far the catalogue's outline of `model` reaches along its length, in map metres: half of it.
+fn half_length(h: &Harness<'_, NavesApp>, model: &str) -> f64 {
+    let outline = h
+        .state()
+        .catalog
+        .as_deref()
+        .expect("the catalogue of the fake tools")
+        .footprint(model)
+        .expect("the catalogue knows the model");
+    outline
+        .iter()
+        .map(|&(x, _)| x.abs())
+        .fold(0.0_f64, f64::max)
+}
+
+/// The piece of the last build with the longest outline: a footprint drawn at half its size is off by its whole other
+/// half, not by a rounding.
+fn longest_piece(h: &Harness<'_, NavesApp>) -> GeneratedObject {
+    h.state()
+        .built_objects()
+        .into_iter()
+        .max_by(|a, b| half_length(h, &a.model).total_cmp(&half_length(h, &b.model)))
+        .expect("the build placed pieces")
+}
+
+/// A piece of the last build that a point three quarters of the way along it is nearest to: a click or a press there
+/// is on no other piece, so that what it picks or moves is this one.
+fn piece_with_a_clear_far_end(h: &Harness<'_, NavesApp>) -> GeneratedObject {
+    let objects = h.state().built_objects();
+    objects
+        .iter()
+        .find(|piece| {
+            let (along, across) = far_end(h, piece);
+            let at = (piece.x + along, piece.y + across);
+            objects
+                .iter()
+                .min_by(|a, b| {
+                    (at.0 - a.x)
+                        .hypot(at.1 - a.y)
+                        .total_cmp(&(at.0 - b.x).hypot(at.1 - b.y))
+                })
+                .is_some_and(|nearest| nearest.id == piece.id)
+        })
+        .cloned()
+        .expect("a piece whose far end is clear")
+}
+
+/// How far three quarters of the way along `piece` is from its origin, as east and north in map metres.
+fn far_end(h: &Harness<'_, NavesApp>, piece: &GeneratedObject) -> (f64, f64) {
+    let (sin, cos) = piece.yaw.sin_cos();
+    let along = 0.75 * half_length(h, &piece.model);
+    (along * sin, along * cos)
+}
+
+/// The setup with a bridge of the last build picked on the Roads level and replaced by a bridge model.
+fn replaced_span() -> (Setup, BuiltSpan) {
+    let mut s = setup_with_a_bridge();
+    let span = span(&s.h);
+    let model = bridge_model(&s.h);
+    s.level(Key::Num4);
+    s.alt_click(span.at.0, span.at.1);
+    assert_eq!(
+        s.target(),
+        Some(Target::Span(span.id.clone())),
+        "the span is picked"
+    );
+    s.pick(&model.name);
+    assert_eq!(s.saved().bridges.len(), 1, "the bridge model replaced it");
+    (s, span)
+}
+
+#[test]
+fn a_click_on_objects_picks_a_built_piece() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    let picked =
+        s.h.state()
+            .selection
+            .clone()
+            .expect("the piece under the click is picked");
+    assert_eq!(picked.level, Level::Objects);
+    assert_eq!(picked.target, Some(Target::Built(piece.id.clone())));
+    assert!(
+        picked
+            .origin
+            .as_ref()
+            .is_some_and(|o| o.contains(&piece.id.feature)),
+        "the properties say which stretch built it: {:?}",
+        picked.origin
+    );
+}
+
+#[test]
+fn g_moves_a_built_piece() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.key(Key::G);
+    assert_eq!(s.h.state().tool, ToolId::MOVE);
+    s.drag((piece.x, piece.y), (piece.x + 10.0, piece.y + 20.0));
+    let edits = s.saved().objects;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    let edit = &edits[0];
+    assert_eq!(edit.object, piece.id);
+    assert_eq!(edit.generated_model, piece.model);
+    let ObjectAction::Moved { at, .. } = edit.edit else {
+        panic!("not moved: {:?}", edit.edit);
+    };
+    let (x, y) = s.position(at);
+    assert!(
+        (x - (piece.x + 10.0)).hypot(y - (piece.y + 20.0)) < 0.01,
+        "{x} {y}"
+    );
+    // where the build put it, not where it is now
+    let (gx, gy) = s.position(edit.generated_at);
+    assert!((gx - piece.x).hypot(gy - piece.y) < 0.01, "{gx} {gy}");
+    // one gesture, one step
+    s.key_with(Modifiers::CTRL, Key::Z);
+    assert_eq!(s.saved().objects.len(), 0, "the edit is gone");
+}
+
+#[test]
+fn x_deletes_a_built_piece() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.key(Key::X);
+    let edits = s.saved().objects;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(edits[0].object, piece.id);
+    assert_eq!(edits[0].edit, ObjectAction::Deleted);
+    // what was taken away stays visible: a dashed quiet outline where it was
+    let shapes = s.h.state().built_shapes();
+    let removed = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            OverlayShape::Outline {
+                points,
+                removed: true,
+                ..
+            } => Some(points.clone()),
+            _ => None,
+        })
+        .expect("the outline of the piece that is gone");
+    assert!(!removed.is_empty(), "the footprint it had");
+    assert!(
+        removed
+            .iter()
+            .any(|p| (p.x - piece.x).hypot(p.y - piece.y) < 40.0),
+        "where it was"
+    );
+    // one step
+    s.key_with(Modifiers::CTRL, Key::Z);
+    assert_eq!(s.saved().objects.len(), 0, "the edit is gone");
+}
+
+#[test]
+fn reset_removes_the_edit() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.key(Key::X);
+    assert_eq!(s.saved().objects.len(), 1);
+    s.h.get_by_role_and_label(Role::Button, "Reset").click();
+    s.h.run_steps(3);
+    assert_eq!(s.saved().objects.len(), 0, "the build generates it again");
+    // one step
+    s.key_with(Modifiers::CTRL, Key::Z);
+    assert_eq!(s.saved().objects.len(), 1);
+}
+
+#[test]
+fn a_deleted_piece_is_outlined_after_the_roads_are_built_again() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.key(Key::X);
+    assert_eq!(s.saved().objects.len(), 1, "the piece is deleted");
+    // the build lays the roads again without it
+    s.h.state_mut().reload_roads();
+    wait_for_the_roads(s.h.state_mut());
+    assert!(
+        !s.h.state()
+            .built_objects()
+            .iter()
+            .any(|object| object.id == piece.id),
+        "the build does not generate the deleted piece any more"
+    );
+    // what was taken away stays visible: the edit says where it was
+    let shapes = s.h.state().built_shapes();
+    let removed = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            OverlayShape::Outline {
+                points,
+                removed: true,
+                ..
+            } => Some(points.clone()),
+            _ => None,
+        })
+        .expect("the outline of the piece that is gone");
+    assert!(!removed.is_empty(), "the footprint it had");
+    assert!(
+        removed
+            .iter()
+            .any(|p| (p.x - piece.x).hypot(p.y - piece.y) < 40.0),
+        "where it was"
+    );
+}
+
+#[test]
+fn a_click_further_along_a_built_piece_picks_it_at_a_half_scale() {
+    let mut s = setup_at(false, 0.5);
+    let piece = piece_with_a_clear_far_end(&s.h);
+    let (east, north) = far_end(&s.h, &piece);
+    let at = (piece.x + east, piece.y + north);
+    s.level(Key::Num7);
+    s.click(at.0, at.1);
+    assert_eq!(
+        s.target(),
+        Some(Target::Built(piece.id.clone())),
+        "the piece keeps the size the game gives it, also on a map of half the real extent"
+    );
+    // and Move presses there too
+    s.key(Key::G);
+    s.drag(at, (at.0 + 10.0, at.1 + 20.0));
+    let edits = s.saved().objects;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(edits[0].object, piece.id);
+}
+
+#[test]
+fn a_built_piece_is_outlined_at_its_game_size_on_a_half_scale_map() {
+    let mut s = setup_at(false, 0.5);
+    let piece = longest_piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    assert_eq!(s.target(), Some(Target::Built(piece.id.clone())));
+    let points =
+        s.h.state()
+            .built_shapes()
+            .into_iter()
+            .find_map(|shape| match shape {
+                OverlayShape::Outline {
+                    points,
+                    selected: true,
+                    ..
+                } => Some(points),
+                _ => None,
+            })
+            .expect("the outline of the selected piece");
+    let (sin, cos) = piece.yaw.sin_cos();
+    let reach = points
+        .iter()
+        .map(|p| ((p.x - piece.x) * sin + (p.y - piece.y) * cos).abs())
+        .fold(0.0_f64, f64::max);
+    let half = half_length(&s.h, &piece.model);
+    assert!(
+        (reach - half).abs() < 0.5,
+        "the outline reaches {reach:.1} m along the piece, not the {half:.1} m of its game size"
+    );
+}
+
+#[test]
+fn picking_a_model_with_a_piece_selected_offers_replace() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    let model = bridge_model(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.pick(&model.name);
+    assert_eq!(
+        s.target(),
+        Some(Target::Built(piece.id.clone())),
+        "the piece keeps its properties while a model is picked"
+    );
+    s.h.get_by_role_and_label(Role::Button, "Replace with the picked model")
+        .click();
+    s.h.run_steps(3);
+    let edits = s.saved().objects;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(edits[0].object, piece.id);
+    assert_eq!(
+        edits[0].edit,
+        ObjectAction::Replaced {
+            model: model.path.clone()
+        }
+    );
+    assert_eq!(
+        edits[0].generated_model, piece.model,
+        "the model the build placed it with"
+    );
+}
+
+#[test]
+fn alt_click_on_a_bridge_selects_its_span() {
+    let mut s = setup_with_a_bridge();
+    let span = span(&s.h);
+    s.level(Key::Num4);
+    s.alt_click(span.at.0, span.at.1);
+    let picked =
+        s.h.state()
+            .selection
+            .clone()
+            .expect("the bridge under the Alt+click is picked");
+    assert_eq!(picked.level, Level::Roads);
+    assert_eq!(picked.target, Some(Target::Span(span.id.clone())));
+    // the status line says what to do with it, and so does the panel
+    assert!(
+        s.h.query_all_by_label(SPAN_STATUS).count() >= 1,
+        "{SPAN_STATUS}"
+    );
+    // without Alt the source way comes first, as before
+    s.click(span.at.0, span.at.1);
+    assert!(
+        !matches!(s.target(), Some(Target::Span(_))),
+        "a plain click does not pick a span: {:?}",
+        s.target()
+    );
+}
+
+#[test]
+fn picking_a_bridge_replaces_the_selected_span() {
+    let (s, span) = replaced_span();
+    let bridges = s.saved().bridges;
+    assert_eq!(bridges.len(), 1, "{bridges:?}");
+    let bridge = &bridges[0];
+    let (x, y) = s.position(bridge.at);
+    assert!(
+        (x - span.at.0).hypot(y - span.at.1) < 0.01,
+        "the middle of the span: {x} {y}"
+    );
+    let ways: Vec<i64> = bridge.ways.iter().filter_map(|way| way.raw()).collect();
+    assert_eq!(ways, span.ways, "the ways the span was made from");
+    assert_eq!(bridge.scale, None, "a bridge model is fitted to the span");
+    // the properties say what replaced it
+    assert!(
+        s.h.query_by_label_contains("Replaced by").is_some(),
+        "the panel names the model"
+    );
+}
+
+#[test]
+fn span_scale_and_offset_are_one_edit_each() {
+    let (mut s, span) = replaced_span();
+    s.h.state_mut()
+        .change_span(&span, &SpanChange::Scale(Some(1.5)))
+        .unwrap();
+    let bridges = s.saved().bridges;
+    assert_eq!(
+        bridges.len(),
+        1,
+        "a change of a span is a change of its entry"
+    );
+    assert_eq!(bridges[0].scale, Some(1.5));
+    s.h.state_mut()
+        .change_span(&span, &SpanChange::Offset(0.5))
+        .unwrap();
+    let bridges = s.saved().bridges;
+    assert_eq!(bridges.len(), 1);
+    assert!((bridges[0].offset_m - 0.5).abs() < 1e-9, "{:?}", bridges[0]);
+    assert_eq!(bridges[0].scale, Some(1.5), "the scale stays");
+    s.h.state_mut()
+        .change_span(&span, &SpanChange::Earthwork(Earthwork::None))
+        .unwrap();
+    assert_eq!(s.saved().bridges[0].earthwork, Earthwork::None);
+    // one step each
+    s.h.state_mut().undo();
+    assert_eq!(s.saved().bridges[0].earthwork, Earthwork::Fit);
+    s.h.state_mut().undo();
+    assert!((s.saved().bridges[0].offset_m).abs() < 1e-9);
+}
+
+#[test]
+fn span_reset() {
+    let (mut s, _span) = replaced_span();
+    assert_eq!(s.saved().bridges.len(), 1);
+    s.h.get_by_role_and_label(Role::Button, "Reset").click();
+    s.h.run_steps(3);
+    assert!(
+        s.saved().bridges.is_empty(),
+        "the bridge is built as generated"
+    );
+    // one step
+    s.h.state_mut().undo();
+    assert_eq!(s.saved().bridges.len(), 1);
+}
+
+/// A generated object of a stretch, for the properties on their own.
+fn a_piece() -> GeneratedObject {
+    GeneratedObject {
+        id: "road/123:1-5/4".parse().expect("a well-formed object id"),
+        model: "dz\\gear\\roads\\naves_asf2.p3d".to_string(),
+        x: 700.0,
+        y: 700.0,
+        yaw: 0.0,
+        scale: 1.0,
+    }
+}
+
+/// The edit of `a_piece`: taken away.
+fn a_deletion(object: &GeneratedObject) -> ObjectEdit {
+    ObjectEdit {
+        id: 4,
+        object: object.id.clone(),
+        generated_model: object.model.clone(),
+        generated_at: (47.55, 12.97),
+        generated_yaw_deg: 0.0,
+        edit: ObjectAction::Deleted,
+        by: By::User,
+    }
+}
+
+#[test]
+fn the_built_properties_have_names() {
+    let object = a_piece();
+    let edit = a_deletion(&object);
+    let mut h = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
+        |ui, state: &mut (GeneratedObject, ObjectEdit, Option<BuiltChange>)| {
+            let change = built_properties(
+                ui,
+                &state.0,
+                Some(&state.1),
+                Some("dz\\gear\\bridges\\naves_bridge.p3d"),
+            );
+            if change.is_some() {
+                state.2 = change;
+            }
+        },
+        (object, edit, None),
+    );
+    h.run_steps(3);
+    for name in ["Replace with the picked model", "Reset"] {
+        assert_eq!(
+            h.query_all_by_label(name).count(),
+            1,
+            "{name} names exactly one widget"
+        );
+    }
+    assert!(
+        h.query_by_label("Built by the road stretch 123:1-5")
+            .is_some(),
+        "the stretch it was built for"
+    );
+    assert!(
+        h.query_by_label_contains("naves_asf2").is_some(),
+        "its name"
+    );
+    // no model picked: the replacement waits for one
+    let mut bare = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
+        |ui, state: &mut (GeneratedObject, ObjectEdit)| {
+            built_properties(ui, &state.0, Some(&state.1), None);
+        },
+        (a_piece(), a_deletion(&a_piece())),
+    );
+    bare.run_steps(3);
+    assert_eq!(
+        bare.query_all_by_label("Replace with the picked model")
+            .count(),
+        1
+    );
+    // and Reset is the change it offers
+    h.get_by_role_and_label(Role::Button, "Reset").click();
+    h.run_steps(3);
+    assert_eq!(h.state().2, Some(BuiltChange::Reset));
+}
+
+/// A bridge span of a stretch, for the properties on their own.
+fn a_span() -> BuiltSpan {
+    BuiltSpan {
+        id: "123:1-5/bridge0".to_string(),
+        ways: vec![11],
+        at: (700.0, 700.0),
+        heading: 0.0,
+        length: 42.0,
+        deck: 100.0,
+        width: 6.0,
+        ports: [(700.0, 679.0), (700.0, 721.0)],
+        port_decks: [100.0, 100.0],
+        objects: Vec::new(),
+        kind: "Concrete panels".to_string(),
+    }
+}
+
+/// A bridge replacement of `a_span`.
+fn a_replacement() -> BridgeReplacement {
+    BridgeReplacement {
+        id: 9,
+        at: (47.55, 12.97),
+        ways: vec![ElementId::Osm(11)],
+        model: "dz\\gear\\bridges\\naves_bridge.p3d".to_string(),
+        scale: Some(1.2),
+        yaw_deg: None,
+        offset_m: 0.0,
+        earthwork: Earthwork::Fit,
+        by: By::User,
+    }
+}
+
+#[test]
+fn the_span_properties_have_names() {
+    let mut h = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
+        |ui, state: &mut (BuiltSpan, Option<BridgeReplacement>, Option<SpanChange>)| {
+            let change = span_properties(ui, &state.0, state.1.as_ref());
+            if change.is_some() {
+                state.2 = change;
+            }
+        },
+        (a_span(), Some(a_replacement()), None),
+    );
+    h.run_steps(3);
+    for name in [
+        "Scale",
+        "Fit the bridge to the span",
+        "Height offset",
+        "Shape the ground to fit",
+        "Reset",
+    ] {
+        assert_eq!(
+            h.query_all_by_label(name).count(),
+            1,
+            "{name} names exactly one widget"
+        );
+    }
+    assert!(
+        h.query_by_label("Concrete panels, 42 m").is_some(),
+        "what the span is"
+    );
+    assert!(h.query_by_label_contains("Replaced by").is_some());
+    // fitting a bridge model to the span drops the scale
+    h.get_by_label("Fit the bridge to the span").click();
+    h.run_steps(3);
+    assert_eq!(h.state().2, Some(SpanChange::Scale(None)));
+}
+
+#[test]
+fn a_span_without_a_replacement_only_says_what_to_do() {
+    let mut h = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
+        |ui, state: &mut (BuiltSpan, Option<SpanChange>)| {
+            let change = span_properties(ui, &state.0, None);
+            if change.is_some() {
+                state.1 = change;
+            }
+        },
+        (a_span(), None),
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label(SPAN_STATUS).is_some(), "{SPAN_STATUS}");
+    assert_eq!(
+        h.query_all_by_label("Reset").count(),
+        0,
+        "there is nothing to reset"
+    );
+}

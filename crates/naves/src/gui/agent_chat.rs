@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use eframe::egui;
-use naves_core::edits::{TerrainEdits, WayEdits};
+use naves_core::edits::{ObjectEdits, TerrainEdits, WayEdits};
 use naves_core::prefs::{ChosenValue, MAX_CHOSEN, MAX_MODELS, ModelChoice};
 use naves_core::project::Project;
 
@@ -58,12 +58,13 @@ impl Seen {
     }
 }
 
-/// The two project files an agent may change, as they were when the editor last looked.
+/// The project files an agent may change, as they were when the editor last looked.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct Files {
     project: Seen,
     ways: Seen,
     terrain: Seen,
+    objects: Seen,
 }
 
 impl Files {
@@ -72,6 +73,7 @@ impl Files {
             project: Seen::read(&dir.join("naves.toml")),
             ways: Seen::read(&dir.join("edits").join("ways.toml")),
             terrain: Seen::read(&dir.join("edits").join("terrain.toml")),
+            objects: Seen::read(&dir.join("edits").join("objects.toml")),
         }
     }
 }
@@ -82,6 +84,7 @@ pub(super) struct AgentProblems {
     project: Option<String>,
     edits: Option<String>,
     terrain: Option<String>,
+    objects: Option<String>,
 }
 
 impl AgentProblems {
@@ -100,7 +103,15 @@ impl AgentProblems {
                 level: Some(Level::Terrain),
                 ..problems::Problem::note(message)
             });
-        project.chain(edits).chain(terrain).collect()
+        let objects = self
+            .objects
+            .iter()
+            .cloned()
+            .map(|message| problems::Problem {
+                level: Some(Level::Objects),
+                ..problems::Problem::note(message)
+            });
+        project.chain(edits).chain(terrain).chain(objects).collect()
     }
 
     /// The files the session wrote itself: their rows are obsolete.
@@ -110,6 +121,9 @@ impl AgentProblems {
         }
         if written.terrain {
             self.terrain = None;
+        }
+        if written.objects {
+            self.objects = None;
         }
     }
 
@@ -550,8 +564,8 @@ impl NavesApp {
         self.save_prefs();
     }
 
-    /// The agent may have changed `naves.toml`, `edits/ways.toml` and `edits/terrain.toml` during the turn: the
-    /// editor follows. Each file is read once, with a cap.
+    /// The agent may have changed `naves.toml`, `edits/ways.toml`, `edits/terrain.toml` and `edits/objects.toml`
+    /// during the turn: the editor follows. Each file is read once, with a cap.
     fn read_files_after_turn(&mut self) {
         let dir = self.form.dir().to_path_buf();
         let now = Files::read(&dir);
@@ -559,7 +573,8 @@ impl NavesApp {
         if now.project != before.project {
             self.adopt_agent_project(&now.project);
         }
-        if now.ways != before.ways || now.terrain != before.terrain {
+        if now.ways != before.ways || now.terrain != before.terrain || now.objects != before.objects
+        {
             self.adopt_agent_edits(&before, &now);
         }
     }
@@ -587,8 +602,9 @@ impl NavesApp {
         }
     }
 
-    /// Takes `edits/ways.toml` and `edits/terrain.toml` as the agent left them: the files that can be read become one
-    /// undo step, the ones that cannot become a problem row and the editor keeps what it has.
+    /// Takes `edits/ways.toml`, `edits/terrain.toml` and `edits/objects.toml` as the agent left them: the files
+    /// that can be read become one undo step, the ones that cannot become a problem row and the editor keeps what it
+    /// has.
     fn adopt_agent_edits(&mut self, before: &Files, now: &Files) {
         let ways = match &now.ways {
             Seen::Text(text) => WayEdits::parse(text).map_err(|e| e.to_string()),
@@ -598,6 +614,11 @@ impl NavesApp {
         let terrain = match &now.terrain {
             Seen::Text(text) => TerrainEdits::parse(text).map_err(|e| e.to_string()),
             Seen::Missing => Ok(TerrainEdits::default()),
+            Seen::Unusable(why) => Err(why.clone()),
+        };
+        let objects = match &now.objects {
+            Seen::Text(text) => ObjectEdits::parse(text).map_err(|e| e.to_string()),
+            Seen::Missing => Ok(ObjectEdits::default()),
             Seen::Unusable(why) => Err(why.clone()),
         };
         self.agent_problems.edits = ways.as_ref().err().map(|error| {
@@ -610,9 +631,14 @@ impl NavesApp {
                 "The agent left edits/terrain.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
             )
         });
+        self.agent_problems.objects = objects.as_ref().err().map(|error| {
+            format!(
+                "The agent left edits/objects.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
+            )
+        });
         // a damaged file leaves the other problems of the edit session alone: its row is the one that says it
-        let healthy = ways.is_ok() && terrain.is_ok();
-        let (ways, terrain) = (ways.ok(), terrain.ok());
+        let healthy = ways.is_ok() && terrain.is_ok() && objects.is_ok();
+        let (ways, terrain, objects) = (ways.ok(), terrain.ok(), objects.ok());
         // while the source is being read, it reads the file itself
         let dir = self.form.dir().to_path_buf();
         let Some(session) = self.edit.session_mut() else {
@@ -622,8 +648,10 @@ impl NavesApp {
         let ways = ways.filter(|edits| now.ways != before.ways && session.source.edits != *edits);
         let terrain = terrain
             .filter(|edits| now.terrain != before.terrain && session.source.terrain != *edits);
-        if ways.is_some() || terrain.is_some() {
-            session.adopt(&dir, ways.as_ref(), terrain.as_ref());
+        let objects = objects
+            .filter(|edits| now.objects != before.objects && session.source.objects != *edits);
+        if ways.is_some() || terrain.is_some() || objects.is_some() {
+            session.adopt(&dir, ways.as_ref(), terrain.as_ref(), objects.as_ref());
         }
         if healthy {
             self.edit_result(Ok(())).ok(); // no error to report: this drops the selection of a gone road

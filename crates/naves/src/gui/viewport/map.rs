@@ -18,6 +18,9 @@ use crate::gui::theme;
 /// Widest picture the map renders; larger windows scale it up.
 const MAX_RENDER_WIDTH: f32 = 1024.0;
 
+/// How long the tick towards the heading of a placed model is, in screen pixels.
+const HEADING_TICK_PX: f32 = 9.0;
+
 fn to_px(v: f32) -> u32 {
     #[expect(
         clippy::cast_possible_truncation,
@@ -364,6 +367,82 @@ fn paint_shape_outline(
     paint_outline(painter, points, stroke, dash);
 }
 
+/// Paints what the build made: the outline of a bridge span, or where a generated object was until it was deleted.
+/// A deleted one is dashed and quiet, the selected one dashed in the accent, the others plain ink; what has no
+/// outline is a small square.
+fn paint_built_outline(
+    painter: &egui::Painter,
+    shape: &OverlayShape,
+    accent: egui::Color32,
+    screen: &impl Fn(WorldPoint) -> egui::Pos2,
+) {
+    let OverlayShape::Outline {
+        points,
+        at,
+        selected,
+        removed,
+    } = shape
+    else {
+        return;
+    };
+    let (stroke, dash) = match (removed, selected) {
+        (true, _) => (
+            egui::Stroke::new(1.5, theme::tokens::INK_QUIET),
+            Dash::Dashed,
+        ),
+        (false, true) => (egui::Stroke::new(2.0, accent), Dash::Dashed),
+        (false, false) => (egui::Stroke::new(1.5, theme::tokens::INK), Dash::Solid),
+    };
+    if points.len() >= 3 {
+        let mut outline: Vec<egui::Pos2> = points.iter().map(|p| screen(*p)).collect();
+        outline.extend(outline.first().copied());
+        paint_outline(painter, outline, stroke, dash);
+    } else {
+        let square = egui::Rect::from_center_size(screen(*at), egui::vec2(9.0, 9.0));
+        painter.rect_stroke(square, 0.0, stroke, egui::StrokeKind::Inside);
+    }
+}
+
+/// Paints the footprint of a placed model — or of the one Place would put down — with a short tick from its centre
+/// towards where it faces. A model the catalogue has no size for is a small square at its origin.
+fn paint_footprint(
+    painter: &egui::Painter,
+    shape: &OverlayShape,
+    accent: egui::Color32,
+    screen: &impl Fn(WorldPoint) -> egui::Pos2,
+) {
+    let OverlayShape::Footprint {
+        points,
+        at,
+        yaw_rad,
+        ghost,
+        selected,
+    } = shape
+    else {
+        return;
+    };
+    let (stroke, dash) = if *ghost {
+        (egui::Stroke::new(1.5, theme::tokens::INK), Dash::Dotted)
+    } else if *selected {
+        (egui::Stroke::new(2.0, accent), Dash::Solid)
+    } else {
+        (egui::Stroke::new(1.5, theme::tokens::INK), Dash::Solid)
+    };
+    let centre = screen(*at);
+    if points.len() >= 3 {
+        let mut outline: Vec<egui::Pos2> = points.iter().map(|p| screen(*p)).collect();
+        outline.extend(outline.first().copied());
+        paint_outline(painter, outline, stroke, dash);
+    } else {
+        let square = egui::Rect::from_center_size(centre, egui::vec2(9.0, 9.0));
+        painter.rect_stroke(square, 0.0, stroke, egui::StrokeKind::Inside);
+    }
+    #[expect(clippy::cast_possible_truncation, reason = "an angle fits an f32")]
+    let (sin, cos) = (yaw_rad.sin() as f32, yaw_rad.cos() as f32);
+    let towards = egui::vec2(sin, -cos) * HEADING_TICK_PX;
+    painter.line_segment([centre, centre + towards], stroke);
+}
+
 /// Paints the editing overlay: lines first, then ticks and handles. Source ways are thin and quiet, edited ones
 /// carry the accent, the selected one is heavier, the line being drawn is dashed ink.
 fn paint_overlay(ui: &egui::Ui, rect: egui::Rect, shapes: &[OverlayShape], view: &MapView) {
@@ -448,6 +527,8 @@ fn paint_overlay(ui: &egui::Ui, rect: egui::Rect, shapes: &[OverlayShape], view:
             OverlayShape::Ring { .. } | OverlayShape::Band { .. } => {
                 paint_shape_outline(&painter, shape, accent, screen);
             }
+            OverlayShape::Footprint { .. } => paint_footprint(&painter, shape, accent, &screen),
+            OverlayShape::Outline { .. } => paint_built_outline(&painter, shape, accent, &screen),
             OverlayShape::Handle(at) => {
                 let square = egui::Rect::from_center_size(screen(*at), egui::vec2(7.0, 7.0));
                 painter.rect_filled(square, 0.0, theme::tokens::GROUND);

@@ -814,6 +814,75 @@ impl PieceCatalog {
     pub fn bridges(&self) -> &[BridgeModel] {
         &self.bridges
     }
+
+    /// The plan outline of `model`: the rectangle of its width between its ports, centred on the model's origin
+    /// (see [`model_outline`]). `None` for a model the catalog does not know.
+    ///
+    /// This is what the list of models draws for a piece, a junction, a bridge or a panel, so the editor outlines
+    /// a placed or replaced model with the same shape.
+    #[must_use]
+    pub fn footprint(&self, model: &str) -> Option<Vec<(f64, f64)>> {
+        let (length, width) = self.size(model)?;
+        model_outline(length, width)
+    }
+
+    /// Whether `model` is a road part: a piece, a junction or a panel, the models that lie on the ground as the roads
+    /// do. A bridge is not one, and neither is a pipe.
+    #[must_use]
+    pub fn is_road_part(&self, model: &str) -> bool {
+        self.pieces
+            .values()
+            .flatten()
+            .any(|piece| piece.model == model)
+            || self.junctions().any(|junction| junction.model == model)
+            || self.panels.iter().any(|panel| panel.model == model)
+    }
+
+    /// The size of `model`: its length between the ports and its width across them, in metres. `None` for a model
+    /// the catalog does not know.
+    fn size(&self, model: &str) -> Option<(f64, f64)> {
+        if let Some(piece) = self
+            .pieces
+            .values()
+            .flatten()
+            .find(|piece| piece.model == model)
+        {
+            return Some((piece.chord(), piece.width));
+        }
+        if let Some(junction) = self.junctions().find(|j| j.model == model) {
+            // a junction's outline runs along its through road, so its width is that road's
+            let length =
+                (junction.end.x - junction.start.x).hypot(junction.end.z - junction.start.z);
+            return Some((length, junction.through.width_m()));
+        }
+        if let Some(bridge) = self.bridges.iter().find(|b| b.model == model) {
+            return Some((bridge.length, bridge.width));
+        }
+        self.panels
+            .iter()
+            .find(|panel| panel.model == model)
+            .map(|panel| (panel.along, panel.across))
+    }
+}
+
+/// The plan outline of a model that is `length_m` long between its ports and `width_m` wide: the rectangle centred
+/// on its origin, in the order of a closed ring (the corners go round once). `None` for a size that is not a finite
+/// size above zero: a model whose size the catalog could not read is not drawn.
+#[must_use]
+pub fn model_outline(length_m: f64, width_m: f64) -> Option<Vec<(f64, f64)>> {
+    if ![length_m, width_m]
+        .iter()
+        .all(|m| m.is_finite() && *m > 0.0)
+    {
+        return None;
+    }
+    let (half_length, half_width) = (length_m / 2.0, width_m / 2.0);
+    Some(vec![
+        (-half_length, -half_width),
+        (half_length, -half_width),
+        (half_length, half_width),
+        (-half_length, half_width),
+    ])
 }
 
 /// A catalog and its models built from true circular arcs, for tests of this and other crates

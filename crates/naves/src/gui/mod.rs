@@ -20,7 +20,7 @@ mod edit;
 mod imagery;
 mod layers;
 mod layout;
-mod levels;
+pub(crate) mod levels;
 mod map_view;
 mod osm_import;
 mod palette;
@@ -143,10 +143,10 @@ pub struct NavesApp {
     job: Option<HeightmapJob>,
     /// The recomputing of the map's heights after a terrain edit.
     preview_job: Option<TerrainPreviewJob>,
-    /// The terrain edits the map's heights show (or are being computed for).
+    /// The terrain edits the map's heights and ground show (or are being computed for).
     previewed: naves_core::edits::TerrainEdits,
     /// A preview that waits until nothing else holds the map data.
-    preview_ready: Option<naves_core::heightmap::Heightmap>,
+    preview_ready: Option<worker::Preview>,
     /// The roads behind the road layers.
     roads: RoadsState,
     roads_job: Option<RoadJob>,
@@ -187,8 +187,18 @@ pub struct NavesApp {
     brush_drag: Option<edit::brush::BrushDrag>,
     /// The modifier keys held, as of the last frame of the map.
     held: egui::Modifiers,
+    /// The turn Place gives the model it puts down, in degrees clockwise from north. Not saved.
+    place_yaw: f64,
+    /// The placed model being turned, scaled or moved, between the press and the release.
+    model_drag: Option<edit::place::Drag>,
+    /// The generated object being moved, between the press and the release.
+    built_drag: Option<edit::built::Drag>,
     /// The kind of the earthwork shape picked last, for Shift+V.
     last_shape: Option<naves_core::edits::ShapeKind>,
+    /// The area shape used last, which V picks when the level has no Area of its own. Not saved.
+    last_area_shape: Option<naves_core::edits::ShapeKind>,
+    /// The line shape used last, which C picks when the level has no Line of its own. Not saved.
+    last_line_shape: Option<naves_core::edits::ShapeKind>,
     /// When the next stroke or shape applies; the status line's switch sets it. Not saved.
     stage: naves_core::edits::Stage,
     /// What the status line says instead of the tool's text, until the next click or pick.
@@ -343,7 +353,12 @@ impl NavesApp {
             shape_drag: None,
             brush_drag: None,
             held: egui::Modifiers::NONE,
+            place_yaw: 0.0,
+            model_drag: None,
+            built_drag: None,
             last_shape: None,
+            last_area_shape: None,
+            last_line_shape: None,
             stage: naves_core::edits::Stage::default(),
             notice: None,
             agent_calls: None,
@@ -614,14 +629,39 @@ impl NavesApp {
         self.edit_snapshot(|snapshot, source| op(&mut snapshot.terrain, source))
     }
 
-    /// Makes an edit of both edit files as one undo step; a failure is written to the log.
-    pub(in crate::gui) fn edit_snapshot(
+    /// Makes an edit of the placed models, object edits and bridge replacements and saves it; a failure is written
+    /// to the log. The first such edit of a project with an `edits/overrides.toml` moves its entries over.
+    pub(in crate::gui) fn edit_objects<T>(
+        &mut self,
+        op: impl FnOnce(
+            &mut naves_core::edits::ObjectEdits,
+            &naves_export::generate::Source,
+        ) -> Result<T, naves_core::edits::EditsError>,
+    ) -> Result<T, String> {
+        self.edit_snapshot(|snapshot, source| op(&mut snapshot.objects, source))
+    }
+
+    /// Deletes the placed model, object edit or bridge replacement `id`, and the shapes attached to it (the
+    /// earthwork the build made for it): one edit, one undo step. A failure is written to the log.
+    pub(in crate::gui) fn delete_object(&mut self, id: u64) -> Result<(), String> {
+        use naves_core::edits::Attached;
+        self.edit_snapshot(|snapshot, _| {
+            snapshot.objects.delete(id)?;
+            // the ids of the three kinds of entry are unique, so only one of them can have shapes
+            snapshot.terrain.delete_attached_to(&Attached::Model(id));
+            snapshot.terrain.delete_attached_to(&Attached::Bridge(id));
+            Ok(())
+        })
+    }
+
+    /// Makes an edit of all three edit files as one undo step; a failure is written to the log.
+    pub(in crate::gui) fn edit_snapshot<T>(
         &mut self,
         op: impl FnOnce(
             &mut edit::Snapshot,
             &naves_export::generate::Source,
-        ) -> Result<(), naves_core::edits::EditsError>,
-    ) -> Result<(), String> {
+        ) -> Result<T, naves_core::edits::EditsError>,
+    ) -> Result<T, String> {
         let dir = self.form.dir().to_path_buf();
         let Some(session) = self.edit.session_mut() else {
             // the reason is already a problem when the map data could not be read
@@ -709,9 +749,11 @@ impl NavesApp {
         }
     }
 
-    fn edit_result(&mut self, result: Result<(), String>) -> Result<(), String> {
+    /// Reports the end of an edit: a failure is written to the log, a change that took a selected road or shape away
+    /// clears the selection.
+    fn edit_result<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
         match &result {
-            Ok(()) => {
+            Ok(_) => {
                 self.edit_problems.clear();
                 let written = self.edit.session_mut().map(edit::EditSession::take_written);
                 if let Some(written) = written {
@@ -719,15 +761,20 @@ impl NavesApp {
                     self.agent_problems.files_written(written);
                 }
                 // a road that is gone (taken back, joined away, deleted) is no longer selected
-                let gone = match self.selection.as_ref().and_then(|s| s.target) {
+                let gone = match self.selection.as_ref().and_then(|s| s.target.as_ref()) {
                     Some(edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. }) => {
-                        self.edit.session().is_some_and(|s| s.way(way).is_none())
+                        self.edit.session().is_some_and(|s| s.way(*way).is_none())
                     }
                     Some(edit::hit::Target::Shape(id)) => self
                         .edit
                         .session()
-                        .is_some_and(|s| !s.source.terrain.shapes.iter().any(|x| x.id == id)),
-                    None => false,
+                        .is_some_and(|s| !s.source.terrain.shapes.iter().any(|x| x.id == *id)),
+                    Some(edit::hit::Target::Model(id)) => self
+                        .edit
+                        .session()
+                        .is_some_and(|s| !s.source.objects.models.iter().any(|m| m.id == *id)),
+                    // a built object and a span stay selected after an edit: their properties offer Reset
+                    Some(edit::hit::Target::Built(_) | edit::hit::Target::Span(_)) | None => false,
                 };
                 if gone {
                     self.selection = None;
@@ -869,12 +916,12 @@ impl NavesApp {
         };
     }
 
-    /// Keeps the map's heights in step with the terrain edits of the session.
+    /// Keeps the map's heights and the ground decided from them in step with the terrain edits of the session.
     fn poll_preview(&mut self) {
         if let Some(result) = self.preview_job.as_ref().and_then(TerrainPreviewJob::poll) {
             self.preview_job = None;
             match result {
-                Ok(heightmap) => self.preview_ready = Some(heightmap),
+                Ok(preview) => self.preview_ready = Some(preview),
                 Err(error) => self.log.push(Line::Warning(format!(
                     "The terrain preview failed: {error}"
                 ))),
@@ -884,13 +931,13 @@ impl NavesApp {
             self.preview_ready = None;
             return;
         };
-        if let Some(heightmap) = self.preview_ready.take() {
-            // a new MapData with the new heights and the same everything else: the agent's host and the preview
-            // job may hold the old one, nobody has to wait for them
+        if let Some(preview) = self.preview_ready.take() {
+            // a new MapData with the new heights, the ground decided from them and the same everything else: the
+            // agent's host and the preview job may hold the old one, nobody has to wait for them
             *data = Arc::new(worker::MapData {
                 dem: Arc::clone(&data.dem),
-                heightmap: Arc::new(heightmap),
-                surfaces: Arc::clone(&data.surfaces),
+                heightmap: Arc::new(preview.heightmap),
+                surfaces: Arc::new(preview.surfaces),
                 imagery: data.imagery.clone(),
                 copy_problem: data.copy_problem.clone(),
             });
@@ -911,6 +958,7 @@ impl NavesApp {
             Arc::clone(data),
             self.previewed.clone(),
             self.form.project.clone(),
+            self.form.dir().to_path_buf(),
             way_ids,
         ));
     }
@@ -1295,8 +1343,13 @@ impl NavesApp {
             | Action::BrushWeaker
             | Action::BrushStronger => self.brush_change(action),
             Action::Tool(tool) => {
-                self.tool = tool;
-                edit::tools::sync(self);
+                // V and C draw a shape on a level that has no Area or Line of its own
+                if let Some(kind) = self.shape_for_tool(tool) {
+                    self.pick_shape(kind);
+                } else {
+                    self.tool = tool;
+                    edit::tools::sync(self);
+                }
             }
             Action::SearchItems => self.palette.focus_search = true,
             Action::Settings => self.open_settings(),
@@ -1348,6 +1401,7 @@ impl NavesApp {
             }
             Action::Finish => edit::tools::finish_drawing(self),
             Action::Delete => self.delete_selection(),
+            Action::Duplicate => self.duplicate_selection(),
             Action::Redo => self.redo(),
             Action::Regenerate => self.regenerate(),
             Action::Help => self.help_open = !self.help_open,
@@ -1482,6 +1536,18 @@ impl NavesApp {
         self.levels.iter().any(|d| d.level == self.panel.active)
     }
 
+    /// The tools Place brings to a level that is not Objects, while a model is picked in the list: the active level
+    /// keeps its own keys (on Roads T stays Join).
+    fn place_tools(&self) -> &'static [levels::ToolDef] {
+        let on_objects = self.panel.active == levels::Level::Objects
+            || self.item_level == Some(levels::Level::Objects);
+        if self.picked_model().is_some() && !on_objects {
+            levels::objects::PLACE_TOOLS
+        } else {
+            &[]
+        }
+    }
+
     /// The band, the view and the status line.
     fn middle(&mut self, ui: &mut egui::Ui) {
         let full = ui.available_rect_before_wrap();
@@ -1498,8 +1564,13 @@ impl NavesApp {
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(map), |ui| self.map_ui(ui));
         let brush_text = self.notice.is_none().then(|| self.brush_status()).flatten();
+        // the brush and Place say what they would do now, more than the tool of the level can say in one word
+        let place_text = (brush_text.is_none() && self.notice.is_none())
+            .then(|| self.place_status())
+            .flatten();
         let text = brush_text
             .clone()
+            .or(place_text)
             .unwrap_or(std::borrow::Cow::Borrowed(self.status_text()));
         let staged = brush_text.is_some() || self.active_shape().is_some();
         let edited = self.edit.session().is_some_and(|s| s.dirty);
@@ -1733,6 +1804,7 @@ impl NavesApp {
         edit::tools::sync(self);
         self.held = ui.input(|i| i.modifiers);
         self.brush_wheel(ui);
+        self.place_wheel(ui);
         let overlay = self.overlay_shapes();
         self.map_rect = rect;
         let frame = ViewFrame {
@@ -1775,7 +1847,11 @@ impl NavesApp {
         if matches!(event, ViewEvent::Click { .. } | ViewEvent::Press { .. }) {
             self.notice = None;
         }
-        if self.tool == shortcuts::ToolId::MOVE && edit::shapes::move_event(self, event) {
+        if self.tool == shortcuts::ToolId::MOVE
+            && (edit::shapes::move_event(self, event)
+                || edit::place::move_event(self, event)
+                || edit::built::move_event(self, event))
+        {
             return;
         }
         if self.active_shape().is_some() {
@@ -1788,12 +1864,13 @@ impl NavesApp {
             }
             return;
         }
-        // the active level's tool wins over the picked item's level's
+        // the active level's tool wins over the picked item's level's, and over Place while a model is picked
         let tool = [Some(self.panel.active), self.item_level]
             .into_iter()
             .flatten()
             .filter_map(|l| self.levels.iter().find(|d| d.level == l))
             .flat_map(|d| d.tools.iter())
+            .chain(self.place_tools())
             .find(|t| t.tool == self.tool)
             .and_then(|t| t.on_event);
         if let Some(on_event) = tool {
@@ -1816,11 +1893,24 @@ impl NavesApp {
         }
         if self.tool == shortcuts::ToolId::MOVE
             && self.selected_shape().is_some()
-            && !self.levels.iter().any(|d| {
-                d.level == self.panel.active && d.tools.iter().any(|t| t.tool == self.tool)
-            })
+            && !self.level_has_tool(self.tool)
         {
             return "Move: drag a corner of the shape.";
+        }
+        if self.tool == shortcuts::ToolId::MOVE
+            && self.selected_model().is_some()
+            && !self.level_has_tool(self.tool)
+        {
+            return "Move: drag the object where it should stand.";
+        }
+        if self.tool == shortcuts::ToolId::MOVE
+            && self.selected_built().is_some()
+            && !self.level_has_tool(self.tool)
+        {
+            return "Move: drag the piece where it should stand.";
+        }
+        if let Some(status) = self.span_status() {
+            return status;
         }
         let Some(def) = self.levels.iter().find(|d| d.level == self.panel.active) else {
             return "";
@@ -1832,6 +1922,7 @@ impl NavesApp {
             .into_iter()
             .flatten()
             .flat_map(|d| d.tools.iter())
+            .chain(self.place_tools())
             .find(|t| t.tool == self.tool);
         tool.map_or(def.status, |t| t.status)
     }
@@ -1841,6 +1932,8 @@ impl NavesApp {
     fn overlay_shapes(&self) -> Vec<edit::overlay::OverlayShape> {
         let mut shapes = self.session_shapes();
         shapes.extend(self.shape_outlines());
+        shapes.extend(self.model_shapes());
+        shapes.extend(self.built_shapes());
         shapes.extend(self.brush_drag_shapes());
         shapes.extend(self.brush_ring());
         shapes.extend(self.chat_highlight_shape());
@@ -1910,7 +2003,10 @@ impl NavesApp {
             edit::hit::Target::Way(way) | edit::hit::Target::Node { way, .. } => {
                 Some(edit::overlay::Hovered { way, ends_only })
             }
-            edit::hit::Target::Shape(_) => None,
+            edit::hit::Target::Shape(_)
+            | edit::hit::Target::Model(_)
+            | edit::hit::Target::Built(_)
+            | edit::hit::Target::Span(_) => None,
         }
     }
 
@@ -1929,6 +2025,10 @@ impl NavesApp {
     /// Roads level a source way or node comes first, with the built piece under the click listed after it.
     fn select(&mut self, at: viewport::WorldPoint, modifiers: egui::Modifiers) {
         let piece = selection::pick_at(self, at, modifiers);
+        // Alt on the Roads level picks the bridge span under the click, before the piece the road layer shows
+        let span = (self.panel.active == levels::Level::Roads && modifiers.alt)
+            .then(|| edit::built::pick_span(self, at))
+            .flatten();
         let source = (self.panel.active == levels::Level::Roads && !modifiers.alt)
             .then(|| {
                 let session = self.edit.session()?;
@@ -1939,7 +2039,9 @@ impl NavesApp {
         // its outline, and only when nothing of the level is there
         let on_terrain = self.panel.active == levels::Level::Terrain && !modifiers.alt;
         let shape_first = on_terrain.then(|| self.shape_at(at, true)).flatten();
-        self.selection = if shape_first.is_some() {
+        self.selection = if span.is_some() {
+            span
+        } else if shape_first.is_some() {
             shape_first
         } else {
             let picked = match (source, piece) {
@@ -2038,6 +2140,60 @@ impl NavesApp {
         });
     }
 
+    /// The properties of the generated object or bridge span that is selected, with the changes they offer; `true`
+    /// when one of them is selected.
+    fn built_properties_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let piece = self
+            .selected_built()
+            .and_then(|id| self.built_objects().into_iter().find(|o| o.id == id));
+        if let Some(piece) = piece {
+            let edit = self.object_edit(&piece.id);
+            let picked = self.picked_model().map(str::to_owned);
+            if let Some(change) =
+                edit::built::built_properties(ui, &piece, edit.as_ref(), picked.as_deref())
+            {
+                // a failure is a problem and in the log already
+                self.change_built(&piece, &change).ok();
+            }
+            return true;
+        }
+        let span = self.selected_span().and_then(|id| {
+            let generated = self.generated_roads()?;
+            generated.spans.iter().find(|span| span.id == id).cloned()
+        });
+        let Some(span) = span else {
+            return false;
+        };
+        let replacement = self.span_replacement(&span);
+        if let Some(change) = edit::built::span_properties(ui, &span, replacement.as_ref()) {
+            // a failure is a problem and in the log already
+            self.change_span(&span, &change).ok();
+        }
+        true
+    }
+
+    /// The piece of the last build that a click on a way listed below it, under the way's own properties.
+    fn built_here_ui(&self, ui: &mut egui::Ui) {
+        let rows = self.selection.as_ref().map(|s| {
+            let from = s.rows.iter().position(|(name, _)| name == "Built here");
+            from.map_or_else(Vec::new, |i| s.rows.iter().skip(i).cloned().collect())
+        });
+        let Some(rows) = rows.filter(|rows| !rows.is_empty()) else {
+            return;
+        };
+        ui.add_space(8.0);
+        egui::Grid::new("built-here")
+            .num_columns(2)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                for (name, value) in &rows {
+                    ui.label(name);
+                    ui.label(value);
+                    ui.end_row();
+                }
+            });
+    }
+
     /// What the selection is, under the stack.
     fn properties_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(id) = self.selected_shape() {
@@ -2047,9 +2203,11 @@ impl NavesApp {
                 .and_then(|s| s.source.terrain.shapes.iter().find(|x| x.id == id));
             if let Some(shape) = shape {
                 let ground = self.shape_ground(shape);
-                let attached = shape
-                    .attached
-                    .map(|naves_core::edits::Attached::Way(w)| w.to_string());
+                let attached = shape.attached.map(|attached| match attached {
+                    naves_core::edits::Attached::Way(way) => way.to_string(),
+                    naves_core::edits::Attached::Model(id) => format!("model {id}"),
+                    naves_core::edits::Attached::Bridge(id) => format!("bridge {id}"),
+                });
                 if let Some(change) =
                     edit::properties::shape_properties(ui, shape, attached, ground)
                 {
@@ -2059,11 +2217,42 @@ impl NavesApp {
                 return;
             }
         }
-        let way = self.selection.as_ref().and_then(|s| match s.target? {
-            edit::hit::Target::Way(way) => Some((way, None)),
-            edit::hit::Target::Node { node, way } => Some((way, Some(node))),
-            edit::hit::Target::Shape(_) => None,
+        let model = self.selected_model().and_then(|id| {
+            let session = self.edit.session()?;
+            session
+                .source
+                .objects
+                .models
+                .iter()
+                .find(|model| model.id == id)
+                .cloned()
         });
+        if let Some(model) = model {
+            let is_road_part = self
+                .catalog
+                .as_deref()
+                .is_some_and(|catalog| catalog.is_road_part(&model.model));
+            let name = levels::roads::model_name(&model.model);
+            if let Some(change) = edit::place::model_properties(ui, &model, &name, is_road_part) {
+                // a failure is a problem and in the log already
+                self.change_model(model.id, &change).ok();
+            }
+            return;
+        }
+        if self.built_properties_ui(ui) {
+            return;
+        }
+        let way = self
+            .selection
+            .as_ref()
+            .and_then(|s| match s.target.as_ref()? {
+                edit::hit::Target::Way(way) => Some((*way, None)),
+                edit::hit::Target::Node { node, way } => Some((*way, Some(*node))),
+                edit::hit::Target::Shape(_)
+                | edit::hit::Target::Model(_)
+                | edit::hit::Target::Built(_)
+                | edit::hit::Target::Span(_) => None,
+            });
         if let Some((raw, node)) = way
             && let Some(session) = self.edit.session()
             && session.way(raw).is_some()
@@ -2072,24 +2261,7 @@ impl NavesApp {
                 // a failure is a problem and in the log already
                 self.change_way(raw, &change).ok();
             }
-            // the built piece under the click, listed after the way
-            let built = self.selection.as_ref().map(|s| {
-                let from = s.rows.iter().position(|(name, _)| name == "Built here");
-                from.map_or_else(Vec::new, |i| s.rows.iter().skip(i).cloned().collect())
-            });
-            if let Some(rows) = built.filter(|r| !r.is_empty()) {
-                ui.add_space(8.0);
-                egui::Grid::new("built-here")
-                    .num_columns(2)
-                    .spacing([10.0, 4.0])
-                    .show(ui, |ui| {
-                        for (name, value) in &rows {
-                            ui.label(name);
-                            ui.label(value);
-                            ui.end_row();
-                        }
-                    });
-            }
+            self.built_here_ui(ui);
             return;
         }
         let Some(selection) = &self.selection else {

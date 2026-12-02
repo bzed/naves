@@ -71,7 +71,32 @@ modded class MissionGameplay
 		m_NcCam.SetFOV(fov);
 		m_NcCam.SetActive(true);
 		GetGame().GetMission().GetHud().Show(false);
+		NcProbe(seq, pos, yaw, pitch);
 		NcAck(seq, "ok " + pos[0].ToString() + " " + pos[1].ToString() + " " + pos[2].ToString() + " surf=" + GetGame().SurfaceY(x, z).ToString() + " road=" + ry.ToString());
+	}
+
+	// Where the camera really ended up and what this client itself finds around it: a shot that shows
+	// nothing says little without it (the acknowledgement only echoes what was asked for).
+	void NcProbe(int seq, vector asked, float yaw, float pitch)
+	{
+		FileHandle fh = OpenFile("$profile:nc_client.txt", FileMode.WRITE);
+		if (fh == 0)
+			return;
+		vector cam = m_NcCam.GetPosition();
+		vector ori = m_NcCam.GetOrientation();
+		FPrintln(fh, "" + seq + " asked " + asked[0].ToString() + " " + asked[1].ToString() + " " + asked[2].ToString() + " " + yaw.ToString() + " " + pitch.ToString());
+		FPrintln(fh, "cam " + cam[0].ToString() + " " + cam[1].ToString() + " " + cam[2].ToString() + " ori " + ori[0].ToString() + " " + ori[1].ToString() + " " + ori[2].ToString());
+		array<Object> objs = new array<Object>;
+		array<CargoBase> prox = new array<CargoBase>;
+		GetGame().GetObjectsAtPosition(cam, 40, objs, prox);
+		FPrintln(fh, "objects " + objs.Count());
+		for (int k = 0; k < objs.Count() && k < 40; k++)
+		{
+			Object ob = objs.Get(k);
+			if (ob)
+				FPrintln(fh, ob.GetType() + " | " + ob.GetPosition()[0].ToString() + " " + ob.GetPosition()[1].ToString() + " " + ob.GetPosition()[2].ToString());
+		}
+		CloseFile(fh);
 	}
 
 	void NcAck(int seq, string what)
