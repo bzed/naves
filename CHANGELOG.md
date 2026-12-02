@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Switching to another agent in the chat keeps the conversation, and the new agent gets it with your next message.
 - Settings → Agent and the manual say plainly that, while access is on, any program you run can use the open editor through `naves mcp --attach` (the entry holds no secret and the bare attach falls back to the newest editor).
 - Edits of generated objects live in `edits/objects.toml` in latitude and longitude and follow their object by place when its name changed; `edits/overrides.toml` is still read, and the editor moves it into `edits/objects.toml` the first time you change an object, keeping the old file as `overrides.toml.migrated`. The moved edits are a step of their own, so undoing your first object edit leaves them in place.
 
@@ -20,6 +21,7 @@ All notable changes to this project are documented here. The format follows
 
 - V and C pick an earthwork shape when none is picked. Buttons and fields have no edge in the dark theme; checkboxes
   keep theirs. The ground colours follow a terrain edit at once.
+- An empty argument row in Settings → Agent is no longer passed to the agent program.
 - Stopping an agent no longer holds up the editor while it leaves, and on Windows the whole tree of programs the
   agent started is ended with it.
 - Ending the agent in the editor ends the programs it started too, also when the editor closes.
@@ -45,6 +47,14 @@ All notable changes to this project are documented here. The format follows
 - Generated objects can be moved, deleted and replaced on the Objects level; a bridge is replaced
   as a whole from the Roads level (Alt+click). A generated object you took away keeps its dashed outline on the map,
   also after the roads were built again and it is no longer generated.
+- Agents get a guide to the editor, its data and its tools (the MCP tool `guide`): a line for every tool of
+  the MCP server, the terrain and object ones included, the ids the tools take and the edit file each change is
+  written to.
+- The chat's header lets you choose the agent's model, thinking level and its other settings; they are remembered
+  per agent.
+- An agent's entry in `settings.toml` keeps what you chose for its settings and the models it offered last time:
+  its next session opens with the choices it still offers, and the picker of the chat can name the models of an
+  agent that is not running.
 - Settings → Agent sets up the agents the chat starts: one row per agent with **Use**, **Test**, **Change** and
   **Remove**, and **Add** with the presets of Claude Agent, Codex, Gemini CLI, Mistral Vibe and OpenCode (the
   installed ones first) or any other program. A row with arguments is edited one argument at a time, **Test** starts

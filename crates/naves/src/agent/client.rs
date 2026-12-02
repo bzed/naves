@@ -30,8 +30,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
 use super::events::{
-    AgentState, AuthMethodView, Command, Event, PlanStep, QuestionOption, QuestionView,
-    ToolCallView, ToolContentView,
+    AgentState, AuthMethodView, Chosen, Command, Event, PlanStep, QuestionOption, QuestionView,
+    SettingChoice, SettingKind, SettingValue, SettingView, ToolCallView, ToolContentView,
 };
 use super::transport;
 
@@ -43,6 +43,8 @@ const PROBE_DEADLINE: Duration = Duration::from_secs(33);
 const SESSION_DEADLINE: Duration = Duration::from_secs(30);
 /// How long `authenticate` may take; the user may have to use a browser.
 const AUTH_DEADLINE: Duration = Duration::from_secs(120);
+/// How long a light request may take: a change of a setting (spec 5.9).
+const LIGHT_DEADLINE: Duration = Duration::from_secs(10);
 /// How long the agent has to end a turn after `session/cancel` before a restart is offered.
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
 /// How long a question answered at the end of a session may take to reach the agent.
@@ -55,6 +57,10 @@ const MAX_IMAGE: usize = 8 * 1024 * 1024;
 const MAX_SHORT: usize = 1024;
 /// How many parts a list of the agent (tool output, plan steps, options, login methods) may have.
 const MAX_ITEMS: usize = 100;
+/// How many settings one session may have (spec 5.9).
+const MAX_OPTIONS: usize = 16;
+/// How many choices one setting may list (spec 5.9).
+const MAX_CHOICES: usize = 128;
 /// How many messages and tool calls of one turn are tracked.
 const MAX_TRACKED: usize = 1000;
 /// How many questions may be open at once; the agent's others are answered as cancelled.
@@ -88,6 +94,9 @@ pub struct McpEntry {
     pub args: Vec<String>,
     /// Its environment; holds the token, so it is never logged.
     pub env: Vec<(String, String)>,
+    /// The guide of the editor's host (spec 5.9): what the agent is told about the project, its data and its
+    /// tools. Long, and no secret, so it is neither cut nor hidden, but it is never logged.
+    pub guide: String,
 }
 
 impl McpEntry {
@@ -118,6 +127,7 @@ impl std::fmt::Debug for McpEntry {
                 "env",
                 &self.env.iter().map(|(name, _)| name).collect::<Vec<_>>(),
             )
+            .field("guide", &format_args!("<{} bytes>", self.guide.len()))
             .finish()
     }
 }
@@ -189,9 +199,46 @@ struct Session {
     program: String,
     /// What the conversation says when there is no editor entry for the agent.
     no_editor_note: &'static str,
+    /// The values the user chose for the agent's settings in an earlier session (spec 5.9), by option id.
+    chosen: Vec<(String, Chosen)>,
     /// Only `initialize`: the session ends after the agent said who it is, without opening a conversation (the
     /// Test button of Settings → Agent).
     probe: bool,
+}
+
+impl Session {
+    /// The guide this session's agent is told (spec 5.9), when there is one: without the editor's entry the agent
+    /// has no tools, so the guide has nothing to explain.
+    fn guide(&self) -> Option<&str> {
+        self.mcp
+            .as_ref()
+            .map(|entry| entry.guide.as_str())
+            .filter(|guide| !guide.is_empty())
+    }
+}
+
+/// How the guide reaches the agent (spec 5.9). An agent that advertises `sessionCapabilities.systemPrompt` gets it
+/// with `session/new`; the others get it in front of the first prompt of each conversation, because the protocol
+/// forbids sending it to them.
+struct Guide {
+    /// Whether the agent takes it as its system prompt.
+    as_system_prompt: bool,
+    /// Whether the conversation that is open still owes it to its first prompt.
+    owed: bool,
+}
+
+impl Guide {
+    /// What the agent's answer to `initialize` says about it.
+    fn new(init: &v1::InitializeResponse) -> Self {
+        Self {
+            as_system_prompt: init
+                .agent_capabilities
+                .session_capabilities
+                .system_prompt
+                .is_some(),
+            owed: false,
+        }
+    }
 }
 
 /// How the session ended.
@@ -296,7 +343,9 @@ const DROP_WAIT: Duration = Duration::from_millis(500);
 impl AgentClient {
     /// Starts `agent` in `project` and opens a conversation. The program is looked up and spawned here; the
     /// protocol runs in a task on `rt`, so this does not wait for the agent. `mcp` is the editor's entry for
-    /// `session/new`; without one the conversation says `no_editor_note`. `wake` is called after every event.
+    /// `session/new`; without one the conversation says `no_editor_note`. `chosen` is what the user last picked
+    /// for the agent's settings: it is sent once a conversation is open (spec 5.9). `wake` is called after every
+    /// event.
     ///
     /// # Errors
     ///
@@ -307,6 +356,7 @@ impl AgentClient {
         project: &Path,
         mcp: Option<McpEntry>,
         no_editor_note: &'static str,
+        chosen: Vec<(String, Chosen)>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         Self::start_with(
@@ -315,6 +365,7 @@ impl AgentClient {
             project,
             mcp,
             no_editor_note,
+            chosen,
             wake,
             Options::default(),
         )
@@ -344,6 +395,7 @@ impl AgentClient {
             dir,
             None,
             NO_EDITOR_NOTE,
+            Vec::new(),
             wake,
             Options {
                 probe: true,
@@ -395,12 +447,17 @@ impl AgentClient {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per thing a start needs, plus the options of the tests"
+    )]
     fn start_with(
         rt: &Handle,
         agent: &AgentCommand,
         project: &Path,
         mcp: Option<McpEntry>,
         no_editor_note: &'static str,
+        chosen: Vec<(String, Chosen)>,
         wake: impl Fn() + Send + Sync + 'static,
         options: Options,
     ) -> Result<Self, String> {
@@ -442,8 +499,15 @@ impl AgentClient {
             |name| name.to_string_lossy().into_owned(),
         );
         let secrets = mcp.as_ref().map(McpEntry::secrets).unwrap_or_default();
-        let (mut client, session, commands) =
-            Self::channels(wake, project, mcp, no_editor_note, program, options.probe);
+        let (mut client, session, commands) = Self::channels(
+            wake,
+            project,
+            mcp,
+            no_editor_note,
+            chosen,
+            program,
+            options.probe,
+        );
         let tail = Arc::new(Mutex::new(Vec::new()));
         let reader = rt.spawn(read_stderr(stderr, Arc::clone(&tail), secrets));
         let (over_tx, over) = mpsc::channel::<()>();
@@ -466,6 +530,7 @@ impl AgentClient {
         project: &Path,
         mcp: Option<McpEntry>,
         no_editor_note: &'static str,
+        chosen: Vec<(String, Chosen)>,
         program: String,
         probe: bool,
     ) -> (Self, Session, UnboundedReceiver<Command>) {
@@ -483,6 +548,7 @@ impl AgentClient {
             mcp,
             program,
             no_editor_note,
+            chosen,
             probe,
         };
         (
@@ -508,10 +574,18 @@ impl AgentClient {
         project: &Path,
         mcp: Option<McpEntry>,
         no_editor_note: &'static str,
+        chosen: Vec<(String, Chosen)>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let (mut client, session, commands) =
-            Self::channels(wake, project, mcp, no_editor_note, "fake".to_owned(), false);
+        let (mut client, session, commands) = Self::channels(
+            wake,
+            project,
+            mcp,
+            no_editor_note,
+            chosen,
+            "fake".to_owned(),
+            false,
+        );
         let (over_tx, over) = mpsc::channel::<()>();
         client.ending = Some(Ending { leader: None, over });
         rt.spawn(async move {
@@ -793,6 +867,10 @@ async fn run_session(
 type Connection = agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Agent>;
 
 /// The session proper: `initialize`, `session/new`, then the commands.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per command of the session, and the protocol defines seven"
+)]
 async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut Inbox) -> End {
     let emit = &session.emit;
     let request = v1::InitializeRequest::new(ProtocolVersion::V1)
@@ -838,11 +916,13 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
             description: method.description().map(short),
         })
         .collect();
+    let mut guide = Guide::new(&init);
 
-    let mut conversation = match open_session(cx, session, shared, &methods, inbox).await {
-        Ok(id) => id,
-        Err(end) => return end,
-    };
+    let mut conversation =
+        match open_session(cx, session, shared, &methods, inbox, &mut guide).await {
+            Ok(id) => id,
+            Err(end) => return end,
+        };
     loop {
         tokio::select! {
             command = inbox.next() => match command {
@@ -852,22 +932,35 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
                 }
                 Some(Command::NewChat) => {
                     settle(shared.cancel_pending()).await;
-                    conversation = match open_session(cx, session, shared, &methods, inbox).await {
-                        Ok(id) => id,
-                        Err(end) => return end,
-                    };
+                    conversation =
+                        match open_session(cx, session, shared, &methods, inbox, &mut guide).await {
+                            Ok(id) => id,
+                            Err(end) => return end,
+                        };
                 }
                 Some(Command::Authenticate { method }) => {
-                    conversation = match log_in(cx, session, shared, &methods, inbox, method).await {
-                        Ok(id) => id,
-                        Err(end) => return end,
-                    };
-                }
-                Some(Command::Prompt { text, context }) => match &conversation {
-                    Some(id) => {
-                        if let Err(end) =
-                            turn(cx, session, shared, inbox, id, text, context).await
+                    conversation =
+                        match log_in(cx, session, shared, &methods, inbox, method, &mut guide)
+                            .await
                         {
+                            Ok(id) => id,
+                            Err(end) => return end,
+                        };
+                }
+                Some(Command::Prompt {
+                    text,
+                    context,
+                    earlier,
+                }) => match &conversation {
+                    Some(id) => {
+                        // the first message of the conversation carries the guide when the agent takes no system
+                        // prompt; the one after it goes without it
+                        let before = Before {
+                            guide: std::mem::take(&mut guide.owed),
+                            earlier,
+                            context,
+                        };
+                        if let Err(end) = turn(cx, session, shared, inbox, id, text, before).await {
                             return end;
                         }
                     }
@@ -876,11 +969,28 @@ async fn drive(cx: &Connection, session: &Session, shared: &Shared, inbox: &mut 
                     )),
                 },
                 Some(Command::Answer { request, option }) => shared.answer(request, option),
+                Some(Command::SetSetting { id, value }) => {
+                    let ended =
+                        change_setting(cx, session, inbox, conversation.as_ref(), id, &value).await;
+                    if let Some(end) = ended {
+                        return end;
+                    }
+                }
                 Some(Command::Cancel) => tracing::debug!("a cancel without a running turn"),
             },
             termination = cx.terminated() => return lost(&termination),
         }
     }
+}
+
+/// What goes in front of the user's text of a prompt, in this order (spec 5.9 and 5.6).
+struct Before {
+    /// The guide, when the conversation still owes it to this prompt because the agent takes no system prompt.
+    guide: bool,
+    /// The conversation the user had with another agent before a switch, when this is the first message after it.
+    earlier: String,
+    /// What the editor shows: the selection, the view and the level.
+    context: String,
 }
 
 /// One turn: the prompt goes out, and the answer is awaited while the commands are still handled. `Cancel`,
@@ -894,12 +1004,12 @@ async fn turn(
     inbox: &mut Inbox,
     id: &v1::SessionId,
     text: String,
-    context: String,
+    before: Before,
 ) -> Result<(), End> {
     // What arrived while the agent was starting and waits behind this prompt (a cancel, for example) belongs to
     // this turn: it is handled first, in order. What the turn does not use goes back to the inbox.
     let mut early = std::mem::take(&mut inbox.queued);
-    let result = turn_loop(cx, session, shared, inbox, &mut early, id, text, context).await;
+    let result = turn_loop(cx, session, shared, inbox, &mut early, id, text, &before).await;
     while let Some(command) = early.pop_back() {
         inbox.queued.push_front(command);
     }
@@ -918,14 +1028,24 @@ async fn turn_loop(
     early: &mut VecDeque<Command>,
     id: &v1::SessionId,
     text: String,
-    context: String,
+    before: &Before,
 ) -> Result<(), End> {
     let emit = &session.emit;
     emit.state(AgentState::Working);
     shared.begin_turn();
     let mut blocks = Vec::new();
-    if !context.is_empty() {
-        blocks.push(v1::ContentBlock::from(context));
+    // what the agent has to know first: the guide, when its session could not carry it, then the conversation it
+    // gets from the agent before, then what the editor shows, and last what the user wrote
+    if before.guide
+        && let Some(text) = session.guide()
+    {
+        blocks.push(v1::ContentBlock::from(text.to_owned()));
+    }
+    if !before.earlier.is_empty() {
+        blocks.push(v1::ContentBlock::from(before.earlier.clone()));
+    }
+    if !before.context.is_empty() {
+        blocks.push(v1::ContentBlock::from(before.context.clone()));
     }
     blocks.push(v1::ContentBlock::from(text));
     let mut request = std::pin::pin!(
@@ -1035,6 +1155,7 @@ async fn log_in(
     methods: &[AuthMethodView],
     inbox: &mut Inbox,
     method: String,
+    guide: &mut Guide,
 ) -> Result<Option<v1::SessionId>, End> {
     let emit = &session.emit;
     let login_failed = |why: &str| {
@@ -1055,7 +1176,7 @@ async fn log_in(
     )
     .await
     {
-        Waited::Done(Ok(_)) => open_session(cx, session, shared, methods, inbox).await,
+        Waited::Done(Ok(_)) => open_session(cx, session, shared, methods, inbox, guide).await,
         Waited::Done(Err(error))
             if agent_client_protocol::is_incoming_transport_closed(&error)
                 || cx.termination().is_some() =>
@@ -1068,14 +1189,15 @@ async fn log_in(
     }
 }
 
-/// `session/new` with the folder and the editor's MCP server. On "authentication required" the methods go to
-/// the GUI and the session waits for a login.
+/// `session/new` with the folder, the editor's MCP server and, when the agent takes one, the guide as its system
+/// prompt. On "authentication required" the methods go to the GUI and the session waits for a login.
 async fn open_session(
     cx: &Connection,
     session: &Session,
     shared: &Shared,
     methods: &[AuthMethodView],
     inbox: &mut Inbox,
+    guide: &mut Guide,
 ) -> Result<Option<v1::SessionId>, End> {
     let emit = &session.emit;
     shared.set_session(None);
@@ -1094,7 +1216,14 @@ async fn open_session(
         emit.emit(Event::Note(session.no_editor_note.to_owned()));
         Vec::new()
     };
-    let request = v1::NewSessionRequest::new(session.project.clone()).mcp_servers(servers);
+    let mut request = v1::NewSessionRequest::new(session.project.clone()).mcp_servers(servers);
+    if guide.as_system_prompt
+        && let Some(text) = session.guide()
+    {
+        request = request.system_prompt(v1::SystemPrompt::new(vec![v1::ContentBlock::from(
+            text.to_owned(),
+        )]));
+    }
     match wait_for(
         cx.send_request(request).block_task(),
         SESSION_DEADLINE,
@@ -1105,6 +1234,12 @@ async fn open_session(
     {
         Waited::Done(Ok(opened)) => {
             shared.set_session(Some(opened.session_id.clone()));
+            // an agent that takes no system prompt is told the guide with its first prompt instead
+            guide.owed = session.guide().is_some() && !guide.as_system_prompt;
+            let list = settings(opened.config_options.as_deref().unwrap_or_default());
+            emit.emit(Event::Settings(list.clone()));
+            // what the user chose in an earlier session goes out before the first prompt that waits for a session
+            remembered_values(cx, session, inbox, &opened.session_id, list).await?;
             emit.state(AgentState::Ready);
             Ok(Some(opened.session_id))
         }
@@ -1373,6 +1508,10 @@ impl Shared {
                     .collect();
                 self.emit.emit(Event::Plan(steps));
             }
+            v1::SessionUpdate::ConfigOptionUpdate(update) => {
+                self.emit
+                    .emit(Event::Settings(settings(&update.config_options)));
+            }
             _ => tracing::debug!("a session update that Náves does not show"),
         }
     }
@@ -1606,6 +1745,259 @@ fn short(text: &str) -> String {
     format!("{}…", text.get(..end).unwrap_or_default())
 }
 
+/// The agent's settings as the GUI shows them (spec 5.9). What the agent sends is untrusted: at most
+/// [`MAX_OPTIONS`] settings with at most [`MAX_CHOICES`] choices each, and every text cut like the other short
+/// texts of the client.
+fn settings(options: &[v1::SessionConfigOption]) -> Vec<SettingView> {
+    options
+        .iter()
+        .filter(|option| fits(&option.id.to_string()))
+        .take(MAX_OPTIONS)
+        .filter_map(|option| {
+            let value = match &option.kind {
+                v1::SessionConfigKind::Select(select) => {
+                    let current = select.current_value.to_string();
+                    if !fits(&current) {
+                        tracing::debug!("a setting whose value is too long to send back");
+                        return None;
+                    }
+                    SettingValue::Select {
+                        current,
+                        choices: choices(&select.options),
+                    }
+                }
+                v1::SessionConfigKind::Boolean(toggle) => {
+                    SettingValue::Toggle(toggle.current_value)
+                }
+                _ => {
+                    tracing::debug!("a setting of a kind that Náves does not know");
+                    return None;
+                }
+            };
+            Some(SettingView {
+                id: option.id.to_string(),
+                name: short(&option.name),
+                kind: setting_kind(option),
+                value,
+            })
+        })
+        .collect()
+}
+
+/// The choices of a select, grouped ones flattened with the name of their group (spec 5.9).
+fn choices(options: &v1::SessionConfigSelectOptions) -> Vec<SettingChoice> {
+    let mut choices = Vec::new();
+    match options {
+        v1::SessionConfigSelectOptions::Ungrouped(list) => {
+            for choice in list {
+                if !push_choice(&mut choices, choice, None) {
+                    break;
+                }
+            }
+        }
+        v1::SessionConfigSelectOptions::Grouped(groups) => {
+            'groups: for group in groups {
+                for choice in &group.options {
+                    if !push_choice(&mut choices, choice, Some(&group.name)) {
+                        break 'groups;
+                    }
+                }
+            }
+        }
+        _ => tracing::debug!("choices of a shape that Náves does not know"),
+    }
+    choices
+}
+
+/// Adds one choice unless there are [`MAX_CHOICES`] already; says whether there was room.
+fn push_choice(
+    choices: &mut Vec<SettingChoice>,
+    choice: &v1::SessionConfigSelectOption,
+    group: Option<&str>,
+) -> bool {
+    if choices.len() >= MAX_CHOICES {
+        return false;
+    }
+    let value = choice.value.to_string();
+    if !fits(&value) {
+        // a cut value sent back would name nothing: the choice is left out
+        return true;
+    }
+    choices.push(SettingChoice {
+        value,
+        name: short(&choice.name),
+        group: group.map(short),
+    });
+    true
+}
+
+/// Whether an id or value of the agent can be shown and sent back as it is: not empty and at most [`MAX_SHORT`]
+/// bytes. Names are cut for showing; ids and values cannot be, since they go back to the agent.
+fn fits(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_SHORT
+}
+
+/// What a setting is for: its category first, then its id (spec 5.9).
+fn setting_kind(option: &v1::SessionConfigOption) -> SettingKind {
+    let category = option
+        .category
+        .as_ref()
+        .map(category_name)
+        .unwrap_or_default();
+    let id = option.id.to_string();
+    let either = |names: &[&str]| names.contains(&category) || names.contains(&id.as_str());
+    if either(&["model"]) {
+        SettingKind::Model
+    } else if either(&["thinking", "thought_level", "reasoning", "effort"]) {
+        SettingKind::Thinking
+    } else if either(&["mode"]) {
+        SettingKind::Mode
+    } else {
+        SettingKind::Other
+    }
+}
+
+/// The name a category has on the wire.
+fn category_name(category: &v1::SessionConfigOptionCategory) -> &str {
+    match category {
+        v1::SessionConfigOptionCategory::Mode => "mode",
+        v1::SessionConfigOptionCategory::Model => "model",
+        v1::SessionConfigOptionCategory::ModelConfig => "model_config",
+        v1::SessionConfigOptionCategory::ThoughtLevel => "thought_level",
+        v1::SessionConfigOptionCategory::Other(name) => name.as_str(),
+        _ => "other",
+    }
+}
+
+/// A chosen value in the form the protocol sends.
+fn protocol_value(value: &Chosen) -> v1::SessionConfigOptionValue {
+    match value {
+        Chosen::Value(value) => {
+            v1::SessionConfigOptionValue::value_id(v1::SessionConfigValueId::new(value.clone()))
+        }
+        Chosen::Toggle(value) => v1::SessionConfigOptionValue::boolean(*value),
+    }
+}
+
+/// Whether the agent offers `value` for `setting` now.
+fn offers(setting: &SettingView, value: &Chosen) -> bool {
+    match (&setting.value, value) {
+        (SettingValue::Select { choices, .. }, Chosen::Value(value)) => {
+            choices.iter().any(|choice| choice.value == *value)
+        }
+        (SettingValue::Toggle(_), Chosen::Toggle(_)) => true,
+        _ => false,
+    }
+}
+
+/// The remembered values the agent offers, in the order of spec 5.9: the model first, then the rest in the
+/// agent's order. A value the agent no longer offers is left out without a note.
+fn remembered(list: &[SettingView], chosen: &[(String, Chosen)]) -> Vec<(String, Chosen)> {
+    let mut order: Vec<&SettingView> = list.iter().collect();
+    // a stable sort: everything but the model stays in the agent's order
+    order.sort_by_key(|setting| u8::from(setting.kind != SettingKind::Model));
+    order
+        .into_iter()
+        .filter_map(|setting| {
+            let (_, value) = chosen.iter().find(|(id, _)| *id == setting.id)?;
+            offers(setting, value).then(|| (setting.id.clone(), value.clone()))
+        })
+        .collect()
+}
+
+/// A change of one of the agent's settings that the GUI asked for (spec 5.9); the end of the session when it
+/// ended meanwhile.
+async fn change_setting(
+    cx: &Connection,
+    session: &Session,
+    inbox: &mut Inbox,
+    conversation: Option<&v1::SessionId>,
+    option: String,
+    value: &Chosen,
+) -> Option<End> {
+    let Some(id) = conversation else {
+        // a login is missing: there is no conversation whose setting could change
+        tracing::debug!("a setting before the conversation is open");
+        return None;
+    };
+    set_config(cx, session, inbox, id, option, value)
+        .await
+        .err()
+}
+
+/// Sends one change of a setting and reports the list the agent answers with. `Ok(None)` is a refusal: the note
+/// says so and the session goes on with the agent's own value.
+async fn set_config(
+    cx: &Connection,
+    session: &Session,
+    inbox: &mut Inbox,
+    id: &v1::SessionId,
+    option: String,
+    value: &Chosen,
+) -> Result<Option<Vec<SettingView>>, End> {
+    let emit = &session.emit;
+    let request = v1::SetSessionConfigOptionRequest::new(
+        id.clone(),
+        v1::SessionConfigId::new(option),
+        protocol_value(value),
+    );
+    match wait_for(
+        cx.send_request(request).block_task(),
+        LIGHT_DEADLINE,
+        inbox,
+        emit,
+    )
+    .await
+    {
+        Waited::Done(Ok(answer)) => {
+            let list = settings(&answer.config_options);
+            emit.emit(Event::Settings(list.clone()));
+            Ok(Some(list))
+        }
+        Waited::Done(Err(error))
+            if agent_client_protocol::is_incoming_transport_closed(&error)
+                || cx.termination().is_some() =>
+        {
+            Err(failed(cx, emit, &error))
+        }
+        Waited::Done(Err(error)) => {
+            emit.emit(Event::SettingRefused(describe(&error)));
+            Ok(None)
+        }
+        Waited::TimedOut => {
+            emit.emit(Event::SettingRefused(format!(
+                "the agent did not answer within {} seconds",
+                LIGHT_DEADLINE.as_secs()
+            )));
+            Ok(None)
+        }
+        Waited::Stop => Err(stopped(emit)),
+    }
+}
+
+/// Sends what the user chose in an earlier session (spec 5.9), one value at a time; a refusal is a note, and the
+/// ones after it are still sent.
+async fn remembered_values(
+    cx: &Connection,
+    session: &Session,
+    inbox: &mut Inbox,
+    id: &v1::SessionId,
+    mut list: Vec<SettingView>,
+) -> Result<(), End> {
+    let mut sent: Vec<String> = Vec::new();
+    // one at a time: the answer of one may change what the next one may be
+    while let Some((option, value)) = remembered(&list, &session.chosen)
+        .into_iter()
+        .find(|(option, _)| !sent.contains(option))
+    {
+        sent.push(option.clone());
+        if let Some(shown) = set_config(cx, session, inbox, id, option, &value).await? {
+            list = shown;
+        }
+    }
+    Ok(())
+}
+
 /// The output of a tool call. All text of one message together is capped at [`MAX_TEXT`], the pictures at
 /// [`MAX_IMAGE`].
 fn content_views(content: &[v1::ToolCallContent]) -> Vec<ToolContentView> {
@@ -1824,6 +2216,7 @@ mod tests {
             command: PathBuf::from("/usr/bin/naves"),
             args: vec!["mcp".into(), "--attach".into(), "the-endpoint".into()],
             env: vec![("NAVES_MCP_TOKEN".into(), "the-token".into())],
+            guide: "the guide".into(),
         }
     }
 
@@ -1849,6 +2242,10 @@ mod tests {
     }
 
     /// How the fake agent behaves.
+    #[expect(
+        clippy::struct_excessive_bools,
+        reason = "one switch per behaviour of the fake agent: login, a hanging login, a question while stopping, and the system prompt"
+    )]
     #[derive(Clone)]
     struct Script {
         mode: Mode,
@@ -1860,8 +2257,19 @@ mod tests {
         auth_hangs: bool,
         /// A `session/cancel` is answered with a question (the agent keeps asking while it stops).
         ask_on_cancel: bool,
+        /// `initialize` advertises `sessionCapabilities.systemPrompt` (`{}`), so that `session/new` may carry the
+        /// guide as the agent's system prompt.
+        system_prompt: bool,
         /// `session/new` answers only when the test releases a permit.
         gate: Option<Arc<tokio::sync::Semaphore>>,
+        /// The settings `session/new` answers with.
+        options: Vec<v1::SessionConfigOption>,
+        /// The settings `session/set_config_option` answers with; the ones of `options` when it says nothing.
+        set_reply: Option<Vec<v1::SessionConfigOption>>,
+        /// `session/set_config_option` is refused with this message.
+        set_refuses: Option<&'static str>,
+        /// The prompt is answered only when the test releases a permit.
+        prompt_gate: Option<Arc<tokio::sync::Semaphore>>,
     }
 
     impl Script {
@@ -1872,7 +2280,12 @@ mod tests {
                 auth_error: None,
                 auth_hangs: false,
                 ask_on_cancel: false,
+                system_prompt: false,
                 gate: None,
+                options: Vec::new(),
+                set_reply: None,
+                set_refuses: None,
+                prompt_gate: None,
             }
         }
     }
@@ -1885,6 +2298,10 @@ mod tests {
         outcomes: Arc<Mutex<Vec<v1::RequestPermissionOutcome>>>,
         cancels: Arc<std::sync::atomic::AtomicUsize>,
         logins: Arc<Mutex<Vec<String>>>,
+        /// The changes of its settings that it was asked for.
+        sets: Arc<Mutex<Vec<v1::SetSessionConfigOptionRequest>>>,
+        /// What reached it, in order: `prompt` and `set`.
+        log: Arc<Mutex<Vec<&'static str>>>,
         changed: Arc<Notify>,
     }
 
@@ -1952,9 +2369,12 @@ mod tests {
         let (ar, aw) = tokio::io::split(agent_end);
         let seen = Seen::default();
         let authed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (for_new, for_auth, for_prompt, for_cancel) = (
+        // read before the script goes into the handlers below
+        let system_prompt = script.system_prompt;
+        let (for_new, for_auth, for_prompt, for_set, for_cancel) = (
             (seen.clone(), script.clone(), Arc::clone(&authed)),
             (seen.clone(), script.clone(), Arc::clone(&authed)),
+            (seen.clone(), script.clone()),
             (seen.clone(), script.clone()),
             (seen.clone(), script),
         );
@@ -1968,6 +2388,13 @@ mod tests {
                         response.auth_methods = vec![v1::AuthMethod::Agent(
                             v1::AuthMethodAgent::new("key", "API key"),
                         )];
+                        if system_prompt {
+                            response.agent_capabilities = v1::AgentCapabilities::new()
+                                .session_capabilities(
+                                    v1::SessionCapabilities::new()
+                                        .system_prompt(v1::SessionSystemPromptCapabilities::new()),
+                                );
+                        }
                         responder.respond(response)
                     },
                     agent_client_protocol::on_receive_request!(),
@@ -1984,7 +2411,10 @@ mod tests {
                             responder
                                 .respond_with_error(agent_client_protocol::Error::auth_required())
                         } else {
-                            responder.respond(v1::NewSessionResponse::new("s1"))
+                            responder.respond(
+                                v1::NewSessionResponse::new("s1")
+                                    .config_options(script.options.clone()),
+                            )
                         }
                     },
                     agent_client_protocol::on_receive_request!(),
@@ -2010,12 +2440,35 @@ mod tests {
                     agent_client_protocol::on_receive_request!(),
                 )
                 .on_receive_request(
+                    async move |request: v1::SetSessionConfigOptionRequest, responder, _cx| {
+                        let (seen, script) = &for_set;
+                        seen.log.lock().unwrap().push("set");
+                        seen.sets.lock().unwrap().push(request);
+                        if let Some(message) = script.set_refuses {
+                            return responder.respond_with_error(
+                                agent_client_protocol::Error::internal_error().data(message),
+                            );
+                        }
+                        let reply = script
+                            .set_reply
+                            .clone()
+                            .unwrap_or_else(|| script.options.clone());
+                        responder.respond(v1::SetSessionConfigOptionResponse::new(reply))
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
                     async move |request: v1::PromptRequest, responder, cx| {
                         let (seen, script) = for_prompt.clone();
+                        seen.log.lock().unwrap().push("prompt");
                         seen.prompts.lock().unwrap().push(request);
                         let connection = cx.clone();
                         // the handler must return so that the agent keeps reading
                         cx.spawn(async move {
+                            if let Some(gate) = &script.prompt_gate {
+                                // answers only when the test releases one
+                                gate.acquire().await.unwrap().forget();
+                            }
                             let mut stop = v1::StopReason::EndTurn;
                             match script.mode {
                                 Mode::Quiet => {}
@@ -2130,6 +2583,15 @@ mod tests {
     }
 
     fn in_process_with(script: Script, mcp: Option<McpEntry>) -> (Harness, Seen) {
+        in_process_with_chosen(script, mcp, Vec::new())
+    }
+
+    /// [`in_process_with`] with the values the user chose for the agent's settings.
+    fn in_process_with_chosen(
+        script: Script,
+        mcp: Option<McpEntry>,
+        chosen: Vec<(String, Chosen)>,
+    ) -> (Harness, Seen) {
         let (end, seen) = scripted_agent(script);
         let (notify, wake) = Harness::waker();
         let client = AgentClient::start_in_process(
@@ -2138,6 +2600,7 @@ mod tests {
             Path::new("/work/project"),
             mcp,
             NO_EDITOR_NOTE,
+            chosen,
             wake,
         );
         (Harness::new(client, notify), seen)
@@ -2168,6 +2631,8 @@ mod tests {
             name: "Fake".into(),
             command: fake_agent_program(),
             args: script.iter().map(|s| (*s).to_owned()).collect(),
+            chosen: BTreeMap::default(),
+            models: Vec::new(),
         }
     }
 
@@ -2191,6 +2656,7 @@ mod tests {
             dir.path(),
             mcp,
             NO_EDITOR_NOTE,
+            Vec::new(),
             wake,
             options,
         )
@@ -2247,6 +2713,7 @@ mod tests {
             Path::new("/work/project"),
             None,
             NO_EDITOR_NOTE,
+            Vec::new(),
             wake,
         );
         let mut h = Harness::new(client, notify);
@@ -2268,6 +2735,8 @@ mod tests {
             name: "X".into(),
             command: PathBuf::from("no-such-agent"),
             args: Vec::new(),
+            chosen: BTreeMap::default(),
+            models: Vec::new(),
         };
         let dir = tempfile::tempdir().unwrap();
         let Err(error) = AgentClient::start(
@@ -2276,6 +2745,7 @@ mod tests {
             dir.path(),
             None,
             NO_EDITOR_NOTE,
+            Vec::new(),
             || {},
         ) else {
             panic!("a missing program started");
@@ -2333,6 +2803,7 @@ mod tests {
             Path::new("/work/project"),
             None,
             NO_EDITOR_NOTE,
+            Vec::new(),
             wake,
         );
         let mut h = Harness::new(client, notify);
@@ -2586,6 +3057,8 @@ mod tests {
             name: "None".into(),
             command: "no-such-agent".into(),
             args: Vec::new(),
+            chosen: BTreeMap::default(),
+            models: Vec::new(),
         };
         assert_eq!(
             AgentClient::probe(&Handle::current(), &missing, dir.path()).await,
@@ -2721,6 +3194,16 @@ mod tests {
         Command::Prompt {
             text: text.into(),
             context: "the context".into(),
+            earlier: String::new(),
+        }
+    }
+
+    /// A prompt that carries the conversation the user had with another agent (spec 5.9).
+    fn carried(text: &str) -> Command {
+        Command::Prompt {
+            text: text.into(),
+            context: "the context".into(),
+            earlier: "the earlier conversation".into(),
         }
     }
 
@@ -2836,6 +3319,7 @@ mod tests {
             Path::new("/work/project"),
             None,
             NO_EDITOR_NOTE,
+            Vec::new(),
             "fake".to_owned(),
             false,
         );
@@ -2864,6 +3348,520 @@ mod tests {
                 {"type": "text", "text": "the question"},
             ])
         );
+    }
+
+    /// The text blocks of a prompt, as JSON: what goes on the wire, in order.
+    fn blocks(request: &v1::PromptRequest) -> serde_json::Value {
+        serde_json::to_value(&request.prompt).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_takes_a_system_prompt_gets_the_guide_there() {
+        let mut script = Script::new(Mode::Quiet);
+        script.system_prompt = true;
+        let (mut h, seen) = in_process_with(script, Some(mcp()));
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let system_prompt = seen.sessions.lock().unwrap()[0]
+            .system_prompt
+            .clone()
+            .expect("the guide as the system prompt of the session");
+        assert_eq!(
+            serde_json::to_value(&system_prompt).unwrap(),
+            serde_json::json!({
+                "mode": "append",
+                "content": [{"type": "text", "text": "the guide"}],
+            })
+        );
+        // the guide is the agent's already: the first message goes without it
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let prompts = seen.prompts.lock().unwrap();
+        assert_eq!(
+            blocks(&prompts[0]),
+            serde_json::json!([
+                {"type": "text", "text": "the context"},
+                {"type": "text", "text": "hi"},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_takes_no_system_prompt_gets_the_guide_with_the_first_message() {
+        let (mut h, seen) = in_process_with(Script::new(Mode::Quiet), Some(mcp()));
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        // the protocol forbids sending it to an agent that does not advertise it
+        assert!(seen.sessions.lock().unwrap()[0].system_prompt.is_none());
+        h.client.send(prompt("first"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        h.client.send(prompt("second"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        {
+            let prompts = seen.prompts.lock().unwrap();
+            assert_eq!(prompts.len(), 2);
+            assert_eq!(
+                blocks(&prompts[0]),
+                serde_json::json!([
+                    {"type": "text", "text": "the guide"},
+                    {"type": "text", "text": "the context"},
+                    {"type": "text", "text": "first"},
+                ])
+            );
+            assert_eq!(
+                blocks(&prompts[1]),
+                serde_json::json!([
+                    {"type": "text", "text": "the context"},
+                    {"type": "text", "text": "second"},
+                ])
+            );
+        }
+        // the next conversation is told again
+        h.client.send(Command::NewChat);
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        h.client.send(prompt("third"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let prompts = seen.prompts.lock().unwrap();
+        assert_eq!(
+            blocks(&prompts[2]),
+            serde_json::json!([
+                {"type": "text", "text": "the guide"},
+                {"type": "text", "text": "the context"},
+                {"type": "text", "text": "third"},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_carried_conversation_goes_after_the_guide_and_before_the_context() {
+        let (mut h, seen) = in_process_with(Script::new(Mode::Quiet), Some(mcp()));
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        // the first prompt of the conversation owes the guide, and carries the conversation of the agent before
+        h.client.send(carried("first"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        // the message after it carries no block again
+        h.client.send(prompt("second"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let prompts = seen.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(
+            blocks(&prompts[0]),
+            serde_json::json!([
+                {"type": "text", "text": "the guide"},
+                {"type": "text", "text": "the earlier conversation"},
+                {"type": "text", "text": "the context"},
+                {"type": "text", "text": "first"},
+            ])
+        );
+        assert_eq!(
+            blocks(&prompts[1]),
+            serde_json::json!([
+                {"type": "text", "text": "the context"},
+                {"type": "text", "text": "second"},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn without_the_editor_the_agent_is_not_told_the_guide() {
+        let mut script = Script::new(Mode::Quiet);
+        script.system_prompt = true;
+        let (mut h, seen) = in_process_with(script, None);
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        assert!(seen.sessions.lock().unwrap()[0].system_prompt.is_none());
+        h.client.send(prompt("hi"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        let prompts = seen.prompts.lock().unwrap();
+        assert_eq!(
+            blocks(&prompts[0]),
+            serde_json::json!([
+                {"type": "text", "text": "the context"},
+                {"type": "text", "text": "hi"},
+            ])
+        );
+    }
+
+    /// One choice of a select.
+    fn choice(value: &str, name: &str) -> v1::SessionConfigSelectOption {
+        v1::SessionConfigSelectOption::new(value.to_owned(), name.to_owned())
+    }
+
+    /// The settings `vibe-acp` 3.1.5 answers `session/new` with (spec 5.9).
+    fn vibe_options() -> Vec<v1::SessionConfigOption> {
+        use v1::SessionConfigOptionCategory as Category;
+        vec![
+            v1::SessionConfigOption::select(
+                "mode",
+                "Mode",
+                "accept_edits",
+                vec![
+                    choice("ask", "Ask"),
+                    choice("accept_edits", "Accept Edits"),
+                    choice("smart_approve", "Smart Approve"),
+                    choice("auto_approve", "Auto Approve"),
+                ],
+            )
+            .category(Some(Category::Mode)),
+            v1::SessionConfigOption::select(
+                "model",
+                "Model",
+                "mistral-large-4",
+                vec![
+                    choice("mistral-large-4", "Mistral Large 4"),
+                    choice("zai-glm-5-3", "GLM 5.3"),
+                    choice("zai-glm-5-3-flash", "GLM 5.3 Flash"),
+                    choice("deepseek-v4-1-flash", "DeepSeek V4.1 Flash"),
+                ],
+            )
+            .category(Some(Category::Model)),
+            v1::SessionConfigOption::select(
+                "thinking",
+                "Thinking",
+                "high",
+                vec![
+                    choice("off", "Off"),
+                    choice("low", "Low"),
+                    choice("high", "High"),
+                    choice("max", "Max"),
+                ],
+            )
+            .category(Some(Category::Other("thinking".to_owned()))),
+        ]
+    }
+
+    /// `options` with the value of `id` at `value`: what a change answers with.
+    fn with_current(
+        mut options: Vec<v1::SessionConfigOption>,
+        id: &str,
+        value: &str,
+    ) -> Vec<v1::SessionConfigOption> {
+        for option in &mut options {
+            if option.id.to_string() == id
+                && let v1::SessionConfigKind::Select(select) = &option.kind
+            {
+                option.kind = v1::SessionConfigKind::Select(v1::SessionConfigSelect::new(
+                    value.to_owned(),
+                    select.options.clone(),
+                ));
+            }
+        }
+        options
+    }
+
+    /// The list of an `Event::Settings`.
+    fn settings_of(event: &Event) -> &[SettingView] {
+        match event {
+            Event::Settings(list) => list,
+            other => panic!("not the agent's settings: {other:?}"),
+        }
+    }
+
+    /// The ids the fake agent was asked to change, in the order it was asked.
+    fn changed_ids(seen: &Seen) -> Vec<String> {
+        seen.sets
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|set| set.config_id.to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_agents_settings_are_reported() {
+        let mut script = Script::new(Mode::Quiet);
+        script.options = vibe_options();
+        let (mut h, _) = in_process_with(script, Some(mcp()));
+        let event = h.until(|e| matches!(e, Event::Settings(_))).await;
+        let list = settings_of(&event);
+        // the kinds, in the agent's order
+        assert_eq!(
+            list.iter().map(|s| s.kind).collect::<Vec<_>>(),
+            [SettingKind::Mode, SettingKind::Model, SettingKind::Thinking]
+        );
+        assert_eq!(
+            list.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["mode", "model", "thinking"]
+        );
+        // the agent's name for it, its current value and its choices
+        assert_eq!(list[1].name, "Model");
+        let SettingValue::Select { current, choices } = &list[1].value else {
+            panic!("the model is not a select");
+        };
+        assert_eq!(current, "mistral-large-4");
+        assert_eq!(
+            choices.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(),
+            [
+                "mistral-large-4",
+                "zai-glm-5-3",
+                "zai-glm-5-3-flash",
+                "deepseek-v4-1-flash"
+            ]
+        );
+        assert_eq!(choices[1].name, "GLM 5.3");
+        assert!(choices.iter().all(|c| c.group.is_none()));
+    }
+
+    #[tokio::test]
+    async fn a_setting_is_changed() {
+        let mut script = Script::new(Mode::Quiet);
+        script.options = vibe_options();
+        script.set_reply = Some(with_current(vibe_options(), "model", "zai-glm-5-3"));
+        let (mut h, seen) = in_process_with(script, Some(mcp()));
+        h.until(|e| matches!(e, Event::Settings(_))).await;
+        h.client.send(Command::SetSetting {
+            id: "model".into(),
+            value: Chosen::Value("zai-glm-5-3".into()),
+        });
+        // the list of its answer is what the menus show
+        let event = h.until(|e| matches!(e, Event::Settings(_))).await;
+        let SettingValue::Select { current, .. } = &settings_of(&event)[1].value else {
+            panic!("the model is not a select");
+        };
+        assert_eq!(current, "zai-glm-5-3");
+        // and the agent was asked with the option's id and the value
+        let sets = seen.sets.lock().unwrap().clone();
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].config_id.to_string(), "model");
+        assert_eq!(
+            sets[0].value,
+            v1::SessionConfigOptionValue::value_id("zai-glm-5-3")
+        );
+    }
+
+    #[test]
+    fn a_toggle_goes_to_the_agent_as_a_boolean() {
+        assert_eq!(
+            serde_json::to_value(protocol_value(&Chosen::Toggle(true))).unwrap(),
+            serde_json::json!({"type": "boolean", "value": true})
+        );
+        assert_eq!(
+            serde_json::to_value(protocol_value(&Chosen::Value("high".into()))).unwrap(),
+            serde_json::json!({"value": "high"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_setting_is_a_note_and_the_session_goes_on() {
+        let mut script = Script::new(Mode::Quiet);
+        script.options = vibe_options();
+        script.set_refuses = Some("the model is gone");
+        let (mut h, _) = in_process_with(script, Some(mcp()));
+        h.until(|e| matches!(e, Event::Settings(_))).await;
+        h.client.send(Command::SetSetting {
+            id: "model".into(),
+            value: Chosen::Value("gone".into()),
+        });
+        let refused = h.until(|e| matches!(e, Event::SettingRefused(_))).await;
+        assert_eq!(
+            refused,
+            Event::SettingRefused("Internal error: the model is gone".into())
+        );
+        // the session goes on
+        h.client.send(prompt("still there?"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+    }
+
+    #[tokio::test]
+    async fn a_setting_update_of_the_agent_is_reported() {
+        let update = v1::SessionUpdate::ConfigOptionUpdate(v1::ConfigOptionUpdate::new(
+            with_current(vibe_options(), "thinking", "max"),
+        ));
+        let (mut h, seen) = ready(Script::new(Mode::Updates(vec![update]))).await;
+        h.client.send(prompt("think harder"));
+        let event = h.until(|e| matches!(e, Event::Settings(_))).await;
+        let list = settings_of(&event);
+        assert_eq!(list[2].id, "thinking");
+        let SettingValue::Select { current, .. } = &list[2].value else {
+            panic!("the thinking level is not a select");
+        };
+        assert_eq!(current, "max");
+        // nothing was changed: the agent said it itself
+        assert_eq!(changed_ids(&seen), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn remembered_values_are_sent_model_first() {
+        let mut script = Script::new(Mode::Quiet);
+        script.options = vibe_options();
+        let chosen = vec![
+            ("thinking".to_owned(), Chosen::Value("low".to_owned())),
+            ("model".to_owned(), Chosen::Value("zai-glm-5-3".to_owned())),
+            ("mode".to_owned(), Chosen::Value("auto_approve".to_owned())),
+        ];
+        let (mut h, seen) = in_process_with_chosen(script, Some(mcp()), chosen);
+        // the first message is sent while the session is still opening: the values go out before it
+        h.client.send(prompt("first"));
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        assert_eq!(
+            seen.log.lock().unwrap().clone(),
+            ["set", "set", "set", "prompt"]
+        );
+        // the model first, then the rest in the agent's order
+        assert_eq!(changed_ids(&seen), ["model", "mode", "thinking"]);
+        // and nothing was refused
+        assert!(!h.seen.iter().any(|e| matches!(e, Event::Note(_))));
+    }
+
+    #[tokio::test]
+    async fn a_remembered_value_the_agent_no_longer_offers_is_skipped() {
+        let mut script = Script::new(Mode::Quiet);
+        script.options = vibe_options();
+        let chosen = vec![
+            (
+                "model".to_owned(),
+                Chosen::Value("claude-opus-5-5".to_owned()),
+            ),
+            ("thinking".to_owned(), Chosen::Value("low".to_owned())),
+            ("gone".to_owned(), Chosen::Value("whatever".to_owned())),
+        ];
+        let (mut h, seen) = in_process_with_chosen(script, Some(mcp()), chosen);
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        // the option it does not have and the value it does not offer are left alone, without a note
+        assert_eq!(changed_ids(&seen), ["thinking"]);
+        assert!(!h.seen.iter().any(|e| matches!(e, Event::Note(_))));
+    }
+
+    #[tokio::test]
+    async fn a_setting_during_a_turn_waits_for_the_turn() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut script = Script::new(Mode::Quiet);
+        script.options = vibe_options();
+        script.prompt_gate = Some(Arc::clone(&gate));
+        let (mut h, seen) = in_process_with(script, Some(mcp()));
+        h.until(|e| *e == Event::State(AgentState::Ready)).await;
+        h.client.send(prompt("a long question"));
+        h.until(|e| *e == Event::State(AgentState::Working)).await;
+        h.client.send(Command::SetSetting {
+            id: "thinking".into(),
+            value: Chosen::Value("max".into()),
+        });
+        gate.add_permits(1);
+        h.until(|e| matches!(e, Event::TurnEnded { .. })).await;
+        h.until(|e| matches!(e, Event::Settings(_))).await;
+        // the turn came first
+        assert_eq!(seen.log.lock().unwrap().clone(), ["prompt", "set"]);
+        assert_eq!(changed_ids(&seen), ["thinking"]);
+    }
+
+    #[tokio::test]
+    async fn a_setting_before_the_session_is_open_waits_for_it() {
+        // the agent answers `session/new` only when the test releases it
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut script = Script::new(Mode::Quiet);
+        script.options = vibe_options();
+        script.gate = Some(Arc::clone(&gate));
+        let (mut h, seen) = in_process_with(script, Some(mcp()));
+        h.until(|e| *e == Event::State(AgentState::Starting)).await;
+        h.client.send(Command::SetSetting {
+            id: "model".into(),
+            value: Chosen::Value("zai-glm-5-3".into()),
+        });
+        gate.add_permits(1);
+        // the session's own list, then the one its answer brings
+        h.until(|e| matches!(e, Event::Settings(_))).await;
+        h.until(|e| matches!(e, Event::Settings(_))).await;
+        assert_eq!(changed_ids(&seen), ["model"]);
+    }
+
+    #[test]
+    fn hostile_settings_do_not_panic() {
+        // 10 000 options: 16 are kept
+        let many: Vec<v1::SessionConfigOption> = (0..10_000)
+            .map(|i| {
+                v1::SessionConfigOption::boolean(format!("o{i}"), format!("Option {i}"), false)
+            })
+            .collect();
+        assert_eq!(settings(&many).len(), MAX_OPTIONS);
+
+        // 10 000 choices: 128 are kept
+        let choices: Vec<v1::SessionConfigSelectOption> = (0..10_000)
+            .map(|i| v1::SessionConfigSelectOption::new(format!("v{i}"), format!("Choice {i}")))
+            .collect();
+        let option = v1::SessionConfigOption::select("model", "Model", "v0", choices);
+        let view = settings(std::slice::from_ref(&option));
+        let SettingValue::Select { choices, .. } = &view[0].value else {
+            panic!("the model is not a select");
+        };
+        assert_eq!(choices.len(), MAX_CHOICES);
+
+        // an id and a name over the limit are cut like every other short text
+        let long = "x".repeat(MAX_SHORT * 2);
+        // an id that would have to be cut is dropped: sent back cut, it would name nothing
+        let view = settings(&[
+            v1::SessionConfigOption::boolean(long.clone(), "too long", true),
+            v1::SessionConfigOption::boolean("fast", long, true),
+        ]);
+        assert_eq!(view.len(), 1);
+        assert_eq!(view[0].id, "fast");
+        assert!(view[0].name.ends_with('…'));
+        assert_eq!(view[0].value, SettingValue::Toggle(true));
+
+        // a current value that is not among the choices stays the current value
+        let view = settings(&[v1::SessionConfigOption::select(
+            "model",
+            "Model",
+            "gone",
+            vec![choice("a", "A")],
+        )]);
+        let SettingValue::Select { current, choices } = &view[0].value else {
+            panic!("the model is not a select");
+        };
+        assert_eq!(current, "gone");
+        assert_eq!(choices.len(), 1);
+
+        // grouped choices are flattened, and an empty group shows nothing
+        let groups = vec![
+            v1::SessionConfigSelectGroup::new("g1", "Fast", vec![choice("a", "A")]),
+            v1::SessionConfigSelectGroup::new("g2", "Nothing", Vec::new()),
+            v1::SessionConfigSelectGroup::new("g3", "Slow", vec![choice("b", "B")]),
+        ];
+        let view = settings(&[v1::SessionConfigOption::select(
+            "model", "Model", "a", groups,
+        )]);
+        let SettingValue::Select { choices, .. } = &view[0].value else {
+            panic!("the model is not a select");
+        };
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].group.as_deref(), Some("Fast"));
+        assert_eq!(choices[1].value, "b");
+        assert_eq!(choices[1].group.as_deref(), Some("Slow"));
+
+        // an empty id names nothing and is dropped; an empty name is kept as it is
+        let view = settings(&[
+            v1::SessionConfigOption::select("", "Nameless id", "v", vec![choice("v", "V")]),
+            v1::SessionConfigOption::select(
+                "z",
+                "",
+                "v",
+                vec![choice("v", "V"), choice("", "Empty")],
+            ),
+        ]);
+        assert_eq!(view.len(), 1);
+        assert_eq!(view[0].id, "z");
+        assert_eq!(view[0].name, "");
+        assert_eq!(view[0].kind, SettingKind::Other);
+        let SettingValue::Select { choices, .. } = &view[0].value else {
+            panic!("a select");
+        };
+        assert_eq!(choices.len(), 1, "a choice with an empty value is left out");
+
+        // the kind comes from the category first, then from the id
+        let none = Vec::<v1::SessionConfigSelectOption>::new();
+        let view = settings(&[
+            v1::SessionConfigOption::select("effort", "Effort", "high", none.clone()),
+            v1::SessionConfigOption::select("x", "X", "a", none.clone())
+                .category(Some(v1::SessionConfigOptionCategory::ThoughtLevel)),
+            v1::SessionConfigOption::select("y", "Y", "a", none)
+                .category(Some(v1::SessionConfigOptionCategory::ModelConfig)),
+        ]);
+        assert_eq!(view[0].kind, SettingKind::Thinking);
+        assert_eq!(view[1].kind, SettingKind::Thinking);
+        assert_eq!(view[2].kind, SettingKind::Other);
     }
 
     fn tool_updates() -> Vec<v1::SessionUpdate> {
@@ -3233,6 +4231,7 @@ mod tests {
             Path::new("/work/project"),
             None,
             NO_EDITOR_NOTE,
+            Vec::new(),
             wake,
         );
         Harness::new(client, notify)

@@ -75,19 +75,59 @@ When the map would get less than 360 px beside the panel, the chat does not stan
 **Agent** on the left. That is the switchable side panel; the map keeps its width, and the tabs go away again when
 you widen the window.
 
+## The agent's model and its other settings
+
+The first line of the header is one menu, the strongest text in the panel: the agent's name, and beside it, in the
+quiet text, the model it answers with. An agent without a model setting stands there with its name alone. The
+menu lists every agent of the settings, and under each agent's name, indented, the models that agent offered the
+last time it ran; the model in use carries a **✓**. Choosing a model of the agent that runs changes it in the
+session at once. Choosing a model of another agent remembers it for that agent. Choosing another agent's name ends
+the agent that runs and starts the new one, and the conversation stays (see
+[Switching to another agent](#switching-to-another-agent)).
+
+The second line carries the agent's other settings: **Thinking** first, then **Mode**, then whatever else the agent
+offers, each in the agent's own order; a setting that is yes or no is a checkbox with the agent's name for it.
+**New chat** stands at the right end of that line, and **Start again** takes its place once the agent has stopped.
+
+While a turn runs the menus are off, with **Change it when the turn is over** as their hover text: what an agent
+does with a change in the middle of its turn is nothing to rely on.
+
+What you choose is kept for each agent in its entry of `settings.toml`
+(see [Settings → Agent](settings.md#agent)), and its next session opens with it, as far as the agent still offers
+that value: a model the agent no longer lists is skipped without a word. An agent that refuses a change says
+**{agent} did not take this setting: {message}** in the conversation, and its menu goes back to what the agent has.
+
+## Switching to another agent
+
+Choosing another agent's name in the header's menu, or one of the models under it, ends the agent that runs and
+starts the new one at once, so that its settings and its model stand in the header. The conversation **stays**:
+nothing you said goes away, and the map changes of the agent before keep their rows, with **Undo** while one of them
+is the newest edit and, where the change has a place, **Go to**.
+
+What was said so far reaches the new agent with your next message, once: your messages, the answers of the agents
+and the map changes, in the order they happened, without thoughts, tool output or pictures. The chat says so at the
+end of the conversation, **Now talking to {agent}. It gets the conversation so far with your next message.** Under
+the message you send next, **▶ Sent with the view and the conversation so far** unfolds what went with it: the
+conversation, and what the editor showed.
+
+At most the last 32 000 characters are carried; when something of it was left out, the line under the first one
+says **(earlier messages left out)**. Switching again before you send a message keeps the one block, named for the
+agent that last answered. **New chat** drops it: a new chat is a clean start.
+
 ## Reading the conversation
 
 The panel is a logbook: the agent's name, its state and the conversation, in the order things happened.
 What the agent said is read once; what it **changed** is what you come back to, so its changes to the map get rows
-of their own. The top of the panel carries the agent's name (a menu while more than one agent is set up; choosing
-another ends the running one and begins a conversation with the new one), its state in one word (**Starting**,
-**Ready**, **Working**, **Stopping**, **Stopped**), **New chat** (or **Start again** once the agent has stopped),
-**↔** and **×**.
+of their own. The top of the panel has two lines: the menu of the agent and its model, with the state in one word
+(**Starting**, **Ready**, **Working**, **Stopping**, **Stopped**), **↔** and **×**, and under it the agent's other
+settings with **New chat** (or **Start again** once the agent has stopped) at the right end, as described above.
 
 - **Messages** carry a name line, **You** or the agent's, and the text. The agent's text is Markdown, so lists,
   code spans and emphasis are drawn as such. Under your own message, **▶ Sent with the view** unfolds what the
   editor showed the agent with it: the project, the part of the map the view covers, the level, the selection and
-  where the pointer was.
+  where the pointer was. The first message after a switch says **▶ Sent with the view and the conversation so far**
+  instead, and unfolds the conversation with it
+  (see [Switching to another agent](#switching-to-another-agent)).
 - **The plan**, when the agent sent one, stays at the top while the conversation scrolls: one line,
   **▶ Plan, 2 of 4 done**, that unfolds into the steps, **✓** done, **…** running, **○** to do.
 - **Thoughts** are folded into **▶ Thought for a moment**.
@@ -165,6 +205,26 @@ With the setting on, the line under it can still name a reason (**Could not open
 connection stopped. Switch it off and on to open it again.**). Then the connection to the editor did not start, and
 the chat says **The agent cannot see the map: the editor's connection did not start. See Settings → Agent.** Switch
 access off and on again, and start a new chat.
+
+## What the agent is told
+
+Every agent gets a guide that Náves wrote for it: what Náves is, the project folder and `naves.toml`, how the
+coordinates work, where the OpenStreetMap, elevation and imagery data comes from, what the levels and the layers
+are, one line per [tool of the MCP server](mcp.md) with what it is for and which to use first, how road ids and
+tags work, and what the tools cannot do (so that it asks instead of editing project files by hand). It comes with
+Náves, so it is never stale: an update of Náves brings the guide of that version. It is not a skill you install into
+the agent.
+
+Read it in one of these places:
+
+- in the agent's own answer, by asking what Náves is or which tool to use;
+- with the MCP tool `guide` of the server that the editor runs (the same text you get from any MCP client);
+- in the source, as `crates/naves/src/mcp/guide.md`.
+
+The chat does not show the guide; it is the same for every conversation. An agent that takes a system prompt gets
+it that way when its session starts. An agent that takes none gets the guide as the first text block of the first
+message of each conversation, together with the view the editor sends (see **▶ Sent with the view** above). Both
+only happen while **Let agents use the editor** is on: without the tools the guide has nothing to explain.
 
 ## The agent runs with your rights
 

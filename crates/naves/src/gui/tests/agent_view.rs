@@ -4,6 +4,7 @@
 //! The conversation in the chat panel: messages, thoughts, tool calls, map edits, the plan, and what the panel
 //! does with content that was written to make it fail.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -80,9 +81,11 @@ fn messages_are_drawn_with_names() {
     h.state_mut().chat.push(Entry::User {
         text: "The road shown here is too steep.".to_string(),
         context: "View: x 400 to 460, y 520 to 560".to_string(),
+        earlier: String::new(),
     });
     h.state_mut().chat.push(Entry::Agent {
         message: 1,
+        name: "Claude Code".to_string(),
         text: "The upper part climbs 19 %.".to_string(),
     });
     h.run_steps(3);
@@ -119,11 +122,47 @@ fn messages_are_drawn_with_names() {
 }
 
 #[test]
+fn a_message_that_carries_the_conversation_unfolds_both() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = chat(root.path());
+    h.state_mut().chat.push(Entry::User {
+        text: "what did we talk about?".to_string(),
+        context: "View: x 400 to 460, y 520 to 560".to_string(),
+        earlier: "Earlier in this conversation the user talked to another agent, Mistral Vibe. What was said, \
+                  oldest first:\nUser: make it flatter"
+            .to_string(),
+    });
+    h.run_steps(3);
+    // the folded line of a message that carried the conversation says both
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Sent with the view")
+            .is_none(),
+        "the folded line names the conversation too"
+    );
+    let folded = "Sent with the view and the conversation so far";
+    assert!(
+        h.query_by_label_contains("User: make it flatter").is_none(),
+        "the carried conversation is folded"
+    );
+    h.get_by_role_and_label(Role::Button, folded).click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("User: make it flatter").is_some(),
+        "the carried conversation unfolds"
+    );
+    assert!(
+        h.query_by_label_contains("View: x 400 to 460").is_some(),
+        "the view unfolds with it"
+    );
+}
+
+#[test]
 fn markdown_is_rendered() {
     let root = tempfile::tempdir().unwrap();
     let mut h = chat(root.path());
     h.state_mut().chat.push(Entry::Agent {
         message: 1,
+        name: "Claude Code".to_string(),
         text: "The **upper** part climbs `19 %`.".to_string(),
     });
     h.run_steps(3);
@@ -331,6 +370,50 @@ fn a_map_edit_row_goes_and_undoes() {
 }
 
 #[test]
+fn a_map_edit_row_of_the_agent_that_left_goes_and_undoes() {
+    let mut a = with_a_map_edit();
+    let at = a
+        .app()
+        .chat
+        .entries
+        .iter()
+        .find_map(|e| match e {
+            Entry::MapEdit { at, .. } => *at,
+            _ => None,
+        })
+        .expect("the row has a place");
+
+    // the chat talks to another agent from now on, whose session starts in this process
+    a.app_mut().prefs.agent.agents.push(AgentCommand {
+        id: "other".into(),
+        name: "Other".into(),
+        command: "other-agent".into(),
+        args: Vec::new(),
+        chosen: BTreeMap::default(),
+        models: Vec::new(),
+    });
+    let mut second = Fake::new(Mode::Answers, false);
+    a.app_mut().agent_fake = Some(second.take());
+    let ctx = a.h.ctx.clone();
+    a.app_mut().agent_switch_to(&ctx, "other", None);
+    a.h.run_steps(3);
+
+    // the undo step of the earlier agent stays where it was, and its row still does what it did
+    assert!(
+        a.h.query_by_label_contains("Changed way").is_some(),
+        "the row of the agent that left is still there"
+    );
+    assert!(
+        a.h.query_by_role_and_label(Role::Button, "Undo").is_some(),
+        "its step is still the newest"
+    );
+    assert!(
+        go_to_and_check(&mut a, at),
+        "Go to frames the place of the row"
+    );
+}
+
+#[test]
 fn pointing_at_a_map_edit_row_outlines_it() {
     let mut a = with_a_map_edit();
     let at = a
@@ -508,6 +591,7 @@ fn hostile_content_is_drawn_safely() {
     ));
     h.state_mut().chat.push(Entry::Agent {
         message: 9,
+        name: "Claude Code".to_string(),
         text: format!("{}deep", "> ".repeat(500)),
     });
     h.run_steps(4);
@@ -804,6 +888,8 @@ fn talk_with(mode: Mode, auth: bool, agents: &[(&str, &str)], use_agent: Option<
             name: (*name).to_string(),
             command: format!("{id}-agent").into(),
             args: Vec::new(),
+            chosen: BTreeMap::default(),
+            models: Vec::new(),
         })
         .collect();
     let mut fake = Fake::new(mode, auth);
@@ -985,13 +1071,17 @@ fn switching_agents_cancels_the_question() {
             .iter()
             .any(|entry| matches!(entry, Entry::Question(_, None)))
     });
+    // the chat talks to the other agent from now on, whose session starts in this process
+    let mut second = Fake::new(Mode::Answers, false);
+    t.h.state_mut().agent_fake = Some(second.take());
     let ctx = t.h.ctx.clone();
-    t.h.state_mut().agent_switch(&ctx, "other");
+    t.h.state_mut().agent_switch_to(&ctx, "other", None);
     assert!(
-        t.h.state().chat.entries.is_empty(),
-        "the conversation of the old agent goes"
+        !t.h.state().chat.entries.is_empty(),
+        "the conversation stays"
     );
     assert_eq!(t.h.state().prefs.agent.use_agent.as_deref(), Some("other"));
+    // the question of the agent that left cannot be answered any more: it is cancelled, not left standing
     step_until(&mut t.h, |_| t.fake.seen.outcomes() == ["cancelled"]);
     t.h.run_steps(3);
     assert!(

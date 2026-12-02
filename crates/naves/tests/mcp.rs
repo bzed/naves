@@ -188,6 +188,7 @@ async fn lists_tools() {
             "bridge_replace",
             "build",
             "catalog_search",
+            "guide",
             "heightmap_stats",
             "imagery_fetch",
             "imagery_options",
@@ -216,6 +217,64 @@ async fn lists_tools() {
             "validation_list"
         ]
     );
+}
+
+/// The names of the guide's "## Tools" section: one line per tool, a dash, the name in backticks and what
+/// the tool is for.
+fn guide_tools(guide: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut names = Vec::new();
+    for line in guide.lines() {
+        if let Some(heading) = line.strip_prefix("## ") {
+            inside = heading.trim() == "Tools";
+            continue;
+        }
+        if inside && let Some(rest) = line.strip_prefix("- `") {
+            names.push(rest.split('`').next().unwrap_or_default().to_string());
+        }
+    }
+    names
+}
+
+#[tokio::test]
+async fn the_guide_fits_a_prompt_and_takes_no_arguments() {
+    let f = start().await;
+    let tool = f
+        .client
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name == "guide")
+        .unwrap();
+    let schema = serde_json::to_value(&tool.input_schema).unwrap();
+    assert_eq!(schema["properties"], json!({}), "{schema}");
+    let result = call(&f, "guide", json!({})).await;
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    let guide = text(&result);
+    assert!(guide.len() <= 12_000, "the guide is {} bytes", guide.len());
+    assert!(guide.contains("naves.toml"), "{guide}");
+}
+
+#[tokio::test]
+async fn the_guide_names_exactly_the_tools_of_this_server() {
+    let f = start().await;
+    let guide = text(&call(&f, "guide", json!({})).await);
+    let mut named = guide_tools(&guide);
+    named.sort();
+    let mut served: Vec<String> = f
+        .client
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name.to_string())
+        .collect();
+    served.sort();
+    assert_eq!(named, served, "{guide}");
+    // the standalone server has no view, and the guide leaves the placeholders of the build behind
+    assert!(!guide.contains("view_get"), "{guide}");
+    assert!(!guide.contains("<!--"), "{guide}");
 }
 
 /// The ids of every rule must be in the tool description of `validation_list`, in `mcp.md` and in
@@ -2021,6 +2080,8 @@ async fn the_server_explains_itself() {
     ] {
         assert!(text.contains(word), "{word}: {text}");
     }
+    // the instructions are short now; the guide has the rest
+    assert!(text.contains("Call the tool `guide` first"), "{text}");
     assert!(info.capabilities.tools.is_some());
 }
 

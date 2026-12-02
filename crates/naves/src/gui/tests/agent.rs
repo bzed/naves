@@ -310,8 +310,53 @@ fn the_editor_explains_itself() {
     let a = agent(false);
     let info = a.client.peer_info().unwrap();
     let instructions = info.instructions.clone().unwrap();
-    assert!(instructions.contains("view_get"), "{instructions}");
-    assert!(instructions.contains("Ctrl+Z"), "{instructions}");
+    assert!(instructions.contains("map metres"), "{instructions}");
+    // the instructions are short now; the guide has the rest
+    assert!(
+        instructions.contains("Call the tool `guide` first"),
+        "{instructions}"
+    );
+}
+
+/// The names of the guide's "## Tools" section: one line per tool, a dash, the name in backticks and what
+/// the tool is for.
+fn guide_tools(guide: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut names = Vec::new();
+    for line in guide.lines() {
+        if let Some(heading) = line.strip_prefix("## ") {
+            inside = heading.trim() == "Tools";
+            continue;
+        }
+        if inside && let Some(rest) = line.strip_prefix("- `") {
+            names.push(rest.split('`').next().unwrap_or_default().to_string());
+        }
+    }
+    names
+}
+
+#[test]
+fn the_guide_of_the_editor_names_its_view_tools() {
+    let mut a = agent(false);
+    let result = a.call("guide", &json!({}));
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    let guide = text(&result);
+    assert!(guide.len() <= 12_000, "the guide is {} bytes", guide.len());
+    let mut named = guide_tools(&guide);
+    named.sort();
+    let mut served: Vec<String> =
+        a.rt.block_on(a.client.list_all_tools())
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+    served.sort();
+    assert_eq!(named, served, "{guide}");
+    assert!(named.iter().any(|n| n == "view_get"), "{guide}");
+    // the editor's paragraph: what the user sees and the undo, and not the standalone one
+    assert!(guide.contains("Ctrl+Z"), "{guide}");
+    assert!(!guide.contains("<!--"), "{guide}");
+    assert!(!guide.contains("There is no undo here"), "{guide}");
 }
 
 #[test]
@@ -1126,6 +1171,12 @@ fn the_bridge_entry_names_the_running_editor() {
         "the token, and nothing else"
     );
     assert!(!entry.command.as_os_str().is_empty());
+    // the agent is told the guide of the editor (`Host::guide`), filled in, not the standalone one
+    assert_eq!(entry.guide, crate::mcp::host::editor_guide());
+    assert!(
+        entry.guide.contains("## Tools"),
+        "the guide, not an empty text"
+    );
 }
 
 #[test]

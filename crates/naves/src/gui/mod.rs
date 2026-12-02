@@ -165,6 +165,8 @@ pub struct NavesApp {
     agents_stopping: Vec<crate::agent::client::Stopping>,
     /// The conversation with the agent.
     chat: conversation::Conversation,
+    /// The conversation so far that the agent the chat switched to gets with the next message, once (spec 5.9).
+    carry: Option<String>,
     /// Where the chat panel is, how wide, and what is typed into it.
     chat_ui: agent_panel::ChatUi,
     /// Where the row of the chat under the pointer (or with the keyboard) points: outlined on the map, on every
@@ -340,6 +342,7 @@ impl NavesApp {
             agent_client: None,
             agents_stopping: Vec::new(),
             chat: conversation::Conversation::default(),
+            carry: None,
             chat_ui: agent_panel::ChatUi::default(),
             chat_highlight: None,
             files_seen: None,

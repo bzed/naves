@@ -61,7 +61,8 @@ arguments under the name. **Use** marks the one the chat starts; a fresh install
   ACP agent. An agent gets the id of its preset, or `custom-{n}` when that one is taken.
 - **Change** unfolds a row's fields: the **Command** (the program's name or its full path) and one field per
   argument, with **Add argument**, and **×** to take one away. An argument is taken whole, spaces included, so
-  nothing is split or quoted.
+  nothing is split or quoted. A field left empty says nothing: that argument is not passed to the program and is not
+  written to the settings.
 - **Test** starts the agent, asks it who it is and ends it again. The row then says **✓** and its name and version,
   or **▲** and why it did not answer (the program was not found, it speaks another version of the protocol, it ended
   first). **Test** runs while the window stays usable.
@@ -70,6 +71,10 @@ arguments under the name. **Use** marks the one the chat starts; a fresh install
   `-`, its name and each argument are at most 1 024 characters long, it has at most 64 arguments, and its command
   cannot be empty. **Nothing is written while a row does not pass**, so the file never holds an entry that the next
   start would refuse.
+- The chat remembers, per agent, what you last picked for its settings (`chosen`, by the agent's own ids, at most 16
+  entries) and the models it offered last time (`models`, at most 128). A session of that agent opens with what is
+  remembered, as far as the agent still offers that setting and that value. The editor writes both, a row has no
+  field for them and editing a row keeps them; delete them by hand and the agent opens with its own values.
 
 [The agent chat](agent.md#setting-up-an-agent) has the programs of the presets and where each agent documents its
 ACP command.

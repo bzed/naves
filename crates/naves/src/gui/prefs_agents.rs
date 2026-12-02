@@ -13,7 +13,7 @@ use std::sync::mpsc;
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::{self, RichText, WidgetInfo};
-use naves_core::prefs::{AgentCommand, MAX_AGENTS};
+use naves_core::prefs::{AgentCommand, ChosenValue, MAX_AGENTS, ModelChoice};
 
 use super::NavesApp;
 use super::theme::{active, problem};
@@ -57,6 +57,10 @@ struct Draft {
     name: String,
     command: String,
     args: Vec<String>,
+    /// What the chat remembers for the agent, kept as it is: the row has no field for it.
+    chosen: BTreeMap<String, ChosenValue>,
+    /// The models the agent offered last time, kept as they are.
+    models: Vec<ModelChoice>,
     /// The sentence under the row while it does not pass.
     problem: Option<String>,
 }
@@ -69,17 +73,26 @@ impl Draft {
             name: agent.name.clone(),
             command: agent.command.display().to_string(),
             args: agent.args.clone(),
+            chosen: agent.chosen.clone(),
+            models: agent.models.clone(),
             problem: None,
         }
     }
 
-    /// The entry the fields hold.
+    /// The entry the fields hold. An argument row left empty says nothing and is not passed on.
     fn agent(&self) -> AgentCommand {
         AgentCommand {
             id: self.id.clone(),
             name: self.name.clone(),
             command: self.command.trim().into(),
-            args: self.args.iter().map(|a| a.trim().to_string()).collect(),
+            args: self
+                .args
+                .iter()
+                .map(|a| a.trim().to_string())
+                .filter(|a| !a.is_empty())
+                .collect(),
+            chosen: self.chosen.clone(),
+            models: self.models.clone(),
         }
     }
 
