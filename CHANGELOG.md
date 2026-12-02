@@ -14,14 +14,10 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - Settings → Agent and the manual say plainly that, while access is on, any program you run can use the open editor through `naves mcp --attach` (the entry holds no secret and the bare attach falls back to the newest editor).
-- Edits of generated objects live in `edits/objects.toml` in latitude and longitude and follow their object by place when its name changed; `edits/overrides.toml` is still read, and the editor moves it into `edits/objects.toml` the first time you change an object, keeping the old file as `overrides.toml.migrated`.
+- Edits of generated objects live in `edits/objects.toml` in latitude and longitude and follow their object by place when its name changed; `edits/overrides.toml` is still read, and the editor moves it into `edits/objects.toml` the first time you change an object, keeping the old file as `overrides.toml.migrated`. The moved edits are a step of their own, so undoing your first object edit leaves them in place.
 
 ### Fixed
 
-- The in-game check records what the client itself reports about each camera move in `probes/`, so a shot of nothing can be told from a camera that missed the site.
-- The footprints of placed models and of what the build placed, and the pads the build levels under them, keep the size the game's models have on a map whose horizontal scale is not 1: they were drawn, hit-tested and fitted at `scale.horizontal` times their size.
-- A generated object you took away keeps its dashed outline also after the roads were built again and the object is no longer generated.
-- Undoing your first object edit no longer takes the edits the editor moved over from `edits/overrides.toml` with it.
 - V and C pick an earthwork shape when none is picked. Buttons and fields have no edge in the dark theme; checkboxes
   keep theirs. The ground colours follow a terrain edit at once.
 - Stopping an agent no longer holds up the editor while it leaves, and on Windows the whole tree of programs the
@@ -35,20 +31,20 @@ All notable changes to this project are documented here. The format follows
   chat says so for each of them.
 - Copy connection writes `naves` as the command when your `PATH` finds this program, like the Add buttons.
 - A car park or other lot over ground you shaped by hand is reported.
-- A bridge span ends where its stretch ends: two bridges that follow each other in the road network are two spans, so a
-  replacement takes only the bridge it was made for.
-- A `naves mcp` server reads `edits/terrain.toml` and `edits/objects.toml` again before its next edit, so an edit the
-  editor or you made meanwhile is kept instead of overwritten.
 - After a turn the editor reads `edits/terrain.toml` and `edits/objects.toml` again as well, and the edit files that an
   agent changed in one turn are one undo step; switching agent access while an agent runs says in the chat that it
   lost the editor.
 
 ### Added
 
-- MCP tools for terrain edits, placed models, object edits, bridge replacements and a catalog search.
-- The Objects level: place any catalog model, move, turn, scale, duplicate and delete it.
+- MCP tools for terrain edits, placed models, object edits, bridge replacements and a catalog search, each reading the
+  edit files again before it writes, so an edit the editor or you made meanwhile is kept instead of overwritten.
+- The Objects level: place any catalog model, move, turn, scale, duplicate and delete it. A model's outline, the click
+  that picks it and the pad the build levels under it keep the size the game's model has, also on a map whose
+  horizontal scale is not 1.
 - Generated objects can be moved, deleted and replaced on the Objects level; a bridge is replaced
-  as a whole from the Roads level (Alt+click).
+  as a whole from the Roads level (Alt+click). A generated object you took away keeps its dashed outline on the map,
+  also after the roads were built again and it is no longer generated.
 - Settings → Agent sets up the agents the chat starts: one row per agent with **Use**, **Test**, **Change** and
   **Remove**, and **Add** with the presets of Claude Agent, Codex, Gemini CLI, Mistral Vibe and OpenCode (the
   installed ones first) or any other program. A row with arguments is edited one argument at a time, **Test** starts
@@ -95,7 +91,9 @@ All notable changes to this project are documented here. The format follows
 - `edits/terrain.toml`: brush strokes and earthwork shapes, in latitude and longitude and real metres.
 - `edits/objects.toml`: placed models, edits of generated objects and bridge replacements, in latitude and longitude.
 - Builds place the models of `edits/objects.toml` and replace whole bridges by a model scaled to the span; the report
-  counts the models, the replaced bridges, the object edits it applied and the entries it kept in the file.
+  counts the models, the replaced bridges, the object edits it applied and the entries it kept in the file. A bridge
+  span ends where its stretch ends, so of two bridges that follow each other in the road network a replacement takes
+  only the bridge it was made for.
 - Placed road pieces and replaced bridges get the ground shaped to them (switch off with `earthwork = "none"`).
 - The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.
 - Settings → Agent adds Náves to the settings of Claude Code, Codex, Gemini CLI, Mistral Vibe or OpenCode with one
