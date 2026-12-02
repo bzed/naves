@@ -1978,7 +1978,9 @@ pub fn generate_from(
         &heightmap,
         &project.scale,
     );
-    let _ = apply_terrain_edits(
+    // the fit pads are the build's own earthwork, not the user's edits: what they come to is not part of the terrain
+    // report
+    let (_fit_report, _held) = apply_terrain_edits(
         &mut heightmap,
         &dem_map,
         &fits,
