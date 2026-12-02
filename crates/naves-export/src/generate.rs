@@ -142,6 +142,10 @@ pub struct ObjectsReport {
     pub placed: usize,
     /// The bridges a model replaced.
     pub replaced_bridges: usize,
+    /// The `[[object]]` entries of `edits/objects.toml` that the build applied to a generated object: moved, deleted or
+    /// replaced. An entry that found no object is not counted, and neither is an edit of the old
+    /// `edits/overrides.toml`.
+    pub edited: usize,
     /// The ids of the entries that lie outside the map: kept in the file, not built.
     pub outside: Vec<u64>,
     /// The ids of the bridge replacements that found no bridge within [`BRIDGE_MATCH_M`]: the bridge is built as
@@ -1991,7 +1995,9 @@ pub fn generate_from(
         project.scale.height,
         roads.catalog.as_ref(),
     );
-    let (placed, orphans) = apply_overrides(&generated, &overrides);
+    let (placed, orphans, applied) = apply_overrides(&generated, &overrides);
+    // what the build applied of these objects: the edits of the old `edits/overrides.toml` are not objects.toml entries
+    let edited = applied.iter().filter(|id| new_ids.contains(id)).count();
     let mut objects = sorted(placed);
     let mut heights = object_heights(
         &objects,
@@ -2114,6 +2120,7 @@ pub fn generate_from(
     let objects_report = ObjectsReport {
         placed: placed_edits.placed,
         replaced_bridges: placed_edits.replaced_bridges,
+        edited,
         outside,
         broken,
     };

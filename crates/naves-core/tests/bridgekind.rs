@@ -843,7 +843,7 @@ fn the_joined_bridge_has_the_id_of_its_lower_outer_way_and_its_edits_still_apply
         },
     };
     // an edit on the first outer way finds the deck by name ...
-    let (placed, orphans) = apply_overrides(
+    let (placed, orphans, _) = apply_overrides(
         &objects,
         &Overrides {
             edits: vec![edit("5:2-3")],
@@ -852,7 +852,7 @@ fn the_joined_bridge_has_the_id_of_its_lower_outer_way_and_its_edits_still_apply
     assert_eq!(orphans.len(), 0);
     assert!(placed.iter().any(|o| o.model == "other" && o.id.is_some()));
     // ... and one that names no stretch of the bridge still finds it by place
-    let (placed, orphans) = apply_overrides(
+    let (placed, orphans, _) = apply_overrides(
         &objects,
         &Overrides {
             edits: vec![edit("1:3-4")],
@@ -863,7 +863,7 @@ fn the_joined_bridge_has_the_id_of_its_lower_outer_way_and_its_edits_still_apply
     // only an edit whose object was somewhere else is kept as an object of its own
     let mut far = edit("1:3-4");
     far.generated_at = (deck.x + 100.0, deck.y);
-    let (_, orphans) = apply_overrides(&objects, &Overrides { edits: vec![far] });
+    let (_, orphans, _) = apply_overrides(&objects, &Overrides { edits: vec![far] });
     assert_eq!(orphans.len(), 1);
 }
 

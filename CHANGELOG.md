@@ -94,7 +94,8 @@ All notable changes to this project are documented here. The format follows
 - Builds apply `edits/terrain.toml`: ground edits before the roads (roads do not change their shapes), finish edits after them; the report counts them.
 - `edits/terrain.toml`: brush strokes and earthwork shapes, in latitude and longitude and real metres.
 - `edits/objects.toml`: placed models, edits of generated objects and bridge replacements, in latitude and longitude.
-- Builds place the models of `edits/objects.toml` and replace whole bridges by a model scaled to the span.
+- Builds place the models of `edits/objects.toml` and replace whole bridges by a model scaled to the span; the report
+  counts the models, the replaced bridges, the object edits it applied and the entries it kept in the file.
 - Placed road pieces and replaced bridges get the ground shaped to them (switch off with `earthwork = "none"`).
 - The editor serves its MCP server to local MCP clients (Settings → Agent): they see what the editor shows, move the view and edit roads, undoable with Ctrl+Z.
 - Settings → Agent adds Náves to the settings of Claude Code, Codex, Gemini CLI, Mistral Vibe or OpenCode with one

@@ -668,7 +668,7 @@ fn an_edit_keeps_its_object_when_a_neighbouring_stretch_changes() {
     changed[1].points = vec![(500.0, 500.0), (530.0, 700.0), (600.0, 900.0)];
     changed[1].nodes = vec![2, 7, 4];
     let after = road_objects(&place(&changed));
-    let (placed, orphans) = apply_overrides(&after, &overrides);
+    let (placed, orphans, _) = apply_overrides(&after, &overrides);
     assert!(orphans.is_empty(), "{orphans:?}");
     assert!(
         placed

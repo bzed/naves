@@ -861,9 +861,10 @@ fn terrain_counts(generated: &Generated) -> (usize, usize, usize) {
     (generated.terrain.applied, broken, outside)
 }
 
-/// `edits` of `build/report.json`: what the hand-made edits did. The last four are the models and bridges of
-/// `edits/objects.toml`: the placed models that are in the world file, the bridges a model replaced, and the
-/// entries that lie outside the map or found no bridge (kept in the file, not built).
+/// `edits` of `build/report.json`: what the hand-made edits did. The last five are the models, object edits and
+/// bridges of `edits/objects.toml`: the placed models that are in the world file, the bridges a model replaced, the
+/// object edits the build applied to a generated object, and the entries that lie outside the map or found no bridge
+/// (kept in the file, not built).
 fn edits_json(generated: &Generated) -> serde_json::Value {
     let (applied, broken, changed, outside) = edit_counts(generated);
     let (terrain_applied, terrain_broken, terrain_outside) = terrain_counts(generated);
@@ -878,6 +879,7 @@ fn edits_json(generated: &Generated) -> serde_json::Value {
         "terrain_outside": terrain_outside,
         "models_placed": objects.placed,
         "bridges_replaced": objects.replaced_bridges,
+        "objects_edited": objects.edited,
         "objects_broken": objects.broken.len(),
         "objects_outside": objects.outside.len(),
     })
@@ -889,8 +891,10 @@ fn edits_summary(generated: &Generated) -> Option<String> {
     let (t_applied, t_broken, t_outside) = terrain_counts(generated);
     let objects = &generated.objects_report;
     let (o_placed, o_replaced) = (objects.placed, objects.replaced_bridges);
-    let (o_broken, o_outside) = (objects.broken.len(), objects.outside.len());
+    let (o_edited, o_broken) = (objects.edited, objects.broken.len());
+    let o_outside = objects.outside.len();
     (applied + broken + changed + outside + t_applied + t_broken + t_outside + o_placed + o_replaced
+        + o_edited
         + o_broken
         + o_outside
         > 0)
@@ -900,9 +904,9 @@ fn edits_summary(generated: &Generated) -> Option<String> {
             } else {
                 String::new()
             };
-            let objects = if o_placed + o_replaced + o_broken + o_outside > 0 {
+            let objects = if o_placed + o_replaced + o_edited + o_broken + o_outside > 0 {
                 format!(
-                    "; {o_placed} models placed, {o_replaced} bridges replaced, {o_broken} broken, {o_outside} outside the map"
+                    "; {o_placed} models placed, {o_replaced} bridges replaced, {o_edited} object edits applied, {o_broken} broken, {o_outside} outside the map"
                 )
             } else {
                 String::new()

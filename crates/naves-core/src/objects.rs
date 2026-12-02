@@ -300,11 +300,15 @@ pub struct OrphanedEdit {
 ///
 /// An edit that finds no object at all was made for something that is gone: it is kept exactly as it is and becomes
 /// an object of its own, and is reported. A deletion with no object left has nothing to keep and is dropped silently.
+///
+/// Gives back the objects of the world in the order of the generated objects, the edits that found no object, and the
+/// ids of the edits that took one, in the order of their ids (a deletion that found nothing to delete is not among
+/// them).
 #[must_use]
 pub fn apply_overrides(
     generated: &[GeneratedObject],
     overrides: &Overrides,
-) -> (Vec<PlacedObject>, Vec<OrphanedEdit>) {
+) -> (Vec<PlacedObject>, Vec<OrphanedEdit>, Vec<ObjectId>) {
     // a later edit of the same object replaces an earlier one
     let mut edits: BTreeMap<&ObjectId, &PinnedEdit> = BTreeMap::new();
     for edit in &overrides.edits {
@@ -411,7 +415,8 @@ pub fn apply_overrides(
         });
         placed.push(object);
     }
-    (placed, orphans)
+    // the edits that took an object, in the order of their ids
+    (placed, orphans, taken.into_iter().cloned().collect())
 }
 
 /// The road objects of a placed network: one per piece, junction, bridge and end cap, identified by the

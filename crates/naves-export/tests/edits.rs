@@ -22,7 +22,7 @@ use naves_core::edits::{
     Attached, By, Earthwork, ElementId, Height, HeightMode, NewBridge, NewModel, NewObjectEdit,
     NewShape, ObjectAction, ObjectEdits, ShapeKind, Stage, TerrainEdits, USER_ID_BASE, WayEdits,
 };
-use naves_core::objects::{Override, Overrides, PinnedEdit, PlacedObject};
+use naves_core::objects::{ObjectId, Override, Overrides, PinnedEdit, PlacedObject};
 use naves_core::osm::OsmWay;
 use naves_core::project::Project;
 use naves_core::validate::{Rule, Violation};
@@ -1290,6 +1290,68 @@ fn the_report_counts_object_edits() {
     let line = out.edits.as_deref().expect("an edits line");
     assert!(line.contains("models placed"), "{line}");
     assert!(line.contains("bridges replaced"), "{line}");
+}
+
+#[test]
+fn the_report_counts_the_object_edits_it_applied() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let moved = before.objects[0].clone();
+    let deleted = before.objects[1].clone();
+    let mut edits = ObjectEdits::default();
+    // one object moved and one taken away, both where the build made them
+    let (lat, lon) = frame.to_geo(moved.x, moved.y).unwrap();
+    let at = frame.to_geo(moved.x + 5.0, moved.y + 5.0).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: moved.id.clone().unwrap(),
+            generated_model: moved.model.clone(),
+            generated_at: (lat, lon),
+            generated_yaw_deg: moved.yaw.to_degrees(),
+            edit: ObjectAction::Moved { at, yaw_deg: 90.0 },
+            by: By::User,
+        })
+        .unwrap();
+    let (lat, lon) = frame.to_geo(deleted.x, deleted.y).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: deleted.id.clone().unwrap(),
+            generated_model: deleted.model.clone(),
+            generated_at: (lat, lon),
+            generated_yaw_deg: deleted.yaw.to_degrees(),
+            edit: ObjectAction::Deleted,
+            by: By::User,
+        })
+        .unwrap();
+    // an entry whose object no build made: it is kept as an orphan and is not counted
+    let gone = ObjectId {
+        slot: moved.id.clone().unwrap().slot + 100,
+        ..moved.id.clone().unwrap()
+    };
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: gone,
+            generated_model: moved.model.clone(),
+            generated_at: (lat_of(900.0), lon_of(900.0)),
+            generated_yaw_deg: 0.0,
+            edit: ObjectAction::Moved {
+                at: (lat_of(910.0), lon_of(900.0)),
+                yaw_deg: 0.0,
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&proj).unwrap();
+
+    let out = build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["edits"]["objects_edited"], 2, "{report}");
+    let line = out.edits.as_deref().expect("an edits line");
+    assert!(line.contains("2 object edits applied"), "{line}");
 }
 
 // ---- fit shapes: the earthwork the build makes for placed road parts and replaced bridges ----
