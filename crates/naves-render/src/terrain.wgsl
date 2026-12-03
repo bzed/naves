@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Terrain with a drape: the base map lit by one directional light, then up to eight layers blended over it.
+// Terrain with a drape: the base map with up to eight layers blended over it, the result lit by one directional
+// light (so that relief shows through an opaque layer too).
 // All colours are written as they are (the target is Rgba8Unorm, never an sRGB format).
 
 struct Globals {
@@ -56,7 +57,7 @@ fn over(under: vec3<f32>, layer: vec4<f32>, opacity: f32) -> vec3<f32> {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let lambert = max(dot(normalize(in.normal), globals.sun.xyz), 0.0);
     let light = globals.sun.w + (1.0 - globals.sun.w) * lambert;
-    var colour = textureSample(base_map, drape_sampler, in.uv).rgb * light;
+    var colour = textureSample(base_map, drape_sampler, in.uv).rgb;
     colour = over(colour, textureSample(layer0, drape_sampler, in.uv), globals.opacity[0].x);
     colour = over(colour, textureSample(layer1, drape_sampler, in.uv), globals.opacity[0].y);
     colour = over(colour, textureSample(layer2, drape_sampler, in.uv), globals.opacity[0].z);
@@ -65,5 +66,5 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     colour = over(colour, textureSample(layer5, drape_sampler, in.uv), globals.opacity[1].y);
     colour = over(colour, textureSample(layer6, drape_sampler, in.uv), globals.opacity[1].z);
     colour = over(colour, textureSample(layer7, drape_sampler, in.uv), globals.opacity[1].w);
-    return vec4<f32>(colour, 1.0);
+    return vec4<f32>(colour * light, 1.0);
 }

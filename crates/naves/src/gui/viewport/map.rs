@@ -303,7 +303,7 @@ impl MapViewport {
 }
 
 /// What the layers are drawn from: with roads, the terrain as they shaped it and as it was.
-fn layer_data<'a>(frame: &'a ViewFrame<'_>) -> LayerData<'a> {
+pub(super) fn layer_data<'a>(frame: &'a ViewFrame<'_>) -> LayerData<'a> {
     match frame.roads {
         Some(roads) => LayerData {
             heightmap: &roads.heightmap,

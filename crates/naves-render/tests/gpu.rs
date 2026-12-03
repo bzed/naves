@@ -102,9 +102,44 @@ fn a_layer_at_half_opacity_blends() {
     };
     let p = centre(&img);
     let l = light();
+    // the light falls on the blended colour, not only on the base
     assert!(near(p[0], 200.0 * l * 0.5), "{p:?}");
     assert!(near(p[1], 100.0 * l * 0.5), "{p:?}");
-    assert!(near(p[2], 50.0 * l * 0.5 + 255.0 * 0.5), "{p:?}");
+    assert!(near(p[2], (50.0 * 0.5 + 255.0 * 0.5) * l), "{p:?}");
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_slope_under_an_opaque_layer_is_lit_differently_from_flat_ground() {
+    let layer = Drape {
+        image: Arc::new(RgbaImage::from_pixel(8, 8, Rgba([100, 100, 100, 255]))),
+        generation: 1,
+    };
+    let mut flat = flat_scene([0, 0, 0, 255]);
+    flat.layers.push(layer.clone());
+    flat.opacities = vec![1.0];
+    // rises to the north at 0.5 m per metre: it faces the sun in the south
+    let mut slope = flat_scene([0, 0, 0, 255]);
+    let hm = Heightmap {
+        size: 65,
+        cell_m: 1.0,
+        h: (0..65_u8)
+            .flat_map(|row| std::iter::repeat_n(f32::from(row) * 0.5, 65))
+            .collect(),
+    };
+    slope.terrain = Terrain::new(Arc::new(hm));
+    slope.layers.push(layer);
+    slope.opacities = vec![1.0];
+    let Some(flat_img) = gpu(render_offscreen(&flat, &from_above(), SIZE)) else {
+        return;
+    };
+    let slope_img = render_offscreen(&slope, &from_above(), SIZE).unwrap();
+    let (f, s) = (centre(&flat_img)[0], centre(&slope_img)[0]);
+    assert!(near(f, 100.0 * light()), "flat ground {f}");
+    assert!(
+        s > f + 10,
+        "the slope facing the sun must be brighter under the layer: flat {f}, slope {s}"
+    );
 }
 
 #[test]

@@ -5,6 +5,7 @@
 //! the markers work the same on the top-down map and on a view that looks at the ground from the side.
 
 pub mod map;
+pub mod terrain;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -108,10 +109,6 @@ pub enum ViewKind {
     /// The 2D map.
     Map,
     /// The 3D view.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the 3D view is the next to call drag_role")
-    )]
     ThreeD,
 }
 
@@ -197,6 +194,17 @@ pub trait Viewport {
     /// Whether a picture of the map is held (for tests).
     #[cfg(test)]
     fn holds_picture(&self) -> bool;
+    /// Moves the view by the held movement keys, in a way of its own. `false` (the default) leaves it to the shell,
+    /// which moves the focus; the 3D view returns `true` and flies.
+    fn fly(&mut self, movement: &super::shortcuts::Movement) -> bool {
+        let _ = movement;
+        false
+    }
+    /// The camera of a view that has one (for tests).
+    #[cfg(test)]
+    fn camera(&self) -> Option<naves_render::Camera> {
+        None
+    }
 }
 
 /// The views of the editor and which one is shown.
@@ -275,10 +283,10 @@ pub struct GpuInfo {
     pub depth: eframe::wgpu::TextureFormat,
 }
 
-/// The views of the editor: the map, alone, until the 3D view exists and a GPU can draw it.
+/// The views of the editor: the map, and the 3D view when a GPU can draw it.
 #[must_use]
 pub fn default_views(gpu: Option<GpuInfo>) -> Vec<Box<dyn Viewport>> {
-    // the 3D view is added here once it exists; both cases offer the map alone until then
-    let _ = gpu;
-    vec![Box::new(map::MapViewport::default())]
+    let mut views: Vec<Box<dyn Viewport>> = vec![Box::new(map::MapViewport::default())];
+    views.extend(gpu.map(|gpu| Box::new(terrain::TerrainViewport::new(gpu)) as Box<dyn Viewport>));
+    views
 }

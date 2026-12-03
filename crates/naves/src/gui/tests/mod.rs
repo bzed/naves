@@ -45,6 +45,7 @@ mod stack;
 mod terrain;
 mod theme;
 mod viewport;
+mod viewport3d;
 
 /// A project with the Königssee DEM below `root`.
 fn project(root: &Path) -> PathBuf {

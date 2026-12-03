@@ -45,7 +45,7 @@ pub struct Drape {
 pub struct Scene {
     /// The tiled terrain.
     pub terrain: Terrain,
-    /// The base picture, lit.
+    /// The base picture.
     pub base: Drape,
     /// Layers over the base, at most [`MAX_LAYERS`]; more are ignored.
     pub layers: Vec<Drape>,
@@ -236,7 +236,7 @@ impl Renderer {
     }
 
     /// Draws what `prepare` set up. The pass needs a colour target and a depth buffer cleared to [`DEPTH_CLEAR`].
-    pub fn paint<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+    pub fn paint(&self, pass: &mut wgpu::RenderPass<'_>) {
         let (Some(bind_group), Some(instances)) = (&self.bind_group, &self.instances) else {
             return;
         };

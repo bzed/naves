@@ -1329,6 +1329,10 @@ impl NavesApp {
         };
         ctx.request_repaint();
         let view = self.views.active_mut();
+        // a view with a camera flies by itself
+        if view.fly(&movement) {
+            return;
+        }
         let Some(focus) = view.focus() else {
             return;
         };
