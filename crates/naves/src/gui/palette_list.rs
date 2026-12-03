@@ -248,7 +248,7 @@ pub fn list_focused(ctx: &egui::Context) -> bool {
 }
 
 fn by_mouse_id() -> egui::Id {
-    egui::Id::new("palette.list.focus-by-mouse")
+    egui::Id::unique("palette.list.focus-by-mouse")
 }
 
 /// Notes that the focus came from a click on a row (not from Tab): the keys of the map stay the map's then.
