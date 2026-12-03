@@ -200,17 +200,23 @@ fn normalised(text: &str) -> String {
 }
 
 /// How well `item` matches `query`: the query is split on white space and every word must be contained in one of
-/// the fields (case ignored, `\` and `/` alike). The rank is the weakest field any word needed: 0 the name or the
+/// the fields (case ignored, `\` and `/` alike, the model path of a catalogue item counts, `.p3d` is optional). The rank is the weakest field any word needed: 0 the name or the
 /// file name, 1 the group, 2 the kind tags. `None` when a word matches nothing. A blank query matches all at rank 0.
 #[must_use]
 pub fn search_rank(item: &PaletteItem, query: &str) -> Option<u8> {
     let name = normalised(&item.name);
     let detail = item.detail.as_deref().map(normalised);
+    // a model's path is in its id; `.p3d` is optional in what is typed
+    let path = item.id.strip_prefix("model.").map(normalised);
     let group = normalised(&item.group);
     let tags: Vec<String> = item.tags.iter().map(|t| normalised(t)).collect();
     let mut rank = 0;
     for word in normalised(query).split_whitespace() {
-        let word_rank = if name.contains(word) || detail.as_ref().is_some_and(|d| d.contains(word))
+        let bare = word.strip_suffix(".p3d").unwrap_or(word);
+        let in_file = |text: &String| text.contains(word) || text.contains(bare);
+        let word_rank = if name.contains(word)
+            || detail.as_ref().is_some_and(in_file)
+            || path.as_ref().is_some_and(in_file)
         {
             0
         } else if group.contains(word) {

@@ -408,10 +408,18 @@ fn blank_search_shows_all() {
 
 #[test]
 fn search_matches_file_names_with_backslashes() {
-    let mut cap = item("e", "End", "Pieces, asphalt");
-    cap.detail = Some("dz\\structures\\roads\\asf2\\asf2_6konec.p3d".to_string());
+    // built as the catalogue builds its items: the path is in the id, the second line is the bare file name
+    let id = "model.dz\\structures\\roads\\asf2\\asf2_6konec.p3d";
+    let mut cap = item(id, "End", "Pieces, asphalt");
+    cap.detail = Some("asf2_6konec".to_string());
     let items = vec![cap, item("s", "Straight", "Pieces, asphalt")];
-    assert_eq!(ids(&items, "asf2_6 konec"), ["e"]);
-    assert_eq!(ids(&items, "asf2\\asf2_6konec"), ["e"]);
-    assert_eq!(ids(&items, "asf2/asf2_6konec"), ["e"]);
+    for query in [
+        "asf2_6 konec",
+        "asf2\\asf2_6konec",
+        "asf2/asf2_6konec",
+        "asf2_6konec.p3d",
+        "asf2/asf2_6konec.p3d",
+    ] {
+        assert_eq!(ids(&items, query), [id], "{query}");
+    }
 }

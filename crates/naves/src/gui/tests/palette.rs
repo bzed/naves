@@ -721,3 +721,34 @@ fn folds_survive_a_catalog_that_cannot_be_read() {
         "the choices stay for when the catalogue reads again: {saved:?}"
     );
 }
+
+#[test]
+fn a_model_path_finds_a_catalog_item() {
+    use crate::gui::palette::filter;
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = on_roads_with_pieces(root.path());
+    let items = h.state_mut().items();
+    let item = items
+        .iter()
+        .find(|i| i.id.starts_with("model.") && i.group.starts_with("Pieces"))
+        .expect("the catalogue has pieces");
+    let path = item.id.strip_prefix("model.").unwrap();
+    assert!(path.contains('\\'), "a real model path: {path}");
+    let file = path.rsplit('\\').next().unwrap();
+    let stem = file.strip_suffix(".p3d").unwrap_or(file);
+    let folder = path.rsplit('\\').nth(1).unwrap();
+    for query in [
+        format!("{folder}\\{stem}"),
+        format!("{folder}/{stem}"),
+        format!("{folder}/{file}"),
+        file.to_string(),
+        path.to_string(),
+        path.replace('\\', "/"),
+    ] {
+        let found = filter(items.iter(), &query);
+        assert!(
+            found.iter().any(|i| i.id == item.id),
+            "`{query}` finds {path}"
+        );
+    }
+}
