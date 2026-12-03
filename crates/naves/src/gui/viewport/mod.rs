@@ -102,11 +102,48 @@ pub fn zoom_factor(scroll: f64, invert: bool) -> f64 {
     (-scroll * 0.002).exp()
 }
 
-/// Whether a drag with `button` moves the camera: only the middle button does (the keys WASD move it too). A left
-/// drag belongs to the tools, and Space finishes a line. Every view uses this rule.
+/// The kind of view a drag happens in; the drag rule differs only where a camera can look around.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewKind {
+    /// The 2D map.
+    Map,
+    /// The 3D view.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the 3D view is the next to call drag_role")
+    )]
+    ThreeD,
+}
+
+/// What a drag does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragRole {
+    /// The active tool gets the drag.
+    Tool,
+    /// The view moves sideways (the map, or the camera in the 3D view).
+    Pan,
+    /// The 3D camera turns on the spot.
+    Look,
+    /// The 3D camera circles the point it looks at.
+    Orbit,
+}
+
+/// What a drag with `button` and `modifiers` does in `view`, as in Workbench: the left button is the tool (with Alt it
+/// orbits in the 3D view), the middle button pans, the right button pans the map and looks around in the 3D view. A
+/// right click that does not move is not a drag: it is a secondary click and finishes a line. Every view uses this rule.
 #[must_use]
-pub fn pans(button: egui::PointerButton) -> bool {
-    button == egui::PointerButton::Middle
+pub fn drag_role(
+    button: egui::PointerButton,
+    modifiers: egui::Modifiers,
+    view: ViewKind,
+) -> DragRole {
+    use egui::PointerButton::{Primary, Secondary};
+    match (button, view) {
+        (Primary, ViewKind::ThreeD) if modifiers.alt => DragRole::Orbit,
+        (Primary, _) => DragRole::Tool,
+        (Secondary, ViewKind::ThreeD) => DragRole::Look,
+        _ => DragRole::Pan,
+    }
 }
 
 /// What the shell hands to a view each frame.

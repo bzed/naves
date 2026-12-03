@@ -375,6 +375,36 @@ fn middle_drag_pans() {
 }
 
 #[test]
+fn a_right_drag_does_not_finish_a_line() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = started(root.path(), false);
+    go(&mut h, egui::Key::Num4);
+    go(&mut h, egui::Key::C);
+    let first = centre(&h);
+    click(&mut h, first, Modifiers::NONE);
+    click(&mut h, first + egui::vec2(30.0, 0.0), Modifiers::NONE);
+    assert_eq!(h.state().drawing.points.len(), 2);
+    drag_centre(&mut h, egui::vec2(60.0, 0.0), PointerButton::Secondary);
+    assert_eq!(
+        h.state().drawing.points.len(),
+        2,
+        "a drag only moves the map"
+    );
+    let pos = centre(&h);
+    h.hover_at(pos);
+    h.run_steps(1);
+    button(&h, pos, PointerButton::Secondary, true);
+    h.run_steps(1);
+    button(&h, pos, PointerButton::Secondary, false);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().drawing.points.len(),
+        0,
+        "a right click finishes it"
+    );
+}
+
+#[test]
 fn space_on_a_focused_checkbox_does_not_pan() {
     let root = tempfile::tempdir().unwrap();
     let mut h = started(root.path(), false);

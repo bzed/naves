@@ -75,10 +75,15 @@ impl Viewport for MapViewport {
                 None => MapView::fit(map_size, w, h),
             });
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
-        // the middle button pans; a left drag belongs to the tools
-        let panning = [egui::PointerButton::Middle, egui::PointerButton::Primary]
+        // the middle and the right button pan; a left drag belongs to the tools
+        let modifiers = ui.input(|i| i.modifiers);
+        let panning = [egui::PointerButton::Middle, egui::PointerButton::Secondary]
             .into_iter()
-            .any(|button| response.dragged_by(button) && super::pans(button));
+            .any(|button| {
+                response.dragged_by(button)
+                    && super::drag_role(button, modifiers, super::ViewKind::Map)
+                        == super::DragRole::Pan
+            });
         if panning {
             let d = response.drag_delta();
             view.pan_px(f64::from(d.x), f64::from(d.y));
@@ -105,7 +110,6 @@ impl Viewport for MapViewport {
                 h,
             ))
         };
-        let modifiers = ui.input(|i| i.modifiers);
         let mut events = Vec::new();
         if let Some(pos) = response.hover_pos() {
             events.push(ViewEvent::Hover(at(pos)));
