@@ -17,15 +17,6 @@ const DAYZMAKE: &str = r#"echo "$*" >> "$(dirname "$0")/../dayzmake-calls.log"
 trees="$(dirname "$0")/../pbo-trees"
 case "$1" in
   --version) echo "v2.0.0" ;;
-  img2paa)
-    shift; [ "$1" = "-f" ] && shift
-    # a PAA like the real tool writes (type, an OFFS tag pointing at the first mipmap, no palette, an LZO
-    # mipmap with the tool's stray byte, the end marker), then the request for debugging
-    { printf '\001\377GGATSFFO\100\000\000\000\120\000\000\000'
-      head -c 60 /dev/zero; printf '\000\000'
-      printf '\004\200\004\000\004\000\000\021\000\000\000'
-      head -c 6 /dev/zero
-      printf 'PAA:%s\n' "$2"; cat "$3"; } > "$4" ;;
   unpack)
     # the road pieces: a tree of synthetic models next to the script
     cp -r "$trees/$(basename "$2" .pbo)"/. "$3"/ && rm -f "$3/.prefix" ;;

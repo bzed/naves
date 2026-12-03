@@ -22,6 +22,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dayzmake_core::paa::{Paa, PaaFormat};
 use naves_core::bridgekind::{BridgeFit, BridgeKind};
 use naves_core::conform::ConformError;
 use naves_core::dem::DemError;
@@ -36,7 +37,7 @@ use naves_core::reroute::{Candidate, RerouteReport, ZoneOutcome};
 use naves_core::roadplace::PlaceError;
 use naves_core::smooth::SmoothReport;
 use naves_core::surface::SurfaceError;
-use naves_formats::paa::{ColourTags, PaaError, with_colour_tags, without_stray_lzo_bytes};
+use naves_formats::paa::{ColourTags, PaaError, with_colour_tags};
 use naves_formats::wrp8::{EditableWorld, WorldObject};
 use rayon::prelude::*;
 
@@ -176,7 +177,17 @@ pub enum BuildError {
         /// The expected public key.
         public: PathBuf,
     },
-    /// A texture `img2paa` wrote cannot be completed for the game.
+    /// A `dayzmake-core` operation failed.
+    #[error("{what} {}: {source}", path.display())]
+    DayzmakeCore {
+        /// What was attempted.
+        what: &'static str,
+        /// The file concerned.
+        path: PathBuf,
+        /// Why it failed.
+        source: std::io::Error,
+    },
+    /// A texture cannot be completed for the game.
     #[error("{}: {source}", path.display())]
     Paa {
         /// The PAA file.
@@ -355,7 +366,6 @@ fn has_extension(name: &str, extension: &str) -> bool {
 /// Writes the 8WVR, the config, the tile materials and the converted images below `P:`.
 fn stage_world(
     layout: &Layout,
-    tools: &Tools,
     project: &Project,
     heightmap: &Heightmap,
     layers: &LayerSet,
@@ -383,60 +393,71 @@ fn stage_world(
         world_config_with(project, heightmap, has_roads, names).as_bytes(),
     )?;
 
-    let png_dir = layout.staging.join("png");
     for (name, bytes) in &layers.files {
-        let target = if has_extension(name, "rvmat") {
-            world_dir
-        } else {
-            &png_dir
-        };
-        write_file(&target.join(name), bytes)?;
+        if has_extension(name, "rvmat") {
+            write_file(&world_dir.join(name), bytes)?;
+        }
     }
-    let pngs: Vec<&String> = layers
+    let pngs: Vec<&(String, Vec<u8>)> = layers
         .files
         .iter()
-        .map(|(n, _)| n)
-        .filter(|n| has_extension(n, "png"))
+        .filter(|(n, _)| has_extension(n, "png"))
         .collect();
     pngs.par_iter()
-        .map(|name| {
-            let kind = if name.contains("/s_") { "dxt1" } else { "dxt5" };
-            let source = png_dir.join(name);
-            let target = world_dir.join(name.replace(".png", ".paa"));
-            // each call logs to its own file so that parallel calls do not interleave
-            let log = layout
-                .logs
-                .join(format!("img2paa-{}.log", name.replace('/', "_")));
-            let args = [
-                OsStr::new("img2paa"),
-                OsStr::new("-f"),
-                OsStr::new("-t"),
-                OsStr::new(kind),
-                source.as_os_str(),
-                target.as_os_str(),
-            ];
-            dayzmake(tools, &args, &layout.staging, &log)?;
-            let png = layers
-                .files
-                .iter()
-                .find(|(n, _)| n == *name)
-                .map_or(&[][..], |(_, b)| b.as_slice());
-            let tags = ColourTags {
-                average: average_colour(&source, png)?,
-                // Livonia's masks carry FLAG 1, its satellite images no FLAG
-                flag: (kind == "dxt5").then_some(1),
+        .map(|(name, png)| {
+            let kind = if name.contains("/s_") {
+                PaaKind::Dxt1
+            } else {
+                PaaKind::Dxt5
             };
-            let paa = std::fs::read(&target).map_err(io_err(&target))?;
-            let tagged = without_stray_lzo_bytes(&paa)
-                .and_then(|fixed| with_colour_tags(&fixed, &tags))
-                .map_err(|source| BuildError::Paa {
-                    path: target.clone(),
-                    source,
-                })?;
-            write_file(&target, &tagged)
+            let target = world_dir.join(name.replace(".png", ".paa"));
+            let paa = png_to_paa(Path::new(name), png, kind)?;
+            write_file(&target, &paa)
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(())
+}
+
+/// The compression of a terrain image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaaKind {
+    /// Satellite images: no alpha.
+    Dxt1,
+    /// Masks: the four layer colours.
+    Dxt5,
+}
+
+/// Converts a PNG to a PAA the game can use: DXT mipmaps (LZO where that helps), Livonia's colour tags
+/// (`AVGC`, `MAXC`, and `FLAG` on masks).
+fn png_to_paa(name: &Path, png: &[u8], kind: PaaKind) -> Result<Vec<u8>, BuildError> {
+    let core = |what: &'static str| {
+        move |source: std::io::Error| BuildError::DayzmakeCore {
+            what,
+            path: name.to_path_buf(),
+            source,
+        }
+    };
+    let img = image::load_from_memory(png).map_err(|e| BuildError::Io {
+        path: name.to_path_buf(),
+        source: std::io::Error::other(e),
+    })?;
+    let format = match kind {
+        PaaKind::Dxt1 => PaaFormat::Dxt1,
+        PaaKind::Dxt5 => PaaFormat::Dxt5,
+    };
+    let mut paa = Paa::from_dynamic_image(&img, format).map_err(core("cannot encode"))?;
+    paa.lzo_compress().map_err(core("cannot compress"))?;
+    let mut bytes = Vec::new();
+    paa.write(&mut bytes).map_err(core("cannot write"))?;
+    let tags = ColourTags {
+        average: average_colour(name, png)?,
+        // Livonia's masks carry FLAG 1, its satellite images no FLAG
+        flag: (kind == PaaKind::Dxt5).then_some(1),
+    };
+    with_colour_tags(&bytes, &tags).map_err(|source| BuildError::Paa {
+        path: name.to_path_buf(),
+        source,
+    })
 }
 
 /// Packs the binarized world with its config and images and signs the PBO; returns nothing but writes the mod.
@@ -1298,7 +1319,7 @@ pub fn build_with(
     let has_roads = !objects.is_empty();
     let models: BTreeSet<String> = objects.iter().map(|o| o.model.clone()).collect();
     let names = &generated.place_names;
-    stage_world(&layout, tools, &project, heightmap, &layers, objects, names)?;
+    stage_world(&layout, &project, heightmap, &layers, objects, names)?;
 
     progress("Binarizing the world (this takes a while)");
     let binarized = layout.staging.join("binarize");
