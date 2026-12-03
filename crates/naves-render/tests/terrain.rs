@@ -1,0 +1,226 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Terrain tiles, levels of detail and culling on synthetic heightmaps.
+
+use std::sync::Arc;
+
+use glam::DVec3;
+use naves_core::heightmap::Heightmap;
+use naves_render::{Camera, Ground, Terrain};
+
+/// A map whose height is a smooth function of the vertex, so that every vertex differs.
+fn hilly(size: u32, cell_m: f32) -> Arc<Heightmap> {
+    let mut h = Vec::new();
+    for row in 0..size {
+        for col in 0..size {
+            #[expect(clippy::cast_precision_loss, reason = "small test values")]
+            let v = (col as f32 * 0.37).sin() * 20.0 + (row as f32 * 0.11).cos() * 15.0 + 100.0;
+            h.push(v);
+        }
+    }
+    Arc::new(Heightmap { size, cell_m, h })
+}
+
+fn camera(eye: DVec3, yaw_deg: f64, pitch_deg: f64) -> Camera {
+    Camera {
+        eye,
+        yaw: yaw_deg.to_radians(),
+        pitch: pitch_deg.to_radians(),
+        ..Camera::default()
+    }
+}
+
+#[test]
+fn vertex_heights_match_the_heightmap() {
+    let hm = hilly(129, 2.0);
+    let terrain = Terrain::new(hm.clone());
+    let mesh = terrain.mesh((1, 0), 0);
+    // Tile (1, 0) starts at vertex column 64, row 0; its lattice vertices come first.
+    let mut found = 0;
+    for p in &mesh.positions {
+        let (cx, cy) = (p[0] / 2.0, p[1] / 2.0);
+        if cx.fract() == 0.0 && cy.fract() == 0.0 && p[2] > 50.0 {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "test"
+            )]
+            let (col, row) = (64 + cx as u32, cy as u32);
+            #[expect(clippy::float_cmp, reason = "same value copied")]
+            let same = hm.at(col, row) == p[2];
+            // Skirt vertices sit 10 m lower at the same x, y; they are another lattice point's height - 10.
+            assert!(same || (hm.at(col, row) - 10.0 - p[2]).abs() < 1e-3);
+            found += 1;
+        }
+    }
+    assert!(found >= 65 * 65, "found {found}");
+    assert_eq!(mesh.positions.len(), mesh.normals.len());
+    assert_eq!(mesh.positions.len(), mesh.uv.len());
+    assert!(mesh.indices.len().is_multiple_of(3));
+    let vertex_count = u32::try_from(mesh.positions.len()).unwrap();
+    assert!(mesh.indices.iter().all(|&i| i < vertex_count));
+    // uv is map-wide: the east edge of tile 1 is the east edge of the map.
+    let max_u = mesh.uv.iter().map(|t| t[0]).fold(0.0_f32, f32::max);
+    assert!((max_u - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn lod_drops_with_distance() {
+    let terrain = Terrain::new(hilly(513, 1.0));
+    let near = camera(DVec3::new(256.0, 256.0, 300.0), 0.0, -89.0);
+    let far = camera(DVec3::new(256.0, 256.0, 6000.0), 0.0, -89.0);
+    let lod_at = |c: &Camera| {
+        terrain
+            .select(c, 16.0 / 9.0)
+            .iter()
+            .find(|d| d.tile == (4, 4))
+            .map(|d| d.lod)
+            .unwrap()
+    };
+    assert_eq!(lod_at(&near), 0);
+    assert_eq!(lod_at(&far), 4);
+    // Selection is deterministic.
+    assert_eq!(terrain.select(&far, 1.5), terrain.select(&far, 1.5));
+}
+
+#[test]
+fn tiles_outside_the_frustum_are_culled() {
+    let terrain = Terrain::new(hilly(513, 1.0));
+    // Standing at the south-west corner, looking north-east: nothing behind the camera is drawn.
+    let cam = camera(DVec3::new(100.0, 100.0, 200.0), 0.0, -20.0);
+    let drawn = terrain.select(&cam, 16.0 / 9.0);
+    assert!(drawn.len() > 1);
+    assert!(drawn.len() < 64, "{} of 64 tiles", drawn.len());
+    // Tiles in the row south of the eye are behind a north-looking camera.
+    for gone in [(0, 0), (7, 0)] {
+        assert!(
+            !drawn.iter().any(|d| d.tile == gone),
+            "{gone:?} is behind the camera"
+        );
+    }
+    assert!(drawn.iter().any(|d| d.tile == (4, 6)));
+    // Looking up at the sky draws nothing.
+    let sky = camera(DVec3::new(256.0, 256.0, 500.0), 0.0, 60.0);
+    assert_eq!(terrain.select(&sky, 1.0).len(), 0);
+}
+
+#[test]
+fn skirts_hang_below_every_edge() {
+    let hm = hilly(65, 1.0);
+    let terrain = Terrain::new(hm.clone());
+    for lod in 0..=4 {
+        let mesh = terrain.mesh((0, 0), lod);
+        let on_edge = |p: &[f32; 3]| {
+            p[0] == 0.0 || p[1] == 0.0 || (p[0] - 64.0).abs() < 1e-4 || (p[1] - 64.0).abs() < 1e-4
+        };
+        let top: Vec<_> = mesh
+            .positions
+            .iter()
+            .filter(|p| {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "test"
+                )]
+                let (col, row) = (p[0] as u32, p[1] as u32);
+                #[expect(clippy::float_cmp, reason = "same value copied")]
+                let on_surface = hm.at(col, row) == p[2];
+                on_edge(p) && on_surface
+            })
+            .collect();
+        assert!(top.len() > 4);
+        for p in top {
+            assert!(
+                mesh.positions.iter().any(|q| (q[0] - p[0]).abs() < 1e-4
+                    && (q[1] - p[1]).abs() < 1e-4
+                    && (q[2] - (p[2] - 10.0)).abs() < 1e-3),
+                "no skirt under {p:?} at lod {lod}"
+            );
+        }
+    }
+}
+
+#[test]
+fn replace_names_only_the_touched_tiles() {
+    let hm = hilly(513, 1.0);
+    let mut terrain = Terrain::new(hm.clone());
+    let mut changed = (*hm).clone();
+    changed.h[(224 * 513 + 224) as usize] += 5.0;
+    // Vertex (224, 224) is inside tile (3, 3) (cells 192..256), far from its edges.
+    let touched = terrain.replace(Arc::new(changed.clone()), Some((224..225, 224..225)));
+    assert_eq!(touched, vec![(3, 3)]);
+    // A change on a tile edge also names the neighbour.
+    let touched = terrain.replace(Arc::new(changed.clone()), Some((256..257, 224..225)));
+    assert_eq!(touched, vec![(3, 3), (4, 3)]);
+    // No change range: everything; another size: everything.
+    assert_eq!(terrain.replace(Arc::new(changed), None).len(), 64);
+    assert_eq!(
+        terrain.replace(hilly(257, 1.0), Some((0..1, 0..1))).len(),
+        16
+    );
+    // The new heights are in use.
+    assert!((terrain.height(0.0, 0.0) - f64::from(hilly(257, 1.0).at(0, 0))).abs() < 1e-4);
+}
+
+#[test]
+fn a_4097_map_builds_tiles_in_bounded_memory() {
+    let terrain = Terrain::new(hilly(4097, 1.0));
+    let cam = camera(DVec3::new(2048.0, 2048.0, 40_000.0), 0.0, -90.0);
+    let drawn = terrain.select(&cam, 16.0 / 9.0);
+    assert_eq!(drawn.len(), 64 * 64);
+    assert!(drawn.iter().all(|d| d.lod == 4));
+    let bytes: usize = drawn
+        .iter()
+        .map(|d| terrain.mesh(d.tile, d.lod).vertex_bytes())
+        .sum();
+    assert!(bytes < 64 * 1024 * 1024, "{bytes} bytes");
+}
+
+#[test]
+fn bad_heights_do_not_poison_bounds_or_panic() {
+    let mut hm = (*hilly(129, 1.0)).clone();
+    hm.h[10] = f32::NAN;
+    hm.h[11] = f32::INFINITY;
+    for v in hm.h.iter_mut().skip(64 * 129).take(129 * 64) {
+        *v = f32::NAN;
+    }
+    let terrain = Terrain::new(Arc::new(hm));
+    let cam = camera(DVec3::new(64.0, 64.0, 300.0), 0.0, -89.0);
+    let drawn = terrain.select(&cam, 1.0);
+    assert!(drawn.len() > 1);
+    for d in &drawn {
+        let mesh = terrain.mesh(d.tile, d.lod);
+        assert!(mesh.positions.iter().flatten().all(|v| v.is_finite()));
+        assert!(mesh.normals.iter().flatten().all(|v| v.is_finite()));
+    }
+    assert!(terrain.height(5.0, 5.0).is_finite());
+    assert!(terrain.height(f64::NAN, 5.0).is_finite());
+    // A truncated height vector and a tiny map do not panic either.
+    let short = Heightmap {
+        size: 200,
+        cell_m: 1.0,
+        h: vec![1.0; 10],
+    };
+    let t = Terrain::new(Arc::new(short));
+    let _ = t.select(&cam, 1.0);
+    let _ = Terrain::new(Arc::new(Heightmap {
+        size: 1,
+        cell_m: 1.0,
+        h: vec![0.0],
+    }))
+    .select(&cam, 1.0);
+}
+
+#[test]
+fn a_map_that_is_not_a_whole_number_of_tiles_ends_at_its_edge() {
+    let terrain = Terrain::new(hilly(100, 3.0));
+    let cam = camera(DVec3::new(150.0, 150.0, 2000.0), 0.0, -90.0);
+    assert_eq!(terrain.select(&cam, 1.0).len(), 4);
+    let mesh = terrain.mesh((1, 1), 3);
+    let max_x = mesh.positions.iter().map(|p| p[0]).fold(0.0_f32, f32::max);
+    // Cells 64 to 99 of the last tile: 35 cells of 3 m, though the step of 8 does not divide 35.
+    assert!((max_x - 105.0).abs() < 1e-4);
+    assert!((terrain.height(297.0, 297.0) - f64::from(hilly(100, 3.0).at(99, 99))).abs() < 1e-4);
+    assert_eq!(terrain.mesh((2, 0), 0), naves_render::TileMesh::default());
+}
