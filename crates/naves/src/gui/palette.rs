@@ -341,6 +341,14 @@ fn search_and_scope(app: &mut NavesApp, ui: &mut egui::Ui, level: Level) {
     );
     if std::mem::take(&mut app.palette.focus_search) {
         search.request_focus();
+        // the field keeps its old cursor: text typed in the list goes to the end
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), search.id) {
+            let end = egui::text::CCursor::new(app.palette.search.chars().count());
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(end)));
+            state.store(ui.ctx(), search.id);
+        }
     }
     ui.add_space(4.0);
     let scope = app.selector_scope(level);

@@ -608,3 +608,26 @@ fn tab_reaches_the_list() {
     }
     assert!(crate::gui::palette_list::list_has_focus(&h.ctx));
 }
+
+#[test]
+fn text_typed_in_the_list_keeps_its_order() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = on_roads(root.path());
+    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("a".into()));
+    h.run_steps(2);
+    for _ in 0..12 {
+        if crate::gui::palette_list::list_has_focus(&h.ctx) {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+    }
+    assert!(crate::gui::palette_list::list_has_focus(&h.ctx));
+    h.event(egui::Event::Text("m".into()));
+    h.run_steps(3);
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().palette.search, "amx");
+}
