@@ -351,3 +351,67 @@ fn an_idle_tool_is_readable_on_the_panel() {
         }
     }
 }
+
+fn ids(items: &[PaletteItem], s: &str) -> Vec<String> {
+    filter(items, s).iter().map(|i| i.id.clone()).collect()
+}
+
+#[test]
+fn words_match_in_any_order() {
+    let mut curve = item("c", "Curve R 25, 15°", "Pieces");
+    curve.detail = Some("asf2_6_25_15.p3d".to_string());
+    let items = vec![curve, item("s", "Straight 12.5 m", "Pieces")];
+    assert_eq!(ids(&items, "15 curve"), ["c"]);
+    assert_eq!(ids(&items, "curve 15"), ["c"]);
+    assert_eq!(ids(&items, "R 25"), ["c"]);
+    assert_eq!(ids(&items, "°"), ["c"]);
+    assert_eq!(ids(&items, "\\"), Vec::<String>::new());
+}
+
+#[test]
+fn all_words_must_match() {
+    let items = vec![item("c", "Curve R 25", "Pieces")];
+    assert_eq!(ids(&items, "curve bridge"), Vec::<String>::new());
+}
+
+#[test]
+fn name_matches_rank_above_group_matches() {
+    let mut tagged = item("t", "Alpha", "Zeta");
+    tagged.tags = vec!["Bridge"];
+    let items = vec![
+        item("g", "Other", "Houses"),
+        tagged,
+        item("n", "Big house", "Zzz"),
+    ];
+    assert_eq!(ids(&items, "house"), ["n", "g"]);
+    assert_eq!(ids(&items, "bridge"), ["t"]);
+    assert_eq!(
+        crate::gui::palette::search_rank(&items[0], "house"),
+        Some(1)
+    );
+    assert_eq!(
+        crate::gui::palette::search_rank(&items[1], "bridge"),
+        Some(2)
+    );
+    assert_eq!(
+        crate::gui::palette::search_rank(&items[2], "house"),
+        Some(0)
+    );
+}
+
+#[test]
+fn blank_search_shows_all() {
+    let items = vec![item("a", "A", "G"), item("b", "B", "G")];
+    assert_eq!(ids(&items, "   "), ["a", "b"]);
+    assert_eq!(ids(&items, ""), ["a", "b"]);
+}
+
+#[test]
+fn search_matches_file_names_with_backslashes() {
+    let mut cap = item("e", "End", "Pieces, asphalt");
+    cap.detail = Some("dz\\structures\\roads\\asf2\\asf2_6konec.p3d".to_string());
+    let items = vec![cap, item("s", "Straight", "Pieces, asphalt")];
+    assert_eq!(ids(&items, "asf2_6 konec"), ["e"]);
+    assert_eq!(ids(&items, "asf2\\asf2_6konec"), ["e"]);
+    assert_eq!(ids(&items, "asf2/asf2_6konec"), ["e"]);
+}

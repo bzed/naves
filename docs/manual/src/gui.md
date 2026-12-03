@@ -209,8 +209,10 @@ roads (placing, missing tools, errors, the numbers of the last build) or, withou
   [External tools](settings.md)), the list also has the groups *Pieces* (one group for each road family, for example *Pieces, asphalt*), *Junctions* and *Bridges* with one row per
   model of the game. A row shows the piece from above at the shared scale, coloured like its road, and says what
   it is: *Straight 12.5 m*, *Curve R 25, 15°* (radius and angle of the turn), *End*, *T junction, asphalt 9 m into
-  gravel 6 m*, *Bridge 30 m, 9 m wide*. The file name of the model is on the second line, and the search finds it
-  there too. A curve that bends by less than a quarter of a degree counts as a straight. Without the tools these groups are
+  gravel 6 m*, *Bridge 30 m, 9 m wide*. The file name of the model is on the second line. The search takes several words in any order
+  (*15 curve* finds *Curve R 25, 15°*); every word must match the name, the file name, the group or the kind, and `\` and `/` count
+  alike in file names. Matches in the name or file name come before matches in the group, and those before matches in the kind. An empty search shows
+  everything. A curve that bends by less than a quarter of a degree counts as a straight. Without the tools these groups are
   left out and the panel says which tool is missing.
 - Picking a model switches to **Place** and shows its card in the properties: name, size, the levels it fits, and how
   to put it down; see [Placing models](#placing-models).

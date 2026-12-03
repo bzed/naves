@@ -194,24 +194,57 @@ impl Palette {
     }
 }
 
-/// The items whose name or group contains `search`, ignoring case. All items for an empty search.
+/// A text as the search compares it: lower case, `\` and `/` alike.
+fn normalised(text: &str) -> String {
+    text.to_lowercase().replace('\\', "/")
+}
+
+/// How well `item` matches `query`: the query is split on white space and every word must be contained in one of
+/// the fields (case ignored, `\` and `/` alike). The rank is the weakest field any word needed: 0 the name or the
+/// file name, 1 the group, 2 the kind tags. `None` when a word matches nothing. A blank query matches all at rank 0.
+#[must_use]
+pub fn search_rank(item: &PaletteItem, query: &str) -> Option<u8> {
+    let name = normalised(&item.name);
+    let detail = item.detail.as_deref().map(normalised);
+    let group = normalised(&item.group);
+    let tags: Vec<String> = item.tags.iter().map(|t| normalised(t)).collect();
+    let mut rank = 0;
+    for word in normalised(query).split_whitespace() {
+        let word_rank = if name.contains(word) || detail.as_ref().is_some_and(|d| d.contains(word))
+        {
+            0
+        } else if group.contains(word) {
+            1
+        } else if tags.iter().any(|t| t.contains(word)) {
+            2
+        } else {
+            return None;
+        };
+        rank = rank.max(word_rank);
+    }
+    Some(rank)
+}
+
+/// The items that match `search` (see [`search_rank`]), best matches first; equal ranks keep the order given, and a
+/// group stays together, ranked by its best item. All items for a blank search.
 #[must_use]
 pub fn filter<'a>(
     items: impl IntoIterator<Item = &'a PaletteItem>,
     search: &str,
 ) -> Vec<&'a PaletteItem> {
-    let needle = search.trim().to_lowercase();
-    items
+    let ranked: Vec<(&PaletteItem, u8)> = items
         .into_iter()
-        .filter(|i| {
-            needle.is_empty()
-                || i.name.to_lowercase().contains(&needle)
-                || i.detail
-                    .as_ref()
-                    .is_some_and(|d| d.to_lowercase().contains(&needle))
-                || i.group.to_lowercase().contains(&needle)
-        })
-        .collect()
+        .filter_map(|i| search_rank(i, search).map(|r| (i, r)))
+        .collect();
+    // the list cuts the result into groups of consecutive items, so a group is ranked as a whole
+    let mut best: BTreeMap<&str, u8> = BTreeMap::new();
+    for (i, r) in &ranked {
+        let e = best.entry(i.group.as_str()).or_insert(*r);
+        *e = (*e).min(*r);
+    }
+    let mut ranked = ranked;
+    ranked.sort_by_key(|(i, _)| best.get(i.group.as_str()).copied().unwrap_or(0));
+    ranked.into_iter().map(|(i, _)| i).collect()
 }
 
 /// The items of `scope` seen from `level`. `Level` keeps what fits the level, in the given order. `Everything` keeps
