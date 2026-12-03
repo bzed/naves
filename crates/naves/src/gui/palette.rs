@@ -29,6 +29,8 @@ pub const THUMB_PX_PER_M: f32 = 2.0;
 pub const THUMB_COLUMN_PX: f32 = 64.0;
 /// The height of a row, which the thickest thumbnail fills.
 const ROW_PX: f32 = 24.0;
+/// The height of a row that has a second line (the file name): the rows without one stay `ROW_PX`.
+const DETAIL_ROW_PX: f32 = 36.0;
 /// The side of the level chip.
 const CHIP_PX: f32 = 14.0;
 /// The width kept for the size at the right edge.
@@ -48,6 +50,15 @@ pub enum Thumbnail {
         /// The width in metres.
         width_m: f64,
         /// The colour.
+        rgb: [u8; 3],
+    },
+    /// A road piece, junction or bridge deck from above, in metres and centred, at the shared scale: each polygon
+    /// filled with the colour and outlined 1 px quiet. A polygon runs along one edge and back along the other, so
+    /// that a bend can be filled as a strip.
+    Plan {
+        /// The polygons (one for a piece or a deck, one per arm for a junction).
+        outlines: Vec<Vec<(f32, f32)>>,
+        /// The fill.
         rgb: [u8; 3],
     },
     /// The plan view of a piece or a deck, in metres and centred: its outline at the shared scale.
@@ -132,6 +143,11 @@ pub struct PaletteItem {
     pub fits: Vec<Level>,
     /// Its width or length in metres, shown at the right edge.
     pub size_m: Option<f64>,
+    /// The quiet second line under the name: the file name of a model.
+    pub detail: Option<String>,
+    /// What kind of thing it is, for the filters of the list: `"Straight"`, `"Curve"`, `"End"`, `"T junction"`,
+    /// `"X junction"`, `"Bridge"`.
+    pub tags: Vec<&'static str>,
 }
 
 /// The state of the list: the search text and the last used items of each level.
@@ -157,6 +173,9 @@ pub fn filter<'a>(
         .filter(|i| {
             needle.is_empty()
                 || i.name.to_lowercase().contains(&needle)
+                || i.detail
+                    .as_ref()
+                    .is_some_and(|d| d.to_lowercase().contains(&needle))
                 || i.group.to_lowercase().contains(&needle)
         })
         .collect()
@@ -214,6 +233,20 @@ pub(super) fn thumbnail_size(thumbnail: &Thumbnail) -> egui::Vec2 {
             #[expect(clippy::cast_possible_truncation, reason = "a few pixels")]
             let thickness = (*width_m as f32 * THUMB_PX_PER_M).clamp(1.0, ROW_PX);
             egui::vec2(THUMB_COLUMN_PX, thickness)
+        }
+        Thumbnail::Plan { outlines, .. } => {
+            let (mut min, mut max) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+            for &(x, y) in outlines.iter().flatten() {
+                min = (min.0.min(x), min.1.min(y));
+                max = (max.0.max(x), max.1.max(y));
+            }
+            if outlines.iter().all(Vec::is_empty) {
+                return egui::Vec2::ZERO;
+            }
+            egui::vec2(
+                ((max.0 - min.0) * THUMB_PX_PER_M).clamp(1.0, THUMB_COLUMN_PX),
+                ((max.1 - min.1) * THUMB_PX_PER_M).clamp(1.0, DETAIL_ROW_PX),
+            )
         }
         Thumbnail::Footprint { outline } => {
             let (mut min, mut max) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
@@ -278,6 +311,11 @@ pub fn palette_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
                 .flatten();
             let response = naves_ui::list_item::ListItem::new()
                 .selected(selected)
+                .with_top_padding(if item.detail.is_some() {
+                    DETAIL_ROW_PX - ROW_PX
+                } else {
+                    0.0
+                })
                 .show_flat(
                     ui,
                     naves_ui::list_item::CustomContent::new(|ui, context| {
@@ -370,6 +408,15 @@ fn scope_switch(ui: &mut egui::Ui, level: Level, current: Scope) -> Option<Scope
 
 /// One row: the thumbnail column, the name, and at the right the level chip and the size.
 fn item_row(ui: &mut egui::Ui, rect: egui::Rect, item: &PaletteItem, chip: Option<Level>) {
+    // a row with a second line is taller: the list item keeps the extra above the content, the row uses all of it
+    let rect = if item.detail.is_some() {
+        egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.bottom() - DETAIL_ROW_PX),
+            rect.max,
+        )
+    } else {
+        rect
+    };
     // keep clear of the scroll bar: it floats over the right edge of the rows and allocates no width of its own
     let scroll = &ui.spacing().scroll;
     let bar = scroll
@@ -387,22 +434,36 @@ fn item_row(ui: &mut egui::Ui, rect: egui::Rect, item: &PaletteItem, chip: Optio
         egui::pos2(thumb.right() + 6.0, rect.top()),
         egui::pos2((right.left() - 4.0).max(thumb.right() + 6.0), rect.bottom()),
     );
+    // the name, and below it what the item is called in the files (the kind of item is in the tooltip)
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(name)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            .layout(egui::Layout::top_down(egui::Align::Min)),
         |ui| {
-            ui.add(
-                egui::Label::new(item.name.as_str())
-                    .truncate()
-                    .selectable(false),
-            );
-            // what it is, in words, quiet beside the name
-            ui.add(
-                egui::Label::new(egui::RichText::new(item.kind.word()).color(tokens::INK_QUIET))
-                    .truncate()
-                    .selectable(false),
-            );
+            let height = name.height();
+            let line_h = if item.detail.is_some() {
+                height / 2.0
+            } else {
+                height
+            };
+            let line = |ui: &mut egui::Ui, text: egui::RichText| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(name.width(), line_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(egui::Label::new(text).truncate().selectable(false));
+                    },
+                );
+            };
+            line(ui, egui::RichText::new(item.name.as_str()));
+            if let Some(detail) = &item.detail {
+                line(
+                    ui,
+                    egui::RichText::new(detail.as_str())
+                        .small()
+                        .color(tokens::INK_QUIET),
+                );
+            }
         },
     );
     ui.scope_builder(
@@ -442,6 +503,28 @@ fn level_chip(ui: &mut egui::Ui, level: Level) {
     response.on_hover_text(level.name());
 }
 
+/// Fills a polygon that runs along one edge and back along the other, as quads between the point `i` and the point
+/// `n - 1 - i`: right for a rectangle, a bend and a rounded end, which a plain fill would get wrong when it bends.
+fn paint_strip(painter: &egui::Painter, points: &[egui::Pos2], fill: Color32) {
+    let n = points.len();
+    let mut mesh = egui::Mesh::default();
+    for &p in points {
+        mesh.colored_vertex(p, fill);
+    }
+    for i in 0..n / 2 {
+        let Ok(a) = u32::try_from(i) else { return };
+        let Ok(b) = u32::try_from(n - 1 - i) else {
+            return;
+        };
+        // the quad of this pair and the next one, if there is one
+        if n - 1 - i > i + 1 {
+            mesh.add_triangle(a, a + 1, b);
+            mesh.add_triangle(a + 1, b - 1, b);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// Draws a thumbnail in the column `rect`, vertically centred: a colour, a line, an outline or a picture. What is
 /// longer than the column is clipped and fades out.
 fn paint_thumbnail(ui: &egui::Ui, rect: egui::Rect, thumbnail: &Thumbnail) {
@@ -462,6 +545,25 @@ fn paint_thumbnail(ui: &egui::Ui, rect: egui::Rect, thumbnail: &Thumbnail) {
         Thumbnail::Line { rgb: [r, g, b], .. } => {
             painter.rect_filled(at_left(size), 0.0, Color32::from_rgb(*r, *g, *b));
             clipped = true; // a line has no end in the column
+        }
+        Thumbnail::Plan { outlines, rgb } => {
+            let mid = at_left(size).center();
+            let fill = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+            for outline in outlines {
+                let points: Vec<egui::Pos2> = outline
+                    .iter()
+                    .map(|&(x, y)| mid + egui::vec2(x, y) * THUMB_PX_PER_M)
+                    .collect();
+                paint_strip(&painter, &points, fill);
+                painter.add(egui::Shape::closed_line(
+                    points,
+                    egui::Stroke::new(1.0, tokens::INK_QUIET),
+                ));
+            }
+            clipped = outlines
+                .iter()
+                .flatten()
+                .any(|&(x, _)| x.abs() * THUMB_PX_PER_M > THUMB_COLUMN_PX / 2.0);
         }
         Thumbnail::Footprint { outline } => {
             let mid = at_left(size).center();

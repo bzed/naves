@@ -193,7 +193,10 @@ roads (placing, missing tools, errors, the numbers of the last build) or, withou
   class switches to **Draw**.
 - When the game's road pieces have been read (this needs dayzmake and DayZ Tools, see
   [External tools](settings.md)), the list also has the groups *Pieces* (one group for each road family, for example *Pieces, asphalt*), *Junctions* and *Bridges* with one row per
-  model of the game; the thumbnail is the model's plan view at the shared scale. Without the tools these groups are
+  model of the game. A row shows the piece from above at the shared scale, coloured like its road, and says what
+  it is: *Straight 12.5 m*, *Curve R 25, 15°* (radius and angle of the turn), *End*, *T junction, asphalt 9 m into
+  gravel 6 m*, *Bridge 30 m, 9 m wide*. The file name of the model is on the second line, and the search finds it
+  there too. A curve that bends by less than a quarter of a degree counts as a straight. Without the tools these groups are
   left out and the panel says which tool is missing.
 - Picking a model switches to **Place** and shows its card in the properties: name, size, the levels it fits, and how
   to put it down; see [Placing models](#placing-models).

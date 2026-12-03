@@ -269,6 +269,8 @@ fn item(id: &str, name: &str, group: &str) -> PaletteItem {
         source: crate::gui::palette::ItemSource::Game,
         fits: vec![Level::Buildings],
         size_m: None,
+        detail: None,
+        tags: vec![],
     }
 }
 
@@ -314,13 +316,15 @@ fn groups_are_in_stable_order() {
 #[test]
 fn each_item_says_what_it_is() {
     let root = tempfile::tempdir().unwrap();
-    let h = started(root.path());
-    // the two of the fake level and the earthwork shapes, which every level lists
-    assert_eq!(
-        h.query_all_by_label("Preset").count(),
-        2 + crate::gui::edit::earthwork::SHAPES.len()
+    let mut h = started(root.path());
+    // the kind is no longer a word in the row (the second line is for the file name); the tooltip says it
+    assert_eq!(h.query_all_by_label("Single model").count(), 0);
+    h.get_by_label("Small house").hover();
+    h.run_steps(6);
+    assert!(
+        h.query_by_label("Single model. From the game").is_some(),
+        "the tooltip says what the item is and where it comes from"
     );
-    assert_eq!(h.query_all_by_label("Single model").count(), 1);
 }
 
 #[test]
