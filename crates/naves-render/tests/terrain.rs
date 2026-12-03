@@ -358,3 +358,24 @@ fn a_ray_from_under_the_ground_hits_nothing() {
         None
     );
 }
+
+#[test]
+fn a_replaced_tile_gets_a_new_revision() {
+    let mut terrain = Terrain::new(hilly(129, 2.0));
+    let before = (terrain.revision((0, 0)), terrain.revision((1, 1)));
+    assert_eq!(terrain.revision((9, 9)), 0);
+    let mut hm = (*hilly(129, 2.0)).clone();
+    hm.h[0] += 1.0;
+    let touched = terrain.replace(Arc::new(hm), Some((0..1, 0..1)));
+    assert_eq!(touched, vec![(0, 0)]);
+    assert_ne!(terrain.revision((0, 0)), before.0);
+    assert_eq!(terrain.revision((1, 1)), before.1);
+}
+
+#[test]
+fn the_extent_and_tile_origins_are_in_metres() {
+    let terrain = Terrain::new(hilly(129, 2.0));
+    assert!((terrain.extent_m() - 256.0).abs() < 1e-9);
+    let o = terrain.tile_origin((1, 0));
+    assert!((o.x - 128.0).abs() < 1e-9 && o.y.abs() < 1e-9);
+}

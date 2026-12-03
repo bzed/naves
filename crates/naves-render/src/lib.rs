@@ -1,8 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Náves 3D view: the camera (and later the terrain renderer).
+//! Náves 3D view: the camera, the terrain tiles and the wgpu renderer.
 mod camera;
+mod gpu;
 mod terrain;
 pub use camera::{Camera, CameraInput, Ground, Ray};
+pub use gpu::{
+    AMBIENT, DEPTH_CLEAR, Drape, MAX_LAYERS, OffscreenRenderer, RenderError, Renderer,
+    SUN_ELEVATION_DEG, Scene, render_offscreen,
+};
 pub use terrain::{Terrain, TileDraw, TileMesh};

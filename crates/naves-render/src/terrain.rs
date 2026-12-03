@@ -70,6 +70,10 @@ pub struct Terrain {
     tiles: u32,
     /// Lowest and highest height per tile, row-major, skirts included.
     bounds: Vec<(f32, f32)>,
+    /// Per tile (row-major): changes whenever the tile's mesh may differ from before.
+    revisions: Vec<u64>,
+    /// The last revision handed out.
+    clock: u64,
 }
 
 impl Terrain {
@@ -81,6 +85,8 @@ impl Terrain {
             cell_m: 1.0,
             tiles: 0,
             bounds: Vec::new(),
+            revisions: Vec::new(),
+            clock: 0,
         };
         terrain.rebuild_all();
         terrain
@@ -107,6 +113,7 @@ impl Terrain {
         for x in tx.clone() {
             for y in ty.clone() {
                 self.update_bounds((x, y));
+                self.touch((x, y));
                 touched.push((x, y));
             }
         }
@@ -214,6 +221,7 @@ impl Terrain {
         }
         self.tiles = 0;
         self.bounds.clear();
+        self.revisions.clear();
         let size = u64::from(self.hm.size);
         let usable = size >= 2
             && size
@@ -227,7 +235,46 @@ impl Terrain {
             for tx in 0..self.tiles {
                 let b = self.compute_bounds((tx, ty));
                 self.bounds.push(b);
+                self.clock += 1;
+                self.revisions.push(self.clock);
             }
+        }
+    }
+
+    fn touch(&mut self, tile: (u32, u32)) {
+        self.clock += 1;
+        let i = self.bounds_index(tile);
+        if let Some(slot) = self.revisions.get_mut(i) {
+            *slot = self.clock;
+        }
+    }
+
+    /// A number that changes whenever the mesh of `tile` may have changed (0 for a tile that does not exist).
+    #[must_use]
+    pub fn revision(&self, tile: (u32, u32)) -> u64 {
+        self.revisions
+            .get(self.bounds_index(tile))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The south-west corner of `tile` in map metres, at height 0.
+    #[must_use]
+    pub fn tile_origin(&self, tile: (u32, u32)) -> DVec3 {
+        DVec3::new(
+            f64::from(tile.0 * TILE_CELLS) * self.cell_m,
+            f64::from(tile.1 * TILE_CELLS) * self.cell_m,
+            0.0,
+        )
+    }
+
+    /// The side of the map in metres; 0 when the heightmap cannot be used.
+    #[must_use]
+    pub fn extent_m(&self) -> f64 {
+        if self.tiles == 0 {
+            0.0
+        } else {
+            f64::from(self.hm.size - 1) * self.cell_m
         }
     }
 

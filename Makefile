@@ -36,6 +36,9 @@ test:
 	$(CARGO) build --workspace --examples $(LOCKED)
 	$(CARGO) test --workspace --all-targets $(LOCKED)
 	$(CARGO) test --workspace --doc $(LOCKED)
+	@# The drawing tests need a Vulkan device (lavapipe, from mesa-vulkan-drivers, will do). CI sets NAVES_GPU_TESTS=1.
+	@# Without it they stay ignored; with it a missing adapter fails them instead of skipping.
+	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) test -p naves-render --test gpu $(LOCKED) -- --ignored; fi
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/ingame-check -p 'test_*.py'
 
 fuzz:
@@ -52,9 +55,11 @@ llvm-cov-examples:
 	eval "$$($(CARGO) llvm-cov show-env --export-prefix)" && CARGO_TARGET_DIR=$(CARGO_TARGET_DIR)/llvm-cov-target $(CARGO) build --workspace --examples $(LOCKED)
 
 cover: llvm-cov-examples
+	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report -p naves-render --test gpu $(LOCKED) -- --ignored; fi
 	$(CARGO) llvm-cov --no-clean --workspace $(LOCKED) --exclude naves-ui --lcov --output-path lcov.info
 
 coverage-check: llvm-cov-examples
+	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report -p naves-render --test gpu $(LOCKED) -- --ignored; fi
 	$(CARGO) llvm-cov --no-clean --workspace $(LOCKED) --exclude naves-ui --fail-under-lines $(COVERAGE_MIN)
 
 docs:
