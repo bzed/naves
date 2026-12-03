@@ -130,6 +130,11 @@ fn every_level_lists_the_earthwork_group() {
     let mut s = setup();
     for key in [Key::Num0, Key::Num1, Key::Num2, Key::Num4] {
         s.level(key);
+        if s.h.query_by_label("Earthwork").is_none() {
+            // a long list lays out only the rows in view: the index takes the group into view
+            s.h.get_by_label("Jump to Earthwork").click();
+            s.h.run_steps(30);
+        }
         assert!(s.h.query_by_label("Earthwork").is_some(), "{key:?}");
         let rows: Vec<_> = NAMES
             .iter()

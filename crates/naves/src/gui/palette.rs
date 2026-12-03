@@ -14,6 +14,7 @@ use eframe::egui::{self, Color32};
 use super::NavesApp;
 use super::edit;
 use super::levels::Level;
+use super::palette_list::{self, ListRow};
 use super::shortcuts::ToolId;
 use super::theme::{self, tokens};
 
@@ -164,6 +165,10 @@ pub struct Palette {
     pub focus_search: bool,
     /// The kinds chosen in each group (by group name); a group with none chosen shows all. Not saved.
     pub filters: BTreeMap<String, BTreeSet<&'static str>>,
+    /// The item the keys have highlighted (its id), while the list has the keyboard.
+    pub highlight: Option<String>,
+    /// Where to scroll the list to, in pixels from its top: set by the index, used at the next frame.
+    pub scroll_to: Option<f32>,
 }
 
 impl Palette {
@@ -314,6 +319,11 @@ fn search_and_scope(app: &mut NavesApp, ui: &mut egui::Ui, level: Level) {
 
 /// The list in the left panel: search, the scope switch, last used, then the groups.
 pub fn palette_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
+    #[cfg(test)]
+    {
+        app.palette_rows_laid_out = 0;
+        app.outlined_row = None;
+    }
     let level = app.panel.active;
     search_and_scope(app, ui, level);
     let scope = app.selector_scope(level);
@@ -330,92 +340,336 @@ pub fn palette_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
         ui.label("Nothing matches.");
         return;
     }
-    let picked_id = app.item.clone();
-    let mut picked = None;
-    let mut toggled: Option<(String, usize)> = None;
-    let mut chipped: Option<(String, &'static str)> = None;
     let searching = !app.palette.search.trim().is_empty();
-    let groups = by_group(found);
     let totals: BTreeMap<&str, usize> = scoped.iter().fold(BTreeMap::new(), |mut n, i| {
         *n.entry(i.group.as_str()).or_default() += 1;
         n
     });
-    let folded_now: BTreeSet<String> = groups
+    let folded_now: BTreeSet<String> = by_group(found.clone())
         .iter()
         .filter(|(group, _)| {
             !searching && app.group_folded(level, group, totals.get(group).copied().unwrap_or(0))
         })
         .map(|(group, _)| (*group).to_string())
         .collect();
+    let kinds: BTreeMap<&str, Vec<&'static str>> = by_group(found.clone())
+        .into_iter()
+        .map(|(group, items)| (group, kinds_of(&items)))
+        .collect();
+    let chip_width = ui.available_width() - CHIPS_INDENT_PX;
+    let chip_lines = |tags: &[&'static str]| chip_lines(ui, tags, chip_width);
+    let model = palette_list::rows(
+        &palette_list::RowInput {
+            recent: if searching {
+                Vec::new()
+            } else {
+                app.palette.recent(level, &scoped)
+            },
+            found,
+            palette: &app.palette,
+            folded: &folded_now,
+            chip_lines: &chip_lines,
+        },
+        level,
+    );
+    let offsets = palette_list::offsets(&model);
+    let entries = palette_list::index_entries(&model, &offsets);
+    let mut out = ListOutput::default();
     naves_ui::list_item::list_item_scope(ui, "palette", |ui| {
-        let mut row = |ui: &mut egui::Ui, item: &PaletteItem| {
-            let selected = picked_id.as_deref() == Some(item.id.as_str());
-            let response = list_row(ui, item, level, selected);
-            #[cfg(test)]
-            if response.hovered() {
-                app.hovered_row = Some(item.id.clone());
-            }
-            if response.clicked() {
-                picked = Some(item.id.clone());
-            }
-        };
-        if !searching {
-            let recent = app.palette.recent(level, &scoped);
-            if !recent.is_empty() {
-                plain_header(ui, "Last used");
-                for item in recent {
-                    row(ui, item);
-                }
-                ui.add_space(8.0);
-            }
-        }
-        for (n, (group, items)) in groups.iter().enumerate() {
-            if n > 0 {
-                ui.add_space(8.0);
-            }
-            let tags = kinds_of(items);
-            let chosen = app.palette.filters.get(*group);
-            let shown: Vec<&PaletteItem> = items
-                .iter()
-                .copied()
-                .filter(|i| chosen.is_none_or(|c| i.tags.iter().any(|t| c.contains(t))))
-                .collect();
-            let folded = folded_now.contains(*group);
-            if group_header(ui, group, shown.len(), folded, !searching) {
-                toggled = Some((
-                    (*group).to_string(),
-                    totals.get(group).copied().unwrap_or(0),
-                ));
-            }
-            if folded {
-                continue;
-            }
-            if tags.len() >= 2
-                && let Some(tag) = kind_chips(ui, &tags, chosen)
-            {
-                chipped = Some(((*group).to_string(), tag));
-            }
-            for item in shown {
-                row(ui, item);
-            }
-        }
-        ui.add_space(8.0);
+        draw_rows(
+            app,
+            ui,
+            &Frame {
+                level,
+                model: &model,
+                offsets: &offsets,
+                entries: &entries,
+                kinds: &kinds,
+                totals: &totals,
+                searching,
+            },
+            &mut out,
+        );
     });
-    if let Some((group, total)) = toggled {
+    if let Some((group, total)) = out.toggled {
         app.toggle_group(level, &group, total);
     }
-    if let Some((group, tag)) = chipped {
+    if let Some((group, tag)) = out.chipped {
         app.palette.toggle_kind(&group, tag);
     }
-    if let Some(id) = picked
+    if let Some(id) = out.picked
         && let Some(item) = all.iter().find(|i| i.id == id)
     {
         app.pick_item(item);
     }
 }
 
+/// What the list's rows are drawn from.
+struct Frame<'a> {
+    level: Level,
+    model: &'a [ListRow<'a>],
+    offsets: &'a [f32],
+    entries: &'a [palette_list::IndexEntry],
+    kinds: &'a BTreeMap<&'a str, Vec<&'static str>>,
+    totals: &'a BTreeMap<&'a str, usize>,
+    searching: bool,
+}
+
+/// What the rows report.
+#[derive(Default)]
+struct ListOutput {
+    picked: Option<String>,
+    toggled: Option<(String, usize)>,
+    chipped: Option<(String, &'static str)>,
+}
+
+/// The indent of the chips under a header, in pixels.
+const CHIPS_INDENT_PX: f32 = 16.0;
+
+/// How many lines the chips of `tags` wrap to in `width` pixels.
+fn chip_lines(ui: &egui::Ui, tags: &[&'static str], width: f32) -> usize {
+    let spacing = ui.spacing();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let (mut lines, mut used) = (1, 0.0_f32);
+    for tag in tags {
+        let text = ui
+            .painter()
+            .layout_no_wrap((*tag).to_string(), font.clone(), Color32::WHITE);
+        let chip = text.size().x + 2.0 * spacing.button_padding.x + 2.0;
+        if used > 0.0 && used + spacing.item_spacing.x + chip > width {
+            lines += 1;
+            used = chip;
+        } else {
+            used += chip
+                + if used > 0.0 {
+                    spacing.item_spacing.x
+                } else {
+                    0.0
+                };
+        }
+    }
+    lines
+}
+
+/// Lays out the rows in view, and the index over them; the rest of the list only takes its height.
+fn draw_rows(app: &mut NavesApp, ui: &mut egui::Ui, frame: &Frame<'_>, out: &mut ListOutput) {
+    let total = frame.offsets.last().copied().unwrap_or(0.0);
+    let (list_rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), total),
+        egui::Sense::hover(),
+    );
+    let list_id = palette_list::list_id();
+    ui.interact(list_rect, list_id, egui::Sense::focusable_noninteractive());
+    ui.memory_mut(|m| {
+        m.set_focus_lock_filter(
+            list_id,
+            egui::EventFilter {
+                vertical_arrows: true,
+                ..Default::default()
+            },
+        );
+    });
+    let focused = ui.memory(|m| m.has_focus(list_id));
+    let row_rect = |n: usize| {
+        let top = frame.offsets.get(n).copied().unwrap_or(0.0);
+        let bottom = frame.offsets.get(n + 1).copied().unwrap_or(total);
+        egui::Rect::from_min_max(
+            egui::pos2(list_rect.left(), list_rect.top() + top),
+            egui::pos2(list_rect.right(), list_rect.top() + bottom),
+        )
+    };
+    if let Some(offset) = app.palette.scroll_to.take() {
+        ui.scroll_to_rect(
+            egui::Rect::from_min_size(
+                egui::pos2(list_rect.left(), list_rect.top() + offset),
+                egui::vec2(list_rect.width(), 24.0),
+            ),
+            Some(egui::Align::Min),
+        );
+    }
+    if focused {
+        keys(app, ui, frame, &row_rect, out);
+    }
+    if app.palette.highlight.as_deref().is_some_and(|id| {
+        !frame
+            .model
+            .iter()
+            .any(|r| matches!(r, ListRow::Item(i) if i.id == id))
+    }) {
+        app.palette.highlight = None;
+    }
+    let reserve = if frame.entries.is_empty() {
+        0.0
+    } else {
+        palette_list::STRIP_PX
+    };
+    let clip = ui.clip_rect();
+    let top = (clip.top() - list_rect.top()).max(0.0);
+    let height = clip.bottom() - list_rect.top() - top;
+    let picked_id = app.item.clone();
+    for n in palette_list::visible_range(frame.model, top, height) {
+        let (Some(row), rect) = (frame.model.get(n), row_rect(n)) else {
+            continue;
+        };
+        #[cfg(test)]
+        {
+            app.palette_rows_laid_out += 1;
+        }
+        draw_row(
+            app,
+            ui,
+            frame,
+            n,
+            row,
+            rect,
+            reserve,
+            picked_id.as_deref(),
+            focused,
+            out,
+        );
+    }
+    let view = list_rect.intersect(clip);
+    if focused && view.height() > 0.0 {
+        palette_list::focus_bar(ui, view);
+    }
+    if !frame.entries.is_empty() && view.height() > 0.0 {
+        let bar = scroll_clearance(ui);
+        let strip = egui::Rect::from_min_max(
+            egui::pos2(list_rect.right() - bar - palette_list::STRIP_PX, view.top()),
+            egui::pos2(list_rect.right() - bar, view.bottom()),
+        );
+        if let Some(offset) = palette_list::show_index(ui, frame.entries, strip, top) {
+            app.palette.scroll_to = Some(offset);
+        }
+    }
+}
+
+/// Up and Down walk the items, Enter picks the highlighted one, typed text goes to the search field.
+fn keys(
+    app: &mut NavesApp,
+    ui: &mut egui::Ui,
+    frame: &Frame<'_>,
+    row_rect: &dyn Fn(usize) -> egui::Rect,
+    out: &mut ListOutput,
+) {
+    let typed: String = ui.input_mut(|i| {
+        let mut text = String::new();
+        i.events.retain(|e| match e {
+            egui::Event::Text(t) => {
+                text.push_str(t);
+                false
+            }
+            _ => true,
+        });
+        text
+    });
+    let typed: String = typed.chars().filter(|c| !c.is_control()).collect();
+    if !typed.is_empty() {
+        app.palette.search.push_str(&typed);
+        app.palette.focus_search = true;
+        return;
+    }
+    let step = ui.input_mut(|i| {
+        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+            1
+        } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+            -1
+        } else {
+            0
+        }
+    });
+    if step != 0
+        && let Some(n) =
+            palette_list::step_highlight(frame.model, app.palette.highlight.as_deref(), step)
+        && let Some(ListRow::Item(item)) = frame.model.get(n)
+    {
+        app.palette.highlight = Some(item.id.clone());
+        ui.scroll_to_rect(row_rect(n), None);
+    }
+    if app.palette.highlight.is_some()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+    {
+        out.picked.clone_from(&app.palette.highlight);
+    }
+}
+
+/// One row of the list, in `rect`.
+#[expect(clippy::too_many_arguments, reason = "what one row of the list needs")]
+fn draw_row(
+    app: &mut NavesApp,
+    ui: &mut egui::Ui,
+    frame: &Frame<'_>,
+    index: usize,
+    row: &ListRow<'_>,
+    rect: egui::Rect,
+    reserve: f32,
+    picked_id: Option<&str>,
+    focused: bool,
+    out: &mut ListOutput,
+) {
+    // a group can head the list twice (the same name in two levels): the ordinal of the header keeps the ids apart
+    let headers = frame
+        .model
+        .iter()
+        .take(index)
+        .filter(|r| matches!(r, ListRow::Header { .. }))
+        .count();
+    let salt = match row {
+        ListRow::Title(t) => ("title", (*t).to_string(), 0),
+        ListRow::Header { group, .. } => ("header", (*group).to_string(), headers),
+        ListRow::Chips { group, .. } => ("chips", (*group).to_string(), headers),
+        ListRow::Recent(item) => ("recent", item.id.clone(), 0),
+        ListRow::Item(item) => ("item", item.id.clone(), 0),
+        ListRow::Gap => return,
+    };
+    let builder = egui::UiBuilder::new().id_salt(salt).max_rect(rect);
+    ui.scope_builder(builder, |ui| match row {
+        ListRow::Title(text) => plain_header(ui, text),
+        ListRow::Header {
+            group,
+            count,
+            folded,
+        } => {
+            if group_header(ui, group, *count, *folded, !frame.searching) {
+                out.toggled = Some((
+                    (*group).to_string(),
+                    frame.totals.get(group).copied().unwrap_or(0),
+                ));
+            }
+        }
+        ListRow::Chips { group, .. } => {
+            let tags = frame.kinds.get(group).map_or(&[][..], Vec::as_slice);
+            if let Some(tag) = kind_chips(ui, tags, app.palette.filters.get(*group)) {
+                out.chipped = Some(((*group).to_string(), tag));
+            }
+        }
+        ListRow::Recent(item) | ListRow::Item(item) => {
+            let selected = picked_id == Some(item.id.as_str());
+            let response = list_row(ui, item, frame.level, selected, reserve);
+            #[cfg(test)]
+            if response.hovered() {
+                app.hovered_row = Some(item.id.clone());
+            }
+            if response.clicked() {
+                out.picked = Some(item.id.clone());
+            }
+            if focused
+                && matches!(row, ListRow::Item(_))
+                && app.palette.highlight.as_deref() == Some(item.id.as_str())
+            {
+                palette_list::outline(ui, response.rect);
+                #[cfg(test)]
+                {
+                    app.outlined_row = Some(item.id.clone());
+                }
+            }
+        }
+        ListRow::Gap => {}
+    });
+}
+
 /// The items cut into groups: consecutive items of one group share a header; the order is the scope's.
-fn by_group(found: Vec<&PaletteItem>) -> Vec<(&str, Vec<&PaletteItem>)> {
+pub(super) fn by_group(found: Vec<&PaletteItem>) -> Vec<(&str, Vec<&PaletteItem>)> {
     let mut groups: Vec<(&str, Vec<&PaletteItem>)> = Vec::new();
     for item in found {
         match groups.last_mut() {
@@ -429,12 +683,17 @@ fn by_group(found: Vec<&PaletteItem>) -> Vec<(&str, Vec<&PaletteItem>)> {
 /// A header without a fold: *Last used*.
 fn plain_header(ui: &mut egui::Ui, text: &str) {
     naves_ui::list_item::ListItem::new()
-        .header()
         .show_flat(ui, naves_ui::list_item::LabelContent::header(text));
 }
 
 /// One row of the list.
-fn list_row(ui: &mut egui::Ui, item: &PaletteItem, level: Level, selected: bool) -> egui::Response {
+fn list_row(
+    ui: &mut egui::Ui,
+    item: &PaletteItem,
+    level: Level,
+    selected: bool,
+    reserve: f32,
+) -> egui::Response {
     let chip = (!item.fits.contains(&level))
         .then(|| item.fits.first().copied())
         .flatten();
@@ -448,14 +707,14 @@ fn list_row(ui: &mut egui::Ui, item: &PaletteItem, level: Level, selected: bool)
         .show_flat(
             ui,
             naves_ui::list_item::CustomContent::new(|ui, context| {
-                item_row(ui, context.rect, item, chip);
+                item_row(ui, context.rect, item, chip, reserve);
             }),
         )
         .on_hover_text(format!("{}. {}", item.kind.word(), item.source.word()))
 }
 
 /// The kinds the items of a group have, in the order they first appear.
-fn kinds_of(items: &[&PaletteItem]) -> Vec<&'static str> {
+pub(super) fn kinds_of(items: &[&PaletteItem]) -> Vec<&'static str> {
     let mut kinds: Vec<&'static str> = Vec::new();
     for tag in items.iter().flat_map(|i| i.tags.iter().copied()) {
         if !kinds.contains(&tag) {
@@ -475,7 +734,6 @@ fn group_header(
     may_fold: bool,
 ) -> bool {
     let response = naves_ui::list_item::ListItem::new()
-        .header()
         .interactive(may_fold)
         .show_flat(
             ui,
@@ -606,8 +864,22 @@ fn scope_switch(ui: &mut egui::Ui, level: Level, current: Scope) -> Option<Scope
     chosen
 }
 
+/// The width the scroll bar takes at the right edge, which the rows keep clear of.
+fn scroll_clearance(ui: &egui::Ui) -> f32 {
+    let scroll = &ui.spacing().scroll;
+    scroll
+        .allocated_width()
+        .max(scroll.bar_width + scroll.bar_outer_margin)
+}
+
 /// One row: the thumbnail column, the name, and at the right the level chip and the size.
-fn item_row(ui: &mut egui::Ui, rect: egui::Rect, item: &PaletteItem, chip: Option<Level>) {
+fn item_row(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    item: &PaletteItem,
+    chip: Option<Level>,
+    reserve: f32,
+) {
     // a row with a second line is taller: the list item keeps the extra above the content, the row uses all of it
     let rect = if item.detail.is_some() {
         egui::Rect::from_min_max(
@@ -618,10 +890,7 @@ fn item_row(ui: &mut egui::Ui, rect: egui::Rect, item: &PaletteItem, chip: Optio
         rect
     };
     // keep clear of the scroll bar: it floats over the right edge of the rows and allocates no width of its own
-    let scroll = &ui.spacing().scroll;
-    let bar = scroll
-        .allocated_width()
-        .max(scroll.bar_width + scroll.bar_outer_margin);
+    let bar = scroll_clearance(ui) + reserve;
     let rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - bar, rect.bottom()));
     let right_w = SIZE_COLUMN_PX + if chip.is_some() { CHIP_PX + 4.0 } else { 0.0 };
     let thumb = egui::Rect::from_min_size(rect.min, egui::vec2(THUMB_COLUMN_PX, rect.height()));
@@ -913,6 +1182,12 @@ impl NavesApp {
         for item in self.models() {
             if seen.insert(item.id.clone()) {
                 all.push(item);
+            }
+        }
+        #[cfg(test)]
+        for item in &self.extra_items {
+            if seen.insert(item.id.clone()) {
+                all.push(item.clone());
             }
         }
         all

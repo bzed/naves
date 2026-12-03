@@ -59,6 +59,9 @@ fn everything_shows_all_with_the_band_chip() {
     let (mut h, _) = started(root.path());
     everything(&mut h);
     assert!(h.query_by_label("Small house").is_some());
+    // only the rows in view are laid out, and the Roads items are far down: narrow the list
+    h.state_mut().palette.search = "fake road".to_string();
+    h.run_steps(3);
     assert!(h.query_by_label("Fake road").is_some());
     assert!(
         h.query_all_by_role_and_label(egui::accesskit::Role::Label, "4 Roads and paths")
@@ -111,6 +114,8 @@ fn the_scope_is_kept_per_level() {
     h.key_press(Key::Num4);
     h.run_steps(3);
     h.key_press(Key::Num6);
+    h.run_steps(3);
+    h.state_mut().palette.search = "fake road".to_string();
     h.run_steps(3);
     assert!(h.query_by_label("Fake road").is_some(), "still Everything");
     let saved = Preferences::load(&path).unwrap();
@@ -453,4 +458,153 @@ fn folded_groups_that_are_gone_are_dropped() {
     assert_eq!(saved.map.folded["4"].len(), 1, "{saved:?}");
     assert!(saved.map.folded["4"].contains("Bridges"));
     assert!(saved.map.unfolded.is_empty());
+}
+
+/// `per` synthetic models in each of `groups`, all fitting the Roads level.
+fn synthetic(groups: &[&str], per: usize) -> Vec<crate::gui::palette::PaletteItem> {
+    use crate::gui::palette::{ItemKind, ItemSource, PaletteItem};
+    groups
+        .iter()
+        .flat_map(|group| {
+            (0..per).map(move |n| PaletteItem {
+                id: format!("synthetic.{group}.{n:04}"),
+                name: format!("{} item {n:04}", &group[..1]),
+                group: (*group).to_string(),
+                thumbnail: Thumbnail::Line {
+                    width_m: 4.0,
+                    rgb: [90, 90, 90],
+                },
+                kind: ItemKind::Model,
+                default_tool: ToolId::ADD,
+                source: ItemSource::Game,
+                fits: vec![Level::Roads],
+                size_m: None,
+                detail: None,
+                tags: Vec::new(),
+            })
+        })
+        .collect()
+}
+
+/// The Roads level with `items` added to its list and their groups open.
+fn on_roads_with(
+    root: &Path,
+    items: Vec<crate::gui::palette::PaletteItem>,
+    open: &[&str],
+) -> Harness<'static, NavesApp> {
+    let mut h = on_roads(root);
+    h.state_mut().extra_items = items;
+    h.state_mut()
+        .prefs
+        .map
+        .unfolded
+        .insert("4".into(), open.iter().map(|g| (*g).to_string()).collect());
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn only_visible_rows_are_laid_out() {
+    let root = tempfile::tempdir().unwrap();
+    let h = on_roads_with(root.path(), synthetic(&["Synthetic"], 2000), &["Synthetic"]);
+    let laid_out = h.state().palette_rows_laid_out;
+    assert!(laid_out > 0, "something is drawn");
+    assert!(laid_out < 80, "{laid_out} rows laid out for 2000 items");
+    assert!(
+        h.query_by_label("S item 1999").is_none(),
+        "far below the view"
+    );
+}
+
+#[test]
+fn the_index_jumps_to_a_group() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = on_roads_with(
+        root.path(),
+        synthetic(&["Alpha", "Bravo", "Charlie", "Zulu"], 25),
+        &["Alpha", "Bravo", "Charlie", "Zulu"],
+    );
+    assert!(h.query_by_label("Zulu").is_none(), "far below the view");
+    h.get_by_label("Jump to Zulu").click();
+    h.run_steps(30);
+    assert!(
+        h.query_by_label("Zulu").is_some(),
+        "the header is on screen"
+    );
+    assert!(h.query_by_label("Z item 0000").is_some());
+}
+
+#[test]
+fn up_and_down_move_the_highlight() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = on_roads(root.path());
+    h.ctx.memory_mut(|m| {
+        m.request_focus(crate::gui::palette_list::list_id());
+    });
+    h.run_steps(2);
+    let class = |n: usize| {
+        format!(
+            "roads.class.{}",
+            crate::gui::levels::roads::ROAD_CLASSES[n].id
+        )
+    };
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(h.state().palette.highlight, Some(class(0)));
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(h.state().palette.highlight, Some(class(1)));
+    assert_eq!(
+        h.state().outlined_row.as_deref(),
+        Some(class(1).as_str()),
+        "drawn with the active outline"
+    );
+    h.key_press(Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(h.state().palette.highlight, Some(class(0)));
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().item, Some(class(1)));
+    let items = h.state_mut().items();
+    let want = items
+        .iter()
+        .find(|i| i.id == class(1))
+        .unwrap()
+        .default_tool;
+    assert_eq!(h.state().tool, want, "as picking it with the mouse does");
+}
+
+#[test]
+fn typing_in_the_list_searches() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = on_roads(root.path());
+    h.ctx.memory_mut(|m| {
+        m.request_focus(crate::gui::palette_list::list_id());
+    });
+    h.run_steps(2);
+    h.event(egui::Event::Text("cur".into()));
+    h.run_steps(4);
+    assert_eq!(h.state().palette.search, "cur");
+    assert!(
+        h.get_by_role(egui::accesskit::Role::TextInput).is_focused(),
+        "the search field has the keyboard"
+    );
+}
+
+#[test]
+fn tab_reaches_the_list() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = on_roads(root.path());
+    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.run_steps(2);
+    for _ in 0..12 {
+        if crate::gui::palette_list::list_has_focus(&h.ctx) {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+    }
+    assert!(crate::gui::palette_list::list_has_focus(&h.ctx));
 }

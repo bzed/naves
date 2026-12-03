@@ -185,6 +185,13 @@ level uses the same list:
 - A group with more than one kind of item (road pieces: *Straight*, *Curve*, *End*) has a chip for each kind under its
   header. Click a chip to list only that kind; click it again to list all. The count in the header follows the chips.
   The choice is not kept between sessions.
+- Long lists scroll quickly: only the rows in view are drawn. With three groups or more, a thin **index** at the right
+  edge of the list shows the first letter of each group; click a letter, or drag along the strip, to jump to that
+  group. The letter of the group you are in is highlighted.
+- **Tab** puts the keyboard on the list (a bar at its left edge shows it). **Up** and **Down** then move a highlight
+  through the items, scrolling it into view, and **Enter** picks the highlighted item as a click does. Anything you
+  type goes into the search field, which takes the keyboard. While the list has the keyboard, the letter keys
+  of the map (such as W, A, S, D) do not act; Esc and the F keys still do.
 
 Picking an item of another level does not change the level you are working on: you keep the level and use the
 item's tool. **Esc** ends it and goes back to Select.

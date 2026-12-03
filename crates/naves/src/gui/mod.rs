@@ -24,6 +24,7 @@ pub(crate) mod levels;
 mod map_view;
 mod osm_import;
 mod palette;
+mod palette_list;
 mod picture;
 mod prefs_agents;
 mod prefs_window;
@@ -250,6 +251,15 @@ pub struct NavesApp {
     /// How often the items were built (for tests).
     #[cfg(test)]
     items_built: usize,
+    /// Items added to the list (for tests).
+    #[cfg(test)]
+    extra_items: Vec<palette::PaletteItem>,
+    /// How many rows the item list laid out in the last frame (for tests).
+    #[cfg(test)]
+    palette_rows_laid_out: usize,
+    /// The id of the highlighted row that was drawn with the active outline (for tests).
+    #[cfg(test)]
+    outlined_row: Option<String>,
     worker: Option<BuildWorker>,
     /// The progress lines of the build that runs (or ran last).
     build_progress: Vec<String>,
@@ -392,6 +402,12 @@ impl NavesApp {
             items_cache: None,
             #[cfg(test)]
             items_built: 0,
+            #[cfg(test)]
+            extra_items: Vec::new(),
+            #[cfg(test)]
+            palette_rows_laid_out: 0,
+            #[cfg(test)]
+            outlined_row: None,
             worker: None,
             build_progress: Vec::new(),
             build_replies: Vec::new(),

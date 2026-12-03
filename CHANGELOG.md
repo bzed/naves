@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The item list scrolls quickly through long lists; an index on its right edge jumps to a group, and Up and Down move through the items.
 - Road pieces in the list show their shape and say what they are: straight, curve with radius and angle, end, junction, bridge. The file name moves to a second line.
 - The map moves with a right drag too, as in Workbench; a right click without moving still finishes a line.
 - Switching to another agent in the chat keeps the conversation, and the new agent gets it with your next message.
