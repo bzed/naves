@@ -693,6 +693,11 @@ fn draw_row(
             }
             if response.clicked() {
                 out.picked = Some(item.id.clone());
+                // the click gives the keyboard to the list, starting at this item: Up and Down go on from here
+                ui.memory_mut(|m| m.request_focus(palette_list::list_id()));
+                if matches!(row, ListRow::Item(_)) {
+                    app.palette.highlight = Some(item.id.clone());
+                }
             }
             if focused
                 && matches!(row, ListRow::Item(_))

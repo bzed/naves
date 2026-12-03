@@ -631,3 +631,49 @@ fn text_typed_in_the_list_keeps_its_order() {
     h.run_steps(3);
     assert_eq!(h.state().palette.search, "amx");
 }
+
+#[test]
+fn up_and_down_work_after_a_click_on_a_row() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = on_roads(root.path());
+    h.get_by_label("Primary").click();
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert!(crate::gui::palette_list::list_has_focus(&h.ctx));
+    assert_eq!(
+        h.state().palette.highlight.as_deref(),
+        Some("roads.class.secondary"),
+        "the highlight starts at the clicked item"
+    );
+}
+
+#[test]
+fn down_after_a_click_scrolls_to_rows_below_the_view() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = on_roads_with(root.path(), synthetic(&["Synthetic"], 200), &["Synthetic"]);
+    h.get_by_label("Primary").click();
+    h.run_steps(3);
+    for _ in 0..60 {
+        h.key_press(Key::ArrowDown);
+        h.run_steps(2);
+    }
+    h.run_steps(5);
+    let id = h.state().palette.highlight.clone().unwrap();
+    let name = h
+        .state_mut()
+        .items()
+        .iter()
+        .find(|i| i.id == id)
+        .unwrap()
+        .name
+        .clone();
+    assert!(
+        name.contains("item"),
+        "the highlight went into the synthetic group: {name}"
+    );
+    assert!(
+        h.query_by_label(&name).is_some(),
+        "{name} is scrolled into view"
+    );
+}
