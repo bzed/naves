@@ -413,10 +413,140 @@ impl Ground for Terrain {
         south_edge * (1.0 - frac_n) + north_edge * frac_n
     }
 
-    /// Not implemented yet (Task 4): always `None`.
-    fn pick(&self, _ray: &Ray) -> Option<DVec3> {
+    /// The first point where the ray meets the surface that tile meshes at level of detail 0 draw: two triangles
+    /// per cell, split along the south-west to north-east diagonal (not the bilinear surface of `height`). The ray is
+    /// walked cell by cell through the map, nearest first, and each cell is intersected exactly, so a grazing ray
+    /// cannot step over a ridge. `None` for a ray that starts under the surface, leaves the map or travels
+    /// `MAX_PICK_M` without a hit, for a terrain without tiles and for a ray that is not finite.
+    fn pick(&self, ray: &Ray) -> Option<DVec3> {
+        if self.tiles == 0 || !ray.origin.is_finite() || !ray.dir.is_finite() {
+            return None;
+        }
+        let len = ray.dir.length();
+        if !len.is_finite() || len <= 0.0 {
+            return None;
+        }
+        let (o, d) = (ray.origin, ray.dir / len);
+        let last = self.hm.size - 1;
+        let extent = f64::from(last) * self.cell_m;
+        let (t0, t1) = clip_to_map(o, d, extent)?;
+        let p0 = o + d * t0;
+        if !p0.is_finite() || p0.z < self.surface_z(p0.x, p0.y) {
+            return None;
+        }
+        let cell_of = |v: f64| floor_u32((v / self.cell_m).clamp(0.0, f64::from(last - 1)));
+        let (mut col, mut row) = (cell_of(p0.x), cell_of(p0.y));
+        let (step_x, mut next_x) = self.axis_walk(o.x, d.x, col);
+        let (step_y, mut next_y) = self.axis_walk(o.y, d.y, row);
+        let (dt_x, dt_y) = (self.cell_m / d.x.abs(), self.cell_m / d.y.abs());
+        // Each step enters one more cell; a straight line crosses fewer than 2 * size.
+        for _ in 0..u64::from(self.hm.size) * 2 + 2 {
+            if let Some(t) = self.hit_cell(col, row, o, d, t0) {
+                return Some(o + d * t);
+            }
+            if next_x.min(next_y) > t1 {
+                return None;
+            }
+            if next_x < next_y {
+                col = col.checked_add_signed(step_x).filter(|&c| c < last)?;
+                next_x += dt_x;
+            } else {
+                row = row.checked_add_signed(step_y).filter(|&r| r < last)?;
+                next_y += dt_y;
+            }
+        }
         None
     }
+}
+
+/// How far a pick looks along its ray, in metres.
+const MAX_PICK_M: f64 = 50_000.0;
+
+/// The part of the ray inside the map square `0..=extent` in x and y and within `MAX_PICK_M`, as (enter, leave).
+fn clip_to_map(o: DVec3, d: DVec3, extent: f64) -> Option<(f64, f64)> {
+    let (mut t0, mut t1) = (0.0_f64, MAX_PICK_M);
+    for (o, d) in [(o.x, d.x), (o.y, d.y)] {
+        if d == 0.0 {
+            if o < 0.0 || o > extent {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((0.0 - o) / d, (extent - o) / d);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+    }
+    (t0.is_finite() && t1.is_finite() && t0 <= t1).then_some((t0, t1))
+}
+
+impl Terrain {
+    /// The sign of the step along one axis and the ray parameter at which the ray leaves cell `cell` on that axis.
+    fn axis_walk(&self, o: f64, d: f64, cell: u32) -> (i32, f64) {
+        if d > 0.0 {
+            (1, (f64::from(cell + 1) * self.cell_m - o) / d)
+        } else if d < 0.0 {
+            (-1, (f64::from(cell) * self.cell_m - o) / d)
+        } else {
+            (0, f64::INFINITY)
+        }
+    }
+
+    /// The height of the drawn surface (level of detail 0) at a map position inside the map.
+    fn surface_z(&self, east: f64, north: f64) -> f64 {
+        let last = self.hm.size - 1;
+        let col = floor_u32((east / self.cell_m).clamp(0.0, f64::from(last - 1)));
+        let row = floor_u32((north / self.cell_m).clamp(0.0, f64::from(last - 1)));
+        let fe = (east / self.cell_m - f64::from(col)).clamp(0.0, 1.0);
+        let fn_ = (north / self.cell_m - f64::from(row)).clamp(0.0, 1.0);
+        let h = |dc, dr| f64::from(self.vertex(col + dc, row + dr));
+        if fe >= fn_ {
+            h(0, 0) + fe * (h(1, 0) - h(0, 0)) + fn_ * (h(1, 1) - h(1, 0))
+        } else {
+            h(0, 0) + fe * (h(1, 1) - h(0, 1)) + fn_ * (h(0, 1) - h(0, 0))
+        }
+    }
+
+    /// The smallest ray parameter, at least `t_min`, at which the ray meets one of the two triangles of cell
+    /// (`col`, `row`).
+    fn hit_cell(&self, col: u32, row: u32, origin: DVec3, dir: DVec3, t_min: f64) -> Option<f64> {
+        let cell = self.cell_m;
+        let corner = |dc: u32, dr: u32| {
+            DVec3::new(
+                f64::from(col + dc) * cell,
+                f64::from(row + dr) * cell,
+                f64::from(self.vertex(col + dc, row + dr)),
+            )
+        };
+        let (sw, se, ne, nw) = (corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1));
+        let first = hit_triangle(origin, dir, [sw, se, ne]);
+        let second = hit_triangle(origin, dir, [sw, ne, nw]);
+        [first, second]
+            .into_iter()
+            .flatten()
+            .filter(|&t| t >= t_min - 1e-9)
+            .min_by(f64::total_cmp)
+            .map(|t| t.max(t_min))
+    }
+}
+
+/// Moeller-Trumbore, two-sided, with a tiny tolerance so that a hit exactly on a shared edge is found in both cells.
+fn hit_triangle(origin: DVec3, dir: DVec3, [p0, p1, p2]: [DVec3; 3]) -> Option<f64> {
+    const EDGE_TOL: f64 = 1e-9;
+    let (edge1, edge2) = (p1 - p0, p2 - p0);
+    let pvec = dir.cross(edge2);
+    let det = edge1.dot(pvec);
+    if det.abs() < 1e-14 {
+        return None;
+    }
+    let tvec = origin - p0;
+    let bary1 = tvec.dot(pvec) / det;
+    let qvec = tvec.cross(edge1);
+    let bary2 = dir.dot(qvec) / det;
+    if bary1 < -EDGE_TOL || bary2 < -EDGE_TOL || bary1 + bary2 > 1.0 + EDGE_TOL {
+        return None;
+    }
+    let t = edge2.dot(qvec) / det;
+    t.is_finite().then_some(t)
 }
 
 #[expect(

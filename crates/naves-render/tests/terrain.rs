@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use naves_core::heightmap::Heightmap;
-use naves_render::{Camera, Ground, Terrain};
+use naves_render::{Camera, Ground, Ray, Terrain};
 
 /// A map whose height is a smooth function of the vertex, so that every vertex differs.
 fn hilly(size: u32, cell_m: f32) -> Arc<Heightmap> {
@@ -223,4 +223,138 @@ fn a_map_that_is_not_a_whole_number_of_tiles_ends_at_its_edge() {
     assert!((max_x - 105.0).abs() < 1e-4);
     assert!((terrain.height(297.0, 297.0) - f64::from(hilly(100, 3.0).at(99, 99))).abs() < 1e-4);
     assert_eq!(terrain.mesh((2, 0), 0), naves_render::TileMesh::default());
+}
+
+fn grid(size: u16, cell_m: f32, f: impl Fn(u16, u16) -> f32) -> Arc<Heightmap> {
+    let h = (0..size)
+        .flat_map(|row| (0..size).map(move |col| (col, row)))
+        .map(|(col, row)| f(col, row))
+        .collect();
+    Arc::new(Heightmap {
+        size: u32::from(size),
+        cell_m,
+        h,
+    })
+}
+
+fn ray(origin: DVec3, dir: DVec3) -> Ray {
+    Ray {
+        origin,
+        dir: dir.normalize(),
+    }
+}
+
+#[test]
+fn a_ray_hits_the_terrain_where_it_crosses() {
+    // z = 100 + 0.1 x + 0.05 y on a 2 m grid (exact in both triangles of a cell).
+    let hm = grid(65, 2.0, |c, r| {
+        100.0 + 0.1 * (f32::from(c) * 2.0) + 0.05 * (f32::from(r) * 2.0)
+    });
+    let terrain = Terrain::new(hm);
+    let (o, d) = (
+        DVec3::new(30.3, 20.7, 300.0),
+        DVec3::new(50.0, 70.0, -250.0).normalize(),
+    );
+    let t = (100.0 + 0.1 * o.x + 0.05 * o.y - o.z) / (d.z - 0.1 * d.x - 0.05 * d.y);
+    let want = o + d * t;
+    let hit = terrain.pick(&Ray { origin: o, dir: d }).expect("hit");
+    assert!((hit - want).length() < 0.01, "{hit} vs {want}");
+    // Straight down.
+    let hit = terrain
+        .pick(&ray(
+            DVec3::new(51.3, 33.1, 500.0),
+            DVec3::new(0.0, 0.0, -1.0),
+        ))
+        .expect("hit");
+    assert!((hit.z - (100.0 + 5.13 + 1.655)).abs() < 0.01, "{hit}");
+}
+
+#[test]
+fn a_grazing_ray_hits_the_ridge_first() {
+    // A ridge of 50 m along column 20 (x = 40 m), flat 0 m elsewhere; the ray falls from 60 m at x = 0 to the
+    // valley floor far beyond the ridge, so a march that only looks for the last crossing would miss the flank.
+    let hm = grid(129, 2.0, |c, _| if c == 20 { 50.0 } else { 0.0 });
+    let terrain = Terrain::new(hm);
+    let hit = terrain
+        .pick(&ray(
+            DVec3::new(0.0, 100.0, 60.0),
+            DVec3::new(100.0, 0.0, -60.0),
+        ))
+        .expect("hit");
+    // West flank (x = 38 to 40 m): z = 25 (x - 38) meets z = 60 - 0.6 x at x = 39.453.
+    let want_x = (60.0 + 950.0) / 25.6;
+    assert!((hit.x - want_x).abs() < 0.01, "{hit}");
+    assert!((hit.z - (60.0 - 0.6 * hit.x)).abs() < 0.01);
+    // The same ray skimming exactly over the flank's foot and into a pit behind the ridge still stops at the ridge.
+    let hit = terrain
+        .pick(&ray(
+            DVec3::new(0.0, 100.0, 49.0),
+            DVec3::new(1.0, 0.0, -0.001),
+        ))
+        .expect("hit");
+    assert!(hit.x < 40.0, "{hit}");
+}
+
+#[test]
+fn a_ray_over_the_horizon_hits_nothing() {
+    let hm = grid(65, 2.0, |c, _| f32::from(c));
+    let terrain = Terrain::new(hm);
+    // Up, level above the highest point, away from the map, and leaving at the far edge.
+    for (o, d) in [
+        (DVec3::new(60.0, 60.0, 80.0), DVec3::new(0.0, 0.0, 1.0)),
+        (DVec3::new(0.0, 60.0, 80.0), DVec3::new(1.0, 0.0, 0.0)),
+        (DVec3::new(60.0, 60.0, 80.0), DVec3::new(1.0, 1.0, -0.001)),
+        (DVec3::new(-500.0, 60.0, 90.0), DVec3::new(-1.0, 0.0, -0.1)),
+        (DVec3::new(60.0, 60.0, 80.0), DVec3::new(0.0, 0.0, 0.0)),
+        (
+            DVec3::new(60.0, 60.0, 80.0),
+            DVec3::new(f64::NAN, 0.0, -1.0),
+        ),
+        (
+            DVec3::new(f64::INFINITY, 0.0, 80.0),
+            DVec3::new(0.0, 0.0, -1.0),
+        ),
+        (DVec3::new(1e300, 0.0, 80.0), DVec3::new(-1.0, 0.0, -1.0)),
+    ] {
+        let r = Ray { origin: o, dir: d };
+        assert_eq!(terrain.pick(&r), None, "{o} {d}");
+    }
+    // A ray from outside the map that comes down onto it does hit.
+    let hit = terrain
+        .pick(&ray(
+            DVec3::new(-100.0, 60.0, 200.0),
+            DVec3::new(1.0, 0.0, -1.0),
+        ))
+        .expect("hit");
+    assert!((hit.z - (hit.x / 2.0)).abs() < 0.01, "{hit}");
+    // No tiles, no hit.
+    let empty = Terrain::new(Arc::new(Heightmap {
+        size: 4,
+        cell_m: 1.0,
+        h: Vec::new(),
+    }));
+    assert_eq!(
+        empty.pick(&ray(DVec3::new(1.0, 1.0, 9.0), DVec3::new(0.0, 0.0, -1.0))),
+        None
+    );
+}
+
+#[test]
+fn a_ray_from_under_the_ground_hits_nothing() {
+    let hm = grid(65, 2.0, |_, _| 100.0);
+    let terrain = Terrain::new(hm);
+    assert_eq!(
+        terrain.pick(&ray(
+            DVec3::new(50.0, 50.0, 90.0),
+            DVec3::new(0.0, 0.0, 1.0)
+        )),
+        None
+    );
+    assert_eq!(
+        terrain.pick(&ray(
+            DVec3::new(50.0, 50.0, 90.0),
+            DVec3::new(1.0, 0.0, 0.0)
+        )),
+        None
+    );
 }
