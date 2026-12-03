@@ -44,7 +44,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- A 3D view of the map: Ctrl+Tab, with the mouse and keys of Workbench. The terrain is draped with the base map and the layers and lit by a noon sun; the tools work on the ground under the pointer.
+- A 3D view of the map: Ctrl+Tab, with the mouse and keys of Workbench. The terrain is draped with the base map and the layers and lit by a noon sun; the tools work on the ground under the pointer; the editing overlay, the selection and the problem markers are drawn on the ground in 3D.
 - Groups in the item list fold and show how many items they hold; a group of road pieces can be narrowed to straights, curves or ends.
 - MCP tools for terrain edits, placed models, object edits, bridge replacements and a catalog search, each reading the
   edit files again before it writes, so an edit the editor or you made meanwhile is kept instead of overwritten.

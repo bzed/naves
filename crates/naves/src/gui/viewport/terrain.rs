@@ -20,7 +20,7 @@ use naves_render::{
     Terrain,
 };
 
-use super::map::layer_data;
+use super::map::{OverlayScreen, layer_data, paint_overlay};
 use super::{
     DragRole, GpuInfo, ViewEvent, ViewFocus, ViewFrame, ViewKind, Viewport, WorldPoint, drag_role,
     zoom_factor,
@@ -189,6 +189,111 @@ impl TerrainViewport {
     fn with_ground<R>(&self, f: impl FnOnce(&Terrain) -> R) -> Option<R> {
         let scene = self.scene.as_ref()?.read().ok()?;
         Some(f(&scene.terrain))
+    }
+}
+
+/// The near plane of the picture the renderer draws; what is closer than this is not seen.
+const NEAR_M: f64 = 0.5;
+/// The far plane the overlay's matrix is made with (only the sign of depth matters here).
+const FAR_M: f64 = 100_000.0;
+/// How far above the ground the overlay is laid, so that it does not sink into it.
+const OVERLAY_LIFT_M: f64 = 0.3;
+/// The overlay follows the ground in steps of at most this many metres.
+const OVERLAY_STEP_M: f64 = 2.0;
+/// No segment is cut into more pieces than this (a shape across the whole map stays bounded).
+const MAX_STEPS_PER_SEGMENT: u32 = 2000;
+
+/// Where the world position `at` is on the screen inside `rect` for `camera`, whatever the rect holds, or `None` for
+/// what is behind the camera or too close to it. This is the matrix the renderer draws with.
+pub(in crate::gui) fn screen_of(
+    camera: &Camera,
+    rect: egui::Rect,
+    at: DVec3,
+) -> Option<egui::Pos2> {
+    let (width, height) = (f64::from(rect.width()), f64::from(rect.height()));
+    if width < 1.0 || height < 1.0 {
+        return None;
+    }
+    let m = camera.view_proj(width / height, NEAR_M, FAR_M);
+    let clip = m * (at - camera.eye).as_vec3().extend(1.0);
+    if !clip.is_finite() || f64::from(clip.w) < NEAR_M {
+        return None;
+    }
+    let (right, up) = (clip.x / clip.w, clip.y / clip.w);
+    Some(egui::pos2(
+        rect.left() + f32::midpoint(right, 1.0) * rect.width(),
+        rect.top() + f32::midpoint(-up, 1.0) * rect.height(),
+    ))
+}
+
+/// `points` laid on the ground, a little above it, every 2 m or finer, as runs of screen points. A run ends where the
+/// path goes behind the camera. Hills do not hide it: it is drawn without a depth test.
+pub(in crate::gui) fn ground_runs(
+    camera: &Camera,
+    rect: egui::Rect,
+    ground: &dyn Ground,
+    points: &[WorldPoint],
+) -> Vec<Vec<egui::Pos2>> {
+    let mut runs: Vec<Vec<egui::Pos2>> = Vec::new();
+    let mut run: Vec<egui::Pos2> = Vec::new();
+    let mut add = |at: WorldPoint, runs: &mut Vec<Vec<egui::Pos2>>| {
+        let p = DVec3::new(at.x, at.y, ground.height(at.x, at.y) + OVERLAY_LIFT_M);
+        match screen_of(camera, rect, p) {
+            Some(pos) => run.push(pos),
+            None if !run.is_empty() => runs.push(std::mem::take(&mut run)),
+            None => {}
+        }
+    };
+    for (i, to) in points.iter().enumerate() {
+        match i.checked_sub(1).and_then(|j| points.get(j)) {
+            Some(from) if to.x.is_finite() && to.y.is_finite() => {
+                let length = (to.x - from.x).hypot(to.y - from.y);
+                // `ceil` of a finite length over 2 m, clamped, fits a u32
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "clamped first"
+                )]
+                let steps = ((length / OVERLAY_STEP_M)
+                    .ceil()
+                    .clamp(1.0, f64::from(MAX_STEPS_PER_SEGMENT)))
+                    as u32;
+                for k in 1..=steps {
+                    let t = f64::from(k) / f64::from(steps);
+                    add(
+                        WorldPoint {
+                            x: from.x + (to.x - from.x) * t,
+                            y: from.y + (to.y - from.y) * t,
+                        },
+                        &mut runs,
+                    );
+                }
+            }
+            Some(_) => {}
+            None => add(*to, &mut runs),
+        }
+    }
+    if !run.is_empty() {
+        runs.push(run);
+    }
+    runs
+}
+
+/// The overlay of the 3D view: laid on the ground and seen through the camera.
+struct GroundScreen<'a> {
+    camera: &'a Camera,
+    rect: egui::Rect,
+    ground: &'a Terrain,
+}
+
+impl OverlayScreen for GroundScreen<'_> {
+    fn point(&self, at: WorldPoint) -> Option<egui::Pos2> {
+        let p = DVec3::new(at.x, at.y, self.ground.height(at.x, at.y) + OVERLAY_LIFT_M);
+        screen_of(self.camera, self.rect, p)
+    }
+
+    fn runs(&self, points: &[WorldPoint]) -> Vec<Vec<egui::Pos2>> {
+        ground_runs(self.camera, self.rect, self.ground, points)
     }
 }
 
@@ -389,17 +494,24 @@ impl Viewport for TerrainViewport {
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         self.navigate(ui, &response, &mut camera, &lens, frame.invert_zoom);
         let events = self.events(ui, &response, &camera, &lens);
-        drop(guard);
-
+        let overlay = GroundScreen {
+            camera: &camera,
+            rect,
+            ground,
+        };
+        // over the picture the callback draws: the painter keeps the order the shapes were added in
         let ppp = ui.ctx().pixels_per_point();
         let callback = SceneCallback {
-            scene,
+            scene: Arc::clone(&scene),
             camera,
             size: (to_px(rect.width() * ppp), to_px(rect.height() * ppp)),
             gpu: self.gpu,
         };
         ui.painter()
             .add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+        paint_overlay(ui, rect, frame.overlay, &overlay);
+        drop(guard);
+
         self.camera = Some(camera);
         events
     }
@@ -430,22 +542,7 @@ impl Viewport for TerrainViewport {
     fn project(&self, at: WorldPoint, rect: egui::Rect) -> Option<egui::Pos2> {
         let camera = self.camera?;
         let height = self.with_ground(|g| g.height(at.x, at.y))?;
-        let offset = DVec3::new(at.x, at.y, height) - camera.eye;
-        let depth = offset.dot(camera.direction());
-        if depth < 0.1 {
-            return None;
-        }
-        let (width, height) = (f64::from(rect.width()), f64::from(rect.height()));
-        let half = (camera.fov_y / 2.0).tan();
-        // normalised device coordinates, x right and y up
-        let right = offset.dot(camera.right()) / (depth * half * width / height);
-        let up = offset.dot(camera.up()) / (depth * half);
-        #[expect(clippy::cast_possible_truncation, reason = "screen pixels fit an f32")]
-        let pos = egui::pos2(
-            rect.left() + (f64::midpoint(right, 1.0) * width) as f32,
-            rect.top() + (f64::midpoint(-up, 1.0) * height) as f32,
-        );
-        rect.contains(pos).then_some(pos)
+        screen_of(&camera, rect, DVec3::new(at.x, at.y, height)).filter(|pos| rect.contains(*pos))
     }
 
     fn reset(&mut self) {

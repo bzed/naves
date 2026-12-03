@@ -261,7 +261,7 @@ impl MapViewport {
         for visible in frame.layers {
             self.draw_layer(ui, rect, frame, &request, *visible);
         }
-        paint_overlay(ui, rect, frame.overlay, view);
+        paint_overlay(ui, rect, frame.overlay, &FlatScreen { view, rect });
     }
 
     /// One layer over the base map. Its picture is made once per rectangle and generation; the opacity is
@@ -315,6 +315,36 @@ pub(super) fn layer_data<'a>(frame: &'a ViewFrame<'_>) -> LayerData<'a> {
     }
 }
 
+/// Where the shapes of the editing overlay go on the screen. The top-down map and the 3D view each answer in their
+/// own way, so that one painter serves both.
+pub(super) trait OverlayScreen {
+    /// Where a map point is on the screen, or `None` when it cannot be seen (behind a camera).
+    fn point(&self, at: WorldPoint) -> Option<egui::Pos2>;
+    /// A path of map points as runs of screen points; a view that can lose sight of the path in the middle (a
+    /// camera) returns several runs, and one that lays it over a relief follows the ground in between the points.
+    fn runs(&self, points: &[WorldPoint]) -> Vec<Vec<egui::Pos2>>;
+}
+
+/// The top-down map: every point is there, and straight stays straight.
+struct FlatScreen<'a> {
+    view: &'a MapView,
+    rect: egui::Rect,
+}
+
+impl OverlayScreen for FlatScreen<'_> {
+    fn point(&self, p: WorldPoint) -> Option<egui::Pos2> {
+        let (w, h) = (f64::from(self.rect.width()), f64::from(self.rect.height()));
+        let (sx, sy) = self.view.map_to_screen(p.x, p.y, w, h);
+        #[expect(clippy::cast_possible_truncation, reason = "screen pixels fit an f32")]
+        let pos = egui::pos2(self.rect.left() + sx as f32, self.rect.top() + sy as f32);
+        Some(pos)
+    }
+
+    fn runs(&self, points: &[WorldPoint]) -> Vec<Vec<egui::Pos2>> {
+        vec![points.iter().filter_map(|p| self.point(*p)).collect()]
+    }
+}
+
 /// Paints an outline (a closed or open run of screen points) with its dash pattern; every outline of the overlay
 /// goes through here.
 fn paint_outline(
@@ -336,12 +366,34 @@ fn paint_outline(
     }
 }
 
+/// Paints a path of map points, in as many runs as the view makes of it.
+fn paint_path(
+    painter: &egui::Painter,
+    screen: &dyn OverlayScreen,
+    points: &[WorldPoint],
+    stroke: egui::Stroke,
+    dash: Dash,
+) {
+    for run in screen.runs(points) {
+        if run.len() >= 2 {
+            paint_outline(painter, run, stroke, dash);
+        }
+    }
+}
+
+/// `points` with the first one at the end again, when `closed`.
+fn closed_path(points: &[WorldPoint], closed: bool) -> Vec<WorldPoint> {
+    let mut path = points.to_vec();
+    path.extend(points.first().copied().filter(|_| closed));
+    path
+}
+
 /// Paints the outline of an earthwork shape: its ring or edge, or its dotted soft edge.
 fn paint_shape_outline(
     painter: &egui::Painter,
     shape: &OverlayShape,
     accent: egui::Color32,
-    screen: impl Fn(WorldPoint) -> egui::Pos2,
+    screen: &dyn OverlayScreen,
 ) {
     let (points, closed, dash, stroke) = match shape {
         OverlayShape::Ring {
@@ -366,9 +418,13 @@ fn paint_shape_outline(
         ),
         _ => return,
     };
-    let mut points: Vec<egui::Pos2> = points.iter().map(|p| screen(*p)).collect();
-    points.extend(points.first().copied().filter(|_| closed));
-    paint_outline(painter, points, stroke, dash);
+    paint_path(painter, screen, &closed_path(points, closed), stroke, dash);
+}
+
+/// The small square of what has no outline, at `at`.
+fn paint_square(painter: &egui::Painter, centre: egui::Pos2, stroke: egui::Stroke) {
+    let square = egui::Rect::from_center_size(centre, egui::vec2(9.0, 9.0));
+    painter.rect_stroke(square, 0.0, stroke, egui::StrokeKind::Inside);
 }
 
 /// Paints what the build made: the outline of a bridge span, or where a generated object was until it was deleted.
@@ -378,7 +434,7 @@ fn paint_built_outline(
     painter: &egui::Painter,
     shape: &OverlayShape,
     accent: egui::Color32,
-    screen: &impl Fn(WorldPoint) -> egui::Pos2,
+    screen: &dyn OverlayScreen,
 ) {
     let OverlayShape::Outline {
         points,
@@ -398,12 +454,9 @@ fn paint_built_outline(
         (false, false) => (egui::Stroke::new(1.5, theme::tokens::INK), Dash::Solid),
     };
     if points.len() >= 3 {
-        let mut outline: Vec<egui::Pos2> = points.iter().map(|p| screen(*p)).collect();
-        outline.extend(outline.first().copied());
-        paint_outline(painter, outline, stroke, dash);
-    } else {
-        let square = egui::Rect::from_center_size(screen(*at), egui::vec2(9.0, 9.0));
-        painter.rect_stroke(square, 0.0, stroke, egui::StrokeKind::Inside);
+        paint_path(painter, screen, &closed_path(points, true), stroke, dash);
+    } else if let Some(centre) = screen.point(*at) {
+        paint_square(painter, centre, stroke);
     }
 }
 
@@ -413,7 +466,7 @@ fn paint_footprint(
     painter: &egui::Painter,
     shape: &OverlayShape,
     accent: egui::Color32,
-    screen: &impl Fn(WorldPoint) -> egui::Pos2,
+    screen: &dyn OverlayScreen,
 ) {
     let OverlayShape::Footprint {
         points,
@@ -432,84 +485,77 @@ fn paint_footprint(
     } else {
         (egui::Stroke::new(1.5, theme::tokens::INK), Dash::Solid)
     };
-    let centre = screen(*at);
     if points.len() >= 3 {
-        let mut outline: Vec<egui::Pos2> = points.iter().map(|p| screen(*p)).collect();
-        outline.extend(outline.first().copied());
-        paint_outline(painter, outline, stroke, dash);
-    } else {
-        let square = egui::Rect::from_center_size(centre, egui::vec2(9.0, 9.0));
-        painter.rect_stroke(square, 0.0, stroke, egui::StrokeKind::Inside);
+        paint_path(painter, screen, &closed_path(points, true), stroke, dash);
+    } else if let Some(centre) = screen.point(*at) {
+        paint_square(painter, centre, stroke);
     }
-    #[expect(clippy::cast_possible_truncation, reason = "an angle fits an f32")]
-    let (sin, cos) = (yaw_rad.sin() as f32, yaw_rad.cos() as f32);
-    let towards = egui::vec2(sin, -cos) * HEADING_TICK_PX;
-    painter.line_segment([centre, centre + towards], stroke);
+    // the tick runs towards the heading (clockwise from north) as the screen sees one metre of it
+    let ahead = WorldPoint {
+        x: at.x + yaw_rad.sin(),
+        y: at.y + yaw_rad.cos(),
+    };
+    if let (Some(from), Some(to)) = (screen.point(*at), screen.point(ahead))
+        && let Some(dir) = unit(to - from)
+    {
+        painter.line_segment([from, from + dir * HEADING_TICK_PX], stroke);
+    }
+}
+
+/// `v` scaled to length 1, or `None` when it has no length.
+fn unit(v: egui::Vec2) -> Option<egui::Vec2> {
+    (v.length() > f32::EPSILON && v.is_finite()).then(|| v.normalized())
 }
 
 /// Paints the editing overlay: lines first, then ticks and handles. Source ways are thin and quiet, edited ones
 /// carry the accent, the selected one is heavier, the line being drawn is dashed ink.
-fn paint_overlay(ui: &egui::Ui, rect: egui::Rect, shapes: &[OverlayShape], view: &MapView) {
+pub(super) fn paint_overlay(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    shapes: &[OverlayShape],
+    screen: &dyn OverlayScreen,
+) {
     if shapes.is_empty() {
         return;
     }
     let painter = ui.painter().with_clip_rect(rect);
     let accent = theme::active(ui.visuals());
-    let (w, h) = (f64::from(rect.width()), f64::from(rect.height()));
-    let screen = |p: WorldPoint| {
-        let (sx, sy) = view.map_to_screen(p.x, p.y, w, h);
-        #[expect(clippy::cast_possible_truncation, reason = "screen pixels fit an f32")]
-        let pos = egui::pos2(rect.left() + sx as f32, rect.top() + sy as f32);
-        pos
-    };
     for shape in shapes {
         match shape {
             OverlayShape::Line { points, style } => {
-                let points: Vec<egui::Pos2> = points.iter().map(|p| screen(*p)).collect();
-                match style {
-                    LineStyle::Source => {
-                        painter.add(egui::Shape::line(
-                            points,
-                            egui::Stroke::new(2.0, theme::tokens::INK_QUIET),
-                        ));
-                    }
-                    LineStyle::Edited => {
-                        painter.add(egui::Shape::line(points, egui::Stroke::new(2.0, accent)));
-                    }
-                    LineStyle::Selected => {
-                        painter.add(egui::Shape::line(points, egui::Stroke::new(3.0, accent)));
-                    }
-                    LineStyle::Swept => {
-                        painter.add(egui::Shape::line(
-                            points,
-                            egui::Stroke::new(1.5, theme::tokens::INK_QUIET),
-                        ));
-                    }
+                let (stroke, dash) = match style {
+                    LineStyle::Source => (
+                        egui::Stroke::new(2.0, theme::tokens::INK_QUIET),
+                        Dash::Solid,
+                    ),
+                    LineStyle::Edited => (egui::Stroke::new(2.0, accent), Dash::Solid),
+                    LineStyle::Selected => (egui::Stroke::new(3.0, accent), Dash::Solid),
+                    LineStyle::Swept => (
+                        egui::Stroke::new(1.5, theme::tokens::INK_QUIET),
+                        Dash::Solid,
+                    ),
                     LineStyle::Drawing => {
-                        painter.extend(egui::Shape::dashed_line(
-                            &points,
-                            egui::Stroke::new(2.0, theme::tokens::INK),
-                            6.0,
-                            4.0,
-                        ));
+                        (egui::Stroke::new(2.0, theme::tokens::INK), Dash::Dashed)
                     }
-                    LineStyle::Highlight => {
-                        painter.extend(egui::Shape::dashed_line(
-                            &points,
-                            egui::Stroke::new(2.0, accent),
-                            8.0,
-                            5.0,
-                        ));
-                    }
-                }
+                    LineStyle::Highlight => (egui::Stroke::new(2.0, accent), Dash::Dashed),
+                };
+                paint_path(&painter, screen, points, stroke, dash);
             }
             OverlayShape::Tick { at, heading } => {
-                #[expect(clippy::cast_possible_truncation, reason = "an angle fits an f32")]
-                let (sin, cos) = (heading.sin() as f32, heading.cos() as f32);
-                // across the line, in screen space where north is up
-                let across = egui::vec2(sin, cos) * 3.0;
-                let pos = screen(*at);
-                painter.line_segment([pos - across, pos + across], egui::Stroke::new(2.0, accent));
+                // across the line, as the screen sees one metre of it
+                let ahead = WorldPoint {
+                    x: at.x + heading.cos(),
+                    y: at.y + heading.sin(),
+                };
+                if let (Some(from), Some(to)) = (screen.point(*at), screen.point(ahead))
+                    && let Some(dir) = unit(to - from)
+                {
+                    let across = egui::vec2(-dir.y, dir.x) * 3.0;
+                    painter.line_segment(
+                        [from - across, from + across],
+                        egui::Stroke::new(2.0, accent),
+                    );
+                }
             }
             OverlayShape::Circle {
                 at,
@@ -517,31 +563,36 @@ fn paint_overlay(ui: &egui::Ui, rect: egui::Rect, shapes: &[OverlayShape], view:
                 dash,
                 quiet,
             } => {
-                let ring: Vec<egui::Pos2> = brush::ring_points(*at, *radius_m)
-                    .into_iter()
-                    .map(screen)
-                    .collect();
                 let colour = if *quiet {
                     theme::tokens::INK_QUIET
                 } else {
                     theme::tokens::INK
                 };
-                paint_outline(&painter, ring, egui::Stroke::new(1.5, colour), *dash);
+                let ring = brush::ring_points(*at, *radius_m);
+                paint_path(
+                    &painter,
+                    screen,
+                    &ring,
+                    egui::Stroke::new(1.5, colour),
+                    *dash,
+                );
             }
             OverlayShape::Ring { .. } | OverlayShape::Band { .. } => {
                 paint_shape_outline(&painter, shape, accent, screen);
             }
-            OverlayShape::Footprint { .. } => paint_footprint(&painter, shape, accent, &screen),
-            OverlayShape::Outline { .. } => paint_built_outline(&painter, shape, accent, &screen),
+            OverlayShape::Footprint { .. } => paint_footprint(&painter, shape, accent, screen),
+            OverlayShape::Outline { .. } => paint_built_outline(&painter, shape, accent, screen),
             OverlayShape::Handle(at) => {
-                let square = egui::Rect::from_center_size(screen(*at), egui::vec2(7.0, 7.0));
-                painter.rect_filled(square, 0.0, theme::tokens::GROUND);
-                painter.rect_stroke(
-                    square,
-                    0.0,
-                    egui::Stroke::new(1.5, accent),
-                    egui::StrokeKind::Inside,
-                );
+                if let Some(centre) = screen.point(*at) {
+                    let square = egui::Rect::from_center_size(centre, egui::vec2(7.0, 7.0));
+                    painter.rect_filled(square, 0.0, theme::tokens::GROUND);
+                    painter.rect_stroke(
+                        square,
+                        0.0,
+                        egui::Stroke::new(1.5, accent),
+                        egui::StrokeKind::Inside,
+                    );
+                }
             }
         }
     }

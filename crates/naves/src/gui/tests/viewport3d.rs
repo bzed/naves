@@ -255,3 +255,96 @@ fn the_invert_setting_turns_the_wheel_around_in_3d() {
     assert!(normal > 1.0, "the wheel up moves closer: {normal}");
     assert!(inverted < -1.0, "inverted it moves away: {inverted}");
 }
+
+/// A ground that rises half a metre for every metre east.
+struct Slope(f64);
+
+impl naves_render::Ground for Slope {
+    fn height(&self, x: f64, _y: f64) -> f64 {
+        self.0 * x
+    }
+    fn pick(&self, _ray: &naves_render::Ray) -> Option<naves_render::DVec3> {
+        None
+    }
+}
+
+fn above_the_south() -> (naves_render::Camera, egui::Rect) {
+    let camera = naves_render::Camera {
+        eye: naves_render::DVec3::new(100.0, 40.0, 90.0),
+        yaw: 0.0,
+        pitch: -0.7,
+        ..naves_render::Camera::default()
+    };
+    (
+        camera,
+        egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(800.0, 600.0)),
+    )
+}
+
+#[test]
+fn the_brush_circle_lies_on_the_ground_in_3d() {
+    use crate::gui::viewport::WorldPoint;
+    use crate::gui::viewport::terrain::{ground_runs, screen_of};
+    let (camera, rect) = above_the_south();
+    let at = WorldPoint { x: 100.0, y: 100.0 };
+    let ring = crate::gui::edit::brush::ring_points(at, 20.0);
+    let on_slope = ground_runs(&camera, rect, &Slope(0.5), &ring);
+    let on_plane = ground_runs(&camera, rect, &Slope(0.0), &ring);
+    assert_eq!(on_slope.len(), 1, "one unbroken run");
+    // sampled every 2 m or finer: the circle is about 125 m long
+    assert!(on_slope[0].len() >= 60, "{} points", on_slope[0].len());
+    // the first point is the east end of the circle, on the slope 0.3 m above it
+    let want = screen_of(
+        &camera,
+        rect,
+        naves_render::DVec3::new(120.0, 100.0, 0.5 * 120.0 + 0.3),
+    )
+    .unwrap();
+    let got = on_slope[0][0];
+    assert!((got - want).length() < 0.05, "{got:?} is not {want:?}");
+    // and the slope, not a plane, decides where the rest goes
+    let apart = on_slope[0]
+        .iter()
+        .zip(&on_plane[0])
+        .map(|(a, b)| (*a - *b).length())
+        .fold(0.0_f32, f32::max);
+    assert!(apart > 5.0, "the slope moved the circle by only {apart} px");
+}
+
+#[test]
+fn markers_behind_the_camera_are_not_drawn() {
+    use crate::gui::viewport::WorldPoint;
+    use crate::gui::viewport::terrain::{ground_runs, screen_of};
+    let (camera, rect) = above_the_south();
+    let behind = naves_render::DVec3::new(100.0, -200.0, 0.0);
+    assert_eq!(screen_of(&camera, rect, behind), None);
+    let ahead = naves_render::DVec3::new(100.0, 120.0, 0.0);
+    assert!(screen_of(&camera, rect, ahead).is_some());
+    // a path wholly behind the camera leaves nothing; one that passes it is cut in two
+    let all_behind = [
+        WorldPoint { x: 90.0, y: -200.0 },
+        WorldPoint {
+            x: 110.0,
+            y: -200.0,
+        },
+    ];
+    let g = Slope(0.0);
+    assert!(
+        ground_runs(&camera, rect, &g, &all_behind)
+            .iter()
+            .all(Vec::is_empty)
+    );
+    let through = [
+        WorldPoint { x: 100.0, y: 150.0 },
+        WorldPoint {
+            x: 100.0,
+            y: -300.0,
+        },
+        WorldPoint { x: 100.0, y: 160.0 },
+    ];
+    let runs: Vec<_> = ground_runs(&camera, rect, &g, &through)
+        .into_iter()
+        .filter(|r| !r.is_empty())
+        .collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+}
