@@ -677,3 +677,17 @@ fn down_after_a_click_scrolls_to_rows_below_the_view() {
         "{name} is scrolled into view"
     );
 }
+
+#[test]
+fn a_thumbnail_cut_off_at_the_top_or_bottom_fades_too() {
+    use crate::gui::palette::cut_off;
+    let wide: Vec<(f32, f32)> = vec![(-12.0, -4.0), (12.0, -4.0), (12.0, 4.0), (-12.0, 4.0)];
+    assert!(!cut_off(wide.iter().copied(), 36.0));
+    let long_to_the_right: Vec<(f32, f32)> = vec![(-20.0, 0.0), (20.0, 0.0)];
+    assert!(cut_off(long_to_the_right.iter().copied(), 36.0));
+    let tall: Vec<(f32, f32)> = vec![(0.0, -12.0), (0.0, 12.0)];
+    assert!(
+        cut_off(tall.iter().copied(), 36.0),
+        "24 m is 48 px in a 36 px row"
+    );
+}

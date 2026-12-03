@@ -1040,6 +1040,13 @@ fn paint_strip(painter: &egui::Painter, points: &[egui::Pos2], fill: Color32) {
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// Whether an outline (points in metres from its centre) reaches past the column or the `row_px` high row.
+pub(super) fn cut_off(points: impl IntoIterator<Item = (f32, f32)>, row_px: f32) -> bool {
+    points.into_iter().any(|(x, y)| {
+        x.abs() * THUMB_PX_PER_M > THUMB_COLUMN_PX / 2.0 || y.abs() * THUMB_PX_PER_M > row_px / 2.0
+    })
+}
+
 /// Draws a thumbnail in the column `rect`, vertically centred: a colour, a line, an outline or a picture. What is
 /// longer than the column is clipped and fades out.
 fn paint_thumbnail(ui: &egui::Ui, rect: egui::Rect, thumbnail: &Thumbnail) {
@@ -1075,10 +1082,7 @@ fn paint_thumbnail(ui: &egui::Ui, rect: egui::Rect, thumbnail: &Thumbnail) {
                     egui::Stroke::new(1.0, tokens::INK_QUIET),
                 ));
             }
-            clipped = outlines
-                .iter()
-                .flatten()
-                .any(|&(x, _)| x.abs() * THUMB_PX_PER_M > THUMB_COLUMN_PX / 2.0);
+            clipped = cut_off(outlines.iter().flatten().copied(), DETAIL_ROW_PX);
         }
         Thumbnail::Footprint { outline } => {
             let mid = at_left(size).center();
@@ -1090,9 +1094,7 @@ fn paint_thumbnail(ui: &egui::Ui, rect: egui::Rect, thumbnail: &Thumbnail) {
                 points,
                 egui::Stroke::new(1.5, ink),
             ));
-            clipped = outline
-                .iter()
-                .any(|&(x, _)| x.abs() * THUMB_PX_PER_M > THUMB_COLUMN_PX / 2.0);
+            clipped = cut_off(outline.iter().copied(), ROW_PX);
         }
         Thumbnail::Image(id) => {
             // painted like the design system paints its watermark: a mesh with the texture
