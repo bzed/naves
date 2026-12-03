@@ -516,7 +516,10 @@ fn draw_rows(app: &mut NavesApp, ui: &mut egui::Ui, frame: &Frame<'_>, out: &mut
             },
         );
     });
-    let focused = ui.memory(|m| m.has_focus(list_id));
+    let focused = palette_list::list_focused(ui.ctx());
+    if !focused {
+        palette_list::set_focus_by_mouse(ui.ctx(), false);
+    }
     let row_rect = |n: usize| {
         let top = frame.offsets.get(n).copied().unwrap_or(0.0);
         let bottom = frame.offsets.get(n + 1).copied().unwrap_or(total);
@@ -599,18 +602,25 @@ fn keys(
     row_rect: &dyn Fn(usize) -> egui::Rect,
     out: &mut ListOutput,
 ) {
-    let typed: String = ui.input_mut(|i| {
-        let mut text = String::new();
-        i.events.retain(|e| match e {
-            egui::Event::Text(t) => {
-                text.push_str(t);
-                false
-            }
-            _ => true,
-        });
-        text
-    });
-    let typed: String = typed.chars().filter(|c| !c.is_control()).collect();
+    // after a click on a row the letters stay the map's; Up, Down and Enter are the list's all the same
+    let typed: String = if palette_list::list_has_focus(ui.ctx()) {
+        ui.input_mut(|i| {
+            let mut text = String::new();
+            i.events.retain(|e| match e {
+                egui::Event::Text(t) => {
+                    text.push_str(t);
+                    false
+                }
+                _ => true,
+            });
+            text
+        })
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
+    } else {
+        String::new()
+    };
     if !typed.is_empty() {
         app.palette.search.push_str(&typed);
         app.palette.focus_search = true;
@@ -701,6 +711,7 @@ fn draw_row(
                 out.picked = Some(item.id.clone());
                 // the click gives the keyboard to the list, starting at this item: Up and Down go on from here
                 ui.memory_mut(|m| m.request_focus(palette_list::list_id()));
+                palette_list::set_focus_by_mouse(ui.ctx(), true);
                 if matches!(row, ListRow::Item(_)) {
                     app.palette.highlight = Some(item.id.clone());
                 }

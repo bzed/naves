@@ -640,7 +640,11 @@ fn up_and_down_work_after_a_click_on_a_row() {
     h.run_steps(3);
     h.key_press(Key::ArrowDown);
     h.run_steps(3);
-    assert!(crate::gui::palette_list::list_has_focus(&h.ctx));
+    assert!(crate::gui::palette_list::list_focused(&h.ctx));
+    assert!(
+        !crate::gui::palette_list::list_has_focus(&h.ctx),
+        "a click leaves the letters to the map"
+    );
     assert_eq!(
         h.state().palette.highlight.as_deref(),
         Some("roads.class.secondary"),

@@ -241,10 +241,26 @@ pub fn step_highlight(rows: &[ListRow<'_>], highlight: Option<&str>, step: i8) -
     items.get(target).copied()
 }
 
-/// Whether the list has the keyboard: the keys of the map leave typed text to it.
+/// Whether the list has the focus at all (reached with Tab or given by a click on a row): Up, Down and Enter act.
+#[must_use]
+pub fn list_focused(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.has_focus(list_id()))
+}
+
+fn by_mouse_id() -> egui::Id {
+    egui::Id::new("palette.list.focus-by-mouse")
+}
+
+/// Notes that the focus came from a click on a row (not from Tab): the keys of the map stay the map's then.
+pub fn set_focus_by_mouse(ctx: &egui::Context, by_mouse: bool) {
+    ctx.data_mut(|d| d.insert_temp(by_mouse_id(), by_mouse));
+}
+
+/// Whether the list has the keyboard for typing: it is focused, and not just by a click. The keys of the map leave
+/// typed text to it.
 #[must_use]
 pub fn list_has_focus(ctx: &egui::Context) -> bool {
-    ctx.memory(|m| m.has_focus(list_id()))
+    list_focused(ctx) && !ctx.data(|d| d.get_temp::<bool>(by_mouse_id()).unwrap_or(false))
 }
 
 /// The index strip in `rect` (the part of the list in view, minus the scroll bar), drawn over the list. `top` is
