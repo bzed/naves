@@ -141,8 +141,9 @@ fn rectangle(from: Point, dir: Point, len: f64, width: f64) -> Vec<Point> {
     ]
 }
 
-/// Moves the shapes (east, north in metres) so that their bounding box is centred, and turns north up (the screen's
-/// y runs down).
+/// Moves the shapes (east, north in metres) so that their bounding box is centred, and turns them a quarter turn
+/// clockwise: what runs north (a piece's length) then runs right along the thumbnail, the wide direction of its
+/// box, and the side arms of a junction point up and down.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "metres of a model, far inside f32"
@@ -160,7 +161,7 @@ fn centred(polygons: &[Vec<Point>]) -> Vec<Vec<(f32, f32)>> {
         .map(|polygon| {
             polygon
                 .iter()
-                .map(|&(x, z)| ((x - mid.0) as f32, -(z - mid.1) as f32))
+                .map(|&(x, z)| ((z - mid.1) as f32, (x - mid.0) as f32))
                 .collect()
         })
         .collect()
@@ -359,5 +360,37 @@ mod tests {
             junction_name(&junction),
             "T junction, asphalt 9 m into gravel 6 m"
         );
+    }
+
+    fn extent(outline: &[(f32, f32)]) -> (f32, f32) {
+        let (mut min, mut max) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+        for &(x, y) in outline {
+            min = (min.0.min(x), min.1.min(y));
+            max = (max.0.max(x), max.1.max(y));
+        }
+        (max.0 - min.0, max.1 - min.1)
+    }
+
+    #[test]
+    fn long_pieces_lie_along_x_and_fit_the_thumbnail_box() {
+        // the box is 64 x 36 px at 2 px per metre
+        let (w, h) = extent(&piece_outline(&piece(PieceKind::Straight, 25.0, 0.0)));
+        assert!(w * 2.0 <= 64.0 && h * 2.0 <= 36.0, "{w} x {h} m");
+        let bridge = BridgeModel {
+            model: "b.p3d".to_string(),
+            length: 30.0,
+            width: 9.0,
+            deck_height: 0.0,
+            deck_thickness: 0.5,
+            thickness_source: naves_core::catalog::ThicknessSource::default(),
+            start: port(0.0, 0.0, 0.0),
+            end: port(0.0, 30.0, 0.0),
+            underside: naves_core::catalog::Underside::default(),
+            solid: Vec::new(),
+            retains: (false, false),
+            reach_down: 0.0,
+        };
+        let (w, h) = extent(&bridge_outline(&bridge));
+        assert!(w * 2.0 <= 64.0 && h * 2.0 <= 36.0, "{w} x {h} m");
     }
 }

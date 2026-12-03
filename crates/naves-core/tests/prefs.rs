@@ -674,3 +674,29 @@ fn the_remembered_values_do_not_disturb_the_keys_of_a_newer_version() {
         assert!(text.contains(needle), "{needle} is lost: {text}");
     }
 }
+
+#[test]
+fn folded_groups_are_kept_per_level_and_pruned() {
+    use std::collections::BTreeSet;
+    let text = "[map.folded]\n\"4\" = [\"Bridges\", \"Gone\"]\n\"6\" = [\"Houses\"]\n\
+                [map.unfolded]\n\"4\" = [\"Pieces, asphalt\"]\n";
+    let mut parsed = Preferences::parse(text).unwrap();
+    assert!(parsed.map.folded["4"].contains("Bridges"));
+    assert!(parsed.map.unfolded["4"].contains("Pieces, asphalt"));
+    let d = dir();
+    let path = default_path(d.path());
+    parsed.save(&path).unwrap();
+    assert_eq!(Preferences::load(&path).unwrap(), parsed);
+    // groups no item has any more are dropped, in this level only
+    let groups: BTreeSet<String> = ["Bridges".to_string()].into();
+    assert!(parsed.map.prune_folded("4", &groups));
+    assert_eq!(parsed.map.folded["4"].len(), 1);
+    assert!(parsed.map.unfolded.is_empty(), "the empty entry goes");
+    assert!(parsed.map.folded.contains_key("6"), "another level stays");
+    assert!(!parsed.map.prune_folded("4", &groups), "nothing left to do");
+    // nothing is written while every group is as the list would show it
+    let defaults = default_path(&d.path().join("other"));
+    Preferences::default().save(&defaults).unwrap();
+    let written = std::fs::read_to_string(&defaults).unwrap();
+    assert!(!written.contains("folded"), "{written}");
+}

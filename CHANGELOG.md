@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - The window draws with wgpu (Vulkan, Metal or DirectX 12) and starts again with OpenGL when no usable graphics card is found; Ctrl+Tab then says that the 3D view needs one. `naves build` and `naves mcp` need no graphics card.
+- Search in the item list matches words in any order, also in file names and model paths.
+- The item list scrolls quickly through long lists; an index on its right edge jumps to a group, and Up and Down move through the items.
 - Road pieces in the list show their shape and say what they are: straight, curve with radius and angle, end, junction, bridge. The file name moves to a second line.
 - The map moves with a right drag too, as in Workbench; a right click without moving still finishes a line.
 - Switching to another agent in the chat keeps the conversation, and the new agent gets it with your next message.
@@ -42,6 +44,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Groups in the item list fold and show how many items they hold; a group of road pieces can be narrowed to straights, curves or ends.
 - MCP tools for terrain edits, placed models, object edits, bridge replacements and a catalog search, each reading the
   edit files again before it writes, so an edit the editor or you made meanwhile is kept instead of overwritten.
 - The Objects level: place any catalog model, move, turn, scale, duplicate and delete it. A model's outline, the click

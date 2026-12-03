@@ -182,6 +182,20 @@ level uses the same list:
 - In *Everything*, an item that belongs to another level carries that level's colour chip with its number; the
   level name shows when you rest the pointer on it.
 - *Last used* lists the items you picked last in this level.
+- Each group has a header with an arrow, its name and how many items it holds, for example *Bridges (5)*. A click on
+  the header folds the group or opens it again. A group with more than 12 items (the road pieces, by family) starts
+  folded. What you fold or open is remembered for each level and kept between sessions. While the search field has
+  text, every group that has a match is open.
+- A group with more than one kind of item (road pieces: *Straight*, *Curve*, *End*) has a chip for each kind under its
+  header. Click a chip to list only that kind; click it again to list all. The count in the header follows the chips.
+  The choice is not kept between sessions.
+- Long lists scroll quickly: only the rows in view are drawn. With three groups or more, a thin **index** at the right
+  edge of the list shows the first letter of each group; click a letter, or drag along the strip, to jump to that
+  group. The letter of the group you are in is highlighted.
+- **Tab** puts the keyboard on the list (a bar at its left edge shows it). **Up** and **Down** then move a highlight
+  through the items, scrolling it into view, and **Enter** picks the highlighted item as a click does. Anything you
+  type goes into the search field, which takes the keyboard. While the list has the keyboard, the letter keys
+  of the map (such as W, A, S, D) do not act; Esc and the F keys still do.
 
 Picking an item of another level does not change the level you are working on: you keep the level and use the
 item's tool. **Esc** ends it and goes back to Select.
@@ -199,8 +213,10 @@ roads (placing, missing tools, errors, the numbers of the last build) or, withou
   [External tools](settings.md)), the list also has the groups *Pieces* (one group for each road family, for example *Pieces, asphalt*), *Junctions* and *Bridges* with one row per
   model of the game. A row shows the piece from above at the shared scale, coloured like its road, and says what
   it is: *Straight 12.5 m*, *Curve R 25, 15°* (radius and angle of the turn), *End*, *T junction, asphalt 9 m into
-  gravel 6 m*, *Bridge 30 m, 9 m wide*. The file name of the model is on the second line, and the search finds it
-  there too. A curve that bends by less than a quarter of a degree counts as a straight. Without the tools these groups are
+  gravel 6 m*, *Bridge 30 m, 9 m wide*. The file name of the model is on the second line. The search takes several words in any order
+  (*15 curve* finds *Curve R 25, 15°*); every word must match the name, the file name or model path (`.p3d` is optional), the group or the kind, and `\` and `/` count
+  alike in paths. A piece is drawn lying along the row, a junction with its side arms up or down. Matches in the name or file name come before matches in the group, and those before matches in the kind. An empty search shows
+  everything. A curve that bends by less than a quarter of a degree counts as a straight. Without the tools these groups are
   left out and the panel says which tool is missing.
 - Picking a model switches to **Place** and shows its card in the properties: name, size, the levels it fits, and how
   to put it down; see [Placing models](#placing-models).
