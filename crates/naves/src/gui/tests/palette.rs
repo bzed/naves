@@ -691,3 +691,33 @@ fn a_thumbnail_cut_off_at_the_top_or_bottom_fades_too() {
         "24 m is 48 px in a 36 px row"
     );
 }
+
+#[test]
+fn folds_survive_a_catalog_that_cannot_be_read() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let path = default_path(&root.path().join("config/naves"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut prefs = Preferences::default();
+    prefs
+        .map
+        .folded
+        .insert("4".into(), ["Bridges".into(), "Junctions".into()].into());
+    prefs.save(&path).unwrap();
+    let mut app = NavesApp::open(
+        &dir,
+        Box::new(|| Err("dayzmake is not installed".to_string())),
+    )
+    .unwrap()
+    .with_preferences(path.clone());
+    wait_for_the_catalog(&mut app);
+    assert!(app.catalog.is_none(), "the read failed");
+    let mut h = open_roads(app);
+    h.run_steps(5);
+    let saved = Preferences::load(&path).unwrap();
+    assert_eq!(
+        saved.map.folded["4"].len(),
+        2,
+        "the choices stay for when the catalogue reads again: {saved:?}"
+    );
+}

@@ -1179,10 +1179,10 @@ impl NavesApp {
         self.save_prefs();
     }
 
-    /// Drops the folded groups of `level` that no item has any more, once the road pieces are read (until then
-    /// their groups are missing, which is no reason to forget them).
+    /// Drops the folded groups of `level` that no item has any more, once the road pieces are read (until then,
+    /// or when they cannot be read, their groups are missing, which is no reason to forget them).
     fn prune_folded(&mut self, level: Level, all: &[PaletteItem]) {
-        if self.catalog_job.is_some() {
+        if self.catalog_job.is_some() || self.catalog.is_none() {
             return;
         }
         let groups: BTreeSet<String> = all.iter().map(|i| i.group.clone()).collect();
