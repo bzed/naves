@@ -266,8 +266,19 @@ impl ViewportSet {
     }
 }
 
-/// The views of the editor today: the map, alone.
+/// What the GPU offers the 3D view: the formats of the window's colour and depth attachments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuInfo {
+    /// The format of the window's colour target.
+    pub format: eframe::wgpu::TextureFormat,
+    /// The format of the window's depth attachment.
+    pub depth: eframe::wgpu::TextureFormat,
+}
+
+/// The views of the editor: the map, alone, until the 3D view exists and a GPU can draw it.
 #[must_use]
-pub fn default_views() -> Vec<Box<dyn Viewport>> {
+pub fn default_views(gpu: Option<GpuInfo>) -> Vec<Box<dyn Viewport>> {
+    // the 3D view is added here once it exists; both cases offer the map alone until then
+    let _ = gpu;
     vec![Box::new(map::MapViewport::default())]
 }

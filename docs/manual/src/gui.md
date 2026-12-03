@@ -116,6 +116,10 @@ A top-down view of the heightmap, north up.
   the highest level that has something there and switches to it. Levels you hid (H) pick nothing. **Esc** clears it.
 - **F** centres the map on the selected point, **Shift+F** shows the whole map.
 
+The window draws with the graphics card through wgpu (Vulkan, Metal or DirectX 12). Where none is usable, it starts
+again with OpenGL and shows the map alone; **Ctrl+Tab** then says that the 3D view needs a graphics card. `naves build`
+and `naves mcp` never need one.
+
 ### Moving around
 
 The left hand works the keyboard and the right hand stays on the mouse. Hold **W**, **A**, **S** or **D** to pan the

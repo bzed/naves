@@ -11,7 +11,7 @@ use egui_kittest::kittest::Queryable;
 use super::*;
 use crate::gui::testing::{FakeHandle, FakeViewport};
 use crate::gui::viewport::map::MapViewport;
-use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint, default_views};
 
 fn run_until(harness: &mut Harness<'_, NavesApp>, done: impl Fn(&NavesApp) -> bool) {
     let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
@@ -489,4 +489,21 @@ fn a_released_key_stops_the_move() {
     let at = fake.borrow().focus.unwrap();
     h.run_steps(5);
     assert_eq!(fake.borrow().focus.unwrap(), at);
+}
+
+#[test]
+fn without_a_gpu_only_the_map_is_offered() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut app = app(root.path(), &dir).with_views(default_views(None));
+    app.no_3d_reason = Some("The 3D view needs a graphics card: no adapter".to_owned());
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(h.state().views.active().name(), "Map");
+    assert!(
+        h.query_by_label_contains("needs a graphics card").is_some(),
+        "the status line says why there is no 3D view"
+    );
 }

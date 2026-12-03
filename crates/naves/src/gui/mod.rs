@@ -56,7 +56,7 @@ use imagery::{FetchJob, OwnFile};
 use levels::LevelDef;
 use settings::SettingsForm;
 use stack::LayerPanel;
-use viewport::{ViewEvent, ViewFrame, ViewportSet, default_views};
+use viewport::{GpuInfo, ViewEvent, ViewFrame, ViewportSet, default_views};
 use worker::{
     BuildMsg, BuildWorker, CatalogJob, HeightmapJob, HeightmapState, RoadJob, RoadsMsg, RoadsState,
     SourceJob, TerrainPreviewJob,
@@ -203,6 +203,10 @@ pub struct NavesApp {
     stage: naves_core::edits::Stage,
     /// What the status line says instead of the tool's text, until the next click or pick.
     notice: Option<&'static str>,
+    /// Why there is no 3D view (no usable GPU), shown in the status line when Ctrl+Tab cannot switch.
+    no_3d_reason: Option<String>,
+    /// The reason while the status line shows it (after a Ctrl+Tab that could not switch).
+    no_3d_notice: Option<String>,
     /// What the agent asked of the editor; none when no agent connects.
     agent_calls: Option<crate::mcp::editor::EditorCalls>,
     /// The runtime of the MCP server and the agent chats, built on first use.
@@ -305,7 +309,7 @@ impl NavesApp {
         let inputs = heightmap_inputs(&form.project);
         let mut app = Self {
             form,
-            views: ViewportSet::new(default_views()),
+            views: ViewportSet::new(default_views(None)),
             generation: 0,
             levels: levels::BUILT.to_vec(),
             panel: LayerPanel::default(),
@@ -361,6 +365,8 @@ impl NavesApp {
             last_line_shape: None,
             stage: naves_core::edits::Stage::default(),
             notice: None,
+            no_3d_reason: None,
+            no_3d_notice: None,
             agent_calls: None,
             agent_runtime: agent_runtime::AgentRuntime::default(),
             discovery_folder: None,
@@ -1358,6 +1364,7 @@ impl NavesApp {
             Action::CommandPalette => self.command_palette.toggle(),
             Action::Cancel => {
                 self.notice = None;
+                self.no_3d_notice = None;
                 if self.help_open {
                     self.help_open = false;
                 } else if edit::tools::cancel(self) {
@@ -1405,7 +1412,12 @@ impl NavesApp {
             Action::Redo => self.redo(),
             Action::Regenerate => self.regenerate(),
             Action::Help => self.help_open = !self.help_open,
-            Action::SwitchView => self.views.switch(),
+            Action::SwitchView => {
+                self.no_3d_notice = (!self.views.can_switch())
+                    .then(|| self.no_3d_reason.clone())
+                    .flatten();
+                self.views.switch();
+            }
             // the other actions do not exist yet, see `shortcuts::action_exists`
             _ => {}
         }
@@ -1568,8 +1580,9 @@ impl NavesApp {
         let place_text = (brush_text.is_none() && self.notice.is_none())
             .then(|| self.place_status())
             .flatten();
-        let text = brush_text
-            .clone()
+        let no_3d = self.no_3d_notice.clone().map(std::borrow::Cow::Owned);
+        let text = no_3d
+            .or(brush_text.clone())
             .or(place_text)
             .unwrap_or(std::borrow::Cow::Borrowed(self.status_text()));
         let staged = brush_text.is_some() || self.active_shape().is_some();
@@ -1846,6 +1859,7 @@ impl NavesApp {
         // a picked earthwork shape wins over the level's own tool of the same name
         if matches!(event, ViewEvent::Click { .. } | ViewEvent::Press { .. }) {
             self.notice = None;
+            self.no_3d_notice = None;
         }
         if self.tool == shortcuts::ToolId::MOVE
             && (edit::shapes::move_event(self, event)
@@ -2306,7 +2320,6 @@ impl NavesApp {
         !self.views.active().holds_picture()
     }
 
-    #[cfg(test)]
     fn with_views(mut self, views: Vec<Box<dyn viewport::Viewport>>) -> Self {
         self.views = ViewportSet::new(views);
         self
@@ -2417,12 +2430,22 @@ fn power_of_two(
     response
 }
 
-/// Opens the window for the project in `dir`.
-///
-/// # Errors
-///
-/// The project cannot be loaded or the window cannot be created.
-pub fn run(dir: &Path) -> anyhow::Result<()> {
+/// The reason shown when the window had to start without the wgpu renderer.
+fn no_wgpu_reason(error: &dyn std::fmt::Display) -> String {
+    format!("The 3D view needs a graphics card with Vulkan, Metal or DirectX 12: {error}")
+}
+
+/// What the wgpu renderer of the window offers the 3D view.
+fn gpu_info(cc: &eframe::CreationContext<'_>) -> Option<GpuInfo> {
+    let state = cc.wgpu_render_state.as_ref()?;
+    Some(GpuInfo {
+        format: state.target_format,
+        // `depth_buffer: 24` in `run` makes eframe create this format
+        depth: eframe::wgpu::TextureFormat::Depth24Plus,
+    })
+}
+
+fn open_app(dir: &Path) -> anyhow::Result<NavesApp> {
     let mut app = NavesApp::open(
         dir,
         Box::new(|| crate::user_prefs::locate_tools().map_err(|e| e.to_string())),
@@ -2430,10 +2453,38 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
     if let Some(path) = crate::user_prefs::path() {
         app = app.with_preferences(path);
     }
+    Ok(app)
+}
+
+/// Opens the window for the project in `dir`.
+///
+/// The window draws with wgpu (Vulkan, Metal or DirectX 12). When that fails, for want of a usable GPU,
+/// it starts again with OpenGL and without the 3D view, and Ctrl+Tab says why.
+///
+/// # Errors
+///
+/// The project cannot be loaded or the window cannot be created.
+pub fn run(dir: &Path) -> anyhow::Result<()> {
+    let app = open_app(dir)?;
+    match run_window(app, eframe::Renderer::Wgpu) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            tracing::warn!("the window cannot use wgpu, starting with OpenGL: {error}");
+            let mut app = open_app(dir)?;
+            app.no_3d_reason = Some(no_wgpu_reason(&error));
+            run_window(app, eframe::Renderer::Glow)
+                .map_err(|e| anyhow::anyhow!("cannot open the window: {e}"))
+        }
+    }
+}
+
+fn run_window(app: NavesApp, renderer: eframe::Renderer) -> Result<(), eframe::Error> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1180.0, 760.0])
             .with_title(app.title()),
+        renderer,
+        depth_buffer: 24,
         ..Default::default()
     };
     let theme_choice = app.prefs.map.theme;
@@ -2442,14 +2493,13 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             theme::apply_theme(&cc.egui_ctx, theme_choice);
-            let mut app = app;
+            let mut app = app.with_views(default_views(gpu_info(cc)));
             if app.agent_wanted() {
                 app.start_agent(&cc.egui_ctx);
             }
             Ok(Box::new(Shell(app)))
         }),
     )
-    .map_err(|e| anyhow::anyhow!("cannot open the window: {e}"))
 }
 
 struct Shell(NavesApp);
