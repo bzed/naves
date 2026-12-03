@@ -48,8 +48,8 @@ in. Hold **Shift** with one of them to move three times faster, **Ctrl** for thr
 while you type in a field. **Esc** is Select: it cancels what is in progress and goes back to Select, so Select has
 no letter. The rail shows `Esc` over "Select".
 
-**Tab** and **Shift+Tab** always move through the panels. The **middle mouse button** (drag) and **W A S D** pan
-the map, the **wheel** zooms. **Space** finishes a line, so it does not pan.
+**Tab** and **Shift+Tab** always move through the panels. The **right or middle mouse button** (drag) and **W A S D**
+pan the map, the **wheel** zooms; a right click without moving still finishes a line. **Space** finishes a line, so it does not pan.
 
 | Key | Action | Where |
 |---|---|---|

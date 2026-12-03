@@ -288,12 +288,83 @@ fn the_wheel_zoom_is_one_rule_for_every_view() {
 }
 
 #[test]
-fn only_the_middle_button_pans() {
-    use crate::gui::viewport::pans;
-    use egui::PointerButton::{Middle, Primary, Secondary};
-    assert!(pans(Middle));
-    assert!(!pans(Primary), "a left drag belongs to the tools");
-    assert!(!pans(Secondary));
+fn the_drag_rule_is_the_workbench_table() {
+    use crate::gui::viewport::{DragRole, ViewKind, drag_role};
+    use egui::Modifiers as M;
+    use egui::PointerButton::{Extra1, Extra2, Middle, Primary, Secondary};
+    let alt = M::ALT;
+    // the map
+    assert_eq!(drag_role(Primary, M::NONE, ViewKind::Map), DragRole::Tool);
+    assert_eq!(drag_role(Middle, M::NONE, ViewKind::Map), DragRole::Pan);
+    assert_eq!(drag_role(Secondary, M::NONE, ViewKind::Map), DragRole::Pan);
+    assert_eq!(drag_role(Primary, alt, ViewKind::Map), DragRole::Tool);
+    // the 3D view
+    assert_eq!(
+        drag_role(Primary, M::NONE, ViewKind::ThreeD),
+        DragRole::Tool
+    );
+    assert_eq!(drag_role(Primary, alt, ViewKind::ThreeD), DragRole::Orbit);
+    assert_eq!(drag_role(Middle, M::NONE, ViewKind::ThreeD), DragRole::Pan);
+    assert_eq!(
+        drag_role(Secondary, M::NONE, ViewKind::ThreeD),
+        DragRole::Look
+    );
+    // the extra buttons never drive a tool
+    for view in [ViewKind::Map, ViewKind::ThreeD] {
+        for button in [Extra1, Extra2] {
+            assert_eq!(drag_role(button, M::NONE, view), DragRole::Pan);
+        }
+    }
+}
+
+#[test]
+fn a_right_drag_pans_the_map() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut harness = harness(app(root.path(), &dir));
+    run_until(&mut harness, ready);
+    harness.run_steps(2);
+    let rect = harness.state().seen_rect;
+    let before = harness.state().views.active().focus().unwrap();
+    let from = rect.center() + egui::vec2(-60.0, 20.0);
+    harness.state_mut().seen_events.clear();
+    drag(
+        &mut harness,
+        egui::PointerButton::Secondary,
+        from,
+        from + egui::vec2(60.0, 0.0),
+    );
+    let app = harness.state();
+    let after = app.views.active().focus().unwrap();
+    let mpp = after.span_m / f64::from(rect.width().min(rect.height()));
+    assert!(
+        (before.center.x - after.center.x - 60.0 * mpp).abs() < 0.01,
+        "{before:?} {after:?} {mpp}"
+    );
+    assert!(!app.seen_events.iter().any(|e| matches!(
+        e,
+        ViewEvent::Press { .. } | ViewEvent::Drag { .. } | ViewEvent::Release { .. }
+    )));
+}
+
+#[test]
+fn a_right_click_without_moving_is_a_secondary_click() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut harness = harness(app(root.path(), &dir));
+    run_until(&mut harness, ready);
+    harness.run_steps(2);
+    let rect = harness.state().seen_rect;
+    let pos = rect.center() + egui::vec2(10.0, 10.0);
+    harness.state_mut().seen_events.clear();
+    drag(&mut harness, egui::PointerButton::Secondary, pos, pos);
+    let clicks = harness
+        .state()
+        .seen_events
+        .iter()
+        .filter(|e| matches!(e, ViewEvent::SecondaryClick { .. }))
+        .count();
+    assert_eq!(clicks, 1);
 }
 
 // ---- the keys that move the view ----

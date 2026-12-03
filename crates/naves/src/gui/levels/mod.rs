@@ -185,6 +185,7 @@ pub const BUILT: &[&LevelDef] = &[
 pub mod ground;
 pub mod objects;
 pub mod project;
+pub mod road_items;
 pub mod roads;
 pub mod terrain;
 
