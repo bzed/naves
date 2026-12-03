@@ -150,7 +150,10 @@ pub struct PaletteItem {
     pub tags: Vec<&'static str>,
 }
 
-/// The state of the list: the search text and the last used items of each level.
+/// How many items a group needs to start folded.
+const FOLD_ABOVE: usize = 12;
+
+/// The state of the list: the search text, the last used items of each level and the kind chips.
 #[derive(Debug, Default)]
 pub struct Palette {
     /// What is typed in the search field.
@@ -159,6 +162,31 @@ pub struct Palette {
     pub last_used: BTreeMap<Level, Vec<String>>,
     /// Ctrl+F was pressed: the search field takes the keyboard when it is drawn.
     pub focus_search: bool,
+    /// The kinds chosen in each group (by group name); a group with none chosen shows all. Not saved.
+    pub filters: BTreeMap<String, BTreeSet<&'static str>>,
+}
+
+impl Palette {
+    /// The last used items of `level` that are in `scoped`, newest first.
+    fn recent<'a>(&self, level: Level, scoped: &[&'a PaletteItem]) -> Vec<&'a PaletteItem> {
+        self.last_used
+            .get(&level)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| scoped.iter().copied().find(|i| &i.id == id))
+            .collect()
+    }
+
+    /// Adds the kind `tag` to the kinds chosen in `group`, or takes it out again; no kind chosen lists all.
+    fn toggle_kind(&mut self, group: &str, tag: &'static str) {
+        let chosen = self.filters.entry(group.to_string()).or_default();
+        if !chosen.remove(tag) {
+            chosen.insert(tag);
+        }
+        if chosen.is_empty() {
+            self.filters.remove(group);
+        }
+    }
 }
 
 /// The items whose name or group contains `search`, ignoring case. All items for an empty search.
@@ -266,9 +294,8 @@ pub(super) fn thumbnail_size(thumbnail: &Thumbnail) -> egui::Vec2 {
     }
 }
 
-/// The list in the left panel: search, the scope switch, last used, then the groups.
-pub fn palette_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
-    let level = app.panel.active;
+/// The search field and the scope switch under it.
+fn search_and_scope(app: &mut NavesApp, ui: &mut egui::Ui, level: Level) {
     let search = ui.add(
         egui::TextEdit::singleline(&mut app.palette.search)
             .hint_text("Search items")
@@ -283,8 +310,15 @@ pub fn palette_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
         app.set_selector_scope(level, chosen);
     }
     ui.add_space(6.0);
+}
+
+/// The list in the left panel: search, the scope switch, last used, then the groups.
+pub fn palette_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
+    let level = app.panel.active;
+    search_and_scope(app, ui, level);
     let scope = app.selector_scope(level);
     let all = app.items();
+    app.prune_folded(level, &all);
     let mut scoped = in_scope(&all, level, scope);
     if scope == Scope::Level {
         // a stable sort: the classes of line first, as the level gave them (the Roads level wants its classes above
@@ -298,31 +332,25 @@ pub fn palette_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
     }
     let picked_id = app.item.clone();
     let mut picked = None;
+    let mut toggled: Option<(String, usize)> = None;
+    let mut chipped: Option<(String, &'static str)> = None;
+    let searching = !app.palette.search.trim().is_empty();
+    let groups = by_group(found);
+    let totals: BTreeMap<&str, usize> = scoped.iter().fold(BTreeMap::new(), |mut n, i| {
+        *n.entry(i.group.as_str()).or_default() += 1;
+        n
+    });
+    let folded_now: BTreeSet<String> = groups
+        .iter()
+        .filter(|(group, _)| {
+            !searching && app.group_folded(level, group, totals.get(group).copied().unwrap_or(0))
+        })
+        .map(|(group, _)| (*group).to_string())
+        .collect();
     naves_ui::list_item::list_item_scope(ui, "palette", |ui| {
-        let header = |ui: &mut egui::Ui, text: &str| {
-            naves_ui::list_item::ListItem::new()
-                .header()
-                .show_flat(ui, naves_ui::list_item::LabelContent::header(text));
-        };
         let mut row = |ui: &mut egui::Ui, item: &PaletteItem| {
             let selected = picked_id.as_deref() == Some(item.id.as_str());
-            let chip = (!item.fits.contains(&level))
-                .then(|| item.fits.first().copied())
-                .flatten();
-            let response = naves_ui::list_item::ListItem::new()
-                .selected(selected)
-                .with_top_padding(if item.detail.is_some() {
-                    DETAIL_ROW_PX - ROW_PX
-                } else {
-                    0.0
-                })
-                .show_flat(
-                    ui,
-                    naves_ui::list_item::CustomContent::new(|ui, context| {
-                        item_row(ui, context.rect, item, chip);
-                    }),
-                )
-                .on_hover_text(format!("{}. {}", item.kind.word(), item.source.word()));
+            let response = list_row(ui, item, level, selected);
             #[cfg(test)]
             if response.hovered() {
                 app.hovered_row = Some(item.id.clone());
@@ -331,42 +359,214 @@ pub fn palette_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
                 picked = Some(item.id.clone());
             }
         };
-        if app.palette.search.trim().is_empty() {
-            let recent: Vec<&PaletteItem> = app
-                .palette
-                .last_used
-                .get(&level)
-                .into_iter()
-                .flatten()
-                .filter_map(|id| scoped.iter().copied().find(|i| &i.id == id))
-                .collect();
+        if !searching {
+            let recent = app.palette.recent(level, &scoped);
             if !recent.is_empty() {
-                header(ui, "Last used");
+                plain_header(ui, "Last used");
                 for item in recent {
                     row(ui, item);
                 }
                 ui.add_space(8.0);
             }
         }
-        // consecutive items of one group share a header; the order is the scope's
-        let mut current: Option<&str> = None;
-        for item in found {
-            if current != Some(item.group.as_str()) {
-                if current.is_some() {
-                    ui.add_space(8.0);
-                }
-                header(ui, &item.group);
-                current = Some(item.group.as_str());
+        for (n, (group, items)) in groups.iter().enumerate() {
+            if n > 0 {
+                ui.add_space(8.0);
             }
-            row(ui, item);
+            let tags = kinds_of(items);
+            let chosen = app.palette.filters.get(*group);
+            let shown: Vec<&PaletteItem> = items
+                .iter()
+                .copied()
+                .filter(|i| chosen.is_none_or(|c| i.tags.iter().any(|t| c.contains(t))))
+                .collect();
+            let folded = folded_now.contains(*group);
+            if group_header(ui, group, shown.len(), folded, !searching) {
+                toggled = Some((
+                    (*group).to_string(),
+                    totals.get(group).copied().unwrap_or(0),
+                ));
+            }
+            if folded {
+                continue;
+            }
+            if tags.len() >= 2
+                && let Some(tag) = kind_chips(ui, &tags, chosen)
+            {
+                chipped = Some(((*group).to_string(), tag));
+            }
+            for item in shown {
+                row(ui, item);
+            }
         }
         ui.add_space(8.0);
     });
+    if let Some((group, total)) = toggled {
+        app.toggle_group(level, &group, total);
+    }
+    if let Some((group, tag)) = chipped {
+        app.palette.toggle_kind(&group, tag);
+    }
     if let Some(id) = picked
         && let Some(item) = all.iter().find(|i| i.id == id)
     {
         app.pick_item(item);
     }
+}
+
+/// The items cut into groups: consecutive items of one group share a header; the order is the scope's.
+fn by_group(found: Vec<&PaletteItem>) -> Vec<(&str, Vec<&PaletteItem>)> {
+    let mut groups: Vec<(&str, Vec<&PaletteItem>)> = Vec::new();
+    for item in found {
+        match groups.last_mut() {
+            Some((group, items)) if *group == item.group.as_str() => items.push(item),
+            _ => groups.push((item.group.as_str(), vec![item])),
+        }
+    }
+    groups
+}
+
+/// A header without a fold: *Last used*.
+fn plain_header(ui: &mut egui::Ui, text: &str) {
+    naves_ui::list_item::ListItem::new()
+        .header()
+        .show_flat(ui, naves_ui::list_item::LabelContent::header(text));
+}
+
+/// One row of the list.
+fn list_row(ui: &mut egui::Ui, item: &PaletteItem, level: Level, selected: bool) -> egui::Response {
+    let chip = (!item.fits.contains(&level))
+        .then(|| item.fits.first().copied())
+        .flatten();
+    naves_ui::list_item::ListItem::new()
+        .selected(selected)
+        .with_top_padding(if item.detail.is_some() {
+            DETAIL_ROW_PX - ROW_PX
+        } else {
+            0.0
+        })
+        .show_flat(
+            ui,
+            naves_ui::list_item::CustomContent::new(|ui, context| {
+                item_row(ui, context.rect, item, chip);
+            }),
+        )
+        .on_hover_text(format!("{}. {}", item.kind.word(), item.source.word()))
+}
+
+/// The kinds the items of a group have, in the order they first appear.
+fn kinds_of(items: &[&PaletteItem]) -> Vec<&'static str> {
+    let mut kinds: Vec<&'static str> = Vec::new();
+    for tag in items.iter().flat_map(|i| i.tags.iter().copied()) {
+        if !kinds.contains(&tag) {
+            kinds.push(tag);
+        }
+    }
+    kinds
+}
+
+/// The header of a group: a chevron (right when folded, down when open), the name and the count in parentheses.
+/// Returns whether it was clicked and may fold (it may not while a search is showing what it found).
+fn group_header(
+    ui: &mut egui::Ui,
+    group: &str,
+    count: usize,
+    folded: bool,
+    may_fold: bool,
+) -> bool {
+    let response = naves_ui::list_item::ListItem::new()
+        .header()
+        .interactive(may_fold)
+        .show_flat(
+            ui,
+            naves_ui::list_item::CustomContent::new(|ui, context| {
+                let rect = context.rect;
+                // the chevron: a triangle in the quiet ink, so that it reads in both themes
+                let c = egui::pos2(rect.left() + 6.0, rect.center().y);
+                let points = if folded {
+                    vec![
+                        c + egui::vec2(-2.5, -4.0),
+                        c + egui::vec2(3.0, 0.0),
+                        c + egui::vec2(-2.5, 4.0),
+                    ]
+                } else {
+                    vec![
+                        c + egui::vec2(-4.0, -2.5),
+                        c + egui::vec2(4.0, -2.5),
+                        c + egui::vec2(0.0, 3.0),
+                    ]
+                };
+                ui.painter().add(egui::Shape::convex_polygon(
+                    points,
+                    tokens::INK_QUIET,
+                    egui::Stroke::NONE,
+                ));
+                let text =
+                    egui::Rect::from_min_max(egui::pos2(rect.left() + 16.0, rect.top()), rect.max);
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(text)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(group).small().strong())
+                                .truncate()
+                                .selectable(false),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("({count})"))
+                                    .small()
+                                    .color(tokens::INK_QUIET),
+                            )
+                            .selectable(false),
+                        );
+                    },
+                );
+            }),
+        );
+    may_fold && response.clicked()
+}
+
+/// The chips of the kinds a group has, in a wrapped row. Returns the chip that was clicked.
+fn kind_chips(
+    ui: &mut egui::Ui,
+    kinds: &[&'static str],
+    chosen: Option<&BTreeSet<&'static str>>,
+) -> Option<&'static str> {
+    let mut clicked = None;
+    let raised = if ui.visuals().dark_mode {
+        tokens::RAISED
+    } else {
+        ui.visuals().faint_bg_color
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        ui.add_space(16.0);
+        for &kind in kinds {
+            let on = chosen.is_some_and(|c| c.contains(kind));
+            let response = ui.add(egui::Button::selectable(on, kind).fill(if on {
+                raised
+            } else {
+                Color32::TRANSPARENT
+            }));
+            if on {
+                // underlined too, so that the choice does not rest on the fill alone
+                let line = egui::Rect::from_min_max(
+                    egui::pos2(response.rect.left(), response.rect.bottom() - 2.0),
+                    response.rect.right_bottom(),
+                );
+                ui.painter()
+                    .rect_filled(line, 0.0, theme::active(ui.visuals()));
+            }
+            if response.clicked() {
+                clicked = Some(kind);
+            }
+        }
+    });
+    ui.add_space(2.0);
+    clicked
 }
 
 /// The two-segment switch under the search: the level's name and "Everything". Returns the new choice.
@@ -621,6 +821,61 @@ impl NavesApp {
             scopes.insert(level.id().to_string(), scope);
         }
         self.save_prefs();
+    }
+
+    /// Whether the user wants `group` folded in `level`: what they chose, or else folded when it holds more than
+    /// [`FOLD_ABOVE`] items (`total` counts them all, whatever a search or a chip hides).
+    fn group_folded(&self, level: Level, group: &str, total: usize) -> bool {
+        let key = level.digit().to_string();
+        let has =
+            |m: &BTreeMap<String, BTreeSet<String>>| m.get(&key).is_some_and(|s| s.contains(group));
+        let map = &self.prefs.map;
+        if has(&map.folded) {
+            return true;
+        }
+        total > FOLD_ABOVE && !has(&map.unfolded)
+    }
+
+    /// Flips a group and saves it. Only what differs from the default is stored: a small group the user folded, a
+    /// big one they opened.
+    fn toggle_group(&mut self, level: Level, group: &str, total: usize) {
+        let fold = !self.group_folded(level, group, total);
+        let key = level.digit().to_string();
+        let map = &mut self.prefs.map;
+        for m in [&mut map.folded, &mut map.unfolded] {
+            if let Some(set) = m.get_mut(&key) {
+                set.remove(group);
+                if set.is_empty() {
+                    m.remove(&key);
+                }
+            }
+        }
+        let default_folded = total > FOLD_ABOVE;
+        if fold != default_folded {
+            let m = if fold {
+                &mut map.folded
+            } else {
+                &mut map.unfolded
+            };
+            m.entry(key).or_default().insert(group.to_string());
+        }
+        self.save_prefs();
+    }
+
+    /// Drops the folded groups of `level` that no item has any more, once the road pieces are read (until then
+    /// their groups are missing, which is no reason to forget them).
+    fn prune_folded(&mut self, level: Level, all: &[PaletteItem]) {
+        if self.catalog_job.is_some() {
+            return;
+        }
+        let groups: BTreeSet<String> = all.iter().map(|i| i.group.clone()).collect();
+        if self
+            .prefs
+            .map
+            .prune_folded(&level.digit().to_string(), &groups)
+        {
+            self.save_prefs();
+        }
     }
 
     /// The items of every built level and the catalogue models, built at most once per frame (the cache is cleared

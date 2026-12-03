@@ -178,6 +178,13 @@ level uses the same list:
 - In *Everything*, an item that belongs to another level carries that level's colour chip with its number; the
   level name shows when you rest the pointer on it.
 - *Last used* lists the items you picked last in this level.
+- Each group has a header with an arrow, its name and how many items it holds, for example *Bridges (5)*. A click on
+  the header folds the group or opens it again. A group with more than 12 items (the road pieces, by family) starts
+  folded. What you fold or open is remembered for each level and kept between sessions. While the search field has
+  text, every group that has a match is open.
+- A group with more than one kind of item (road pieces: *Straight*, *Curve*, *End*) has a chip for each kind under its
+  header. Click a chip to list only that kind; click it again to list all. The count in the header follows the chips.
+  The choice is not kept between sessions.
 
 Picking an item of another level does not change the level you are working on: you keep the level and use the
 item's tool. **Esc** ends it and goes back to Select.

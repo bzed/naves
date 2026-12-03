@@ -41,6 +41,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Groups in the item list fold and show how many items they hold; a group of road pieces can be narrowed to straights, curves or ends.
 - MCP tools for terrain edits, placed models, object edits, bridge replacements and a catalog search, each reading the
   edit files again before it writes, so an edit the editor or you made meanwhile is kept instead of overwritten.
 - The Objects level: place any catalog model, move, turn, scale, duplicate and delete it. A model's outline, the click

@@ -255,3 +255,202 @@ fn the_size_column_clears_the_scroll_bar() {
         area_right - bar
     );
 }
+
+/// The Roads level with the game's road pieces read, and the settings below `root`.
+fn on_roads_with_pieces(root: &Path) -> (Harness<'static, NavesApp>, PathBuf) {
+    on_roads_with_pieces_folding(root, &[])
+}
+
+/// The same with `folded` folded from the start, so that the groups below them are in view.
+fn on_roads_with_pieces_folding(
+    root: &Path,
+    folded: &[&str],
+) -> (Harness<'static, NavesApp>, PathBuf) {
+    let dir = with_roads(root);
+    let path = default_path(&root.join("config/naves"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    if !folded.is_empty() {
+        let mut prefs = Preferences::default();
+        prefs.map.folded.insert(
+            "4".into(),
+            folded.iter().map(|g| (*g).to_string()).collect(),
+        );
+        prefs.save(&path).unwrap();
+    }
+    let mut app = app(root, &dir).with_preferences(path.clone());
+    wait_for_the_catalog(&mut app);
+    (open_roads(app), path)
+}
+
+fn open_roads(app: NavesApp) -> Harness<'static, NavesApp> {
+    let mut h = state_harness(app);
+    h.run_steps(3);
+    h.key_press(Key::Num4);
+    h.run_steps(3);
+    h
+}
+
+fn wait_for_the_catalog(app: &mut NavesApp) {
+    let deadline = std::time::Instant::now() + crate::gui::testing::HANG_GUARD;
+    while app.catalog_job.is_some() {
+        assert!(std::time::Instant::now() < deadline, "timed out");
+        app.poll_background();
+        std::thread::yield_now();
+    }
+}
+
+/// The first item of `group` in the list.
+fn first_of(h: &mut Harness<'_, NavesApp>, group: &str) -> crate::gui::palette::PaletteItem {
+    let items = h.state_mut().items();
+    items.iter().find(|i| i.group == group).unwrap().clone()
+}
+
+#[test]
+fn a_group_header_shows_its_count_and_folds() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = on_roads_with_pieces(root.path());
+    let item = first_of(&mut h, "Bridges");
+    assert!(h.query_by_label(&item.name).is_some(), "open at first");
+    assert!(
+        h.query_by_label("(5)").is_some(),
+        "the header shows how many"
+    );
+    h.get_by_label("Bridges").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(&item.name).is_none(), "folded");
+    assert!(h.query_by_label("(5)").is_some(), "the count stays");
+    h.get_by_label("Bridges").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(&item.name).is_some(), "open again");
+}
+
+#[test]
+fn folding_is_kept_per_level_in_the_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, path) = on_roads_with_pieces(root.path());
+    h.get_by_label("Bridges").click();
+    h.run_steps(3);
+    let saved = Preferences::load(&path).unwrap();
+    assert!(saved.map.folded["4"].contains("Bridges"), "{saved:?}");
+    assert_eq!(saved.map.folded.len(), 1, "no other level");
+    // the same settings, a new app: still folded
+    let dir = root.path().join("proj");
+    let mut again = app(root.path(), &dir).with_preferences(path);
+    wait_for_the_catalog(&mut again);
+    let mut h = open_roads(again);
+    let item = first_of(&mut h, "Bridges");
+    assert!(h.query_by_label(&item.name).is_none());
+    assert!(h.query_by_label("(5)").is_some());
+    // another level is not affected by a group of the same name
+    h.key_press(Key::Num6);
+    h.run_steps(3);
+    assert!(!h.state().prefs.map.folded.contains_key("6"));
+}
+
+#[test]
+fn big_groups_start_folded() {
+    let root = tempfile::tempdir().unwrap();
+    // what is above the pieces starts folded too, so that their headers are in view
+    let (mut h, path) = on_roads_with_pieces_folding(root.path(), &["Roads", "Paths", "Bridges"]);
+    let straight = first_of(&mut h, "Pieces, asphalt");
+    assert!(
+        h.query_all_by_label(&straight.name).next().is_none(),
+        "15 items: folded"
+    );
+    assert!(h.query_all_by_label("(15)").next().is_some());
+    assert!(Preferences::load(&path).unwrap().map.unfolded.is_empty());
+    h.get_by_label("Pieces, asphalt").click();
+    h.run_steps(3);
+    assert!(
+        h.query_all_by_label(&straight.name).next().is_some(),
+        "the user opened it"
+    );
+    let saved = Preferences::load(&path).unwrap();
+    assert!(saved.map.unfolded["4"].contains("Pieces, asphalt"));
+    assert_eq!(saved.map.folded["4"].len(), 3, "what was folded stays");
+    // a search shows what it finds, folded or not
+    h.get_by_label("Pieces, asphalt").click();
+    h.run_steps(3);
+    h.state_mut().palette.search = straight.name.clone();
+    h.run_steps(3);
+    assert!(h.query_all_by_label(&straight.name).next().is_some());
+}
+
+#[test]
+fn kind_chips_filter_a_group() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = on_roads_with_pieces_folding(root.path(), &["Roads", "Paths", "Bridges"]);
+    assert!(
+        h.query_by_label("Curve").is_none(),
+        "no chips while the group is folded"
+    );
+    h.get_by_label("Pieces, asphalt").click();
+    h.run_steps(3);
+    for chip in ["Straight", "Curve"] {
+        assert!(h.query_by_label(chip).is_some(), "{chip}");
+    }
+    assert!(h.query_by_label("T junction").is_none(), "only its kinds");
+    let pieces: Vec<_> = {
+        let items = h.state_mut().items();
+        items
+            .iter()
+            .filter(|i| i.group == "Pieces, asphalt")
+            .cloned()
+            .collect()
+    };
+    let straight = pieces.iter().find(|i| i.tags == ["Straight"]).unwrap();
+    let curve = pieces.iter().find(|i| i.tags == ["Curve"]).unwrap();
+    h.get_by_label("Curve").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(&curve.name).is_some());
+    assert!(h.query_by_label(&straight.name).is_none(), "narrowed");
+    // another group is not narrowed
+    assert_eq!(h.state().palette.filters.len(), 1);
+    let curves = pieces.iter().filter(|i| i.tags == ["Curve"]).count();
+    let count = format!("({curves})");
+    assert!(h.query_by_label(&count).is_some(), "the count follows");
+    // the chip again lifts the filter
+    h.get_by_label("Curve").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(&straight.name).is_some());
+    assert!(h.state().palette.filters.is_empty());
+}
+
+#[test]
+fn a_group_with_one_kind_has_no_chips() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = on_roads_with_pieces(root.path());
+    assert!(h.query_by_label("Bridge").is_none());
+    assert!(h.query_by_label("Straight").is_none());
+    h.state_mut().palette.search = "Bridge".to_string();
+    h.run_steps(3);
+    assert!(
+        h.query_all_by_label("Bridge").next().is_none(),
+        "one kind is no choice"
+    );
+}
+
+#[test]
+fn folded_groups_that_are_gone_are_dropped() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let path = default_path(&root.path().join("config/naves"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut prefs = Preferences::default();
+    prefs.map.folded.insert(
+        "4".into(),
+        ["Bridges".into(), "No such group".into()].into(),
+    );
+    prefs
+        .map
+        .unfolded
+        .insert("4".into(), ["Also gone".into()].into());
+    prefs.save(&path).unwrap();
+    let mut app = app(root.path(), &dir).with_preferences(path.clone());
+    wait_for_the_catalog(&mut app);
+    let _h = open_roads(app);
+    let saved = Preferences::load(&path).unwrap();
+    assert_eq!(saved.map.folded["4"].len(), 1, "{saved:?}");
+    assert!(saved.map.folded["4"].contains("Bridges"));
+    assert!(saved.map.unfolded.is_empty());
+}
