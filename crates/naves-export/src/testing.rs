@@ -20,7 +20,45 @@ use dayzmake_core::warning::Warnings;
 use crate::tools::{BinarizeBridge, Tools};
 
 /// The fake `proton`: creates the prefix, then writes an `OPRW` world for every world below `P:`.
+///
+/// A `DayZDiag_x64.exe` call is the navmesh data server (`navmesh_server`): the fake appends its arguments
+/// and the Steam variables to `<fake root>/diag-calls.log`, writes a line into the `-profiles=` folder
+/// (converted back from a `Z:` path, `fake.RPT`), honours an exit code from `<fake root>/diag-exit-code`
+/// and otherwise stays up until it is killed, so a test sees a running server.
 const PROTON: &str = r#"if [ "$4" = "exit" ]; then mkdir -p "$STEAM_COMPAT_DATA_PATH/pfx/dosdevices"; exit 0; fi
+diag=no
+for a in "$@"; do
+  case "$a" in
+    *DayZDiag_x64.exe) diag=yes ;;
+  esac
+done
+if [ "$diag" = yes ]; then
+  mkdir -p "$STEAM_COMPAT_DATA_PATH/pfx"
+  root="$(dirname "$STEAM_COMPAT_CLIENT_INSTALL_PATH")"
+  {
+    for a in "$@"; do printf '%s\n' "$a"; done
+    printf 'STEAM_COMPAT_CLIENT_INSTALL_PATH=%s\n' "$STEAM_COMPAT_CLIENT_INSTALL_PATH"
+    printf 'STEAM_COMPAT_DATA_PATH=%s\n' "$STEAM_COMPAT_DATA_PATH"
+    printf 'STEAM_COMPAT_INSTALL_PATH=%s\n' "$STEAM_COMPAT_INSTALL_PATH"
+    printf 'STEAM_COMPAT_APP_ID=%s\n' "$STEAM_COMPAT_APP_ID"
+    printf 'SteamAppId=%s\n' "${SteamAppId-}"
+    printf 'SteamGameId=%s\n' "${SteamGameId-}"
+  } > "$root/diag-calls.log"
+  profiles=
+  for a in "$@"; do
+    case "$a" in
+      -profiles=*) profiles="${a#-profiles=}" ;;
+    esac
+  done
+  if [ -n "$profiles" ]; then
+    unix="$(printf '%s\n' "$profiles" | sed -e 's/^[A-Za-z]://' -e 's/\\/\//g')"
+    mkdir -p "$unix"
+    echo "fake navmesh data server started" > "$unix/fake.RPT"
+  fi
+  if [ -f "$root/diag-exit-code" ]; then exit "$(cat "$root/diag-exit-code")"; fi
+  echo "$$" > "$STEAM_COMPAT_DATA_PATH/fake-diag.pid"
+  exec sleep 3600
+fi
 sandbox="$(dirname "$STEAM_COMPAT_DATA_PATH")"
 for d in "$(pwd -P)"/naves/worlds/*/; do
   w="$(basename "$d")"
@@ -31,6 +69,18 @@ done
   if [ -d "$(pwd -P)/dz/structures/roads/Parts" ]; then echo "road models on P: yes"; echo "Road 2 dirs: 4"; else echo "road models on P: no"; echo "Road 2 dirs: 0"; fi
   if [ -d "$(pwd -P)/dz/structures_sakhal/roads" ]; then echo "sakhal models on P: yes"; else echo "sakhal models on P: no"; fi
 } > "$sandbox/binarize.log"
+exit 0"#;
+
+/// The fake `wineserver`: `-k` ends the fake `DayZDiag` of the same prefix (its PID is in the prefix folder,
+/// written by the fake `proton`), so that a stop can be observed. Any other call does nothing.
+const WINESERVER: &str = r#"if [ "$1" = "-k" ]; then
+  pid_file="$WINEPREFIX/../fake-diag.pid"
+  if [ -f "$pid_file" ]; then
+    pid="$(cat "$pid_file")"
+    kill "$pid" 2>/dev/null || true
+    rm -f "$pid_file"
+  fi
+fi
 exit 0"#;
 
 const SPAWNS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
@@ -93,8 +143,13 @@ impl FakeEnv {
         std::fs::create_dir_all(common.join("DayZ Tools/Bin/Binarize"))?;
         std::fs::write(common.join("DayZ Tools/Bin/Binarize/binarize.exe"), "MZ")?;
         std::fs::create_dir_all(common.join("DayZ"))?;
+        // the navmesh data server: `navmesh_server` starts this through the fake proton
+        std::fs::write(common.join("DayZ/DayZDiag_x64.exe"), "MZ")?;
         write_script(&common.join("Proton Hotfix/proton"), PROTON)?;
-        write_script(&common.join("Proton Hotfix/files/bin/wineserver"), "exit 0")?;
+        write_script(
+            &common.join("Proton Hotfix/files/bin/wineserver"),
+            WINESERVER,
+        )?;
         let enoch = server.join("mpmissions/dayzOffline.enoch");
         std::fs::create_dir_all(enoch.join("db"))?;
         std::fs::write(enoch.join("cfgplayerspawnpoints.xml"), SPAWNS)?;

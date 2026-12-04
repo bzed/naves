@@ -115,7 +115,7 @@ fn partial_path(project_dir: &Path, world: &str) -> PathBuf {
 }
 
 /// Refuses a `world` that cannot be a file name: ASCII letters, digits, `_` and `-`, not empty.
-fn check_world(world: &str) -> Result<(), NavmeshError> {
+pub(crate) fn check_world(world: &str) -> Result<(), NavmeshError> {
     let ok = !world.is_empty()
         && world
             .chars()
