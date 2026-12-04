@@ -55,6 +55,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `naves navmesh` builds the navigation mesh of a project: it starts `DayZDiag_x64.exe` as a navmesh data
+  server, takes the geometry from it and builds the mesh with the generator inside Náves (`dayzmake-core`), so
+  no external navmesh tool is needed; `--server` uses a data server you started yourself, `--capture` replays a
+  `.dzgeo` recording, and a run that cannot build every tile writes `<world>.partial.nm` and leaves the old mesh
+  alone.
 - The 3D view shows the terrain the game gets (the ground the roads shaped) and previews a terrain brush stroke while you drag it; after a stroke the roads are fitted to the new terrain again in the background. The road shaping stays in the view while the roads are fitted again. The window repaints while a preview or a refit runs, so their results show without a mouse move.
 - A 3D view of the map: Ctrl+Tab, with the mouse and keys of Workbench. The terrain is draped with the base map and the layers and lit by a noon sun; the tools work on the ground under the pointer; the editing overlay, the selection and the problem markers are drawn on the ground in 3D.
 - Groups in the item list fold and show how many items they hold; a group of road pieces can be narrowed to straights, curves or ends.

@@ -72,7 +72,8 @@ The server log shows `Loading landscape 'berchtesgaden'` when the map loads. New
 of the map. Without land cover or OpenStreetMap data the ground is procedural (grass, and rock on steep slopes and
 above 2100 m real altitude); see [Ground from real data](#ground-from-real-data). Roads and paths come from OpenStreetMap, see [Roads](#roads); there are no houses,
 trees or water planes yet (a lake is only soil-coloured ground). Infected and animals only move once the project
-has a [navigation mesh](navmesh.md).
+has a [navigation mesh](navmesh.md): `naves navmesh berchtesgaden` makes it, and `naves build berchtesgaden` packs it
+into the mod.
 
 ## Satellite images from real imagery
 
@@ -640,7 +641,8 @@ Your own changes to what was generated are kept in `edits/objects.toml`
 ([the project file](project-file.md#editsobjectstoml)).
 
 **The terrain changes where there are roads, so a [navigation mesh](navmesh.md) made earlier no longer fits.**
-`naves build` warns about that when the project has one.
+`naves build` warns about that when the project has one. Run `naves navmesh berchtesgaden` again after such a change,
+and `naves build` once more to pack the new mesh.
 
 ## Fix a road
 

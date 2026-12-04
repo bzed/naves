@@ -23,8 +23,9 @@ use crate::tools::{BinarizeBridge, Tools};
 ///
 /// A `DayZDiag_x64.exe` call is the navmesh data server (`navmesh_server`): the fake appends its arguments
 /// and the Steam variables to `<fake root>/diag-calls.log`, writes a line into the `-profiles=` folder
-/// (converted back from a `Z:` path, `fake.RPT`), honours an exit code from `<fake root>/diag-exit-code`
-/// and otherwise stays up until it is killed, so a test sees a running server.
+/// (converted back from a `Z:` path, `fake.RPT`), writes its PID to `<fake root>/diag-pid` (which stays
+/// readable after the stop, unlike the one in the prefix), honours an exit code from
+/// `<fake root>/diag-exit-code` and otherwise stays up until it is killed, so a test sees a running server.
 const PROTON: &str = r#"if [ "$4" = "exit" ]; then mkdir -p "$STEAM_COMPAT_DATA_PATH/pfx/dosdevices"; exit 0; fi
 diag=no
 for a in "$@"; do
@@ -57,6 +58,7 @@ if [ "$diag" = yes ]; then
   fi
   if [ -f "$root/diag-exit-code" ]; then exit "$(cat "$root/diag-exit-code")"; fi
   echo "$$" > "$STEAM_COMPAT_DATA_PATH/fake-diag.pid"
+  echo "$$" > "$root/diag-pid"
   exec sleep 3600
 fi
 sandbox="$(dirname "$STEAM_COMPAT_DATA_PATH")"

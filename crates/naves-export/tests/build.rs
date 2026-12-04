@@ -1428,7 +1428,9 @@ fn a_stale_navmesh_is_warned_about() {
     std::fs::write(proj.join("navmesh/test.nm"), "NAVMESH").unwrap();
     let out = build(&proj, &env.tools(), &quiet).unwrap();
     assert!(
-        out.warnings.iter().any(|w| w.contains("navigation mesh")),
+        out.warnings.iter().any(|w| w.contains("navigation mesh")
+            && w.contains("naves navmesh")
+            && w.contains("naves build")),
         "{:?}",
         out.warnings
     );

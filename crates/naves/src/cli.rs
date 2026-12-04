@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The command line: `naves new` and `naves build`.
+//! The command line: `naves new`, `naves build` and the steps that feed them.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
+use dayzmake_core::navmesh::client::{Host, RetryPolicy};
+use dayzmake_core::navmesh::generate::probe;
 use naves_core::heightmap::MapGeo;
 use naves_core::imagery::catalog::{
     ImageryOption, WHOLE_MAP, catalog, find_source, options_for, user_catalog_path,
@@ -19,6 +22,8 @@ use naves_export::dem_fetch::{
     DemFetchRequest, MAPTERHORN, RealTiles, describe_dem_fetch, fetch_dem,
 };
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, describe_fetch, fetch};
+use naves_export::navmesh::{NavmeshOptions, NavmeshReport, NavmeshSource, generate_navmesh};
+use naves_export::navmesh_server::{DATA_PORT, DataServer, ServerOptions};
 use naves_export::osm_import::{ImportOutcome, import_with};
 use naves_export::tools::Tools;
 
@@ -26,6 +31,15 @@ use crate::output;
 
 /// What `naves new` puts into `.gitignore`: generated output and the signing key.
 const GITIGNORE: &str = "build/\nsecrets/\n";
+
+/// How often `naves navmesh` says how many tiles are done.
+const NAVMESH_PROGRESS: Duration = Duration::from_secs(1);
+
+/// How long one probe of the data server may take: a server that just started is not worth retrying for
+/// minutes, because the caller waits and probes again anyway.
+const PROBE_CONNECT: Duration = Duration::from_secs(2);
+/// How long one probe waits for the answer of the data server.
+const PROBE_RECV: Duration = Duration::from_secs(30);
 
 /// Náves – terrain generator and map editor for DayZ.
 #[derive(Parser)]
@@ -55,6 +69,27 @@ enum Command {
     Build {
         /// The project folder (the one with `naves.toml`).
         dir: PathBuf,
+    },
+    /// Build the navigation mesh of the project's world from `DayZDiag`'s data server or from a capture.
+    Navmesh {
+        /// The project folder (the one with `naves.toml`).
+        dir: PathBuf,
+        /// Use this navmesh data server, `HOST[:PORT]`, instead of starting `DayZDiag` (port 36533 by default).
+        #[arg(long, value_name = "HOST[:PORT]", conflicts_with = "capture")]
+        server: Option<String>,
+        /// Build the mesh from a `.dzgeo` capture instead of from a server.
+        #[arg(long, value_name = "FILE")]
+        capture: Option<PathBuf>,
+        /// How many tiles to build at once (default: the cores minus one; the mesh is the same for any number).
+        #[arg(long, value_name = "N")]
+        threads: Option<usize>,
+        /// How many seconds to wait for the data server of the `DayZDiag` it starts (default: 300).
+        #[arg(long, value_name = "SECS", default_value_t = 300)]
+        start_timeout: u64,
+        /// The TCP port the navmesh data server serves on. Hidden: it is there for the tests, which must not
+        /// need the port `DayZDiag` uses (36533), because a game on the same machine may hold it.
+        #[arg(long, value_name = "PORT", hide = true, default_value_t = DATA_PORT)]
+        data_port: u16,
     },
     /// Open the graphical editor on a project.
     Gui {
@@ -179,6 +214,21 @@ pub fn run(cli: Cli) -> Result<()> {
             extent,
         } => new_project(&dir, &name, center, extent),
         Command::Build { dir } => build_project(&dir),
+        Command::Navmesh {
+            dir,
+            server,
+            capture,
+            threads,
+            start_timeout,
+            data_port,
+        } => navmesh(
+            &dir,
+            server.as_deref(),
+            capture.as_deref(),
+            threads,
+            start_timeout,
+            data_port,
+        ),
         Command::Mcp {
             dir,
             attach,
@@ -283,6 +333,161 @@ pub(crate) fn build_world(
 ) -> Result<BuildOutput> {
     Project::load(dir)?.check_game_grid()?;
     Ok(build(dir, tools, progress)?)
+}
+
+/// `naves navmesh`: builds the navigation mesh of the project's world, from a `DayZDiag` it starts or from a
+/// data server or capture the user names.
+fn navmesh(
+    dir: &Path,
+    server: Option<&str>,
+    capture: Option<&Path>,
+    threads: Option<usize>,
+    start_timeout: u64,
+    data_port: u16,
+) -> Result<()> {
+    // The world name comes from the project in every case: a mesh belongs to the world it was made for.
+    let project = Project::load(dir)?;
+    let options = NavmeshOptions {
+        threads,
+        retry: None,
+    };
+    let mut tiles = Tiles::new();
+    let report = match (server, capture) {
+        (Some(server), _) => {
+            let host = Host::parse(server)
+                .with_context(|| format!("--server {server:?} is not a HOST[:PORT] address"))?;
+            run_navmesh(
+                dir,
+                &project.world,
+                NavmeshSource::Server(host),
+                &options,
+                &mut tiles,
+            )?
+        }
+        (None, Some(capture)) => run_navmesh(
+            dir,
+            &project.world,
+            NavmeshSource::Capture(capture.to_path_buf()),
+            &options,
+            &mut tiles,
+        )?,
+        (None, None) => with_own_server(
+            dir,
+            &project.world,
+            &options,
+            start_timeout,
+            data_port,
+            &mut tiles,
+        )?,
+    };
+    output::result(&format!(
+        "wrote {} ({} tiles, {} empty, {:.1} s)",
+        report.path.display(),
+        report.built,
+        report.empty,
+        report.seconds
+    ));
+    output::note(&format!(
+        "Next: run naves build {} to pack it into the mod.",
+        dir.display()
+    ));
+    Ok(())
+}
+
+/// One navmesh run, with `tiles` reporting its progress.
+fn run_navmesh(
+    dir: &Path,
+    world: &str,
+    source: NavmeshSource,
+    options: &NavmeshOptions,
+    tiles: &mut Tiles,
+) -> Result<NavmeshReport> {
+    Ok(generate_navmesh(
+        dir,
+        world,
+        source,
+        options,
+        &mut |done, total| tiles.show(done, total),
+    )?)
+}
+
+/// Generates the mesh with a `DayZDiag` that this run starts, and stops the server in every case.
+fn with_own_server(
+    dir: &Path,
+    world: &str,
+    options: &NavmeshOptions,
+    start_timeout: u64,
+    data_port: u16,
+    tiles: &mut Tiles,
+) -> Result<NavmeshReport> {
+    // The tools first, so that a missing DayZ or Proton is reported before anything is created.
+    let tools = crate::user_prefs::locate_tools()?;
+    let mut server = DataServer::start(
+        &tools,
+        dir,
+        world,
+        &ServerOptions {
+            data_port,
+            start_timeout: Duration::from_secs(start_timeout),
+            ..ServerOptions::default()
+        },
+    )?;
+    output::note(&format!(
+        "navmesh: starting DayZDiag (data server on {})",
+        server.host()
+    ));
+    let mut retry = RetryPolicy::default();
+    retry.attempts = 1;
+    retry.connect_timeout = PROBE_CONNECT;
+    retry.recv_timeout = PROBE_RECV;
+    let mut ready = |host: &Host| probe(host, &retry).map(|_params| ());
+    let result = match server.wait_ready(&mut ready) {
+        Ok(()) => run_navmesh(
+            dir,
+            world,
+            NavmeshSource::Server(server.host()),
+            options,
+            tiles,
+        ),
+        Err(error) => {
+            // The log of a server that never answered is what explains it: keep the folder it is in.
+            server.keep_sandbox();
+            Err(error.into())
+        }
+    };
+    // The server goes whatever happened; the first error is what the user gets to see.
+    let stopped = server.stop();
+    match (result, stopped) {
+        (Ok(report), Ok(())) => Ok(report),
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error.into()),
+    }
+}
+
+/// The progress line of `naves navmesh`: `navmesh: <done>/<total> tiles`, at most once a second, and always
+/// the last one.
+struct Tiles {
+    /// When the last line was printed; `None` before the first one.
+    last: Option<Instant>,
+}
+
+impl Tiles {
+    /// A reporter that has not printed yet.
+    fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// Prints `<done>/<total>`, if a second has passed since the last line or the run is finished.
+    fn show(&mut self, done: usize, total: usize) {
+        let due = self
+            .last
+            .is_none_or(|last| last.elapsed() >= NAVMESH_PROGRESS);
+        if !due && done < total {
+            return;
+        }
+        output::note(&format!("navmesh: {done}/{total} tiles"));
+        self.last = Some(Instant::now());
+    }
 }
 
 #[expect(

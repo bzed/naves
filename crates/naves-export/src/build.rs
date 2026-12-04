@@ -676,7 +676,7 @@ fn navmesh_warning(layout: &Layout, generated: &Generated) -> Option<String> {
         .join(format!("{}.nm", layout.world));
     (!generated.objects.is_empty() && navmesh.is_file()).then(|| {
         "the terrain has changed (roads and their earthworks): the navigation mesh of the project was made \
-         for the old terrain and should be regenerated, see the manual page on the navigation mesh"
+         for the old terrain; run `naves navmesh <project>` and then `naves build` again"
             .to_string()
     })
 }

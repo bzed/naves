@@ -89,7 +89,7 @@ the exact wording:
   (https://github.com/bzed/armake2), not in this repo.
 - **Milestone 1 may use BI's `binarize.exe` under Proton** as a bridge, for the world file and for generated models.
   The pipeline must make this one replaceable step (5.6).
-- **Navmesh:** flare-navgen for now (needs DayZDiag under Proton); our own `.nm` path later.
+- **Navmesh:** Náves generates it with dayzmake-core from DayZDiag's data server (`naves navmesh`).
 - **Milestone 1 uses vanilla assets only**, roads included: road pieces only from vanilla, with a small gap or overlap
   accepted within a tolerance where a stretch cannot close (tolerance left to the builder). Generated road models
   (research doc 3.5) for junctions and closures come later. Mod support (scanning, dependency tracking,

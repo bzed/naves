@@ -6,6 +6,7 @@
 #![cfg(unix)]
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "test helper code; failing loudly is the point"
 )]
 
@@ -502,4 +503,230 @@ fn a_damaged_settings_file_does_not_stop_a_build() {
         "this is [not toml",
         "the damaged file is left as it is"
     );
+}
+
+// --- `naves navmesh` -----------------------------------------------------------------------------------------
+
+/// The DayZ client install of the fake Steam folder.
+fn fake_dayz(fakes: &FakeEnv) -> PathBuf {
+    fakes.steam.join("steamapps/common/DayZ")
+}
+
+/// A project created through the CLI, without elevation data (the navmesh command needs none).
+fn bare_project(home: &Path) -> PathBuf {
+    let proj = home.join("p");
+    naves(home)
+        .arg("new")
+        .arg(&proj)
+        .args([
+            "--name",
+            "Test",
+            "--center",
+            "47.55,12.975",
+            "--extent",
+            "1500",
+        ])
+        .assert()
+        .success();
+    proj
+}
+
+/// The build tree `naves build` leaves behind, made by hand: the navmesh command builds nothing itself.
+fn fake_build(proj: &Path) {
+    std::fs::create_dir_all(proj.join("build/@naves_test/addons")).unwrap();
+    std::fs::create_dir_all(proj.join("build/missions/dayzOffline.test")).unwrap();
+}
+
+/// A free TCP port on `127.0.0.1`: bind port 0, read the number, drop it. The navmesh tests never use the real
+/// 36533, so a DayZ that runs on the developer's machine cannot make them fail.
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    port
+}
+
+/// Whether a process with this PID exists (`/proc/<pid>`, so also a zombie).
+fn running(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// The PID of the fake `DayZDiag`, from the file the fake Proton writes at its start.
+fn diag_pid(fake_root: &Path) -> u32 {
+    let path = fake_root.join("diag-pid");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
+        let pid = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok());
+        if let Some(pid) = pid {
+            return pid;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the fake DayZDiag wrote no pid file at {}", path.display());
+}
+
+#[test]
+fn navmesh_from_a_capture_writes_the_project_mesh() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = bare_project(home.path());
+    let capture = home.path().join("world.dzgeo");
+    naves_export::testing::synthetic_capture(&capture).unwrap();
+
+    let out = naves(home.path())
+        .arg("navmesh")
+        .arg(&proj)
+        .arg("--capture")
+        .arg(&capture)
+        .assert()
+        .success();
+
+    let mesh = proj.join("navmesh/test.nm");
+    assert!(mesh.is_file(), "{} is missing", mesh.display());
+    let text = stdout(&out);
+    assert!(
+        text.contains(&format!("wrote {}", mesh.display())),
+        "the mesh is named on stdout: {text}"
+    );
+    assert!(
+        text.contains(" empty, "),
+        "the report has the counts: {text}"
+    );
+    assert!(
+        stderr(&out).contains(&format!("Next: run naves build {}", proj.display())),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn navmesh_without_a_build_says_to_build_first() {
+    let home = tempfile::tempdir().unwrap();
+    let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
+    let proj = bare_project(home.path());
+    let mut cmd = naves(home.path());
+    with_fakes(&mut cmd, &fakes);
+
+    let out = cmd.arg("navmesh").arg(&proj).assert().failure();
+
+    let err = stderr(&out);
+    assert!(err.contains("naves build"), "{err}");
+    assert!(
+        !fake_dayz(&fakes).join("@naves_test").exists(),
+        "nothing was linked into the install"
+    );
+}
+
+#[test]
+fn navmesh_with_an_unreachable_server_fails() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = bare_project(home.path());
+    let host = format!("127.0.0.1:{}", free_port());
+
+    let out = naves(home.path())
+        .arg("navmesh")
+        .arg(&proj)
+        .args(["--server", &host])
+        .assert()
+        .failure();
+
+    let err = stderr(&out);
+    assert!(err.contains(&host), "the error names the host: {err}");
+    assert!(
+        !proj.join("navmesh").exists(),
+        "a server that does not answer writes nothing"
+    );
+}
+
+#[test]
+fn navmesh_start_timeout_cleans_up() {
+    let home = tempfile::tempdir().unwrap();
+    let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
+    let proj = bare_project(home.path());
+    fake_build(&proj);
+    let port = free_port().to_string();
+    let mut cmd = naves(home.path());
+    with_fakes(&mut cmd, &fakes);
+
+    let started = std::time::Instant::now();
+    let out = cmd
+        .arg("navmesh")
+        .arg(&proj)
+        .args(["--start-timeout", "1", "--data-port", &port])
+        .timeout(std::time::Duration::from_secs(60))
+        .assert()
+        .failure();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(60),
+        "gave up in time: {:?}",
+        started.elapsed()
+    );
+
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!("data server on 127.0.0.1:{port}")),
+        "the start is reported: {err}"
+    );
+    assert!(err.contains("did not answer within 1 s"), "{err}");
+    assert!(err.contains("diag.log"), "the log is named: {err}");
+    let kept = err
+        .rsplit("sandbox kept at ")
+        .next()
+        .unwrap_or_default()
+        .trim();
+    assert!(
+        Path::new(kept).join("diag.log").is_file(),
+        "the kept sandbox holds the log ({kept}): {err}"
+    );
+    assert!(
+        !fake_dayz(&fakes).join("@naves_test").exists(),
+        "the link is gone from the install"
+    );
+    let pid = diag_pid(&fakes.root);
+    assert!(!running(pid), "the fake DayZDiag ({pid}) is gone");
+}
+
+#[test]
+fn server_and_capture_conflict() {
+    let home = tempfile::tempdir().unwrap();
+    let out = naves(home.path())
+        .args([
+            "navmesh",
+            "p",
+            "--server",
+            "127.0.0.1",
+            "--capture",
+            "world.dzgeo",
+        ])
+        .assert()
+        .code(2);
+    assert!(stderr(&out).contains("--server"), "{}", stderr(&out));
+}
+
+#[test]
+fn help_for_navmesh_matches_the_manual() {
+    let home = tempfile::tempdir().unwrap();
+    let out = naves(home.path())
+        .args(["navmesh", "--help"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    let manual = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/manual/src/cli.md"),
+    )
+    .unwrap();
+    let options: Vec<&str> = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|word| word.len() > 2 && word.starts_with("--"))
+        .collect();
+    for option in ["--server", "--capture", "--threads", "--start-timeout"] {
+        assert!(options.contains(&option), "{option} missing from: {text}");
+    }
+    for option in options {
+        assert!(
+            manual.contains(option),
+            "{option} is in `naves navmesh --help` but not in the manual's cli.md"
+        );
+    }
 }

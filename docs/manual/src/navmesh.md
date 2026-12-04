@@ -7,44 +7,122 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 # Navigation mesh
 
 Infected, animals and AI move along a navigation mesh (a `.nm` file). A terrain without one still loads, but the
-server logs `Unable to load navmesh` and nothing walks by itself. Náves does not make the mesh: the game does, through
-the data server of `DayZDiag_x64.exe`, and a separate tool turns what the data server sends into the file.
-This page describes the steps that were tested on Linux with Proton.
+server logs `Unable to load navmesh` and nothing walks by itself. Náves makes the mesh itself: `naves navmesh` starts
+`DayZDiag_x64.exe` as a navmesh data server, fetches the navigation geometry of every tile from it and builds the
+mesh with the generator inside Náves (the `dayzmake-core` library). No other program is needed.
 
-What Náves does for you: the generated world config has a `Navmesh` class that inherits the game's agent size, tile
-size and jump and climb link types from Livonia and sets the file name and the seed position (the ground at the middle
-of the map). **If `<project>/navmesh/<world>.nm` exists, `naves build` packs it into the mod.**
+The order is `naves build`, then `naves navmesh`, then `naves build` again:
 
-**Make the mesh after the last build that changed the terrain.** Roads reshape the terrain around them (see
-[Roads](getting-started.md#roads)), and a mesh made for the terrain from before no longer fits it: infected and animals
-would stand in cuttings or walk through embankments. `naves build` warns when the project has a mesh and the world has
-roads. Regenerate it after adding or changing a road source.
+1. `naves build <project>` builds the mod. The generated world config has a `Navmesh` class that inherits the game's
+   agent size, tile size and jump and climb link types from Livonia and sets the file name and the generation seed
+   (the ground at the middle of the map).
+2. `naves navmesh <project>` writes `<project>/navmesh/<world>.nm`.
+3. `naves build <project>` packs the mesh into the mod. **If `<project>/navmesh/<world>.nm` exists, `naves build`
+   packs it.**
 
-## Steps
+```sh
+naves build  berchtesgaden
+naves navmesh berchtesgaden
+naves build  berchtesgaden
+```
 
-1. Build the project once: `naves build <project>`. The mod has to be built with the navmesh class, but no mesh yet.
-2. Start `DayZDiag_x64.exe` as a server with the data server switched on, with your mod and an empty mission
-   (a mission whose `init.c` has an empty `main()`), for example:
+## What the run does
 
-   ```text
-   DayZDiag_x64.exe -server -mod=@naves_<world> -startNavmeshDataServer
-       -config=serverDZ_navmesh.cfg -mission=<empty mission folder> -profiles=<folder> -port=<free port>
-   ```
+`naves navmesh` needs what the build already needs for `binarize`: the DayZ client (with `DayZDiag_x64.exe`),
+*Proton* and a Steam folder, see [External tools](installation.md#external-tools). A game window may appear.
 
-   Use a server config with `verifySignatures = 0;` and `BattlEye = 0;`, and a port that is not the default. On Linux
-   run it through Proton like the game client (see `AGENTS.md`, *Testing a built map in the game*); the mod folder has
-   to be visible to the game, which means a symlink in the DayZ install folder.
-3. The server listens on port 36533. Generate the mesh with the
-   [Flare Navgen](https://github.com/CallMeLewis/flare-navgen) command-line engine, which builds and runs on Linux:
+- The mod is linked into the DayZ install while `DayZDiag` runs, because the game resolves `-mod=` relative to its
+  own folder: a symlink `<DayZ>/@naves_<world>` to `<project>/build/@naves_<world>`. It is removed when the run ends.
+- Everything else lives in a sandbox folder: the server config, a copy of the mission with an empty `init.c`, the
+  profile folder and a private Wine prefix. The game's own prefix is never used, so stopping a run cannot damage your
+  DayZ client. The sandbox is deleted when the run ends.
+- The data server answers about ten seconds after the start; the first run takes longer, because Proton creates the
+  prefix then. `--start-timeout <SECS>` (default 300) says how long to wait.
+- **One game at a time.** The data server listens on port 36533. If something else holds it, the run stops before it
+  starts anything.
+- The generator builds about 10 to 20 tiles per second. A 6.4 km map has 128 × 128 tiles of 50 m.
+- Progress goes to standard error, at most once a second (`navmesh: 32/163 tiles`). The last line on standard output
+  names the file: `wrote <project>/navmesh/<world>.nm (161 tiles, 2 empty, 12.4 s)`.
+- A server that never answers is stopped too. Its sandbox is kept, because the `diag.log` and the RPT in it are what
+  explains the failure, and the error names the folder.
 
-   ```sh
-   dznav probe 127.0.0.1                 # shows the world size, tile grid, seed and link types
-   dznav generate <world>.nm             # the whole map (about 20 tiles per second)
-   ```
+**Rebuild the mesh after the terrain changes.** Roads reshape the terrain around them (see
+[Roads](getting-started.md#roads)), and a mesh made for the terrain from before no longer fits it: infected and
+animals would stand in cuttings or walk through embankments. `naves build` warns when the project has a mesh and the
+world has roads. Run `naves navmesh` again after such a change, and `naves build` once more to pack the new mesh.
 
-   A 6.4 km map has 128 × 128 tiles of 50 m and takes about a quarter of an hour. Flare Navgen is a separate GPL-3.0
-   program from another author; it is not part of Náves.
-4. Put the file at `<project>/navmesh/<world>.nm` and run `naves build <project>` again.
+## When a few tiles fail
 
-The server log of the final map should no longer contain `Unable to load navmesh`. Regenerate the mesh whenever the
-terrain changes (heights, and later roads, buildings or trees), because the mesh follows the geometry exactly.
+A run that cannot build every tile writes `<project>/navmesh/<world>.partial.nm` and leaves the previous
+`<project>/navmesh/<world>.nm` as it was, so a broken run never replaces a working navmesh. The error names the first
+five tiles that failed. Fix the cause and run the whole map again; a complete run deletes the partial file.
+
+## `--server`: a data server you started yourself
+
+Use `--server` when you start `DayZDiag` yourself, or when it runs on another machine:
+
+```sh
+naves navmesh <project> --server 127.0.0.1            # port 36533 by default
+naves navmesh <project> --server 192.0.2.10:36533
+```
+
+`DayZDiag` needs the mod in its install folder, an empty mission (a mission whose `init.c` has an empty `main()`),
+a server config with these keys, and `-port=` set to a port that is not the default:
+
+```text
+DayZDiag_x64.exe -server -startNavmeshDataServer
+    -mod=@naves_<world> -config=serverDZ_navmesh.cfg -mission=<empty mission folder>
+    -profiles=<folder> -port=<free port>
+```
+
+```cpp
+hostname = "naves navmesh";
+password = "";
+passwordAdmin = "";
+maxPlayers = 10;
+verifySignatures = 0;
+forceSameBuild = 0;
+BattlEye = 0;
+disableVoN = 1;
+instanceId = 1;
+storageAutoFix = 1;
+class Missions
+{
+    class DayZ
+    {
+        template="dayzOffline.<world>";
+    };
+};
+```
+
+`maxPlayers = 1` does not work: `DayZDiag` logs `[Server] :: termination in: 10` and quits about fifteen seconds
+after the start. The keys above are the ones that were tested; the full measurement is in
+`docs/formats/navmesh-data-server.md` in the source.
+
+On Linux, run it through Proton like the game client (see `AGENTS.md`, *Testing a built map in the game*); the mod
+folder has to be reachable inside the install, which means the symlink `<DayZ>/@naves_<world>`.
+
+## `--capture`: a recording of a data server
+
+A run can be repeated without the game. `dayzmake navmesh generate --record` saves what a data server sends into a
+`.dzgeo` file, and `naves navmesh` replays it:
+
+```sh
+naves navmesh <project> --capture berchtesgaden.dzgeo
+```
+
+The mesh is the same byte for byte as from the server it was recorded from, so a capture is what a bug report about
+a mesh needs.
+
+## Windows
+
+Starting `DayZDiag` automatically is Linux only (Proton). On Windows, start the server as above and pass it:
+`naves navmesh <project> --server 127.0.0.1`.
+
+## After an interrupted run
+
+A run that was killed may leave the link `<DayZ>/@naves_<world>` behind. The next run reuses it when it points at
+this project's mod, and stops with an error when it does not: anything else at that path is never replaced, so the
+message asks you to move it away yourself.
+
+The server log of the final map should no longer contain `Unable to load navmesh`.

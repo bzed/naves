@@ -70,6 +70,35 @@ control and do not share it**. The tools the build needs, and the variables that
 |---|---|
 | `DAYZ_SERVER` | the DayZ Server install that provides `dayzOffline.enoch` (default: `<Steam>/steamapps/common/DayZServer`) |
 
+## `naves navmesh`
+
+```sh
+naves navmesh <DIR> [--server <HOST[:PORT]>] [--capture <FILE>] [--threads <N>] [--start-timeout <SECS>]
+```
+
+Builds the navigation mesh of the project's world into `<DIR>/navmesh/<world>.nm`, from a `DayZDiag` it starts, from
+a data server you name, or from a capture. `naves build` packs the mesh once it exists, so the order is `naves
+build`, then `naves navmesh`, then `naves build` again. See [Navigation mesh](navmesh.md).
+
+| Option | Meaning |
+|---|---|
+| `<DIR>` | the project folder |
+| `--server <HOST[:PORT]>` | use this navmesh data server instead of starting `DayZDiag` (port 36533 by default); cannot be combined with `--capture` |
+| `--capture <FILE>` | build the mesh from a `.dzgeo` capture instead of from a server; cannot be combined with `--server` |
+| `--threads <N>` | how many tiles to build at once (default: the cores minus one); the mesh is the same for any number |
+| `--start-timeout <SECS>` | how many seconds to wait for the data server of the `DayZDiag` it starts (default: 300) |
+
+Progress goes to standard error (`navmesh: 32/163 tiles`, at most once a second). The last line on standard output
+names the file, with the tiles that have walkable surface and the ones without:
+
+```text
+wrote <DIR>/navmesh/<world>.nm (161 tiles, 2 empty, 12.4 s)
+```
+
+Starting `DayZDiag` needs the DayZ client, *Proton* and a Steam folder, and links the mod into the DayZ install while
+the game runs (see [Navigation mesh](navmesh.md) for what the run does and what to do when it fails). On Windows, use
+`--server`.
+
 ## `naves dem fetch`
 
 ```sh
