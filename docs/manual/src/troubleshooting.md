@@ -141,8 +141,8 @@ not what Náves expects (a game update, a damaged PBO); the message names the mo
 **`binarize found no road directions in a world with roads`**
 Every `Road N dirs` line of the binarize log is 0, so the world file has no road network. Look at the log for why.
 
-**`dayzmake unpack failed`**
-dayzmake could not open the PBO; its output is in the message. The result of a successful read is cached in
+**`cannot read ...pbo`, `cannot unpack ...pbo`**
+Náves could not read the PBO (damaged, truncated, not a PBO); the message names the file and what is wrong with it. The result of a successful read is cached in
 `$XDG_CACHE_HOME/naves/catalog` (else `~/.cache/naves/catalog`); delete the folder to read the game again.
 
 **`the model ... cannot be read`**

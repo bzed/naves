@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Fake external tools for tests (feature `test-util`, Unix only): an `dayzmake` that lists what it
-//! packs, a `proton` that "binarizes" by writing an `OPRW` file, a DayZ Server with a tiny
+//! Fake external tools for tests (feature `test-util`, Unix only): a `dayzmake` that answers `--version`, a `proton` that "binarizes" by writing an `OPRW` file, a DayZ Server with a tiny
 //! `dayzOffline.enoch` and a Steam folder around them.
 //!
 //! The CLI tests of the `naves` crate use [`FakeEnv::env`] to run the real binary against these fakes.
@@ -11,24 +10,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dayzmake_core::pbo::{PBO, PackOptions};
+use dayzmake_core::warning::Warnings;
+
 use crate::tools::{BinarizeBridge, Tools};
 
-const DAYZMAKE: &str = r#"echo "$*" >> "$(dirname "$0")/../dayzmake-calls.log"
-trees="$(dirname "$0")/../pbo-trees"
-case "$1" in
+/// The fake `dayzmake`: it only answers `--version`; the archives are read in process.
+const DAYZMAKE: &str = r#"case "$1" in
   --version) echo "v2.0.0" ;;
-  unpack)
-    # the road pieces: a tree of synthetic models next to the script
-    cp -r "$trees/$(basename "$2" .pbo)"/. "$3"/ && rm -f "$3/.prefix" ;;
-  inspect)
-    # the header with the prefix, then the table of files, as the real tool prints them
-    tree="$trees/$(basename "$2" .pbo)"
-    [ -d "$tree" ] || { echo "cannot read $2" >&2; exit 3; }
-    printf 'Header extensions:\n- product=dayz\n- prefix=%s\n\n# Files\n\nPath    Method  Original  Packed\n==========\n' "$(cat "$tree/.prefix")"
-    (cd "$tree" && find . -type f ! -name .prefix | sort | sed 's|^\./||; s|/|\\|g; s|$|    0    0    1|') ;;
-  cat)
-    tree="$trees/$(basename "$2" .pbo)"
-    cp "$tree/$(printf '%s' "$3" | tr '\\' '/')" "$4" ;;
   *) echo "unexpected dayzmake call: $*" >&2; exit 2 ;;
 esac"#;
 
@@ -131,25 +120,45 @@ impl FakeEnv {
         )?;
         std::fs::write(enoch.join("db/types.xml"), "<types/>\n")?;
         std::fs::create_dir_all(root.join("sandboxes"))?;
-        std::fs::create_dir_all(server.join("addons"))?;
-        for (pbo, content) in [
-            ("addons/structures_roads.pbo", &b"fake roads pbo"[..]),
-            ("addons/structures_industrial.pbo", b"fake industrial pbo"),
-            ("sakhal/addons/structures_sakhal.pbo", b"fake sakhal pbo"),
-        ] {
-            let path = server.join(pbo);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(path, content)?;
-        }
         write_pbo_trees(&root.join("pbo-trees"))?;
-        Ok(FakeEnv {
+        let env = FakeEnv {
             root: root.to_path_buf(),
             dayzmake,
             steam,
             server,
-        })
+        };
+        env.repack()?;
+        Ok(env)
+    }
+
+    /// Packs the trees below `<root>/pbo-trees/` into the road archives of the fake server (real PBOs, with the
+    /// prefix of the tree's `$PBOPREFIX$` file). Call it again after a test changed a tree. An archive whose
+    /// tree is missing is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// Any I/O error while packing or writing.
+    pub fn repack(&self) -> std::io::Result<()> {
+        for (tree, pbo) in [
+            ("structures_roads", "addons/structures_roads.pbo"),
+            ("structures_industrial", "addons/structures_industrial.pbo"),
+            ("structures_sakhal", "sakhal/addons/structures_sakhal.pbo"),
+        ] {
+            let tree = self.root.join("pbo-trees").join(tree);
+            if !tree.is_dir() {
+                continue;
+            }
+            let mut warnings = Warnings::new();
+            let packed = PBO::from_directory(&tree, &PackOptions::pack(), None, &mut warnings)?;
+            let path = self.server.join(pbo);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut bytes = Vec::new();
+            packed.write(&mut bytes)?;
+            std::fs::write(path, bytes)?;
+        }
+        Ok(())
     }
 
     /// The fake tools as a [`Tools`] value.
@@ -245,7 +254,7 @@ fn game_case(name: &str, capitalise: bool) -> String {
 
 /// Writes the content of the three archives the catalog reads, with synthetic models of all pieces,
 /// junctions, bridges, panels and the pipe, below `dir/<archive>/` (`structures_roads/Parts/`, `.../Bridges/`
-/// and so on, in the mixed case of the game's files), each with its prefix in a file `.prefix`.
+/// and so on, in the mixed case of the game's files), each tree with its prefix in a file `$PBOPREFIX$`.
 ///
 /// # Errors
 ///
@@ -257,7 +266,7 @@ pub fn write_pbo_trees(dir: &Path) -> std::io::Result<()> {
         };
         let tree = dir.join(pbo);
         std::fs::create_dir_all(&tree)?;
-        std::fs::write(tree.join(".prefix"), prefix)?;
+        std::fs::write(tree.join("$PBOPREFIX$"), prefix)?;
         let parts: Vec<&str> = rest.split('\\').collect();
         let mut target = tree.clone();
         for (i, part) in parts.iter().enumerate() {

@@ -1511,15 +1511,22 @@ fn a_missing_structures_roads_pbo_is_an_error_naming_the_file() {
 fn a_failed_unpack_leaves_no_game_files_in_staging() {
     let (_dir, env, proj) = setup();
     roads_project(&proj);
-    env.replace_dayzmake(
-        r#"case "$1" in
-  unpack) echo partial > "$3/asf1_25.p3d"; echo broken >&2; exit 3 ;;
-  *) exec "$(dirname "$0")/dayzmake-fake" "$@" ;;
-esac"#,
-    )
-    .unwrap();
+    // the first build caches the catalog; the archive then becomes garbage of the same size and time (zeros would be
+    // an empty archive), so the
+    // catalog comes from the cache and only unpacking fails
+    build(&proj, &env.tools(), &quiet).unwrap();
+    let pbo = env.server.join("addons/structures_roads.pbo");
+    let modified = std::fs::metadata(&pbo).unwrap().modified().unwrap();
+    let size = std::fs::metadata(&pbo).unwrap().len();
+    std::fs::write(&pbo, vec![0xFF_u8; usize::try_from(size).unwrap()]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&pbo)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
     let err = build(&proj, &env.tools(), &quiet).unwrap_err();
-    assert!(err.to_string().contains("unpack"), "{err}");
+    assert!(err.to_string().contains("cannot unpack"), "{err}");
     assert!(!proj.join("build/staging/P/dz").exists());
 }
 

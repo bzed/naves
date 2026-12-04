@@ -1174,14 +1174,13 @@ fn binarize(
     let game_models = layout.staging.join("P").join("dz");
     if has_roads {
         let unpacked = unpack_roads(
-            tools,
             &tools.dayz_server.join("addons/structures_roads.pbo"),
             &layout.staging.join("P"),
         )
         // the archives besides the road one that hold models the world uses (the Sakhal bridges)
         .and_then(|()| {
             unpack_used(
-                tools,
+                &tools.dayz_server,
                 models.iter().map(String::as_str),
                 &layout.staging.join("P"),
             )

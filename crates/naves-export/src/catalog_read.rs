@@ -6,32 +6,25 @@
 //! Three archives of the DayZ Server install are read: `addons/structures_roads.pbo` (the road pieces, the
 //! bridges and the concrete panels), `sakhal/addons/structures_sakhal.pbo` (`bridge_wood2`, `bridge_concrete3`)
 //! and `addons/structures_industrial.pbo` (the concrete pipe). Folder names are found in any case (`Addons` on a
-//! client install). Each archive is listed with `dayzmake inspect`, which also gives its prefix (the model
-//! paths are the prefix and the path inside the archive), and only the models the catalog uses are taken out of
-//! it with `dayzmake cat`, into a temporary folder that is removed again. The parsed result is cached per user
+//! client install). Each archive is read in process with dayzmake-core: its header gives the prefix (the model
+//! paths are the prefix and the path inside the archive), and only the models the catalog uses are read out of
+//! it, without loading the whole archive. The parsed result is cached per user
 //! as JSON; the models themselves are game data and are never kept or distributed.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
+use dayzmake_core::pbo::{PBO, TolerantRead, UnpackOptions, unpack};
+use dayzmake_core::warning::Warnings;
 use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model};
 use naves_formats::odol::{OdolError, OdolModel, read_odol};
 use serde::{Deserialize, Serialize};
 
-use crate::bridge::{Finished, run_supervised};
-use crate::tools::{ToolError, Tools};
+use crate::tools::Tools;
 
 /// Bumped when the cached shape changes.
 const CACHE_FORMAT: u32 = 6;
-/// How long unpacking the PBO may take.
-const UNPACK_TIMEOUT: Duration = Duration::from_mins(5);
-/// How long listing an archive or taking one file out of it may take.
-const CAT_TIMEOUT: Duration = Duration::from_mins(1);
-/// How much of dayzmake's output goes into an error message.
-const ERROR_OUTPUT_CHARS: usize = 2000;
-/// The most bytes of `dayzmake inspect` output that are read.
-const MAX_LISTING_BYTES: u64 = 16 << 20;
 
 /// Errors from reading the catalog.
 #[derive(Debug, thiserror::Error)]
@@ -53,18 +46,18 @@ pub enum CatalogReadError {
         /// Where the archive was looked for.
         pbo: PathBuf,
     },
-    /// A dayzmake command failed.
-    #[error("dayzmake {command} failed ({status}):\n{output}")]
+    /// Reading or unpacking an archive failed (damaged, truncated or not a PBO).
+    #[error("{what} {}: {source}", path.display())]
     Dayzmake {
-        /// The subcommand (unpack, inspect, cat).
-        command: &'static str,
-        /// Exit status or "timed out".
-        status: String,
-        /// The end of its output.
-        output: String,
+        /// What was attempted.
+        what: &'static str,
+        /// The archive.
+        path: PathBuf,
+        /// What dayzmake-core says.
+        source: std::io::Error,
     },
-    /// `dayzmake inspect` does not name the archive's prefix.
-    #[error("dayzmake inspect names no prefix for {}", .0.display())]
+    /// The archive's header names no prefix.
+    #[error("the archive {} names no prefix", .0.display())]
     NoPrefix(PathBuf),
     /// A road piece that the catalog needs cannot be read.
     #[error("the model {model} cannot be read: {source}")]
@@ -77,9 +70,6 @@ pub enum CatalogReadError {
     /// The models do not make a complete catalog.
     #[error(transparent)]
     Catalog(#[from] CatalogError),
-    /// Starting or supervising dayzmake failed.
-    #[error(transparent)]
-    Tool(#[from] ToolError),
     /// A file operation failed.
     #[error("{}: {source}", path.display())]
     Io {
@@ -266,8 +256,8 @@ fn archive_stamp(
 /// cannot be read, is a warning in [`PieceCatalog::warnings`].
 ///
 /// # Errors
-/// [`CatalogReadError::MissingPbo`] naming the road archive, [`CatalogReadError::Dayzmake`] with the tool's
-/// output, [`CatalogReadError::Model`] naming a road piece that cannot be read, or a [`CatalogError`] if the
+/// [`CatalogReadError::MissingPbo`] naming the road archive, [`CatalogReadError::Dayzmake`] if an archive
+/// cannot be read, [`CatalogReadError::Model`] naming a road piece that cannot be read, or a [`CatalogError`] if the
 /// models do not make a catalog.
 pub fn road_catalog(tools: &Tools, cache_dir: &Path) -> Result<PieceCatalog, CatalogReadError> {
     let mut found = Vec::new();
@@ -304,7 +294,7 @@ pub fn road_catalog(tools: &Tools, cache_dir: &Path) -> Result<PieceCatalog, Cat
             }
             continue;
         };
-        match read_archive(tools, &pbo, archive.needs, &mut models, &mut warnings) {
+        match read_archive(&pbo, archive.needs, &mut models, &mut warnings) {
             Err(e) if !archive.required => warnings.push(format!(
                 "{label} cannot be read: the bridge parts it holds are not used: {e}"
             )),
@@ -350,60 +340,46 @@ fn write_cache(
     Ok(())
 }
 
-/// Runs dayzmake with `args`, its output in `log`; an error with the end of the output if it fails.
-fn dayzmake(
-    tools: &Tools,
-    command: &'static str,
-    args: &[&std::ffi::OsStr],
-    log: &Path,
-    timeout: Duration,
-) -> Result<(), CatalogReadError> {
-    let mut cmd = std::process::Command::new(&tools.dayzmake);
-    cmd.arg(command).args(args);
-    let failure = match run_supervised(&mut cmd, log, timeout)? {
-        Finished::Exited(status) if status.success() => None,
-        Finished::Exited(status) => Some(
-            status
-                .code()
-                .map_or("killed by a signal".to_string(), |c| format!("exit {c}")),
-        ),
-        Finished::TimedOut => Some("timed out".to_string()),
-    };
-    if let Some(status) = failure {
-        let text = std::fs::read_to_string(log).unwrap_or_default();
-        let skip = text.chars().count().saturating_sub(ERROR_OUTPUT_CHARS);
-        return Err(CatalogReadError::Dayzmake {
-            command,
-            status,
-            output: text.chars().skip(skip).collect(),
-        });
+/// The most decompressed bytes of models one archive's catalog read takes (the models the catalog uses are a few
+/// hundred KiB in the game; this only bounds a damaged or hostile archive). Entries past it are left unread
+/// and reported as warnings.
+const MAX_BYTES: u64 = 512 << 20;
+
+/// Wraps an error of dayzmake-core as [`CatalogReadError::Dayzmake`].
+fn core<'a>(
+    what: &'static str,
+    path: &'a Path,
+) -> impl FnOnce(std::io::Error) -> CatalogReadError + 'a {
+    move |source| CatalogReadError::Dayzmake {
+        what,
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// Unpacks `pbo` into `out` (which is made) with dayzmake-core; its warnings go to the log.
+fn unpack_archive(pbo: &Path, out: &Path) -> Result<(), CatalogReadError> {
+    std::fs::create_dir_all(out).map_err(io(out))?;
+    let mut file = std::io::BufReader::new(std::fs::File::open(pbo).map_err(io(pbo))?);
+    let mut warnings = Warnings::new();
+    unpack(&mut file, out, &UnpackOptions::default(), &mut warnings)
+        .map_err(core("cannot unpack", pbo))?;
+    for warning in warnings.warnings() {
+        tracing::warn!("unpacking {}: {warning}", pbo.display());
     }
     Ok(())
 }
 
-/// Unpacks the road PBO with dayzmake so that `dest/dz/structures/roads/` holds the game's road models,
-/// where `binarize` looks for them below its `P:` drive.
+/// Unpacks the road PBO so that `dest/dz/structures/roads/` holds the game's road models, where `binarize`
+/// looks for them below its `P:` drive.
 ///
 /// # Errors
-/// [`CatalogReadError::MissingPbo`] naming the file, [`CatalogReadError::Dayzmake`] with the tool's output.
-pub fn unpack_roads(tools: &Tools, pbo: &Path, dest: &Path) -> Result<(), CatalogReadError> {
+/// [`CatalogReadError::MissingPbo`] naming the file, [`CatalogReadError::Dayzmake`] if it cannot be unpacked.
+pub fn unpack_roads(pbo: &Path, dest: &Path) -> Result<(), CatalogReadError> {
     if !pbo.is_file() {
         return Err(CatalogReadError::MissingPbo(pbo.to_path_buf()));
     }
-    let out = dest.join("dz").join("structures").join("roads");
-    std::fs::create_dir_all(&out).map_err(io(&out))?;
-    let scratch = tempfile::Builder::new()
-        .prefix("naves-unpack-")
-        .tempdir()
-        .map_err(io(&std::env::temp_dir()))?;
-    let log = scratch.path().join("dayzmake.log");
-    dayzmake(
-        tools,
-        "unpack",
-        &[pbo.as_os_str(), out.as_os_str()],
-        &log,
-        UNPACK_TIMEOUT,
-    )
+    unpack_archive(pbo, &dest.join("dz").join("structures").join("roads"))
 }
 
 /// An archive besides the road one whose models binarize needs on its `P:` drive when a world uses them.
@@ -428,10 +404,10 @@ const EXTRA_ARCHIVES: [Extra; 1] = [Extra {
 /// looks for them. The models are in the order of their archives, each archive is unpacked once.
 ///
 /// # Errors
-/// [`CatalogReadError::MissingArchive`] naming the first model whose archive is not in the install,
-/// [`CatalogReadError::Dayzmake`] with the tool's output.
+/// [`CatalogReadError::MissingArchive`] naming the first model whose archive is not in the `server` install,
+/// [`CatalogReadError::Dayzmake`] if an archive cannot be unpacked.
 pub fn unpack_used<'a>(
-    tools: &Tools,
+    server: &Path,
     models: impl IntoIterator<Item = &'a str>,
     dest: &Path,
 ) -> Result<(), CatalogReadError> {
@@ -443,76 +419,21 @@ pub fn unpack_used<'a>(
         let Some(model) = used.iter().find(|m| m.starts_with(extra.models)) else {
             continue;
         };
-        let Some(pbo) = find_ci(&tools.dayz_server, extra.pbo) else {
+        let Some(pbo) = find_ci(server, extra.pbo) else {
             return Err(CatalogReadError::MissingArchive {
                 model: model.clone(),
                 pbo: extra
                     .pbo
                     .iter()
-                    .fold(tools.dayz_server.clone(), |p, c| p.join(c)),
+                    .fold(server.to_path_buf(), |p, c| p.join(c)),
             });
         };
-        let out = extra.to.iter().fold(dest.to_path_buf(), |p, c| p.join(c));
-        std::fs::create_dir_all(&out).map_err(io(&out))?;
-        let scratch = tempfile::Builder::new()
-            .prefix("naves-unpack-")
-            .tempdir()
-            .map_err(io(&std::env::temp_dir()))?;
-        let log = scratch.path().join("dayzmake.log");
-        dayzmake(
-            tools,
-            "unpack",
-            &[pbo.as_os_str(), out.as_os_str()],
-            &log,
-            UNPACK_TIMEOUT,
+        unpack_archive(
+            &pbo,
+            &extra.to.iter().fold(dest.to_path_buf(), |p, c| p.join(c)),
         )?;
     }
     Ok(())
-}
-
-/// What `dayzmake inspect` says about an archive: its prefix (lower case, backslashes, ending in one) and the
-/// paths of its files as the archive spells them.
-#[derive(Debug, Default, PartialEq)]
-struct Listing {
-    prefix: String,
-    files: Vec<String>,
-}
-
-/// Reads the output of `dayzmake inspect <pbo>`: a header with a `- prefix=` line, then a table whose rows after
-/// a line of `=` are a path (which may hold spaces) and three numbers.
-fn parse_listing(text: &str) -> Listing {
-    let mut listing = Listing::default();
-    let mut in_table = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if !in_table {
-            if let Some(prefix) = trimmed.strip_prefix("- prefix=") {
-                let prefix = prefix.trim().trim_matches('\\').replace('/', "\\");
-                if !prefix.is_empty() {
-                    listing.prefix = format!("{}\\", prefix.to_ascii_lowercase());
-                }
-            } else if !trimmed.is_empty() && trimmed.chars().all(|c| c == '=') {
-                in_table = true;
-            }
-            continue;
-        }
-        let mut rest = trimmed;
-        let mut numbers = 0;
-        while numbers < 3 {
-            let Some((head, tail)) = rest.rsplit_once(char::is_whitespace) else {
-                break;
-            };
-            if tail.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()) {
-                break;
-            }
-            rest = head.trim_end();
-            numbers += 1;
-        }
-        if numbers == 3 && !rest.is_empty() {
-            listing.files.push(rest.to_string());
-        }
-    }
-    listing
 }
 
 /// A path inside an archive that is safe to name: relative, no `..`, no drive.
@@ -525,63 +446,59 @@ fn safe_entry(name: &str) -> bool {
             .all(|part| !part.is_empty() && part != "..")
 }
 
-/// Lists `pbo` and parses the models of it that `needs` names into `models`, keyed by the archive's prefix
-/// and their path in it (lower case). A road piece that cannot be read is an error, a bridge part a warning.
+/// The path of an entry as the catalog's rules see it: lower case, backslashes.
+fn catalog_path(name: &str) -> String {
+    name.replace('/', "\\").to_ascii_lowercase()
+}
+
+/// Reads the models of `pbo` that `needs` names into `models`, keyed by the archive's prefix and their path in
+/// it (lower case). Only the archive's header and those entries are read, not the whole file. A road piece that
+/// cannot be read is an error, a bridge part a warning.
 fn read_archive(
-    tools: &Tools,
     pbo: &Path,
     needs: fn(&str) -> Need,
     models: &mut BTreeMap<String, OdolModel>,
     warnings: &mut Vec<String>,
 ) -> Result<(), CatalogReadError> {
-    let work = tempfile::Builder::new()
-        .prefix("naves-roads-")
-        .tempdir()
-        .map_err(io(&std::env::temp_dir()))?;
-    let log = work.path().join("inspect.log");
-    dayzmake(tools, "inspect", &[pbo.as_os_str()], &log, CAT_TIMEOUT)?;
-    let mut text = String::new();
-    {
-        use std::io::Read;
-        std::fs::File::open(&log)
-            .map_err(io(&log))?
-            .take(MAX_LISTING_BYTES)
-            .read_to_string(&mut text)
-            .map_err(io(&log))?;
-    }
-    let listing = parse_listing(&text);
-    if listing.prefix.is_empty() {
-        return Err(CatalogReadError::NoPrefix(pbo.to_path_buf()));
-    }
-    let cat_log = work.path().join("cat.log");
-    let target = work.path().join("model.p3d");
-    for name in listing.files.iter().filter(|n| safe_entry(n)) {
-        let path = name.replace('/', "\\").to_ascii_lowercase();
+    let mut file = std::fs::File::open(pbo).map_err(io(pbo))?;
+    let selection = PBO::read_entries_tolerant(
+        &mut file,
+        |name| safe_entry(name) && needs(&catalog_path(name)) != Need::No,
+        &TolerantRead::new(MAX_BYTES),
+    )
+    .map_err(core("cannot read", pbo))?;
+    let prefix = selection
+        .header_extensions()
+        .find(|(key, _)| key.eq_ignore_ascii_case("prefix"))
+        .map(|(_, value)| {
+            value
+                .trim_matches(['\\', '/'])
+                .replace('/', "\\")
+                .to_ascii_lowercase()
+        })
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| CatalogReadError::NoPrefix(pbo.to_path_buf()))?;
+    for entry in selection.into_entries() {
+        let path = catalog_path(entry.name());
         let need = needs(&path);
-        if need == Need::No {
+        let key = format!("{prefix}\\{path}");
+        let name = entry.name().to_string();
+        if entry.is_over_limit() {
+            warnings.push(format!(
+                "{key}: not read, the archive's models are over the {} MiB limit, it is not used",
+                MAX_BYTES >> 20
+            ));
             continue;
         }
-        let key = format!("{}{path}", listing.prefix);
-        let read = dayzmake(
-            tools,
-            "cat",
-            &[
-                pbo.as_os_str(),
-                std::ffi::OsStr::new(name),
-                target.as_os_str(),
-            ],
-            &cat_log,
-            CAT_TIMEOUT,
-        )
-        .and_then(|()| std::fs::read(&target).map_err(io(&target)));
-        let model = read.and_then(|bytes| {
-            read_odol(&bytes).map_err(|source| CatalogReadError::Model {
-                model: name.clone(),
-                source,
-            })
-        });
-        // the next file is written to the same place
-        std::fs::remove_file(&target).ok(); // a file that was never written is fine
+        let model = entry
+            .into_data()
+            .map_err(core("cannot read an entry of", pbo))
+            .and_then(|bytes| {
+                read_odol(&bytes).map_err(|source| CatalogReadError::Model {
+                    model: name,
+                    source,
+                })
+            });
         match (model, need) {
             (Ok(model), _) => {
                 models.insert(key, model);
@@ -596,18 +513,6 @@ fn read_archive(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_listing_gives_the_prefix_and_paths_with_spaces() {
-        let text = "Header extensions:\n- product=dayz\n- prefix=DZ\\structures\\roads\n- version=1\n\n# Files: 2\n\nPath     Method  Original  Packed\n            Size      Size\n=====\nParts\\asf1_10 100.p3d     0     0    2929\nBridges\\Bridge_Metal_25.p3d   0   0   20263\nnot a row\n";
-        let l = parse_listing(text);
-        assert_eq!(l.prefix, "dz\\structures\\roads\\");
-        assert_eq!(
-            l.files,
-            vec!["Parts\\asf1_10 100.p3d", "Bridges\\Bridge_Metal_25.p3d"]
-        );
-        assert_eq!(parse_listing(""), Listing::default());
-    }
 
     #[test]
     fn entries_that_leave_the_archive_are_not_named() {

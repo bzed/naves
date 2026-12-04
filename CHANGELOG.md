@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The road catalog reads the game's road archives, and `naves build` unpacks them for `binarize`, inside Náves (the `dayzmake-core` library) instead of by `dayzmake inspect`, `cat` and `unpack`; only the models the catalog needs are read, never the whole archive, and an unusable archive is an error naming the file.
 - The terrain images are converted to PAA inside Náves (the `dayzmake-core` library) instead of by a `dayzmake img2paa` call; the result keeps the colour tags the game needs.
 - The signing keys are made, the mod PBO is packed (`config.cpp` rapified) and signed inside Náves (the `dayzmake-core` library) instead of by `dayzmake keygen` and `dayzmake build`; `build/logs/dayzmake-build.log` and `keygen.log` are gone, and the PBO and its `.bisign` are the same bytes on every build.
 - Switching to another agent in the chat keeps the conversation, and the new agent gets it with your next message.
