@@ -131,6 +131,18 @@ fn running(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
 }
 
+/// Whether the process still runs: a zombie has finished, even though `/proc/<pid>` stays until its parent
+/// reaps it, and only the `DataServer` can reap.
+fn alive(pid: u32) -> bool {
+    let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+        return false;
+    };
+    !status
+        .lines()
+        .filter_map(|line| line.strip_prefix("State:"))
+        .any(|state| state.trim_start().starts_with('Z'))
+}
+
 /// The PID of the fake `DayZDiag`, read from the pid file the fake Proton writes.
 fn diag_pid(server: &DataServer) -> u32 {
     let path = server.sandbox().join("prefix/fake-diag.pid");
@@ -342,6 +354,63 @@ fn stop_leaves_a_foreign_link_alone() {
         "a link that is no longer ours stays"
     );
 }
+
+/// An interrupt has to stop the server without owning it: the run itself still holds the `DataServer`.
+#[test]
+fn a_stopper_ends_the_server_and_cleans_up() {
+    let setup = setup();
+    let opts = options();
+    let server = DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let pid = diag_pid(&server);
+    let sandbox = server.sandbox().to_path_buf();
+    let stopper = server.stopper();
+    // The signal watcher of `naves navmesh` owns one, so it crosses a thread.
+    assert_send_sync(&stopper);
+
+    // Twice: a signal can arrive while the normal stop is already running.
+    stopper.stop();
+    stopper.stop();
+
+    // The stopper reaps nothing, so the fake DayZDiag stays a zombie of the run until that stops.
+    wait_until("the fake DayZDiag to exit", || !alive(pid));
+    assert!(!setup.link().exists(), "the mod link is gone");
+    assert!(!sandbox.exists(), "the sandbox is gone");
+    // The run that owns the server still finishes: a stop after the stopper is not an error.
+    server.stop().unwrap();
+    wait_until("the fake DayZDiag to be reaped", || !running(pid));
+}
+
+#[test]
+fn a_stopper_leaves_a_foreign_link_alone() {
+    let setup = setup();
+    let opts = options();
+    let server = DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let pid = diag_pid(&server);
+    let sandbox = server.sandbox().to_path_buf();
+    let elsewhere = setup.root.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::remove_file(setup.link()).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, setup.link()).unwrap();
+
+    server.stopper().stop();
+
+    assert_eq!(
+        std::fs::read_link(setup.link()).unwrap(),
+        elsewhere,
+        "a link that is not ours stays"
+    );
+    assert!(!sandbox.exists(), "the sandbox is gone");
+    wait_until("the fake DayZDiag to exit", || !alive(pid));
+    server.stop().unwrap();
+    assert_eq!(
+        std::fs::read_link(setup.link()).unwrap(),
+        elsewhere,
+        "and the stop after the stopper keeps it too"
+    );
+}
+
+/// Whether a value can be handed to another thread (the watcher thread of `naves navmesh`).
+fn assert_send_sync<T: Send + Sync>(_value: &T) {}
 
 #[test]
 fn a_busy_data_port_fails_before_anything_is_created() {

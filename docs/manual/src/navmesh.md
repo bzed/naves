@@ -45,6 +45,11 @@ naves build  berchtesgaden
   names the file: `wrote <project>/navmesh/<world>.nm (161 tiles, 2 empty, 12.4 s)`.
 - A server that never answers is stopped too. Its sandbox is kept, because the `diag.log` and the RPT in it are what
   explains the failure, and the error names the folder.
+- **`Ctrl-C` stops `DayZDiag` too**, and removes the link and the sandbox. A run that was killed hard (`kill -9`, a
+  crash) can leave `DayZDiag` running: stop it with
+  `WINEPREFIX=<sandbox>/prefix/pfx "<Proton folder>/files/bin/wineserver" -k`, where the sandbox is the
+  `naves-navmesh.*` folder in the sandbox base (`/var/tmp` by default). The next run reuses a leftover link by
+  itself.
 
 **Rebuild the mesh after the terrain changes.** Roads reshape the terrain around them (see
 [Roads](getting-started.md#roads)), and a mesh made for the terrain from before no longer fits it: infected and

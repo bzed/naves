@@ -11,7 +11,8 @@
 //! `init.c`, the profile folder and a private Wine prefix (`STEAM_COMPAT_DATA_PATH`), never the game's
 //! own `compatdata/221100`. The one thing written into the DayZ install is the mod symlink
 //! `<install>/@naves_<world>`, because the game resolves `-mod=` relative to its install; it is removed
-//! on [`DataServer::stop`] and on drop, and only if it still points at this project's mod.
+//! on [`DataServer::stop`], on drop and by [`Stopper::stop`], and only if it still points at this project's
+//! mod.
 //!
 //! Only Linux starts the server (Proton). On Windows, point `--server` at a `DayZDiag` the user started.
 
@@ -175,6 +176,21 @@ impl DataServer {
         &self.root
     }
 
+    /// A [`Stopper`] for this run: everything a stop needs, without the child.
+    ///
+    /// It holds copies, not borrows, so that another thread can end the server while the run still owns
+    /// the `DataServer` (a signal handler has no way to wait for it).
+    #[must_use]
+    pub fn stopper(&self) -> Stopper {
+        Stopper {
+            bridge: self.bridge.clone(),
+            wine_prefix: self.wine_prefix.clone(),
+            link: self.link.path.clone(),
+            target: self.link.target.clone(),
+            sandbox: self.root.clone(),
+        }
+    }
+
     /// Waits until `probe` reaches the data server.
     ///
     /// `probe` is called at most every [`ServerOptions::poll`] until it succeeds or
@@ -316,6 +332,53 @@ impl Drop for DataServer {
     }
 }
 
+/// Ends a running [`DataServer`] without owning it: what a signal handler holds on to.
+///
+/// [`DataServer::stop`] needs the `DataServer`, which the run owns and cannot give away; a `Ctrl-C` or a
+/// `SIGTERM` kills the process before `Drop` runs, and then `DayZDiag` keeps running in the private Wine
+/// prefix (its port stays taken) while the mod link and the sandbox stay behind. A `Stopper` copies what a stop
+/// needs, so that another thread can do it.
+///
+/// [`Stopper::stop`] is safe to call twice and while the `DataServer` still exists: a later
+/// [`DataServer::stop`] or drop finds nothing left to do. A link that is not this project's mod is never
+/// touched.
+#[derive(Debug, Clone)]
+pub struct Stopper {
+    /// The bridge, for its `wineserver`.
+    bridge: BinarizeBridge,
+    /// The private Wine prefix (the sandbox's `prefix`).
+    wine_prefix: PathBuf,
+    /// The mod link in the DayZ install.
+    link: PathBuf,
+    /// The canonical target that identifies this project's mod.
+    target: PathBuf,
+    /// The sandbox folder.
+    sandbox: PathBuf,
+}
+
+impl Stopper {
+    /// Stops the server of this run and removes the mod link and the sandbox.
+    ///
+    /// The sandbox goes even when the run asked [`DataServer::keep_sandbox`] to keep it: an interruption
+    /// leaves nothing behind. A sandbox that cannot be deleted is logged and left, because an interrupted run
+    /// has nothing to report it to. Called twice, or after the run cleaned up itself, it changes nothing.
+    pub fn stop(&self) {
+        // The private prefix's wineserver ends DayZDiag, the Wine steam.exe and the Proton launcher.
+        self.bridge.stop_wineserver(&self.wine_prefix);
+        if let Err(error) = remove_link(&self.link, &self.target) {
+            tracing::warn!("navmesh: removing the mod link: {error}");
+        }
+        match std::fs::remove_dir_all(&self.sandbox) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => tracing::warn!(
+                "navmesh: removing the sandbox {}: {error}",
+                self.sandbox.display()
+            ),
+        }
+    }
+}
+
 /// The mod link in the DayZ install: `<install>/@naves_<world>` → the project's mod folder.
 #[derive(Debug)]
 struct ModLink {
@@ -337,7 +400,7 @@ impl ModLink {
         };
         match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.file_type().is_symlink() => {
-                if link.is_ours() {
+                if link_points_at(path, target) {
                     tracing::info!("navmesh: reusing the stale link {}", path.display());
                 } else {
                     return Err(NavmeshError::Start(format!(
@@ -366,40 +429,48 @@ impl ModLink {
         Ok(link)
     }
 
-    /// Whether the link is still the symlink to this project's mod (and not reversed or replaced).
-    fn is_ours(&self) -> bool {
-        let Ok(existing) = std::fs::read_link(&self.path) else {
-            return false;
-        };
-        // A relative target is relative to the folder of the link, as the filesystem resolves it.
-        let resolved = if existing.is_absolute() {
-            existing
-        } else {
-            match self.path.parent() {
-                Some(parent) => parent.join(existing),
-                None => return false,
-            }
-        };
-        match resolved.canonicalize() {
-            Ok(path) => path == self.target,
-            // A dangling link points at nothing, so not at this project's mod.
-            Err(_) => false,
-        }
-    }
-
     /// Removes the link, if it is still ours.
     fn remove(&self) -> Result<(), NavmeshError> {
-        if !self.is_ours() {
-            return Ok(());
+        remove_link(&self.path, &self.target)
+    }
+}
+
+/// Whether `link` is a symlink that resolves to `target`.
+fn link_points_at(link: &Path, target: &Path) -> bool {
+    let Ok(existing) = std::fs::read_link(link) else {
+        return false;
+    };
+    // A relative target is relative to the folder of the link, as the filesystem resolves it.
+    let resolved = if existing.is_absolute() {
+        existing
+    } else {
+        match link.parent() {
+            Some(parent) => parent.join(existing),
+            None => return false,
         }
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => {
-                tracing::debug!("navmesh: removed the link {}", self.path.display());
-                Ok(())
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(io(&self.path)(error)),
+    };
+    match resolved.canonicalize() {
+        Ok(path) => path == target,
+        // A dangling link points at nothing, so not at this project's mod.
+        Err(_) => false,
+    }
+}
+
+/// Removes `link` if it is the symlink to `target`, and leaves everything else alone.
+///
+/// A link that points elsewhere, or anything that is not a symlink, is the user's: it stays. A link that is
+/// already gone is no error, so that a stop after another stop is fine.
+fn remove_link(link: &Path, target: &Path) -> Result<(), NavmeshError> {
+    if !link_points_at(link, target) {
+        return Ok(());
+    }
+    match std::fs::remove_file(link) {
+        Ok(()) => {
+            tracing::debug!("navmesh: removed the link {}", link.display());
+            Ok(())
         }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io(link)(error)),
     }
 }
 

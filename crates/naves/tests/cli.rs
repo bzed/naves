@@ -551,20 +551,29 @@ fn running(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
 }
 
-/// The PID of the fake `DayZDiag`, from the file the fake Proton writes at its start.
-fn diag_pid(fake_root: &Path) -> u32 {
-    let path = fake_root.join("diag-pid");
+/// Polls `done` until it is true, with a deadline; no fixed waits for state.
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while std::time::Instant::now() < deadline {
-        let pid = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| text.trim().parse::<u32>().ok());
-        if let Some(pid) = pid {
-            return pid;
+        if done() {
+            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    panic!("the fake DayZDiag wrote no pid file at {}", path.display());
+    panic!("timed out waiting for {what}");
+}
+
+/// The PID of the fake `DayZDiag`, from the file the fake Proton writes at its start.
+fn diag_pid(fake_root: &Path) -> u32 {
+    let path = fake_root.join("diag-pid");
+    let mut pid = None;
+    wait_until("the fake DayZDiag to write its pid file", || {
+        pid = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok());
+        pid.is_some()
+    });
+    pid.unwrap()
 }
 
 #[test]
@@ -685,6 +694,108 @@ fn navmesh_start_timeout_cleans_up() {
     );
     let pid = diag_pid(&fakes.root);
     assert!(!running(pid), "the fake DayZDiag ({pid}) is gone");
+}
+
+/// Standard error of a spawned program, collected in the background as one growing text: the test reads it
+/// while the program still runs.
+fn collect_stderr(stream: std::process::ChildStderr) -> std::sync::Arc<std::sync::Mutex<String>> {
+    use std::io::BufRead;
+
+    let text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = std::sync::Arc::clone(&text);
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stream)
+            .lines()
+            .map_while(Result::ok)
+        {
+            let mut text = sink.lock().unwrap();
+            text.push_str(&line);
+            text.push('\n');
+        }
+    });
+    text
+}
+
+/// Waits for a spawned program to exit, with a deadline; a program that does not exit is killed.
+fn wait_exit(child: &mut std::process::Child) -> std::process::ExitStatus {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    child.kill().ok(); // leave nothing running when the test fails
+    panic!("the program did not exit within 30 s");
+}
+
+/// `Ctrl-C` cannot run `Drop`, so the program stops `DayZDiag` itself and takes the link and the sandbox with
+/// it: the port is free again and the install is as it was.
+#[test]
+fn navmesh_interrupted_cleans_up() {
+    let home = tempfile::tempdir().unwrap();
+    let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
+    let proj = bare_project(home.path());
+    fake_build(&proj);
+    let port = free_port().to_string();
+
+    // The real binary, spawned by hand: the test has to send it a signal.
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("naves"));
+    cmd.env_clear()
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .env("XDG_CACHE_HOME", home.path().join(".cache"))
+        .env("XDG_DATA_HOME", home.path().join(".local/share"))
+        .env("PATH", home.path().join("no-bin"));
+    for (key, value) in fakes.env() {
+        cmd.env(key, value);
+    }
+    // keep coverage runs from losing this program's profile data
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        cmd.env("LLVM_PROFILE_FILE", profile);
+    }
+    let mut child = cmd
+        .arg("navmesh")
+        .arg(&proj)
+        .args(["--start-timeout", "60", "--data-port", &port])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let errors = collect_stderr(child.stderr.take().unwrap());
+    // Both have to be in place before the signal: the fake DayZDiag runs, and the handler is installed (the
+    // program says that the server starts only after that).
+    let diag = diag_pid(&fakes.root);
+    let started = format!("data server on 127.0.0.1:{port}");
+    wait_until("the start of the data server to be reported", || {
+        errors.lock().unwrap().contains(&started)
+    });
+
+    // Only this program's PID: never a name, and never our own process.
+    let signalled = std::process::Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(signalled.success(), "kill -INT {}", child.id());
+
+    let status = wait_exit(&mut child);
+    assert_eq!(status.code(), Some(130), "128 + SIGINT: {status:?}");
+    let said = errors.lock().unwrap().clone();
+    assert!(
+        said.contains("navmesh: interrupted, stopping DayZDiag"),
+        "{said}"
+    );
+    assert!(
+        !fake_dayz(&fakes).join("@naves_test").exists(),
+        "the link is gone from the install"
+    );
+    wait_until("the fake DayZDiag to be gone", || !running(diag));
+    let left: Vec<PathBuf> = std::fs::read_dir(fakes.root.join("sandboxes"))
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    assert!(left.is_empty(), "no sandbox is left: {left:?}");
 }
 
 #[test]

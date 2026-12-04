@@ -23,7 +23,7 @@ use naves_export::dem_fetch::{
 };
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, describe_fetch, fetch};
 use naves_export::navmesh::{NavmeshOptions, NavmeshReport, NavmeshSource, generate_navmesh};
-use naves_export::navmesh_server::{DATA_PORT, DataServer, ServerOptions};
+use naves_export::navmesh_server::{DATA_PORT, DataServer, ServerOptions, Stopper};
 use naves_export::osm_import::{ImportOutcome, import_with};
 use naves_export::tools::Tools;
 
@@ -432,6 +432,9 @@ fn with_own_server(
             ..ServerOptions::default()
         },
     )?;
+    // The watcher goes in before the first line about the server: from the moment the user reads that it
+    // runs, a `Ctrl-C` is handled (the tests wait for that line before they send the signal).
+    watch_for_signals(server.stopper());
     output::note(&format!(
         "navmesh: starting DayZDiag (data server on {})",
         server.host()
@@ -461,6 +464,129 @@ fn with_own_server(
         (Ok(report), Ok(())) => Ok(report),
         (Err(error), _) => Err(error),
         (Ok(_), Err(error)) => Err(error.into()),
+    }
+}
+
+/// Starts the thread that turns an interrupt into a clean stop of the navmesh data server.
+///
+/// `Ctrl-C` (`SIGINT`), `SIGTERM` and `SIGHUP` end the program without running `Drop`: `DayZDiag` would keep
+/// running in the private Wine prefix, its data port would stay taken, and the mod link and the sandbox would
+/// stay behind. The thread waits for one of them, stops the server through `stopper` (which is safe to call
+/// twice, and while the run still owns the server) and exits with `128 + <signal>`.
+///
+/// A run that ends normally leaves the thread behind; the process exits anyway. A watcher that cannot be
+/// started, or a signal handler that cannot be installed, is a warning: the run goes on without it.
+fn watch_for_signals(stopper: Stopper) {
+    let (ready, installed) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("navmesh-signals".to_string())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    output::note(&format!("warning: Ctrl-C will not stop DayZDiag: {error}"));
+                    return;
+                }
+            };
+            let Some(code) = runtime.block_on(interrupted(ready)) else {
+                return;
+            };
+            output::note("navmesh: interrupted, stopping DayZDiag");
+            stopper.stop();
+            std::process::exit(code);
+        });
+    match spawned {
+        Ok(handle) => {
+            // The thread lives as long as the process: it is not joined, only detached.
+            drop(handle);
+            // The first line about the server is printed after this: a signal that arrives once the user
+            // reads that it runs must not be missed.
+            let _ = installed.recv(); // a thread that gave up above dropped its end, and warned
+        }
+        Err(error) => output::note(&format!("warning: Ctrl-C will not stop DayZDiag: {error}")),
+    }
+}
+
+/// Installs the signal handlers, tells [`watch_for_signals`] that they are in place and waits for a signal.
+///
+/// Returns the exit code `128 + <signal>`, or `None` when no handler can be installed; that is a warning.
+async fn interrupted(ready: std::sync::mpsc::Sender<()>) -> Option<i32> {
+    let mut signals = match Interrupt::new() {
+        Ok(signals) => signals,
+        Err(error) => {
+            output::note(&format!("warning: Ctrl-C will not stop DayZDiag: {error}"));
+            return None;
+        }
+    };
+    let _ = ready.send(()); // the caller is gone only when the process ends anyway
+    Some(signals.wait().await)
+}
+
+/// The signals that end a run early: `Ctrl-C` (`SIGINT`), `SIGTERM` (a service stopping the program) and
+/// `SIGHUP` (a closed terminal).
+#[cfg(unix)]
+struct Interrupt {
+    /// `SIGINT`, from `Ctrl-C`.
+    ctrl_c: tokio::signal::unix::Signal,
+    /// `SIGTERM`.
+    terminate: tokio::signal::unix::Signal,
+    /// `SIGHUP`.
+    hangup: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl Interrupt {
+    /// Installs the three handlers.
+    ///
+    /// # Errors
+    ///
+    /// The system's error when a handler cannot be installed.
+    fn new() -> std::io::Result<Interrupt> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Interrupt {
+            ctrl_c: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+            hangup: signal(SignalKind::hangup())?,
+        })
+    }
+
+    /// Waits for the first of them, as the shell expects it: `128 + <signal number>`.
+    async fn wait(&mut self) -> i32 {
+        tokio::select! {
+            _ = self.ctrl_c.recv() => 130,
+            _ = self.terminate.recv() => 143,
+            _ = self.hangup.recv() => 129,
+        }
+    }
+}
+
+/// `Ctrl-C` on a system that has no Unix signals.
+#[cfg(not(unix))]
+struct Interrupt;
+
+#[cfg(not(unix))]
+impl Interrupt {
+    /// Nothing to install.
+    ///
+    /// # Errors
+    ///
+    /// Never: the signature matches the Unix one.
+    fn new() -> std::io::Result<Interrupt> {
+        Ok(Interrupt)
+    }
+
+    /// Waits for `Ctrl-C`.
+    async fn wait(&mut self) -> i32 {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            // A console that cannot be watched leaves nothing to wait for; the run goes on without a watcher
+            // instead of ending at once.
+            output::note(&format!("warning: Ctrl-C will not stop DayZDiag: {error}"));
+            std::future::pending::<()>().await;
+        }
+        130
     }
 }
 
