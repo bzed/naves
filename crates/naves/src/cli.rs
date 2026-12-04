@@ -22,7 +22,9 @@ use naves_export::dem_fetch::{
     DemFetchRequest, MAPTERHORN, RealTiles, describe_dem_fetch, fetch_dem,
 };
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, describe_fetch, fetch};
-use naves_export::navmesh::{NavmeshOptions, NavmeshReport, NavmeshSource, generate_navmesh};
+use naves_export::navmesh::{
+    NavmeshOptions, NavmeshReport, NavmeshSource, generate_navmesh, seed_of_report,
+};
 use naves_export::navmesh_server::{DATA_PORT, DataServer, ServerOptions, Stopper};
 use naves_export::osm_import::{ImportOutcome, import_with};
 use naves_export::tools::Tools;
@@ -31,6 +33,11 @@ use crate::output;
 
 /// What `naves new` puts into `.gitignore`: generated output and the signing key.
 const GITIGNORE: &str = "build/\nsecrets/\n";
+
+/// What `naves navmesh` says when `build/report.json` holds no seed: without it the island filter floods from
+/// the seed the data server or the capture reports, which lies at height 0.
+const NO_SEED: &str = "navmesh: no seed in build/report.json (built with an older Náves?); the island filter \
+                       uses the seed of the data server";
 
 /// How often `naves navmesh` says how many tiles are done.
 const NAVMESH_PROGRESS: Duration = Duration::from_secs(1);
@@ -335,6 +342,16 @@ pub(crate) fn build_world(
     Ok(build(dir, tools, progress)?)
 }
 
+/// The island-filter seed `naves build` recorded in `<project>/build/report.json`, if there is a usable one.
+///
+/// A project without a report (an older Náves) or one whose report is damaged has no seed:
+/// [`seed_of_report`] never fails, it only finds none.
+fn recorded_seed(project_dir: &Path) -> Option<[f32; 3]> {
+    // a missing report is what an older Náves left behind: no seed, and the caller says so
+    let text = std::fs::read_to_string(project_dir.join("build/report.json")).ok()?;
+    seed_of_report(&text)
+}
+
 /// `naves navmesh`: builds the navigation mesh of the project's world, from a `DayZDiag` it starts or from a
 /// data server or capture the user names.
 fn navmesh(
@@ -347,9 +364,15 @@ fn navmesh(
 ) -> Result<()> {
     // The world name comes from the project in every case: a mesh belongs to the world it was made for.
     let project = Project::load(dir)?;
+    // The seed of the world's config, which the data server does not send: `DayZDiag` reports it at height 0.
+    let seed = recorded_seed(dir);
+    if seed.is_none() {
+        output::note(NO_SEED);
+    }
     let options = NavmeshOptions {
         threads,
         retry: None,
+        seed,
     };
     let mut tiles = Tiles::new();
     let report = match (server, capture) {
@@ -387,6 +410,13 @@ fn navmesh(
         report.empty,
         report.seconds
     ));
+    if !report.islands_found
+        && let Some([x, y, z]) = report.seed
+    {
+        output::note(&format!(
+            "navmesh: island filter skipped: no polygon near the seed ({x:.1} {y:.1} {z:.1})"
+        ));
+    }
     output::note(&format!(
         "Next: run naves build {} to pack it into the mod.",
         dir.display()

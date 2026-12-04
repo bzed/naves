@@ -17,7 +17,7 @@ use dayzmake_core::navmesh::client::{Host, RetryPolicy};
 use dayzmake_core::navmesh::detour::NavMeshSet;
 use dayzmake_core::navmesh::testing::{FakeServer, Fault, Faults, synthetic_world};
 use naves_export::navmesh::{
-    NavmeshError, NavmeshOptions, NavmeshSource, generate_navmesh, navmesh_path,
+    NavmeshError, NavmeshOptions, NavmeshSource, generate_navmesh, navmesh_path, seed_of_report,
 };
 use naves_export::testing::synthetic_capture;
 use tempfile::TempDir;
@@ -56,6 +56,7 @@ fn short_options() -> NavmeshOptions {
     NavmeshOptions {
         threads: None,
         retry: Some(short_retry()),
+        seed: None,
     }
 }
 
@@ -125,6 +126,7 @@ fn the_mesh_does_not_depend_on_threads() {
         let options = NavmeshOptions {
             threads: Some(threads),
             retry: None,
+            seed: None,
         };
         let report = generate_navmesh(
             dir.path(),
@@ -137,6 +139,84 @@ fn the_mesh_does_not_depend_on_threads() {
         bytes.push(std::fs::read(&report.path).unwrap());
     }
     assert_eq!(bytes.first(), bytes.last());
+}
+
+/// `build/report.json` is untrusted input: a seed is found in it or there is none, and neither panics.
+#[test]
+fn a_report_seed_is_found_only_in_a_sane_report() {
+    assert_eq!(
+        seed_of_report(r#"{"roads":{},"navmesh":{"seed":[60.0,10.0,60.0]}}"#),
+        Some([60.0, 10.0, 60.0])
+    );
+    for text in [
+        "",
+        "not json at all",
+        r#"{"roads": {}}"#,
+        r#"{"navmesh": {}}"#,
+        r#"{"navmesh": {"seed": []}}"#,
+        r#"{"navmesh": {"seed": [60.0, 10.0]}}"#,
+        r#"{"navmesh": {"seed": [60.0, 10.0, 60.0, 70.0]}}"#,
+        r#"{"navmesh": {"seed": ["a", 10.0, 60.0]}}"#,
+        r#"{"navmesh": {"seed": [60.0, 10.0, null]}}"#,
+        r#"{"navmesh": {"seed": [60.0, 1e40, 60.0]}}"#,
+        r#"{"navmesh": {"seed": "60,10,60"}}"#,
+        r#"{"navmesh": {"seed": [60.0, 10.0, 60.0]"#,
+    ] {
+        assert_eq!(seed_of_report(text), None, "for {text:?}");
+    }
+}
+
+/// The seed of a run is the one the caller passes: on the ground the island filter finds the polygons of the
+/// world, far above it there is none near the seed and the filter is skipped.
+#[test]
+fn the_seed_option_reaches_the_generator() {
+    let (dir, capture) = project();
+    let (params, _tiles) = synthetic_world();
+    let world_seed = params.world.seed_position;
+    let run = |seed: Option<[f32; 3]>| {
+        let options = NavmeshOptions {
+            seed,
+            ..NavmeshOptions::default()
+        };
+        let report = generate_navmesh(
+            dir.path(),
+            WORLD,
+            NavmeshSource::Capture(capture.clone()),
+            &options,
+            &mut |_, _| {},
+        )
+        .unwrap();
+        let bytes = std::fs::read(&report.path).unwrap();
+        (report, bytes)
+    };
+
+    // Without an option the capture's own seed is used, and it lies on the ground of the synthetic world.
+    let (own, own_bytes) = run(None);
+    assert_eq!(own.seed, Some(world_seed), "the world's own seed");
+    assert!(
+        own.islands_found,
+        "the island filter found no polygon near the world's own seed {world_seed:?}"
+    );
+
+    // The same point as an option: the same mesh, byte for byte.
+    let (same, same_bytes) = run(Some(world_seed));
+    assert_eq!(same.seed, Some(world_seed));
+    assert!(same.islands_found);
+    assert_eq!(same_bytes, own_bytes, "the same seed gives another mesh");
+
+    // A seed 1000 m above the ground: no polygon near it, so the filter is skipped and the flags differ.
+    let above = [world_seed[0], world_seed[1] + 1000.0, world_seed[2]];
+    let (skipped, skipped_bytes) = run(Some(above));
+    assert_eq!(skipped.seed, Some(above));
+    assert!(
+        !skipped.islands_found,
+        "a seed {above:?} far above the ground should not find a polygon"
+    );
+    assert_eq!(skipped.built, own.built, "the tiles are the same");
+    assert_ne!(
+        skipped_bytes, own_bytes,
+        "without the island filter the polygons should not be flagged"
+    );
 }
 
 #[test]
@@ -196,6 +276,7 @@ fn a_refused_connect_right_after_the_probe_is_retried() {
         &NavmeshOptions {
             threads: None,
             retry: Some(retry),
+            seed: None,
         },
         &mut |_, _| {},
     )
@@ -226,6 +307,7 @@ fn the_first_connect_is_retried() {
         &NavmeshOptions {
             threads: None,
             retry: Some(retry),
+            seed: None,
         },
         &mut |_, _| {},
     )

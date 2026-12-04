@@ -609,6 +609,109 @@ fn navmesh_from_a_capture_writes_the_project_mesh() {
     );
 }
 
+/// `<project>/build/report.json` with `text` as its content: what `naves build` writes, or untrusted input.
+fn write_report(proj: &Path, text: &str) {
+    std::fs::create_dir_all(proj.join("build")).unwrap();
+    std::fs::write(proj.join("build/report.json"), text).unwrap();
+}
+
+/// What no report means or a seed that is not usable: the run says so and keeps the seed of the data server.
+const NO_SEED_NOTE: &str = "navmesh: no seed in build/report.json (built with an older Náves?); the island \
+                            filter uses the seed of the data server";
+
+/// The seed `naves build` wrote into `build/report.json` is the one the island filter floods from: a seed far
+/// above the ground of the synthetic world finds no polygon, so the run says that the filter was skipped.
+#[test]
+fn navmesh_uses_the_seed_of_the_build_report() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = bare_project(home.path());
+    let capture = home.path().join("world.dzgeo");
+    naves_export::testing::synthetic_capture(&capture).unwrap();
+    let mesh = proj.join("navmesh/test.nm");
+
+    // 1000 m above the ground at (60, 60) of the synthetic world: no polygon near the seed.
+    write_report(&proj, r#"{"navmesh": {"seed": [60.0, 1010.0, 60.0]}}"#);
+    let out = naves(home.path())
+        .arg("navmesh")
+        .arg(&proj)
+        .arg("--capture")
+        .arg(&capture)
+        .assert()
+        .success();
+    assert!(mesh.is_file(), "{} is missing", mesh.display());
+    let err = stderr(&out);
+    assert!(
+        err.contains("navmesh: island filter skipped: no polygon near the seed (60.0 1010.0 60.0)"),
+        "the seed of the report was not used: {err}"
+    );
+    assert!(!err.contains(NO_SEED_NOTE), "{err}");
+
+    // The ground of the synthetic world: the filter runs, so the run says nothing about a skipped filter.
+    write_report(&proj, r#"{"navmesh": {"seed": [60.0, 10.0, 60.0]}}"#);
+    let out = naves(home.path())
+        .arg("navmesh")
+        .arg(&proj)
+        .arg("--capture")
+        .arg(&capture)
+        .assert()
+        .success();
+    let err = stderr(&out);
+    assert!(mesh.is_file(), "{} is missing", mesh.display());
+    assert!(!err.contains("island filter skipped"), "{err}");
+}
+
+/// A project without a report (an older Náves built it, or the file is gone): the run says so, uses the seed of
+/// the data server, and writes the mesh anyway.
+#[test]
+fn navmesh_without_a_build_report_says_so() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = bare_project(home.path());
+    let capture = home.path().join("world.dzgeo");
+    naves_export::testing::synthetic_capture(&capture).unwrap();
+
+    let out = naves(home.path())
+        .arg("navmesh")
+        .arg(&proj)
+        .arg("--capture")
+        .arg(&capture)
+        .assert()
+        .success();
+
+    assert!(
+        proj.join("navmesh/test.nm").is_file(),
+        "the mesh is written anyway"
+    );
+    assert!(stderr(&out).contains(NO_SEED_NOTE), "{}", stderr(&out));
+}
+
+/// A report that is not JSON, or has no seed, is not an error: the run says that it has no seed and writes the
+/// mesh. The shapes of report that hold no usable seed are covered by
+/// `a_report_seed_is_found_only_in_a_sane_report` in the library; here one case is enough to see that the
+/// command goes on.
+#[test]
+fn a_report_without_a_usable_seed_is_not_an_error() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = bare_project(home.path());
+    let capture = home.path().join("world.dzgeo");
+    naves_export::testing::synthetic_capture(&capture).unwrap();
+    let mesh = proj.join("navmesh/test.nm");
+
+    for text in ["not json at all", r#"{"navmesh": {"seed": "60,10,60"}}"#] {
+        write_report(&proj, text);
+        let _ = std::fs::remove_file(&mesh); // the run of the case before must not count
+        let out = naves(home.path())
+            .arg("navmesh")
+            .arg(&proj)
+            .arg("--capture")
+            .arg(&capture)
+            .assert()
+            .success();
+        let err = stderr(&out);
+        assert!(err.contains(NO_SEED_NOTE), "for {text}: {err}");
+        assert!(mesh.is_file(), "for {text}: {} is missing", mesh.display());
+    }
+}
+
 #[test]
 fn navmesh_without_a_build_says_to_build_first() {
     let home = tempfile::tempdir().unwrap();

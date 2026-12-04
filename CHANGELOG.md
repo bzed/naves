@@ -33,8 +33,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- The navigation mesh seed lies on the ground at the middle of the map instead of at sea level, so the generator
-  finds the map's island also on a map whose ground is far above or below the water line.
+- `naves navmesh` passes the ground at the middle of the map to the generator as the island-filter seed, because the
+  data server of `DayZDiag` reports the seed at height 0 and the filter only looks 30 m around it: with the seed at
+  height 0 it found no polygon on a map whose ground is far from the water line, skipped the filter and left
+  isolated islands walkable. The seed is written to the world config and to `build/report.json`; `naves navmesh`
+  reads it there (for `--server` and `--capture` too), says when a project has no report to take a seed from, and
+  says when the filter was skipped.
 - V and C pick an earthwork shape when none is picked. Buttons and fields have no edge in the dark theme; checkboxes
   keep theirs. The ground colours follow a terrain edit at once.
 - An empty argument row in Settings → Agent is no longer passed to the agent program.

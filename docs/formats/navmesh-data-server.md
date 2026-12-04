@@ -109,6 +109,18 @@ not only the player count.
 The mission in `-mission=` is a copy of the project's `build/missions/dayzOffline.<world>`, with its
 `init.c` replaced by an empty `void main() { }`: the data server needs the world, not the game mode.
 
+## The seed of the island filter
+
+The world params the data server sends hold the world's `seedPosition`, but with the height zeroed: the config
+`naves build` wrote had `seedPosition[] = {1024, 585.51, 1024}` (Berchtesgaden, 2026-12-04), and the data server
+reported the seed as `(1024.0, 0.0, 1024.0)`. Stock Livonia reports y 0 as well.
+
+The generator's island filter searches for the polygon nearest to the seed in a box of 30 × 30 × 3 m
+(`SEED_EXTENTS`), so with y 0 it finds nothing on a map whose ground is far from the water line, skips the filter
+and leaves every isolated polygon unflagged (reachable for AI). `naves navmesh` therefore passes the seed of the
+world config to the generator (`GenerateOptions::seed`), which `naves build` records in `build/report.json` under
+`navmesh.seed`.
+
 ## What it measures
 
 With a small test project (Berchtesgaden, `naves build`), a probe reports

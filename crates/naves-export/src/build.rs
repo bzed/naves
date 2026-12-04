@@ -45,7 +45,7 @@ use rayon::prelude::*;
 
 use crate::bridge::copy_tree;
 use crate::catalog_read::{CatalogReadError, unpack_roads, unpack_used};
-use crate::config::{prefix, world_config_with};
+use crate::config::{navmesh_seed, prefix, world_config_with};
 use crate::generate::{Generated, Stages, generate_with};
 use crate::layers::{LayerSet, build_layers};
 use crate::mission::{MissionError, write_mission};
@@ -1040,8 +1040,13 @@ fn lots_json(lots: Option<&LotReport>, clean: &CleanReport) -> serde_json::Value
     })
 }
 
-/// `build/report.json`: the numbers, what every OpenStreetMap bridge was built from, and every violation.
-fn write_report(layout: &Layout, generated: &Generated) -> Result<(), BuildError> {
+/// `build/report.json`: the numbers, what every OpenStreetMap bridge was built from, the seed of the navigation
+/// mesh, and every violation.
+fn write_report(
+    layout: &Layout,
+    generated: &Generated,
+    project: &Project,
+) -> Result<(), BuildError> {
     let violations: Vec<serde_json::Value> = generated
         .violations
         .iter()
@@ -1107,6 +1112,8 @@ fn write_report(layout: &Layout, generated: &Generated) -> Result<(), BuildError
         "roads": roads,
         "bridges": bridges,
         "edits": edits_json(generated),
+        // the seed of the world's config, which `naves navmesh` has to pass to the generator
+        "navmesh": { "seed": navmesh_seed(project, &generated.heightmap) },
         "osm": generated.osm.as_ref().map(OsmSummary::json),
         "violations": violations,
     });
@@ -1370,7 +1377,7 @@ pub fn build_with(
         mod_cpp(&project, used_imagery).as_bytes(),
     )?;
     layout.install()?;
-    write_report(&layout, &generated)?;
+    write_report(&layout, &generated, &project)?;
     let mission_dir = layout
         .missions
         .join(format!("dayzOffline.{}", layout.world));

@@ -1336,6 +1336,47 @@ fn the_report_lists_its_keys_in_sorted_order() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// The seed the generator needs (`naves navmesh` passes it on) is in the report, with the numbers the config
+/// line has: both come from one helper, so they cannot disagree.
+#[test]
+fn the_report_has_the_navmesh_seed_of_the_config() {
+    let (_dir, env, proj) = setup();
+    roads_project(&proj);
+    build(&proj, &env.tools(), &quiet).unwrap();
+    let config =
+        std::fs::read_to_string(proj.join("build/staging/P/naves/worlds/test/config.cpp")).unwrap();
+    let line = config
+        .lines()
+        .find(|l| l.contains("seedPosition[]"))
+        .unwrap_or_else(|| panic!("the config has no seedPosition line: {config}"));
+    let numbers: Vec<f64> = line
+        .split_once('{')
+        .unwrap()
+        .1
+        .split_once('}')
+        .unwrap()
+        .0
+        .split(',')
+        .map(|n| n.trim().parse::<f64>().unwrap())
+        .collect();
+    assert_eq!(numbers.len(), 3, "not three numbers: {line}");
+
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())
+            .unwrap();
+    let seed = report["navmesh"]["seed"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the report has no navmesh.seed: {report}"));
+    assert_eq!(seed.len(), 3, "not three numbers: {seed:?}");
+    for (i, want) in numbers.iter().enumerate() {
+        assert_eq!(
+            seed[i].as_f64().unwrap(),
+            *want,
+            "the report's seed[{i}] differs from the config line {line}"
+        );
+    }
+}
+
 #[test]
 fn the_report_has_the_violations() {
     let (_dir, env, proj) = setup();

@@ -14,9 +14,13 @@ mesh with the generator inside Náves (the `dayzmake-core` library). No other pr
 The order is `naves build`, then `naves navmesh`, then `naves build` again:
 
 1. `naves build <project>` builds the mod. The generated world config has a `Navmesh` class that inherits the game's
-   agent size, tile size and jump and climb link types from Livonia and sets the file name and the generation seed
-   (the ground at the middle of the map).
-2. `naves navmesh <project>` writes `<project>/navmesh/<world>.nm`.
+   agent size, tile size and jump and climb link types from Livonia and sets the file name and the generation seed:
+   the ground at the middle of the map. The build records that seed in `build/report.json` as well.
+2. `naves navmesh <project>` writes `<project>/navmesh/<world>.nm`. It passes the seed of the build to the generator
+   itself, because `DayZDiag` sends the world's seed at height 0 and the generator's island filter looks 30 m around
+   the seed only: with the seed at height 0 it finds no polygon on a map whose ground is far from the water line and
+   skips the filter, which leaves isolated islands walkable. A project without `build/report.json` (built with an
+   older Náves) makes the run say so and use the seed of the data server, so run `naves build` first.
 3. `naves build <project>` packs the mesh into the mod. **If `<project>/navmesh/<world>.nm` exists, `naves build`
    packs it.**
 
@@ -45,6 +49,10 @@ naves build  berchtesgaden
 - The generator builds about 10 to 20 tiles per second. A 6.4 km map has 128 × 128 tiles of 50 m.
 - Progress goes to standard error, at most once a second (`navmesh: 32/163 tiles`). The last line on standard output
   names the file: `wrote <project>/navmesh/<world>.nm (161 tiles, 2 empty, 12.4 s)`.
+- The island filter floods the mesh from the seed and flags every polygon it cannot reach. When it finds no polygon
+  near the seed it does not run, and the run says so on standard error:
+  `navmesh: island filter skipped: no polygon near the seed (512.0 585.5 512.0)`. Such a mesh has no islands
+  flagged; a seed on the ground (the one from `build/report.json`) is what the filter needs.
 - A run that fails after the server started — the wait for a server that never answers steadily, or tiles that
   cannot be built — stops `DayZDiag` too and keeps the sandbox, because the `diag.log` and the RPT in it are what
   explain the failure; the error says where the folder is. A run that worked deletes it.

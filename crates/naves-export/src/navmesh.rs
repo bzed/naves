@@ -40,6 +40,13 @@ pub struct NavmeshOptions {
     /// Connect and retry rules of the data server client; `None`: five attempts one second apart, ten
     /// seconds to connect, ten minutes per answer.
     pub retry: Option<RetryPolicy>,
+    /// The seed of the island filter, `[x, y, z]`; `None`: the `seedPosition` the data server or the capture
+    /// reports.
+    ///
+    /// `DayZDiag` reports the seed at height 0, and the filter only looks 30 m around it, so a map whose
+    /// ground is far from the water line needs the seed of its config: `naves build` records it in
+    /// `build/report.json` and `naves navmesh` passes it here (see `crate::config`).
+    pub seed: Option<[f32; 3]>,
 }
 
 /// What a finished run produced.
@@ -53,6 +60,14 @@ pub struct NavmeshReport {
     pub empty: usize,
     /// Wall time of the run in seconds.
     pub seconds: f64,
+    /// Whether the island filter found a polygon near the seed.
+    ///
+    /// A run without it leaves every isolated polygon unflagged: the filter did not run (the world turns it
+    /// off) or it found nothing near the seed, which is what a seed that does not lie on the ground does.
+    pub islands_found: bool,
+    /// The seed the island filter used: [`NavmeshOptions::seed`], else the one the data server or the capture
+    /// reported. Present also when the filter did not run.
+    pub seed: Option<[f32; 3]>,
 }
 
 /// Why a navmesh run failed.
@@ -99,6 +114,39 @@ pub enum NavmeshError {
     /// [`generate_navmesh`], which is handed an address of a server that already runs.
     #[error("{0}")]
     Start(String),
+}
+
+/// `value` as an `f32`, or `None` when it does not fit one.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the value is checked to be finite and inside the range of f32 first"
+)]
+fn fitting_f32(value: f64) -> Option<f32> {
+    if !value.is_finite() || value.abs() > f64::from(f32::MAX) {
+        return None;
+    }
+    Some(value as f32)
+}
+
+/// The seed of the island filter in the text of a `build/report.json`, if it holds a usable one.
+///
+/// `naves build` writes `{"navmesh": {"seed": [x, y, z]}}` there: the ground at the middle of the map, which is
+/// what [`NavmeshOptions::seed`] wants (the data server reports the seed at height 0 instead).
+///
+/// The file is untrusted input: text that is not JSON, has no `navmesh.seed`, or holds something that is not
+/// three finite numbers that fit an `f32` gives `None`.
+#[must_use]
+pub fn seed_of_report(report: &str) -> Option<[f32; 3]> {
+    let report: serde_json::Value = serde_json::from_str(report).ok()?;
+    let numbers = report.get("navmesh")?.get("seed")?.as_array()?;
+    if numbers.len() != 3 {
+        return None;
+    }
+    let mut seed = [0.0_f32; 3];
+    for (slot, value) in seed.iter_mut().zip(numbers) {
+        *slot = fitting_f32(value.as_f64()?)?;
+    }
+    Some(seed)
 }
 
 /// The `navmesh` folder of a project.
@@ -190,6 +238,9 @@ fn retrying<T>(retry: &RetryPolicy, mut step: impl FnMut() -> io::Result<T>) -> 
 /// `progress` is called on the calling thread after every finished tile and once at the end, with
 /// the number of tiles dealt with and the number planned.
 ///
+/// The island filter floods the mesh from [`NavmeshOptions::seed`], or from the seed the data server or the
+/// capture reports when that is `None`; [`NavmeshReport::islands_found`] says whether it found a polygon there.
+///
 /// # Errors
 ///
 /// [`NavmeshError::Server`] when the data server cannot be reached, [`NavmeshError::Generate`] when
@@ -209,6 +260,7 @@ pub fn generate_navmesh(
     let mut generator = GenerateOptions::default();
     generator.threads = options.threads;
     generator.retry = retry.clone();
+    generator.seed = options.seed;
     let mut report_progress = |p: &Progress| progress(p.done, p.total);
     let report = match source {
         NavmeshSource::Server(host) => {
@@ -300,5 +352,7 @@ pub fn generate_navmesh(
         built: report.built,
         empty: report.empty,
         seconds: report.seconds,
+        islands_found: report.islands.is_some(),
+        seed: report.seed,
     })
 }
