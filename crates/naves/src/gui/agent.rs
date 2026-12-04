@@ -392,7 +392,7 @@ impl NavesApp {
                     return Ready::NotYet("The roads are being generated".to_string());
                 }
                 RoadsState::ToolsMissing(tools) => {
-                    return Ready::Failed(format!("Roads need dayzmake: {tools}"));
+                    return Ready::Failed(format!("Roads need the game's files: {tools}"));
                 }
                 RoadsState::Failed(error) => return Ready::Failed(error.clone()),
             }

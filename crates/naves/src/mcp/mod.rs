@@ -107,7 +107,7 @@ pub struct RenderParams {
     /// What to draw.
     overlay: OverlayArg,
     /// Layers to draw over it, by id: `terrain_changes`, `too_steep_to_walk`, `roads`, `paths`, `drivable`. The road
-    /// layers generate the roads, which needs dayzmake and the DayZ Server install. Drawn in a fixed order.
+    /// layers generate the roads, which needs the DayZ Server install. Drawn in a fixed order.
     layers: Option<Vec<String>>,
 }
 
@@ -1307,7 +1307,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Searches the models of the game's files: the `query` words must each be in a model's path or in the group the editor lists it in, whatever the case. `limit` is at most 50 (the default). Returns {models, more}: each model's `path` (for model_place, model_change, object_edit and bridge_replace), the `group` it is listed in, its `length_m` and `width_m` and its `footprint` as [x, y] points in metres, which are null for a model whose size cannot be read. Needs dayzmake."
+        description = "Searches the models of the game's files: the `query` words must each be in a model's path or in the group the editor lists it in, whatever the case. `limit` is at most 50 (the default). Returns {models, more}: each model's `path` (for model_place, model_change, object_edit and bridge_replace), the `group` it is listed in, its `length_m` and `width_m` and its `footprint` as [x, y] points in metres, which are null for a model whose size cannot be read. Needs the DayZ Server install."
     )]
     async fn catalog_search(
         &self,
@@ -1337,7 +1337,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "The numbers of the generated road network: kilometres per surface, pieces, stretches and how many are not closed, the median distance of the pieces from the OpenStreetMap line, the steepest grade, the deepest cut and highest fill, the length that vehicles cannot drive, the largest distance of a piece from the ground and the length of paths that are too steep to walk. Generates the roads (dayzmake and the DayZ Server install are needed). A project without OpenStreetMap files has empty numbers."
+        description = "The numbers of the generated road network: kilometres per surface, pieces, stretches and how many are not closed, the median distance of the pieces from the OpenStreetMap line, the steepest grade, the deepest cut and highest fill, the length that vehicles cannot drive, the largest distance of a piece from the ground and the length of paths that are too steep to walk. Generates the roads (the DayZ Server install is needed). A project without OpenStreetMap files has empty numbers."
     )]
     async fn roads_stats(&self) -> Result<CallToolResult, McpError> {
         let map = match self
@@ -1597,7 +1597,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Build the mod and the server mission of the project (takes a while). Returns the mod and mission folders, warnings and the progress lines. Needs dayzmake, DayZ Tools and Proton, see the manual."
+        description = "Build the mod and the server mission of the project (takes a while). Returns the mod and mission folders, warnings and the progress lines. Needs DayZ Tools and Proton, see the manual."
     )]
     async fn build(&self) -> Result<CallToolResult, McpError> {
         Ok(match self.host.build().await {

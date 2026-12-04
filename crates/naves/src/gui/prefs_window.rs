@@ -29,7 +29,7 @@ pub enum PrefsTab {
     Keyboard,
     /// The wheel, the fade, the scale and what a project opens with.
     Map,
-    /// The paths of dayzmake, Steam, DayZ Tools, DayZ, DayZ Server and Proton.
+    /// The paths of Steam, DayZ Tools, DayZ, DayZ Server and Proton.
     ExternalTools,
     /// Whether MCP clients may use the running editor, and the connection for them.
     Agent,
@@ -874,7 +874,6 @@ fn start_add(
 fn tool_slot<'a>(app: &'a mut NavesApp, tool: &str) -> Option<&'a mut Option<PathBuf>> {
     let t = &mut app.prefs.tools;
     match tool {
-        "dayzmake" => Some(&mut t.dayzmake),
         "Steam" => Some(&mut t.steam_root),
         "DayZ Tools" => Some(&mut t.dayz_tools),
         "DayZ" => Some(&mut t.dayz),

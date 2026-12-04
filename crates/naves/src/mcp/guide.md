@@ -76,7 +76,7 @@ Look first, then change, then check, and build last.
   quick check that the map can be made at all, and how large a rectangle is worth asking for.
 <!-- the tools only the editor serves -->
 - `render_topdown`: a PNG of a rectangle, north up, with an overlay and the layers you ask for. This is how to
-  look at the map. The road layers generate the roads first, which needs dayzmake and the DayZ Server install.
+  look at the map. The road layers generate the roads first, which needs the DayZ Server install.
 - `osm_import`: make or refresh the project's OpenStreetMap copy. Needed before the `osm_` tools and before a
   build in a new project.
 - `osm_kinds`: how many features of each kind touch the map (road, path, waterway, woodland, tree, building,

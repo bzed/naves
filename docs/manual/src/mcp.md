@@ -98,7 +98,7 @@ Most clients take a command and its arguments. For a client that reads a JSON co
 ```
 
 Give the full path of the project folder. The environment variables from [Installation](installation.md)
-(`DAYZMAKE`, `STEAM_ROOT`, …) must be visible to the client's process for the `build` tool to find its tools.
+(`STEAM_ROOT`, `PROTON`, …) must be visible to the client's process for the `build` tool to find its tools.
 
 ## Tools
 
@@ -160,7 +160,7 @@ errors. The map's size is in `heightmap_stats` as `map_size_m`.
 `render_topdown` also takes `layers`, a list of ids drawn over the overlay in a fixed order (the order of the list
 does not matter): `terrain_changes`, `too_steep_to_walk`, `roads`, `paths` and `drivable`. An unknown id is an
 error that lists the known ones. The layers that show the roads generate them (the first time; the result is cached
-until the project or `edits/ways.toml` changes), which needs `dayzmake` and the DayZ Server install; a render without those layers never
+until the project or `edits/ways.toml` changes), which needs the DayZ Server install; a render without those layers never
 does.
 
 **`roads_list`** takes the rectangle like `render_topdown` (an inverted, empty or non-finite one is an error) and
@@ -239,7 +239,7 @@ the Roads level, or press Ctrl+R); before that the note is there too.
 is a `catalog_search`: it answers `{models, more}` with the models of the game's files whose path or group holds
 every word — `{"path": "dz\\structures\\roads\\parts\\asf1_6.p3d", "group": "Pieces, wide asphalt", "length_m":
 25.0, "width_m": 8.0, "footprint": [[-4, -12.5], ...]}`, the size and the outline of the model in metres — and
-takes a `limit` of at most 50. It needs `dayzmake` and the DayZ install, as the editor's model lists do.
+takes a `limit` of at most 50. It needs the DayZ Server install, as the editor's model lists do.
 
 `model_place {"model": "dz\\structures\\roads\\parts\\asf1_6.p3d", "point": [700, 700], "yaw_deg": 45, "scale":
 1.5}` places a model, `model_change {"id": 3, "point": [720, 700]}` moves it, `object_edit {"object":
@@ -256,7 +256,7 @@ the earthwork shapes attached to it, in one step.
 empty numbers and no violations, not an error. `validation_list` takes an optional `rule` (`road_not_drivable`,
 `road_misses_terrain`, `path_too_steep`, `road_grade`, `road_gap`, `road_kink`, `road_in_water`, `road_conflict`,
 `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `junction_too_steep`, `road_far_from_ground`, `road_over_water`, `road_duplicate_dropped`, `bridge_clearance`, `bridge_blocks_road`, `bridge_not_built`, `bridge_buried`, `bridge_post_floats`, `bridge_end_step`, `road_roundabout_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made`, `bridge_end_at_junction`, `road_curve_widened`, `road_curve_too_tight`, `road_curve_planned`, `road_curve_not_planned`, `lot_smoothed`, `lot_surface_only`, `lot_excluded`, `lot_steep`, `lot_move_limited`, `road_in_lot_dropped`, `edit_broken`, `edit_original_changed`, `edit_outside_map`) and then lists only that rule. If
-the tools are missing, the error starts with "Roads need dayzmake" and says what is missing.
+the tools are missing, the error starts with "Roads need the game's files" and says what is missing.
 
 **`build`** runs the same build as [`naves build`](cli.md), which can take minutes. The result lists the
 progress lines the build printed, `planning`, the one-line summary of road planning, `smoothing`, the one-line summary of the road smoothing, `lots`, the one-line

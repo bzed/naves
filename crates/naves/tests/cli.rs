@@ -338,10 +338,8 @@ fn build_names_missing_tools_before_doing_anything() {
         .assert()
         .failure();
     let err = stderr(&out);
-    assert!(
-        err.contains("dayzmake") && err.contains("DAYZMAKE"),
-        "{err}"
-    );
+    assert!(err.contains("Steam") && err.contains("STEAM_ROOT"), "{err}");
+    assert!(!err.contains("dayzmake"), "{err}");
     assert!(!proj.join("build").exists(), "no work was started");
 }
 
@@ -388,7 +386,7 @@ fn rebuild_removes_stale_files() {
 }
 
 #[test]
-#[ignore = "needs Steam, DayZ Tools, Proton, dayzmake"]
+#[ignore = "needs Steam, DayZ Tools, Proton"]
 fn builds_koenigssee_fixture() {
     let home = tempfile::tempdir().unwrap();
     let proj = new_project(home.path());
@@ -400,12 +398,8 @@ fn builds_koenigssee_fixture() {
     cmd.arg("build").arg(&proj).assert().success();
     let pbo = proj.join("build/@naves_test/addons/naves_test.pbo");
     assert!(pbo.is_file());
-    let verify = std::process::Command::new("dayzmake")
-        .arg("inspect")
-        .arg(&pbo)
-        .output()
-        .unwrap();
-    assert!(verify.status.success());
+    let mut file = std::io::BufReader::new(std::fs::File::open(&pbo).unwrap());
+    dayzmake_core::pbo::PBO::read(&mut file).unwrap();
 }
 
 #[test]
@@ -452,8 +446,8 @@ fn naves_build_uses_the_settings() {
     write_settings(
         home.path(),
         &format!(
-            "[tools]\ndayzmake = {:?}\nsteam_root = {:?}\ndayz_server = {:?}\n",
-            fakes.dayzmake, fakes.steam, fakes.server
+            "[tools]\nsteam_root = {:?}\ndayz_server = {:?}\n",
+            fakes.steam, fakes.server
         ),
     );
     let out = naves(home.path())
@@ -475,7 +469,7 @@ fn a_settings_path_that_does_not_exist_is_named() {
     let proj = new_project(home.path());
     write_settings(
         home.path(),
-        "[tools]\ndayzmake = \"/nonexistent/dayzmake\"\n",
+        "[tools]\nsteam_root = \"/nonexistent/steam\"\n",
     );
     let out = naves(home.path())
         .arg("build")
@@ -484,7 +478,7 @@ fn a_settings_path_that_does_not_exist_is_named() {
         .failure();
     let err = stderr(&out);
     assert!(
-        err.contains("/nonexistent/dayzmake") && err.contains("settings"),
+        err.contains("/nonexistent/steam") && err.contains("settings"),
         "{err}"
     );
 }

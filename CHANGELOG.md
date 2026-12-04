@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - The window draws with wgpu (Vulkan, Metal or DirectX 12) and starts again with OpenGL when no usable graphics card is found; Ctrl+Tab then says that the 3D view needs one. `naves build` and `naves mcp` need no graphics card.
+- The road catalog reads the game's road archives, and `naves build` unpacks them for `binarize`, inside Náves (the `dayzmake-core` library) instead of by `dayzmake inspect`, `cat` and `unpack`; only the models the catalog needs are read, never the whole archive, and an unusable archive is an error naming the file.
+- The terrain images are converted to PAA inside Náves (the `dayzmake-core` library) instead of by a `dayzmake img2paa` call; the result keeps the colour tags the game needs.
+- The signing keys are made, the mod PBO is packed (`config.cpp` rapified) and signed inside Náves (the `dayzmake-core` library) instead of by `dayzmake keygen` and `dayzmake build`; `build/logs/dayzmake-build.log` and `keygen.log` are gone, and the PBO and its `.bisign` are the same bytes on every build.
+- The road models are read inside Náves (the `dayzmake-core` library) by a new reader that reads some bridge and road pieces the old one skipped (28 roadways, 21 Geometry LODs and 45 animated or material models in `structures_roads`, `structures_bliss` and `structures_industrial`), so bridges and panels can differ on an existing project. The cached road catalog is read again once.
 - Search in the item list matches words in any order, also in file names and model paths.
 - The item list scrolls quickly through long lists; an index on its right edge jumps to a group, and Up and Down move through the items.
 - Road pieces in the list show their shape and say what they are: straight, curve with radius and angle, end, junction, bridge. The file name moves to a second line.
@@ -21,6 +25,11 @@ All notable changes to this project are documented here. The format follows
 - Switching to another agent in the chat keeps the conversation, and the new agent gets it with your next message.
 - Settings → Agent and the manual say plainly that, while access is on, any program you run can use the open editor through `naves mcp --attach` (the entry holds no secret and the bare attach falls back to the newest editor).
 - Edits of generated objects live in `edits/objects.toml` in latitude and longitude and follow their object by place when its name changed; `edits/overrides.toml` is still read, and the editor moves it into `edits/objects.toml` the first time you change an object, keeping the old file as `overrides.toml.migrated`. The moved edits are a step of their own, so undoing your first object edit leaves them in place.
+
+### Removed
+
+- Náves no longer needs the `dayzmake` program: every call to it runs inside Náves now. The settings key `tools.dayzmake` (and the old `tools.armake2`) and the variables `DAYZMAKE` and `ARMAKE2` are ignored; old settings files still load and the keys are dropped when the file is saved. The External tools tab has no dayzmake row, and a missing `dayzmake` can no longer stop a build or the road layers.
+- Packaging: the Debian package description no longer lists dayzmake as a requirement (collected for `debian/changelog` at the next release).
 
 ### Fixed
 
