@@ -2901,6 +2901,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tiff",
+ "tracing",
  "ureq",
  "wait-timeout",
  "walkdir",

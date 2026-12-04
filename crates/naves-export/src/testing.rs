@@ -29,14 +29,6 @@ case "$1" in
   cat)
     tree="$trees/$(basename "$2" .pbo)"
     cp "$tree/$(printf '%s' "$3" | tr '\\' '/')" "$4" ;;
-  keygen)
-    shift; [ "$1" = "-f" ] && shift
-    : > "$1.biprivatekey"; : > "$1.bikey" ;;
-  build)
-    shift; key=""
-    while [ $# -gt 2 ]; do case "$1" in -k) key="$2"; shift 2;; *) shift;; esac; done
-    { echo "key=$key"; (cd "$1" && find . -type f | sort); } > "$2"
-    : > "$2.$(basename "$key" .biprivatekey).bisign" ;;
   *) echo "unexpected dayzmake call: $*" >&2; exit 2 ;;
 esac"#;
 

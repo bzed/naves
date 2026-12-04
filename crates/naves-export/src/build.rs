@@ -18,11 +18,13 @@
 //! build (a different grid size, an old PBO) ends up in the new mod. `<project>/secrets/` is never removed.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
+use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use dayzmake_core::paa::{Paa, PaaFormat};
+use dayzmake_core::pbo::{PBO, PackOptions};
+use dayzmake_core::sign::{BIPrivateKey, BISignVersion, signature_path};
+use dayzmake_core::warning::Warnings;
 use naves_core::bridgekind::{BridgeFit, BridgeKind};
 use naves_core::conform::ConformError;
 use naves_core::dem::DemError;
@@ -41,7 +43,7 @@ use naves_formats::paa::{ColourTags, PaaError, with_colour_tags};
 use naves_formats::wrp8::{EditableWorld, WorldObject};
 use rayon::prelude::*;
 
-use crate::bridge::{Finished, copy_tree, run_supervised};
+use crate::bridge::copy_tree;
 use crate::catalog_read::{CatalogReadError, unpack_roads, unpack_used};
 use crate::config::{prefix, world_config_with};
 use crate::generate::{Generated, Stages, generate_with};
@@ -53,10 +55,8 @@ use naves_core::edits::{EditIssue, TerrainIssue};
 use naves_core::osmkind::PlaceName;
 use naves_core::validate::sort_violations;
 
-/// How long one `dayzmake` call may take.
-const DAYZMAKE_TIMEOUT: Duration = Duration::from_mins(30);
-/// How much of a failed tool's output goes into the error message.
-const ERROR_OUTPUT_CHARS: usize = 2000;
+/// The length of the generated signing keys in bits (what the game and Arma 3 use).
+const KEY_BITS: u32 = 1024;
 
 /// What a successful build produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,31 +229,6 @@ fn remove_dir(path: &Path) -> Result<(), BuildError> {
     }
 }
 
-/// Runs `dayzmake` with `args` (never through a shell); its output goes to `log`.
-fn dayzmake(tools: &Tools, args: &[&OsStr], cwd: &Path, log: &Path) -> Result<(), BuildError> {
-    let mut cmd = std::process::Command::new(&tools.dayzmake);
-    cmd.args(args).current_dir(cwd);
-    let shown = args
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let status = match run_supervised(&mut cmd, log, DAYZMAKE_TIMEOUT)? {
-        Finished::Exited(status) if status.success() => return Ok(()),
-        Finished::Exited(status) => status
-            .code()
-            .map_or("killed by a signal".to_string(), |c| format!("exit {c}")),
-        Finished::TimedOut => "timed out".to_string(),
-    };
-    let text = std::fs::read_to_string(log).unwrap_or_default();
-    let skip = text.chars().count().saturating_sub(ERROR_OUTPUT_CHARS);
-    Err(BuildError::Dayzmake {
-        args: shown,
-        status,
-        output: text.chars().skip(skip).collect(),
-    })
-}
-
 /// The average colour (red, green, blue, alpha) of the PNG `name`.
 fn average_colour(name: &Path, png: &[u8]) -> Result<[u8; 4], BuildError> {
     let img = image::load_from_memory(png).map_err(|e| BuildError::Io {
@@ -278,30 +253,75 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), BuildError> {
     std::fs::write(path, bytes).map_err(io_err(path))
 }
 
+/// Writes `bytes` to `path` through a temporary file in the same folder, so no reader sees half of it.
+fn write_atomic(
+    path: &Path,
+    what: &'static str,
+    write: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> Result<(), BuildError> {
+    let core = |source| BuildError::DayzmakeCore {
+        what,
+        path: path.to_path_buf(),
+        source,
+    };
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(core)?;
+    write(temp.as_file_mut()).map_err(core)?;
+    temp.as_file_mut().sync_all().map_err(core)?;
+    temp.persist(path).map_err(|e| core(e.error))?;
+    Ok(())
+}
+
 /// The signing key pair `secrets/naves_<world>.{biprivatekey,bikey}`; created if missing.
-fn ensure_keys(
-    tools: &Tools,
-    project_dir: &Path,
-    world: &str,
-    log: &Path,
-) -> Result<(PathBuf, PathBuf), BuildError> {
+fn ensure_keys(project_dir: &Path, world: &str) -> Result<(PathBuf, PathBuf), BuildError> {
     let secrets = project_dir.join("secrets");
     std::fs::create_dir_all(&secrets).map_err(io_err(&secrets))?;
     let name = format!("naves_{world}");
     let private = secrets.join(format!("{name}.biprivatekey"));
     let public = secrets.join(format!("{name}.bikey"));
     if !private.is_file() {
-        dayzmake(
-            tools,
-            &[OsStr::new("keygen"), OsStr::new("-f"), OsStr::new(&name)],
-            &secrets,
-            log,
-        )?;
+        let core = |what, path: &Path| {
+            let path = path.to_path_buf();
+            move |source| BuildError::DayzmakeCore { what, path, source }
+        };
+        let key =
+            BIPrivateKey::generate(KEY_BITS, name).map_err(core("cannot generate", &private))?;
+        let public_key = key
+            .to_public_key()
+            .map_err(core("cannot derive", &public))?;
+        // The public key first: a private key without its public key is an error on the next build.
+        write_atomic(&public, "cannot write", |f| public_key.write(f))?;
+        write_atomic(&private, "cannot write", |f| key.write(f))?;
     }
     if !public.is_file() {
         return Err(BuildError::MissingPublicKey { private, public });
     }
     Ok((private, public))
+}
+
+/// Packs `pack_dir` into `pbo` (`config.cpp` becomes `config.bin`, nothing is binarized) and signs it with the
+/// private key at `private`; returns the `.bisign` path next to the PBO.
+fn pack_and_sign(pack_dir: &Path, pbo: &Path, private: &Path) -> Result<PathBuf, BuildError> {
+    let core = |what, path: &Path| {
+        let path = path.to_path_buf();
+        move |source| BuildError::DayzmakeCore { what, path, source }
+    };
+    let mut warnings = Warnings::new();
+    let packed = PBO::from_directory(pack_dir, &PackOptions::build(), None, &mut warnings)
+        .map_err(core("cannot pack", pack_dir))?;
+    for warning in warnings.warnings() {
+        tracing::warn!("packing the mod: {warning}");
+    }
+    write_atomic(pbo, "cannot write", |f| packed.write(f))?;
+    let key = BIPrivateKey::read(&mut File::open(private).map_err(io_err(private))?)
+        .map_err(core("cannot read the key", private))?;
+    let sign = key
+        .sign(&packed, BISignVersion::V3)
+        .map_err(core("cannot sign", pbo))?;
+    let sign_path =
+        signature_path(pbo, key.name()).map_err(core("cannot name the signature of", pbo))?;
+    write_atomic(&sign_path, "cannot write", |f| sign.write(f))?;
+    Ok(sign_path)
 }
 
 /// Paths of one build below `<project>/build/`.
@@ -461,12 +481,7 @@ fn png_to_paa(name: &Path, png: &[u8], kind: PaaKind) -> Result<Vec<u8>, BuildEr
 }
 
 /// Packs the binarized world with its config and images and signs the PBO; returns nothing but writes the mod.
-fn pack_mod(
-    layout: &Layout,
-    tools: &Tools,
-    binarized_world: &Path,
-    mission_dir: &Path,
-) -> Result<(), BuildError> {
+fn pack_mod(layout: &Layout, binarized_world: &Path, mission_dir: &Path) -> Result<(), BuildError> {
     let pack_dir = layout
         .staging
         .join("pack")
@@ -507,32 +522,14 @@ fn pack_mod(
         std::fs::copy(&navmesh, &target).map_err(io_err(&navmesh))?;
     }
 
-    let (private, public) = ensure_keys(
-        tools,
-        &layout.project_dir,
-        &layout.world,
-        &layout.logs.join("keygen.log"),
-    )?;
+    let (private, public) = ensure_keys(&layout.project_dir, &layout.world)?;
     let addons = layout.new_mod.join("addons");
     let keys = layout.new_mod.join("keys");
     for dir in [&addons, &keys] {
         std::fs::create_dir_all(dir).map_err(io_err(dir))?;
     }
     let pbo = addons.join(format!("naves_{}.pbo", layout.world));
-    let args = [
-        OsStr::new("build"),
-        OsStr::new("-f"),
-        OsStr::new("-k"),
-        private.as_os_str(),
-        pack_dir.as_os_str(),
-        pbo.as_os_str(),
-    ];
-    dayzmake(
-        tools,
-        &args,
-        &layout.staging,
-        &layout.logs.join("dayzmake-build.log"),
-    )?;
+    pack_and_sign(&pack_dir, &pbo, &private)?;
     let bikey = keys.join(format!("naves_{}.bikey", layout.world));
     std::fs::copy(&public, &bikey).map_err(io_err(&bikey))?;
     Ok(())
@@ -1335,7 +1332,7 @@ pub fn build_with(
     )?;
 
     progress("Packing and signing the mod");
-    pack_mod(&layout, tools, &oprw, &new_mission)?;
+    pack_mod(&layout, &oprw, &new_mission)?;
     let osm_dates = generated.osm.as_ref().and_then(OsmSummary::dates);
     let credits = attribution(
         generated.used_land_cover,

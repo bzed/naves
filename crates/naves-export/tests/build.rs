@@ -50,6 +50,25 @@ fn setup() -> (tempfile::TempDir, FakeEnv, PathBuf) {
 
 fn quiet(_: &str) {}
 
+/// The entries of a PBO, with `/` as separator.
+fn pbo_names(path: &Path) -> Vec<String> {
+    let pbo = dayzmake_core::pbo::PBO::read(&mut std::fs::File::open(path).unwrap()).unwrap();
+    pbo.entry_names().map(|n| n.replace('\\', "/")).collect()
+}
+
+/// A fresh key pair `<name>.{biprivatekey,bikey}` in `dir` (a small key: the tests only need it to work).
+fn write_key_pair(dir: &Path, name: &str) {
+    let private = dayzmake_core::sign::BIPrivateKey::generate(1024, name.to_string()).unwrap();
+    private
+        .write(&mut std::fs::File::create(dir.join(format!("{name}.biprivatekey"))).unwrap())
+        .unwrap();
+    private
+        .to_public_key()
+        .unwrap()
+        .write(&mut std::fs::File::create(dir.join(format!("{name}.bikey"))).unwrap())
+        .unwrap();
+}
+
 #[test]
 fn builds_mod_keys_and_mission() {
     let (_dir, env, proj) = setup();
@@ -66,27 +85,27 @@ fn builds_mod_keys_and_mission() {
     );
     assert!(!lines.borrow().is_empty(), "progress is reported");
 
-    let pbo = std::fs::read_to_string(out.mod_dir.join("addons/naves_test.pbo")).unwrap();
+    let names = pbo_names(&out.mod_dir.join("addons/naves_test.pbo"));
     for wanted in [
-        "./$PBOPREFIX$",
-        "./config.cpp",
-        "./test.wrp",
-        "./data/layers/p_000-000.rvmat",
-        "./data/layers/s_000_000_lco.paa",
-        "./data/layers/m_000_000_lca.paa",
-        "./ce/cfgenvironment.xml",
-        "./ce/env/bear_territories.xml",
+        "config.bin",
+        "test.wrp",
+        "data/layers/p_000-000.rvmat",
+        "data/layers/s_000_000_lco.paa",
+        "data/layers/m_000_000_lca.paa",
+        "ce/cfgenvironment.xml",
+        "ce/env/bear_territories.xml",
     ] {
         assert!(
-            pbo.lines().any(|l| l == wanted),
-            "{wanted} missing from:\n{pbo}"
+            names.iter().any(|l| l == wanted),
+            "{wanted} missing from:\n{names:?}"
         );
     }
     assert!(
-        !pbo.contains(".png"),
-        "PNG sources must not be packed:\n{pbo}"
+        !names
+            .iter()
+            .any(|n| n.to_ascii_lowercase().ends_with("png")),
+        "PNG sources must not be packed:\n{names:?}"
     );
-    assert!(pbo.contains("key="), "{pbo}");
     assert_eq!(
         std::fs::read_to_string(proj.join("build/staging/pack/naves/worlds/test/$PBOPREFIX$"))
             .unwrap(),
@@ -159,8 +178,8 @@ fn rebuild_removes_stale_files_but_keeps_secrets() {
         std::fs::write(p, "stale").unwrap();
     }
     std::fs::create_dir_all(proj.join("secrets")).unwrap();
-    std::fs::write(proj.join("secrets/naves_test.biprivatekey"), "my key").unwrap();
-    std::fs::write(proj.join("secrets/naves_test.bikey"), "my public key").unwrap();
+    write_key_pair(&proj.join("secrets"), "naves_test");
+    let my_key = std::fs::read(proj.join("secrets/naves_test.biprivatekey")).unwrap();
     std::fs::write(proj.join("secrets/other.txt"), "keep").unwrap();
 
     build(&proj, &env.tools(), &quiet).unwrap();
@@ -174,8 +193,8 @@ fn rebuild_removes_stale_files_but_keeps_secrets() {
             .is_file()
     );
     assert_eq!(
-        std::fs::read_to_string(proj.join("secrets/naves_test.biprivatekey")).unwrap(),
-        "my key"
+        std::fs::read(proj.join("secrets/naves_test.biprivatekey")).unwrap(),
+        my_key
     );
     assert_eq!(
         std::fs::read_to_string(proj.join("secrets/other.txt")).unwrap(),
@@ -189,20 +208,6 @@ fn rebuild_removes_stale_files_but_keeps_secrets() {
 }
 
 #[test]
-fn a_failing_tool_reports_its_stderr() {
-    let (_dir, env, proj) = setup();
-    project(&proj, INSIDE);
-    env.replace_dayzmake("echo 'oops: cannot pack' >&2\nexit 4")
-        .unwrap();
-    let err = build(&proj, &env.tools(), &quiet).unwrap_err();
-    let text = err.to_string();
-    assert!(
-        text.contains("dayzmake") && text.contains("oops: cannot pack"),
-        "{text}"
-    );
-}
-
-#[test]
 fn non_ascii_project_names_give_ascii_files() {
     let (_dir, env, proj) = setup();
     let mut p = project(&proj, INSIDE);
@@ -211,8 +216,8 @@ fn non_ascii_project_names_give_ascii_files() {
     p.save(&proj).unwrap();
     let out = build(&proj, &env.tools(), &quiet).unwrap();
     assert!(out.mod_dir.ends_with("@naves_konigssee_test"));
-    let pbo = std::fs::read_to_string(out.mod_dir.join("addons/naves_konigssee_test.pbo")).unwrap();
-    assert!(pbo.is_ascii(), "{pbo}");
+    let names = pbo_names(&out.mod_dir.join("addons/naves_konigssee_test.pbo"));
+    assert!(names.iter().all(|n| n.is_ascii()), "{names:?}");
     let config = std::fs::read_to_string(
         proj.join("build/staging/pack/naves/worlds/konigssee_test/config.cpp"),
     )
@@ -225,12 +230,11 @@ fn existing_keys_are_reused_and_published() {
     let (_dir, env, proj) = setup();
     project(&proj, INSIDE);
     std::fs::create_dir_all(proj.join("secrets")).unwrap();
-    std::fs::write(proj.join("secrets/naves_test.biprivatekey"), "k").unwrap();
-    std::fs::write(proj.join("secrets/naves_test.bikey"), "my public key").unwrap();
+    write_key_pair(&proj.join("secrets"), "naves_test");
     let out = build(&proj, &env.tools(), &quiet).unwrap();
     assert_eq!(
-        std::fs::read_to_string(out.mod_dir.join("keys/naves_test.bikey")).unwrap(),
-        "my public key"
+        std::fs::read(out.mod_dir.join("keys/naves_test.bikey")).unwrap(),
+        std::fs::read(proj.join("secrets/naves_test.bikey")).unwrap()
     );
 }
 
@@ -250,14 +254,91 @@ fn private_key_without_public_key_is_an_error() {
 }
 
 #[test]
+fn the_mod_pbo_is_rapified_and_signed() {
+    use dayzmake_core::pbo::PBO;
+    use dayzmake_core::sign::{BIPublicKey, BISign};
+    let (_dir, env, proj) = setup();
+    project(&proj, INSIDE);
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    let path = out.mod_dir.join("addons/naves_test.pbo");
+    let pbo = PBO::read(&mut std::fs::File::open(&path).unwrap()).unwrap();
+    assert_eq!(pbo.prefix(), Some("naves\\worlds\\test"));
+    let names = pbo_names(&path);
+    assert!(names.iter().any(|n| n == "config.bin"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "config.cpp"), "{names:?}");
+    let key = BIPublicKey::read(
+        &mut std::fs::File::open(out.mod_dir.join("keys/naves_test.bikey")).unwrap(),
+    )
+    .unwrap();
+    let sign = BISign::read(
+        &mut std::fs::File::open(out.mod_dir.join("addons/naves_test.pbo.naves_test.bisign"))
+            .unwrap(),
+    )
+    .unwrap();
+    key.verify(&pbo, &sign).unwrap();
+}
+
+#[test]
+fn two_builds_give_the_same_pbo_and_signature() {
+    let (_dir, env, proj) = setup();
+    project(&proj, INSIDE);
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    let pbo = out.mod_dir.join("addons/naves_test.pbo");
+    let sign = out.mod_dir.join("addons/naves_test.pbo.naves_test.bisign");
+    let first = (std::fs::read(&pbo).unwrap(), std::fs::read(&sign).unwrap());
+    build(&proj, &env.tools(), &quiet).unwrap();
+    assert!(first.0 == std::fs::read(&pbo).unwrap(), "the PBO differs");
+    assert!(
+        first.1 == std::fs::read(&sign).unwrap(),
+        "the signature differs"
+    );
+}
+
+#[test]
+fn a_missing_key_pair_is_created_once() {
+    let (_dir, env, proj) = setup();
+    project(&proj, INSIDE);
+    assert!(!proj.join("secrets").exists());
+    build(&proj, &env.tools(), &quiet).unwrap();
+    let private = proj.join("secrets/naves_test.biprivatekey");
+    let public = proj.join("secrets/naves_test.bikey");
+    let first = (
+        std::fs::read(&private).unwrap(),
+        std::fs::read(&public).unwrap(),
+    );
+    assert!(!first.0.is_empty() && !first.1.is_empty());
+    build(&proj, &env.tools(), &quiet).unwrap();
+    assert!(
+        first.0 == std::fs::read(&private).unwrap(),
+        "private key changed"
+    );
+    assert!(
+        first.1 == std::fs::read(&public).unwrap(),
+        "public key changed"
+    );
+}
+
+#[test]
+fn an_unreadable_private_key_is_an_error_naming_the_file() {
+    let (_dir, env, proj) = setup();
+    project(&proj, INSIDE);
+    std::fs::create_dir_all(proj.join("secrets")).unwrap();
+    write_key_pair(&proj.join("secrets"), "naves_test");
+    std::fs::write(proj.join("secrets/naves_test.biprivatekey"), "not a key").unwrap();
+    let err = build(&proj, &env.tools(), &quiet).unwrap_err();
+    assert!(matches!(err, BuildError::DayzmakeCore { .. }), "{err}");
+    assert!(err.to_string().contains("naves_test.biprivatekey"), "{err}");
+}
+
+#[test]
 fn a_project_navmesh_is_packed_where_the_config_points() {
     let (_dir, env, proj) = setup();
     project(&proj, INSIDE);
     std::fs::create_dir_all(proj.join("navmesh")).unwrap();
     std::fs::write(proj.join("navmesh/test.nm"), "NAVMESH").unwrap();
     let out = build(&proj, &env.tools(), &quiet).unwrap();
-    let pbo = std::fs::read_to_string(out.mod_dir.join("addons/naves_test.pbo")).unwrap();
-    assert!(pbo.lines().any(|l| l == "./navmesh/test.nm"), "{pbo}");
+    let names = pbo_names(&out.mod_dir.join("addons/naves_test.pbo"));
+    assert!(names.iter().any(|l| l == "navmesh/test.nm"), "{names:?}");
 }
 
 #[test]
@@ -265,8 +346,8 @@ fn without_a_navmesh_nothing_navmesh_is_packed() {
     let (_dir, env, proj) = setup();
     project(&proj, INSIDE);
     let out = build(&proj, &env.tools(), &quiet).unwrap();
-    let pbo = std::fs::read_to_string(out.mod_dir.join("addons/naves_test.pbo")).unwrap();
-    assert!(!pbo.contains("navmesh"), "{pbo}");
+    let names = pbo_names(&out.mod_dir.join("addons/naves_test.pbo"));
+    assert!(!names.iter().any(|n| n.contains("navmesh")), "{names:?}");
 }
 
 /// The tags of a PAA file in order, with their payloads.
@@ -1083,10 +1164,12 @@ fn game_models_are_not_in_the_mod() {
     let (_dir, env, proj) = setup();
     roads_project(&proj);
     let out = build(&proj, &env.tools(), &quiet).unwrap();
-    let pbo = std::fs::read_to_string(out.mod_dir.join("addons/naves_test.pbo")).unwrap();
+    let names = pbo_names(&out.mod_dir.join("addons/naves_test.pbo"));
     assert!(
-        !pbo.contains(".p3d") && !pbo.lines().any(|l| l.starts_with("./dz")),
-        "{pbo}"
+        !names
+            .iter()
+            .any(|n| n.contains(".p3d") || n.starts_with("dz")),
+        "{names:?}"
     );
     // nor in the staging folder that binarize and the packer read
     let found = walkdir::WalkDir::new(proj.join("build"))
