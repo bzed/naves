@@ -14,7 +14,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-dayzmake-core = { version = "0.6.1", default-features = false, features = ["sign", "image", "navmesh"] }
+dayzmake-core = { version = "0.6.2", default-features = false, features = ["sign", "image", "navmesh"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 naves-core = { version = "0.1.0", path = "../naves-core" }
 naves-formats = { version = "0.1.0", path = "../naves-formats" }
