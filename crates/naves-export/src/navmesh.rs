@@ -8,9 +8,9 @@
 //! looks for it. A run with failed tiles writes `<world>.partial.nm` instead and leaves the old mesh
 //! alone, so a broken run never replaces a working navmesh.
 //!
-//! A capture makes a run repeatable and needs neither the game nor a server: `DayZDiag` with
-//! `-navmeshCapture` records one, and [`generate_navmesh`] replays it. Both sources produce the same
-//! bytes for the same tiles.
+//! A capture makes a run repeatable and needs neither the game nor a server: `dayzmake navmesh generate
+//! --record` saves the geometry a data server sent, and [`generate_navmesh`] replays it. Both sources
+//! produce the same bytes for the same tiles.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -247,7 +247,7 @@ pub fn generate_navmesh(
         })?;
     let stale = partial_path(project_dir, world);
     match std::fs::remove_file(&stale) {
-        // A partial mesh of an earlier run is the normal case: there is nothing to remove.
+        // No partial mesh from an earlier run is the normal case: there is nothing to remove.
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(source) => {
             return Err(NavmeshError::Io {
