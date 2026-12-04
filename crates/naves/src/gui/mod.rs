@@ -1170,7 +1170,13 @@ impl NavesApp {
 
     /// Whether something runs that the window must be repainted for to see it end.
     fn busy(&self) -> bool {
-        self.building() || self.job.is_some() || self.fetch.is_some() || self.osm.job.is_some()
+        self.building()
+            || self.job.is_some()
+            || self.fetch.is_some()
+            || self.osm.job.is_some()
+            || self.preview_job.is_some()
+            || self.roads_job.is_some()
+            || self.source_job.is_some()
     }
 
     /// Draws the whole window into `ui`.

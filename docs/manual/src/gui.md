@@ -186,8 +186,9 @@ through.
 The 3D view shows the terrain the game gets: once the roads are placed, the ground they shaped (cuts, embankments,
 bridge approaches), before that the DEM with your terrain edits. While you drag a terrain brush the view shows the
 result at once, on the tiles under the brush only. When you let go, the roads are fitted to the new terrain again in
-the background (the old roads stay on the map until the new ones are there), and the view then switches to the terrain
-they shaped.
+the background when the roads could be placed (otherwise press Ctrl+R); the old roads stay on the map until the new
+ones are there, and the view keeps the shaping of the old roads and your stroke meanwhile, then switches to the
+terrain the new roads shaped.
 
 The whole map is draped as one picture of up to 4096 pixels on a side; layers and the base map are drawn again when
 the map changes (an edit, a new build), not when you fade a layer.

@@ -704,3 +704,36 @@ fn a_stroke_stays_on_the_road_shaped_terrain_until_the_refit_arrives() {
         "the cut jumped: {seen} m, not {shaped} m"
     );
 }
+
+#[test]
+fn the_window_is_repainted_while_the_preview_and_the_refit_run() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d_with_roads(root.path());
+    h.key_press(egui::Key::Num1);
+    h.run_steps(3);
+    h.key_press(egui::Key::B);
+    h.run_steps(3);
+    let first = h.state().roads_serial;
+    let end = start_stroke(&mut h, egui::vec2(40.0, 0.0));
+    press(
+        &mut h,
+        egui::PointerButton::Primary,
+        end,
+        egui::Modifiers::NONE,
+        false,
+    );
+    // no input from here on: whoever polls the jobs must be woken by the repaint request alone
+    let mut seen_job = false;
+    let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
+    while h.state().roads_serial == first || h.state().roads_job.is_some() {
+        assert!(Instant::now() < deadline, "timed out waiting for the refit");
+        h.step();
+        let a = h.state();
+        if a.preview_job.is_some() || a.roads_job.is_some() || a.source_job.is_some() {
+            seen_job = true;
+            assert!(a.busy(), "a job runs and no repaint is asked for");
+        }
+        std::thread::yield_now();
+    }
+    assert!(seen_job, "no job was seen running");
+}
