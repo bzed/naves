@@ -2,14 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Fake external tools for tests (feature `test-util`, Unix only): a `proton` that "binarizes" by writing an `OPRW` file, a DayZ Server with a tiny
-//! `dayzOffline.enoch` and a Steam folder around them.
+//! `dayzOffline.enoch` and a Steam folder around them; and a synthetic navmesh capture for the navmesh
+//! tests ([`synthetic_capture`]).
 //!
 //! The CLI tests of the `naves` crate use [`FakeEnv::env`] to run the real binary against these fakes.
 
+use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dayzmake_core::navmesh::capture::CaptureWriter;
+use dayzmake_core::navmesh::testing::synthetic_world;
 use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
 
@@ -280,6 +284,23 @@ pub fn write_pbo_trees(dir: &Path) -> std::io::Result<()> {
                 &model.roadway,
             ),
         )?;
+    }
+    Ok(())
+}
+
+/// Writes dayzmake-core's synthetic navmesh world (3 x 3 tiles of 50 m) as a `.dzgeo` capture to `path`.
+///
+/// The `naves` CLI tests use it to feed `naves navmesh` a capture instead of a running `DayZDiag` data
+/// server.
+///
+/// # Errors
+///
+/// Any I/O error while writing the file.
+pub fn synthetic_capture(path: &Path) -> std::io::Result<()> {
+    let (params, tiles) = synthetic_world();
+    let mut writer = CaptureWriter::new(File::create(path)?, &params)?;
+    for tile in &tiles {
+        writer.add(tile)?;
     }
     Ok(())
 }
