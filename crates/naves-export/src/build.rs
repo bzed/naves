@@ -243,9 +243,33 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), BuildError> {
     std::fs::write(path, bytes).map_err(io_err(path))
 }
 
+/// Whether a file written by [`write_atomic`] is for the owner only (a private key) or readable by all.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Private,
+    Everyone,
+}
+
+/// Makes a file readable by the group and others (mode 0644); a temporary file is created 0600, and a
+/// dedicated server often runs as another user than the one who builds the mod.
+fn make_readable(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 /// Writes `bytes` to `path` through a temporary file in the same folder, so no reader sees half of it.
+/// The file is readable by everyone, except for `Access::Private`: that stays 0600.
 fn write_atomic(
     path: &Path,
+    access: Access,
     what: &'static str,
     write: impl FnOnce(&mut File) -> std::io::Result<()>,
 ) -> Result<(), BuildError> {
@@ -256,6 +280,9 @@ fn write_atomic(
     };
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(core)?;
+    if access == Access::Everyone {
+        make_readable(temp.path()).map_err(core)?;
+    }
     write(temp.as_file_mut()).map_err(core)?;
     temp.as_file_mut().sync_all().map_err(core)?;
     temp.persist(path).map_err(|e| core(e.error))?;
@@ -280,8 +307,10 @@ fn ensure_keys(project_dir: &Path, world: &str) -> Result<(PathBuf, PathBuf), Bu
             .to_public_key()
             .map_err(core("cannot derive", &public))?;
         // The public key first: a private key without its public key is an error on the next build.
-        write_atomic(&public, "cannot write", |f| public_key.write(f))?;
-        write_atomic(&private, "cannot write", |f| key.write(f))?;
+        write_atomic(&public, Access::Everyone, "cannot write", |f| {
+            public_key.write(f)
+        })?;
+        write_atomic(&private, Access::Private, "cannot write", |f| key.write(f))?;
     }
     if !public.is_file() {
         return Err(BuildError::MissingPublicKey { private, public });
@@ -302,7 +331,7 @@ fn pack_and_sign(pack_dir: &Path, pbo: &Path, private: &Path) -> Result<PathBuf,
     for warning in warnings.warnings() {
         tracing::warn!("packing the mod: {warning}");
     }
-    write_atomic(pbo, "cannot write", |f| packed.write(f))?;
+    write_atomic(pbo, Access::Everyone, "cannot write", |f| packed.write(f))?;
     let key = BIPrivateKey::read(&mut File::open(private).map_err(io_err(private))?)
         .map_err(core("cannot read the key", private))?;
     let sign = key
@@ -310,7 +339,9 @@ fn pack_and_sign(pack_dir: &Path, pbo: &Path, private: &Path) -> Result<PathBuf,
         .map_err(core("cannot sign", pbo))?;
     let sign_path =
         signature_path(pbo, key.name()).map_err(core("cannot name the signature of", pbo))?;
-    write_atomic(&sign_path, "cannot write", |f| sign.write(f))?;
+    write_atomic(&sign_path, Access::Everyone, "cannot write", |f| {
+        sign.write(f)
+    })?;
     Ok(sign_path)
 }
 
@@ -522,6 +553,8 @@ fn pack_mod(layout: &Layout, binarized_world: &Path, mission_dir: &Path) -> Resu
     pack_and_sign(&pack_dir, &pbo, &private)?;
     let bikey = keys.join(format!("naves_{}.bikey", layout.world));
     std::fs::copy(&public, &bikey).map_err(io_err(&bikey))?;
+    // a public key made by an earlier version may be 0600; the copy must be readable by the server's user
+    make_readable(&bikey).map_err(io_err(&bikey))?;
     Ok(())
 }
 

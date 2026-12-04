@@ -295,6 +295,25 @@ fn two_builds_give_the_same_pbo_and_signature() {
 }
 
 #[test]
+fn the_mod_files_are_readable_by_other_users_and_the_private_key_is_not() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode();
+    let (_dir, env, proj) = setup();
+    project(&proj, INSIDE);
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    for file in [
+        "addons/naves_test.pbo",
+        "addons/naves_test.pbo.naves_test.bisign",
+        "keys/naves_test.bikey",
+    ] {
+        let m = mode(&out.mod_dir.join(file));
+        assert_eq!(m & 0o044, 0o044, "{file} has mode {m:o}");
+    }
+    let m = mode(&proj.join("secrets/naves_test.biprivatekey"));
+    assert_eq!(m & 0o077, 0, "the private key has mode {m:o}");
+}
+
+#[test]
 fn a_missing_key_pair_is_created_once() {
     let (_dir, env, proj) = setup();
     project(&proj, INSIDE);
