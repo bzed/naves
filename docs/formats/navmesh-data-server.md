@@ -63,10 +63,10 @@ the mod or the world; wait, then look at the RPT.
 complete exchange (the world params request) and connects again at once, the new connection is refused
 (`Connection refused`, `strace` shows `ECONNREFUSED` within microseconds); a connect half a second later is
 answered, and a bare connect and close without a request does not trigger it. Probes every 0.4 s from the start
-were answered without a gap from 6.1 s to 42 s, so the port does not close during loading. `dayzmake-core`
-retries refused connects of tile requests, but not the world params request at the start of a run
-(bzed/dayzmake#150). `naves navmesh` therefore retries its probe and the start of the run, and waits for three
-probes in a row, two seconds apart, before it uses a server it started.
+were answered without a gap from 6.1 s to 42 s, so the port does not close during loading. Since 0.6.3
+`dayzmake-core` retries a refused connect of the probe and of the world params request at the start of a run
+too, not only of tile requests (bzed/dayzmake#150). `naves navmesh` also waits for three probes in a row, two
+seconds apart, before it uses a server it started.
 
 The RPT, the script log and the `.ADM` log land in `-profiles=`
 (`<sandbox>/profiles/DayZDiag_x64_<date>.RPT`).

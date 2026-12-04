@@ -1004,9 +1004,9 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dayzmake-core"
-version = "0.6.2"
+version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b6ba74e8efd371ef3fede31b41cf12a2fc0d6c8dd7c454d5609a1b5115df89a"
+checksum = "25828bd8dd3539297d14327bc5bdf2f8f048c569f907997938c8f30c43b738b8"
 dependencies = [
  "byteorder",
  "encoding_rs",
