@@ -546,6 +546,86 @@ fn free_port() -> u16 {
     port
 }
 
+/// How many times a `naves navmesh` run is tried on a fresh data port.
+///
+/// [`free_port`] binds port 0, reads the number and drops the listener again, so until the run checks it,
+/// another test of this binary — the two test programs of the workspace run at the same time — can be given
+/// the same ephemeral port as the local port of a client connection. Only the run's "port … is in use" start
+/// error comes from that, so only it is repeated, always with a fresh port; every other failure is the test's
+/// own.
+const PORT_ATTEMPTS: u32 = 5;
+
+/// Whether a run failed only because its data port was taken in the moment between picking it and checking it.
+fn port_was_taken(stderr: &str) -> bool {
+    stderr.contains(" is in use; is DayZ already running?")
+}
+
+/// The fakes plus a `naves navmesh` child that interacts with its data server, spawned by hand: `HOME` and the
+/// XDG folders are the test's, and the coverage profile is kept so a coverage run does not lose it.
+fn spawn_navmesh(fakes: &FakeEnv, home: &Path, proj: &Path, port: u16) -> std::process::Child {
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("naves"));
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("PATH", home.join("no-bin"));
+    for (key, value) in fakes.env() {
+        cmd.env(key, value);
+    }
+    // keep coverage runs from losing this program's profile data
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        cmd.env("LLVM_PROFILE_FILE", profile);
+    }
+    cmd.arg("navmesh")
+        .arg(proj)
+        .args(["--start-timeout", "60", "--data-port", &port.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// Standard error of a spawned program, collected in the background as one growing text: the test reads it
+/// while the program still runs.
+type Errors = std::sync::Arc<std::sync::Mutex<String>>;
+
+/// A spawned `naves navmesh` run whose data server it started, with the data port and its standard error.
+///
+/// The run is repeated with a fresh port while another test of this binary holds the port it was given (see
+/// [`PORT_ATTEMPTS`]): that failure ends the program before it reports its data server, so it is recognized
+/// here.
+fn start_navmesh(fakes: &FakeEnv, home: &Path, proj: &Path) -> (std::process::Child, Errors, u16) {
+    for attempt in 1..=PORT_ATTEMPTS {
+        let port = free_port();
+        let mut child = spawn_navmesh(fakes, home, proj, port);
+        let errors: Errors = collect_stderr(child.stderr.take().unwrap());
+        let started = format!("data server on 127.0.0.1:{port}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            if errors.lock().unwrap().contains(&started) {
+                return (child, errors, port);
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                let said = errors.lock().unwrap().clone();
+                assert!(
+                    attempt < PORT_ATTEMPTS && port_was_taken(&said),
+                    "the run ended ({status:?}) before it reported its data server: {said}"
+                );
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the data server was not reported within 60 s: {}",
+                errors.lock().unwrap()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    panic!("no data port was free after {PORT_ATTEMPTS} attempts");
+}
+
 /// Whether a process with this PID exists (`/proc/<pid>`, so also a zombie).
 fn running(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
@@ -762,25 +842,34 @@ fn navmesh_start_timeout_cleans_up() {
     let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
     let proj = bare_project(home.path());
     fake_build(&proj);
-    let port = free_port().to_string();
-    let mut cmd = naves(home.path());
-    with_fakes(&mut cmd, &fakes);
 
     let started = std::time::Instant::now();
-    let out = cmd
-        .arg("navmesh")
-        .arg(&proj)
-        .args(["--start-timeout", "1", "--data-port", &port])
-        .timeout(std::time::Duration::from_secs(60))
-        .assert()
-        .failure();
+    let mut attempt = 0;
+    let (port, out) = loop {
+        attempt += 1;
+        let port = free_port();
+        let mut cmd = naves(home.path());
+        with_fakes(&mut cmd, &fakes);
+        let out = cmd
+            .arg("navmesh")
+            .arg(&proj)
+            .args(["--start-timeout", "1", "--data-port", &port.to_string()])
+            .timeout(std::time::Duration::from_secs(60))
+            .output()
+            .unwrap();
+        // see PORT_ATTEMPTS: a port another test of this binary took is not what this test is about
+        if attempt == PORT_ATTEMPTS || !port_was_taken(&String::from_utf8_lossy(&out.stderr)) {
+            break (port, out);
+        }
+    };
     assert!(
         started.elapsed() < std::time::Duration::from_secs(60),
         "gave up in time: {:?}",
         started.elapsed()
     );
 
-    let err = stderr(&out);
+    assert_ne!(out.status.code(), Some(0), "the run has to fail");
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         err.contains(&format!("data server on 127.0.0.1:{port}")),
         "the start is reported: {err}"
@@ -907,34 +996,10 @@ fn navmesh_keeps_the_logs_when_the_generation_fails() {
     let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
     let proj = bare_project(home.path());
     fake_build(&proj);
-    let port = free_port();
 
-    // The real binary, spawned by hand: its data port has to be free while it checks it, so the fake server
-    // binds only after the fake `DayZDiag` started.
-    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("naves"));
-    cmd.env_clear()
-        .env("HOME", home.path())
-        .env("XDG_CONFIG_HOME", home.path().join(".config"))
-        .env("XDG_CACHE_HOME", home.path().join(".cache"))
-        .env("XDG_DATA_HOME", home.path().join(".local/share"))
-        .env("PATH", home.path().join("no-bin"));
-    for (key, value) in fakes.env() {
-        cmd.env(key, value);
-    }
-    // keep coverage runs from losing this program's profile data
-    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-        cmd.env("LLVM_PROFILE_FILE", profile);
-    }
-    let mut child = cmd
-        .arg("navmesh")
-        .arg(&proj)
-        .args(["--start-timeout", "60", "--data-port", &port.to_string()])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let errors = collect_stderr(child.stderr.take().unwrap());
+    // The run is spawned by hand: its data port has to be free while it checks it, so the fake server binds
+    // only after the run reported that its fake `DayZDiag` started.
+    let (mut child, errors, port) = start_navmesh(&fakes, home.path(), &proj);
     let diag = diag_pid(&fakes.root);
     let server = RejectingServer::start(port);
 
@@ -1012,40 +1077,12 @@ fn navmesh_interrupted_cleans_up() {
     let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
     let proj = bare_project(home.path());
     fake_build(&proj);
-    let port = free_port().to_string();
 
-    // The real binary, spawned by hand: the test has to send it a signal.
-    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("naves"));
-    cmd.env_clear()
-        .env("HOME", home.path())
-        .env("XDG_CONFIG_HOME", home.path().join(".config"))
-        .env("XDG_CACHE_HOME", home.path().join(".cache"))
-        .env("XDG_DATA_HOME", home.path().join(".local/share"))
-        .env("PATH", home.path().join("no-bin"));
-    for (key, value) in fakes.env() {
-        cmd.env(key, value);
-    }
-    // keep coverage runs from losing this program's profile data
-    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-        cmd.env("LLVM_PROFILE_FILE", profile);
-    }
-    let mut child = cmd
-        .arg("navmesh")
-        .arg(&proj)
-        .args(["--start-timeout", "60", "--data-port", &port])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let errors = collect_stderr(child.stderr.take().unwrap());
-    // Both have to be in place before the signal: the fake DayZDiag runs, and the handler is installed (the
-    // program says that the server starts only after that).
+    // The run is spawned by hand, because the test has to send it a signal; `start_navmesh` waits until it
+    // reports its data server, which it does only after the handler for the signal is installed.
+    let (mut child, errors, _port) = start_navmesh(&fakes, home.path(), &proj);
+    // The fake DayZDiag has to run too: it writes its pid file when it starts.
     let diag = diag_pid(&fakes.root);
-    let started = format!("data server on 127.0.0.1:{port}");
-    wait_until("the start of the data server to be reported", || {
-        errors.lock().unwrap().contains(&started)
-    });
 
     // Only this program's PID: never a name, and never our own process.
     let signalled = std::process::Command::new("kill")

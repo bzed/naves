@@ -89,6 +89,14 @@ fn options() -> ServerOptions {
     }
 }
 
+/// How many times a start is tried on a fresh port.
+///
+/// `free_port` binds `127.0.0.1:0`, reads the number and drops the listener again, so until the start checks
+/// it, another test of this binary can be given the same ephemeral port — as the local port of a client
+/// connection. Only the "port … is in use" failure of a start comes from that, so only it is repeated, always
+/// with a fresh port; every other failure is the test's own.
+const PORT_ATTEMPTS: u32 = 5;
+
 /// A free TCP port on `127.0.0.1`: bind port 0, read the number, drop it. The tests never use the real
 /// 36533, so a running DayZ cannot make them fail.
 fn free_port() -> u16 {
@@ -96,6 +104,50 @@ fn free_port() -> u16 {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     port
+}
+
+/// [`DataServer::start`] for `project_dir` with `base`, on a port that no other test holds (see
+/// [`PORT_ATTEMPTS`]).
+fn start_on_a_free_port(
+    setup: &Setup,
+    project_dir: &Path,
+    base: &ServerOptions,
+) -> Result<DataServer, NavmeshError> {
+    for attempt in 1..=PORT_ATTEMPTS {
+        let opts = ServerOptions {
+            data_port: free_port(),
+            ..base.clone()
+        };
+        let started = DataServer::start(&setup.env.tools(), project_dir, WORLD, &opts);
+        let taken =
+            matches!(&started, Err(NavmeshError::Start(message)) if message.contains("is in use"));
+        if taken && attempt < PORT_ATTEMPTS {
+            continue;
+        }
+        return started;
+    }
+    panic!("no data port was free after {PORT_ATTEMPTS} attempts");
+}
+
+/// A server that has to start: `base` are the options of the test, without its data port.
+fn start_server(setup: &Setup, project_dir: &Path, base: &ServerOptions) -> DataServer {
+    match start_on_a_free_port(setup, project_dir, base) {
+        Ok(server) => server,
+        Err(error) => panic!("the data server did not start: {error}"),
+    }
+}
+
+/// The message of a [`DataServer::start`] that has to fail: a port another test took is not the failure under
+/// test, so it is repeated with a fresh port like in [`start_server`].
+fn start_failure(setup: &Setup, project_dir: &Path, base: &ServerOptions) -> String {
+    match start_on_a_free_port(setup, project_dir, base) {
+        Ok(server) => {
+            drop(server);
+            panic!("the start should have failed");
+        }
+        Err(NavmeshError::Start(message)) => message,
+        Err(other) => panic!("expected NavmeshError::Start, got {other}"),
+    }
 }
 
 /// Polls `done` until it is true, with a deadline; no fixed sleeps to wait for state.
@@ -168,8 +220,7 @@ fn start_error(result: Result<DataServer, NavmeshError>) -> String {
 #[test]
 fn start_links_the_mod_and_writes_the_server_tree() {
     let setup = setup();
-    let opts = options();
-    let server = DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let server = start_server(&setup, setup.project.path(), &options());
 
     let link = setup.link();
     assert!(
@@ -251,8 +302,7 @@ fn start_links_the_mod_and_writes_the_server_tree() {
 #[test]
 fn stop_removes_the_link_the_sandbox_and_the_process() {
     let setup = setup();
-    let opts = options();
-    let server = DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let server = start_server(&setup, setup.project.path(), &options());
     let pid = diag_pid(&server);
     assert!(running(pid), "the fake server runs");
     let sandbox = server.sandbox().to_path_buf();
@@ -267,8 +317,7 @@ fn stop_removes_the_link_the_sandbox_and_the_process() {
 #[test]
 fn drop_cleans_up_too() {
     let setup = setup();
-    let opts = options();
-    let server = DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let server = start_server(&setup, setup.project.path(), &options());
     let pid = diag_pid(&server);
     let sandbox = server.sandbox().to_path_buf();
 
@@ -283,9 +332,8 @@ fn drop_cleans_up_too() {
 fn a_stale_link_to_this_mod_is_reused() {
     let setup = setup();
     std::os::unix::fs::symlink(setup.mod_dir(), setup.link()).unwrap();
-    let opts = options();
 
-    let server = DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let server = start_server(&setup, setup.project.path(), &options());
     assert_eq!(
         std::fs::read_link(setup.link()).unwrap(),
         setup.mod_dir().canonicalize().unwrap()
@@ -306,14 +354,7 @@ fn a_foreign_entry_is_never_touched() {
             "file" => std::fs::write(&link, b"not a link\n").unwrap(),
             _ => std::os::unix::fs::symlink(&elsewhere, &link).unwrap(),
         }
-        let opts = options();
-
-        let message = start_error(DataServer::start(
-            &setup.env.tools(),
-            setup.project.path(),
-            WORLD,
-            &opts,
-        ));
+        let message = start_failure(&setup, setup.project.path(), &options());
 
         assert!(
             message.contains(&link.display().to_string()),
@@ -339,8 +380,7 @@ fn a_foreign_entry_is_never_touched() {
 #[test]
 fn stop_leaves_a_foreign_link_alone() {
     let setup = setup();
-    let opts = options();
-    let server = DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let server = start_server(&setup, setup.project.path(), &options());
     let elsewhere = setup.root.path().join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::remove_file(setup.link()).unwrap();
@@ -359,8 +399,7 @@ fn stop_leaves_a_foreign_link_alone() {
 #[test]
 fn a_stopper_ends_the_server_and_cleans_up() {
     let setup = setup();
-    let opts = options();
-    let server = DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let server = start_server(&setup, setup.project.path(), &options());
     let pid = diag_pid(&server);
     let sandbox = server.sandbox().to_path_buf();
     let stopper = server.stopper();
@@ -383,8 +422,7 @@ fn a_stopper_ends_the_server_and_cleans_up() {
 #[test]
 fn a_stopper_leaves_a_foreign_link_alone() {
     let setup = setup();
-    let opts = options();
-    let server = DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let server = start_server(&setup, setup.project.path(), &options());
     let pid = diag_pid(&server);
     let sandbox = server.sandbox().to_path_buf();
     let elsewhere = setup.root.path().join("elsewhere");
@@ -440,14 +478,8 @@ fn a_busy_data_port_fails_before_anything_is_created() {
 fn no_build_says_to_run_naves_build() {
     let setup = setup();
     let empty = TempDir::new().unwrap();
-    let opts = options();
 
-    let message = start_error(DataServer::start(
-        &setup.env.tools(),
-        empty.path(),
-        WORLD,
-        &opts,
-    ));
+    let message = start_failure(&setup, empty.path(), &options());
 
     assert!(
         message.contains(&format!("naves build {}", empty.path().display())),
@@ -465,15 +497,15 @@ fn wait_ready_retries_until_the_probe_answers() {
         stable: 1,
         ..options()
     };
-    let mut server =
-        DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let mut server = start_server(&setup, setup.project.path(), &opts);
+    let port = server.host().port();
     let mut calls = 0_u32;
 
     server
         .wait_ready(&mut |host| {
             calls += 1;
             assert_eq!(host.name(), "127.0.0.1");
-            assert_eq!(host.port(), opts.data_port);
+            assert_eq!(host.port(), port);
             if calls < 3 {
                 return Err(std::io::Error::other("not yet"));
             }
@@ -495,8 +527,7 @@ fn wait_ready_wants_three_answers_in_a_row() {
         stable: 3,
         ..options()
     };
-    let mut server =
-        DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let mut server = start_server(&setup, setup.project.path(), &opts);
     // Ok, Err (the port closed again), then steady: the first answer is not taken as ready.
     let answers = [true, false, true, true, true];
     let mut calls = 0_usize;
@@ -527,8 +558,7 @@ fn wait_ready_gives_up_when_the_answers_are_not_steady() {
         stable: 3,
         ..options()
     };
-    let mut server =
-        DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let mut server = start_server(&setup, setup.project.path(), &opts);
     let mut calls = 0_u32;
 
     let message = match server.wait_ready(&mut |_host| {
@@ -556,8 +586,7 @@ fn wait_ready_gives_up_and_names_the_log() {
         poll: Duration::from_millis(1),
         ..options()
     };
-    let mut server =
-        DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let mut server = start_server(&setup, setup.project.path(), &opts);
     // The server is up once the fake wrote its RPT; it just never serves a probe.
     let rpt = server.sandbox().join("profiles/fake.RPT");
     wait_until("the fake DayZDiag to write its RPT", || rpt.exists());
@@ -585,8 +614,7 @@ fn an_exited_server_is_reported_at_once() {
         poll: Duration::from_millis(100),
         ..options()
     };
-    let mut server =
-        DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let mut server = start_server(&setup, setup.project.path(), &opts);
     let started = Instant::now();
 
     let message = match server.wait_ready(&mut |_host| Err(std::io::Error::other("not there"))) {
