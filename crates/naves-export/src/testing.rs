@@ -227,12 +227,14 @@ impl FakeEnv {
         }
     }
 
-    /// Environment variables that make [`Tools::locate`] find these fakes.
+    /// Environment variables that make [`Tools::locate`] find these fakes, and that keep the sandboxes of a
+    /// run below [`FakeEnv::root`] instead of the system's temporary folder.
     #[must_use]
     pub fn env(&self) -> Vec<(&'static str, PathBuf)> {
         vec![
             ("STEAM_ROOT", self.steam.clone()),
             ("DAYZ_SERVER", self.server.clone()),
+            ("NAVES_SANDBOX_BASE", self.root.join("sandboxes")),
         ]
     }
 

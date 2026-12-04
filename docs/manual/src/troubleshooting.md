@@ -422,7 +422,7 @@ running. Only one game can run at a time. Stop it and run `naves navmesh` again,
 server of your own with `--server HOST[:PORT]`. A `Ctrl-C` stops a run's `DayZDiag` by itself, but a run that was
 killed hard (`kill -9`, a crash) leaves it running: stop it with
 `WINEPREFIX=<sandbox>/prefix/pfx "<Proton folder>/files/bin/wineserver" -k`, where the sandbox is the
-`naves-navmesh.*` folder in the sandbox base (`/var/tmp` by default).
+`naves-navmesh.*` folder in the sandbox base (`/var/tmp` by default, or `NAVES_SANDBOX_BASE`).
 
 **`<DayZ>/@naves_<world> exists and is not a symlink` / `... is a symlink to <elsewhere>`**
 `naves navmesh` links the project's mod into the DayZ install while `DayZDiag` runs, and the link is never replaced

@@ -689,6 +689,10 @@ fn navmesh_start_timeout_cleans_up() {
         "the kept sandbox holds the log ({kept}): {err}"
     );
     assert!(
+        Path::new(kept).starts_with(fakes.root.join("sandboxes")),
+        "the sandbox goes into `NAVES_SANDBOX_BASE`, never into the system's temp folder ({kept}): {err}"
+    );
+    assert!(
         !fake_dayz(&fakes).join("@naves_test").exists(),
         "the link is gone from the install"
     );

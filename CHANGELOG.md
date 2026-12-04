@@ -58,6 +58,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `NAVES_SANDBOX_BASE` sets the folder the sandboxes of `binarize.exe` and of `naves navmesh` are created in
+  and deleted from (`/var/tmp` on Linux by default), so they can go to another disk; a failed `naves navmesh`
+  run keeps its sandbox there.
 - `naves navmesh` builds the navigation mesh of a project: it starts `DayZDiag_x64.exe` as a navmesh data
   server, takes the geometry from it and builds the mesh with the generator inside Náves (`dayzmake-core`), so
   no external navmesh tool is needed; `--server` uses a data server you started yourself, `--capture` replays a
