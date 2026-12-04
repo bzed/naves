@@ -379,3 +379,53 @@ fn the_extent_and_tile_origins_are_in_metres() {
     let o = terrain.tile_origin((1, 0));
     assert!((o.x - 128.0).abs() < 1e-9 && o.y.abs() < 1e-9);
 }
+
+#[test]
+fn the_camera_and_the_pick_agree_with_the_drawn_surface_on_a_saddle() {
+    use naves_render::CameraInput;
+    // One saddle cell in flat ground: the bilinear middle is 5 m, the two drawn triangles meet at 10 m there
+    let mut h = vec![0.0_f32; 65 * 65];
+    h[0] = 10.0; // south-west
+    h[1] = 0.0; // south-east
+    h[65] = 0.0; // north-west
+    h[66] = 10.0; // north-east
+    let terrain = Terrain::new(Arc::new(Heightmap {
+        size: 65,
+        cell_m: 10.0,
+        h,
+    }));
+    let drawn = terrain
+        .pick(&Ray {
+            origin: DVec3::new(5.0, 5.0, 100.0),
+            dir: DVec3::NEG_Z,
+        })
+        .expect("the ray from above hits")
+        .z;
+    assert!((drawn - 10.0).abs() < 1e-6, "{drawn}");
+    assert!(
+        (terrain.height(5.0, 5.0) - drawn).abs() < 1e-6,
+        "the height says {} m, the surface is at {drawn} m",
+        terrain.height(5.0, 5.0)
+    );
+    let mut cam = camera(DVec3::new(5.0, 5.0, 0.0), 0.0, -45.0);
+    cam.apply(
+        CameraInput::Fly {
+            forward: 0.0,
+            right: 0.0,
+            up: 0.0,
+            dt: 0.0,
+            speed: 1.0,
+        },
+        &terrain,
+    );
+    assert!(
+        cam.eye.z >= drawn + 1.5 - 1e-9,
+        "the eye is at {}",
+        cam.eye.z
+    );
+    let below = Ray {
+        origin: cam.eye,
+        dir: DVec3::NEG_Z,
+    };
+    assert!(terrain.pick(&below).is_some(), "a click from there misses");
+}

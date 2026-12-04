@@ -454,28 +454,18 @@ fn narrow(v: f64) -> f32 {
 }
 
 impl Ground for Terrain {
-    /// Bilinear height at the map position; outside the map the nearest edge value, and 0 for a position that is
-    /// not finite or a terrain without tiles.
+    /// The height of the drawn surface (two triangles per cell, split along the south-west to north-east diagonal, as
+    /// the tile meshes and `pick` have it) at the map position; outside the map the nearest edge value, and 0 for a
+    /// position that is not finite or a terrain without tiles.
     fn height(&self, x: f64, y: f64) -> f64 {
         if self.tiles == 0 || !x.is_finite() || !y.is_finite() {
             return 0.0;
         }
-        let last = self.hm.size - 1;
-        let top = f64::from(last);
-        let east = (x / self.cell_m).clamp(0.0, top);
-        let north = (y / self.cell_m).clamp(0.0, top);
-        let col = floor_u32(east).min(last - 1);
-        let row = floor_u32(north).min(last - 1);
-        let frac_e = east - f64::from(col);
-        let frac_n = north - f64::from(row);
-        let sample = |dc, dr| f64::from(self.vertex(col + dc, row + dr));
-        let south_edge = sample(0, 0) * (1.0 - frac_e) + sample(1, 0) * frac_e;
-        let north_edge = sample(0, 1) * (1.0 - frac_e) + sample(1, 1) * frac_e;
-        south_edge * (1.0 - frac_n) + north_edge * frac_n
+        self.surface_z(x, y)
     }
 
     /// The first point where the ray meets the surface that tile meshes at level of detail 0 draw: two triangles
-    /// per cell, split along the south-west to north-east diagonal (not the bilinear surface of `height`). The ray is
+    /// per cell, split along the south-west to north-east diagonal (the surface `height` reports). The ray is
     /// walked cell by cell through the map, nearest first, and each cell is intersected exactly, so a grazing ray
     /// cannot step over a ridge. `None` for a ray that starts under the surface, leaves the map or travels
     /// `MAX_PICK_M` without a hit, for a terrain without tiles and for a ray that is not finite.
