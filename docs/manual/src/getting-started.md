@@ -179,7 +179,7 @@ bridges), laid along the OSM line, and the terrain is shaped to fit them. The pi
 DayZ Server install needs its `addons/structures_roads.pbo` (the road pieces, the bridges and the concrete
 panels); `sakhal/addons/structures_sakhal.pbo` (the bridges `bridge_wood2` and `bridge_concrete3`) and
 `addons/structures_industrial.pbo` (the concrete pipe) are read too, and a build without them says so and goes on
-without those parts. Folder names are found in any case (`Addons` on a client install). `dayzmake` lists each
+without those parts. Folder names are found in any case (`Addons` on a client install). Náves lists each
 archive and takes out only the models it needs, once (the result is cached per user and rebuilt when one of the
 archives changes, appears or goes). No model of the game is ever copied into your mod.
 

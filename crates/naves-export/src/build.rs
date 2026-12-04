@@ -136,16 +136,6 @@ pub enum BuildError {
     /// The editable world could not be written.
     #[error("cannot write the editable world: {0}")]
     World(std::io::Error),
-    /// `dayzmake` failed.
-    #[error("dayzmake {args} failed ({status}):\n{output}")]
-    Dayzmake {
-        /// The command line without the program.
-        args: String,
-        /// Exit status or "timed out".
-        status: String,
-        /// The end of its output.
-        output: String,
-    },
     /// `binarize` could not open road models, so the world would show no roads.
     #[error(
         "binarize could not open {} road model(s) ({}); the roads would not be drawn. See {}",

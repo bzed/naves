@@ -14,12 +14,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## External tools
 
-Building a terrain needs three tools that Náves does not ship. It looks for them when a build starts and
+Building a terrain needs DayZ Tools and Proton, which Náves does not ship, and the Steam folders they live in. Packing, signing and the image conversion happen inside Náves; no `dayzmake` or `armake2` program is needed. It looks for them when a build starts and
 stops with the name of the tool and the environment variable to set if one is missing.
 
 | Tool | Used for | Where Náves looks | Variable |
 |---|---|---|---|
-| `dayzmake` 2.0.0 or newer | packing, signing, image conversion | `PATH` | `DAYZMAKE` |
 | DayZ Tools (Steam, *Tools*) | `binarize.exe`, which turns the world into the game's format | `<Steam>/steamapps/common/DayZ Tools` | `DAYZ_TOOLS` |
 | Proton (Steam) | runs `binarize.exe` on Linux | `<Steam>/steamapps/common/Proton Hotfix/proton` | `PROTON` |
 
@@ -35,24 +34,20 @@ Other variables:
 **Where a path comes from.** An environment variable wins. Without one, the path in your per-user settings is
 used, and without that Náves searches (`PATH`, the Steam folders). The settings are the file `settings.toml` in
 Náves' configuration folder (`$XDG_CONFIG_HOME/naves`, normally `~/.config/naves`); the `[tools]` table has the keys
-`dayzmake`, `steam_root`, `dayz_tools`, `dayz`, `dayz_server` and `proton`:
+`steam_root`, `dayz_tools`, `dayz`, `dayz_server` and `proton`:
 
 ```toml
 [tools]
-dayzmake = "/home/me/bin/dayzmake"
 steam_root = "/mnt/games/Steam"
 ```
 
 The settings apply to `naves build`, `naves mcp` and the GUI, and never to a project's `naves.toml`. A path that does
 not exist is reported by name. A damaged file is reported as a warning, left as it is, and ignored.
 
-**dayzmake.** Get version 2.0.0 or newer from <https://github.com/bzed/dayzmake>; it replaces armake2.
-Náves runs `dayzmake --version` once when it looks for the tool and refuses an older version, naming the version
-it found and the minimum.
-
-**Coming from armake2.** The old `armake2` key in the `[tools]` table of `settings.toml` is still read when
-there is no `dayzmake` key, and is not written back; the environment variable `ARMAKE2` is still read when
-`DAYZMAKE` is not set, but it is deprecated, so use `DAYZMAKE`. The cache of the road pieces stays valid.
+**Coming from earlier versions.** Náves used to run `dayzmake` (and before it `armake2`). It no longer does: the
+`dayzmake` and `armake2` keys in the `[tools]` table of `settings.toml` and the variables `DAYZMAKE` and `ARMAKE2` are
+ignored. An old settings file still loads, and the two keys are dropped the next time Náves saves it. The cache of the
+road pieces stays valid.
 
 **Proton and temporary files.** `binarize.exe` runs in a throw-away sandbox with its own Wine prefix under
 `/var/tmp`. The first run in a sandbox takes about half a minute. Náves never writes into the Steam

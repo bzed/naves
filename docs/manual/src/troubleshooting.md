@@ -8,16 +8,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## Missing tools
 
-**`dayzmake not found; set DAYZMAKE (hint: ...)`**
-Install dayzmake 2.0.0 or newer (<https://github.com/bzed/dayzmake>) and put it on `PATH`, or set `DAYZMAKE` to the program.
-
-**`dayzmake v1.x.y is too old; Náves needs dayzmake v2.0.0 or newer, get it at ...`**
-The `dayzmake` that was found is older than 2.0.0. Install a newer one and point `DAYZMAKE` at it.
-
-**`cannot tell the version of dayzmake ...`**
-`dayzmake --version` printed nothing that looks like a version, so the program is probably not dayzmake. Check
-the path in `DAYZMAKE`, in the settings or on `PATH`.
-
 **`Steam not found; set STEAM_ROOT`**
 Náves did not find a Steam folder. Set `STEAM_ROOT` to the folder that contains `steamapps/`.
 
@@ -28,8 +18,8 @@ Install *DayZ Tools* from the Tools section of your Steam library, or set `DAYZ_
 **`Proton not found; set PROTON`**
 Install *Proton Hotfix* (or Proton Experimental) from Steam, or set `PROTON` to a `proton` script.
 
-**`dayzmake: the path in the settings does not exist: ...`**
-A path in the `[tools]` table of your `settings.toml` (see [Installation](installation.md#external-tools)) leads
+**`Proton: the path in the settings does not exist: ...`**
+The tool is named at the start (here Proton). A path in the `[tools]` table of your `settings.toml` (see [Installation](installation.md#external-tools)) leads
 nowhere. Correct it, or remove the line; an environment variable overrides the settings.
 
 **`warning: the settings file is damaged and is ignored`**

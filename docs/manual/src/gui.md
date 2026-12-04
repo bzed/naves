@@ -47,8 +47,8 @@ that they read on every base map), **Paths** (dashed, brown) and **Drivable**, d
 for a piece vehicles can drive, amber for one that is steeper or more tilted than its family is aimed at but still drivable, red
 and twice as wide with cross ticks for one that cannot be driven, grey for a track that only has to be walkable.
 The road layers appear when the roads are generated, which takes a moment after the project opens (the panel says
-"Placing roads"); they are not drawn before. The roads need the sources listed in `sources.osm`, `dayzmake` and
-the DayZ Server install: without a tool the panel says which and has a button that opens the settings.
+"Placing roads"); they are not drawn before. The roads need the sources listed in `sources.osm` and
+the DayZ Server install: without the install the panel says what is missing and has a button that opens the settings.
 **Click a road** to read its model, surface, grade, cross fall, distance from the ground and whether it can be
 driven, and where it was generated from. What is wrong with the roads is listed under Problems, each with its
 position.
@@ -191,7 +191,7 @@ roads (placing, missing tools, errors, the numbers of the last build) or, withou
 - **Road classes** come first: *Roads* (Primary, Secondary, Tertiary, Residential street, Service road, Track grade 1
   to 5) and *Paths* (Footpath, Path). The metres at the right are the width the generator gives the class. Picking a
   class switches to **Draw**.
-- When the game's road pieces have been read (this needs dayzmake and DayZ Tools, see
+- When the game's road pieces have been read (this needs the DayZ Server install, see
   [External tools](settings.md)), the list also has the groups *Pieces* (one group for each road family, for example *Pieces, asphalt*), *Junctions* and *Bridges* with one row per
   model of the game; the thumbnail is the model's plan view at the shared scale. Without the tools these groups are
   left out and the panel says which tool is missing.
@@ -250,8 +250,8 @@ it. *Finish* shapes the finished terrain after the roads. The switch is not save
 ## Placing models
 
 Level 7, **Objects**, puts any model of the game's catalogue on the map: road pieces, junctions, bridges and panels. The
-list is the one of the Roads level's models, grouped the same way; it needs dayzmake and DayZ Tools (see
-[External tools](settings.md)) and the panel says which tool is missing without them.
+list is the one of the Roads level's models, grouped the same way; it needs the DayZ Server install (see
+[External tools](settings.md)) and the panel says what is missing without it.
 
 - Pick a model in the list: the tool becomes **Place** and a dotted outline follows the pointer, turned the way the
   model would stand. **Click** puts it down where the pointer is, on the ground, at scale 1. The status line says what

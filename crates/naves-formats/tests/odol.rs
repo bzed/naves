@@ -429,22 +429,22 @@ fn write_fuzz_seeds() {
 }
 
 /// Reads the pieces of `structures_roads.pbo` from the game install and checks them against the
-/// research note. `NAVES_ROADS_PBO` is the path of the PBO, `NAVES_DAYZMAKE` the dayzmake binary
-/// (default `dayzmake` on `PATH`).
+/// research note. `NAVES_ROADS_PBO` is the path of the PBO.
 #[test]
 #[ignore = "needs DayZ"]
 fn road_pieces_match_the_research_note() {
     let pbo =
         std::env::var("NAVES_ROADS_PBO").expect("set NAVES_ROADS_PBO to structures_roads.pbo");
-    let dayzmake = std::env::var("NAVES_DAYZMAKE").unwrap_or_else(|_| "dayzmake".into());
     let out = std::env::temp_dir().join(format!("naves-odol-test-{}", std::process::id()));
-    let status = std::process::Command::new(dayzmake)
-        .arg("unpack")
-        .arg(&pbo)
-        .arg(&out)
-        .status()
-        .unwrap();
-    assert!(status.success());
+    std::fs::create_dir_all(&out).unwrap();
+    let mut archive = std::io::BufReader::new(std::fs::File::open(&pbo).unwrap());
+    dayzmake_core::pbo::unpack(
+        &mut archive,
+        &out,
+        &dayzmake_core::pbo::UnpackOptions::default(),
+        &mut dayzmake_core::warning::Warnings::new(),
+    )
+    .unwrap();
     let read = |name: &str| {
         let bytes = std::fs::read(out.join("Parts").join(format!("{name}.p3d"))).unwrap();
         read_odol(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"))

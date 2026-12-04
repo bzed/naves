@@ -23,5 +23,6 @@ thiserror = "2.0.21"
 test-util = []
 
 [dev-dependencies]
+dayzmake-core = { version = "0.6.1", default-features = false }
 naves-formats = { path = ".", features = ["test-util"] }
 osmpbf = "0.3.8"

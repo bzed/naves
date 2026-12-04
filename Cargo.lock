@@ -2840,6 +2840,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "clap_mangen",
+ "dayzmake-core",
  "eframe",
  "egui_kittest",
  "futures",
@@ -2905,13 +2906,13 @@ dependencies = [
  "ureq",
  "wait-timeout",
  "walkdir",
- "which 8.0.6",
 ]
 
 [[package]]
 name = "naves-formats"
 version = "0.1.0"
 dependencies = [
+ "dayzmake-core",
  "flate2",
  "lzokay-native",
  "naves-formats",

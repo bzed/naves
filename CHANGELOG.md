@@ -20,6 +20,11 @@ All notable changes to this project are documented here. The format follows
 - Settings → Agent and the manual say plainly that, while access is on, any program you run can use the open editor through `naves mcp --attach` (the entry holds no secret and the bare attach falls back to the newest editor).
 - Edits of generated objects live in `edits/objects.toml` in latitude and longitude and follow their object by place when its name changed; `edits/overrides.toml` is still read, and the editor moves it into `edits/objects.toml` the first time you change an object, keeping the old file as `overrides.toml.migrated`. The moved edits are a step of their own, so undoing your first object edit leaves them in place.
 
+### Removed
+
+- Náves no longer needs the `dayzmake` program: every call to it runs inside Náves now. The settings key `tools.dayzmake` (and the old `tools.armake2`) and the variables `DAYZMAKE` and `ARMAKE2` are ignored; old settings files still load and the keys are dropped when the file is saved. The External tools tab has no dayzmake row, and a missing `dayzmake` can no longer stop a build or the road layers.
+- Packaging: the Debian package description no longer lists dayzmake as a requirement (collected for `debian/changelog` at the next release).
+
 ### Fixed
 
 - V and C pick an earthwork shape when none is picked. Buttons and fields have no edge in the dark theme; checkboxes

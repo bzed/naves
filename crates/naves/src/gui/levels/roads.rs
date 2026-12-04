@@ -404,7 +404,7 @@ fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
         RoadsState::ToolsMissing(error) => {
             ui.colored_label(
                 problem(ui.visuals()),
-                format!("▲ Roads need dayzmake: {error}"),
+                format!("▲ Roads need the game's files: {error}"),
             );
             if ui.button("Open settings").clicked() {
                 open_external_tools(app);

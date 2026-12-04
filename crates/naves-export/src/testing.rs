@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Fake external tools for tests (feature `test-util`, Unix only): a `dayzmake` that answers `--version`, a `proton` that "binarizes" by writing an `OPRW` file, a DayZ Server with a tiny
+//! Fake external tools for tests (feature `test-util`, Unix only): a `proton` that "binarizes" by writing an `OPRW` file, a DayZ Server with a tiny
 //! `dayzOffline.enoch` and a Steam folder around them.
 //!
 //! The CLI tests of the `naves` crate use [`FakeEnv::env`] to run the real binary against these fakes.
@@ -14,12 +14,6 @@ use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
 
 use crate::tools::{BinarizeBridge, Tools};
-
-/// The fake `dayzmake`: it only answers `--version`; the archives are read in process.
-const DAYZMAKE: &str = r#"case "$1" in
-  --version) echo "v2.0.0" ;;
-  *) echo "unexpected dayzmake call: $*" >&2; exit 2 ;;
-esac"#;
 
 /// The fake `proton`: creates the prefix, then writes an `OPRW` world for every world below `P:`.
 const PROTON: &str = r#"if [ "$4" = "exit" ]; then mkdir -p "$STEAM_COMPAT_DATA_PATH/pfx/dosdevices"; exit 0; fi
@@ -61,8 +55,6 @@ const SPAWNS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
 pub struct FakeEnv {
     /// The folder everything lives in.
     pub root: PathBuf,
-    /// The fake `dayzmake` script.
-    pub dayzmake: PathBuf,
     /// The fake Steam root.
     pub steam: PathBuf,
     /// The fake DayZ Server install.
@@ -94,10 +86,6 @@ impl FakeEnv {
         let steam = root.join("steam");
         let common = steam.join("steamapps/common");
         let server = common.join("DayZServer");
-        let dayzmake = root.join("bin/dayzmake");
-        write_script(&dayzmake, DAYZMAKE)?;
-        // the same, for a replacement script to fall back on
-        write_script(&root.join("bin/dayzmake-fake"), DAYZMAKE)?;
         std::fs::create_dir_all(common.join("DayZ Tools/Bin/Binarize"))?;
         std::fs::write(common.join("DayZ Tools/Bin/Binarize/binarize.exe"), "MZ")?;
         std::fs::create_dir_all(common.join("DayZ"))?;
@@ -123,7 +111,6 @@ impl FakeEnv {
         write_pbo_trees(&root.join("pbo-trees"))?;
         let env = FakeEnv {
             root: root.to_path_buf(),
-            dayzmake,
             steam,
             server,
         };
@@ -166,7 +153,6 @@ impl FakeEnv {
     pub fn tools(&self) -> Tools {
         let common = self.steam.join("steamapps/common");
         Tools {
-            dayzmake: self.dayzmake.clone(),
             dayz_server: self.server.clone(),
             cache_dir: self.root.join("cache"),
             binarize: BinarizeBridge {
@@ -184,19 +170,9 @@ impl FakeEnv {
     #[must_use]
     pub fn env(&self) -> Vec<(&'static str, PathBuf)> {
         vec![
-            ("DAYZMAKE", self.dayzmake.clone()),
             ("STEAM_ROOT", self.steam.clone()),
             ("DAYZ_SERVER", self.server.clone()),
         ]
-    }
-
-    /// Replaces the fake `dayzmake` by a script with the given body (for failure tests).
-    ///
-    /// # Errors
-    ///
-    /// Any I/O error while writing the script.
-    pub fn replace_dayzmake(&self, body: &str) -> std::io::Result<()> {
-        write_script(&self.dayzmake, body)
     }
 
     /// Replaces the fake `proton` by a script with the given body (for binarize log tests).

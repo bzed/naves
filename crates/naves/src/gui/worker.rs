@@ -518,13 +518,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut worker = BuildWorker::start(
             root.path(),
-            Err("dayzmake not found; set DAYZMAKE".to_string()),
+            Err("Steam not found; set STEAM_ROOT".to_string()),
         );
         let msgs = worker.wait(crate::gui::testing::HANG_GUARD);
         assert_eq!(
             msgs,
             vec![BuildMsg::Failed {
-                error: "dayzmake not found; set DAYZMAKE".to_string(),
+                error: "Steam not found; set STEAM_ROOT".to_string(),
                 needs_osm_copy: false
             }]
         );
