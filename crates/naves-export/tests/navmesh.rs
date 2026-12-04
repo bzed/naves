@@ -10,16 +10,16 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dayzmake_core::navmesh::capture::CaptureWriter;
 use dayzmake_core::navmesh::client::{Host, RetryPolicy};
 use dayzmake_core::navmesh::detour::NavMeshSet;
 use dayzmake_core::navmesh::testing::{FakeServer, Fault, Faults, synthetic_world};
 use naves_export::navmesh::{
     NavmeshError, NavmeshOptions, NavmeshSource, generate_navmesh, navmesh_path, seed_of_report,
 };
-use naves_export::testing::synthetic_capture;
 use tempfile::TempDir;
 
 /// The world name the tests build.
@@ -63,6 +63,17 @@ fn short_options() -> NavmeshOptions {
 /// A file under the project's `navmesh` folder.
 fn in_navmesh(dir: &TempDir, name: &str) -> PathBuf {
     dir.path().join("navmesh").join(name)
+}
+
+/// Writes the synthetic world as a capture. A copy of `naves_export::testing::synthetic_capture`: that module
+/// holds the Unix fake tools and is not built on Windows, and these tests run there too.
+fn synthetic_capture(path: &Path) -> std::io::Result<()> {
+    let (params, tiles) = synthetic_world();
+    let mut writer = CaptureWriter::new(File::create(path)?, &params)?;
+    for tile in &tiles {
+        writer.add(tile)?;
+    }
+    Ok(())
 }
 
 #[test]
