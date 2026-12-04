@@ -597,3 +597,140 @@ pub(super) fn paint_overlay(
         }
     }
 }
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    /// A screen that shows every point where it is, one run per path.
+    struct Plain;
+
+    impl OverlayScreen for Plain {
+        #[expect(clippy::cast_possible_truncation, reason = "small test coordinates")]
+        fn point(&self, at: WorldPoint) -> Option<egui::Pos2> {
+            Some(egui::pos2(at.x as f32, at.y as f32))
+        }
+
+        fn runs(&self, points: &[WorldPoint]) -> Vec<Vec<egui::Pos2>> {
+            vec![points.iter().filter_map(|p| self.point(*p)).collect()]
+        }
+    }
+
+    /// A screen that cannot see anything (everything is behind the camera).
+    struct Blind;
+
+    impl OverlayScreen for Blind {
+        fn point(&self, _: WorldPoint) -> Option<egui::Pos2> {
+            None
+        }
+
+        fn runs(&self, _: &[WorldPoint]) -> Vec<Vec<egui::Pos2>> {
+            Vec::new()
+        }
+    }
+
+    fn at(x: f64, y: f64) -> WorldPoint {
+        WorldPoint { x, y }
+    }
+
+    fn square() -> Vec<WorldPoint> {
+        vec![
+            at(10.0, 10.0),
+            at(60.0, 10.0),
+            at(60.0, 40.0),
+            at(10.0, 40.0),
+        ]
+    }
+
+    /// How many shapes `shapes` paint through `screen`.
+    fn painted(shapes: &[OverlayShape], screen: &dyn OverlayScreen) -> usize {
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 200.0));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_overlay(ui, rect, shapes, screen);
+        });
+        let mut empty = egui::Context::default().run_ui(egui::RawInput::default(), |_| {});
+        // the font atlas of the first frame is nobody's business here
+        output.textures_delta.clear();
+        empty.textures_delta.clear();
+        let background = empty.shapes.len();
+        output.shapes.len().saturating_sub(background)
+    }
+
+    fn every_footprint_and_outline() -> Vec<OverlayShape> {
+        let mut shapes = Vec::new();
+        for (ghost, selected) in [(false, false), (true, false), (false, true)] {
+            for points in [square(), Vec::new()] {
+                shapes.push(OverlayShape::Footprint {
+                    points,
+                    at: at(35.0, 25.0),
+                    yaw_rad: 0.5,
+                    ghost,
+                    selected,
+                });
+            }
+        }
+        for (selected, removed) in [(false, false), (true, false), (false, true)] {
+            for points in [square(), Vec::new()] {
+                shapes.push(OverlayShape::Outline {
+                    points,
+                    at: at(35.0, 25.0),
+                    selected,
+                    removed,
+                });
+            }
+        }
+        shapes
+    }
+
+    #[test]
+    fn footprints_and_outlines_are_painted_in_every_state() {
+        let shapes = every_footprint_and_outline();
+        for shape in &shapes {
+            let one = std::slice::from_ref(shape);
+            assert!(painted(one, &Plain) > 0, "{shape:?} paints nothing");
+        }
+    }
+
+    #[test]
+    fn a_closed_ring_comes_back_to_where_it_began() {
+        let open = closed_path(&square(), false);
+        let closed = closed_path(&square(), true);
+        assert_eq!(open.len(), 4);
+        assert_eq!(closed.len(), 5);
+        assert_eq!(closed.first(), closed.last());
+        assert_eq!(closed_path(&[], true).len(), 0);
+    }
+
+    #[test]
+    fn rings_and_bands_are_painted_open_and_closed() {
+        let mut shapes = Vec::new();
+        for closed in [false, true] {
+            for (dashed, selected) in [(false, false), (true, false), (false, true)] {
+                shapes.push(OverlayShape::Ring {
+                    points: square(),
+                    closed,
+                    dashed,
+                    selected,
+                });
+            }
+            shapes.push(OverlayShape::Band {
+                points: square(),
+                closed,
+            });
+        }
+        for shape in &shapes {
+            assert!(
+                painted(std::slice::from_ref(shape), &Plain) > 0,
+                "{shape:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_screen_that_sees_nothing_leaves_the_footprints_unpainted() {
+        for shape in &every_footprint_and_outline() {
+            assert_eq!(painted(std::slice::from_ref(shape), &Blind), 0, "{shape:?}");
+        }
+    }
+}

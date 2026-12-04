@@ -243,3 +243,51 @@ fn a_new_terrain_of_the_same_size_replaces_the_old_one_in_the_cache() {
     assert!(r.uploads() > uploads, "the old meshes were reused");
     assert_ne!(flat.as_raw(), slope.as_raw(), "the old terrain is drawn");
 }
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_size_of_zero_is_refused() {
+    let Some(mut renderer) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let scene = flat_scene([200, 100, 50, 255]);
+    for size in [(0, 64), (64, 0)] {
+        assert!(matches!(
+            renderer.render(&scene, &from_above(), size),
+            Err(RenderError::Size(..))
+        ));
+    }
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_picture_wider_than_the_device_allows_is_shrunk_to_fit() {
+    // wider than any device's texture limit, one row high
+    let mut scene = flat_scene([0, 0, 0, 255]);
+    scene.base = Drape {
+        image: Arc::new(RgbaImage::from_pixel(70_000, 2, Rgba([200, 100, 50, 255]))),
+        generation: 1,
+    };
+    let Some(img) = gpu(render_offscreen(&scene, &from_above(), SIZE)) else {
+        return;
+    };
+    let p = centre(&img);
+    assert!(near(p[0], 200.0 * light()), "{p:?}");
+    assert!(near(p[2], 50.0 * light()), "{p:?}");
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn an_opacity_that_is_not_a_number_hides_the_layer() {
+    let mut scene = flat_scene([200, 100, 50, 255]);
+    scene.layers.push(Drape {
+        image: Arc::new(RgbaImage::from_pixel(8, 8, Rgba([0, 0, 255, 255]))),
+        generation: 1,
+    });
+    scene.opacities = vec![f32::NAN];
+    let Some(img) = gpu(render_offscreen(&scene, &from_above(), SIZE)) else {
+        return;
+    };
+    let p = centre(&img);
+    assert!(near(p[0], 200.0 * light()), "the base shows: {p:?}");
+}

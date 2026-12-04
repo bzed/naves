@@ -979,3 +979,634 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
         pass.draw(0..3, 0..1);
     }
 }
+
+/// The paint callback on a real wgpu device (lavapipe in CI), without a window: the callback is run the way the
+/// window's paint pass runs it, into a texture that is read back. `#[ignore]`d like the renderer's drawing tests;
+/// `make test` and `make cover` run them with `NAVES_GPU_TESTS=1` (the module name is the filter).
+#[cfg(test)]
+mod gpu_callback {
+    use super::*;
+    use egui_wgpu::CallbackTrait as _;
+    use image::{Rgba, RgbaImage};
+
+    const SIZE: (u32, u32) = (64, 64);
+
+    fn info() -> GpuInfo {
+        GpuInfo {
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            depth: wgpu::TextureFormat::Depth24Plus,
+        }
+    }
+
+    /// A device and queue, or `None` (with a message) when there is no adapter and CI does not demand one.
+    #[expect(clippy::print_stderr, reason = "the skip message is the point")]
+    fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster_block(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::None,
+            force_fallback_adapter: false,
+            compatible_surface: None,
+            apply_limit_buckets: false,
+        }));
+        let Ok(adapter) = adapter else {
+            assert!(
+                std::env::var("NAVES_GPU_TESTS").as_deref() != Ok("1"),
+                "NAVES_GPU_TESTS=1 but there is no Vulkan adapter"
+            );
+            eprintln!("SKIP: no Vulkan adapter (set NAVES_GPU_TESTS=1 to make this a failure)");
+            return None;
+        };
+        match pollster_block(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("naves callback test"),
+            required_limits: adapter.limits(),
+            ..wgpu::DeviceDescriptor::default()
+        })) {
+            Ok(pair) => Some(pair),
+            Err(e) => panic!("no device: {e}"),
+        }
+    }
+
+    /// Runs a future that finishes without outside help (the adapter and device requests do on native targets).
+    fn pollster_block<F: std::future::Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        loop {
+            if let std::task::Poll::Ready(v) = future.as_mut().poll(&mut cx) {
+                return v;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    fn scene(base: [u8; 4]) -> Arc<RwLock<Scene>> {
+        let hm = Arc::new(Heightmap {
+            size: 65,
+            cell_m: 1.0,
+            h: vec![10.0; 65 * 65],
+        });
+        Arc::new(RwLock::new(Scene {
+            terrain: Terrain::new(hm),
+            base: Drape {
+                image: Arc::new(image::RgbaImage::from_pixel(8, 8, Rgba(base))),
+                generation: 1,
+            },
+            layers: Vec::new(),
+            opacities: Vec::new(),
+            sky: SKY,
+        }))
+    }
+
+    fn from_above() -> Camera {
+        Camera {
+            eye: DVec3::new(32.0, 32.0, 80.0),
+            pitch: -89.0_f64.to_radians(),
+            ..Camera::default()
+        }
+    }
+
+    fn at_the_sky() -> Camera {
+        Camera {
+            eye: DVec3::new(32.0, 32.0, 80.0),
+            pitch: 60.0_f64.to_radians(),
+            ..Camera::default()
+        }
+    }
+
+    fn callback(scene: &Arc<RwLock<Scene>>, camera: Camera, size: (u32, u32)) -> SceneCallback {
+        SceneCallback {
+            scene: Arc::clone(scene),
+            camera,
+            size,
+            gpu: info(),
+        }
+    }
+
+    /// One frame as the window makes it: `prepare` on the frame's encoder, then `paint` inside the window's pass
+    /// (cleared to black, with a depth buffer cleared to 1), read back as a picture of `size`.
+    #[expect(clippy::too_many_lines, reason = "one frame of the window, in order")]
+    fn frame(
+        (device, queue): &(wgpu::Device, wgpu::Queue),
+        resources: &mut egui_wgpu::CallbackResources,
+        callback: &SceneCallback,
+        size: (u32, u32),
+    ) -> RgbaImage {
+        let extent = wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        };
+        let make = |format, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("window"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let colour = make(
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let depth = make(
+            wgpu::TextureFormat::Depth24Plus,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let row = size.0 * 4;
+        let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(padded) * u64::from(size.1),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [size.0, size.1],
+            pixels_per_point: 1.0,
+        };
+        let extra = callback.prepare(device, queue, &screen, &mut encoder, resources);
+        assert!(extra.is_empty());
+        {
+            let colour_view = colour.create_view(&wgpu::TextureViewDescriptor::default());
+            let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("window"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &colour_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime();
+            let rect = egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(
+                    f32::from(u16::try_from(size.0).unwrap()),
+                    f32::from(u16::try_from(size.1).unwrap()),
+                ),
+            );
+            let info = egui::PaintCallbackInfo {
+                viewport: rect,
+                clip_rect: rect,
+                pixels_per_point: 1.0,
+                screen_size_px: [size.0, size.1],
+            };
+            callback.paint(info, &mut pass, resources);
+        }
+        encoder.copy_texture_to_buffer(
+            colour.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: None,
+                },
+            },
+            extent,
+        );
+        queue.submit([encoder.finish()]);
+        readback.slice(..).map_async(wgpu::MapMode::Read, |r| {
+            r.unwrap();
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let mapped = readback.slice(..).get_mapped_range().unwrap();
+        let mut pixels = Vec::new();
+        for line in mapped.chunks(padded as usize).take(size.1 as usize) {
+            pixels.extend_from_slice(&line[..row as usize]);
+        }
+        drop(mapped);
+        readback.unmap();
+        RgbaImage::from_raw(size.0, size.1, pixels).unwrap()
+    }
+
+    fn centre(img: &RgbaImage) -> [u8; 4] {
+        img.get_pixel(img.width() / 2, img.height() / 2).0
+    }
+
+    fn near(got: u8, want: f32) -> bool {
+        (f32::from(got) - want).abs() <= 6.0
+    }
+
+    fn light() -> f32 {
+        naves_render::AMBIENT
+            + (1.0 - naves_render::AMBIENT) * naves_render::SUN_ELEVATION_DEG.to_radians().sin()
+    }
+
+    #[test]
+    #[ignore = "needs a Vulkan device"]
+    fn gpu_callback_draws_the_terrain_and_the_sky_into_the_window_pass() {
+        let Some(gpu) = device() else { return };
+        let scene = scene([200, 100, 50, 255]);
+        let mut resources = egui_wgpu::CallbackResources::default();
+        let ground = frame(
+            &gpu,
+            &mut resources,
+            &callback(&scene, from_above(), SIZE),
+            SIZE,
+        );
+        let [red, green, blue, alpha] = centre(&ground);
+        let lit = light();
+        assert!(
+            near(red, 200.0 * lit)
+                && near(green, 100.0 * lit)
+                && near(blue, 50.0 * lit)
+                && alpha == 255,
+            "the ground is the base colour in the sun: {:?}",
+            centre(&ground)
+        );
+        let sky = frame(
+            &gpu,
+            &mut resources,
+            &callback(&scene, at_the_sky(), SIZE),
+            SIZE,
+        );
+        let [r, g, b, _] = centre(&sky);
+        assert!(
+            near(r, SKY[0] * 255.0) && near(g, SKY[1] * 255.0) && near(b, SKY[2] * 255.0),
+            "looking up shows the sky colour: {:?}",
+            centre(&sky)
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a Vulkan device"]
+    fn gpu_callback_makes_its_target_again_when_the_size_changes() {
+        let Some(gpu) = device() else { return };
+        let scene = scene([200, 100, 50, 255]);
+        let mut resources = egui_wgpu::CallbackResources::default();
+        let first = frame(
+            &gpu,
+            &mut resources,
+            &callback(&scene, from_above(), SIZE),
+            SIZE,
+        );
+        assert_eq!(first.dimensions(), SIZE);
+        let size_of_target = |r: &egui_wgpu::CallbackResources| {
+            r.get::<GpuState>()
+                .and_then(|s| s.target.as_ref().map(|t| t.size))
+        };
+        assert_eq!(size_of_target(&resources), Some(SIZE));
+        let wide = (96, 40);
+        let second = frame(
+            &gpu,
+            &mut resources,
+            &callback(&scene, from_above(), wide),
+            wide,
+        );
+        assert_eq!(second.dimensions(), wide);
+        assert_eq!(size_of_target(&resources), Some(wide));
+        let [r, ..] = centre(&second);
+        assert!(near(r, 200.0 * light()), "the new target is drawn into");
+    }
+
+    #[test]
+    #[ignore = "needs a Vulkan device"]
+    fn gpu_callback_uploads_a_layer_once_and_again_when_its_picture_changes() {
+        let Some(gpu) = device() else { return };
+        let scene = scene([200, 100, 50, 255]);
+        let mut resources = egui_wgpu::CallbackResources::default();
+        let uploads =
+            |r: &egui_wgpu::CallbackResources| r.get::<GpuState>().map(|s| s.renderer.uploads());
+        let cb = callback(&scene, from_above(), SIZE);
+        frame(&gpu, &mut resources, &cb, SIZE);
+        let plain = uploads(&resources).unwrap();
+        frame(&gpu, &mut resources, &cb, SIZE);
+        assert_eq!(
+            uploads(&resources),
+            Some(plain),
+            "a second frame uploads nothing"
+        );
+
+        let layer = |generation, colour| Drape {
+            image: Arc::new(image::RgbaImage::from_pixel(8, 8, Rgba(colour))),
+            generation,
+        };
+        {
+            let mut s = scene.write().unwrap();
+            s.layers = vec![layer(2, [0, 0, 255, 255])];
+            s.opacities = vec![1.0];
+        }
+        let covered = frame(&gpu, &mut resources, &cb, SIZE);
+        let [r, _, b, _] = centre(&covered);
+        assert!(
+            r < 20 && b > 100,
+            "an opaque layer covers the base: {:?}",
+            centre(&covered)
+        );
+        assert_eq!(uploads(&resources), Some(plain + 1), "one picture, no tile");
+        {
+            let mut s = scene.write().unwrap();
+            s.layers = vec![layer(3, [255, 0, 0, 255])];
+        }
+        let changed = frame(&gpu, &mut resources, &cb, SIZE);
+        let [r, _, b, _] = centre(&changed);
+        assert!(
+            r > 100 && b < 20,
+            "the new generation is uploaded: {:?}",
+            centre(&changed)
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a Vulkan device"]
+    fn gpu_callback_paints_nothing_before_its_first_prepare() {
+        let Some(gpu) = device() else { return };
+        let scene = scene([200, 100, 50, 255]);
+        let resources = egui_wgpu::CallbackResources::default();
+        // `paint` alone, with no resources of the callback: the window's pass stays as it was cleared
+        let (device, _) = &gpu;
+        let colour = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("window"),
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = colour.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut pass = encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("window"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            })
+            .forget_lifetime();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(4.0, 4.0));
+        callback(&scene, from_above(), (4, 4)).paint(
+            egui::PaintCallbackInfo {
+                viewport: rect,
+                clip_rect: rect,
+                pixels_per_point: 1.0,
+                screen_size_px: [4, 4],
+            },
+            &mut pass,
+            &resources,
+        );
+        drop(pass);
+        assert!(resources.get::<GpuState>().is_none());
+    }
+
+    #[test]
+    #[ignore = "needs a Vulkan device"]
+    fn gpu_callback_survives_a_scene_that_a_panic_poisoned() {
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        let scene = scene([200, 100, 50, 255]);
+        let other = Arc::clone(&scene);
+        let joined = std::thread::spawn(move || {
+            let _guard = other.write().unwrap();
+            panic!("a thread that dies holding the lock");
+        })
+        .join();
+        assert!(joined.is_err());
+        let mut resources = egui_wgpu::CallbackResources::default();
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [64, 64],
+            pixels_per_point: 1.0,
+        };
+        let extra = callback(&scene, from_above(), SIZE).prepare(
+            &device,
+            &queue,
+            &screen,
+            &mut encoder,
+            &mut resources,
+        );
+        assert!(extra.is_empty());
+        let state = resources
+            .get::<GpuState>()
+            .expect("the state is made first");
+        assert!(state.target.is_none(), "no target without a readable scene");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid(size: u32, f: impl Fn(u32, u32) -> f32) -> Heightmap {
+        let h = (0..size)
+            .flat_map(|row| (0..size).map(move |col| (col, row)))
+            .map(|(col, row)| f(col, row))
+            .collect();
+        Heightmap {
+            size,
+            cell_m: 1.0,
+            h,
+        }
+    }
+
+    fn view() -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(800.0, 600.0))
+    }
+
+    fn above() -> Camera {
+        Camera {
+            eye: DVec3::new(100.0, 40.0, 90.0),
+            yaw: 0.0,
+            pitch: -0.7,
+            ..Camera::default()
+        }
+    }
+
+    fn walker() -> TerrainViewport {
+        TerrainViewport::new(GpuInfo {
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            depth: wgpu::TextureFormat::Depth24Plus,
+        })
+    }
+
+    #[test]
+    fn the_changed_range_is_the_box_round_what_differs() {
+        let old = grid(8, |_, _| 1.0);
+        let new = grid(8, |c, r| {
+            if (c, r) == (2, 3) || (c, r) == (5, 4) {
+                9.0
+            } else {
+                1.0
+            }
+        });
+        assert_eq!(changed_range(&old, &new), Some((2..6, 3..5)));
+        assert_eq!(changed_range(&old, &old), Some((0..0, 0..0)));
+    }
+
+    #[test]
+    fn grids_that_differ_have_no_changed_range() {
+        let old = grid(8, |_, _| 1.0);
+        assert_eq!(changed_range(&old, &grid(9, |_, _| 1.0)), None);
+        let mut coarser = grid(8, |_, _| 1.0);
+        coarser.cell_m = 2.0;
+        assert_eq!(changed_range(&old, &coarser), None);
+        let mut short = grid(8, |_, _| 1.0);
+        short.h.pop();
+        assert_eq!(changed_range(&old, &short), None);
+        let empty = grid(0, |_, _| 0.0);
+        assert_eq!(changed_range(&empty, &empty), None);
+    }
+
+    #[test]
+    fn the_drape_is_as_wide_as_the_vertices_up_to_the_limit() {
+        assert_eq!(drape_px(0), 1);
+        assert_eq!(drape_px(2049), 2049);
+        assert_eq!(drape_px(100_000), MAX_DRAPE_PX);
+    }
+
+    #[test]
+    fn window_pixels_are_at_least_one_and_at_most_the_texture_limit() {
+        assert_eq!(to_px(0.0), 1);
+        assert_eq!(to_px(-5.0), 1);
+        assert_eq!(to_px(799.6), 800);
+        assert_eq!(to_px(1.0e9), 16384);
+    }
+
+    #[test]
+    fn a_rect_with_no_area_shows_nothing() {
+        let tiny = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(0.5, 600.0));
+        assert_eq!(
+            screen_of(&above(), tiny, DVec3::new(100.0, 100.0, 0.0)),
+            None
+        );
+        let thin = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 0.0));
+        assert_eq!(
+            screen_of(&above(), thin, DVec3::new(100.0, 100.0, 0.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn what_is_behind_the_camera_has_no_screen_position() {
+        let behind = DVec3::new(100.0, -500.0, 0.0);
+        assert_eq!(screen_of(&above(), view(), behind), None);
+        let ahead = screen_of(&above(), view(), DVec3::new(100.0, 100.0, 0.0));
+        assert!(ahead.is_some_and(|p| view().contains(p)));
+    }
+
+    #[test]
+    fn a_ground_path_breaks_where_it_passes_behind_the_camera() {
+        struct Flat;
+        impl Ground for Flat {
+            fn height(&self, _: f64, _: f64) -> f64 {
+                0.0
+            }
+            fn pick(&self, _: &naves_render::Ray) -> Option<DVec3> {
+                None
+            }
+        }
+        let at = |x, y| WorldPoint { x, y };
+        // ahead, then far behind (the camera looks north from y = 40), then ahead again
+        let path = [at(100.0, 80.0), at(100.0, -400.0), at(100.0, 80.0)];
+        let runs = ground_runs(&above(), view(), &Flat, &path);
+        assert_eq!(
+            runs.len(),
+            2,
+            "one run before the camera, one after: {runs:?}"
+        );
+        assert!(runs.iter().all(|r| !r.is_empty()));
+        // a point that is not a number is skipped, the others stay one run
+        let nan = [at(100.0, 80.0), at(f64::NAN, 5.0), at(120.0, 85.0)];
+        assert_eq!(ground_runs(&above(), view(), &Flat, &nan).len(), 1);
+        // a single point is a run of one; no points are no runs
+        assert_eq!(
+            ground_runs(&above(), view(), &Flat, &path[..1]),
+            vec![vec![
+                screen_of(&above(), view(), DVec3::new(100.0, 80.0, OVERLAY_LIFT_M)).unwrap()
+            ]]
+        );
+        assert_eq!(ground_runs(&above(), view(), &Flat, &[]).len(), 0);
+    }
+
+    #[test]
+    fn the_keys_say_which_way_to_fly() {
+        let key = |pan: (f64, f64), zoom: f64| match fly_input(&Movement { pan, zoom }, 2.0) {
+            CameraInput::Fly {
+                forward,
+                right,
+                up,
+                dt,
+                speed,
+            } => (forward, right, up, dt, speed),
+            other => panic!("not a flight: {other:?}"),
+        };
+        let (forward, right, up, dt, speed) = key((-0.75, 0.75), 1.0);
+        assert_eq!((forward, right, up, speed), (1.0, -1.0, 0.0, 2.0));
+        assert!((dt - 1.0).abs() < 1e-9, "one second of keys: {dt}");
+        // Q zooms out (factor above 1) and goes down, E goes up
+        assert_eq!(key((0.0, -0.75), 2.0).2, -1.0);
+        assert_eq!(key((0.0, -0.75), 0.5).2, 1.0);
+        assert_eq!(key((0.0, -0.75), 0.5).0, -1.0);
+    }
+
+    #[test]
+    fn a_focus_asked_for_before_the_map_is_there_is_kept_for_later() {
+        let mut view = walker();
+        assert_eq!(view.name(), "3D view");
+        assert_eq!(view.focus(), None);
+        let focus = ViewFocus {
+            center: WorldPoint { x: 10.0, y: 20.0 },
+            span_m: 300.0,
+        };
+        view.set_focus(focus);
+        assert_eq!(view.focus(), Some(focus));
+        assert_eq!(view.project(focus.center, view_rect()), None);
+        view.reset();
+        assert_eq!(view.focus(), None);
+        assert!(!view.holds_picture());
+        assert_eq!(view.renders(), 0);
+        assert_eq!(view.camera().map(|c| c.eye), None);
+    }
+
+    fn view_rect() -> egui::Rect {
+        view()
+    }
+
+    #[test]
+    fn flying_without_a_camera_still_takes_the_keys() {
+        let mut view = walker();
+        assert!(view.fly(&Movement {
+            pan: (0.0, 0.75),
+            zoom: 1.0,
+        }));
+        assert_eq!(view.camera().map(|c| c.eye), None);
+    }
+}

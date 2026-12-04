@@ -336,3 +336,36 @@ fn frame_fits_the_box_and_keeps_the_direction() {
     let radius = (hi - lo).length() / 2.0;
     assert!((centre - cam.eye).length() * (cam.fov_y / 2.0).sin() >= radius - 1e-9);
 }
+
+#[test]
+fn the_focus_of_a_camera_that_looks_at_the_sky_is_on_the_ground_ahead() {
+    let ground = Flat(0.0);
+    let cam = camera_at(DVec3::new(0.0, 0.0, 50.0), 0.0, 30.0);
+    let ((x, y), span) = cam.focus(&ground);
+    assert!(x.abs() < 1e-6, "straight ahead, not sideways: {x}");
+    assert!(y >= 49.0, "100 m or the height ahead of the eye: {y}");
+    assert!(span > 0.0);
+}
+
+#[test]
+fn a_dolly_towards_the_eye_itself_changes_nothing() {
+    let ground = Flat(0.0);
+    let mut cam = camera_at(DVec3::new(0.0, 0.0, 50.0), 0.0, -45.0);
+    let before = cam.eye;
+    cam.apply(
+        CameraInput::Dolly {
+            towards: before,
+            steps: 1.0,
+        },
+        &ground,
+    );
+    assert_eq!(cam.eye, before);
+}
+
+#[test]
+fn framing_a_box_that_is_not_a_number_changes_nothing() {
+    let mut cam = camera_at(DVec3::new(0.0, 0.0, 50.0), 0.0, -45.0);
+    let before = cam.eye;
+    cam.frame((DVec3::new(f64::NAN, 0.0, 0.0), DVec3::ONE));
+    assert_eq!(cam.eye, before);
+}

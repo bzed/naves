@@ -320,3 +320,34 @@ pub fn default_views(gpu: Option<GpuInfo>) -> Vec<Box<dyn Viewport>> {
     views.extend(gpu.map(|gpu| Box::new(terrain::TerrainViewport::new(gpu)) as Box<dyn Viewport>));
     views
 }
+
+#[cfg(test)]
+mod default_tests {
+    use super::*;
+
+    #[test]
+    fn the_map_view_has_none_of_the_3d_view_s_extras() {
+        let mut views = default_views(None);
+        assert_eq!(views.len(), 1);
+        let map = &mut views[0];
+        let at = WorldPoint { x: 1.0, y: 2.0 };
+        assert!(!map.fly(&super::super::shortcuts::Movement {
+            pan: (0.5, 0.5),
+            zoom: 1.0,
+        }));
+        assert_eq!(map.terrain_height(at), None);
+        assert_eq!(map.tile_revision((0, 0)), None);
+        assert!(map.camera().is_none());
+    }
+
+    #[test]
+    fn a_gpu_adds_the_3d_view() {
+        let gpu = GpuInfo {
+            format: eframe::wgpu::TextureFormat::Rgba8Unorm,
+            depth: eframe::wgpu::TextureFormat::Depth24Plus,
+        };
+        let names: Vec<_> = default_views(Some(gpu)).iter().map(|v| v.name()).collect();
+        assert_eq!(names.len(), 2);
+        assert_eq!(names[1], "3D view");
+    }
+}

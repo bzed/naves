@@ -507,3 +507,13 @@ fn without_a_gpu_only_the_map_is_offered() {
         "the status line says why there is no 3D view"
     );
 }
+
+#[test]
+fn the_reason_without_wgpu_names_the_error() {
+    let text = no_wgpu_reason(&"no adapter");
+    assert!(
+        text.starts_with("The 3D view needs a graphics card"),
+        "{text}"
+    );
+    assert!(text.ends_with("no adapter"), "{text}");
+}

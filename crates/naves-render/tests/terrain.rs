@@ -429,3 +429,43 @@ fn the_camera_and_the_pick_agree_with_the_drawn_surface_on_a_saddle() {
     };
     assert!(terrain.pick(&below).is_some(), "a click from there misses");
 }
+
+#[test]
+fn a_camera_that_is_not_a_number_sees_no_tiles() {
+    let terrain = Terrain::new(hilly(129, 2.0));
+    let mut bad = camera(DVec3::new(100.0, 100.0, 300.0), 0.0, -45.0);
+    assert_ne!(terrain.select(&bad, 1.0).len(), 0);
+    bad.eye = DVec3::new(f64::NAN, 0.0, 300.0);
+    assert_eq!(terrain.select(&bad, 1.0).len(), 0);
+    let mut flat = camera(DVec3::new(100.0, 100.0, 300.0), 0.0, -45.0);
+    flat.fov_y = 0.0;
+    assert_eq!(terrain.select(&flat, 1.0).len(), 0);
+    flat.fov_y = f64::NAN;
+    assert_eq!(terrain.select(&flat, 1.0).len(), 0);
+}
+
+#[test]
+fn an_aspect_that_is_not_usable_counts_as_square() {
+    let terrain = Terrain::new(hilly(129, 2.0));
+    let cam = camera(DVec3::new(100.0, 100.0, 300.0), 0.0, -45.0);
+    let square = terrain.select(&cam, 1.0);
+    assert_eq!(terrain.select(&cam, f64::NAN), square);
+    assert_eq!(terrain.select(&cam, -2.0), square);
+}
+
+#[test]
+fn a_cell_size_that_is_no_length_counts_as_one_metre() {
+    let hm = Heightmap {
+        size: 65,
+        cell_m: 0.0,
+        h: vec![1.0; 65 * 65],
+    };
+    assert!((Terrain::new(Arc::new(hm)).extent_m() - 64.0).abs() < 1e-9);
+}
+
+#[test]
+fn an_empty_changed_range_touches_no_tile() {
+    let mut terrain = Terrain::new(hilly(129, 2.0));
+    let touched = terrain.replace(hilly(129, 2.0), Some((10..10, 0..5)));
+    assert_eq!(touched.len(), 0);
+}

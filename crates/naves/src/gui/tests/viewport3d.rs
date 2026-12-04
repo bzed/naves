@@ -737,3 +737,57 @@ fn the_window_is_repainted_while_the_preview_and_the_refit_run() {
     }
     assert!(seen_job, "no job was seen running");
 }
+
+#[test]
+fn a_layer_is_made_once_for_the_3d_view_and_again_when_the_map_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    h.key_press(egui::Key::Num1);
+    h.run_steps(3);
+    let before = h.state().views.active().renders();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Too steep to walk")
+        .click();
+    h.run_steps(4);
+    let drawn = h.state().views.active().renders();
+    assert_eq!(drawn, before + 1, "one picture for the layer");
+    h.run_steps(4);
+    assert_eq!(
+        h.state().views.active().renders(),
+        drawn,
+        "the next frames reuse it"
+    );
+    h.state_mut().views.invalidate_all();
+    h.run_steps(4);
+    assert!(
+        h.state().views.active().renders() >= drawn + 2,
+        "the base and the layer are made again"
+    );
+}
+
+/// Clicks `button` at the centre of the view `times` times.
+fn click_centre(h: &mut Harness<'_, NavesApp>, button: egui::PointerButton, times: usize) {
+    let pos = h.state().seen_rect.center();
+    h.state_mut().seen_events.clear();
+    h.hover_at(pos);
+    h.run_steps(1);
+    for _ in 0..times {
+        press(h, button, pos, egui::Modifiers::NONE, true);
+        press(h, button, pos, egui::Modifiers::NONE, false);
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn a_right_click_in_3d_reports_the_ground_point() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    click_centre(&mut h, egui::PointerButton::Secondary, 1);
+    assert!(
+        h.state()
+            .seen_events
+            .iter()
+            .any(|e| matches!(e, ViewEvent::SecondaryClick { .. })),
+        "{:?}",
+        h.state().seen_events
+    );
+}
