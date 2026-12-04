@@ -38,8 +38,8 @@ test:
 	$(CARGO) test --workspace --doc $(LOCKED)
 	@# The drawing tests need a Vulkan device (lavapipe, from mesa-vulkan-drivers, will do). CI sets NAVES_GPU_TESTS=1.
 	@# Without it they stay ignored; with it a missing adapter fails them instead of skipping.
-	@# One test at a time: the lavapipe of the Ubuntu runner crashed (SIGSEGV) with several devices at once (2026-12-04).
-	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) test -p naves-render --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) test -p naves --bin naves $(LOCKED) -- --ignored gpu_callback; fi
+	@# One test at a time: the lavapipe of the Ubuntu runner crashed (SIGSEGV) with several devices at once (2026-12-04); one at a time it passes.
+	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) test -p naves-render --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) test -p naves --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/ingame-check -p 'test_*.py'
 
 fuzz:
@@ -56,11 +56,11 @@ llvm-cov-examples:
 	eval "$$($(CARGO) llvm-cov show-env --export-prefix)" && CARGO_TARGET_DIR=$(CARGO_TARGET_DIR)/llvm-cov-target $(CARGO) build --workspace --examples $(LOCKED)
 
 cover: llvm-cov-examples
-	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report -p naves-render --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) llvm-cov --no-report -p naves --bin naves $(LOCKED) -- --ignored gpu_callback; fi
+	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report -p naves-render --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) llvm-cov --no-report -p naves --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
 	$(CARGO) llvm-cov --no-clean --workspace $(LOCKED) --exclude naves-ui --lcov --output-path lcov.info
 
 coverage-check: llvm-cov-examples
-	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report -p naves-render --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) llvm-cov --no-report -p naves --bin naves $(LOCKED) -- --ignored gpu_callback; fi
+	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report -p naves-render --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) llvm-cov --no-report -p naves --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
 	$(CARGO) llvm-cov --no-clean --workspace $(LOCKED) --exclude naves-ui --fail-under-lines $(COVERAGE_MIN)
 
 docs:
