@@ -175,6 +175,25 @@ fn a_click_is_a_stroke_of_one_point() {
 }
 
 #[test]
+fn a_click_that_cannot_be_placed_on_the_map_is_reported_and_stores_nothing() {
+    let mut s = setup();
+    s.key(Key::B);
+    s.send(&[ViewEvent::Click {
+        at: at(f64::NAN, 610.0),
+        modifiers: Modifiers::NONE,
+    }]);
+    assert_eq!(s.saved().strokes.len(), 0);
+    assert!(
+        s.app()
+            .edit_problems
+            .iter()
+            .any(|p| p.message.contains("The edit cannot be made")),
+        "{:?}",
+        s.app().edit_problems
+    );
+}
+
+#[test]
 fn shift_lowers() {
     let mut s = setup();
     s.key(Key::B);

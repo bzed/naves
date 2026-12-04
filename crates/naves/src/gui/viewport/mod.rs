@@ -5,11 +5,14 @@
 //! the markers work the same on the top-down map and on a view that looks at the ground from the side.
 
 pub mod map;
+pub mod terrain;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use eframe::egui::{self, Modifiers};
+use naves_core::edits::Stroke;
+use naves_core::heightmap::Heightmap;
 use naves_core::project::Project;
 use naves_core::render::{MapLayer, Overlay};
 
@@ -108,10 +111,6 @@ pub enum ViewKind {
     /// The 2D map.
     Map,
     /// The 3D view.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the 3D view is the next to call drag_role")
-    )]
     ThreeD,
 }
 
@@ -164,6 +163,22 @@ pub struct ViewFrame<'a> {
     pub overlay: &'a [OverlayShape],
     /// Counts up with every new `MapData` (and every change of what the pictures show).
     pub generation: u64,
+    /// The terrain the roads shaped (what the game gets), and the generation of the terrain edits it was made
+    /// from.
+    pub shaped: Option<(Arc<Heightmap>, u64)>,
+    /// The generation of the terrain edits that `data.heightmap` shows.
+    pub terrain_gen: u64,
+    /// The generation of the terrain edits the session holds now.
+    pub edits_gen: u64,
+    /// The terrain stroke being dragged, if any.
+    pub stroke: Option<&'a StrokePreview>,
+}
+
+/// A terrain stroke that is being dragged and not saved yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StrokePreview {
+    /// The stroke as it will be saved.
+    pub stroke: Stroke,
 }
 
 /// A way of looking at the map.
@@ -197,6 +212,29 @@ pub trait Viewport {
     /// Whether a picture of the map is held (for tests).
     #[cfg(test)]
     fn holds_picture(&self) -> bool;
+    /// Moves the view by the held movement keys, in a way of its own. `false` (the default) leaves it to the shell,
+    /// which moves the focus; the 3D view returns `true` and flies.
+    fn fly(&mut self, movement: &super::shortcuts::Movement) -> bool {
+        let _ = movement;
+        false
+    }
+    /// The height of the terrain the view shows at `at` (for tests).
+    #[cfg(test)]
+    fn terrain_height(&self, at: WorldPoint) -> Option<f64> {
+        let _ = at;
+        None
+    }
+    /// The revision of a tile of the terrain the view shows; it changes when the tile is made again (for tests).
+    #[cfg(test)]
+    fn tile_revision(&self, tile: (u32, u32)) -> Option<u64> {
+        let _ = tile;
+        None
+    }
+    /// The camera of a view that has one (for tests).
+    #[cfg(test)]
+    fn camera(&self) -> Option<naves_render::Camera> {
+        None
+    }
 }
 
 /// The views of the editor and which one is shown.
@@ -266,8 +304,50 @@ impl ViewportSet {
     }
 }
 
-/// The views of the editor today: the map, alone.
+/// What the GPU offers the 3D view: the formats of the window's colour and depth attachments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuInfo {
+    /// The format of the window's colour target.
+    pub format: eframe::wgpu::TextureFormat,
+    /// The format of the window's depth attachment.
+    pub depth: eframe::wgpu::TextureFormat,
+}
+
+/// The views of the editor: the map, and the 3D view when a GPU can draw it.
 #[must_use]
-pub fn default_views() -> Vec<Box<dyn Viewport>> {
-    vec![Box::new(map::MapViewport::default())]
+pub fn default_views(gpu: Option<GpuInfo>) -> Vec<Box<dyn Viewport>> {
+    let mut views: Vec<Box<dyn Viewport>> = vec![Box::new(map::MapViewport::default())];
+    views.extend(gpu.map(|gpu| Box::new(terrain::TerrainViewport::new(gpu)) as Box<dyn Viewport>));
+    views
+}
+
+#[cfg(test)]
+mod default_tests {
+    use super::*;
+
+    #[test]
+    fn the_map_view_has_none_of_the_3d_view_s_extras() {
+        let mut views = default_views(None);
+        assert_eq!(views.len(), 1);
+        let map = &mut views[0];
+        let at = WorldPoint { x: 1.0, y: 2.0 };
+        assert!(!map.fly(&super::super::shortcuts::Movement {
+            pan: (0.5, 0.5),
+            zoom: 1.0,
+        }));
+        assert_eq!(map.terrain_height(at), None);
+        assert_eq!(map.tile_revision((0, 0)), None);
+        assert!(map.camera().is_none());
+    }
+
+    #[test]
+    fn a_gpu_adds_the_3d_view() {
+        let gpu = GpuInfo {
+            format: eframe::wgpu::TextureFormat::Rgba8Unorm,
+            depth: eframe::wgpu::TextureFormat::Depth24Plus,
+        };
+        let names: Vec<_> = default_views(Some(gpu)).iter().map(|v| v.name()).collect();
+        assert_eq!(names.len(), 2);
+        assert_eq!(names[1], "3D view");
+    }
 }

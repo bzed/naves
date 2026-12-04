@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The window draws with wgpu (Vulkan, Metal or DirectX 12) and starts again with OpenGL when no usable graphics card is found; Ctrl+Tab then says that the 3D view needs one. `naves build` and `naves mcp` need no graphics card.
 - The road catalog reads the game's road archives, and `naves build` unpacks them for `binarize`, inside Náves (the `dayzmake-core` library) instead of by `dayzmake inspect`, `cat` and `unpack`; only the models the catalog needs are read, never the whole archive, and an unusable archive is an error naming the file.
 - The terrain images are converted to PAA inside Náves (the `dayzmake-core` library) instead of by a `dayzmake img2paa` call; the result keeps the colour tags the game needs.
 - The signing keys are made, the mod PBO is packed (`config.cpp` rapified) and signed inside Náves (the `dayzmake-core` library) instead of by `dayzmake keygen` and `dayzmake build`; `build/logs/dayzmake-build.log` and `keygen.log` are gone, and the PBO and its `.bisign` are the same bytes on every build.
@@ -52,6 +53,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The 3D view shows the terrain the game gets (the ground the roads shaped) and previews a terrain brush stroke while you drag it; after a stroke the roads are fitted to the new terrain again in the background. The road shaping stays in the view while the roads are fitted again. The window repaints while a preview or a refit runs, so their results show without a mouse move.
+- A 3D view of the map: Ctrl+Tab, with the mouse and keys of Workbench. The terrain is draped with the base map and the layers and lit by a noon sun; the tools work on the ground under the pointer; the editing overlay, the selection and the problem markers are drawn on the ground in 3D.
 - Groups in the item list fold and show how many items they hold; a group of road pieces can be narrowed to straights, curves or ends.
 - MCP tools for terrain edits, placed models, object edits, bridge replacements and a catalog search, each reading the
   edit files again before it writes, so an edit the editor or you made meanwhile is kept instead of overwritten.

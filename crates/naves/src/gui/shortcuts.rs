@@ -866,7 +866,7 @@ impl Scope {
 pub fn action_exists(action: Action, app: &NavesApp) -> bool {
     match action {
         Action::Level(level) => app.levels.iter().any(|d| d.level == level),
-        Action::SwitchView => app.views.can_switch(),
+        Action::SwitchView => app.views.can_switch() || app.no_3d_reason.is_some(),
         Action::FrameSelection => app.selection.is_some() && ready(app),
         Action::FrameMap => ready(app),
         Action::PanNorth
@@ -1243,7 +1243,7 @@ pub fn action_built(action: Action, app: &NavesApp) -> bool {
                         || (tool == ToolId::SELECT && d.pick.is_some())
                 })
         }
-        Action::SwitchView => app.views.can_switch(),
+        Action::SwitchView => app.views.can_switch() || app.no_3d_reason.is_some(),
         Action::SearchItems => app.levels.iter().any(|d| !(d.items)(app).is_empty()),
         Action::HideLevel
         | Action::ShowOthersInFull

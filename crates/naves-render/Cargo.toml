@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "naves-render"
+description = "Náves: naves-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+naves-core = { version = "0.1.0", path = "../naves-core" }
+glam = { version = "0.34.3", default-features = false, features = ["std", "f64", "scalar-math"] }
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "dx12", "metal"] }
+bytemuck = { version = "1.25.2", features = ["derive"] }
+image = { version = "0.25.10", default-features = false }
+thiserror = "2.0.21"

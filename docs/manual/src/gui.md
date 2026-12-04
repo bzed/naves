@@ -116,6 +116,10 @@ A top-down view of the heightmap, north up.
   the highest level that has something there and switches to it. Levels you hid (H) pick nothing. **Esc** clears it.
 - **F** centres the map on the selected point, **Shift+F** shows the whole map.
 
+The window draws with the graphics card through wgpu (Vulkan, Metal or DirectX 12). Where none is usable, it starts
+again with OpenGL and shows the map alone; **Ctrl+Tab** then says that the 3D view needs a graphics card. `naves build`
+and `naves mcp` never need one.
+
 ### Moving around
 
 The left hand works the keyboard and the right hand stays on the mouse. Hold **W**, **A**, **S** or **D** to pan the
@@ -147,6 +151,47 @@ commercial use says so in words, and a line **Non-commercial map** appears when 
 Notes of the merge (a file that overlaps no other image, so its colours are not matched) appear in the log.
 
 If the project has no elevation files, or the files do not cover the area, the map says so instead of drawing.
+
+## 3D view
+
+**Ctrl+Tab** switches between the map and a 3D view of the same map: the terrain with the base map and the layers
+draped over it, lit by a sun at noon. It opens at the place the map shows, looking north from the south at 45°, and
+the map opens at the place the 3D view looks at when you switch back. The view is there only when the window could
+start with the graphics card (see above); otherwise **Ctrl+Tab** says why not. It needs no more than the card the
+window already uses, and it is drawn only while you look at it.
+
+The mouse and keys are those of Workbench:
+
+| Input | In the 3D view |
+|---|---|
+| Right button + drag | Look around, the camera stays where it is |
+| **W A S D** | Fly forward, left, back and right (hold; also while the right button is down) |
+| **Q** and **E** | Fly down and up |
+| Wheel while the right button is down | Flies faster or slower |
+| Middle button + drag | Move the camera sideways, up and down |
+| **Alt** + left button + drag | Orbit round the point under the pointer where the drag began |
+| Wheel | Move towards the point under the pointer (away when you scroll down) |
+| Left button | The tools, as on the map: a click reads a point, a drag draws or brushes |
+| **F** and **Shift+F** | Look at the selection, or at the whole map, from above at 45° |
+
+**Shift** flies three times faster, **Ctrl** three times slower. The camera is faster the higher it is above the
+ground, and it never goes under the ground. Settings → Map → *Invert the zoom direction* turns the wheel around here
+too. Clicks, drags and the pointer reach the tools as ground points, so reading a point, selecting and drawing work
+in 3D as on the map; the markers of the selection and of the problems are drawn in the 3D view too.
+
+The editing overlay (the brush circle, ways, earthwork outlines, footprints) lies on the ground in the 3D view, a little
+above it, and follows the relief. It is drawn over the picture without a depth test: a shape behind a hill shows
+through.
+
+The 3D view shows the terrain the game gets: once the roads are placed, the ground they shaped (cuts, embankments,
+bridge approaches), before that the DEM with your terrain edits. While you drag a terrain brush the view shows the
+result at once, on the tiles under the brush only. When you let go, the roads are fitted to the new terrain again in
+the background when the roads could be placed (otherwise press Ctrl+R); the old roads stay on the map until the new
+ones are there, and the view keeps the shaping of the old roads and your stroke meanwhile, then switches to the
+terrain the new roads shaped.
+
+The whole map is draped as one picture of up to 4096 pixels on a side; layers and the base map are drawn again when
+the map changes (an edit, a new build), not when you fade a layer.
 
 ## The road lines on the map
 

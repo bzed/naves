@@ -21,8 +21,12 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      # The drawing tests of naves-render run on lavapipe and fail without an adapter.
+      NAVES_GPU_TESTS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-deny,cargo-llvm-cov,mdbook,lychee
@@ -38,8 +42,11 @@ jobs:
 
   coverage:
     runs-on: ubuntu-latest
+    env:
+      NAVES_GPU_TESTS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-llvm-cov

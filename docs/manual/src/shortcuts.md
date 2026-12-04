@@ -48,6 +48,22 @@ in. Hold **Shift** with one of them to move three times faster, **Ctrl** for thr
 while you type in a field. **Esc** is Select: it cancels what is in progress and goes back to Select, so Select has
 no letter. The rail shows `Esc` over "Select".
 
+**In the 3D view** (`Ctrl+Tab`, see [the GUI](gui.md#3d-view)) the same keys fly the camera instead: `W A S D` forward,
+left, back and right, `Q` down and `E` up, with `Shift` and `Ctrl` for faster and slower. The mouse is as in
+Workbench: the right button looks (with the wheel it sets the fly speed), the middle button moves the camera sideways,
+`Alt` and the left button orbit, the wheel moves towards the point under the pointer. `F` and `Shift+F` look at the
+selection or the whole map from above at 45°.
+
+| Input | Map | 3D view |
+|---|---|---|
+| Right drag | Pan | Look around |
+| Middle drag | Pan | Move the camera sideways |
+| `Alt` + left drag | Tools | Orbit |
+| Wheel | Zoom at the pointer | Move towards the point under the pointer |
+| `W A S D` | Pan | Fly forward, left, back, right |
+| `Q` / `E` | Zoom out / in | Fly down / up |
+| `F` / `Shift+F` | Centre on the selection / show the map | Look at the selection / the map from above |
+
 **Tab** and **Shift+Tab** always move through the panels. The **right or middle mouse button** (drag) and **W A S D**
 pan the map, the **wheel** zooms; a right click without moving still finishes a line. **Space** finishes a line, so it does not pan.
 
