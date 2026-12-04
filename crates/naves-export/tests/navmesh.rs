@@ -178,6 +178,37 @@ fn an_unreachable_server_fails_and_keeps_the_old_mesh() {
 /// During the load the data port opens, answers and closes again: the first connect of the generator is
 /// retried with the schedule of the tile retries.
 #[test]
+fn a_refused_connect_right_after_the_probe_is_retried() {
+    // DayZDiag refuses a connection that follows a finished one at once (seen 2026-12-04): the probe gets
+    // its answer, and the generator's own first connection, right after it, is refused.
+    let dir = TempDir::new().unwrap();
+    let (params, tiles) = synthetic_world();
+    let faults = Faults::none().refuse_connections(1, 1);
+    let server = FakeServer::start(params, tiles, faults).unwrap();
+    let mut retry = short_retry();
+    retry.attempts = 3;
+    retry.delay_unit = Duration::from_millis(1);
+
+    let report = generate_navmesh(
+        dir.path(),
+        WORLD,
+        NavmeshSource::Server(host(&server)),
+        &NavmeshOptions {
+            threads: None,
+            retry: Some(retry),
+        },
+        &mut |_, _| {},
+    )
+    .unwrap();
+
+    assert!(
+        report.path.is_file(),
+        "{} is missing",
+        report.path.display()
+    );
+}
+
+#[test]
 fn the_first_connect_is_retried() {
     let dir = TempDir::new().unwrap();
     let (params, tiles) = synthetic_world();

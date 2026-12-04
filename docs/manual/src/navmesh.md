@@ -37,8 +37,8 @@ naves build  berchtesgaden
   profile folder and a private Wine prefix. The game's own prefix is never used, so stopping a run cannot damage your
   DayZ client. The sandbox is deleted when the run ends.
 - The data server is used once it has answered three probes in a row, two seconds apart: the mesh starts about ten
-  to fifteen seconds after the start. While the world loads, the port can open, answer, close again and reopen, so a
-  single answer says nothing. The first run takes longer, because Proton creates the prefix then.
+  to fifteen seconds after the start. `DayZDiag` refuses a connection that comes right after a finished one, so
+  Náves retries such a connect after a second. The first run takes longer, because Proton creates the prefix then.
   `--start-timeout <SECS>` (default 300) says how long to wait.
 - **One game at a time.** The data server listens on port 36533. If something else holds it, the run stops before it
   starts anything.

@@ -58,13 +58,15 @@ Port 36533 listens about 9 s after the start, and the first answer to a probe co
 first run of a fresh prefix is slower (the prefix is created then). A probe that fails says nothing about
 the mod or the world; wait, then look at the RPT.
 
-**One answer is not readiness.** Measured on 2026-12-04 with a 2 km test map (`DayZDiag`, real client): the
-port opened at 5.9 s while the world was still loading, answered the probe, was closed again, and the very
-next connection was refused (`Connection refused`). It answers steadily from about 10 s on. A hand-started
-server probed every 2 s behaves the same way, so the port opening says nothing on its own: a client wants
-several answers in a row before it uses the server. `naves navmesh` waits for three probes in a row, two
-seconds apart, and retries its first connect; `dayzmake-core`'s client only retries tile requests, not a
-refused connect.
+**A connection right after a finished one is refused.** Measured on 2026-12-04 with a 2 km test map
+(`DayZDiag`, real client): the port opens about 6 s after the start and answers. When a client finishes a
+complete exchange (the world params request) and connects again at once, the new connection is refused
+(`Connection refused`, `strace` shows `ECONNREFUSED` within microseconds); a connect half a second later is
+answered, and a bare connect and close without a request does not trigger it. Probes every 0.4 s from the start
+were answered without a gap from 6.1 s to 42 s, so the port does not close during loading. `dayzmake-core`
+retries refused connects of tile requests, but not the world params request at the start of a run
+(bzed/dayzmake#150). `naves navmesh` therefore retries its probe and the start of the run, and waits for three
+probes in a row, two seconds apart, before it uses a server it started.
 
 The RPT, the script log and the `.ADM` log land in `-profiles=`
 (`<sandbox>/profiles/DayZDiag_x64_<date>.RPT`).

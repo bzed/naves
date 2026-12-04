@@ -67,8 +67,8 @@ pub struct ServerOptions {
     pub poll: Duration,
     /// How many probes in a row, [`ServerOptions::poll`] apart, must succeed before the data server is used.
     ///
-    /// During the load the port opens, answers, closes again and reopens, so a single answer says nothing;
-    /// zero counts as one.
+    /// A margin for a world that is still loading; zero counts as one. (A refused connect right after a finished
+    /// one is retried by the generator, see `docs/formats/navmesh-data-server.md`.)
     pub stable: u32,
 }
 

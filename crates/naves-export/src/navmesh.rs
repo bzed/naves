@@ -154,23 +154,25 @@ impl WarningSink for LogWarnings {
     }
 }
 
-/// Probes the data server, retrying a failed connect the way a tile request is retried.
+/// Runs `step` until it succeeds, the way dayzmake-core retries a tile request: at most `retry.attempts`
+/// times (at least once), waiting `delay_unit * (n + 1)` after failed attempt `n`. Only the last error is
+/// handed on.
 ///
-/// While the world loads the data port opens, answers and is closed again: the run must not give up on the
-/// first answer it misses. Only the last error is handed on, and the caller's policy says how many attempts
-/// there are (at least one) and how long to wait between them.
-fn probe_retrying(host: &Host, retry: &RetryPolicy) -> io::Result<()> {
+/// `DayZDiag`'s data server refuses a connection that comes right after a finished one (seen 2026-12-04:
+/// the generator's first connect, straight after a probe, got `Connection refused` from a running server),
+/// and dayzmake-core retries refused connects of tile requests only (bzed/dayzmake#150).
+fn retrying<T>(retry: &RetryPolicy, mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let attempts = retry.attempts.max(1);
     let mut attempt = 0;
     loop {
-        match probe(host, retry) {
-            Ok(_params) => return Ok(()),
+        match step() {
+            Ok(value) => return Ok(value),
             Err(error) => {
                 attempt += 1;
                 if attempt >= attempts {
                     return Err(error);
                 }
-                // After failed attempt `n` (counting from 0): `delay_unit * (n + 1)`.
+                tracing::debug!("navmesh: attempt {attempt} of {attempts} failed: {error}");
                 std::thread::sleep(retry.delay_unit * attempt);
             }
         }
@@ -180,8 +182,8 @@ fn probe_retrying(host: &Host, retry: &RetryPolicy) -> io::Result<()> {
 /// Generates the navmesh of `world` and writes it to [`navmesh_path`].
 ///
 /// A [`NavmeshSource::Server`] is probed first, so an unreachable data server fails before the first
-/// tile and nothing is written; the probe is retried with the rules of the [`RetryPolicy`], because the
-/// data port of a loading world opens, answers and closes again. A run whose tiles fail does not touch an
+/// tile and nothing is written; the probe and the generator's own first connect are retried with the
+/// rules of the [`RetryPolicy`], because `DayZDiag` refuses a connection right after a finished one. A run whose tiles fail does not touch an
 /// existing `<world>.nm`: it writes `<world>.partial.nm` and reports it in [`NavmeshError::Incomplete`],
 /// and a later successful run removes the stale partial mesh.
 ///
@@ -204,29 +206,38 @@ pub fn generate_navmesh(
     check_world(world)?;
     let retry = options.retry.clone().unwrap_or_default();
     let mut warnings = LogWarnings;
-    let source = match source {
+    let mut generator = GenerateOptions::default();
+    generator.threads = options.threads;
+    generator.retry = retry.clone();
+    let mut report_progress = |p: &Progress| progress(p.done, p.total);
+    let report = match source {
         NavmeshSource::Server(host) => {
-            probe_retrying(&host, &retry).map_err(|source| NavmeshError::Server {
+            retrying(&retry, || probe(&host, &retry)).map_err(|source| NavmeshError::Server {
                 host: host.to_string(),
                 source,
             })?;
-            Source::Servers(vec![host])
+            // `generate` connects again for the world params, straight after the probe: retried as well. An
+            // error of `generate` before the first tile is a setup error, so a repeat costs nothing.
+            retrying(&retry, || {
+                generate(
+                    Source::Servers(vec![host.clone()]),
+                    &generator,
+                    &mut report_progress,
+                    &mut warnings,
+                )
+            })
         }
         NavmeshSource::Capture(path) => {
             let capture = CaptureFile::open(&path, &CaptureFileOptions::new(), &mut warnings)
                 .map_err(|source| NavmeshError::Io { path, source })?;
-            Source::CaptureFile(capture)
+            generate(
+                Source::CaptureFile(capture),
+                &generator,
+                &mut report_progress,
+                &mut warnings,
+            )
         }
-    };
-    let mut generator = GenerateOptions::default();
-    generator.threads = options.threads;
-    generator.retry = retry;
-    let report = generate(
-        source,
-        &generator,
-        &mut |p: &Progress| progress(p.done, p.total),
-        &mut warnings,
-    )
+    }
     .map_err(NavmeshError::Generate)?;
     if let Some(message) = &report.stopped {
         return Err(NavmeshError::Generate(io::Error::other(message.clone())));
