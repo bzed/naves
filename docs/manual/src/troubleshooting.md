@@ -414,6 +414,28 @@ edit. A stroke or shape of `edits/terrain.toml` with nothing on the map is repor
 outside the map`) and kept in the file, and so is a placed model or a bridge replacement of `edits/objects.toml`
 (`Placed model 1 lies outside the map`): it is not built.
 
+## Navigation mesh
+
+**`port 36533 is in use; is DayZ already running?`**
+Another program holds the port of the navmesh data server, usually a DayZ client or a `DayZDiag` that is still
+running. Only one game can run at a time. Stop it and run `naves navmesh` again, or point the command at a data
+server of your own with `--server HOST[:PORT]`. A `Ctrl-C` stops a run's `DayZDiag` by itself, but a run that was
+killed hard (`kill -9`, a crash) leaves it running: stop it with
+`WINEPREFIX=<sandbox>/prefix/pfx "<Proton folder>/files/bin/wineserver" -k`, where the sandbox is the
+`naves-navmesh.*` folder in the sandbox base (`/var/tmp` by default, or `NAVES_SANDBOX_BASE`).
+
+**`<DayZ>/@naves_<world> exists and is not a symlink` / `... is a symlink to <elsewhere>`**
+`naves navmesh` links the project's mod into the DayZ install while `DayZDiag` runs, and the link is never replaced
+when something else is at that path. Move the folder, the file or the other link away (or point it back at
+`<project>/build/@naves_<world>`) and run the command again. A link that a killed run left behind is reused by
+itself, so a second run after an interruption needs nothing.
+
+**`the navmesh data server at 127.0.0.1:36533 did not answer steadily within 300 s (...)`**
+`DayZDiag` started but never served the mesh three times in a row. The message quotes the end of the last RPT (or of
+the console log) and names the sandbox that was kept, because it holds the full log: `<sandbox>/diag.log` and
+`<sandbox>/profiles/*.RPT`. The first run with a fresh Wine prefix takes longer than the ten to fifteen seconds a
+later run needs; raise `--start-timeout`. See [Navigation mesh](navmesh.md) for the server config `DayZDiag` needs.
+
 ## Server mission
 
 **`source mission not found: .../dayzOffline.enoch`**

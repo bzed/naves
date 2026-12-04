@@ -30,6 +30,7 @@ Other variables:
 | `DAYZ` | the DayZ game folder; default: `<Steam>/steamapps/common/DayZ` |
 | `DAYZ_SERVER` | the DayZ Server folder the mission is built from; default: `<Steam>/steamapps/common/DayZServer` |
 | `NAVES_BINARIZE_TIMEOUT` | seconds `binarize.exe` may run before it is stopped; default 1800 |
+| `NAVES_SANDBOX_BASE` | the folder the sandboxes of `binarize.exe` and of `naves navmesh` are created in and deleted from; default: `/var/tmp` on Linux, elsewhere the system's temporary folder. A failed `naves navmesh` run keeps its sandbox there |
 
 **Where a path comes from.** An environment variable wins. Without one, the path in your per-user settings is
 used, and without that Náves searches (`PATH`, the Steam folders). The settings are the file `settings.toml` in

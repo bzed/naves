@@ -1004,9 +1004,9 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dayzmake-core"
-version = "0.6.1"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77589ac46f9bae6d8f9ca435b75bf7187e79c9d21235d556e82f5a9f30b1049c"
+checksum = "7b6ba74e8efd371ef3fede31b41cf12a2fc0d6c8dd7c454d5609a1b5115df89a"
 dependencies = [
  "byteorder",
  "encoding_rs",
@@ -1018,6 +1018,7 @@ dependencies = [
  "regex",
  "rsa",
  "rust-lzo1x",
+ "safe_arch",
  "same-file",
  "sha1",
  "texpresso",
@@ -4489,6 +4490,12 @@ checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 dependencies = [
  "twox-hash",
 ]
+
+[[package]]
+name = "safe_arch"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42c6efa15875e6ecb39ca61fb0b0c1a40b84fac5a5ffe71eef7d1000c8eb3f5f"
 
 [[package]]
 name = "same-file"

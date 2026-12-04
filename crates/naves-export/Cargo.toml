@@ -14,7 +14,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-dayzmake-core = { version = "0.6.1", default-features = false, features = ["sign", "image"] }
+dayzmake-core = { version = "0.6.2", default-features = false, features = ["sign", "image", "navmesh"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 naves-core = { version = "0.1.0", path = "../naves-core" }
 naves-formats = { version = "0.1.0", path = "../naves-formats" }
@@ -33,7 +33,7 @@ walkdir = "2.5.0"
 
 [features]
 # Fake external tools for tests (Unix only); also used by the CLI tests of the naves crate.
-test-util = ["naves-core/test-util", "naves-formats/test-util"]
+test-util = ["naves-core/test-util", "naves-formats/test-util", "dayzmake-core/navmesh-testing"]
 
 [dev-dependencies]
 naves-export = { path = ".", features = ["test-util"] }

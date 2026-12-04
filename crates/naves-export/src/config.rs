@@ -75,6 +75,26 @@ pub fn prefix(world: &str) -> String {
     format!("naves\\worlds\\{world}")
 }
 
+/// `value` as the config text writes the height of the seed: a `{:.2}` number, as an `f64` for the report.
+/// Both places go through here, so the config and `build/report.json` cannot disagree.
+fn two_decimals(value: f32) -> f64 {
+    // the text of a `{:.2}` number is a number again, so the fallback is never used
+    format!("{value:.2}").parse().unwrap_or(f64::from(value))
+}
+
+/// The seed of the world's navigation mesh, `[x, y, z]`: the middle of the map, at the height of the ground
+/// there.
+///
+/// `DayZDiag`'s navmesh data server sends the seed at height 0 (see `docs/formats/navmesh-data-server.md`),
+/// and the island filter of `dayzmake-core` looks for a polygon within 30 m of the seed only. On a map whose
+/// ground is far from the water line that filter would find nothing and be skipped, so `naves navmesh` passes
+/// this seed to the generator, recorded in `build/report.json`.
+#[must_use]
+pub(crate) fn navmesh_seed(project: &Project, hm: &Heightmap) -> [f64; 3] {
+    let half = project.map_size_m() / 2.0;
+    [half, two_decimals(hm.sample(half, half).height), half]
+}
+
 /// The `config.cpp` text of the project's world; `hm` supplies the highest point for `centerPosition`.
 #[must_use]
 pub fn world_config(project: &Project, hm: &Heightmap) -> String {
@@ -98,8 +118,10 @@ pub fn world_config_with(
     };
     let world = &project.world;
     let map = project.map_size_m();
-    let half = map / 2.0;
     let top = hm.min_max().1;
+    // The generation seed must lie on a polygon of the world: dayzmake-core only picks up the island of
+    // the seed within 30 m of it, and skips the island filter for a seed that is nowhere near the ground.
+    let [half, ground, _] = navmesh_seed(project, hm);
     let shown = ascii_name(&project.name);
     let shown = if shown.is_empty() {
         world.as_str()
@@ -161,7 +183,7 @@ class CfgWorlds {{
         class Navmesh: Navmesh {{
             navmeshName = "{path}\navmesh\{world}.nm";
             class GenParams: GenParams {{
-                seedPosition[] = {{{half}, 0, {half}}};
+                seedPosition[] = {{{half}, {ground:.2}, {half}}};
             }};
         }};
         class Holes {{}};

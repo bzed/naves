@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The command line: `naves new` and `naves build`.
+//! The command line: `naves new`, `naves build` and the steps that feed them.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
+use dayzmake_core::navmesh::client::{Host, RetryPolicy};
+use dayzmake_core::navmesh::generate::probe;
 use naves_core::heightmap::MapGeo;
 use naves_core::imagery::catalog::{
     ImageryOption, WHOLE_MAP, catalog, find_source, options_for, user_catalog_path,
@@ -19,6 +22,10 @@ use naves_export::dem_fetch::{
     DemFetchRequest, MAPTERHORN, RealTiles, describe_dem_fetch, fetch_dem,
 };
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, describe_fetch, fetch};
+use naves_export::navmesh::{
+    NavmeshOptions, NavmeshReport, NavmeshSource, generate_navmesh, seed_of_report,
+};
+use naves_export::navmesh_server::{DATA_PORT, DataServer, ServerOptions, Stopper};
 use naves_export::osm_import::{ImportOutcome, import_with};
 use naves_export::tools::Tools;
 
@@ -26,6 +33,20 @@ use crate::output;
 
 /// What `naves new` puts into `.gitignore`: generated output and the signing key.
 const GITIGNORE: &str = "build/\nsecrets/\n";
+
+/// What `naves navmesh` says when `build/report.json` holds no seed: without it the island filter floods from
+/// the seed the data server or the capture reports, which lies at height 0.
+const NO_SEED: &str = "navmesh: no seed in build/report.json (built with an older Náves?); the island filter \
+                       uses the seed of the data server";
+
+/// How often `naves navmesh` says how many tiles are done.
+const NAVMESH_PROGRESS: Duration = Duration::from_secs(1);
+
+/// How long one probe of the data server may take: a server that just started is not worth retrying for
+/// minutes, because the caller waits and probes again anyway.
+const PROBE_CONNECT: Duration = Duration::from_secs(2);
+/// How long one probe waits for the answer of the data server.
+const PROBE_RECV: Duration = Duration::from_secs(30);
 
 /// Náves – terrain generator and map editor for DayZ.
 #[derive(Parser)]
@@ -55,6 +76,27 @@ enum Command {
     Build {
         /// The project folder (the one with `naves.toml`).
         dir: PathBuf,
+    },
+    /// Build the navigation mesh of the project's world from `DayZDiag`'s data server or from a capture.
+    Navmesh {
+        /// The project folder (the one with `naves.toml`).
+        dir: PathBuf,
+        /// Use this navmesh data server, `HOST[:PORT]`, instead of starting `DayZDiag` (port 36533 by default).
+        #[arg(long, value_name = "HOST[:PORT]", conflicts_with = "capture")]
+        server: Option<String>,
+        /// Build the mesh from a `.dzgeo` capture instead of from a server.
+        #[arg(long, value_name = "FILE")]
+        capture: Option<PathBuf>,
+        /// How many tiles to build at once (default: the cores minus one; the mesh is the same for any number).
+        #[arg(long, value_name = "N")]
+        threads: Option<usize>,
+        /// How many seconds to wait for the data server of the `DayZDiag` it starts (default: 300).
+        #[arg(long, value_name = "SECS", default_value_t = 300)]
+        start_timeout: u64,
+        /// The TCP port the navmesh data server serves on. Hidden: it is there for the tests, which must not
+        /// need the port `DayZDiag` uses (36533), because a game on the same machine may hold it.
+        #[arg(long, value_name = "PORT", hide = true, default_value_t = DATA_PORT)]
+        data_port: u16,
     },
     /// Open the graphical editor on a project.
     Gui {
@@ -179,6 +221,21 @@ pub fn run(cli: Cli) -> Result<()> {
             extent,
         } => new_project(&dir, &name, center, extent),
         Command::Build { dir } => build_project(&dir),
+        Command::Navmesh {
+            dir,
+            server,
+            capture,
+            threads,
+            start_timeout,
+            data_port,
+        } => navmesh(
+            &dir,
+            server.as_deref(),
+            capture.as_deref(),
+            threads,
+            start_timeout,
+            data_port,
+        ),
         Command::Mcp {
             dir,
             attach,
@@ -283,6 +340,330 @@ pub(crate) fn build_world(
 ) -> Result<BuildOutput> {
     Project::load(dir)?.check_game_grid()?;
     Ok(build(dir, tools, progress)?)
+}
+
+/// The island-filter seed `naves build` recorded in `<project>/build/report.json`, if there is a usable one.
+///
+/// A project without a report (an older Náves) or one whose report is damaged has no seed:
+/// [`seed_of_report`] never fails, it only finds none.
+fn recorded_seed(project_dir: &Path) -> Option<[f32; 3]> {
+    // a missing report is what an older Náves left behind: no seed, and the caller says so
+    let text = std::fs::read_to_string(project_dir.join("build/report.json")).ok()?;
+    seed_of_report(&text)
+}
+
+/// `naves navmesh`: builds the navigation mesh of the project's world, from a `DayZDiag` it starts or from a
+/// data server or capture the user names.
+fn navmesh(
+    dir: &Path,
+    server: Option<&str>,
+    capture: Option<&Path>,
+    threads: Option<usize>,
+    start_timeout: u64,
+    data_port: u16,
+) -> Result<()> {
+    // The world name comes from the project in every case: a mesh belongs to the world it was made for.
+    let project = Project::load(dir)?;
+    // The seed of the world's config, which the data server does not send: `DayZDiag` reports it at height 0.
+    let seed = recorded_seed(dir);
+    if seed.is_none() {
+        output::note(NO_SEED);
+    }
+    let options = NavmeshOptions {
+        threads,
+        retry: None,
+        seed,
+    };
+    let mut tiles = Tiles::new();
+    let report = match (server, capture) {
+        (Some(server), _) => {
+            let host = Host::parse(server)
+                .with_context(|| format!("--server {server:?} is not a HOST[:PORT] address"))?;
+            run_navmesh(
+                dir,
+                &project.world,
+                NavmeshSource::Server(host),
+                &options,
+                &mut tiles,
+            )?
+        }
+        (None, Some(capture)) => run_navmesh(
+            dir,
+            &project.world,
+            NavmeshSource::Capture(capture.to_path_buf()),
+            &options,
+            &mut tiles,
+        )?,
+        (None, None) => with_own_server(
+            dir,
+            &project.world,
+            &options,
+            start_timeout,
+            data_port,
+            &mut tiles,
+        )?,
+    };
+    output::result(&format!(
+        "wrote {} ({} tiles, {} empty, {:.1} s)",
+        report.path.display(),
+        report.built,
+        report.empty,
+        report.seconds
+    ));
+    if !report.islands_found
+        && let Some([x, y, z]) = report.seed
+    {
+        output::note(&format!(
+            "navmesh: island filter skipped: no polygon near the seed ({x:.1} {y:.1} {z:.1})"
+        ));
+    }
+    output::note(&format!(
+        "Next: run naves build {} to pack it into the mod.",
+        dir.display()
+    ));
+    Ok(())
+}
+
+/// One navmesh run, with `tiles` reporting its progress.
+fn run_navmesh(
+    dir: &Path,
+    world: &str,
+    source: NavmeshSource,
+    options: &NavmeshOptions,
+    tiles: &mut Tiles,
+) -> Result<NavmeshReport> {
+    Ok(generate_navmesh(
+        dir,
+        world,
+        source,
+        options,
+        &mut |done, total| tiles.show(done, total),
+    )?)
+}
+
+/// Generates the mesh with a `DayZDiag` that this run starts, and stops the server in every case.
+fn with_own_server(
+    dir: &Path,
+    world: &str,
+    options: &NavmeshOptions,
+    start_timeout: u64,
+    data_port: u16,
+    tiles: &mut Tiles,
+) -> Result<NavmeshReport> {
+    // The tools first, so that a missing DayZ or Proton is reported before anything is created.
+    let tools = crate::user_prefs::locate_tools()?;
+    let mut server = DataServer::start(
+        &tools,
+        dir,
+        world,
+        &ServerOptions {
+            data_port,
+            start_timeout: Duration::from_secs(start_timeout),
+            ..ServerOptions::default()
+        },
+    )?;
+    // The watcher goes in before the first line about the server: from the moment the user reads that it
+    // runs, a `Ctrl-C` is handled (the tests wait for that line before they send the signal).
+    watch_for_signals(server.stopper());
+    output::note(&format!(
+        "navmesh: starting DayZDiag (data server on {})",
+        server.host()
+    ));
+    let mut retry = RetryPolicy::default();
+    retry.attempts = 1;
+    retry.connect_timeout = PROBE_CONNECT;
+    retry.recv_timeout = PROBE_RECV;
+    let mut ready = |host: &Host| probe(host, &retry).map(|_params| ());
+    let result: Result<NavmeshReport> = match server.wait_ready(&mut ready) {
+        Ok(()) => run_navmesh(
+            dir,
+            world,
+            NavmeshSource::Server(server.host()),
+            options,
+            tiles,
+        ),
+        Err(error) => Err(error.into()),
+    };
+    // The log explains a run that fails after the server started, be it the wait or the generation: keep the
+    // folder it is in. A run that worked takes the whole sandbox with it.
+    let sandbox = match &result {
+        Ok(_) => None,
+        Err(_) => Some(server.keep_sandbox()),
+    };
+    // The server goes whatever happened; the first error is what the user gets to see.
+    let stopped = server.stop();
+    match result {
+        Ok(report) => {
+            stopped?;
+            Ok(report)
+        }
+        Err(error) => {
+            if let Err(error) = stopped {
+                output::note(&format!("warning: stopping DayZDiag: {error}"));
+            }
+            Err(match sandbox {
+                Some(sandbox) => logs_of_failed_run(error, &sandbox),
+                None => error,
+            })
+        }
+    }
+}
+
+/// The error of a navmesh run that failed after its server started, saying where the logs of the run are.
+fn logs_of_failed_run(error: anyhow::Error, sandbox: &Path) -> anyhow::Error {
+    error.context(format!(
+        "the DayZDiag logs are in {} (diag.log, profiles/)",
+        sandbox.display()
+    ))
+}
+
+/// Starts the thread that turns an interrupt into a clean stop of the navmesh data server.
+///
+/// `Ctrl-C` (`SIGINT`), `SIGTERM` and `SIGHUP` end the program without running `Drop`: `DayZDiag` would keep
+/// running in the private Wine prefix, its data port would stay taken, and the mod link and the sandbox would
+/// stay behind. The thread waits for one of them, stops the server through `stopper` (which is safe to call
+/// twice, and while the run still owns the server) and exits with `128 + <signal>`.
+///
+/// A run that ends normally leaves the thread behind; the process exits anyway. A watcher that cannot be
+/// started, or a signal handler that cannot be installed, is a warning: the run goes on without it.
+fn watch_for_signals(stopper: Stopper) {
+    let (ready, installed) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("navmesh-signals".to_string())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    output::note(&format!("warning: Ctrl-C will not stop DayZDiag: {error}"));
+                    return;
+                }
+            };
+            let Some(code) = runtime.block_on(interrupted(ready)) else {
+                return;
+            };
+            output::note("navmesh: interrupted, stopping DayZDiag");
+            stopper.stop();
+            std::process::exit(code);
+        });
+    match spawned {
+        Ok(handle) => {
+            // The thread lives as long as the process: it is not joined, only detached.
+            drop(handle);
+            // The first line about the server is printed after this: a signal that arrives once the user
+            // reads that it runs must not be missed.
+            let _ = installed.recv(); // a thread that gave up above dropped its end, and warned
+        }
+        Err(error) => output::note(&format!("warning: Ctrl-C will not stop DayZDiag: {error}")),
+    }
+}
+
+/// Installs the signal handlers, tells [`watch_for_signals`] that they are in place and waits for a signal.
+///
+/// Returns the exit code `128 + <signal>`, or `None` when no handler can be installed; that is a warning.
+async fn interrupted(ready: std::sync::mpsc::Sender<()>) -> Option<i32> {
+    let mut signals = match Interrupt::new() {
+        Ok(signals) => signals,
+        Err(error) => {
+            output::note(&format!("warning: Ctrl-C will not stop DayZDiag: {error}"));
+            return None;
+        }
+    };
+    let _ = ready.send(()); // the caller is gone only when the process ends anyway
+    Some(signals.wait().await)
+}
+
+/// The signals that end a run early: `Ctrl-C` (`SIGINT`), `SIGTERM` (a service stopping the program) and
+/// `SIGHUP` (a closed terminal).
+#[cfg(unix)]
+struct Interrupt {
+    /// `SIGINT`, from `Ctrl-C`.
+    ctrl_c: tokio::signal::unix::Signal,
+    /// `SIGTERM`.
+    terminate: tokio::signal::unix::Signal,
+    /// `SIGHUP`.
+    hangup: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl Interrupt {
+    /// Installs the three handlers.
+    ///
+    /// # Errors
+    ///
+    /// The system's error when a handler cannot be installed.
+    fn new() -> std::io::Result<Interrupt> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Interrupt {
+            ctrl_c: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+            hangup: signal(SignalKind::hangup())?,
+        })
+    }
+
+    /// Waits for the first of them, as the shell expects it: `128 + <signal number>`.
+    async fn wait(&mut self) -> i32 {
+        tokio::select! {
+            _ = self.ctrl_c.recv() => 130,
+            _ = self.terminate.recv() => 143,
+            _ = self.hangup.recv() => 129,
+        }
+    }
+}
+
+/// `Ctrl-C` on a system that has no Unix signals.
+#[cfg(not(unix))]
+struct Interrupt;
+
+#[cfg(not(unix))]
+impl Interrupt {
+    /// Nothing to install.
+    ///
+    /// # Errors
+    ///
+    /// Never: the signature matches the Unix one.
+    fn new() -> std::io::Result<Interrupt> {
+        Ok(Interrupt)
+    }
+
+    /// Waits for `Ctrl-C`.
+    async fn wait(&mut self) -> i32 {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            // A console that cannot be watched leaves nothing to wait for; the run goes on without a watcher
+            // instead of ending at once.
+            output::note(&format!("warning: Ctrl-C will not stop DayZDiag: {error}"));
+            std::future::pending::<()>().await;
+        }
+        130
+    }
+}
+
+/// The progress line of `naves navmesh`: `navmesh: <done>/<total> tiles`, at most once a second, and always
+/// the last one.
+struct Tiles {
+    /// When the last line was printed; `None` before the first one.
+    last: Option<Instant>,
+}
+
+impl Tiles {
+    /// A reporter that has not printed yet.
+    fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// Prints `<done>/<total>`, if a second has passed since the last line or the run is finished.
+    fn show(&mut self, done: usize, total: usize) {
+        let due = self
+            .last
+            .is_none_or(|last| last.elapsed() >= NAVMESH_PROGRESS);
+        if !due && done < total {
+            return;
+        }
+        output::note(&format!("navmesh: {done}/{total} tiles"));
+        self.last = Some(Instant::now());
+    }
 }
 
 #[expect(

@@ -117,7 +117,8 @@ pub struct BinarizeBridge {
     pub dayz: PathBuf,
     /// The `proton` script.
     pub proton: PathBuf,
-    /// Folder in which the sandbox is created (`/var/tmp` by default).
+    /// Folder in which the sandbox is created: `NAVES_SANDBOX_BASE`, else the system's temporary folder
+    /// (`/var/tmp` on Linux).
     pub sandbox_base: PathBuf,
     /// Limit for one binarize run.
     pub timeout: Duration,
@@ -129,7 +130,7 @@ fn missing(tool: &'static str, env: &'static str, hint: &'static str) -> ToolErr
 
 impl Tools {
     /// Locates the tools from the process environment (`STEAM_ROOT`, `DAYZ_TOOLS`, `DAYZ`, `DAYZ_SERVER`,
-    /// `PROTON`, `NAVES_BINARIZE_TIMEOUT`) and the Steam folders under `$HOME`.
+    /// `PROTON`, `NAVES_BINARIZE_TIMEOUT`, `NAVES_SANDBOX_BASE`) and the Steam folders under `$HOME`.
     ///
     /// # Errors
     ///
@@ -181,6 +182,7 @@ impl Tools {
         let timeout = env("NAVES_BINARIZE_TIMEOUT")
             .and_then(|v| v.to_str().and_then(|s| s.parse::<u64>().ok()))
             .map_or(DEFAULT_BINARIZE_TIMEOUT, Duration::from_secs);
+        let sandbox_base = var("NAVES_SANDBOX_BASE").unwrap_or_else(default_sandbox_base);
         // The tools run in other working directories, so relative paths have to be resolved here.
         Ok(Tools {
             dayz_server: absolute(dayz_server),
@@ -190,7 +192,7 @@ impl Tools {
                 dayz_tools: absolute(dayz_tools),
                 proton: absolute(proton),
                 steam_root: absolute(steam_root),
-                sandbox_base: default_sandbox_base(),
+                sandbox_base: absolute(sandbox_base),
                 timeout,
             },
         })
@@ -389,6 +391,8 @@ fn proton_missing(proton: &Path, windows: bool) -> bool {
     !windows && !proton.is_file()
 }
 
+/// Where the sandboxes are created when `NAVES_SANDBOX_BASE` says nothing: `/var/tmp` on Linux, else the
+/// system's temporary folder.
 fn default_sandbox_base() -> PathBuf {
     if cfg!(target_os = "linux") {
         PathBuf::from("/var/tmp")

@@ -33,6 +33,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `naves navmesh` passes the ground at the middle of the map to the generator as the island-filter seed, because the
+  data server of `DayZDiag` reports the seed at height 0 and the filter only looks 30 m around it: with the seed at
+  height 0 it found no polygon on a map whose ground is far from the water line, skipped the filter and left
+  isolated islands walkable. The seed is written to the world config and to `build/report.json`; `naves navmesh`
+  reads it there (for `--server` and `--capture` too), says when a project has no report to take a seed from, and
+  says when the filter was skipped.
 - V and C pick an earthwork shape when none is picked. Buttons and fields have no edge in the dark theme; checkboxes
   keep theirs. The ground colours follow a terrain edit at once.
 - An empty argument row in Settings → Agent is no longer passed to the agent program.
@@ -53,6 +59,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `NAVES_SANDBOX_BASE` sets the folder the sandboxes of `binarize.exe` and of `naves navmesh` are created in
+  and deleted from (`/var/tmp` on Linux by default), so they can go to another disk; a failed `naves navmesh`
+  run keeps its sandbox there.
+- `naves navmesh` builds the navigation mesh of a project: it starts `DayZDiag_x64.exe` as a navmesh data
+  server, takes the geometry from it and builds the mesh with the generator inside Náves (`dayzmake-core`), so
+  no external navmesh tool is needed; `--server` uses a data server you started yourself, `--capture` replays a
+  `.dzgeo` recording, and a run that cannot build every tile writes `<world>.partial.nm` and leaves the old mesh
+  alone. `Ctrl-C` stops `DayZDiag` and removes the mod link and the sandbox; a run that fails after `DayZDiag`
+  started keeps its sandbox and names it, for the logs (`diag.log`, `profiles/`).
 - The 3D view shows the terrain the game gets (the ground the roads shaped) and previews a terrain brush stroke while you drag it; after a stroke the roads are fitted to the new terrain again in the background. The road shaping stays in the view while the roads are fitted again. The window repaints while a preview or a refit runs, so their results show without a mouse move.
 - A 3D view of the map: Ctrl+Tab, with the mouse and keys of Workbench. The terrain is draped with the base map and the layers and lit by a noon sun; the tools work on the ground under the pointer; the editing overlay, the selection and the problem markers are drawn on the ground in 3D.
 - Groups in the item list fold and show how many items they hold; a group of road pieces can be narrowed to straights, curves or ends.

@@ -301,13 +301,13 @@ impl BinarizeBridge {
     }
 
     /// The `wineserver` of this Proton, if it has one.
-    fn wineserver(&self) -> Option<PathBuf> {
+    pub(crate) fn wineserver(&self) -> Option<PathBuf> {
         let candidate = self.proton.parent()?.join("files/bin/wineserver");
         candidate.is_file().then_some(candidate)
     }
 
     /// Stops the wineserver of one prefix (scoped by `WINEPREFIX`, never by process name).
-    fn stop_wineserver(&self, wine_prefix: &Path) {
+    pub(crate) fn stop_wineserver(&self, wine_prefix: &Path) {
         if let Some(server) = self.wineserver() {
             // Best effort after a timeout: the sandbox is kept and named in the error either way.
             Command::new(server)

@@ -34,7 +34,9 @@ builds with `--locked`.
   testing: run them, read from them, start servers and clients, link a mod into an install when a test needs
   it. Prefer your own folders (a server tree, a mod folder passed with `-mod=`) over changes inside an
   install, never edit or delete game files, and remove what you linked when you are done. The `naves`
-  program and the automated tests only read the installs (see *Tests*).
+  program and the automated tests only read the installs — except `naves navmesh`, which places the symlink
+  `@naves_<world>` in the DayZ client install while `DayZDiag` runs and removes it afterwards (maintainer
+  decision 2026-11-28; see *Tests*).
 - **Clean-room:** no code from BI tools. Formats come from public documentation and from observing game
   files and tool output on our own inputs.
 - Temporary and build folders go under `/tmp` or `/var/tmp` (`tempfile` crate or `mktemp -d`), never

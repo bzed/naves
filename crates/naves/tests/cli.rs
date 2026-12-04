@@ -6,6 +6,7 @@
 #![cfg(unix)]
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "test helper code; failing loudly is the point"
 )]
 
@@ -502,4 +503,653 @@ fn a_damaged_settings_file_does_not_stop_a_build() {
         "this is [not toml",
         "the damaged file is left as it is"
     );
+}
+
+// --- `naves navmesh` -----------------------------------------------------------------------------------------
+
+/// The DayZ client install of the fake Steam folder.
+fn fake_dayz(fakes: &FakeEnv) -> PathBuf {
+    fakes.steam.join("steamapps/common/DayZ")
+}
+
+/// A project created through the CLI, without elevation data (the navmesh command needs none).
+fn bare_project(home: &Path) -> PathBuf {
+    let proj = home.join("p");
+    naves(home)
+        .arg("new")
+        .arg(&proj)
+        .args([
+            "--name",
+            "Test",
+            "--center",
+            "47.55,12.975",
+            "--extent",
+            "1500",
+        ])
+        .assert()
+        .success();
+    proj
+}
+
+/// The build tree `naves build` leaves behind, made by hand: the navmesh command builds nothing itself.
+fn fake_build(proj: &Path) {
+    std::fs::create_dir_all(proj.join("build/@naves_test/addons")).unwrap();
+    std::fs::create_dir_all(proj.join("build/missions/dayzOffline.test")).unwrap();
+}
+
+/// A free TCP port on `127.0.0.1`: bind port 0, read the number, drop it. The navmesh tests never use the real
+/// 36533, so a DayZ that runs on the developer's machine cannot make them fail.
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    port
+}
+
+/// How many times a `naves navmesh` run is tried on a fresh data port.
+///
+/// [`free_port`] binds port 0, reads the number and drops the listener again, so until the run checks it,
+/// another test of this binary — the two test programs of the workspace run at the same time — can be given
+/// the same ephemeral port as the local port of a client connection. Only the run's "port … is in use" start
+/// error comes from that, so only it is repeated, always with a fresh port; every other failure is the test's
+/// own.
+const PORT_ATTEMPTS: u32 = 5;
+
+/// Whether a run failed only because its data port was taken in the moment between picking it and checking it.
+fn port_was_taken(stderr: &str) -> bool {
+    stderr.contains(" is in use; is DayZ already running?")
+}
+
+/// The fakes plus a `naves navmesh` child that interacts with its data server, spawned by hand: `HOME` and the
+/// XDG folders are the test's, and the coverage profile is kept so a coverage run does not lose it.
+fn spawn_navmesh(fakes: &FakeEnv, home: &Path, proj: &Path, port: u16) -> std::process::Child {
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("naves"));
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("PATH", home.join("no-bin"));
+    for (key, value) in fakes.env() {
+        cmd.env(key, value);
+    }
+    // keep coverage runs from losing this program's profile data
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        cmd.env("LLVM_PROFILE_FILE", profile);
+    }
+    cmd.arg("navmesh")
+        .arg(proj)
+        .args(["--start-timeout", "60", "--data-port", &port.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// Standard error of a spawned program, collected in the background as one growing text: the test reads it
+/// while the program still runs.
+type Errors = std::sync::Arc<std::sync::Mutex<String>>;
+
+/// A spawned `naves navmesh` run whose data server it started, with the data port and its standard error.
+///
+/// The run is repeated with a fresh port while another test of this binary holds the port it was given (see
+/// [`PORT_ATTEMPTS`]): that failure ends the program before it reports its data server, so it is recognized
+/// here.
+fn start_navmesh(fakes: &FakeEnv, home: &Path, proj: &Path) -> (std::process::Child, Errors, u16) {
+    for attempt in 1..=PORT_ATTEMPTS {
+        let port = free_port();
+        let mut child = spawn_navmesh(fakes, home, proj, port);
+        let errors: Errors = collect_stderr(child.stderr.take().unwrap());
+        let started = format!("data server on 127.0.0.1:{port}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            if errors.lock().unwrap().contains(&started) {
+                return (child, errors, port);
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                let said = errors.lock().unwrap().clone();
+                assert!(
+                    attempt < PORT_ATTEMPTS && port_was_taken(&said),
+                    "the run ended ({status:?}) before it reported its data server: {said}"
+                );
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the data server was not reported within 60 s: {}",
+                errors.lock().unwrap()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    panic!("no data port was free after {PORT_ATTEMPTS} attempts");
+}
+
+/// Whether a process with this PID exists (`/proc/<pid>`, so also a zombie).
+fn running(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Polls `done` until it is true, with a deadline; no fixed waits for state.
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// The PID of the fake `DayZDiag`, from the file the fake Proton writes at its start.
+fn diag_pid(fake_root: &Path) -> u32 {
+    let path = fake_root.join("diag-pid");
+    let mut pid = None;
+    wait_until("the fake DayZDiag to write its pid file", || {
+        pid = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok());
+        pid.is_some()
+    });
+    pid.unwrap()
+}
+
+#[test]
+fn navmesh_from_a_capture_writes_the_project_mesh() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = bare_project(home.path());
+    let capture = home.path().join("world.dzgeo");
+    naves_export::testing::synthetic_capture(&capture).unwrap();
+
+    let out = naves(home.path())
+        .arg("navmesh")
+        .arg(&proj)
+        .arg("--capture")
+        .arg(&capture)
+        .assert()
+        .success();
+
+    let mesh = proj.join("navmesh/test.nm");
+    assert!(mesh.is_file(), "{} is missing", mesh.display());
+    let text = stdout(&out);
+    assert!(
+        text.contains(&format!("wrote {}", mesh.display())),
+        "the mesh is named on stdout: {text}"
+    );
+    assert!(
+        text.contains(" empty, "),
+        "the report has the counts: {text}"
+    );
+    assert!(
+        stderr(&out).contains(&format!("Next: run naves build {}", proj.display())),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// `<project>/build/report.json` with `text` as its content: what `naves build` writes, or untrusted input.
+fn write_report(proj: &Path, text: &str) {
+    std::fs::create_dir_all(proj.join("build")).unwrap();
+    std::fs::write(proj.join("build/report.json"), text).unwrap();
+}
+
+/// What no report means or a seed that is not usable: the run says so and keeps the seed of the data server.
+const NO_SEED_NOTE: &str = "navmesh: no seed in build/report.json (built with an older Náves?); the island \
+                            filter uses the seed of the data server";
+
+/// The seed `naves build` wrote into `build/report.json` is the one the island filter floods from: a seed far
+/// above the ground of the synthetic world finds no polygon, so the run says that the filter was skipped.
+#[test]
+fn navmesh_uses_the_seed_of_the_build_report() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = bare_project(home.path());
+    let capture = home.path().join("world.dzgeo");
+    naves_export::testing::synthetic_capture(&capture).unwrap();
+    let mesh = proj.join("navmesh/test.nm");
+
+    // 1000 m above the ground at (60, 60) of the synthetic world: no polygon near the seed.
+    write_report(&proj, r#"{"navmesh": {"seed": [60.0, 1010.0, 60.0]}}"#);
+    let out = naves(home.path())
+        .arg("navmesh")
+        .arg(&proj)
+        .arg("--capture")
+        .arg(&capture)
+        .assert()
+        .success();
+    assert!(mesh.is_file(), "{} is missing", mesh.display());
+    let err = stderr(&out);
+    assert!(
+        err.contains("navmesh: island filter skipped: no polygon near the seed (60.0 1010.0 60.0)"),
+        "the seed of the report was not used: {err}"
+    );
+    assert!(!err.contains(NO_SEED_NOTE), "{err}");
+
+    // The ground of the synthetic world: the filter runs, so the run says nothing about a skipped filter.
+    write_report(&proj, r#"{"navmesh": {"seed": [60.0, 10.0, 60.0]}}"#);
+    let out = naves(home.path())
+        .arg("navmesh")
+        .arg(&proj)
+        .arg("--capture")
+        .arg(&capture)
+        .assert()
+        .success();
+    let err = stderr(&out);
+    assert!(mesh.is_file(), "{} is missing", mesh.display());
+    assert!(!err.contains("island filter skipped"), "{err}");
+}
+
+/// A project without a report (an older Náves built it, or the file is gone): the run says so, uses the seed of
+/// the data server, and writes the mesh anyway.
+#[test]
+fn navmesh_without_a_build_report_says_so() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = bare_project(home.path());
+    let capture = home.path().join("world.dzgeo");
+    naves_export::testing::synthetic_capture(&capture).unwrap();
+
+    let out = naves(home.path())
+        .arg("navmesh")
+        .arg(&proj)
+        .arg("--capture")
+        .arg(&capture)
+        .assert()
+        .success();
+
+    assert!(
+        proj.join("navmesh/test.nm").is_file(),
+        "the mesh is written anyway"
+    );
+    assert!(stderr(&out).contains(NO_SEED_NOTE), "{}", stderr(&out));
+}
+
+/// A report that is not JSON, or has no seed, is not an error: the run says that it has no seed and writes the
+/// mesh. The shapes of report that hold no usable seed are covered by
+/// `a_report_seed_is_found_only_in_a_sane_report` in the library; here one case is enough to see that the
+/// command goes on.
+#[test]
+fn a_report_without_a_usable_seed_is_not_an_error() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = bare_project(home.path());
+    let capture = home.path().join("world.dzgeo");
+    naves_export::testing::synthetic_capture(&capture).unwrap();
+    let mesh = proj.join("navmesh/test.nm");
+
+    for text in ["not json at all", r#"{"navmesh": {"seed": "60,10,60"}}"#] {
+        write_report(&proj, text);
+        let _ = std::fs::remove_file(&mesh); // the run of the case before must not count
+        let out = naves(home.path())
+            .arg("navmesh")
+            .arg(&proj)
+            .arg("--capture")
+            .arg(&capture)
+            .assert()
+            .success();
+        let err = stderr(&out);
+        assert!(err.contains(NO_SEED_NOTE), "for {text}: {err}");
+        assert!(mesh.is_file(), "for {text}: {} is missing", mesh.display());
+    }
+}
+
+#[test]
+fn navmesh_without_a_build_says_to_build_first() {
+    let home = tempfile::tempdir().unwrap();
+    let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
+    let proj = bare_project(home.path());
+    let mut cmd = naves(home.path());
+    with_fakes(&mut cmd, &fakes);
+
+    let out = cmd.arg("navmesh").arg(&proj).assert().failure();
+
+    let err = stderr(&out);
+    assert!(err.contains("naves build"), "{err}");
+    assert!(
+        !fake_dayz(&fakes).join("@naves_test").exists(),
+        "nothing was linked into the install"
+    );
+}
+
+#[test]
+fn navmesh_with_an_unreachable_server_fails() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = bare_project(home.path());
+    let host = format!("127.0.0.1:{}", free_port());
+
+    let out = naves(home.path())
+        .arg("navmesh")
+        .arg(&proj)
+        .args(["--server", &host])
+        .assert()
+        .failure();
+
+    let err = stderr(&out);
+    assert!(err.contains(&host), "the error names the host: {err}");
+    assert_eq!(
+        err.matches("cannot connect").count(),
+        1,
+        "the cause is printed once, not twice: {err}"
+    );
+    assert!(
+        !proj.join("navmesh").exists(),
+        "a server that does not answer writes nothing"
+    );
+}
+
+#[test]
+fn navmesh_start_timeout_cleans_up() {
+    let home = tempfile::tempdir().unwrap();
+    let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
+    let proj = bare_project(home.path());
+    fake_build(&proj);
+
+    let started = std::time::Instant::now();
+    let mut attempt = 0;
+    let (port, out) = loop {
+        attempt += 1;
+        let port = free_port();
+        let mut cmd = naves(home.path());
+        with_fakes(&mut cmd, &fakes);
+        let out = cmd
+            .arg("navmesh")
+            .arg(&proj)
+            .args(["--start-timeout", "1", "--data-port", &port.to_string()])
+            .timeout(std::time::Duration::from_secs(60))
+            .output()
+            .unwrap();
+        // see PORT_ATTEMPTS: a port another test of this binary took is not what this test is about
+        if attempt == PORT_ATTEMPTS || !port_was_taken(&String::from_utf8_lossy(&out.stderr)) {
+            break (port, out);
+        }
+    };
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(60),
+        "gave up in time: {:?}",
+        started.elapsed()
+    );
+
+    assert_ne!(out.status.code(), Some(0), "the run has to fail");
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        err.contains(&format!("data server on 127.0.0.1:{port}")),
+        "the start is reported: {err}"
+    );
+    assert!(err.contains("did not answer steadily within 1 s"), "{err}");
+    assert!(err.contains("diag.log"), "the log is named: {err}");
+    let kept = err
+        .rsplit("sandbox kept at ")
+        .next()
+        .unwrap_or_default()
+        .trim();
+    assert!(
+        Path::new(kept).join("diag.log").is_file(),
+        "the kept sandbox holds the log ({kept}): {err}"
+    );
+    assert!(
+        Path::new(kept).starts_with(fakes.root.join("sandboxes")),
+        "the sandbox goes into `NAVES_SANDBOX_BASE`, never into the system's temp folder ({kept}): {err}"
+    );
+    assert!(
+        !fake_dayz(&fakes).join("@naves_test").exists(),
+        "the link is gone from the install"
+    );
+    let pid = diag_pid(&fakes.root);
+    assert!(!running(pid), "the fake DayZDiag ({pid}) is gone");
+}
+
+/// A data server that answers the readiness probe (the world params) and rejects every tile: it makes a run
+/// that becomes ready and then fails while generating the mesh.
+struct RejectingServer {
+    /// Set by [`RejectingServer::stop`]: the accepting thread then ends.
+    stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The accepting thread.
+    accept: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RejectingServer {
+    /// Listens on `port`, which the run has to have checked already: `naves navmesh` refuses a taken port.
+    fn start(port: u16) -> Self {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        // The answer to the readiness probe: the protocol version and the params of the synthetic world.
+        let (params, _tiles) = dayzmake_core::navmesh::testing::synthetic_world();
+        let mut world_params = dayzmake_core::navmesh::wire::PROTOCOL_VERSION
+            .to_le_bytes()
+            .to_vec();
+        world_params.extend_from_slice(&params.encode());
+        let stopping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&stopping);
+        let accept = std::thread::spawn(move || {
+            while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let answer = world_params.clone();
+                        std::thread::spawn(move || serve_one(stream, &answer));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        Self {
+            stopping,
+            accept: Some(accept),
+        }
+    }
+
+    /// Stops listening; open connections end when the run closes them.
+    fn stop(mut self) {
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(accept) = self.accept.take() {
+            accept.join().unwrap();
+        }
+    }
+}
+
+/// Answers the requests of one connection of [`RejectingServer`]: the world params for message 2, a tile that
+/// cannot be parsed for message 3 (a payload the client does not retry).
+fn serve_one(mut stream: std::net::TcpStream, world_params: &[u8]) {
+    use std::io::{Read, Write};
+
+    loop {
+        let mut head = [0_u8; 8];
+        if stream.read_exact(&mut head).is_err() {
+            return;
+        }
+        let length = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+        let id = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+        if length > 1024 {
+            return;
+        }
+        let mut payload = vec![0_u8; usize::try_from(length.saturating_sub(4)).unwrap()];
+        if stream.read_exact(&mut payload).is_err() {
+            return;
+        }
+        let answer = match id {
+            2 => frame(4, world_params),
+            3 => frame(5, &[0, 0, 0, 0]),
+            _ => continue,
+        };
+        if stream.write_all(&answer).is_err() {
+            return;
+        }
+    }
+}
+
+/// One message frame: the length in bytes behind it, the message id, then the payload.
+fn frame(id: u32, payload: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(payload.len() + 4).unwrap();
+    let mut out = length.to_le_bytes().to_vec();
+    out.extend_from_slice(&id.to_le_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// A run that became ready and then failed keeps the logs: the failed tiles leave a partial mesh, and the
+/// sandbox with `diag.log` and the profiles stays, in the sandbox base of the run.
+#[test]
+fn navmesh_keeps_the_logs_when_the_generation_fails() {
+    let home = tempfile::tempdir().unwrap();
+    let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
+    let proj = bare_project(home.path());
+    fake_build(&proj);
+
+    // The run is spawned by hand: its data port has to be free while it checks it, so the fake server binds
+    // only after the run reported that its fake `DayZDiag` started.
+    let (mut child, errors, port) = start_navmesh(&fakes, home.path(), &proj);
+    let diag = diag_pid(&fakes.root);
+    let server = RejectingServer::start(port);
+
+    let status = wait_exit(&mut child);
+    server.stop();
+
+    assert_eq!(status.code(), Some(1), "the run has to fail: {status:?}");
+    let said = errors.lock().unwrap().clone();
+    assert!(
+        proj.join("navmesh/test.partial.nm").is_file(),
+        "the failed tiles leave a partial mesh: {said}"
+    );
+    assert!(
+        !proj.join("navmesh/test.nm").exists(),
+        "a failed run writes no mesh: {said}"
+    );
+    let kept = said
+        .split("the DayZDiag logs are in ")
+        .nth(1)
+        .and_then(|rest| rest.split(" (diag.log").next())
+        .unwrap_or_else(|| panic!("the error does not say where the logs are: {said}"));
+    assert!(
+        Path::new(kept).starts_with(fakes.root.join("sandboxes")),
+        "the sandbox stays in the sandbox base ({kept}): {said}"
+    );
+    assert!(
+        Path::new(kept).join("diag.log").is_file(),
+        "the kept sandbox holds the log ({kept}): {said}"
+    );
+    assert!(
+        !fake_dayz(&fakes).join("@naves_test").exists(),
+        "the link is gone from the install"
+    );
+    wait_until("the fake DayZDiag to be gone", || !running(diag));
+}
+
+/// Standard error of a spawned program, collected in the background as one growing text: the test reads it
+/// while the program still runs.
+fn collect_stderr(stream: std::process::ChildStderr) -> std::sync::Arc<std::sync::Mutex<String>> {
+    use std::io::BufRead;
+
+    let text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = std::sync::Arc::clone(&text);
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stream)
+            .lines()
+            .map_while(Result::ok)
+        {
+            let mut text = sink.lock().unwrap();
+            text.push_str(&line);
+            text.push('\n');
+        }
+    });
+    text
+}
+
+/// Waits for a spawned program to exit, with a deadline; a program that does not exit is killed.
+fn wait_exit(child: &mut std::process::Child) -> std::process::ExitStatus {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    child.kill().ok(); // leave nothing running when the test fails
+    panic!("the program did not exit within 30 s");
+}
+
+/// `Ctrl-C` cannot run `Drop`, so the program stops `DayZDiag` itself and takes the link and the sandbox with
+/// it: the port is free again and the install is as it was.
+#[test]
+fn navmesh_interrupted_cleans_up() {
+    let home = tempfile::tempdir().unwrap();
+    let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
+    let proj = bare_project(home.path());
+    fake_build(&proj);
+
+    // The run is spawned by hand, because the test has to send it a signal; `start_navmesh` waits until it
+    // reports its data server, which it does only after the handler for the signal is installed.
+    let (mut child, errors, _port) = start_navmesh(&fakes, home.path(), &proj);
+    // The fake DayZDiag has to run too: it writes its pid file when it starts.
+    let diag = diag_pid(&fakes.root);
+
+    // Only this program's PID: never a name, and never our own process.
+    let signalled = std::process::Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(signalled.success(), "kill -INT {}", child.id());
+
+    let status = wait_exit(&mut child);
+    assert_eq!(status.code(), Some(130), "128 + SIGINT: {status:?}");
+    let said = errors.lock().unwrap().clone();
+    assert!(
+        said.contains("navmesh: interrupted, stopping DayZDiag"),
+        "{said}"
+    );
+    assert!(
+        !fake_dayz(&fakes).join("@naves_test").exists(),
+        "the link is gone from the install"
+    );
+    wait_until("the fake DayZDiag to be gone", || !running(diag));
+    let left: Vec<PathBuf> = std::fs::read_dir(fakes.root.join("sandboxes"))
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    assert!(left.is_empty(), "no sandbox is left: {left:?}");
+}
+
+#[test]
+fn server_and_capture_conflict() {
+    let home = tempfile::tempdir().unwrap();
+    let out = naves(home.path())
+        .args([
+            "navmesh",
+            "p",
+            "--server",
+            "127.0.0.1",
+            "--capture",
+            "world.dzgeo",
+        ])
+        .assert()
+        .code(2);
+    assert!(stderr(&out).contains("--server"), "{}", stderr(&out));
+}
+
+#[test]
+fn help_for_navmesh_matches_the_manual() {
+    let home = tempfile::tempdir().unwrap();
+    let out = naves(home.path())
+        .args(["navmesh", "--help"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    let manual = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/manual/src/cli.md"),
+    )
+    .unwrap();
+    let options: Vec<&str> = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|word| word.len() > 2 && word.starts_with("--"))
+        .collect();
+    for option in ["--server", "--capture", "--threads", "--start-timeout"] {
+        assert!(options.contains(&option), "{option} missing from: {text}");
+    }
+    for option in options {
+        assert!(
+            manual.contains(option),
+            "{option} is in `naves navmesh --help` but not in the manual's cli.md"
+        );
+    }
 }
