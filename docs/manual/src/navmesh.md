@@ -45,8 +45,9 @@ naves build  berchtesgaden
 - The generator builds about 10 to 20 tiles per second. A 6.4 km map has 128 × 128 tiles of 50 m.
 - Progress goes to standard error, at most once a second (`navmesh: 32/163 tiles`). The last line on standard output
   names the file: `wrote <project>/navmesh/<world>.nm (161 tiles, 2 empty, 12.4 s)`.
-- A server that never answers is stopped too. Its sandbox is kept, because the `diag.log` and the RPT in it are what
-  explains the failure, and the error names the folder.
+- A run that fails after the server started — the wait for a server that never answers steadily, or tiles that
+  cannot be built — stops `DayZDiag` too and keeps the sandbox, because the `diag.log` and the RPT in it are what
+  explain the failure; the error says where the folder is. A run that worked deletes it.
 - **`Ctrl-C` stops `DayZDiag` too**, and removes the link and the sandbox. A run that was killed hard (`kill -9`, a
   crash) can leave `DayZDiag` running: stop it with
   `WINEPREFIX=<sandbox>/prefix/pfx "<Proton folder>/files/bin/wineserver" -k`, where the sandbox is the
@@ -62,7 +63,8 @@ world has roads. Run `naves navmesh` again after such a change, and `naves build
 
 A run that cannot build every tile writes `<project>/navmesh/<world>.partial.nm` and leaves the previous
 `<project>/navmesh/<world>.nm` as it was, so a broken run never replaces a working navmesh. The error names the first
-five tiles that failed. Fix the cause and run the whole map again; a complete run deletes the partial file.
+five tiles that failed and the sandbox that was kept, which holds the logs of the run. Fix the cause and run the whole
+map again; a complete run deletes the partial file.
 
 ## `--server`: a data server you started yourself
 

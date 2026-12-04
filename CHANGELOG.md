@@ -33,6 +33,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `naves navmesh` keeps the sandbox of every run that fails after `DayZDiag` started — the wait or the generation —
+  and says in the error where the logs are (`diag.log` and `profiles/`); a successful run and `Ctrl-C` still delete
+  it.
+- The errors of `naves navmesh` no longer print the cause twice: `cannot reach the navmesh data server at …:
+  cannot connect …` says it once, whether the server was unreachable or a tile could not be built.
 - `naves navmesh` uses the data server of `DayZDiag` only once it answered three probes in a row and retries its
   first connect, because the port of a loading world opens, answers and is closed again; the wait no longer stops at
   an answer that is gone a second later, and a timeout says the server did not answer steadily.

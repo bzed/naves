@@ -56,10 +56,13 @@ pub struct NavmeshReport {
 }
 
 /// Why a navmesh run failed.
+///
+/// The messages name the run and the file or host; the cause is the [`source`](std::error::Error::source) of the
+/// error, so a caller that prints the whole chain (`{:#}` with `anyhow`) shows it once and not twice.
 #[derive(Debug, thiserror::Error)]
 pub enum NavmeshError {
     /// The navmesh data server could not be reached; nothing was written.
-    #[error("cannot reach the navmesh data server at {host}: {source}")]
+    #[error("cannot reach the navmesh data server at {host}")]
     Server {
         /// The host that was asked.
         host: String,
@@ -82,10 +85,10 @@ pub enum NavmeshError {
         first: Vec<(i32, i32, String)>,
     },
     /// The generator refused the run, or stopped before it finished.
-    #[error("generating the navmesh: {0}")]
+    #[error("generating the navmesh")]
     Generate(#[source] io::Error),
     /// Reading a capture or writing the mesh failed.
-    #[error("{}: {source}", path.display())]
+    #[error("{}", path.display())]
     Io {
         /// The file.
         path: PathBuf,

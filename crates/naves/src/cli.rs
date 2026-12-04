@@ -444,7 +444,7 @@ fn with_own_server(
     retry.connect_timeout = PROBE_CONNECT;
     retry.recv_timeout = PROBE_RECV;
     let mut ready = |host: &Host| probe(host, &retry).map(|_params| ());
-    let result = match server.wait_ready(&mut ready) {
+    let result: Result<NavmeshReport> = match server.wait_ready(&mut ready) {
         Ok(()) => run_navmesh(
             dir,
             world,
@@ -452,19 +452,39 @@ fn with_own_server(
             options,
             tiles,
         ),
-        Err(error) => {
-            // The log of a server that never answered is what explains it: keep the folder it is in.
-            server.keep_sandbox();
-            Err(error.into())
-        }
+        Err(error) => Err(error.into()),
+    };
+    // The log explains a run that fails after the server started, be it the wait or the generation: keep the
+    // folder it is in. A run that worked takes the whole sandbox with it.
+    let sandbox = match &result {
+        Ok(_) => None,
+        Err(_) => Some(server.keep_sandbox()),
     };
     // The server goes whatever happened; the first error is what the user gets to see.
     let stopped = server.stop();
-    match (result, stopped) {
-        (Ok(report), Ok(())) => Ok(report),
-        (Err(error), _) => Err(error),
-        (Ok(_), Err(error)) => Err(error.into()),
+    match result {
+        Ok(report) => {
+            stopped?;
+            Ok(report)
+        }
+        Err(error) => {
+            if let Err(error) = stopped {
+                output::note(&format!("warning: stopping DayZDiag: {error}"));
+            }
+            Err(match sandbox {
+                Some(sandbox) => logs_of_failed_run(error, &sandbox),
+                None => error,
+            })
+        }
     }
+}
+
+/// The error of a navmesh run that failed after its server started, saying where the logs of the run are.
+fn logs_of_failed_run(error: anyhow::Error, sandbox: &Path) -> anyhow::Error {
+    error.context(format!(
+        "the DayZDiag logs are in {} (diag.log, profiles/)",
+        sandbox.display()
+    ))
 }
 
 /// Starts the thread that turns an interrupt into a clean stop of the navmesh data server.

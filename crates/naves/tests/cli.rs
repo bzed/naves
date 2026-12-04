@@ -642,6 +642,11 @@ fn navmesh_with_an_unreachable_server_fails() {
 
     let err = stderr(&out);
     assert!(err.contains(&host), "the error names the host: {err}");
+    assert_eq!(
+        err.matches("cannot connect").count(),
+        1,
+        "the cause is printed once, not twice: {err}"
+    );
     assert!(
         !proj.join("navmesh").exists(),
         "a server that does not answer writes nothing"
@@ -698,6 +703,169 @@ fn navmesh_start_timeout_cleans_up() {
     );
     let pid = diag_pid(&fakes.root);
     assert!(!running(pid), "the fake DayZDiag ({pid}) is gone");
+}
+
+/// A data server that answers the readiness probe (the world params) and rejects every tile: it makes a run
+/// that becomes ready and then fails while generating the mesh.
+struct RejectingServer {
+    /// Set by [`RejectingServer::stop`]: the accepting thread then ends.
+    stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The accepting thread.
+    accept: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RejectingServer {
+    /// Listens on `port`, which the run has to have checked already: `naves navmesh` refuses a taken port.
+    fn start(port: u16) -> Self {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        // The answer to the readiness probe: the protocol version and the params of the synthetic world.
+        let (params, _tiles) = dayzmake_core::navmesh::testing::synthetic_world();
+        let mut world_params = dayzmake_core::navmesh::wire::PROTOCOL_VERSION
+            .to_le_bytes()
+            .to_vec();
+        world_params.extend_from_slice(&params.encode());
+        let stopping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&stopping);
+        let accept = std::thread::spawn(move || {
+            while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let answer = world_params.clone();
+                        std::thread::spawn(move || serve_one(stream, &answer));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        Self {
+            stopping,
+            accept: Some(accept),
+        }
+    }
+
+    /// Stops listening; open connections end when the run closes them.
+    fn stop(mut self) {
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(accept) = self.accept.take() {
+            accept.join().unwrap();
+        }
+    }
+}
+
+/// Answers the requests of one connection of [`RejectingServer`]: the world params for message 2, a tile that
+/// cannot be parsed for message 3 (a payload the client does not retry).
+fn serve_one(mut stream: std::net::TcpStream, world_params: &[u8]) {
+    use std::io::{Read, Write};
+
+    loop {
+        let mut head = [0_u8; 8];
+        if stream.read_exact(&mut head).is_err() {
+            return;
+        }
+        let length = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+        let id = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+        if length > 1024 {
+            return;
+        }
+        let mut payload = vec![0_u8; usize::try_from(length.saturating_sub(4)).unwrap()];
+        if stream.read_exact(&mut payload).is_err() {
+            return;
+        }
+        let answer = match id {
+            2 => frame(4, world_params),
+            3 => frame(5, &[0, 0, 0, 0]),
+            _ => continue,
+        };
+        if stream.write_all(&answer).is_err() {
+            return;
+        }
+    }
+}
+
+/// One message frame: the length in bytes behind it, the message id, then the payload.
+fn frame(id: u32, payload: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(payload.len() + 4).unwrap();
+    let mut out = length.to_le_bytes().to_vec();
+    out.extend_from_slice(&id.to_le_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// A run that became ready and then failed keeps the logs: the failed tiles leave a partial mesh, and the
+/// sandbox with `diag.log` and the profiles stays, in the sandbox base of the run.
+#[test]
+fn navmesh_keeps_the_logs_when_the_generation_fails() {
+    let home = tempfile::tempdir().unwrap();
+    let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
+    let proj = bare_project(home.path());
+    fake_build(&proj);
+    let port = free_port();
+
+    // The real binary, spawned by hand: its data port has to be free while it checks it, so the fake server
+    // binds only after the fake `DayZDiag` started.
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("naves"));
+    cmd.env_clear()
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .env("XDG_CACHE_HOME", home.path().join(".cache"))
+        .env("XDG_DATA_HOME", home.path().join(".local/share"))
+        .env("PATH", home.path().join("no-bin"));
+    for (key, value) in fakes.env() {
+        cmd.env(key, value);
+    }
+    // keep coverage runs from losing this program's profile data
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        cmd.env("LLVM_PROFILE_FILE", profile);
+    }
+    let mut child = cmd
+        .arg("navmesh")
+        .arg(&proj)
+        .args(["--start-timeout", "60", "--data-port", &port.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let errors = collect_stderr(child.stderr.take().unwrap());
+    let diag = diag_pid(&fakes.root);
+    let server = RejectingServer::start(port);
+
+    let status = wait_exit(&mut child);
+    server.stop();
+
+    assert_eq!(status.code(), Some(1), "the run has to fail: {status:?}");
+    let said = errors.lock().unwrap().clone();
+    assert!(
+        proj.join("navmesh/test.partial.nm").is_file(),
+        "the failed tiles leave a partial mesh: {said}"
+    );
+    assert!(
+        !proj.join("navmesh/test.nm").exists(),
+        "a failed run writes no mesh: {said}"
+    );
+    let kept = said
+        .split("the DayZDiag logs are in ")
+        .nth(1)
+        .and_then(|rest| rest.split(" (diag.log").next())
+        .unwrap_or_else(|| panic!("the error does not say where the logs are: {said}"));
+    assert!(
+        Path::new(kept).starts_with(fakes.root.join("sandboxes")),
+        "the sandbox stays in the sandbox base ({kept}): {said}"
+    );
+    assert!(
+        Path::new(kept).join("diag.log").is_file(),
+        "the kept sandbox holds the log ({kept}): {said}"
+    );
+    assert!(
+        !fake_dayz(&fakes).join("@naves_test").exists(),
+        "the link is gone from the install"
+    );
+    wait_until("the fake DayZDiag to be gone", || !running(diag));
 }
 
 /// Standard error of a spawned program, collected in the background as one growing text: the test reads it
