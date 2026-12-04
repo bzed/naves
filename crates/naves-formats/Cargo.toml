@@ -15,7 +15,7 @@ workspace = true
 
 [dependencies]
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
-lzokay-native = { version = "0.2.1", default-features = false, features = ["decompress"] }
+dayzmake-core = { version = "0.6.1", default-features = false }
 thiserror = "2.0.21"
 
 [features]
@@ -23,6 +23,5 @@ thiserror = "2.0.21"
 test-util = []
 
 [dev-dependencies]
-dayzmake-core = { version = "0.6.1", default-features = false }
 naves-formats = { path = ".", features = ["test-util"] }
 osmpbf = "0.3.8"

@@ -23,8 +23,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::tools::Tools;
 
-/// Bumped when the cached shape changes.
-const CACHE_FORMAT: u32 = 6;
+/// Bumped when the cached shape changes, or when the model reader reads more or other models (6 to 7: the
+/// models are read with `dayzmake-core`).
+const CACHE_FORMAT: u32 = 7;
 
 /// Errors from reading the catalog.
 #[derive(Debug, thiserror::Error)]

@@ -69,7 +69,10 @@ fn lod_bytes(spec: &LodSpec<'_>) -> Vec<u8> {
     put_u32(&mut b, 0); // point to vertex
     put_u32(&mut b, 0); // vertex to point
     put_u32(&mut b, n + u32::try_from(spec.faces.len()).unwrap()); // faces
-    b.extend_from_slice(&[0; 6]);
+    let face_bytes: usize =
+        spec.faces.iter().map(|f| 2 * f.len() + 2).sum::<usize>() + if spec.rich { 8 } else { 0 };
+    put_u32(&mut b, u32::try_from(face_bytes).unwrap());
+    b.extend_from_slice(&[0; 2]);
     for face in spec.faces {
         b.push(u8::try_from(face.len()).unwrap());
         for i in *face {
@@ -127,6 +130,7 @@ fn lod_bytes(spec: &LodSpec<'_>) -> Vec<u8> {
         raw = lzo_literals(&raw);
     }
     b.extend_from_slice(&raw);
+    b.extend_from_slice(&[0; 4 + 1]); // normals: none
     b
 }
 
@@ -206,11 +210,11 @@ fn sample() -> Vec<u8> {
         properties: &[("class", "road"), ("map", "main road")],
         ..LodSpec::default()
     });
-    // the visual LOD is never parsed, so it may hold anything
+    // the visual LOD is listed, but its mesh is not decoded
     file(
         56,
         &[
-            (VISUAL, vec![0xAB; 40]),
+            (VISUAL, lod_bytes(&LodSpec::default())),
             (GEOMETRY, geometry),
             (MEMORY, memory),
         ],
@@ -250,7 +254,14 @@ fn a_model_without_a_memory_lod_has_no_points() {
         properties: &[],
         ..LodSpec::default()
     });
-    let m = read_odol(&file(56, &[(VISUAL, vec![1, 2, 3]), (GEOMETRY, geometry)])).unwrap();
+    let m = read_odol(&file(
+        56,
+        &[
+            (VISUAL, lod_bytes(&LodSpec::default())),
+            (GEOMETRY, geometry),
+        ],
+    ))
+    .unwrap();
     assert!(m.memory.is_empty());
 }
 
@@ -283,7 +294,8 @@ fn lengths_do_not_allocate() {
     // the number of resolutions
     let mut bytes = sample();
     bytes[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(matches!(read_odol(&bytes), Err(OdolError::Count { .. })));
+    let e = read_odol(&bytes).unwrap_err();
+    assert!(e.to_string().contains("too many LODs"), "{e}");
     let mut bytes = sample();
     bytes[8..12].copy_from_slice(&0x7fff_ffffu32.to_le_bytes());
     assert!(read_odol(&bytes).is_err());
@@ -304,24 +316,23 @@ fn a_huge_count_inside_the_memory_lod_is_an_error() {
 
 #[test]
 fn addresses_outside_the_file_are_errors() {
-    let lods = [(GEOMETRY, vec![0; 8]), (MEMORY, vec![0; 8])];
+    let lods = [
+        (GEOMETRY, lod_bytes(&LodSpec::default())),
+        (MEMORY, memory_lod()),
+    ];
     let n = lods.len();
     let (clean, table) = build(56, &lods);
-    // an end address behind the end of the file
+    // a start address behind the end of the file
     let mut beyond = clean.clone();
-    let last_end = table + 4 * n + 4 * (n - 1);
-    beyond[last_end..last_end + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(matches!(
-        read_odol(&beyond),
-        Err(OdolError::Address { lod: 1, .. })
-    ));
-    // an end address before its start
+    let last_start = table + 4 * (n - 1);
+    beyond[last_start..last_start + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    let e = read_odol(&beyond).unwrap_err();
+    assert!(e.to_string().contains("LOD 1"), "{e}");
+    // an end address before its start cuts the LOD short
     let mut backwards = clean;
     backwards[table + 4 * n..table + 4 * n + 4].copy_from_slice(&0u32.to_le_bytes());
-    assert!(matches!(
-        read_odol(&backwards),
-        Err(OdolError::Address { lod: 0, .. })
-    ));
+    let e = read_odol(&backwards).unwrap_err();
+    assert!(e.to_string().contains("LOD 0"), "{e}");
 }
 
 #[test]
@@ -334,12 +345,13 @@ fn an_array_that_is_not_a_valid_lzo_stream_is_an_error() {
         ..LodSpec::default()
     });
     // the stored stream replaced by 1200 plain bytes
-    let at = lod.len() - lzo_literals(&vec![0u8; 1200]).len();
+    let at = lod.len() - 5 - lzo_literals(&vec![0u8; 1200]).len();
     lod.truncate(at);
     lod.extend_from_slice(&[0xAB; 1200]);
+    lod.extend_from_slice(&[0; 5]);
     let e = read_odol(&file(56, &[(MEMORY, lod)])).unwrap_err();
     // 1200 raw bytes are no LZO stream: an error, not a panic or a wrong read
-    assert!(matches!(e, OdolError::Decompress { .. }), "{e}");
+    assert!(e.to_string().contains("LZO"), "{e}");
 }
 
 #[test]
@@ -351,20 +363,20 @@ fn a_bad_vertex_index_is_an_error() {
         ..LodSpec::default()
     });
     let e = read_odol(&file(56, &[(MEMORY, lod)])).unwrap_err();
-    assert!(matches!(e, OdolError::VertexIndex { index: 5, .. }), "{e}");
+    assert!(e.to_string().contains("names vertex 5"), "{e}");
 }
 
 #[test]
-fn a_geometry_lod_that_cannot_be_read_does_not_fail_the_model() {
+fn a_lod_that_cannot_be_listed_fails_the_model() {
     let memory = lod_bytes(&LodSpec {
         points: &[[1.0, 1.0, 1.0]],
         selections: &[("lb", &[0])],
         properties: &[],
         ..LodSpec::default()
     });
-    let m = read_odol(&file(56, &[(GEOMETRY, vec![0xFF; 64]), (MEMORY, memory)])).unwrap();
-    assert_eq!(m.memory["lb"], vec![[1.0, 1.0, 1.0]]);
-    assert!(m.properties.is_empty());
+    // the core lists every LOD, so a LOD that is not one fails the file
+    let e = read_odol(&file(56, &[(GEOMETRY, vec![0xFF; 64]), (MEMORY, memory)])).unwrap_err();
+    assert!(matches!(e, OdolError::Read(_)), "{e}");
 }
 
 /// Writes the fuzz seeds from the synthetic builder:
@@ -501,7 +513,7 @@ fn road_pieces_match_the_research_note() {
 #[test]
 fn a_rich_memory_lod_and_a_skeleton_are_read() {
     let lod = lod_bytes(&LodSpec {
-        points: &[[1.0, 2.0, 3.0]],
+        points: &[[1.0, 2.0, 3.0], [0.0; 3], [1.0; 3]],
         selections: &[("lb", &[0])],
         properties: &[("class", "road")],
         rich: true,
@@ -520,21 +532,31 @@ fn a_rich_memory_lod_and_a_skeleton_are_read() {
 }
 
 #[test]
-fn an_animated_model_is_refused() {
-    let (mut bytes, table) = build(56, &[(MEMORY, vec![0; 8])]);
-    // the byte in front of the address table is the "has animations" flag
+fn an_animated_model_is_read() {
+    let (clean, table) = build(56, &[(MEMORY, memory_lod())]);
+    // the byte in front of the address table is the "has animations" flag; the block that follows it has no
+    // animation classes and no LOD blocks, and moves the LODs by its 8 bytes
+    let mut bytes = clean[..table].to_vec();
     bytes[table - 1] = 1;
-    assert!(matches!(read_odol(&bytes), Err(OdolError::Unsupported(_))));
+    bytes.extend_from_slice(&[0; 8]);
+    bytes.extend_from_slice(&clean[table..]);
+    // the address table: start and end of the one LOD
+    for at in [table + 8, table + 12] {
+        let moved = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) + 8;
+        bytes[at..at + 4].copy_from_slice(&moved.to_le_bytes());
+    }
+    let m = read_odol(&bytes).unwrap();
+    assert_eq!(m.memory["lb"], vec![[7.0, 8.0, 9.0]]);
 }
 
 #[test]
-fn a_material_inside_the_memory_lod_is_refused() {
+fn a_material_with_an_unknown_version_is_refused() {
     let mut lod = lod_bytes(&LodSpec::default());
     // textures (4) and then the materials count; proxies, sub-skeletons, skeleton map, 56 bytes
     let at = 12 + 56 + 4;
     lod[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
     let e = read_odol(&file(56, &[(MEMORY, lod)])).unwrap_err();
-    assert!(matches!(e, OdolError::Unsupported(_)), "{e}");
+    assert!(e.to_string().contains("material"), "{e}");
 }
 
 #[test]
@@ -628,13 +650,10 @@ fn an_array_that_announces_too_much_is_refused_without_allocating_it() {
         ..LodSpec::default()
     });
     // the vertex count of a LOD without selections: patch it to 2^31 vertices
-    let at = lod.len() - lzo_literals(&vec![0u8; 1200]).len() - 4;
+    let at = lod.len() - 5 - lzo_literals(&vec![0u8; 1200]).len() - 4;
     lod[at..at + 4].copy_from_slice(&0x8000_0000u32.to_le_bytes());
     let e = read_odol(&file(56, &[(MEMORY, lod)])).unwrap_err();
-    assert!(
-        matches!(e, OdolError::Compressed { .. } | OdolError::Count { .. }),
-        "{e}"
-    );
+    assert!(e.to_string().contains("too many vertices"), "{e}");
 }
 
 const ROADWAY: f32 = 2_999_999_983_755_264.0; // 3·10^15 as stored in the files
@@ -683,71 +702,43 @@ fn read_with_geometry(geometry: Vec<u8>) -> naves_formats::odol::OdolModel {
 fn a_face_index_past_the_vertices_is_recorded_and_the_model_still_reads() {
     let geometry = geometry_with_faces(&[[0.0; 3]; 3], &[&[0, 1, 2], &[0, 1, 3]]);
     let m = read_with_geometry(geometry);
-    assert!(
-        matches!(
-            m.geometry_faces_error,
-            Some(OdolError::FaceIndex { index: 3, count: 3 })
-        ),
-        "{:?}",
-        m.geometry_faces_error
-    );
+    let e = m.geometry_faces_error.expect("an error is recorded");
+    assert!(e.to_string().contains("names vertex 3"), "{e}");
     assert_eq!(m.geometry_faces.len(), 0);
-    assert_eq!(m.geometry.map(|g| g.len()), Some(3));
+    // the core gives no mesh at all for a LOD with such a face
+    assert_eq!(m.geometry, None);
     assert_eq!(m.memory["lb"], vec![[7.0, 8.0, 9.0]]);
 }
 
 #[test]
-fn a_face_with_two_or_five_corners_is_recorded_and_the_model_still_reads() {
+fn a_face_with_two_or_five_corners_fails_the_model() {
     for corners in [&[0u16, 1][..], &[0, 1, 2, 0, 1][..], &[][..]] {
         let geometry = geometry_with_faces(&[[0.0; 3]; 3], &[&[0, 1, 2], corners, &[2, 1, 0]]);
-        let m = read_with_geometry(geometry);
+        let e = read_odol(&file(56, &[(GEOMETRY, geometry), (MEMORY, memory_lod())])).unwrap_err();
         assert!(
-            matches!(m.geometry_faces_error, Some(OdolError::FaceCorners { count, .. }) if usize::from(count) == corners.len()),
-            "{:?}",
-            m.geometry_faces_error
+            e.to_string()
+                .contains(&format!("a face with {} vertices", corners.len())),
+            "{e}"
         );
-        assert_eq!(m.geometry_faces.len(), 0);
-        // the corner bytes are skipped, so the vertices after the faces still read
-        assert_eq!(m.geometry.map(|g| g.len()), Some(3));
-        assert_eq!(m.memory["lb"], vec![[7.0, 8.0, 9.0]]);
     }
 }
 
 #[test]
-fn a_face_count_larger_than_the_file_is_recorded_before_allocating() {
+fn a_face_count_larger_than_the_file_fails_before_allocating() {
     let mut geometry = geometry_with_faces(&[[0.0; 3]; 3], &[&[0, 1, 2]]);
-    // proxies, sub-skeletons, skeleton map (12), 56, textures, materials and the two maps (16): the face count
+    // proxies, items, bone links (12), 56, textures, materials and the two arrays (16): the face count
     geometry[84..88].copy_from_slice(&i32::MAX.to_le_bytes());
-    let m = read_with_geometry(geometry);
-    assert!(
-        matches!(
-            m.geometry_faces_error,
-            Some(OdolError::Count {
-                what: "the faces",
-                ..
-            })
-        ),
-        "{:?}",
-        m.geometry_faces_error
-    );
-    assert_eq!(m.geometry_faces.len(), 0);
-    assert_eq!(m.memory["lb"], vec![[7.0, 8.0, 9.0]]);
+    let e = read_odol(&file(56, &[(GEOMETRY, geometry), (MEMORY, memory_lod())])).unwrap_err();
+    assert!(e.to_string().contains("too many faces"), "{e}");
 }
 
 #[test]
-fn a_cut_face_is_recorded() {
+fn a_cut_face_fails_the_model() {
     let mut geometry = geometry_with_faces(&[], &[&[0, 1, 2]]);
-    // a face that says 4 corners, but the LOD ends after 3 indices' worth of bytes: shorten its length
+    // a face that says 4 corners, but the LOD ends after 3 indices' worth of bytes
     geometry[84 + 4 + 6] = 4;
     geometry.truncate(84 + 4 + 6 + 1 + 6);
-    let m = read_with_geometry(geometry);
-    assert!(
-        matches!(m.geometry_faces_error, Some(OdolError::Truncated { .. })),
-        "{:?}",
-        m.geometry_faces_error
-    );
-    assert_eq!(m.geometry_faces.len(), 0);
-    assert_eq!(m.memory["lb"], vec![[7.0, 8.0, 9.0]]);
+    assert!(read_odol(&file(56, &[(GEOMETRY, geometry), (MEMORY, memory_lod())])).is_err());
 }
 
 #[test]
@@ -758,7 +749,7 @@ fn readable_faces_record_no_error() {
 }
 
 #[test]
-fn of_two_roadway_lods_the_first_with_vertices_wins() {
+fn of_two_roadway_lods_the_first_wins() {
     let empty = lod_bytes(&LodSpec::default());
     let first = lod_bytes(&LodSpec {
         points: &[[1.0, 2.0, 3.0]],
@@ -778,27 +769,8 @@ fn of_two_roadway_lods_the_first_with_vertices_wins() {
         ],
     ))
     .unwrap();
-    assert_eq!(m.roadway, vec![[1.0, 2.0, 3.0]]);
-}
-
-#[test]
-fn an_unreadable_roadway_lod_before_a_geometry_lod_with_faces_leaves_the_faces() {
-    let mut roadway = lod_bytes(&LodSpec::default());
-    roadway[72..76].copy_from_slice(&1u32.to_le_bytes()); // materials: 1
-    let geometry =
-        geometry_with_faces(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], &[&[0, 1, 2]]);
-    let m = read_odol(&file(
-        56,
-        &[
-            (ROADWAY, roadway),
-            (GEOMETRY, geometry),
-            (MEMORY, memory_lod()),
-        ],
-    ))
-    .unwrap();
+    // the core takes the first LOD of the resolution, even one without vertices
     assert_eq!(m.roadway.len(), 0);
-    assert_eq!(m.geometry_faces, vec![[0, 1, 2]]);
-    assert!(m.geometry_faces_error.is_none());
 }
 
 #[test]
@@ -838,12 +810,15 @@ fn a_model_without_a_roadway_lod_has_an_empty_roadway() {
 }
 
 #[test]
-fn an_unreadable_roadway_lod_does_not_fail_the_model() {
-    // an embedded material, as in the wooden bridges
-    let mut roadway = lod_bytes(&LodSpec::default());
-    roadway[72..76].copy_from_slice(&1u32.to_le_bytes()); // materials: 1
+fn a_roadway_lod_with_an_embedded_material_is_read() {
+    // as in the wooden bridges: a section names its material by a path inside the LOD
+    let roadway = lod_bytes(&LodSpec {
+        points: &[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]],
+        rich: true,
+        ..LodSpec::default()
+    });
     let m = read_odol(&file(56, &[(ROADWAY, roadway), (MEMORY, memory_lod())])).unwrap();
-    assert_eq!(m.roadway.len(), 0);
+    assert_eq!(m.roadway.len(), 3);
     assert_eq!(m.memory["lb"], vec![[7.0, 8.0, 9.0]]);
 }
 

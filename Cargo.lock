@@ -2914,7 +2914,6 @@ version = "0.1.0"
 dependencies = [
  "dayzmake-core",
  "flate2",
- "lzokay-native",
  "naves-formats",
  "osmpbf",
  "thiserror 2.0.21",

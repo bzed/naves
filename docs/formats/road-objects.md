@@ -8,7 +8,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 Two parts: the binarized model files (ODOL) that the road catalog is read from, and how road objects
 behave from the world file to the game. The first part is measured and implemented in
-`crates/naves-formats/src/odol.rs`. **The second part is not measured yet**: it needs the gate
+`crates/naves-formats/src/odol.rs`, which hands the file to `dayzmake-core` (its `odol` module parses the layout described below) and keeps what Náves uses. **The second part is not measured yet**: it needs the gate
 experiment of the roads plan (Task 1, steps 2 to 7: a test server, a client, vehicles on ramps), which
 has not been run. Every statement there is marked as open.
 
@@ -44,8 +44,8 @@ What version 56 changes, found by lining up 265 models and checking the LOD addr
 - map type (u8); the mass array (count, then count × f32, stored compressed from 1024 bytes); mass, inverse mass,
   armour, inverse armour (4 × f32); **13 LOD index bytes** (memory, geometry, fire geometry, view geometry and
   nine more); minimum shadow (u32); can blend (u8); class and damage (zero-terminated); frequent (u8);
-  an unused u32; **one more byte in version 56**; `has animations` (u8). The reader refuses a model with
-  animations (`OdolError::Unsupported`); none of the road pieces has any.
+  an unused u32; **one more byte in version 56**; `has animations` (u8). Since the models are read with
+  `dayzmake-core`, a model with animations reads too (its animation block is skipped); the road pieces have none.
 
 ### LOD address table
 

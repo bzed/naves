@@ -53,8 +53,6 @@ fn tag(out: &mut Vec<u8>, name: [u8; 4], payload: &[u8]) {
 struct Tag<'a> {
     name: [u8; 4],
     payload: &'a [u8],
-    /// File position of the payload.
-    at: usize,
 }
 
 /// The tags of a PAA and the position after them.
@@ -68,7 +66,7 @@ fn read_tags(paa: &[u8]) -> Result<(Vec<Tag<'_>>, usize), PaaError> {
         let at = pos.checked_add(12).ok_or(PaaError::Truncated)?;
         let end = at.checked_add(len).ok_or(PaaError::Truncated)?;
         let payload = paa.get(at..end).ok_or(PaaError::Truncated)?;
-        tags.push(Tag { name, payload, at });
+        tags.push(Tag { name, payload });
         pos = end;
     }
     Ok((tags, pos))
@@ -79,86 +77,6 @@ fn array_at<const N: usize>(paa: &[u8], at: usize) -> Result<[u8; N], PaaError> 
     paa.get(at..end)
         .and_then(|b| b.try_into().ok())
         .ok_or(PaaError::Truncated)
-}
-
-/// The size in bytes of an uncompressed mipmap of `width` × `height` pixels, for the DXT1 and DXT5 PAA types.
-fn raw_size(kind: [u8; 2], width: u16, h0: u8, h1: u8) -> Option<usize> {
-    let pixels = usize::from(width) * usize::from(u16::from_le_bytes([h0, h1]));
-    match kind {
-        [0x01, 0xff] => Some(pixels / 2),
-        [0x05, 0xff] => Some(pixels),
-        _ => None,
-    }
-}
-
-/// Returns `paa` without what armake2's `img2paa` gets wrong in its LZO mipmaps.
-///
-/// An LZO stream ends with the marker `11 00 00`, so a mipmap that ends with `11 00 00 00` has one byte too many.
-/// And a mipmap that LZO did not make smaller is stored uncompressed but still marked as LZO. The game cannot
-/// read either (`binarize` stops, or the tile is drawn in its average colour); the byte goes and the mark is
-/// cleared. Other files come back unchanged.
-///
-/// # Errors
-///
-/// [`PaaError`] for a file that ends inside its header or a mipmap, or that has no `OFFS` tag.
-pub fn without_stray_lzo_bytes(paa: &[u8]) -> Result<Vec<u8>, PaaError> {
-    let (tags, header_end) = read_tags(paa)?;
-    let offs_at = tags
-        .iter()
-        .find(|t| t.name == OFFS && t.payload.len() == OFFSETS * 4)
-        .map(|t| t.at)
-        .ok_or(PaaError::NoOffsets)?;
-    let kind: [u8; 2] = array_at(paa, 0)?;
-    let palette: [u8; 2] = array_at(paa, header_end)?;
-    let palette = usize::from(u16::from_le_bytes(palette)) * 3;
-    let mut pos = header_end + 2 + palette;
-    let mut out = paa.get(..pos).ok_or(PaaError::Truncated)?.to_vec();
-    let mut starts = Vec::new();
-    let mut stripped = false;
-    while let Ok(head) = array_at::<7>(paa, pos) {
-        let [w0, w1, h0, h1, s0, s1, s2] = head;
-        if [w0, w1] == [0, 0] {
-            break;
-        }
-        let size = usize::from(s0) | usize::from(s1) << 8 | usize::from(s2) << 16;
-        let start = pos + 7;
-        let end = start.checked_add(size).ok_or(PaaError::Truncated)?;
-        let mut body = paa.get(start..end).ok_or(PaaError::Truncated)?;
-        let mut w1 = w1;
-        if w1 & 0x80 != 0 && body.ends_with(&[0x11, 0, 0, 0]) {
-            body = body.get(..size - 1).ok_or(PaaError::Truncated)?;
-            stripped = true;
-        } else if w1 & 0x80 != 0
-            && Some(size) == raw_size(kind, u16::from_le_bytes([w0, w1 & 0x7f]), h0, h1)
-            && !body.ends_with(&[0x11, 0, 0])
-        {
-            // armake2 kept the mipmap uncompressed because LZO did not make it smaller, but marked it as LZO
-            w1 &= 0x7f;
-            stripped = true;
-        }
-        starts.push(u32::try_from(out.len()).map_err(|_| PaaError::Truncated)?);
-        out.extend_from_slice(&[w0, w1, h0, h1]);
-        let new_size = u32::try_from(body.len()).map_err(|_| PaaError::Truncated)?;
-        out.extend_from_slice(new_size.to_le_bytes().get(..3).ok_or(PaaError::Truncated)?);
-        out.extend_from_slice(body);
-        pos = end;
-    }
-    if !stripped {
-        return Ok(paa.to_vec());
-    }
-    out.extend_from_slice(paa.get(pos..).ok_or(PaaError::Truncated)?);
-    let table = out
-        .get_mut(offs_at..offs_at + OFFSETS * 4)
-        .ok_or(PaaError::NoOffsets)?;
-    for (slot, start) in table
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(starts.into_iter().chain(std::iter::repeat(0)))
-    {
-        slot.copy_from_slice(&start.to_le_bytes());
-    }
-    Ok(out)
 }
 
 /// Returns `paa` with `AVGC`, `MAXC` (white) and, if asked, `FLAG` set in front of its other tags, and the

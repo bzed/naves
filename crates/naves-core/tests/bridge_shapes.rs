@@ -200,13 +200,13 @@ fn a_model_without_faces_is_open_over_its_whole_length_and_says_so() {
         c.warnings()
     );
     // faces that the reader could not use: the same, and the warning names why
-    model.geometry_faces_error = Some(OdolError::FaceCorners { at: 7, count: 5 });
+    model.geometry_faces_error = Some(OdolError::Read("a face with 5 vertices".to_string()));
     let c = catalog_with("bridge_stone_25", model);
     assert_eq!(bridge(&c, "bridge_stone_25").solid.len(), 0);
     assert!(
         c.warnings()
             .iter()
-            .any(|w| w.contains("bridge_stone_25") && w.contains("5 corners")),
+            .any(|w| w.contains("bridge_stone_25") && w.contains("5 vertices")),
         "{:?}",
         c.warnings()
     );

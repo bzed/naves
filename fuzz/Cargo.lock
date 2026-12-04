@@ -975,8 +975,8 @@ dependencies = [
 name = "naves-formats"
 version = "0.1.0"
 dependencies = [
+ "dayzmake-core",
  "flate2",
- "lzokay-native",
  "thiserror 2.0.21",
 ]
 
