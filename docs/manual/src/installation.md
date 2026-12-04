@@ -47,7 +47,9 @@ not exist is reported by name. A damaged file is reported as a warning, left as 
 **Coming from earlier versions.** Náves used to run `dayzmake` (and before it `armake2`). It no longer does: the
 `dayzmake` and `armake2` keys in the `[tools]` table of `settings.toml` and the variables `DAYZMAKE` and `ARMAKE2` are
 ignored. An old settings file still loads, and the two keys are dropped the next time Náves saves it. The cache of the
-road pieces stays valid.
+road pieces is read again once, because Náves now reads the road models itself and reads some bridge and road
+pieces that the old reader skipped; bridges and panels of an existing project can therefore differ after the next
+build.
 
 **Proton and temporary files.** `binarize.exe` runs in a throw-away sandbox with its own Wine prefix under
 `/var/tmp`. The first run in a sandbox takes about half a minute. Náves never writes into the Steam
