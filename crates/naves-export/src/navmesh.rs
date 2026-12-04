@@ -202,37 +202,12 @@ impl WarningSink for LogWarnings {
     }
 }
 
-/// Runs `step` until it succeeds, the way dayzmake-core retries a tile request: at most `retry.attempts`
-/// times (at least once), waiting `delay_unit * (n + 1)` after failed attempt `n`. Only the last error is
-/// handed on.
-///
-/// `DayZDiag`'s data server refuses a connection that comes right after a finished one (seen 2026-12-04:
-/// the generator's first connect, straight after a probe, got `Connection refused` from a running server),
-/// and dayzmake-core retries refused connects of tile requests only (bzed/dayzmake#150).
-fn retrying<T>(retry: &RetryPolicy, mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let attempts = retry.attempts.max(1);
-    let mut attempt = 0;
-    loop {
-        match step() {
-            Ok(value) => return Ok(value),
-            Err(error) => {
-                attempt += 1;
-                if attempt >= attempts {
-                    return Err(error);
-                }
-                tracing::debug!("navmesh: attempt {attempt} of {attempts} failed: {error}");
-                std::thread::sleep(retry.delay_unit * attempt);
-            }
-        }
-    }
-}
-
 /// Generates the navmesh of `world` and writes it to [`navmesh_path`].
 ///
 /// A [`NavmeshSource::Server`] is probed first, so an unreachable data server fails before the first
-/// tile and nothing is written; the probe and the generator's own first connect are retried with the
-/// rules of the [`RetryPolicy`], because `DayZDiag` refuses a connection right after a finished one. A run whose tiles fail does not touch an
-/// existing `<world>.nm`: it writes `<world>.partial.nm` and reports it in [`NavmeshError::Incomplete`],
+/// tile and nothing is written. dayzmake-core retries a refused connect of the probe and of the generator's
+/// first request with the rules of the [`RetryPolicy`] (`DayZDiag` refuses a connection right after a finished
+/// one). A run whose tiles fail does not touch an existing `<world>.nm`: it writes `<world>.partial.nm` and reports it in [`NavmeshError::Incomplete`],
 /// and a later successful run removes the stale partial mesh.
 ///
 /// `progress` is called on the calling thread after every finished tile and once at the end, with
@@ -264,20 +239,16 @@ pub fn generate_navmesh(
     let mut report_progress = |p: &Progress| progress(p.done, p.total);
     let report = match source {
         NavmeshSource::Server(host) => {
-            retrying(&retry, || probe(&host, &retry)).map_err(|source| NavmeshError::Server {
+            probe(&host, &retry).map_err(|source| NavmeshError::Server {
                 host: host.to_string(),
                 source,
             })?;
-            // `generate` connects again for the world params, straight after the probe: retried as well. An
-            // error of `generate` before the first tile is a setup error, so a repeat costs nothing.
-            retrying(&retry, || {
-                generate(
-                    Source::Servers(vec![host.clone()]),
-                    &generator,
-                    &mut report_progress,
-                    &mut warnings,
-                )
-            })
+            generate(
+                Source::Servers(vec![host]),
+                &generator,
+                &mut report_progress,
+                &mut warnings,
+            )
         }
         NavmeshSource::Capture(path) => {
             let capture = CaptureFile::open(&path, &CaptureFileOptions::new(), &mut warnings)
