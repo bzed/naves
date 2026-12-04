@@ -104,6 +104,8 @@ pub struct Renderer {
     layers: Vec<Option<DrapeGpu>>,
     bind_group: Option<wgpu::BindGroup>,
     tiles: HashMap<(u32, u32, u8), TileGpu>,
+    /// The terrain the tiles were made from.
+    terrain_id: u64,
     /// The tiles of the last `prepare`, in draw order; the index is the instance.
     draws: Vec<(u32, u32, u8)>,
     instances: Option<wgpu::Buffer>,
@@ -145,6 +147,7 @@ impl Renderer {
             layers: Vec::new(),
             bind_group: None,
             tiles: HashMap::new(),
+            terrain_id: 0,
             draws: Vec::new(),
             instances: None,
             uploads: 0,
@@ -183,6 +186,11 @@ impl Renderer {
         }
 
         let aspect = f64::from(size.0.max(1)) / f64::from(size.1.max(1));
+        if self.terrain_id != scene.terrain.id() {
+            // another terrain (a project was opened): its revisions start again, so the old meshes must not match
+            self.tiles.clear();
+            self.terrain_id = scene.terrain.id();
+        }
         let draws = scene.terrain.select(camera, aspect);
         self.draws.clear();
         let mut instances: Vec<[f32; 4]> = Vec::new();

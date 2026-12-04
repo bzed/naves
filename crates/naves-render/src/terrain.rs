@@ -10,6 +10,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::DVec3;
 use naves_core::heightmap::Heightmap;
@@ -61,9 +62,14 @@ impl TileMesh {
     }
 }
 
+/// The number the next [`Terrain`] gets as its identity (a counter, nothing else is shared).
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
 /// The tiled terrain.
 #[derive(Debug)]
 pub struct Terrain {
+    /// Unique among the terrains of the process; [`Terrain::replace`] keeps it.
+    id: u64,
     hm: Arc<Heightmap>,
     cell_m: f64,
     /// Tiles along one side; 0 when the heightmap cannot be used.
@@ -81,6 +87,7 @@ impl Terrain {
     #[must_use]
     pub fn new(hm: Arc<Heightmap>) -> Terrain {
         let mut terrain = Terrain {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             hm,
             cell_m: 1.0,
             tiles: 0,
@@ -90,6 +97,13 @@ impl Terrain {
         };
         terrain.rebuild_all();
         terrain
+    }
+
+    /// The identity of this terrain: unique in the process, the same through [`Terrain::replace`]. The revisions of
+    /// two terrains are not comparable; a renderer that caches meshes drops them when this changes.
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// Replaces the heights and returns the tiles whose meshes must be rebuilt, in (column, row) order. `changed` is

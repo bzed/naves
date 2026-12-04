@@ -215,3 +215,31 @@ fn without_an_adapter_offscreen_says_so() {
     let err = OffscreenRenderer::with_backends(wgpu::Backends::empty()).err();
     assert!(matches!(err, Some(RenderError::NoAdapter)), "{err:?}");
 }
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_new_terrain_of_the_same_size_replaces_the_old_one_in_the_cache() {
+    let layer = Drape {
+        image: Arc::new(RgbaImage::from_pixel(8, 8, Rgba([100, 100, 100, 255]))),
+        generation: 1,
+    };
+    let mut scene = flat_scene([0, 0, 0, 255]);
+    scene.layers.push(layer);
+    scene.opacities = vec![1.0];
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let flat = r.render(&scene, &from_above(), SIZE).unwrap();
+    let uploads = r.uploads();
+    // a project that was opened in its place: the same size, another ground (it faces the sun)
+    scene.terrain = Terrain::new(Arc::new(Heightmap {
+        size: 65,
+        cell_m: 1.0,
+        h: (0..65_u8)
+            .flat_map(|row| std::iter::repeat_n(f32::from(row) * 0.5, 65))
+            .collect(),
+    }));
+    let slope = r.render(&scene, &from_above(), SIZE).unwrap();
+    assert!(r.uploads() > uploads, "the old meshes were reused");
+    assert_ne!(flat.as_raw(), slope.as_raw(), "the old terrain is drawn");
+}
