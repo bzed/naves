@@ -130,16 +130,23 @@ fn every_level_lists_the_earthwork_group() {
     let mut s = setup();
     for key in [Key::Num0, Key::Num1, Key::Num2, Key::Num4] {
         s.level(key);
-        if s.h.query_by_label("Earthwork").is_none() {
-            // a long list lays out only the rows in view: the index takes the group into view
+        let rows = |h: &Harness<'static, NavesApp>| -> Vec<Option<f32>> {
+            NAMES
+                .iter()
+                .map(|n| h.query_by_label(n).map(|node| node.rect().min.y))
+                .collect()
+        };
+        // a long list lays out only the rows in view: the index takes the group into view. Groups that arrive late
+        // (the catalogue's pieces) can push it down again after a jump, so jump until the whole group is in view.
+        for _ in 0..5 {
+            if s.h.query_by_label("Earthwork").is_some() && rows(&s.h).iter().all(Option::is_some) {
+                break;
+            }
             s.h.get_by_label("Jump to Earthwork").click();
             s.h.run_steps(30);
         }
         assert!(s.h.query_by_label("Earthwork").is_some(), "{key:?}");
-        let rows: Vec<_> = NAMES
-            .iter()
-            .map(|n| s.h.query_by_label(n).map(|node| node.rect().min.y))
-            .collect();
+        let rows = rows(&s.h);
         assert!(rows.iter().all(Option::is_some), "{key:?}: {rows:?}");
         let ys: Vec<f32> = rows.into_iter().flatten().collect();
         assert!(ys.windows(2).all(|w| w[0] < w[1]), "{key:?}: {ys:?}");
