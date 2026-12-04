@@ -100,6 +100,9 @@ pub fn world_config_with(
     let map = project.map_size_m();
     let half = map / 2.0;
     let top = hm.min_max().1;
+    // The generation seed must lie on a polygon of the world: dayzmake-core only picks up the island of
+    // the seed within 30 m of it, and skips the island filter for a seed that is nowhere near the ground.
+    let ground = hm.sample(half, half).height;
     let shown = ascii_name(&project.name);
     let shown = if shown.is_empty() {
         world.as_str()
@@ -161,7 +164,7 @@ class CfgWorlds {{
         class Navmesh: Navmesh {{
             navmeshName = "{path}\navmesh\{world}.nm";
             class GenParams: GenParams {{
-                seedPosition[] = {{{half}, 0, {half}}};
+                seedPosition[] = {{{half}, {ground:.2}, {half}}};
             }};
         }};
         class Holes {{}};

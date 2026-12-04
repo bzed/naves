@@ -12,8 +12,8 @@ the data server of `DayZDiag_x64.exe`, and a separate tool turns what the data s
 This page describes the steps that were tested on Linux with Proton.
 
 What Náves does for you: the generated world config has a `Navmesh` class that inherits the game's agent size, tile
-size and jump and climb link types from Livonia and sets the file name and the seed position (the middle of the
-map). **If `<project>/navmesh/<world>.nm` exists, `naves build` packs it into the mod.**
+size and jump and climb link types from Livonia and sets the file name and the seed position (the ground at the middle
+of the map). **If `<project>/navmesh/<world>.nm` exists, `naves build` packs it into the mod.**
 
 **Make the mesh after the last build that changed the terrain.** Roads reshape the terrain around them (see
 [Roads](getting-started.md#roads)), and a mesh made for the terrain from before no longer fits it: infected and animals

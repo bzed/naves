@@ -33,6 +33,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The navigation mesh seed lies on the ground at the middle of the map instead of at sea level, so the generator
+  finds the map's island also on a map whose ground is far above or below the water line.
 - V and C pick an earthwork shape when none is picked. Buttons and fields have no edge in the dark theme; checkboxes
   keep theirs. The ground colours follow a terrain edit at once.
 - An empty argument row in Settings → Agent is no longer passed to the agent program.

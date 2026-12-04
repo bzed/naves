@@ -116,6 +116,30 @@ fn the_world_inherits_the_sky_and_weather_from_livonia() {
 }
 
 #[test]
+fn the_navmesh_seed_lies_on_the_ground_at_the_centre() {
+    // The generation seed has to sit on a polygon of the world, and dayzmake-core only finds the island
+    // of the seed within 30 m of it. With the seed at y = 0 that lookup misses on every map whose ground
+    // is not around sea level, and the island filter is skipped.
+    let mut heights = vec![100.0; 16];
+    heights[10] = 250.0; // the centre vertex, `size` 4
+    heights[15] = 400.0; // the highest point, which `centerPosition` uses
+    let hm = Heightmap {
+        size: 4,
+        cell_m: 250.0,
+        h: heights,
+    };
+    let c = world_config(&project(), &hm);
+    assert!(
+        c.contains("seedPosition[] = {500, 250.00, 500};"),
+        "the seed is the ground at the centre: {c}"
+    );
+    assert!(
+        c.contains("centerPosition[] = {500, 500, 400};"),
+        "the highest point is unchanged: {c}"
+    );
+}
+
+#[test]
 fn the_sun_follows_the_project_location() {
     let c = world_config(&project(), &heightmap(300.0));
     assert!(
@@ -137,7 +161,7 @@ fn navmesh_class_inherits_livonia_and_points_at_our_file() {
         "{c}"
     );
     assert!(c.contains("class GenParams: GenParams {"), "{c}");
-    assert!(c.contains("seedPosition[] = {500, 0, 500};"), "{c}");
+    assert!(c.contains("seedPosition[] = {500, 10.00, 500};"), "{c}");
     assert!(!c.contains("class Navmesh {};"), "{c}");
 }
 
