@@ -348,3 +348,281 @@ fn markers_behind_the_camera_are_not_drawn() {
         .collect();
     assert_eq!(runs.len(), 2, "{runs:?}");
 }
+
+/// The app on a project with roads, in the 3D view, with the edit session ready and the roads placed.
+fn in_3d_with_roads(root: &Path) -> Harness<'static, NavesApp> {
+    let dir = with_roads(root);
+    let mut app = app(root, &dir).with_views(default_views(Some(gpu())));
+    super::edit::wait_for_the_session(&mut app);
+    let mut h = state_harness(app);
+    run_until(&mut h, |a| {
+        matches!(a.heightmap, HeightmapState::Ready(_)) && matches!(a.roads, RoadsState::Ready(_))
+    });
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(h.state().views.active().name(), "3D view");
+    h
+}
+
+fn shown_height(h: &Harness<'_, NavesApp>, at: crate::gui::viewport::WorldPoint) -> f64 {
+    h.state()
+        .views
+        .active()
+        .terrain_height(at)
+        .expect("the view has a terrain")
+}
+
+fn tile_revision(h: &Harness<'_, NavesApp>, tile: (u32, u32)) -> u64 {
+    h.state()
+        .views
+        .active()
+        .tile_revision(tile)
+        .expect("the view has a terrain")
+}
+
+/// The first drag point of the events since the last clear.
+fn drag_points(h: &Harness<'_, NavesApp>) -> Vec<crate::gui::viewport::WorldPoint> {
+    h.state()
+        .seen_events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Drag { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Starts a stroke at the centre of the view and drags it by `by` pixels, without letting go.
+fn start_stroke(h: &mut Harness<'_, NavesApp>, by: egui::Vec2) -> egui::Pos2 {
+    let from = h.state().seen_rect.center();
+    h.state_mut().seen_events.clear();
+    h.hover_at(from);
+    h.run_steps(1);
+    press(
+        h,
+        egui::PointerButton::Primary,
+        from,
+        egui::Modifiers::NONE,
+        true,
+    );
+    h.run_steps(1);
+    h.hover_at(from + by);
+    h.run_steps(2);
+    from + by
+}
+
+fn finish_stroke(h: &mut Harness<'_, NavesApp>, at: egui::Pos2) {
+    press(
+        h,
+        egui::PointerButton::Primary,
+        at,
+        egui::Modifiers::NONE,
+        false,
+    );
+    h.run_steps(2);
+}
+
+#[test]
+fn the_3d_view_shows_the_road_shaped_terrain() {
+    use crate::gui::viewport::WorldPoint;
+    let root = tempfile::tempdir().unwrap();
+    let h = in_3d_with_roads(root.path());
+    let roads = h.state().generated_roads().expect("the roads are there");
+    let HeightmapState::Ready(data) = &h.state().heightmap else {
+        panic!("the map is ready");
+    };
+    let size = roads.heightmap.size;
+    assert_eq!(size, data.heightmap.size);
+    let cell = f64::from(roads.heightmap.cell_m);
+    // a vertex the roads moved, away from the edge
+    let (col, row, shaped, unshaped) = (1..size - 1)
+        .flat_map(|r| (1..size - 1).map(move |c| (c, r)))
+        .find_map(|(c, r)| {
+            let i = usize::try_from(r * size + c).unwrap();
+            let (s, u) = (roads.heightmap.h[i], data.heightmap.h[i]);
+            ((s - u).abs() > 0.2).then_some((c, r, s, u))
+        })
+        .map(|(c, r, s, u)| (c, r, f64::from(s), f64::from(u)))
+        .expect("the roads shape the terrain somewhere");
+    let at = WorldPoint {
+        x: f64::from(col) * cell,
+        y: f64::from(row) * cell,
+    };
+    let seen = shown_height(&h, at);
+    assert!(
+        (seen - shaped).abs() < 0.01,
+        "the view shows {seen} m, the game gets {shaped} m (the unshaped DEM has {unshaped} m)"
+    );
+}
+
+#[test]
+fn a_stroke_previews_while_dragging() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut app = app(root.path(), &dir).with_views(default_views(Some(gpu())));
+    super::edit::wait_for_the_session(&mut app);
+    let mut h = state_harness(app);
+    run_until(&mut h, |a| matches!(a.heightmap, HeightmapState::Ready(_)));
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press(egui::Key::Num1);
+    h.run_steps(3);
+    h.key_press(egui::Key::B);
+    h.run_steps(3);
+    let far = (0, 0);
+    let far_before = tile_revision(&h, far);
+    let end = start_stroke(&mut h, egui::vec2(40.0, 0.0));
+    let points = drag_points(&h);
+    let at = *points.last().expect("the drag reached the ground");
+    // the stroke is not saved yet, but the terrain under it has moved
+    let saved = naves_core::edits::TerrainEdits::load(&dir).unwrap();
+    assert_eq!(saved.strokes.len(), 0);
+    let HeightmapState::Ready(data) = &h.state().heightmap else {
+        panic!("the map is ready");
+    };
+    let unedited = data.heightmap.sample(at.x, at.y).height;
+    let seen = shown_height(&h, at);
+    assert!(
+        (seen - f64::from(unedited)).abs() > 0.1,
+        "the view shows {seen} m where the stroke raises the ground from {unedited} m"
+    );
+    // only the tiles under the brush were made again
+    assert_eq!(tile_revision(&h, far), far_before, "a far tile was touched");
+    finish_stroke(&mut h, end);
+    // the saved stroke shows the same ground, once the map has caught up
+    run_until(&mut h, |a| a.map_serial == a.terrain_serial);
+    h.run_steps(2);
+    assert_eq!(
+        naves_core::edits::TerrainEdits::load(&dir)
+            .unwrap()
+            .strokes
+            .len(),
+        1
+    );
+    let after = shown_height(&h, at);
+    assert!(
+        (after - seen).abs() < 0.01,
+        "{after} m after, {seen} m before"
+    );
+}
+
+#[test]
+fn a_brush_stroke_in_3d_stores_the_same_edit_as_in_2d() {
+    use crate::gui::testing::FakeViewport;
+    let root3 = tempfile::tempdir().unwrap();
+    let dir3 = project(root3.path());
+    let mut app3 = app(root3.path(), &dir3).with_views(default_views(Some(gpu())));
+    super::edit::wait_for_the_session(&mut app3);
+    let mut h = state_harness(app3);
+    run_until(&mut h, |a| matches!(a.heightmap, HeightmapState::Ready(_)));
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press(egui::Key::Num1);
+    h.run_steps(3);
+    h.key_press(egui::Key::B);
+    h.run_steps(3);
+    let end = start_stroke(&mut h, egui::vec2(40.0, 10.0));
+    finish_stroke(&mut h, end);
+    let events: Vec<ViewEvent> = h
+        .state()
+        .seen_events
+        .iter()
+        .copied()
+        .filter(|e| {
+            matches!(
+                e,
+                ViewEvent::Press { .. } | ViewEvent::Drag { .. } | ViewEvent::Release { .. }
+            )
+        })
+        .collect();
+    assert!(events.len() >= 3, "{events:?}");
+    let in_3d = std::fs::read_to_string(dir3.join("edits/terrain.toml")).unwrap();
+
+    let root2 = tempfile::tempdir().unwrap();
+    let dir2 = project(root2.path());
+    let mut app2 = app(root2.path(), &dir2);
+    super::edit::wait_for_the_session(&mut app2);
+    let (fake, handle) = FakeViewport::new();
+    let views: Vec<Box<dyn crate::gui::viewport::Viewport>> = vec![Box::new(fake)];
+    let mut h2 = state_harness(app2.with_views(views));
+    run_until(&mut h2, |a| matches!(a.heightmap, HeightmapState::Ready(_)));
+    h2.run_steps(3);
+    h2.key_press(egui::Key::Num1);
+    h2.run_steps(3);
+    h2.key_press(egui::Key::B);
+    h2.run_steps(3);
+    handle.borrow_mut().queued.extend(events);
+    h2.run_steps(3);
+    let in_2d = std::fs::read_to_string(dir2.join("edits/terrain.toml")).unwrap();
+    assert_eq!(in_3d, in_2d);
+}
+
+#[test]
+fn an_older_shaped_terrain_does_not_replace_a_newer_preview() {
+    use std::sync::Arc;
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut app = app(root.path(), &dir).with_views(default_views(Some(gpu())));
+    super::edit::wait_for_the_session(&mut app);
+    let mut h = state_harness(app);
+    run_until(&mut h, |a| matches!(a.heightmap, HeightmapState::Ready(_)));
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press(egui::Key::Num1);
+    h.run_steps(3);
+    h.key_press(egui::Key::B);
+    h.run_steps(3);
+    let HeightmapState::Ready(data) = &h.state().heightmap else {
+        panic!("the map is ready");
+    };
+    let original = Arc::clone(&data.heightmap);
+    let end = start_stroke(&mut h, egui::vec2(40.0, 0.0));
+    let at = *drag_points(&h).last().unwrap();
+    h.run_steps(3);
+    let previewed = shown_height(&h, at);
+    assert!((previewed - f64::from(original.sample(at.x, at.y).height)).abs() > 0.1);
+    // the roads of the time before the stroke arrive now: they are older than the stroke
+    let serial = h.state().terrain_serial;
+    h.state_mut().shaped = Some((Arc::clone(&original), serial));
+    h.run_steps(3);
+    let still = shown_height(&h, at);
+    assert!(
+        (still - previewed).abs() < 0.001,
+        "the older terrain replaced the preview: {still} m, not {previewed} m"
+    );
+    // and once the stroke is saved and the map caught up, nor does it come back
+    finish_stroke(&mut h, end);
+    h.state_mut().shaped = Some((Arc::clone(&original), serial));
+    run_until(&mut h, |a| a.map_serial == a.terrain_serial);
+    h.run_steps(3);
+    let later = shown_height(&h, at);
+    assert!(
+        (later - previewed).abs() < 0.01,
+        "{later} m, not {previewed} m"
+    );
+}
+
+#[test]
+fn a_saved_stroke_fits_the_roads_again_in_the_background() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d_with_roads(root.path());
+    h.key_press(egui::Key::Num1);
+    h.run_steps(3);
+    h.key_press(egui::Key::B);
+    h.run_steps(3);
+    let first = h.state().shaped.as_ref().map(|(_, g)| *g).unwrap();
+    let end = start_stroke(&mut h, egui::vec2(40.0, 0.0));
+    finish_stroke(&mut h, end);
+    // the old roads stay until the new ones are there, then the terrain they shaped is the newer one
+    assert!(matches!(h.state().roads, RoadsState::Ready(_)));
+    run_until(&mut h, |a| {
+        a.shaped
+            .as_ref()
+            .is_some_and(|(_, g)| *g == a.terrain_serial)
+    });
+    assert!(h.state().terrain_serial > first);
+}

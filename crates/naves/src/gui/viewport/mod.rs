@@ -11,6 +11,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use eframe::egui::{self, Modifiers};
+use naves_core::edits::Stroke;
+use naves_core::heightmap::Heightmap;
 use naves_core::project::Project;
 use naves_core::render::{MapLayer, Overlay};
 
@@ -161,6 +163,22 @@ pub struct ViewFrame<'a> {
     pub overlay: &'a [OverlayShape],
     /// Counts up with every new `MapData` (and every change of what the pictures show).
     pub generation: u64,
+    /// The terrain the roads shaped (what the game gets), and the generation of the terrain edits it was made
+    /// from.
+    pub shaped: Option<(Arc<Heightmap>, u64)>,
+    /// The generation of the terrain edits that `data.heightmap` shows.
+    pub terrain_gen: u64,
+    /// The generation of the terrain edits the session holds now.
+    pub edits_gen: u64,
+    /// The terrain stroke being dragged, if any.
+    pub stroke: Option<&'a StrokePreview>,
+}
+
+/// A terrain stroke that is being dragged and not saved yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StrokePreview {
+    /// The stroke as it will be saved.
+    pub stroke: Stroke,
 }
 
 /// A way of looking at the map.
@@ -199,6 +217,18 @@ pub trait Viewport {
     fn fly(&mut self, movement: &super::shortcuts::Movement) -> bool {
         let _ = movement;
         false
+    }
+    /// The height of the terrain the view shows at `at` (for tests).
+    #[cfg(test)]
+    fn terrain_height(&self, at: WorldPoint) -> Option<f64> {
+        let _ = at;
+        None
+    }
+    /// The revision of a tile of the terrain the view shows; it changes when the tile is made again (for tests).
+    #[cfg(test)]
+    fn tile_revision(&self, tile: (u32, u32)) -> Option<u64> {
+        let _ = tile;
+        None
     }
     /// The camera of a view that has one (for tests).
     #[cfg(test)]

@@ -8,11 +8,14 @@
 //! (and are tested) without a GPU. `naves build` and `naves mcp` never get here.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::{Arc, RwLock};
 
 use eframe::egui::{self, PointerButton};
 use eframe::egui_wgpu;
 use eframe::wgpu;
+use naves_core::edits::{Stroke, TerrainEdits, apply_terrain_edits};
+use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::imagery::TileImagery;
 use naves_core::render::{MapLayer, Overlay, RenderRequest, render_layer, render_topdown};
 use naves_render::{
@@ -49,7 +52,14 @@ pub struct TerrainViewport {
     pending: Option<ViewFocus>,
     scene: Option<Arc<RwLock<Scene>>>,
     /// The heightmap the scene's terrain was made from.
-    heights: Option<Arc<naves_core::heightmap::Heightmap>>,
+    heights: Option<Arc<Heightmap>>,
+    /// The terrain a stroke in progress (or one not saved and read back yet) makes, and the generation of the
+    /// edits it stands for.
+    preview: Option<Preview>,
+    /// The terrain a stroke in progress starts from.
+    stroke_base: Option<Arc<Heightmap>>,
+    /// The stroke the preview shows.
+    last_stroke: Option<Stroke>,
     /// The base picture, and what it was made for.
     base: Option<((Overlay, u64), Drape)>,
     /// One picture per layer, and the generation it was made for.
@@ -76,6 +86,9 @@ impl TerrainViewport {
             pending: None,
             scene: None,
             heights: None,
+            preview: None,
+            stroke_base: None,
+            last_stroke: None,
             base: None,
             layers: BTreeMap::new(),
             drape_clock: 0,
@@ -97,11 +110,17 @@ impl TerrainViewport {
     /// Brings the scene up to date with `frame`: the terrain when the heights are new, the pictures when their
     /// generation is, and the opacities always. `None` while the map cannot be shown.
     fn sync(&mut self, frame: &ViewFrame<'_>) -> Option<Arc<RwLock<Scene>>> {
-        let heights = &frame.data.heightmap;
+        let shown = self.choose_heights(frame);
+        let heights = &shown;
         let fresh_heights = self
             .heights
             .as_ref()
             .is_none_or(|h| !Arc::ptr_eq(h, heights));
+        let changed = self
+            .heights
+            .as_ref()
+            .filter(|_| fresh_heights)
+            .and_then(|old| changed_range(old, heights));
         if self.scene.is_none() {
             let scene = Scene {
                 terrain: Terrain::new(Arc::clone(heights)),
@@ -116,8 +135,8 @@ impl TerrainViewport {
             self.scene = Some(Arc::new(RwLock::new(scene)));
         } else if fresh_heights && let Some(Ok(mut scene)) = self.scene.as_ref().map(|s| s.write())
         {
-            // `replace` keeps the revision clock going, so that the renderer sees every tile as changed
-            scene.terrain.replace(Arc::clone(heights), None);
+            // `replace` keeps the revision clock going; only the tiles of what changed are made again
+            scene.terrain.replace(Arc::clone(heights), changed);
         }
         self.heights = Some(Arc::clone(heights));
         let scene = Arc::clone(self.scene.as_ref()?);
@@ -181,6 +200,42 @@ impl TerrainViewport {
         Some(scene)
     }
 
+    /// The terrain to show: the newest of what the roads shaped, what the map data holds and what a stroke in
+    /// progress makes of it. A terrain made from older edits than the one shown never replaces it.
+    fn choose_heights(&mut self, frame: &ViewFrame<'_>) -> Arc<Heightmap> {
+        let (real, real_gen) = real_terrain(frame);
+        // the preview ends when the real terrain has caught up with it, or when its stroke was never saved
+        if self.preview.as_ref().is_some_and(|p| {
+            p.generation <= real_gen || (frame.stroke.is_none() && frame.edits_gen < p.generation)
+        }) {
+            self.preview = None;
+        }
+        match frame.stroke {
+            None => {
+                self.stroke_base = None;
+                self.last_stroke = None;
+            }
+            Some(preview) if self.last_stroke.as_ref() != Some(&preview.stroke) => {
+                let shown = self
+                    .preview
+                    .as_ref()
+                    .map_or(real.clone(), |p| Arc::clone(&p.heights));
+                let base = Arc::clone(self.stroke_base.get_or_insert(shown));
+                if let Some(heights) = stroke_on(&base, frame, &preview.stroke) {
+                    self.preview = Some(Preview {
+                        generation: frame.edits_gen + 1,
+                        heights: Arc::new(heights),
+                    });
+                }
+                self.last_stroke = Some(preview.stroke.clone());
+            }
+            Some(_) => {}
+        }
+        self.preview
+            .as_ref()
+            .map_or(real, |p| Arc::clone(&p.heights))
+    }
+
     fn point(at: DVec3) -> WorldPoint {
         WorldPoint { x: at.x, y: at.y }
     }
@@ -190,6 +245,84 @@ impl TerrainViewport {
         let scene = self.scene.as_ref()?.read().ok()?;
         Some(f(&scene.terrain))
     }
+}
+
+/// A terrain made from a stroke that is not in the map data yet.
+struct Preview {
+    /// The generation of the edits it stands for.
+    generation: u64,
+    heights: Arc<Heightmap>,
+}
+
+/// The terrain the map and the roads make, without a stroke in progress, and the generation of its edits: what the
+/// roads shaped when it is not older than the map data, the map data's otherwise.
+fn real_terrain(frame: &ViewFrame<'_>) -> (Arc<Heightmap>, u64) {
+    let data = &frame.data.heightmap;
+    match &frame.shaped {
+        Some((shaped, generation))
+            if *generation >= frame.terrain_gen
+                && shaped.size == data.size
+                && shaped.cell_m.to_bits() == data.cell_m.to_bits() =>
+        {
+            (Arc::clone(shaped), *generation)
+        }
+        _ => (Arc::clone(data), frame.terrain_gen),
+    }
+}
+
+/// `base` with `stroke` applied, as the build applies it.
+fn stroke_on(base: &Heightmap, frame: &ViewFrame<'_>, stroke: &Stroke) -> Option<Heightmap> {
+    let geo = MapGeo::new(frame.project).ok()?;
+    let mut edits = TerrainEdits::default();
+    edits.strokes.push(stroke.clone());
+    let mut heights = base.clone();
+    // a stroke that misses the map is reported by the build, not here
+    apply_terrain_edits(
+        &mut heights,
+        &frame.data.dem,
+        &edits,
+        stroke.stage,
+        &geo,
+        &frame.project.scale,
+        &|_| true,
+    );
+    Some(heights)
+}
+
+/// The columns and rows of the vertices that differ between two heightmaps of the same grid, or `None` when the
+/// grids differ.
+fn changed_range(old: &Heightmap, new: &Heightmap) -> Option<(Range<u32>, Range<u32>)> {
+    if old.size != new.size
+        || old.cell_m.to_bits() != new.cell_m.to_bits()
+        || old.h.len() != new.h.len()
+    {
+        return None;
+    }
+    let size = usize::try_from(old.size).ok().filter(|&s| s > 0)?;
+    let mut cols: Option<(u32, u32)> = None;
+    let mut rows: Option<(u32, u32)> = None;
+    for (row, (a, b)) in old.h.chunks(size).zip(new.h.chunks(size)).enumerate() {
+        let Some(first) = a
+            .iter()
+            .zip(b)
+            .position(|(x, y)| x.to_bits() != y.to_bits())
+        else {
+            continue;
+        };
+        let last = a
+            .iter()
+            .zip(b)
+            .rposition(|(x, y)| x.to_bits() != y.to_bits())
+            .unwrap_or(first);
+        let row = u32::try_from(row).ok()?;
+        let (first, last) = (u32::try_from(first).ok()?, u32::try_from(last).ok()?);
+        cols = Some(cols.map_or((first, last), |(lo, hi)| (lo.min(first), hi.max(last))));
+        rows = Some(rows.map_or((row, row), |(lo, hi)| (lo.min(row), hi.max(row))));
+    }
+    Some(match (cols, rows) {
+        (Some((c0, c1)), Some((r0, r1))) => (c0..c1 + 1, r0..r1 + 1),
+        _ => (0..0, 0..0),
+    })
 }
 
 /// The near plane of the picture the renderer draws; what is closer than this is not seen.
@@ -514,6 +647,16 @@ impl Viewport for TerrainViewport {
 
         self.camera = Some(camera);
         events
+    }
+
+    #[cfg(test)]
+    fn terrain_height(&self, at: WorldPoint) -> Option<f64> {
+        self.with_ground(|ground| naves_render::Ground::height(ground, at.x, at.y))
+    }
+
+    #[cfg(test)]
+    fn tile_revision(&self, tile: (u32, u32)) -> Option<u64> {
+        self.with_ground(|ground| ground.revision(tile))
     }
 
     fn focus(&self) -> Option<ViewFocus> {

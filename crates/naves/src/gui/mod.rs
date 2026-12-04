@@ -148,6 +148,18 @@ pub struct NavesApp {
     previewed: naves_core::edits::TerrainEdits,
     /// A preview that waits until nothing else holds the map data.
     preview_ready: Option<worker::Preview>,
+    /// Counts the changes of the terrain edits the session holds; the 3D view tells the terrains it has by it.
+    terrain_serial: u64,
+    /// The terrain edits `terrain_serial` counted last.
+    serial_edits: naves_core::edits::TerrainEdits,
+    /// The `terrain_serial` the heights of the map data show.
+    map_serial: u64,
+    /// The `terrain_serial` the running preview job computes.
+    preview_serial: u64,
+    /// The `terrain_serial` the roads job that ran last was started with.
+    roads_serial: u64,
+    /// The terrain the roads shaped, and the `terrain_serial` of the edits it was made from.
+    shaped: Option<(Arc<naves_core::heightmap::Heightmap>, u64)>,
     /// The roads behind the road layers.
     roads: RoadsState,
     roads_job: Option<RoadJob>,
@@ -395,6 +407,12 @@ impl NavesApp {
             preview_job: None,
             previewed: naves_core::edits::TerrainEdits::default(),
             preview_ready: None,
+            terrain_serial: 0,
+            serial_edits: naves_core::edits::TerrainEdits::default(),
+            map_serial: 0,
+            preview_serial: 0,
+            roads_serial: 0,
+            shaped: None,
             heightmap_inputs: inputs,
             map_rect: egui::Rect::NOTHING,
             #[cfg(test)]
@@ -572,10 +590,12 @@ impl NavesApp {
         let project = &self.form.project;
         if project.sources.dem.is_empty() {
             self.roads = RoadsState::NoDem;
+            self.shaped = None;
             return;
         }
         if project.sources.osm.is_empty() && !self.has_way_edits() {
             self.roads = RoadsState::NoOsm;
+            self.shaped = None;
             return;
         }
         self.roads = RoadsState::Generating;
@@ -591,6 +611,10 @@ impl NavesApp {
     }
 
     fn start_roads(&mut self, source: Option<naves_export::generate::Source>) {
+        if let Some(source) = &source {
+            self.note_terrain(&source.terrain);
+        }
+        self.roads_serial = self.terrain_serial;
         self.roads_job = Some(RoadJob::start(
             self.form.dir(),
             (self.locate_tools)(),
@@ -902,10 +926,18 @@ impl NavesApp {
         self.roads = match msg {
             RoadsMsg::Ready(generated) => {
                 self.road_problems = levels::roads::problems(&generated);
+                // the 3D view shows the terrain the roads shaped; the serial says which edits it was made from
+                self.shaped = Some((Arc::new(generated.heightmap.clone()), self.roads_serial));
                 RoadsState::Ready(Arc::new(*generated))
             }
-            RoadsMsg::ToolsMissing(error) => RoadsState::ToolsMissing(error),
-            RoadsMsg::Failed(error) => RoadsState::Failed(error),
+            RoadsMsg::ToolsMissing(error) => {
+                self.shaped = None;
+                RoadsState::ToolsMissing(error)
+            }
+            RoadsMsg::Failed(error) => {
+                self.shaped = None;
+                RoadsState::Failed(error)
+            }
         };
         self.generation += 1;
     }
@@ -940,6 +972,10 @@ impl NavesApp {
 
     /// Keeps the map's heights and the ground decided from them in step with the terrain edits of the session.
     fn poll_preview(&mut self) {
+        if let Some(terrain) = self.edit.session().map(|s| s.source.terrain.clone()) {
+            self.note_terrain(&terrain);
+        }
+        self.refit_roads();
         if let Some(result) = self.preview_job.as_ref().and_then(TerrainPreviewJob::poll) {
             self.preview_job = None;
             match result {
@@ -956,6 +992,7 @@ impl NavesApp {
         if let Some(preview) = self.preview_ready.take() {
             // a new MapData with the new heights, the ground decided from them and the same everything else: the
             // agent's host and the preview job may hold the old one, nobody has to wait for them
+            self.map_serial = self.preview_serial;
             *data = Arc::new(worker::MapData {
                 dem: Arc::clone(&data.dem),
                 heightmap: Arc::new(preview.heightmap),
@@ -975,6 +1012,7 @@ impl NavesApp {
             return;
         }
         self.previewed = session.source.terrain.clone();
+        self.preview_serial = self.terrain_serial;
         let way_ids = session.source.ways.ways.iter().map(|w| w.id).collect();
         self.preview_job = Some(TerrainPreviewJob::start(
             Arc::clone(data),
@@ -983,6 +1021,29 @@ impl NavesApp {
             self.form.dir().to_path_buf(),
             way_ids,
         ));
+    }
+
+    /// Counts a change of the terrain edits: the 3D view tells the terrains it has by the count.
+    fn note_terrain(&mut self, terrain: &naves_core::edits::TerrainEdits) {
+        if *terrain != self.serial_edits {
+            self.serial_edits = terrain.clone();
+            self.terrain_serial += 1;
+        }
+    }
+
+    /// Fits the roads to the terrain again, in the background, when the edits changed since the roads were made.
+    /// The old roads stay on the map until the new ones are there; one job runs at a time.
+    fn refit_roads(&mut self) {
+        if self.roads_serial >= self.terrain_serial
+            || self.roads_job.is_some()
+            || !matches!(self.roads, RoadsState::Ready(_))
+        {
+            return;
+        }
+        let Some(source) = self.edit.session().map(|s| (*s.source).clone()) else {
+            return;
+        };
+        self.start_roads(Some(source));
     }
 
     /// The merge warnings of a new map's imagery: in the log, and as the merge problems (which they replace).
@@ -1018,6 +1079,8 @@ impl NavesApp {
                     Ok(data) => {
                         // the job applied the saved edits; the preview starts anew from what the session holds
                         self.previewed = naves_core::edits::TerrainEdits::default();
+                        self.map_serial = self.terrain_serial;
+                        self.preview_serial = self.terrain_serial;
                         self.preview_job = None;
                         self.preview_ready = None;
                         // the same imagery as before (new surfaces after an import): its warnings are out already
@@ -1839,6 +1902,7 @@ impl NavesApp {
         self.brush_wheel(ui);
         self.place_wheel(ui);
         let overlay = self.overlay_shapes();
+        let stroke = self.stroke_preview();
         self.map_rect = rect;
         let frame = ViewFrame {
             data: &data,
@@ -1849,6 +1913,10 @@ impl NavesApp {
             invert_zoom: self.prefs.map.invert_zoom,
             overlay: &overlay,
             generation: self.generation,
+            shaped: self.shaped.clone(),
+            terrain_gen: self.map_serial,
+            edits_gen: self.terrain_serial,
+            stroke: stroke.as_ref(),
         };
         let events = self.views.active_mut().show(ui, rect, &frame);
         self.draw_markers(ui, rect);

@@ -9,13 +9,13 @@ use std::borrow::Cow;
 use naves_core::edits::terrain::{
     MAX_STROKE_POINTS, RADIUS_M, STRENGTH_FRACTION, STRENGTH_RAISE_M,
 };
-use naves_core::edits::{BrushTool, By, NewStroke};
+use naves_core::edits::{BrushTool, By, NewStroke, Stroke};
 
 use crate::gui::NavesApp;
 use crate::gui::edit::overlay::{Dash, OverlayShape};
 use crate::gui::levels::ToolDef;
 use crate::gui::shortcuts::{Action, ToolId};
-use crate::gui::viewport::{ViewEvent, WorldPoint};
+use crate::gui::viewport::{StrokePreview, ViewEvent, WorldPoint};
 
 /// What `,` and Ctrl+`,` multiply by; `.` and Ctrl+`.` divide.
 const SMALLER: f64 = 0.8;
@@ -162,6 +162,15 @@ impl NavesApp {
         ]
     }
 
+    /// The stroke being dragged as it will be saved, for the 3D view to show its result while it goes on.
+    pub(in crate::gui) fn stroke_preview(&self) -> Option<StrokePreview> {
+        let drag = self.brush_drag.as_ref()?;
+        let new = new_stroke(self, &drag.points, drag.lower).ok()?;
+        Some(StrokePreview {
+            stroke: Stroke::from_new(0, new),
+        })
+    }
+
     /// The stroke being dragged, as its swept path.
     pub(in crate::gui) fn brush_drag_shapes(&self) -> Vec<OverlayShape> {
         match &self.brush_drag {
@@ -306,24 +315,22 @@ fn extend(points: &mut Vec<WorldPoint>, to: WorldPoint, spacing: f64) {
     }
 }
 
-/// Saves a stroke along `points` with the brush of the settings; an edit that fails is reported by `edit_terrain`.
-fn add_stroke(app: &mut NavesApp, points: &[WorldPoint], lower: bool) {
-    let Some(session) = app.edit.session() else {
-        return;
-    };
+/// The stroke along `points` with the brush of the settings.
+fn new_stroke(app: &NavesApp, points: &[WorldPoint], lower: bool) -> Result<NewStroke, String> {
+    let session = app
+        .edit
+        .session()
+        .ok_or_else(|| "the map is not ready".to_string())?;
     let mut geo = Vec::with_capacity(points.len());
     for p in points {
         match session.source.frame.to_geo(p.x, p.y) {
             Ok(position) => geo.push(position),
-            Err(e) => {
-                app.set_edit_problem(format!("The edit cannot be made: {e}"));
-                return;
-            }
+            Err(e) => return Err(format!("The edit cannot be made: {e}")),
         }
     }
     let tool = tool_of(app.tool, lower);
     let b = app.prefs.map.brush;
-    let new = NewStroke {
+    Ok(NewStroke {
         tool,
         points: geo,
         radius_m: b.radius_m,
@@ -333,6 +340,20 @@ fn add_stroke(app: &mut NavesApp, points: &[WorldPoint], lower: bool) {
         },
         stage: app.stage,
         by: By::User,
+    })
+}
+
+/// Saves a stroke along `points` with the brush of the settings; an edit that fails is reported by `edit_terrain`.
+fn add_stroke(app: &mut NavesApp, points: &[WorldPoint], lower: bool) {
+    if app.edit.session().is_none() {
+        return;
+    }
+    let new = match new_stroke(app, points, lower) {
+        Ok(new) => new,
+        Err(text) => {
+            app.set_edit_problem(text);
+            return;
+        }
     };
     // the failure is already in the log and the problem list
     if app
