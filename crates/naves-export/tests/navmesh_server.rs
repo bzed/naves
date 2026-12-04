@@ -462,6 +462,7 @@ fn wait_ready_retries_until_the_probe_answers() {
     let opts = ServerOptions {
         start_timeout: Duration::from_secs(30),
         poll: Duration::from_millis(1),
+        stable: 1,
         ..options()
     };
     let mut server =
@@ -481,6 +482,69 @@ fn wait_ready_retries_until_the_probe_answers() {
         .unwrap();
 
     assert_eq!(calls, 3);
+    server.stop().unwrap();
+}
+
+/// During the load the data server opens, answers, closes and opens again: one answer is not enough.
+#[test]
+fn wait_ready_wants_three_answers_in_a_row() {
+    let setup = setup();
+    let opts = ServerOptions {
+        start_timeout: Duration::from_secs(30),
+        poll: Duration::from_millis(1),
+        stable: 3,
+        ..options()
+    };
+    let mut server =
+        DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    // Ok, Err (the port closed again), then steady: the first answer is not taken as ready.
+    let answers = [true, false, true, true, true];
+    let mut calls = 0_usize;
+
+    server
+        .wait_ready(&mut |_host| {
+            let ok = answers.get(calls).copied().unwrap_or(true);
+            calls += 1;
+            if ok {
+                Ok(())
+            } else {
+                Err(std::io::Error::other("the port closed again"))
+            }
+        })
+        .unwrap();
+
+    assert_eq!(calls, 5, "one answer after the flapping port is not enough");
+    server.stop().unwrap();
+}
+
+/// An answer that never comes three times in a row is a failure, and the message says what was missing.
+#[test]
+fn wait_ready_gives_up_when_the_answers_are_not_steady() {
+    let setup = setup();
+    let opts = ServerOptions {
+        start_timeout: Duration::from_millis(50),
+        poll: Duration::from_millis(1),
+        stable: 3,
+        ..options()
+    };
+    let mut server =
+        DataServer::start(&setup.env.tools(), setup.project.path(), WORLD, &opts).unwrap();
+    let mut calls = 0_u32;
+
+    let message = match server.wait_ready(&mut |_host| {
+        calls += 1;
+        if calls <= 2 {
+            return Ok(());
+        }
+        Err(std::io::Error::other("connection refused again"))
+    }) {
+        Err(NavmeshError::Start(message)) => message,
+        Err(other) => panic!("expected NavmeshError::Start, got {other}"),
+        Ok(()) => panic!("two answers in a row are not steady"),
+    };
+
+    assert!(message.contains("did not answer steadily"), "{message}");
+    assert!(message.contains("connection refused again"), "{message}");
     server.stop().unwrap();
 }
 

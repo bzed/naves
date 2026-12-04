@@ -175,6 +175,39 @@ fn an_unreachable_server_fails_and_keeps_the_old_mesh() {
     assert!(!in_navmesh(&dir, &format!("{WORLD}.partial.nm")).exists());
 }
 
+/// During the load the data port opens, answers and closes again: the first connect of the generator is
+/// retried with the schedule of the tile retries.
+#[test]
+fn the_first_connect_is_retried() {
+    let dir = TempDir::new().unwrap();
+    let (params, tiles) = synthetic_world();
+    // The port accepts and closes the first two connections; the third gets an answer.
+    let faults = Faults::none().refuse_connections(0, 2);
+    let server = FakeServer::start(params, tiles, faults).unwrap();
+    let mut retry = short_retry();
+    retry.attempts = 3;
+    retry.delay_unit = Duration::from_millis(1);
+
+    let report = generate_navmesh(
+        dir.path(),
+        WORLD,
+        NavmeshSource::Server(host(&server)),
+        &NavmeshOptions {
+            threads: None,
+            retry: Some(retry),
+        },
+        &mut |_, _| {},
+    )
+    .unwrap();
+
+    assert!(
+        report.path.is_file(),
+        "{} is missing",
+        report.path.display()
+    );
+    assert!(report.built > 0, "no tile of the server was built");
+}
+
 #[test]
 fn failed_tiles_write_a_partial_mesh_and_keep_the_old_one() {
     let dir = TempDir::new().unwrap();

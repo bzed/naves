@@ -151,12 +151,36 @@ impl WarningSink for LogWarnings {
     }
 }
 
+/// Probes the data server, retrying a failed connect the way a tile request is retried.
+///
+/// While the world loads the data port opens, answers and is closed again: the run must not give up on the
+/// first answer it misses. Only the last error is handed on, and the caller's policy says how many attempts
+/// there are (at least one) and how long to wait between them.
+fn probe_retrying(host: &Host, retry: &RetryPolicy) -> io::Result<()> {
+    let attempts = retry.attempts.max(1);
+    let mut attempt = 0;
+    loop {
+        match probe(host, retry) {
+            Ok(_params) => return Ok(()),
+            Err(error) => {
+                attempt += 1;
+                if attempt >= attempts {
+                    return Err(error);
+                }
+                // After failed attempt `n` (counting from 0): `delay_unit * (n + 1)`.
+                std::thread::sleep(retry.delay_unit * attempt);
+            }
+        }
+    }
+}
+
 /// Generates the navmesh of `world` and writes it to [`navmesh_path`].
 ///
 /// A [`NavmeshSource::Server`] is probed first, so an unreachable data server fails before the first
-/// tile and nothing is written. A run whose tiles fail does not touch an existing `<world>.nm`: it
-/// writes `<world>.partial.nm` and reports it in [`NavmeshError::Incomplete`], and a later successful
-/// run removes the stale partial mesh.
+/// tile and nothing is written; the probe is retried with the rules of the [`RetryPolicy`], because the
+/// data port of a loading world opens, answers and closes again. A run whose tiles fail does not touch an
+/// existing `<world>.nm`: it writes `<world>.partial.nm` and reports it in [`NavmeshError::Incomplete`],
+/// and a later successful run removes the stale partial mesh.
 ///
 /// `progress` is called on the calling thread after every finished tile and once at the end, with
 /// the number of tiles dealt with and the number planned.
@@ -179,7 +203,7 @@ pub fn generate_navmesh(
     let mut warnings = LogWarnings;
     let source = match source {
         NavmeshSource::Server(host) => {
-            probe(&host, &retry).map_err(|source| NavmeshError::Server {
+            probe_retrying(&host, &retry).map_err(|source| NavmeshError::Server {
                 host: host.to_string(),
                 source,
             })?;

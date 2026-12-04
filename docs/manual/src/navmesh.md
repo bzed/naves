@@ -36,8 +36,10 @@ naves build  berchtesgaden
 - Everything else lives in a sandbox folder: the server config, a copy of the mission with an empty `init.c`, the
   profile folder and a private Wine prefix. The game's own prefix is never used, so stopping a run cannot damage your
   DayZ client. The sandbox is deleted when the run ends.
-- The data server answers about ten seconds after the start; the first run takes longer, because Proton creates the
-  prefix then. `--start-timeout <SECS>` (default 300) says how long to wait.
+- The data server is used once it has answered three probes in a row, two seconds apart: the mesh starts about ten
+  to fifteen seconds after the start. While the world loads, the port can open, answer, close again and reopen, so a
+  single answer says nothing. The first run takes longer, because Proton creates the prefix then.
+  `--start-timeout <SECS>` (default 300) says how long to wait.
 - **One game at a time.** The data server listens on port 36533. If something else holds it, the run stops before it
   starts anything.
 - The generator builds about 10 to 20 tiles per second. A 6.4 km map has 128 × 128 tiles of 50 m.

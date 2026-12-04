@@ -677,7 +677,7 @@ fn navmesh_start_timeout_cleans_up() {
         err.contains(&format!("data server on 127.0.0.1:{port}")),
         "the start is reported: {err}"
     );
-    assert!(err.contains("did not answer within 1 s"), "{err}");
+    assert!(err.contains("did not answer steadily within 1 s"), "{err}");
     assert!(err.contains("diag.log"), "the log is named: {err}");
     let kept = err
         .rsplit("sandbox kept at ")

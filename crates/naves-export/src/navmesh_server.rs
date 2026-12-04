@@ -65,6 +65,11 @@ pub struct ServerOptions {
     pub start_timeout: Duration,
     /// How long it waits between two probes.
     pub poll: Duration,
+    /// How many probes in a row, [`ServerOptions::poll`] apart, must succeed before the data server is used.
+    ///
+    /// During the load the port opens, answers, closes again and reopens, so a single answer says nothing;
+    /// zero counts as one.
+    pub stable: u32,
 }
 
 impl Default for ServerOptions {
@@ -73,6 +78,7 @@ impl Default for ServerOptions {
             data_port: DATA_PORT,
             start_timeout: Duration::from_mins(5),
             poll: Duration::from_secs(2),
+            stable: 3,
         }
     }
 }
@@ -100,6 +106,8 @@ pub struct DataServer {
     start_timeout: Duration,
     /// The probe interval of [`DataServer::wait_ready`].
     poll: Duration,
+    /// How many probes in a row [`DataServer::wait_ready`] wants.
+    stable: u32,
     /// Whether the server was already shut down, so that `Drop` does not repeat it.
     done: bool,
 }
@@ -160,6 +168,7 @@ impl DataServer {
             bridge: tools.binarize.clone(),
             start_timeout: opts.start_timeout,
             poll: opts.poll,
+            stable: opts.stable,
             done: false,
         })
     }
@@ -191,21 +200,27 @@ impl DataServer {
         }
     }
 
-    /// Waits until `probe` reaches the data server.
+    /// Waits until `probe` reaches the data server [`ServerOptions::stable`] times in a row.
     ///
-    /// `probe` is called at most every [`ServerOptions::poll`] until it succeeds or
-    /// [`ServerOptions::start_timeout`] is over; a server that exits on its own is reported at once.
+    /// `probe` is called at most every [`ServerOptions::poll`] until it succeeds that many times in a row or
+    /// [`ServerOptions::start_timeout`] is over; a failed probe starts the count again, and a server that
+    /// exits on its own is reported at once.
     ///
     /// # Errors
     ///
-    /// [`NavmeshError::Start`] when the server exited, or when it did not answer in time; the message has
-    /// the exit status or the retry, the last lines of the newest RPT (or of `diag.log`) and the sandbox
-    /// path. The caller stops the server afterwards; this method does not.
+    /// [`NavmeshError::Start`] when the server exited, or when it did not answer steadily in time; the message
+    /// has the exit status or the number of answers looked for with the last probe error, the last lines of the
+    /// newest RPT (or of `diag.log`) and the sandbox path. The caller stops the server afterwards; this method
+    /// does not.
     pub fn wait_ready(
         &mut self,
         probe: &mut dyn FnMut(&Host) -> io::Result<()>,
     ) -> Result<(), NavmeshError> {
+        let stable = self.stable.max(1);
         let started = Instant::now();
+        // Answers in a row so far, and why the last probe failed: a timeout has to explain what was missing.
+        let mut answered = 0_u32;
+        let mut last_error: Option<io::Error> = None;
         loop {
             if let Some(status) = self.exited() {
                 return Err(NavmeshError::Start(format!(
@@ -215,13 +230,26 @@ impl DataServer {
                     self.root.display()
                 )));
             }
-            let Err(error) = probe(&self.host) else {
-                return Ok(());
-            };
+            match probe(&self.host) {
+                Ok(()) => {
+                    answered += 1;
+                    if answered >= stable {
+                        return Ok(());
+                    }
+                }
+                Err(error) => {
+                    answered = 0;
+                    last_error = Some(error);
+                }
+            }
             let left = self.start_timeout.saturating_sub(started.elapsed());
             if left.is_zero() {
+                let missing = match &last_error {
+                    Some(error) => format!("{stable} in a row, the last probe failed: {error}"),
+                    None => format!("{answered} of {stable} in a row"),
+                };
                 return Err(NavmeshError::Start(format!(
-                    "the navmesh data server at {} did not answer within {} s ({error}); {}: {}; sandbox kept at {}",
+                    "the navmesh data server at {} did not answer steadily within {} s (it needs {missing}); {}: {}; sandbox kept at {}",
                     self.host,
                     self.start_timeout.as_secs(),
                     self.log.display(),

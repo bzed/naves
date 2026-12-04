@@ -430,11 +430,11 @@ when something else is at that path. Move the folder, the file or the other link
 `<project>/build/@naves_<world>`) and run the command again. A link that a killed run left behind is reused by
 itself, so a second run after an interruption needs nothing.
 
-**`the navmesh data server at 127.0.0.1:36533 did not answer within 300 s (...)`**
-`DayZDiag` started but never served the mesh. The message quotes the end of the last RPT (or of the console log) and
-names the sandbox that was kept, because it holds the full log: `<sandbox>/diag.log` and
-`<sandbox>/profiles/*.RPT`. The first run with a fresh Wine prefix takes longer than the ten seconds a later run
-needs; raise `--start-timeout`. See [Navigation mesh](navmesh.md) for the server config `DayZDiag` needs.
+**`the navmesh data server at 127.0.0.1:36533 did not answer steadily within 300 s (...)`**
+`DayZDiag` started but never served the mesh three times in a row. The message quotes the end of the last RPT (or of
+the console log) and names the sandbox that was kept, because it holds the full log: `<sandbox>/diag.log` and
+`<sandbox>/profiles/*.RPT`. The first run with a fresh Wine prefix takes longer than the ten to fifteen seconds a
+later run needs; raise `--start-timeout`. See [Navigation mesh](navmesh.md) for the server config `DayZDiag` needs.
 
 ## Server mission
 
