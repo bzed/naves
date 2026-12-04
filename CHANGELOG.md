@@ -17,6 +17,10 @@ All notable changes to this project are documented here. The format follows
 - The terrain images are converted to PAA inside Náves (the `dayzmake-core` library) instead of by a `dayzmake img2paa` call; the result keeps the colour tags the game needs.
 - The signing keys are made, the mod PBO is packed (`config.cpp` rapified) and signed inside Náves (the `dayzmake-core` library) instead of by `dayzmake keygen` and `dayzmake build`; `build/logs/dayzmake-build.log` and `keygen.log` are gone, and the PBO and its `.bisign` are the same bytes on every build.
 - The road models are read inside Náves (the `dayzmake-core` library) by a new reader that reads some bridge and road pieces the old one skipped (28 roadways, 21 Geometry LODs and 45 animated or material models in `structures_roads`, `structures_bliss` and `structures_industrial`), so bridges and panels can differ on an existing project. The cached road catalog is read again once.
+- Search in the item list matches words in any order, also in file names and model paths.
+- The item list scrolls quickly through long lists; an index on its right edge jumps to a group, and Up and Down move through the items.
+- Road pieces in the list show their shape and say what they are: straight, curve with radius and angle, end, junction, bridge. The file name moves to a second line.
+- The map moves with a right drag too, as in Workbench; a right click without moving still finishes a line.
 - Switching to another agent in the chat keeps the conversation, and the new agent gets it with your next message.
 - Settings → Agent and the manual say plainly that, while access is on, any program you run can use the open editor through `naves mcp --attach` (the entry holds no secret and the bare attach falls back to the newest editor).
 - Edits of generated objects live in `edits/objects.toml` in latitude and longitude and follow their object by place when its name changed; `edits/overrides.toml` is still read, and the editor moves it into `edits/objects.toml` the first time you change an object, keeping the old file as `overrides.toml.migrated`. The moved edits are a step of their own, so undoing your first object edit leaves them in place.
@@ -48,6 +52,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Groups in the item list fold and show how many items they hold; a group of road pieces can be narrowed to straights, curves or ends.
 - MCP tools for terrain edits, placed models, object edits, bridge replacements and a catalog search, each reading the
   edit files again before it writes, so an edit the editor or you made meanwhile is kept instead of overwritten.
 - The Objects level: place any catalog model, move, turn, scale, duplicate and delete it. A model's outline, the click

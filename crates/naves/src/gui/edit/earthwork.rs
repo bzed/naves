@@ -165,6 +165,8 @@ pub fn items(levels: &[Level]) -> Vec<PaletteItem> {
             source: ItemSource::Project,
             fits: fits.clone(),
             size_m: Some(s.size_m),
+            detail: None,
+            tags: vec![],
         })
         .collect()
 }

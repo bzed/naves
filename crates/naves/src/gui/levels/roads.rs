@@ -12,7 +12,7 @@ use naves_core::features::{FeatureKind, classify};
 use naves_core::render::MapLayer;
 use naves_export::generate::Generated;
 
-use super::{Level, LevelDef, ToolDef, number_row};
+use super::{Level, LevelDef, ToolDef, number_row, road_items};
 use crate::gui::NavesApp;
 use crate::gui::edit::tools;
 use crate::gui::layers::LayerDef;
@@ -214,6 +214,8 @@ pub fn items(app: &NavesApp) -> Vec<PaletteItem> {
                 source: ItemSource::Game,
                 fits: vec![Level::Roads],
                 size_m: Some(width_m),
+                detail: None,
+                tags: vec![],
             }
         })
         .collect();
@@ -254,6 +256,30 @@ pub(in crate::gui) fn model_item(
         source: ItemSource::Game,
         fits: vec![Level::Objects, Level::Roads],
         size_m: Some(length_m),
+        detail: None,
+        tags: vec![],
+    })
+}
+
+/// A catalogue item in the Roads list: the readable name, the plan shape, the file name on the second line.
+fn catalog_item(
+    item: Option<PaletteItem>,
+    name: String,
+    plan: Vec<Vec<(f32, f32)>>,
+    rgb: [u8; 3],
+    tag: &'static str,
+) -> Option<PaletteItem> {
+    item.map(|item| PaletteItem {
+        detail: Some(model_name(
+            item.id.strip_prefix("model.").unwrap_or(&item.id),
+        )),
+        name,
+        thumbnail: Thumbnail::Plan {
+            outlines: plan,
+            rgb,
+        },
+        tags: vec![tag],
+        ..item
     })
 }
 
@@ -272,24 +298,41 @@ pub fn catalog_items(catalog: &PieceCatalog) -> Vec<PaletteItem> {
         // by family: one group of hundreds of pieces is hard to scan
         let group = format!("Pieces, {}", family_name(family).to_lowercase());
         for piece in catalog.pieces(family) {
-            items.extend(model_item(&piece.model, &group, piece.chord(), piece.width));
+            items.extend(catalog_item(
+                model_item(&piece.model, &group, piece.chord(), piece.width),
+                road_items::piece_name(piece),
+                vec![road_items::piece_outline(piece)],
+                road_items::family_rgb(family),
+                road_items::piece_tag(piece),
+            ));
         }
     }
     for junction in catalog.junctions() {
         let length = (junction.end.x - junction.start.x).hypot(junction.end.z - junction.start.z);
-        items.extend(model_item(
-            &junction.model,
-            "Junctions",
-            length,
-            junction.through.width_m(),
+        items.extend(catalog_item(
+            model_item(
+                &junction.model,
+                "Junctions",
+                length,
+                junction.through.width_m(),
+            ),
+            road_items::junction_name(junction),
+            road_items::junction_outline(junction),
+            road_items::family_rgb(junction.through),
+            if junction.side_ports.len() >= 2 {
+                "X junction"
+            } else {
+                "T junction"
+            },
         ));
     }
     for bridge in catalog.bridges() {
-        items.extend(model_item(
-            &bridge.model,
-            "Bridges",
-            bridge.length,
-            bridge.width,
+        items.extend(catalog_item(
+            model_item(&bridge.model, "Bridges", bridge.length, bridge.width),
+            road_items::bridge_name(bridge),
+            vec![road_items::bridge_outline(bridge)],
+            road_items::family_rgb(Family::Asf3),
+            "Bridge",
         ));
     }
     // a model that is both a T and an X junction is listed once

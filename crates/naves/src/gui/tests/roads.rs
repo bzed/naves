@@ -300,7 +300,26 @@ fn catalog_models_are_listed_once_the_catalog_is_read() {
     assert!(families.len() > 1, "{families:?}");
     assert!(families.contains("Pieces, asphalt"), "{families:?}");
     for item in &models {
-        assert!(matches!(item.thumbnail, Thumbnail::Footprint { .. }));
+        assert!(
+            matches!(item.thumbnail, Thumbnail::Plan { .. }),
+            "{}",
+            item.name
+        );
+        let name_ok = if item.group.starts_with("Pieces") {
+            ["Straight", "Curve R", "End"]
+                .iter()
+                .any(|p| item.name.starts_with(p))
+        } else if item.group == "Bridges" {
+            item.name.starts_with("Bridge ")
+        } else {
+            item.name.contains(" junction, ")
+        };
+        assert!(name_ok, "{}", item.name);
+        assert!(!item.tags.is_empty(), "{}", item.name);
+        assert_eq!(
+            item.detail.as_deref(),
+            Some(roads::model_name(item.id.strip_prefix("model.").unwrap()).as_str())
+        );
         assert!(item.id.starts_with("model."));
         assert_eq!(item.source, ItemSource::Game);
         assert_eq!(item.fits, [Level::Objects, Level::Roads]);
@@ -427,4 +446,25 @@ fn the_roads_start_after_the_source() {
     assert!(app.roads_job.is_some(), "the roads run with that source");
     wait_for_the_roads(&mut app);
     assert!(matches!(app.roads, RoadsState::Ready(_)));
+}
+
+#[test]
+fn the_file_name_is_on_the_second_line() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut app = app(root.path(), &dir);
+    wait_for_the_catalog(&mut app);
+    let item = roads::items(&app)
+        .into_iter()
+        .find(|i| i.group == "Bridges")
+        .unwrap();
+    let detail = item.detail.clone().unwrap();
+    let mut h = state_harness(app);
+    h.run_steps(3);
+    go_to_roads(&mut h);
+    h.state_mut().palette.search = detail.clone();
+    h.run_steps(3);
+    // both lines of the row are there: the readable name, and under it the file name
+    assert!(h.query_by_label(&item.name).is_some(), "{}", item.name);
+    assert!(h.query_by_label(&detail).is_some(), "{detail}");
 }

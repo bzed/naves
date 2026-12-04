@@ -122,6 +122,12 @@ theme = "light"   # "dark" (default), "light" or "system"
 start_base = "slope"
 start_layers = ["too_steep_to_walk"]
 
+[map.folded]      # groups of the item list you folded, by level number
+"6" = ["Houses"]
+
+[map.unfolded]    # groups with more than 12 items that you opened
+"4" = ["Pieces, asphalt"]
+
 [tools]
 steam_root = "/mnt/games/Steam"
 

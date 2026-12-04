@@ -150,6 +150,8 @@ fn fake_items(_app: &NavesApp) -> Vec<PaletteItem> {
         source: ItemSource::Game,
         fits: vec![Level::Buildings],
         size_m: None,
+        detail: None,
+        tags: vec![],
     };
     let mut road = item(
         "road.fake",

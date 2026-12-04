@@ -8,7 +8,7 @@
 //! does not know are kept when the file is saved, for a file shared between versions. A damaged file is an
 //! error and is never overwritten by the program that failed to read it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -398,6 +398,13 @@ pub struct MapPrefs {
     /// what fits it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub selector_scope: BTreeMap<String, SelectorScope>,
+    /// The groups of the item list that the user folded, by level digit (`"4"`): the groups that start open.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub folded: BTreeMap<String, BTreeSet<String>>,
+    /// The groups of the item list that the user opened, by level digit: the groups that start folded (more than 12
+    /// items).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unfolded: BTreeMap<String, BTreeSet<String>>,
     /// The base map a project opens with: `hillshade`, `slope`, `height`, `surface` or `imagery`.
     #[serde(skip_serializing_if = "is_default_base")]
     pub start_base: String,
@@ -478,6 +485,8 @@ impl Default for MapPrefs {
             no_unfold_animation: false,
             theme: ThemeChoice::Dark,
             selector_scope: BTreeMap::new(),
+            folded: BTreeMap::new(),
+            unfolded: BTreeMap::new(),
             start_base: "hillshade".to_string(),
             start_layers: Vec::new(),
             brush: BrushPrefs::default(),
@@ -487,6 +496,24 @@ impl Default for MapPrefs {
 }
 
 impl MapPrefs {
+    /// Forgets the folded and opened groups of a level that no item has any more, so that the file does not grow.
+    /// `level` is the level digit. Returns whether anything changed.
+    pub fn prune_folded(&mut self, level: &str, groups: &BTreeSet<String>) -> bool {
+        let mut changed = false;
+        for map in [&mut self.folded, &mut self.unfolded] {
+            if let Some(set) = map.get_mut(level) {
+                let before = set.len();
+                set.retain(|g| groups.contains(g));
+                changed |= set.len() != before;
+                if set.is_empty() {
+                    map.remove(level);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     fn is_default(&self) -> bool {
         *self == Self::default()
     }

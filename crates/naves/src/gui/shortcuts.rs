@@ -1198,10 +1198,11 @@ pub fn held_movement(
     })
 }
 
-/// Whether a text field has the keyboard. A `DragValue` being typed in counts, since it is one.
+/// Whether a text field has the keyboard. A `DragValue` being typed in counts, since it is one, and so does the item
+/// list, which sends what is typed to the search field.
 #[must_use]
 pub fn typing(ctx: &egui::Context) -> bool {
-    ctx.text_edit_focused()
+    ctx.text_edit_focused() || super::palette_list::list_has_focus(ctx)
 }
 
 /// The rows of the F1 sheet: what exists in `level`, everywhere first, with the key in force.
