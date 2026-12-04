@@ -46,7 +46,7 @@ built is listed. The box at the top searches the names.
 
 ## External tools
 
-The paths of dayzmake, Steam, DayZ Tools, DayZ, DayZ Server and Proton. Each row shows the path in use and where it
+The paths of Steam, DayZ Tools, DayZ, DayZ Server and Proton. Each row shows the path in use and where it
 comes from: **From an environment variable**, **From the settings**, **Found by searching** or **Not found**.
 An environment variable wins over a path you type here, and a path here over the search. The paths are used by the
 next build; see [Installation](installation.md#external-tools).
@@ -129,7 +129,7 @@ start_layers = ["too_steep_to_walk"]
 "4" = ["Pieces, asphalt"]
 
 [tools]
-dayzmake = "/home/me/bin/dayzmake"
+steam_root = "/mnt/games/Steam"
 
 [agent]
 use = "claude"          # the agent the chat starts

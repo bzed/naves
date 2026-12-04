@@ -523,10 +523,6 @@ impl MapPrefs {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolPaths {
-    /// dayzmake, version 2.0.0 or newer. Files written before dayzmake replaced armake2 have this as
-    /// `armake2`; that key is read as a fallback.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dayzmake: Option<PathBuf>,
     /// The Steam folder (the one with `steamapps/`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steam_root: Option<PathBuf>,
@@ -647,23 +643,18 @@ impl Preferences {
     /// As [`Preferences::parse`].
     pub fn parse_with_notes(text: &str) -> Result<(Preferences, Vec<String>), toml::de::Error> {
         let mut prefs: Preferences = toml::from_str(text)?;
-        prefs.migrate_armake2();
+        prefs.drop_retired_tools();
         prefs.clamp();
         let mut notes = Vec::new();
         prefs.map.brush.repair(&mut notes);
         Ok((prefs, notes))
     }
 
-    /// The old `tools.armake2` becomes `tools.dayzmake` unless that is set; the old key is not written back.
-    fn migrate_armake2(&mut self) {
-        let Some(old) = self.tools.other.remove("armake2") else {
-            return;
-        };
-        if self.tools.dayzmake.is_none()
-            && let toml::Value::String(path) = old
-        {
-            self.tools.dayzmake = Some(PathBuf::from(path));
-        }
+    /// `tools.dayzmake` and `tools.armake2` of older files name programs Náves no longer runs (packing, signing
+    /// and the image conversion happen in process): both keys are read and dropped, so they are not written back.
+    fn drop_retired_tools(&mut self) {
+        self.tools.other.remove("armake2");
+        self.tools.other.remove("dayzmake");
     }
 
     fn clamp(&mut self) {

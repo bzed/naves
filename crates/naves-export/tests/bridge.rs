@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The Proton binarize bridge, tested against fake `dayzmake` and `proton` scripts.
+//! The Proton binarize bridge, tested against a fake `proton` script.
 
 #![cfg(unix)]
 #![expect(
@@ -42,12 +42,6 @@ fn fake_steam(root: &Path, proton_body: &str) -> PathBuf {
     script(&common.join("Proton Hotfix/proton"), proton_body);
     script(&common.join("Proton Hotfix/files/bin/wineserver"), "exit 0");
     steam
-}
-
-fn fake_dayzmake(root: &Path) -> PathBuf {
-    let p = root.join("bin/dayzmake");
-    script(&p, "echo v2.0.0");
-    p
 }
 
 fn env_of(pairs: Vec<(&'static str, PathBuf)>) -> impl Fn(&str) -> Option<OsString> {
@@ -103,13 +97,8 @@ fn locates_everything_from_the_environment() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let steam = fake_steam(dir.path(), "exit 0");
-    let dayzmake = fake_dayzmake(dir.path());
-    let env = env_of(vec![
-        ("DAYZMAKE", dayzmake.clone()),
-        ("STEAM_ROOT", steam.clone()),
-    ]);
-    let tools = Tools::locate_with(&env, None, None).unwrap();
-    assert_eq!(tools.dayzmake, dayzmake);
+    let env = env_of(vec![("STEAM_ROOT", steam.clone())]);
+    let tools = Tools::locate_with(&env, None).unwrap();
     assert_eq!(
         tools.binarize.dayz_tools,
         steam.join("steamapps/common/DayZ Tools")
@@ -126,21 +115,16 @@ fn dayz_server_variable_wins_and_missing_server_is_named() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let steam = fake_steam(dir.path(), "exit 0");
-    let dayzmake = fake_dayzmake(dir.path());
     let server = dir.path().join("my server");
     std::fs::create_dir_all(server.join("mpmissions")).unwrap();
     let env = env_of(vec![
-        ("DAYZMAKE", dayzmake.clone()),
         ("STEAM_ROOT", steam.clone()),
         ("DAYZ_SERVER", server.clone()),
     ]);
-    assert_eq!(
-        Tools::locate_with(&env, None, None).unwrap().dayz_server,
-        server
-    );
+    assert_eq!(Tools::locate_with(&env, None).unwrap().dayz_server, server);
     std::fs::remove_dir_all(steam.join("steamapps/common/DayZServer")).unwrap();
-    let env = env_of(vec![("DAYZMAKE", dayzmake), ("STEAM_ROOT", steam)]);
-    match Tools::locate_with(&env, None, None) {
+    let env = env_of(vec![("STEAM_ROOT", steam)]);
+    match Tools::locate_with(&env, None) {
         Err(ToolError::Missing { tool, env, .. }) => {
             assert_eq!((tool, env), ("DayZ Server", "DAYZ_SERVER"));
         }
@@ -156,126 +140,27 @@ fn explicit_variables_win() {
     let other_tools = dir.path().join("my tools");
     std::fs::create_dir_all(other_tools.join("Bin/Binarize")).unwrap();
     let env = env_of(vec![
-        ("DAYZMAKE", fake_dayzmake(dir.path())),
         ("STEAM_ROOT", steam),
         ("DAYZ_TOOLS", other_tools.clone()),
     ]);
     assert_eq!(
-        Tools::locate_with(&env, None, None)
-            .unwrap()
-            .binarize
-            .dayz_tools,
+        Tools::locate_with(&env, None).unwrap().binarize.dayz_tools,
         other_tools
     );
 }
 
 #[test]
-fn missing_dayzmake_is_named() {
-    let _serial = serial();
-    let dir = tempfile::tempdir().unwrap();
-    let empty = dir.path().join("empty");
-    std::fs::create_dir_all(&empty).unwrap();
-    let env = env_of(vec![]);
-    match Tools::locate_with(&env, Some(empty.into_os_string()), None) {
-        Err(ToolError::Missing { tool, env, .. }) => {
-            assert_eq!((tool, env), ("dayzmake", "DAYZMAKE"));
-        }
-        other => panic!("expected Missing dayzmake, got {other:?}"),
-    }
-}
-
-#[test]
-fn dayzmake_is_found_on_the_path() {
+fn the_dayzmake_and_armake2_variables_are_ignored() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let steam = fake_steam(dir.path(), "exit 0");
-    let dayzmake = fake_dayzmake(dir.path());
-    let env = env_of(vec![("STEAM_ROOT", steam)]);
-    let path = dayzmake.parent().unwrap().as_os_str().to_os_string();
-    assert_eq!(
-        Tools::locate_with(&env, Some(path), None).unwrap().dayzmake,
-        dayzmake
-    );
-}
-
-/// Locates with a `dayzmake` whose `--version` runs `body`.
-fn locate_with_version_script(body: &str) -> Result<Tools, ToolError> {
-    let dir = tempfile::tempdir().unwrap();
-    let steam = fake_steam(dir.path(), "exit 0");
-    let tool = dir.path().join("bin/dayzmake");
-    script(&tool, body);
-    let env = env_of(vec![("DAYZMAKE", tool), ("STEAM_ROOT", steam)]);
-    Tools::locate_with(&env, None, None)
-}
-
-#[test]
-fn an_old_dayzmake_is_rejected_with_version_minimum_and_url() {
-    let _serial = serial();
-    for body in ["echo v1.9.9", "echo 'dayzmake 1.0.0'", "echo v0.3.7 >&2"] {
-        let err = locate_with_version_script(body).unwrap_err();
-        assert!(matches!(err, ToolError::DayzmakeTooOld { .. }), "{err}");
-        let text = err.to_string();
-        assert!(
-            text.contains("v2.0.0") && text.contains("github.com/bzed/dayzmake"),
-            "{text}"
-        );
-    }
-    let err = locate_with_version_script("echo v1.9.9").unwrap_err();
-    assert!(err.to_string().contains("v1.9.9"), "{err}");
-}
-
-#[test]
-fn newer_or_decorated_versions_are_accepted() {
-    let _serial = serial();
-    for body in [
-        "echo v2.0.0",
-        "echo 2.0.0",
-        "echo v2.1.0-rc1",
-        "echo 'dayzmake version v10.0.1 (abc)'",
-        "echo v3.0.0 >&2",
-    ] {
-        assert!(locate_with_version_script(body).is_ok(), "{body}");
-    }
-}
-
-#[test]
-fn unparseable_version_output_is_an_error_not_a_panic() {
-    let _serial = serial();
-    for body in [
-        "echo",
-        "echo hello",
-        "echo v2.0",
-        "echo 'v2..0.1'",
-        "exit 3",
-    ] {
-        let err = locate_with_version_script(body).unwrap_err();
-        assert!(
-            matches!(err, ToolError::DayzmakeVersion { .. }),
-            "{body}: {err}"
-        );
-        assert!(err.to_string().contains("v2.0.0"), "{err}");
-    }
-}
-
-#[test]
-fn the_old_armake2_variable_still_finds_the_tool_and_the_new_one_wins() {
-    let _serial = serial();
-    let dir = tempfile::tempdir().unwrap();
-    let steam = fake_steam(dir.path(), "exit 0");
-    let tool = fake_dayzmake(dir.path());
-    let old = dir.path().join("old/dayzmake");
-    script(&old, "echo v1.0.0");
+    // neither a wrong nor a missing path in them matters: nothing runs dayzmake any more
     let env = env_of(vec![
-        ("ARMAKE2", tool.clone()),
-        ("STEAM_ROOT", steam.clone()),
-    ]);
-    assert_eq!(Tools::locate_with(&env, None, None).unwrap().dayzmake, tool);
-    let env = env_of(vec![
-        ("ARMAKE2", old),
-        ("DAYZMAKE", tool.clone()),
+        ("DAYZMAKE", dir.path().join("gone/dayzmake")),
+        ("ARMAKE2", dir.path().join("gone/armake2")),
         ("STEAM_ROOT", steam),
     ]);
-    assert_eq!(Tools::locate_with(&env, None, None).unwrap().dayzmake, tool);
+    assert!(Tools::locate_with(&env, None).is_ok());
 }
 
 #[test]
@@ -284,11 +169,8 @@ fn missing_dayz_tools_is_named() {
     let dir = tempfile::tempdir().unwrap();
     let empty_steam = dir.path().join("empty-steam");
     std::fs::create_dir_all(&empty_steam).unwrap();
-    let env = env_of(vec![
-        ("DAYZMAKE", fake_dayzmake(dir.path())),
-        ("STEAM_ROOT", empty_steam),
-    ]);
-    match Tools::locate_with(&env, None, None) {
+    let env = env_of(vec![("STEAM_ROOT", empty_steam)]);
+    match Tools::locate_with(&env, None) {
         Err(ToolError::Missing { tool, env, .. }) => {
             assert_eq!((tool, env), ("DayZ Tools", "DAYZ_TOOLS"));
         }
@@ -302,11 +184,8 @@ fn missing_proton_is_named() {
     let dir = tempfile::tempdir().unwrap();
     let steam = fake_steam(dir.path(), "exit 0");
     std::fs::remove_dir_all(steam.join("steamapps/common/Proton Hotfix")).unwrap();
-    let env = env_of(vec![
-        ("DAYZMAKE", fake_dayzmake(dir.path())),
-        ("STEAM_ROOT", steam),
-    ]);
-    match Tools::locate_with(&env, None, None) {
+    let env = env_of(vec![("STEAM_ROOT", steam)]);
+    match Tools::locate_with(&env, None) {
         Err(ToolError::Missing { tool, env, .. }) => assert_eq!((tool, env), ("Proton", "PROTON")),
         other => panic!("expected Missing Proton, got {other:?}"),
     }
@@ -316,9 +195,9 @@ fn missing_proton_is_named() {
 fn missing_steam_is_named() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
-    let env = env_of(vec![("DAYZMAKE", fake_dayzmake(dir.path()))]);
+    let env = env_of(vec![]);
     // an empty home folder has no Steam in it
-    match Tools::locate_with(&env, None, Some(dir.path().join("home"))) {
+    match Tools::locate_with(&env, Some(dir.path().join("home"))) {
         Err(ToolError::Missing { tool, env, .. }) => {
             assert_eq!((tool, env), ("Steam", "STEAM_ROOT"));
         }
@@ -540,19 +419,16 @@ fn relative_tool_paths_become_absolute() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let steam = fake_steam(&root, "exit 0");
-    let dayzmake = fake_dayzmake(&root);
     let proton = steam.join("steamapps/common/Proton Hotfix/proton");
     let env = env_of(vec![
         ("STEAM_ROOT", steam.clone()),
-        ("DAYZMAKE", relative_to_cwd(&dayzmake)),
         ("PROTON", relative_to_cwd(&proton)),
         (
             "DAYZ_TOOLS",
             relative_to_cwd(&steam.join("steamapps/common/DayZ Tools")),
         ),
     ]);
-    let tools = Tools::locate_with(&env, None, None).unwrap();
-    assert!(tools.dayzmake.is_absolute(), "{}", tools.dayzmake.display());
+    let tools = Tools::locate_with(&env, None).unwrap();
     assert!(tools.binarize.proton.is_absolute());
     assert!(tools.binarize.dayz_tools.is_absolute());
     assert!(tools.dayz_server.is_absolute());
@@ -565,11 +441,7 @@ fn steam_is_found_in_the_windows_program_folder() {
     let programs = dir.path().join("Program Files (x86)");
     let steam = programs.join("Steam");
     std::fs::rename(fake_steam(&programs, "exit 0"), &steam).unwrap();
-    let dayzmake = fake_dayzmake(dir.path());
-    let env = env_of(vec![
-        ("ProgramFiles(x86)", programs.clone()),
-        ("DAYZMAKE", dayzmake),
-    ]);
-    let tools = Tools::locate_with(&env, None, None).unwrap();
+    let env = env_of(vec![("ProgramFiles(x86)", programs.clone())]);
+    let tools = Tools::locate_with(&env, None).unwrap();
     assert_eq!(tools.binarize.steam_root, steam);
 }

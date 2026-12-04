@@ -63,7 +63,7 @@ fn missing_tools_are_named_in_the_row() {
     let dir = with_roads(root.path());
     let mut app = NavesApp::open(
         &dir,
-        Box::new(|| Err("dayzmake not found; set DAYZMAKE".to_string())),
+        Box::new(|| Err("Steam not found; set STEAM_ROOT".to_string())),
     )
     .unwrap();
     wait_for_the_roads(&mut app);
@@ -72,7 +72,7 @@ fn missing_tools_are_named_in_the_row() {
     h.run_steps(3);
     go_to_roads(&mut h);
     assert!(
-        h.query_by_label("▲ Roads need dayzmake: dayzmake not found; set DAYZMAKE")
+        h.query_by_label("▲ Roads need the game's files: Steam not found; set STEAM_ROOT")
             .is_some()
     );
     // the list of the level is above the state of the roads: make it short

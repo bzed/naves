@@ -867,7 +867,7 @@ async fn roads_without_the_tools_say_which_are_missing() {
     let result = call(&f, "roads_stats", json!({})).await;
     assert_eq!(result.is_error, Some(true));
     assert!(
-        text(&result).contains("Roads need dayzmake"),
+        text(&result).contains("Roads need the game's files"),
         "{}",
         text(&result)
     );
@@ -2015,7 +2015,7 @@ async fn a_catalog_search_needs_the_game_s_models() {
     let f = start_roads(false).await;
     let result = call(&f, "catalog_search", json!({"query": "asf1"})).await;
     assert_eq!(result.is_error, Some(true));
-    assert!(text(&result).contains("dayzmake"), "{}", text(&result));
+    assert!(text(&result).contains("Steam"), "{}", text(&result));
 
     // an empty query lists the first models, and the limit is at most 50
     let f = start_roads(true).await;

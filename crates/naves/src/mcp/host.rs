@@ -318,7 +318,7 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// The game's files cannot be read: dayzmake or the DayZ Server install is missing, or a model cannot be read.
+    /// The game's files cannot be read: the DayZ Server install is missing, or a model cannot be read.
     pub async fn catalog(&self) -> Result<Arc<PieceCatalog>, String> {
         match self {
             Self::Standalone(host) => host.catalog().await,
@@ -677,8 +677,8 @@ impl StandaloneHost {
                 || cached.roads_edits.as_ref() != Some(&edits)
                 || cached.roads_copy != stamp
             {
-                let tools =
-                    (self.locate_tools)().map_err(|e| format!("Roads need dayzmake: {e}"))?;
+                let tools = (self.locate_tools)()
+                    .map_err(|e| format!("Roads need the game's files: {e}"))?;
                 let dir = self.dir.clone();
                 let input = project.clone();
                 let generated = blocking(move || {
@@ -891,7 +891,7 @@ impl StandaloneHost {
         }
         let locate = Arc::clone(&self.locate_tools);
         let catalog = blocking(move || {
-            let tools = locate().map_err(|e| format!("The game's models need dayzmake: {e}"))?;
+            let tools = locate().map_err(|e| format!("The game's models cannot be read: {e}"))?;
             road_catalog(&tools, &tools.cache_dir)
                 .map(Arc::new)
                 .map_err(|e| format!("The game's models could not be read: {e}"))

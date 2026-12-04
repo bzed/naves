@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Reading the road catalog from the game's archives, against a fake `dayzmake` that lists and takes files out
-//! of trees of synthetic models (see `naves_export::testing`).
+//! Reading the road catalog from the game's archives, against real PBOs packed from trees of synthetic models
+//! (see `naves_export::testing`).
 
 #![cfg(unix)]
 #![expect(
@@ -52,6 +52,7 @@ fn fixture() -> Fixture {
         b"not a model",
     )
     .unwrap();
+    env.repack().unwrap();
     let project = root.join("project");
     std::fs::create_dir_all(&project).unwrap();
     Fixture {
@@ -64,19 +65,32 @@ fn fixture() -> Fixture {
     }
 }
 
-/// The dayzmake calls so far, one line each.
-fn calls(f: &Fixture) -> Vec<String> {
-    std::fs::read_to_string(f.root.join("dayzmake-calls.log"))
-        .map(|t| t.lines().map(str::to_string).collect())
-        .unwrap_or_default()
+/// Makes an archive garbage of the same size and modification time: a cache made from it is still valid, a
+/// read of it fails.
+fn corrupt_in_place(pbo: &Path) {
+    let meta = std::fs::metadata(pbo).unwrap();
+    std::fs::write(pbo, vec![0xFF_u8; usize::try_from(meta.len()).unwrap()]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(pbo)
+        .unwrap()
+        .set_modified(meta.modified().unwrap())
+        .unwrap();
 }
 
-/// How often an archive was listed.
-fn runs(f: &Fixture) -> usize {
-    calls(f)
-        .iter()
-        .filter(|c| c.starts_with("inspect") && c.contains("structures_roads"))
-        .count()
+/// The bytes of the archive with the bytes `from` (an entry name) replaced by `to` (of the same length).
+fn patch_name(pbo: &Path, from: &str, to: &str) {
+    assert_eq!(from.len(), to.len());
+    let mut bytes = std::fs::read(pbo).unwrap();
+    let at = bytes
+        .windows(from.len())
+        .position(|w| w == from.as_bytes())
+        .unwrap();
+    bytes
+        .get_mut(at..at + to.len())
+        .unwrap()
+        .copy_from_slice(to.as_bytes());
+    std::fs::write(pbo, bytes).unwrap();
 }
 
 #[test]
@@ -93,39 +107,36 @@ fn the_catalog_is_read_from_the_archives() {
             .iter()
             .any(|b| b.model == "dz\\structures_sakhal\\roads\\bridges\\bridge_wood2.p3d")
     );
-    assert_eq!(runs(&f), 1);
 }
 
 #[test]
-fn only_what_the_catalog_uses_is_taken_out() {
+fn only_what_the_catalog_uses_is_read() {
     let f = fixture();
-    road_catalog(&f.env.tools(), &f.cache).unwrap();
-    let taken: Vec<String> = calls(&f)
-        .into_iter()
-        .filter(|c| c.starts_with("cat"))
-        .collect();
-    assert_ne!(taken.len(), 0);
-    for unwanted in [
-        "runway_main",
-        "Decal_Manhole",
-        "Panel_Concrete_Dam",
-        "Wood2_Snow",
-    ] {
-        assert!(taken.iter().all(|c| !c.contains(unwanted)), "{unwanted}");
+    // these entries are not models: reading one of them would fail the catalog or warn about it
+    let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
+    assert_eq!(catalog.warnings().len(), 0, "{:?}", catalog.warnings());
+    for file in walk(&f.cache) {
+        let text = std::fs::read_to_string(file).unwrap();
+        for unwanted in [
+            "runway_main",
+            "decal_manhole",
+            "panel_concrete_dam",
+            "wood2_snow",
+        ] {
+            assert!(!text.to_lowercase().contains(unwanted), "{unwanted}");
+        }
     }
-    assert!(taken.iter().any(|c| c.contains("Misc_Concretepipe")));
-    // no archive is unpacked whole for the catalog
-    assert!(calls(&f).iter().all(|c| !c.starts_with("unpack")));
 }
 
 #[test]
 fn the_model_paths_follow_the_prefix_the_archive_names() {
     let f = fixture();
     std::fs::write(
-        f.trees.join("structures_industrial/.prefix"),
+        f.trees.join("structures_industrial/$PBOPREFIX$"),
         "DZ\\structures\\Industrial2",
     )
     .unwrap();
+    f.env.repack().unwrap();
     let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
     assert_eq!(
         catalog.pipe().unwrap().model,
@@ -164,7 +175,7 @@ fn without_the_sakhal_archive_the_catalog_warns_and_has_no_wood2() {
         catalog.warnings()
     );
     // the archive appears: the cache is made again
-    std::fs::write(&sakhal, b"fake sakhal pbo").unwrap();
+    f.env.repack().unwrap();
     let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
     assert!(
         catalog
@@ -172,20 +183,23 @@ fn without_the_sakhal_archive_the_catalog_warns_and_has_no_wood2() {
             .iter()
             .any(|b| b.model.contains("bridge_wood2"))
     );
-    assert_eq!(runs(&f), 2);
 }
 
 #[test]
 fn an_optional_archive_that_cannot_be_listed_is_a_warning() {
     let f = fixture();
-    std::fs::remove_dir_all(f.trees.join("structures_industrial")).unwrap();
+    std::fs::write(
+        f.env.server.join("addons/structures_industrial.pbo"),
+        b"not a pbo",
+    )
+    .unwrap();
     let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
     assert!(catalog.pipe().is_none());
     assert!(
         catalog
             .warnings()
             .iter()
-            .any(|w| w.contains("structures_industrial.pbo") && w.contains("cannot read")),
+            .any(|w| w.contains("structures_industrial.pbo") && w.contains("cannot be read")),
         "{:?}",
         catalog.warnings()
     );
@@ -195,39 +209,42 @@ fn an_optional_archive_that_cannot_be_listed_is_a_warning() {
 fn the_catalog_is_cached() {
     let f = fixture();
     let first = road_catalog(&f.env.tools(), &f.cache).unwrap();
+    // the archives are unreadable now but look the same: the second call must not read them
+    for pbo in [
+        "addons/structures_roads.pbo",
+        "addons/structures_industrial.pbo",
+        "sakhal/addons/structures_sakhal.pbo",
+    ] {
+        corrupt_in_place(&f.env.server.join(pbo));
+    }
     let second = road_catalog(&f.env.tools(), &f.cache).unwrap();
     assert_eq!(first, second);
-    assert_eq!(runs(&f), 1, "the second call must not run dayzmake");
-    assert_eq!(
-        calls(&f)
-            .iter()
-            .filter(|c| c.starts_with("inspect"))
-            .count(),
-        3
-    );
 }
 
 #[test]
 fn a_changed_archive_rebuilds_the_cache() {
     let f = fixture();
-    road_catalog(&f.env.tools(), &f.cache).unwrap();
-    // the size changes
+    let tools = f.env.tools();
+    road_catalog(&tools, &f.cache).unwrap();
+    // only the modification time of another archive changes: it is read again, and now it is garbage
+    let industrial = f.env.server.join("addons/structures_industrial.pbo");
+    corrupt_in_place(&industrial);
+    std::fs::File::options()
+        .write(true)
+        .open(&industrial)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+        .unwrap();
+    let catalog = road_catalog(&tools, &f.cache).unwrap();
+    assert!(catalog.pipe().is_none());
+    // the size of the road archive changes: it is read again, and now it is garbage
     std::fs::write(
         f.env.server.join("addons/structures_roads.pbo"),
         b"pbo version 2, a different size",
     )
     .unwrap();
-    road_catalog(&f.env.tools(), &f.cache).unwrap();
-    assert_eq!(runs(&f), 2);
-    // only the modification time of another archive changes
-    let pbo = std::fs::File::options()
-        .write(true)
-        .open(f.env.server.join("addons/structures_industrial.pbo"))
-        .unwrap();
-    pbo.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
-        .unwrap();
-    road_catalog(&f.env.tools(), &f.cache).unwrap();
-    assert_eq!(runs(&f), 3);
+    let e = road_catalog(&tools, &f.cache).unwrap_err();
+    assert!(matches!(e, CatalogReadError::Dayzmake { .. }), "{e}");
 }
 
 #[test]
@@ -239,7 +256,11 @@ fn a_corrupt_cache_is_rebuilt() {
     }
     let again = road_catalog(&f.env.tools(), &f.cache).unwrap();
     assert_eq!(again, synthetic_catalog());
-    assert_eq!(runs(&f), 2);
+    // and the cache is whole again
+    for entry in walk(&f.cache) {
+        serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(entry).unwrap())
+            .unwrap();
+    }
 }
 
 fn walk(dir: &Path) -> Vec<PathBuf> {
@@ -257,7 +278,6 @@ fn a_missing_road_archive_names_the_file() {
     let e = road_catalog(&f.env.tools(), &f.cache).unwrap_err();
     assert!(matches!(e, CatalogReadError::MissingPbo(_)), "{e}");
     assert!(e.to_string().contains("structures_roads.pbo"), "{e}");
-    assert_eq!(calls(&f).len(), 0);
 }
 
 #[test]
@@ -268,6 +288,7 @@ fn a_damaged_road_piece_names_the_model() {
         b"ODOL damaged",
     )
     .unwrap();
+    f.env.repack().unwrap();
     let e = road_catalog(&f.env.tools(), &f.cache).unwrap_err();
     assert!(matches!(e, CatalogReadError::Model { .. }), "{e}");
     assert!(e.to_string().contains("asf3_25"), "{e}");
@@ -281,6 +302,7 @@ fn a_damaged_bridge_part_is_left_out_with_a_warning() {
         b"ODOL damaged",
     )
     .unwrap();
+    f.env.repack().unwrap();
     let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
     assert!(
         !catalog
@@ -299,42 +321,92 @@ fn a_damaged_bridge_part_is_left_out_with_a_warning() {
 }
 
 #[test]
-fn a_failing_dayzmake_is_an_error_with_its_output() {
+fn a_truncated_archive_is_an_error_naming_the_file() {
     let f = fixture();
-    f.env
-        .replace_dayzmake("echo 'cannot read the pbo' >&2; exit 3")
-        .unwrap();
+    let pbo = f.env.server.join("addons/structures_roads.pbo");
+    let bytes = std::fs::read(&pbo).unwrap();
+    std::fs::write(&pbo, bytes.get(..bytes.len() / 2).unwrap()).unwrap();
     let e = road_catalog(&f.env.tools(), &f.cache).unwrap_err();
     assert!(matches!(e, CatalogReadError::Dayzmake { .. }), "{e}");
-    assert!(e.to_string().contains("cannot read the pbo"), "{e}");
+    assert!(e.to_string().contains("structures_roads.pbo"), "{e}");
+    // the same for a file that is no archive at all
+    std::fs::write(&pbo, b"x").unwrap();
+    let e = road_catalog(&f.env.tools(), &f.cache).unwrap_err();
+    assert!(e.to_string().contains("structures_roads.pbo"), "{e}");
 }
 
 #[test]
 fn an_archive_without_a_prefix_is_an_error() {
     let f = fixture();
-    f.env
-        .replace_dayzmake("echo 'Header extensions:'; echo '====='")
+    // an archive with a model but no header extensions
+    let mut archive = dayzmake_core::pbo::PBO::new();
+    archive
+        .insert_entry("Parts\\asf3_25.p3d", b"x".to_vec())
         .unwrap();
+    let mut bytes = Vec::new();
+    archive.write(&mut bytes).unwrap();
+    std::fs::write(f.env.server.join("addons/structures_roads.pbo"), bytes).unwrap();
     let e = road_catalog(&f.env.tools(), &f.cache).unwrap_err();
     assert!(matches!(e, CatalogReadError::NoPrefix(_)), "{e}");
 }
 
 #[test]
-fn extraction_happens_outside_the_project() {
+fn entries_with_unsafe_names_are_skipped() {
+    let f = fixture();
+    // the packer refuses such names, so they are written into the archive by renaming entries of the same length
+    let pbo = f.env.server.join("addons/structures_roads.pbo");
+    let mut archive = naves_export_pbo(&pbo);
+    archive.insert_entry("ab\\x.p3d", b"x".to_vec()).unwrap();
+    archive.insert_entry("Cc\\x.p3d", b"x".to_vec()).unwrap();
+    let mut bytes = Vec::new();
+    archive.write(&mut bytes).unwrap();
+    std::fs::write(&pbo, bytes).unwrap();
+    patch_name(&pbo, "ab\\x.p3d", "..\\x.p3d");
+    patch_name(&pbo, "Cc\\x.p3d", "C:\\x.p3d");
+    assert_eq!(
+        road_catalog(&f.env.tools(), &f.cache).unwrap(),
+        synthetic_catalog()
+    );
+}
+
+fn naves_export_pbo(path: &Path) -> dayzmake_core::pbo::PBO {
+    dayzmake_core::pbo::PBO::read(&mut std::fs::File::open(path).unwrap()).unwrap()
+}
+
+#[test]
+fn a_selected_entry_over_the_byte_limit_is_a_warning() {
+    let f = fixture();
+    // the concrete pipe claims to be 768 MiB once decompressed (its header says so; no data of that size exists)
+    let pbo = f.env.server.join("addons/structures_industrial.pbo");
+    let mut bytes = std::fs::read(&pbo).unwrap();
+    let name = b"Misc\\Misc_Concretepipe.p3d\0";
+    let at = bytes.windows(name.len()).position(|w| w == name).unwrap() + name.len();
+    // packing method, then the original size
+    bytes
+        .get_mut(at..at + 4)
+        .unwrap()
+        .copy_from_slice(&0x4370_7273_u32.to_le_bytes());
+    bytes
+        .get_mut(at + 4..at + 8)
+        .unwrap()
+        .copy_from_slice(&(768_u32 << 20).to_le_bytes());
+    std::fs::write(&pbo, bytes).unwrap();
+    let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
+    assert!(catalog.pipe().is_none());
+    assert!(
+        catalog
+            .warnings()
+            .iter()
+            .any(|w| w.contains("misc_concretepipe") && w.contains("limit")),
+        "{:?}",
+        catalog.warnings()
+    );
+}
+
+#[test]
+fn nothing_is_extracted_into_the_project_or_the_cache() {
     let f = fixture();
     road_catalog(&f.env.tools(), &f.cache).unwrap();
-    let dests: Vec<String> = calls(&f)
-        .iter()
-        .filter(|c| c.starts_with("cat"))
-        .filter_map(|c| c.rsplit(' ').next().map(str::to_string))
-        .collect();
-    assert_ne!(dests.len(), 0);
-    for dest in dests {
-        let dest = Path::new(&dest);
-        assert!(!dest.starts_with(&f.project), "{}", dest.display());
-        assert!(!dest.starts_with(&f.cache), "{}", dest.display());
-        assert!(!dest.exists(), "the extraction folder must be removed");
-    }
     // the project folder is untouched, and the cache holds nothing but the parsed result
     assert_eq!(walk(&f.project).len(), 0);
     for file in walk(&f.cache) {
@@ -397,13 +469,13 @@ fn unpack_roads_puts_the_models_where_the_world_refers_to_them() {
     let f = fixture();
     let dest = f.root.join("p");
     let pbo = f.env.server.join("addons/structures_roads.pbo");
-    unpack_roads(&f.env.tools(), &pbo, &dest).unwrap();
+    unpack_roads(&pbo, &dest).unwrap();
     assert!(dest.join("dz/structures/roads/Parts/asf3_25.p3d").is_file());
     assert!(
         dest.join("dz/structures/roads/Bridges/Bridge_Metal_25.p3d")
             .is_file()
     );
-    let e = unpack_roads(&f.env.tools(), &f.root.join("nope.pbo"), &dest).unwrap_err();
+    let e = unpack_roads(&f.root.join("nope.pbo"), &dest).unwrap_err();
     assert!(matches!(e, CatalogReadError::MissingPbo(_)), "{e}");
 }
 
@@ -414,10 +486,10 @@ fn unpack_used_provides_the_archives_of_the_models_a_world_uses() {
     let wood2 = "dz\\structures_sakhal\\roads\\bridges\\bridge_wood2.p3d";
     let road = "dz\\structures\\roads\\parts\\asf3_25.p3d";
     // only road models: nothing more is unpacked
-    unpack_used(&f.env.tools(), [road], &dest).unwrap();
+    unpack_used(&f.env.server, [road], &dest).unwrap();
     assert!(!dest.join("dz/structures_sakhal").exists());
     // a Sakhal bridge: its archive is below the P drive
-    unpack_used(&f.env.tools(), [road, wood2], &dest).unwrap();
+    unpack_used(&f.env.server, [road, wood2], &dest).unwrap();
     assert!(dest.join("dz/structures_sakhal/roads/bridges").is_dir());
 }
 
@@ -426,7 +498,7 @@ fn a_missing_archive_names_the_model_that_needs_it() {
     let f = fixture();
     std::fs::remove_file(f.env.server.join("sakhal/addons/structures_sakhal.pbo")).unwrap();
     let wood2 = "dz\\structures_sakhal\\roads\\bridges\\bridge_wood2.p3d";
-    let e = unpack_used(&f.env.tools(), [wood2], &f.root.join("p")).unwrap_err();
+    let e = unpack_used(&f.env.server, [wood2], &f.root.join("p")).unwrap_err();
     let CatalogReadError::MissingArchive { model, pbo } = &e else {
         panic!("{e}");
     };
