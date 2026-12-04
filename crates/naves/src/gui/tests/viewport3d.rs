@@ -626,3 +626,81 @@ fn a_saved_stroke_fits_the_roads_again_in_the_background() {
     });
     assert!(h.state().terrain_serial > first);
 }
+
+/// A vertex the roads moved, away from the edge: its column, row, shaped and unshaped height.
+fn a_cut_vertex(h: &Harness<'_, NavesApp>) -> (crate::gui::viewport::WorldPoint, f64, f64) {
+    let (shaped_map, _) = h
+        .state()
+        .shaped
+        .clone()
+        .expect("the roads shaped the terrain");
+    let HeightmapState::Ready(data) = &h.state().heightmap else {
+        panic!("the map is ready");
+    };
+    let size = shaped_map.size;
+    let cell = f64::from(shaped_map.cell_m);
+    (1..size - 1)
+        .flat_map(|r| (1..size - 1).map(move |c| (c, r)))
+        .find_map(|(c, r)| {
+            let i = usize::try_from(r * size + c).unwrap();
+            let (s, u) = (shaped_map.h[i], data.heightmap.h[i]);
+            ((s - u).abs() > 0.2).then(|| {
+                (
+                    crate::gui::viewport::WorldPoint {
+                        x: f64::from(c) * cell,
+                        y: f64::from(r) * cell,
+                    },
+                    f64::from(s),
+                    f64::from(u),
+                )
+            })
+        })
+        .expect("the roads shape the terrain somewhere")
+}
+
+#[test]
+fn the_road_shaping_stays_while_the_roads_are_fitted_again() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d_with_roads(root.path());
+    let (at, shaped, unshaped) = a_cut_vertex(&h);
+    assert!((shown_height(&h, at) - shaped).abs() < 0.01);
+    // the map has caught up with a new edit (the preview job is done), the refit has not arrived
+    h.state_mut().terrain_serial += 1;
+    h.state_mut().map_serial = h.state().terrain_serial;
+    h.run_steps(3);
+    let seen = shown_height(&h, at);
+    assert!(
+        (seen - shaped).abs() < 0.01,
+        "the cut jumped: the view shows {seen} m, the roads shaped {shaped} m (the DEM has {unshaped} m)"
+    );
+}
+
+#[test]
+fn a_stroke_stays_on_the_road_shaped_terrain_until_the_refit_arrives() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d_with_roads(root.path());
+    h.key_press(egui::Key::Num1);
+    h.run_steps(3);
+    h.key_press(egui::Key::B);
+    h.run_steps(3);
+    let (cut, shaped, _) = a_cut_vertex(&h);
+    let end = start_stroke(&mut h, egui::vec2(40.0, 0.0));
+    let at = *drag_points(&h).last().expect("the drag reached the ground");
+    h.run_steps(3);
+    let before = shown_height(&h, at);
+    finish_stroke(&mut h, end);
+    // the preview job is done, the refit is not: the old roads arrive late
+    h.state_mut().map_serial = h.state().terrain_serial;
+    h.run_steps(3);
+    let stroke = shown_height(&h, at);
+    assert!(
+        (stroke - before).abs() < 0.01,
+        "the stroke vanished: {stroke} m, not {before} m"
+    );
+    let seen = shown_height(&h, cut);
+    let far = (cut.x - at.x).hypot(cut.y - at.y) > 100.0;
+    assert!(
+        !far || (seen - shaped).abs() < 0.01,
+        "the cut jumped: {seen} m, not {shaped} m"
+    );
+}

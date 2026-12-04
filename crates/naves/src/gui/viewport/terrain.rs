@@ -255,14 +255,13 @@ struct Preview {
 }
 
 /// The terrain the map and the roads make, without a stroke in progress, and the generation of its edits: what the
-/// roads shaped when it is not older than the map data, the map data's otherwise.
+/// roads shaped, however old its edits (a refit in progress must not drop the cuts and embankments; a stroke is kept
+/// on top until the refit has caught up with it), and the map data's only when there are no roads.
 fn real_terrain(frame: &ViewFrame<'_>) -> (Arc<Heightmap>, u64) {
     let data = &frame.data.heightmap;
     match &frame.shaped {
         Some((shaped, generation))
-            if *generation >= frame.terrain_gen
-                && shaped.size == data.size
-                && shaped.cell_m.to_bits() == data.cell_m.to_bits() =>
+            if shaped.size == data.size && shaped.cell_m.to_bits() == data.cell_m.to_bits() =>
         {
             (Arc::clone(shaped), *generation)
         }
