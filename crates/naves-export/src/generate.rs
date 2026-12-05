@@ -29,7 +29,9 @@ use naves_core::edits::{
     TerrainEdits, TerrainReport, WayAction, WayEdits, apply_lot_edits, apply_terrain_edits,
     apply_way_edits,
 };
-use naves_core::features::{Feature, FeatureKind, road_features, water_lines};
+use naves_core::features::{
+    Feature, FeatureKind, WaterLine, bridge_water_lines, road_features, water_lines,
+};
 use naves_core::gridsolve::{GridCrossing, GridInput, solve_grid, violations as grid_violations};
 use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo, build_heightmap};
 use naves_core::junctions::{Junction, JunctionKind, Junctions, add_lot_entries, find_junctions};
@@ -232,8 +234,12 @@ struct Roads {
 /// The roads and streams read from OpenStreetMap, with the hand-made edits applied.
 struct Read {
     features: Vec<Feature>,
-    /// Streams, rivers and canals in map metres, for the dips.
+    /// Streams, rivers and canals in map metres: what road planning crosses only as often as the drawn line does.
     water: Vec<Vec<(f64, f64)>>,
+    /// The water under bridges and dips: the lines of `water` and the ditches and drains, each with its kind and
+    /// width (see [`bridge_water_lines`]). A dip over one of these is reported rather than filled; road planning
+    /// keeps `water`, because a ditch is a shallow cut that a road crosses anywhere.
+    bridge_water: Vec<WaterLine>,
     /// What the edits of `edits/ways.toml` did.
     edits: EditReport,
     /// The added or modified ways none of whose nodes lies on the map, with the `(lat, lon)` of their first node.
@@ -353,6 +359,7 @@ fn read_features(
     Ok(Read {
         features: road_features(&source.ways, frame, map_size),
         water: water_lines(&source.ways, frame, map_size),
+        bridge_water: bridge_water_lines(&source.ways, frame, map_size),
         outside: ways_outside(&source.ways, &source.edits, frame, map_size),
         edits: source.report,
         extract: source.extract,
@@ -699,6 +706,9 @@ pub fn plan_roads(
 
 /// [`plan_roads`] with the stages switched on or off.
 ///
+/// The dips are found against `water` as well. The build passes the wider [`bridge_water_lines`] there, which counts
+/// ditches and drains as water under a dip.
+///
 /// # Errors
 /// As [`plan_roads`].
 #[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
@@ -707,6 +717,27 @@ pub fn plan_roads_with(
     catalog: &PieceCatalog,
     base: &Heightmap,
     water: &[Vec<(f64, f64)>],
+    lakes: &[LandPolygon],
+    frame: &MapGeo,
+    stages: Stages,
+    lots: &[LotArea],
+    progress: &dyn Fn(&str),
+) -> Result<RoadPlan, BuildError> {
+    plan_roads_from(
+        features, catalog, base, water, water, lakes, frame, stages, lots, progress,
+    )
+}
+
+/// [`plan_roads_with`] with the water the dips are found against given apart from the water road planning avoids:
+/// a dip over `dips_water` is reported rather than filled ([`naves_core::dips::decide`]), and `water` is what road
+/// planning keeps a route from crossing more often than the drawn line does.
+#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+fn plan_roads_from(
+    features: &[Feature],
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    water: &[Vec<(f64, f64)>],
+    dips_water: &[Vec<(f64, f64)>],
     lakes: &[LandPolygon],
     frame: &MapGeo,
     stages: Stages,
@@ -766,7 +797,7 @@ pub fn plan_roads_with(
             &placed.net,
             &placed.profiles,
             base,
-            water,
+            dips_water,
             lakes,
             frame,
         )
@@ -847,11 +878,19 @@ fn place_roads(
     progress("Reading the road pieces of the game");
     let catalog = road_catalog(tools, &tools.cache_dir)?;
     progress("Placing the roads");
-    let plan = plan_roads_with(
+    // a dip over a ditch or a drain is reported rather than filled, so the dips read the wider set of water lines
+    // while road planning keeps the streams, rivers and canals
+    let bridge_water: Vec<Vec<(f64, f64)>> = read
+        .bridge_water
+        .iter()
+        .map(|line| line.points.clone())
+        .collect();
+    let plan = plan_roads_from(
         features,
         &catalog,
         base,
         &read.water,
+        &bridge_water,
         lakes,
         frame,
         stages,

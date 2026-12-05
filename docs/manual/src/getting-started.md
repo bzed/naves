@@ -641,7 +641,8 @@ dead ends, other bridges and a bend right after its stretch, and the road is str
 a long dip; the ground below is shaped for it as for any bridge. A bridge of a dip needs straight road before and after it: at each end, every point of the road within 12.5 m outside the bridge (also across a change of surface) must lie within 10 degrees of the direction of the bridge model there (with less than 12.5 m, at least 4 m must be measurable), and the road over 4 m inside the bridge within 20 degrees. When the bridge laid evenly over the dip passes the straightness test over each model but fails this, it is moved along the dip, as far as it still covers it, in 0.5 m steps (the shorter move first, the earlier position on a tie); if no position passes, the dip is filled instead. Otherwise (a dip less than 8 m deep, or no model fits) a dip without water is
 filled, as before, and one with a stream
 (`waterway=stream`, `river` or `canal` crossing the road), a river or a lake under it is left as it is and reported as
-`road_over_water` for you to look at. Only after the heights are solved is the dips' bridging decided, so **when a dip gets a
+`road_over_water` for you to look at. A ditch (`waterway=ditch`) and a drain (`waterway=drain`) count as water under a
+dip as well, so a dip over one is looked at and not filled. Only after the heights are solved is the dips' bridging decided, so **when a dip gets a
 bridge the roads are placed a second time and the road part of the build takes about twice as long** (there are no
 further rounds). The bridges of a dip are objects like any other and can be changed in `edits/objects.toml`; their
 ids are `road/<stretch>/bridge<n>/<slot>`.
