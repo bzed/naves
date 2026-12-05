@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- A project opens with the Roads and Paths layers switched on, so that the generated roads are drawn as soon as they are placed; before, every layer started off and the map showed none of them until a layer was ticked in the stack. A choice of no layers in the settings is kept.
 - The window draws with wgpu (Vulkan, Metal or DirectX 12) and starts again with OpenGL when no usable graphics card is found; Ctrl+Tab then says that the 3D view needs one. `naves build` and `naves mcp` need no graphics card.
 - The road catalog reads the game's road archives, and `naves build` unpacks them for `binarize`, inside Náves (the `dayzmake-core` library) instead of by `dayzmake inspect`, `cat` and `unpack`; only the models the catalog needs are read, never the whole archive, and an unusable archive is an error naming the file.
 - The terrain images are converted to PAA inside Náves (the `dayzmake-core` library) instead of by a `dayzmake img2paa` call; the result keeps the colour tags the game needs.
