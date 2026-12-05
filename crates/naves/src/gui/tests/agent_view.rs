@@ -1221,10 +1221,8 @@ fn the_empty_states_say_what_to_do() {
     t.h.state_mut().chat.entries.clear();
     t.h.run_steps(2);
     assert!(
-        t.h.query_by_label_contains(
-            "Ask about the map, or say what to change. Fake answers here."
-        )
-        .is_some(),
+        t.h.query_by_label_contains("Ask about the map, or say what to change. Fake answers here.")
+            .is_some(),
         "the chat says what to do while nothing is in it"
     );
 }

@@ -399,20 +399,13 @@ fn an_agent_that_exits_at_start_shows_its_error() {
         h.step();
         std::thread::yield_now();
     }
-    let rows: Vec<String> = h
-        .state()
-        .chat
-        .entries
-        .iter()
-        .filter_map(|entry| match entry {
-            Entry::Note(text) => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
+    h.run_steps(2);
+    // what the agent printed last stands above the field, under the words that say it stopped
+    assert!(h.query_by_label_contains("The agent stopped.").is_some());
     assert!(
-        rows.iter()
-            .any(|row| row.contains("unrecognized arguments")),
-        "the conversation says why the agent ended: {rows:?}"
+        h.query_by_label_contains("unrecognized arguments")
+            .is_some(),
+        "the chat shows why the agent ended"
     );
     // the panel says only that it is open; the header offers to start the agent again
     assert_eq!(agent_panel::toggle_state(h.state()).0, "Agent");

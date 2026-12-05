@@ -178,10 +178,9 @@ documentation says (see [Setting up an agent](#setting-up-an-agent)), and begin 
 ### When the agent stops
 
 An agent that ends on its own leaves **The agent stopped.** and the end of what it printed above the field, and the
-header offers **Start again**. The last lines it printed stay in the conversation as a line of their own as well, so
-that you can still read why it ended once the next session runs. **Start again** starts a new session; the
-conversation you already had stays. The same word is there when the agent kept its turn after **Stop** (**The agent
-did not stop. Start it again?**): **Start again** ends it and starts a fresh one.
+header offers **Start again**. That starts a new session; the conversation you already had stays. The same word is
+there when the agent kept its turn after **Stop** (**The agent did not stop. Start it again?**): **Start again** ends
+it and starts a fresh one.
 
 ### What the chat says when there is nothing to do
 

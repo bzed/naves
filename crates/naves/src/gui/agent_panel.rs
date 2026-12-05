@@ -185,7 +185,9 @@ const START_AGAIN: &str = "Start again";
 /// when it was asked to, since the next message then starts it again (spec 5.6).
 #[must_use]
 pub fn restart_word(app: &NavesApp) -> &'static str {
-    let stopped = app.chat.state == AgentState::Stopped && !app.chat.entries.is_empty();
+    // an agent that ended during its start leaves the conversation empty, but what it printed is there
+    let stopped = app.chat.state == AgentState::Stopped
+        && (!app.chat.entries.is_empty() || app.chat.stderr_tail.is_some());
     if stopped || app.chat.did_not_stop {
         START_AGAIN
     } else {

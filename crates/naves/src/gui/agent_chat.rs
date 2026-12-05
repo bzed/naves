@@ -26,10 +26,6 @@ const PER_FRAME: usize = 256;
 /// untrusted, and the read is on the GUI thread. (The codebase has no limit of its own for these files.)
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 
-/// How many lines of what the agent printed the conversation keeps when the agent ended on its own: enough for the
-/// usage error or the stack a program ends with, not the whole of a log.
-const STOPPED_LINES: usize = 20;
-
 /// A project file as the editor read it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 enum Seen {
@@ -135,19 +131,6 @@ impl AgentProblems {
     pub(super) fn project_saved(&mut self) {
         self.project = None;
     }
-}
-
-/// The last `count` lines of what the agent printed, without the blank ones and in the order it printed them: the
-/// end of standard error is what says why a program ended.
-fn last_lines(text: &str, count: usize) -> String {
-    let mut kept: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .rev()
-        .take(count)
-        .collect();
-    kept.reverse();
-    kept.join("\n")
 }
 
 /// The models an agent's settings offer: the choices of its model setting, at most [`MAX_MODELS`] of them. `None`
@@ -546,16 +529,6 @@ impl NavesApp {
         if stopped {
             // the session is over: the next message starts the agent again
             self.agent_client = None;
-            // an agent that ended on its own says why with what it printed last, and the reason stays in the
-            // conversation: the words above the field go with the session that printed them
-            if let Some(tail) = self.chat.stderr_tail.as_deref() {
-                let printed = last_lines(tail, STOPPED_LINES);
-                if !printed.is_empty() {
-                    self.chat.push(Entry::Note(format!(
-                        "The agent stopped. It printed:\n{printed}"
-                    )));
-                }
-            }
         }
         if let Some(list) = settings {
             self.remember_models(&list);

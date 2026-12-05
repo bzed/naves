@@ -42,6 +42,7 @@ All notable changes to this project are documented here. The format follows
   says when the filter was skipped.
 - V and C pick an earthwork shape when none is picked. Buttons and fields have no edge in the dark theme; checkboxes
   keep theirs. The ground colours follow a terrain edit at once.
+- An agent that ends while it starts offers **Start again** instead of **New chat**; what it printed stays above the field.
 - An empty argument row in Settings → Agent is no longer passed to the agent program, and an argument that is not
   empty reaches the program exactly as it stands: the row no longer cuts the spaces off its ends.
 - Stopping an agent no longer holds up the editor while it leaves, and on Windows the whole tree of programs the
@@ -51,8 +52,6 @@ All notable changes to this project are documented here. The format follows
   them JSON-escaped as its JSON log does with a Windows pipe name.
 - An agent that floods the editor with output is held back, and the chat keeps at most 64 MiB of text.
 - When the editor's connection did not start, the chat says so instead of saying that the setting is off.
-- An agent that ends during start, before it says anything, leaves the end of what it printed in the conversation,
-  so the chat says why it could not run (an argument it does not know, say) instead of nothing.
 - A cancel that arrives while the agent is still starting sends nothing: the prompts that wait are dropped, and the
   chat says so for each of them.
 - Copy connection writes `naves` as the command when your `PATH` finds this program, like the Add buttons.
