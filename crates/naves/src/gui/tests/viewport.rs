@@ -367,6 +367,66 @@ fn a_right_click_without_moving_is_a_secondary_click() {
     assert_eq!(clicks, 1);
 }
 
+#[test]
+fn show_whole_map_centres_the_2d_map() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut h = harness(app(root.path(), &dir));
+    run_until(&mut h, ready);
+    h.run_steps(2);
+    let size = h.state().form.project.map_size_m();
+    let rect = h.state().seen_rect;
+    drag(
+        &mut h,
+        egui::PointerButton::Middle,
+        rect.center(),
+        rect.center() + egui::vec2(180.0, 120.0),
+    );
+    h.run_steps(2);
+    let away = h.state().views.active().focus().unwrap();
+    assert!(
+        (away.center.x - size / 2.0).abs() > 10.0 || (away.center.y - size / 2.0).abs() > 10.0,
+        "the drag did not pan away from the middle: {away:?}"
+    );
+    h.state_mut().show_whole_map();
+    h.run_steps(2);
+    let focus = h.state().views.active().focus().unwrap();
+    for (what, got) in [("x", focus.center.x), ("y", focus.center.y)] {
+        assert!(
+            (got - size / 2.0).abs() <= 1.0,
+            "the centre {what} is {got}, not {}: {focus:?}",
+            size / 2.0
+        );
+    }
+    assert!(
+        (focus.span_m - size).abs() <= 1.0,
+        "the span is {} m, not {size} m",
+        focus.span_m
+    );
+}
+
+#[test]
+fn a_view_without_presets_shows_the_whole_map() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut h = harness(app(root.path(), &dir));
+    run_until(&mut h, ready);
+    h.run_steps(2);
+    let size = h.state().form.project.map_size_m();
+    h.state_mut().view_preset(naves_render::ViewPreset::North);
+    h.run_steps(2);
+    let focus = h.state().views.active().focus().unwrap();
+    assert!(
+        (focus.center.x - size / 2.0).abs() <= 1.0 && (focus.center.y - size / 2.0).abs() <= 1.0,
+        "the map is centred: {focus:?}"
+    );
+    assert!(
+        (focus.span_m - size).abs() <= 1.0,
+        "the span is {} m, not {size} m",
+        focus.span_m
+    );
+}
+
 // ---- the keys that move the view ----
 
 /// A harness whose active view is the fake 3D view, standing at a known place.

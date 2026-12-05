@@ -91,6 +91,9 @@ All notable changes to this project are documented here. The format follows
   `landcover` folder and lists them in `sources.land_cover`, so the ground data no longer has to be fetched with
   `curl`; the tiles are the ones of the map plus the margin the reader needs, a tile that is already in the folder is
   not downloaded again, and an answer that is not a GeoTIFF is refused instead of written.
+- The corner of the map top right holds the ways back to a whole view: a compass rose of five buttons in the 3D view
+  (from the four sides and from above; the one used last stays outlined until the camera moves) and, on the map, one
+  button that shows the whole map.
 - `NAVES_SANDBOX_BASE` sets the folder the sandboxes of `binarize.exe` and of `naves navmesh` are created in
   and deleted from (`/var/tmp` on Linux by default), so they can go to another disk; a failed `naves navmesh`
   run keeps its sandbox there.

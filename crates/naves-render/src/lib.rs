@@ -5,7 +5,7 @@
 mod camera;
 mod gpu;
 mod terrain;
-pub use camera::{Camera, CameraInput, Ground, Ray};
+pub use camera::{Camera, CameraInput, Ground, Ray, ViewPreset};
 /// The vector types of the camera, so that users need no `glam` of their own.
 pub use glam::{DVec2, DVec3};
 pub use gpu::{

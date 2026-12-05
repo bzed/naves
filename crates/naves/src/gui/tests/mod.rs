@@ -46,6 +46,7 @@ mod shortcuts;
 mod stack;
 mod terrain;
 mod theme;
+mod view_presets;
 mod viewport;
 mod viewport3d;
 
