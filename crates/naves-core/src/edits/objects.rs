@@ -33,8 +33,9 @@ pub const MAX_BRIDGE_WAYS: usize = 16;
 pub const MAX_MODEL_PATH: usize = 256;
 /// The scale of a placed model.
 pub const MODEL_SCALE: RangeInclusive<f64> = 0.1..=10.0;
-/// The scale of a bridge replacement: a model stretched over a span.
-pub const BRIDGE_SCALE: RangeInclusive<f64> = 0.5..=2.0;
+/// The scale an older file gave a bridge replacement: the field is read and ignored, and this is the range it has to be
+/// in so that a value that never was a scale is still an error.
+const LEGACY_BRIDGE_SCALE: RangeInclusive<f64> = 0.5..=2.0;
 /// The rotation of a placed model or a bridge replacement, in degrees.
 const YAW_DEG: RangeInclusive<f64> = -360.0..=720.0;
 /// How far a placed model or a bridge replacement may sit above or below the ground it is put on.
@@ -257,8 +258,9 @@ pub struct BridgeReplacement {
     pub ways: Vec<ElementId>,
     /// The model that replaces the bridge.
     pub model: String,
-    /// Uniform scale of the model; left out to scale a bridge model to the span.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The uniform scale an older file gave the model, read so that the file still loads and **ignored**: a bridge
+    /// replacement stands at the model's own size. It is checked when the file is read and never written.
+    #[serde(default, skip_serializing)]
     pub scale: Option<f64>,
     /// Rotation in degrees clockwise from north; left out to follow the span.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,8 +285,6 @@ pub struct NewBridge {
     pub ways: Vec<ElementId>,
     /// The model that replaces the bridge.
     pub model: String,
-    /// Uniform scale of the model; `None` to scale a bridge model to the span.
-    pub scale: Option<f64>,
     /// Rotation in degrees clockwise from north; `None` to follow the span.
     pub yaw_deg: Option<f64>,
     /// How far above (or below) the deck the model stands, in real metres.
@@ -304,7 +304,8 @@ impl BridgeReplacement {
             at: new.at,
             ways: new.ways,
             model: new.model,
-            scale: new.scale,
+            // a scale an older file gave is dropped here: the model stands at its own size
+            scale: None,
             yaw_deg: new.yaw_deg.map(normalise_yaw),
             offset_m: new.offset_m,
             earthwork: new.earthwork,
@@ -447,9 +448,6 @@ fn check_bridge_fields(what: &str, b: &NewBridge) -> Result<(), EditsError> {
             return Err(invalid(what, "a way id cannot be used"));
         }
     }
-    if let Some(scale) = b.scale {
-        check_range(what, scale, &BRIDGE_SCALE, "the scale is outside 0.5..2.0")?;
-    }
     if let Some(yaw_deg) = b.yaw_deg {
         check_yaw(what, yaw_deg)?;
     }
@@ -489,7 +487,6 @@ fn new_bridge_of(b: &BridgeReplacement) -> NewBridge {
         at: b.at,
         ways: b.ways.clone(),
         model: b.model.clone(),
-        scale: b.scale,
         yaw_deg: b.yaw_deg,
         offset_m: b.offset_m,
         earthwork: b.earthwork,
@@ -555,6 +552,15 @@ impl ObjectEdits {
                 return Err(invalid(&what, "id is used twice"));
             }
             check_bridge_fields(&what, &new_bridge_of(bridge))?;
+            // the scale of an older file is not used, but a value that never was a scale is still an error
+            if let Some(scale) = bridge.scale {
+                check_range(
+                    &what,
+                    scale,
+                    &LEGACY_BRIDGE_SCALE,
+                    "the scale is outside 0.5..2.0",
+                )?;
+            }
         }
         Ok(())
     }

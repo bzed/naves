@@ -1700,7 +1700,7 @@ async fn an_agent_replaces_a_bridge_by_its_span() {
         &call(
             &f,
             "bridge_replace",
-            json!({"span": span_id, "model": path, "scale": 1.25, "offset_m": 0.2}),
+            json!({"span": span_id, "model": path, "offset_m": 0.2}),
         )
         .await,
     );
@@ -1711,17 +1711,17 @@ async fn an_agent_replaces_a_bridge_by_its_span() {
     assert_eq!(edits.bridges.len(), 1);
     assert_eq!(edits.bridges[0].by, By::Ai);
     assert_eq!(edits.bridges[0].model, path);
-    assert_eq!(edits.bridges[0].scale, Some(1.25));
     assert!((edits.bridges[0].offset_m - 0.2).abs() < 1e-9);
     assert_eq!(
         edits.bridges[0].ways.len(),
         span["ways"].as_array().unwrap().len()
     );
 
-    // the list shows the replacement beside the span
+    // the list shows the replacement beside the span, without a scale: the model stands at its own size
     let listed = list_objects(&f, WHOLE()).await;
     assert_eq!(listed["bridges"].as_array().unwrap().len(), 1, "{listed}");
     assert_eq!(listed["bridges"][0]["model"], path.as_str());
+    assert!(listed["bridges"][0].get("scale").is_none(), "{listed}");
 
     // a span that is not in the last build is an error that names it
     let unknown = call(

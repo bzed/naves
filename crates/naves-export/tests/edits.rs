@@ -915,13 +915,12 @@ fn new_model(model: &str, at: (f64, f64), yaw_deg: f64, scale: f64) -> NewModel 
     }
 }
 
-/// A bridge replacement by `model` at `at`, scaled to the span.
+/// A bridge replacement by `model` at `at`, at the model's own size.
 fn new_bridge(at: (f64, f64), ways: Vec<ElementId>, model: &str) -> NewBridge {
     NewBridge {
         at,
         ways,
         model: model.to_string(),
-        scale: None,
         yaw_deg: None,
         offset_m: 0.0,
         earthwork: Earthwork::Fit,
@@ -1015,7 +1014,7 @@ fn a_bridge_replacement_takes_the_whole_span() {
     assert_ne!(span.objects.len(), 0);
     let model = catalog_bridge("metal_25");
     let port_distance = bridge_model(&model).length;
-    // the span is not the replacement model's own length, so the scale is not the model's 1
+    // the span is not the replacement model's own length, so a fit would stretch the model
     assert!(
         (span.length - port_distance).abs() > 1.0,
         "{} {port_distance}",
@@ -1038,7 +1037,7 @@ fn a_bridge_replacement_takes_the_whole_span() {
             "{id} is still built"
         );
     }
-    // one object of the new model, at the span's centre, turned with it and scaled to its ports
+    // one object of the new model, at the span's centre, turned with it and at the model's own size
     let replaced: Vec<&PlacedObject> = after.objects.iter().filter(|o| o.model == model).collect();
     assert_eq!(replaced.len(), 1, "{:?}", after.objects);
     let object = replaced.first().unwrap();
@@ -1051,21 +1050,19 @@ fn a_bridge_replacement_takes_the_whole_span() {
         span.at
     );
     assert!((object.yaw - span.heading).abs() < 1e-6);
-    let expected = span.length / port_distance;
     assert!(
-        (object.scale - expected).abs() < 1e-6,
-        "{} is not {expected}",
+        (object.scale - 1.0).abs() < 1e-9,
+        "{} is not the model's own size",
         object.scale
     );
-    assert!((0.5..=2.0).contains(&object.scale), "{}", object.scale);
-    // its height is the deck less the model's deck height at that scale
+    // its height is the deck less the model's deck height, which is not scaled either
     let (_, height) = after
         .objects
         .iter()
         .zip(&after.heights)
         .find(|(o, _)| o.model == model)
         .unwrap();
-    let expected = span.deck - object.scale * bridge_model(&model).deck_height;
+    let expected = span.deck - bridge_model(&model).deck_height;
     assert!(
         (f64::from(*height) - expected).abs() < 1e-3,
         "{height} is not {expected}"
@@ -1075,6 +1072,46 @@ fn a_bridge_replacement_takes_the_whole_span() {
     assert!(after.violations.iter().all(|v| v.rule != Rule::EditBroken));
     // the span is still listed, so the editor can say what replaced it
     assert_eq!(after.spans.len(), before.spans.len());
+}
+
+/// The same replacement, but with the `scale` an older Náves wrote into the file: it is ignored, and the model is
+/// laid at its own size.
+#[test]
+fn a_scale_of_an_old_file_does_not_stretch_the_model() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let span = before.spans.first().unwrap().clone();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let model = catalog_bridge("metal_25");
+    let at = frame.to_geo(span.at.0, span.at.1).unwrap();
+    let mut edits = ObjectEdits::default();
+    edits
+        .set_bridge(new_bridge(at, vec![ElementId::Osm(11)], &model))
+        .unwrap();
+    edits.save(&proj).unwrap();
+
+    // a save writes no scale; an old file's is read and ignored
+    let file = proj.join("edits/objects.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        !text.contains("scale"),
+        "a replacement has no scale: {text}"
+    );
+    let scaled = text.replace("[[bridge]]", "[[bridge]]\nscale = 0.6");
+    assert_ne!(scaled, text, "the file has a bridge entry: {text}");
+    std::fs::write(&file, &scaled).unwrap();
+
+    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(after.objects_report.replaced_bridges, 1);
+    let placed: Vec<&PlacedObject> = after.objects.iter().filter(|o| o.model == model).collect();
+    assert_eq!(placed.len(), 1, "{:?}", after.objects);
+    let object = placed.first().unwrap();
+    assert!(
+        (object.scale - 1.0).abs() < 1e-9,
+        "{} is not the model's own size",
+        object.scale
+    );
 }
 
 #[test]
