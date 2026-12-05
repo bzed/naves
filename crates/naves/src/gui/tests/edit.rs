@@ -383,9 +383,21 @@ fn ctrl_r_rebuilds_after_an_edit() {
         h.query_by_label("● Edited: press Ctrl+R to rebuild.")
             .is_some()
     );
+    let before = match &h.state().roads {
+        RoadsState::Ready(roads) => Some(std::sync::Arc::clone(roads)),
+        _ => None,
+    };
     h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::R);
     h.run_steps(2);
-    assert!(matches!(h.state().roads, RoadsState::Generating));
+    // a new generation started: it still runs, or it already ended with roads of its own (a fast machine)
+    let rebuilt = match &h.state().roads {
+        RoadsState::Generating => true,
+        RoadsState::Ready(roads) => before
+            .as_ref()
+            .is_none_or(|old| !std::sync::Arc::ptr_eq(old, roads)),
+        _ => false,
+    };
+    assert!(rebuilt, "Ctrl+R starts the roads again");
     assert!(!h.state().edit.session().unwrap().dirty);
 }
 
