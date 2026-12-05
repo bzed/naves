@@ -706,6 +706,10 @@ impl Viewport for TerrainViewport {
         }
     }
 
+    fn has_presets(&self) -> bool {
+        true
+    }
+
     fn show_preset(&mut self, preset: ViewPreset) -> bool {
         let Some(heights) = self.heights.clone() else {
             // no terrain yet: the preset is put on the first one that shows

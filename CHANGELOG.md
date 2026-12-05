@@ -59,6 +59,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The corner of the map top right holds the ways back to a whole view: a compass rose of five buttons in the 3D view
+  (from the four sides and from above; the one used last stays outlined until the camera moves) and, on the map, one
+  button that shows the whole map.
 - `NAVES_SANDBOX_BASE` sets the folder the sandboxes of `binarize.exe` and of `naves navmesh` are created in
   and deleted from (`/var/tmp` on Linux by default), so they can go to another disk; a failed `naves navmesh`
   run keeps its sandbox there.

@@ -1149,13 +1149,14 @@ fn every_text_of_the_agent_tab_fits_the_window() {
             .left();
         let (left, edge) = (f64::from(left), f64::from(left) + 640.0);
         let mut seen = 0;
-        for node in h.query_all_by_label_contains("") {
+        // only what the window itself holds: the map keeps its own buttons behind it
+        for node in h.get_by_role(Role::Dialog).query_all_by_label_contains("") {
             let Some(rect) = node.accesskit_node().bounding_box() else {
                 continue;
             };
             let (x0, x1) = (rect.x0, rect.x1);
             if x0 < left || x0 >= edge {
-                continue; // the window behind
+                continue;
             }
             assert!(
                 x1 <= edge + 1.0,
@@ -1463,13 +1464,14 @@ fn a_long_row_stays_inside_the_window() {
         .left();
     let (left, edge) = (f64::from(left), f64::from(left) + 640.0);
     let mut seen = 0;
-    for node in h.query_all_by_label_contains("") {
+    // only what the window itself holds: the map keeps its own buttons behind it
+    for node in h.get_by_role(Role::Dialog).query_all_by_label_contains("") {
         let Some(rect) = node.accesskit_node().bounding_box() else {
             continue;
         };
         let (x0, x1) = (rect.x0, rect.x1);
         if x0 < left || x0 >= edge {
-            continue; // the window behind
+            continue;
         }
         assert!(
             x1 <= edge + 1.0,

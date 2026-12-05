@@ -37,6 +37,7 @@ mod stack;
 #[cfg(test)]
 mod testing;
 mod theme;
+mod view_presets;
 mod viewport;
 mod worker;
 
@@ -253,6 +254,9 @@ pub struct NavesApp {
     seen_events: Vec<ViewEvent>,
     /// The rectangle the active view was given in the last frame.
     map_rect: egui::Rect,
+    /// The preset the compass rose put the active view on, and the place the view showed then: its button keeps its
+    /// outline until the view moves away from there. Not saved.
+    preset_shown: Option<(naves_render::ViewPreset, Option<viewport::ViewFocus>)>,
     /// The rectangle the active view was given (for tests).
     #[cfg(test)]
     seen_rect: egui::Rect,
@@ -415,6 +419,7 @@ impl NavesApp {
             shaped: None,
             heightmap_inputs: inputs,
             map_rect: egui::Rect::NOTHING,
+            preset_shown: None,
             #[cfg(test)]
             seen_events: Vec::new(),
             #[cfg(test)]
@@ -1940,6 +1945,7 @@ impl NavesApp {
             self.seen_events.extend(events);
             self.seen_rect = rect;
         }
+        view_presets::overlay(self, ui, rect);
     }
 
     /// An event of the view goes to the tool in use; Select picks.
@@ -2249,10 +2255,6 @@ impl NavesApp {
     }
 
     /// Puts the active view on `preset`; a view without presets shows the whole map instead.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the compass rose offers it (Task B3)")
-    )]
     fn view_preset(&mut self, preset: naves_render::ViewPreset) {
         if self.views.active_mut().show_preset(preset) {
             return;
