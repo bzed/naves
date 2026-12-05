@@ -14,9 +14,10 @@ use naves_core::render::{MapLayer, Overlay};
 use naves_core::surface::{SurfaceClass, SurfaceGrid};
 
 use super::levels::Level;
+use super::progress::LevelWork;
 use super::section::section;
 use super::theme::active as accent;
-use super::theme::checkbox;
+use super::theme::{checkbox, problem, tokens};
 use super::{NavesApp, shortcuts};
 
 /// The base maps, in the order they are listed.
@@ -144,7 +145,8 @@ pub fn stack_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
         let levels: Vec<Level> = app.levels.iter().map(|d| d.level).rev().collect();
         for level in levels {
             let active = app.panel.active == level;
-            if row(ui, level, active, &app.bindings) {
+            let work = app.level_work(level);
+            if row(ui, level, active, &work, &app.bindings) {
                 app.activate(level);
             }
             let unfolded = ui
@@ -167,40 +169,62 @@ fn legend_ui(ui: &mut egui::Ui) {
     }
 }
 
-/// One stratum. Returns whether it was clicked.
-fn row(ui: &mut egui::Ui, level: Level, active: bool, bindings: &shortcuts::Bindings) -> bool {
+/// One stratum. Returns whether it was clicked. While the level is generated a spinner stands in place of its digit
+/// and the row ends with "generating"; when it failed, `▲` on the ground colour and "failed", the reason in the
+/// tooltip.
+fn row(
+    ui: &mut egui::Ui,
+    level: Level,
+    active: bool,
+    work: &LevelWork,
+    bindings: &shortcuts::Bindings,
+) -> bool {
     let height = if active { ACTIVE_ROW } else { CLOSED_ROW };
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
     let label = format!("{} {}", level.digit(), level.name());
-    response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, active, label.clone()));
+    let spoken = work.spoken();
+    response.widget_info(|| {
+        let mut info = WidgetInfo::selected(egui::Role::Button, true, active, label.clone());
+        if !spoken.is_empty() {
+            info.current_text_value = Some(spoken.clone());
+        }
+        info
+    });
     let painter = ui.painter();
-    let font = FontId::proportional(14.0);
-    if active {
+    // where the digit goes: the block of a closed row, the start of the active one
+    let block = egui::Rect::from_min_size(rect.min, egui::vec2(BLOCK, height));
+    let (name_at, name_colour, word_colour) = if active {
         painter.rect_filled(rect, 0.0, level.colour());
-        painter.text(
-            rect.left_center() + egui::vec2(10.0, 0.0),
-            Align2::LEFT_CENTER,
-            &label,
-            font,
+        (
+            rect.left_center() + egui::vec2(BLOCK + 2.0, 0.0),
             level.band_text(),
-        );
+            level.band_text(),
+        )
     } else {
-        let block = egui::Rect::from_min_size(rect.min, egui::vec2(BLOCK, height));
         painter.rect_filled(block, 0.0, level.colour());
-        painter.text(
-            block.center(),
-            Align2::CENTER_CENTER,
-            level.digit().to_string(),
-            font.clone(),
-            level.band_text(),
-        );
-        painter.text(
+        (
             rect.left_center() + egui::vec2(BLOCK + 8.0, 0.0),
-            Align2::LEFT_CENTER,
-            level.name(),
-            font,
             ui.style().visuals.text_color(),
+            ui.visuals().weak_text_color(),
+        )
+    };
+    let state_word = mark(ui, level, active, block, work, word_colour);
+    let painter = ui.painter();
+    painter.text(
+        name_at,
+        Align2::LEFT_CENTER,
+        level.name(),
+        FontId::proportional(14.0),
+        name_colour,
+    );
+    if let Some((word, colour)) = state_word {
+        painter.text(
+            rect.right_center() - egui::vec2(8.0, 0.0),
+            Align2::RIGHT_CENTER,
+            word,
+            FontId::proportional(12.0),
+            colour,
         );
     }
     if response.has_focus() {
@@ -218,7 +242,9 @@ fn row(ui: &mut egui::Ui, level: Level, active: bool, bindings: &shortcuts::Bind
             egui::StrokeKind::Inside,
         );
     }
-    response.on_hover_text(tooltip(level, bindings)).clicked()
+    response
+        .on_hover_text(row_tooltip(level, work, bindings))
+        .clicked()
 }
 
 /// The tooltip of a level's row: where it goes and the key.
@@ -291,4 +317,71 @@ fn layers_ui(app: &mut NavesApp, ui: &mut egui::Ui, level: Level, unfolded: f32)
     ui.allocate_space(egui::vec2(width, height));
     let edge = egui::Rect::from_min_size(top, egui::vec2(EDGE, height));
     ui.painter().rect_filled(edge, 0.0, level.colour());
+}
+
+/// What stands in the block in place of the digit: the digit while the level is idle, a spinner while it is
+/// generated, `▲` on the ground colour when it failed. Returns the word at the end of the row, and its colour.
+fn mark(
+    ui: &egui::Ui,
+    level: Level,
+    active: bool,
+    block: egui::Rect,
+    work: &LevelWork,
+    quiet: Color32,
+) -> Option<(&'static str, Color32)> {
+    let painter = ui.painter();
+    let font = FontId::proportional(14.0);
+    match work {
+        LevelWork::Idle => {
+            painter.text(
+                block.center(),
+                Align2::CENTER_CENTER,
+                level.digit().to_string(),
+                font,
+                level.band_text(),
+            );
+            None
+        }
+        LevelWork::Working(_) => {
+            egui::Spinner::new()
+                .size(14.0)
+                .color(level.band_text())
+                .paint_at(
+                    ui,
+                    egui::Rect::from_center_size(block.center(), egui::vec2(14.0, 14.0)),
+                );
+            Some(("generating", quiet))
+        }
+        LevelWork::Failed(_) => {
+            // the problem colour reads on the ground, not on every band
+            let inset = egui::Rect::from_center_size(block.center(), egui::vec2(20.0, 18.0));
+            painter.rect_filled(inset, 2.0, tokens::GROUND);
+            painter.text(
+                inset.center(),
+                Align2::CENTER_CENTER,
+                "▲",
+                font,
+                problem(ui.visuals()),
+            );
+            let colour = if active {
+                level.band_text()
+            } else {
+                problem(ui.visuals())
+            };
+            Some(("failed", colour))
+        }
+    }
+}
+
+/// The tooltip of a row: what the level is doing or why it failed, then where the row goes.
+fn row_tooltip(level: Level, work: &LevelWork, bindings: &shortcuts::Bindings) -> String {
+    let mut tip = match work {
+        LevelWork::Idle => String::new(),
+        LevelWork::Working(text) => format!("{}: {text}\n", level.name()),
+        LevelWork::Failed(reason) => {
+            format!("{} could not be generated: {reason}\n", level.name())
+        }
+    };
+    tip.push_str(&tooltip(level, bindings));
+    tip
 }

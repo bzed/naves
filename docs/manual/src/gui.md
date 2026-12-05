@@ -33,6 +33,14 @@ the thick row in its own colour. A level appears when it can do something; today
 
 Every level but the project ends with *Earthwork shapes* (see [Earthwork](#earthwork)).
 
+Every level is generated in the background when the project opens and again when its inputs change (an import, a
+fetch, a change of the sources or the area in the project settings); you never press a key for it. While a level is being generated, its row shows a
+spinner in place of its number and ends with *generating*; the head of the left panel says the stage, for the roads
+for example "Placing the roads, 3 of 5 stages" (reading the data, reading the road pieces, placing the roads,
+shaping the terrain, checking the roads). The roads and the objects come out of the same generation, so levels 4
+and 7 show it together. A level that could not be generated shows `▲` and *failed*; hover the row, or open the
+level, to read why.
+
 Hover a row to see its key; **F1** lists all [keyboard shortcuts](shortcuts.md) of the level you are in, and **Ctrl+B** builds.
 
 ### Layers
@@ -48,8 +56,8 @@ Level 4, **Roads and paths**, has **Roads** (at their true width, at least a pix
 that they read on every base map), **Paths** (dashed, brown) and **Drivable**, drawn along each road piece: green
 for a piece vehicles can drive, amber for one that is steeper or more tilted than its family is aimed at but still drivable, red
 and twice as wide with cross ticks for one that cannot be driven, grey for a track that only has to be walkable.
-The road layers appear when the roads are generated, which takes a moment after the project opens (the panel says
-"Placing roads"); they are not drawn before. The roads need the sources listed in `sources.osm` and
+The road layers appear when the roads are generated, which takes a moment after the project opens (the stack shows
+a spinner on the level and its head says the stage); they are not drawn before. The roads need the sources listed in `sources.osm` and
 the DayZ Server install: without the install the panel says what is missing and has a button that opens the settings.
 **Click a road** to read its model, surface, grade, cross fall, distance from the ground and whether it can be
 driven, and where it was generated from. What is wrong with the roads is listed under Problems, each with its

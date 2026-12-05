@@ -67,6 +67,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- While a level of the editor is generated, its row in the stack shows a spinner in place of its number and ends with "generating", and the head of the left panel says the stage ("Placing the roads, 3 of 5 stages"). A level that could not be generated shows `▲` and "failed", with the reason in the row's tooltip and under the head.
 - `naves osm fetch` downloads the OpenStreetMap data of the map's area from the Overpass API into
   `osm/overpass.osm.pbf`, lists it in `sources.osm` and imports it, so a project no longer needs an extract of its own;
   the GUI's settings offer it as **Fetch OSM data** while the project lists no extract, an answer that the server
