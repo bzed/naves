@@ -314,3 +314,30 @@ fn the_ground_panel_says_its_shares_lack_the_openstreetmap_ground() {
         );
     }
 }
+
+#[test]
+fn an_import_starts_the_roads_again_from_the_new_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = without_copy(root.path());
+    let mut h = state_harness(app(root.path(), &dir));
+    // without a copy the roads started on open and failed: the extract is listed, the copy is not there
+    step_until(&mut h, |h| {
+        !matches!(h.state().roads, RoadsState::Generating)
+    });
+    match &h.state().roads {
+        RoadsState::Failed(error) => assert!(error.contains("naves osm import"), "{error}"),
+        _ => panic!("the roads did not fail without the copy"),
+    }
+    h.state_mut().start_osm_import(false).unwrap();
+    step_until(&mut h, |h| !h.state().osm_import_running());
+    // the import's end starts them again, no key pressed, and they are read from the new copy
+    assert!(matches!(h.state().roads, RoadsState::Generating));
+    step_until(&mut h, |h| {
+        !matches!(h.state().roads, RoadsState::Generating)
+    });
+    match &h.state().roads {
+        RoadsState::Ready(generated) => assert_ne!(generated.features.len(), 0),
+        RoadsState::Failed(e) | RoadsState::ToolsMissing(e) => panic!("{e}"),
+        _ => panic!("the roads are not there"),
+    }
+}
