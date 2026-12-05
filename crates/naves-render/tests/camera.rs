@@ -456,7 +456,9 @@ fn every_preset_shows_all_corners() {
 #[test]
 fn presets_stay_above_the_ground() {
     for preset in every_preset() {
-        let cam = Camera::preset(preset, map_box(), &Flat(5000.0));
+        // a small box far below the ground: only the clearance can put the eye where it belongs
+        let small = (DVec3::ZERO, DVec3::splat(10.0));
+        let cam = Camera::preset(preset, small, &Flat(5000.0));
         assert!(
             cam.eye.z >= 5000.0 + MIN_CLEARANCE_M,
             "{preset:?}: {}",
