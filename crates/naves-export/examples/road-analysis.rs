@@ -958,7 +958,7 @@ fn main() {
     }
     crossing_report(&net, &profiles, &graph, &base, &junctions);
     let patches = naves_export::generate::level_patches(&junctions, f64::from(base.cell_m));
-    let spans = bridge_spans(&net, &profiles.strips, &catalog, &graph);
+    let mut spans = bridge_spans(&net, &profiles.strips, &catalog, &graph);
     // SPANS_OF=<stretch id prefix>: the spans of a bridge next to the placed roads they come from
     if let Ok(list) = std::env::var("SPANS_OF") {
         let matches = |id: &str| list.split(',').any(|p| id.starts_with(p));
@@ -1028,6 +1028,8 @@ fn main() {
                 &catalog,
             );
             profiles = grid_profiles;
+            // the grid solve moves the decks: what is read after it reads the solved spans
+            spans = bridge_spans(&net, &profiles.strips, &catalog, &graph);
             decks = grid_decks;
             grid_conformed
         }
