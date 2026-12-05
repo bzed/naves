@@ -36,6 +36,7 @@ mod osm_import;
 mod palette;
 mod place;
 mod prefs_window;
+mod progress;
 mod rail;
 mod roads;
 mod section;

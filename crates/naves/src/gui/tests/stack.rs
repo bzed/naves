@@ -176,16 +176,13 @@ fn the_status_line_follows_the_level() {
     let root = tempfile::tempdir().unwrap();
     let (mut h, _) = started(root.path());
     h.run_steps(3);
-    assert!(
-        h.query_by_label_contains("Press 1 to read the terrain")
-            .is_some()
-    );
+    // level 0 says what is true: nothing waits for a key, the digits only switch levels
+    let hint = "Every level is generated on its own; press a digit to go to a level.";
+    assert!(h.query_by_label_contains(hint).is_some());
+    assert!(h.query_by_label_contains("Press 1 to read").is_none());
     h.get_by_label("2 Ground").click();
     h.run_steps(3);
-    assert!(
-        h.query_by_label_contains("Press 1 to read the terrain")
-            .is_none()
-    );
+    assert!(h.query_by_label_contains(hint).is_none());
     assert!(h.query_by_label_contains("read the ground").is_some());
 }
 

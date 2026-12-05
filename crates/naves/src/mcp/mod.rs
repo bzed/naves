@@ -381,7 +381,11 @@ fn parse_layers(ids: Option<&[String]>) -> Result<Vec<MapLayer>, String> {
 fn needs_roads(layer: MapLayer) -> bool {
     matches!(
         layer,
-        MapLayer::Roads | MapLayer::Paths | MapLayer::Drivable | MapLayer::TerrainChanges
+        MapLayer::Roads
+            | MapLayer::Paths
+            | MapLayer::Objects
+            | MapLayer::Drivable
+            | MapLayer::TerrainChanges
     )
 }
 
@@ -516,6 +520,7 @@ impl NavesMcp {
                     base: Some(&roads.dem),
                     features: &roads.features,
                     pieces: &roads.pieces,
+                    objects: &roads.footprints,
                 },
                 None => LayerData::new(&hm),
             };

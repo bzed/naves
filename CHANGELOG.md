@@ -40,6 +40,9 @@ All notable changes to this project are documented here. The format follows
 
 - One imagery file that is missing or unreadable no longer costs the editor its map: the map opens without the
   satellite base, a banner over the map names the file, and the Problems tab lists it.
+- The map no longer shows stripes beside the map: where the view reaches past the map's edge, the base map is one plain dark colour instead of the edge rows and columns drawn over and over, and the Too steep to walk and Terrain changes layers draw nothing there. `render_topdown` of `naves mcp` draws the same.
+- The status line of level 0 no longer says "Press 1 to read the terrain": the levels are generated on their own, so it says that and that a digit goes to a level.
+- A terrain that cannot be read, or roads and objects that could not be generated (also for missing DayZ tools), are listed under Problems on every level; before, only the panel of the level said so.
 - A road generation in the editor that crashes says so on the Roads level ("The roads cannot be built") instead of showing "Placing roads" for good.
 - `naves navmesh` passes the ground at the middle of the map to the generator as the island-filter seed, because the
   data server of `DayZDiag` reports the seed at height 0 and the filter only looks 30 m around it: with the seed at
@@ -77,6 +80,8 @@ All notable changes to this project are documented here. The format follows
   fetch that fails keeps the list as it was. A kind that fails is reported and the others are fetched anyway. The
   editor offers the same as **Get missing data** at the top of the Sources section, in the background, and `naves
   new` and the manual's first steps point at it.
+- The map has an **Objects** layer on level 7, on by default: the outline of every generated object (road pieces, junctions, bridges, placed models) and the deck of every bridge, in the dark road ink over a light fill. `render_topdown` of `naves mcp` takes it as `objects`. Before, the generated objects were drawn only when edited or selected.
+- While a level of the editor is generated, its row in the stack shows a spinner in place of its number and ends with "generating", and the head of the left panel says the stage ("Placing the roads, 3 of 5 stages"). A level that could not be generated shows `▲` and "failed", with the reason in the row's tooltip and under the head.
 - `naves osm fetch` downloads the OpenStreetMap data of the map's area from the Overpass API into
   `osm/overpass.osm.pbf`, lists it in `sources.osm` and imports it, so a project no longer needs an extract of its own;
   the GUI's settings offer it as **Fetch OSM data** while the project lists no extract, an answer that the server

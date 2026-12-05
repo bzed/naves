@@ -30,6 +30,7 @@ mod picture;
 mod prefs_agents;
 mod prefs_window;
 mod problems;
+mod progress;
 mod rail;
 mod section;
 mod selection;
@@ -165,6 +166,8 @@ pub struct NavesApp {
     /// The roads behind the road layers.
     roads: RoadsState,
     roads_job: Option<RoadJob>,
+    /// The stage the roads job that runs has reported last.
+    roads_progress: progress::RoadProgress,
     /// The game's road pieces, junctions and bridges, once they are read.
     catalog: Option<Arc<naves_core::catalog::PieceCatalog>>,
     catalog_job: Option<CatalogJob>,
@@ -364,6 +367,7 @@ impl NavesApp {
             heightmap: HeightmapState::NoDem,
             roads: RoadsState::NoOsm,
             roads_job: None,
+            roads_progress: progress::RoadProgress::default(),
             catalog: None,
             catalog_job: None,
             catalog_tools: naves_core::prefs::ToolPaths::default(),
@@ -620,6 +624,7 @@ impl NavesApp {
             self.note_terrain(&source.terrain);
         }
         self.roads_serial = self.terrain_serial;
+        self.roads_progress = progress::RoadProgress::default();
         self.roads_job = Some(RoadJob::start(
             self.form.dir(),
             (self.locate_tools)(),
@@ -923,28 +928,32 @@ impl NavesApp {
             .unwrap_or_default()
     }
 
+    /// Takes in what the roads job reported: the stage it is at, then the roads or why there are none.
     fn poll_roads(&mut self) {
-        let Some(msg) = self.roads_job.as_ref().and_then(RoadJob::poll) else {
-            return;
-        };
-        self.roads_job = None;
-        self.roads = match msg {
-            RoadsMsg::Ready(generated) => {
-                self.road_problems = levels::roads::problems(&generated);
-                // the 3D view shows the terrain the roads shaped; the serial says which edits it was made from
-                self.shaped = Some((Arc::new(generated.heightmap.clone()), self.roads_serial));
-                RoadsState::Ready(Arc::new(*generated))
-            }
-            RoadsMsg::ToolsMissing(error) => {
-                self.shaped = None;
-                RoadsState::ToolsMissing(error)
-            }
-            RoadsMsg::Failed(error) => {
-                self.shaped = None;
-                RoadsState::Failed(error)
-            }
-        };
-        self.generation += 1;
+        while let Some(msg) = self.roads_job.as_ref().and_then(RoadJob::poll) {
+            self.roads = match msg {
+                RoadsMsg::Progress(line) => {
+                    self.roads_progress.note(&line);
+                    continue;
+                }
+                RoadsMsg::Ready(generated) => {
+                    self.road_problems = levels::roads::problems(&generated);
+                    // the 3D view shows the terrain the roads shaped; the serial says which edits it was made from
+                    self.shaped = Some((Arc::new(generated.heightmap.clone()), self.roads_serial));
+                    RoadsState::Ready(Arc::new(*generated))
+                }
+                RoadsMsg::ToolsMissing(error) => {
+                    self.shaped = None;
+                    RoadsState::ToolsMissing(error)
+                }
+                RoadsMsg::Failed(error) => {
+                    self.shaped = None;
+                    RoadsState::Failed(error)
+                }
+            };
+            self.roads_job = None;
+            self.generation += 1;
+        }
     }
 
     fn poll_source(&mut self) {
@@ -1349,6 +1358,18 @@ impl NavesApp {
         rows.extend(self.road_problems.iter().cloned());
         rows.extend(self.edit_problems.iter().cloned());
         rows.extend(self.agent_problems.rows());
+        // a level that could not be generated is seen from every level, not only in its own panel: the problem
+        // belongs to no level, so the list shows it wherever you are
+        if let HeightmapState::Failed(error) = &self.heightmap {
+            rows.push(problems::Problem::note(format!(
+                "The terrain could not be read: {error}"
+            )));
+        }
+        if let RoadsState::Failed(error) | RoadsState::ToolsMissing(error) = &self.roads {
+            rows.push(problems::Problem::note(format!(
+                "The roads and objects could not be generated: {error}"
+            )));
+        }
         if let Some(error) = &self.form.error {
             rows.push(problems::Problem::note(format!("Not saved: {error}")));
         }

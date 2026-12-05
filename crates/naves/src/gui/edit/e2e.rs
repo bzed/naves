@@ -1398,6 +1398,7 @@ fn write_layer(
         base: Some(&generated.dem),
         features: &generated.features,
         pieces: &generated.pieces,
+        objects: &generated.footprints,
     };
     let under = render_topdown(&generated.heightmap, req, None, None).unwrap();
     let mut over = render_layer(MapLayer::TerrainChanges, &data, req).unwrap();

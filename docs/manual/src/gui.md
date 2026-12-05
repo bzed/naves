@@ -33,6 +33,14 @@ the thick row in its own colour. A level appears when it can do something; today
 
 Every level but the project ends with *Earthwork shapes* (see [Earthwork](#earthwork)).
 
+Every level is generated in the background when the project opens and again when its inputs change (an import, a
+fetch, a change of the sources or the area in the project settings); you never press a key for it. While a level is being generated, its row shows a
+spinner in place of its number and ends with *generating*; the head of the left panel says the stage, for the roads
+for example "Placing the roads, 3 of 5 stages" (reading the data, reading the road pieces, placing the roads,
+shaping the terrain, checking the roads). The roads and the objects come out of the same generation, so levels 4
+and 7 show it together. A level that could not be generated shows `▲` and *failed*; hover the row, or open the
+level, to read why.
+
 Hover a row to see its key; **F1** lists all [keyboard shortcuts](shortcuts.md) of the level you are in, and **Ctrl+B** builds.
 
 ### Layers
@@ -48,8 +56,13 @@ Level 4, **Roads and paths**, has **Roads** (at their true width, at least a pix
 that they read on every base map), **Paths** (dashed, brown) and **Drivable**, drawn along each road piece: green
 for a piece vehicles can drive, amber for one that is steeper or more tilted than its family is aimed at but still drivable, red
 and twice as wide with cross ticks for one that cannot be driven, grey for a track that only has to be walkable.
-The road layers appear when the roads are generated, which takes a moment after the project opens (the panel says
-"Placing roads"); they are not drawn before. The roads need the sources listed in `sources.osm` and
+
+Level 7, **Objects**, has **Objects**: every object the generation placed (road pieces, junctions, bridges, the
+models you placed) as its outline in the dark road ink over a light fill, the way the game's map draws buildings,
+and the deck of every bridge. An object the game's catalogue does not know is a small square.
+
+The road and object layers appear when the roads are generated, which takes a moment after the project opens (the stack shows
+a spinner on the level and its head says the stage); they are not drawn before. The roads need the sources listed in `sources.osm` and
 the DayZ Server install: without the install the panel says what is missing and has a button that opens the settings.
 **Click a road** to read its model, surface, grade, cross fall, distance from the ground and whether it can be
 driven, and where it was generated from. What is wrong with the roads is listed under Problems, each with its
@@ -63,7 +76,7 @@ active level belong to the window and are not saved in `naves.toml`. Switching, 
 anew.
 
 A 3 px band in the active level's colour runs along the top of the map, and a line below the map says what
-you can do. The numbers never change: key 4 is Roads and paths.
+you can do (on level 0, that every level is generated on its own and a digit goes to a level). The numbers never change: key 4 is Roads and paths.
 
 The right column has the same [sections](#the-level-panel-left) as the left panel: **Base map**, then **Levels** (the
 stack), then **Selected** while something is selected (or **Picked model** while a model picked in the list waits to
@@ -78,6 +91,9 @@ and **Imagery**.
 - **Imagery** shows the satellite or aerial images of `sources.imagery`, merged as the build merges them, so
   you can check the result before a long build. Ground that no file covers is drawn in a checkered grey, so
   a gap cannot be mistaken for ground. Without imagery files the map says how to add them.
+
+Around the map, where there is no map, every base map is one plain dark colour, the colour around the map view,
+so that the edge of the map is easy to see; the layers draw nothing there.
 
 On a small window the bottom dock folds to its button row (below 560 px of height), then the left panel to
 a thin strip with a button that opens it (below 900 px of width). The map stays. The
@@ -514,7 +530,9 @@ fails they give the reason (a missing tool is named together with the variable t
 invalid value.
 
 **Problems** lists what is wrong: the warnings and the error of the last build, the notes of the imagery merge,
-and a setting that was not saved. They stay in the build log too. The tab says how many there are ("Problems 3");
+a setting that was not saved, and a level that could not be generated (a terrain that cannot be read, roads and
+objects that could not be generated, for example because the DayZ tools are missing); those last ones are listed
+on every level. They stay in the build log too. The tab says how many there are ("Problems 3");
 with none it says "No problems". The list follows the level you are in, and the box **All** shows every level.
 A row that has a position takes the map there when you click it. **F8** goes to the next problem and
 **Shift+F8** to the previous one, wrapping around. The box *Problems on the map* in the section *Base map* on the

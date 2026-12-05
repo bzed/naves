@@ -441,6 +441,10 @@ fn reset_removes_the_edit() {
     s.click(piece.x, piece.y);
     s.key(Key::X);
     assert_eq!(s.saved().objects.len(), 1);
+    // the properties are under the stack; level 7's layer row puts Reset below the fold of the test's window
+    s.h.get_by_role_and_label(Role::Button, "Reset")
+        .scroll_to_me();
+    s.h.run_steps(3);
     s.h.get_by_role_and_label(Role::Button, "Reset").click();
     s.h.run_steps(3);
     assert_eq!(s.saved().objects.len(), 0, "the build generates it again");

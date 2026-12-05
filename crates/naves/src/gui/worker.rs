@@ -347,6 +347,8 @@ pub enum RoadsState {
 
 /// What a road job reports.
 pub enum RoadsMsg {
+    /// A line about the step the generation is at.
+    Progress(String),
     /// The roads.
     Ready(Box<Generated>),
     /// The tools are missing.
@@ -367,6 +369,10 @@ impl RoadJob {
         let (tx, rx) = channel();
         let dir = dir.to_path_buf();
         std::thread::spawn(move || {
+            let report = |line: &str| {
+                // the window may be gone already
+                tx.send(RoadsMsg::Progress(line.to_owned())).ok();
+            };
             let msg = match tools {
                 Err(error) => RoadsMsg::ToolsMissing(error),
                 Ok(tools) => match Project::load(&dir) {
@@ -377,7 +383,7 @@ impl RoadJob {
                         &tools,
                         Stages::DEFAULT,
                         source,
-                        &|_| {},
+                        &report,
                     ) {
                         Ok(generated) => RoadsMsg::Ready(Box::new(generated)),
                         Err(error) => RoadsMsg::Failed(error.to_string()),
@@ -389,8 +395,14 @@ impl RoadJob {
         Self { rx }
     }
 
-    /// The result, once it is there. A thread that ended without a result (it panicked) is a failure, so that the
-    /// roads do not stay "generating" for good.
+    /// A job fed by the test through the other end of `rx`.
+    #[cfg(test)]
+    pub fn from_channel(rx: Receiver<RoadsMsg>) -> Self {
+        Self { rx }
+    }
+
+    /// The next message, once there is one: progress lines, then the result. A thread that ended without a result
+    /// (it panicked) is a failure, so that the roads do not stay "generating" for good.
     pub fn poll(&self) -> Option<RoadsMsg> {
         match self.rx.try_recv() {
             Ok(msg) => Some(msg),
@@ -490,6 +502,41 @@ mod tests {
             matches!(job.poll(), Some(RoadsMsg::Failed(_))),
             "a generation that panicked must not leave the roads generating for good"
         );
+    }
+
+    #[test]
+    fn a_road_job_reports_its_stages_before_the_roads() {
+        let root = tempfile::tempdir().unwrap();
+        let fakes = FakeEnv::new(&root.path().join("fake")).unwrap();
+        let proj = root.path().join("proj");
+        std::fs::create_dir_all(proj.join("osm")).unwrap();
+        project(&proj);
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/osm/koenigssee_roads.osm.pbf");
+        std::fs::copy(fixture, proj.join("osm/roads.osm.pbf")).unwrap();
+        let mut p = Project::load(&proj).unwrap();
+        p.sources.osm = vec!["osm/roads.osm.pbf".into()];
+        p.save(&proj).unwrap();
+        naves_export::osm_import::import(&proj, &p, false).unwrap();
+        let job = RoadJob::start(&proj, Ok(fakes.tools()), None);
+        let deadline = std::time::Instant::now() + crate::gui::testing::HANG_GUARD;
+        let mut lines = Vec::new();
+        let end = loop {
+            match job.poll() {
+                Some(RoadsMsg::Progress(line)) => lines.push(line),
+                Some(msg) => break msg,
+                None => {
+                    assert!(std::time::Instant::now() < deadline, "timed out");
+                    std::thread::yield_now();
+                }
+            }
+        };
+        assert!(matches!(end, RoadsMsg::Ready(_)), "{lines:?}");
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some("Reading the elevation data")
+        );
+        assert!(lines.iter().any(|l| l == "Placing the roads"), "{lines:?}");
     }
 
     fn project(dir: &Path) {

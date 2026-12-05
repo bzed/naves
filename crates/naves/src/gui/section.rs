@@ -13,6 +13,7 @@ use std::path::Path;
 use eframe::egui::{self, Sense, TextStyle, WidgetInfo};
 
 use super::NavesApp;
+use super::progress::LevelWork;
 use super::theme::tokens;
 
 /// The space above a section that follows something.
@@ -164,6 +165,28 @@ pub(super) fn level_head(app: &NavesApp, ui: &mut egui::Ui) {
         note_galley,
         quiet,
     );
+    work_line(ui, &app.level_work(level), text_x);
+}
+
+/// Under the head: what the level is doing while it is generated (a spinner and the stage), or `▲` and why it could
+/// not be generated. Nothing while it is idle.
+fn work_line(ui: &mut egui::Ui, work: &LevelWork, indent: f32) {
+    let (text, colour) = match work {
+        LevelWork::Idle => return,
+        LevelWork::Working(text) => (text.clone(), ui.visuals().weak_text_color()),
+        LevelWork::Failed(reason) => (
+            format!("▲ Not generated: {reason}"),
+            super::theme::problem(ui.visuals()),
+        ),
+    };
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        if matches!(work, LevelWork::Working(_)) {
+            ui.add(egui::Spinner::new().size(12.0).color(colour));
+        }
+        ui.add(egui::Label::new(egui::RichText::new(text).color(colour)).wrap());
+    });
 }
 
 /// One file of a list: its name on one line, cut with "…" when it is too long, the whole path in the tooltip.
