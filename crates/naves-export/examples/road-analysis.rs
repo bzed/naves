@@ -25,10 +25,11 @@
 //! highest_fill H`), and, sampled every `cell/2` m along every road, `JUDGE road_to_original |g1-g0| p50 .. p90 ..
 //! p99 .. max .. n ..` (how far the built terrain is from the original where the road runs), `JUDGE grade ..` and
 //! `JUDGE grade_over_ceiling share S` with `JUDGE grade_over_ceiling_by_kind <family> share S n N` (the grade along
-//! the road against the ceiling of the family that sets it), `JUDGE lean ..` (the fall across the road), and for the
-//! named bridge sites `JUDGE bridge <way> span <n> end_step_first .. end_step_second ..`, `none` for a way the
-//! placement gave no span. `HEIGHTMAP_DUMP=<path>` writes the final heights as little-endian `f32` bytes, for the
-//! byte-identity check of two runs.
+//! the road against the ceiling of the family that sets it), `JUDGE lean ..` (the fall across the road) with the ten
+//! largest samples as `JUDGE lean_worst at (x, y) lean L road <stretch>` and the share of samples that lean more than
+//! 0.10 (`JUDGE lean_over_0.10 share S`), and for the named bridge sites `JUDGE bridge <way> span <n>
+//! end_step_first .. end_step_second ..`, `none` for a way the placement gave no span. `HEIGHTMAP_DUMP=<path>`
+//! writes the final heights as little-endian `f32` bytes, for the byte-identity check of two runs.
 
 #![expect(
     clippy::indexing_slicing,
@@ -4219,6 +4220,13 @@ fn ceiling_of(net: &naves_core::roadplace::PlacedNetwork, road: usize) -> f64 {
         .map_or(f64::NAN, |placed| grade_ceiling(placed.family))
 }
 
+/// The stretch id of the road `road`, as the placement names it.
+fn stretch_of(net: &naves_core::roadplace::PlacedNetwork, road: usize) -> String {
+    net.roads
+        .get(road)
+        .map_or_else(|| "none".to_string(), |placed| placed.slot.stretch.clone())
+}
+
 /// How the output names the family of the road `road` (the surface, which is what the grade ceiling depends on).
 fn family_of(net: &naves_core::roadplace::PlacedNetwork, road: usize) -> String {
     net.roads.get(road).map_or_else(
@@ -4271,6 +4279,8 @@ fn judge(
     let mut over_ceiling: Vec<bool> = Vec::new();
     let mut by_family: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut leans: Vec<f64> = Vec::new();
+    // the lean with where it was sampled and the road there, for the worst sites of the run
+    let mut lean_sites: Vec<(f64, (f64, f64), usize)> = Vec::new();
     for strip in &profiles.strips {
         let half_width = strip.half_width;
         for run in strip_runs(strip) {
@@ -4290,7 +4300,9 @@ fn judge(
                     point.1 - half_width * normal.1,
                 );
                 if half_width > 0.0 {
-                    leans.push((left - right).abs() / (2.0 * half_width));
+                    let lean = (left - right).abs() / (2.0 * half_width);
+                    leans.push(lean);
+                    lean_sites.push((lean, point, road));
                 }
                 if let Some((previous, previous_road)) = before
                     && distance > 0.0
@@ -4355,6 +4367,29 @@ fn judge(
         pct(&mut leans, 1.0),
     );
     println!("JUDGE lean p50 {p50:.4} p90 {p90:.4} p99 {p99:.4} max {max:.4} n {leans_count}");
+    // where the terrain tips a road: the ten largest leans, ties in map order, so two runs list the same sites
+    lean_sites.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then(a.1.0.total_cmp(&b.1.0))
+            .then(a.1.1.total_cmp(&b.1.1))
+    });
+    for (lean, (x, y), road) in lean_sites.iter().take(10) {
+        println!(
+            "JUDGE lean_worst at ({x:.0}, {y:.0}) lean {lean:.4} road {}",
+            stretch_of(net, *road)
+        );
+    }
+    let steep = lean_sites
+        .iter()
+        .filter(|(lean, _, _)| *lean > 0.10)
+        .count();
+    let share = if leans_count == 0 {
+        0.0
+    } else {
+        f64::from(u32::try_from(steep).unwrap_or(u32::MAX))
+            / f64::from(u32::try_from(leans_count).unwrap_or(1))
+    };
+    println!("JUDGE lean_over_0.10 share {share:.4}");
     // ---- the named bridge sites: the step from the deck's end onto the ground the terrain gives
     for way in BRIDGE_WAYS {
         let mut found = false;
