@@ -417,8 +417,9 @@ fn kind_chips_filter_a_group() {
     // the chip again lifts the filter
     h.get_by_label("Curve").click();
     h.run_steps(3);
-    assert!(h.query_by_label(&straight.name).is_some());
     assert!(h.state().palette.filters.is_empty());
+    // the list may still be taking in what a background job read: the row comes once it settled
+    step_until(&mut h, |h| h.query_by_label(&straight.name).is_some());
 }
 
 #[test]

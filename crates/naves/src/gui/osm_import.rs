@@ -1,39 +1,56 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! "Import OSM data": the project's own copy of the OpenStreetMap data, made in the background from the
-//! settings panel (or from the build panel, when a build says the copy is missing), and by agents.
+//! "Import OSM data" and "Fetch OSM data": the project's own copy of the OpenStreetMap data, made in the background
+//! from the settings panel (or from the build panel, when a build says the copy is missing), from an extract of the
+//! project, or downloaded from the Overpass API when the project has no extract of its own.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::JoinHandle;
 
 use eframe::egui::{self, RichText};
 use naves_core::project::Project;
+use naves_export::osm_fetch::{OVERPASS_ENDPOINT, fetch_osm};
 use naves_export::osm_import::{ImportOutcome, ImportReport, import_with};
 
 use super::theme::{active, on_active, problem};
 use super::{Line, NavesApp};
 use crate::mcp::editor::ImportReply;
 
-/// What an import reports back.
+/// What a job of this module does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsmJobKind {
+    /// Read the extracts listed in `sources.osm` into the project's copy; `refresh` replaces the copy.
+    Import {
+        /// Read the extracts again and replace the copy.
+        refresh: bool,
+    },
+    /// Download the OpenStreetMap data of the map's area from the Overpass API and import it.
+    Fetch,
+}
+
+/// What an import or a fetch reports back.
 enum ImportMsg {
     /// A line of progress.
     Progress(String),
     Done(ImportReport),
+    /// The extract was fetched, listed and imported as `path` (the file, relative to the project).
+    Fetched(PathBuf),
     Failed(String),
 }
 
-/// An import running on its own thread.
+/// An import or a fetch running on its own thread.
 pub struct OsmImportJob {
     rx: Receiver<ImportMsg>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl OsmImportJob {
-    fn start(dir: &Path, refresh: bool) -> Self {
+    fn start(dir: &Path, kind: OsmJobKind, overpass: Option<&str>) -> Self {
         let (tx, rx) = channel();
         let dir = dir.to_path_buf();
+        let overpass = overpass.unwrap_or(OVERPASS_ENDPOINT).to_string();
         let handle = std::thread::spawn(move || {
             let progress_tx = tx.clone();
             let progress = move |line: &str| {
@@ -42,14 +59,17 @@ impl OsmImportJob {
             };
             let result = Project::load(&dir)
                 .map_err(|e| e.to_string())
-                .and_then(|project| {
-                    import_with(&dir, &project, refresh, &progress).map_err(|e| e.to_string())
+                .and_then(|project| match kind {
+                    OsmJobKind::Import { refresh } => {
+                        import_with(&dir, &project, refresh, &progress)
+                            .map(ImportMsg::Done)
+                            .map_err(|e| e.to_string())
+                    }
+                    OsmJobKind::Fetch => fetch_osm(&dir, &project, &overpass, &progress)
+                        .map(ImportMsg::Fetched)
+                        .map_err(|e| e.to_string()),
                 });
-            tx.send(match result {
-                Ok(outcome) => ImportMsg::Done(outcome),
-                Err(error) => ImportMsg::Failed(error),
-            })
-            .ok();
+            tx.send(result.unwrap_or_else(ImportMsg::Failed)).ok();
         });
         Self {
             rx,
@@ -57,7 +77,7 @@ impl OsmImportJob {
         }
     }
 
-    /// The end of the import, once there is one. A thread that died without a result is a failure.
+    /// The end of the job, once there is one. A thread that died without a result is a failure.
     ///
     /// The lines of progress that came in meanwhile are put into `lines`.
     fn poll(&mut self, lines: &mut Vec<String>) -> Option<ImportMsg> {
@@ -89,7 +109,7 @@ pub enum ImportPlace {
     Build,
 }
 
-/// What the GUI holds about the import of the OSM copy.
+/// What the GUI holds about the import and the fetch of the OSM copy.
 #[derive(Default)]
 pub struct OsmImportState {
     /// The import that runs in the background.
@@ -102,6 +122,8 @@ pub struct OsmImportState {
     pub(super) confirm_refresh: Option<ImportPlace>,
     /// The last build failed for want of the OSM copy: the build panel offers the import.
     pub(super) build_needs: bool,
+    /// The Overpass API the fetch asks; `None` is the public one (`OVERPASS_ENDPOINT`). Tests set a local server.
+    pub(super) overpass: Option<String>,
 }
 
 impl NavesApp {
@@ -122,6 +144,9 @@ impl NavesApp {
         if self.building() {
             return Err("A build is running; wait for it to end".to_string());
         }
+        if self.get_missing_running() {
+            return Err("A fetch of the missing data is running; wait for it to end".to_string());
+        }
         if let Some(error) = &self.form.error {
             return Err(error.clone());
         }
@@ -132,12 +157,48 @@ impl NavesApp {
         } else {
             "Importing OSM data".to_string()
         }));
-        self.osm.job = Some(OsmImportJob::start(self.form.dir(), refresh));
+        self.osm.job = Some(OsmImportJob::start(
+            self.form.dir(),
+            OsmJobKind::Import { refresh },
+            None,
+        ));
         Ok(())
     }
 
-    /// Takes in the end of the import: the log and the status line say what happened, the map data is read
-    /// again from the new copy and the agents that wait are answered.
+    /// Starts downloading the OpenStreetMap data of the map's area from the Overpass API; the import of what was
+    /// downloaded follows on the same thread.
+    ///
+    /// # Errors
+    ///
+    /// An import or a fetch already runs, a build runs, or the project has unsaved errors.
+    pub fn start_osm_fetch(&mut self) -> Result<(), String> {
+        if self.osm.job.is_some() {
+            return Err("A fetch is already running in the editor".to_string());
+        }
+        if self.building() {
+            return Err("A build is running; wait for it to end".to_string());
+        }
+        if self.get_missing_running() {
+            return Err("A fetch of the missing data is running; wait for it to end".to_string());
+        }
+        if let Some(error) = &self.form.error {
+            return Err(error.clone());
+        }
+        self.osm.confirm_refresh = None;
+        self.osm.status = None;
+        self.log.push(Line::Info(
+            "Fetching the OpenStreetMap data of the map (Overpass API)".to_string(),
+        ));
+        self.osm.job = Some(OsmImportJob::start(
+            self.form.dir(),
+            OsmJobKind::Fetch,
+            self.osm.overpass.as_deref(),
+        ));
+        Ok(())
+    }
+
+    /// Takes in the end of the job: the log and the status line say what happened, the map data is read again from
+    /// the new copy and the agents that wait are answered.
     pub(super) fn poll_osm_import(&mut self) {
         let mut lines = Vec::new();
         let msg = self.osm.job.as_mut().and_then(|job| job.poll(&mut lines));
@@ -159,17 +220,43 @@ impl NavesApp {
                 if report.outcome != ImportOutcome::UpToDate {
                     self.reload_osm_data();
                 }
-                Ok(report)
+                Some(Ok(report))
+            }
+            ImportMsg::Fetched(path) => {
+                let text = format!("Fetched {} and imported it.", path.display());
+                self.log.push(Line::Result(text.clone()));
+                self.osm.status = Some((false, text));
+                self.osm.build_needs = false;
+                // the project file now lists the extract: the settings swap the fetch for the import buttons
+                self.reload_project_form();
+                self.reload_osm_data();
+                // no agent can start a fetch (there is no MCP action for it), so nothing waits for an answer
+                None
             }
             ImportMsg::Failed(error) => {
                 self.log.push(Line::Error(error.clone()));
                 self.osm.status = Some((true, error.clone()));
-                Err(error)
+                Some(Err(error))
             }
         };
-        for reply in std::mem::take(&mut self.osm.replies) {
-            reply.send(result.clone()).ok();
+        if let Some(result) = result {
+            for reply in std::mem::take(&mut self.osm.replies) {
+                reply.send(result.clone()).ok();
+            }
         }
+    }
+
+    /// Reads `naves.toml` again into the settings form, for a change the fetch made (the project now lists the
+    /// extract, so the settings offer the import buttons instead). A file that cannot be read leaves the form as it
+    /// is: the next change to it saves what it holds.
+    pub(super) fn reload_project_form(&mut self) {
+        let Ok(form) = super::settings::SettingsForm::load(self.form.dir()) else {
+            return;
+        };
+        self.form = form;
+        // a new extract is no news for the elevation: the map is read again by `reload_osm_data`, not built anew
+        self.heightmap_inputs = super::heightmap_inputs(&self.form.project);
+        self.agent_problems.project_saved();
     }
 
     /// An agent asked for an import: it starts as the button would start it, and the answer comes at its end.
@@ -242,6 +329,35 @@ impl NavesApp {
         {
             self.osm.status = Some((true, error));
         }
+        self.osm_status_ui(ui);
+    }
+
+    /// The fetch button of the settings panel, for a project without an extract of its own: it downloads the
+    /// OpenStreetMap data of the map's area and imports it. The result is the line below.
+    pub(super) fn osm_fetch_ui(&mut self, ui: &mut egui::Ui) {
+        let running = self.osm_import_running();
+        let idle = !running && !self.building();
+        let mut start = false;
+        ui.horizontal(|ui| {
+            let button =
+                egui::Button::new(RichText::new("Fetch OSM data").color(on_active(ui.visuals())))
+                    .fill(active(ui.visuals()));
+            if ui.add_enabled(idle, button).clicked() {
+                start = true;
+            }
+            if running {
+                ui.spinner();
+                ui.label("Fetching: see the log");
+            }
+        });
+        if start && let Err(error) = self.start_osm_fetch() {
+            self.osm.status = Some((true, error));
+        }
+        self.osm_status_ui(ui);
+    }
+
+    /// What the last import or fetch said, under its button.
+    fn osm_status_ui(&self, ui: &mut egui::Ui) {
         match &self.osm.status {
             Some((true, text)) => {
                 ui.colored_label(problem(ui.visuals()), format!("▲ {text}"));

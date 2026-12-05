@@ -225,3 +225,19 @@ fn the_tooltip_has_the_number_of_the_constant() {
     let tip = (steep.tooltip)();
     assert!(tip.contains(&format!("{WALK_LIMIT_DEG:.0}°")), "{tip}");
 }
+
+#[test]
+fn the_objects_layer_has_a_key_and_says_what_it_draws() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = started(root.path());
+    h.run_steps(3);
+    go(&mut h, egui::Key::Num7);
+    h.state_mut().panel.on.insert(MapLayer::Objects);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("Object, at its outline")
+            .is_some()
+    );
+    let def = BUILT.iter().find(|d| d.level == Level::Objects).unwrap();
+    assert!((def.layers[0].tooltip)().contains("bridge"));
+}

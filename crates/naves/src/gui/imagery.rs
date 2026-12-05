@@ -312,6 +312,9 @@ impl NavesApp {
         if self.fetch.is_some() {
             return Err("a fetch is already running; wait for it or cancel it".to_string());
         }
+        if self.get_missing_running() {
+            return Err("a fetch of the missing data is running; wait for it to end".to_string());
+        }
         if self
             .agent_calls
             .as_ref()
@@ -443,6 +446,20 @@ impl NavesApp {
                 .unwrap_or_default(),
             _ => Vec::new(),
         }
+    }
+
+    /// The banner over the map when the project's imagery could not be read: the map is drawn without a satellite
+    /// base, as for a project without imagery.
+    pub(super) fn imagery_banner(ui: &mut egui::Ui, why: &str) {
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.colored_label(
+                    problem(ui.visuals()),
+                    format!("▲ The map is drawn without the satellite imagery: {why}"),
+                );
+            });
     }
 
     /// The imagery part of the project panel.

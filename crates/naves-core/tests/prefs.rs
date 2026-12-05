@@ -690,3 +690,25 @@ fn folded_groups_are_kept_per_level_and_pruned() {
     let written = std::fs::read_to_string(&defaults).unwrap();
     assert!(!written.contains("folded"), "{written}");
 }
+
+#[test]
+fn a_project_opens_with_the_roads_and_paths_and_an_empty_choice_is_kept() {
+    let d = dir();
+    let path = default_path(d.path());
+    assert_eq!(
+        Preferences::default().map.start_layers,
+        ["roads", "paths", "objects"],
+        "the generated roads and objects are drawn without a visit to the settings"
+    );
+    let mut prefs = Preferences::default();
+    prefs.map.start_layers.clear();
+    prefs.save(&path).unwrap();
+    assert!(
+        Preferences::load(&path)
+            .unwrap()
+            .map
+            .start_layers
+            .is_empty(),
+        "every layer switched off stays off"
+    );
+}

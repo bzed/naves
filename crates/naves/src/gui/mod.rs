@@ -22,6 +22,7 @@ mod layers;
 mod layout;
 pub(crate) mod levels;
 mod map_view;
+mod missing_inputs;
 mod osm_import;
 mod palette;
 mod palette_list;
@@ -29,6 +30,7 @@ mod picture;
 mod prefs_agents;
 mod prefs_window;
 mod problems;
+mod progress;
 mod rail;
 mod section;
 mod selection;
@@ -165,6 +167,8 @@ pub struct NavesApp {
     /// The roads behind the road layers.
     roads: RoadsState,
     roads_job: Option<RoadJob>,
+    /// The stage the roads job that runs has reported last.
+    roads_progress: progress::RoadProgress,
     /// The game's road pieces, junctions and bridges, once they are read.
     catalog: Option<Arc<naves_core::catalog::PieceCatalog>>,
     catalog_job: Option<CatalogJob>,
@@ -288,6 +292,8 @@ pub struct NavesApp {
     build_replies: Vec<crate::mcp::editor::BuildReply>,
     /// The import of the OSM copy: the job, who waits for it and what it said.
     osm: osm_import::OsmImportState,
+    /// "Get missing data": the run that fetches every input the project lacks, and what it said.
+    missing: missing_inputs::MissingInputsState,
     log: Vec<Line>,
     locate_tools: ToolLocator,
     /// A fetch of imagery, running in the background.
@@ -365,6 +371,7 @@ impl NavesApp {
             heightmap: HeightmapState::NoDem,
             roads: RoadsState::NoOsm,
             roads_job: None,
+            roads_progress: progress::RoadProgress::default(),
             catalog: None,
             catalog_job: None,
             catalog_tools: naves_core::prefs::ToolPaths::default(),
@@ -442,6 +449,7 @@ impl NavesApp {
             build_progress: Vec::new(),
             build_replies: Vec::new(),
             osm: osm_import::OsmImportState::default(),
+            missing: missing_inputs::MissingInputsState::default(),
             log: Vec::new(),
             locate_tools,
             fetch: None,
@@ -621,6 +629,7 @@ impl NavesApp {
             self.note_terrain(&source.terrain);
         }
         self.roads_serial = self.terrain_serial;
+        self.roads_progress = progress::RoadProgress::default();
         self.roads_job = Some(RoadJob::start(
             self.form.dir(),
             (self.locate_tools)(),
@@ -924,28 +933,32 @@ impl NavesApp {
             .unwrap_or_default()
     }
 
+    /// Takes in what the roads job reported: the stage it is at, then the roads or why there are none.
     fn poll_roads(&mut self) {
-        let Some(msg) = self.roads_job.as_ref().and_then(RoadJob::poll) else {
-            return;
-        };
-        self.roads_job = None;
-        self.roads = match msg {
-            RoadsMsg::Ready(generated) => {
-                self.road_problems = levels::roads::problems(&generated);
-                // the 3D view shows the terrain the roads shaped; the serial says which edits it was made from
-                self.shaped = Some((Arc::new(generated.heightmap.clone()), self.roads_serial));
-                RoadsState::Ready(Arc::new(*generated))
-            }
-            RoadsMsg::ToolsMissing(error) => {
-                self.shaped = None;
-                RoadsState::ToolsMissing(error)
-            }
-            RoadsMsg::Failed(error) => {
-                self.shaped = None;
-                RoadsState::Failed(error)
-            }
-        };
-        self.generation += 1;
+        while let Some(msg) = self.roads_job.as_ref().and_then(RoadJob::poll) {
+            self.roads = match msg {
+                RoadsMsg::Progress(line) => {
+                    self.roads_progress.note(&line);
+                    continue;
+                }
+                RoadsMsg::Ready(generated) => {
+                    self.road_problems = levels::roads::problems(&generated);
+                    // the 3D view shows the terrain the roads shaped; the serial says which edits it was made from
+                    self.shaped = Some((Arc::new(generated.heightmap.clone()), self.roads_serial));
+                    RoadsState::Ready(Arc::new(*generated))
+                }
+                RoadsMsg::ToolsMissing(error) => {
+                    self.shaped = None;
+                    RoadsState::ToolsMissing(error)
+                }
+                RoadsMsg::Failed(error) => {
+                    self.shaped = None;
+                    RoadsState::Failed(error)
+                }
+            };
+            self.roads_job = None;
+            self.generation += 1;
+        }
     }
 
     fn poll_source(&mut self) {
@@ -1005,6 +1018,7 @@ impl NavesApp {
                 surfaces: Arc::new(preview.surfaces),
                 imagery: data.imagery.clone(),
                 copy_problem: data.copy_problem.clone(),
+                imagery_problem: data.imagery_problem.clone(),
             });
             self.generation += 1;
         }
@@ -1052,7 +1066,8 @@ impl NavesApp {
         self.start_roads(Some(source));
     }
 
-    /// The merge warnings of a new map's imagery: in the log, and as the merge problems (which they replace).
+    /// The merge warnings of a new map's imagery, and why it has no imagery at all: in the log, and as the merge
+    /// problems (which they replace).
     fn take_in_imagery_warnings(&mut self, data: &worker::MapData) {
         self.merge_problems.clear();
         if let Some(imagery) = &data.imagery {
@@ -1066,11 +1081,18 @@ impl NavesApp {
                     .map(problems::Problem::note),
             );
         }
+        if let Some(problem) = &data.imagery_problem {
+            // the banner over the map says it too; the list keeps it next to the other problems of the sources
+            self.log.push(Line::Warning(problem.clone()));
+            self.merge_problems
+                .push(problems::Problem::note(problem.clone()));
+        }
     }
 
     fn poll_background(&mut self) {
         self.poll_fetch();
         self.poll_osm_import();
+        self.poll_get_missing();
         self.poll_roads();
         self.poll_catalog();
         self.poll_source();
@@ -1180,6 +1202,7 @@ impl NavesApp {
             || self.job.is_some()
             || self.fetch.is_some()
             || self.osm.job.is_some()
+            || self.get_missing_running()
             || self.preview_job.is_some()
             || self.roads_job.is_some()
             || self.source_job.is_some()
@@ -1340,6 +1363,18 @@ impl NavesApp {
         rows.extend(self.road_problems.iter().cloned());
         rows.extend(self.edit_problems.iter().cloned());
         rows.extend(self.agent_problems.rows());
+        // a level that could not be generated is seen from every level, not only in its own panel: the problem
+        // belongs to no level, so the list shows it wherever you are
+        if let HeightmapState::Failed(error) = &self.heightmap {
+            rows.push(problems::Problem::note(format!(
+                "The terrain could not be read: {error}"
+            )));
+        }
+        if let RoadsState::Failed(error) | RoadsState::ToolsMissing(error) = &self.roads {
+            rows.push(problems::Problem::note(format!(
+                "The roads and objects could not be generated: {error}"
+            )));
+        }
         if let Some(error) = &self.form.error {
             rows.push(problems::Problem::note(format!("Not saved: {error}")));
         }
@@ -1577,6 +1612,9 @@ impl NavesApp {
         if self.osm.job.is_some() {
             return Err("An import is running; wait for it to end".to_string());
         }
+        if self.get_missing_running() {
+            return Err("A fetch of the missing data is running; wait for it to end".to_string());
+        }
         self.osm.build_needs = false;
         self.log.clear();
         self.build_problems.clear();
@@ -1808,13 +1846,17 @@ impl NavesApp {
         let count = sources.dem.len() + sources.land_cover.len() + sources.osm.len();
         let count = section::files_text(count);
         section::section(ui, "project-sources", "Sources", Some(&count), true, |ui| {
+            self.missing_inputs_ui(ui);
+            ui.add_space(8.0);
             section::source_group(ui, "Elevation", &sources.dem, NO_DEM);
             ui.add_space(8.0);
             section::source_group(ui, "Land cover", &sources.land_cover, "None.");
             ui.add_space(8.0);
             section::source_group(ui, "OpenStreetMap", &sources.osm, "None.");
-            if !sources.osm.is_empty() {
-                ui.add_space(4.0);
+            ui.add_space(4.0);
+            if sources.osm.is_empty() {
+                self.osm_fetch_ui(ui);
+            } else {
                 self.osm_import_ui(ui, osm_import::ImportPlace::Settings);
             }
             ground_without_files_ui(ui, &sources.land_cover, &sources.osm);
@@ -1914,6 +1956,9 @@ impl NavesApp {
         };
         if let Some(why) = &data.copy_problem {
             self.osm_copy_banner(ui, why);
+        }
+        if let Some(why) = &data.imagery_problem {
+            Self::imagery_banner(ui, why);
         }
         if self.panel.base == Overlay::Imagery && data.imagery.is_none() {
             ui.centered_and_justified(|ui| {

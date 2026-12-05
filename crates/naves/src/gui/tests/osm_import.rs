@@ -159,6 +159,23 @@ fn a_project_without_osm_files_has_no_button() {
 }
 
 #[test]
+fn a_project_without_extracts_offers_to_fetch_them() {
+    let root = tempfile::tempdir().unwrap();
+    // no extract listed: there is nothing to import, so the settings offer the download instead
+    let dir = project(&root.path().join("a"));
+    let mut h = state_harness(app(&root.path().join("a"), &dir));
+    h.run_steps(4);
+    assert_eq!(buttons(&h, "Fetch OSM data"), 1);
+    assert_eq!(buttons(&h, "Import OSM data"), 0);
+    // with an extract listed the fetch has nothing to do, and the import button takes its place
+    let dir = without_copy(&root.path().join("b"));
+    let mut h = state_harness(app(&root.path().join("b"), &dir));
+    h.run_steps(4);
+    assert_eq!(buttons(&h, "Fetch OSM data"), 0);
+    assert!(buttons(&h, "Import OSM data") >= 1);
+}
+
+#[test]
 fn a_refresh_asks_before_it_replaces_the_copy() {
     let root = tempfile::tempdir().unwrap();
     let dir = with_roads(root.path());
@@ -313,4 +330,245 @@ fn the_ground_panel_says_its_shares_lack_the_openstreetmap_ground() {
             dir.display()
         );
     }
+}
+
+#[test]
+fn an_import_starts_the_roads_again_from_the_new_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = without_copy(root.path());
+    let mut h = state_harness(app(root.path(), &dir));
+    // without a copy the roads started on open and failed: the extract is listed, the copy is not there
+    step_until(&mut h, |h| {
+        !matches!(h.state().roads, RoadsState::Generating)
+    });
+    match &h.state().roads {
+        RoadsState::Failed(error) => assert!(error.contains("naves osm import"), "{error}"),
+        _ => panic!("the roads did not fail without the copy"),
+    }
+    h.state_mut().start_osm_import(false).unwrap();
+    step_until(&mut h, |h| !h.state().osm_import_running());
+    // the import's end starts them again, no key pressed, and they are read from the new copy
+    assert!(matches!(h.state().roads, RoadsState::Generating));
+    step_until(&mut h, |h| {
+        !matches!(h.state().roads, RoadsState::Generating)
+    });
+    match &h.state().roads {
+        RoadsState::Ready(generated) => assert_ne!(generated.features.len(), 0),
+        RoadsState::Failed(e) | RoadsState::ToolsMissing(e) => panic!("{e}"),
+        _ => panic!("the roads are not there"),
+    }
+}
+
+// ---- "Get missing data": every input the project lacks, fetched in the background ----
+
+/// The project with a height model, a land cover file and an OpenStreetMap extract, all of them on disk: only the
+/// imagery is missing.
+fn all_but_imagery(root: &Path) -> PathBuf {
+    let dir = project(root);
+    std::fs::create_dir_all(dir.join("landcover")).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/landcover/koenigssee.tif"),
+        dir.join("landcover/ground.tif"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("osm")).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/osm/koenigssee_roads.osm.pbf"),
+        dir.join("osm/roads.osm.pbf"),
+    )
+    .unwrap();
+    let mut p = Project::load(&dir).unwrap();
+    p.sources.land_cover = vec!["landcover/ground.tif".into()];
+    p.sources.osm = vec!["osm/roads.osm.pbf".into()];
+    p.save(&dir).unwrap();
+    dir
+}
+
+/// A catalogue that makes the imagery source a WMS, so that the fetch goes through the network of the test.
+fn wms_catalog(root: &Path) -> PathBuf {
+    let path = root.join("imagery-sources.toml");
+    std::fs::write(
+        &path,
+        "[[source]]\nid = \"sentinel2-scenes\"\nname = \"WMS test\"\nkind = \"wms\"\n\
+         url = \"https://example.org/wms\"\nlayer = \"ortho\"\nmax_px = 2000\nnative_m = 10.0\n\
+         licence = \"CC BY 4.0\"\nattribution = \"Test credit\"\n",
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn get_missing_data_runs_in_the_background() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = all_but_imagery(root.path());
+    // the network holds the answer back until the test lets it through, so that the run cannot end before the
+    // editor had a frame to draw
+    let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut app = app(root.path(), &dir).with_http(std::sync::Arc::new(FakeWms {
+        gate: Some(std::sync::Arc::clone(&gate)),
+    }));
+    app.user_catalog = Some(wms_catalog(root.path()));
+    let mut h = state_harness(app);
+    step_until(&mut h, |h| ready(h).is_some());
+    h.run_steps(2);
+    // the one image the project lists is gone: the run fetches the imagery, and the file it writes takes the place
+    // of that line. Written after the map was read, because a map is not drawn from a listed image that is gone.
+    let mut p = Project::load(&dir).unwrap();
+    p.sources.imagery = vec![naves_core::project::ImageryFile {
+        path: "imagery/gone.tif".into(),
+        attribution: "credit".to_string(),
+        licence: "CC BY 4.0".to_string(),
+        non_commercial: false,
+    }];
+    p.save(&dir).unwrap();
+    // the button sits at the top of the Sources section
+    assert_eq!(buttons(&h, "Get missing data"), 1);
+    press(&mut h, "Get missing data");
+    h.run_steps(2);
+    // it works in the background: the editor keeps drawing while the fetch waits for its answer
+    assert!(h.state().get_missing_running());
+    assert!(
+        h.query_by_label_contains("Fetching: see the log").is_some(),
+        "the button does not say that it works"
+    );
+    gate.store(true, std::sync::atomic::Ordering::SeqCst);
+    step_until(&mut h, |h| !h.state().get_missing_running());
+    step_until(&mut h, |h| ready(h).is_some());
+    h.run_steps(2);
+    let (failed, text) = h.state().missing.status.clone().expect("a status line");
+    assert!(!failed, "{text}");
+    assert!(text.contains("every input now"), "{text}");
+    // the log says what every kind did: the three that were there were left alone, the imagery was added
+    let log = log_text(h.state());
+    for kind in ["elevation", "land cover", "OpenStreetMap"] {
+        assert!(
+            log.contains(&format!("{kind}: left alone")),
+            "{kind} in:\n{log}"
+        );
+    }
+    assert!(log.contains("imagery: added "), "{log}");
+    // the image that was listed but gone was replaced: the log names it, and it is off the list
+    assert!(
+        log.contains("imagery: replaced imagery/gone.tif (not on disk)"),
+        "{log}"
+    );
+    // the project lists the image and keeps the other files where they were
+    let listed = Project::load(&dir).unwrap();
+    assert_eq!(
+        listed.sources.imagery.len(),
+        1,
+        "{:?}",
+        listed.sources.imagery
+    );
+    assert_ne!(
+        listed.sources.imagery[0].path,
+        PathBuf::from("imagery/gone.tif"),
+        "the gone image is still on the list"
+    );
+    assert_eq!(
+        listed.sources.land_cover,
+        vec![PathBuf::from("landcover/ground.tif")]
+    );
+    assert_eq!(
+        listed.sources.dem,
+        vec![PathBuf::from("dem/koenigssee.tif")]
+    );
+    // and a second run finds nothing to do
+    h.state_mut().start_get_missing_data().unwrap();
+    step_until(&mut h, |h| !h.state().get_missing_running());
+    let (failed, text) = h.state().missing.status.clone().unwrap();
+    assert!(!failed, "{text}");
+    assert!(text.contains("nothing to fetch"), "{text}");
+}
+
+/// A local Overpass API that answers every request with `body`. It reads each whole request (head and body) before
+/// it answers: closing a socket with unread data resets the connection on Windows.
+fn overpass(body: Vec<u8>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let mut want = usize::MAX;
+            while request.len() < want {
+                let Ok(n) = stream.read(&mut chunk) else {
+                    break;
+                };
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+                if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    want = end + 4 + length;
+                }
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            // the client may have gone already: the test then fails on its own assertions
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    format!("http://{addr}/api/interpreter")
+}
+
+#[test]
+fn the_fetch_button_downloads_lists_and_imports_the_data() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let body = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/osm_overpass_json/valid"),
+    )
+    .unwrap();
+    let mut app = app(root.path(), &dir);
+    app.osm.overpass = Some(overpass(body));
+    let mut h = state_harness(app);
+    h.run_steps(4);
+    press(&mut h, "Fetch OSM data");
+    h.run_steps(1);
+    assert!(h.state().osm_import_running());
+    // a second start while the first runs is refused
+    assert!(h.state_mut().start_osm_fetch().is_err());
+    step_until(&mut h, |h| {
+        !h.state().osm_import_running() && h.state().osm.status.is_some()
+    });
+    let (failed, text) = h.state().osm.status.clone().unwrap();
+    assert!(!failed, "{text}");
+    assert!(text.starts_with("Fetched "), "{text}");
+    assert!(dir.join("osm/overpass.osm.pbf").is_file());
+    let listed = Project::load(&dir).unwrap().sources.osm;
+    assert_eq!(listed, [PathBuf::from("osm/overpass.osm.pbf")]);
+    // the settings now list the extract and offer the import instead of the fetch
+    h.run_steps(4);
+    assert_eq!(buttons(&h, "Fetch OSM data"), 0);
+    assert!(buttons(&h, "Import OSM data") >= 1);
+}
+
+#[test]
+fn a_failed_fetch_says_why_under_the_button() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut app = app(root.path(), &dir);
+    app.osm.overpass = Some(overpass(b"not json".to_vec()));
+    let mut h = state_harness(app);
+    h.run_steps(4);
+    press(&mut h, "Fetch OSM data");
+    step_until(&mut h, |h| {
+        !h.state().osm_import_running() && h.state().osm.status.is_some()
+    });
+    let (failed, _) = h.state().osm.status.clone().unwrap();
+    assert!(failed);
+    assert_eq!(buttons(&h, "Fetch OSM data"), 1);
 }

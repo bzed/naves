@@ -348,9 +348,11 @@ fn drawing_order_is_stable() {
             MapLayer::TooSteepToWalk,
             MapLayer::Roads,
             MapLayer::Paths,
+            MapLayer::Objects,
             MapLayer::Drivable,
         ]
     );
+    assert_eq!(MapLayer::Objects.id(), "objects");
     assert_eq!(MapLayer::TooSteepToWalk.id(), "too_steep_to_walk");
 }
 
@@ -462,6 +464,7 @@ fn layer_of(
         base: None,
         features,
         pieces,
+        objects: &[],
     };
     render_layer(layer, &data, &whole(hm, px)).unwrap()
 }
@@ -568,6 +571,7 @@ fn terrain_changes_tint_cut_and_fill_differently() {
         base: Some(&base),
         features: &[],
         pieces: &[],
+        objects: &[],
     };
     let img = render_layer(MapLayer::TerrainChanges, &data, &whole(&shaped, 640)).unwrap();
     let cut = img.get_pixel(60, 320);
@@ -595,6 +599,7 @@ fn terrain_changes_tint_cut_and_fill_differently() {
             base: Some(&base),
             features: &[],
             pieces: &[],
+            objects: &[],
         },
         &whole(&slight, 64),
     )
@@ -650,4 +655,110 @@ fn fade_changes_only_alpha() {
     assert_eq!(faded.get_pixel(0, 0), &Rgba([10, 20, 30, 100]));
     assert_eq!(faded.get_pixel(1, 0), &Rgba([1, 2, 3, 0]));
     assert_eq!(fade(&img, 1.0), img);
+}
+
+#[test]
+fn an_object_is_drawn_as_its_outline_in_road_ink_over_a_light_fill() {
+    // 640 m on 640 px: a 40 m square from 300 to 340 m in both directions
+    let hm = map(64, |_, _| 100.0);
+    let square = vec![
+        (300.0, 300.0),
+        (340.0, 300.0),
+        (340.0, 340.0),
+        (300.0, 340.0),
+    ];
+    let data = LayerData {
+        objects: std::slice::from_ref(&square),
+        ..LayerData::new(&hm)
+    };
+    let img = render_layer(MapLayer::Objects, &data, &whole(&hm, 640)).unwrap();
+    // north is up: map north 320 m is row 640 - 320
+    let inside = img.get_pixel(320, 320);
+    assert!(
+        inside[3] > 0 && inside[3] < 255,
+        "the inside is filled lightly: {inside:?}"
+    );
+    let edge = img.get_pixel(300, 320);
+    assert_eq!(
+        edge.0,
+        [INK[0], INK[1], INK[2], 255],
+        "the outline is road ink"
+    );
+    assert_eq!(img.get_pixel(280, 320)[3], 0, "nothing outside");
+    assert_eq!(img.get_pixel(320, 280)[3], 0, "nothing outside");
+}
+
+#[test]
+fn an_object_with_fewer_than_three_corners_draws_nothing() {
+    let hm = map(64, |_, _| 100.0);
+    let line = vec![(300.0, 300.0), (340.0, 300.0)];
+    let data = LayerData {
+        objects: std::slice::from_ref(&line),
+        ..LayerData::new(&hm)
+    };
+    let img = render_layer(MapLayer::Objects, &data, &whole(&hm, 64)).unwrap();
+    assert!(img.pixels().all(|p| p[3] == 0));
+}
+
+#[test]
+fn the_ground_outside_the_map_is_one_plain_colour() {
+    use naves_core::render::OUTSIDE;
+    // 8 x 8 vertices of 10 m: the map is 0 to 80 m; the view reaches 40 m past it on every side, at 1 px per metre
+    let hm = map(8, |col, row| 10.0 * col + 3.0 * row);
+    let surfaces = SurfaceGrid::from_fn(8, 10.0, |_, _| SurfaceClass::Grass);
+    for overlay in [
+        Overlay::Hillshade,
+        Overlay::Slope,
+        Overlay::Height,
+        Overlay::Surface,
+    ] {
+        let req = RenderRequest {
+            x0: -40.0,
+            y0: -40.0,
+            x1: 120.0,
+            y1: 120.0,
+            px: 160,
+            overlay,
+        };
+        let img = render_topdown(&hm, &req, Some(&surfaces), None).unwrap();
+        for (col, row, p) in img.enumerate_pixels() {
+            let east = -40.0 + f64::from(col) + 0.5;
+            let north = 120.0 - (f64::from(row) + 0.5);
+            let outside = !(0.0..80.0).contains(&east) || !(0.0..80.0).contains(&north);
+            if outside {
+                assert_eq!(p.0, OUTSIDE, "{overlay:?} at {east}, {north}");
+            } else {
+                assert_ne!(p.0, OUTSIDE, "{overlay:?} at {east}, {north}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_layers_draw_nothing_outside_the_map() {
+    // a wall at the east edge would be hatched along the whole strip beside the map if the edge were repeated
+    let hm = map(8, |col, _| if col >= 7.0 { 200.0 } else { 0.0 });
+    let base = map(8, |_, _| -50.0);
+    let data = LayerData {
+        base: Some(&base),
+        ..LayerData::new(&hm)
+    };
+    let req = RenderRequest {
+        x0: -40.0,
+        y0: -40.0,
+        x1: 120.0,
+        y1: 120.0,
+        px: 160,
+        overlay: Overlay::Hillshade,
+    };
+    for layer in [MapLayer::TooSteepToWalk, MapLayer::TerrainChanges] {
+        let img = render_layer(layer, &data, &req).unwrap();
+        for (col, row, p) in img.enumerate_pixels() {
+            let east = -40.0 + f64::from(col) + 0.5;
+            let north = 120.0 - (f64::from(row) + 0.5);
+            if !(0.0..80.0).contains(&east) || !(0.0..80.0).contains(&north) {
+                assert_eq!(p[3], 0, "{layer:?} at {east}, {north}");
+            }
+        }
+    }
 }

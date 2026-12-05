@@ -184,6 +184,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "osm_overpass_json"
+path = "fuzz_targets/osm_overpass_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "osm_manifest_parse"
 path = "fuzz_targets/osm_manifest_parse.rs"
 test = false

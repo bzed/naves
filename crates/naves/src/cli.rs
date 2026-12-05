@@ -21,11 +21,14 @@ use naves_export::build::{BuildOutput, build};
 use naves_export::dem_fetch::{
     DemFetchRequest, MAPTERHORN, RealTiles, describe_dem_fetch, fetch_dem,
 };
+use naves_export::fetch_missing::{Endpoints, fetch_missing};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, describe_fetch, fetch};
+use naves_export::landcover_fetch::{WORLDCOVER_BASE, fetch_landcover};
 use naves_export::navmesh::{
     NavmeshOptions, NavmeshReport, NavmeshSource, generate_navmesh, seed_of_report,
 };
 use naves_export::navmesh_server::{DATA_PORT, DataServer, ServerOptions, Stopper};
+use naves_export::osm_fetch::{OVERPASS_ENDPOINT, fetch_osm};
 use naves_export::osm_import::{ImportOutcome, import_with};
 use naves_export::tools::Tools;
 
@@ -76,6 +79,11 @@ enum Command {
     Build {
         /// The project folder (the one with `naves.toml`).
         dir: PathBuf,
+    },
+    /// Fetch every input a project is missing: elevation, land cover, OpenStreetMap data and imagery.
+    Fetch {
+        /// The project folder (default: the current folder).
+        dir: Option<PathBuf>,
     },
     /// Build the navigation mesh of the project's world from `DayZDiag`'s data server or from a capture.
     Navmesh {
@@ -132,6 +140,11 @@ enum Command {
         #[command(subcommand)]
         action: DemAction,
     },
+    /// Fetch land cover (ESA `WorldCover`) for the area of a project.
+    Landcover {
+        #[command(subcommand)]
+        action: LandcoverAction,
+    },
     /// Keep the project's own copy of the OpenStreetMap data of its area.
     Osm {
         #[command(subcommand)]
@@ -161,6 +174,15 @@ enum DemAction {
 }
 
 #[derive(Subcommand)]
+enum LandcoverAction {
+    /// Fetch the ESA `WorldCover` tiles the map needs into the `landcover` folder and list them in `sources.land_cover`.
+    Fetch {
+        /// The project folder (default: the current folder).
+        dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum OsmAction {
     /// Import the OpenStreetMap extracts of `[sources] osm` for the area of a project into `osm/copy.osm.pbf`.
     Import {
@@ -169,6 +191,12 @@ enum OsmAction {
         /// Read the extracts again and replace the copy, even when it covers the map.
         #[arg(long)]
         refresh: bool,
+    },
+    /// Download the OpenStreetMap data of the area of a project from the Overpass API into `osm/overpass.osm.pbf`,
+    /// list it in `sources.osm` and import it. For a project without extracts of its own.
+    Fetch {
+        /// The project folder (default: the current folder).
+        dir: Option<PathBuf>,
     },
 }
 
@@ -221,6 +249,7 @@ pub fn run(cli: Cli) -> Result<()> {
             extent,
         } => new_project(&dir, &name, center, extent),
         Command::Build { dir } => build_project(&dir),
+        Command::Fetch { dir } => fetch_project(&dir.unwrap_or_else(|| PathBuf::from("."))),
         Command::Navmesh {
             dir,
             server,
@@ -268,10 +297,16 @@ pub fn run(cli: Cli) -> Result<()> {
                 },
             ),
         },
+        Command::Landcover { action } => match action {
+            LandcoverAction::Fetch { dir } => {
+                landcover_fetch(&dir.unwrap_or_else(|| PathBuf::from(".")))
+            }
+        },
         Command::Osm { action } => match action {
             OsmAction::Import { dir, refresh } => {
                 osm_import(&dir.unwrap_or_else(|| PathBuf::from(".")), refresh)
             }
+            OsmAction::Fetch { dir } => osm_fetch(&dir.unwrap_or_else(|| PathBuf::from("."))),
         },
         Command::Gui { dir } => crate::gui::run(&dir.unwrap_or_else(|| PathBuf::from("."))),
         Command::Man => {
@@ -298,7 +333,7 @@ fn new_project(dir: &Path, name: &str, center: (f64, f64), extent: f64) -> Resul
     }
     output::result(&format!("Created {}", file.display()));
     output::result(
-        "Next: `naves dem fetch` writes a bare-earth height model into the project, or add your own files to `sources.dem` in `naves.toml`. Then run `naves build`.",
+        "Next: `naves fetch` downloads a height model, the land cover, the OpenStreetMap data and a satellite image of the map; your own files go into `sources.dem` and the other lists in `naves.toml`. Then run `naves build`.",
     );
     Ok(())
 }
@@ -699,6 +734,88 @@ fn run_mcp(dir: Option<&Path>, attach: Option<Option<&str>>, project: Option<&Pa
     }
 }
 
+/// `naves fetch`: fetches every input the project is missing, and leaves the kinds that have a file on disk alone.
+///
+/// A listed file that is gone is named; when its kind is fetched anyway, the file that fetch writes takes its place
+/// and the gone entry comes off the list. A kind whose fetch fails keeps its list as it was. One kind that fails
+/// does not stop the others, and the run ends with an error when a kind failed.
+fn fetch_project(dir: &Path) -> Result<()> {
+    // the imagery source a run falls back on is looked up in the user's catalogue, as `imagery fetch` does
+    let catalog = user_catalog_path();
+    let endpoints = Endpoints {
+        imagery_catalog: catalog.as_deref(),
+        ..Endpoints::default()
+    };
+    let tiles = RealTiles::new(endpoints.dem);
+    output::note(
+        "Elevation from Mapterhorn (https://mapterhorn.com); land cover from ESA WorldCover \
+         (https://esa-worldcover.org/), CC BY 4.0; OpenStreetMap from the Overpass API \
+         (https://overpass-api.de/), © OpenStreetMap contributors, ODbL 1.0; imagery from Sentinel-2, \
+         Copernicus Sentinel data",
+    );
+    let report = fetch_missing(dir, &endpoints, &tiles, &RealHttp::new(), &|line| {
+        output::note(line);
+    })?;
+    for kind in &report.kinds {
+        for file in &kind.added {
+            output::result(&format!("{}: added {}", kind.kind.name(), file.display()));
+        }
+        if let Some(line) = kind.replaced_line() {
+            output::result(&line);
+        }
+        for file in &kind.gone {
+            output::result(&format!(
+                "{}: {} is missing (listed in {}); `{}` writes a new one",
+                kind.kind.name(),
+                file.display(),
+                kind.kind.field(),
+                kind.kind.command()
+            ));
+        }
+        if let Some(error) = &kind.failed {
+            output::note(&format!("{}: failed: {error}", kind.kind.name()));
+        }
+        let left_alone = kind.added.is_empty() && kind.failed.is_none() && !kind.kept.is_empty();
+        if left_alone {
+            let files: Vec<String> = kind
+                .kept
+                .iter()
+                .map(|file| file.display().to_string())
+                .collect();
+            output::note(&format!(
+                "{}: left alone ({} on disk)",
+                kind.kind.name(),
+                files.join(", ")
+            ));
+        }
+    }
+    let failed: Vec<&str> = report.failures().map(|kind| kind.kind.name()).collect();
+    if !failed.is_empty() {
+        bail!("the fetch failed for: {}", failed.join(", "));
+    }
+    output::result(if report.added() == 0 {
+        "Every input of the project is there; nothing to fetch."
+    } else {
+        "The project has every input now; `naves build` uses them."
+    });
+    Ok(())
+}
+
+/// `naves osm fetch`: downloads the OpenStreetMap data of the project's area, lists it and imports it.
+fn osm_fetch(dir: &Path) -> Result<()> {
+    let project = Project::load(dir)?;
+    output::note(
+        "OpenStreetMap data © OpenStreetMap contributors, ODbL 1.0; asked for at the Overpass API \
+         (https://overpass-api.de/)",
+    );
+    let file = fetch_osm(dir, &project, OVERPASS_ENDPOINT, &output::note)?;
+    output::result(&format!("Added {}.", file.display()));
+    output::result(&format!(
+        "The project's copy {COPY_PBF} holds the data; `naves build` uses it."
+    ));
+    Ok(())
+}
+
 /// `naves osm import`: imports the OpenStreetMap extracts of the project into its own copy.
 fn osm_import(dir: &Path, refresh: bool) -> Result<()> {
     let project = Project::load(dir)?;
@@ -825,6 +942,22 @@ fn dem_fetch(dir: &Path, request: &DemFetchRequest) -> Result<()> {
         "Other elevation sources exist (national portals, Sonny's 20 m, FABDEM if non-commercial); none is implemented. Terrarium XYZ sources slot into dem_fetch.rs, other formats need their own fetcher.",
     );
     let files = fetch_dem(dir, &MAPTERHORN, request, &tiles, &|line| {
+        output::note(line);
+    })?;
+    for file in &files {
+        output::result(&format!("Added {}", file.display()));
+    }
+    output::result("naves.toml lists the files; `naves build` uses them.");
+    Ok(())
+}
+
+/// `naves landcover fetch`: downloads the `WorldCover` tiles of the project and lists them in `sources.land_cover`.
+fn landcover_fetch(dir: &Path) -> Result<()> {
+    let project = Project::load(dir)?;
+    output::note(
+        "Land cover from ESA WorldCover (https://esa-worldcover.org/), CC BY 4.0; each tile is 10 m ground classes",
+    );
+    let files = fetch_landcover(dir, &project, WORLDCOVER_BASE, &|line| {
         output::note(line);
     })?;
     for file in &files {

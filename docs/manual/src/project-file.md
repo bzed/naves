@@ -114,12 +114,15 @@ material cell; a larger `terrain_size` therefore means a sharper surface and a l
 adds `dem/mapterhorn_dtm.tif` at the front, so it is used ahead of 1° Copernicus tiles listed after it.
 `land_cover` the [ESA WorldCover](https://esa-worldcover.org/) GeoTIFF
 tiles and `osm` the OpenStreetMap extracts (`.osm.pbf`) that decide the ground surfaces. Both are optional;
-Náves does not download anything. Fetch for example:
+Náves downloads them only when you ask it to: `naves landcover fetch` gets the tiles the map needs and adds them to
+`land_cover`, `naves dem fetch` does the same for the elevation, and `naves osm fetch` downloads the OpenStreetMap
+data of the area (from the Overpass API) and adds it to `osm` when the project has no extract of its own. Otherwise
+fetch by hand, for example:
 
 ```sh
-# land cover, a 3° × 3° tile (here N45 E012)
+# land cover, a 3° × 3° tile (here N45 E012); folder landcover/
 curl -fO https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N45E012_Map.tif
-# OpenStreetMap, a regional extract
+# OpenStreetMap, a regional extract; folder osm/
 curl -fLO https://download.geofabrik.de/europe/germany/bayern/oberbayern-latest.osm.pbf
 ```
 

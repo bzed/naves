@@ -76,7 +76,8 @@ Every pixel of the answer is empty or blank: the map lies outside the area the s
 **`<file>: the file is missing`**
 A file listed in `sources.imagery` is not in the project folder, for example because a project was copied without its
 `imagery` folder. When the name is one that `naves imagery fetch` writes, the message gives the command to get it
-again; otherwise copy the file back or take it off the list.
+again; otherwise copy the file back or take it off the list. The editor shows the map without the satellite base
+and says at the top of the map which file it could not read; the Problems tab lists it as well.
 
 **`overlaps no other image, its colours are not matched`**
 A file touches the map but does not overlap any other image, so there is nothing to match its colours to. It is used

@@ -29,7 +29,8 @@ existing project.
 | `--center <LAT>,<LON>` | centre of the real-world area in degrees, for example `47.585,12.965` (a negative latitude is written `-33.9,18.4`) |
 | `--extent <METRES>` | side length of the real-world square in metres |
 
-The new project has no elevation data yet: add DEM files to `sources.dem` before you build.
+The new project has no elevation data yet: `naves fetch` gets every input it lacks (see below), or add DEM files
+to `sources.dem` before you build.
 
 ## `naves build`
 
@@ -69,6 +70,35 @@ control and do not share it**. The tools the build needs, and the variables that
 | Variable | Meaning |
 |---|---|
 | `DAYZ_SERVER` | the DayZ Server install that provides `dayzOffline.enoch` (default: `<Steam>/steamapps/common/DayZServer`) |
+
+## `naves fetch`
+
+```sh
+naves fetch [DIR]
+```
+
+Fetches every input the project in `DIR` (default: the current folder) lacks, and leaves the kinds that have a
+file on disk alone. The four kinds, in this order, each with the command that fetches it on its own:
+
+| Kind | `naves.toml` | Fetched with | From |
+|---|---|---|---|
+| elevation | `sources.dem` | `naves dem fetch` | Mapterhorn, a bare-earth height model |
+| land cover | `sources.land_cover` | `naves landcover fetch` | ESA WorldCover tiles |
+| OpenStreetMap | `sources.osm` | `naves osm fetch` | the Overpass API |
+| imagery | `sources.imagery` | `naves imagery fetch sentinel2-scenes` | one Sentinel-2 scene |
+
+A kind that has at least one listed file on disk is left alone, so a project that brings its own Copernicus tiles
+keeps them and gets the rest. A listed file that is **not** on disk is reported by name with the command that writes
+a new one, and a run never writes over the file of a user, who may have moved it somewhere else. When the kind of a
+gone file is fetched anyway — it lists nothing that is on disk — the file that the fetch writes takes its place and
+the gone entry comes off the list, and the report says so per kind (`elevation: replaced dem/Copernicus_E012_00_DEM.tif
+(not on disk)`); that way a later `naves build` does not stop on a line that points at nothing. A kind that fails is
+reported with its reason, keeps its list as it was, and the other kinds are fetched anyway; the command then ends
+with an error naming them. A project whose four kinds are all there is not touched at all.
+
+The files and their licences are the ones the single commands write; the map credits them when it is built. See
+[Getting started](getting-started.md), [`naves dem fetch`](#naves-dem-fetch), [`naves landcover fetch`](#naves-landcover-fetch),
+[`naves osm fetch`](#naves-osm-fetch) and [`naves imagery fetch`](#naves-imagery-fetch).
 
 ## `naves navmesh`
 
@@ -129,6 +159,29 @@ It writes, inside the project:
 Where Mapterhorn has nothing finer than Copernicus GLO-30 (most of the world outside Europe and the US) the command
 refuses, says so and leaves `naves.toml` as it is; `--force` fetches the 30 m fallback anyway. Any other error also
 leaves `naves.toml` unchanged. See [Getting started](getting-started.md#2-add-elevation-data).
+
+## `naves landcover fetch`
+
+```sh
+naves landcover fetch [DIR]
+```
+
+Fetches the [ESA WorldCover](https://esa-worldcover.org/) land cover tiles for the area of the project in `DIR`
+(default: the current folder) plus a margin, from
+`https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/`, and lists them in `sources.land_cover` of
+`naves.toml`. A tile covers 3° of latitude and longitude (about 330 km) and about 85 MB; which tiles the area needs
+follows from its position and is printed with each download.
+
+It writes, inside the project:
+
+- `landcover/ESA_WorldCover_10m_2021_v200_<TILE>_Map.tif`, one file per tile, under the name the mosaic uses
+  (`N45E012` is the tile whose south-west corner is 45 °N, 12 °E);
+- the entry of every tile at the end of `sources.land_cover` (a file that is listed already is not added again).
+
+A tile whose file is already in `landcover/` is not downloaded again, so a second run only fetches what is missing.
+An error leaves the files that were written in place and `naves.toml` as it was. The files are © ESA WorldCover
+project 2021, CC BY 4.0, which the built map credits. See [Getting started](getting-started.md#ground-from-real-data)
+and [Project file](project-file.md).
 
 ## `naves mcp`
 
@@ -196,3 +249,28 @@ When an extract has changed since the import, a plain import stops and names the
 A refresh lists the edits in `edits/ways.toml` whose OpenStreetMap original changed (`w<id>` for a way, `n<id>` for
 a node you moved whose original position is another now): they still apply, but may no
 longer match it. See [Troubleshooting](troubleshooting.md) and [Project file](project-file.md).
+
+## `naves osm fetch`
+
+```sh
+naves osm fetch [DIR]
+```
+
+Downloads the OpenStreetMap data of the area of the project in `DIR` (default: the current folder) from the
+[Overpass API](https://overpass-api.de/) and imports it, for a project that has no extract of its own yet. It asks for
+every node, way and relation of the area to import (the map plus 1 km on every side) and then writes, inside the
+project:
+
+- `osm/overpass.osm.pbf`, the answer as an extract (written atomically);
+- the entry `osm/overpass.osm.pbf` at the end of `sources.osm` of `naves.toml` (a project that lists it already keeps
+  one entry);
+- the project's own copy `osm/copy.osm.pbf`, read from the new extract.
+
+The query is `[out:json][timeout:600][maxsize:1073741824];(nwr(S,W,N,E););(._;>;);out body;` with the corners of the
+area in degrees with seven decimals, rounded outwards so the answer covers the whole area. The answer may be up to
+1 GB; one that the server marks as incomplete (it ran into its limits or the query timed out) is refused rather than
+written, because the extract would claim an area it does not hold. Elements the fetch cannot use (a node without a
+position, a relation member of an unknown type) are left out and counted in a progress line.
+
+The data is © OpenStreetMap contributors, ODbL 1.0, which the built map credits. A second fetch replaces the extract
+and reads the project's copy again. See [Getting started](getting-started.md#roads) and [Project file](project-file.md).

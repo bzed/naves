@@ -12,7 +12,7 @@ use crate::gui::NavesApp;
 pub const DEF: LevelDef = LevelDef {
     level: Level::Project,
     panel,
-    status: "Project settings are on the left. Press 1 to read the terrain.",
+    status: "Project settings are on the left. Every level is generated on its own; press a digit to go to a level.",
     layers: &[],
     pick: None,
     tools: &[],

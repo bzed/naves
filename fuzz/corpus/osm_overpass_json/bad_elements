@@ -1,0 +1,67 @@
+{
+  "version": 0.6,
+  "elements": [
+    {
+      "type": "node",
+      "lat": 47.57,
+      "lon": 12.94
+    },
+    {
+      "type": "node",
+      "id": 2,
+      "lon": 12.94
+    },
+    {
+      "type": "node",
+      "id": 3,
+      "lat": 47.57
+    },
+    {
+      "type": "node",
+      "id": 4,
+      "lat": 47.57,
+      "lon": 12.94,
+      "tags": {
+        "name": "kept"
+      }
+    },
+    {
+      "type": "area",
+      "id": 5,
+      "tags": {
+        "area": "yes"
+      }
+    },
+    {
+      "type": "way",
+      "id": 6,
+      "nodes": [4, 7],
+      "tags": {
+        "highway": "path"
+      }
+    },
+    {
+      "type": "relation",
+      "id": 8,
+      "members": [
+        {
+          "type": "way",
+          "ref": 6,
+          "role": "outer"
+        },
+        {
+          "type": "area",
+          "ref": 9,
+          "role": ""
+        },
+        {
+          "role": "label",
+          "type": "node"
+        }
+      ],
+      "tags": {
+        "type": "multipolygon"
+      }
+    }
+  ]
+}

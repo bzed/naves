@@ -408,8 +408,9 @@ pub struct MapPrefs {
     /// The base map a project opens with: `hillshade`, `slope`, `height`, `surface` or `imagery`.
     #[serde(skip_serializing_if = "is_default_base")]
     pub start_base: String,
-    /// The map layers a project opens with, by id.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// The map layers a project opens with, by id: the roads and the paths unless the user chose otherwise (an
+    /// empty list is written, so that a choice of none is kept).
+    #[serde(skip_serializing_if = "is_default_layers")]
     pub start_layers: Vec<String>,
     /// The terrain brushes' size and strength.
     #[serde(skip_serializing_if = "BrushPrefs::is_default")]
@@ -488,7 +489,7 @@ impl Default for MapPrefs {
             folded: BTreeMap::new(),
             unfolded: BTreeMap::new(),
             start_base: "hillshade".to_string(),
-            start_layers: Vec::new(),
+            start_layers: default_start_layers(),
             brush: BrushPrefs::default(),
             other: BTreeMap::new(),
         }
@@ -587,6 +588,20 @@ fn is_default_scale(v: &f32) -> bool {
 )]
 fn is_default_theme(v: &ThemeChoice) -> bool {
     *v == ThemeChoice::Dark
+}
+
+/// The layers a project opens with when the user chose none: the generated roads, paths and objects are drawn as
+/// soon as they are there.
+fn default_start_layers() -> Vec<String> {
+    vec![
+        "roads".to_string(),
+        "paths".to_string(),
+        "objects".to_string(),
+    ]
+}
+
+fn is_default_layers(v: &[String]) -> bool {
+    v == default_start_layers().as_slice()
 }
 
 fn is_default_base(v: &String) -> bool {

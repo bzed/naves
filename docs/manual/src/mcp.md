@@ -155,10 +155,12 @@ rectangle) and an `overlay`: `hillshade`, `slope`, `height`, `surface` (the grou
 image, decided as the build does it; the first `surface` render reads the project's land cover and OpenStreetMap
 files and is cached until the project changes) or `imagery` (the merged images of `sources.imagery`; ground without
 imagery is checkered, and a project without imagery files is an error that names `sources.imagery`). Inverted, empty or non-finite rectangles are
-errors. The map's size is in `heightmap_stats` as `map_size_m`.
+errors. The map's size is in `heightmap_stats` as `map_size_m`; a rectangle that reaches past the map is drawn
+plain dark (`#1e2329`) there.
 
 `render_topdown` also takes `layers`, a list of ids drawn over the overlay in a fixed order (the order of the list
-does not matter): `terrain_changes`, `too_steep_to_walk`, `roads`, `paths` and `drivable`. An unknown id is an
+does not matter): `terrain_changes`, `too_steep_to_walk`, `roads`, `paths`, `objects` (the outline of every generated object and
+bridge deck) and `drivable`. An unknown id is an
 error that lists the known ones. The layers that show the roads generate them (the first time; the result is cached
 until the project or `edits/ways.toml` changes), which needs the DayZ Server install; a render without those layers never
 does.

@@ -144,6 +144,9 @@ pub struct MapData {
     /// Why the project's OpenStreetMap copy could not be used (missing, not covering the map, damaged), when it
     /// could not. The surfaces are then decided without OpenStreetMap: no water, rock or built-up land from it.
     pub copy_problem: Option<String>,
+    /// Why the project's imagery could not be read (a file that is missing or unreadable), when it could not. The
+    /// map is then drawn without a satellite base, as a project without imagery.
+    pub imagery_problem: Option<String>,
 }
 
 /// The state of the heightmap behind the map view.
@@ -191,13 +194,19 @@ impl HeightmapJob {
                 let (surfaces, copy_error) =
                     project_surfaces_or_without_osm(&project, &dir, &heightmap)
                         .map_err(|e| e.to_string())?;
-                let imagery = load_imagery(&project, &dir, &|_| {}).map_err(|e| e.to_string())?;
+                // An imagery file that cannot be read leaves the map without a satellite base: the map must not
+                // depend on one file. The reason reaches the user through the banner over the map.
+                let (imagery, imagery_problem) = match load_imagery(&project, &dir, &|_| {}) {
+                    Ok(imagery) => (imagery, None),
+                    Err(error) => (None, Some(error.to_string())),
+                };
                 Ok(MapData {
                     dem: std::sync::Arc::new(dem),
                     heightmap: std::sync::Arc::new(heightmap),
                     surfaces: std::sync::Arc::new(surfaces),
                     imagery: imagery.map(std::sync::Arc::new),
                     copy_problem: copy_error.map(|e| e.to_string()),
+                    imagery_problem,
                 })
             })();
             tx.send(result).ok(); // the window may be gone already
@@ -225,6 +234,7 @@ impl HeightmapJob {
                     surfaces: std::sync::Arc::new(surfaces),
                     imagery: old.imagery.clone(),
                     copy_problem: copy_error.map(|e| e.to_string()),
+                    imagery_problem: old.imagery_problem.clone(),
                 })
             })();
             tx.send(result).ok(); // the window may be gone already
@@ -337,6 +347,8 @@ pub enum RoadsState {
 
 /// What a road job reports.
 pub enum RoadsMsg {
+    /// A line about the step the generation is at.
+    Progress(String),
     /// The roads.
     Ready(Box<Generated>),
     /// The tools are missing.
@@ -357,6 +369,10 @@ impl RoadJob {
         let (tx, rx) = channel();
         let dir = dir.to_path_buf();
         std::thread::spawn(move || {
+            let report = |line: &str| {
+                // the window may be gone already
+                tx.send(RoadsMsg::Progress(line.to_owned())).ok();
+            };
             let msg = match tools {
                 Err(error) => RoadsMsg::ToolsMissing(error),
                 Ok(tools) => match Project::load(&dir) {
@@ -367,7 +383,7 @@ impl RoadJob {
                         &tools,
                         Stages::DEFAULT,
                         source,
-                        &|_| {},
+                        &report,
                     ) {
                         Ok(generated) => RoadsMsg::Ready(Box::new(generated)),
                         Err(error) => RoadsMsg::Failed(error.to_string()),
@@ -379,9 +395,22 @@ impl RoadJob {
         Self { rx }
     }
 
-    /// The result, once it is there.
+    /// A job fed by the test through the other end of `rx`.
+    #[cfg(test)]
+    pub fn from_channel(rx: Receiver<RoadsMsg>) -> Self {
+        Self { rx }
+    }
+
+    /// The next message, once there is one: progress lines, then the result. A thread that ended without a result
+    /// (it panicked) is a failure, so that the roads do not stay "generating" for good.
     pub fn poll(&self) -> Option<RoadsMsg> {
-        self.rx.try_recv().ok()
+        match self.rx.try_recv() {
+            Ok(msg) => Some(msg),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(RoadsMsg::Failed(
+                "the road generation stopped without a result".to_string(),
+            )),
+        }
     }
 }
 
@@ -462,6 +491,53 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_road_job_whose_thread_died_is_a_failure() {
+        let (tx, rx) = channel::<RoadsMsg>();
+        let job = RoadJob { rx };
+        assert!(job.poll().is_none(), "nothing yet while the thread lives");
+        drop(tx);
+        assert!(
+            matches!(job.poll(), Some(RoadsMsg::Failed(_))),
+            "a generation that panicked must not leave the roads generating for good"
+        );
+    }
+
+    #[test]
+    fn a_road_job_reports_its_stages_before_the_roads() {
+        let root = tempfile::tempdir().unwrap();
+        let fakes = FakeEnv::new(&root.path().join("fake")).unwrap();
+        let proj = root.path().join("proj");
+        std::fs::create_dir_all(proj.join("osm")).unwrap();
+        project(&proj);
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/osm/koenigssee_roads.osm.pbf");
+        std::fs::copy(fixture, proj.join("osm/roads.osm.pbf")).unwrap();
+        let mut p = Project::load(&proj).unwrap();
+        p.sources.osm = vec!["osm/roads.osm.pbf".into()];
+        p.save(&proj).unwrap();
+        naves_export::osm_import::import(&proj, &p, false).unwrap();
+        let job = RoadJob::start(&proj, Ok(fakes.tools()), None);
+        let deadline = std::time::Instant::now() + crate::gui::testing::HANG_GUARD;
+        let mut lines = Vec::new();
+        let end = loop {
+            match job.poll() {
+                Some(RoadsMsg::Progress(line)) => lines.push(line),
+                Some(msg) => break msg,
+                None => {
+                    assert!(std::time::Instant::now() < deadline, "timed out");
+                    std::thread::yield_now();
+                }
+            }
+        };
+        assert!(matches!(end, RoadsMsg::Ready(_)), "{lines:?}");
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some("Reading the elevation data")
+        );
+        assert!(lines.iter().any(|l| l == "Placing the roads"), "{lines:?}");
+    }
 
     fn project(dir: &Path) {
         let mut p = Project::new("Test", 47.55, 12.975, 1500.0);
