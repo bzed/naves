@@ -3,11 +3,13 @@
 
 //! Level 7: the models placed on the ground.
 
-use eframe::egui;
+use eframe::egui::{self, Color32};
+use naves_core::render::MapLayer;
 
 use super::{Level, LevelDef, ToolDef};
 use crate::gui::NavesApp;
 use crate::gui::edit::{built, place};
+use crate::gui::layers::LayerDef;
 use crate::gui::palette::PaletteItem;
 use crate::gui::section::section;
 use crate::gui::selection::Selection;
@@ -19,7 +21,12 @@ pub const DEF: LevelDef = LevelDef {
     level: Level::Objects,
     panel,
     status: "Select: click a model to read it.",
-    layers: &[],
+    layers: &[LayerDef {
+        layer: MapLayer::Objects,
+        name: "Objects",
+        tooltip: objects_tooltip,
+        key: objects_key,
+    }],
     pick: Some(pick),
     tools: TOOLS,
     items,
@@ -92,6 +99,32 @@ fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
             }
         },
     );
+}
+
+fn objects_tooltip() -> String {
+    "What the generation placed: every road piece, junction and bridge as its outline, and the deck of every bridge. \
+     Hidden while the roads are being placed."
+        .to_string()
+}
+
+/// The ink and the fill of the layer, as the map draws them (`naves_core::render`).
+const INK: Color32 = Color32::from_rgb(0x1d, 0x29, 0x24);
+
+fn objects_key(ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 12.0), egui::Sense::hover());
+        let painter = ui.painter();
+        // the light fill over the white of the map's ground, then the outline
+        painter.rect_filled(rect, 0.0, Color32::WHITE);
+        painter.rect_filled(rect, 0.0, INK.gamma_multiply(0.25));
+        painter.rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.5, INK),
+            egui::StrokeKind::Inside,
+        );
+        ui.label("Object, at its outline");
+    });
 }
 
 /// A placed model comes first, then the objects the last build made.

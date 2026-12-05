@@ -353,7 +353,11 @@ const WALK_ONLY: Color32 = Color32::from_rgb(0x5a, 0x66, 0x60);
 pub fn needs_roads(layer: MapLayer) -> bool {
     matches!(
         layer,
-        MapLayer::Roads | MapLayer::Paths | MapLayer::Drivable | MapLayer::TerrainChanges
+        MapLayer::Roads
+            | MapLayer::Paths
+            | MapLayer::Objects
+            | MapLayer::Drivable
+            | MapLayer::TerrainChanges
     )
 }
 

@@ -697,8 +697,8 @@ fn a_project_opens_with_the_roads_and_paths_and_an_empty_choice_is_kept() {
     let path = default_path(d.path());
     assert_eq!(
         Preferences::default().map.start_layers,
-        ["roads", "paths"],
-        "the generated roads are drawn without a visit to the settings"
+        ["roads", "paths", "objects"],
+        "the generated roads and objects are drawn without a visit to the settings"
     );
     let mut prefs = Preferences::default();
     prefs.map.start_layers.clear();

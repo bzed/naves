@@ -168,6 +168,9 @@ pub struct Generated {
     pub objects: Vec<PlacedObject>,
     /// The height at which each object stands, in the order of `objects`.
     pub heights: Vec<f32>,
+    /// The outline of every object on the map in map metres, in the order of `objects`, then the deck of every
+    /// span in the order of `spans`: what the map's Objects layer draws.
+    pub footprints: Vec<Vec<(f64, f64)>>,
     /// The roads and paths in map coordinates.
     pub features: Vec<Feature>,
     /// The measurements of every road piece.
@@ -2126,6 +2129,7 @@ pub fn generate_from(
         outside,
         broken,
     };
+    let footprints = footprints(&objects, &spans, roads.catalog.as_ref());
     Ok(Generated {
         dem: dem_map,
         base,
@@ -2133,6 +2137,7 @@ pub fn generate_from(
         surfaces,
         objects,
         heights,
+        footprints,
         features,
         pieces,
         violations,
@@ -2153,6 +2158,55 @@ pub fn generate_from(
         lots: roads.net.lots.clone(),
         clean: roads.net.clean.clone(),
     })
+}
+
+/// Half the side of the square that stands for an object the catalog has no outline of, in map metres.
+const UNKNOWN_HALF_M: f64 = 1.0;
+
+/// The outline of every object in map metres, in the order of `objects`, then the deck of every span: the catalog's
+/// outline of the model turned to the object's yaw and scaled, or a small square where the catalog does not know
+/// the model.
+fn footprints(
+    objects: &[PlacedObject],
+    spans: &[BuiltSpan],
+    catalog: Option<&PieceCatalog>,
+) -> Vec<Vec<(f64, f64)>> {
+    let square = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(x, y)| (x * UNKNOWN_HALF_M, y * UNKNOWN_HALF_M));
+    let outlines = objects.iter().map(|object| {
+        let Some(outline) = catalog.and_then(|c| c.footprint(&object.model)) else {
+            return square
+                .iter()
+                .map(|(x, y)| (object.x + x, object.y + y))
+                .collect();
+        };
+        // the turn of the editor's outline of a selected object (`gui::edit::place::outline_of`)
+        let (sin, cos) = object.yaw.sin_cos();
+        let unit = object.scale;
+        outline
+            .iter()
+            .map(|&(x, y)| {
+                (
+                    object.x + unit * (x * sin + y * cos),
+                    object.y + unit * (x * cos - y * sin),
+                )
+            })
+            .collect()
+    });
+    let decks = spans.iter().map(|span| {
+        let half = span.width / 2.0;
+        let (sin, cos) = span.heading.sin_cos();
+        // across the deck, to the left of where the road runs
+        let across = (cos * half, -sin * half);
+        let [from, to] = span.ports;
+        vec![
+            (from.0 - across.0, from.1 - across.1),
+            (to.0 - across.0, to.1 - across.1),
+            (to.0 + across.0, to.1 + across.1),
+            (from.0 + across.0, from.1 + across.1),
+        ]
+    });
+    outlines.chain(decks).collect()
 }
 
 /// The strips as given to `conform`: a strip whose every segment lies on stretches tagged `naves:earthwork=no` is
@@ -2203,6 +2257,83 @@ fn earthwork_strips(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn object(model: &str, at: (f64, f64), yaw_deg: f64) -> PlacedObject {
+        PlacedObject {
+            id: None,
+            model: model.to_string(),
+            x: at.0,
+            y: at.1,
+            yaw: yaw_deg.to_radians(),
+            scale: 1.0,
+        }
+    }
+
+    fn near(a: (f64, f64), b: (f64, f64)) -> bool {
+        (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9
+    }
+
+    #[test]
+    fn an_object_the_catalog_does_not_know_is_a_small_square() {
+        let outlines = footprints(&[object("x\\unknown.p3d", (100.0, 50.0), 0.0)], &[], None);
+        let [square] = outlines.as_slice() else {
+            panic!("{outlines:?}");
+        };
+        assert_eq!(square.len(), 4);
+        for corner in square {
+            assert!((corner.0 - 100.0).abs() <= 1.0 + 1e-9, "{square:?}");
+            assert!((corner.1 - 50.0).abs() <= 1.0 + 1e-9, "{square:?}");
+        }
+    }
+
+    #[test]
+    fn a_known_object_is_its_catalog_outline_turned_to_its_yaw() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let model = catalog
+            .pieces(naves_core::catalog::Family::Asf3)
+            .first()
+            .expect("the synthetic catalog has an asphalt piece")
+            .model
+            .clone();
+        let outline = catalog.footprint(&model).expect("a piece has a footprint");
+        let turned = footprints(&[object(&model, (10.0, 20.0), 90.0)], &[], Some(&catalog));
+        let [got] = turned.as_slice() else {
+            panic!("{turned:?}");
+        };
+        // the same turn as the editor's outline of a selected object (`place::outline_of`)
+        for (&(x, y), &corner) in outline.iter().zip(got) {
+            assert!(
+                near(corner, (10.0 + x, 20.0 - y)),
+                "{corner:?} from {x}, {y}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_span_is_its_deck() {
+        let span = BuiltSpan {
+            id: "1:1-2".into(),
+            ways: vec![1],
+            at: (50.0, 0.0),
+            heading: std::f64::consts::FRAC_PI_2,
+            length: 100.0,
+            deck: 10.0,
+            width: 8.0,
+            ports: [(0.0, 0.0), (100.0, 0.0)],
+            port_decks: [10.0, 10.0],
+            objects: Vec::new(),
+            kind: "bridge_wood2".into(),
+        };
+        let outlines = footprints(&[], &[span], None);
+        let [deck] = outlines.as_slice() else {
+            panic!("{outlines:?}");
+        };
+        let expected = [(0.0, 4.0), (100.0, 4.0), (100.0, -4.0), (0.0, -4.0)];
+        assert_eq!(deck.len(), 4);
+        for corner in expected {
+            assert!(deck.iter().any(|c| near(*c, corner)), "{deck:?}");
+        }
+    }
 
     fn plain_stretch(id: &str, earthwork: bool) -> naves_core::roadnet::Stretch {
         naves_core::roadnet::Stretch {

@@ -158,7 +158,8 @@ imagery is checkered, and a project without imagery files is an error that names
 errors. The map's size is in `heightmap_stats` as `map_size_m`.
 
 `render_topdown` also takes `layers`, a list of ids drawn over the overlay in a fixed order (the order of the list
-does not matter): `terrain_changes`, `too_steep_to_walk`, `roads`, `paths` and `drivable`. An unknown id is an
+does not matter): `terrain_changes`, `too_steep_to_walk`, `roads`, `paths`, `objects` (the outline of every generated object and
+bridge deck) and `drivable`. An unknown id is an
 error that lists the known ones. The layers that show the roads generate them (the first time; the result is cached
 until the project or `edits/ways.toml` changes), which needs the DayZ Server install; a render without those layers never
 does.

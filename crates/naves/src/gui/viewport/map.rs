@@ -310,6 +310,7 @@ pub(super) fn layer_data<'a>(frame: &'a ViewFrame<'_>) -> LayerData<'a> {
             base: Some(&roads.dem),
             features: &roads.features,
             pieces: &roads.pieces,
+            objects: &roads.footprints,
         },
         None => LayerData::new(&frame.data.heightmap),
     }

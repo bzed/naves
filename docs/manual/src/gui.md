@@ -56,7 +56,12 @@ Level 4, **Roads and paths**, has **Roads** (at their true width, at least a pix
 that they read on every base map), **Paths** (dashed, brown) and **Drivable**, drawn along each road piece: green
 for a piece vehicles can drive, amber for one that is steeper or more tilted than its family is aimed at but still drivable, red
 and twice as wide with cross ticks for one that cannot be driven, grey for a track that only has to be walkable.
-The road layers appear when the roads are generated, which takes a moment after the project opens (the stack shows
+
+Level 7, **Objects**, has **Objects**: every object the generation placed (road pieces, junctions, bridges, the
+models you placed) as its outline in the dark road ink over a light fill, the way the game's map draws buildings,
+and the deck of every bridge. An object the game's catalogue does not know is a small square.
+
+The road and object layers appear when the roads are generated, which takes a moment after the project opens (the stack shows
 a spinner on the level and its head says the stage); they are not drawn before. The roads need the sources listed in `sources.osm` and
 the DayZ Server install: without the install the panel says what is missing and has a button that opens the settings.
 **Click a road** to read its model, surface, grade, cross fall, distance from the ground and whether it can be

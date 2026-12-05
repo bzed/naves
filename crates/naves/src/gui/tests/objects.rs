@@ -344,3 +344,33 @@ fn an_outside_change_to_objects_is_not_overwritten() {
             .any(|p| p.message.contains("edits/objects.toml was changed outside"))
     );
 }
+
+#[test]
+fn the_objects_level_has_a_layer_of_the_generated_objects() {
+    let def = crate::gui::levels::BUILT
+        .iter()
+        .find(|d| d.level == crate::gui::levels::Level::Objects)
+        .unwrap();
+    let names: Vec<&str> = def.layers.iter().map(|l| l.name).collect();
+    assert_eq!(names, ["Objects"]);
+    assert_eq!(def.layers[0].layer, MapLayer::Objects);
+}
+
+#[test]
+fn the_generated_objects_are_drawn_with_the_default_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut app = app(root.path(), &dir).with_preferences(root.path().join("settings.toml"));
+    wait_for_the_roads(&mut app);
+    let RoadsState::Ready(generated) = &app.roads else {
+        panic!("the roads are not there");
+    };
+    assert_ne!(generated.objects.len(), 0);
+    // an outline for every object and the deck of every bridge
+    assert_eq!(
+        generated.footprints.len(),
+        generated.objects.len() + generated.spans.len()
+    );
+    let drawn: Vec<MapLayer> = app.drawn_layers().iter().map(|l| l.layer).collect();
+    assert!(drawn.contains(&MapLayer::Objects), "{drawn:?}");
+}

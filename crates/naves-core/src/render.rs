@@ -303,6 +303,8 @@ pub enum MapLayer {
     Roads,
     /// Footpaths, dashed.
     Paths,
+    /// The generated objects and bridge decks: their outlines in road ink over a light fill.
+    Objects,
     /// Whether each piece of road can be driven.
     Drivable,
 }
@@ -314,6 +316,7 @@ impl MapLayer {
         MapLayer::TooSteepToWalk,
         MapLayer::Roads,
         MapLayer::Paths,
+        MapLayer::Objects,
         MapLayer::Drivable,
     ];
 
@@ -325,6 +328,7 @@ impl MapLayer {
             MapLayer::TooSteepToWalk => "too_steep_to_walk",
             MapLayer::Roads => "roads",
             MapLayer::Paths => "paths",
+            MapLayer::Objects => "objects",
             MapLayer::Drivable => "drivable",
         }
     }
@@ -341,6 +345,8 @@ pub struct LayerData<'a> {
     pub features: &'a [Feature],
     /// The measurements of every road piece.
     pub pieces: &'a [PieceCheck],
+    /// The outline of every object and bridge deck, in map metres.
+    pub objects: &'a [Vec<(f64, f64)>],
 }
 
 impl<'a> LayerData<'a> {
@@ -352,6 +358,7 @@ impl<'a> LayerData<'a> {
             base: None,
             features: &[],
             pieces: &[],
+            objects: &[],
         }
     }
 }
@@ -367,6 +374,10 @@ const FINE: [u8; 4] = [0x2e, 0x6a, 0x4c, 255];
 const STEEP: [u8; 4] = [0xd0, 0x8a, 0x1e, 255];
 const NOT_DRIVABLE: [u8; 4] = [0xb0, 0x3a, 0x2e, 255];
 const WALK_ONLY: [u8; 4] = [0x5a, 0x66, 0x60, 255];
+/// The inside of an object: the road ink at a quarter, so that the roads and the ground still show through.
+const OBJECT_FILL: [u8; 4] = [0x1d, 0x29, 0x24, 64];
+/// Half the width of an object's outline, in pixels.
+const OBJECT_EDGE_PX: f64 = 0.75;
 const CUT: [u8; 3] = [0x8c, 0x6a, 0x45];
 const FILL: [u8; 3] = [0x3f, 0x6f, 0x9e];
 /// A road is never drawn thinner than this, in pixels.
@@ -472,6 +483,41 @@ impl Canvas {
         )
     }
 
+    /// Paints the pixels whose centres lie inside the polygon `corners` (image pixels, even-odd rule).
+    fn fill(&mut self, corners: &[(f64, f64)], colour: [u8; 4]) {
+        let (width, height) = (
+            f64::from(self.image.width()),
+            f64::from(self.image.height()),
+        );
+        let bound = |pick: fn(&(f64, f64)) -> f64, limit: f64, low: bool| {
+            let values = corners.iter().map(pick);
+            let edge = if low {
+                values.fold(f64::INFINITY, f64::min).floor()
+            } else {
+                values.fold(f64::NEG_INFINITY, f64::max).ceil()
+            };
+            edge.clamp(0.0, limit)
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "pixel bounds clamped to the image"
+        )]
+        let (c0, c1, r0, r1) = (
+            bound(|p| p.0, width, true) as u32,
+            bound(|p| p.0, width, false) as u32,
+            bound(|p| p.1, height, true) as u32,
+            bound(|p| p.1, height, false) as u32,
+        );
+        for row in r0..r1.min(self.image.height()) {
+            for col in c0..c1.min(self.image.width()) {
+                if inside(corners, (f64::from(col) + 0.5, f64::from(row) + 0.5)) {
+                    self.image.put_pixel(col, row, Rgba(colour));
+                }
+            }
+        }
+    }
+
     /// Paints the pixels whose centres lie within `half` pixels of the segment; with `dash` only the parts
     /// that fall on a dash, counted from `along` pixels along the line.
     fn line(
@@ -524,6 +570,20 @@ impl Canvas {
     }
 }
 
+/// Whether `p` lies inside the polygon `corners` (even-odd rule).
+fn inside(corners: &[(f64, f64)], p: (f64, f64)) -> bool {
+    let mut odd = false;
+    for (i, a) in corners.iter().enumerate() {
+        let Some(b) = corners.get(i + 1).or_else(|| corners.first()) else {
+            continue;
+        };
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
 fn roads_layer(data: &LayerData<'_>, req: &RenderRequest, size: (u32, u32)) -> RgbaImage {
     let mut canvas = Canvas::new(req, size);
     let roads: Vec<(&Feature, f64)> = data
@@ -565,6 +625,24 @@ fn paths_layer(data: &LayerData<'_>, req: &RenderRequest, size: (u32, u32)) -> R
                 let (a, b) = (canvas.at(*a), canvas.at(*b));
                 canvas.line(a, b, half, PATH_BROWN, Some(along));
                 along += (b.0 - a.0).hypot(b.1 - a.1);
+            }
+        }
+    }
+    canvas.image
+}
+
+/// The objects as the game's map draws buildings: a light fill and an outline in the road ink.
+fn objects_layer(data: &LayerData<'_>, req: &RenderRequest, size: (u32, u32)) -> RgbaImage {
+    let mut canvas = Canvas::new(req, size);
+    for outline in data.objects {
+        if outline.len() < 3 {
+            continue;
+        }
+        let corners: Vec<(f64, f64)> = outline.iter().map(|p| canvas.at(*p)).collect();
+        canvas.fill(&corners, OBJECT_FILL);
+        for (i, a) in corners.iter().enumerate() {
+            if let Some(b) = corners.get(i + 1).or_else(|| corners.first()) {
+                canvas.line(*a, *b, OBJECT_EDGE_PX, ROAD_INK, None);
             }
         }
     }
@@ -655,6 +733,7 @@ pub fn render_layer(
         MapLayer::TerrainChanges => terrain_changes_layer(data, req, size),
         MapLayer::Roads => roads_layer(data, req, size),
         MapLayer::Paths => paths_layer(data, req, size),
+        MapLayer::Objects => objects_layer(data, req, size),
         MapLayer::Drivable => drivable_layer(data, req, size),
     })
 }

@@ -590,10 +590,14 @@ fn is_default_theme(v: &ThemeChoice) -> bool {
     *v == ThemeChoice::Dark
 }
 
-/// The layers a project opens with when the user chose none: the generated roads and paths are drawn as soon as they
-/// are there.
+/// The layers a project opens with when the user chose none: the generated roads, paths and objects are drawn as
+/// soon as they are there.
 fn default_start_layers() -> Vec<String> {
-    vec!["roads".to_string(), "paths".to_string()]
+    vec![
+        "roads".to_string(),
+        "paths".to_string(),
+        "objects".to_string(),
+    ]
 }
 
 fn is_default_layers(v: &[String]) -> bool {

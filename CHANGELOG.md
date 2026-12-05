@@ -68,6 +68,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The map has an **Objects** layer on level 7, on by default: the outline of every generated object (road pieces, junctions, bridges, placed models) and the deck of every bridge, in the dark road ink over a light fill. `render_topdown` of `naves mcp` takes it as `objects`. Before, the generated objects were drawn only when edited or selected.
 - While a level of the editor is generated, its row in the stack shows a spinner in place of its number and ends with "generating", and the head of the left panel says the stage ("Placing the roads, 3 of 5 stages"). A level that could not be generated shows `▲` and "failed", with the reason in the row's tooltip and under the head.
 - `naves osm fetch` downloads the OpenStreetMap data of the map's area from the Overpass API into
   `osm/overpass.osm.pbf`, lists it in `sources.osm` and imports it, so a project no longer needs an extract of its own;
