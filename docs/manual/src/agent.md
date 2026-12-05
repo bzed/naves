@@ -154,8 +154,8 @@ behind **New messages ▼** at the bottom, which brings the view back.
 
 The field at the bottom of the panel is where you talk. **Enter** sends what you wrote, **Shift+Enter** begins a new
 line, and the field grows from three lines to eight as you type. **Send** does the same as Enter, and is greyed out
-while the field is empty. The agent starts with your first message, not with the panel: until then the chat says
-which agent will answer.
+while the field is empty. The agent starts as soon as the panel opens, so that its model and its other settings can be
+chosen before the first message; an agent that stopped is started again by the next message or by **Start again**.
 
 While a turn runs, **Send** becomes **Stop** and Enter sends nothing; **Stop** cancels the turn
 (`session/cancel`, so the agent keeps its conversation and its context). A message that was still waiting for the agent

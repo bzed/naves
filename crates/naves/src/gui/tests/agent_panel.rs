@@ -493,6 +493,107 @@ fn open_the_picker(h: &mut Harness<'_, NavesApp>) {
     h.run_steps(2);
 }
 
+// The agent starts with the panel, so that its models and settings are in the header before the first message.
+
+/// [`with_the_agent`] with the panel still closed: what the panel does when it is opened (spec 5.6).
+fn the_agent_before_the_panel_opens(options: Vec<v1::SessionConfigOption>) -> agent_chat::Chat {
+    let mut c = agent_chat::chat_with(false, move |_| {
+        agent_chat::fake_named("Mistral Vibe", true, options, || {})
+    });
+    c.h.set_size(egui::vec2(WIDE.0, WIDE.1));
+    c.app_mut().prefs.agent.agents[0].name = "Mistral Vibe".to_string();
+    c.h.run_steps(2);
+    c
+}
+
+#[test]
+fn opening_the_chat_starts_the_agent_and_offers_its_models() {
+    let mut c = the_agent_before_the_panel_opens(vibe());
+    assert!(
+        c.app().agent_client.is_none(),
+        "nothing runs while the panel is closed"
+    );
+    open_the_panel(&mut c.h);
+    // the session opens by itself: no message was sent
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Ready);
+    assert!(
+        c.fake.prompts.lock().unwrap().is_empty(),
+        "no message was sent"
+    );
+    let shown = picker_text(&c.h).expect("the header has the picker");
+    assert!(
+        shown.contains("Mistral Large 4"),
+        "the model of the session stands in the header: {shown}"
+    );
+    // the menu of the picker lists the models the agent offered
+    open_the_picker(&mut c.h);
+    for model in ["GLM 5.3", "DeepSeek V4.1 Flash"] {
+        assert!(
+            c.h.query_by_label(model).is_some(),
+            "{model} is not in the picker's menu"
+        );
+    }
+}
+
+#[test]
+fn an_agent_that_stopped_is_not_started_again_by_itself() {
+    let mut c = the_agent_before_the_panel_opens(vibe());
+    open_the_panel(&mut c.h);
+    step_until(&mut c.h, |h| h.state().chat.state == AgentState::Ready);
+    // the agent ends the way Stop ends it; the panel stays open
+    c.app_mut().agent_stop();
+    step_until(&mut c.h, |h| h.state().agents_stopping.is_empty());
+    assert!(c.app().agent_client.is_none(), "the agent is gone");
+    let said = c.app().chat.entries.len();
+    c.h.run_steps(60);
+    assert!(
+        c.app().agent_client.is_none(),
+        "the panel does not start the agent again by itself"
+    );
+    assert_eq!(
+        c.app().chat.entries.len(),
+        said,
+        "a start that was tried again would say why it failed: {:?}",
+        c.app().chat.entries
+    );
+    assert_eq!(
+        c.app().chat.state,
+        AgentState::Stopped,
+        "the agent stays stopped until the next message or Start again"
+    );
+}
+
+#[test]
+fn no_agent_set_up_starts_nothing_and_says_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = started(root.path(), WIDE, None);
+    open_the_panel(&mut h);
+    h.run_steps(10);
+    assert!(h.state().agent_client.is_none(), "nothing was started");
+    assert!(
+        h.state().chat.entries.is_empty(),
+        "no note was pushed: {:?}",
+        h.state().chat.entries
+    );
+}
+
+#[test]
+fn a_closed_chat_starts_no_agent() {
+    let mut c = the_agent_before_the_panel_opens(vibe());
+    assert!(!c.app().chat_ui.open, "the panel is closed");
+    c.h.run_steps(60);
+    assert!(
+        c.app().agent_client.is_none(),
+        "a closed panel starts no agent"
+    );
+    assert!(c.app().agent_fake.is_some(), "the fake was never started");
+    assert!(
+        c.app().chat.entries.is_empty(),
+        "nothing is said while the panel is closed: {:?}",
+        c.app().chat.entries
+    );
+}
+
 #[test]
 fn the_header_shows_the_agent_its_model_and_the_other_settings() {
     let c = with_the_agent(vibe());
