@@ -448,6 +448,20 @@ impl NavesApp {
         }
     }
 
+    /// The banner over the map when the project's imagery could not be read: the map is drawn without a satellite
+    /// base, as for a project without imagery.
+    pub(super) fn imagery_banner(ui: &mut egui::Ui, why: &str) {
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.colored_label(
+                    problem(ui.visuals()),
+                    format!("▲ The map is drawn without the satellite imagery: {why}"),
+                );
+            });
+    }
+
     /// The imagery part of the project panel.
     pub(super) fn imagery_section(&mut self, ui: &mut egui::Ui) {
         super::section::subhead(ui, "Files", None);

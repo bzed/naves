@@ -1004,6 +1004,7 @@ impl NavesApp {
                 surfaces: Arc::new(preview.surfaces),
                 imagery: data.imagery.clone(),
                 copy_problem: data.copy_problem.clone(),
+                imagery_problem: data.imagery_problem.clone(),
             });
             self.generation += 1;
         }
@@ -1051,7 +1052,8 @@ impl NavesApp {
         self.start_roads(Some(source));
     }
 
-    /// The merge warnings of a new map's imagery: in the log, and as the merge problems (which they replace).
+    /// The merge warnings of a new map's imagery, and why it has no imagery at all: in the log, and as the merge
+    /// problems (which they replace).
     fn take_in_imagery_warnings(&mut self, data: &worker::MapData) {
         self.merge_problems.clear();
         if let Some(imagery) = &data.imagery {
@@ -1064,6 +1066,12 @@ impl NavesApp {
                     .cloned()
                     .map(problems::Problem::note),
             );
+        }
+        if let Some(problem) = &data.imagery_problem {
+            // the banner over the map says it too; the list keeps it next to the other problems of the sources
+            self.log.push(Line::Warning(problem.clone()));
+            self.merge_problems
+                .push(problems::Problem::note(problem.clone()));
         }
     }
 
@@ -1922,6 +1930,9 @@ impl NavesApp {
         };
         if let Some(why) = &data.copy_problem {
             self.osm_copy_banner(ui, why);
+        }
+        if let Some(why) = &data.imagery_problem {
+            Self::imagery_banner(ui, why);
         }
         if self.panel.base == Overlay::Imagery && data.imagery.is_none() {
             ui.centered_and_justified(|ui| {

@@ -144,6 +144,9 @@ pub struct MapData {
     /// Why the project's OpenStreetMap copy could not be used (missing, not covering the map, damaged), when it
     /// could not. The surfaces are then decided without OpenStreetMap: no water, rock or built-up land from it.
     pub copy_problem: Option<String>,
+    /// Why the project's imagery could not be read (a file that is missing or unreadable), when it could not. The
+    /// map is then drawn without a satellite base, as a project without imagery.
+    pub imagery_problem: Option<String>,
 }
 
 /// The state of the heightmap behind the map view.
@@ -191,13 +194,19 @@ impl HeightmapJob {
                 let (surfaces, copy_error) =
                     project_surfaces_or_without_osm(&project, &dir, &heightmap)
                         .map_err(|e| e.to_string())?;
-                let imagery = load_imagery(&project, &dir, &|_| {}).map_err(|e| e.to_string())?;
+                // An imagery file that cannot be read leaves the map without a satellite base: the map must not
+                // depend on one file. The reason reaches the user through the banner over the map.
+                let (imagery, imagery_problem) = match load_imagery(&project, &dir, &|_| {}) {
+                    Ok(imagery) => (imagery, None),
+                    Err(error) => (None, Some(error.to_string())),
+                };
                 Ok(MapData {
                     dem: std::sync::Arc::new(dem),
                     heightmap: std::sync::Arc::new(heightmap),
                     surfaces: std::sync::Arc::new(surfaces),
                     imagery: imagery.map(std::sync::Arc::new),
                     copy_problem: copy_error.map(|e| e.to_string()),
+                    imagery_problem,
                 })
             })();
             tx.send(result).ok(); // the window may be gone already
@@ -225,6 +234,7 @@ impl HeightmapJob {
                     surfaces: std::sync::Arc::new(surfaces),
                     imagery: old.imagery.clone(),
                     copy_problem: copy_error.map(|e| e.to_string()),
+                    imagery_problem: old.imagery_problem.clone(),
                 })
             })();
             tx.send(result).ok(); // the window may be gone already

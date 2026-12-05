@@ -509,6 +509,47 @@ fn a_project_without_imagery_says_what_the_satellite_image_follows() {
     );
 }
 
+/// The project with an imagery file listed that is not on disk.
+fn with_missing_imagery(root: &Path) -> PathBuf {
+    let dir = project(root);
+    let mut p = Project::load(&dir).unwrap();
+    p.sources.imagery = vec![naves_core::project::ImageryFile {
+        path: "imagery/gone.tif".into(),
+        attribution: "nobody".to_string(),
+        licence: "CC BY 4.0".to_string(),
+        non_commercial: false,
+    }];
+    p.save(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_missing_image_keeps_the_map() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_missing_imagery(root.path());
+    let mut h = state_harness(app(root.path(), &dir));
+    // one unreadable image costs the satellite base, not the map
+    step_until(&mut h, |h| {
+        matches!(h.state().heightmap, HeightmapState::Ready(_))
+    });
+    let data = match &h.state().heightmap {
+        HeightmapState::Ready(data) => std::sync::Arc::clone(data),
+        _ => panic!("the map is not ready"),
+    };
+    assert!(data.imagery.is_none(), "the image cannot be read");
+    let problem = data
+        .imagery_problem
+        .clone()
+        .expect("the image that is missing is named");
+    assert!(problem.contains("imagery/gone.tif"), "{problem}");
+    // and the map says it, as it says why it is drawn without OpenStreetMap ground
+    h.run_steps(2);
+    assert!(
+        h.query_all_by_label_contains("imagery/gone.tif").count() >= 1,
+        "the banner names the file"
+    );
+}
+
 #[test]
 fn changing_the_imagery_list_reloads_the_map() {
     let root = tempfile::tempdir().unwrap();
