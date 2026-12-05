@@ -9,7 +9,9 @@
 //! - `with-grandchild FILE`: the same as `ignore-stdin-close`, and it starts a program that outlives it (Unix only:
 //!   `sleep`) and writes that program's process id to `FILE`;
 //! - `hang-on-init` and `hang-on-session`: never answer `initialize` or `session/new`;
-//! - `exit-after-init N`: writes `oops` to standard error and exits with code N on `initialize`.
+//! - `exit-after-init N`: writes `oops` to standard error and exits with code N on `initialize`;
+//! - `exit-at-start`: writes what a program says about a bad argument to standard error and exits with code 2
+//!   before it reads a line.
 
 use std::io::{self, Write};
 
@@ -30,6 +32,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let script = args.next().unwrap_or_else(|| "normal".to_owned());
     let second = args.next();
     let code: i32 = second.as_deref().and_then(|n| n.parse().ok()).unwrap_or(1);
+    if script == "exit-at-start" {
+        // what a program prints for an argument it does not know, before it speaks the protocol at all
+        report("usage: fake [-h]");
+        report("fake: error: unrecognized arguments");
+        std::process::exit(2);
+    }
     if script == "with-grandchild" {
         let file = second.ok_or("with-grandchild needs a file")?;
         let grandchild = std::process::Command::new("sleep")

@@ -51,6 +51,8 @@ All notable changes to this project are documented here. The format follows
   them JSON-escaped as its JSON log does with a Windows pipe name.
 - An agent that floods the editor with output is held back, and the chat keeps at most 64 MiB of text.
 - When the editor's connection did not start, the chat says so instead of saying that the setting is off.
+- An agent that ends during start, before it says anything, leaves the end of what it printed in the conversation,
+  so the chat says why it could not run (an argument it does not know, say) instead of nothing.
 - A cancel that arrives while the agent is still starting sends nothing: the prompts that wait are dropped, and the
   chat says so for each of them.
 - Copy connection writes `naves` as the command when your `PATH` finds this program, like the Add buttons.
