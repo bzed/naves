@@ -379,9 +379,16 @@ impl RoadJob {
         Self { rx }
     }
 
-    /// The result, once it is there.
+    /// The result, once it is there. A thread that ended without a result (it panicked) is a failure, so that the
+    /// roads do not stay "generating" for good.
     pub fn poll(&self) -> Option<RoadsMsg> {
-        self.rx.try_recv().ok()
+        match self.rx.try_recv() {
+            Ok(msg) => Some(msg),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(RoadsMsg::Failed(
+                "the road generation stopped without a result".to_string(),
+            )),
+        }
     }
 }
 
@@ -462,6 +469,18 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_road_job_whose_thread_died_is_a_failure() {
+        let (tx, rx) = channel::<RoadsMsg>();
+        let job = RoadJob { rx };
+        assert!(job.poll().is_none(), "nothing yet while the thread lives");
+        drop(tx);
+        assert!(
+            matches!(job.poll(), Some(RoadsMsg::Failed(_))),
+            "a generation that panicked must not leave the roads generating for good"
+        );
+    }
 
     fn project(dir: &Path) {
         let mut p = Project::new("Test", 47.55, 12.975, 1500.0);

@@ -34,6 +34,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A road generation in the editor that crashes says so on the Roads level ("The roads cannot be built") instead of showing "Placing roads" for good.
 - `naves navmesh` passes the ground at the middle of the map to the generator as the island-filter seed, because the
   data server of `DayZDiag` reports the seed at height 0 and the filter only looks 30 m around it: with the seed at
   height 0 it found no polygon on a map whose ground is far from the water line, skipped the filter and left
