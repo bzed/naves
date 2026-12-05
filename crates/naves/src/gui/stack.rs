@@ -211,21 +211,29 @@ fn row(
     };
     let state_word = mark(ui, level, active, block, work, word_colour);
     let painter = ui.painter();
-    painter.text(
-        name_at,
-        Align2::LEFT_CENTER,
-        level.name(),
+    let word_galley = state_word.map(|(word, colour)| {
+        painter.layout_no_wrap(word.to_owned(), FontId::proportional(12.0), colour)
+    });
+    // the name is cut with "…" where the word at the end of the row would run into it
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        level.name().to_owned(),
         FontId::proportional(14.0),
         name_colour,
     );
-    if let Some((word, colour)) = state_word {
-        painter.text(
-            rect.right_center() - egui::vec2(8.0, 0.0),
-            Align2::RIGHT_CENTER,
-            word,
-            FontId::proportional(12.0),
-            colour,
+    job.wrap = egui::text::TextWrapping::truncate_at_width(name_width(
+        rect.width(),
+        name_at.x - rect.left(),
+        word_galley.as_ref().map(|g| g.size().x),
+    ));
+    let name_galley = painter.layout_job(job);
+    let name_top = name_at.y - name_galley.size().y / 2.0;
+    painter.galley(egui::pos2(name_at.x, name_top), name_galley, name_colour);
+    if let Some(galley) = word_galley {
+        let at = egui::pos2(
+            rect.right() - ROW_END - galley.size().x,
+            rect.center().y - galley.size().y / 2.0,
         );
+        painter.galley(at, galley, word_colour);
     }
     if response.has_focus() {
         painter.rect_stroke(
@@ -319,6 +327,16 @@ fn layers_ui(app: &mut NavesApp, ui: &mut egui::Ui, level: Level, unfolded: f32)
     ui.painter().rect_filled(edge, 0.0, level.colour());
 }
 
+/// The space at the end of a row, after the word, in pixels.
+const ROW_END: f32 = 8.0;
+
+/// How wide the name of a row may be: from `name_x` (from the row's left) to the end of a row `row_width` wide, less
+/// the space at its end and, with a word `word_width` wide there, the word and a gap as wide as that space.
+fn name_width(row_width: f32, name_x: f32, word_width: Option<f32>) -> f32 {
+    let word = word_width.map_or(0.0, |w| w + ROW_END);
+    (row_width - name_x - ROW_END - word).max(0.0)
+}
+
 /// What stands in the block in place of the digit: the digit while the level is idle, a spinner while it is
 /// generated, `▲` on the ground colour when it failed. Returns the word at the end of the row, and its colour.
 fn mark(
@@ -384,4 +402,19 @@ fn row_tooltip(level: Level, work: &LevelWork, bindings: &shortcuts::Bindings) -
     };
     tip.push_str(&tooltip(level, bindings));
     tip
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_name_leaves_room_for_the_word_at_the_end_of_the_row() {
+        // a row from 0 to 200 px, the name from 36 px, a word 60 px wide: 8 px at the end, 8 px between
+        assert!((name_width(200.0, 36.0, Some(60.0)) - 88.0).abs() < 1e-3);
+        // without a word the name runs to the end of the row, less the margin
+        assert!((name_width(200.0, 36.0, None) - 156.0).abs() < 1e-3);
+        // never negative
+        assert!(name_width(50.0, 36.0, Some(60.0)).abs() < 1e-3);
+    }
 }
