@@ -3,8 +3,13 @@
 
 //! Behaviour of the Workbench-style camera on a flat and on a sloped fake ground.
 
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
 use glam::{DVec2, DVec3};
-use naves_render::{Camera, CameraInput, Ground, Ray};
+use naves_render::{Camera, CameraInput, Ground, Ray, ViewPreset};
+
+/// The camera keeps the eye at least this many metres above the ground; `MIN_CLEARANCE` in the camera is private.
+const MIN_CLEARANCE_M: f64 = 1.5;
 
 /// Flat ground at a fixed height.
 struct Flat(f64);
@@ -368,4 +373,106 @@ fn framing_a_box_that_is_not_a_number_changes_nothing() {
     let before = cam.eye;
     cam.frame((DVec3::new(f64::NAN, 0.0, 0.0), DVec3::ONE));
     assert_eq!(cam.eye, before);
+}
+
+/// An 8192 m map with 1800 m of relief, the box the presets are tested with.
+fn map_box() -> (DVec3, DVec3) {
+    (DVec3::ZERO, DVec3::new(8192.0, 8192.0, 1800.0))
+}
+
+/// Every preset, so that a test can go through all five.
+fn every_preset() -> [ViewPreset; 5] {
+    [
+        ViewPreset::Above,
+        ViewPreset::North,
+        ViewPreset::East,
+        ViewPreset::South,
+        ViewPreset::West,
+    ]
+}
+
+#[test]
+fn above_looks_straight_down_with_north_up() {
+    let cam = Camera::preset(ViewPreset::Above, map_box(), &Flat(0.0));
+    assert!(
+        cam.pitch < -88.0_f64.to_radians(),
+        "{}",
+        cam.pitch.to_degrees()
+    );
+    // North up: no turn at all.
+    assert!(cam.yaw.abs() < 1e-9, "{}", cam.yaw);
+}
+
+#[test]
+fn side_presets_look_across_the_map() {
+    let cases = [
+        (ViewPreset::North, PI),
+        (ViewPreset::East, -FRAC_PI_2),
+        (ViewPreset::South, 0.0),
+        (ViewPreset::West, FRAC_PI_2),
+    ];
+    for (preset, want) in cases {
+        let cam = Camera::preset(preset, map_box(), &Flat(0.0));
+        // Round the compass: -pi/2 and 3*pi/2 are the same heading.
+        let off = (cam.yaw.rem_euclid(TAU) - want.rem_euclid(TAU)).abs();
+        assert!(
+            off.min(TAU - off) < 1e-9,
+            "{preset:?}: {} is not {want}",
+            cam.yaw
+        );
+        assert!(
+            (cam.pitch + 35.0_f64.to_radians()).abs() < 1e-9,
+            "{preset:?}: {}",
+            cam.pitch.to_degrees()
+        );
+    }
+}
+
+#[test]
+fn every_preset_shows_all_corners() {
+    let (lo, hi) = map_box();
+    for preset in every_preset() {
+        let cam = Camera::preset(preset, (lo, hi), &Flat(0.0));
+        let view_proj = cam.view_proj(1.0, 1.0, 1.0e6);
+        for &x in &[lo.x, hi.x] {
+            for &y in &[lo.y, hi.y] {
+                for &z in &[lo.z, hi.z] {
+                    let corner = DVec3::new(x, y, z);
+                    // The matrix is relative to the eye; relative in f64, then narrowed to f32.
+                    let clip = view_proj * (corner - cam.eye).as_vec3().extend(1.0);
+                    assert!(clip.w > 0.0, "{preset:?}: {corner:?} is behind the eye");
+                    let (ndc_x, ndc_y) = (clip.x / clip.w, clip.y / clip.w);
+                    let inside = (-1.0..=1.0).contains(&ndc_x) && (-1.0..=1.0).contains(&ndc_y);
+                    assert!(
+                        inside,
+                        "{preset:?}: {corner:?} is outside the view at {ndc_x} {ndc_y}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn presets_stay_above_the_ground() {
+    for preset in every_preset() {
+        let cam = Camera::preset(preset, map_box(), &Flat(5000.0));
+        assert!(
+            cam.eye.z >= 5000.0 + MIN_CLEARANCE_M,
+            "{preset:?}: {}",
+            cam.eye.z
+        );
+    }
+}
+
+#[test]
+fn a_box_with_nan_leaves_a_usable_camera() {
+    let bounds = (
+        DVec3::new(f64::NAN, 0.0, 0.0),
+        DVec3::new(8192.0, 8192.0, 1800.0),
+    );
+    let cam = Camera::preset(ViewPreset::Above, bounds, &Flat(0.0));
+    // `frame` skips a box that is not a number; the camera is still usable.
+    assert!(cam.eye.is_finite(), "{:?}", cam.eye);
+    assert!(cam.yaw.is_finite() && cam.pitch.is_finite());
 }
