@@ -756,3 +756,26 @@ fn a_model_path_finds_a_catalog_item() {
         );
     }
 }
+
+#[test]
+fn earthwork_shapes_are_a_section_of_their_own() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut h = state_harness(app(root.path(), &dir));
+    h.run_steps(3);
+    h.key_press(Key::Num1);
+    h.run_steps(3);
+    let section = h.query_by_role_and_label(egui::accesskit::Role::Button, "Earthwork shapes");
+    assert!(section.is_some(), "the section is there");
+    assert!(
+        h.query_by_label("Pad").is_none(),
+        "folded, and not in the item list"
+    );
+    h.get_by_label("Earthwork shapes").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Pad").is_some(), "the section opens");
+    h.get_by_label("Pad").click();
+    h.run_steps(3);
+    assert_eq!(h.state().item.as_deref(), Some("earthwork.pad"));
+    assert_eq!(h.state().tool, ToolId::AREA);
+}

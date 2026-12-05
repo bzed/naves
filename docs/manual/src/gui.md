@@ -25,11 +25,13 @@ the thick row in its own colour. A level appears when it can do something; today
 
 | Key | Level | The left panel shows |
 |---|---|---|
-| 0 | Project | the project settings (below) |
-| 1 | Terrain | map size, vertex spacing, lowest and highest point, the elevation files |
-| 2 | Ground | the share of the map for each ground class, the land cover and OpenStreetMap files |
-| 4 | Roads and paths | the classes of line and every model of the game |
-| 7 | Objects | every model of the game |
+| 0 | Project | the project settings in four sections (below) |
+| 1 | Terrain | *Heights* (map size, vertex spacing, lowest and highest point), *Elevation files* |
+| 2 | Ground | *Ground cover* (the share of the map for each ground class), *Sources* (land cover and OpenStreetMap files) |
+| 4 | Roads and paths | *Items* (the classes of line and every model of the game), *Road network* (length and numbers of the placed roads) |
+| 7 | Objects | *Items* (every model of the game), *Placed models* |
+
+Every level but the project ends with *Earthwork shapes* (see [Earthwork](#earthwork)).
 
 Hover a row to see its key; **F1** lists all [keyboard shortcuts](shortcuts.md) of the level you are in, and **Ctrl+B** builds.
 
@@ -63,7 +65,9 @@ anew.
 A 3 px band in the active level's colour runs along the top of the map, and a line below the map says what
 you can do. The numbers never change: key 4 is Roads and paths.
 
-Above the stack are the **base maps**, one at a time: **Relief** (shaded, sun in the north-west), **Slope**
+The right column has the same [sections](#the-level-panel-left) as the left panel: **Base map**, then **Levels** (the
+stack), then **Selected** while something is selected (or **Picked model** while a model picked in the list waits to
+be placed). *Base map* holds the box *Problems on the map* and the **base maps**, one at a time: **Relief** (shaded, sun in the north-west), **Slope**
 (green flat to red at 45° and steeper; the surface painter makes ground above 35° rock), **Height**, **Ground**
 and **Imagery**.
 
@@ -79,16 +83,31 @@ On a small window the bottom dock folds to its button row (below 560 px of heigh
 a thin strip with a button that opens it (below 900 px of width). The map stays. The
 [agent chat](agent.md) shares the place of the panel on its side when the window is too narrow for it.
 
+## The level panel (left)
+
+The left panel belongs to the active level. It opens with the level's **head**: a bar in the level's colour, its
+number and name ("4 Roads and paths"), and a line on what the level is about. It matches the active row of the
+stack, so you always see where you are.
+
+Under the head the panel is cut into **sections**. A section has a title, often with a count or a length at its
+right ("2 files", "8192 m"), and a thin line under it. Click the title to fold the section, or to open it again; the
+window remembers this until it is closed. A list of files shows each file's name on one line, cut with "…" when it
+is too long; hover a name to see the whole path.
+
 ## Project settings (level 0, left)
 
-The fields of [`naves.toml`](project-file.md): name, centre, real extent, both scales and the two grid sizes. A
-change is checked at once and saved to `naves.toml` when it is valid. A value that is out of range is **not**
-saved; a red line under the form says which field and why, and the file stays as it was. A saved change
-recomputes the map. The line below the form shows the size of the map in metres and the distance between
-heightmap vertices.
+The fields of [`naves.toml`](project-file.md), in four sections:
 
-The elevation, land cover and OpenStreetMap files are listed under the form. They are edited in `naves.toml` for now;
-see [the project file](project-file.md#sources). Changing a list reloads the map.
+- **Place**: name, centre (latitude, longitude) and real extent.
+- **Map size**, with the size of the map in metres at its right: both scales and the two grid sizes, and under them the
+  distance between heightmap vertices.
+- **Satellite imagery**: the brightness of the imagery, its files, and the imagery you can fetch for the area.
+- **Sources**: the elevation, land cover and OpenStreetMap files. They are edited in `naves.toml` for now; see
+  [the project file](project-file.md#sources). Changing a list reloads the map.
+
+A change is checked at once and saved to `naves.toml` when it is valid. A value that is out of range is **not**
+saved; a red line under the head of the panel says which field and why, and the file stays as it was. A saved change
+recomputes the map. Nothing is placed on the project, so level 0 has no item list.
 
 When the project lists no OpenStreetMap file at all, **Fetch OSM data** under them downloads the data of the map's
 area from the Overpass API, lists it in `naves.toml` and imports it (the same as `naves osm fetch`); it runs in the
@@ -116,7 +135,8 @@ A top-down view of the heightmap, north up.
 - The **right or middle mouse button + drag** and **W A S D** move the map. A left drag belongs to the tools of the
   editor; a right click without moving or **Space** finishes a line. **Scroll** zooms in and out around the pointer.
 - **Click** reads a point in the active level: in Terrain its position, latitude and longitude, height and
-  slope, in Ground the ground class. The result is under the stack, and a ring marks the point. **Alt+click** picks in
+  slope, in Ground the ground class. The result is in the section *Selected* under the stack (it is there only while
+something is selected), and a ring marks the point. **Alt+click** picks in
   the highest level that has something there and switches to it. Levels you hid (H) pick nothing. **Esc** clears it.
 - **F** centres the map on the selected point, **Shift+F** shows the whole map.
 
@@ -134,23 +154,23 @@ goes back to Select. The digits **1** to **6** go to levels 1 to 6; **Alt+1** to
 
 ![The map close up, with the slope hatching where the ground is steeper than 60°](images/map-slope.png)
 
-The project panel has a section **Satellite imagery files**:
+The project panel has a section **Satellite imagery**:
 
 - **Available for this area** lists the sources of the [imagery catalogue](imagery.md) that have something for the
   area, best first, each with how much of the map it covers, its pixel size and its licence. A source that does not
   allow commercial use says **non-commercial** in words. **Fetch** downloads it into the project in the background:
   the log shows the steps, **Cancel** stops it and leaves no half-written file, and one fetch runs at a time. For a
   source of scenes you can type the dates (`YYYY-MM-DD`) of the search next to *Dates for scenes*; without them the
-  last two summers are searched. The files appear in the list below and the Imagery map updates.
-- The **files of the project**, in the order that decides among equally sharp images (the first is drawn on top),
+  last two summers are searched. The files appear in the list of files and the Imagery map updates.
+- The **files of the project** (*Files*), each by its name (hover it for the path), in the order that decides among equally sharp images (the first is drawn on top),
   with **Up**, **Down** and **Remove**. Remove only takes a file off the list; it stays in the project folder, and the
   GUI says so. Under the list, one line per file tells what the merge found: how much of the map it covers, how much of
   that other images cover as well, and the colour correction applied (or that its colours are kept).
-- **Imagery brightness**, in the settings above, sets `[imagery] brightness`; the Imagery map shows the result at once.
+- **Brightness**, at the top of the section, sets `[imagery] brightness`; the Imagery map shows the result at once.
 - **Add your own file** takes a path inside the project folder, a credit and a licence; the file is accepted only when
   all are there, and a licence with `NC` in it needs the box *The licence does not allow commercial use*.
 
-The project panel lists the **satellite imagery files** with their licences. A file whose licence does not allow
+The section lists the **satellite imagery files** with their licences. A file whose licence does not allow
 commercial use says so in words, and a line **Non-commercial map** appears when such a file touches the map.
 Notes of the merge (a file that overlaps no other image, so its colours are not matched) appear in the log.
 
@@ -268,7 +288,7 @@ roads (placing, missing tools, errors, the numbers of the last build) or, withou
 
 ## Earthwork
 
-Every level ends its list with the group *Earthwork*: shapes that change the ground, for fixing what the elevation
+Every level but the project ends its panel with the section *Earthwork shapes*, folded until you open it: shapes that change the ground, for fixing what the elevation
 data got wrong and for making room. Area shapes: *Pad* (levels the ground), *Cut to a height*, *Fill to a height*,
 *Mound*, *Pit*. Line shapes: *Ramp*, *Ditch*, *Embankment*, *Terrace step*. The size at the right edge is the width of
 a line shape or the side of the default footprint of an area shape.
@@ -294,7 +314,7 @@ shape again (*No shape used yet.* when there is none), **Shift+R** on the Terrai
 
 The Terrain level has four tools in the rail besides Select: **Brush** (`B`, raises; hold **Shift** as you press the
 mouse button to lower), **Smooth** (`R`), **Flatten** (`T`) and **Ramp** (`Shift+R`, the ramp shape of the
-[Earthwork](#earthwork) list). Over the map the brush is a ring at the pointer: the outer ring is the radius, the dotted
+[Earthwork](#earthwork) shapes). Over the map the brush is a ring at the pointer: the outer ring is the radius, the dotted
 ring inside it is the half of the radius where the brush works at full strength. While you lower, the outer ring is
 dashed and the status line says *Lower*.
 
@@ -497,5 +517,5 @@ invalid value.
 and a setting that was not saved. They stay in the build log too. The tab says how many there are ("Problems 3");
 with none it says "No problems". The list follows the level you are in, and the box **All** shows every level.
 A row that has a position takes the map there when you click it. **F8** goes to the next problem and
-**Shift+F8** to the previous one, wrapping around. The row *Problems* above the stack switches the red
-diamonds on the map on and off.
+**Shift+F8** to the previous one, wrapping around. The box *Problems on the map* in the section *Base map* on the
+right switches the red diamonds on the map on and off.

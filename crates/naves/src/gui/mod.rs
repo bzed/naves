@@ -30,6 +30,7 @@ mod prefs_agents;
 mod prefs_window;
 mod problems;
 mod rail;
+mod section;
 mod selection;
 mod settings;
 mod shortcuts;
@@ -1303,7 +1304,7 @@ impl NavesApp {
                 PanelSide::Left => self.left_panel(ui),
                 PanelSide::Right => {
                     stack::stack_ui(self, ui);
-                    self.properties_ui(ui);
+                    self.selected_section(ui);
                 }
             });
     }
@@ -1535,6 +1536,8 @@ impl NavesApp {
     fn toggle_chat(&mut self) {
         self.chat_ui.open = !self.chat_ui.open;
         self.chat_ui.focus_field = self.chat_ui.open;
+        // the panel starts the agent with each opening, not with the first message
+        self.chat_ui.auto_started = false;
         self.chat_ui.shared_tab = if self.chat_ui.open {
             agent_panel::SharedTab::Agent
         } else {
@@ -1611,18 +1614,56 @@ impl NavesApp {
         self.help_open = open;
     }
 
-    /// The panel of the active level.
+    /// The panel of the active level: its head, the items it can place, what the level has to say, then the
+    /// earthwork shapes, folded.
     fn left_panel(&mut self, ui: &mut egui::Ui) {
         let Some(def) = self.levels.iter().find(|d| d.level == self.panel.active) else {
             return;
         };
         let (level, panel) = (def.level, def.panel);
-        if self.items().iter().all(|i| !i.fits.contains(&level)) {
+        section::level_head(self, ui);
+        ui.add_space(4.0);
+        // nothing is placed on the project itself
+        if level == levels::Level::Project {
             panel(self, ui);
-        } else {
-            // the earthwork shapes fit every level: the list, then what the level has to say
-            palette::palette_ui(self, ui);
-            panel(self, ui);
+            return;
+        }
+        let all = self.items();
+        let scope = self.selector_scope(level);
+        let listed = palette::in_scope(&all, level, scope)
+            .into_iter()
+            .filter(|i| i.group != edit::earthwork::GROUP)
+            .count();
+        let fits = |i: &&palette::PaletteItem| i.fits.contains(&level);
+        let shapes = all
+            .iter()
+            .filter(fits)
+            .filter(|i| i.group == edit::earthwork::GROUP)
+            .count();
+        if all
+            .iter()
+            .filter(fits)
+            .any(|i| i.group != edit::earthwork::GROUP)
+        {
+            let count = match listed {
+                1 => "1 item".to_owned(),
+                n => format!("{n} items"),
+            };
+            section::section(ui, "items", "Items", Some(&count), true, |ui| {
+                palette::palette_ui(self, ui);
+            });
+        }
+        panel(self, ui);
+        if shapes > 0 {
+            let count = shapes.to_string();
+            section::section(
+                ui,
+                "earthwork-shapes",
+                "Earthwork shapes",
+                Some(&count),
+                false,
+                |ui| palette::earthwork_ui(self, ui),
+            );
         }
     }
 
@@ -1710,95 +1751,71 @@ impl NavesApp {
         });
     }
 
+    /// The project's own settings, in four sections: where the map lies, its size, the satellite imagery and the
+    /// source files.
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        let mut changed = false;
+        if let Some(error) = &self.form.error {
+            // above the sections, so that it is seen whichever field it is about
+            ui.colored_label(problem(ui.visuals()), format!("▲ Not saved: {error}"));
+            ui.add_space(4.0);
+        }
         let p = &mut self.form.project;
-        ui.heading("Project");
-        ui.add_space(6.0);
-        egui::Grid::new("settings-grid")
-            .num_columns(2)
-            .spacing([10.0, 6.0])
-            .show(ui, |ui| {
-                changed |= field(ui, "Name", |ui| ui.text_edit_singleline(&mut p.name));
-                changed |= field(ui, "Latitude", |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut p.area.center_lat)
-                            .speed(0.001)
-                            .suffix("°"),
-                    )
-                });
-                changed |= field(ui, "Longitude", |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut p.area.center_lon)
-                            .speed(0.001)
-                            .suffix("°"),
-                    )
-                });
-                changed |= field(ui, "Real extent", |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut p.area.real_extent_m)
-                            .speed(50.0)
-                            .suffix(" m"),
-                    )
-                });
-                changed |= field(ui, "Horizontal scale", |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut p.scale.horizontal)
-                            .speed(0.01)
-                            .range(0.0..=1.0),
-                    )
-                });
-                changed |= field(ui, "Height scale", |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut p.scale.height)
-                            .speed(0.01)
-                            .range(0.0..=2.0),
-                    )
-                });
-                changed |= field(ui, "Imagery brightness", |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut p.imagery.brightness)
-                            .speed(0.01)
-                            .range(0.25..=4.0),
-                    )
-                });
-                let terrain = field(ui, "Terrain grid", |ui| {
-                    power_of_two(ui, "terrain", &mut p.grid.terrain_size, 256, 8192)
-                });
-                if terrain {
-                    // DayZ needs 8 terrain cells per land cell, so the land grid is not a choice.
-                    p.grid.land_size = p.grid.terrain_size / LAND_RATIO;
-                }
-                changed |= terrain;
-                field(ui, "Material grid", |ui| {
-                    ui.label(format!("{0} × {0} land cells", p.grid.land_size))
-                });
-            });
-        ui.add_space(8.0);
-        let map = p.map_size_m();
-        ui.label(format!(
-            "Map: {map:.0} m, vertex every {:.2} m",
-            p.terrain_cell_m()
-        ));
-        ui.add_space(8.0);
-        elevation_and_ground_files_ui(ui, p);
-        let has_osm_files = !p.sources.osm.is_empty();
+        let changed = place_section(ui, p) | map_size_section(ui, p);
         if changed {
             self.settings_changed();
         }
-        if has_osm_files {
-            ui.add_space(4.0);
-            self.osm_import_ui(ui, osm_import::ImportPlace::Settings);
-        } else {
-            ui.add_space(4.0);
-            self.osm_fetch_ui(ui);
-        }
-        ui.add_space(8.0);
-        self.imagery_section(ui);
-        if let Some(error) = &self.form.error {
+        self.imagery_settings_section(ui);
+        self.sources_section(ui);
+    }
+
+    /// Level 0's satellite imagery: the brightness, then the files and what can be fetched.
+    fn imagery_settings_section(&mut self, ui: &mut egui::Ui) {
+        let imagery = section::files_text(self.form.project.sources.imagery.len());
+        section::section(
+            ui,
+            "project-imagery",
+            "Satellite imagery",
+            Some(&imagery),
+            true,
+            |ui| {
+                let mut brighter = false;
+                settings_grid(ui, "settings-imagery", |ui| {
+                    brighter = field(ui, "Brightness", |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut self.form.project.imagery.brightness)
+                                .speed(0.01)
+                                .range(0.25..=4.0),
+                        )
+                    });
+                });
+                if brighter {
+                    self.settings_changed();
+                }
+                ui.add_space(8.0);
+                self.imagery_section(ui);
+            },
+        );
+    }
+
+    /// Level 0's source files, with the import of the OpenStreetMap data under its files.
+    fn sources_section(&mut self, ui: &mut egui::Ui) {
+        let sources = self.form.project.sources.clone();
+        let count = sources.dem.len() + sources.land_cover.len() + sources.osm.len();
+        let count = section::files_text(count);
+        section::section(ui, "project-sources", "Sources", Some(&count), true, |ui| {
+            section::source_group(ui, "Elevation", &sources.dem, NO_DEM);
             ui.add_space(8.0);
-            ui.colored_label(problem(ui.visuals()), format!("▲ Not saved: {error}"));
-        }
+            section::source_group(ui, "Land cover", &sources.land_cover, "None.");
+            ui.add_space(8.0);
+            section::source_group(ui, "OpenStreetMap", &sources.osm, "None.");
+            ui.add_space(4.0);
+            if sources.osm.is_empty() {
+                self.osm_fetch_ui(ui);
+            } else {
+                self.osm_import_ui(ui, osm_import::ImportPlace::Settings);
+            }
+            ground_without_files_ui(ui, &sources.land_cover, &sources.osm);
+        });
     }
 
     fn build_ui(&mut self, ui: &mut egui::Ui) {
@@ -2305,6 +2322,27 @@ impl NavesApp {
             });
     }
 
+    /// The section under the stack: what is selected, or the model picked in the list; nothing while there is
+    /// neither.
+    fn selected_section(&mut self, ui: &mut egui::Ui) {
+        let items = self.items();
+        let picked = self.item.as_deref().is_some_and(|id| {
+            items
+                .iter()
+                .any(|i| i.id == id && i.kind == palette::ItemKind::Model)
+        });
+        let title = if self.selection.is_some() {
+            "Selected"
+        } else if picked {
+            "Picked model"
+        } else {
+            return;
+        };
+        section::section(ui, "selected", title, None, true, |ui| {
+            self.properties_ui(ui);
+        });
+    }
+
     /// What the selection is, under the stack.
     fn properties_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(id) = self.selected_shape() {
@@ -2387,7 +2425,6 @@ impl NavesApp {
             }
             return;
         };
-        ui.add_space(14.0);
         ui.label(RichText::new(&selection.title).strong());
         egui::Grid::new("properties")
             .num_columns(2)
@@ -2423,30 +2460,106 @@ impl NavesApp {
     }
 }
 
-/// The elevation, land cover and OpenStreetMap files of the project, with what to do when there are none.
-fn elevation_and_ground_files_ui(ui: &mut egui::Ui, p: &Project) {
-    ui.label(RichText::new("Elevation files").strong());
-    dem_files_ui(ui, p);
-    ui.add_space(8.0);
-    ground_files_ui(ui, p);
+/// Level 0's place: name, centre and real extent. Returns whether a value changed.
+fn place_section(ui: &mut egui::Ui, p: &mut Project) -> bool {
+    let mut changed = false;
+    section::section(ui, "project-place", "Place", None, true, |ui| {
+        settings_grid(ui, "settings-place", |ui| {
+            changed |= field(ui, "Name", |ui| ui.text_edit_singleline(&mut p.name));
+            changed |= field(ui, "Latitude", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut p.area.center_lat)
+                        .speed(0.001)
+                        .suffix("°"),
+                )
+            });
+            changed |= field(ui, "Longitude", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut p.area.center_lon)
+                        .speed(0.001)
+                        .suffix("°"),
+                )
+            });
+            changed |= field(ui, "Real extent", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut p.area.real_extent_m)
+                        .speed(50.0)
+                        .suffix(" m"),
+                )
+            });
+        });
+    });
+    changed
 }
+
+/// Level 0's map size: both scales and both grids, and the distance between vertices. Returns whether a value changed.
+fn map_size_section(ui: &mut egui::Ui, p: &mut Project) -> bool {
+    let mut changed = false;
+    let size = format!("{:.0} m", p.map_size_m());
+    section::section(
+        ui,
+        "project-map-size",
+        "Map size",
+        Some(&size),
+        true,
+        |ui| {
+            settings_grid(ui, "settings-map-size", |ui| {
+                changed |= field(ui, "Horizontal scale", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut p.scale.horizontal)
+                            .speed(0.01)
+                            .range(0.0..=1.0),
+                    )
+                });
+                changed |= field(ui, "Height scale", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut p.scale.height)
+                            .speed(0.01)
+                            .range(0.0..=2.0),
+                    )
+                });
+                let terrain = field(ui, "Terrain grid", |ui| {
+                    power_of_two(ui, "terrain", &mut p.grid.terrain_size, 256, 8192)
+                });
+                if terrain {
+                    // DayZ needs 8 terrain cells per land cell, so the land grid is not a choice.
+                    p.grid.land_size = p.grid.terrain_size / LAND_RATIO;
+                }
+                changed |= terrain;
+                field(ui, "Material grid", |ui| {
+                    ui.label(format!("{0} × {0} land cells", p.grid.land_size))
+                });
+            });
+            ui.add_space(4.0);
+            let quiet = ui.visuals().weak_text_color();
+            ui.label(
+                RichText::new(format!("A vertex every {:.2} m", p.terrain_cell_m())).color(quiet),
+            );
+        },
+    );
+    changed
+}
+
+/// What to do when the project lists no elevation files.
+const NO_DEM: &str =
+    "None yet. Add DEM files to sources.dem in naves.toml, then reopen the project.";
 
 /// The elevation files, or what to do when there are none.
 fn dem_files_ui(ui: &mut egui::Ui, p: &Project) {
-    if p.sources.dem.is_empty() {
-        ui.label("None yet. Add DEM files to sources.dem in naves.toml, then reopen the project.");
-    }
-    for file in &p.sources.dem {
-        ui.label(file.display().to_string());
-    }
+    section::files_ui(ui, &p.sources.dem, NO_DEM);
 }
 
 /// The land cover and OpenStreetMap files, and what the ground follows when there are none.
 fn ground_files_ui(ui: &mut egui::Ui, p: &Project) {
-    source_list(ui, "Land cover files", &p.sources.land_cover);
+    section::source_group(ui, "Land cover", &p.sources.land_cover, "None.");
     ui.add_space(8.0);
-    source_list(ui, "OpenStreetMap files", &p.sources.osm);
-    if p.sources.land_cover.is_empty() && p.sources.osm.is_empty() {
+    section::source_group(ui, "OpenStreetMap", &p.sources.osm, "None.");
+    ground_without_files_ui(ui, &p.sources.land_cover, &p.sources.osm);
+}
+
+/// What the ground follows when the project lists neither land cover nor OpenStreetMap files.
+fn ground_without_files_ui(ui: &mut egui::Ui, land_cover: &[PathBuf], osm: &[PathBuf]) {
+    if land_cover.is_empty() && osm.is_empty() {
         ui.add_space(4.0);
         ui.label(
             "Without them the ground follows slope and altitude. List files in sources.land_cover and \
@@ -2455,16 +2568,18 @@ fn ground_files_ui(ui: &mut egui::Ui, p: &Project) {
     }
 }
 
-/// A heading and the files of one source, or "None." when there are none.
-fn source_list(ui: &mut egui::Ui, title: &str, files: &[PathBuf]) {
-    ui.label(RichText::new(title).strong());
-    if files.is_empty() {
-        ui.label("None.");
-    }
-    for file in files {
-        ui.label(file.display().to_string());
-    }
+/// The grid of a settings section: the labels in a column of their own width in every section, so that the
+/// values line up from one section to the next.
+fn settings_grid(ui: &mut egui::Ui, id: &str, rows: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing([10.0, 6.0])
+        .min_col_width(SETTINGS_LABEL_WIDTH)
+        .show(ui, rows);
 }
+
+/// The width of the label column of the settings grids.
+const SETTINGS_LABEL_WIDTH: f32 = 112.0;
 
 /// One labelled row of the settings grid; the label is also the widget's accessible name.
 /// Returns whether the widget changed the value.

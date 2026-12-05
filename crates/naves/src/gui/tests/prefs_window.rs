@@ -260,7 +260,7 @@ fn rows_are_grouped_by_level_in_the_stack_s_order_and_only_what_exists() {
     );
     assert_eq!(
         h.query_all_by_label("Ramp").count(),
-        2, // the item of the list and the key row
+        1, // the key row: level 0 lists no items
         "Terrain has Shift+R for the ramp"
     );
     assert!(
@@ -1373,6 +1373,34 @@ fn an_empty_argument_row_is_not_saved() {
     assert!(
         !written.contains("\"\""),
         "an empty argument is never written: {written}"
+    );
+}
+
+#[test]
+fn an_argument_keeps_the_spaces_around_its_text() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let text = agent_settings(
+        &[(
+            "claude",
+            "Claude Agent",
+            "claude-agent-acp",
+            &[" --x ", "a b"],
+        )],
+        Some("claude"),
+    );
+    let (mut h, path) = agent_section(root.path(), Some(&text), bin.path());
+    h.get_by_role_and_label(Role::Button, "Change Claude Agent")
+        .click();
+    h.run_steps(3);
+    // an argument is taken whole, spaces included: what the window writes says what the file said
+    h.get_by_role_and_label(Role::Button, "Add argument")
+        .click();
+    h.run_steps(3);
+    assert_eq!(
+        saved(&path).agent.agents[0].args,
+        [" --x ", "a b"],
+        "only a blank argument is dropped, the rest stays as it is"
     );
 }
 

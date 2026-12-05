@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - A project opens with the Roads and Paths layers switched on, so that the generated roads are drawn as soon as they are placed; before, every layer started off and the map showed none of them until a layer was ticked in the stack. A choice of no layers in the settings is kept.
+- The left panel opens with the active level: a bar in its colour, its number and name, and what it is about. It replaces the headings Project, Terrain and Ground.
+- The left panel is cut into sections that fold with a click on their title: Place, Map size, Satellite imagery and Sources on level 0, the item list, what the level has to say and the earthwork shapes on the others. Level 0 lists no items, the earthwork shapes leave the item list for a section of their own (folded at first), and file lists show the file name on one line with the path in its tooltip.
+- The right panel is cut into the sections Base map, Levels and, while something is selected, Selected; the box Problems is now called Problems on the map (the count stays on the Problems tab).
 - The window draws with wgpu (Vulkan, Metal or DirectX 12) and starts again with OpenGL when no usable graphics card is found; Ctrl+Tab then says that the 3D view needs one. `naves build` and `naves mcp` need no graphics card.
 - The road catalog reads the game's road archives, and `naves build` unpacks them for `binarize`, inside Náves (the `dayzmake-core` library) instead of by `dayzmake inspect`, `cat` and `unpack`; only the models the catalog needs are read, never the whole archive, and an unusable archive is an error naming the file.
 - The terrain images are converted to PAA inside Náves (the `dayzmake-core` library) instead of by a `dayzmake img2paa` call; the result keeps the colour tags the game needs.
@@ -24,6 +27,7 @@ All notable changes to this project are documented here. The format follows
 - Road pieces in the list show their shape and say what they are: straight, curve with radius and angle, end, junction, bridge. The file name moves to a second line.
 - The map moves with a right drag too, as in Workbench; a right click without moving still finishes a line.
 - Switching to another agent in the chat keeps the conversation, and the new agent gets it with your next message.
+- The chat starts its agent as soon as the panel is open, so that its model and its other settings can be chosen before the first message; an agent that stopped is not started again by itself, the next message or **Start again** does that.
 - Settings → Agent and the manual say plainly that, while access is on, any program you run can use the open editor through `naves mcp --attach` (the entry holds no secret and the bare attach falls back to the newest editor).
 - Edits of generated objects live in `edits/objects.toml` in latitude and longitude and follow their object by place when its name changed; `edits/overrides.toml` is still read, and the editor moves it into `edits/objects.toml` the first time you change an object, keeping the old file as `overrides.toml.migrated`. The moved edits are a step of their own, so undoing your first object edit leaves them in place.
 
@@ -43,7 +47,9 @@ All notable changes to this project are documented here. The format follows
   says when the filter was skipped.
 - V and C pick an earthwork shape when none is picked. Buttons and fields have no edge in the dark theme; checkboxes
   keep theirs. The ground colours follow a terrain edit at once.
-- An empty argument row in Settings → Agent is no longer passed to the agent program.
+- An agent that ends while it starts offers **Start again** instead of **New chat**; what it printed stays above the field.
+- An empty argument row in Settings → Agent is no longer passed to the agent program, and an argument that is not
+  empty reaches the program exactly as it stands: the row no longer cuts the spaces off its ends.
 - Stopping an agent no longer holds up the editor while it leaves, and on Windows the whole tree of programs the
   agent started is ended with it.
 - Ending the agent in the editor ends the programs it started too, also when the editor closes.

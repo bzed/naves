@@ -19,6 +19,7 @@ use crate::gui::layers::LayerDef;
 use crate::gui::palette::{ItemKind, ItemSource, PaletteItem, Thumbnail};
 use crate::gui::prefs_window::{PrefsTab, PrefsWindow};
 use crate::gui::problems::Problem;
+use crate::gui::section::section;
 use crate::gui::selection::Selection;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::theme::problem;
@@ -429,8 +430,27 @@ fn open_external_tools(app: &mut NavesApp) {
 }
 
 fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
-    // under the list of classes and models
-    ui.add_space(8.0);
+    let length = match &app.roads {
+        RoadsState::Ready(generated) => {
+            let km: f64 = generated.stats.km_by_family.values().sum();
+            Some(format!("{km:.1} km"))
+        }
+        _ => None,
+    };
+    section(
+        ui,
+        "roads-network",
+        "Road network",
+        length.as_deref(),
+        true,
+        |ui| {
+            network_ui(app, ui);
+        },
+    );
+}
+
+/// What the roads are: being placed, what they need, or their numbers.
+fn network_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
     match &app.roads {
         RoadsState::NoDem => {
             ui.label("Add elevation files first: the roads are placed on them.");

@@ -216,8 +216,9 @@ fn the_count_matches_the_list() {
     }
     h.run_steps(3);
     assert_eq!(tab_labels(&h), ["Build", "Problems 3"]);
+    // the count is on the tab; the switch on the right says only where they are shown
     assert!(
-        h.query_by_role_and_label(Role::CheckBox, "Problems 3")
+        h.query_by_role_and_label(Role::CheckBox, "Problems on the map")
             .is_some()
     );
     click_tab(&mut h, "Problems");
@@ -231,7 +232,7 @@ fn no_problems_says_so_and_shows_no_zero() {
     let root = tempfile::tempdir().unwrap();
     let mut h = started(root.path());
     assert!(
-        h.query_by_role_and_label(Role::CheckBox, "Problems")
+        h.query_by_role_and_label(Role::CheckBox, "Problems on the map")
             .is_some()
     );
     click_tab(&mut h, "Problems");

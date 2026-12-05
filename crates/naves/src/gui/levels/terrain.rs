@@ -3,13 +3,14 @@
 
 //! Level 1: the shape of the ground.
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use naves_core::render::{MapLayer, WALK_LIMIT_DEG};
 
 use naves_core::heightmap::MapGeo;
 
 use super::{Level, LevelDef, no_items, number_row, ready_data, waiting};
 use crate::gui::layers::LayerDef;
+use crate::gui::section::{files_text, section};
 use crate::gui::selection::Selection;
 use crate::gui::viewport::WorldPoint;
 use crate::gui::{NavesApp, dem_files_ui};
@@ -83,29 +84,38 @@ fn steep_key(ui: &mut egui::Ui) {
 }
 
 fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
-    ui.heading("Terrain");
-    ui.add_space(6.0);
-    let data = waiting(app, ui);
+    section(ui, "terrain-heights", "Heights", None, true, |ui| {
+        let data = waiting(app, ui);
+        let p = &app.form.project;
+        egui::Grid::new("terrain-numbers")
+            .num_columns(2)
+            .spacing([10.0, 6.0])
+            .show(ui, |ui| {
+                number_row(ui, "Map size", &format!("{:.0} m", p.map_size_m()));
+                number_row(
+                    ui,
+                    "Vertex spacing",
+                    &format!("{:.2} m", p.terrain_cell_m()),
+                );
+                if let Some(data) = &data {
+                    let (low, high) = data.heightmap.min_max();
+                    number_row(ui, "Lowest point", &format!("{low:.0} m"));
+                    number_row(ui, "Highest point", &format!("{high:.0} m"));
+                }
+            });
+    });
     let p = &app.form.project;
-    egui::Grid::new("terrain-numbers")
-        .num_columns(2)
-        .spacing([10.0, 6.0])
-        .show(ui, |ui| {
-            number_row(ui, "Map size", &format!("{:.0} m", p.map_size_m()));
-            number_row(
-                ui,
-                "Vertex spacing",
-                &format!("{:.2} m", p.terrain_cell_m()),
-            );
-            if let Some(data) = &data {
-                let (low, high) = data.heightmap.min_max();
-                number_row(ui, "Lowest point", &format!("{low:.0} m"));
-                number_row(ui, "Highest point", &format!("{high:.0} m"));
-            }
-        });
-    ui.add_space(8.0);
-    ui.label(RichText::new("Elevation files").strong());
-    dem_files_ui(ui, p);
+    let count = files_text(p.sources.dem.len());
+    section(
+        ui,
+        "terrain-elevation",
+        "Elevation files",
+        Some(&count),
+        true,
+        |ui| {
+            dem_files_ui(ui, p);
+        },
+    );
 }
 
 /// Position, latitude and longitude, height and slope at a point.

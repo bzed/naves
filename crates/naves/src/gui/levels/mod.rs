@@ -91,6 +91,23 @@ impl Level {
         }
     }
 
+    /// What the level is about, in one line: the head of the left panel says it under the name.
+    #[must_use]
+    pub fn summary(self) -> &'static str {
+        match self {
+            Level::Project => "Where the map lies, its size and its sources.",
+            Level::Terrain => "The shape of the ground.",
+            Level::Ground => "What covers the ground: grass, rock, forest, soil, tarmac.",
+            Level::Water => "Lakes, rivers and the sea.",
+            Level::Roads => "Roads, tracks and paths, and their bridges.",
+            Level::Vegetation => "Trees and bushes.",
+            Level::Buildings => "Houses and other buildings.",
+            Level::Objects => "Models placed on the map.",
+            Level::Life => "Where players and animals appear.",
+            Level::Economy => "Loot and what it is worth.",
+        }
+    }
+
     /// The stable id, used in the settings file and the command palette.
     #[must_use]
     pub fn id(self) -> &'static str {

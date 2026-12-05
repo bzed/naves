@@ -180,7 +180,6 @@ pub fn way_properties(
     let origin = session.origin(raw);
     let tags = &way.tags;
     let mut change = None;
-    ui.add_space(14.0);
     ui.label(RichText::new(way_title(tags)).strong());
     ui.label(RichText::new(origin_line(origin, raw)).color(tokens::INK_QUIET));
     if let Some(name) = tags.get("name") {
@@ -307,7 +306,6 @@ fn fits_text(item: &PaletteItem) -> String {
 
 /// The card of a model picked in the list: its name, size and levels, and how it is placed.
 pub fn model_card(ui: &mut egui::Ui, item: &PaletteItem) {
-    ui.add_space(14.0);
     ui.label(RichText::new(&item.name).strong());
     egui::Grid::new("model-card")
         .num_columns(2)
@@ -492,7 +490,6 @@ pub fn shape_properties(
     ground: ShapeGround,
 ) -> Option<ShapeChange> {
     let mut change = None;
-    ui.add_space(14.0);
     ui.label(RichText::new(super::shapes::kind_name(shape.kind)).strong());
     let serves = attached_name.map_or_else(
         || "Earthwork only".to_string(),

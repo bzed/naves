@@ -379,7 +379,6 @@ pub fn model_properties(
     name: &str,
     is_road_part: bool,
 ) -> Option<ModelChange> {
-    ui.add_space(14.0);
     ui.label(RichText::new(name).strong());
     ui.label(RichText::new(&model.model).small().color(tokens::INK_QUIET));
     ui.add_space(6.0);

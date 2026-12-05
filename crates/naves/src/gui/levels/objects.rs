@@ -9,6 +9,7 @@ use super::{Level, LevelDef, ToolDef};
 use crate::gui::NavesApp;
 use crate::gui::edit::{built, place};
 use crate::gui::palette::PaletteItem;
+use crate::gui::section::section;
 use crate::gui::selection::Selection;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::viewport::WorldPoint;
@@ -66,21 +67,31 @@ pub fn items(app: &NavesApp) -> Vec<PaletteItem> {
 }
 
 fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
-    ui.add_space(8.0);
     let placed = app
         .edit
         .session()
         .map_or(0, |session| session.source.objects.models.len());
-    match placed {
-        0 => ui.label("No models placed yet. Pick one in the list, then click on the map."),
-        1 => ui.label("One model placed."),
-        many => ui.label(format!("{many} models placed.")),
-    };
-    // without a build there is nothing of it to edit: only the placed models are here
-    if app.generated_roads().is_none() {
-        ui.add_space(8.0);
-        ui.label("Build the roads to edit what the build made.");
-    }
+    let built = app.generated_roads().is_some();
+    let count = placed.to_string();
+    section(
+        ui,
+        "objects-placed",
+        "Placed models",
+        Some(&count),
+        true,
+        |ui| {
+            match placed {
+                0 => ui.label("No models placed yet. Pick one in the list, then click on the map."),
+                1 => ui.label("One model placed."),
+                many => ui.label(format!("{many} models placed.")),
+            };
+            // without a build there is nothing of it to edit: only the placed models are here
+            if !built {
+                ui.add_space(8.0);
+                ui.label("Build the roads to edit what the build made.");
+            }
+        },
+    );
 }
 
 /// A placed model comes first, then the objects the last build made.
