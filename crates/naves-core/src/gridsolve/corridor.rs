@@ -224,9 +224,6 @@ fn margin_m(cell: f64, side_slope: f64) -> f64 {
 }
 
 /// Adds every grid vertex within `radius` of the closed segment `a`–`b` to `union`.
-///
-/// Only the vertices in the segment's bounding box grown by `radius` are tested, so a long map with a short road
-/// costs what the road costs, and the box is clipped to the grid.
 fn capsule(
     union: &mut BTreeSet<usize>,
     base: &Heightmap,
@@ -235,7 +232,27 @@ fn capsule(
     b: (f64, f64),
     radius: f64,
 ) {
+    near_segment(base, cell, a, b, radius, &mut |index, _, _| {
+        union.insert(index);
+    });
+}
+
+/// Calls `visit` for every grid vertex within `radius` of the closed segment `a`–`b` with its flat index in
+/// [`Heightmap::h`], its distance to the segment and how far along the segment the nearest point lies (`0` at `a`,
+/// `1` at `b`, clamped).
+///
+/// Only the vertices in the segment's bounding box grown by `radius` are tested, so a long map with a short road
+/// costs what the road costs, and the box is clipped to the grid.
+pub(crate) fn near_segment(
+    base: &Heightmap,
+    cell: f64,
+    a: (f64, f64),
+    b: (f64, f64),
+    radius: f64,
+    visit: &mut dyn FnMut(usize, f64, f64),
+) {
     let size = base.size;
+    let radius = radius.max(0.0);
     let map = f64::from(size.saturating_sub(1)) * cell;
     let (x_lo, x_hi) = (a.0.min(b.0) - radius, a.0.max(b.0) + radius);
     let (y_lo, y_hi) = (a.1.min(b.1) - radius, a.1.max(b.1) + radius);
@@ -243,16 +260,24 @@ fn capsule(
     let c_hi = last_vertex(x_hi.min(map) / cell, size);
     let r_lo = first_vertex(y_lo.max(0.0) / cell, size);
     let r_hi = last_vertex(y_hi.min(map) / cell, size);
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
     for row in r_lo..=r_hi {
         for col in c_lo..=c_hi {
             let at = (f64::from(col) * cell, f64::from(row) * cell);
-            if segment_distance(at, a, b) > radius {
+            let distance = segment_distance(at, a, b);
+            if distance > radius {
                 continue;
             }
             let Some(index) = vertex_index(size, col, row) else {
                 continue;
             };
-            union.insert(index);
+            let along = if len2 > 0.0 {
+                (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            visit(index, distance, along);
         }
     }
 }

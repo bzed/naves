@@ -35,6 +35,37 @@ pub const FLAT_TOLERANCE_M: f64 = 0.05;
 /// A start value, to be measured in Task 8 of the plan.
 pub const EQUAL_TOLERANCE_M: f64 = 0.01;
 
+/// What one square metre of ground the solve moves away from the height it found costs.
+///
+/// The ground is what the map is; every other weight trades against it. A start value, to be measured in Task 8 of
+/// the plan.
+pub const W_GROUND: f64 = 1.0;
+
+/// What one unit of grade above the family's aim (rise over run, as an excess unknown) costs, so that a road is
+/// held to the grade it was built for and only leaves it where it has to.
+///
+/// Not a slack: the solve never reports it, it is the aim the road prefers. A start value, to be measured in Task 8
+/// of the plan.
+pub const W_GRADE_AIM: f64 = 1.0;
+
+/// What a square metre of second difference along or across the road costs (the curvature of the surface a car
+/// drives on).
+///
+/// It keeps the terrain from kinking between the samples the rules are written on. A start value, to be measured in
+/// Task 8 of the plan.
+pub const W_SMOOTH: f64 = 30.0;
+
+/// What one unit of slack costs, in the rule's own unit: the amount of a rule the solve gives way on.
+///
+/// It has to dominate [`W_GROUND`] by far, so that the solve takes a great deal of earthwork before it lets a rule
+/// go, and the slack it then reports is a site that really cannot be built. A start value, to be measured in Task 8
+/// of the plan.
+pub const SLACK_COST: f64 = 1.0e4;
+
+/// The amount a slack has to use before the solve reports it: below this it is the solver's own tolerance, not a
+/// rule that was given up.
+pub const SLACK_REPORT: f64 = 1.0e-3;
+
 /// The most unknowns the solve hands to the solver: four million heights.
 ///
 /// The solver works on a dense factorisation of its rows, so the memory it needs grows much faster than this

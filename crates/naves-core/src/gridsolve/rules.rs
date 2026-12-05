@@ -1,0 +1,753 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The rows of the grid height solve: what a road asks of the terrain under it, as one quadratic program.
+//!
+//! Every rule is written on the terrain the game reads back, not on a height per road joint. The height of a map
+//! point is the affine expression of the corridor unknowns that
+//! [`Heightmap::game_weights`](crate::heightmap::Heightmap::game_weights) numbers, with every vertex the solve does
+//! not move (a held one, or one outside the corridor) entering as a constant, so a rule holds exactly where a car
+//! drives on it.
+//!
+//! **Task 1 of the plan measured that a road piece follows the terrain along its whole length** — it has no surface
+//! of its own, `docs/formats/terrain-cell.md` — and not only at its ends. The grade rows are therefore taken every
+//! half terrain cell along the road and not only between the joints of its pieces: a road crosses a crest inside a
+//! piece, and the terrain bends there.
+//!
+//! Every rule that a site can make impossible has a **slack**: a non-negative unknown the row may use, at a cost
+//! far above any earthwork, so that an impossible site comes back as a reported slack and never as a failure. The
+//! rows of the banks keep the problem convex: whether the ground beside a road is a cutting or an embankment is
+//! read from the **input** strips (the height of the nearest strip point against the base ground) and never from the
+//! solution, so no limit of a row depends on an unknown and the problem stays a quadratic program with linear rows.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::catalog::Family;
+use crate::conform::{CUT_SLOPE, FILL_SLOPE};
+use crate::heightmap::Heightmap;
+use crate::limits;
+use crate::profile::RoadStrip;
+use crate::qp;
+use crate::roadplace::PlacedNetwork;
+
+use super::constants::{
+    EQUAL_TOLERANCE_M, FLAT_TOLERANCE_M, MARGIN_MAX_M, SLACK_COST, W_GRADE_AIM, W_GROUND, W_SMOOTH,
+};
+use super::corridor::{Corridor, near_segment};
+use super::{GridSolveError, Slack, SlackRule};
+
+/// The lateral offsets of the samples across a road, as fractions of its half width: left edge, left quarter,
+/// centre, right quarter, right edge.
+const ACROSS: [f64; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0];
+
+/// The shortest arc length a step along a run may have before it is dropped, in metres.
+const MIN_STEP_M: f64 = 0.1;
+
+/// A height as an affine expression of the unknowns: `Σ terms + constant`.
+#[derive(Debug, Clone, PartialEq)]
+struct Expr {
+    /// The `(unknown, coefficient)` terms.
+    terms: Vec<(usize, f64)>,
+    /// What the vertices the solve does not move add up to.
+    constant: f64,
+}
+
+impl Expr {
+    /// An expression that is just `value`.
+    fn constant(value: f64) -> Expr {
+        Expr {
+            terms: Vec::new(),
+            constant: value,
+        }
+    }
+
+    /// `self + other`.
+    fn add(&self, other: &Expr) -> Expr {
+        let mut terms = self.terms.clone();
+        terms.extend_from_slice(&other.terms);
+        Expr {
+            terms,
+            constant: self.constant + other.constant,
+        }
+    }
+
+    /// `self − other`.
+    fn sub(&self, other: &Expr) -> Expr {
+        let mut terms = self.terms.clone();
+        terms.extend(other.terms.iter().map(|&(k, c)| (k, -c)));
+        Expr {
+            terms,
+            constant: self.constant - other.constant,
+        }
+    }
+
+    /// `factor · self`.
+    fn scale(&self, factor: f64) -> Expr {
+        Expr {
+            terms: self.terms.iter().map(|&(k, c)| (k, factor * c)).collect(),
+            constant: factor * self.constant,
+        }
+    }
+}
+
+/// The heights a road asks about at one point of its line: the centre, and when it has a width the five points
+/// across it.
+#[derive(Debug, Clone)]
+struct Sample {
+    /// The point on the road's line, in map metres.
+    at: (f64, f64),
+    /// Half the road's width, in metres.
+    half_width: f64,
+    /// The surface of the road the sample lies on.
+    family: Family,
+    /// That road's index in [`PlacedNetwork::roads`].
+    road: usize,
+    /// How far along its strip the sample lies, in metres: what the ramp zones are measured against.
+    along: f64,
+    /// The height at [`Sample::at`].
+    centre: Expr,
+    /// The heights at [`ACROSS`] times the half width from the centre; empty when the road has no width.
+    across: Vec<Expr>,
+}
+
+/// One segment of a strip between two joints, with its place along the strip.
+#[derive(Debug, Clone)]
+struct Seg {
+    /// The first joint, in map metres.
+    a: (f64, f64),
+    /// The second joint, in map metres.
+    b: (f64, f64),
+    /// The height of the strip at the first joint.
+    za: f64,
+    /// The height of the strip at the second joint.
+    zb: f64,
+    /// Half the road's width here, in metres.
+    half_width: f64,
+    /// The surface of the road this segment belongs to.
+    family: Family,
+    /// That road's index in [`PlacedNetwork::roads`].
+    road: usize,
+    /// Whether the segment is a bridge deck: its ground is left to the bridge.
+    bridge: bool,
+    /// Whether the segment is a junction piece.
+    junction: bool,
+    /// How far along the strip the segment starts, in metres.
+    s0: f64,
+    /// How far along the strip the segment ends, in metres.
+    s1: f64,
+}
+
+impl Seg {
+    /// The length of the segment, in metres.
+    fn len(&self) -> f64 {
+        self.s1 - self.s0
+    }
+
+    /// The unit direction of travel along the segment.
+    fn direction(&self) -> (f64, f64) {
+        let len = self.len();
+        ((self.b.0 - self.a.0) / len, (self.b.1 - self.a.1) / len)
+    }
+
+    /// The point of the segment `s` metres along the strip.
+    fn point(&self, s: f64) -> (f64, f64) {
+        let len = self.len();
+        let t = ((s - self.s0) / len).clamp(0.0, 1.0);
+        (
+            self.a.0 + t * (self.b.0 - self.a.0),
+            self.a.1 + t * (self.b.1 - self.a.1),
+        )
+    }
+}
+
+/// Where a road may bend more sharply than its family's vertical radius says: near a junction piece or the end of a
+/// bridge deck, in the arc length of its strip ([`limits::RAMP_ZONE_M`]).
+struct RampZones {
+    /// The arc-length ranges of the strip's junction pieces.
+    junction: Vec<(f64, f64)>,
+    /// The arc lengths where the strip's bridge decks end.
+    bridge_ends: Vec<f64>,
+}
+
+impl RampZones {
+    /// Whether a sample `along` the strip is within a ramp zone.
+    fn near(&self, along: f64) -> bool {
+        let zone = limits::RAMP_ZONE_M;
+        self.junction
+            .iter()
+            .any(|&(s0, s1)| along >= s0 - zone && along <= s1 + zone)
+            || self
+                .bridge_ends
+                .iter()
+                .any(|&end| (along - end).abs() <= zone)
+    }
+}
+
+/// The quadratic program of the grid height solve under construction.
+///
+/// The corridor's unknowns are `0 … vertices.len() − 1`, in the corridor's order; every extra unknown (a slack, an
+/// aim excess) is appended after them. The rows are added in a fixed order — strips in input order, samples in arc
+/// order, bank pairs in sorted vertex order — so the same input always gives the same program.
+pub(crate) struct Builder<'a> {
+    /// The problem: the corridor's unknowns first, the slacks and the aim excesses after them.
+    pub problem: qp::Problem,
+    /// One record per slack unknown, in the order the rows made them.
+    pub slacks: Vec<Slack>,
+    /// The ground the solve started from.
+    base: &'a Heightmap,
+    /// Vertex index into [`Heightmap::h`] → unknown number.
+    unknown_of: BTreeMap<usize, usize>,
+    /// The ground height under each of the corridor's unknowns.
+    ground: Vec<f64>,
+    /// The number of unknowns the problem has so far.
+    next: usize,
+}
+
+impl<'a> Builder<'a> {
+    /// The problem of `corridor` on `base`, with every rule that `net`'s `strips` ask for.
+    ///
+    /// # Errors
+    ///
+    /// [`GridSolveError::Invalid`] when a strip names a road that `net` does not have, or a joint whose height is no
+    /// number.
+    pub(crate) fn new(
+        base: &'a Heightmap,
+        net: &PlacedNetwork,
+        strips: &[RoadStrip],
+        corridor: &Corridor,
+    ) -> Result<Builder<'a>, GridSolveError> {
+        let ground: Vec<f64> = corridor
+            .vertices
+            .iter()
+            // the corridor checked every one of these heights
+            .map(|&vertex| f64::from(base.h.get(vertex).copied().unwrap_or(f32::NAN)))
+            .collect();
+        let mut builder = Builder {
+            problem: qp::Problem::new(corridor.vertices.len()),
+            slacks: Vec::new(),
+            base,
+            unknown_of: corridor.unknown_of.clone(),
+            ground,
+            next: corridor.vertices.len(),
+        };
+        let segments = builder.add_strips(net, strips)?;
+        builder.add_banks(&segments, corridor);
+        builder.add_edges(corridor);
+        builder.add_ground_cost();
+        Ok(builder)
+    }
+
+    /// The terrain cell, in metres.
+    fn cell(&self) -> f64 {
+        f64::from(self.base.cell_m)
+    }
+
+    /// The height at the map point (`x`, `y`) as an expression of the unknowns.
+    fn sample(&self, x: f64, y: f64) -> Expr {
+        let mut terms = Vec::new();
+        let mut constant = 0.0;
+        for (vertex, weight) in self.base.game_weights(x, y) {
+            match self.unknown_of.get(&vertex) {
+                Some(&unknown) => terms.push((unknown, weight)),
+                // a held vertex, or one outside the corridor: the solve does not move it
+                None => {
+                    constant += weight * f64::from(self.base.h.get(vertex).copied().unwrap_or(0.0));
+                }
+            }
+        }
+        Expr { terms, constant }
+    }
+
+    /// The height of one grid vertex as an expression of the unknowns.
+    fn vertex(&self, vertex: usize) -> Expr {
+        match self.unknown_of.get(&vertex) {
+            Some(&unknown) => Expr {
+                terms: vec![(unknown, 1.0)],
+                constant: 0.0,
+            },
+            None => Expr::constant(f64::from(self.base.h.get(vertex).copied().unwrap_or(0.0))),
+        }
+    }
+
+    /// A new slack unknown: non-negative, costing `cost` per unit, and recorded as `rule` at `at`.
+    fn new_slack(
+        &mut self,
+        rule: SlackRule,
+        at: (f64, f64),
+        road: Option<usize>,
+        cost: f64,
+    ) -> usize {
+        let unknown = self.next;
+        self.next = self.next.saturating_add(1);
+        self.problem.unknowns = self.next;
+        self.non_negative(unknown);
+        self.problem.add_linear(cost, unknown);
+        self.slacks.push(Slack {
+            unknown,
+            rule,
+            at,
+            road,
+        });
+        unknown
+    }
+
+    /// A new non-negative unknown that is no slack: a grade-aim excess, costing `weight` per square.
+    fn new_excess(&mut self, weight: f64) -> usize {
+        let unknown = self.next;
+        self.next = self.next.saturating_add(1);
+        self.problem.unknowns = self.next;
+        self.non_negative(unknown);
+        self.problem.add_square(weight, &[(unknown, 1.0)], 0.0);
+        unknown
+    }
+
+    /// The row `unknown ≥ 0`.
+    fn non_negative(&mut self, unknown: usize) {
+        self.problem.rows.push(qp::Row {
+            terms: vec![(unknown, 1.0)],
+            lo: 0.0,
+            hi: f64::INFINITY,
+        });
+    }
+
+    /// The two rows `|expression| ≤ limit + rate · slack`.
+    fn bound(&mut self, expression: &Expr, limit: f64, slack: usize, rate: f64) {
+        for sign in [1.0_f64, -1.0] {
+            let mut terms: Vec<(usize, f64)> = expression
+                .terms
+                .iter()
+                .map(|&(unknown, coefficient)| (unknown, sign * coefficient))
+                .collect();
+            terms.push((slack, -rate));
+            self.problem.rows.push(qp::Row {
+                terms,
+                lo: f64::NEG_INFINITY,
+                hi: limit - sign * expression.constant,
+            });
+        }
+    }
+
+    /// The rows of every strip: grade, grade break, lean and flat across, and the smoothness of the surface.
+    ///
+    /// The segments come back so that the bank rows can use them.
+    fn add_strips(
+        &mut self,
+        net: &PlacedNetwork,
+        strips: &[RoadStrip],
+    ) -> Result<Vec<Vec<Seg>>, GridSolveError> {
+        let mut all: Vec<Vec<Seg>> = Vec::new();
+        for strip in strips {
+            let segments = segments_of(net, strip)?;
+            let ramp = RampZones {
+                junction: segments
+                    .iter()
+                    .filter(|seg| seg.junction)
+                    .map(|seg| (seg.s0, seg.s1))
+                    .collect(),
+                bridge_ends: segments
+                    .iter()
+                    .filter(|seg| seg.bridge)
+                    .flat_map(|seg| [seg.s0, seg.s1])
+                    .collect(),
+            };
+            for run in runs_of(&segments) {
+                self.add_run(&segments, &run, &ramp, strip.half_width);
+            }
+            all.push(segments);
+        }
+        Ok(all)
+    }
+
+    /// The rows of one run of non-bridge segments of a strip.
+    fn add_run(&mut self, segments: &[Seg], run: &[usize], ramp: &RampZones, half_width: f64) {
+        let Some(first) = run.first().and_then(|&k| segments.get(k)) else {
+            return;
+        };
+        let Some(last) = run.last().and_then(|&k| segments.get(k)) else {
+            return;
+        };
+        let start = first.s0;
+        let length = last.s1 - start;
+        let samples: Vec<Sample> = stations(length, self.cell() / 2.0)
+            .into_iter()
+            .filter_map(|along| self.sample_at(segments, run, start + along, half_width))
+            .collect();
+        self.add_grade(&samples);
+        self.add_grade_break(&samples, ramp);
+        self.add_across(&samples);
+    }
+
+    /// The sample of `run` `s` metres along the strip.
+    fn sample_at(
+        &self,
+        segments: &[Seg],
+        run: &[usize],
+        s: f64,
+        half_width: f64,
+    ) -> Option<Sample> {
+        let seg = run
+            .iter()
+            .filter_map(|&k| segments.get(k))
+            .find(|seg| s >= seg.s0 - 1e-9 && s <= seg.s1 + 1e-9)
+            .or_else(|| run.last().and_then(|&k| segments.get(k)))?;
+        let at = seg.point(s);
+        let direction = seg.direction();
+        let normal = (-direction.1, direction.0);
+        let across = if half_width > 0.0 {
+            ACROSS
+                .iter()
+                .map(|offset| {
+                    let o = offset * half_width;
+                    self.sample(at.0 + o * normal.0, at.1 + o * normal.1)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Some(Sample {
+            at,
+            half_width,
+            family: seg.family,
+            road: seg.road,
+            along: s,
+            centre: self.sample(at.0, at.1),
+            across,
+        })
+    }
+
+    /// The grade rule between consecutive samples of a run, and the aim that pulls it down to the family's grade.
+    fn add_grade(&mut self, samples: &[Sample]) {
+        for pair in samples.windows(2) {
+            let [a, b] = pair else {
+                continue;
+            };
+            // the slack of a pair is placed at the first of its two samples
+            let distance = distance(a.at, b.at);
+            if !positive(distance) {
+                continue;
+            }
+            let expression = b.centre.sub(&a.centre);
+            // a pair that spans two roads (a junction piece of the through road) is held to the tighter ceiling
+            let ceiling = limits::grade_ceiling(a.family).min(limits::grade_ceiling(b.family));
+            let slack = self.new_slack(SlackRule::Grade, a.at, Some(a.road), SLACK_COST);
+            self.bound(&expression, ceiling * distance, slack, distance);
+            let aim = limits::grade_aim(a.family).min(limits::grade_aim(b.family));
+            let excess = self.new_excess(W_GRADE_AIM);
+            self.bound(&expression, aim * distance, excess, distance);
+        }
+    }
+
+    /// The grade-break rule at every inner sample of a run: twice, the softer one at [`SLACK_COST`] and the hard one
+    /// at twenty times that, so that a site where a road is bent sharply is reported as what it is.
+    fn add_grade_break(&mut self, samples: &[Sample], ramp: &RampZones) {
+        for triple in samples.windows(3) {
+            let [a, b, c] = triple else {
+                continue;
+            };
+            let d1 = distance(a.at, b.at);
+            let d2 = distance(b.at, c.at);
+            if !positive(d1) || !positive(d2) {
+                continue;
+            }
+            let change = c
+                .centre
+                .sub(&b.centre)
+                .scale(1.0 / d2)
+                .sub(&b.centre.sub(&a.centre).scale(1.0 / d1));
+            // as for the grade: the tightest radius of the families the triple spans allows the smallest break
+            let radius = limits::min_vertical_radius(a.family)
+                .max(limits::min_vertical_radius(b.family))
+                .max(limits::min_vertical_radius(c.family));
+            let run = f64::midpoint(d1, d2);
+            let allowed = if ramp.near(b.along) {
+                (run / radius).max(limits::GRADE_BREAK_MAX)
+            } else {
+                run / radius
+            };
+            let soft = self.new_slack(SlackRule::GradeBreak, b.at, Some(b.road), SLACK_COST);
+            self.bound(&change, allowed, soft, 1.0);
+            let hard = self.new_slack(SlackRule::GradeBreak, b.at, Some(b.road), 20.0 * SLACK_COST);
+            self.bound(&change, limits::GRADE_BREAK_HARD, hard, 1.0);
+        }
+    }
+
+    /// The rows across a road at every sample of a run: the lean from edge to edge, the flatness of the three inner
+    /// points, and the smoothness of the surface across.
+    fn add_across(&mut self, samples: &[Sample]) {
+        for sample in samples {
+            let [left, inner_left, mid, inner_right, right] = sample.across.as_slice() else {
+                continue;
+            };
+            let hw = sample.half_width;
+            let lean = right.sub(left);
+            let slack = self.new_slack(SlackRule::Lean, sample.at, Some(sample.road), SLACK_COST);
+            self.bound(&lean, limits::CROSS_FALL_LIMIT * 2.0 * hw, slack, 2.0 * hw);
+            let flat = self.new_slack(
+                SlackRule::FlatAcross,
+                sample.at,
+                Some(sample.road),
+                SLACK_COST,
+            );
+            // the line from the left edge to the right edge, and the three inner points on it
+            let span = right.sub(left);
+            for (height, t) in [(inner_left, 0.25), (mid, 0.5), (inner_right, 0.75)] {
+                let offset = height.sub(&left.add(&span.scale(t)));
+                self.bound(&offset, FLAT_TOLERANCE_M, flat, 1.0);
+            }
+            let bend = right.sub(&mid.scale(2.0)).add(left);
+            self.square(W_SMOOTH, &bend);
+        }
+    }
+
+    /// Adds `weight · expression²` to the cost.
+    fn square(&mut self, weight: f64, expression: &Expr) {
+        self.problem
+            .add_square(weight, &expression.terms, expression.constant);
+    }
+
+    /// The bank rows: no pair of 4-neighbour vertices outside every road's footprint may jump by more than the cut
+    /// or the fill slope of the ground allows.
+    ///
+    /// Which of the two slopes applies comes from the input strips: a vertex is a *fill* when the height of the
+    /// nearest strip point is above the ground it found there, a *cut* otherwise. Reading it from the solution
+    /// instead would make the limit of the row depend on an unknown and the problem non-convex.
+    fn add_banks(&mut self, segments: &[Vec<Seg>], corridor: &Corridor) {
+        let Ok(size) = usize::try_from(self.base.size) else {
+            return;
+        };
+        if size == 0 {
+            return;
+        }
+        let cell = self.cell();
+        let mut union: BTreeSet<usize> = corridor.vertices.iter().copied().collect();
+        union.extend(corridor.fixed.iter().copied());
+        let footprint = self.footprint(segments);
+        let fill = self.fill(segments, &union);
+        let fill_limit = FILL_SLOPE * cell;
+        let cut_limit = CUT_SLOPE * cell;
+        for &first in &union {
+            let (col, row) = (first % size, first / size);
+            for (dcol, drow) in [(1usize, 0usize), (0, 1)] {
+                let (Some(jc), Some(jr)) = (col.checked_add(dcol), row.checked_add(drow)) else {
+                    continue;
+                };
+                if jc >= size || jr >= size {
+                    continue;
+                }
+                let Some(second) = jr.checked_mul(size).and_then(|at| at.checked_add(jc)) else {
+                    continue;
+                };
+                if !union.contains(&second) {
+                    continue;
+                }
+                if footprint.contains(&first) || footprint.contains(&second) {
+                    continue;
+                }
+                if !self.unknown_of.contains_key(&first) && !self.unknown_of.contains_key(&second) {
+                    continue;
+                }
+                let both_fill = fill.get(&first).copied().unwrap_or(false)
+                    && fill.get(&second).copied().unwrap_or(false);
+                let limit = if both_fill { fill_limit } else { cut_limit };
+                let expression = self.vertex(first).sub(&self.vertex(second));
+                let (ax, ay) = position_at(col, row, cell);
+                let (bx, by) = position_at(jc, jr, cell);
+                let at = (f64::midpoint(ax, bx), f64::midpoint(ay, by));
+                let slack = self.new_slack(SlackRule::Bank, at, None, SLACK_COST);
+                self.bound(&expression, limit, slack, 1.0);
+            }
+        }
+    }
+
+    /// The vertices within a road's half width of one of its non-bridge segments.
+    fn footprint(&self, segments: &[Vec<Seg>]) -> BTreeSet<usize> {
+        let cell = self.cell();
+        let mut set = BTreeSet::new();
+        for seg in segments.iter().flatten() {
+            if seg.bridge {
+                continue;
+            }
+            near_segment(
+                self.base,
+                cell,
+                seg.a,
+                seg.b,
+                seg.half_width,
+                &mut |vertex, _, _| {
+                    set.insert(vertex);
+                },
+            );
+        }
+        set
+    }
+
+    /// For every vertex of `union`: whether the nearest strip point is above the ground it found there.
+    fn fill(&self, segments: &[Vec<Seg>], union: &BTreeSet<usize>) -> BTreeMap<usize, bool> {
+        let cell = self.cell();
+        let mut nearest: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
+        for seg in segments.iter().flatten() {
+            if seg.bridge {
+                continue;
+            }
+            // the widest margin a corridor gets, so that the nearest strip point of every corridor vertex is found
+            let radius = seg.half_width + MARGIN_MAX_M;
+            near_segment(
+                self.base,
+                cell,
+                seg.a,
+                seg.b,
+                radius,
+                &mut |vertex, distance, along| {
+                    if !union.contains(&vertex) {
+                        return;
+                    }
+                    if nearest
+                        .get(&vertex)
+                        .is_some_and(|&(found, _)| found <= distance)
+                    {
+                        return;
+                    }
+                    nearest.insert(vertex, (distance, seg.za + along * (seg.zb - seg.za)));
+                },
+            );
+        }
+        union
+            .iter()
+            .filter_map(|&vertex| {
+                let &(_, strip) = nearest.get(&vertex)?;
+                let ground = f64::from(self.base.h.get(vertex).copied().unwrap_or(0.0));
+                Some((vertex, strip > ground))
+            })
+            .collect()
+    }
+
+    /// The rows that hold the corridor's border to the ground it found, so that the corridor has an edge to fall
+    /// away from.
+    fn add_edges(&mut self, corridor: &Corridor) {
+        for &unknown in &corridor.edge {
+            let Some(&ground) = self.ground.get(unknown) else {
+                continue;
+            };
+            self.problem.rows.push(qp::Row {
+                terms: vec![(unknown, 1.0)],
+                lo: ground - EQUAL_TOLERANCE_M,
+                hi: ground + EQUAL_TOLERANCE_M,
+            });
+        }
+    }
+
+    /// The cost that keeps every corridor unknown near the ground it found.
+    fn add_ground_cost(&mut self) {
+        for (unknown, &ground) in self.ground.iter().enumerate() {
+            self.problem
+                .add_square(W_GROUND, &[(unknown, 1.0)], -ground);
+        }
+    }
+}
+
+/// The segments of one strip, with their place along it. A segment of no length is left out.
+fn segments_of(net: &PlacedNetwork, strip: &RoadStrip) -> Result<Vec<Seg>, GridSolveError> {
+    let mut segments = Vec::new();
+    let mut along = 0.0;
+    for k in 0..strip.joints.len().saturating_sub(1) {
+        let (Some(a), Some(b)) = (strip.joints.get(k), strip.joints.get(k + 1)) else {
+            continue;
+        };
+        if !a.2.is_finite() || !b.2.is_finite() {
+            return Err(invalid(format!(
+                "segment {k} of a road runs from height {} to height {}, which is no number",
+                a.2, b.2
+            )));
+        }
+        let len = (b.0 - a.0).hypot(b.1 - a.1);
+        if !positive(len) {
+            continue;
+        }
+        let Some(&road) = strip.slots.get(k) else {
+            return Err(invalid(format!(
+                "segment {k} of a road names no road of the network"
+            )));
+        };
+        let Some(family) = net.roads.get(road).map(|placed| placed.family) else {
+            return Err(invalid(format!(
+                "segment {k} of a road lies on road {road}, which the network does not have"
+            )));
+        };
+        segments.push(Seg {
+            a: (a.0, a.1),
+            b: (b.0, b.1),
+            za: a.2,
+            zb: b.2,
+            half_width: strip.half_width,
+            family,
+            road,
+            bridge: strip.bridge.get(k) == Some(&true),
+            junction: strip.junction.get(k) == Some(&true),
+            s0: along,
+            s1: along + len,
+        });
+        along += len;
+    }
+    Ok(segments)
+}
+
+/// The runs of consecutive non-bridge segments of a strip, as indices into `segments`.
+fn runs_of(segments: &[Seg]) -> Vec<Vec<usize>> {
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    let mut run: Vec<usize> = Vec::new();
+    for (k, seg) in segments.iter().enumerate() {
+        if seg.bridge {
+            if !run.is_empty() {
+                runs.push(std::mem::take(&mut run));
+            }
+            continue;
+        }
+        run.push(k);
+    }
+    if !run.is_empty() {
+        runs.push(run);
+    }
+    runs
+}
+
+/// The stations along a run of `length` metres: every `step`, the first and the last point of the run, and a final
+/// step shorter than [`MIN_STEP_M`] left out.
+fn stations(length: f64, step: f64) -> Vec<f64> {
+    let mut stations = vec![0.0];
+    if !positive(step) || !positive(length) {
+        return stations;
+    }
+    let mut along = 0.0;
+    while along + step < length {
+        along += step;
+        stations.push(along);
+    }
+    if length - along >= MIN_STEP_M {
+        stations.push(length);
+    }
+    stations
+}
+
+/// The map position of the vertex in `col` and `row` of a grid with `cell` metre cells.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a heightmap has u32 vertices a side, so a vertex index stays far below 2^53 and the f64 keeps it exact"
+)]
+fn position_at(col: usize, row: usize, cell: f64) -> (f64, f64) {
+    (col as f64 * cell, row as f64 * cell)
+}
+
+/// Whether `value` is a positive number: what a length, a distance or a step has to be to be used.
+fn positive(value: f64) -> bool {
+    value.is_finite() && value > 0.0
+}
+
+/// The distance between two map points, in metres.
+fn distance(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// An invalid input to the solve, saying what and where.
+fn invalid(what: String) -> GridSolveError {
+    GridSolveError::Invalid { what }
+}
