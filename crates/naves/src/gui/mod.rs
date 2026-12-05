@@ -1304,7 +1304,7 @@ impl NavesApp {
                 PanelSide::Left => self.left_panel(ui),
                 PanelSide::Right => {
                     stack::stack_ui(self, ui);
-                    self.properties_ui(ui);
+                    self.selected_section(ui);
                 }
             });
     }
@@ -2318,6 +2318,27 @@ impl NavesApp {
             });
     }
 
+    /// The section under the stack: what is selected, or the model picked in the list; nothing while there is
+    /// neither.
+    fn selected_section(&mut self, ui: &mut egui::Ui) {
+        let items = self.items();
+        let picked = self.item.as_deref().is_some_and(|id| {
+            items
+                .iter()
+                .any(|i| i.id == id && i.kind == palette::ItemKind::Model)
+        });
+        let title = if self.selection.is_some() {
+            "Selected"
+        } else if picked {
+            "Picked model"
+        } else {
+            return;
+        };
+        section::section(ui, "selected", title, None, true, |ui| {
+            self.properties_ui(ui);
+        });
+    }
+
     /// What the selection is, under the stack.
     fn properties_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(id) = self.selected_shape() {
@@ -2400,7 +2421,6 @@ impl NavesApp {
             }
             return;
         };
-        ui.add_space(14.0);
         ui.label(RichText::new(&selection.title).strong());
         egui::Grid::new("properties")
             .num_columns(2)

@@ -656,6 +656,10 @@ fn span_scale_and_offset_are_one_edit_each() {
 fn span_reset() {
     let (mut s, _span) = replaced_span();
     assert_eq!(s.saved().bridges.len(), 1);
+    // the properties are under the stack, below the fold of the test's window
+    s.h.get_by_role_and_label(Role::Button, "Reset")
+        .scroll_to_me();
+    s.h.run_steps(3);
     s.h.get_by_role_and_label(Role::Button, "Reset").click();
     s.h.run_steps(3);
     assert!(

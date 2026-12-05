@@ -65,7 +65,9 @@ anew.
 A 3 px band in the active level's colour runs along the top of the map, and a line below the map says what
 you can do. The numbers never change: key 4 is Roads and paths.
 
-Above the stack are the **base maps**, one at a time: **Relief** (shaded, sun in the north-west), **Slope**
+The right column has the same [sections](#the-level-panel-left) as the left panel: **Base map**, then **Levels** (the
+stack), then **Selected** while something is selected (or **Picked model** while a model picked in the list waits to
+be placed). *Base map* holds the box *Problems on the map* and the **base maps**, one at a time: **Relief** (shaded, sun in the north-west), **Slope**
 (green flat to red at 45° and steeper; the surface painter makes ground above 35° rock), **Height**, **Ground**
 and **Imagery**.
 
@@ -129,7 +131,8 @@ A top-down view of the heightmap, north up.
 - The **right or middle mouse button + drag** and **W A S D** move the map. A left drag belongs to the tools of the
   editor; a right click without moving or **Space** finishes a line. **Scroll** zooms in and out around the pointer.
 - **Click** reads a point in the active level: in Terrain its position, latitude and longitude, height and
-  slope, in Ground the ground class. The result is under the stack, and a ring marks the point. **Alt+click** picks in
+  slope, in Ground the ground class. The result is in the section *Selected* under the stack (it is there only while
+something is selected), and a ring marks the point. **Alt+click** picks in
   the highest level that has something there and switches to it. Levels you hid (H) pick nothing. **Esc** clears it.
 - **F** centres the map on the selected point, **Shift+F** shows the whole map.
 
@@ -510,5 +513,5 @@ invalid value.
 and a setting that was not saved. They stay in the build log too. The tab says how many there are ("Problems 3");
 with none it says "No problems". The list follows the level you are in, and the box **All** shows every level.
 A row that has a position takes the map there when you click it. **F8** goes to the next problem and
-**Shift+F8** to the previous one, wrapping around. The row *Problems* above the stack switches the red
-diamonds on the map on and off.
+**Shift+F8** to the previous one, wrapping around. The box *Problems on the map* in the section *Base map* on the
+right switches the red diamonds on the map on and off.
