@@ -229,6 +229,82 @@ impl Sample {
 }
 
 impl Heightmap {
+    /// The flat index into [`Heightmap::h`] of vertex (`col`, `row`), `None` if it is not on the grid.
+    fn vertex_index(&self, col: u32, row: u32) -> Option<usize> {
+        let index = u64::from(row) * u64::from(self.size) + u64::from(col);
+        usize::try_from(index).ok().filter(|i| *i < self.h.len())
+    }
+
+    /// The terrain the game reads at the map position (`x`, `y`) in metres from the south-west corner, as
+    /// weights on grid vertices: the index into [`Heightmap::h`] and the weight, summing to one.
+    ///
+    /// The rule is the one measured on the game (`docs/formats/terrain-cell.md`), not a bilinear patch: a cell
+    /// is two planes, split along the diagonal from its north-west corner to its south-east corner. In the cell
+    /// with lower-left vertex (`c0`, `r0`) and `u`, `v` the fraction of the way to the east and to the north,
+    ///
+    /// - `u + v <= 1` (the south-west triangle) weighs `h00: 1 − u − v`, `h10: u` and `h01: v`;
+    /// - `u + v > 1` (the north-east triangle) weighs `h11: u + v − 1`, `h01: 1 − u` and `h10: 1 − v`.
+    ///
+    /// So there are three terms wherever the grid has a cell, one of them possibly of weight zero. A position
+    /// outside the grid is clamped to the nearest edge, as [`Heightmap::sample`] does it, and the last row and
+    /// column use the cell below or to the left of them with `u` or `v` = 1. A grid of one vertex gives that
+    /// vertex, with weight 1, at every position.
+    ///
+    /// The result is empty when there is no cell to read: an empty map, a `h` that is not `size * size` long, or
+    /// a NaN coordinate (which is no position at all); [`Heightmap::sample_game`] is then 0.
+    #[must_use]
+    pub fn game_weights(&self, x: f64, y: f64) -> Vec<(usize, f64)> {
+        let Ok(size) = usize::try_from(self.size) else {
+            return Vec::new();
+        };
+        if size == 0 || self.h.len() != size.saturating_mul(size) || x.is_nan() || y.is_nan() {
+            return Vec::new();
+        }
+        if size == 1 {
+            return vec![(0, 1.0)];
+        }
+        let cell = f64::from(self.cell_m).max(f64::MIN_POSITIVE);
+        let last = self.size.saturating_sub(1);
+        let max = f64::from(last);
+        let (gx, gy) = ((x / cell).clamp(0.0, max), (y / cell).clamp(0.0, max));
+        // the cell below and to the left of the last row and column, so that every index is on the grid
+        let cell_max = f64::from(last.saturating_sub(1));
+        let (c0, r0) = (gx.floor().min(cell_max), gy.floor().min(cell_max));
+        let (u, v) = (gx - c0, gy - r0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "c0 and r0 are whole numbers in 0..=size−1 after the clamp, size is a u32"
+        )]
+        let (c0, r0) = (c0 as u32, r0 as u32);
+        let indices = (|| {
+            Some((
+                self.vertex_index(c0, r0)?,
+                self.vertex_index(c0 + 1, r0)?,
+                self.vertex_index(c0, r0 + 1)?,
+                self.vertex_index(c0 + 1, r0 + 1)?,
+            ))
+        })();
+        let Some((h00, h10, h01, h11)) = indices else {
+            return Vec::new();
+        };
+        if u + v <= 1.0 {
+            vec![(h00, 1.0 - u - v), (h10, u), (h01, v)]
+        } else {
+            vec![(h11, u + v - 1.0), (h01, 1.0 - u), (h10, 1.0 - v)]
+        }
+    }
+
+    /// The height the game reads at the map position (`x`, `y`) in metres from the south-west corner: the sum of
+    /// [`Heightmap::game_weights`] times the heights of the vertices. 0 where there is no cell to read.
+    #[must_use]
+    pub fn sample_game(&self, x: f64, y: f64) -> f64 {
+        self.game_weights(x, y)
+            .into_iter()
+            .filter_map(|(index, weight)| self.h.get(index).map(|h| weight * f64::from(*h)))
+            .sum()
+    }
+
     fn vertex(&self, col: i64, row: i64) -> f32 {
         let last = i64::from(self.size) - 1;
         let c = u32::try_from(col.clamp(0, last)).unwrap_or(0);
