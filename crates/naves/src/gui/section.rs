@@ -29,10 +29,6 @@ const BAR: f32 = 4.0;
 /// A section of a side panel: a title that folds the body with a click, an optional count or summary at the right
 /// (`aside`), a hairline and the body. Whether it is open lives in egui's memory under `id`, for the session;
 /// `default_open` is how it starts. Returns whether it is open.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the panels use it from the next commit on")
-)]
 pub(super) fn section(
     ui: &mut egui::Ui,
     id: &str,
@@ -171,10 +167,6 @@ pub(super) fn level_head(app: &NavesApp, ui: &mut egui::Ui) {
 }
 
 /// One file of a list: its name on one line, cut with "…" when it is too long, the whole path in the tooltip.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the panels use it from the next commit on")
-)]
 pub(super) fn file_row(ui: &mut egui::Ui, path: &Path) {
     let full = path.display().to_string();
     let name = path
@@ -182,4 +174,48 @@ pub(super) fn file_row(ui: &mut egui::Ui, path: &Path) {
         .map_or_else(|| full.clone(), |n| n.to_string_lossy().into_owned());
     ui.add(egui::Label::new(name).truncate())
         .on_hover_text(full);
+}
+
+/// A heading inside a section: the name in strong ink, the count beside it in the quiet ink.
+pub(super) fn subhead(ui: &mut egui::Ui, name: &str, count: Option<usize>) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add(egui::Label::new(egui::RichText::new(name).strong()).selectable(false));
+        if let Some(n) = count {
+            let quiet = ui.visuals().weak_text_color();
+            ui.add(
+                egui::Label::new(egui::RichText::new(n.to_string()).color(quiet)).selectable(false),
+            );
+        }
+    });
+}
+
+/// "1 file", "3 files" or "none", for the right end of a section's title.
+pub(super) fn files_text(n: usize) -> String {
+    match n {
+        0 => "none".to_owned(),
+        1 => "1 file".to_owned(),
+        n => format!("{n} files"),
+    }
+}
+
+/// The files of a list, one row each, or `empty` when there are none.
+pub(super) fn files_ui(ui: &mut egui::Ui, files: &[std::path::PathBuf], empty: &str) {
+    if files.is_empty() {
+        ui.label(egui::RichText::new(empty).color(ui.visuals().weak_text_color()));
+    }
+    for file in files {
+        file_row(ui, file);
+    }
+}
+
+/// One source inside a section: its name and count, then its files.
+pub(super) fn source_group(
+    ui: &mut egui::Ui,
+    name: &str,
+    files: &[std::path::PathBuf],
+    empty: &str,
+) {
+    subhead(ui, name, Some(files.len()));
+    files_ui(ui, files, empty);
 }

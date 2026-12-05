@@ -165,10 +165,10 @@ fn editing_the_name_saves_naves_toml() {
     let mut app = app(root.path(), &dir);
     let mut harness = gui_harness(&mut app);
     harness.run_steps(4);
-    // the name is the second text field: the search of the item list comes first
+    // the name is the first text field: level 0 lists no items
     let field = harness
         .get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(1)
+        .next()
         .unwrap();
     field.focus();
     field.type_text("X");
@@ -327,10 +327,11 @@ fn land_cover_files_are_listed() {
     let mut app = app(root.path(), &dir);
     let mut harness = gui_harness(&mut app);
     harness.run_steps(4);
-    assert!(harness.query_by_label("Land cover files").is_some());
-    assert!(harness.query_by_label("landcover/koenigssee.tif").is_some());
-    assert!(harness.query_by_label("OpenStreetMap files").is_some());
-    assert!(harness.query_by_label("osm/koenigssee.osm.pbf").is_some());
+    assert!(harness.query_by_label("Land cover").is_some());
+    // the elevation file has the same name: a row shows the name, the path is its tooltip
+    assert_eq!(harness.query_all_by_label("koenigssee.tif").count(), 2);
+    assert!(harness.query_by_label("OpenStreetMap").is_some());
+    assert!(harness.query_by_label("koenigssee.osm.pbf").is_some());
 }
 
 #[test]
@@ -466,8 +467,8 @@ fn imagery_files_are_listed() {
     let mut app = app(root.path(), &dir);
     let mut harness = gui_harness(&mut app);
     harness.run_steps(4);
-    assert!(harness.query_by_label("Satellite imagery files").is_some());
-    assert!(harness.query_by_label("imagery/s2.tif").is_some());
+    assert!(harness.query_by_label("Satellite imagery").is_some());
+    assert!(harness.query_by_label("s2.tif").is_some());
     assert!(
         harness
             .query_by_label("Copernicus Sentinel data, free and open")
@@ -532,7 +533,7 @@ fn the_imagery_brightness_is_set_in_the_panel() {
         let mut harness = gui_harness(&mut app);
         harness.run_steps(4);
         assert!(
-            harness.query_by_label("Imagery brightness").is_some(),
+            harness.query_by_label("Brightness").is_some(),
             "the setting is in the project panel"
         );
     }

@@ -107,10 +107,10 @@ fn level_0_keeps_the_settings_working() {
     h.run_steps(3);
     h.get_by_label("0 Project").click();
     h.run_steps(3);
-    // the search of the item list comes first
+    // the name is the first text field: level 0 lists no items
     let field = h
         .get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(1)
+        .next()
         .unwrap();
     field.focus();
     field.type_text("X");

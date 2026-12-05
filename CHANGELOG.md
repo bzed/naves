@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - The left panel opens with the active level: a bar in its colour, its number and name, and what it is about. It replaces the headings Project, Terrain and Ground.
+- The left panel is cut into sections that fold with a click on their title: Place, Map size, Satellite imagery and Sources on level 0, the item list, what the level has to say and the earthwork shapes on the others. Level 0 lists no items, the earthwork shapes leave the item list for a section of their own (folded at first), and file lists show the file name on one line with the path in its tooltip.
 - The window draws with wgpu (Vulkan, Metal or DirectX 12) and starts again with OpenGL when no usable graphics card is found; Ctrl+Tab then says that the 3D view needs one. `naves build` and `naves mcp` need no graphics card.
 - The road catalog reads the game's road archives, and `naves build` unpacks them for `binarize`, inside Náves (the `dayzmake-core` library) instead of by `dayzmake inspect`, `cat` and `unpack`; only the models the catalog needs are read, never the whole archive, and an unusable archive is an error naming the file.
 - The terrain images are converted to PAA inside Náves (the `dayzmake-core` library) instead of by a `dayzmake img2paa` call; the result keeps the colour tags the game needs.

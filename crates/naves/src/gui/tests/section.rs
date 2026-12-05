@@ -75,3 +75,72 @@ fn the_level_head_names_the_active_level() {
     assert!(h.query_by_label("Level 4 Roads and paths").is_some());
     assert!(h.query_by_label("Level 0 Project").is_none());
 }
+
+/// The titles of the sections in view, by the role their title row has.
+fn section_titles(h: &Harness<'_, NavesApp>, titles: &[&str]) -> Vec<bool> {
+    titles
+        .iter()
+        .map(|t| {
+            h.query_by_role_and_label(egui::accesskit::Role::Button, t)
+                .is_some()
+        })
+        .collect()
+}
+
+#[test]
+fn the_project_panel_has_four_sections() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut h = state_harness(app(root.path(), &dir));
+    h.run_steps(3);
+    let titles = ["Place", "Map size", "Satellite imagery", "Sources"];
+    assert_eq!(section_titles(&h, &titles), [true; 4], "{titles:?}");
+    let ys: Vec<f32> = titles
+        .iter()
+        .map(|t| h.get_by_label(t).rect().min.y)
+        .collect();
+    assert!(ys.windows(2).all(|w| w[0] < w[1]), "in this order: {ys:?}");
+}
+
+#[test]
+fn level_0_shows_no_items() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut h = state_harness(app(root.path(), &dir));
+    h.run_steps(3);
+    // nothing can be placed on the project: no search, no scope switch, no earthwork shapes
+    assert!(h.query_by_label("Everything").is_none());
+    assert!(h.query_by_label("Pad").is_none());
+    assert!(h.query_by_label("Earthwork shapes").is_none());
+}
+
+#[test]
+fn a_short_window_scrolls_the_left_panel() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| crate::gui::theme::apply_theme(ctx, ThemeChoice::Dark))
+        .with_size((1280.0, 900.0))
+        .build_ui_state(
+            |ui, app: &mut NavesApp| {
+                app.tick();
+                app.show(ui);
+            },
+            app(root.path(), &dir),
+        );
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Sources").count(), 1);
+    h.get_by_label("Sources").scroll_to_me();
+    h.run_steps(3);
+    let title = h.get_by_label("Sources").rect();
+    let dock_top = h
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Build")
+        .rect()
+        .min
+        .y;
+    assert!(
+        title.max.y <= dock_top,
+        "the last title is in view above the dock: {title:?}, dock at {dock_top}"
+    );
+    assert_eq!(h.query_all_by_label("Sources").count(), 1);
+}

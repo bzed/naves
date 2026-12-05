@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Earthwork shapes in the item list on every level, drawn with Area and Line, saved to `edits/terrain.toml`.
+//! Earthwork shapes in a section of their own on every level but the project, drawn with Area and Line, saved to `edits/terrain.toml`.
 
 use egui::{Key, Modifiers};
 use naves_core::edits::{Height, ShapeKind, Stage, TerrainEdits};
@@ -77,14 +77,24 @@ impl Setup {
         self.h.run_steps(3);
     }
 
+    /// Opens the section of the shapes (it starts folded) and clicks the shape.
+    fn open_shapes(&mut self) {
+        if self.h.query_by_label("Pad").is_some() {
+            return;
+        }
+        self.h.get_by_label("Earthwork shapes").scroll_to_me();
+        self.h.run_steps(3);
+        self.h.get_by_label("Earthwork shapes").click();
+        self.h.run_steps(3);
+    }
+
     fn pick(&mut self, name: &str) {
-        // the group is the last of a long list on the Roads level: search for it
-        self.h.state_mut().palette.search = name.to_string();
-        self.h.run_steps(2);
+        // the section is under the level's panel, below a long list on the Roads level
+        self.open_shapes();
+        self.h.get_by_label(name).scroll_to_me();
+        self.h.run_steps(3);
         self.h.get_by_label(name).click();
         self.h.run_steps(3);
-        self.h.state_mut().palette.search.clear();
-        self.h.run_steps(2);
     }
 
     fn send(&mut self, events: &[ViewEvent]) {
@@ -126,31 +136,23 @@ impl Setup {
 }
 
 #[test]
-fn every_level_lists_the_earthwork_group() {
+fn every_level_but_the_project_has_the_earthwork_shapes() {
     let mut s = setup();
-    for key in [Key::Num0, Key::Num1, Key::Num2, Key::Num4] {
+    for key in [Key::Num1, Key::Num2, Key::Num4] {
         s.level(key);
-        let rows = |h: &Harness<'static, NavesApp>| -> Vec<Option<f32>> {
-            NAMES
-                .iter()
-                .map(|n| h.query_by_label(n).map(|node| node.rect().min.y))
-                .collect()
-        };
-        // a long list lays out only the rows in view: the index takes the group into view. Groups that arrive late
-        // (the catalogue's pieces) can push it down again after a jump, so jump until the whole group is in view.
-        for _ in 0..5 {
-            if s.h.query_by_label("Earthwork").is_some() && rows(&s.h).iter().all(Option::is_some) {
-                break;
-            }
-            s.h.get_by_label("Jump to Earthwork").click();
-            s.h.run_steps(30);
-        }
-        assert!(s.h.query_by_label("Earthwork").is_some(), "{key:?}");
-        let rows = rows(&s.h);
+        s.open_shapes();
+        let rows: Vec<Option<f32>> = NAMES
+            .iter()
+            .map(|n| s.h.query_by_label(n).map(|node| node.rect().min.y))
+            .collect();
         assert!(rows.iter().all(Option::is_some), "{key:?}: {rows:?}");
         let ys: Vec<f32> = rows.into_iter().flatten().collect();
         assert!(ys.windows(2).all(|w| w[0] < w[1]), "{key:?}: {ys:?}");
     }
+    // nothing is placed on the project
+    s.level(Key::Num0);
+    assert!(s.h.query_by_label("Earthwork shapes").is_none());
+    assert!(s.h.query_by_label("Pad").is_none());
 }
 
 #[test]
@@ -336,11 +338,11 @@ fn shift_r_picks_the_ramp() {
 }
 
 #[test]
-fn the_level_panel_stays_under_the_list() {
+fn the_earthwork_shapes_come_after_the_level_panel() {
     let mut s = setup();
     s.level(Key::Num1);
-    assert!(s.h.query_by_label("Earthwork").is_some());
-    assert!(s.h.query_by_label("Map size").is_some());
+    let y = |label: &str| s.h.get_by_label(label).rect().min.y;
+    assert!(y("Map size") < y("Earthwork shapes"));
 }
 
 #[test]
