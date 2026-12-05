@@ -218,6 +218,12 @@ pub trait Viewport {
         let _ = movement;
         false
     }
+    /// Puts the view on `preset`. `true` when the view has presets and took it; `false` (the default) when it has
+    /// none, and the shell should show the whole map instead.
+    fn show_preset(&mut self, preset: naves_render::ViewPreset) -> bool {
+        let _ = preset;
+        false
+    }
     /// The height of the terrain the view shows at `at` (for tests).
     #[cfg(test)]
     fn terrain_height(&self, at: WorldPoint) -> Option<f64> {

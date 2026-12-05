@@ -5,6 +5,7 @@
 //! everything the view reports comes from the camera and the CPU picking.
 
 use egui_kittest::Harness;
+use naves_render::ViewPreset;
 
 use super::*;
 use crate::gui::viewport::{GpuInfo, ViewEvent, default_views};
@@ -99,6 +100,63 @@ fn ctrl_tab_opens_the_3d_view_at_the_same_place() {
     assert!(
         (there.span_m / here.span_m - 1.0).abs() < 0.05,
         "{here:?} {there:?}"
+    );
+}
+
+#[test]
+fn a_preset_before_the_terrain_is_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    // the 3D view first, and no frame drawn yet: it has no scene to put a preset on
+    let mut views = default_views(Some(gpu()));
+    views.rotate_left(1);
+    let mut app = app(root.path(), &dir).with_views(views);
+    assert_eq!(app.views.active().name(), "3D view");
+    assert!(
+        app.views.active().camera().is_none(),
+        "a view that was never drawn has no camera"
+    );
+    assert!(
+        app.views.active_mut().show_preset(ViewPreset::Above),
+        "the 3D view takes presets"
+    );
+    assert!(
+        app.views.active().camera().is_none(),
+        "the preset waits for the terrain"
+    );
+    let mut h = state_harness(app);
+    run_until(&mut h, |a| a.views.active().camera().is_some());
+    h.run_steps(2);
+    let camera = camera(&h);
+    let pitch = camera.pitch.to_degrees();
+    assert!(pitch < -88.0, "it does not look down from above: {pitch}°");
+    assert!(
+        (pitch + 89.0).abs() < 0.5,
+        "it is not the view from above: {pitch}°"
+    );
+}
+
+#[test]
+fn the_north_preset_looks_south() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    let size = h.state().form.project.map_size_m();
+    h.state_mut()
+        .views
+        .active_mut()
+        .show_preset(ViewPreset::North);
+    h.run_steps(2);
+    let camera = camera(&h);
+    let yaw = camera.yaw.rem_euclid(std::f64::consts::TAU);
+    assert!(
+        (yaw - std::f64::consts::PI).abs() < 1e-6,
+        "the north preset looks south, its yaw is {yaw}"
+    );
+    assert!(camera.pitch < 0.0, "it looks down: {}", camera.pitch);
+    assert!(
+        camera.eye.y > size / 2.0,
+        "the camera stands north of the map: {:?} of {size} m",
+        camera.eye
     );
 }
 

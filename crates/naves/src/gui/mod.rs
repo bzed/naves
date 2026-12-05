@@ -1468,7 +1468,7 @@ impl NavesApp {
                 }
             }
             Action::FrameSelection => self.frame_selection(),
-            Action::FrameMap => self.frame_map(),
+            Action::FrameMap => self.show_whole_map(),
             Action::NextProblem | Action::PreviousProblem => {
                 let level = self.panel.active;
                 let forward = action == Action::NextProblem;
@@ -2234,7 +2234,7 @@ impl NavesApp {
     }
 
     /// Shows the whole map in the active view.
-    fn frame_map(&mut self) {
+    fn show_whole_map(&mut self) {
         if !matches!(self.heightmap, HeightmapState::Ready(_)) {
             return;
         }
@@ -2246,6 +2246,18 @@ impl NavesApp {
             },
             span_m: size,
         });
+    }
+
+    /// Puts the active view on `preset`; a view without presets shows the whole map instead.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the compass rose offers it (Task B3)")
+    )]
+    fn view_preset(&mut self, preset: naves_render::ViewPreset) {
+        if self.views.active_mut().show_preset(preset) {
+            return;
+        }
+        self.show_whole_map();
     }
 
     /// The properties of the generated object or bridge span that is selected, with the changes they offer; `true`

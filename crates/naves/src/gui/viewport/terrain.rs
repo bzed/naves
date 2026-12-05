@@ -20,7 +20,7 @@ use naves_core::imagery::TileImagery;
 use naves_core::render::{MapLayer, Overlay, RenderRequest, render_layer, render_topdown};
 use naves_render::{
     Camera, CameraInput, DEPTH_CLEAR, DVec2, DVec3, Drape, Ground, MAX_LAYERS, Renderer, Scene,
-    Terrain,
+    Terrain, ViewPreset,
 };
 
 use super::map::{OverlayScreen, layer_data, paint_overlay};
@@ -45,11 +45,23 @@ fn drape_px(vertices: u32) -> u32 {
     vertices.clamp(1, MAX_DRAPE_PX)
 }
 
+/// The box the map fills: x and y from 0 to the map size, z from the lowest to the highest height.
+fn map_bounds(heights: &Heightmap) -> (DVec3, DVec3) {
+    let size = f64::from(heights.size) * f64::from(heights.cell_m);
+    let (low, high) = heights.min_max();
+    (
+        DVec3::new(0.0, 0.0, f64::from(low)),
+        DVec3::new(size, size, f64::from(high)),
+    )
+}
+
 /// The map as terrain, with a Workbench-style camera.
 pub struct TerrainViewport {
     gpu: GpuInfo,
     camera: Option<Camera>,
     pending: Option<ViewFocus>,
+    /// The preset asked for before there was a scene to put it on.
+    pending_preset: Option<ViewPreset>,
     scene: Option<Arc<RwLock<Scene>>>,
     /// The heightmap the scene's terrain was made from.
     heights: Option<Arc<Heightmap>>,
@@ -84,6 +96,7 @@ impl TerrainViewport {
             gpu,
             camera: None,
             pending: None,
+            pending_preset: None,
             scene: None,
             heights: None,
             preview: None,
@@ -606,6 +619,18 @@ impl Viewport for TerrainViewport {
         };
         let ground = &guard.terrain;
         let mut camera = self.camera.take().unwrap_or_else(|| {
+            if let Some(preset) = self.pending_preset.take() {
+                let bounds = self.heights.as_deref().map_or_else(
+                    || {
+                        (
+                            DVec3::ZERO,
+                            DVec3::new(ground.extent_m(), ground.extent_m(), 0.0),
+                        )
+                    },
+                    map_bounds,
+                );
+                return Camera::preset(preset, bounds, ground);
+            }
             let focus = self.pending.take().unwrap_or_else(|| {
                 let size = ground.extent_m();
                 ViewFocus {
@@ -681,6 +706,21 @@ impl Viewport for TerrainViewport {
         }
     }
 
+    fn show_preset(&mut self, preset: ViewPreset) -> bool {
+        let Some(heights) = self.heights.clone() else {
+            // no terrain yet: the preset is put on the first one that shows
+            self.pending_preset = Some(preset);
+            return true;
+        };
+        let camera =
+            self.with_ground(|ground| Camera::preset(preset, map_bounds(&heights), ground));
+        match camera {
+            Some(camera) => self.camera = Some(camera),
+            None => self.pending_preset = Some(preset),
+        }
+        true
+    }
+
     fn project(&self, at: WorldPoint, rect: egui::Rect) -> Option<egui::Pos2> {
         let camera = self.camera?;
         let height = self.with_ground(|g| g.height(at.x, at.y))?;
@@ -690,6 +730,7 @@ impl Viewport for TerrainViewport {
     fn reset(&mut self) {
         self.camera = None;
         self.pending = None;
+        self.pending_preset = None;
         self.scene = None;
         self.heights = None;
         self.invalidate();
