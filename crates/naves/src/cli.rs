@@ -22,6 +22,7 @@ use naves_export::dem_fetch::{
     DemFetchRequest, MAPTERHORN, RealTiles, describe_dem_fetch, fetch_dem,
 };
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, describe_fetch, fetch};
+use naves_export::landcover_fetch::{WORLDCOVER_BASE, fetch_landcover};
 use naves_export::navmesh::{
     NavmeshOptions, NavmeshReport, NavmeshSource, generate_navmesh, seed_of_report,
 };
@@ -132,6 +133,11 @@ enum Command {
         #[command(subcommand)]
         action: DemAction,
     },
+    /// Fetch land cover (ESA `WorldCover`) for the area of a project.
+    Landcover {
+        #[command(subcommand)]
+        action: LandcoverAction,
+    },
     /// Keep the project's own copy of the OpenStreetMap data of its area.
     Osm {
         #[command(subcommand)]
@@ -157,6 +163,15 @@ enum DemAction {
         /// Fetch the 30 m Copernicus GLO-30 fallback where Mapterhorn has nothing finer.
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum LandcoverAction {
+    /// Fetch the ESA `WorldCover` tiles the map needs into the `landcover` folder and list them in `sources.land_cover`.
+    Fetch {
+        /// The project folder (default: the current folder).
+        dir: Option<PathBuf>,
     },
 }
 
@@ -267,6 +282,11 @@ pub fn run(cli: Cli) -> Result<()> {
                     force,
                 },
             ),
+        },
+        Command::Landcover { action } => match action {
+            LandcoverAction::Fetch { dir } => {
+                landcover_fetch(&dir.unwrap_or_else(|| PathBuf::from(".")))
+            }
         },
         Command::Osm { action } => match action {
             OsmAction::Import { dir, refresh } => {
@@ -825,6 +845,22 @@ fn dem_fetch(dir: &Path, request: &DemFetchRequest) -> Result<()> {
         "Other elevation sources exist (national portals, Sonny's 20 m, FABDEM if non-commercial); none is implemented. Terrarium XYZ sources slot into dem_fetch.rs, other formats need their own fetcher.",
     );
     let files = fetch_dem(dir, &MAPTERHORN, request, &tiles, &|line| {
+        output::note(line);
+    })?;
+    for file in &files {
+        output::result(&format!("Added {}", file.display()));
+    }
+    output::result("naves.toml lists the files; `naves build` uses them.");
+    Ok(())
+}
+
+/// `naves landcover fetch`: downloads the `WorldCover` tiles of the project and lists them in `sources.land_cover`.
+fn landcover_fetch(dir: &Path) -> Result<()> {
+    let project = Project::load(dir)?;
+    output::note(
+        "Land cover from ESA WorldCover (https://esa-worldcover.org/), CC BY 4.0; each tile is 10 m ground classes",
+    );
+    let files = fetch_landcover(dir, &project, WORLDCOVER_BASE, &|line| {
         output::note(line);
     })?;
     for file in &files {

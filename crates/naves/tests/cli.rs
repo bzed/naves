@@ -132,6 +132,31 @@ fn dem_fetch_without_a_project_names_the_folder() {
 }
 
 #[test]
+fn landcover_fetch_help_names_the_project_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let out = naves(home.path())
+        .args(["landcover", "fetch", "--help"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    assert!(text.contains("[DIR]"), "{text}");
+    assert!(text.contains("WorldCover"), "{text}");
+}
+
+#[test]
+fn landcover_fetch_without_a_project_names_the_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let empty = home.path().join("nothing-here");
+    std::fs::create_dir(&empty).unwrap();
+    let out = naves(home.path())
+        .args(["landcover", "fetch"])
+        .arg(&empty)
+        .assert()
+        .failure();
+    assert!(stderr(&out).contains("nothing-here"), "{}", stderr(&out));
+}
+
+#[test]
 fn imagery_list_shows_licences_and_the_non_commercial_mark() {
     let home = tempfile::tempdir().unwrap();
     let proj = home.path().join("berchtesgaden");

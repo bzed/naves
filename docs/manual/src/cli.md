@@ -130,6 +130,29 @@ Where Mapterhorn has nothing finer than Copernicus GLO-30 (most of the world out
 refuses, says so and leaves `naves.toml` as it is; `--force` fetches the 30 m fallback anyway. Any other error also
 leaves `naves.toml` unchanged. See [Getting started](getting-started.md#2-add-elevation-data).
 
+## `naves landcover fetch`
+
+```sh
+naves landcover fetch [DIR]
+```
+
+Fetches the [ESA WorldCover](https://esa-worldcover.org/) land cover tiles for the area of the project in `DIR`
+(default: the current folder) plus a margin, from
+`https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/`, and lists them in `sources.land_cover` of
+`naves.toml`. A tile covers 3° of latitude and longitude (about 330 km) and about 85 MB; which tiles the area needs
+follows from its position and is printed with each download.
+
+It writes, inside the project:
+
+- `landcover/ESA_WorldCover_10m_2021_v200_<TILE>_Map.tif`, one file per tile, under the name the mosaic uses
+  (`N45E012` is the tile whose south-west corner is 45 °N, 12 °E);
+- the entry of every tile at the end of `sources.land_cover` (a file that is listed already is not added again).
+
+A tile whose file is already in `landcover/` is not downloaded again, so a second run only fetches what is missing.
+An error leaves the files that were written in place and `naves.toml` as it was. The files are © ESA WorldCover
+project 2021, CC BY 4.0, which the built map credits. See [Getting started](getting-started.md#ground-from-real-data)
+and [Project file](project-file.md).
+
 ## `naves mcp`
 
 ```sh

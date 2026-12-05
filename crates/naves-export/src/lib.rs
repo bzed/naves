@@ -11,6 +11,7 @@ pub mod dem_fetch;
 pub mod generate;
 pub mod geotiff_write;
 pub mod imagery_fetch;
+pub mod landcover_fetch;
 pub mod layers;
 pub mod mission;
 pub mod navmesh;
