@@ -424,10 +424,10 @@ one.* The source road under the click is still what a plain click picks.
   the middle of the span and the OpenStreetMap ways it was made from, so that the next build finds the same bridge.
   Picking another bridge model replaces the replacement. A model that is not one of the catalogue's bridges leaves the
   span as it is.
-- The properties name the span (*Concrete panels, 42 m*) and the model that replaced it, with **Scale**, **Fit the
-  bridge to the span** (on: a bridge model is stretched over the whole span; off: the scale decides), the height offset
-  above the deck in real metres, **Shape the ground to fit** and **Reset**. Each change is one edit, so one undo step;
-  **Reset** takes the replacement away and the bridge is built as generated.
+- The properties name the span (*Concrete panels, 42 m*) and the model that replaced it, with the height offset above
+  the deck in real metres, **Shape the ground to fit** and **Reset**. The model is laid at its own size and is never
+  stretched to the span, so a model that is longer than the span reaches into the ground at its ends. Each change is one
+  edit, so one undo step; **Reset** takes the replacement away and the bridge is built as generated.
 - On the map a replaced span is outlined with the ticks of an edited road, and the selected one in the accent colour.
 
 ## Editing road lines

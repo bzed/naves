@@ -1227,7 +1227,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Replaces a bridge of the last build by a model, as a whole: `span` is the id objects_list gives the span (`\\\"123:1-5\\\"`), `model` the bridge model as catalog_search gives its path, `scale` the uniform scale (0.5 to 2.0; left out to scale a bridge model to the span), `offset_m` how far above the deck it stands in real metres (default 0). The spans are the last build's, so build the roads first. Returns the entry as objects_list shows it, with the span it took."
+        description = "Replaces a bridge of the last build by a model, as a whole: `span` is the id objects_list gives the span (`\\\"123:1-5\\\"`), `model` the bridge model as catalog_search gives its path, `offset_m` how far above the deck it stands in real metres (default 0). The model is laid at its own size, never stretched to the span: a model longer than the span reaches into the ground at its ends. The spans are the last build's, so build the roads first. Returns the entry as objects_list shows it, with the span it took."
     )]
     async fn bridge_replace(
         &self,
@@ -1267,7 +1267,6 @@ impl NavesMcp {
                             .filter_map(|&raw| ElementId::from_raw(raw))
                             .collect(),
                         model: params.model,
-                        scale: params.scale,
                         yaw_deg: None,
                         offset_m: params.offset_m.unwrap_or(0.0),
                         earthwork: Earthwork::Fit,

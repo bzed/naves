@@ -30,6 +30,7 @@ All notable changes to this project are documented here. The format follows
 - The chat starts its agent as soon as the panel is open, so that its model and its other settings can be chosen before the first message; an agent that stopped is not started again by itself, the next message or **Start again** does that.
 - Settings → Agent and the manual say plainly that, while access is on, any program you run can use the open editor through `naves mcp --attach` (the entry holds no secret and the bare attach falls back to the newest editor).
 - Edits of generated objects live in `edits/objects.toml` in latitude and longitude and follow their object by place when its name changed; `edits/overrides.toml` is still read, and the editor moves it into `edits/objects.toml` the first time you change an object, keeping the old file as `overrides.toml.migrated`. The moved edits are a step of their own, so undoing your first object edit leaves them in place.
+- A bridge replacement is laid at the model's own size: it is never stretched or shrunk to its span, and a model longer than the span reaches into the ground at its ends. The Scale field and "Fit the bridge to the span" are gone from the span's properties, the MCP tool takes no `scale`, and a `scale` in an existing `objects.toml` is ignored.
 
 ### Removed
 

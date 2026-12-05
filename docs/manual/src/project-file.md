@@ -271,13 +271,12 @@ kind = "moved"
 at = [47.5501, 12.9702]
 yaw_deg = 270.0
 
-# a bridge replaced by another model, stretched to the span
+# a bridge replaced by another model, at the model's own size
 [[bridge]]
 id = 3
 at = [47.5600, 12.9800]
 ways = [9, "u2"]
 model = "dz\\bridges\\bridge_stone_25.p3d"
-scale = 1.5
 offset_m = -1.25
 ```
 
@@ -297,7 +296,7 @@ offset_m = -1.25
 | `bridge.at` | `[lat, lon]` near the middle of the span |
 | `bridge.ways` | 1 to 16 way ids of the span: `9` for an OpenStreetMap way, `"u2"` for one you drew |
 | `bridge.model` | the model that replaces the bridge |
-| `bridge.scale` | 0.5 to 2.0; left out to fit a bridge model to the span |
+| `bridge.scale` | ignored: the model is laid at its own size, and a scale an older file has is dropped when the file is saved. 0.5 to 2.0 is still checked, so that a value that never was a scale is an error |
 | `bridge.yaw_deg` | degrees clockwise from north; left out to follow the span |
 | `bridge.offset_m` | -100 to 100, default 0: above (or below) the deck, in real metres |
 | `bridge.earthwork` | `"fit"` (default) or `"none"` |
@@ -335,9 +334,9 @@ at that point; `height = { offset = m }` lifts it by real metres, so with a heig
 A **bridge replacement** takes a whole span — a bridge OpenStreetMap drew, or one the build put over a dip: the span
 whose middle is nearest to `at` within 25 m, and of two such spans the one that shares a way with `ways`. Every object
 the span was built from is removed, and the model stands at the middle of the span, turned with it unless `yaw_deg`
-says otherwise. Left out, `scale` makes a catalog bridge span the deck: the length of the span over the model's port
-distance, kept between 0.5 and 2.0; any other model is not scaled. It stands at the deck level, less the deck height of
-the model at that scale for a catalog bridge, and `offset_m` above or below that.
+says otherwise. The model is laid at its own size, whatever the span's length: it is never stretched or shrunk to the
+span, and its ends may reach past the span and lie in the ground. It stands at the deck level, less the deck height of
+the model, and `offset_m` above or below that.
 
 An entry that finds no bridge within 25 m is reported as `edit_broken` and the bridge stays as the build makes it; an
 entry that lies outside the map is reported as `edit_outside_map` and is not built. Both are kept in the file exactly

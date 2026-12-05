@@ -74,8 +74,6 @@ pub struct BridgeParams {
     pub span: String,
     /// The bridge model, as `catalog_search` gives its path.
     pub model: String,
-    /// The uniform scale (0.5 to 2.0); left out to scale a bridge model to the span.
-    pub scale: Option<f64>,
     /// How far above the deck it stands, in real metres (default 0).
     pub offset_m: Option<f64>,
 }
@@ -150,8 +148,8 @@ pub fn object_edit_json(source: &Source, edit: &ObjectEdit) -> Value {
     })
 }
 
-/// The JSON of a bridge replacement as the tools show it: `{id, at, ways, model, scale, yaw_deg, offset_m,
-/// earthwork, by}`.
+/// The JSON of a bridge replacement as the tools show it: `{id, at, ways, model, yaw_deg, offset_m, earthwork, by}`.
+/// There is no scale: the model stands at its own size.
 #[must_use]
 pub fn bridge_json(source: &Source, bridge: &BridgeReplacement) -> Value {
     json!({
@@ -159,7 +157,6 @@ pub fn bridge_json(source: &Source, bridge: &BridgeReplacement) -> Value {
         "at": point_json(source, bridge.at),
         "ways": bridge.ways.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "model": bridge.model,
-        "scale": bridge.scale,
         "yaw_deg": bridge.yaw_deg.map(centimetres),
         "offset_m": bridge.offset_m,
         "earthwork": bridge.earthwork,

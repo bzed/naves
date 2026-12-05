@@ -106,7 +106,7 @@ Look first, then change, then check, and build last.
 - `model_change`: move, turn, scale or remove a model you placed.
 - `object_edit`: move, delete or replace an object the build generated (a building, a tree, a road part) by the
   id `objects_list` gives it.
-- `bridge_replace`: replace a whole bridge span of the last build with a model.
+- `bridge_replace`: replace a whole bridge span of the last build with a model, laid at the model's own size.
 - `object_delete`: drop a placed model, an object edit or a bridge replacement, and the earthwork made for it.
 - `validation_list`: what is wrong with the generated roads, each finding with its rule and its position. Use it
   after you changed a road, together with a `render_topdown` that has the road layers on.
