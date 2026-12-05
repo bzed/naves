@@ -47,9 +47,10 @@ pub struct OsmImportJob {
 }
 
 impl OsmImportJob {
-    fn start(dir: &Path, kind: OsmJobKind) -> Self {
+    fn start(dir: &Path, kind: OsmJobKind, overpass: Option<&str>) -> Self {
         let (tx, rx) = channel();
         let dir = dir.to_path_buf();
+        let overpass = overpass.unwrap_or(OVERPASS_ENDPOINT).to_string();
         let handle = std::thread::spawn(move || {
             let progress_tx = tx.clone();
             let progress = move |line: &str| {
@@ -64,7 +65,7 @@ impl OsmImportJob {
                             .map(ImportMsg::Done)
                             .map_err(|e| e.to_string())
                     }
-                    OsmJobKind::Fetch => fetch_osm(&dir, &project, OVERPASS_ENDPOINT, &progress)
+                    OsmJobKind::Fetch => fetch_osm(&dir, &project, &overpass, &progress)
                         .map(ImportMsg::Fetched)
                         .map_err(|e| e.to_string()),
                 });
@@ -121,6 +122,8 @@ pub struct OsmImportState {
     pub(super) confirm_refresh: Option<ImportPlace>,
     /// The last build failed for want of the OSM copy: the build panel offers the import.
     pub(super) build_needs: bool,
+    /// The Overpass API the fetch asks; `None` is the public one (`OVERPASS_ENDPOINT`). Tests set a local server.
+    pub(super) overpass: Option<String>,
 }
 
 impl NavesApp {
@@ -157,6 +160,7 @@ impl NavesApp {
         self.osm.job = Some(OsmImportJob::start(
             self.form.dir(),
             OsmJobKind::Import { refresh },
+            None,
         ));
         Ok(())
     }
@@ -185,7 +189,11 @@ impl NavesApp {
         self.log.push(Line::Info(
             "Fetching the OpenStreetMap data of the map (Overpass API)".to_string(),
         ));
-        self.osm.job = Some(OsmImportJob::start(self.form.dir(), OsmJobKind::Fetch));
+        self.osm.job = Some(OsmImportJob::start(
+            self.form.dir(),
+            OsmJobKind::Fetch,
+            self.osm.overpass.as_deref(),
+        ));
         Ok(())
     }
 

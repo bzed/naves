@@ -481,3 +481,94 @@ fn get_missing_data_runs_in_the_background() {
     assert!(!failed, "{text}");
     assert!(text.contains("nothing to fetch"), "{text}");
 }
+
+/// A local Overpass API that answers every request with `body`. It reads each whole request (head and body) before
+/// it answers: closing a socket with unread data resets the connection on Windows.
+fn overpass(body: Vec<u8>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let mut want = usize::MAX;
+            while request.len() < want {
+                let Ok(n) = stream.read(&mut chunk) else {
+                    break;
+                };
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+                if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    want = end + 4 + length;
+                }
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            // the client may have gone already: the test then fails on its own assertions
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    format!("http://{addr}/api/interpreter")
+}
+
+#[test]
+fn the_fetch_button_downloads_lists_and_imports_the_data() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let body = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/osm_overpass_json/valid"),
+    )
+    .unwrap();
+    let mut app = app(root.path(), &dir);
+    app.osm.overpass = Some(overpass(body));
+    let mut h = state_harness(app);
+    h.run_steps(4);
+    press(&mut h, "Fetch OSM data");
+    h.run_steps(1);
+    assert!(h.state().osm_import_running());
+    // a second start while the first runs is refused
+    assert!(h.state_mut().start_osm_fetch().is_err());
+    step_until(&mut h, |h| {
+        !h.state().osm_import_running() && h.state().osm.status.is_some()
+    });
+    let (failed, text) = h.state().osm.status.clone().unwrap();
+    assert!(!failed, "{text}");
+    assert!(text.starts_with("Fetched "), "{text}");
+    assert!(dir.join("osm/overpass.osm.pbf").is_file());
+    let listed = Project::load(&dir).unwrap().sources.osm;
+    assert_eq!(listed, [PathBuf::from("osm/overpass.osm.pbf")]);
+    // the settings now list the extract and offer the import instead of the fetch
+    h.run_steps(4);
+    assert_eq!(buttons(&h, "Fetch OSM data"), 0);
+    assert!(buttons(&h, "Import OSM data") >= 1);
+}
+
+#[test]
+fn a_failed_fetch_says_why_under_the_button() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut app = app(root.path(), &dir);
+    app.osm.overpass = Some(overpass(b"not json".to_vec()));
+    let mut h = state_harness(app);
+    h.run_steps(4);
+    press(&mut h, "Fetch OSM data");
+    step_until(&mut h, |h| {
+        !h.state().osm_import_running() && h.state().osm.status.is_some()
+    });
+    let (failed, _) = h.state().osm.status.clone().unwrap();
+    assert!(failed);
+    assert_eq!(buttons(&h, "Fetch OSM data"), 1);
+}
