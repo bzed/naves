@@ -1540,6 +1540,8 @@ impl NavesApp {
     fn toggle_chat(&mut self) {
         self.chat_ui.open = !self.chat_ui.open;
         self.chat_ui.focus_field = self.chat_ui.open;
+        // the panel starts the agent with each opening, not with the first message
+        self.chat_ui.auto_started = false;
         self.chat_ui.shared_tab = if self.chat_ui.open {
             agent_panel::SharedTab::Agent
         } else {
