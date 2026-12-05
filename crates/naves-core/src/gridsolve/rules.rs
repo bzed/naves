@@ -31,7 +31,8 @@ use crate::qp;
 use crate::roadplace::PlacedNetwork;
 
 use super::constants::{
-    EQUAL_TOLERANCE_M, FLAT_TOLERANCE_M, MARGIN_MAX_M, SLACK_COST, W_GRADE_AIM, W_GROUND, W_SMOOTH,
+    EQUAL_TOLERANCE_M, FLAT_TOLERANCE_M, MARGIN_MAX_M, SLACK_COST, W_GRADE_AIM, W_GROUND,
+    W_LEAN_AIM, W_SMOOTH,
 };
 use super::corridor::{Corridor, near_segment};
 use super::{GridSolveError, Slack, SlackRule};
@@ -536,6 +537,8 @@ impl<'a> Builder<'a> {
             let lean = right.sub(left);
             let slack = self.new_slack(SlackRule::Lean, sample.at, Some(sample.road), SLACK_COST);
             self.bound(&lean, limits::CROSS_FALL_LIMIT * 2.0 * hw, slack, 2.0 * hw);
+            // the aim that keeps a road level across, where the ground under it falls away
+            self.square(W_LEAN_AIM, &lean);
             let flat = self.new_slack(
                 SlackRule::FlatAcross,
                 sample.at,

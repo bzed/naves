@@ -595,6 +595,36 @@ fn the_lean_across_holds_on_a_side_slope() {
 }
 
 #[test]
+fn a_road_across_a_slope_lies_level_across() {
+    let size = 64;
+    // the ground falls 15 % to the north, the road runs east across it: a road on a hillside, which a car needs
+    // level across and the ground does not give level
+    let base = plane(size, 0.15);
+    let net = network(vec![straight(
+        "a",
+        Family::Asf2,
+        (50.0, 128.0),
+        (200.0, 128.0),
+    )]);
+    let strips = strips_of(&net, &base);
+    let half_width = strips[0].half_width;
+    let result = solve_grid(&plain_input(&base, &net, &strips, &[])).unwrap();
+    let solved = &result.heightmap;
+    // the road runs east, so across it is north and south of y = 128
+    let mut x = 60.0;
+    let mut stations = 0;
+    while x <= 190.0 {
+        let left = solved.sample_game(x, 128.0 + half_width);
+        let right = solved.sample_game(x, 128.0 - half_width);
+        let lean = (right - left).abs() / (2.0 * half_width);
+        assert!(lean < 0.02, "lean {lean} at x {x}");
+        stations += 1;
+        x += 10.0;
+    }
+    assert!(stations > 10, "{stations} stations");
+}
+
+#[test]
 fn solve_grid_with_reports_a_solver_failure() {
     let base = plane(64, 0.05);
     let net = network(vec![straight(

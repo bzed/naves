@@ -74,7 +74,8 @@ those numbers are a lower bound of the work, not a promise.
 - **Unknowns:** the heights of the grid vertices in the corridors: under every road's footprint and `MARGIN_M` to
   each side. Everything outside keeps the original ground.
 - **Objective:** stay near the original ground; keep each road near its family's grade aim (the present aims); keep
-  the surface smooth along and across a road. Weights as named constants, in one place.
+  each road level across, so that a road on a hillside is not laid at the cross-fall limit; keep the surface smooth
+  along and across a road. Weights as named constants, in one place.
 - **Rules, each with a slack that costs much and is reported when it is used:**
 
 | rule | on what | limit |

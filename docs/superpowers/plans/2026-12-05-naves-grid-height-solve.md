@@ -30,7 +30,7 @@ example runs both and prints the same measures for each. Nothing is removed in t
   zones of `limits::RAMP_ZONE_M` = 25 m), `limits::GRADE_BREAK_HARD` (0.20), `conform::CUT_SLOPE` (1.0) and
   `conform::FILL_SLOPE` (0.667) for banks, `profile::BRIDGE_CLEARANCE_M` (4.5), `conform::BRIDGE_AIR_M` (1.0).
 - New constants live in one place (`gridsolve/constants.rs`): `MARGIN_MIN_CELLS` = 3, `MARGIN_MAX_M` (capped margin,
-  start 40 m), `W_GROUND`, `W_GRADE_AIM`, `W_SMOOTH`, `SLACK_COST`, `FLAT_TOLERANCE_M` (start 0.05),
+  start 40 m), `W_GROUND`, `W_GRADE_AIM`, `W_LEAN_AIM`, `W_SMOOTH`, `SLACK_COST`, `FLAT_TOLERANCE_M` (start 0.05),
   `EQUAL_TOLERANCE_M` (start 0.01). Every start value is a measured choice recorded in Task 8's report.
 - Deterministic: unknowns numbered in sorted (row, column) order of the grid, rows added in sorted road id order,
   solver single-threaded (as `qp::solve` is). Two runs give byte-identical heightmaps (test).
@@ -178,8 +178,8 @@ If the run cannot be done (no game available), stop and ask the maintainer; Task
   `|x_i − x_j| ≤ CUT_SLOPE·cell + s` where both vertices are cut below the ground, `≤ FILL_SLOPE·cell + s` where
   both are filled (the cut limit where they differ), as `conform` uses them today; edge
   unknowns `= ground ± EQUAL_TOLERANCE_M`. Each slack is a non-negative unknown with cost `SLACK_COST` (linear).
-  Objective: `W_GROUND·(x − ground)²` per unknown, `W_GRADE_AIM` toward today's grade aim per family, `W_SMOOTH` on
-  second differences along and across.
+  Objective: `W_GROUND·(x − ground)²` per unknown, `W_GRADE_AIM` toward today's grade aim per family, `W_LEAN_AIM`
+  toward level across the road, `W_SMOOTH` on second differences along and across.
   If Task 1 found that pieces bend only at their ends, the grade rows are taken between piece joints instead of every
   half cell; write that choice in the module doc.
 

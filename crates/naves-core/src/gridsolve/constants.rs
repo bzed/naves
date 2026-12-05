@@ -48,6 +48,13 @@ pub const W_GROUND: f64 = 1.0;
 /// of the plan.
 pub const W_GRADE_AIM: f64 = 1.0;
 
+/// What one metre of lean, the fall from the left edge of a road to its right edge, costs when squared.
+///
+/// This is the aim across the road: [`crate::limits::CROSS_FALL_LIMIT`] only limits the lean, so on a hillside the
+/// ground cost pulls the road back onto the slope and the road lies at the ceiling. The aim pulls the two edges to
+/// one height, so a road across a slope is level across. A start value, to be measured in Task 8 of the plan.
+pub const W_LEAN_AIM: f64 = 10.0;
+
 /// What a square metre of second difference along or across the road costs (the curvature of the surface a car
 /// drives on).
 ///
