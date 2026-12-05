@@ -8,6 +8,7 @@
     clippy::unwrap_used,
     clippy::indexing_slicing,
     clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
     clippy::cast_sign_loss,
     clippy::panic,
     reason = "test helper code; failing loudly is the point, and the pixel positions are small and positive"
@@ -1604,4 +1605,161 @@ printf 'caf\377\nRoad 2 dirs: 5\n' > "$sandbox/binarize.log""#,
     )
     .unwrap();
     build(&proj, &env.tools(), &quiet).unwrap();
+}
+
+// --- the grid height solve ---------------------------------------------------------------------------------------
+
+use naves_core::heightmap::Heightmap;
+use naves_core::project::HeightSolve;
+
+/// The same project with the grid height solve chosen in `[roads]`.
+fn grid_roads_project(proj: &Path) -> Project {
+    let mut p = roads_project(proj);
+    p.roads.height_solve = HeightSolve::Grid;
+    p.save(proj).unwrap();
+    p
+}
+
+/// One flag per vertex of `heightmap`: the vertex lies within `within_m` of a road of `features`.
+fn vertices_near_roads(
+    features: &[naves_core::features::Feature],
+    heightmap: &Heightmap,
+    within_m: f64,
+) -> Vec<bool> {
+    let size = usize::try_from(heightmap.size).unwrap();
+    let cell = f64::from(heightmap.cell_m);
+    let mut near = vec![false; heightmap.h.len()];
+    let distance = |at: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let squared = dx * dx + dy * dy;
+        let t = if squared > 0.0 {
+            (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / squared).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (at.0 - (a.0 + t * dx)).hypot(at.1 - (a.1 + t * dy))
+    };
+    for feature in features
+        .iter()
+        .filter(|f| matches!(f.kind, FeatureKind::Road { .. }))
+    {
+        for pair in feature.points.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let margin = within_m + cell;
+            let first_col = (((a.0.min(b.0) - margin) / cell).floor().max(0.0)) as usize;
+            let last_col = (((a.0.max(b.0) + margin) / cell).ceil().max(0.0)) as usize;
+            let first_row = (((a.1.min(b.1) - margin) / cell).floor().max(0.0)) as usize;
+            let last_row = (((a.1.max(b.1) + margin) / cell).ceil().max(0.0)) as usize;
+            for row in first_row..=last_row.min(size.saturating_sub(1)) {
+                for col in first_col..=last_col.min(size.saturating_sub(1)) {
+                    let vertex = row * size + col;
+                    if near.get(vertex).copied().unwrap_or(true) {
+                        continue;
+                    }
+                    let at = (col as f64 * cell, row as f64 * cell);
+                    if distance(at, a, b) <= within_m
+                        && let Some(slot) = near.get_mut(vertex)
+                    {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+    }
+    near
+}
+
+/// The vertices where two terrains differ, as their count and the first three places.
+fn differences(a: &Heightmap, b: &Heightmap) -> (usize, Vec<String>) {
+    let size = usize::try_from(a.size).unwrap();
+    let cell = f64::from(a.cell_m);
+    let mut count = 0;
+    let mut places = Vec::new();
+    for (vertex, (x, y)) in a.h.iter().zip(&b.h).enumerate() {
+        if x.to_bits() == y.to_bits() {
+            continue;
+        }
+        count += 1;
+        if places.len() < 3 {
+            places.push(format!(
+                "{:.0},{:.0}: {x} vs {y}",
+                (vertex % size) as f64 * cell,
+                (vertex / size) as f64 * cell
+            ));
+        }
+    }
+    (count, places)
+}
+
+#[test]
+fn a_grid_build_writes_the_solved_terrain() {
+    let (_dir, env, proj) = setup();
+    // the reference: today's per-joint solve, the project without `[roads]`
+    let joints_project = roads_project(&proj);
+    let joints = generate(&proj, &joints_project, &env.tools(), &quiet).unwrap();
+    let grid_project = grid_roads_project(&proj);
+    let grid = generate(&proj, &grid_project, &env.tools(), &quiet).unwrap();
+    assert_eq!(grid.heightmap.h.len(), joints.heightmap.h.len());
+
+    let (moved, places) = differences(&grid.heightmap, &joints.heightmap);
+    assert!(moved > 20, "only {moved} vertices differ: {places:?}");
+
+    // outside the corridor of the solve (the road with a margin per side slope) the grid solve leaves the ground as
+    // it is: the terrain the roads are fitted on, unchanged
+    let near = vertices_near_roads(&grid.features, &grid.heightmap, 60.0);
+    let mut wrong = Vec::new();
+    for (vertex, (&x, &ground)) in grid.heightmap.h.iter().zip(&grid.base.h).enumerate() {
+        if !near.get(vertex).copied().unwrap_or(true) && x.to_bits() != ground.to_bits() {
+            wrong.push((vertex, x, ground));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} vertices away from the roads were shaped: {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(5)]
+    );
+    assert!(
+        near.iter().any(|&n| !n),
+        "no vertex is far enough from the roads"
+    );
+}
+
+#[test]
+fn the_default_build_is_unchanged() {
+    let (_dir, env, proj) = setup();
+    // without `[roads]`: the default
+    let default = roads_project(&proj);
+    let as_default = generate(&proj, &default, &env.tools(), &quiet).unwrap();
+    // and with the default named
+    let mut named = default.clone();
+    named.roads.height_solve = HeightSolve::Joints;
+    named.save(&proj).unwrap();
+    let as_joints = generate(&proj, &named, &env.tools(), &quiet).unwrap();
+    let (different, places) = differences(&as_default.heightmap, &as_joints.heightmap);
+    assert_eq!(different, 0, "{places:?}");
+}
+
+#[test]
+fn the_report_names_the_height_solve() {
+    let (_dir, env, proj) = setup();
+    let p = grid_roads_project(&proj);
+    build(&proj, &env.tools(), &quiet).unwrap();
+    let report = |proj: &Path| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())
+            .unwrap()
+    };
+    let grid = report(&proj);
+    assert_eq!(grid["height_solve"], serde_json::json!("grid"), "{grid}");
+
+    let mut joints = p;
+    joints.roads.height_solve = HeightSolve::Joints;
+    joints.save(&proj).unwrap();
+    build(&proj, &env.tools(), &quiet).unwrap();
+    let joints = report(&proj);
+    assert_eq!(
+        joints["height_solve"],
+        serde_json::json!("joints"),
+        "{joints}"
+    );
 }

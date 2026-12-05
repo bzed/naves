@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use naves_core::bridgefit::mark_placed;
-use naves_core::bridgeground::bridge_spans;
+use naves_core::bridgeground::{BridgeSpan, bridge_spans};
 use naves_core::bridgekind::{BridgeFit, choose, crossing_thickness, fit_bridges};
 use naves_core::catalog::{BridgeModel, PieceCatalog};
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
@@ -28,6 +28,7 @@ use naves_core::edits::{
     apply_way_edits,
 };
 use naves_core::features::{Feature, FeatureKind, road_features, water_lines};
+use naves_core::gridsolve::{GridCrossing, GridInput, solve_grid, violations as grid_violations};
 use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo, build_heightmap};
 use naves_core::junctions::{Junction, JunctionKind, Junctions, add_lot_entries, find_junctions};
 use naves_core::lot::{
@@ -43,11 +44,11 @@ use naves_core::osm::{LandPolygon, OsmLand, OsmWays, ways_from};
 use naves_core::osmcopy::{project_copy, project_data};
 use naves_core::osmkind::{PlaceName, place_names};
 use naves_core::profile::{Profiles, RoadStrip, solve_clearing};
-use naves_core::project::{Project, Scale};
+use naves_core::project::{HeightSolve, Project, Scale};
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadnet::{
-    DroppedDuplicate, RoadGraph, build_graph, collapse_small_rings, drop_duplicates, stretch_ways,
-    with_bridge_spans,
+    BridgeOverRoad, DroppedDuplicate, RoadGraph, build_graph, collapse_small_rings,
+    drop_duplicates, over_crossings, stretch_ways, with_bridge_spans,
 };
 use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, longest_bridge, place_network};
 use naves_core::sideslope::side_slopes;
@@ -221,6 +222,9 @@ struct Roads {
     catalog: Option<PieceCatalog>,
     /// The dips of the final placement and what is done about each.
     dips: Vec<(Dip, DipAction)>,
+    /// What the grid height solve could not keep; empty for the per-joint solve, which reports through
+    /// [`Conformed`] instead.
+    grid_findings: Vec<Violation>,
 }
 
 /// The roads and streams read from OpenStreetMap, with the hand-made edits applied.
@@ -824,6 +828,7 @@ fn place_roads(
     frame: &MapGeo,
     tools: &Tools,
     stages: Stages,
+    height_solve: HeightSolve,
     progress: &dyn Fn(&str),
 ) -> Result<Roads, BuildError> {
     let features = &read.features;
@@ -866,14 +871,31 @@ fn place_roads(
         .map_or_else(Vec::new, |report| area_patches(&report.surfaces));
     // the ground under every placed deck is shaped for it, from the deck as placed
     let spans = bridge_spans(&net, &profiles.strips, &catalog, &plan.graph);
-    let conformed = conform_held(
-        base,
-        &earthwork_strips(&profiles.strips, &net, &plan.graph),
-        &patches,
-        &lot_patches,
-        &spans,
-        held,
-    )?;
+    let (conformed, profiles, grid_findings) = match height_solve {
+        HeightSolve::Joints => (
+            conform_held(
+                base,
+                &earthwork_strips(&profiles.strips, &net, &plan.graph),
+                &patches,
+                &lot_patches,
+                &spans,
+                held,
+            )?,
+            profiles,
+            Vec::new(),
+        ),
+        HeightSolve::Grid => solved_grid(
+            base,
+            &net,
+            &plan.graph,
+            &profiles,
+            &junctions,
+            &lot_patches,
+            &spans,
+            &catalog,
+            held,
+        )?,
+    };
     Ok(Roads {
         net,
         graph: plan.graph,
@@ -882,7 +904,91 @@ fn place_roads(
         conformed: Some(conformed),
         catalog: Some(catalog),
         dips: plan.dips,
+        grid_findings,
     })
+}
+
+/// The terrain shaped to the roads by the grid height solve (`[roads] height_solve = "grid"`): the lots' ground
+/// shaped first, then the heights of the terrain vertices around the roads solved as one problem, so that the result
+/// is the terrain the game gets (see [`naves_core::gridsolve`]).
+///
+/// Beside the terrain come the roads as the solved terrain carries them, with the same joints and the heights the game
+/// reads there ([`naves_core::gridsolve::GridSolved::profiles`]), so that the objects stand on the terrain that was
+/// built, and the findings of the solve: one per rule and 50 m square, for the build's violations. A bridge over a
+/// road keeps its clearance in the solve with the deck's thickness from the catalog.
+///
+/// # Errors
+/// [`BuildError::Conform`] when the lots' ground cannot be shaped, [`BuildError::GridSolve`] when the solve cannot be
+/// worked on or has no solution.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per part of the network"
+)]
+fn solved_grid(
+    base: &Heightmap,
+    net: &PlacedNetwork,
+    graph: &RoadGraph,
+    profiles: &Profiles,
+    junctions: &Junctions,
+    lot_patches: &[AreaPatch],
+    spans: &[BridgeSpan],
+    catalog: &PieceCatalog,
+    held: &[bool],
+) -> Result<(Conformed, Profiles, Vec<Violation>), BuildError> {
+    let lot_shaped = conform_held(base, &[], &[], lot_patches, &[], held)?;
+    let crossings: Vec<GridCrossing> = over_crossings(graph)
+        .iter()
+        .filter_map(|c| {
+            let upper = graph.stretches.get(c.upper)?;
+            let lower = graph.stretches.get(c.lower)?;
+            let thickness = crossing_thickness(
+                catalog,
+                &BridgeOverRoad {
+                    upper,
+                    lower,
+                    crossing: c,
+                },
+            )?;
+            Some(GridCrossing {
+                stretch: upper.id.clone(),
+                at: c.at,
+                thickness,
+            })
+        })
+        .collect();
+    // Náves has no water surfaces yet, so the solve is given none: a road in water is found by the checks
+    let solved = solve_grid(&GridInput {
+        base: &lot_shaped.heightmap,
+        net,
+        strips: &profiles.strips,
+        held,
+        junctions,
+        spans,
+        crossings: &crossings,
+        water_level: &|_, _| None,
+    })?;
+    let mut max_cut = 0.0_f32;
+    let mut max_fill = 0.0_f32;
+    for (shaped, ground) in solved.heightmap.h.iter().zip(&base.h) {
+        max_cut = max_cut.max(ground - shaped);
+        max_fill = max_fill.max(shaped - ground);
+    }
+    let conformed = Conformed {
+        heightmap: solved.heightmap,
+        max_cut_m: max_cut,
+        max_fill_m: max_fill,
+        // the solve reports what it could not keep as findings, not as conflicts; it has no earthwork that could be
+        // capped, and neither what is buried under a deck nor a post that floats is measured for it yet
+        conflicts: Vec::new(),
+        capped: Vec::new(),
+        buried: Vec::new(),
+        floating: Vec::new(),
+    };
+    Ok((
+        conformed,
+        solved.profiles,
+        grid_violations(&solved.findings),
+    ))
 }
 
 /// The roads of a project that has none: nothing placed, nothing shaped.
@@ -895,6 +1001,7 @@ fn empty_roads() -> Roads {
         conformed: None,
         catalog: None,
         dips: Vec::new(),
+        grid_findings: Vec::new(),
     }
 }
 
@@ -1944,8 +2051,17 @@ pub fn generate_from(
         &project.scale,
         &way_exists,
     );
-    let roads = place_roads(
-        &read, &lots, lakes, &base, &held, &frame, tools, stages, progress,
+    let mut roads = place_roads(
+        &read,
+        &lots,
+        lakes,
+        &base,
+        &held,
+        &frame,
+        tools,
+        stages,
+        project.roads.height_solve,
+        progress,
     )?;
     let mut heightmap = roads
         .conformed
@@ -2084,6 +2200,12 @@ pub fn generate_from(
     );
     if let Some(report) = roads.net.lots.as_ref() {
         violations.extend(lot_violations(report, &roads.net.clean));
+        sort_violations(&mut violations);
+    }
+    // the grid height solve reports what its rules had to give way on itself; the per-joint solve reports through the
+    // shaping above
+    if !roads.grid_findings.is_empty() {
+        violations.append(&mut roads.grid_findings);
         sort_violations(&mut violations);
     }
     let found = edit_violations(&edits, &edits_outside, &terrain, &frame);

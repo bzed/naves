@@ -113,6 +113,9 @@ pub enum BuildError {
     /// The terrain cannot be shaped to the roads.
     #[error(transparent)]
     Conform(#[from] ConformError),
+    /// The terrain around the roads cannot be solved as one problem (`[roads] height_solve = "grid"`).
+    #[error(transparent)]
+    GridSolve(#[from] naves_core::gridsolve::GridSolveError),
     /// The edits cannot be read.
     #[error(transparent)]
     Overrides(#[from] OverridesError),
@@ -1041,7 +1044,7 @@ fn lots_json(lots: Option<&LotReport>, clean: &CleanReport) -> serde_json::Value
 }
 
 /// `build/report.json`: the numbers, what every OpenStreetMap bridge was built from, the seed of the navigation
-/// mesh, and every violation.
+/// mesh, every violation, and which height solve the terrain was fitted with (`"joints"` or `"grid"`).
 fn write_report(
     layout: &Layout,
     generated: &Generated,
@@ -1109,6 +1112,7 @@ fn write_report(
         );
     }
     let report = serde_json::json!({
+        "height_solve": project.roads.height_solve.as_str(),
         "roads": roads,
         "bridges": bridges,
         "edits": edits_json(generated),

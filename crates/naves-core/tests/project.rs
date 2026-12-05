@@ -10,7 +10,7 @@
 )]
 
 use naves_core::ident::world_ident;
-use naves_core::project::{Project, ProjectError};
+use naves_core::project::{HeightSolve, Project, ProjectError};
 
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
@@ -603,4 +603,55 @@ fn the_game_grid_error_names_a_grid_that_works() {
     // a map too large for the largest grid as well
     let msg = game_grid_error(&with_grid(200_000.0, 8192));
     assert!(msg.contains("131072"), "{msg}");
+}
+
+#[test]
+fn an_old_project_file_reads_as_joints() {
+    let p = Project::parse(&base()).unwrap();
+    assert_eq!(p.roads.height_solve, HeightSolve::Joints);
+    let saved = toml::to_string(&p).unwrap();
+    assert!(
+        !saved.contains("[roads]"),
+        "saving must not add the section:\n{saved}"
+    );
+}
+
+#[test]
+fn height_solve_grid_round_trips() {
+    let text = format!("{}\n[roads]\nheight_solve = \"grid\"\n", base());
+    let p = Project::parse(&text).unwrap();
+    assert_eq!(p.roads.height_solve, HeightSolve::Grid);
+    let again = Project::parse(&toml::to_string(&p).unwrap()).unwrap();
+    assert_eq!(again.roads.height_solve, HeightSolve::Grid);
+    // the names the report uses
+    assert_eq!(HeightSolve::Joints.as_str(), "joints");
+    assert_eq!(HeightSolve::Grid.as_str(), "grid");
+}
+
+#[test]
+fn an_unknown_height_solve_is_an_error() {
+    let text = format!("{}\n[roads]\nheight_solve = \"mesh\"\n", base());
+    match Project::parse(&text) {
+        Err(ProjectError::Parse(e)) => {
+            let message = e.to_string();
+            assert!(message.contains("height_solve"), "{message}");
+            assert!(message.contains("mesh"), "{message}");
+        }
+        other => panic!("expected a parse error, got {other:?}"),
+    }
+}
+
+#[test]
+fn height_solve_can_be_set_over_project_set() {
+    let p = Project::new("x", 47.0, 12.0, 4000.0);
+    let q = p
+        .with_value("roads.height_solve", serde_json::json!("grid"))
+        .unwrap();
+    assert_eq!(q.roads.height_solve, HeightSolve::Grid);
+    match q.with_value("roads.height_solve", serde_json::json!("mesh")) {
+        Err(ProjectError::Invalid(message)) => {
+            assert!(message.contains("roads.height_solve"), "{message}");
+        }
+        other => panic!("expected an invalid-value error, got {other:?}"),
+    }
 }

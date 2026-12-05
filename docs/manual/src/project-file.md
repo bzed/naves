@@ -192,7 +192,23 @@ non_commercial = true
 |---|---|---|
 | `brightness` | 1.3 | 0.25 to 4; factor on the colours of the imagery (Sentinel-2 images are dark for a terrain) |
 
-Both sections are left out of the file while they are empty or default.
+## `[roads]`
+
+How the terrain is fitted to the roads.
+
+| Field | Default | Valid values |
+|---|---|---|
+| `height_solve` | `"joints"` | `"joints"` or `"grid"` |
+
+`"joints"` is the solve the build has always done: one height per road joint, and the terrain shaped towards the
+roads afterwards. `"grid"` is experimental and solves the heights of the terrain grid vertices around the roads in one
+problem, so what it returns is the terrain the game gets. The findings `road_grade`, `road_not_drivable`,
+`bridge_clearance`, `bridge_end_step` and `bank_too_steep` say where a rule of the roads had to give way in that
+solve. It is slower and uses more memory than `"joints"`, and the default may change once the two solves have been
+compared and driven; until then `"joints"` stays the default.
+
+These sections (`[[sources.imagery]]`, `[imagery]` and `[roads]`) are left out of the file while they are empty or
+default.
 
 ## `edits/overrides.toml`
 

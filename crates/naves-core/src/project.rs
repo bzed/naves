@@ -32,6 +32,53 @@ pub struct Project {
     /// How the satellite images are drawn.
     #[serde(default, skip_serializing_if = "ImagerySettings::is_default")]
     pub imagery: ImagerySettings,
+    /// How the terrain is fitted to the roads.
+    #[serde(default, skip_serializing_if = "RoadSettings::is_default")]
+    pub roads: RoadSettings,
+}
+
+/// How the terrain is fitted to the roads.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RoadSettings {
+    /// Which height solve the build uses.
+    #[serde(default)]
+    pub height_solve: HeightSolve,
+}
+
+impl RoadSettings {
+    fn is_default(&self) -> bool {
+        *self == RoadSettings::default()
+    }
+}
+
+/// Which height solve the build uses to fit the terrain to the roads.
+///
+/// [`HeightSolve::Grid`] is experimental: it solves the heights of the terrain grid vertices around the roads as one
+/// problem, so that what it returns is the terrain the game gets, but it is slower and uses more memory than the
+/// per-joint solve. The findings of the build's rules say where a rule had to give way. The default may change once
+/// the two solves have been measured and driven against each other; until then [`HeightSolve::Joints`] stays the
+/// default.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum HeightSolve {
+    /// Today's solve: a height per road joint, and the terrain shaped to the roads afterwards.
+    #[default]
+    Joints,
+    /// The experimental grid solve: the heights of the terrain vertices around the roads, solved as one problem
+    /// (see [`crate::gridsolve`]).
+    Grid,
+}
+
+impl HeightSolve {
+    /// The name of the solve in the project file and in `build/report.json`: `"joints"` or `"grid"`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HeightSolve::Joints => "joints",
+            HeightSolve::Grid => "grid",
+        }
+    }
 }
 
 /// The brightness factor applied to imagery when a project does not set one.
@@ -243,6 +290,7 @@ impl Project {
                 imagery: Vec::new(),
             },
             imagery: ImagerySettings::default(),
+            roads: RoadSettings::default(),
         }
     }
 
@@ -356,6 +404,8 @@ impl Project {
         if let Some(root) = document.as_object_mut() {
             root.entry("imagery")
                 .or_insert_with(|| serde_json::json!({ "brightness": DEFAULT_BRIGHTNESS }));
+            root.entry("roads")
+                .or_insert_with(|| serde_json::json!({ "height_solve": HeightSolve::Joints }));
             if let Some(sources) = root.get_mut("sources").and_then(|s| s.as_object_mut()) {
                 for key in ["land_cover", "osm", "imagery"] {
                     sources.entry(key).or_insert_with(|| serde_json::json!([]));
