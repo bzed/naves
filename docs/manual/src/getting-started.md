@@ -6,8 +6,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Getting started
 
-You need Náves and the external tools from [Installation](installation.md), and a Copernicus GLO-30 elevation
-file that covers your area.
+You need Náves and the external tools from [Installation](installation.md); `naves fetch` downloads the data for
+the area of the project, and you can bring your own files instead.
 
 ## 1. Create a project
 
@@ -18,10 +18,32 @@ naves new berchtesgaden --name Berchtesgaden --center 47.585,12.965 --extent 128
 This makes `berchtesgaden/naves.toml`. The area is a 12.8 km square around the centre; the default scale of 0.5
 turns it into a 6.4 km map.
 
-## 2. Add elevation data
+## 2. Fetch the inputs
+
+```sh
+naves fetch berchtesgaden
+```
+
+It downloads every input the project lacks and lists it in `naves.toml`: a bare-earth height model from
+Mapterhorn (`dem/mapterhorn_dtm.tif` with `dem/mapterhorn_dtm.attribution.txt`), the ESA WorldCover tiles of the
+ground, the OpenStreetMap data of the area from the Overpass API (into `osm/overpass.osm.pbf`, imported into the
+project's copy `osm/copy.osm.pbf`) and one Sentinel-2 scene. A kind that has a file on disk is left alone, so a
+project with its own tiles gets only the rest; a file that `naves.toml` lists but that is not on disk is reported
+with the command that writes a new one, and it stays on the list. A kind that fails is reported, and the others are
+fetched anyway. The editor offers the same as **Get missing data** at the top of the Sources section
+(`naves gui berchtesgaden`). See [`naves fetch`](cli.md#naves-fetch).
+
+About 340 MB of elevation tiles for this example; the fine print of where the elevation comes from: where Mapterhorn
+has nothing finer than Copernicus GLO-30 — most of the world outside Europe and the US — the fetch refuses and
+`sources.dem` keeps whatever it listed; `--force` fetches the 30 m fallback. Tiles that only have the fallback
+inside a covered region are counted in the output and in `dem/mapterhorn_dtm.attribution.txt`. On a sharper height
+model the report's `earthworks_capped` may rise (real gorge walls, which a smoother model hides); that is expected.
+See [`naves dem fetch`](cli.md#naves-dem-fetch).
+
+### Elevation files of your own
 
 Download the Copernicus DEM tiles that cover the area (GeoTIFF, 30 m) into `berchtesgaden/dem/` and list them in
-`naves.toml`:
+`naves.toml`; `naves fetch` then leaves the elevation alone:
 
 ```toml
 [sources]
@@ -32,20 +54,11 @@ dem = ["dem/Copernicus_DSM_COG_10_N47_00_E012_00_DEM.tif",
 An area can span several tiles; Náves joins them without a seam. If a spot is not covered, the build stops and
 names it.
 
-Instead of Copernicus you can let Náves fetch a finer, bare-earth height model from Mapterhorn:
-`naves dem fetch berchtesgaden` downloads about 340 MB for this example into `berchtesgaden/dem/`, writes
-`dem/mapterhorn_dtm.tif` and an attribution sidecar (`dem/mapterhorn_dtm.attribution.txt`), and lists the file first
-in `sources.dem` in `naves.toml`, so the map remembers it and the build uses it before any other DEM file. Where
-Mapterhorn has nothing finer than Copernicus GLO-30 — most of the world outside Europe and the US — the command
-refuses and `sources.dem` keeps the Copernicus files; `--force` fetches the 30 m fallback. Tiles that only have the
-fallback inside a covered region are counted in the output and in `dem/mapterhorn_dtm.attribution.txt`. On a sharper
-height model the report's `earthworks_capped` may rise (real gorge walls, which a smoother model hides); that is
-expected. See [`naves dem fetch`](cli.md#naves-dem-fetch).
-
 ## 3. Build
 
-If the project lists OpenStreetMap extracts in `sources.osm`, import them once first (see
-[Ground from real data](#ground-from-real-data)); the build reads only that copy:
+If the project lists OpenStreetMap extracts of its own in `sources.osm`, import them once first (see
+[Ground from real data](#ground-from-real-data)); the build reads only the project's copy, and `naves fetch` has
+made it already for the data it downloaded:
 
 ```sh
 naves osm import berchtesgaden

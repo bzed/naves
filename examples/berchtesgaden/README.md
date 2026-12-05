@@ -21,51 +21,54 @@ west.
 | Ground | ESA WorldCover (one tile) and OpenStreetMap (Oberbayern and Austria: the south and east of the map are Austrian) |
 | Satellite image | Sentinel-2, one clear scene of 2025-09-19 (10 m), which covers the whole map |
 
-## Fetch the elevation data
+## Fetch the inputs
 
-The tiles are not in the repository (about 42 MB each). Run this in `examples/berchtesgaden/dem/`:
-
-```sh
-B=https://copernicus-dem-30m.s3.amazonaws.com
-for e in E012 E013; do
-  t=Copernicus_DSM_COG_10_N47_00_${e}_00_DEM
-  curl -fO $B/$t/$t.tif
-done
-```
-
-## Fetch the land cover and OpenStreetMap data
-
-Not in the repository either. Run this in `examples/berchtesgaden/landcover/` (85 MB):
+None of the input files are in the repository: about 340 MB of elevation, 85 MB of land cover, the OpenStreetMap
+data of the area and a 7 MB crop of a 340 MB satellite scene. One command gets what the project lacks, from the
+repository root:
 
 ```sh
-curl -fO https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N45E012_Map.tif
+naves fetch examples/berchtesgaden
 ```
 
-and this in `examples/berchtesgaden/osm/` (260 MB and 815 MB; `naves osm import` reads both once, in under a
-minute with a peak of 1.7 GiB of memory, measured 2026-11-28; a build from the extracts alone peaked at 3.4 GiB, one
-from the copy at 2.8 GiB):
+It fetches a bare-earth height model from Mapterhorn into `dem/`, the ESA `WorldCover` tile into `landcover/`, the
+OpenStreetMap data of the map's area from the Overpass API into `osm/overpass.osm.pbf` (and imports it into the
+project's copy `osm/copy.osm.pbf`), and one clear Sentinel-2 scene into `imagery/`; it lists each file in
+`naves.toml`. A kind that has a file on disk is left alone, and a file that `naves.toml` lists but that is not on
+disk is reported with the command that writes a new one. The elevation it writes is not the Copernicus data of the
+results below (see **The inputs of the results**); `naves dem fetch` and `naves imagery list` say what each source
+allows.
 
-```sh
-curl -fLO https://download.geofabrik.de/europe/germany/bayern/oberbayern-latest.osm.pbf
-curl -fLO https://download.geofabrik.de/europe/austria-latest.osm.pbf
-```
+Without the land cover and the OpenStreetMap data, remove `land_cover` and `osm` from `naves.toml`: the ground then
+follows slope and altitude only.
 
-Without these two folders, remove `land_cover` and `osm` from `naves.toml`: the ground then follows slope and
-altitude only.
+### The inputs of the results
 
-## Fetch the satellite image
+The figures below were made with the files that `naves.toml` lists, all of them fetched when the project was made:
+
+| Kind | Files | From |
+|---|---|---|
+| Elevation | `dem/Copernicus_DSM_COG_10_N47_00_E012_00_DEM.tif`, `dem/Copernicus_DSM_COG_10_N47_00_E013_00_DEM.tif` (about 42 MB each) | Copernicus GLO-30, two tiles that meet at 13.0 °E, so it also tests the tile seam |
+| Land cover | `landcover/ESA_WorldCover_10m_2021_v200_N45E012_Map.tif` (85 MB) | ESA WorldCover; `naves fetch` gets this same file |
+| OpenStreetMap | `osm/oberbayern-latest.osm.pbf` (260 MB), `osm/austria-latest.osm.pbf` (815 MB) | Geofabrik, Oberbayern and Austria; the south and east of the map are Austrian. `naves osm import` reads both once, in under a minute with a peak of 1.7 GiB of memory, measured 2026-11-28; a build from the extracts alone peaked at 3.4 GiB, one from the copy at 2.8 GiB |
+| Imagery | `imagery/sentinel2-scenes-S2C_T32TQT_20250919T101514_L2A.tif`, `imagery/bayern-dop40.tif` | Sentinel-2 and the aerial photographs of Bavaria (DOP40); both free to use, commercial use included |
+
+To reproduce a figure with exactly those files, keep them: `naves fetch` reports them as missing until they are
+there, and fetches nothing for a kind that has one.
+
+## The satellite image
 
 The satellite image of the terrain is merged from two sources: Sentinel-2 (10 m, one clear scene of 2025-09-19 that
 covers the whole map; Austria and Bavaria) and the aerial photographs of Bavaria (DOP40, 0.4 m, used at the
 resolution of the map; the south and east of the map are Austrian, where the service answers blank and the Sentinel-2
-image shows). Both are free to use, commercial use included. Náves fetches them into `imagery/`:
+image shows). `naves fetch` gets the scene; the photographs are optional and fetched on their own:
 
 ```sh
-naves imagery fetch sentinel2-scenes examples/berchtesgaden   # 2 min, a 7 MB crop of a 340 MB scene
 naves imagery fetch bayern-dop40 examples/berchtesgaden       # 14 min, a 575 MB file
 ```
 
-You can also choose and fetch the sources in the GUI (`naves gui examples/berchtesgaden`, the project panel).
+You can also choose and fetch the sources in the GUI (`naves gui examples/berchtesgaden`, the project panel, where
+**Get missing data** fetches what the project lacks).
 
 The scene is dark for a terrain; the build makes the imagery 30 % brighter, and `[imagery] brightness` in `naves.toml`
 changes that. Náves evens out the colours of the photographs and the scene where they overlap; the photographs are
@@ -95,8 +98,9 @@ at 2048, `road_conflict` 749 and 1130 (`docs/research/2026-11-10-road-alignment.
 
 ## Build
 
-Import the OpenStreetMap copy first. It cuts the area the map needs out of the two extracts into
-`osm/copy.osm.pbf` (about 2 MB) and `osm/copy.toml`, and later builds read the copy instead of the 1 GB of extracts:
+A build reads only the project's own copy of the OpenStreetMap data: `naves osm import` cuts the area the map needs
+out of the extracts into `osm/copy.osm.pbf` (about 2 MB) and `osm/copy.toml`, instead of the 1 GB of extracts.
+`naves fetch` has made that copy from the Overpass data already; with extracts of your own, import them first:
 
 ```sh
 naves osm import examples/berchtesgaden

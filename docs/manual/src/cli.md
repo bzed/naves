@@ -29,7 +29,8 @@ existing project.
 | `--center <LAT>,<LON>` | centre of the real-world area in degrees, for example `47.585,12.965` (a negative latitude is written `-33.9,18.4`) |
 | `--extent <METRES>` | side length of the real-world square in metres |
 
-The new project has no elevation data yet: add DEM files to `sources.dem` before you build.
+The new project has no elevation data yet: `naves fetch` gets every input it lacks (see below), or add DEM files
+to `sources.dem` before you build.
 
 ## `naves build`
 
@@ -69,6 +70,33 @@ control and do not share it**. The tools the build needs, and the variables that
 | Variable | Meaning |
 |---|---|
 | `DAYZ_SERVER` | the DayZ Server install that provides `dayzOffline.enoch` (default: `<Steam>/steamapps/common/DayZServer`) |
+
+## `naves fetch`
+
+```sh
+naves fetch [DIR]
+```
+
+Fetches every input the project in `DIR` (default: the current folder) lacks, and leaves the kinds that have a
+file on disk alone. The four kinds, in this order, each with the command that fetches it on its own:
+
+| Kind | `naves.toml` | Fetched with | From |
+|---|---|---|---|
+| elevation | `sources.dem` | `naves dem fetch` | Mapterhorn, a bare-earth height model |
+| land cover | `sources.land_cover` | `naves landcover fetch` | ESA WorldCover tiles |
+| OpenStreetMap | `sources.osm` | `naves osm fetch` | the Overpass API |
+| imagery | `sources.imagery` | `naves imagery fetch sentinel2-scenes` | one Sentinel-2 scene |
+
+A kind that has at least one listed file on disk is left alone, so a project that brings its own Copernicus tiles
+keeps them and gets the rest. A listed file that is **not** on disk is reported by name with the command that writes
+a new one, and it stays on the list: a run never takes a source off it and never writes over the file of a user, who
+may have moved it somewhere else. A kind that fails is reported with its reason, and the other kinds are fetched
+anyway; the command then ends with an error naming them. A project whose four kinds are all there is not touched at
+all.
+
+The files and their licences are the ones the single commands write; the map credits them when it is built. See
+[Getting started](getting-started.md), [`naves dem fetch`](#naves-dem-fetch), [`naves landcover fetch`](#naves-landcover-fetch),
+[`naves osm fetch`](#naves-osm-fetch) and [`naves imagery fetch`](#naves-imagery-fetch).
 
 ## `naves navmesh`
 

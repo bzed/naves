@@ -21,6 +21,7 @@ use naves_export::build::{BuildOutput, build};
 use naves_export::dem_fetch::{
     DemFetchRequest, MAPTERHORN, RealTiles, describe_dem_fetch, fetch_dem,
 };
+use naves_export::fetch_missing::{Endpoints, fetch_missing};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, describe_fetch, fetch};
 use naves_export::landcover_fetch::{WORLDCOVER_BASE, fetch_landcover};
 use naves_export::navmesh::{
@@ -78,6 +79,11 @@ enum Command {
     Build {
         /// The project folder (the one with `naves.toml`).
         dir: PathBuf,
+    },
+    /// Fetch every input a project is missing: elevation, land cover, OpenStreetMap data and imagery.
+    Fetch {
+        /// The project folder (default: the current folder).
+        dir: Option<PathBuf>,
     },
     /// Build the navigation mesh of the project's world from `DayZDiag`'s data server or from a capture.
     Navmesh {
@@ -243,6 +249,7 @@ pub fn run(cli: Cli) -> Result<()> {
             extent,
         } => new_project(&dir, &name, center, extent),
         Command::Build { dir } => build_project(&dir),
+        Command::Fetch { dir } => fetch_project(&dir.unwrap_or_else(|| PathBuf::from("."))),
         Command::Navmesh {
             dir,
             server,
@@ -326,7 +333,7 @@ fn new_project(dir: &Path, name: &str, center: (f64, f64), extent: f64) -> Resul
     }
     output::result(&format!("Created {}", file.display()));
     output::result(
-        "Next: `naves dem fetch` writes a bare-earth height model into the project, or add your own files to `sources.dem` in `naves.toml`. Then run `naves build`.",
+        "Next: `naves fetch` downloads a height model, the land cover, the OpenStreetMap data and a satellite image of the map; your own files go into `sources.dem` and the other lists in `naves.toml`. Then run `naves build`.",
     );
     Ok(())
 }
@@ -725,6 +732,70 @@ fn run_mcp(dir: Option<&Path>, attach: Option<Option<&str>>, project: Option<&Pa
         }
         _ => anyhow::bail!("give a project folder, or --attach to use a running editor"),
     }
+}
+
+/// `naves fetch`: fetches every input the project is missing, and leaves the kinds that have a file on disk alone.
+///
+/// A listed file that is gone is named with the command that writes a new one; it stays on the list, because only
+/// the user knows where it went. One kind that fails does not stop the others, and the run ends with an error when
+/// a kind failed.
+fn fetch_project(dir: &Path) -> Result<()> {
+    // the imagery source a run falls back on is looked up in the user's catalogue, as `imagery fetch` does
+    let catalog = user_catalog_path();
+    let endpoints = Endpoints {
+        imagery_catalog: catalog.as_deref(),
+        ..Endpoints::default()
+    };
+    let tiles = RealTiles::new(endpoints.dem);
+    output::note(
+        "Elevation from Mapterhorn (https://mapterhorn.com); land cover from ESA WorldCover \
+         (https://esa-worldcover.org/), CC BY 4.0; OpenStreetMap from the Overpass API \
+         (https://overpass-api.de/), © OpenStreetMap contributors, ODbL 1.0; imagery from Sentinel-2, \
+         Copernicus Sentinel data",
+    );
+    let report = fetch_missing(dir, &endpoints, &tiles, &RealHttp::new(), &|line| {
+        output::note(line);
+    })?;
+    for kind in &report.kinds {
+        for file in &kind.added {
+            output::result(&format!("{}: added {}", kind.kind.name(), file.display()));
+        }
+        for file in &kind.gone {
+            output::result(&format!(
+                "{}: {} is missing (listed in {}); `{}` writes a new one",
+                kind.kind.name(),
+                file.display(),
+                kind.kind.field(),
+                kind.kind.command()
+            ));
+        }
+        if let Some(error) = &kind.failed {
+            output::note(&format!("{}: failed: {error}", kind.kind.name()));
+        }
+        let left_alone = kind.added.is_empty() && kind.failed.is_none() && !kind.kept.is_empty();
+        if left_alone {
+            let files: Vec<String> = kind
+                .kept
+                .iter()
+                .map(|file| file.display().to_string())
+                .collect();
+            output::note(&format!(
+                "{}: left alone ({} on disk)",
+                kind.kind.name(),
+                files.join(", ")
+            ));
+        }
+    }
+    let failed: Vec<&str> = report.failures().map(|kind| kind.kind.name()).collect();
+    if !failed.is_empty() {
+        bail!("the fetch failed for: {}", failed.join(", "));
+    }
+    output::result(if report.added() == 0 {
+        "Every input of the project is there; nothing to fetch."
+    } else {
+        "The project has every input now; `naves build` uses them."
+    });
+    Ok(())
 }
 
 /// `naves osm fetch`: downloads the OpenStreetMap data of the project's area, lists it and imports it.

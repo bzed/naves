@@ -67,6 +67,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `naves fetch [DIR]` fetches every input the project lacks in one run — elevation (Mapterhorn), land cover (ESA
+  WorldCover), the OpenStreetMap data (Overpass API, then imported) and imagery (one Sentinel-2 scene) — and leaves
+  the kinds that have a file on disk alone, so a project with its own tiles gets only the rest. A listed file that is
+  missing is reported by name with the command that writes a new one and stays on the list; a kind that fails is
+  reported and the others are fetched anyway. The editor offers the same as **Get missing data** at the top of the
+  Sources section, in the background, and `naves new` and the manual's first steps point at it.
 - `naves osm fetch` downloads the OpenStreetMap data of the map's area from the Overpass API into
   `osm/overpass.osm.pbf`, lists it in `sources.osm` and imports it, so a project no longer needs an extract of its own;
   the GUI's settings offer it as **Fetch OSM data** while the project lists no extract, an answer that the server

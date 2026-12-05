@@ -22,6 +22,7 @@ mod layers;
 mod layout;
 pub(crate) mod levels;
 mod map_view;
+mod missing_inputs;
 mod osm_import;
 mod palette;
 mod palette_list;
@@ -284,6 +285,8 @@ pub struct NavesApp {
     build_replies: Vec<crate::mcp::editor::BuildReply>,
     /// The import of the OSM copy: the job, who waits for it and what it said.
     osm: osm_import::OsmImportState,
+    /// "Get missing data": the run that fetches every input the project lacks, and what it said.
+    missing: missing_inputs::MissingInputsState,
     log: Vec<Line>,
     locate_tools: ToolLocator,
     /// A fetch of imagery, running in the background.
@@ -437,6 +440,7 @@ impl NavesApp {
             build_progress: Vec::new(),
             build_replies: Vec::new(),
             osm: osm_import::OsmImportState::default(),
+            missing: missing_inputs::MissingInputsState::default(),
             log: Vec::new(),
             locate_tools,
             fetch: None,
@@ -1066,6 +1070,7 @@ impl NavesApp {
     fn poll_background(&mut self) {
         self.poll_fetch();
         self.poll_osm_import();
+        self.poll_get_missing();
         self.poll_roads();
         self.poll_catalog();
         self.poll_source();
@@ -1175,6 +1180,7 @@ impl NavesApp {
             || self.job.is_some()
             || self.fetch.is_some()
             || self.osm.job.is_some()
+            || self.get_missing_running()
             || self.preview_job.is_some()
             || self.roads_job.is_some()
             || self.source_job.is_some()
@@ -1572,6 +1578,9 @@ impl NavesApp {
         if self.osm.job.is_some() {
             return Err("An import is running; wait for it to end".to_string());
         }
+        if self.get_missing_running() {
+            return Err("A fetch of the missing data is running; wait for it to end".to_string());
+        }
         self.osm.build_needs = false;
         self.log.clear();
         self.build_problems.clear();
@@ -1803,6 +1812,8 @@ impl NavesApp {
         let count = sources.dem.len() + sources.land_cover.len() + sources.osm.len();
         let count = section::files_text(count);
         section::section(ui, "project-sources", "Sources", Some(&count), true, |ui| {
+            self.missing_inputs_ui(ui);
+            ui.add_space(8.0);
             section::source_group(ui, "Elevation", &sources.dem, NO_DEM);
             ui.add_space(8.0);
             section::source_group(ui, "Land cover", &sources.land_cover, "None.");

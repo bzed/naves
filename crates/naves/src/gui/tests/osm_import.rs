@@ -358,3 +358,106 @@ fn an_import_starts_the_roads_again_from_the_new_copy() {
         _ => panic!("the roads are not there"),
     }
 }
+
+// ---- "Get missing data": every input the project lacks, fetched in the background ----
+
+/// The project with a height model, a land cover file and an OpenStreetMap extract, all of them on disk: only the
+/// imagery is missing.
+fn all_but_imagery(root: &Path) -> PathBuf {
+    let dir = project(root);
+    std::fs::create_dir_all(dir.join("landcover")).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/landcover/koenigssee.tif"),
+        dir.join("landcover/ground.tif"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("osm")).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/osm/koenigssee_roads.osm.pbf"),
+        dir.join("osm/roads.osm.pbf"),
+    )
+    .unwrap();
+    let mut p = Project::load(&dir).unwrap();
+    p.sources.land_cover = vec!["landcover/ground.tif".into()];
+    p.sources.osm = vec!["osm/roads.osm.pbf".into()];
+    p.save(&dir).unwrap();
+    dir
+}
+
+/// A catalogue that makes the imagery source a WMS, so that the fetch goes through the network of the test.
+fn wms_catalog(root: &Path) -> PathBuf {
+    let path = root.join("imagery-sources.toml");
+    std::fs::write(
+        &path,
+        "[[source]]\nid = \"sentinel2-scenes\"\nname = \"WMS test\"\nkind = \"wms\"\n\
+         url = \"https://example.org/wms\"\nlayer = \"ortho\"\nmax_px = 2000\nnative_m = 10.0\n\
+         licence = \"CC BY 4.0\"\nattribution = \"Test credit\"\n",
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn get_missing_data_runs_in_the_background() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = all_but_imagery(root.path());
+    // the network holds the answer back until the test lets it through, so that the run cannot end before the
+    // editor had a frame to draw
+    let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut app = app(root.path(), &dir).with_http(std::sync::Arc::new(FakeWms {
+        gate: Some(std::sync::Arc::clone(&gate)),
+    }));
+    app.user_catalog = Some(wms_catalog(root.path()));
+    let mut h = state_harness(app);
+    step_until(&mut h, |h| ready(h).is_some());
+    h.run_steps(2);
+    // the button sits at the top of the Sources section
+    assert_eq!(buttons(&h, "Get missing data"), 1);
+    press(&mut h, "Get missing data");
+    h.run_steps(2);
+    // it works in the background: the editor keeps drawing while the fetch waits for its answer
+    assert!(h.state().get_missing_running());
+    assert!(
+        h.query_by_label_contains("Fetching: see the log").is_some(),
+        "the button does not say that it works"
+    );
+    gate.store(true, std::sync::atomic::Ordering::SeqCst);
+    step_until(&mut h, |h| !h.state().get_missing_running());
+    step_until(&mut h, |h| ready(h).is_some());
+    h.run_steps(2);
+    let (failed, text) = h.state().missing.status.clone().expect("a status line");
+    assert!(!failed, "{text}");
+    assert!(text.contains("every input now"), "{text}");
+    // the log says what every kind did: the three that were there were left alone, the imagery was added
+    let log = log_text(h.state());
+    for kind in ["elevation", "land cover", "OpenStreetMap"] {
+        assert!(
+            log.contains(&format!("{kind}: left alone")),
+            "{kind} in:\n{log}"
+        );
+    }
+    assert!(log.contains("imagery: added "), "{log}");
+    // the project lists the image and keeps the other files where they were
+    let listed = Project::load(&dir).unwrap();
+    assert_eq!(
+        listed.sources.imagery.len(),
+        1,
+        "{:?}",
+        listed.sources.imagery
+    );
+    assert_eq!(
+        listed.sources.land_cover,
+        vec![PathBuf::from("landcover/ground.tif")]
+    );
+    assert_eq!(
+        listed.sources.dem,
+        vec![PathBuf::from("dem/koenigssee.tif")]
+    );
+    // and a second run finds nothing to do
+    h.state_mut().start_get_missing_data().unwrap();
+    step_until(&mut h, |h| !h.state().get_missing_running());
+    let (failed, text) = h.state().missing.status.clone().unwrap();
+    assert!(!failed, "{text}");
+    assert!(text.contains("nothing to fetch"), "{text}");
+}

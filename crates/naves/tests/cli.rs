@@ -75,6 +75,163 @@ fn new_project(home: &Path) -> PathBuf {
 }
 
 #[test]
+fn fetch_help_names_the_project_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let out = naves(home.path())
+        .args(["fetch", "--help"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    assert!(text.contains("[DIR]"), "{text}");
+    assert!(text.contains("imagery"), "{text}");
+}
+
+#[test]
+fn fetch_without_a_project_names_the_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let empty = home.path().join("nothing-here");
+    std::fs::create_dir(&empty).unwrap();
+    let out = naves(home.path())
+        .arg("fetch")
+        .arg(&empty)
+        .assert()
+        .failure();
+    assert!(stderr(&out).contains("nothing-here"), "{}", stderr(&out));
+}
+
+/// A project of 1.5 km real ground that lists a file of every kind, all of them on disk: elevation, land cover,
+/// OpenStreetMap and imagery. With `extra_dem` it also lists a height model that is not written.
+///
+/// The user's catalogue makes `sentinel2-scenes` a WMS on a port that refuses every connection, so a test that
+/// fetches the imagery fails at once instead of reaching the network.
+fn project_with_every_input(home: &Path, extra_dem: bool) -> PathBuf {
+    let proj = home.join("proj");
+    naves(home)
+        .arg("new")
+        .arg(&proj)
+        .args([
+            "--name",
+            "Test",
+            "--center",
+            "47.55,12.975",
+            "--extent",
+            "1500",
+        ])
+        .assert()
+        .success();
+    for file in [
+        "dem/own.tif",
+        "landcover/own.tif",
+        "osm/own.osm.pbf",
+        "imagery/own.tif",
+    ] {
+        let path = proj.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+    let dem = if extra_dem {
+        "[\"dem/own.tif\", \"dem/gone.tif\"]"
+    } else {
+        "[\"dem/own.tif\"]"
+    };
+    let toml = std::fs::read_to_string(proj.join("naves.toml")).unwrap();
+    let toml = toml.replace(
+        "dem = []",
+        &format!(
+            "dem = {dem}\nland_cover = [\"landcover/own.tif\"]\nosm = [\"osm/own.osm.pbf\"]\n\
+             \n[[sources.imagery]]\npath = \"imagery/own.tif\"\nattribution = \"credit\"\n\
+             licence = \"CC BY 4.0\""
+        ),
+    );
+    std::fs::write(proj.join("naves.toml"), toml).unwrap();
+    let config = home.join(".config/naves");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("imagery-sources.toml"),
+        "[[source]]\nid = \"sentinel2-scenes\"\nname = \"Unreachable\"\nkind = \"wms\"\n\
+         url = \"https://127.0.0.1:1/wms\"\nlayer = \"ortho\"\nnative_m = 10.0\n\
+         licence = \"CC BY 4.0\"\nattribution = \"credit\"\n",
+    )
+    .unwrap();
+    proj
+}
+
+#[test]
+fn fetch_skips_kinds_that_are_there() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = project_with_every_input(home.path(), false);
+    let before = std::fs::read(proj.join("naves.toml")).unwrap();
+    let out = naves(home.path())
+        .arg("fetch")
+        .arg(&proj)
+        .assert()
+        .success();
+    assert!(
+        stdout(&out).contains("Every input of the project is there; nothing to fetch."),
+        "{}",
+        stdout(&out)
+    );
+    let err = stderr(&out);
+    for kind in ["elevation", "land cover", "OpenStreetMap", "imagery"] {
+        assert!(err.contains(kind), "{kind} missing from:\n{err}");
+    }
+    assert!(err.contains("left alone (dem/own.tif on disk)"), "{err}");
+    // a run that fetches nothing does not touch the project file
+    assert_eq!(std::fs::read(proj.join("naves.toml")).unwrap(), before);
+}
+
+#[test]
+fn fetch_reports_a_listed_file_that_is_missing() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = project_with_every_input(home.path(), true);
+    let before = std::fs::read(proj.join("naves.toml")).unwrap();
+    let out = naves(home.path())
+        .arg("fetch")
+        .arg(&proj)
+        .assert()
+        .success();
+    let text = stdout(&out);
+    assert!(
+        text.contains(
+            "elevation: dem/gone.tif is missing (listed in sources.dem); `naves dem fetch` writes a new one"
+        ),
+        "{text}"
+    );
+    // the file stays on the list: a run neither takes it off nor writes over it
+    assert_eq!(std::fs::read(proj.join("naves.toml")).unwrap(), before);
+    assert!(!proj.join("dem/gone.tif").exists());
+}
+
+#[test]
+fn a_kind_that_fails_is_reported_and_the_rest_go_on() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = project_with_every_input(home.path(), false);
+    // no imagery is listed, so the run fetches it, and the unreachable source fails
+    let toml = std::fs::read_to_string(proj.join("naves.toml")).unwrap();
+    let toml = toml
+        .split("\n[[sources.imagery]]")
+        .next()
+        .unwrap()
+        .to_string();
+    std::fs::write(proj.join("naves.toml"), &toml).unwrap();
+    let out = naves(home.path())
+        .arg("fetch")
+        .arg(&proj)
+        .assert()
+        .failure();
+    let err = stderr(&out);
+    assert!(err.contains("imagery: failed:"), "{err}");
+    assert!(err.contains("elevation: left alone"), "{err}");
+    assert!(err.contains("the fetch failed for: imagery"), "{err}");
+    // the kinds that were there are untouched
+    assert!(
+        std::fs::read_to_string(proj.join("naves.toml"))
+            .unwrap()
+            .contains("dem = [\"dem/own.tif\"]")
+    );
+}
+
+#[test]
 fn new_writes_project() {
     let home = tempfile::tempdir().unwrap();
     let proj = home.path().join("koenigssee");
@@ -99,8 +256,7 @@ fn new_writes_project() {
     assert!(ignore.lines().any(|l| l == "secrets/") && ignore.lines().any(|l| l == "build/"));
     assert!(stdout(&out).contains("naves.toml"), "the new file is named");
     assert!(
-        stdout(&out)
-            .contains("Next: `naves dem fetch` writes a bare-earth height model into the project"),
+        stdout(&out).contains("Next: `naves fetch` downloads a height model"),
         "{}",
         stdout(&out)
     );

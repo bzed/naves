@@ -141,6 +141,9 @@ impl NavesApp {
         if self.building() {
             return Err("A build is running; wait for it to end".to_string());
         }
+        if self.get_missing_running() {
+            return Err("A fetch of the missing data is running; wait for it to end".to_string());
+        }
         if let Some(error) = &self.form.error {
             return Err(error.clone());
         }
@@ -170,6 +173,9 @@ impl NavesApp {
         }
         if self.building() {
             return Err("A build is running; wait for it to end".to_string());
+        }
+        if self.get_missing_running() {
+            return Err("A fetch of the missing data is running; wait for it to end".to_string());
         }
         if let Some(error) = &self.form.error {
             return Err(error.clone());
@@ -235,7 +241,7 @@ impl NavesApp {
     /// Reads `naves.toml` again into the settings form, for a change the fetch made (the project now lists the
     /// extract, so the settings offer the import buttons instead). A file that cannot be read leaves the form as it
     /// is: the next change to it saves what it holds.
-    fn reload_project_form(&mut self) {
+    pub(super) fn reload_project_form(&mut self) {
         let Ok(form) = super::settings::SettingsForm::load(self.form.dir()) else {
             return;
         };

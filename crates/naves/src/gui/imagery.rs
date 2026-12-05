@@ -312,6 +312,9 @@ impl NavesApp {
         if self.fetch.is_some() {
             return Err("a fetch is already running; wait for it or cancel it".to_string());
         }
+        if self.get_missing_running() {
+            return Err("a fetch of the missing data is running; wait for it to end".to_string());
+        }
         if self
             .agent_calls
             .as_ref()
