@@ -187,7 +187,7 @@ it and starts a fresh one.
 - No agent is set up yet: **No agent is set up. Choose one in Settings → Agent.** with the button **Open Settings →
   Agent**, which opens the settings on their agent tab.
 - An agent is set up and nothing is said yet: where the conversation will be, **Ask about the map, or say what to
-  change. {agent} starts with your first message.**
+  change. {agent} answers here.**
 - The agent's program is not there: **Cannot start gemini: the program was not found. Set its path in Settings →
   Agent.**
 - The agent lost the editor while it ran (you switched **Let agents use the editor** off or on): **The agent has
