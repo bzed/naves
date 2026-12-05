@@ -1,0 +1,290 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Which grid vertices the solve may move: the corridor a road network needs around itself.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::heightmap::Heightmap;
+use crate::limits;
+use crate::lot::segment_distance;
+use crate::profile::RoadStrip;
+
+use super::GridSolveError;
+use super::constants::{MARGIN_MAX_M, MARGIN_MIN_CELLS, MAX_UNKNOWNS};
+
+/// The terrain grid vertices the grid height solve touches around a set of roads.
+///
+/// Unknown `k` is `vertices[k]`, so the solve numbers its unknowns in ascending order of the heightmap index, which
+/// is the row order of the grid; the result is deterministic, and the same corridor always gives the same numbers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Corridor {
+    /// Indices into [`Heightmap::h`], sorted ascending; unknown `k` is `vertices[k]`.
+    pub vertices: Vec<usize>,
+    /// Vertex index into [`Heightmap::h`] → unknown number, the inverse of `vertices`.
+    pub unknown_of: BTreeMap<usize, usize>,
+    /// The unknown numbers on the corridor's outer border, sorted: an unknown with a neighbour that lies outside the
+    /// grid or outside the corridor. They are what the solve holds to the ground it found, so that the corridor has
+    /// an edge to fall away from.
+    pub edge: Vec<usize>,
+    /// The vertices of the corridor that a road edit holds at their height: fixed, not unknowns. Sorted, and not
+    /// part of `vertices`.
+    pub fixed: Vec<usize>,
+}
+
+/// The corridor of `strips` on `base`, with at most [`MAX_UNKNOWNS`] unknowns. See [`corridor_limited`].
+///
+/// # Errors
+///
+/// [`GridSolveError`] as [`corridor_limited`] returns it.
+pub fn corridor(
+    base: &Heightmap,
+    strips: &[RoadStrip],
+    held: &[bool],
+) -> Result<Corridor, GridSolveError> {
+    corridor_limited(base, strips, held, MAX_UNKNOWNS)
+}
+
+/// The corridor of `strips` on `base`: every vertex within a road's half width and a margin of it is in the
+/// corridor, and so is the ground beside it that a cutting or an embankment needs.
+///
+/// The margin beside segment `k` of a strip is
+///
+/// ```text
+/// min(MARGIN_MAX_M, MARGIN_MIN_CELLS · cell + earthwork_allowance_m(s) − earthwork_allowance_m(0))
+/// ```
+///
+/// with `s` the segment's side slope (`side_slope`, 0 where the strip says none), so 12 m on flat ground with 4 m
+/// cells, growing with the side slope up to the cap: the steeper the ground across the road, the more room a bank
+/// needs. A vertex within the half width plus the margin of a segment, measured to the closed segment, is in the
+/// corridor. A segment that is a bridge deck adds nothing, the ground under a span is left alone.
+///
+/// The corridors of all segments are one set, so where two roads meet or run side by side they share their
+/// vertices. A vertex that `held` says an edit holds is in [`Corridor::fixed`], not among the unknowns. Every
+/// vertex of the corridor needs a ground height in `base`, since the solve moves the ground it found.
+///
+/// # Errors
+///
+/// [`GridSolveError::Invalid`] when the heightmap is not `size · size` heights, the terrain cell is not a positive
+/// number of metres, `held` is neither empty nor `size · size` long, a strip has a half width or a joint that is no
+/// number, or a vertex of the corridor has no ground height (that vertex is named). [`GridSolveError::TooLarge`]
+/// when the corridor has more than `limit` unknowns.
+pub fn corridor_limited(
+    base: &Heightmap,
+    strips: &[RoadStrip],
+    held: &[bool],
+    limit: usize,
+) -> Result<Corridor, GridSolveError> {
+    let (size, cell) = grid_of(base, held)?;
+    let union = footprints(base, strips, cell)?;
+    for &index in &union {
+        // an edit may hold a vertex, but it cannot give it a height: the ground under the corridor is what the
+        // solve moves, so it has to be there
+        let height = base.h.get(index).copied().unwrap_or(f32::NAN);
+        if !height.is_finite() {
+            let (col, row) = (index % size, index / size);
+            return Err(invalid(format!(
+                "no ground height at vertex (col {col}, row {row})"
+            )));
+        }
+    }
+    let mut unknown: Vec<usize> = Vec::new();
+    let mut fixed: Vec<usize> = Vec::new();
+    for &index in &union {
+        if held.get(index).copied().unwrap_or(false) {
+            fixed.push(index);
+        } else {
+            unknown.push(index);
+        }
+    }
+    if unknown.len() > limit {
+        return Err(GridSolveError::TooLarge {
+            unknowns: unknown.len(),
+            limit,
+        });
+    }
+    let edge = borders(&unknown, &union, size);
+    let unknown_of: BTreeMap<usize, usize> = unknown
+        .iter()
+        .enumerate()
+        .map(|(k, &index)| (index, k))
+        .collect();
+    Ok(Corridor {
+        vertices: unknown,
+        unknown_of,
+        edge,
+        fixed,
+    })
+}
+
+/// The number of vertices a side and the cell size of `base` in metres, checked against the heights it carries and
+/// against `held`.
+fn grid_of(base: &Heightmap, held: &[bool]) -> Result<(usize, f64), GridSolveError> {
+    let size = usize::try_from(base.size)
+        .map_err(|e| invalid(format!("the terrain size {} does not fit: {e}", base.size)))?;
+    let vertices = size
+        .checked_mul(size)
+        .ok_or_else(|| invalid(format!("a terrain of {size} vertices a side is too large")))?;
+    if base.h.len() != vertices {
+        return Err(invalid(format!(
+            "the heightmap has {} heights, not size · size = {vertices}",
+            base.h.len()
+        )));
+    }
+    let cell = f64::from(base.cell_m);
+    if !cell.is_finite() || cell <= 0.0 {
+        return Err(invalid(format!(
+            "the terrain cell is {cell} m, not a positive number of metres"
+        )));
+    }
+    if !held.is_empty() && held.len() != vertices {
+        return Err(invalid(format!(
+            "held has {} entries, not size · size = {vertices}",
+            held.len()
+        )));
+    }
+    Ok((size, cell))
+}
+
+/// The union of the footprints of all road segments that are no bridge, as heightmap indices.
+fn footprints(
+    base: &Heightmap,
+    strips: &[RoadStrip],
+    cell: f64,
+) -> Result<BTreeSet<usize>, GridSolveError> {
+    let mut union: BTreeSet<usize> = BTreeSet::new();
+    for strip in strips {
+        let half_width = strip.half_width;
+        if !half_width.is_finite() {
+            return Err(invalid(format!(
+                "a road has half width {half_width}, which is no number"
+            )));
+        }
+        for (k, joint) in strip.joints.iter().enumerate() {
+            if !joint.0.is_finite() || !joint.1.is_finite() {
+                return Err(invalid(format!(
+                    "joint {k} of a road is at ({}, {}), which is no position",
+                    joint.0, joint.1
+                )));
+            }
+        }
+        for k in 0..strip.joints.len().saturating_sub(1) {
+            if strip.bridge.get(k).copied().unwrap_or(false) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (strip.joints.get(k), strip.joints.get(k + 1)) else {
+                continue;
+            };
+            let slope = strip.side_slope.get(k).copied().unwrap_or(0.0);
+            let radius = half_width + margin_m(cell, slope);
+            capsule(&mut union, base, cell, (a.0, a.1), (b.0, b.1), radius);
+        }
+    }
+    Ok(union)
+}
+
+/// The unknown numbers with a neighbour that is outside the grid or outside the corridor, in ascending order.
+fn borders(unknown: &[usize], union: &BTreeSet<usize>, size: usize) -> Vec<usize> {
+    let mut edge: Vec<usize> = Vec::new();
+    for (k, &index) in unknown.iter().enumerate() {
+        let (col, row) = (index % size, index / size);
+        let inside = |c: Option<usize>, r: Option<usize>| {
+            let (Some(c), Some(r)) = (c, r) else {
+                return false;
+            };
+            if c >= size || r >= size {
+                return false;
+            }
+            r.checked_mul(size)
+                .and_then(|at| at.checked_add(c))
+                .is_some_and(|at| union.contains(&at))
+        };
+        if !inside(col.checked_sub(1), Some(row))
+            || !inside(col.checked_add(1), Some(row))
+            || !inside(Some(col), row.checked_sub(1))
+            || !inside(Some(col), row.checked_add(1))
+        {
+            edge.push(k);
+        }
+    }
+    edge
+}
+
+/// An invalid input to the solve, saying what and where.
+fn invalid(what: String) -> GridSolveError {
+    GridSolveError::Invalid { what }
+}
+
+/// How far the corridor reaches beyond a road's half width on ground whose side slope is `side_slope`: three cells
+/// plus what [`limits::earthwork_allowance_m`] allows on that slope beyond flat ground, capped at
+/// [`MARGIN_MAX_M`]. A NaN slope has no ground data behind it and gets the flat margin.
+fn margin_m(cell: f64, side_slope: f64) -> f64 {
+    let extra = limits::earthwork_allowance_m(side_slope) - limits::earthwork_allowance_m(0.0);
+    (MARGIN_MIN_CELLS * cell + extra).min(MARGIN_MAX_M)
+}
+
+/// Adds every grid vertex within `radius` of the closed segment `a`–`b` to `union`.
+///
+/// Only the vertices in the segment's bounding box grown by `radius` are tested, so a long map with a short road
+/// costs what the road costs, and the box is clipped to the grid.
+fn capsule(
+    union: &mut BTreeSet<usize>,
+    base: &Heightmap,
+    cell: f64,
+    a: (f64, f64),
+    b: (f64, f64),
+    radius: f64,
+) {
+    let size = base.size;
+    let map = f64::from(size.saturating_sub(1)) * cell;
+    let (x_lo, x_hi) = (a.0.min(b.0) - radius, a.0.max(b.0) + radius);
+    let (y_lo, y_hi) = (a.1.min(b.1) - radius, a.1.max(b.1) + radius);
+    let c_lo = first_vertex(x_lo.max(0.0) / cell, size);
+    let c_hi = last_vertex(x_hi.min(map) / cell, size);
+    let r_lo = first_vertex(y_lo.max(0.0) / cell, size);
+    let r_hi = last_vertex(y_hi.min(map) / cell, size);
+    for row in r_lo..=r_hi {
+        for col in c_lo..=c_hi {
+            let at = (f64::from(col) * cell, f64::from(row) * cell);
+            if segment_distance(at, a, b) > radius {
+                continue;
+            }
+            let Some(index) = vertex_index(size, col, row) else {
+                continue;
+            };
+            union.insert(index);
+        }
+    }
+}
+
+/// The first grid vertex at or beyond `t`: one vertex further out than strictly needed, the distance test then
+/// decides. Clamped to the grid, so the loop never leaves it.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "t is not negative and a grid vertex is a whole number far below the u32 range, so the clamp keeps the \
+              cast exact"
+)]
+fn first_vertex(t: f64, size: u32) -> u32 {
+    let last = f64::from(size.saturating_sub(1));
+    (t.floor().clamp(0.0, last)) as u32
+}
+
+/// The last grid vertex at or below `t`, clamped to the grid like [`first_vertex`].
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "t is not negative and a grid vertex is a whole number far below the u32 range, so the clamp keeps the \
+              cast exact"
+)]
+fn last_vertex(t: f64, size: u32) -> u32 {
+    let last = f64::from(size.saturating_sub(1));
+    (t.ceil().clamp(0.0, last)) as u32
+}
+
+/// The flat index of vertex (`col`, `row`) in a heightmap of `size` vertices a side, `None` if it is off the grid.
+fn vertex_index(size: u32, col: u32, row: u32) -> Option<usize> {
+    let index = u64::from(row) * u64::from(size) + u64::from(col);
+    let vertices = u64::from(size) * u64::from(size);
+    usize::try_from(index).ok().filter(|_| index < vertices)
+}
