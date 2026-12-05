@@ -107,10 +107,10 @@ fn level_0_keeps_the_settings_working() {
     h.run_steps(3);
     h.get_by_label("0 Project").click();
     h.run_steps(3);
-    // the search of the item list comes first
+    // the name is the first text field: level 0 lists no items
     let field = h
         .get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(1)
+        .next()
         .unwrap();
     field.focus();
     field.type_text("X");
@@ -308,4 +308,52 @@ fn a_tiny_window_does_not_panic() {
         app.show(ui);
     });
     h.run_steps(8);
+}
+
+#[test]
+fn the_right_panel_has_base_map_and_levels_sections() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = started(root.path());
+    h.run_steps(3);
+    let role = egui::accesskit::Role::Button;
+    assert!(h.query_by_role_and_label(role, "Base map").is_some());
+    assert!(h.query_by_role_and_label(role, "Levels").is_some());
+    assert!(y_of(&h, "Base map") < y_of(&h, "Relief"));
+    assert!(y_of(&h, "Relief") < y_of(&h, "Levels"));
+    assert!(y_of(&h, "Levels") < y_of(&h, "2 Ground"));
+}
+
+#[test]
+fn the_problems_switch_says_where_they_are_shown() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = started(root.path());
+    h.run_steps(3);
+    assert!(
+        h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Problems on the map")
+            .is_some()
+    );
+}
+
+#[test]
+fn selected_appears_only_with_a_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, _) = started(root.path());
+    h.run_steps(3);
+    assert!(h.query_by_label("Selected").is_none());
+    h.state_mut().selection = Some(crate::gui::selection::Selection {
+        level: Level::Terrain,
+        title: "A point".to_string(),
+        rows: vec![("Height".to_string(), "612 m".to_string())],
+        origin: None,
+        at: crate::gui::viewport::WorldPoint { x: 10.0, y: 10.0 },
+        span_m: None,
+        target: None,
+    });
+    h.run_steps(3);
+    assert!(h.query_by_label("Selected").is_some());
+    assert!(y_of(&h, "0 Project") < y_of(&h, "Selected"));
+    assert!(y_of(&h, "Selected") < y_of(&h, "A point"));
+    h.state_mut().selection = None;
+    h.run_steps(3);
+    assert!(h.query_by_label("Selected").is_none());
 }

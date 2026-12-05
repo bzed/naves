@@ -447,7 +447,7 @@ impl NavesApp {
 
     /// The imagery part of the project panel.
     pub(super) fn imagery_section(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Satellite imagery files").strong());
+        super::section::subhead(ui, "Files", None);
         self.imagery_files_ui(ui);
         ui.add_space(8.0);
         self.imagery_fetch_ui(ui);
@@ -471,27 +471,31 @@ impl NavesApp {
         let last = files.len().saturating_sub(1);
         let mut action: Option<(usize, bool, bool)> = None; // (index, up, remove)
         for (index, file) in files.iter().enumerate() {
-            ui.label(file.path.display().to_string());
+            // the name and its buttons on one line; the name is cut when they need the room
+            egui::Sides::new().shrink_left().show(
+                ui,
+                |ui| super::section::file_row(ui, &file.path),
+                |ui| {
+                    if ui.button("Remove").clicked() {
+                        action = Some((index, false, true));
+                    }
+                    if ui
+                        .add_enabled(index < last, egui::Button::new("Down"))
+                        .clicked()
+                    {
+                        action = Some((index, false, false));
+                    }
+                    if ui.add_enabled(index > 0, egui::Button::new("Up")).clicked() {
+                        action = Some((index, true, false));
+                    }
+                },
+            );
             let licence = if file.non_commercial {
                 format!("{}, non-commercial", file.licence)
             } else {
                 file.licence.clone()
             };
             ui.label(RichText::new(licence).small());
-            ui.horizontal(|ui| {
-                if ui.add_enabled(index > 0, egui::Button::new("Up")).clicked() {
-                    action = Some((index, true, false));
-                }
-                if ui
-                    .add_enabled(index < last, egui::Button::new("Down"))
-                    .clicked()
-                {
-                    action = Some((index, false, false));
-                }
-                if ui.button("Remove").clicked() {
-                    action = Some((index, false, true));
-                }
-            });
         }
         for line in self.imagery_report_lines() {
             ui.label(RichText::new(line).small());

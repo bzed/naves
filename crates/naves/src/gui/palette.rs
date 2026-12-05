@@ -377,6 +377,8 @@ pub fn palette_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
     let all = app.items();
     app.prune_folded(level, &all);
     let mut scoped = in_scope(&all, level, scope);
+    // the earthwork shapes have a section of their own under the level's panel
+    scoped.retain(|i| i.group != edit::earthwork::GROUP);
     if scope == Scope::Level {
         // a stable sort: the classes of line first, as the level gave them (the Roads level wants its classes above
         // hundreds of models); then the groups in alphabetical order, the items as the level gave them
@@ -447,6 +449,34 @@ pub fn palette_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
     if let Some(id) = out.picked
         && let Some(item) = all.iter().find(|i| i.id == id)
     {
+        app.pick_item(item);
+    }
+}
+
+/// The earthwork shapes of the active level, for their own section: the rows of the item list, without search or
+/// groups (there are nine).
+pub fn earthwork_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
+    let level = app.panel.active;
+    let all = app.items();
+    let picked_id = app.item.clone();
+    let mut picked = None;
+    naves_ui::list_item::list_item_scope(ui, "earthwork-shapes", |ui| {
+        for item in all
+            .iter()
+            .filter(|i| i.group == edit::earthwork::GROUP && i.fits.contains(&level))
+        {
+            let selected = picked_id.as_deref() == Some(item.id.as_str());
+            let response = ui
+                .push_id(("earthwork", item.id.as_str()), |ui| {
+                    list_row(ui, item, level, selected, 0.0)
+                })
+                .inner;
+            if response.clicked() {
+                picked = Some(item);
+            }
+        }
+    });
+    if let Some(item) = picked {
         app.pick_item(item);
     }
 }

@@ -87,7 +87,6 @@ pub fn built_properties(
     picked_model: Option<&str>,
 ) -> Option<BuiltChange> {
     let mut change = None;
-    ui.add_space(14.0);
     ui.label(RichText::new(model_name(&object.model)).strong());
     ui.label(
         RichText::new(format!("Built by the road stretch {}", object.id.feature))
@@ -143,7 +142,6 @@ pub fn span_properties(
     replacement: Option<&BridgeReplacement>,
 ) -> Option<SpanChange> {
     let mut change = None;
-    ui.add_space(14.0);
     ui.label(RichText::new(format!("{}, {:.0} m", span.kind, span.length)).strong());
     ui.label(
         RichText::new(format!("The bridge of {}", span.id))

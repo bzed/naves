@@ -260,7 +260,7 @@ fn rows_are_grouped_by_level_in_the_stack_s_order_and_only_what_exists() {
     );
     assert_eq!(
         h.query_all_by_label("Ramp").count(),
-        2, // the item of the list and the key row
+        1, // the key row: level 0 lists no items
         "Terrain has Shift+R for the ramp"
     );
     assert!(

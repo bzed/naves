@@ -413,17 +413,17 @@ fn ctrl_b_builds_and_b_does_not() {
     assert!(h.state().worker.is_some() || !h.state().log.is_empty());
 }
 
-/// The search of the item list: the first text field of every level.
+/// The search of the item list: the first text field of every level that lists items.
 fn search_field<'a>(h: &'a Harness<'_, NavesApp>) -> egui_kittest::Node<'a> {
     h.get_all_by_role(egui::accesskit::Role::TextInput)
         .next()
         .unwrap()
 }
 
-/// The name of the project: the second text field, after the search of the item list.
+/// The name of the project: the first text field of level 0, which lists no items.
 fn name_field<'a>(h: &'a Harness<'_, NavesApp>) -> egui_kittest::Node<'a> {
     h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(1)
+        .next()
         .unwrap()
 }
 

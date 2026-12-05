@@ -351,6 +351,9 @@ fn shape_the_ground_to_fit_switches_earthwork_off() {
     assert_eq!(s.selected(), Some(Target::Way(7)));
     let tags = |s: &Setup| s.app().edit.session().unwrap().way(7).unwrap().tags.clone();
     assert!(!tags(&s).contains_key("naves:earthwork"));
+    // the properties are under the stack, below the fold of the test's window
+    s.h.get_by_label("Shape the ground to fit").scroll_to_me();
+    s.h.run_steps(3);
     s.h.get_by_label("Shape the ground to fit").click();
     s.h.run_steps(3);
     assert_eq!(

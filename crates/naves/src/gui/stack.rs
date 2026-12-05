@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The right column: base maps and the stack of levels, drawn like a geologist's column.
+//! The right column: base maps and the stack of levels, drawn like a geologist's column, each in a section.
 //!
 //! The strata touch, with no gap and no rounding. A closed level is 24 px: a 28 px block in its colour holding the
 //! digit, the name beside it on the panel. The active level is thicker and fills its whole row.
@@ -14,6 +14,7 @@ use naves_core::render::{MapLayer, Overlay};
 use naves_core::surface::{SurfaceClass, SurfaceGrid};
 
 use super::levels::Level;
+use super::section::section;
 use super::theme::active as accent;
 use super::theme::checkbox;
 use super::{NavesApp, shortcuts};
@@ -118,36 +119,40 @@ pub fn ground_shares(surfaces: &SurfaceGrid, map_size_m: f64) -> [f64; SurfaceCl
     counts.map(|n| f64::from(n) / total)
 }
 
-/// The base maps, the stack and what belongs to the base map in use.
+/// The right column's two sections: the base maps with what belongs to the one in use and the problems switch, then
+/// the stack.
 pub fn stack_ui(app: &mut NavesApp, ui: &mut egui::Ui) {
-    for (overlay, name) in BASE_MAPS {
-        ui.radio_value(&mut app.panel.base, overlay, name);
-        if overlay == app.panel.base {
-            ui.indent(name, |ui| match overlay {
-                Overlay::Surface => legend_ui(ui),
-                Overlay::Imagery => {
-                    ui.label("Ground without imagery is checkered.");
-                }
-                _ => {}
-            });
+    section(ui, "base-map", "Base map", None, true, |ui| {
+        for (overlay, name) in BASE_MAPS {
+            ui.radio_value(&mut app.panel.base, overlay, name);
+            if overlay == app.panel.base {
+                ui.indent(name, |ui| match overlay {
+                    Overlay::Surface => legend_ui(ui),
+                    Overlay::Imagery => {
+                        ui.label("Ground without imagery is checkered.");
+                    }
+                    _ => {}
+                });
+            }
         }
-    }
-    ui.add_space(6.0);
-    let label = super::dock::problems_label(app);
-    checkbox(ui, &mut app.problems.markers, label).on_hover_text("Mark the problems on the map");
-    ui.add_space(14.0);
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let levels: Vec<Level> = app.levels.iter().map(|d| d.level).rev().collect();
-    for level in levels {
-        let active = app.panel.active == level;
-        if row(ui, level, active, &app.bindings) {
-            app.activate(level);
+        ui.add_space(6.0);
+        checkbox(ui, &mut app.problems.markers, "Problems on the map")
+            .on_hover_text("Mark the problems on the map; the Problems tab below lists them");
+    });
+    section(ui, "levels", "Levels", None, true, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let levels: Vec<Level> = app.levels.iter().map(|d| d.level).rev().collect();
+        for level in levels {
+            let active = app.panel.active == level;
+            if row(ui, level, active, &app.bindings) {
+                app.activate(level);
+            }
+            let unfolded = ui
+                .ctx()
+                .animate_bool(egui::Id::unique(("unfold", level.digit())), active);
+            layers_ui(app, ui, level, unfolded);
         }
-        let unfolded = ui
-            .ctx()
-            .animate_bool(egui::Id::unique(("unfold", level.digit())), active);
-        layers_ui(app, ui, level, unfolded);
-    }
+    });
 }
 
 fn legend_ui(ui: &mut egui::Ui) {
