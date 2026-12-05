@@ -10,11 +10,16 @@
 //! afterwards.
 //!
 //! - [`corridor`] picks the unknowns: every vertex within a road's half width and a margin per side slope, unioned
-//!   over all roads, with the vertices a road edit holds kept fixed ([`Corridor`]).
-//! - The rules of the road network (grade, grade break, cross fall, flatness, banks, clearance) become rows of one
-//!   sparse quadratic program on [`crate::qp`], each with a costly slack, so that an impossible site ends as a
-//!   finding and not as a failure. The rows are built in `rules`; a slack the solution used comes back in
-//!   [`GridSolved::slacks`], which is the report of the solve.
+//!   over all roads and over the ground under every bridge span, with the vertices a road edit holds kept fixed
+//!   ([`Corridor`]).
+//! - The rules of the road network (grade, grade break, cross fall, flatness, banks) become rows of one sparse
+//!   quadratic program on [`crate::qp`], each with a costly slack, so that an impossible site ends as a finding and
+//!   not as a failure. The rows are built in `rules`; a slack the solution used comes back in [`GridSolved::slacks`],
+//!   which is the report of the solve.
+//! - What a road runs into becomes rows the same way, in `structures`: the level of every bridge deck
+//!   ([`GridSolved::decks`]), its ends on the ground, the clearance under it and over a road it crosses
+//!   ([`GridCrossing`]), the planes of the junctions and rings, the surfaces of the lots, and the water beside a
+//!   road.
 //! - What a car drives on is read from the terrain through the weights [`Corridor`] numbers, which is why the cell
 //!   rule of the game had to be measured first.
 //!
@@ -25,16 +30,22 @@ pub mod constants;
 
 mod corridor;
 pub(crate) mod rules;
+mod structures;
 
 pub use corridor::{Corridor, corridor, corridor_limited};
+pub use structures::GridCrossing;
 
+use std::collections::BTreeMap;
+
+use crate::bridgeground::BridgeSpan;
 use crate::heightmap::Heightmap;
+use crate::junctions::Junctions;
 use crate::profile::RoadStrip;
 use crate::qp;
 use crate::roadplace::PlacedNetwork;
 
 /// What the grid height solve works on.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct GridInput<'a> {
     /// The ground the solve starts from, and the terrain it writes the solved heights into.
     pub base: &'a Heightmap,
@@ -44,6 +55,29 @@ pub struct GridInput<'a> {
     pub strips: &'a [RoadStrip],
     /// Empty, or one flag per vertex of `base.h`: a held vertex keeps its height.
     pub held: &'a [bool],
+    /// The junctions of the network: a junction, a ring and a lot hold the ground they cover on one surface.
+    pub junctions: &'a Junctions,
+    /// The decks of the placed bridges, as [`crate::bridgeground`] gives them.
+    pub spans: &'a [BridgeSpan],
+    /// Where a bridge crosses a road, with the thickness of its deck there.
+    pub crossings: &'a [GridCrossing],
+    /// The water surface at a map point in metres, `None` where there is no water.
+    pub water_level: &'a dyn Fn(f64, f64) -> Option<f64>,
+}
+
+impl std::fmt::Debug for GridInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GridInput")
+            .field("cell_m", &self.base.cell_m)
+            .field("size", &self.base.size)
+            .field("roads", &self.net.roads.len())
+            .field("strips", &self.strips.len())
+            .field("held", &self.held.len())
+            .field("junctions", &self.junctions.points.len())
+            .field("spans", &self.spans.len())
+            .field("crossings", &self.crossings.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// A rule the grid height solve had to give way on: which slack, what for, where.
@@ -56,7 +90,7 @@ pub struct Slack {
     /// The map point the row was written at, in metres.
     pub at: (f64, f64),
     /// The index into [`PlacedNetwork::roads`] of the road the row belongs to, `None` where it belongs to no single
-    /// road (a bank between two vertices).
+    /// road (a bank between two vertices, a bridge deck, a junction plane or the water).
     pub road: Option<usize>,
 }
 
@@ -70,16 +104,18 @@ pub enum SlackRule {
     GradeBreak,
     /// A road leans across more than [`crate::limits::CROSS_FALL_LIMIT`] allows (rise over width).
     Lean,
-    /// A road's surface is not flat across: an inner point misses the line from edge to edge (metres).
+    /// A road's surface is not flat across, or the ground of a junction, a ring or a lot is not on its surface: an
+    /// inner point misses the line from edge to edge, or a vertex misses the plane (metres).
     FlatAcross,
     /// Two neighbouring vertices outside a road's footprint differ by more than the cut or the fill slope allows
     /// (metres).
     Bank,
-    /// The clearance under a bridge over a road is short (metres).
+    /// A bridge hangs too low: the ground under a span does not stay below its underside, or the deck leaves too
+    /// little room over a road it crosses (metres).
     Clearance,
     /// The terrain at the end of a bridge deck does not meet the deck (metres).
     DeckEnd,
-    /// A road beside water lies below the water level (metres).
+    /// The ground of a road lies below the water surface beside it (metres).
     Water,
 }
 
@@ -100,6 +136,8 @@ pub struct GridSolved {
     pub heightmap: Heightmap,
     /// Every slack the solution used more than [`constants::SLACK_REPORT`] of, in the order the rows made them.
     pub slacks: Vec<UsedSlack>,
+    /// The level every deck of a bridge stretch was solved to, by stretch id.
+    pub decks: BTreeMap<String, f64>,
 }
 
 /// Solves the heights of the grid vertices around `input`'s roads, with [`crate::qp::solve`].
@@ -123,8 +161,9 @@ pub fn solve_grid_with(
     input: &GridInput<'_>,
     solver: &dyn Fn(&qp::Problem) -> Result<Vec<f64>, qp::QpError>,
 ) -> Result<GridSolved, GridSolveError> {
-    let corridor = corridor(input.base, input.strips, input.held)?;
-    let builder = rules::Builder::new(input.base, input.net, input.strips, &corridor)?;
+    let corridor = corridor(input.base, input.strips, input.spans, input.held)?;
+    let mut builder = rules::Builder::new(input.base, input.net, input.strips, &corridor)?;
+    let decks = builder.add_structures(input, &corridor)?;
     let x = solver(&builder.problem).map_err(GridSolveError::NotSolved)?;
     if x.len() != builder.problem.unknowns {
         return Err(GridSolveError::Invalid {
@@ -161,7 +200,18 @@ pub fn solve_grid_with(
             slacks.push(UsedSlack { slack, amount });
         }
     }
-    Ok(GridSolved { heightmap, slacks })
+    let decks: BTreeMap<String, f64> = decks
+        .into_iter()
+        .filter_map(|(stretch, unknown)| {
+            let level = x.get(unknown).copied()?;
+            level.is_finite().then_some((stretch, level))
+        })
+        .collect();
+    Ok(GridSolved {
+        heightmap,
+        slacks,
+        decks,
+    })
 }
 
 /// The height the solve found, as the `f32` a heightmap carries, checked.

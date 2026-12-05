@@ -45,7 +45,7 @@ const MIN_STEP_M: f64 = 0.1;
 
 /// A height as an affine expression of the unknowns: `Σ terms + constant`.
 #[derive(Debug, Clone, PartialEq)]
-struct Expr {
+pub(crate) struct Expr {
     /// The `(unknown, coefficient)` terms.
     terms: Vec<(usize, f64)>,
     /// What the vertices the solve does not move add up to.
@@ -54,15 +54,23 @@ struct Expr {
 
 impl Expr {
     /// An expression that is just `value`.
-    fn constant(value: f64) -> Expr {
+    pub(crate) fn constant(value: f64) -> Expr {
         Expr {
             terms: Vec::new(),
             constant: value,
         }
     }
 
+    /// An expression that is the unknown `unknown`.
+    pub(crate) fn unknown(unknown: usize) -> Expr {
+        Expr {
+            terms: vec![(unknown, 1.0)],
+            constant: 0.0,
+        }
+    }
+
     /// `self + other`.
-    fn add(&self, other: &Expr) -> Expr {
+    pub(crate) fn add(&self, other: &Expr) -> Expr {
         let mut terms = self.terms.clone();
         terms.extend_from_slice(&other.terms);
         Expr {
@@ -72,7 +80,7 @@ impl Expr {
     }
 
     /// `self − other`.
-    fn sub(&self, other: &Expr) -> Expr {
+    pub(crate) fn sub(&self, other: &Expr) -> Expr {
         let mut terms = self.terms.clone();
         terms.extend(other.terms.iter().map(|&(k, c)| (k, -c)));
         Expr {
@@ -82,7 +90,7 @@ impl Expr {
     }
 
     /// `factor · self`.
-    fn scale(&self, factor: f64) -> Expr {
+    pub(crate) fn scale(&self, factor: f64) -> Expr {
         Expr {
             terms: self.terms.iter().map(|&(k, c)| (k, factor * c)).collect(),
             constant: factor * self.constant,
@@ -199,6 +207,8 @@ pub(crate) struct Builder<'a> {
     unknown_of: BTreeMap<usize, usize>,
     /// The ground height under each of the corridor's unknowns.
     ground: Vec<f64>,
+    /// The vertices within a road's half width of one of its segments that is no bridge.
+    footprint: BTreeSet<usize>,
     /// The number of unknowns the problem has so far.
     next: usize,
 }
@@ -228,22 +238,39 @@ impl<'a> Builder<'a> {
             base,
             unknown_of: corridor.unknown_of.clone(),
             ground,
+            footprint: BTreeSet::new(),
             next: corridor.vertices.len(),
         };
         let segments = builder.add_strips(net, strips)?;
-        builder.add_banks(&segments, corridor);
+        let footprint = builder.footprints(&segments);
+        builder.add_banks(&segments, corridor, &footprint);
+        builder.footprint = footprint;
         builder.add_edges(corridor);
         builder.add_ground_cost();
         Ok(builder)
     }
 
+    /// The vertices within a road's half width of one of its segments that is no bridge, sorted.
+    pub(crate) fn footprint(&self) -> &BTreeSet<usize> {
+        &self.footprint
+    }
+
+    /// The map position of the vertex `vertex` of the grid, `None` if the grid has no usable size.
+    pub(crate) fn position(&self, vertex: usize) -> Option<(f64, f64)> {
+        let size = usize::try_from(self.base.size).ok()?;
+        if size == 0 {
+            return None;
+        }
+        Some(position_at(vertex % size, vertex / size, self.cell()))
+    }
+
     /// The terrain cell, in metres.
-    fn cell(&self) -> f64 {
+    pub(crate) fn cell(&self) -> f64 {
         f64::from(self.base.cell_m)
     }
 
     /// The height at the map point (`x`, `y`) as an expression of the unknowns.
-    fn sample(&self, x: f64, y: f64) -> Expr {
+    pub(crate) fn sample(&self, x: f64, y: f64) -> Expr {
         let mut terms = Vec::new();
         let mut constant = 0.0;
         for (vertex, weight) in self.base.game_weights(x, y) {
@@ -259,7 +286,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The height of one grid vertex as an expression of the unknowns.
-    fn vertex(&self, vertex: usize) -> Expr {
+    pub(crate) fn vertex(&self, vertex: usize) -> Expr {
         match self.unknown_of.get(&vertex) {
             Some(&unknown) => Expr {
                 terms: vec![(unknown, 1.0)],
@@ -270,7 +297,7 @@ impl<'a> Builder<'a> {
     }
 
     /// A new slack unknown: non-negative, costing `cost` per unit, and recorded as `rule` at `at`.
-    fn new_slack(
+    pub(crate) fn new_slack(
         &mut self,
         rule: SlackRule,
         at: (f64, f64),
@@ -288,6 +315,14 @@ impl<'a> Builder<'a> {
             at,
             road,
         });
+        unknown
+    }
+
+    /// A new free unknown: signed, with no row and no cost of its own (a deck's height, a plane's tilt).
+    pub(crate) fn new_free(&mut self) -> usize {
+        let unknown = self.next;
+        self.next = self.next.saturating_add(1);
+        self.problem.unknowns = self.next;
         unknown
     }
 
@@ -311,20 +346,35 @@ impl<'a> Builder<'a> {
     }
 
     /// The two rows `|expression| ≤ limit + rate · slack`.
-    fn bound(&mut self, expression: &Expr, limit: f64, slack: usize, rate: f64) {
-        for sign in [1.0_f64, -1.0] {
-            let mut terms: Vec<(usize, f64)> = expression
-                .terms
-                .iter()
-                .map(|&(unknown, coefficient)| (unknown, sign * coefficient))
-                .collect();
-            terms.push((slack, -rate));
-            self.problem.rows.push(qp::Row {
-                terms,
-                lo: f64::NEG_INFINITY,
-                hi: limit - sign * expression.constant,
-            });
-        }
+    pub(crate) fn bound(&mut self, expression: &Expr, limit: f64, slack: usize, rate: f64) {
+        self.bound_upper(expression, limit, slack, rate);
+        self.bound_upper(&expression.scale(-1.0), limit, slack, rate);
+    }
+
+    /// The row `expression ≤ limit + rate · slack`.
+    pub(crate) fn bound_upper(&mut self, expression: &Expr, limit: f64, slack: usize, rate: f64) {
+        let mut terms = expression.terms.clone();
+        terms.push((slack, -rate));
+        self.problem.rows.push(qp::Row {
+            terms,
+            lo: f64::NEG_INFINITY,
+            hi: limit - expression.constant,
+        });
+    }
+
+    /// The row `expression ≥ limit − rate · slack`.
+    pub(crate) fn bound_lower(&mut self, expression: &Expr, limit: f64, slack: usize, rate: f64) {
+        let mut terms: Vec<(usize, f64)> = expression
+            .terms
+            .iter()
+            .map(|&(unknown, coefficient)| (unknown, -coefficient))
+            .collect();
+        terms.push((slack, -rate));
+        self.problem.rows.push(qp::Row {
+            terms,
+            lo: f64::NEG_INFINITY,
+            hi: -limit + expression.constant,
+        });
     }
 
     /// The rows of every strip: grade, grade break, lean and flat across, and the smoothness of the surface.
@@ -515,7 +565,12 @@ impl<'a> Builder<'a> {
     /// Which of the two slopes applies comes from the input strips: a vertex is a *fill* when the height of the
     /// nearest strip point is above the ground it found there, a *cut* otherwise. Reading it from the solution
     /// instead would make the limit of the row depend on an unknown and the problem non-convex.
-    fn add_banks(&mut self, segments: &[Vec<Seg>], corridor: &Corridor) {
+    fn add_banks(
+        &mut self,
+        segments: &[Vec<Seg>],
+        corridor: &Corridor,
+        footprint: &BTreeSet<usize>,
+    ) {
         let Ok(size) = usize::try_from(self.base.size) else {
             return;
         };
@@ -525,7 +580,6 @@ impl<'a> Builder<'a> {
         let cell = self.cell();
         let mut union: BTreeSet<usize> = corridor.vertices.iter().copied().collect();
         union.extend(corridor.fixed.iter().copied());
-        let footprint = self.footprint(segments);
         let fill = self.fill(segments, &union);
         let fill_limit = FILL_SLOPE * cell;
         let cut_limit = CUT_SLOPE * cell;
@@ -564,7 +618,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The vertices within a road's half width of one of its non-bridge segments.
-    fn footprint(&self, segments: &[Vec<Seg>]) -> BTreeSet<usize> {
+    fn footprints(&self, segments: &[Vec<Seg>]) -> BTreeSet<usize> {
         let cell = self.cell();
         let mut set = BTreeSet::new();
         for seg in segments.iter().flatten() {

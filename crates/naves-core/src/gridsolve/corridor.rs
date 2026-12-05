@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::bridgeground::BridgeSpan;
 use crate::heightmap::Heightmap;
 use crate::limits;
 use crate::lot::segment_distance;
@@ -40,9 +41,10 @@ pub struct Corridor {
 pub fn corridor(
     base: &Heightmap,
     strips: &[RoadStrip],
+    spans: &[BridgeSpan],
     held: &[bool],
 ) -> Result<Corridor, GridSolveError> {
-    corridor_limited(base, strips, held, MAX_UNKNOWNS)
+    corridor_limited(base, strips, spans, held, MAX_UNKNOWNS)
 }
 
 /// The corridor of `strips` on `base`: every vertex within a road's half width and a margin of it is in the
@@ -57,7 +59,9 @@ pub fn corridor(
 /// with `s` the segment's side slope (`side_slope`, 0 where the strip says none), so 12 m on flat ground with 4 m
 /// cells, growing with the side slope up to the cap: the steeper the ground across the road, the more room a bank
 /// needs. A vertex within the half width plus the margin of a segment, measured to the closed segment, is in the
-/// corridor. A segment that is a bridge deck adds nothing, the ground under a span is left alone.
+/// corridor. A segment that is a bridge deck adds nothing of its own; the ground under a deck comes from `spans`,
+/// which add every vertex within the deck's half width plus [`MARGIN_MIN_CELLS`] cells of the span, measured to
+/// the closed segment from its first to its second port.
 ///
 /// The corridors of all segments are one set, so where two roads meet or run side by side they share their
 /// vertices. A vertex that `held` says an edit holds is in [`Corridor::fixed`], not among the unknowns. Every
@@ -72,11 +76,12 @@ pub fn corridor(
 pub fn corridor_limited(
     base: &Heightmap,
     strips: &[RoadStrip],
+    spans: &[BridgeSpan],
     held: &[bool],
     limit: usize,
 ) -> Result<Corridor, GridSolveError> {
     let (size, cell) = grid_of(base, held)?;
-    let union = footprints(base, strips, cell)?;
+    let union = footprints(base, strips, spans, cell)?;
     for &index in &union {
         // an edit may hold a vertex, but it cannot give it a height: the ground under the corridor is what the
         // solve moves, so it has to be there
@@ -146,10 +151,12 @@ fn grid_of(base: &Heightmap, held: &[bool]) -> Result<(usize, f64), GridSolveErr
     Ok((size, cell))
 }
 
-/// The union of the footprints of all road segments that are no bridge, as heightmap indices.
+/// The union of the footprints of all road segments that are no bridge and of the ground under every bridge span,
+/// as heightmap indices.
 fn footprints(
     base: &Heightmap,
     strips: &[RoadStrip],
+    spans: &[BridgeSpan],
     cell: f64,
 ) -> Result<BTreeSet<usize>, GridSolveError> {
     let mut union: BTreeSet<usize> = BTreeSet::new();
@@ -180,7 +187,32 @@ fn footprints(
             capsule(&mut union, base, cell, (a.0, a.1), (b.0, b.1), radius);
         }
     }
+    under_spans(&mut union, base, cell, spans);
     Ok(union)
+}
+
+/// Adds the ground under every span of `spans` to `union`: every vertex within the deck's half width plus
+/// [`MARGIN_MIN_CELLS`] cells of the span from its first port to its second. A span without a direction covers
+/// nothing.
+fn under_spans(union: &mut BTreeSet<usize>, base: &Heightmap, cell: f64, spans: &[BridgeSpan]) {
+    for span in spans {
+        if span.axes().is_none() {
+            continue;
+        }
+        let half_width = span.shape.deck_half_width;
+        if !half_width.is_finite() {
+            continue;
+        }
+        let radius = half_width + MARGIN_MIN_CELLS * cell;
+        capsule(
+            union,
+            base,
+            cell,
+            (span.first.0, span.first.1),
+            (span.second.0, span.second.1),
+            radius,
+        );
+    }
 }
 
 /// The unknown numbers with a neighbour that is outside the grid or outside the corridor, in ascending order.

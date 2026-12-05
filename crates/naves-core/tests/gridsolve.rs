@@ -12,16 +12,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use naves_core::catalog::Family;
+use naves_core::bridgeground::BridgeSpan;
+use naves_core::catalog::{Family, PartShape};
 use naves_core::conform::CUT_SLOPE;
+use naves_core::gridsolve::constants::EQUAL_TOLERANCE_M;
 use naves_core::gridsolve::{
-    GridInput, GridSolveError, GridSolved, SlackRule, UsedSlack, corridor, corridor_limited,
-    solve_grid, solve_grid_with,
+    GridCrossing, GridInput, GridSolveError, GridSolved, SlackRule, UsedSlack, corridor,
+    corridor_limited, solve_grid, solve_grid_with,
 };
 use naves_core::heightmap::Heightmap;
-use naves_core::junctions::find_junctions;
+use naves_core::junctions::{Junction, Junctions, find_junctions};
 use naves_core::limits::{CROSS_FALL_LIMIT, grade_aim, grade_ceiling};
-use naves_core::profile::RoadStrip;
+use naves_core::profile::{BRIDGE_CLEARANCE_M, RoadStrip};
 use naves_core::qp;
 use naves_core::roadfit::Pose;
 use naves_core::roadnet::RoadGraph;
@@ -89,7 +91,7 @@ fn straight_road() -> RoadStrip {
 fn a_straight_road_covers_its_footprint_and_margin() {
     let size = 64;
     let base = flat(size);
-    let corridor = corridor(&base, &[straight_road()], &[]).unwrap();
+    let corridor = corridor(&base, &[straight_road()], &[], &[]).unwrap();
     let radius = 15.0;
     let mut expected = 0;
     for row in 0..size {
@@ -127,7 +129,7 @@ fn a_road_on_the_map_edge_clips_its_corridor() {
     let size = 64;
     let base = flat(size);
     let road = strip(&[(40.0, 2.0), (200.0, 2.0)], 3.0);
-    let corridor = corridor(&base, &[road], &[]).unwrap();
+    let corridor = corridor(&base, &[road], &[], &[]).unwrap();
     let no_corridor = corridor.vertices.is_empty();
     assert!(!no_corridor, "the road along the map edge has no corridor");
     assert!(corridor.vertices.iter().all(|&h| h < base.h.len()));
@@ -156,7 +158,7 @@ fn overlapping_corridors_share_vertices() {
         strip(&[(100.0, 128.0), (140.0, 128.0)], 3.0),
         strip(&[(100.0, 138.0), (140.0, 138.0)], 3.0),
     ];
-    let corridor = corridor(&base, &roads, &[]).unwrap();
+    let corridor = corridor(&base, &roads, &[], &[]).unwrap();
     let mut union = BTreeSet::new();
     for row in 0..size {
         for col in 0..size {
@@ -195,7 +197,7 @@ fn nan_ground_in_a_corridor_is_an_error() {
     let under = index(size, 30, 32);
     let mut base = flat(size);
     base.h[under] = f32::NAN;
-    match corridor(&base, &[straight_road()], &[]) {
+    match corridor(&base, &[straight_road()], &[], &[]) {
         Err(GridSolveError::Invalid { what }) => {
             assert!(what.contains("col 30"), "{what}");
             assert!(what.contains("row 32"), "{what}");
@@ -205,7 +207,7 @@ fn nan_ground_in_a_corridor_is_an_error() {
     // a hole far away from every road is no business of the corridor
     let mut base = flat(size);
     base.h[index(size, 0, 0)] = f32::NAN;
-    assert!(corridor(&base, &[straight_road()], &[]).is_ok());
+    assert!(corridor(&base, &[straight_road()], &[], &[]).is_ok());
 }
 
 #[test]
@@ -215,7 +217,7 @@ fn a_held_vertex_is_fixed_not_unknown() {
     let edits = index(size, 30, 32);
     let mut held = vec![false; base.h.len()];
     held[edits] = true;
-    let corridor = corridor(&base, &[straight_road()], &held).unwrap();
+    let corridor = corridor(&base, &[straight_road()], &[], &held).unwrap();
     assert!(corridor.fixed.contains(&edits), "{:?}", corridor.fixed);
     assert!(!corridor.unknown_of.contains_key(&edits));
     assert!(!corridor.vertices.contains(&edits));
@@ -235,7 +237,7 @@ fn a_bridge_segment_adds_no_footprint() {
         3.0,
     );
     road.bridge = vec![false, true, false];
-    let corridor = corridor(&base, &[road], &[]).unwrap();
+    let corridor = corridor(&base, &[road], &[], &[]).unwrap();
     // 15 m of margin on both roads, so everything between 155 m and 165 m (vertex columns 39 to 41) belongs to the
     // span and to no road of its own
     for col in 39..=41 {
@@ -254,7 +256,7 @@ fn a_bridge_segment_adds_no_footprint() {
 #[test]
 fn too_many_unknowns_is_an_error() {
     let base = flat(64);
-    match corridor_limited(&base, &[straight_road()], &[], 10) {
+    match corridor_limited(&base, &[straight_road()], &[], &[], 10) {
         Err(GridSolveError::TooLarge { unknowns, limit }) => {
             assert!(unknowns > limit, "{unknowns} vs {limit}");
             assert_eq!(limit, 10);
@@ -357,16 +359,43 @@ fn strips_of(net: &PlacedNetwork, hm: &Heightmap) -> Vec<RoadStrip> {
     .strips
 }
 
+/// No junctions: what the tasks before Task 5 pass.
+static EMPTY_JUNCTIONS: Junctions = Junctions {
+    rings: Vec::new(),
+    lots: Vec::new(),
+    points: Vec::new(),
+    links: Vec::new(),
+    unresolved: Vec::new(),
+};
+
+/// No water anywhere: the water level test of a dry map.
+fn dry(_: f64, _: f64) -> Option<f64> {
+    None
+}
+
+/// The input of the grid height solve with no junctions, spans, crossings and no water.
+fn plain_input<'a>(
+    base: &'a Heightmap,
+    net: &'a PlacedNetwork,
+    strips: &'a [RoadStrip],
+    held: &'a [bool],
+) -> GridInput<'a> {
+    GridInput {
+        base,
+        net,
+        strips,
+        held,
+        junctions: &EMPTY_JUNCTIONS,
+        spans: &[],
+        crossings: &[],
+        water_level: &dry,
+    }
+}
+
 /// The strips of `net` on `hm` and the solved terrain.
 fn solve_net(hm: &Heightmap, net: &PlacedNetwork) -> GridSolved {
     let strips = strips_of(net, hm);
-    solve_grid(&GridInput {
-        base: hm,
-        net,
-        strips: &strips,
-        held: &[],
-    })
-    .unwrap()
+    solve_grid(&plain_input(hm, net, &strips, &[])).unwrap()
 }
 
 /// The vertices within `half_width` of the closed segment `a`–`b`.
@@ -419,13 +448,7 @@ fn a_road_on_a_steep_slope_cuts_and_fills_within_the_bank_limits() {
     let base = plane(size, grade);
     let net = network(vec![straight("a", family, (128.0, 50.0), (128.0, 200.0))]);
     let strips = strips_of(&net, &base);
-    let result = solve_grid(&GridInput {
-        base: &base,
-        net: &net,
-        strips: &strips,
-        held: &[],
-    })
-    .unwrap();
+    let result = solve_grid(&plain_input(&base, &net, &strips, &[])).unwrap();
     assert!(result.slacks.is_empty(), "{:?}", result.slacks);
 
     // the grade along the road, every half cell, read from the solved terrain
@@ -483,13 +506,7 @@ fn an_impossible_grade_is_a_finding_not_a_failure() {
         (256.0, to),
     )]);
     let strips = strips_of(&net, &base);
-    let result = solve_grid(&GridInput {
-        base: &base,
-        net: &net,
-        strips: &strips,
-        held: &[],
-    })
-    .unwrap();
+    let result = solve_grid(&plain_input(&base, &net, &strips, &[])).unwrap();
     let half_width = strips[0].half_width;
     let graded: Vec<&UsedSlack> = result
         .slacks
@@ -563,13 +580,7 @@ fn the_lean_across_holds_on_a_side_slope() {
         0.30 * 2.0 * half_width > CROSS_FALL_LIMIT,
         "the ground is already within the cross-fall limit"
     );
-    let result = solve_grid(&GridInput {
-        base: &base,
-        net: &net,
-        strips: &strips,
-        held: &[],
-    })
-    .unwrap();
+    let result = solve_grid(&plain_input(&base, &net, &strips, &[])).unwrap();
     let solved = &result.heightmap;
     // the road runs east, so its left is north: the samples are at y ± half width
     let mut x = 50.0;
@@ -592,12 +603,7 @@ fn solve_grid_with_reports_a_solver_failure() {
         (128.0, 200.0),
     )]);
     let strips = strips_of(&net, &base);
-    let input = GridInput {
-        base: &base,
-        net: &net,
-        strips: &strips,
-        held: &[],
-    };
+    let input = plain_input(&base, &net, &strips, &[]);
     let failing = |_: &qp::Problem| {
         Err(qp::QpError::NotSolved {
             status: "InsufficientProgress".to_string(),
@@ -620,13 +626,360 @@ fn solve_grid_with_reports_a_solver_failure() {
 fn no_roads_leave_the_ground_as_it_is() {
     let base = plane(64, 0.05);
     let net = PlacedNetwork::default();
-    let result = solve_grid(&GridInput {
-        base: &base,
-        net: &net,
-        strips: &[],
-        held: &[],
-    })
-    .unwrap();
+    let result = solve_grid(&plain_input(&base, &net, &[], &[])).unwrap();
     assert!(result.heightmap.h == base.h, "the terrain moved");
     assert!(result.slacks.is_empty(), "{:?}", result.slacks);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Junctions, decks, clearance, water and edits (Task 5 of the grid height solve plan).
+// ---------------------------------------------------------------------------------------------------------------
+
+/// A strip through `joints` (x, y, height), whose segments lie on the roads from slot `slot` on, with `bridge` per
+/// segment.
+fn strip_on(
+    slot: usize,
+    joints: &[(f64, f64, f64)],
+    bridge: &[bool],
+    half_width: f64,
+) -> RoadStrip {
+    RoadStrip {
+        slots: (slot..slot + joints.len().saturating_sub(1)).collect(),
+        joints: joints.to_vec(),
+        bridge: bridge.to_vec(),
+        junction: Vec::new(),
+        side_slope: Vec::new(),
+        half_width,
+        rank: 1,
+    }
+}
+
+/// A level bridge span from `first` to `second` (x, y, deck height), `half_width` m to each side, nothing hanging.
+fn level_span(
+    stretch: &str,
+    first: (f64, f64, f64),
+    second: (f64, f64, f64),
+    half_width: f64,
+) -> BridgeSpan {
+    let length = (second.0 - first.0).hypot(second.1 - first.1);
+    BridgeSpan {
+        stretch: stretch.to_string(),
+        first,
+        second,
+        shape: PartShape::level(length, 0.0, half_width),
+        own_strips: Vec::new(),
+    }
+}
+
+/// The map position of the vertex `vertex` of a map `size` vertices a side, as [`position`] gives it.
+fn position_of(size: u32, vertex: usize) -> (f64, f64) {
+    let n = usize::try_from(size).unwrap();
+    position(
+        u32::try_from(vertex % n).unwrap(),
+        u32::try_from(vertex / n).unwrap(),
+    )
+}
+
+/// The vertices of a map `size` vertices a side within the half width of a segment of `strips` that is no bridge.
+fn footprint_of(size: u32, strips: &[RoadStrip]) -> BTreeSet<usize> {
+    let mut set = BTreeSet::new();
+    for strip in strips {
+        for k in 0..strip.joints.len().saturating_sub(1) {
+            let (Some(a), Some(b)) = (strip.joints.get(k), strip.joints.get(k + 1)) else {
+                continue;
+            };
+            if strip.bridge.get(k) == Some(&true) {
+                continue;
+            }
+            set.extend(footprint(size, (a.0, a.1), (b.0, b.1), strip.half_width));
+        }
+    }
+    set
+}
+
+/// The least squares plane through the points `(at, z)`, as the function `(x, y) → z` about `origin`.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the indices run over the three rows and columns of the normal equations of a plane"
+)]
+fn fit_plane(points: &[((f64, f64), f64)], origin: (f64, f64)) -> impl Fn((f64, f64)) -> f64 {
+    let mut matrix = [[0.0_f64; 3]; 3];
+    let mut moments = [0.0_f64; 3];
+    for &(at, z) in points {
+        let weights = [1.0, at.0 - origin.0, at.1 - origin.1];
+        for row in 0..3 {
+            for column in 0..3 {
+                matrix[row][column] += weights[row] * weights[column];
+            }
+            moments[row] += weights[row] * z;
+        }
+    }
+    let determinant = |of: [[f64; 3]; 3]| {
+        of[0][0] * (of[1][1] * of[2][2] - of[1][2] * of[2][1])
+            - of[0][1] * (of[1][0] * of[2][2] - of[1][2] * of[2][0])
+            + of[0][2] * (of[1][0] * of[2][1] - of[1][1] * of[2][0])
+    };
+    let whole = determinant(matrix);
+    let mut solved = [0.0_f64; 3];
+    for unknown in 0..3 {
+        let mut replaced = matrix;
+        for row in 0..3 {
+            replaced[row][unknown] = moments[row];
+        }
+        solved[unknown] = if whole.abs() > 1e-12 {
+            determinant(replaced) / whole
+        } else {
+            0.0
+        };
+    }
+    let [level, east, north] = solved;
+    move |p: (f64, f64)| level + east * (p.0 - origin.0) + north * (p.1 - origin.1)
+}
+
+#[test]
+fn a_t_junction_patch_is_planar() {
+    let size = 64;
+    // a ground that is nearly, but not quite, a plane: a bilinear twist of a few centimetres a cell
+    let base = terrain(size, |x, y| 100.0 + 0.03 * x + 0.02 * y + 0.0004 * x * y);
+    let net = network(vec![
+        straight("a", Family::Asf3, (40.0, 128.0), (212.0, 128.0)),
+        straight("b", Family::City, (128.0, 128.0), (128.0, 40.0)),
+    ]);
+    let found = find_junctions(&net, &RoadGraph::default(), &base);
+    assert_eq!(found.points.len(), 1, "{:?}", found.points);
+    // an end-on-road junction's patch is half the width of its widest road, which holds a single 4 m vertex: the
+    // plane is written over a patch of three cells here, on the same junction
+    let junctions = Junctions {
+        points: vec![Junction {
+            patch_m: 12.0,
+            ..found.points[0].clone()
+        }],
+        ..found
+    };
+    let patch = &junctions.points[0];
+    let strips = strips_of(&net, &base);
+    let mut input = plain_input(&base, &net, &strips, &[]);
+    input.junctions = &junctions;
+    let result = solve_grid(&input).unwrap();
+
+    let mut on_patch = Vec::new();
+    for &vertex in &footprint_of(size, &strips) {
+        let at = position_of(size, vertex);
+        if (at.0 - patch.at.0).hypot(at.1 - patch.at.1) > patch.patch_m {
+            continue;
+        }
+        on_patch.push((at, f64::from(result.heightmap.h[vertex])));
+    }
+    assert!(
+        on_patch.len() >= 3,
+        "{} vertices on the patch",
+        on_patch.len()
+    );
+    let plane = fit_plane(&on_patch, patch.at);
+    let worst = on_patch
+        .iter()
+        .map(|&(at, z)| (z - plane(at)).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(
+        worst <= 2.0 * EQUAL_TOLERANCE_M + 1e-6,
+        "the patch misses its plane by {worst} m"
+    );
+    let flat: Vec<&UsedSlack> = result
+        .slacks
+        .iter()
+        .filter(|used| used.slack.rule == SlackRule::FlatAcross)
+        .collect();
+    assert!(flat.is_empty(), "{flat:?}");
+}
+
+#[test]
+fn a_deck_end_meets_the_terrain() {
+    let size = 64;
+    // the ground at 100, with a 10 m trench under the deck whose walls stand just inside its ends
+    let base = terrain(
+        size,
+        |x, _| {
+            if x > 142.0 && x < 178.0 { 90.0 } else { 100.0 }
+        },
+    );
+    let net = network(vec![straight(
+        "b",
+        Family::Asf2,
+        (100.0, 128.0),
+        (220.0, 128.0),
+    )]);
+    let road = strip_on(
+        0,
+        &[
+            (100.0, 128.0, 100.0),
+            (140.0, 128.0, 100.0),
+            (180.0, 128.0, 100.0),
+            (220.0, 128.0, 100.0),
+        ],
+        &[false, true, false],
+        3.5,
+    );
+    let span = level_span("b", (140.0, 128.0, 100.0), (180.0, 128.0, 100.0), 3.5);
+    let roads = [road];
+    let mut input = plain_input(&base, &net, &roads, &[]);
+    input.spans = std::slice::from_ref(&span);
+    let result = solve_grid(&input).unwrap();
+
+    let deck = *result.decks.get("b").unwrap();
+    for port in [span.first, span.second] {
+        let terrain = result.heightmap.sample_game(port.0, port.1);
+        assert!(
+            (terrain - deck).abs() <= EQUAL_TOLERANCE_M + 1e-6,
+            "the terrain at the port {port:?} is {terrain} m, the deck {deck} m"
+        );
+    }
+}
+
+#[test]
+fn a_bridge_over_a_road_keeps_its_clearance() {
+    let size = 64;
+    let base = flat(size);
+    // the road below runs north at x = 128, the bridge stretch east across it
+    let net = network(vec![
+        straight("a", Family::Asf2, (128.0, 40.0), (128.0, 212.0)),
+        straight("b", Family::Asf2, (100.0, 128.0), (180.0, 128.0)),
+    ]);
+    let below = strip_on(0, &[(128.0, 40.0, 100.0), (128.0, 212.0, 100.0)], &[], 3.5);
+    let deck_road = strip_on(
+        net.chains[1][0],
+        &[(100.0, 128.0, 102.0), (180.0, 128.0, 102.0)],
+        &[true],
+        3.5,
+    );
+    let span = level_span("b", (100.0, 128.0, 102.0), (180.0, 128.0, 102.0), 3.5);
+    let crossing = GridCrossing {
+        stretch: "b".to_string(),
+        at: (128.0, 128.0),
+        thickness: 1.0,
+    };
+    let roads = [below, deck_road];
+    let mut input = plain_input(&base, &net, &roads, &[]);
+    input.spans = std::slice::from_ref(&span);
+    input.crossings = std::slice::from_ref(&crossing);
+    let result = solve_grid(&input).unwrap();
+
+    let deck = *result.decks.get("b").unwrap();
+    let road = result.heightmap.sample_game(crossing.at.0, crossing.at.1);
+    assert!(
+        deck - 1.0 - road >= BRIDGE_CLEARANCE_M - 1e-6,
+        "the deck at {deck} m leaves {} m over the road at {road} m",
+        deck - 1.0 - road
+    );
+}
+
+#[test]
+fn a_road_beside_water_stays_above_it() {
+    let size = 64;
+    let base = flat(size);
+    let net = network(vec![straight(
+        "a",
+        Family::Asf2,
+        (128.0, 40.0),
+        (128.0, 212.0),
+    )]);
+    let road = strip_on(0, &[(128.0, 40.0, 100.0), (128.0, 212.0, 100.0)], &[], 3.5);
+    let water = |x: f64, _: f64| (x > 120.0).then_some(101.0);
+    let mut input = plain_input(&base, &net, std::slice::from_ref(&road), &[]);
+    input.water_level = &water;
+    let result = solve_grid(&input).unwrap();
+
+    let mut checked = 0;
+    for &vertex in &footprint_of(size, std::slice::from_ref(&road)) {
+        let at = position_of(size, vertex);
+        if at.0 <= 120.0 {
+            continue;
+        }
+        checked += 1;
+        let height = f64::from(result.heightmap.h[vertex]);
+        assert!(
+            height >= 101.0 - 1e-6,
+            "the road at {at:?} is at {height} m, below the water"
+        );
+    }
+    assert!(checked > 0, "no vertex of the road lies beside the water");
+}
+
+#[test]
+fn a_held_vertex_wins_and_the_slack_is_reported() {
+    let size = 64;
+    let mut base = flat(size);
+    let net = network(vec![straight(
+        "a",
+        Family::Asf2,
+        (48.0, 128.0),
+        (208.0, 128.0),
+    )]);
+    let road = strip_on(0, &[(48.0, 128.0, 100.0), (208.0, 128.0, 100.0)], &[], 3.5);
+    // two vertices under the road's centre: (148, 128) is held 3 m above the ground, (144, 128) 3 m below it. A
+    // road cannot take 6 m over the 4 m between two vertices that keep their height, so its rules have to give way
+    let held_at = index(size, 37, 32);
+    base.h[held_at] = 103.0;
+    let step = index(size, 36, 32);
+    base.h[step] = 97.0;
+    let mut held = vec![false; base.h.len()];
+    held[held_at] = true;
+    held[step] = true;
+    let result = solve_grid(&plain_input(
+        &base,
+        &net,
+        std::slice::from_ref(&road),
+        &held,
+    ))
+    .unwrap();
+
+    assert_eq!(result.heightmap.h[held_at], 103.0);
+    let near = result.slacks.iter().any(|used| {
+        matches!(
+            used.slack.rule,
+            SlackRule::Grade | SlackRule::GradeBreak | SlackRule::Lean | SlackRule::FlatAcross
+        ) && distance(used.slack.at, (148.0, 128.0), (148.0, 128.0)) <= 8.0
+    });
+    assert!(near, "{:?}", result.slacks);
+}
+
+#[test]
+fn a_span_adds_the_ground_under_its_deck() {
+    let size = 64;
+    let base = flat(size);
+    let mut road = strip(
+        &[
+            (100.0, 128.0),
+            (140.0, 128.0),
+            (180.0, 128.0),
+            (220.0, 128.0),
+        ],
+        3.0,
+    );
+    road.bridge = vec![false, true, false];
+    let span = level_span("deck", (140.0, 128.0, 100.0), (180.0, 128.0, 100.0), 3.0);
+    let without = corridor(&base, std::slice::from_ref(&road), &[], &[]).unwrap();
+    // vertex 40,32 is under the deck and on no road of its own
+    let under = index(size, 40, 32);
+    assert!(!without.unknown_of.contains_key(&under));
+    let with = corridor(
+        &base,
+        std::slice::from_ref(&road),
+        std::slice::from_ref(&span),
+        &[],
+    )
+    .unwrap();
+    assert!(with.unknown_of.contains_key(&under));
+    // the corridor reaches the deck's half width plus three cells to each side of the span
+    let radius = 3.0 + 3.0 * f64::from(CELL_M);
+    for row in 0..size {
+        for col in 0..size {
+            let at = position(col, row);
+            if distance(at, (140.0, 128.0), (180.0, 128.0)) <= radius {
+                assert!(
+                    with.unknown_of.contains_key(&index(size, col, row)),
+                    "vertex {col},{row} within {radius} m of the span is no unknown"
+                );
+            }
+        }
+    }
 }
