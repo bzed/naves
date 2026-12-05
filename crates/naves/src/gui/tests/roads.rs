@@ -468,3 +468,16 @@ fn the_file_name_is_on_the_second_line() {
     assert!(h.query_by_label(&item.name).is_some(), "{}", item.name);
     assert!(h.query_by_label(&detail).is_some(), "{detail}");
 }
+
+#[test]
+fn the_generated_roads_are_drawn_with_the_default_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    // a user without a settings file: what a project opens with is the default
+    let mut app = app(root.path(), &dir).with_preferences(root.path().join("settings.toml"));
+    wait_for_the_roads(&mut app);
+    assert!(matches!(app.roads, RoadsState::Ready(_)));
+    let drawn: Vec<MapLayer> = app.drawn_layers().iter().map(|l| l.layer).collect();
+    assert!(drawn.contains(&MapLayer::Roads), "{drawn:?}");
+    assert!(drawn.contains(&MapLayer::Paths), "{drawn:?}");
+}

@@ -42,7 +42,8 @@ built is listed. The box at the top searches the names.
   brush starts with; the bracket keys change them and the new values are kept. A value in `settings.toml` outside the limits
   (radius 0.5 to 500 m, raise 0.01 to 50 m, share 0.01 to 1) is replaced by its default, and this tab says so.
 - **Unfold without animation**: the stack's layers unfold in a tenth of a second; this switches the animation off.
-- **A project opens with**: the base map and the layers that are switched on.
+- **A project opens with**: the base map and the layers that are switched on. Without a choice of yours, the Roads and
+  Paths layers are on, so that the generated roads show as soon as they are placed; switch both off to start with none.
 
 ## External tools
 
