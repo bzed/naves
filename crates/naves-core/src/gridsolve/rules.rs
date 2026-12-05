@@ -437,8 +437,9 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The grade-break rule at every inner sample of a run: twice, the softer one at [`SLACK_COST`] and the hard one
-    /// at twenty times that, so that a site where a road is bent sharply is reported as what it is.
+    /// The grade-break rule at every inner sample of a run, twice: the softer one at [`SLACK_COST`] and the hard one at
+    /// twenty times that, so that a site where a road is bent sharply is reported as what it is. Also the smoothness of
+    /// the surface along the run.
     fn add_grade_break(&mut self, samples: &[Sample], ramp: &RampZones) {
         for triple in samples.windows(3) {
             let [a, b, c] = triple else {
@@ -468,6 +469,9 @@ impl<'a> Builder<'a> {
             self.bound(&change, allowed, soft, 1.0);
             let hard = self.new_slack(SlackRule::GradeBreak, b.at, Some(b.road), 20.0 * SLACK_COST);
             self.bound(&change, limits::GRADE_BREAK_HARD, hard, 1.0);
+            // the smoothness of the surface along the road, as across it in `add_across`
+            let bend = c.centre.sub(&b.centre.scale(2.0)).add(&a.centre);
+            self.square(W_SMOOTH, &bend);
         }
     }
 
