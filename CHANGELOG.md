@@ -41,7 +41,8 @@ All notable changes to this project are documented here. The format follows
   says when the filter was skipped.
 - V and C pick an earthwork shape when none is picked. Buttons and fields have no edge in the dark theme; checkboxes
   keep theirs. The ground colours follow a terrain edit at once.
-- An empty argument row in Settings → Agent is no longer passed to the agent program.
+- An empty argument row in Settings → Agent is no longer passed to the agent program, and an argument that is not
+  empty reaches the program exactly as it stands: the row no longer cuts the spaces off its ends.
 - Stopping an agent no longer holds up the editor while it leaves, and on Windows the whole tree of programs the
   agent started is ended with it.
 - Ending the agent in the editor ends the programs it started too, also when the editor closes.
