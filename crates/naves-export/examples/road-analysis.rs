@@ -13,6 +13,22 @@
 //! `TIMING placement with dips` includes a second full planning run (35 to 42 s on the 512 example)
 //! and the placement times are **not comparable across `STAGES`**; `TIMING reroute` is measured once,
 //! cleanly. `PLAN_STEEP` is per planned zone, not per leg (see its comment below).
+//!
+//! `NAVES_HEIGHT_SOLVE=joints|grid` chooses the height solve the run measures. `joints` (the default) is the
+//! build's per-joint solve and the terrain shaped to it; `grid` is the build's grid height solve (`[roads]
+//! height_solve = "grid"`), which prints `GRIDSOLVE unknowns U rows R nonzeros N solver S s total T s`, one
+//! `GRIDSOLVE rule <rule> findings F max A` per rule the solve gave way on, and the ten largest findings as
+//! `GRIDSOLVE worst <rule> at (x, y) amount A road <stretch>`.
+//!
+//! Both solves end in a `JUDGE` block measured by the same code from the final terrain: `JUDGE solve
+//! <joints|grid>`, the earthwork against the original ground (`JUDGE earth cut_m3 C fill_m3 F deepest_cut D
+//! highest_fill H`), and, sampled every `cell/2` m along every road, `JUDGE road_to_original |g1-g0| p50 .. p90 ..
+//! p99 .. max .. n ..` (how far the built terrain is from the original where the road runs), `JUDGE grade ..` and
+//! `JUDGE grade_over_ceiling share S` with `JUDGE grade_over_ceiling_by_kind <family> share S n N` (the grade along
+//! the road against the ceiling of the family that sets it), `JUDGE lean ..` (the fall across the road), and for the
+//! named bridge sites `JUDGE bridge <way> span <n> end_step_first .. end_step_second ..`, `none` for a way the
+//! placement gave no span. `HEIGHTMAP_DUMP=<path>` writes the final heights as little-endian `f32` bytes, for the
+//! byte-identity check of two runs.
 
 #![expect(
     clippy::indexing_slicing,
@@ -39,19 +55,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
 
-use naves_core::bridgeground::bridge_spans;
+use naves_core::bridgeground::{BridgeSpan, bridge_spans};
 use naves_core::checks::{
     DriveState, MAX_MISS_M, PieceCheck, check_roads_on_terrain, check_walkable,
 };
 use naves_core::conform::{
-    FILL_SLOPE_MAX, MAX_EARTHWORK_M, conform_bridges, spans_above_underside,
+    AreaPatch, Conformed, FILL_SLOPE_MAX, MAX_EARTHWORK_M, conform_bridges, conform_held,
+    spans_above_underside,
 };
 use naves_core::dem::Dem;
 use naves_core::dips::DipAction;
 use naves_core::features::{road_features, water_lines};
+use naves_core::gridsolve::{GridCrossing, GridFinding, GridInput, solve_grid};
 use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::junctions::{HOLD_M, Junctions};
-use naves_core::limits::{CROSS_FALL_LIMIT, drive_grade, grade_aim, min_vertical_radius};
+use naves_core::limits::{
+    CROSS_FALL_LIMIT, drive_grade, grade_aim, grade_ceiling, min_vertical_radius,
+};
 use naves_core::lot::{
     LOTS_ENABLED, LotArea, LotKind, LotReport, Outcome, centre, contains, edge_distance,
 };
@@ -59,7 +79,7 @@ use naves_core::netclean::{CleanReport, CutAccess};
 use naves_core::osm::ways_from;
 use naves_core::osmcopy::project_data;
 use naves_core::profile::{
-    HoldRule, RoadStrip, chain_holds, chain_holds_unchecked, solve_profiles,
+    HoldRule, Profiles, RoadStrip, chain_holds, chain_holds_unchecked, solve_profiles,
 };
 use naves_core::project::Project;
 use naves_core::render::{Overlay, RenderRequest, render_topdown};
@@ -189,6 +209,7 @@ fn stages_from_env() -> Stages {
 
 fn main() {
     let t0 = Instant::now();
+    let solve = solve_from_env();
     let size: Option<u32> = std::env::args().nth(1).and_then(|s| s.parse().ok());
     let dir = Path::new("examples/berchtesgaden");
     let mut project = Project::load(dir).expect("project");
@@ -983,8 +1004,45 @@ fn main() {
             }
         }
     }
-    let conformed = conform_bridges(&base, &profiles.strips, &patches, &spans).expect("conform");
+    // the height solve the run measures: the build's per-joint solve and the terrain shaped to it, or its grid
+    // solve, which hands back the roads as the solved terrain carries them
+    let mut decks: BTreeMap<String, f64> = BTreeMap::new();
+    let conformed = match solve {
+        Solve::Joints => {
+            println!("HEIGHT_SOLVE joints");
+            conform_bridges(&base, &profiles.strips, &patches, &spans).expect("conform")
+        }
+        Solve::Grid => {
+            // the lots' ground as the build shapes it before the solve: the patches of the lot surfaces it placed
+            let lot_patches = net.lots.as_ref().map_or_else(Vec::new, |report| {
+                naves_export::generate::area_patches(&report.surfaces)
+            });
+            let (grid_conformed, grid_profiles, grid_decks) = grid_solve(
+                &base,
+                &net,
+                &graph,
+                &profiles,
+                &junctions,
+                &lot_patches,
+                &spans,
+                &catalog,
+            );
+            profiles = grid_profiles;
+            decks = grid_decks;
+            grid_conformed
+        }
+    };
     let t_conform = t0.elapsed();
+    // both solves are judged the same way, from the terrain they built
+    judge(
+        solve.id(),
+        &base,
+        &conformed.heightmap,
+        &profiles,
+        &net,
+        &spans,
+        &decks,
+    );
     ring_report(
         &features,
         &net,
@@ -3911,6 +3969,435 @@ fn main() {
         t0.elapsed().as_secs_f64()
     );
 }
+
+/// The height solve the run measures: the build's per-joint solve, or its grid solve (`NAVES_HEIGHT_SOLVE`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Solve {
+    /// A height per road joint, and the terrain shaped to it: the build's default.
+    Joints,
+    /// The heights of the terrain vertices around the roads, solved as one (`[roads] height_solve = "grid"`).
+    Grid,
+}
+
+impl Solve {
+    /// How the output names the solve.
+    fn id(self) -> &'static str {
+        match self {
+            Solve::Joints => "joints",
+            Solve::Grid => "grid",
+        }
+    }
+}
+
+/// The height solve `NAVES_HEIGHT_SOLVE` asks for: `joints` (the default) or `grid`; anything else ends the run.
+fn solve_from_env() -> Solve {
+    match std::env::var("NAVES_HEIGHT_SOLVE") {
+        Ok(name) if name == "grid" => Solve::Grid,
+        Ok(name) if name == "joints" => Solve::Joints,
+        Err(std::env::VarError::NotPresent) => Solve::Joints,
+        Ok(name) => {
+            eprintln!("NAVES_HEIGHT_SOLVE={name}: give joints or grid");
+            std::process::exit(2);
+        }
+        Err(error) => {
+            eprintln!("NAVES_HEIGHT_SOLVE: {error}: give joints or grid");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// The grid height solve of the placed network, as the build's `generate::solved_grid` runs it: the lots' ground
+/// shaped first, the heights of the terrain vertices around the roads solved as one, and the roads read back from
+/// the solved terrain.
+///
+/// Prints the size of the program, what every rule gave way on and the ten largest findings (`GRIDSOLVE`), and
+/// returns the terrain, that solve's profiles and the level of every solved deck.
+///
+/// The build hands the solve the ground the user edited as held and Náves' water surfaces, which this run has
+/// neither of: nothing is held, and no water is given to the solve.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per part of the network, as the build has it"
+)]
+fn grid_solve(
+    base: &Heightmap,
+    net: &naves_core::roadplace::PlacedNetwork,
+    graph: &naves_core::roadnet::RoadGraph,
+    profiles: &Profiles,
+    junctions: &Junctions,
+    lot_patches: &[AreaPatch],
+    spans: &[BridgeSpan],
+    catalog: &naves_core::catalog::PieceCatalog,
+) -> (Conformed, Profiles, BTreeMap<String, f64>) {
+    let started = Instant::now();
+    // the lots' smooth ground, shaped with the same function the build uses for them
+    let lot_shaped = if lot_patches.is_empty() {
+        println!("NOTE grid: lots not shaped");
+        base.clone()
+    } else {
+        conform_held(base, &[], &[], lot_patches, &[], &[])
+            .expect("the lots' ground")
+            .heightmap
+    };
+    let crossings: Vec<GridCrossing> = naves_core::roadnet::over_crossings(graph)
+        .iter()
+        .filter_map(|crossing| {
+            let upper = graph.stretches.get(crossing.upper)?;
+            let lower = graph.stretches.get(crossing.lower)?;
+            let thickness = naves_core::bridgekind::crossing_thickness(
+                catalog,
+                &naves_core::roadnet::BridgeOverRoad {
+                    upper,
+                    lower,
+                    crossing,
+                },
+            )?;
+            Some(GridCrossing {
+                stretch: upper.id.clone(),
+                at: crossing.at,
+                thickness,
+            })
+        })
+        .collect();
+    // Náves has no water surfaces yet, so the solve is given none, as in the build
+    let solved = solve_grid(&GridInput {
+        base: &lot_shaped,
+        net,
+        strips: &profiles.strips,
+        held: &[],
+        junctions,
+        spans,
+        crossings: &crossings,
+        water_level: &|_, _| None,
+    })
+    .expect("the grid height solve");
+    let total = started.elapsed().as_secs_f64();
+    let size = solved.size;
+    println!(
+        "GRIDSOLVE unknowns {} rows {} nonzeros {} solver {:.2} s total {total:.2} s",
+        size.unknowns, size.rows, size.nonzeros, size.seconds
+    );
+    // what the solve gave way on, per rule of the report (a grade and a grade break are one rule there)
+    let mut rules: BTreeMap<&'static str, (usize, f64)> = BTreeMap::new();
+    for finding in &solved.findings {
+        let entry = rules.entry(finding.rule.id()).or_insert((0, 0.0));
+        entry.0 += 1;
+        entry.1 = entry.1.max(finding.amount);
+    }
+    for (rule, (findings, max)) in &rules {
+        println!("GRIDSOLVE rule {rule} findings {findings} max {max:.3}");
+    }
+    let mut worst: Vec<&GridFinding> = solved.findings.iter().collect();
+    worst.sort_by(|a, b| {
+        b.amount
+            .total_cmp(&a.amount)
+            .then(a.at.0.total_cmp(&b.at.0))
+            .then(a.at.1.total_cmp(&b.at.1))
+    });
+    for finding in worst.iter().take(10) {
+        println!(
+            "GRIDSOLVE worst {} at ({:.0}, {:.0}) amount {:.3} road {}",
+            finding.rule.id(),
+            finding.at.0,
+            finding.at.1,
+            finding.amount,
+            finding.road.as_deref().unwrap_or("-")
+        );
+    }
+    let mut max_cut = 0.0_f32;
+    let mut max_fill = 0.0_f32;
+    for (shaped, ground) in solved.heightmap.h.iter().zip(&base.h) {
+        max_cut = max_cut.max(ground - shaped);
+        max_fill = max_fill.max(shaped - ground);
+    }
+    let conformed = Conformed {
+        max_cut_m: max_cut,
+        max_fill_m: max_fill,
+        heightmap: solved.heightmap,
+        // the solve reports what it could not keep as findings, not as conflicts; nothing is capped for it, and
+        // neither what is buried under a deck nor a post that floats is measured for it yet
+        conflicts: Vec::new(),
+        capped: Vec::new(),
+        buried: Vec::new(),
+        floating: Vec::new(),
+    };
+    (conformed, solved.profiles, solved.decks)
+}
+
+/// The runs of a strip's non-bridge segments, as indices into `strip.joints`: a bridge deck is left out, and its
+/// ground is not part of the road the samples are taken from.
+fn strip_runs(strip: &RoadStrip) -> Vec<Vec<usize>> {
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    let mut run: Vec<usize> = Vec::new();
+    for k in 0..strip.joints.len().saturating_sub(1) {
+        if strip.bridge.get(k).copied().unwrap_or(false) {
+            if !run.is_empty() {
+                runs.push(std::mem::take(&mut run));
+            }
+            continue;
+        }
+        run.push(k);
+    }
+    if !run.is_empty() {
+        runs.push(run);
+    }
+    runs
+}
+
+/// One station of a run: the map point, the direction of the segment there, the road it lies on and the distance to
+/// the station before it, in metres (0 for the first).
+type Station = ((f64, f64), (f64, f64), usize, f64);
+
+/// Every `step` metres along `run`, the stations the `JUDGE` figures are taken at, the end of the run included.
+fn run_stations(strip: &RoadStrip, run: &[usize], step: f64) -> Vec<Station> {
+    let mut segments: Vec<((f64, f64), (f64, f64), f64, usize)> = Vec::new();
+    for &k in run {
+        let (Some(a), Some(b)) = (strip.joints.get(k), strip.joints.get(k + 1)) else {
+            continue;
+        };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if !length.is_finite() || length <= 0.0 {
+            continue;
+        }
+        let Some(&road) = strip.slots.get(k) else {
+            continue;
+        };
+        segments.push(((a.0, a.1), (b.0, b.1), length, road));
+    }
+    let total: f64 = segments.iter().map(|segment| segment.2).sum();
+    if !(total.is_finite() && total > 0.0 && step.is_finite() && step > 0.0) {
+        return Vec::new();
+    }
+    let mut stations: Vec<f64> = Vec::new();
+    let mut along = 0.0;
+    while along < total {
+        stations.push(along);
+        along += step;
+    }
+    stations.push(total);
+    let mut out: Vec<Station> = Vec::new();
+    let mut previous: Option<(f64, f64)> = None;
+    for &station in &stations {
+        let mut at = None;
+        let mut from = 0.0;
+        for segment in &segments {
+            let end = from + segment.2;
+            if station <= end + 1e-9 {
+                let t = ((station - from) / segment.2).clamp(0.0, 1.0);
+                let point = (
+                    segment.0.0 + t * (segment.1.0 - segment.0.0),
+                    segment.0.1 + t * (segment.1.1 - segment.0.1),
+                );
+                let direction = (
+                    (segment.1.0 - segment.0.0) / segment.2,
+                    (segment.1.1 - segment.0.1) / segment.2,
+                );
+                at = Some((point, direction, segment.3));
+                break;
+            }
+            from = end;
+        }
+        let Some((point, direction, road)) = at else {
+            continue;
+        };
+        let distance = previous.map_or(0.0, |before: (f64, f64)| {
+            (point.0 - before.0).hypot(point.1 - before.1)
+        });
+        previous = Some(point);
+        out.push((point, direction, road, distance));
+    }
+    out
+}
+
+/// The grade ceiling of the road `road`, as the grid solve and the checks take it: the family that sets the ceiling
+/// over a joint (NaN for a road the network does not have).
+fn ceiling_of(net: &naves_core::roadplace::PlacedNetwork, road: usize) -> f64 {
+    net.roads
+        .get(road)
+        .map_or(f64::NAN, |placed| grade_ceiling(placed.family))
+}
+
+/// How the output names the family of the road `road` (the surface, which is what the grade ceiling depends on).
+fn family_of(net: &naves_core::roadplace::PlacedNetwork, road: usize) -> String {
+    net.roads.get(road).map_or_else(
+        || "none".to_string(),
+        |placed| format!("{:?}", placed.family),
+    )
+}
+
+/// The `JUDGE` block: what each solve built, measured on the terrain it handed back and the roads it read from it.
+///
+/// Both solves print the same block from the same code, so their numbers compare: the earthwork against the
+/// original ground, and, sampled every half cell along every road that is no bridge, how far the built terrain is
+/// from the original, the grade along the road against the ceiling of its family, the fall across it, and the step
+/// at the ends of the named bridge decks.
+fn judge(
+    solve: &str,
+    base: &Heightmap,
+    h1: &Heightmap,
+    profiles: &Profiles,
+    net: &naves_core::roadplace::PlacedNetwork,
+    spans: &[BridgeSpan],
+    decks: &BTreeMap<String, f64>,
+) {
+    println!("JUDGE solve {solve}");
+    // ---- earthwork: what the shaping moved, over every vertex of the grid
+    let cell = f64::from(h1.cell_m);
+    let square = cell * cell;
+    let (mut cut, mut fill) = (0.0_f64, 0.0_f64);
+    let (mut deepest, mut highest) = (0.0_f64, 0.0_f64);
+    for (ground, shaped) in base.h.iter().zip(&h1.h) {
+        let (ground, shaped) = (f64::from(*ground), f64::from(*shaped));
+        let down = ground - shaped;
+        let up = shaped - ground;
+        if down > 0.0 {
+            cut += down * square;
+            deepest = deepest.max(down);
+        }
+        if up > 0.0 {
+            fill += up * square;
+            highest = highest.max(up);
+        }
+    }
+    println!(
+        "JUDGE earth cut_m3 {cut:.0} fill_m3 {fill:.0} deepest_cut {deepest:.2} highest_fill {highest:.2}"
+    );
+    // ---- the road on the ground: sampled every half cell along every run of non-bridge segments
+    let step = cell * 0.5;
+    let mut to_original: Vec<f64> = Vec::new();
+    let mut grades: Vec<f64> = Vec::new();
+    let mut over_ceiling: Vec<bool> = Vec::new();
+    let mut by_family: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut leans: Vec<f64> = Vec::new();
+    for strip in &profiles.strips {
+        let half_width = strip.half_width;
+        for run in strip_runs(strip) {
+            let mut before: Option<(f64, usize)> = None;
+            for &(point, direction, road, distance) in &run_stations(strip, &run, step) {
+                let g1 = h1.sample_game(point.0, point.1);
+                let g0 = base.sample_game(point.0, point.1);
+                to_original.push((g1 - g0).abs());
+                // the road's own width, across the direction of the segment the station lies on
+                let normal = (-direction.1, direction.0);
+                let left = h1.sample_game(
+                    point.0 + half_width * normal.0,
+                    point.1 + half_width * normal.1,
+                );
+                let right = h1.sample_game(
+                    point.0 - half_width * normal.0,
+                    point.1 - half_width * normal.1,
+                );
+                if half_width > 0.0 {
+                    leans.push((left - right).abs() / (2.0 * half_width));
+                }
+                if let Some((previous, previous_road)) = before
+                    && distance > 0.0
+                {
+                    let grade = (g1 - previous).abs() / distance;
+                    grades.push(grade);
+                    // a pair that spans two roads (a junction piece of the through road) is held to the tighter
+                    // ceiling, as the grid solve holds it
+                    let ceiling = ceiling_of(net, previous_road).min(ceiling_of(net, road));
+                    let over = grade.is_finite() && ceiling.is_finite() && grade > ceiling;
+                    let entry = by_family.entry(family_of(net, road)).or_insert((0, 0));
+                    entry.1 += 1;
+                    if over {
+                        entry.0 += 1;
+                    }
+                    over_ceiling.push(over);
+                }
+                before = Some((g1, road));
+            }
+        }
+    }
+    let count = to_original.len();
+    let (p50, p90, p99, max) = (
+        pct(&mut to_original, 0.5),
+        pct(&mut to_original, 0.9),
+        pct(&mut to_original, 0.99),
+        pct(&mut to_original, 1.0),
+    );
+    println!(
+        "JUDGE road_to_original |g1-g0| p50 {p50:.3} p90 {p90:.3} p99 {p99:.3} max {max:.3} n {count}"
+    );
+    let posts = grades.len();
+    let over = over_ceiling.iter().filter(|over| **over).count();
+    let (p50, p90, p99, max) = (
+        pct(&mut grades, 0.5),
+        pct(&mut grades, 0.9),
+        pct(&mut grades, 0.99),
+        pct(&mut grades, 1.0),
+    );
+    println!("JUDGE grade p50 {p50:.4} p90 {p90:.4} p99 {p99:.4} max {max:.4} n {posts}");
+    let share = if posts == 0 {
+        0.0
+    } else {
+        f64::from(u32::try_from(over).unwrap_or(u32::MAX))
+            / f64::from(u32::try_from(posts).unwrap_or(1))
+    };
+    println!("JUDGE grade_over_ceiling share {share:.4}");
+    for (family, (over, total)) in &by_family {
+        let share = if *total == 0 {
+            0.0
+        } else {
+            f64::from(u32::try_from(*over).unwrap_or(u32::MAX))
+                / f64::from(u32::try_from(*total).unwrap_or(1))
+        };
+        println!("JUDGE grade_over_ceiling_by_kind {family} share {share:.4} n {over} N {total}");
+    }
+    let leans_count = leans.len();
+    let (p50, p90, p99, max) = (
+        pct(&mut leans, 0.5),
+        pct(&mut leans, 0.9),
+        pct(&mut leans, 0.99),
+        pct(&mut leans, 1.0),
+    );
+    println!("JUDGE lean p50 {p50:.4} p90 {p90:.4} p99 {p99:.4} max {max:.4} n {leans_count}");
+    // ---- the named bridge sites: the step from the deck's end onto the ground the terrain gives
+    for way in BRIDGE_WAYS {
+        let mut found = false;
+        for (n, span) in spans.iter().enumerate() {
+            if !naves_core::roadnet::stretch_ways(&span.stretch).contains(&way) {
+                continue;
+            }
+            found = true;
+            // a solved deck is one level for the whole stretch; without one the span's own ports hold it
+            let deck = decks.get(&span.stretch).copied();
+            let first = deck.unwrap_or(span.first.2) - h1.sample_game(span.first.0, span.first.1);
+            let second =
+                deck.unwrap_or(span.second.2) - h1.sample_game(span.second.0, span.second.1);
+            println!(
+                "JUDGE bridge {way} span {n} end_step_first {first:.2} end_step_second {second:.2}"
+            );
+        }
+        if !found {
+            println!("JUDGE bridge {way} none");
+        }
+    }
+    if let Ok(path) = std::env::var("HEIGHTMAP_DUMP") {
+        let mut bytes = Vec::with_capacity(h1.h.len().saturating_mul(4));
+        for height in &h1.h {
+            bytes.extend_from_slice(&height.to_le_bytes());
+        }
+        std::fs::write(&path, &bytes).expect("the heightmap dump");
+        eprintln!(
+            "JUDGE dump {path}: {} vertices, {} bytes",
+            h1.h.len(),
+            bytes.len()
+        );
+    }
+}
+
+/// The OpenStreetMap ways whose bridge sites the run reports: the sites the in-game check photographs.
+const BRIDGE_WAYS: [i64; 7] = [
+    39_674_984,
+    48_450_084,
+    240_795_460,
+    74_208_396,
+    299_428_041,
+    286_196_692,
+    130_657_216,
+];
 
 /// The held joints of a strip within 50 m along the chain of piece `k`, printed, and the cause of a steep piece:
 /// the rules and junctions of the held joints on both sides and what `find_junctions` knows of the pair.
@@ -8349,5 +8836,53 @@ mod tests {
             lot_near_lines(&report, &violations),
             ["LOT_NEAR road_gap 2"]
         );
+    }
+
+    /// The strip of the joints (0, 0), (40, 0), (40, 40): 80 m of road in two segments, no bridge.
+    fn corner_strip() -> RoadStrip {
+        let mut profiles = profiles(vec![
+            (0.0, 0.0, 100.0),
+            (40.0, 0.0, 100.0),
+            (40.0, 40.0, 100.0),
+        ]);
+        profiles.strips.remove(0)
+    }
+
+    #[test]
+    fn the_stations_of_a_run_keep_the_step_and_follow_the_joints() {
+        let strip = corner_strip();
+        let runs = strip_runs(&strip);
+        assert_eq!(runs, [vec![0, 1]]);
+        let stations = run_stations(&strip, &runs[0], 10.0);
+        // 0 m to 80 m in steps of 10 m, the end of the run included
+        assert_eq!(stations.len(), 9);
+        for station in &stations[1..] {
+            assert!((station.3 - 10.0).abs() < 1e-9, "{}", station.3);
+        }
+        let at = |station: &Station| station.0;
+        // the start, the corner (taken as the end of the first segment), then along the second one
+        assert_eq!(at(&stations[0]), (0.0, 0.0));
+        assert!((at(&stations[4]).0 - 40.0).abs() < 1e-9 && at(&stations[4]).1.abs() < 1e-9);
+        assert!(
+            (at(&stations[5]).0 - 40.0).abs() < 1e-9 && (at(&stations[5]).1 - 10.0).abs() < 1e-9
+        );
+        assert!(
+            (at(&stations[8]).0 - 40.0).abs() < 1e-9 && (at(&stations[8]).1 - 40.0).abs() < 1e-9
+        );
+        // the direction of the segment the station lies on, for the fall across the road
+        assert!((stations[4].1.0 - 1.0).abs() < 1e-9 && stations[4].1.1.abs() < 1e-9);
+        assert!(stations[5].1.0.abs() < 1e-9 && (stations[5].1.1 - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_bridge_deck_splits_the_run_and_is_never_sampled() {
+        let mut strip = corner_strip();
+        // the second segment is a deck: the samples stop at the corner and start again beyond it
+        strip.bridge = vec![false, true];
+        assert_eq!(strip_runs(&strip), [vec![0]]);
+        let stations = run_stations(&strip, &[0], 10.0);
+        assert_eq!(stations.len(), 5);
+        // every one of them lies on the first segment, none on the deck
+        assert!(stations.iter().all(|station| station.0.1.abs() < 1e-9));
     }
 }
