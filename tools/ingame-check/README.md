@@ -44,10 +44,20 @@ it, because it needs the game.
 - Starts the client only inside a headless sway (`dayz-client-headless.sh` of the `dayz-dev` skill; set
   `DAYZ_DEV_SCRIPTS` if the skill is somewhere else), with `-mod=@naves_<world>;@NavesCam` and no `-name=` and no
   `-profiles=`. The mod folders are symlinked into the DayZ install for the run.
+- Since the client update of 2026-11-30 the client draws its window at the size in the player's
+  `Documents/DayZ/DayZ.cfg` (`WindowWidth`, `WindowHeight`), whatever the headless output is. The run reads that
+  size and never changes the file, makes the headless output that size (`RES` for
+  `dayz-client-headless.sh`) and reports it with one line, and scales the shots to 1280 px wide. Without a usable
+  pair of values in the file it uses 1280x720. A `RES` you set yourself is kept as it is.
 - Takes an eye-level and an overhead shot at each site with `grim`, and keeps what the client itself reports
   about each camera move in `probes/`: the position the camera ended up at against the asked one (the run says
-  so when they differ by more than half a metre) and the objects the client finds around it. A shot of nothing
-  can then be told from a camera that missed.
+  so when they differ by more than half a metre), the objects the client finds around it, and the camera's
+  `view` line with its near plane and the FOV, which the run prints for every shot. A shot of nothing can then
+  be told from a camera that missed, or from a near plane that clips the world away.
+- Give a site a `"pitch_deg"` (`"pitch_deg": -12.5`) in `sites.json` to shoot its eye-level shot at that
+  pitch instead of the fixed 2 degrees down, for a site that needs another view (onto a deck, under a bridge).
+- The client's probe carries a `player x y z` line with the position it sees the player at; the run prints how
+  far the player is from the camera for every shot.
 
 ## What it protects
 

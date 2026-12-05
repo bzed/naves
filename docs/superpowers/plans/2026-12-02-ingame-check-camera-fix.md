@@ -37,20 +37,39 @@ done. The camera is still the right tool; what changed is not known yet. Find th
 
 ## Tasks
 
-- [ ] **1. Probe, do not guess.** In `NcProbe()`, also write `GetNearPlane()` of the camera and the
+- [x] **1. Probe, do not guess.** In `NcProbe()`, also write `GetNearPlane()` of the camera and the
   current FOV. One short run at the control site only (one game, memory caps, its own headless sway, as in
   AGENTS.md "Testing a built map in the game"). The run answers whether the near plane is wrong.
-- [ ] **2. Fix.** If the near plane is the cause: call `m_NcCam.SetNearPlane(0.1)` after `SetFOV` and repeat
+- [x] **2. Fix.** If the near plane is the cause: call `m_NcCam.SetNearPlane(0.1)` after `SetFOV` and repeat
   the control site. If it is not: try `UpdateSpectatorPosition`. If that fails too, take the shot from the
   player's own first-person view (the server already puts the player at the site; turn them to the yaw and pitch,
   hide the HUD and the hands). That tells a camera problem from a near-LOD problem of the world.
-- [ ] **3. Control run.** The same client against vanilla Livonia, with the camera at a fixed place. A good
+- [x] **3. Control run.** The same client against vanilla Livonia, with the camera at a fixed place. A good
   vanilla shot with the fix proves the tool; compare with `/var/tmp/naves-lots/game2/final`.
-- [ ] **4. The tool.** `tools/ingame-check/README.md` and `CHANGELOG.md` (tools line) say what changed; the
+- [x] **4. The tool.** `tools/ingame-check/README.md` and `CHANGELOG.md` (tools line) say what changed; the
   Python tests (`python3 -m unittest discover -s tools/ingame-check -p 'test_*.py'`) cover any new probe field.
   Commit as `fix:`.
-- [ ] **5. Phase 4 Task 7.** Rerun the phase 4 game check with the site list
+- [x] **5. Phase 4 Task 7.** Rerun the phase 4 game check with the site list
   `/var/tmp/naves-edit4/game/sites-run3.json` against a build with `objects.toml` (bridge scales 1.78 and 0.6,
   three `asf3_6` and one `panel_concrete_1`). If the shots pass, the range `0.5..=2.0` stands. If a scale fails,
   narrow `BRIDGE_SCALE` in `crates/naves-core/src/edits/objects.rs` with a test, the manual and a changelog line
   (`fix:` commit).
+
+## Outcome (2026-12-05)
+
+Done on branch `ingame-camera-fix`; run data in `/var/tmp/naves-camfix/`.
+
+- Task 1: the probe now writes the near plane and the FOV. The near plane is 0.07 m, as for the player cameras:
+  not the cause.
+- Task 2: none of the suspects was the cause. `UpdateSpectatorPosition`, aiming with `LookAt` instead of
+  `SetOrientation`, and a pitch sweep gave the same pictures. Switching the camera off does not bring the player's
+  view back in this client, so the first-person fallback was dropped. The pitch sweep showed that the near world
+  is drawn: grass at -90 and -60 degrees. The real cause is the window. Since the update the client draws it at
+  the size in the player's `DayZ.cfg` (3840x2160) whatever the headless output is, and the 1280x720 crop
+  showed its top-left corner. `run.sh` now makes the output that size (read from `DayZ.cfg`, never written),
+  and `drive.py` grabs it whole and scales the shots to 1280 px.
+- Task 3: the control site at 3840x2160 matches `/var/tmp/naves-lots/game2/final` (site 1 there).
+- Task 4: commit `fix: the in-game check shoots the whole game window`, with README, changelog and tests.
+- Task 5: `/var/tmp/naves-camfix/task7/`. Both scaled bridges (1.78 over 35 m and 0.6 over 10.9 m) are drawn
+  complete and meet the road at both ends. At 0.6 the deck is 4.6 m wide, narrower than the road. The three
+  `asf3_6` pieces and the `panel_concrete_1` stand where they were placed. `BRIDGE_SCALE` `0.5..=2.0` stands.

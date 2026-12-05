@@ -49,6 +49,11 @@ modded class MissionGameplay
 			NcAck(seq, "off");
 			return;
 		}
+		if (mode != 1)
+		{
+			NcAck(seq, "badmode");
+			return;
+		}
 		float x = t.Get(2).ToFloat();
 		float z = t.Get(3).ToFloat();
 		float dy = t.Get(4).ToFloat();
@@ -75,20 +80,36 @@ modded class MissionGameplay
 		NcAck(seq, "ok " + pos[0].ToString() + " " + pos[1].ToString() + " " + pos[2].ToString() + " surf=" + GetGame().SurfaceY(x, z).ToString() + " road=" + ry.ToString());
 	}
 
-	// Where the camera really ended up and what this client itself finds around it: a shot that shows
+	// Where the camera really ended up and where this client sees the player itself: a shot that shows
 	// nothing says little without it (the acknowledgement only echoes what was asked for).
 	void NcProbe(int seq, vector asked, float yaw, float pitch)
 	{
 		FileHandle fh = OpenFile("$profile:nc_client.txt", FileMode.WRITE);
 		if (fh == 0)
 			return;
-		vector cam = m_NcCam.GetPosition();
-		vector ori = m_NcCam.GetOrientation();
+		vector at = asked;
 		FPrintln(fh, "" + seq + " asked " + asked[0].ToString() + " " + asked[1].ToString() + " " + asked[2].ToString() + " " + yaw.ToString() + " " + pitch.ToString());
-		FPrintln(fh, "cam " + cam[0].ToString() + " " + cam[1].ToString() + " " + cam[2].ToString() + " ori " + ori[0].ToString() + " " + ori[1].ToString() + " " + ori[2].ToString());
+		if (m_NcCam)
+		{
+			vector cam = m_NcCam.GetPosition();
+			vector ori = m_NcCam.GetOrientation();
+			at = cam;
+			FPrintln(fh, "cam " + cam[0].ToString() + " " + cam[1].ToString() + " " + cam[2].ToString() + " ori " + ori[0].ToString() + " " + ori[1].ToString() + " " + ori[2].ToString());
+			FPrintln(fh, "view near " + m_NcCam.GetNearPlane().ToString() + " fov " + Camera.GetCurrentFOV().ToString());
+		}
+		else
+			FPrintln(fh, "cam none");
+		PlayerBase player = PlayerBase.Cast(GetGame().GetPlayer());
+		if (player)
+		{
+			vector pp = player.GetPosition();
+			FPrintln(fh, "player " + pp[0].ToString() + " " + pp[1].ToString() + " " + pp[2].ToString());
+		}
+		else
+			FPrintln(fh, "player none");
 		array<Object> objs = new array<Object>;
 		array<CargoBase> prox = new array<CargoBase>;
-		GetGame().GetObjectsAtPosition(cam, 40, objs, prox);
+		GetGame().GetObjectsAtPosition(at, 40, objs, prox);
 		FPrintln(fh, "objects " + objs.Count());
 		for (int k = 0; k < objs.Count() && k < 40; k++)
 		{
