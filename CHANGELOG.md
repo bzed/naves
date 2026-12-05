@@ -38,6 +38,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The status line of level 0 no longer says "Press 1 to read the terrain": the levels are generated on their own, so it says that and that a digit goes to a level.
 - A terrain that cannot be read, or roads and objects that could not be generated (also for missing DayZ tools), are listed under Problems on every level; before, only the panel of the level said so.
 - A road generation in the editor that crashes says so on the Roads level ("The roads cannot be built") instead of showing "Placing roads" for good.
 - `naves navmesh` passes the ground at the middle of the map to the generator as the island-filter seed, because the

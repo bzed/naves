@@ -76,7 +76,7 @@ active level belong to the window and are not saved in `naves.toml`. Switching, 
 anew.
 
 A 3 px band in the active level's colour runs along the top of the map, and a line below the map says what
-you can do. The numbers never change: key 4 is Roads and paths.
+you can do (on level 0, that every level is generated on its own and a digit goes to a level). The numbers never change: key 4 is Roads and paths.
 
 The right column has the same [sections](#the-level-panel-left) as the left panel: **Base map**, then **Levels** (the
 stack), then **Selected** while something is selected (or **Picked model** while a model picked in the list waits to
