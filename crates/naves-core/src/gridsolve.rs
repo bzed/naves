@@ -22,6 +22,9 @@
 //!   road.
 //! - What a car drives on is read from the terrain through the weights [`Corridor`] numbers, which is why the cell
 //!   rule of the game had to be measured first.
+//! - The result is the terrain, and the report of what the solve could not keep: the slacks it used
+//!   ([`GridSolved::slacks`]) merged into one [`GridFinding`] per rule and 50 m square ([`violations`] turns them
+//!   into the findings of the build), and the roads as the solved terrain carries them ([`GridSolved::profiles`]).
 //!
 //! The values this module builds the program from live in [`constants`]; each is a start value to be measured.
 //! Nothing is removed: today's per-joint solve stays, and the build chooses between the two.
@@ -29,18 +32,21 @@
 pub mod constants;
 
 mod corridor;
+mod findings;
 pub(crate) mod rules;
 mod structures;
 
 pub use corridor::{Corridor, corridor, corridor_limited};
+pub use findings::{GridFinding, violations};
 pub use structures::GridCrossing;
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use crate::bridgeground::BridgeSpan;
 use crate::heightmap::Heightmap;
 use crate::junctions::Junctions;
-use crate::profile::RoadStrip;
+use crate::profile::{BRIDGE_CLEARANCE_M, Clearance, Profiles, RoadStrip};
 use crate::qp;
 use crate::roadplace::PlacedNetwork;
 
@@ -138,7 +144,34 @@ pub struct GridSolved {
     pub slacks: Vec<UsedSlack>,
     /// The level every deck of a bridge stretch was solved to, by stretch id.
     pub decks: BTreeMap<String, f64>,
+    /// The roads as the solved terrain carries them, for the placement and the report: every joint keeps its x and
+    /// y, with its height from the solved deck or from the solved terrain.
+    pub profiles: Profiles,
+    /// What the solve could not keep, one finding per rule and 50 m square: see [`GridFinding`].
+    pub findings: Vec<GridFinding>,
+    /// The size of the problem and the time the solver took: measurement only, never part of the result.
+    pub size: SolveSize,
 }
+
+/// How large the quadratic program of one grid height solve was, and how long the solver took on it.
+///
+/// Measurement only: the solve's output is the same whatever these numbers are, and they are not part of what the
+/// build writes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SolveSize {
+    /// The unknowns of the program: the corridor's vertices, and a slack, an excess, a deck or a plane term after
+    /// them.
+    pub unknowns: usize,
+    /// The linear rows of the program.
+    pub rows: usize,
+    /// The nonzeros of its rows, its squares and its linear cost.
+    pub nonzeros: usize,
+    /// The seconds the solver took.
+    pub seconds: f64,
+}
+
+/// How close a joint of a road has to be to the port of a bridge span to take that span's deck level, in metres.
+const DECK_PORT_M: f64 = 0.5;
 
 /// Solves the heights of the grid vertices around `input`'s roads, with [`crate::qp::solve`].
 ///
@@ -164,7 +197,9 @@ pub fn solve_grid_with(
     let corridor = corridor(input.base, input.strips, input.spans, input.held)?;
     let mut builder = rules::Builder::new(input.base, input.net, input.strips, &corridor)?;
     let decks = builder.add_structures(input, &corridor)?;
+    let started = Instant::now();
     let x = solver(&builder.problem).map_err(GridSolveError::NotSolved)?;
+    let seconds = started.elapsed().as_secs_f64();
     if x.len() != builder.problem.unknowns {
         return Err(GridSolveError::Invalid {
             what: format!(
@@ -207,11 +242,87 @@ pub fn solve_grid_with(
             level.is_finite().then_some((stretch, level))
         })
         .collect();
+    let profiles = solved_profiles(input, &heightmap, &decks);
+    let findings = findings::of_slacks(input.net, &slacks);
+    let size = SolveSize {
+        unknowns: builder.problem.unknowns,
+        rows: builder.problem.rows.len(),
+        nonzeros: builder.problem.nonzeros(),
+        seconds,
+    };
     Ok(GridSolved {
         heightmap,
         slacks,
         decks,
+        profiles,
+        findings,
+        size,
     })
+}
+
+/// The roads as the solved `heightmap` carries them: every joint of `input`'s strips keeps its x and y, and its z is
+/// the deck level where the joint is the end of a solved deck (within [`DECK_PORT_M`]), else the height the game
+/// reads from the solved terrain at that point.
+///
+/// The clearance under every crossing of [`GridCrossing`] that the solve gave a deck comes from the same terrain, so
+/// a site reads what a car will find under the deck and not what the profile solve guessed before.
+fn solved_profiles(
+    input: &GridInput<'_>,
+    heightmap: &Heightmap,
+    decks: &BTreeMap<String, f64>,
+) -> Profiles {
+    let strips: Vec<RoadStrip> = input
+        .strips
+        .iter()
+        .map(|strip| RoadStrip {
+            joints: strip
+                .joints
+                .iter()
+                .map(|&(x, y, _)| {
+                    let z = deck_at(input.spans, decks, (x, y))
+                        .unwrap_or_else(|| heightmap.sample_game(x, y));
+                    (x, y, z)
+                })
+                .collect(),
+            ..strip.clone()
+        })
+        .collect();
+    let clearances: Vec<Clearance> = input
+        .crossings
+        .iter()
+        .filter_map(|crossing| {
+            let deck = *decks.get(&crossing.stretch)?;
+            Some(Clearance {
+                at: crossing.at,
+                reached: deck
+                    - crossing.thickness
+                    - heightmap.sample_game(crossing.at.0, crossing.at.1),
+                wanted: BRIDGE_CLEARANCE_M,
+            })
+        })
+        .collect();
+    Profiles {
+        clearances,
+        strips,
+        excesses: Vec::new(),
+    }
+}
+
+/// The deck level at `at`: the level of the first span of `spans` that has a port within [`DECK_PORT_M`] of `at` and
+/// whose stretch the solve gave a deck.
+fn deck_at(spans: &[BridgeSpan], decks: &BTreeMap<String, f64>, at: (f64, f64)) -> Option<f64> {
+    for span in spans {
+        let port = [span.first, span.second]
+            .iter()
+            .any(|port| (port.0 - at.0).hypot(port.1 - at.1) <= DECK_PORT_M);
+        if !port {
+            continue;
+        }
+        if let Some(&level) = decks.get(&span.stretch) {
+            return Some(level);
+        }
+    }
+    None
 }
 
 /// The height the solve found, as the `f32` a heightmap carries, checked.

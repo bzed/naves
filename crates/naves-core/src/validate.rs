@@ -63,6 +63,9 @@ pub enum Rule {
     RoadConflict,
     /// Earthworks that stop at the cap and leave a step.
     EarthworksCapped,
+    /// A bank between two terrain vertices beside roads is steeper than the cut or fill slope allows (the grid
+    /// height solve could not keep it).
+    BankTooSteep,
     /// An edit that outlived its object.
     OrphanedEdit,
     /// Roads that all end at one point without a junction piece (where one road runs through, the lower
@@ -145,7 +148,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 44] = [
+    pub const ALL: [Rule; 45] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -155,6 +158,7 @@ impl Rule {
         Rule::RoadInWater,
         Rule::RoadConflict,
         Rule::EarthworksCapped,
+        Rule::BankTooSteep,
         Rule::OrphanedEdit,
         Rule::JoinWithoutJunction,
         Rule::TunnelOmitted,
@@ -212,6 +216,7 @@ impl Rule {
             Rule::RoadInWater => "road_in_water",
             Rule::RoadConflict => "road_conflict",
             Rule::EarthworksCapped => "earthworks_capped",
+            Rule::BankTooSteep => "bank_too_steep",
             Rule::OrphanedEdit => "orphaned_edit",
             Rule::JoinWithoutJunction => "join_without_junction",
             Rule::TunnelOmitted => "tunnel_omitted",

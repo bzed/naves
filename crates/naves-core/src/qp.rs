@@ -99,6 +99,17 @@ impl Problem {
         self.linear.push((unknown, weight));
     }
 
+    /// The nonzeros of the whole problem: every term of its rows, of its squares and of its linear cost.
+    #[must_use]
+    pub fn nonzeros(&self) -> usize {
+        self.rows
+            .iter()
+            .map(|row| row.terms.len())
+            .chain(self.squares.iter().map(|square| square.terms.len()))
+            .chain([self.linear.len()])
+            .sum()
+    }
+
     /// The cost at `x` (for tests); NaN when a term names an unknown that `x` does not have.
     #[must_use]
     pub fn cost(&self, x: &[f64]) -> f64 {

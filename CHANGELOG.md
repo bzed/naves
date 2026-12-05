@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Experimental grid height solve (`naves_core::gridsolve`): solves the terrain vertices around the roads in one problem; new finding `bank_too_steep`.
+
 ### Changed
 
 - A project opens with the Roads and Paths layers switched on, so that the generated roads are drawn as soon as they are placed; before, every layer started off and the map showed none of them until a layer was ticked in the stack. A choice of no layers in the settings is kept.

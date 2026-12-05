@@ -184,6 +184,16 @@ one of them, or a bridge deck that has to clear a road holds the other. The
 position is the middle between the two. Move one of the roads (a different OSM node for the side road), or accept
 the finding: the road between them is then steeper than its limit and shows as `road_grade`.
 
+**`bank_too_steep`: "The grid height solve could not keep the bank here: the bank is 0.42 m steeper than the cut or fill slope allows"**
+Two neighbouring terrain vertices beside a road differ by more than a cutting or an embankment may rise or fall there:
+45° for a cutting (rise over run 1.0) and 34° for an embankment (0.667), each over the terrain cell between the two
+vertices. The bank lies outside the roads' own footprints, and the position is the middle between the two vertices.
+Only the experimental grid height solve reports this: it moves the terrain vertices around the roads, and the bank is
+the rule that gives way where two roads at different heights are closer together than the ground can fall between them
+(a hairpin on a steep flank, parallel streets), or where an edit holds a vertex. Usually accept it: the ground beside
+the road is steeper than a cut would be, which a player sees as a wall. To get rid of it, move the roads further apart
+(`[scale] horizontal`, a different OSM node), which gives the bank the cells it needs.
+
 **`road_far_from_ground`: "Cut 40.0 m deep; 30 m fit this ground" or "Embankment 45.0 m high; 30 m fit this ground"**
 A piece of road is planned further from the original ground than fits its terrain. The limit is 30 m on gentle
 ground and grows with the side slope of the ground across the road (0.20 and below: 30 m; 0.40: 65 m; 0.60 and

@@ -17,8 +17,8 @@ use naves_core::catalog::{Family, PartShape};
 use naves_core::conform::CUT_SLOPE;
 use naves_core::gridsolve::constants::EQUAL_TOLERANCE_M;
 use naves_core::gridsolve::{
-    GridCrossing, GridInput, GridSolveError, GridSolved, SlackRule, UsedSlack, corridor,
-    corridor_limited, solve_grid, solve_grid_with,
+    GridCrossing, GridFinding, GridInput, GridSolveError, GridSolved, SlackRule, UsedSlack,
+    corridor, corridor_limited, solve_grid, solve_grid_with, violations,
 };
 use naves_core::heightmap::Heightmap;
 use naves_core::junctions::{Junction, Junctions, find_junctions};
@@ -29,6 +29,7 @@ use naves_core::roadfit::Pose;
 use naves_core::roadnet::RoadGraph;
 use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, Slot};
 use naves_core::sideslope::side_slopes;
+use naves_core::validate::Rule;
 
 /// The terrain cell the tests build their maps with, in metres.
 const CELL_M: f32 = 4.0;
@@ -982,4 +983,267 @@ fn a_span_adds_the_ground_under_its_deck() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The solved terrain, its report and its findings (Task 6 of the grid height solve plan).
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The 50 m square of the report that the map point `at` falls into.
+fn square_of(at: (f64, f64)) -> (i64, i64) {
+    ((at.0 / 50.0).floor() as i64, (at.1 / 50.0).floor() as i64)
+}
+
+/// The input of the 40 % slope of Task 4: a road that cannot keep its grade over 400 m, so its rules have to give
+/// way.
+fn impossible_grade() -> (Heightmap, PlacedNetwork, Vec<RoadStrip>) {
+    let base = plane(128, 0.40);
+    let net = network(vec![straight(
+        "a",
+        Family::Asf2,
+        (256.0, 50.0),
+        (256.0, 450.0),
+    )]);
+    let strips = strips_of(&net, &base);
+    (base, net, strips)
+}
+
+#[test]
+fn solve_grid_is_byte_identical_across_runs() {
+    let size = 128;
+    // a junction of two roads on a slope: the same input, solved twice, is the same terrain and the same report
+    let base = plane(size, 0.12);
+    let net = network(vec![
+        straight("a", Family::Asf3, (40.0, 128.0), (212.0, 128.0)),
+        straight("b", Family::City, (128.0, 128.0), (128.0, 40.0)),
+    ]);
+    let strips = strips_of(&net, &base);
+    let junctions = find_junctions(&net, &RoadGraph::default(), &base);
+    let mut input = plain_input(&base, &net, &strips, &[]);
+    input.junctions = &junctions;
+    let first = solve_grid(&input).unwrap();
+    let second = solve_grid(&input).unwrap();
+    let once: Vec<u32> = first.heightmap.h.iter().map(|h| h.to_bits()).collect();
+    let twice: Vec<u32> = second.heightmap.h.iter().map(|h| h.to_bits()).collect();
+    assert_eq!(once, twice, "two runs of the same solve differ");
+    assert_eq!(first.findings, second.findings);
+    assert_eq!(first.decks, second.decks);
+}
+
+#[test]
+fn vertices_outside_the_corridor_keep_the_ground() {
+    let size = 128;
+    let base = plane(size, 0.15);
+    let net = network(vec![straight(
+        "a",
+        Family::Asf2,
+        (60.0, 100.0),
+        (200.0, 160.0),
+    )]);
+    let strips = strips_of(&net, &base);
+    let corridor = corridor(&base, &strips, &[], &[]).unwrap();
+    let result = solve_grid(&plain_input(&base, &net, &strips, &[])).unwrap();
+    let mut checked = 0;
+    for row in 0..size {
+        for col in 0..size {
+            let vertex = index(size, col, row);
+            if corridor.unknown_of.contains_key(&vertex) || corridor.fixed.contains(&vertex) {
+                continue;
+            }
+            checked += 1;
+            assert_eq!(
+                result.heightmap.h[vertex].to_bits(),
+                base.h[vertex].to_bits(),
+                "vertex {col},{row} outside the corridor moved"
+            );
+        }
+    }
+    assert!(checked > 0, "no vertex outside the corridor");
+}
+
+#[test]
+fn profiles_follow_the_solved_terrain() {
+    let size = 128;
+    let base = plane(size, 0.10);
+    let net = network(vec![straight(
+        "a",
+        Family::Asf2,
+        (40.0, 100.0),
+        (200.0, 180.0),
+    )]);
+    let strips = strips_of(&net, &base);
+    let result = solve_grid(&plain_input(&base, &net, &strips, &[])).unwrap();
+    assert_eq!(result.profiles.strips.len(), strips.len());
+    let mut checked = 0;
+    for (solved, given) in result.profiles.strips.iter().zip(strips.iter()) {
+        assert_eq!(solved.joints.len(), given.joints.len());
+        for (joint, input) in solved.joints.iter().zip(given.joints.iter()) {
+            assert_eq!(joint.0.to_bits(), input.0.to_bits(), "a joint's x moved");
+            assert_eq!(joint.1.to_bits(), input.1.to_bits(), "a joint's y moved");
+            let sampled = result.heightmap.sample_game(joint.0, joint.1);
+            assert!(
+                (joint.2 - sampled).abs() <= 1e-9,
+                "joint ({}, {}) is at {} m, the solved terrain at {sampled} m",
+                joint.0,
+                joint.1,
+                joint.2
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no joint of the strips");
+}
+
+#[test]
+fn a_solver_failure_is_not_solved_error() {
+    let base = plane(64, 0.05);
+    let net = network(vec![straight(
+        "a",
+        Family::Asf2,
+        (128.0, 50.0),
+        (128.0, 200.0),
+    )]);
+    let strips = strips_of(&net, &base);
+    let input = plain_input(&base, &net, &strips, &[]);
+    let failing = |_: &qp::Problem| {
+        Err(qp::QpError::NotSolved {
+            status: "test".to_string(),
+        })
+    };
+    match solve_grid_with(&input, &failing) {
+        Err(GridSolveError::NotSolved(qp::QpError::NotSolved { status })) => {
+            assert_eq!(status, "test");
+        }
+        other => panic!("expected NotSolved, got {other:?}"),
+    }
+}
+
+#[test]
+fn slacks_are_merged_per_square_and_rule() {
+    let (base, net, strips) = impossible_grade();
+    let result = solve_grid(&plain_input(&base, &net, &strips, &[])).unwrap();
+    let graded: Vec<&UsedSlack> = result
+        .slacks
+        .iter()
+        .filter(|used| used.slack.rule == SlackRule::Grade)
+        .collect();
+    assert!(
+        graded.len() > 1,
+        "a single grade slack cannot show the merge: {:?}",
+        result.slacks
+    );
+    let mut largest: BTreeMap<(i64, i64), f64> = BTreeMap::new();
+    for used in &graded {
+        let square = square_of(used.slack.at);
+        let entry = largest.entry(square).or_insert(f64::NEG_INFINITY);
+        *entry = entry.max(used.amount);
+    }
+    let found: Vec<&GridFinding> = result
+        .findings
+        .iter()
+        .filter(|finding| finding.rule == Rule::RoadGrade)
+        .collect();
+    assert!(!found.is_empty(), "{:?}", result.findings);
+    let mut squares = BTreeSet::new();
+    for finding in &found {
+        let square = square_of(finding.at);
+        assert!(
+            squares.insert(square),
+            "two RoadGrade findings in the square {square:?}"
+        );
+        let Some(most) = largest.get(&square) else {
+            panic!("a finding in {square:?} where no grade slack is");
+        };
+        assert_eq!(
+            finding.amount, *most,
+            "the finding in {square:?} is not the largest slack of its square"
+        );
+    }
+    assert!(
+        squares.len() < graded.len(),
+        "{} findings for {} grade slacks: nothing was merged",
+        squares.len(),
+        graded.len()
+    );
+}
+
+#[test]
+fn bank_too_steep_has_its_id() {
+    assert_eq!(Rule::BankTooSteep.id(), "bank_too_steep");
+    assert!(Rule::ALL.contains(&Rule::BankTooSteep));
+    let ids: BTreeSet<&str> = Rule::ALL.iter().map(|rule| rule.id()).collect();
+    assert_eq!(ids.len(), Rule::ALL.len(), "two rules share an id");
+}
+
+#[test]
+fn findings_become_violations() {
+    let (base, net, strips) = impossible_grade();
+    let result = solve_grid(&plain_input(&base, &net, &strips, &[])).unwrap();
+    assert!(!result.findings.is_empty(), "no findings on a 40 % slope");
+    let reported = violations(&result.findings);
+    assert_eq!(reported.len(), result.findings.len());
+    for (violation, finding) in reported.iter().zip(result.findings.iter()) {
+        assert_eq!(violation.rule, finding.rule);
+        assert_eq!(violation.at, finding.at);
+        assert!(
+            violation
+                .message
+                .starts_with("The grid height solve could not"),
+            "{}",
+            violation.message
+        );
+    }
+    // a grade finding says how far over the ceiling it is, in per cent, and names its road
+    let grade = reported
+        .iter()
+        .find(|violation| violation.rule == Rule::RoadGrade);
+    let Some(grade) = grade else {
+        panic!("no grade violation among {:?}", result.findings);
+    };
+    assert!(grade.message.contains('%'), "{}", grade.message);
+    assert!(grade.message.contains("road a"), "{}", grade.message);
+}
+
+#[test]
+fn profiles_take_the_deck_level_at_a_deck_port() {
+    // the bridge over a road of Task 5: the joints at the ends of the deck are on its level, the road below keeps
+    // what the terrain says, and the clearance is measured on the solved terrain
+    let size = 64;
+    let base = flat(size);
+    let net = network(vec![
+        straight("a", Family::Asf2, (128.0, 40.0), (128.0, 212.0)),
+        straight("b", Family::Asf2, (100.0, 128.0), (180.0, 128.0)),
+    ]);
+    let below = strip_on(0, &[(128.0, 40.0, 100.0), (128.0, 212.0, 100.0)], &[], 3.5);
+    let deck_road = strip_on(
+        net.chains[1][0],
+        &[(100.0, 128.0, 102.0), (180.0, 128.0, 102.0)],
+        &[true],
+        3.5,
+    );
+    let span = level_span("b", (100.0, 128.0, 102.0), (180.0, 128.0, 102.0), 3.5);
+    let crossing = GridCrossing {
+        stretch: "b".to_string(),
+        at: (128.0, 128.0),
+        thickness: 1.0,
+    };
+    let roads = [below, deck_road];
+    let mut input = plain_input(&base, &net, &roads, &[]);
+    input.spans = std::slice::from_ref(&span);
+    input.crossings = std::slice::from_ref(&crossing);
+    let result = solve_grid(&input).unwrap();
+
+    let deck = *result.decks.get("b").unwrap();
+    for joint in &result.profiles.strips[1].joints {
+        assert_eq!(joint.2, deck, "the joint at {joint:?} is not on the deck");
+    }
+    let sampled = result.heightmap.sample_game(128.0, 40.0);
+    assert_eq!(result.profiles.strips[0].joints[0].2, sampled);
+    assert_eq!(result.profiles.clearances.len(), 1);
+    let clearance = &result.profiles.clearances[0];
+    assert_eq!(clearance.at, crossing.at);
+    assert_eq!(clearance.wanted, BRIDGE_CLEARANCE_M);
+    let reached = deck - crossing.thickness - result.heightmap.sample_game(128.0, 128.0);
+    assert_eq!(clearance.reached, reached);
+    assert_eq!(result.profiles.excesses.len(), 0);
 }

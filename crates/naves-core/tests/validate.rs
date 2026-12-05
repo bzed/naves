@@ -510,6 +510,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RoadInWater,
         Rule::RoadConflict,
         Rule::EarthworksCapped,
+        Rule::BankTooSteep,
         Rule::OrphanedEdit,
         Rule::JoinWithoutJunction,
         Rule::TunnelOmitted,
