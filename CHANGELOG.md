@@ -38,6 +38,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The in-game check takes usable shots again with the DayZ client of 2026-11-30: the client draws its window at the size of the player's `DayZ.cfg`, so the check makes its headless output that size and scales the shots, instead of photographing the window's top-left corner.
 - One imagery file that is missing or unreadable no longer costs the editor its map: the map opens without the
   satellite base, a banner over the map names the file, and the Problems tab lists it.
 - The map no longer shows stripes beside the map: where the view reaches past the map's edge, the base map is one plain dark colour instead of the edge rows and columns drawn over and over, and the Too steep to walk and Terrain changes layers draw nothing there. `render_topdown` of `naves mcp` draws the same.
