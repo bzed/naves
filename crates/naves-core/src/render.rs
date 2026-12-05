@@ -224,7 +224,18 @@ fn paint_grid(
     img
 }
 
-/// Renders the rectangle of the heightmap, north up.
+/// The colour of a view pixel outside the map: one plain neutral, the editor's surround (`1e2329`), so that the edge
+/// of the map is plain to see and nothing of the map is repeated beside it.
+pub const OUTSIDE: [u8; 4] = [0x1e, 0x23, 0x29, 255];
+
+/// Whether the map position (`east`, `north`) is on the map: from 0 to the map's side, where
+/// [`Heightmap::sample`] does not hold an edge value for it.
+fn on_map(hm: &Heightmap, east: f64, north: f64) -> bool {
+    let side = f64::from(hm.size) * f64::from(hm.cell_m);
+    (0.0..side).contains(&east) && (0.0..side).contains(&north)
+}
+
+/// Renders the rectangle of the heightmap, north up. What lies outside the map is [`OUTSIDE`].
 ///
 /// `surfaces` is only used by [`Overlay::Surface`] and `imagery` only by [`Overlay::Imagery`].
 ///
@@ -250,6 +261,9 @@ pub fn render_topdown(
     let (low, high) = hm.min_max();
     let span = if high > low { high - low } else { 1.0 };
     Ok(paint_grid(req, (width, height), |row, col, east, north| {
+        if !on_map(hm, east, north) {
+            return OUTSIDE;
+        }
         let ground = hm.sample(east, north);
         match req.overlay {
             Overlay::Imagery => {
@@ -691,6 +705,9 @@ fn terrain_changes_layer(data: &LayerData<'_>, req: &RenderRequest, size: (u32, 
         return RgbaImage::new(size.0, size.1);
     };
     paint_grid(req, size, |_, _, east, north| {
+        if !on_map(data.heightmap, east, north) {
+            return [0; 4];
+        }
         let change = f64::from(data.heightmap.sample(east, north).height)
             - f64::from(base.sample(east, north).height);
         if change.abs() < CHANGE_MIN_M {
@@ -722,6 +739,9 @@ pub fn render_layer(
     let size = req.size()?;
     Ok(match layer {
         MapLayer::TooSteepToWalk => paint_grid(req, size, |row, col, east, north| {
+            if !on_map(data.heightmap, east, north) {
+                return [0; 4];
+            }
             let steep = f64::from(data.heightmap.sample(east, north).slope_deg()) > WALK_LIMIT_DEG;
             // diagonal lines, two pixels wide, every HATCH_PX pixels
             if steep && (row + col) % HATCH_PX < 2 {

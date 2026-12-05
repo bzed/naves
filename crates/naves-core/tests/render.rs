@@ -699,3 +699,66 @@ fn an_object_with_fewer_than_three_corners_draws_nothing() {
     let img = render_layer(MapLayer::Objects, &data, &whole(&hm, 64)).unwrap();
     assert!(img.pixels().all(|p| p[3] == 0));
 }
+
+#[test]
+fn the_ground_outside_the_map_is_one_plain_colour() {
+    use naves_core::render::OUTSIDE;
+    // 8 x 8 vertices of 10 m: the map is 0 to 80 m; the view reaches 40 m past it on every side, at 1 px per metre
+    let hm = map(8, |col, row| 10.0 * col + 3.0 * row);
+    let surfaces = SurfaceGrid::from_fn(8, 10.0, |_, _| SurfaceClass::Grass);
+    for overlay in [
+        Overlay::Hillshade,
+        Overlay::Slope,
+        Overlay::Height,
+        Overlay::Surface,
+    ] {
+        let req = RenderRequest {
+            x0: -40.0,
+            y0: -40.0,
+            x1: 120.0,
+            y1: 120.0,
+            px: 160,
+            overlay,
+        };
+        let img = render_topdown(&hm, &req, Some(&surfaces), None).unwrap();
+        for (col, row, p) in img.enumerate_pixels() {
+            let east = -40.0 + f64::from(col) + 0.5;
+            let north = 120.0 - (f64::from(row) + 0.5);
+            let outside = !(0.0..80.0).contains(&east) || !(0.0..80.0).contains(&north);
+            if outside {
+                assert_eq!(p.0, OUTSIDE, "{overlay:?} at {east}, {north}");
+            } else {
+                assert_ne!(p.0, OUTSIDE, "{overlay:?} at {east}, {north}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_layers_draw_nothing_outside_the_map() {
+    // a wall at the east edge would be hatched along the whole strip beside the map if the edge were repeated
+    let hm = map(8, |col, _| if col >= 7.0 { 200.0 } else { 0.0 });
+    let base = map(8, |_, _| -50.0);
+    let data = LayerData {
+        base: Some(&base),
+        ..LayerData::new(&hm)
+    };
+    let req = RenderRequest {
+        x0: -40.0,
+        y0: -40.0,
+        x1: 120.0,
+        y1: 120.0,
+        px: 160,
+        overlay: Overlay::Hillshade,
+    };
+    for layer in [MapLayer::TooSteepToWalk, MapLayer::TerrainChanges] {
+        let img = render_layer(layer, &data, &req).unwrap();
+        for (col, row, p) in img.enumerate_pixels() {
+            let east = -40.0 + f64::from(col) + 0.5;
+            let north = 120.0 - (f64::from(row) + 0.5);
+            if !(0.0..80.0).contains(&east) || !(0.0..80.0).contains(&north) {
+                assert_eq!(p[3], 0, "{layer:?} at {east}, {north}");
+            }
+        }
+    }
+}

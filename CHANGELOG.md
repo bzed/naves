@@ -38,6 +38,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The map no longer shows stripes beside the map: where the view reaches past the map's edge, the base map is one plain dark colour instead of the edge rows and columns drawn over and over, and the Too steep to walk and Terrain changes layers draw nothing there. `render_topdown` of `naves mcp` draws the same.
 - The status line of level 0 no longer says "Press 1 to read the terrain": the levels are generated on their own, so it says that and that a digit goes to a level.
 - A terrain that cannot be read, or roads and objects that could not be generated (also for missing DayZ tools), are listed under Problems on every level; before, only the panel of the level said so.
 - A road generation in the editor that crashes says so on the Roads level ("The roads cannot be built") instead of showing "Placing roads" for good.

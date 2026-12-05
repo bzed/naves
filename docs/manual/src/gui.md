@@ -92,6 +92,9 @@ and **Imagery**.
   you can check the result before a long build. Ground that no file covers is drawn in a checkered grey, so
   a gap cannot be mistaken for ground. Without imagery files the map says how to add them.
 
+Around the map, where there is no map, every base map is one plain dark colour, the colour around the map view,
+so that the edge of the map is easy to see; the layers draw nothing there.
+
 On a small window the bottom dock folds to its button row (below 560 px of height), then the left panel to
 a thin strip with a button that opens it (below 900 px of width). The map stays. The
 [agent chat](agent.md) shares the place of the panel on its side when the window is too narrow for it.
