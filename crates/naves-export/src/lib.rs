@@ -16,6 +16,7 @@ pub mod layers;
 pub mod mission;
 pub mod navmesh;
 pub mod navmesh_server;
+pub mod osm_fetch;
 pub mod osm_import;
 pub mod osm_report;
 pub mod rvmat;

@@ -59,6 +59,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `naves osm fetch` downloads the OpenStreetMap data of the map's area from the Overpass API into
+  `osm/overpass.osm.pbf`, lists it in `sources.osm` and imports it, so a project no longer needs an extract of its own;
+  the GUI's settings offer it as **Fetch OSM data** while the project lists no extract, an answer that the server
+  marks as incomplete is refused instead of written, and a second fetch replaces the extract and reads the copy
+  again.
 - `naves landcover fetch` downloads the ESA WorldCover tiles that the map's area needs into the project's
   `landcover` folder and lists them in `sources.land_cover`, so the ground data no longer has to be fetched with
   `curl`; the tiles are the ones of the map plus the margin the reader needs, a tile that is already in the folder is

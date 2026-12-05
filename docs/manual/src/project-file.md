@@ -115,7 +115,9 @@ adds `dem/mapterhorn_dtm.tif` at the front, so it is used ahead of 1° Copernicu
 `land_cover` the [ESA WorldCover](https://esa-worldcover.org/) GeoTIFF
 tiles and `osm` the OpenStreetMap extracts (`.osm.pbf`) that decide the ground surfaces. Both are optional;
 Náves downloads them only when you ask it to: `naves landcover fetch` gets the tiles the map needs and adds them to
-`land_cover`, `naves dem fetch` does the same for the elevation. Otherwise fetch by hand, for example:
+`land_cover`, `naves dem fetch` does the same for the elevation, and `naves osm fetch` downloads the OpenStreetMap
+data of the area (from the Overpass API) and adds it to `osm` when the project has no extract of its own. Otherwise
+fetch by hand, for example:
 
 ```sh
 # land cover, a 3° × 3° tile (here N45 E012); folder landcover/

@@ -1789,6 +1789,9 @@ impl NavesApp {
         if has_osm_files {
             ui.add_space(4.0);
             self.osm_import_ui(ui, osm_import::ImportPlace::Settings);
+        } else {
+            ui.add_space(4.0);
+            self.osm_fetch_ui(ui);
         }
         ui.add_space(8.0);
         self.imagery_section(ui);

@@ -46,3 +46,30 @@ fn dem_terrarium_seeds() {
     }
     assert!(seen >= 4, "seeds in {}", dir.display());
 }
+
+#[test]
+fn osm_overpass_json_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/osm_overpass_json");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&path).unwrap();
+        let result = naves_export::osm_fetch::osm_from_overpass_json(bytes.as_slice());
+        match name.as_str() {
+            "valid" => {
+                let (data, skipped) = result.unwrap();
+                assert_eq!(skipped, 0);
+                assert_eq!(data.nodes.len(), 4);
+            }
+            "bad_elements" => {
+                let (_, skipped) = result.unwrap();
+                assert_eq!(skipped, 6, "the elements that cannot be used");
+            }
+            // a cut-off answer and one with a remark of the server, which says the data is incomplete
+            _ => assert!(result.is_err(), "seed {name}"),
+        }
+        seen += 1;
+    }
+    assert!(seen >= 4, "seeds in {}", dir.display());
+}

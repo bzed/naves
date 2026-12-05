@@ -90,6 +90,10 @@ heightmap vertices.
 The elevation, land cover and OpenStreetMap files are listed under the form. They are edited in `naves.toml` for now;
 see [the project file](project-file.md#sources). Changing a list reloads the map.
 
+When the project lists no OpenStreetMap file at all, **Fetch OSM data** under them downloads the data of the map's
+area from the Overpass API, lists it in `naves.toml` and imports it (the same as `naves osm fetch`); it runs in the
+background like the import, and the button gives way to the two below once the project lists the extract.
+
 When the project lists OpenStreetMap files, **Import OSM data** under them makes the project's own copy of that data
 (the same as `naves osm import`): it runs in the background, the log shows its progress (a line at the start of every pass over the extracts) and the line under the button
 the result. It adds only what the copy lacks, and does nothing when the copy covers the map. **Refresh…** asks first,

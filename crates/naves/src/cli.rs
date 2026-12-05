@@ -27,6 +27,7 @@ use naves_export::navmesh::{
     NavmeshOptions, NavmeshReport, NavmeshSource, generate_navmesh, seed_of_report,
 };
 use naves_export::navmesh_server::{DATA_PORT, DataServer, ServerOptions, Stopper};
+use naves_export::osm_fetch::{OVERPASS_ENDPOINT, fetch_osm};
 use naves_export::osm_import::{ImportOutcome, import_with};
 use naves_export::tools::Tools;
 
@@ -185,6 +186,12 @@ enum OsmAction {
         #[arg(long)]
         refresh: bool,
     },
+    /// Download the OpenStreetMap data of the area of a project from the Overpass API into `osm/overpass.osm.pbf`,
+    /// list it in `sources.osm` and import it. For a project without extracts of its own.
+    Fetch {
+        /// The project folder (default: the current folder).
+        dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -292,6 +299,7 @@ pub fn run(cli: Cli) -> Result<()> {
             OsmAction::Import { dir, refresh } => {
                 osm_import(&dir.unwrap_or_else(|| PathBuf::from(".")), refresh)
             }
+            OsmAction::Fetch { dir } => osm_fetch(&dir.unwrap_or_else(|| PathBuf::from("."))),
         },
         Command::Gui { dir } => crate::gui::run(&dir.unwrap_or_else(|| PathBuf::from("."))),
         Command::Man => {
@@ -717,6 +725,21 @@ fn run_mcp(dir: Option<&Path>, attach: Option<Option<&str>>, project: Option<&Pa
         }
         _ => anyhow::bail!("give a project folder, or --attach to use a running editor"),
     }
+}
+
+/// `naves osm fetch`: downloads the OpenStreetMap data of the project's area, lists it and imports it.
+fn osm_fetch(dir: &Path) -> Result<()> {
+    let project = Project::load(dir)?;
+    output::note(
+        "OpenStreetMap data © OpenStreetMap contributors, ODbL 1.0; asked for at the Overpass API \
+         (https://overpass-api.de/)",
+    );
+    let file = fetch_osm(dir, &project, OVERPASS_ENDPOINT, &output::note)?;
+    output::result(&format!("Added {}.", file.display()));
+    output::result(&format!(
+        "The project's copy {COPY_PBF} holds the data; `naves build` uses it."
+    ));
+    Ok(())
 }
 
 /// `naves osm import`: imports the OpenStreetMap extracts of the project into its own copy.

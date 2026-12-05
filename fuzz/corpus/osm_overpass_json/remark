@@ -1,0 +1,12 @@
+{
+  "version": 0.6,
+  "elements": [
+    {
+      "type": "node",
+      "id": 1001,
+      "lat": 47.5700000,
+      "lon": 12.9400000
+    }
+  ],
+  "remark": "runtime error: Query timed out in \"recurse\" at line 1 after 601 seconds."
+}

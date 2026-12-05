@@ -159,6 +159,23 @@ fn a_project_without_osm_files_has_no_button() {
 }
 
 #[test]
+fn a_project_without_extracts_offers_to_fetch_them() {
+    let root = tempfile::tempdir().unwrap();
+    // no extract listed: there is nothing to import, so the settings offer the download instead
+    let dir = project(&root.path().join("a"));
+    let mut h = state_harness(app(&root.path().join("a"), &dir));
+    h.run_steps(4);
+    assert_eq!(buttons(&h, "Fetch OSM data"), 1);
+    assert_eq!(buttons(&h, "Import OSM data"), 0);
+    // with an extract listed the fetch has nothing to do, and the import button takes its place
+    let dir = without_copy(&root.path().join("b"));
+    let mut h = state_harness(app(&root.path().join("b"), &dir));
+    h.run_steps(4);
+    assert_eq!(buttons(&h, "Fetch OSM data"), 0);
+    assert!(buttons(&h, "Import OSM data") >= 1);
+}
+
+#[test]
 fn a_refresh_asks_before_it_replaces_the_copy() {
     let root = tempfile::tempdir().unwrap();
     let dir = with_roads(root.path());

@@ -219,3 +219,28 @@ When an extract has changed since the import, a plain import stops and names the
 A refresh lists the edits in `edits/ways.toml` whose OpenStreetMap original changed (`w<id>` for a way, `n<id>` for
 a node you moved whose original position is another now): they still apply, but may no
 longer match it. See [Troubleshooting](troubleshooting.md) and [Project file](project-file.md).
+
+## `naves osm fetch`
+
+```sh
+naves osm fetch [DIR]
+```
+
+Downloads the OpenStreetMap data of the area of the project in `DIR` (default: the current folder) from the
+[Overpass API](https://overpass-api.de/) and imports it, for a project that has no extract of its own yet. It asks for
+every node, way and relation of the area to import (the map plus 1 km on every side) and then writes, inside the
+project:
+
+- `osm/overpass.osm.pbf`, the answer as an extract (written atomically);
+- the entry `osm/overpass.osm.pbf` at the end of `sources.osm` of `naves.toml` (a project that lists it already keeps
+  one entry);
+- the project's own copy `osm/copy.osm.pbf`, read from the new extract.
+
+The query is `[out:json][timeout:600][maxsize:1073741824];(nwr(S,W,N,E););(._;>;);out body;` with the corners of the
+area in degrees with seven decimals, rounded outwards so the answer covers the whole area. The answer may be up to
+1 GB; one that the server marks as incomplete (it ran into its limits or the query timed out) is refused rather than
+written, because the extract would claim an area it does not hold. Elements the fetch cannot use (a node without a
+position, a relation member of an unknown type) are left out and counted in a progress line.
+
+The data is © OpenStreetMap contributors, ODbL 1.0, which the built map credits. A second fetch replaces the extract
+and reads the project's copy again. See [Getting started](getting-started.md#roads) and [Project file](project-file.md).
