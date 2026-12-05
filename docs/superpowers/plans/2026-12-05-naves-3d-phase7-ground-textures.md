@@ -12,19 +12,20 @@ build writes, as the game blends them; the 2D picture stays for the distance.
 
 **Architecture:** The build already writes per tile a palette of four materials (ground plan) and a mask. The view
 loads, per visible tile within `GROUND_DETAIL_M`, the tile's four materials' colour (`_ca`) and detail (`_nopx`)
-textures through `dayzmake-core`'s file lookup, and a terrain shader variant blends them by the mask's RGB channels
+textures through `naves-export::game_files::GameFiles` (phase 1b; `dayzmake-core` 0.6.4 `index::files`), and a terrain shader variant blends them by the mask's RGB channels
 (black = slot 0, red, green, blue = 1–3), fading to the drape beyond the distance. Phase 2's drape input is the seam
 (design 5.3).
 
 **Tech Stack:** Rust 1.99; `naves-render` (`terrain.wgsl`, `gpu.rs`), `naves-export` (`layers::Palette`, the masks),
-`dayzmake-core` file index (bzed/dayzmake#153) and `paa`.
+`naves-export::game_files::GameFiles` (`read_paa`, `read_rvmat` from phase 4 Task 1) and
+`dayzmake-core` `paa`.
 
 **Spec:** `docs/superpowers/specs/2026-12-01-3d-view-design.md` 5.3 ("Game ground textures"), 7 (phase 7); the ground
 plan `2026-12-05-naves-ground.md` (per-tile palettes) and `docs/formats/terrain-layers.md` (mask colours, AVGC/MAXC).
 
-**Blocked by:** the ground plan (Task 3: `Palette`, per-tile materials) and bzed/dayzmake#153 (finding the surface
-textures by path). Uses the texture loader of phase 4 Task 3 if merged; otherwise that task's `texture_pixels` comes
-first here.
+**Blocked by:** the ground plan (Task 3: `Palette`, per-tile materials) and phase 1b (`GameFiles`). bzed/dayzmake#153
+is closed and released in dayzmake-core 0.6.4. Uses phase 4 Task 1 (`read_paa`, `read_rvmat`) and Task 3
+(`texture_pixels`) if merged; otherwise those two pieces come first here.
 
 ## Global Constraints
 

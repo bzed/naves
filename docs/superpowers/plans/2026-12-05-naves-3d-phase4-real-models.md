@@ -16,15 +16,16 @@ proxies, `.rvmat` stages, PAA mipmaps) into GPU meshes and textures, cached per 
 with alpha test and a normal map. Instances are batched per (model, LOD); LOD by screen size; beyond the view distance
 the drape stands in. Stand-ins of phase 3 remain the fallback for any model that does not read.
 
-**Tech Stack:** Rust 1.99; `dayzmake-core` with `index` + `image` (needs the release that closes
-**bzed/dayzmake#153**: file index for textures and materials, path lookup across game and mods, reading many entries
-per PBO); `naves-render` (wgpu: BC textures where `Features::TEXTURE_COMPRESSION_BC` exists), `naves` GUI and MCP.
+**Tech Stack:** Rust 1.99; `dayzmake-core` ≥ 0.6.4 with `index` + `image` (0.6.4 closed bzed/dayzmake#153: the file
+index `index::files` with `FileLookup` over game and mods and `read_entries` for many entries per PBO), reached through
+phase 1b's `naves-export::game_files::GameFiles`; `naves-render` (wgpu: BC textures where `Features::TEXTURE_COMPRESSION_BC` exists), `naves` GUI and MCP.
 
 **Spec:** `docs/superpowers/specs/2026-12-01-3d-view-design.md` sections 5.0 items 1–4, 5.1 (thumbnails, preview),
 5.4 (real models), 5.9, 5.10 (`model_info`, `model_preview`), 7 (phase 4).
 
-**Blocked by:** bzed/dayzmake#153 released, and phase 3 merged. Task 1 is the bump; do not work around the issue in
-Náves (design 5.0: reusable readers go into dayzmake-core first).
+**Blocked by:** phase 3 merged (and with it phase 1b, which bumps `dayzmake-core` to 0.6.4 and adds `GameFiles`).
+bzed/dayzmake#153 is closed and released in dayzmake-core 0.6.4 (dayzmake 3.2.6, 2026-12-05). Readers that are
+missing in dayzmake-core still go there first, not into Náves (design 5.0).
 
 ## Global Constraints
 
@@ -54,13 +55,25 @@ Náves (design 5.0: reusable readers go into dayzmake-core first).
 
 ---
 
-### Task 1: dayzmake-core with the file index
+### Task 1: Textures and materials through `GameFiles`
 
-**Files:** Modify `Cargo.toml` files (version with #153), `Cargo.lock`; Test the existing suite
+The bump to 0.6.4 and `GameFiles` come from phase 1b Task 1. This task adds what models need on top: a model names its
+textures and `.rvmat`s by game path, often in another PBO or mod than the model.
 
-- [ ] **Step 1:** `cargo add` the released version (features `index`, `image`, and the ones already used); read the
-  release's changes for the dependency review; `make deny`, `make check`.
-- [ ] **Step 2:** Commit `build: dayzmake-core <version> for the file index` (review in the message).
+**Files:** Modify `crates/naves-export/src/game_files.rs`; Test `crates/naves-export/tests/game_files.rs`
+
+**Interfaces:**
+- Produces: `impl GameFiles { pub fn read_paa(&self, path: &str) -> Result<Paa, GameFilesError>;
+  pub fn read_rvmat(&self, path: &str) -> Result<Rvmat, GameFilesError>; }` and `pub fn texture_key(path: &str) -> Option<String>`
+  that strips a leading `\`, keeps procedural textures (`#(argb,…)`) out (`None`; Task 3 colours them with `dayzmake_core::rvmat::procedural_colour`), and adds `.paa` when the path has
+  no extension (configs and rvmats often leave it out); both read through `read_many` so a model's textures cost one
+  header read per PBO.
+
+- [ ] **Step 1: failing tests**: `a_mod_texture_hides_the_game_texture`, `texture_paths_without_extension_find_the_paa`,
+  `procedural_textures_are_not_looked_up`, `a_texture_in_another_pbo_than_the_model_is_found`,
+  `a_missing_texture_is_an_error_not_a_panic`; synthetic PBOs written with `dayzmake-core`'s PBO writer.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `feat: read model textures and materials by game path`.
 
 ### Task 2: Meshes and the cache
 
@@ -72,7 +85,7 @@ Náves (design 5.0: reusable readers go into dayzmake-core first).
   `pub struct LodMesh { pub resolution: f32, pub positions: Vec<[f32; 3]>, pub normals: Vec<[f32; 3]>,
   pub uvs: Vec<[f32; 2]>, pub indices: Vec<u32>, pub sections: Vec<SectionDraw>, pub proxies: Vec<(String, [[f32; 4]; 3])> }`,
   `pub struct SectionDraw { pub first: u32, pub count: u32, pub texture: Option<String>, pub material: Option<String> }`;
-  `pub fn load_model(path: &str, files: &FileLookup, cache: &ModelCache) -> Result<ModelMesh, ModelError>` reading the
+  `pub fn load_model(path: &str, files: &GameFiles, cache: &ModelCache) -> Result<ModelMesh, ModelError>` reading the
   visual LODs (`MeshLods::Resolutions` of the resolutions below 1000) through dayzmake-core.
 
 - [ ] **Step 1: failing tests**: `a_synthetic_model_loads_its_visual_lods`, `an_undecodable_lod_falls_back_once`,
