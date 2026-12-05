@@ -1344,6 +1344,18 @@ impl NavesApp {
         rows.extend(self.road_problems.iter().cloned());
         rows.extend(self.edit_problems.iter().cloned());
         rows.extend(self.agent_problems.rows());
+        // a level that could not be generated is seen from every level, not only in its own panel: the problem
+        // belongs to no level, so the list shows it wherever you are
+        if let HeightmapState::Failed(error) = &self.heightmap {
+            rows.push(problems::Problem::note(format!(
+                "The terrain could not be read: {error}"
+            )));
+        }
+        if let RoadsState::Failed(error) | RoadsState::ToolsMissing(error) = &self.roads {
+            rows.push(problems::Problem::note(format!(
+                "The roads and objects could not be generated: {error}"
+            )));
+        }
         if let Some(error) = &self.form.error {
             rows.push(problems::Problem::note(format!("Not saved: {error}")));
         }

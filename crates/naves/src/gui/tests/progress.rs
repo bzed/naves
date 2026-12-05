@@ -128,3 +128,45 @@ fn a_level_that_is_done_says_nothing() {
     assert_eq!(value_of(&h, "4 Roads and paths"), "");
     assert_eq!(value_of(&h, "7 Objects"), "");
 }
+
+#[test]
+fn a_level_that_failed_is_listed_under_problems() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut h, tx) = fed(root.path());
+    tx.send(RoadsMsg::ToolsMissing(
+        "Steam not found; set STEAM_ROOT".into(),
+    ))
+    .unwrap();
+    h.run_steps(3);
+    let rows = &h.state().problems.rows;
+    let row = rows
+        .iter()
+        .find(|p| p.message.contains("Steam not found; set STEAM_ROOT"))
+        .unwrap_or_else(|| panic!("not a problem: {rows:?}"));
+    assert_eq!(
+        row.message,
+        "The roads and objects could not be generated: Steam not found; set STEAM_ROOT"
+    );
+    // the list follows the active level: a problem of no level is seen from every one, level 0 too
+    assert_eq!(row.level, None);
+}
+
+#[test]
+fn a_map_that_cannot_be_read_is_listed_under_problems() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut app = app(root.path(), &dir);
+    app.job = None;
+    app.heightmap = HeightmapState::Failed("the DEM is damaged".into());
+    let mut h = state_harness(app);
+    h.run_steps(3);
+    assert!(
+        h.state()
+            .problems
+            .rows
+            .iter()
+            .any(|p| p.message == "The terrain could not be read: the DEM is damaged"),
+        "{:?}",
+        h.state().problems.rows
+    );
+}

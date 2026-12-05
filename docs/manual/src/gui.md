@@ -522,7 +522,9 @@ fails they give the reason (a missing tool is named together with the variable t
 invalid value.
 
 **Problems** lists what is wrong: the warnings and the error of the last build, the notes of the imagery merge,
-and a setting that was not saved. They stay in the build log too. The tab says how many there are ("Problems 3");
+a setting that was not saved, and a level that could not be generated (a terrain that cannot be read, roads and
+objects that could not be generated, for example because the DayZ tools are missing); those last ones are listed
+on every level. They stay in the build log too. The tab says how many there are ("Problems 3");
 with none it says "No problems". The list follows the level you are in, and the box **All** shows every level.
 A row that has a position takes the map there when you click it. **F8** goes to the next problem and
 **Shift+F8** to the previous one, wrapping around. The box *Problems on the map* in the section *Base map* on the
