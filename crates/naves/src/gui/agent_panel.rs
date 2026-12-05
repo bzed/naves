@@ -59,7 +59,7 @@ pub enum SharedTab {
 /// The chat panel's own state. What the conversation holds is [`super::conversation::Conversation`]'s.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "four separate choices of one panel: open, the view follows, it goes to the newest entry now, and the field takes the cursor"
+    reason = "one separate choice each: open, the view follows, it goes to the newest entry now, the field takes the cursor, and the agent started for this opening"
 )]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatUi {
@@ -84,6 +84,9 @@ pub struct ChatUi {
     pub field_focused: bool,
     /// The question whose first option was given the keyboard, so that it is given once.
     pub question_focus: Option<u64>,
+    /// The agent of the settings was started for this opening of the panel: it starts once, and an agent that
+    /// stopped afterwards is not started again by itself.
+    pub auto_started: bool,
 }
 
 impl Default for ChatUi {
@@ -99,6 +102,7 @@ impl Default for ChatUi {
             focus_field: false,
             field_focused: false,
             question_focus: None,
+            auto_started: false,
         }
     }
 }
@@ -181,7 +185,9 @@ const START_AGAIN: &str = "Start again";
 /// when it was asked to, since the next message then starts it again (spec 5.6).
 #[must_use]
 pub fn restart_word(app: &NavesApp) -> &'static str {
-    let stopped = app.chat.state == AgentState::Stopped && !app.chat.entries.is_empty();
+    // an agent that ended during its start leaves the conversation empty, but what it printed is there
+    let stopped = app.chat.state == AgentState::Stopped
+        && (!app.chat.entries.is_empty() || app.chat.stderr_tail.is_some());
     if stopped || app.chat.did_not_stop {
         START_AGAIN
     } else {
@@ -271,8 +277,31 @@ pub fn shows_the_chat(app: &NavesApp) -> bool {
     app.chat_ui.shared_tab == SharedTab::Agent
 }
 
+/// Starts the agent the settings name, once for each opening of the panel, so that its settings and its model fill
+/// the header before the first message; opening a session sends no prompt. Without an agent of the settings nothing
+/// is started and nothing is said here: that note belongs to the first message (spec 5.6).
+fn start_once(app: &mut NavesApp, ctx: &egui::Context) {
+    if app.chat_ui.auto_started {
+        return;
+    }
+    app.chat_ui.auto_started = true;
+    let chosen = app.prefs.agent.use_agent.as_deref();
+    let set_up = app
+        .prefs
+        .agent
+        .agents
+        .iter()
+        .any(|agent| Some(agent.id.as_str()) == chosen);
+    if set_up && app.agent_client.is_none() {
+        app.agent_start(ctx);
+    }
+}
+
 /// The panel's content: the header, then the conversation and the field.
 pub fn inside(app: &mut NavesApp, ui: &mut egui::Ui) {
+    // this is where the panel is drawn, whether it stands beside the map or in the place it shares: an agent that
+    // is set up starts with it
+    start_once(app, ui.ctx());
     header(app, ui);
     ui.add_space(GAP);
     ui.separator();

@@ -22,6 +22,7 @@ use tokio::runtime::Runtime;
 use super::*;
 use crate::agent::client::{EDITOR_FAILED_NOTE, NO_EDITOR_NOTE};
 use crate::agent::events::{AgentState, Event, ToolCallView, ToolContentView};
+use crate::gui::agent_panel;
 use crate::gui::conversation::{Conversation, Entry};
 use crate::gui::edit::hit::Target;
 use crate::gui::levels::Level;
@@ -349,6 +350,66 @@ fn no_agent_set_up_says_where() {
     // the same when the chosen id names no agent of the list
     c.app_mut().prefs.agent.use_agent = Some("gone".into());
     assert!(!c.app_mut().agent_send(&ctx, "hello"));
+}
+
+/// The example binary of the fake ACP agent, which `cargo test --all-targets` builds next to the test executable.
+fn fake_acp_agent() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let name = format!("fake_acp_agent{}", std::env::consts::EXE_SUFFIX);
+    let path = exe
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("examples")
+        .join(name);
+    assert!(
+        path.exists(),
+        "{} is missing; run `cargo build --examples`",
+        path.display()
+    );
+    path
+}
+
+#[test]
+fn an_agent_that_exits_at_start_shows_its_error() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut app = app(root.path(), &dir);
+    // a real program, not the in-process fake: it says what it did not take and ends before it answers anything
+    app.prefs.agent.use_agent = Some("fake".into());
+    app.prefs.agent.agents = vec![AgentCommand {
+        id: "fake".into(),
+        name: "Fake".into(),
+        command: fake_acp_agent(),
+        args: vec!["exit-at-start".into()],
+        chosen: BTreeMap::default(),
+        models: Vec::new(),
+    }];
+    let mut h = state_harness(app);
+    // the agent of the settings starts as the panel opens, so the reason it could not run comes without a message
+    h.state_mut().toggle_chat();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while h.state().chat.stderr_tail.is_none() || h.state().chat.state != AgentState::Stopped {
+        assert!(
+            Instant::now() < deadline,
+            "the agent of the settings did not start and end: {:?}",
+            h.state().chat.entries
+        );
+        h.step();
+        std::thread::yield_now();
+    }
+    h.run_steps(2);
+    // what the agent printed last stands above the field, under the words that say it stopped
+    assert!(h.query_by_label_contains("The agent stopped.").is_some());
+    assert!(
+        h.query_by_label_contains("unrecognized arguments")
+            .is_some(),
+        "the chat shows why the agent ended"
+    );
+    // the panel says only that it is open; the header offers to start the agent again
+    assert_eq!(agent_panel::toggle_state(h.state()).0, "Agent");
+    assert_eq!(agent_panel::restart_word(h.state()), "Start again");
 }
 
 #[test]

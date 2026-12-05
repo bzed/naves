@@ -154,8 +154,8 @@ behind **New messages ▼** at the bottom, which brings the view back.
 
 The field at the bottom of the panel is where you talk. **Enter** sends what you wrote, **Shift+Enter** begins a new
 line, and the field grows from three lines to eight as you type. **Send** does the same as Enter, and is greyed out
-while the field is empty. The agent starts with your first message, not with the panel: until then the chat says
-which agent will answer.
+while the field is empty. The agent starts as soon as the panel opens, so that its model and its other settings can be
+chosen before the first message; an agent that stopped is started again by the next message or by **Start again**.
 
 While a turn runs, **Send** becomes **Stop** and Enter sends nothing; **Stop** cancels the turn
 (`session/cancel`, so the agent keeps its conversation and its context). A message that was still waiting for the agent
@@ -187,7 +187,7 @@ it and starts a fresh one.
 - No agent is set up yet: **No agent is set up. Choose one in Settings → Agent.** with the button **Open Settings →
   Agent**, which opens the settings on their agent tab.
 - An agent is set up and nothing is said yet: where the conversation will be, **Ask about the map, or say what to
-  change. {agent} starts with your first message.**
+  change. {agent} answers here.**
 - The agent's program is not there: **Cannot start gemini: the program was not found. Set its path in Settings →
   Agent.**
 - The agent lost the editor while it ran (you switched **Let agents use the editor** off or on): **The agent has

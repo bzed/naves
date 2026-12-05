@@ -63,10 +63,12 @@ written in this plan. AGENTS.md applies in full.
 
 ## Part A: agent arguments (maintainer: "missing the model selector in the acp connector")
 
-Root cause, found 2026-12-05: `~/.config/naves/settings.toml` holds `args = [""]` for `vibe-acp` (an empty row
-added with "+" in Settings → Agent is saved as it is). `vibe-acp ""` exits 2 with `unrecognized arguments`, so no
-session starts and no `configOptions` (vibe-acp 3.2.1 does send `mode`, `model`, `thinking`) arrive. The model choice
-lives inside the agent dropdown of the chat header and is filled from the first session.
+Root cause, corrected during execution 2026-12-05: the first guess (an `args = [""]` reaching `vibe-acp`) was
+wrong; the loader has dropped blank arguments since 4177f6f (2026-12-01). The maintainer's `settings.toml` was never
+saved again after that, so no agent session ran in their editor after phase 5, and the model choice inside the agent
+dropdown is only filled from a session's `configOptions` (vibe-acp 3.2.1 sends `mode`, `model` with 4 choices,
+`thinking`). A session opened only with the first message. Added Task A3: the chat starts its agent when the panel
+opens. A1 shrank to keeping non-blank arguments as typed.
 
 Branch `agent-args`, worktree `/var/tmp/naves-followups/agent-args`.
 

@@ -79,7 +79,8 @@ impl Draft {
         }
     }
 
-    /// The entry the fields hold. An argument row left empty says nothing and is not passed on.
+    /// The entry the fields hold. An argument row left blank says nothing and is not passed on; every other argument
+    /// is taken whole, the spaces around its text included.
     fn agent(&self) -> AgentCommand {
         AgentCommand {
             id: self.id.clone(),
@@ -88,8 +89,8 @@ impl Draft {
             args: self
                 .args
                 .iter()
-                .map(|a| a.trim().to_string())
-                .filter(|a| !a.is_empty())
+                .filter(|a| !a.trim().is_empty())
+                .cloned()
                 .collect(),
             chosen: self.chosen.clone(),
             models: self.models.clone(),

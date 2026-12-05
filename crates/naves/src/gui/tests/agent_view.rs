@@ -1209,19 +1209,21 @@ fn the_empty_states_say_what_to_do() {
         "the button opens the settings on their agent tab"
     );
 
-    // set up, nothing said yet: the agent starts with the first message
+    // set up, nothing said yet: the panel starts the agent by itself, and the note the session writes about the
+    // editor's connection is what stands there now
     let mut t = talking(Mode::Answers, false);
     t.open();
+    step_until(&mut t.h, |h| h.state().chat.state == AgentState::Ready);
     assert!(
-        t.h.query_by_label_contains(
-            "Ask about the map, or say what to change. Fake starts with your first message."
-        )
-        .is_some(),
-        "the chat says what to do"
+        t.h.state().agent_client.is_some(),
+        "opening the panel starts the agent"
     );
+    t.h.state_mut().chat.entries.clear();
+    t.h.run_steps(2);
     assert!(
-        t.h.state().agent_client.is_none(),
-        "nothing is started that was not asked for"
+        t.h.query_by_label_contains("Ask about the map, or say what to change. Fake answers here.")
+            .is_some(),
+        "the chat says what to do while nothing is in it"
     );
 }
 
