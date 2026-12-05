@@ -1,0 +1,224 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The corner of the map top right: a compass rose of five views in the 3D view, one button for the whole map on the
+//! map. The rectangle behind the buttons keeps the letters readable over bright relief, and it sits in the corner of
+//! the map rather than in a toolbar, so that it reads as part of the map.
+
+use eframe::egui::{self, Align2, FontId, Sense, WidgetInfo};
+use naves_render::ViewPreset;
+
+use super::NavesApp;
+use super::shortcuts::Action;
+use super::theme::active as accent;
+
+/// The side of a button, in pixels.
+const BUTTON: f32 = 28.0;
+/// How far the corner stays from the edges of the map, in pixels.
+const EDGE: f32 = 8.0;
+/// The radius of the rectangle behind the buttons, in pixels.
+const RADIUS: f32 = 4.0;
+/// How opaque that rectangle is: the letters stay readable over bright relief, the map shows through.
+const VEIL: f32 = 0.92;
+/// The width of the outline of a hovered, focused or last used button, in pixels.
+const OUTLINE: f32 = 2.0;
+/// The height of a letter, in points.
+const FONT: f32 = 15.0;
+
+/// What a button of the corner shows: a letter, or a mark drawn with lines. The installed fonts have neither `◎`
+/// (U+25CE) nor `⤢` (U+2922), and a missing glyph is a panic, so those two are drawn.
+#[derive(Clone, Copy)]
+enum Mark {
+    /// A letter: the side the camera stands on.
+    Letter(&'static str),
+    /// A circle with a dot in it: straight down from above.
+    Above,
+    /// The four corners of a frame opening outwards: the whole map.
+    Corners,
+}
+
+/// The five buttons of the rose: their column and row in the 3 by 3 grid (0 is left and top), the mark, what the
+/// tooltip and a screen reader say, and the preset.
+const ROSE: [(u8, u8, Mark, &str, ViewPreset); 5] = [
+    (
+        1,
+        0,
+        Mark::Letter("N"),
+        "View from the north",
+        ViewPreset::North,
+    ),
+    (
+        0,
+        1,
+        Mark::Letter("W"),
+        "View from the west",
+        ViewPreset::West,
+    ),
+    (1, 1, Mark::Above, "View from above", ViewPreset::Above),
+    (
+        2,
+        1,
+        Mark::Letter("E"),
+        "View from the east",
+        ViewPreset::East,
+    ),
+    (
+        1,
+        2,
+        Mark::Letter("S"),
+        "View from the south",
+        ViewPreset::South,
+    ),
+];
+
+/// What the whole-map button says in words, as its tooltip and to a screen reader.
+const WHOLE_MAP: &str = "Show the whole map";
+
+/// The id salt of the areas of the corner, so that every button keeps its place, its focus and its tooltip.
+const CORNER: &str = "view-presets";
+
+/// What a click in the corner asked for.
+enum Press {
+    /// Put the active view on this preset.
+    Preset(ViewPreset),
+    /// Show the whole map.
+    WholeMap,
+}
+
+/// Draws the corner over the map: the compass rose when the active view takes presets, the whole-map button when it
+/// does not.
+pub(super) fn overlay(app: &mut NavesApp, ui: &mut egui::Ui, map: egui::Rect) {
+    let presets = app.views.active().has_presets();
+    if presets {
+        forget_moved(app);
+    } else {
+        // a view without presets has no button that could keep an outline
+        app.preset_shown = None;
+    }
+    let grid = if presets {
+        egui::Vec2::splat(BUTTON * 3.0)
+    } else {
+        egui::Vec2::splat(BUTTON)
+    };
+    let at = egui::pos2(map.right() - EDGE - grid.x, map.top() + EDGE);
+    // The rectangle is painted, not a widget of its own: a click in one of the four empty corners round the rose
+    // belongs to the map under it.
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(at, grid),
+        RADIUS,
+        ui.visuals().panel_fill.gamma_multiply(VEIL),
+    );
+    let pressed = if presets {
+        rose(app, ui, at)
+    } else {
+        whole_map(app, ui, at)
+    };
+    match pressed {
+        Some(Press::Preset(preset)) => {
+            app.view_preset(preset);
+            // the button keeps its outline until the view moves away from where the preset put it
+            app.preset_shown = Some((preset, app.views.active().focus()));
+        }
+        Some(Press::WholeMap) => app.show_whole_map(),
+        None => {}
+    }
+}
+
+/// Drops the outline of the preset used last once the view no longer shows the place it showed then: the camera
+/// moved, or the map was panned or zoomed.
+fn forget_moved(app: &mut NavesApp) {
+    let shown = app.views.active().focus();
+    if let Some((_, then)) = app.preset_shown
+        && shown != then
+    {
+        app.preset_shown = None;
+    }
+}
+
+/// The five buttons of the rose, `at` being the top left corner of its grid. `Some` with the preset of the button
+/// that was clicked.
+fn rose(app: &NavesApp, ui: &egui::Ui, at: egui::Pos2) -> Option<Press> {
+    let mut pressed = None;
+    for (column, row, mark, words, preset) in ROSE {
+        let cell = at + egui::vec2(f32::from(column) * BUTTON, f32::from(row) * BUTTON);
+        let chosen = app.preset_shown.is_some_and(|(used, _)| used == preset);
+        if button(ui, cell, mark, words, chosen)
+            .on_hover_text(words)
+            .clicked()
+        {
+            pressed = Some(Press::Preset(preset));
+        }
+    }
+    pressed
+}
+
+/// The one button of the map: the whole map, in the same corner. `Some` once it is clicked.
+fn whole_map(app: &NavesApp, ui: &egui::Ui, at: egui::Pos2) -> Option<Press> {
+    let hint = match app.bindings.key_text(Action::FrameMap, app.panel.active) {
+        Some(key) => format!("{WHOLE_MAP} ({key})"),
+        None => WHOLE_MAP.to_string(),
+    };
+    button(ui, at, Mark::Corners, WHOLE_MAP, false)
+        .on_hover_text(hint)
+        .clicked()
+        .then_some(Press::WholeMap)
+}
+
+/// A button of the corner, in a place of its own over the map: `mark` in the middle, `words` for a screen reader,
+/// and the outline of the accent while it is hovered, focused or `chosen`. The caller adds the tooltip.
+fn button(ui: &egui::Ui, at: egui::Pos2, mark: Mark, words: &str, chosen: bool) -> egui::Response {
+    egui::Area::new(egui::Id::unique((CORNER, words)))
+        .order(egui::Order::Foreground)
+        .fixed_pos(at)
+        .show(ui.ctx(), |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            let (cell, response) =
+                ui.allocate_exact_size(egui::Vec2::splat(BUTTON), Sense::click());
+            response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, chosen, words));
+            let painter = ui.painter();
+            painter.rect_filled(cell, 0.0, ui.visuals().faint_bg_color);
+            paint(painter, cell, mark, ui.visuals().text_color());
+            if chosen || response.hovered() || response.has_focus() {
+                painter.rect_stroke(
+                    cell,
+                    0.0,
+                    egui::Stroke::new(OUTLINE, accent(ui.visuals())),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            response
+        })
+        .inner
+}
+
+/// Puts `mark` in the middle of `cell`.
+fn paint(painter: &egui::Painter, cell: egui::Rect, mark: Mark, colour: egui::Color32) {
+    let line = egui::Stroke::new(1.5, colour);
+    match mark {
+        Mark::Letter(letter) => {
+            painter.text(
+                cell.center(),
+                Align2::CENTER_CENTER,
+                letter,
+                FontId::proportional(FONT),
+                colour,
+            );
+        }
+        Mark::Above => {
+            painter.circle_stroke(cell.center(), 6.0, line);
+            painter.circle_filled(cell.center(), 2.0, colour);
+        }
+        Mark::Corners => {
+            let legs = cell.shrink(7.0);
+            for (corner, out) in [
+                (legs.left_top(), egui::vec2(1.0, 1.0)),
+                (legs.right_top(), egui::vec2(-1.0, 1.0)),
+                (legs.left_bottom(), egui::vec2(1.0, -1.0)),
+                (legs.right_bottom(), egui::vec2(-1.0, -1.0)),
+            ] {
+                painter.line_segment([corner, corner + egui::vec2(5.0 * out.x, 0.0)], line);
+                painter.line_segment([corner, corner + egui::vec2(0.0, 5.0 * out.y)], line);
+            }
+        }
+    }
+}

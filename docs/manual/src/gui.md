@@ -193,6 +193,18 @@ terrain the new roads shaped.
 The whole map is draped as one picture of up to 4096 pixels on a side; layers and the base map are drawn again when
 the map changes (an edit, a new build), not when you fade a layer.
 
+## Finding your way back
+
+The corner of the map top right brings back a whole view of the project.
+
+In the 3D view it is a compass rose of five buttons. **N**, **E**, **S** and **W** stand where the camera goes — **N**
+is north of the map, looking south — and the circle with a dot in it looks straight down, north up. A view from a
+side looks across the map at 35° down, the view from above at 89°. The button you used last keeps a blue outline
+until the camera moves again.
+
+On the map the same corner holds one button, four corners of a frame opening outwards: it shows the whole map, as
+**Shift+F** does.
+
 ## The road lines on the map
 
 On the Roads level the roads as read from OpenStreetMap are drawn over the built roads, so that you can see where

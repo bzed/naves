@@ -17,6 +17,8 @@ const DOLLY_STEP: f64 = 0.15;
 const MIN_DOLLY_DISTANCE: f64 = 2.0;
 /// The camera is kept at least this many metres above the ground below it.
 const MIN_CLEARANCE: f64 = 1.5;
+/// The pitch of the four side presets, in degrees.
+const SIDE_PITCH_DEG: f64 = 35.0;
 
 /// A half-line: where it starts and the unit direction it follows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,6 +35,38 @@ pub trait Ground {
     fn height(&self, x: f64, y: f64) -> f64;
     /// The first point where `ray` meets the ground, or `None` when it hits nothing.
     fn pick(&self, ray: &Ray) -> Option<DVec3>;
+}
+
+/// One of the default views: from above, or from one of the four sides.
+///
+/// A side names where the camera stands, not where it looks: [`ViewPreset::North`] stands north of the map and
+/// looks south.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewPreset {
+    /// Straight down, north up.
+    Above,
+    /// From the north, looking south.
+    North,
+    /// From the east, looking west.
+    East,
+    /// From the south, looking north.
+    South,
+    /// From the west, looking east.
+    West,
+}
+
+impl ViewPreset {
+    /// The heading the camera looks along, clockwise from north, and its elevation, both in radians.
+    fn heading(self) -> (f64, f64) {
+        let side = -SIDE_PITCH_DEG.to_radians();
+        match self {
+            Self::Above => (0.0, -MAX_PITCH_DEG.to_radians()),
+            Self::North => (std::f64::consts::PI, side),
+            Self::East => (-std::f64::consts::FRAC_PI_2, side),
+            Self::South => (0.0, side),
+            Self::West => (std::f64::consts::FRAC_PI_2, side),
+        }
+    }
 }
 
 /// One input to the camera. Pixel values are mouse movement; `dt` is in seconds.
@@ -203,6 +237,23 @@ impl Camera {
             }
         }
         self.keep_above(ground);
+    }
+
+    /// A camera that shows the whole box `bounds` (map metres, z = height) from `preset`.
+    ///
+    /// The four side views look across the map at 35 degrees down, the view from above looks almost straight down
+    /// (89 degrees) with north up. Afterwards the eye is above `ground`, like after every input.
+    #[must_use]
+    pub fn preset(preset: ViewPreset, bounds: (DVec3, DVec3), ground: &dyn Ground) -> Self {
+        let (yaw, pitch) = preset.heading();
+        let mut cam = Self {
+            yaw,
+            pitch,
+            ..Self::default()
+        };
+        cam.frame(bounds);
+        cam.keep_above(ground);
+        cam
     }
 
     /// A camera that looks at `center` from the south at 45 degrees pitch, far enough away for `span_m` metres of
