@@ -83,8 +83,6 @@ fn steep_key(ui: &mut egui::Ui) {
 }
 
 fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
-    ui.heading("Terrain");
-    ui.add_space(6.0);
     let data = waiting(app, ui);
     let p = &app.form.project;
     egui::Grid::new("terrain-numbers")

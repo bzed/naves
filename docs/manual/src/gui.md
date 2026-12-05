@@ -79,6 +79,12 @@ On a small window the bottom dock folds to its button row (below 560 px of heigh
 a thin strip with a button that opens it (below 900 px of width). The map stays. The
 [agent chat](agent.md) shares the place of the panel on its side when the window is too narrow for it.
 
+## The level panel (left)
+
+The left panel belongs to the active level. It opens with the level's **head**: a bar in the level's colour, its
+number and name ("4 Roads and paths"), and a line on what the level is about. It matches the active row of the
+stack, so you always see where you are.
+
 ## Project settings (level 0, left)
 
 The fields of [`naves.toml`](project-file.md): name, centre, real extent, both scales and the two grid sizes. A

@@ -25,8 +25,6 @@ pub const DEF: LevelDef = LevelDef {
 };
 
 fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
-    ui.heading("Ground");
-    ui.add_space(6.0);
     if let Some(data) = waiting(app, ui) {
         if data.copy_problem.is_some() {
             // the banner over the map says why and holds the button; here only what the numbers lack

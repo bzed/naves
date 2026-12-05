@@ -38,6 +38,7 @@ mod place;
 mod prefs_window;
 mod rail;
 mod roads;
+mod section;
 mod selection;
 mod shapes;
 mod shortcuts;

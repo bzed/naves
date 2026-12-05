@@ -30,6 +30,7 @@ mod prefs_agents;
 mod prefs_window;
 mod problems;
 mod rail;
+mod section;
 mod selection;
 mod settings;
 mod shortcuts;
@@ -1617,6 +1618,7 @@ impl NavesApp {
             return;
         };
         let (level, panel) = (def.level, def.panel);
+        section::level_head(self, ui);
         if self.items().iter().all(|i| !i.fits.contains(&level)) {
             panel(self, ui);
         } else {
@@ -1713,8 +1715,7 @@ impl NavesApp {
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         let p = &mut self.form.project;
-        ui.heading("Project");
-        ui.add_space(6.0);
+        ui.add_space(10.0);
         egui::Grid::new("settings-grid")
             .num_columns(2)
             .spacing([10.0, 6.0])
