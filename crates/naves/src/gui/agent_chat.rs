@@ -420,6 +420,8 @@ impl NavesApp {
         self.save_prefs();
         self.agent_stop();
         self.chat_ui.question_focus = None;
+        // the panel starts the agent of the settings once per opening: the agent the user picked starts here
+        self.chat_ui.auto_started = false;
         // the name of the agent that left is not the name of this one: the header says what the settings hold
         self.chat.agent_name.clear();
         // it starts at once, so that its settings and its model fill the header

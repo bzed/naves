@@ -91,8 +91,8 @@ const UNDO: &str = "Undo";
 /// What the chat says while no agent of the settings is chosen, and the button that opens the settings on their tab.
 const NO_AGENT: &str = "No agent is set up. Choose one in Settings → Agent.";
 const OPEN_SETTINGS: &str = "Open Settings → Agent";
-/// What the chat says while nothing was said yet: the agent starts with the first message, not with the panel.
-const FIRST_MESSAGE: &str = "starts with your first message.";
+/// What the chat says while nothing was said yet, after the name of the agent that will answer.
+const FIRST_MESSAGE: &str = "answers here.";
 /// What the chat says when the agent ended on its own, and the conversation starts over.
 const STOPPED: &str = "The agent stopped.";
 /// The button that sends what is typed, and the one that takes the place of Send while a turn runs.
