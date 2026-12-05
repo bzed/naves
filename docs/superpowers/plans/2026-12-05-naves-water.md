@@ -1,0 +1,230 @@
+<!--
+SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Rivers, Streams and Lakes Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Rivers and streams get carved beds whose water surface never rises downstream, with vanilla water pieces
+laid the way Chernarus' west river is built; lakes get flat water over a swim-deep bed that does not leak; roads and
+rails cross water on bridges, culverts or fords. All behind `WATER_ENABLED`, off until a game check.
+
+**Architecture:** Water does not enter the road graph's height solve as unknowns: a new module
+`naves_core::water` builds a directed flow network from the OSM waterways and water areas, solves the water levels
+first (isotonic fit per tree, steps at OSM waterfalls/weirs) and hands them to the road/rail solve as fixed
+constraints (design 5.1). Water pieces are fitted with the road beam search using `FitRules` from the railway plan.
+Outputs (bed, surface profile, width) stay in a form a later generated-mesh writer (W2) can take.
+
+**Tech Stack:** Rust 1.99; `naves-core` (`features`, `osmkind`, `osm::LandPolygon`, `roadfit::FitRules`, `conform`,
+`profile`, `bridgekind`, `dips`, `validate`), `naves-export` (`catalog_read`, `generate`), `proptest`.
+
+**Spec:** `docs/superpowers/specs/2026-11-28-rail-and-water-design.md` (sections 4.2, 5.1, 5.4–5.10)
+
+**Depends on:** the railway plan's Task 1 (catalog spike, `docs/formats/rail-water-objects.md`), Task 2 (catalog
+kinds pattern) and Task 5 (`FitRules`). Water may start once those three are merged; it does not need the rest of the
+railway plan. Where both plans touch `conform` or `bridgekind`, the later one rebases.
+
+## Global Constraints
+
+- AGENTS.md in full; synthetic water pieces only; real catalogs in `#[ignore = "needs DayZ"]` tests.
+- Units: map metres at game size for widths, depths, clearances; real metres only where marked.
+- `WATER_ENABLED: bool = false` in `naves-core/src/water.rs`, through `Stages::water`; a build with the switch off is
+  byte-identical to `main` (test).
+- Classes and figures exactly as design 5.4 (**[my call]** values): river width from the river area, else `width`,
+  else 15 m, depth ≥ `SWIM_DEPTH_M` 1.5 + 0.5; stream width `width` else 3 m, depth 0.6; creek 1.5 m, depth 0.4.
+  Banks 1:1.5 river, 1:1 stream/creek. Max pitch per piece: `river_24` 1.5°, `stream_14` 2.2°. Creek `_water`
+  pieces only where bed grade < 2 % over > 20 m. Lake level = median DEM along the outline; shores 1:5 for the first
+  5 m; a plane that would move ground > 1 m outside the outline is split into smaller planes. Culvert gap 2 m from the
+  road edge; ford bed raised to 0.5 m depth under the road width; clearance above the water surface 2 m.
+- Livonia's per-map water models (`enoch_river_*`, `enoch_<lake>_*`) are not used; every generic water model of the
+  install is (`DZ\water` and the DLC water PBOs).
+- Stable ids `water/<feature>/<slot>`; seeded choices (streambed variants, stones).
+- Each task adds to `validate::Rule` the ids it emits (with their manual entry); Task 8 adds the rest.
+- New rules: `waterway_uphill`, `waterway_reversed`, `waterway_tunnel_omitted`, `river_wider_than_pieces`,
+  `water_leak`, `lake_too_shallow`, `water_clearance`; `road_over_water` and `road_in_water` now judged against the
+  carved beds and lakes.
+
+## Review Focus
+
+1. **An OSM waterway loop or a braided river** (two branches that split and rejoin): expected the flow network stays a
+   DAG by cutting at the branch whose direction fights the terrain, and levels are still monotone on both branches.
+   Task 3 test `a_braided_river_gets_monotone_levels_on_both_branches`.
+2. **A waterway that starts and ends in the same lake** (a mill race) or flows out of a lake whose outline is cut by
+   the map edge: expected the lake level holds at both ends, no panic on the clipped outline. Task 4 test
+   `a_mill_race_from_and_to_one_lake_keeps_the_lake_level` and `a_lake_cut_by_the_map_edge_has_a_level`.
+3. **A lake whose outline has a hole (an island)**: expected planes cover the water only; the island stays dry and is
+   not reported as a leak. Task 6 test `an_island_stays_dry`.
+4. **A stream with `width=0.5` or `width=abc`**: expected the class default; a width under the scale limit of
+   `stream_14` gets streambeds. Task 2 test `odd_widths_fall_back_to_the_class_default`.
+5. **A road along a river bank whose ground the bed takes**: expected the road keeps its ground or `road_in_water` is
+   reported, never a silent road in water. Task 7 test `a_road_on_the_bank_keeps_its_ground_or_is_reported`.
+
+---
+
+## File Structure
+
+| File | Responsibility |
+|---|---|
+| `crates/naves-core/src/catalog/water.rs` | water piece classification (rivers, streams, streambeds, stones, planes) |
+| `crates/naves-export/src/catalog_read.rs` | read `water.pbo`, `water_bliss.pbo` and the DLC water PBOs |
+| `crates/naves-core/src/water.rs` | switch, constants, public API |
+| `crates/naves-core/src/water/network.rs` | flow graph from waterways and water areas |
+| `crates/naves-core/src/water/levels.rs` | isotonic water levels, steps, joins, lake levels |
+| `crates/naves-core/src/water/beds.rs` | carved beds, banks, lake beds, shores |
+| `crates/naves-core/src/water/pieces.rs` | surface pieces, streambeds, stones, lake planes |
+| `crates/naves-core/src/water/crossings.rs` | bridges, culverts, fords against roads and rails |
+| `crates/naves-core/tests/water.rs` | integration and property tests |
+
+---
+
+### Task 1: In-game spike for water pieces (manual, gates Tasks 5 and 6)
+
+- [ ] **Step 1:** Synthetic test project (2 km, flat with a carved 2 m trench): a `river_24_24` and a `stream_14_24`
+  pitched 1.5°; `stream_14` scaled across to 0.63, 0.5 and 0.4; a streambed `_water` variant; four `lake_50x50`
+  planes, one rotated 30°, one scaled 0.5, two overlapping by 10 m.
+- [ ] **Step 2:** `tools/ingame-check` photos; a player walking into the river and the lake (swims at which depth?),
+  into the stream (wades?).
+- [ ] **Step 3:** Add to `docs/formats/rail-water-objects.md`: swim depth, lowest working stream scale, what `_water`
+  shows, whether planes rotate/scale and overlaps render. Commit `docs: water pieces checked in game`.
+
+### Task 2: Water pieces and waterway features
+
+**Files:**
+- Create `crates/naves-core/src/catalog/water.rs`; Modify `crates/naves-core/src/catalog.rs`,
+  `crates/naves-export/src/catalog_read.rs`, `crates/naves-core/src/features.rs`, `crates/naves-core/src/osm.rs`
+- Create `crates/naves-core/src/water.rs` (switch, constants); Modify `crates/naves-export/src/generate.rs` (`Stages::water`)
+- Test: `crates/naves-core/tests/water.rs`, `crates/naves-export/tests/catalog_read.rs`
+
+**Interfaces:**
+- Produces: `enum WaterPart { River, Stream, Streambed { ground: BedGround, shape: BedShape, water: bool }, Stones,
+  Plane { size_m: f64 } }`, `pub struct WaterPiece { pub model: String, pub part: WaterPart, pub length_m: f64,
+  pub angle_deg: f64, pub width_m: f64, pub ports: Vec<Pose> }`, `PieceCatalog::water(&self) -> &[WaterPiece]`.
+  `FeatureKind::Waterway { class: WaterClass /* River | Stream | Creek */, width_m: Option<f64>, culvert: bool,
+  tunnel: bool, intermittent: bool }`; `FeatureKind::WaterPoint { kind: WaterStep /* Waterfall | Weir | Dam |
+  LockGate | Ford */, height_m: Option<f64> }`; water areas keep `osm::LandPolygon` with `intermittent` and
+  `river_area: bool` (`water=river`).
+
+- [ ] **Step 1: failing tests**: `waterway_tags_make_classes` (river, canal → River; stream → Stream; stream +
+  intermittent / seasonal, ditch, drain → Creek; any waterway inside a `water=river` area → River),
+  `odd_widths_fall_back_to_the_class_default`, `water_names_classify` (table from the spike doc, Livonia `enoch_*`
+  ignored), `with_water_off_the_build_is_unchanged`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `feat: water pieces and waterway features behind a switch`.
+
+### Task 3: The flow network
+
+**Files:** Create `crates/naves-core/src/water/network.rs`; Test `crates/naves-core/tests/water.rs`
+
+**Interfaces:**
+- Produces: `pub struct FlowNetwork { pub reaches: Vec<Reach>, pub lakes: Vec<Lake>, pub confluences: Vec<Confluence> }`,
+  `pub struct Reach { pub id: String, pub class: WaterClass, pub points: Vec<(f64, f64)>, pub width_m: f64,
+  pub depth_m: f64, pub downstream: Option<NodeRef>, pub steps: Vec<(f64 /* along */, WaterStep, Option<f64>)>,
+  pub culverts: Vec<(f64, f64)> }`, `pub fn flow_network(features: &[Feature], areas: &[LandPolygon], base: &Heightmap)
+  -> (FlowNetwork, Vec<Violation>)`. OSM way direction = flow; a reach whose whole length rises in the terrain by more
+  than its fall is reversed with `waterway_reversed`; a cycle is cut at the reach that fights the terrain most;
+  `tunnel` other than culvert is left out with `waterway_tunnel_omitted`.
+
+- [ ] **Step 1: failing tests**: `ways_join_at_confluences_in_flow_direction`, `a_reversed_way_is_turned_and_reported`,
+  `a_braided_river_gets_monotone_levels_on_both_branches` (here: the DAG part), `a_waterway_ending_in_a_lake_flows_into_it`,
+  `a_tunnel_is_omitted_a_culvert_is_kept`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `feat: the flow network of rivers, streams and lakes`.
+
+### Task 4: Water levels
+
+**Files:** Create `crates/naves-core/src/water/levels.rs`; Test `crates/naves-core/tests/water.rs` (+ proptest regressions file)
+
+**Interfaces:**
+- Produces: `pub struct Levels { pub reach_surface: BTreeMap<String, Vec<(f64 /* along */, f64 /* z */)>>,
+  pub lake_level: BTreeMap<String, f64>, pub bed_cut: Vec<(String, f64)> }`,
+  `pub fn water_levels(net: &FlowNetwork, base: &Heightmap) -> Levels`. Algorithm: lake levels first (median DEM
+  along the clipped outline); then per tree from the mouths upwards, sample the terrain every 2 m along the reach,
+  subtract depth, run pool-adjacent-violators for a non-increasing profile downstream; allow drops at steps only;
+  elsewhere split steeper stretches into piece-joint steps within the class's max pitch; at a confluence the
+  tributary's mouth level = the main reach's level there; at a lake = the lake level; where that needs uphill flow the
+  tributary's bed is cut (recorded in `bed_cut`). Creeks: same fit, depth 0.4, no surface.
+
+- [ ] **Step 1: failing tests**: proptest `the_surface_never_rises_downstream` (random seeded terrains and trees,
+  fixed seed, regressions file committed), `a_waterfall_is_the_only_big_drop`, `a_tributary_meets_the_main_level`,
+  `a_tributary_that_would_flow_uphill_gets_its_bed_cut`, `a_river_into_a_lake_meets_the_lake_level`,
+  `a_mill_race_from_and_to_one_lake_keeps_the_lake_level`, `a_lake_cut_by_the_map_edge_has_a_level`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `feat: water levels that never rise downstream`.
+
+### Task 5: Beds, banks, lake beds — and levels as fixed constraints
+
+**Files:** Create `crates/naves-core/src/water/beds.rs`; Modify `crates/naves-core/src/conform.rs` (order: water beds
+first, then rails, then roads, each holding what earlier ones set except under a bridge span),
+`crates/naves-core/src/profile.rs` (roads/rails near water: fixed water levels as lower bounds, design 5.1; if the grid
+solve has landed, its `water` rule takes the same levels); Test `crates/naves-core/tests/water.rs`
+
+**Interfaces:**
+- Produces: `pub fn carve(base: &Heightmap, net: &FlowNetwork, levels: &Levels) -> Carved` with `Carved { heightmap,
+  held: Vec<bool> /* vertices the beds set */, narrow: BTreeMap<WaterClass, usize> /* beds under two cells */ }`; a bed
+  narrower than two cells is a one-cell V at bed depth (design 5.4); lake bed lowered to `lake_level − depth` (project
+  setting `[water] lake_depth_m`, default 3.0), shore 1:5 for 5 m.
+
+- [ ] **Step 1: failing tests**: `a_river_bed_is_surface_minus_depth_with_1_5_banks`, `a_narrow_stream_is_a_one_cell_v`,
+  `a_lake_bed_is_deep_enough_to_swim`, `the_shore_slopes_1_to_5`, `a_road_on_the_bank_keeps_its_ground_or_is_reported`,
+  `roads_near_water_stay_above_its_level`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `feat: carved river beds and lake beds`.
+
+### Task 6: Water surfaces
+
+**Files:** Create `crates/naves-core/src/water/pieces.rs`; Modify `crates/naves-export/src/generate.rs` (objects);
+Test `crates/naves-core/tests/water.rs`
+
+**Interfaces:**
+- Consumes: `roadfit::fit_line` with `FitRules::water(catalog, class)` (overlap allowed as for roads, design call 5).
+- Produces: `pub fn surface_objects(net, levels, carved, catalog, seed) -> (Vec<PlacedObject>, Vec<Violation>)`:
+  rivers `river_24_*` pitched to the surface (second row where the river area is wider than 24 m if the spike showed
+  overlaps render, else `river_wider_than_pieces`); streams `stream_14_*` scaled across to width (down to the spike's
+  limit), below that streambeds; creeks streambeds by ground (sand valley, moss forest, leaf broadleaved), `_water`
+  only by the grade/length rule, stones seeded along; lakes covered by `lake_50x50` planes (scaled/rotated as the
+  spike allows), terrain inside a plane but outside the outline raised above the water, more and smaller planes where
+  that moves ground > 1 m; `water_leak` where it still shows. Intermittent lakes and wetlands: no plane.
+
+- [ ] **Step 1: failing tests**: `river_pieces_follow_the_surface_pitch`, `a_9_m_stream_scales_stream_14_to_0_63`,
+  `a_3_m_stream_gets_streambeds`, `creek_water_pieces_only_on_flat_long_stretches`, proptest
+  `terrain_outside_a_lake_inside_its_planes_stays_above_water`, `an_island_stays_dry`, `stones_are_seeded_and_stable`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `feat: water surfaces from vanilla pieces`.
+
+### Task 7: Crossings with roads and rails
+
+**Files:** Create `crates/naves-core/src/water/crossings.rs`; Modify `crates/naves-core/src/bridgekind.rs` (added
+bridges over rivers), `crates/naves-core/src/bridgefit.rs` (`Below` with a fixed water level and 2 m clearance above
+the surface), `crates/naves-core/src/dips.rs` (a crossing the table decided is not a dip); Test `crates/naves-core/tests/water.rs`
+
+**Interfaces:**
+- Produces: `pub enum WaterCrossing { Bridge { line: usize, reach: String, added: bool }, Culvert { .. }, Ford { .. } }`,
+  `pub fn classify(graph: &RoadGraph, net: &FlowNetwork, features: &[Feature]) -> Vec<WaterCrossing>` per the table of
+  design 5.6: river → OSM bridge or added bridge (length = bed width + banks), ford if tagged; stream → OSM bridge, ford
+  if tagged, else culvert (pieces and bed stop 2 m from the road edge); creek → culvert; under an OSM bridge the deck
+  spans the bed. Rails: river → rail bridge; stream → rail bridge if OSM, else culvert.
+
+- [ ] **Step 1: failing tests**: `an_untagged_road_over_a_river_gets_a_bridge`, `an_untagged_road_over_a_stream_is_a_culvert`,
+  `a_ford_raises_the_bed_to_wading_depth_and_the_road_stays_drivable`, `a_bridge_keeps_2_m_above_the_surface`,
+  `a_rail_over_a_river_gets_a_rail_bridge`, `the_deck_spans_the_bed_under_an_osm_bridge`.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5:** Commit `feat: bridges, culverts and fords over water`.
+
+### Task 8: Checks, report, docs
+
+**Files:** Modify `crates/naves-core/src/validate.rs`, `crates/naves-export/src/generate.rs` (measures: rivers km with
+surface pieces, share of streams with water / streambed / culvert, cut volume per kind), `docs/manual/src/` (water
+section, off by default; `[water] lake_depth_m`), `CHANGELOG.md`; Test `crates/naves-core/tests/validate.rs`
+
+- [ ] **Step 1: failing tests**: one per new rule id, plus `road_in_water_uses_the_carved_beds`.
+- [ ] **Step 2–4:** FAIL → implement → PASS; `make check`.
+- [ ] **Step 5:** Commit `feat: water checks and measures`.
+
+### Task 9: Measure and check in game (manual; the maintainer turns the switch on)
+
+- [ ] **Step 1:** Berchtesgaden 2048 with water on (`NAVES_WATER=on` in `road-analysis`): record all findings and measures.
+- [ ] **Step 2:** `tools/ingame-check` sites: the Ache in town, a ford, a culvert, the Königssee shore, a dry creek;
+  swim test in the river and the lake, wade test in a stream.
+- [ ] **Step 3:** `docs/research/2026-12-xx-water-results.md`; commit. The maintainer decides on `WATER_ENABLED = true`.
