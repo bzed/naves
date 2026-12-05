@@ -156,6 +156,30 @@ impl Server {
                     }
                     request.extend_from_slice(&buf[..n]);
                 }
+                // read a POST body too: closing a socket with unread data resets the connection on
+                // Windows, and the client then sees "Peer disconnected" instead of the answer
+                let head_end = request
+                    .windows(4)
+                    .position(|w| w == b"\r\n\r\n")
+                    .map_or(request.len(), |p| p + 4);
+                let length = String::from_utf8_lossy(&request[..head_end])
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                while request.len() < head_end + length {
+                    let Ok(n) = std::io::Read::read(&mut stream, &mut buf) else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buf[..n]);
+                }
                 recorded
                     .lock()
                     .unwrap()
