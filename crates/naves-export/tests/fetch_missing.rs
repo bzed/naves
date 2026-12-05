@@ -332,12 +332,14 @@ fn fetch_reports_a_listed_file_that_is_missing() {
 }
 
 #[test]
-fn a_kind_whose_files_are_all_gone_is_fetched_and_still_reported() {
-    // nothing of the elevation is there: a new file is fetched, and the listed one is still named
+fn a_successful_fetch_replaces_listed_files_that_are_gone() {
+    // the elevation lists two files that are gone and none that is there: the fetch takes their place
     let (dir, base) = small_project();
-    project_with_every_input(&base, dir.path());
-    let mut project = Project::load(dir.path()).unwrap();
-    project.sources.dem = vec!["dem/gone.tif".into()];
+    let mut project = base;
+    project.sources.dem = vec![
+        "dem/Copernicus_E012_00_DEM.tif".into(),
+        "dem/Copernicus_E013_00_DEM.tif".into(),
+    ];
     project.save(dir.path()).unwrap();
     let catalog = catalog_at(dir.path());
     let endpoints = Endpoints {
@@ -355,22 +357,114 @@ fn a_kind_whose_files_are_all_gone_is_fetched_and_still_reported() {
         .iter()
         .find(|k| k.kind == Kind::Elevation)
         .unwrap();
-    assert_eq!(elevation.gone, vec![PathBuf::from("dem/gone.tif")]);
+    assert!(elevation.failed.is_none(), "{elevation:?}");
     assert_eq!(
         elevation.added,
         vec![PathBuf::from("dem/mapterhorn_dtm.tif")]
     );
     assert!(dir.path().join("dem/mapterhorn_dtm.tif").is_file());
-    assert!(elevation.failed.is_none(), "{elevation:?}");
-    // the gone file is still on the list, next to the new one
+    // the files that are gone were replaced, so they are not reported as missing any more
+    assert_eq!(
+        elevation.replaced,
+        vec![
+            PathBuf::from("dem/Copernicus_E012_00_DEM.tif"),
+            PathBuf::from("dem/Copernicus_E013_00_DEM.tif")
+        ]
+    );
+    assert!(elevation.gone.is_empty(), "{elevation:?}");
+    assert_eq!(
+        elevation.replaced_line().as_deref(),
+        Some(
+            "elevation: replaced dem/Copernicus_E012_00_DEM.tif, dem/Copernicus_E013_00_DEM.tif \
+             (not on disk)"
+        )
+    );
+    // the project lists the file the fetch wrote, and neither of the ones that were gone
     let listed = Project::load(dir.path()).unwrap();
     assert_eq!(
         listed.sources.dem,
-        vec![
-            PathBuf::from("dem/mapterhorn_dtm.tif"),
-            PathBuf::from("dem/gone.tif")
-        ]
+        vec![PathBuf::from("dem/mapterhorn_dtm.tif")]
     );
+    // and the kind is not fetched a second time
+    let after = plan(dir.path(), &Project::load(dir.path()).unwrap());
+    let elevation = after.iter().find(|s| s.kind == Kind::Elevation).unwrap();
+    assert!(!elevation.fetch, "{elevation:?}");
+}
+
+#[test]
+fn a_fetched_file_with_the_name_of_a_listed_one_stays_listed() {
+    // the land cover lists the WorldCover tile that the fetch writes under that same name: afterwards the file is
+    // on disk, so it is neither missing nor replaced
+    let (dir, base) = small_project();
+    let tile = "landcover/ESA_WorldCover_10m_2021_v200_N45E012_Map.tif";
+    let mut project = base;
+    project.sources.land_cover = vec![PathBuf::from(tile)];
+    project.save(dir.path()).unwrap();
+    let land_cover = Server::serve(std::fs::read(fixture("landcover/koenigssee.tif")).unwrap());
+    let catalog = catalog_at(dir.path());
+    let endpoints = Endpoints {
+        land_cover_base: land_cover.base.as_str(),
+        dem_request: DemFetchRequest {
+            zoom: Some(14),
+            ..DemFetchRequest::default()
+        },
+        imagery_catalog: Some(&catalog),
+        ..unreachable()
+    };
+    let tiles = tiles(|_, _, _| Ok(Some(flat(500.0))));
+    let report = fetch_missing(dir.path(), &endpoints, &tiles, &Wms::default(), &|_| {}).unwrap();
+    let outcome = report
+        .kinds
+        .iter()
+        .find(|k| k.kind == Kind::LandCover)
+        .unwrap();
+    assert!(outcome.failed.is_none(), "{outcome:?}");
+    assert_eq!(outcome.added, vec![PathBuf::from(tile)]);
+    assert!(outcome.gone.is_empty(), "{outcome:?}");
+    assert!(outcome.replaced.is_empty(), "{outcome:?}");
+    assert_eq!(
+        Project::load(dir.path()).unwrap().sources.land_cover,
+        vec![PathBuf::from(tile)]
+    );
+    assert!(dir.path().join(tile).is_file());
+}
+
+#[test]
+fn a_failed_fetch_keeps_the_listed_files() {
+    // the elevation lists a file that is gone, and the tiles cannot be had: the list is left as it was
+    let (dir, base) = small_project();
+    let mut project = base;
+    project.sources.dem = vec!["dem/gone.tif".into()];
+    project.save(dir.path()).unwrap();
+    let catalog = catalog_at(dir.path());
+    let endpoints = Endpoints {
+        dem_request: DemFetchRequest {
+            zoom: Some(14),
+            ..DemFetchRequest::default()
+        },
+        imagery_catalog: Some(&catalog),
+        ..unreachable()
+    };
+    let broken = tiles(|_, _, _| {
+        Err(FetchError::Http {
+            url: "http://tiles.test/0/0/0.webp".to_string(),
+            why: "the server is down".to_string(),
+        })
+    });
+    let report = fetch_missing(dir.path(), &endpoints, &broken, &Wms::default(), &|_| {}).unwrap();
+    let elevation = report
+        .kinds
+        .iter()
+        .find(|k| k.kind == Kind::Elevation)
+        .unwrap();
+    assert!(elevation.failed.is_some(), "{elevation:?}");
+    assert!(elevation.added.is_empty(), "{elevation:?}");
+    // nothing was replaced: the file is still named as missing, with the command that writes a new one
+    assert!(elevation.replaced.is_empty(), "{elevation:?}");
+    assert_eq!(elevation.replaced_line(), None);
+    assert_eq!(elevation.gone, vec![PathBuf::from("dem/gone.tif")]);
+    let listed = Project::load(dir.path()).unwrap();
+    assert_eq!(listed.sources.dem, vec![PathBuf::from("dem/gone.tif")]);
 }
 
 #[test]

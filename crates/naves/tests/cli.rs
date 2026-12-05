@@ -203,6 +203,36 @@ fn fetch_reports_a_listed_file_that_is_missing() {
 }
 
 #[test]
+fn a_failed_fetch_keeps_a_listed_file_that_is_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = project_with_every_input(home.path(), false);
+    // the only image the project lists is gone, so the run fetches the imagery, and the source is unreachable
+    std::fs::remove_file(proj.join("imagery/own.tif")).unwrap();
+    let toml = std::fs::read_to_string(proj.join("naves.toml"))
+        .unwrap()
+        .replace("path = \"imagery/own.tif\"", "path = \"imagery/gone.tif\"");
+    std::fs::write(proj.join("naves.toml"), toml).unwrap();
+    let out = naves(home.path())
+        .arg("fetch")
+        .arg(&proj)
+        .assert()
+        .failure();
+    let text = stdout(&out);
+    assert!(
+        text.contains("imagery: imagery/gone.tif is missing (listed in sources.imagery)"),
+        "{text}"
+    );
+    assert!(
+        stderr(&out).contains("imagery: failed:"),
+        "{}",
+        stderr(&out)
+    );
+    // a fetch that failed replaces nothing: the file is still on the list
+    let listed = std::fs::read_to_string(proj.join("naves.toml")).unwrap();
+    assert!(listed.contains("path = \"imagery/gone.tif\""), "{listed}");
+}
+
+#[test]
 fn a_kind_that_fails_is_reported_and_the_rest_go_on() {
     let home = tempfile::tempdir().unwrap();
     let proj = project_with_every_input(home.path(), false);

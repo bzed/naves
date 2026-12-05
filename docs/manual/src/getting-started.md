@@ -28,8 +28,9 @@ It downloads every input the project lacks and lists it in `naves.toml`: a bare-
 Mapterhorn (`dem/mapterhorn_dtm.tif` with `dem/mapterhorn_dtm.attribution.txt`), the ESA WorldCover tiles of the
 ground, the OpenStreetMap data of the area from the Overpass API (into `osm/overpass.osm.pbf`, imported into the
 project's copy `osm/copy.osm.pbf`) and one Sentinel-2 scene. A kind that has a file on disk is left alone, so a
-project with its own tiles gets only the rest; a file that `naves.toml` lists but that is not on disk is reported
-with the command that writes a new one, and it stays on the list. A kind that fails is reported, and the others are
+project with its own tiles gets only the rest. A listed file that is not on disk is reported; when its kind is
+fetched anyway (it lists nothing that is on disk), the file the fetch writes takes its place and the gone entry comes
+off the list, and a fetch that fails keeps the list as it was. A kind that fails is reported, and the others are
 fetched anyway. The editor offers the same as **Get missing data** at the top of the Sources section
 (`naves gui berchtesgaden`). See [`naves fetch`](cli.md#naves-fetch).
 

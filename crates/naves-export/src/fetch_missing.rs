@@ -5,8 +5,10 @@
 //!
 //! For each kind of input (elevation, land cover, OpenStreetMap, imagery) a kind with no listed file on disk is
 //! fetched with the same code that `naves dem fetch` and its siblings use; a kind with at least one file on disk
-//! is left alone. A listed file that is gone is reported by name and never taken off the list or replaced: only
-//! the user knows where it went. One kind that fails does not stop the others; the report says what each kind did.
+//! is left alone. A listed file that is gone is reported by name; when its kind is fetched anyway, the file that
+//! fetch writes takes its place and the gone entry comes off the list. A kind whose fetch fails loses nothing, and
+//! the gone file of a kind that has another file on disk stays where it is: only the user knows where it went. One
+//! kind that fails does not stop the others; the report says what each kind did.
 
 use std::path::{Path, PathBuf};
 
@@ -91,6 +93,22 @@ impl Kind {
                 .collect(),
         }
     }
+
+    /// Takes `files` off the list of this kind, whatever else the list holds.
+    fn unlist(self, project: &mut Project, files: &[PathBuf]) {
+        match self {
+            Kind::Elevation => project.sources.dem.retain(|path| !files.contains(path)),
+            Kind::LandCover => project
+                .sources
+                .land_cover
+                .retain(|path| !files.contains(path)),
+            Kind::OpenStreetMap => project.sources.osm.retain(|path| !files.contains(path)),
+            Kind::Imagery => project
+                .sources
+                .imagery
+                .retain(|file| !files.contains(&file.path)),
+        }
+    }
 }
 
 /// What a run finds for one kind before it fetches anything.
@@ -100,7 +118,7 @@ pub struct KindState {
     pub kind: Kind,
     /// The listed files that are on disk. A kind with one is left alone.
     pub kept: Vec<PathBuf>,
-    /// The listed files that are not on disk; a run names them and keeps them listed.
+    /// The listed files that are not on disk; a run names them, and a successful fetch of the kind replaces them.
     pub gone: Vec<PathBuf>,
     /// No listed file is on disk, so a run fetches this kind.
     pub fetch: bool,
@@ -168,12 +186,37 @@ pub struct KindOutcome {
     pub kind: Kind,
     /// The listed files that were on disk: the run left them alone.
     pub kept: Vec<PathBuf>,
-    /// The listed files that are not on disk; a run only names them.
+    /// The listed files that are not on disk and stayed on the list: their kind was left alone, or its fetch
+    /// failed.
     pub gone: Vec<PathBuf>,
+    /// The listed files that are not on disk and that a successful fetch took off the list, its own file taking
+    /// their place.
+    pub replaced: Vec<PathBuf>,
     /// The files the run added to the project.
     pub added: Vec<PathBuf>,
     /// Why the fetch failed, if it did.
     pub failed: Option<String>,
+}
+
+impl KindOutcome {
+    /// The line a report shows for the listed files that a successful fetch replaced, e.g. `elevation: replaced
+    /// dem/a.tif, dem/b.tif (not on disk)`; [`None`] when nothing was replaced.
+    #[must_use]
+    pub fn replaced_line(&self) -> Option<String> {
+        if self.replaced.is_empty() {
+            return None;
+        }
+        let files: Vec<String> = self
+            .replaced
+            .iter()
+            .map(|file| file.display().to_string())
+            .collect();
+        Some(format!(
+            "{}: replaced {} (not on disk)",
+            self.kind.name(),
+            files.join(", ")
+        ))
+    }
 }
 
 /// What one run did, one entry per [`Kind`] in the order of [`Kind::ALL`].
@@ -194,12 +237,25 @@ impl FetchReport {
     pub fn added(&self) -> usize {
         self.kinds.iter().map(|outcome| outcome.added.len()).sum()
     }
+
+    /// How many listed files a successful fetch took off the list.
+    #[must_use]
+    pub fn replaced(&self) -> usize {
+        self.kinds
+            .iter()
+            .map(|outcome| outcome.replaced.len())
+            .sum()
+    }
 }
 
 /// Fetches every input of the project in `dir` that is missing, and leaves the kinds that have a file on disk
 /// alone. `tiles` and `http` are the network; `note` gets the progress lines of every kind. A kind that fails is
 /// reported in the [`FetchReport`] and the remaining kinds are fetched anyway, so the error here is only the
 /// project file itself.
+///
+/// A kind that was fetched and worked has nothing on disk to keep: the listed files of it that are not on disk
+/// come off the list and the report names them in [`KindOutcome::replaced`]. A kind whose fetch failed keeps its
+/// list as it was.
 ///
 /// # Errors
 ///
@@ -230,19 +286,47 @@ pub fn fetch_missing(
         } else {
             Ok(Vec::new())
         };
-        let (added, failed) = match fetched {
+        let (added, mut failed) = match fetched {
             Ok(added) => (added, None),
             Err(error) => (Vec::new(), Some(error)),
         };
+        let mut gone = state.gone;
+        let mut replaced = Vec::new();
+        // a fetch that worked takes the place of the listed files that are gone, so they come off the list; a
+        // fetch that failed leaves the list as it was
+        if failed.is_none() && state.fetch {
+            // a file the fetch wrote under the name of a listed one is on disk now: it is not gone any more, and
+            // it must not come off the list either
+            gone.retain(|file| !added.contains(file));
+            if !gone.is_empty() {
+                match replace_listed(dir, state.kind, &gone) {
+                    Ok(()) => replaced = std::mem::take(&mut gone),
+                    Err(error) => failed = Some(error.to_string()),
+                }
+            }
+        }
         kinds.push(KindOutcome {
             kind: state.kind,
             kept: state.kept,
-            gone: state.gone,
+            gone,
+            replaced,
             added,
             failed,
         });
     }
     Ok(FetchReport { kinds })
+}
+
+/// Takes `files` off the list of `kind` in the project of `dir` and saves it, as the fetchers save it.
+///
+/// # Errors
+///
+/// [`FetchError`] if the project cannot be read or saved.
+fn replace_listed(dir: &Path, kind: Kind, files: &[PathBuf]) -> Result<(), FetchError> {
+    let mut project = Project::load(dir)?;
+    kind.unlist(&mut project, files);
+    project.save(dir)?;
+    Ok(())
 }
 
 /// The imagery of [`Endpoints::imagery_id`] for the project in `dir`, from the catalogue of the user or from the

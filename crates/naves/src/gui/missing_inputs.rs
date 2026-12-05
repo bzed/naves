@@ -165,6 +165,9 @@ impl NavesApp {
                             file.display()
                         )));
                     }
+                    if let Some(line) = outcome.replaced_line() {
+                        self.log.push(Line::Result(line));
+                    }
                     for file in &outcome.gone {
                         self.log.push(Line::Warning(format!(
                             "{}: {} is missing (listed in {}); `{}` writes a new one",
@@ -195,8 +198,8 @@ impl NavesApp {
                     }
                 }
                 let status = summary(&report);
-                if report.added() > 0 {
-                    // the project file lists new sources, and the map is made from them
+                if report.added() > 0 || report.replaced() > 0 {
+                    // the project file lists other sources now, and the map is made from them
                     self.reload_project_form();
                     self.reload_heightmap();
                 }

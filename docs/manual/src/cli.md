@@ -89,10 +89,12 @@ file on disk alone. The four kinds, in this order, each with the command that fe
 
 A kind that has at least one listed file on disk is left alone, so a project that brings its own Copernicus tiles
 keeps them and gets the rest. A listed file that is **not** on disk is reported by name with the command that writes
-a new one, and it stays on the list: a run never takes a source off it and never writes over the file of a user, who
-may have moved it somewhere else. A kind that fails is reported with its reason, and the other kinds are fetched
-anyway; the command then ends with an error naming them. A project whose four kinds are all there is not touched at
-all.
+a new one, and a run never writes over the file of a user, who may have moved it somewhere else. When the kind of a
+gone file is fetched anyway — it lists nothing that is on disk — the file that the fetch writes takes its place and
+the gone entry comes off the list, and the report says so per kind (`elevation: replaced dem/Copernicus_E012_00_DEM.tif
+(not on disk)`); that way a later `naves build` does not stop on a line that points at nothing. A kind that fails is
+reported with its reason, keeps its list as it was, and the other kinds are fetched anyway; the command then ends
+with an error naming them. A project whose four kinds are all there is not touched at all.
 
 The files and their licences are the ones the single commands write; the map credits them when it is built. See
 [Getting started](getting-started.md), [`naves dem fetch`](#naves-dem-fetch), [`naves landcover fetch`](#naves-landcover-fetch),

@@ -412,6 +412,16 @@ fn get_missing_data_runs_in_the_background() {
     let mut h = state_harness(app);
     step_until(&mut h, |h| ready(h).is_some());
     h.run_steps(2);
+    // the one image the project lists is gone: the run fetches the imagery, and the file it writes takes the place
+    // of that line. Written after the map was read, because a map is not drawn from a listed image that is gone.
+    let mut p = Project::load(&dir).unwrap();
+    p.sources.imagery = vec![naves_core::project::ImageryFile {
+        path: "imagery/gone.tif".into(),
+        attribution: "credit".to_string(),
+        licence: "CC BY 4.0".to_string(),
+        non_commercial: false,
+    }];
+    p.save(&dir).unwrap();
     // the button sits at the top of the Sources section
     assert_eq!(buttons(&h, "Get missing data"), 1);
     press(&mut h, "Get missing data");
@@ -438,6 +448,11 @@ fn get_missing_data_runs_in_the_background() {
         );
     }
     assert!(log.contains("imagery: added "), "{log}");
+    // the image that was listed but gone was replaced: the log names it, and it is off the list
+    assert!(
+        log.contains("imagery: replaced imagery/gone.tif (not on disk)"),
+        "{log}"
+    );
     // the project lists the image and keeps the other files where they were
     let listed = Project::load(&dir).unwrap();
     assert_eq!(
@@ -445,6 +460,11 @@ fn get_missing_data_runs_in_the_background() {
         1,
         "{:?}",
         listed.sources.imagery
+    );
+    assert_ne!(
+        listed.sources.imagery[0].path,
+        PathBuf::from("imagery/gone.tif"),
+        "the gone image is still on the list"
     );
     assert_eq!(
         listed.sources.land_cover,

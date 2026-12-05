@@ -34,10 +34,13 @@ naves fetch examples/berchtesgaden
 It fetches a bare-earth height model from Mapterhorn into `dem/`, the ESA `WorldCover` tile into `landcover/`, the
 OpenStreetMap data of the map's area from the Overpass API into `osm/overpass.osm.pbf` (and imports it into the
 project's copy `osm/copy.osm.pbf`), and one clear Sentinel-2 scene into `imagery/`; it lists each file in
-`naves.toml`. A kind that has a file on disk is left alone, and a file that `naves.toml` lists but that is not on
-disk is reported with the command that writes a new one. The elevation it writes is not the Copernicus data of the
-results below (see **The inputs of the results**); `naves dem fetch` and `naves imagery list` say what each source
-allows.
+`naves.toml`. A kind that has a file on disk is left alone. The project as it comes lists Copernicus height models,
+two Geofabrik extracts and images that are not in the repository, so `naves fetch` reports them and, because none of
+the listed files of those kinds is on disk, replaces those lines in `naves.toml` with what it fetched: the
+Copernicus lines become `dem/mapterhorn_dtm.tif`, the extract lines become `osm/overpass.osm.pbf`, and the image
+lines become the scene. That elevation is not the Copernicus data of the results below (see **The inputs of the
+results**), and the Bavarian photographs come back with `naves imagery fetch bayern-dop40`; `naves dem fetch` and
+`naves imagery list` say what each source allows.
 
 Without the land cover and the OpenStreetMap data, remove `land_cover` and `osm` from `naves.toml`: the ground then
 follows slope and altitude only.
@@ -53,8 +56,9 @@ The figures below were made with the files that `naves.toml` lists, all of them 
 | OpenStreetMap | `osm/oberbayern-latest.osm.pbf` (260 MB), `osm/austria-latest.osm.pbf` (815 MB) | Geofabrik, Oberbayern and Austria; the south and east of the map are Austrian. `naves osm import` reads both once, in under a minute with a peak of 1.7 GiB of memory, measured 2026-11-28; a build from the extracts alone peaked at 3.4 GiB, one from the copy at 2.8 GiB |
 | Imagery | `imagery/sentinel2-scenes-S2C_T32TQT_20250919T101514_L2A.tif`, `imagery/bayern-dop40.tif` | Sentinel-2 and the aerial photographs of Bavaria (DOP40); both free to use, commercial use included |
 
-To reproduce a figure with exactly those files, keep them: `naves fetch` reports them as missing until they are
-there, and fetches nothing for a kind that has one.
+To reproduce a figure with exactly those files, keep them: a kind that has a file on disk is left alone, so `naves
+fetch` adds nothing to it. A fetch takes the lines of a kind off the list when it fetches that kind (see **Fetch the
+inputs**), so put the files in place and add their lines again before a build that should use them.
 
 ## The satellite image
 

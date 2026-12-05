@@ -736,9 +736,9 @@ fn run_mcp(dir: Option<&Path>, attach: Option<Option<&str>>, project: Option<&Pa
 
 /// `naves fetch`: fetches every input the project is missing, and leaves the kinds that have a file on disk alone.
 ///
-/// A listed file that is gone is named with the command that writes a new one; it stays on the list, because only
-/// the user knows where it went. One kind that fails does not stop the others, and the run ends with an error when
-/// a kind failed.
+/// A listed file that is gone is named; when its kind is fetched anyway, the file that fetch writes takes its place
+/// and the gone entry comes off the list. A kind whose fetch fails keeps its list as it was. One kind that fails
+/// does not stop the others, and the run ends with an error when a kind failed.
 fn fetch_project(dir: &Path) -> Result<()> {
     // the imagery source a run falls back on is looked up in the user's catalogue, as `imagery fetch` does
     let catalog = user_catalog_path();
@@ -759,6 +759,9 @@ fn fetch_project(dir: &Path) -> Result<()> {
     for kind in &report.kinds {
         for file in &kind.added {
             output::result(&format!("{}: added {}", kind.kind.name(), file.display()));
+        }
+        if let Some(line) = kind.replaced_line() {
+            output::result(&line);
         }
         for file in &kind.gone {
             output::result(&format!(
