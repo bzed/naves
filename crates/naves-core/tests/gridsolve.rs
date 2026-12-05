@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::bridgeground::BridgeSpan;
 use naves_core::catalog::{Family, PartShape};
-use naves_core::conform::CUT_SLOPE;
+use naves_core::conform::{CUT_SLOPE, spans_above_underside};
 use naves_core::gridsolve::constants::EQUAL_TOLERANCE_M;
 use naves_core::gridsolve::{
     GridCrossing, GridFinding, GridInput, GridSolveError, GridSolved, SlackRule, UsedSlack,
@@ -896,8 +896,10 @@ fn a_bridge_over_a_road_keeps_its_clearance() {
 
     let deck = *result.decks.get("b").unwrap();
     let road = result.heightmap.sample_game(crossing.at.0, crossing.at.1);
+    // the solved terrain is `f32`: a height of 100 m carries a few 1e-6 m of rounding, and the row holds the
+    // clearance exactly, so the margin is what the heightmap can carry
     assert!(
-        deck - 1.0 - road >= BRIDGE_CLEARANCE_M - 1e-6,
+        deck - 1.0 - road >= BRIDGE_CLEARANCE_M - 1e-4,
         "the deck at {deck} m leaves {} m over the road at {road} m",
         deck - 1.0 - road
     );
@@ -1013,6 +1015,51 @@ fn a_span_adds_the_ground_under_its_deck() {
             }
         }
     }
+}
+
+#[test]
+fn no_ground_stays_above_a_solved_deck() {
+    let size = 64;
+    // the ground rises towards the first, free end of the span and stands 4 m above the deck there, and it stands
+    // above the underside along the whole deck, out to where the part reaches
+    let base = terrain(size, |x, _| if x > 142.0 { 104.0 } else { 100.0 });
+    let net = network(vec![straight(
+        "b",
+        Family::Asf2,
+        (100.0, 128.0),
+        (220.0, 128.0),
+    )]);
+    // the ports lie between two vertex lines, so the vertices just inside them are what the build's check sees
+    let road = strip_on(
+        0,
+        &[
+            (100.0, 128.0, 100.0),
+            (142.0, 128.0, 100.0),
+            (182.0, 128.0, 100.0),
+            (220.0, 128.0, 100.0),
+        ],
+        &[false, true, false],
+        3.0,
+    );
+    // a part whose geometry reaches 8 m to each side while its deck is 7 m wide: the build checks the ground within
+    // the geometry's width, not only within the deck's
+    let mut span = level_span("deck", (142.0, 128.0, 100.0), (182.0, 128.0, 100.0), 3.5);
+    span.shape.underside.half_width = vec![8.0; span.shape.underside.half_width.len()];
+    let roads = [road];
+    let mut input = plain_input(&base, &net, &roads, &[]);
+    input.spans = std::slice::from_ref(&span);
+    let result = solve_grid(&input).unwrap();
+
+    // the build's check, on the terrain the solve made and the deck it solved: level from the first port to the
+    // second, as the solve reads a stretch
+    let deck = *result.decks.get("deck").unwrap();
+    let solved = BridgeSpan {
+        first: (span.first.0, span.first.1, deck),
+        second: (span.second.0, span.second.1, deck),
+        ..span.clone()
+    };
+    let above = spans_above_underside(&result.heightmap, std::slice::from_ref(&solved));
+    assert!(above.is_empty(), "the deck has ground in it: {above:?}");
 }
 
 // ---------------------------------------------------------------------------------------------------------------

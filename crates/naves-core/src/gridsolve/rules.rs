@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::catalog::Family;
-use crate::conform::{CUT_SLOPE, FILL_SLOPE};
+use crate::conform::{CUT_SLOPE, FILL_SLOPE, Grid};
 use crate::heightmap::Heightmap;
 use crate::limits;
 use crate::profile::RoadStrip;
@@ -268,6 +268,12 @@ impl<'a> Builder<'a> {
     /// The terrain cell, in metres.
     pub(crate) fn cell(&self) -> f64 {
         f64::from(self.base.cell_m)
+    }
+
+    /// The vertex grid of the terrain, as [`crate::conform`] walks it, `None` if it has no usable size.
+    pub(crate) fn grid(&self) -> Option<Grid> {
+        let size = usize::try_from(self.base.size).ok()?;
+        (size > 0).then(|| Grid::new(size, self.cell()))
     }
 
     /// The height at the map point (`x`, `y`) as an expression of the unknowns.

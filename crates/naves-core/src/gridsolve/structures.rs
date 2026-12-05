@@ -8,7 +8,9 @@
 //!
 //! - A **deck** is one level per bridge stretch ([`crate::bridgeground::BridgeSpan`]), so a bridge is level along its
 //!   whole length: at each end that is no joint of two parts the ground has to meet it, under the span the ground
-//!   stays below the underside it hangs down to plus [`BRIDGE_AIR_M`], and over a road it crosses the deck keeps
+//!   stays below the underside it hangs down to plus [`BRIDGE_AIR_M`] and, within the end guard of a free end, below
+//!   the deck's surface (the same vertices and the same heights the build's own check measures, see
+//!   [`crate::conform::spans_above_underside`]), and over a road it crosses the deck keeps
 //!   [`BRIDGE_CLEARANCE_M`] above the ground the road below lies on.
 //! - A **junction** and a **ring** hold the ground of their patch on a plane of three free unknowns: the plane may
 //!   tilt along the ground it found, and the ground of the patch is moved onto it.
@@ -25,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::bridgeground::BridgeSpan;
-use crate::conform::BRIDGE_AIR_M;
+use crate::conform::{BRIDGE_AIR_M, Grid, band, free_ends, guard_length};
 use crate::junctions::Junctions;
 use crate::profile::BRIDGE_CLEARANCE_M;
 
@@ -67,7 +69,7 @@ impl Builder<'_> {
     ) -> Result<Vec<(String, usize)>, GridSolveError> {
         // the rows below are added through `&mut self`, so the footprint the road rules found is taken once
         let footprint = self.footprint().clone();
-        let decks = self.add_decks(input, corridor)?;
+        let decks = self.add_decks(input)?;
         self.add_junctions(input.junctions, &footprint)?;
         self.add_rings(input.junctions, &footprint)?;
         self.add_lots(input.junctions, corridor)?;
@@ -76,13 +78,9 @@ impl Builder<'_> {
     }
 
     /// The level of every bridge stretch and its rows, by stretch id.
-    fn add_decks(
-        &mut self,
-        input: &GridInput<'_>,
-        corridor: &Corridor,
-    ) -> Result<Vec<(String, usize)>, GridSolveError> {
-        let mut by_stretch: BTreeMap<&str, Vec<&BridgeSpan>> = BTreeMap::new();
-        for span in input.spans {
+    fn add_decks(&mut self, input: &GridInput<'_>) -> Result<Vec<(String, usize)>, GridSolveError> {
+        let mut by_stretch: BTreeMap<&str, Vec<(usize, &BridgeSpan)>> = BTreeMap::new();
+        for (index, span) in input.spans.iter().enumerate() {
             if !span.first.2.is_finite() || !span.second.2.is_finite() {
                 return Err(invalid(format!(
                     "a span of bridge {} runs from deck height {} to {}, which is no height",
@@ -92,9 +90,17 @@ impl Builder<'_> {
             by_stretch
                 .entry(span.stretch.as_str())
                 .or_default()
-                .push(span);
+                .push((index, span));
         }
-        let cell = self.cell();
+        // the free ends of every span of the network: a deck meets the ground at its free ends, and only there is
+        // the ground inside it held to its surface
+        let free = free_ends(input.spans);
+        let grid = self.grid().ok_or_else(|| {
+            invalid(
+                "the terrain has no vertex grid for the decks to hold the ground against"
+                    .to_string(),
+            )
+        })?;
         let mut decks = Vec::new();
         for (stretch, spans) in &by_stretch {
             let deck = self.new_free();
@@ -102,13 +108,14 @@ impl Builder<'_> {
             // it crosses allow
             let wanted = spans
                 .iter()
-                .map(|span| span.first.2 + span.second.2)
+                .map(|(_, span)| span.first.2 + span.second.2)
                 .sum::<f64>()
                 / count(2 * spans.len());
             self.problem.add_square(W_GROUND, &[(deck, 1.0)], -wanted);
-            for (k, span) in spans.iter().enumerate() {
+            for (k, (index, span)) in spans.iter().enumerate() {
                 self.add_deck_ends(deck, span, spans, k);
-                self.add_deck_underside(deck, span, corridor, cell);
+                let ends = free.get(*index).copied().unwrap_or((false, false));
+                self.add_deck_underside(deck, span, ends, grid);
             }
             for crossing in input.crossings.iter().filter(|c| c.stretch == *stretch) {
                 self.add_crossing(deck, stretch, crossing)?;
@@ -120,9 +127,15 @@ impl Builder<'_> {
 
     /// The rows at the free ends of `span`: the terrain there meets the deck. A port shared with another span of
     /// the same stretch is the joint of two parts of one deck, not an end of it.
-    fn add_deck_ends(&mut self, deck: usize, span: &BridgeSpan, spans: &[&BridgeSpan], me: usize) {
+    fn add_deck_ends(
+        &mut self,
+        deck: usize,
+        span: &BridgeSpan,
+        spans: &[(usize, &BridgeSpan)],
+        me: usize,
+    ) {
         for port in [span.first, span.second] {
-            let shared = spans.iter().enumerate().any(|(other, candidate)| {
+            let shared = spans.iter().enumerate().any(|(other, (_, candidate))| {
                 other != me
                     && [candidate.first, candidate.second]
                         .iter()
@@ -143,32 +156,41 @@ impl Builder<'_> {
         }
     }
 
-    /// The rows under `span`: the ground of every corridor vertex under the deck stays below its underside, the
-    /// depth it hangs down to plus [`BRIDGE_AIR_M`]. `cell` is the terrain cell, so the ground within one of its
-    /// ends is left to the deck's end. A vertex an edit holds enters as its own height, so a deck over it is a
-    /// finding and never a moved vertex.
+    /// The rows under `span`: the ground of every vertex the build's check counts as in the deck stays below what
+    /// that check measures against (see [`crate::conform::spans_above_underside`]). Beyond the end guard of a free
+    /// end that is the underside, the depth the deck hangs down to plus [`BRIDGE_AIR_M`]; inside it only the deck's
+    /// surface, so the ground meets the deck at its end and not only on the line of its port. `ends` are the span's
+    /// free ends, `grid` the terrain the check walks, so the rows cover its vertices and no others: the corridor
+    /// reaches past the widest point of the part (see [`crate::gridsolve::corridor`]). A vertex an edit holds enters
+    /// as its own height, so a deck over it is a finding and never a moved vertex.
     fn add_deck_underside(
         &mut self,
         deck: usize,
         span: &BridgeSpan,
-        corridor: &Corridor,
-        cell: f64,
+        ends: (bool, bool),
+        grid: Grid,
     ) {
         let length = span.length();
-        for &vertex in corridor.vertices.iter().chain(corridor.fixed.iter()) {
-            let Some(at) = self.position(vertex) else {
-                continue;
-            };
-            let Some((along, across)) = span.locate(at) else {
-                continue;
-            };
-            if across.abs() > span.shape.deck_half_width || along < cell || along > length - cell {
-                continue;
+        let (first, second) = ends;
+        let guard = guard_length(span, grid.cell());
+        band(span, grid, |vertex, along, across, half| {
+            if across.abs() > half {
+                return;
             }
+            let Some(at) = self.position(vertex) else {
+                return;
+            };
+            let guarded = (first && along <= guard) || (second && along >= length - guard);
             let height = self.vertex(vertex).sub(&Expr::unknown(deck));
             let slack = self.new_slack(SlackRule::Clearance, at, None, SLACK_COST);
-            self.bound_upper(&height, -span.hang_at(along) - BRIDGE_AIR_M, slack, 1.0);
-        }
+            // the deck's surface inside the guard, its underside (less the air kept below it) elsewhere
+            let below = if guarded {
+                0.0
+            } else {
+                -span.hang_at(along) - BRIDGE_AIR_M
+            };
+            self.bound_upper(&height, below, slack, 1.0);
+        });
     }
 
     /// The row of `crossing`: the deck keeps [`BRIDGE_CLEARANCE_M`] over the ground the road it crosses lies on.

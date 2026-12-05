@@ -211,12 +211,23 @@ fn narrow(v: f64) -> f32 {
 
 /// The vertex grid: indices, positions and neighbours.
 #[derive(Clone, Copy)]
-struct Grid {
+pub(crate) struct Grid {
     size: usize,
     cell: f64,
 }
 
 impl Grid {
+    /// The grid of `size` vertices a side with terrain cells `cell` metres across.
+    pub(crate) fn new(size: usize, cell: f64) -> Grid {
+        Grid { size, cell }
+    }
+
+    /// The terrain cell, in metres.
+    pub(crate) fn cell(self) -> f64 {
+        self.cell
+    }
+
+    /// How many vertices the grid has.
     fn count(self) -> usize {
         self.size * self.size
     }
@@ -392,7 +403,7 @@ impl Under {
 
 /// Calls `visit(vertex, along, across, half_width)` for every vertex between the ports of `span` and within
 /// one and a half cells of the width of what is below it there.
-fn band(span: &BridgeSpan, grid: Grid, mut visit: impl FnMut(usize, f64, f64, f64)) {
+pub(crate) fn band(span: &BridgeSpan, grid: Grid, mut visit: impl FnMut(usize, f64, f64, f64)) {
     let length = span.length();
     if !(length.is_finite() && length > 0.0)
         || span.axes().is_none()
@@ -436,8 +447,10 @@ fn band(span: &BridgeSpan, grid: Grid, mut visit: impl FnMut(usize, f64, f64, f6
     }
 }
 
-/// Whether each end of each span is a free end of its bridge: no other span begins or ends there.
-fn free_ends(spans: &[BridgeSpan]) -> Vec<(bool, bool)> {
+/// Whether each end of each span is a free end of its bridge: no other span begins or ends there. The grid height
+/// solve takes its guard rows from it, so that the ground it keeps out of a deck is the ground [`in_decks`]
+/// measures.
+pub(crate) fn free_ends(spans: &[BridgeSpan]) -> Vec<(bool, bool)> {
     let meets = |i: usize, p: (f64, f64)| {
         spans.iter().enumerate().any(|(j, other)| {
             j != i
@@ -515,7 +528,7 @@ fn ceiling_at(
 
 /// The length along a deck of the end guard: the far corner of a terrain cell that straddles the port line is up to
 /// `cell * (|ax| + |ay|)` from it (a cell for a deck along an axis, 1.41 cells at 45 degrees).
-fn guard_length(span: &BridgeSpan, cell: f64) -> f64 {
+pub(crate) fn guard_length(span: &BridgeSpan, cell: f64) -> f64 {
     span.axes()
         .map_or(cell, |(along, _)| cell * (along.0.abs() + along.1.abs()))
 }

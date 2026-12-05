@@ -60,8 +60,10 @@ pub fn corridor(
 /// cells, growing with the side slope up to the cap: the steeper the ground across the road, the more room a bank
 /// needs. A vertex within the half width plus the margin of a segment, measured to the closed segment, is in the
 /// corridor. A segment that is a bridge deck adds nothing of its own; the ground under a deck comes from `spans`,
-/// which add every vertex within the deck's half width plus [`MARGIN_MIN_CELLS`] cells of the span, measured to
-/// the closed segment from its first to its second port.
+/// which add every vertex within the widest half width of the part (its deck, or what hangs below that) plus
+/// [`MARGIN_MIN_CELLS`] cells of the span, measured to the closed segment from its first to its second port. The
+/// build checks the ground within that width (see [`crate::conform::spans_above_underside`]), so every vertex it
+/// counts as in a deck is a vertex the solve may move.
 ///
 /// The corridors of all segments are one set, so where two roads meet or run side by side they share their
 /// vertices. A vertex that `held` says an edit holds is in [`Corridor::fixed`], not among the unknowns. Every
@@ -191,7 +193,7 @@ fn footprints(
     Ok(union)
 }
 
-/// Adds the ground under every span of `spans` to `union`: every vertex within the deck's half width plus
+/// Adds the ground under every span of `spans` to `union`: every vertex within [`widest_half_width`] plus
 /// [`MARGIN_MIN_CELLS`] cells of the span from its first port to its second. A span without a direction covers
 /// nothing.
 fn under_spans(union: &mut BTreeSet<usize>, base: &Heightmap, cell: f64, spans: &[BridgeSpan]) {
@@ -199,7 +201,7 @@ fn under_spans(union: &mut BTreeSet<usize>, base: &Heightmap, cell: f64, spans: 
         if span.axes().is_none() {
             continue;
         }
-        let half_width = span.shape.deck_half_width;
+        let half_width = widest_half_width(span);
         if !half_width.is_finite() {
             continue;
         }
@@ -213,6 +215,21 @@ fn under_spans(union: &mut BTreeSet<usize>, base: &Heightmap, cell: f64, spans: 
             radius,
         );
     }
+}
+
+/// The widest place `span` reaches from its axis: its deck's half width, or what hangs below the deck there,
+/// whichever is wider. It is what [`crate::conform`] walks the ground under the deck at, so
+/// [`MARGIN_MIN_CELLS`] cells beyond it hold every vertex the build counts as in the deck.
+fn widest_half_width(span: &BridgeSpan) -> f64 {
+    let widest = span
+        .shape
+        .underside
+        .half_width
+        .iter()
+        .fold(span.shape.deck_half_width, |widest, across| {
+            widest.max(*across)
+        });
+    widest.max(0.0)
 }
 
 /// The unknown numbers with a neighbour that is outside the grid or outside the corridor, in ascending order.
