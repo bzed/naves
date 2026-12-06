@@ -52,8 +52,10 @@ pub const W_GRADE_AIM: f64 = 1.0;
 ///
 /// This is the aim across the road: [`crate::limits::CROSS_FALL_LIMIT`] only limits the lean, so on a hillside the
 /// ground cost pulls the road back onto the slope and the road lies at the ceiling. The aim pulls the two edges to
-/// one height, so a road across a slope is level across. A start value, to be measured in Task 8 of the plan.
-pub const W_LEAN_AIM: f64 = 10.0;
+/// one height, so a road across a slope is level across. Measured on Berchtesgaden at 2048
+/// (`docs/research/2026-12-06-grid-height-solve-results.md`): 10 left 7.6 % of the road samples leaning more than 10 %,
+/// 300 leaves 1.2 % (the joint solve 1.4 %); 1000 nearly doubles the grade findings.
+pub const W_LEAN_AIM: f64 = 300.0;
 
 /// What a square metre of second difference along or across the road costs (the curvature of the surface a car
 /// drives on).
