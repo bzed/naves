@@ -19,6 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::bridgekind::BridgeLine;
 use crate::heightmap::Heightmap;
 use crate::junctions::{Junction, JunctionKind, Junctions, RingPlane};
 use crate::limits::{
@@ -327,14 +328,23 @@ fn hold_sources(
 
 /// The ground target of each variable of a chain; a deck is held to the ground at its abutments, not to the
 /// valley floor under it. A joint over a smoothed lot is held to the lot's surface there (`target`, with the
-/// surface's `lambda`) instead of the original ground.
+/// surface's `lambda`) instead of the original ground. A joint whose roads are all of one bridge line's
+/// stretches is held to the line instead (see [`BridgeLine`]), and so are the ends of a deck on one of them: a
+/// road held to a line does not follow the gap it crosses.
 fn ground_targets(
     chain: &Chain,
+    net: &PlacedNetwork,
     hm: &Heightmap,
     lots: &[LotSurface],
+    lines: &[BridgeLine],
 ) -> Result<Vec<f64>, ProfileError> {
     let ground_at = |p: (f64, f64)| f64::from(hm.sample(p.0, p.1).height);
-    let target_at = |at: (f64, f64)| {
+    // a bridge line holds a place instead of the ground there, and comes before the lots
+    let on_line = |roads: &[usize], at: (f64, f64)| line_height(lines, net, roads, at);
+    let target_at = |var: usize, at: (f64, f64)| {
+        if let Some(height) = on_line(&touching_roads(chain, var), at) {
+            return height;
+        }
         let ground = ground_at(at);
         lots.iter()
             .find(|surface| surface.contains(at))
@@ -346,11 +356,20 @@ fn ground_targets(
     chain
         .at
         .iter()
+        .enumerate()
         .zip(&chain.deck)
-        .map(|(at, deck)| {
+        .map(|((var, at), deck)| {
             let target = match deck {
-                Some((from, to)) => f64::midpoint(ground_at(*from), ground_at(*to)),
-                None => target_at(*at),
+                Some((from, to)) => {
+                    // a deck's ends are the bridge's, not the roads' beside it: the line of its own road holds them
+                    let end = |p: (f64, f64)| {
+                        deck_road(chain, var)
+                            .and_then(|road| on_line(std::slice::from_ref(&road), p))
+                            .unwrap_or_else(|| ground_at(p))
+                    };
+                    f64::midpoint(end(*from), end(*to))
+                }
+                None => target_at(var, *at),
             };
             if target.is_finite() {
                 Ok(target)
@@ -362,6 +381,49 @@ fn ground_targets(
             }
         })
         .collect()
+}
+
+/// The roads of the segments of `chain` that touch the variable `var`: the segment that ends at each of the
+/// variable's joints and the one that leaves it.
+fn touching_roads(chain: &Chain, var: usize) -> Vec<usize> {
+    let mut roads = Vec::new();
+    for (joint, (_, _, of)) in chain.joints.iter().enumerate() {
+        if *of != var {
+            continue;
+        }
+        roads.extend(joint.checked_sub(1).and_then(|k| chain.legs.get(k)));
+        roads.extend(chain.legs.get(joint));
+    }
+    roads
+}
+
+/// The road of the deck of the variable `var` of `chain`: the segment that leaves the deck's first joint (the
+/// deck's own piece, not the approach that ends on it).
+fn deck_road(chain: &Chain, var: usize) -> Option<usize> {
+    let first = chain.joints.iter().position(|(_, _, of)| *of == var)?;
+    chain.legs.get(first).copied()
+}
+
+/// The height of the first of the bridge lines `lines` that holds every one of the `roads` and has a height at
+/// `at`; `None` if no line does (no roads, a road of another stretch, or no height there).
+fn line_height(
+    lines: &[BridgeLine],
+    net: &PlacedNetwork,
+    roads: &[usize],
+    at: (f64, f64),
+) -> Option<f64> {
+    let stretches: Vec<&str> = roads
+        .iter()
+        .filter_map(|road| net.roads.get(*road))
+        .map(|road| road.slot.stretch.as_str())
+        .collect();
+    if stretches.is_empty() {
+        return None;
+    }
+    lines.iter().find_map(|line| {
+        let holds = stretches.iter().all(|id| line.stretches.contains(*id));
+        holds.then(|| line.height_at(at)).flatten()
+    })
 }
 
 /// Sets the source of every variable that meets a road (`joins`) or the end of a deck (`on_decks`).
@@ -520,7 +582,7 @@ fn drafts(
         let ground = if ring.is_some() {
             Vec::new()
         } else {
-            ground_targets(&chain, hm, &junctions.lots)?
+            ground_targets(&chain, net, hm, &junctions.lots, &junctions.bridge_lines)?
         };
         strips.push(strip_of(
             net,

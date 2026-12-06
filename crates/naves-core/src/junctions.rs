@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::bridgekind::BridgeLine;
 use crate::catalog::Family;
 use crate::heightmap::Heightmap;
 use crate::limits::{CROSS_FALL_AIM, grade_ceiling};
@@ -257,6 +258,10 @@ pub struct Junctions {
     /// The lots whose ground is smoothed, one surface per group (see [`add_lot_entries`]): the ground target of a
     /// joint over one of them is the lot's surface there, not the original ground.
     pub lots: Vec<LotSurface>,
+    /// The bridge lines of the network (see [`BridgeLine`]): the ground target of a joint whose roads are all of
+    /// one line's stretches is the line's height there, not the original ground, and so is the end of a deck on
+    /// one of them.
+    pub bridge_lines: Vec<BridgeLine>,
     /// The junctions, sorted by position.
     pub points: Vec<Junction>,
     /// The links, sorted by their ends and length.
@@ -1223,6 +1228,7 @@ fn merged(
     Junctions {
         rings: rings.to_vec(),
         lots: Vec::new(),
+        bridge_lines: Vec::new(),
         points,
         links: out_links,
         unresolved: Vec::new(),

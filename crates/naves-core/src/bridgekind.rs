@@ -39,6 +39,9 @@ pub const GROW_TURN_MAX_DEG: f64 = 5.0;
 /// The road a bridge grows into keeps at least this much of its length (so a grown bridge ends this far
 /// before a junction, another bridge or a dead end).
 pub const GROW_KEEP_M: f64 = 1.0;
+/// How far from its polyline a [`BridgeLine`] reaches, in metres: a road of one of the line's stretches that is
+/// further from the line keeps its ground.
+pub const BRIDGE_LINE_REACH_M: f64 = 2.0;
 /// A model on posts is used only where the original ground under every post is at most this far above the
 /// deck level (and within the posts' reach below it).
 pub const POST_ABOVE_DECK_M: f64 = 0.5;
@@ -310,6 +313,71 @@ impl fmt::Debug for BridgeSite<'_> {
             .field("below", &self.below)
             .field("reach", &self.reach)
             .finish_non_exhaustive()
+    }
+}
+
+/// The line in height of an OpenStreetMap bridge that is built on an embankment, or that has the road of the
+/// bridge's own stretches around the parts over what passes underneath: that road and the ends of the bridge's
+/// decks are held to this line instead of to the ground under them, so that they do not follow a gap down.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeLine {
+    /// The OpenStreetMap bridge's own line before any growth, in map metres.
+    pub points: Vec<(f64, f64)>,
+    /// The original ground at its first and last point.
+    pub heights: (f64, f64),
+    /// The stretches whose roads and decks are held to it.
+    pub stretches: std::collections::BTreeSet<String>,
+}
+
+impl BridgeLine {
+    /// The line's height where `p` projects onto it, if `p` is within [`BRIDGE_LINE_REACH_M`] of the polyline and
+    /// projects inside it (stations `0..=length`, a micrometre of slack): linear in the station between
+    /// [`BridgeLine::heights`]. `None` for a point that is not a number, a line shorter than a micrometre, and
+    /// for an end height that is not a number (a bridge whose ends have no ground data holds nothing).
+    #[must_use]
+    pub fn height_at(&self, p: (f64, f64)) -> Option<f64> {
+        let length = polyline_length(&self.points);
+        let (from, to) = self.heights;
+        if !(p.0.is_finite()
+            && p.1.is_finite()
+            && from.is_finite()
+            && to.is_finite()
+            && length.is_finite()
+            && length >= EPS_M)
+        {
+            return None;
+        }
+        let (distance, station) = self.project(p);
+        if !(distance <= BRIDGE_LINE_REACH_M + EPS_M
+            && (-EPS_M..=length + EPS_M).contains(&station))
+        {
+            return None;
+        }
+        Some(from + (to - from) * (station / length).clamp(0.0, 1.0))
+    }
+
+    /// The distance of `p` from the polyline and its station along it, in metres from the first point.
+    fn project(&self, p: (f64, f64)) -> (f64, f64) {
+        let mut best: Option<(f64, f64)> = None;
+        let mut at = 0.0;
+        for window in self.points.windows(2) {
+            let [a, b] = window else {
+                continue;
+            };
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let run = dx.hypot(dy);
+            let t = if run > EPS_M {
+                (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (run * run)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let distance = (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy);
+            if best.is_none_or(|(found, _)| distance < found) {
+                best = Some((distance, at + t * run));
+            }
+            at += run;
+        }
+        best.unwrap_or((f64::INFINITY, 0.0))
     }
 }
 
