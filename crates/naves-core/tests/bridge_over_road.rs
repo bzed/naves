@@ -12,19 +12,19 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::bridgefit::{
     Chain, Fit, Need, PASS_CLEARANCE_M, PASS_MARGIN_M, SIN_MIN, below_interval, fit_over,
     missing_at,
 };
 use naves_core::bridgekind::{
-    BridgeFit, BridgeKind, Fallback, GROW_TURN_MAX_DEG, choose, crossing_thickness, fit_bridges,
-    panel_slab,
+    BridgeFit, BridgeKind, BridgeWater, Fallback, GROW_TURN_MAX_DEG, choose, crossing_thickness,
+    fit_bridges, fit_bridges_with_water, panel_slab,
 };
 use naves_core::catalog::testing::{Block, bridge_of_blocks, synthetic_catalog, synthetic_models};
 use naves_core::catalog::{Family, PartShape, PieceCatalog, SAKHAL_BRIDGES_PREFIX};
-use naves_core::features::{Feature, FeatureKind, Source};
+use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::profile::BRIDGE_CLEARANCE_M;
 use naves_core::roadnet::{BridgeOverRoad, RoadGraph, build_graph, over_crossings};
 
@@ -156,6 +156,63 @@ fn over_road_near(
 /// The fit of the bridge among `features` with the synthetic catalog (or `catalog`).
 fn fits(features: &[Feature], catalog: &PieceCatalog) -> (RoadGraph, Vec<BridgeFit>) {
     fit_bridges(&build_graph(features), &|site| choose(catalog, site), &flat)
+}
+
+/// The same, with `water` under the bridge and no water area.
+fn fits_over_water(
+    features: &[Feature],
+    catalog: &PieceCatalog,
+    water: &[WaterLine],
+) -> (RoadGraph, Vec<BridgeFit>) {
+    fit_bridges_with_water(
+        &build_graph(features),
+        &|site| choose(catalog, site),
+        &flat,
+        &BridgeWater {
+            lines: water,
+            in_water: &|_| false,
+        },
+    )
+}
+
+/// A bridge of `span` metres on a track of `family` with a junction a metre beyond each of its ends, so that there
+/// is no room to grow into the road.
+fn without_room(family: Family, span: f64) -> Vec<Feature> {
+    let mut features = over_road_near(
+        family,
+        span,
+        family,
+        span / 2.0,
+        std::f64::consts::FRAC_PI_2,
+        (1.0, 1.0),
+    );
+    // the road below is not wanted here (it is the fourth way of `over_road`)
+    features.remove(3);
+    features
+}
+
+/// A stream 2 m wide crossing the line y = 500 at `station` metres from x = 400, square to it.
+fn stream(station: f64) -> WaterLine {
+    WaterLine {
+        points: vec![(400.0 + station, 450.0), (400.0 + station, 550.0)],
+        kind: WaterKind::Stream,
+        width_m: None,
+    }
+}
+
+/// The length of a polyline, in metres.
+fn length(points: &[(f64, f64)]) -> f64 {
+    points
+        .windows(2)
+        .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+        .sum()
+}
+
+/// The ids of the stretches of `graph`, sorted.
+fn ids(graph: &RoadGraph) -> Vec<String> {
+    let mut ids: Vec<String> = graph.stretches.iter().map(|s| s.id.clone()).collect();
+    ids.sort();
+    ids
 }
 
 /// The catalog with a model of the Sakhal folder replaced.
@@ -1217,4 +1274,149 @@ fn a_fit_with_no_start_to_try_keeps_the_part_where_it_was_asked_for() {
     let fit = fit_over(&chain, (f64::NAN, f64::NAN), f64::NAN, &[need], &|_| true);
     assert!(matches!(fit, Fit::Blocked { .. }), "{fit:?}");
     assert!(fit.start().is_nan());
+}
+
+#[test]
+fn a_stream_under_a_long_bridge_splits_it() {
+    // 40 m of gravel track bridge with no room to grow and a 2 m stream square under its middle: no model spans the
+    // whole bridge, so the shortest one (`bridge_wood2`, 19.7 m) lies over the stream's interval (18..22) and the
+    // road before and after it is an embankment; the bridge's stretch keeps its id and the roads beside it are
+    // `<id>/before` and `<id>/after`, so that the dips stage fills them up to the bridge line
+    let catalog = synthetic_catalog();
+    let features = without_room(Family::Mud, 40.0);
+    let (graph, fits) = fits_over_water(&features, &catalog, &[stream(20.0)]);
+    assert_eq!(fits.len(), 1, "{fits:?}");
+    let fit = &fits[0];
+    assert_eq!(model_name(&fit.kind), "bridge_wood2.p3d", "{fit:?}");
+    assert!(fit.on_embankment, "{fit:?}");
+    let id = fit.stretch.clone();
+    let part = graph
+        .stretches
+        .iter()
+        .find(|s| s.id == id)
+        .unwrap_or_else(|| panic!("no {id} in {:?}", ids(&graph)));
+    assert!(part.bridge, "{id} is not a bridge");
+    assert!(
+        matches!(part.bridge_kind, Some(BridgeKind::Model { .. })),
+        "{:?}",
+        part.bridge_kind
+    );
+    assert!(part.bridge_offset.abs() < 1e-9, "{}", part.bridge_offset);
+    // the part is the model, and the rest of the bridge is road
+    let part_length = length(&part.points);
+    assert!((part_length - 19.7).abs() < 1e-6, "{part_length}");
+    for road_id in [format!("{id}/before"), format!("{id}/after")] {
+        let road = graph
+            .stretches
+            .iter()
+            .find(|s| s.id == road_id)
+            .unwrap_or_else(|| panic!("no {road_id} in {:?}", ids(&graph)));
+        assert!(!road.bridge, "{road_id} is a bridge");
+        assert_eq!(
+            road.bridge_kind,
+            Some(BridgeKind::Embankment),
+            "{road_id} is not marked as held to the bridge line"
+        );
+    }
+    // the line holds every stretch the bridge ends up as
+    let line = fit
+        .line
+        .as_ref()
+        .unwrap_or_else(|| panic!("no bridge line"));
+    let expected: BTreeSet<String> =
+        BTreeSet::from([format!("{id}/before"), id.clone(), format!("{id}/after")]);
+    assert_eq!(line.stretches, expected);
+    // the parts meet: the road before ends where the part starts, and the part ends where the road after starts
+    let before = graph
+        .stretches
+        .iter()
+        .find(|s| s.id == format!("{id}/before"))
+        .unwrap();
+    let after = graph
+        .stretches
+        .iter()
+        .find(|s| s.id == format!("{id}/after"))
+        .unwrap();
+    assert_eq!(
+        before.end, part.start,
+        "the road before does not meet the part"
+    );
+    assert_eq!(
+        part.end, after.start,
+        "the road after does not meet the part"
+    );
+}
+
+#[test]
+fn a_stream_at_the_end_is_clamped() {
+    // a stream 0.2 m into the bridge: half its width and a metre of margin reach past the start, so the crossing
+    // starts at 0, the part is not slid before the bridge and no road is left before it
+    let catalog = synthetic_catalog();
+    let features = without_room(Family::Mud, 40.0);
+    let (graph, fits) = fits_over_water(&features, &catalog, &[stream(0.2)]);
+    let fit = &fits[0];
+    assert!(fit.part_start.abs() < 1e-9, "{fit:?}");
+    assert!(fit.on_embankment, "{fit:?}");
+    let id = &fit.stretch;
+    assert!(
+        graph
+            .stretches
+            .iter()
+            .all(|s| s.id != format!("{id}/before")),
+        "{:?}",
+        ids(&graph)
+    );
+    let line = fit
+        .line
+        .as_ref()
+        .unwrap_or_else(|| panic!("no bridge line"));
+    assert_eq!(
+        line.stretches,
+        BTreeSet::from([id.clone(), format!("{id}/after")])
+    );
+}
+
+#[test]
+fn no_water_means_one_embankment_stretch() {
+    // the same bridge with nothing under it: plain road on an embankment, one stretch held to its line
+    let catalog = synthetic_catalog();
+    let features = without_room(Family::Mud, 40.0);
+    let (graph, fits) = fits_over_water(&features, &catalog, &[]);
+    let fit = &fits[0];
+    assert_eq!(fit.kind, BridgeKind::Embankment, "{fit:?}");
+    assert!(fit.on_embankment, "{fit:?}");
+    assert!(
+        graph.stretches.iter().all(|s| !s.id.contains('/')),
+        "{:?}",
+        ids(&graph)
+    );
+    let part = graph
+        .stretches
+        .iter()
+        .find(|s| s.id == fit.stretch)
+        .unwrap();
+    assert!(!part.bridge);
+    assert_eq!(part.bridge_kind, Some(BridgeKind::Embankment));
+    let line = fit
+        .line
+        .as_ref()
+        .unwrap_or_else(|| panic!("no bridge line"));
+    assert_eq!(line.stretches, BTreeSet::from([fit.stretch.clone()]));
+}
+
+#[test]
+fn a_bridge_with_no_ground_at_its_ends_has_no_bridge_line() {
+    // a bridge whose ends have no ground data has no line to be held to, and nothing panics
+    let catalog = synthetic_catalog();
+    let features = without_room(Family::Mud, 40.0);
+    let (_, fits) = fit_bridges_with_water(
+        &build_graph(&features),
+        &|site| choose(&catalog, site),
+        &|_| f64::NAN,
+        &BridgeWater {
+            lines: &[stream(20.0)],
+            in_water: &|_| false,
+        },
+    );
+    assert!(fits[0].line.is_none(), "{:?}", fits[0].line);
 }

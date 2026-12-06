@@ -1092,6 +1092,7 @@ fn write_report(
                     "missing_m": r.missing,
                     "placed": r.placed,
                 })).collect::<Vec<_>>(),
+                "on_embankment": b.on_embankment,
                 "lead": [b.lead.0.to_string(), b.lead.1.to_string()],
                 "fallback": b.fallback.iter().map(ToString::to_string).collect::<Vec<_>>(),
             })

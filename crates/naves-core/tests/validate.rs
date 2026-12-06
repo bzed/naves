@@ -900,6 +900,8 @@ fn an_osm_bridge_without_parts_is_a_finding_and_a_fill_is_not() {
         fallback,
         slid: 0.0,
         below: Vec::new(),
+        on_embankment: false,
+        line: None,
     };
     let mut n = net(vec![]);
     n.bridge_fits = vec![
@@ -952,6 +954,8 @@ fn a_bridge_on_the_road_below_is_a_finding_with_the_missing_metres_where_the_roa
         fallback: Vec::new(),
         slid: 0.0,
         below,
+        on_embankment: false,
+        line: None,
     };
     // the placed decks (a step of a grid each: 12 m wide, running north), and the roads below them: one part
     // split from "5:7-8" by the dip pass crossing under the deck of "9:1-2", the road "5:7-8" itself under the

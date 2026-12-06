@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 use naves_core::bridgefit::mark_placed;
 use naves_core::bridgeground::{BridgeSpan, bridge_spans};
-use naves_core::bridgekind::{BridgeFit, choose, crossing_thickness, fit_bridges};
+use naves_core::bridgekind::{
+    BridgeFit, BridgeLine, BridgeWater, choose, crossing_thickness, fit_bridges_with_water,
+};
 use naves_core::catalog::{BridgeModel, PieceCatalog};
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
 use naves_core::conform::{
@@ -420,12 +422,16 @@ pub fn place_once(
     catalog: &PieceCatalog,
     base: &Heightmap,
 ) -> Result<Placed, BuildError> {
-    place_once_with(graph, catalog, base, &[], &[])
+    place_once_with(graph, catalog, base, &[], &[], &[])
 }
 
 /// [`place_once`] with the smoothed lots and the cut access roads of the lot step: an entry becomes a
 /// [`JunctionKind::LotEntry`] at the placed end of its access road, held to the lot's surface, and the ground target
 /// of a joint over a lot is the lot's surface there (see [`add_lot_entries`]).
+///
+/// `lines` are the bridge lines of the graph's OpenStreetMap bridges on an embankment (see [`BridgeFit::line`]): the
+/// ground target of a joint whose roads are all of one line's stretches is the line's height there, and so is the
+/// end of a deck on one of them, so that the road before and after a part does not follow the gap it crosses.
 ///
 /// # Errors
 /// As [`place_once`].
@@ -435,9 +441,11 @@ pub fn place_once_with(
     base: &Heightmap,
     lots: &[LotSurface],
     entries: &[CutAccess],
+    lines: &[BridgeLine],
 ) -> Result<Placed, BuildError> {
     let net = place_network(graph, catalog)?;
     let mut junctions = find_junctions(&net, graph, base);
+    junctions.bridge_lines = lines.to_vec();
     add_lot_entries(&mut junctions, &net, lots, entries, base);
     let side = side_slopes(&net, base);
     // the heights of all roads and junctions are one problem; a bridge over a road keeps its clearance in it
@@ -459,7 +467,7 @@ pub struct FittedGraph {
     /// [`smooth_graph_in_water`] and [`SMOOTH_ENABLED`]): its bridges are those of OpenStreetMap.
     pub built: RoadGraph,
     /// The same with every OpenStreetMap bridge built from the part that fits it, grown along the straight road
-    /// as far as the part needs (see [`fit_bridges`]).
+    /// as far as the part needs (see [`fit_bridges_with_water`]).
     pub graph: RoadGraph,
     /// The parts of roads that were dropped as drawn twice.
     pub duplicates: Vec<DroppedDuplicate>,
@@ -548,6 +556,8 @@ pub fn fitted_graph(
 
 /// [`fitted_graph`] with the stages switched on or off: with all off, the graph is the cleaned graph with the
 /// bridges fitted, as it was before the stages existed, and `lots` is `None`.
+///
+/// The bridges are fitted without water under them ([`fitted_graph_from`] takes the water lines).
 #[must_use]
 pub fn fitted_graph_with(
     features: &[Feature],
@@ -557,6 +567,33 @@ pub fn fitted_graph_with(
     in_water: WaterTest<'_>,
     streams: &[Vec<(f64, f64)>],
     lots: &[LotArea],
+) -> FittedGraph {
+    fitted_graph_from(
+        features,
+        catalog,
+        base,
+        stages,
+        in_water,
+        streams,
+        lots,
+        &[],
+    )
+}
+
+/// [`fitted_graph_with`] with the water lines under the bridges: a water line that crosses an OpenStreetMap bridge
+/// (`bridge_water`, the lines of [`bridge_water_lines`]) or a water area on it is something underneath it, so the
+/// bridge gets a part over the crossing instead of an embankment filled over the water.
+#[must_use]
+#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+pub fn fitted_graph_from(
+    features: &[Feature],
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    stages: Stages,
+    in_water: WaterTest<'_>,
+    streams: &[Vec<(f64, f64)>],
+    lots: &[LotArea],
+    bridge_water: &[WaterLine],
 ) -> FittedGraph {
     // a roundabout smaller than `ROUNDABOUT_KEEP_M` or than the tightest arc of its surface is a plain crossing
     let (flat, roundabouts) =
@@ -630,7 +667,12 @@ pub fn fitted_graph_with(
         (built, None, std::time::Duration::ZERO)
     };
     let ground = |p: (f64, f64)| f64::from(base.sample(p.0, p.1).height);
-    let (graph, bridges) = fit_bridges(&built, &|site| choose(catalog, site), &ground);
+    let water = BridgeWater {
+        lines: bridge_water,
+        in_water,
+    };
+    let (graph, bridges) =
+        fit_bridges_with_water(&built, &|site| choose(catalog, site), &ground, &water);
     FittedGraph {
         built,
         graph,
@@ -724,13 +766,25 @@ pub fn plan_roads_with(
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
     plan_roads_from(
-        features, catalog, base, water, water, lakes, frame, stages, lots, progress,
+        features,
+        catalog,
+        base,
+        water,
+        water,
+        &[],
+        lakes,
+        frame,
+        stages,
+        lots,
+        progress,
     )
 }
 
 /// [`plan_roads_with`] with the water the dips are found against given apart from the water road planning avoids:
 /// a dip over `dips_water` is reported rather than filled ([`naves_core::dips::decide`]), and `water` is what road
-/// planning keeps a route from crossing more often than the drawn line does.
+/// planning keeps a route from crossing more often than the drawn line does. `bridge_water` are the water lines
+/// under the OpenStreetMap bridges ([`bridge_water_lines`]): a line that crosses a bridge is something underneath
+/// it, so the bridge is split around the part that spans it (see [`fit_bridges_with_water`]).
 #[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
 fn plan_roads_from(
     features: &[Feature],
@@ -738,6 +792,7 @@ fn plan_roads_from(
     base: &Heightmap,
     water: &[Vec<(f64, f64)>],
     dips_water: &[Vec<(f64, f64)>],
+    bridge_water: &[WaterLine],
     lakes: &[LandPolygon],
     frame: &MapGeo,
     stages: Stages,
@@ -756,7 +811,7 @@ fn plan_roads_from(
         lots_time,
         bridges,
         ..
-    } = fitted_graph_with(
+    } = fitted_graph_from(
         features,
         catalog,
         base,
@@ -764,6 +819,7 @@ fn plan_roads_from(
         &water_test(lakes, frame),
         water,
         lots,
+        bridge_water,
     );
     if reroute.is_some() {
         progress(&format!(
@@ -790,7 +846,10 @@ fn plan_roads_from(
         .as_ref()
         .map_or(&[], |report| report.surfaces.as_slice());
     let entries = surviving_entries(&widened, &clean.lot_access);
-    let first = place_once_with(&widened, catalog, base, surfaces, &entries)?;
+    // the bridge lines of the bridges on an embankment: the height solve holds their road and the ends of their decks
+    // to them (see `place_once_with`)
+    let lines: Vec<BridgeLine> = bridges.iter().filter_map(|fit| fit.line.clone()).collect();
+    let first = place_once_with(&widened, catalog, base, surfaces, &entries, &lines)?;
     let dips = |graph: &RoadGraph, placed: &Placed, bridges: bool| {
         find_dips(
             graph,
@@ -820,8 +879,9 @@ fn plan_roads_from(
     } else {
         progress("Placing the roads again with bridges over the dips");
         let graph = with_bridge_spans(&widened, &spans);
-        // a span splits a stretch and adds nodes; an entry's node stays as it is
-        let placed = place_once_with(&graph, catalog, base, surfaces, &entries)?;
+        // a span splits a stretch and adds nodes; an entry's node stays as it is, and a bridge line's stretches keep
+        // their ids (the part before a span keeps the id of the stretch it was cut from)
+        let placed = place_once_with(&graph, catalog, base, surfaces, &entries, &lines)?;
         // the dips that are left cannot be bridged any more
         let left = dips(&graph, &placed, false)
             .into_iter()
@@ -891,6 +951,7 @@ fn place_roads(
         base,
         &read.water,
         &bridge_water,
+        &read.bridge_water,
         lakes,
         frame,
         stages,

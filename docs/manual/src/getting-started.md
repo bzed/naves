@@ -605,10 +605,11 @@ are one bridge, which takes the id of the lower outer way; edits made on the oth
   degrees together. `bridge_wood_25` stands on posts and is used only where the original ground under every post (over
   the whole post, beside the deck too) is within the posts' reach (2.6 m) below the deck and at most 0.5 m above it,
   the deck taken on the line between the ground at its two ends; else the next model.
-- **An embankment:** where no model fits and nothing passes underneath (no road below, no dry gap deeper than 8 m;
-  water joins this table in the next change), the bridge is plain road held to its own line, and the dips stage fills
-  the ground up to it, which makes the embankment. A gap deeper than 8 m below the bridge line counts as something
-  underneath, so no earth dam is ever higher than that.
+- **An embankment:** where no model fits and nothing passes underneath, the bridge is plain road held to its own line,
+  and the dips stage fills the ground up to it, which makes the embankment. Underneath means a road below, water under
+  the bridge (a stream, river, canal, ditch or drain that crosses its line, or a water area on it, see *Water under a
+  bridge* below) or a dry gap deeper than 8 m below the bridge line. That last rule is why no earth dam is ever higher
+  than 8 m, and why a stream keeps an embankment from being filled over it.
 - **A model over the crossing:** where no model spans the whole bridge and something does pass underneath, only that
   part is bridged: one model at its own size, centred on the crossing and reaching into the road beyond the bridge as
   far as the room allows, its posts measured against the bridge line; the road around it is an embankment.
@@ -634,6 +635,31 @@ grid. No bridge is dropped: the build knows for every OpenStreetMap bridge what 
 ends at each end). If the install has neither panels nor a model that fits, the bridge is plain road and the finding
 is `bridge_not_built`.
 
+**Water under a bridge.** A stream, river, canal, ditch or drain that crosses a bridge's line under it, and a water
+area (a lake, a riverbank polygon) on its line, count as something underneath: the bridge gets a model (or a chain at
+a bend) over the water instead of being filled across it. The water's width is the OpenStreetMap `width` tag where it
+reads as metres, else 2 m for a stream, a ditch and a drain, 6 m for a canal and 10 m for a river; the part covers the
+crossing and a metre of margin on each side. Several crossings under one bridge (two streams, or a stream and a dry
+gap) are covered by one part, from the first start to the last end. A bridge of at most 3 m stays plain road over a
+culvert-sized stream, and a ditch or a drain with `tunnel=culvert` is no water at the surface at all.
+
+**The bridge line, and the road split around the part.** A bridge's road would follow the ground down into the gap it
+crosses, so the build gives a bridge that is on an embankment a **bridge line**: the straight line in height between
+the original ground at the OpenStreetMap bridge's two ends, before any growth. The road of a bridge on an embankment,
+and the two ends of a deck over what passes underneath, are held to that line instead of to the ground under them; a
+model across the whole bridge keeps the ground hold at its ends, since its ends lie on the banks. Water lines and the
+streets below are not bent by a line: only the roads of the bridge's own stretches are held to it, and only within 2 m
+of it.
+
+So that the dips stage fills the road around a part, a bridge that has a model over what passes underneath is **split**
+into three stretches: `<id>/before` (road), `<id>` (the part over the crossing) and `<id>/after` (road). The road
+before and after the part is placed like any other road, held to the bridge line, and the dips stage fills the ground
+up to it. The bridge part keeps the stretch id of the OpenStreetMap bridge, so a bridge replacement in
+`edits/objects.toml` still finds it and `build/report.json` still reports the bridge under that id (with
+`"on_embankment": true`). A piece under 1 micrometre is dropped, so a part that starts at the bridge's own start (a
+crossing at the very end of it) leaves no road before it. An embankment without a part stays one stretch: it carries
+the same mark and is held to its line.
+
 **How a bridge is laid.** The deck lies node to node on its OpenStreetMap line. Where the road beyond a bridge's end
 leaves it turned away (by at least 1 degree), the last stretch of that road before the bridge is made straight on the
 bridge's axis, `2 R tan(turn / 2)` metres long (at least 4 m; R is the tightest curve of the road's pieces), so that the
@@ -650,9 +676,10 @@ the crossing (see above), and the road between its end and the end of the bridge
 decks of a chain along a curve lie chord by chord the same way: the first one starts at the line's point where the
 chain starts, each one on the heading of its own chord, and the next one at the port where the one before it ends, so
 the road before the chain is fitted up to the first deck. `build/report.json` has a `bridges`
-list with, for every OpenStreetMap bridge, its ways, its position, what it was built from (`fill`, `embankment`, `panels 3 x 2 at
-scale 1.00`, `bridge_wood2 x 1`, `bridge_concrete3 x 2 on a curve`) and why it is not the part the table gives first;
-the build prints the same, one line per bridge. The bridge models of the Sakhal archive (`sakhal/addons/structures_sakhal.pbo`) are unpacked for
+list with, for every OpenStreetMap bridge, its ways (and the stretch it is reported under, the bridge's own id), its
+position, what it was built from (`fill`, `embankment`, `panels 3 x 2 at scale 1.00`, `bridge_wood2 x 1`,
+`bridge_concrete3 x 2 on a curve`), whether the road around it is an embankment held to its line (`on_embankment`) and
+why it is not the part the table gives first; the build prints the same, one line per bridge. The bridge models of the Sakhal archive (`sakhal/addons/structures_sakhal.pbo`) are unpacked for
 `binarize` next to the road models when the map uses them, and removed again; a build that needs such an archive
 that the install does not have stops and names the model.
 

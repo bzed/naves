@@ -1707,6 +1707,15 @@ pub struct BridgeFit {
     pub slid: f64,
     /// What the part got for each road below the bridge, in the order of the roads' stretches.
     pub below: Vec<BelowFit>,
+    /// Whether the road around the part is an embankment held to [`BridgeFit::line`]: true for an embankment and for a
+    /// part over what passes underneath (whose road before and after it is an embankment), false for a model across
+    /// the whole bridge and for a panel row.
+    pub on_embankment: bool,
+    /// The line the road around the part and the ends of its deck are held to (see [`BridgeLine`]): its own line
+    /// before any growth and the original ground at its two ends, with the stretches it ends up as (the bridge's own
+    /// stretch, and `<id>/before` and `<id>/after` where the bridge was split). `None` for a bridge that is not on an
+    /// embankment and for one whose ends have no ground data.
+    pub line: Option<BridgeLine>,
 }
 
 impl BridgeFit {
@@ -2060,6 +2069,57 @@ fn roads_below(graph: &RoadGraph, i: usize) -> Vec<Below> {
         .collect()
 }
 
+/// The water a bridge may have under it, for [`fit_bridges_with_water`]: the lines of
+/// [`crate::features::bridge_water_lines`] (streams, rivers, canals, ditches and drains) and the water areas of the
+/// project.
+pub struct BridgeWater<'a> {
+    /// The water lines of the map, in map metres.
+    pub lines: &'a [crate::features::WaterLine],
+    /// Whether a point of the map lies in a water area (see [`crate::validate::water_test`]).
+    pub in_water: &'a dyn Fn((f64, f64)) -> bool,
+}
+
+/// The intervals under a bridge on `points` (`length` metres long) that water passes through, in metres from its
+/// start along it, clamped to `[0, length]` and joined into one: every line of `water` that crosses the bridge gives
+/// its crossing point ± half the water's width plus [`WATER_MARGIN_M`], and the water area gives the first and last
+/// sample every [`GROUND_STEP_M`] that lies in it, widened by [`WATER_MARGIN_M`]. Empty where no water is under it,
+/// for a bridge of no length, and for water that runs along the bridge (that is no crossing).
+fn water_crossings(points: &[(f64, f64)], length: f64, water: &BridgeWater<'_>) -> Vec<(f64, f64)> {
+    if !(length.is_finite() && length > EPS_M && polyline_length(points) > EPS_M) {
+        return Vec::new();
+    }
+    let mut runs: Vec<(f64, f64)> = Vec::new();
+    for line in water.lines {
+        let half = clean(line.width()) / 2.0 + WATER_MARGIN_M;
+        runs.extend(
+            crate::roadnet::line_crossings(points, &line.points)
+                .into_iter()
+                .map(|(_, station, _, _)| (station - half, station + half)),
+        );
+    }
+    let in_water = water.in_water;
+    let mut wet: Option<(f64, f64)> = None;
+    let mut at = 0.0;
+    while at <= length + EPS_M {
+        if point_at(points, at).is_some_and(in_water) {
+            wet = Some(wet.map_or((at, at), |(first, _)| (first, at)));
+        }
+        at += GROUND_STEP_M;
+    }
+    if let Some((first, last)) = wet {
+        runs.push((first - WATER_MARGIN_M, last + WATER_MARGIN_M));
+    }
+    // clamped to the bridge, less what is empty, and joined into one interval: from the first start to the last end
+    let mut joined: Option<(f64, f64)> = None;
+    for (from, to) in runs {
+        let (from, to) = (from.clamp(0.0, length), to.clamp(0.0, length));
+        if from.is_finite() && to.is_finite() && to - from > EPS_M {
+            joined = Some(joined.map_or((from, to), |(start, end)| (start.min(from), end.max(to))));
+        }
+    }
+    joined.map(|run| vec![run]).unwrap_or_default()
+}
+
 /// Every OpenStreetMap bridge of `graph` built from the part `choose` gives it, a model grown along the
 /// straight road as far as it needs, and for every bridge what it became and why.
 ///
@@ -2074,11 +2134,39 @@ fn roads_below(graph: &RoadGraph, i: usize) -> Vec<Below> {
 ///
 /// A bridge built from panels or from a model stays a bridge in the result (`bridge` is true); a filled one is
 /// plain road (`bridge` is false).
+///
+/// A bridge with nothing under it keeps its own stretch. One that is built on an embankment with a part over what
+/// passes underneath ([`BridgeKind::Model`] or [`BridgeKind::Curve`] with [`Choice::on_embankment`]) is split into
+/// `<id>/before` (road), `<id>` (the part) and `<id>/after` (road), so that the dips stage fills the road before and
+/// after the part up to the [`BridgeFit::line`] like any road.
 #[must_use]
 pub fn fit_bridges(
     graph: &RoadGraph,
     choose: &dyn Fn(&BridgeSite) -> Choice,
     ground: &dyn Fn((f64, f64)) -> f64,
+) -> (RoadGraph, Vec<BridgeFit>) {
+    fit_bridges_with_water(
+        graph,
+        choose,
+        ground,
+        &BridgeWater {
+            lines: &[],
+            in_water: &|_| false,
+        },
+    )
+}
+
+/// [`fit_bridges`] with the water that may pass under a bridge: a water line that crosses it, or a water area on its
+/// line, is something underneath it (see [`underneath`]), so it gets a part over the crossing instead of an
+/// embankment filled over the water.
+///
+/// A crossing that cannot be measured (a line with no length, a bridge with no length) is left out.
+#[must_use]
+pub fn fit_bridges_with_water(
+    graph: &RoadGraph,
+    choose: &dyn Fn(&BridgeSite) -> Choice,
+    ground: &dyn Fn((f64, f64)) -> f64,
+    water: &BridgeWater<'_>,
 ) -> (RoadGraph, Vec<BridgeFit>) {
     let (mut g, members) = join_bridges(graph);
     let mut fits = Vec::new();
@@ -2111,13 +2199,16 @@ pub fn fit_bridges(
             bends: (bends(&before), bends(&after)),
             at_bridge_node: room_end.0 == RoomEnd::BridgeNode || room_end.1 == RoomEnd::BridgeNode,
             points: &s.points,
-            crossings: Vec::new(),
+            crossings: water_crossings(&s.points, length, water),
             ground: &beside,
             below: roads_below(&g, i),
             reach,
         };
         let at = point_at(&s.points, length / 2.0).unwrap_or_default();
         let (id, family) = (s.id.clone(), s.family);
+        // the bridge's own line before any growth, and the original ground at its two ends: the line its road and
+        // the ends of its deck are held to (see `BridgeLine`)
+        let own_points = s.points.clone();
         let mut choice = choose(&site);
         // a model grows, and so does a panel grid over a road below (see `choose`); a fill and a grid elsewhere
         // have no growth
@@ -2143,26 +2234,21 @@ pub fn fit_bridges(
             s.bridge_offset = (-choice.grown.0).max(0.0);
             s.bridge_kind = Some(choice.kind.clone());
         }
-        let lead = if matches!(choice.kind, BridgeKind::Fill | BridgeKind::Embankment) {
-            (Lead::Unbuilt, Lead::Unbuilt)
-        } else {
-            // a grid has as many steps, a chain as many models: the deck's end heading is that of its last one
-            let steps = match &choice.kind {
-                BridgeKind::Panels { count, .. } | BridgeKind::Curve { count, .. } => *count,
-                _ => 1,
-            };
-            let ends = ends_of(&g, i);
-            (
-                lead_in(&mut g, i, true, &ends.0, steps, choice.lead_radius),
-                lead_in(&mut g, i, false, &ends.1, steps, choice.lead_radius),
-            )
-        };
+        let lead = leads(&mut g, i, &choice);
+        // the ground at the bridge's two ends, before any growth: what its line runs between
+        let line = bridge_line(
+            choice.on_embankment,
+            own_points,
+            (beside(0.0, 0.0), beside(length, 0.0)),
+            &id,
+        );
         g.crossings = crossings_of(&g.stretches);
+        let stretches = members
+            .iter()
+            .find(|(m, _)| *m == id)
+            .map_or_else(|| vec![id.clone()], |(_, ids)| ids.clone());
         fits.push(BridgeFit {
-            stretches: members
-                .iter()
-                .find(|(m, _)| *m == id)
-                .map_or_else(|| vec![id.clone()], |(_, ids)| ids.clone()),
+            stretches,
             stretch: id,
             at,
             family,
@@ -2179,9 +2265,149 @@ pub fn fit_bridges(
             fallback: choice.fallback,
             slid: choice.slid,
             below: choice.below,
+            on_embankment: choice.on_embankment,
+            line,
         });
     }
+    split_embankment_parts(&mut g, &mut fits);
     (g, fits)
+}
+
+/// What is done at each end of the bridge `i` so that the road beyond meets its deck on the deck's axis: nothing for
+/// plain road (a fill and an embankment), which has no deck to meet.
+fn leads(g: &mut RoadGraph, i: usize, choice: &Choice) -> (Lead, Lead) {
+    if matches!(choice.kind, BridgeKind::Fill | BridgeKind::Embankment) {
+        return (Lead::Unbuilt, Lead::Unbuilt);
+    }
+    // a grid has as many steps, a chain as many models: the deck's end heading is that of its last one
+    let steps = match &choice.kind {
+        BridgeKind::Panels { count, .. } | BridgeKind::Curve { count, .. } => *count,
+        _ => 1,
+    };
+    let ends = ends_of(g, i);
+    (
+        lead_in(g, i, true, &ends.0, steps, choice.lead_radius),
+        lead_in(g, i, false, &ends.1, steps, choice.lead_radius),
+    )
+}
+
+/// The [`BridgeLine`] of a bridge `points` long whose road is an embankment, for the stretch `id`: `None` for a
+/// bridge that is not on an embankment, for one of no length and for one whose ends have no ground data (there is no
+/// line to be held to then).
+fn bridge_line(
+    on_embankment: bool,
+    points: Vec<(f64, f64)>,
+    heights: (f64, f64),
+    id: &str,
+) -> Option<BridgeLine> {
+    let length = polyline_length(&points);
+    (on_embankment
+        && length.is_finite()
+        && length > EPS_M
+        && heights.0.is_finite()
+        && heights.1.is_finite())
+    .then(|| BridgeLine {
+        points,
+        heights,
+        stretches: std::collections::BTreeSet::from([id.to_string()]),
+    })
+}
+
+/// Splits every bridge on an embankment with a part over what passes underneath (a [`BridgeKind::Model`] or a
+/// [`BridgeKind::Curve`] whose [`BridgeFit::on_embankment`] is set) at the ends of its part, in the stretch's own
+/// stored direction: `<id>/before` (road, `bridge = false`, [`BridgeKind::Embankment`]), `<id>` (the part, from its
+/// own start) and `<id>/after` (road, like `before`). A part of no length is dropped, and the ids are only those the
+/// bridge ends up as.
+///
+/// The bridge's own stretch keeps its id (so the report, the bridge replacements of `edits/objects.toml` and the
+/// placement find the part), and the new ends are nodes above all others, in the order of the bridges. The road
+/// pieces carry the embankment mark so that the height solve holds them to the [`BridgeLine`], and the dips stage
+/// then fills the ground up to them like any road.
+fn split_embankment_parts(g: &mut RoadGraph, fits: &mut [BridgeFit]) {
+    for fit in fits.iter_mut() {
+        if !(fit.on_embankment
+            && matches!(
+                fit.kind,
+                BridgeKind::Model { .. } | BridgeKind::Curve { .. }
+            ))
+        {
+            continue;
+        }
+        let Some(i) = g.stretches.iter().position(|s| s.id == fit.stretch) else {
+            continue;
+        };
+        let Some(bridge) = g.stretches.get(i).cloned() else {
+            continue;
+        };
+        let total = polyline_length(&bridge.points);
+        let from = bridge.bridge_offset;
+        if !(total.is_finite() && total > EPS_M && from.is_finite() && fit.part_length.is_finite())
+        {
+            continue;
+        }
+        let from = from.clamp(0.0, total);
+        let to = (from + fit.part_length).clamp(0.0, total);
+        // a part that is the whole stretch is no split
+        if from <= EPS_M && total - to <= EPS_M {
+            continue;
+        }
+        let mut next = crate::roadnet::first_free_node(g);
+        let before = (from > EPS_M).then(|| {
+            let node = next;
+            next = next.saturating_add(1);
+            Stretch {
+                id: format!("{}/before", bridge.id),
+                points: slice_points(&bridge.points, 0.0, from),
+                start: bridge.start,
+                end: node,
+                bridge: false,
+                bridge_kind: Some(BridgeKind::Embankment),
+                bridge_offset: 0.0,
+                ..bridge.clone()
+            }
+            .rescaled(total)
+        });
+        let after = (total - to > EPS_M).then(|| {
+            let node = next;
+            next = next.saturating_add(1);
+            Stretch {
+                id: format!("{}/after", bridge.id),
+                points: slice_points(&bridge.points, to, total),
+                start: node,
+                end: bridge.end,
+                bridge: false,
+                bridge_kind: Some(BridgeKind::Embankment),
+                bridge_offset: 0.0,
+                ..bridge.clone()
+            }
+            .rescaled(total)
+        });
+        let part = Stretch {
+            points: slice_points(&bridge.points, from, to),
+            start: before.as_ref().map_or(bridge.start, |b| b.end),
+            end: after.as_ref().map_or(bridge.end, |a| a.start),
+            bridge_offset: 0.0,
+            ..bridge.clone()
+        }
+        .rescaled(total);
+        let mut ids = std::collections::BTreeSet::from([bridge.id.clone()]);
+        if let Some(s) = g.stretches.get_mut(i) {
+            *s = part;
+        }
+        if let Some(before) = before {
+            ids.insert(before.id.clone());
+            g.stretches.push(before);
+        }
+        if let Some(after) = after {
+            ids.insert(after.id.clone());
+            g.stretches.push(after);
+        }
+        if let Some(line) = &mut fit.line {
+            line.stretches = ids;
+        }
+    }
+    g.stretches.sort_by(|a, b| a.id.cmp(&b.id));
+    g.crossings = crossings_of(&g.stretches);
 }
 
 #[cfg(test)]
@@ -2236,5 +2462,64 @@ mod tests {
         assert_eq!(whole(f64::NAN), None);
         assert_eq!(whole(1e9), None);
         assert!(times(usize::MAX).is_infinite());
+    }
+
+    /// A water line from `(x, -10)` to `(x, 10)`: square across the line `(0, 0)..(40, 0)` at `x`.
+    fn across(x: f64, kind: crate::features::WaterKind) -> crate::features::WaterLine {
+        crate::features::WaterLine {
+            points: vec![(x, -10.0), (x, 10.0)],
+            kind,
+            width_m: None,
+        }
+    }
+
+    fn no_area(_: (f64, f64)) -> bool {
+        false
+    }
+
+    /// The water of `lines` on a map with no water area.
+    fn water_of(lines: &[crate::features::WaterLine]) -> BridgeWater<'_> {
+        BridgeWater {
+            lines,
+            in_water: &no_area,
+        }
+    }
+
+    #[test]
+    fn water_crossings_are_clamped_and_joined() {
+        let line = [(0.0, 0.0), (40.0, 0.0)];
+        // a stream 0.2 m from the start: its half width and the margin reach past the start, where the crossing ends
+        let near = [across(0.2, crate::features::WaterKind::Stream)];
+        assert_eq!(
+            water_crossings(&line, 40.0, &water_of(&near)),
+            vec![(0.0, 2.2)]
+        );
+        // two streams under one bridge are one interval, from the first start to the last end
+        let two = [
+            across(10.0, crate::features::WaterKind::Stream),
+            across(30.0, crate::features::WaterKind::Canal),
+        ];
+        assert_eq!(
+            water_crossings(&line, 40.0, &water_of(&two)),
+            vec![(8.0, 34.0)]
+        );
+        // a water line along the bridge is no crossing, and neither is one beside it
+        let along = [crate::features::WaterLine {
+            points: vec![(0.0, 0.0), (40.0, 0.0)],
+            kind: crate::features::WaterKind::River,
+            width_m: None,
+        }];
+        assert_eq!(water_crossings(&line, 40.0, &water_of(&along)), Vec::new());
+        assert_eq!(water_crossings(&line, 40.0, &water_of(&[])), Vec::new());
+        // a water area from the first to the last sample in it, with the margin
+        let area = |p: (f64, f64)| (12.0..=20.0).contains(&p.0);
+        let wet = BridgeWater {
+            lines: &[],
+            in_water: &area,
+        };
+        assert_eq!(water_crossings(&line, 40.0, &wet), vec![(11.0, 21.0)]);
+        // a bridge with no length has no crossing, and nothing is not a number
+        assert_eq!(water_crossings(&line, 0.0, &water_of(&near)), Vec::new());
+        assert_eq!(water_crossings(&[], f64::NAN, &water_of(&near)), Vec::new());
     }
 }
