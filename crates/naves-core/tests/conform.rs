@@ -14,7 +14,8 @@ use naves_core::bridgeground::BridgeSpan;
 use naves_core::catalog::PartShape;
 use naves_core::conform::{
     AreaPatch, BRIDGE_AIR_M, CUT_SLOPE, CUT_SLOPE_MAX, Conformed, FILL_SLOPE, FILL_SLOPE_MAX,
-    LevelPatch, MAX_EARTHWORK_M, conform, conform_areas, conform_bridges, conform_held,
+    Holder, LevelPatch, MAX_EARTHWORK_M, buried_in_decks, conform, conform_areas, conform_bridges,
+    conform_held,
 };
 use naves_core::heightmap::Heightmap;
 use naves_core::lot::{
@@ -1703,4 +1704,64 @@ fn a_wrong_mask_is_an_error() {
     let base = terrain(10, 6.25, |_, _| 0.0);
     assert!(conform_held(&base, &[], &[], &[], &[], &[false; 99]).is_err());
     assert!(conform_held(&base, &[], &[], &[], &[], &[false; 100]).is_ok());
+}
+
+/// A level deck from `y0` to `y1` at 100 m along x = 300, as thick as a panel, 7 m wide.
+fn long_deck(y0: f64, y1: f64) -> BridgeSpan {
+    BridgeSpan {
+        stretch: "deck".to_string(),
+        first: (300.0, y0, 100.0),
+        second: (300.0, y1, 100.0),
+        shape: PartShape::level(y1 - y0, 0.25, 3.5),
+        own_strips: Vec::new(),
+    }
+}
+
+#[test]
+fn buried_in_decks_measures_the_terrain_a_grid_solve_shaped() {
+    // a level deck 60 m long at 100 m with a knoll of 2 m standing in it, inside its width and beyond the end guard
+    // of both free ends: the grid height solve claims no core, so this is the measure that reports the knoll, and
+    // nothing holds it
+    let spans = [long_deck(280.0, 340.0)];
+    let shaped = terrain(100, 6.25, |x, y| {
+        if (x - 300.0).abs() <= 3.5 && (y - 310.0).abs() <= 6.0 {
+            102.0
+        } else {
+            100.0
+        }
+    });
+    let found = buried_in_decks(&spans, &shaped).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let record = &found[0];
+    assert_eq!(record.stretch, "deck");
+    assert_eq!(record.holder, Holder::None);
+    assert!(!record.guarded, "the knoll is beyond the guard: {record:?}");
+    // from the underside of the deck, 0.25 m below its surface, not from the surface
+    assert!(
+        (record.above_m - 2.25).abs() <= 1e-6,
+        "the knoll is {} m above the underside",
+        record.above_m
+    );
+    assert!(record.vertices >= 1, "{record:?}");
+    assert!(
+        (record.at.0 - 300.0).abs() <= 3.5 && (record.at.1 - 310.0).abs() <= 6.0,
+        "the worst vertex is at {:?}, not on the knoll",
+        record.at
+    );
+
+    // the ground under a deck laid 10 m above it is in no deck, and a heightmap of the wrong shape is an error
+    let mut high = long_deck(280.0, 340.0);
+    high.first.2 = 110.0;
+    high.second.2 = 110.0;
+    let flat = terrain(100, 6.25, |_, _| 100.0);
+    assert_eq!(
+        buried_in_decks(std::slice::from_ref(&high), &flat).unwrap(),
+        Vec::new()
+    );
+    let broken = Heightmap {
+        size: 10,
+        cell_m: 6.25,
+        h: vec![100.0; 9],
+    };
+    assert!(buried_in_decks(&spans, &broken).is_err());
 }

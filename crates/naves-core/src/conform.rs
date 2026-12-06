@@ -1554,6 +1554,40 @@ fn in_decks(spans: &[BridgeSpan], ground: &dyn Fn(usize) -> f64, grid: Grid) -> 
     found
 }
 
+/// The bridges that have ground in their deck on `shaped`, one for each stretch, in the order of the ids: the
+/// measure of [`Conformed::buried`] for a terrain that no core of a per-joint solve shaped.
+///
+/// This is what the grid height solve ([`crate::gridsolve`]) builds the terrain with: it moves the vertices of the
+/// grid itself and claims no core, so nothing holds the ground in a deck there and every record's
+/// [`Buried::holder`] is [`Holder::None`]. The vertices and the heights are the ones the build's own check counts
+/// (see [`crate::conform::spans_above_underside`]).
+///
+/// # Errors
+/// [`ConformError::BadHeightmap`] if `shaped` is not `size · size` heights.
+pub fn buried_in_decks(
+    spans: &[BridgeSpan],
+    shaped: &Heightmap,
+) -> Result<Vec<Buried>, ConformError> {
+    let size = usize::try_from(shaped.size).unwrap_or(0);
+    let ok = size
+        .checked_mul(size)
+        .is_some_and(|vertices| vertices == shaped.h.len());
+    if !ok {
+        return Err(ConformError::BadHeightmap {
+            size: shaped.size,
+            len: shaped.h.len(),
+        });
+    }
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+    let grid = Grid {
+        size,
+        cell: f64::from(shaped.cell_m),
+    };
+    Ok(buried_under(spans, &[], 0, &[], &shaped.h, grid))
+}
+
 /// The bridges that have ground in their deck after the shaping (see [`in_decks`]), one for each stretch, in the
 /// order of the ids, with what holds the ground at the worst vertex: the core of a road or a level patch (the cut
 /// stops at the core of a road that is not the bridge's own, and the bridge's own road may hold ground in the end
@@ -1606,7 +1640,10 @@ fn buried_under(
 /// stretch, in the order of the ids. The feet are sampled as the choice of a model on posts samples them (at the
 /// corners and every [`crate::bridgekind::GROUND_STEP_M`] along and across each standing rectangle, see
 /// [`crate::bridgekind`]), against the deck's height as placed.
-fn floating_posts(spans: &[BridgeSpan], shaped: &Heightmap) -> Vec<PostFloat> {
+///
+/// This is the measure of [`Conformed::floating`], for a terrain of either height solve.
+#[must_use]
+pub fn floating_posts(spans: &[BridgeSpan], shaped: &Heightmap) -> Vec<PostFloat> {
     let mut found: BTreeMap<&str, PostFloat> = BTreeMap::new();
     for span in spans {
         for (a0, a1, c0, c1) in span.shape.stands() {

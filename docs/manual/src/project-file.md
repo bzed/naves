@@ -203,9 +203,10 @@ How the terrain is fitted to the roads.
 `"joints"` is the solve the build has always done: one height per road joint, and the terrain shaped towards the
 roads afterwards. `"grid"` is experimental and solves the heights of the terrain grid vertices around the roads in one
 problem, so what it returns is the terrain the game gets. The findings `road_grade`, `road_not_drivable`,
-`bridge_clearance`, `bridge_end_step` and `bank_too_steep` say where a rule of the roads had to give way in that
-solve. It is slower and uses more memory than `"joints"`, and the default may change once the two solves have been
-compared and driven; until then `"joints"` stays the default.
+`bridge_clearance`, `bridge_end_step`, `bank_too_steep`, `bridge_buried` and `bridge_post_floats` say where a rule of
+the roads had to give way in that solve, or what its terrain leaves in a bridge's deck. It is slower and uses more
+memory than `"joints"`, and the default may change once the two solves have been compared and driven; until then
+`"joints"` stays the default.
 
 These sections (`[[sources.imagery]]`, `[imagery]` and `[roads]`) are left out of the file while they are empty or
 default.

@@ -18,7 +18,9 @@ use naves_core::bridgeground::{BridgeSpan, bridge_spans};
 use naves_core::bridgekind::{BridgeFit, choose, crossing_thickness, fit_bridges};
 use naves_core::catalog::{BridgeModel, PieceCatalog};
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
-use naves_core::conform::{AreaPatch, Conformed, LevelPatch, conform_held};
+use naves_core::conform::{
+    AreaPatch, Conformed, LevelPatch, buried_in_decks, conform_held, floating_posts,
+};
 use naves_core::dem::Dem;
 use naves_core::dips::{Dip, DipAction, decide, find_dips};
 use naves_core::edits::objects::{BRIDGE_SCALE, BridgeReplacement, Earthwork, PlacedModel};
@@ -973,16 +975,21 @@ fn solved_grid(
         max_cut = max_cut.max(ground - shaped);
         max_fill = max_fill.max(shaped - ground);
     }
+    // the decks the solve chose, as the roads now carry them: the build's bridge checks measure the solved terrain
+    // against them, the same way they measure the shaped terrain of the per-joint solve
+    let solved_spans = bridge_spans(net, &solved.profiles.strips, catalog, graph);
+    let buried = buried_in_decks(&solved_spans, &solved.heightmap)?;
+    let floating = floating_posts(&solved_spans, &solved.heightmap);
     let conformed = Conformed {
         heightmap: solved.heightmap,
         max_cut_m: max_cut,
         max_fill_m: max_fill,
-        // the solve reports what it could not keep as findings, not as conflicts; it has no earthwork that could be
-        // capped, and neither what is buried under a deck nor a post that floats is measured for it yet
+        // the solve reports what it could not keep as findings, not as conflicts, and it has no earthwork that could
+        // be capped; what is buried in a deck and which post floats are measured above, on the solved terrain
         conflicts: Vec::new(),
         capped: Vec::new(),
-        buried: Vec::new(),
-        floating: Vec::new(),
+        buried,
+        floating,
     };
     Ok((
         conformed,
