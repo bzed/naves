@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- A bridge that bends over what passes underneath it, and is too bent for one model, gets a chain of up to four straight bridge models along its curve: each at its own size on a chord of the line, the next one starting where the one before it ends and turned by at most 7.5 degrees against it. Such a chain is never laid over a road below (that stays a panel grid), since the openings under a bridge are measured along one straight line.
 - An OpenStreetMap bridge takes a bridge model at its own size grown into the road at both ends, else plain road on an embankment; a model shorter than its bridge lies over what passes underneath it, and concrete panels are what is left when neither works. No bridge and no panel is ever scaled, and a bridge too short for the room and the turn its model needs is no longer a panel grid but an embankment.
 - A project opens with the Roads and Paths layers switched on, so that the generated roads are drawn as soon as they are placed; before, every layer started off and the map showed none of them until a layer was ticked in the stack. A choice of no layers in the settings is kept.
 - The left panel opens with the active level: a bar in its colour, its number and name, and what it is about. It replaces the headings Project, Terrain and Ground.

@@ -12,10 +12,11 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
+use naves_core::bridgefit::Below;
 use naves_core::bridgekind::{
-    BridgeFit, BridgeKind, BridgeSite, Choice, FILL_MAX_M, Fallback, GROW_KEEP_M,
-    GROW_TURN_MAX_DEG, Lead, RoomEnd, bridge_kind, choose, deep_gaps, fit_bridges, panel_grid,
-    panel_slab, straight_room,
+    BridgeFit, BridgeKind, BridgeSite, CHAIN_JOINT_MAX_DEG, Choice, FILL_MAX_M, Fallback,
+    GROW_KEEP_M, GROW_TURN_MAX_DEG, Lead, RoomEnd, bridge_kind, choose, chord_stations, deep_gaps,
+    fit_bridges, panel_grid, panel_slab, straight_room,
 };
 use naves_core::catalog::testing::{synthetic_catalog, synthetic_models};
 use naves_core::catalog::{Family, PANELS_PREFIX, PieceCatalog, Slab};
@@ -596,6 +597,216 @@ fn no_ground_at_the_ends_means_no_deep_gap() {
     // one end is enough
     let half = |at: f64, _: f64| if at < 1.0 { f64::NAN } else { 0.0 };
     assert!(deep_gaps(&site_on(20.0, Family::Asf1, (0.0, 0.0), &half)).is_empty());
+}
+
+// --- curve chains -----------------------------------------------------------------------------------------------
+
+/// A line of `arc` metres on a circle of `radius`, in steps of 1 m, from the origin, heading east and turning left
+/// (north): the line of a bridge that bends.
+fn arc_line(radius: f64, arc: f64) -> Vec<(f64, f64)> {
+    let point = |s: f64| {
+        let a = s / radius;
+        (radius * a.sin(), radius * (1.0 - a.cos()))
+    };
+    let mut line = vec![point(0.0)];
+    let mut s = 0.0;
+    while s + 1.0 < arc {
+        s += 1.0;
+        line.push(point(s));
+    }
+    line.push(point(arc));
+    line
+}
+
+/// The point `d` metres along a line.
+fn along(line: &[(f64, f64)], d: f64) -> (f64, f64) {
+    let mut at = 0.0;
+    for w in line.windows(2) {
+        let &[a, b] = w else { continue };
+        let seg = (b.0 - a.0).hypot(b.1 - a.1);
+        if d <= at + seg {
+            let t = if seg > 0.0 { (d - at) / seg } else { 0.0 };
+            return (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+        }
+        at += seg;
+    }
+    line.last().copied().unwrap()
+}
+
+/// The turn at the middle station of a line's chords, in degrees.
+fn joint_turn(line: &[(f64, f64)], stations: (f64, f64, f64)) -> f64 {
+    let (before, joint, after) = stations;
+    let heading = |from: f64, to: f64| {
+        let (start, end) = (along(line, from), along(line, to));
+        (end.0 - start.0).atan2(end.1 - start.1)
+    };
+    let turn = (heading(joint, after) - heading(before, joint)).rem_euclid(std::f64::consts::TAU);
+    (if turn > std::f64::consts::PI {
+        std::f64::consts::TAU - turn
+    } else {
+        turn
+    })
+    .to_degrees()
+}
+
+#[test]
+fn chord_stations_follow_a_gentle_curve() {
+    // three chords of 21.1 m (the concrete bridge) on a 200 m radius: each one is a straight deck of its own, and
+    // the joints between them turn by 6.05 degrees
+    let line = arc_line(200.0, 70.0);
+    let stations = chord_stations(&line, 0.0, 21.1, 3).unwrap();
+    assert_eq!(stations.len(), 4, "{stations:?}");
+    assert!(near(stations[0], 0.0, 1e-9), "{stations:?}");
+    for w in stations.windows(2) {
+        let &[a, b] = w else { continue };
+        let (from, to) = (along(&line, a), along(&line, b));
+        assert!(
+            near((to.0 - from.0).hypot(to.1 - from.1), 21.1, 1e-6),
+            "{a}..{b}"
+        );
+    }
+    for w in stations.windows(3) {
+        let &[a, b, c] = w else { continue };
+        let turn = joint_turn(&line, (a, b, c));
+        assert!(turn <= CHAIN_JOINT_MAX_DEG + 1e-9, "{a}..{b}..{c}: {turn}");
+        assert!(near(turn, 6.05, 0.05), "{a}..{b}..{c}: {turn}");
+    }
+}
+
+#[test]
+fn chord_stations_refuse_a_tight_curve() {
+    // 21.1 m chords on a 40 m radius stay within 2 m of the line (1.42 m), but each joint would turn by 30 degrees:
+    // one chord is a deck on the line, two are not
+    let tight = arc_line(40.0, 45.0);
+    assert_eq!(chord_stations(&tight, 0.0, 21.1, 2), None);
+    assert!(chord_stations(&tight, 0.0, 21.1, 1).is_some());
+    // a line that is no line, and a chord that is no length
+    let straight = vec![(0.0, 0.0), (30.0, 0.0)];
+    assert_eq!(chord_stations(&[], 0.0, 21.1, 1), None);
+    assert_eq!(chord_stations(&straight, 0.0, f64::NAN, 1), None);
+    assert_eq!(
+        chord_stations(&[(0.0, 0.0), (f64::NAN, 0.0)], 0.0, 1.0, 1),
+        None
+    );
+}
+
+#[test]
+fn a_chain_past_the_end_of_the_line_is_none() {
+    let line = vec![(0.0, 0.0), (30.0, 0.0)];
+    // one chord fits, two run past the end
+    assert!(chord_stations(&line, 0.0, 21.1, 1).is_some());
+    assert_eq!(chord_stations(&line, 0.0, 21.1, 2), None);
+    // nor does the last one fit from where it starts
+    assert_eq!(chord_stations(&line, 15.0, 21.1, 1), None);
+}
+
+#[test]
+fn a_curve_over_a_stream_gets_a_curve_chain() {
+    // a 60 m asphalt 3 bridge on a 150 m radius with a stream under 25..35 m and no straight road beside it: a
+    // single model would have to follow 8 degrees of turn, so the deck is a chord of the curve of its own, and
+    // the road around it is an embankment
+    let c = synthetic_catalog();
+    let points = arc_line(150.0, 60.0);
+    let mut s = site_line(
+        60.0,
+        Family::Asf3,
+        (0.0, 0.0),
+        &points,
+        vec![(25.0, 35.0)],
+        &flat,
+    );
+    s.turn_deg = (60.0 / 150.0_f64).to_degrees();
+    let choice = choose(&c, &s);
+    assert!(
+        matches!(choice.kind, BridgeKind::Curve { count: 1, .. }),
+        "{choice:?}"
+    );
+    assert!(choice.on_embankment, "{choice:?}");
+    assert_eq!(choice.fallback.last(), Some(&Fallback::CurveChain));
+    // the road is looked at model by model before the curve is tried: no model spans the whole bridge, and one
+    // over the crossing would have to follow the 8 degrees its 21.1 m take of the 150 m radius
+    assert_eq!(
+        choice.fallback.first(),
+        Some(&Fallback::ModelNoRoom {
+            model: choice_model(&c, Family::Asf3, 1),
+        }),
+        "{:?}",
+        choice.fallback
+    );
+    assert!(
+        choice.fallback.iter().any(|f| matches!(
+            f,
+            Fallback::ModelBends { model, deg }
+                if *model == choice_model(&c, Family::Asf3, 0) && near(*deg, 8.07, 0.1)
+        )),
+        "{:?}",
+        choice.fallback
+    );
+    assert!(
+        choice.fallback.contains(&Fallback::NoModelFits),
+        "{:?}",
+        choice.fallback
+    );
+    // the chord is a concrete bridge at its own size, inside the bridge and over the crossing
+    assert_eq!(
+        choice.kind,
+        BridgeKind::Curve {
+            model: choice_model(&c, Family::Asf3, 0),
+            count: 1,
+        }
+    );
+    // a chord of 21.1 m takes 21.12 m of the curve it follows
+    assert!(near(choice.length, 21.12, 0.05), "{choice:?}");
+    assert!(
+        choice.grown.0 <= 1e-9 && choice.grown.1 <= 1e-9,
+        "{choice:?}"
+    );
+    let (start, end) = (-choice.grown.0, -choice.grown.0 + choice.length);
+    assert!(start <= 25.0 && end >= 35.0, "{start}..{end}");
+    assert!(
+        choice.kind.to_string().ends_with("x 1 on a curve"),
+        "{choice:?}"
+    );
+    assert!(!Fallback::CurveChain.to_string().is_empty());
+}
+
+#[test]
+fn a_curve_over_a_road_gets_panels() {
+    // the same bridge with a road below it: a chain of decks does not leave one straight opening for the road,
+    // and the openings are measured along one straight line, so the bridge is a panel grid
+    let c = synthetic_catalog();
+    let points = arc_line(150.0, 60.0);
+    let mut s = site_line(
+        60.0,
+        Family::Asf3,
+        (0.0, 0.0),
+        &points,
+        vec![(25.0, 35.0)],
+        &flat,
+    );
+    s.turn_deg = (60.0 / 150.0_f64).to_degrees();
+    s.below = vec![Below {
+        station: 30.0,
+        angle: std::f64::consts::FRAC_PI_2,
+        family: Family::Grav,
+        at: (0.0, 30.0),
+        lower: "2:5-6".to_string(),
+    }];
+    let choice = choose(&c, &s);
+    assert!(
+        matches!(choice.kind, BridgeKind::Panels { .. }),
+        "{choice:?}"
+    );
+    assert!(
+        choice.fallback.contains(&Fallback::PanelsOverCrossing),
+        "{:?}",
+        choice.fallback
+    );
+    assert!(
+        !choice.fallback.contains(&Fallback::CurveChain),
+        "{:?}",
+        choice.fallback
+    );
 }
 
 #[test]

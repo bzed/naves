@@ -852,3 +852,118 @@ fn the_lead_changes_the_neighbour_only_within_what_it_replaces() {
                 .all(|p| old.contains(p) || p.0 <= node.0 - replaced + 1e-6)
     );
 }
+
+/// A line of `arc` metres on a circle of `radius`, in steps of 1 m, from the origin, heading east and turning left
+/// (north).
+fn arc_line(radius: f64, arc: f64) -> Vec<(f64, f64)> {
+    let point = |s: f64| {
+        let a = s / radius;
+        (radius * a.sin(), radius * (1.0 - a.cos()))
+    };
+    let mut line = vec![point(0.0)];
+    let mut s = 0.0;
+    while s + 1.0 < arc {
+        s += 1.0;
+        line.push(point(s));
+    }
+    line.push(point(arc));
+    line
+}
+
+/// The way `id` from `points`, one node per point from `first` on (as in a real way); its last node.
+fn way(id: i64, family: Family, bridge: bool, points: &[(f64, f64)], first: i64) -> (Feature, i64) {
+    let nodes: Vec<i64> = (0..points.len())
+        .map(|i| first + i64::try_from(i).unwrap())
+        .collect();
+    let last = *nodes.last().unwrap();
+    (feature(id, family, bridge, &nodes, points), last)
+}
+
+/// A road along y = 500 with a bridge that follows a circle of `radius` over `arc` metres from x = 400, the road
+/// after it going on in the direction the bridge ends in.
+fn curved_bridge(family: Family, radius: f64, arc: f64) -> Vec<Feature> {
+    let line: Vec<(f64, f64)> = arc_line(radius, arc)
+        .into_iter()
+        .map(|(x, y)| (400.0 + x, 500.0 + y))
+        .collect();
+    let Some(end) = line.last().copied() else {
+        return Vec::new();
+    };
+    let before = line.iter().rev().nth(1).copied().unwrap_or(end);
+    let len = (end.0 - before.0).hypot(end.1 - before.1);
+    let mut after = vec![end];
+    for i in 1..=30 {
+        let d = 10.0 * f64::from(i);
+        after.push((
+            end.0 + d * (end.0 - before.0) / len,
+            end.1 + d * (end.1 - before.1) / len,
+        ));
+    }
+    let (one, at) = way(1, family, false, &[(100.0, 500.0), (400.0, 500.0)], 1);
+    let (two, at) = way(2, family, true, &line, at);
+    let (three, _) = way(3, family, false, &after, at);
+    vec![one, two, three]
+}
+
+/// The graph of `features`, fitted and placed with every bridge laid as a curve chain of `count` copies of `model`,
+/// as if the table had given it: what the table gives over a crossing no single model follows, without that
+/// crossing in the fixture.
+fn chained(features: &[Feature], (model, count): (&str, usize)) -> (PlacedNetwork, PieceCatalog) {
+    let catalog = synthetic_catalog();
+    let force = |site: &BridgeSite| {
+        let mut choice = choose(&catalog, site);
+        choice.kind = BridgeKind::Curve {
+            model: model.to_string(),
+            count,
+        };
+        choice.length = site.length;
+        choice.grown = (0.0, 0.0);
+        choice.slid = 0.0;
+        choice.below.clear();
+        choice.on_embankment = true;
+        choice
+    };
+    let (graph, _) = fit_bridges(&build_graph(features), &force, &flat);
+    let net = place_network(&graph, &catalog).unwrap();
+    (net, catalog)
+}
+
+#[test]
+fn a_curve_chain_is_laid_chord_by_chord() {
+    // a 45 m bridge on a 200 m radius in two chords of the concrete bridge (21.1 m): every deck is a chord of the
+    // line, its ends lie on the line, and the next deck starts at the port the one before it ends at
+    let catalog = synthetic_catalog();
+    let model = naves_core::roadplace::bridge_for(&catalog, Family::Asf3)
+        .first()
+        .unwrap()
+        .model
+        .clone();
+    let radius = 200.0;
+    let (net, _) = chained(&curved_bridge(Family::Asf3, radius, 45.0), (&model, 2));
+    let mut decks: Vec<PlacedRoad> = bridges(&net)
+        .into_iter()
+        .filter(|r| r.model == model)
+        .cloned()
+        .collect();
+    assert_eq!(decks.len(), 2, "{decks:?}");
+    decks.sort_by(|a, b| a.start.x.total_cmp(&b.start.x));
+    let centre = (400.0, 500.0 + radius);
+    for r in &decks {
+        assert!(close(r.scale, 1.0, 1e-12), "{r:?}");
+        for port in [r.start, r.end] {
+            let d = (port.x - centre.0).hypot(port.y - centre.1);
+            assert!(close(d, radius, 1e-3), "{port:?} is {d} m from the centre");
+        }
+    }
+    // the second deck starts where the first one ends
+    assert!(
+        close(decks[1].start.x, decks[0].end.x, 1e-3)
+            && close(decks[1].start.y, decks[0].end.y, 1e-3),
+        "{decks:?}"
+    );
+    // and it is turned against the first by what 21.1 m of a 200 m radius turn: 6.05 degrees
+    let turn = wrap(decks[1].origin.heading - decks[0].origin.heading)
+        .abs()
+        .to_degrees();
+    assert!(close(turn, 6.05, 0.05), "{turn}");
+}

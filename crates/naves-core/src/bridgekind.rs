@@ -12,6 +12,9 @@
 //! - where no model fits and nothing passes underneath ([`underneath`]), an embankment: plain road that the dips
 //!   stage fills the ground up to ([`BridgeKind::Embankment`]);
 //! - where something passes underneath, one model over the crossing interval and road on an embankment around it;
+//! - where no single model follows the turn of that crossing but the line is gentle enough, a chain of straight
+//!   models along it, each on a chord of its own ([`chord_stations`], [`BridgeKind::Curve`]); never over a road
+//!   below;
 //! - where no model fits over the crossing, a row of concrete panels at their own size, as wide as the road and
 //!   growing only where a road below needs more ([`panel_grid`]).
 //!
@@ -53,6 +56,13 @@ pub const POST_ABOVE_DECK_M: f64 = 0.5;
 pub const GROUND_STEP_M: f64 = 1.0;
 /// Models that are never laid end to end (the design's non-goal: chains of `bridge_wood2`).
 pub const UNCHAINED_MODELS: [&str; 1] = ["bridge_wood2"];
+/// At a joint of a [`BridgeKind::Curve`] the next model turns by at most this many degrees against the one before
+/// it: the decks then overlap at the outer edge and leave a wedge of less than half a metre open at the inner edge
+/// of a 7.6 m deck.
+pub const CHAIN_JOINT_MAX_DEG: f64 = 7.5;
+/// The most models in a [`BridgeKind::Curve`] (a guard against absurd input, and a limit on how open the wedges
+/// between the decks get).
+pub const MAX_CURVE_CHAIN: usize = 4;
 /// The most panels along a row or side by side, and the most models in a chain (a guard against absurd input).
 pub const MAX_PARTS: usize = 1000;
 
@@ -99,10 +109,22 @@ pub enum BridgeKind {
         /// How many end to end.
         count: usize,
     },
+    /// A chain of bridge models (its path in the catalog) along a curve: `count` of them, each at its own size on a
+    /// chord of the bridge's line (see [`chord_stations`]), the next one starting where the one before it ends with
+    /// a turn of at most [`CHAIN_JOINT_MAX_DEG`], over the crossing under the bridge and with road on an embankment
+    /// around it (`Choice::on_embankment`). Never over a road below: the openings under it are measured along one
+    /// straight line.
+    Curve {
+        /// The model's path.
+        model: String,
+        /// How many along the curve.
+        count: usize,
+    },
 }
 
 impl fmt::Display for BridgeKind {
-    /// `fill`, `embankment`, `panels 3 x 2 at scale 1.00` (along x abreast) or `bridge_wood2 x 1`.
+    /// `fill`, `embankment`, `panels 3 x 2 at scale 1.00` (along x abreast), `bridge_wood2 x 1` or
+    /// `bridge_concrete3 x 2 on a curve`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             BridgeKind::Fill => write!(f, "fill"),
@@ -113,6 +135,9 @@ impl fmt::Display for BridgeKind {
                 scale,
             } => write!(f, "panels {count} x {abreast} at scale {scale:.2}"),
             BridgeKind::Model { model, count } => write!(f, "{} x {count}", model_name(model)),
+            BridgeKind::Curve { model, count } => {
+                write!(f, "{} x {count} on a curve", model_name(model))
+            }
         }
     }
 }
@@ -138,6 +163,9 @@ pub enum Fallback {
     NoModelFits,
     /// No model fits over what passes underneath the bridge, even over the crossing alone: a panel row.
     PanelsOverCrossing,
+    /// No single model follows the turn of the line over what passes underneath, so the decks are chained along it
+    /// (see [`BridgeKind::Curve`]).
+    CurveChain,
     /// The panel grid over a road below was lengthened into the road beside the bridge, by this much at its
     /// start and at its end, so that the road passes under it.
     GridLengthened {
@@ -171,6 +199,10 @@ impl fmt::Display for Fallback {
             Fallback::PanelsOverCrossing => {
                 write!(f, "no model fits over what passes underneath")
             }
+            Fallback::CurveChain => write!(
+                f,
+                "no single model follows the turn of the line, so the models are chained along its curve"
+            ),
             Fallback::GridLengthened { by } => write!(
                 f,
                 "the panel grid was lengthened by {:.1} m at the start and {:.1} m at the end for the road below",
@@ -596,6 +628,115 @@ pub fn underneath(site: &BridgeSite) -> Option<(f64, f64)> {
     Some((start, end))
 }
 
+/// The first station along `points` after `from` whose straight distance from the point at `from` is `chord`, found
+/// where the segment that crosses that distance is cut: `None` where the line ends first.
+fn next_station(points: &[(f64, f64)], from: f64, chord: f64) -> Option<f64> {
+    let start = point_at(points, from)?;
+    let mut at = 0.0;
+    for w in points.windows(2) {
+        let &[a, b] = w else { continue };
+        let seg = (b.0 - a.0).hypot(b.1 - a.1);
+        let (s0, s1) = (at, at + seg);
+        at = s1;
+        if !(seg.is_finite() && seg > EPS_M) || s1 <= from + EPS_M {
+            continue;
+        }
+        // the part of the segment from `from` on, and where the distance from `start` grows to `chord` in it
+        let t0 = ((from - s0) / seg).clamp(0.0, 1.0);
+        let (px, py) = (a.0 + t0 * (b.0 - a.0), a.1 + t0 * (b.1 - a.1));
+        let (ux, uy) = (b.0 - px, b.1 - py);
+        let (vx, vy) = (px - start.0, py - start.1);
+        let (qa, qb, qc) = (
+            ux * ux + uy * uy,
+            2.0 * (vx * ux + vy * uy),
+            vx * vx + vy * vy - chord * chord,
+        );
+        if !(qa.is_finite() && qa > EPS_M) {
+            continue;
+        }
+        let disc = qb * qb - 4.0 * qa * qc;
+        if !(disc.is_finite() && disc >= 0.0) {
+            continue;
+        }
+        let t = (-qb + disc.sqrt()) / (2.0 * qa);
+        if (0.0..=1.0).contains(&t) {
+            return Some(s0 + (t0 + t * (1.0 - t0)) * seg);
+        }
+    }
+    None
+}
+
+/// Whether the line `points` stays within [`crate::dips::BRIDGE_STRAIGHT_M`] of the chord between the stations
+/// `from` and `to`, sampled every [`GROUND_STEP_M`]: a deck on the chord must not stand over the line's own.
+fn follows_chord(points: &[(f64, f64)], from: f64, to: f64) -> bool {
+    let (Some(a), Some(b)) = (point_at(points, from), point_at(points, to)) else {
+        return false;
+    };
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let run = dx.hypot(dy);
+    if !(run.is_finite() && run > EPS_M) {
+        return false;
+    }
+    let mut at = from;
+    while at <= to + EPS_M {
+        let Some(p) = point_at(points, at) else {
+            return false;
+        };
+        let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (run * run)).clamp(0.0, 1.0);
+        let stray = (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy);
+        if !(stray.is_finite() && stray <= crate::dips::BRIDGE_STRAIGHT_M + EPS_M) {
+            return false;
+        }
+        at += GROUND_STEP_M;
+    }
+    true
+}
+
+/// Stations along `points` (arclength, from `from_m`) where `count` straight chords of length `chord` start and end:
+/// each next station is the first point further along whose straight distance from the last is `chord`, found on the
+/// segment that crosses that distance. A [`BridgeKind::Curve`] is laid on them, one model per chord.
+///
+/// `None` where the line ends first, where a joint between two chords turns by more than
+/// [`CHAIN_JOINT_MAX_DEG`], where a point of the line between a chord's ends lies more than
+/// [`crate::dips::BRIDGE_STRAIGHT_M`] from it, and for input that is not a number. Returns `count + 1` stations.
+#[must_use]
+pub fn chord_stations(
+    points: &[(f64, f64)],
+    from_m: f64,
+    chord: f64,
+    count: usize,
+) -> Option<Vec<f64>> {
+    let total = polyline_length(points);
+    if !(total.is_finite()
+        && total > EPS_M
+        && from_m.is_finite()
+        && chord.is_finite()
+        && chord > EPS_M
+        && (1..=MAX_PARTS).contains(&count)
+        && (-EPS_M..=total + EPS_M).contains(&from_m))
+    {
+        return None;
+    }
+    let mut stations = Vec::with_capacity(count + 1);
+    stations.push(from_m.clamp(0.0, total));
+    let mut headings: Vec<f64> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let from = *stations.last()?;
+        let to = next_station(points, from, chord)?;
+        if !follows_chord(points, from, to) {
+            return None;
+        }
+        headings.push(heading(point_at(points, from)?, point_at(points, to)?)?);
+        if let [.., before, this] = headings.as_slice()
+            && turn_deg(*before, *this) > CHAIN_JOINT_MAX_DEG + 1e-9
+        {
+            return None;
+        }
+        stations.push(to);
+    }
+    Some(stations)
+}
+
 /// The model of `models` (shortest first) a part `length` long gets, and how many end to end, leaving out the paths
 /// in `excluded`: the shortest that is at least as long as the part; for a part longer than all of them, a chain of
 /// the longest. A model of [`UNCHAINED_MODELS`] is offered only where it covers the whole part.
@@ -729,6 +870,9 @@ fn embankment(catalog: &PieceCatalog, site: &BridgeSite, fallback: Vec<Fallback>
 /// - Where something is underneath: one model (or a chain) over that interval, centred on it and reaching into
 ///   the road beyond the bridge as far as the room allows (its posts measured against the bridge line), with
 ///   [`Choice::on_embankment`] set: the road around it is an embankment.
+/// - Where no single model follows the turn of the line over that interval and no road lies below it: a chain of
+///   straight models along the curve ([`BridgeKind::Curve`], [`chord_stations`]), the road around it an
+///   embankment too.
 /// - Otherwise a panel row of the bridge's own length (see [`panel_grid`]), which says
 ///   [`Fallback::PanelsOverCrossing`] where something passes underneath. Without panels: a fill
 ///   ([`Fallback::NoParts`]).
@@ -783,6 +927,12 @@ fn choose_part(catalog: &PieceCatalog, site: &BridgeSite) -> Choice {
         return embankment(catalog, site, fallback);
     };
     if let Some(choice) = over_crossing(catalog, site, &models, room, interval, &mut fallback) {
+        return choice;
+    }
+    // a chain along the curve is only for water and deep gaps: the openings under it are measured along one line
+    if site.below.is_empty()
+        && let Some(choice) = curve_chain(catalog, site, &models, interval, &fallback)
+    {
         return choice;
     }
     let mut choice = panel_row(catalog, site, fallback);
@@ -910,6 +1060,68 @@ fn over_crossing(
             below: Vec::new(),
             on_embankment: true,
         });
+    }
+    None
+}
+
+/// Rule 3b of the table: a chain of straight models along the turn of the line, over the interval `interval` that
+/// something passes underneath, where no single model follows that turn.
+///
+/// Every model of `models` that is not of [`UNCHAINED_MODELS`] is tried, shortest first, with the fewest models up
+/// to [`MAX_CURVE_CHAIN`] first: the chain is centred on the interval (and kept inside the bridge) and laid on the
+/// chords [`chord_stations`] gives it, and the first chain whose stations cover the interval wins. The chains lie
+/// inside the bridge, so they need no room; the road around them is an embankment. Never over a road below (see
+/// [`choose`]).
+fn curve_chain(
+    catalog: &PieceCatalog,
+    site: &BridgeSite,
+    models: &[&BridgeModel],
+    interval: (f64, f64),
+    fallback: &[Fallback],
+) -> Option<Choice> {
+    let length = site.length;
+    let (a, b) = interval;
+    if !(a.is_finite() && b.is_finite() && b > a && length.is_finite() && length > EPS_M) {
+        return None;
+    }
+    for model in models {
+        if UNCHAINED_MODELS.contains(&model_name(&model.model).as_str()) {
+            continue;
+        }
+        let chord = model.length;
+        if !(chord.is_finite() && chord > EPS_M) {
+            continue;
+        }
+        for count in 1..=MAX_CURVE_CHAIN {
+            let span = times(count) * chord;
+            if !(span.is_finite() && span <= length + EPS_M) {
+                // the line is too short for this many models, and for every more
+                break;
+            }
+            let start = (f64::midpoint(a, b) - span / 2.0).clamp(0.0, (length - span).max(0.0));
+            let Some(stations) = chord_stations(site.points, start, chord, count) else {
+                continue;
+            };
+            let (first, last) = (*stations.first()?, *stations.last()?);
+            if first > a + EPS_M || last < b - EPS_M {
+                continue;
+            }
+            let mut why = fallback.to_vec();
+            why.push(Fallback::CurveChain);
+            return Some(Choice {
+                kind: BridgeKind::Curve {
+                    model: model.model.clone(),
+                    count,
+                },
+                length: last - first,
+                grown: (-first, last - length),
+                fallback: why,
+                lead_radius: lead_radius(catalog, site.family),
+                slid: 0.0,
+                below: Vec::new(),
+                on_embankment: true,
+            });
+        }
     }
     None
 }
@@ -1112,7 +1324,7 @@ fn over_roads(catalog: &PieceCatalog, site: &BridgeSite, mut choice: Choice) -> 
             choice.below = below_fits(&chain, start, &site.below, &needs);
             choice
         }
-        BridgeKind::Fill | BridgeKind::Embankment => choice,
+        BridgeKind::Fill | BridgeKind::Embankment | BridgeKind::Curve { .. } => choice,
     }
 }
 
@@ -1922,10 +2134,10 @@ pub fn fit_bridges(
             grow_into(&mut g, i, false, end.stretch, choice.grown.1);
         }
         if let Some(s) = g.stretches.get_mut(i) {
-            // a panel grid and a model are bridges; a fill and an embankment are plain road
+            // a panel grid, a model and a chain along a curve are bridges; a fill and an embankment are plain road
             s.bridge = matches!(
                 choice.kind,
-                BridgeKind::Panels { .. } | BridgeKind::Model { .. }
+                BridgeKind::Panels { .. } | BridgeKind::Model { .. } | BridgeKind::Curve { .. }
             );
             // a short model lies this far from the stretch's start (growth is already in the stretch)
             s.bridge_offset = (-choice.grown.0).max(0.0);
@@ -1934,8 +2146,9 @@ pub fn fit_bridges(
         let lead = if matches!(choice.kind, BridgeKind::Fill | BridgeKind::Embankment) {
             (Lead::Unbuilt, Lead::Unbuilt)
         } else {
+            // a grid has as many steps, a chain as many models: the deck's end heading is that of its last one
             let steps = match &choice.kind {
-                BridgeKind::Panels { count, .. } => *count,
+                BridgeKind::Panels { count, .. } | BridgeKind::Curve { count, .. } => *count,
                 _ => 1,
             };
             let ends = ends_of(&g, i);
