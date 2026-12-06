@@ -3,15 +3,19 @@
 
 //! What an OpenStreetMap bridge is built from, and how far it grows into the road beside it.
 //!
-//! [`choose`] is the table of the design: a bridge of at most [`FILL_MAX_M`] is plain road on the terrain, a
-//! bridge shorter than [`MODEL_FILL`] of every model its road may have is a row of concrete panels, a longer one
-//! the shortest model that covers it (a chain of the family's longest model when none does). A panel row covers
-//! its bridge in panels at their own size (a bridge is never scaled) and grows only where a road below needs more
-//! (a grid as wide as the road, [`panel_grid`]). A model longer
-//! than the bridge takes the missing length from the road at both ends, but only along a straight line
-//! ([`straight_room`]) and only on a bridge that is itself straight; where it does not fit, the bridge is a
-//! panel row. [`fit_bridges`] does this for every bridge of a road graph and says for each what it became and
-//! why.
+//! [`choose`] is the table of the design:
+//!
+//! - a bridge of at most [`FILL_MAX_M`] is plain road on the terrain;
+//! - one model of [`bridge_for`] at its own size across the whole bridge, the shortest that is at least as long as
+//!   it (a chain of the family's longest model where none is), grown into the road at both ends along a straight
+//!   line ([`straight_room`]) and on a bridge that does not turn too much;
+//! - where no model fits and nothing passes underneath ([`underneath`]), an embankment: plain road that the dips
+//!   stage fills the ground up to ([`BridgeKind::Embankment`]);
+//! - where something passes underneath, one model over the crossing interval and road on an embankment around it;
+//! - where no model fits over the crossing, a row of concrete panels at their own size, as wide as the road and
+//!   growing only where a road below needs more ([`panel_grid`]).
+//!
+//! [`fit_bridges`] does this for every bridge of a road graph and says for each what it became and why.
 //!
 //! All lengths are metres on the map.
 
@@ -31,8 +35,8 @@ use crate::roadplace::{bridge_for, model_name};
 /// A bridge of at most this length is plain road on the terrain (filled), with no finding; not where it
 /// touches a node where only bridges meet.
 pub const FILL_MAX_M: f64 = 3.0;
-/// A model is used for a bridge that is at least this share of the model's length.
-pub const MODEL_FILL: f64 = 2.0 / 3.0;
+/// How much of the crossing under a bridge a part must cover beyond the crossing itself, on each side, in metres.
+pub const WATER_MARGIN_M: f64 = 1.0;
 /// A model and the road it grows into may turn by at most this many degrees in total: the bridge's own line
 /// and the grown parts at both ends together.
 pub const GROW_TURN_MAX_DEG: f64 = 5.0;
@@ -72,6 +76,9 @@ const MAX_POST_SAMPLES: usize = 64;
 pub enum BridgeKind {
     /// Plain road on the terrain.
     Fill,
+    /// Plain road on an embankment: held to the [`BridgeLine`] between the ground at the bridge's two ends (so the
+    /// road does not follow a gap down), with the ground filled up to it. No part of its own.
+    Embankment,
     /// Concrete panels laid crosswise as a grid, `count` along the bridge's own line from its start to its end
     /// (each on the line's heading there) and `abreast` side by side, so that they cover the bridge and come at
     /// least as wide as the road. `scale` is always 1 (a bridge is never scaled); it stays in the kind and in the
@@ -84,7 +91,8 @@ pub enum BridgeKind {
         /// The scale of every panel.
         scale: f64,
     },
-    /// A bridge model (its path in the catalog), `count` of them end to end.
+    /// A bridge model (its path in the catalog), `count` of them end to end: across the whole bridge, or over the
+    /// crossing under it with road on an embankment around (see [`Choice::on_embankment`]).
     Model {
         /// The model's path.
         model: String,
@@ -94,10 +102,11 @@ pub enum BridgeKind {
 }
 
 impl fmt::Display for BridgeKind {
-    /// `fill`, `panels 3 x 2 at scale 0.98` (along x abreast) or `bridge_wood2 x 1`.
+    /// `fill`, `embankment`, `panels 3 x 2 at scale 1.00` (along x abreast) or `bridge_wood2 x 1`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             BridgeKind::Fill => write!(f, "fill"),
+            BridgeKind::Embankment => write!(f, "embankment"),
             BridgeKind::Panels {
                 count,
                 abreast,
@@ -111,24 +120,24 @@ impl fmt::Display for BridgeKind {
 /// Why a bridge is not built from the part the table gives first.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fallback {
-    /// The model has no room along the straight road: a panel row instead.
+    /// The model has no room along the straight road: the next model is tried.
     ModelNoRoom {
         /// The model's path.
         model: String,
     },
-    /// The bridge, with the road the model would grow into, turns by more than [`GROW_TURN_MAX_DEG`]: a panel
-    /// row instead.
+    /// The bridge, with the road the model would grow into, turns by more than [`GROW_TURN_MAX_DEG`]: the next
+    /// model is tried.
     ModelBends {
         /// The model's path.
         model: String,
         /// The total turn, in degrees.
         deg: f64,
     },
-    /// The model is shorter than the bridge, which meets other bridges at both ends: a panel grid instead.
-    ModelBetweenBridges {
-        /// The model's path.
-        model: String,
-    },
+    /// No model of the road could be laid: an embankment where nothing passes underneath, else a part over the
+    /// crossing or a panel row.
+    NoModelFits,
+    /// No model fits over what passes underneath the bridge, even over the crossing alone: a panel row.
+    PanelsOverCrossing,
     /// The panel grid over a road below was lengthened into the road beside the bridge, by this much at its
     /// start and at its end, so that the road passes under it.
     GridLengthened {
@@ -158,11 +167,10 @@ impl fmt::Display for Fallback {
                 "{} would lie on a line that turns by {deg:.1} degrees",
                 model_name(model)
             ),
-            Fallback::ModelBetweenBridges { model } => write!(
-                f,
-                "{} is shorter than the bridge, which meets other bridges at both ends",
-                model_name(model)
-            ),
+            Fallback::NoModelFits => write!(f, "no bridge model fits the whole bridge"),
+            Fallback::PanelsOverCrossing => {
+                write!(f, "no model fits over what passes underneath")
+            }
             Fallback::GridLengthened { by } => write!(
                 f,
                 "the panel grid was lengthened by {:.1} m at the start and {:.1} m at the end for the road below",
@@ -232,10 +240,12 @@ impl fmt::Display for RoomEnd {
 pub struct Choice {
     /// What the bridge is built from.
     pub kind: BridgeKind,
-    /// The length of the part (a model chain, or the bridge's own length for a panel row); 0 for a fill.
+    /// The length of the part (a model chain, or the bridge's own length for a panel row); 0 for a fill and for an
+    /// embankment.
     pub length: f64,
-    /// How far the part reaches past the bridge's start and past its end along the road: 0 for a panel row,
-    /// negative where a model is shorter than the bridge (it is centred on it).
+    /// How far the part reaches past the bridge's start and past its end along the road: 0 for a panel row and for
+    /// an embankment, negative where a model over what passes underneath does not reach the bridge's start or end
+    /// (the road there is an embankment).
     pub grown: (f64, f64),
     /// Why it is not the part the table gives first, in the order the steps were taken; empty if it is.
     pub fallback: Vec<Fallback>,
@@ -247,6 +257,10 @@ pub struct Choice {
     pub slid: f64,
     /// What the part got for each road below the bridge (see [`BridgeSite::below`]).
     pub below: Vec<BelowFit>,
+    /// Whether the road around the part is an embankment, held to the [`BridgeLine`]: true for an embankment and
+    /// for a part over what passes underneath (whose road before and after it is an embankment), false for a model
+    /// across the whole bridge and for a panel row.
+    pub on_embankment: bool,
 }
 
 impl Choice {
@@ -259,6 +273,7 @@ impl Choice {
             lead_radius: LEAD_RADIUS_M,
             slid: 0.0,
             below: Vec::new(),
+            on_embankment: false,
         }
     }
 }
@@ -282,9 +297,12 @@ pub struct BridgeSite<'a> {
     pub bends: (Bends, Bends),
     /// Whether one of its ends is a node where only bridges meet.
     pub at_bridge_node: bool,
-    /// Whether the room ends at a node where only bridges meet, at its start and at its end: a model shorter
-    /// than the bridge then reaches that node (it is not chosen where both ends are such nodes).
-    pub node_ends: (bool, bool),
+    /// Its own line, in map metres, in the stretch's stored direction: the line a part is laid along and its
+    /// turns are measured on.
+    pub points: &'a [(f64, f64)],
+    /// The intervals under its line that something passes through, in metres from its start along it (see
+    /// [`underneath`]), already joined: the crossing intervals of water and the deep gaps.
+    pub crossings: Vec<(f64, f64)>,
     /// The original ground at `(along, across)`: metres along its line from its start (negative before it,
     /// beyond its length after it, on the road it would grow into) and metres to the left of the line.
     pub ground: &'a dyn Fn(f64, f64) -> f64,
@@ -306,7 +324,8 @@ impl fmt::Debug for BridgeSite<'_> {
             .field("turn_deg", &self.turn_deg)
             .field("bends", &self.bends)
             .field("at_bridge_node", &self.at_bridge_node)
-            .field("node_ends", &self.node_ends)
+            .field("points", &self.points)
+            .field("crossings", &self.crossings)
             .field("below", &self.below)
             .field("reach", &self.reach)
             .finish_non_exhaustive()
@@ -451,14 +470,21 @@ pub(crate) fn samples(from: f64, to: f64) -> Vec<f64> {
 /// Whether the posts of `count` copies of `model`, laid from `-grown.0` along the bridge, all reach the
 /// original ground: under every standing rectangle of the model ([`crate::catalog::PartShape::stands`]), at
 /// its corners and every [`GROUND_STEP_M`] along and across it, the ground is within the model's reach below
-/// the deck level (the line between the ground at the two ends of the part, on the bridge's line) and at most
-/// [`POST_ABOVE_DECK_M`] above it. Ground that is not a number reaches nothing.
-fn posts_reach(model: &BridgeModel, count: usize, site: &BridgeSite, grown: (f64, f64)) -> bool {
+/// the deck level and at most [`POST_ABOVE_DECK_M`] above it. The deck level is the line between `deck`, the
+/// height at the part's two ends: the ground there for a model across the whole bridge, the [`BridgeLine`] for
+/// one over what passes underneath. Ground that is not a number reaches nothing.
+fn posts_reach(
+    model: &BridgeModel,
+    count: usize,
+    site: &BridgeSite,
+    grown: (f64, f64),
+    deck: (f64, f64),
+) -> bool {
     let start = -grown.0;
     let end = site.length + grown.1;
     let ground = site.ground;
-    let (g0, g1) = (ground(start, 0.0), ground(end, 0.0));
-    let deck = |along: f64| {
+    let (g0, g1) = deck;
+    let level = |along: f64| {
         if end - start > EPS_M {
             g0 + (g1 - g0) * (along - start) / (end - start)
         } else {
@@ -472,7 +498,7 @@ fn posts_reach(model: &BridgeModel, count: usize, site: &BridgeSite, grown: (f64
         shape.stands().all(|(a0, a1, c0, c1)| {
             samples(offset + a0, offset + a1).into_iter().all(|along| {
                 samples(c0, c1).into_iter().all(|across| {
-                    let below = deck(along) - ground(along, across);
+                    let below = level(along) - ground(along, across);
                     below.is_finite() && below <= reach + EPS_M && -below <= POST_ABOVE_DECK_M
                 })
             })
@@ -480,10 +506,99 @@ fn posts_reach(model: &BridgeModel, count: usize, site: &BridgeSite, grown: (f64
     })
 }
 
-/// The model of `models` (shortest first) a bridge `length` long gets, and how many end to end, leaving out
-/// the paths in `excluded`: the shortest that is at least as long as the bridge, of those the bridge fills to
-/// at least [`MODEL_FILL`]; for a bridge longer than all of them, a chain of the longest (a model of
-/// [`UNCHAINED_MODELS`] once, where it covers [`MODEL_FILL`] of the bridge).
+/// The original ground at the start and at the end of a part that `grown` reaches past a bridge `length` long:
+/// what the posts of a model across the whole bridge are measured against.
+fn ground_deck(site: &BridgeSite, length: f64, grown: (f64, f64)) -> (f64, f64) {
+    let ground = site.ground;
+    (ground(-grown.0, 0.0), ground(length + grown.1, 0.0))
+}
+
+/// The height of the straight [`BridgeLine`] between the original ground at the bridge's two ends, at `along`:
+/// the deck line of an embankment and of a model over what passes underneath. Not a number where either end has
+/// no ground data.
+fn bridge_height(site: &BridgeSite, along: f64) -> f64 {
+    let ground = site.ground;
+    let (h0, h1) = (ground(0.0, 0.0), ground(site.length, 0.0));
+    if !(h0.is_finite() && h1.is_finite() && site.length.is_finite() && site.length > EPS_M) {
+        return f64::NAN;
+    }
+    h0 + (h1 - h0) * (along / site.length).clamp(0.0, 1.0)
+}
+
+/// The runs of a bridge's line under which the ground is a deep gap: the [`crate::dips::BRIDGE_DIP_M`] or more
+/// below the straight line between the original ground at the bridge's two ends, each run widened by half a
+/// [`GROUND_STEP_M`] and clamped to `[0, length]`, in metres from the bridge's start along it.
+///
+/// Empty where either end of the bridge has no ground data: there is no line to measure against, and a bridge is
+/// then treated as having nothing underneath but what roads and water say.
+#[must_use]
+pub fn deep_gaps(site: &BridgeSite) -> Vec<(f64, f64)> {
+    let length = site.length;
+    if !(length.is_finite() && length > EPS_M) {
+        return Vec::new();
+    }
+    let line_start = bridge_height(site, 0.0);
+    if !line_start.is_finite() {
+        return Vec::new();
+    }
+    let ground = site.ground;
+    // at most MAX_POST_SAMPLES samples, a metre apart where the bridge is short enough
+    let step = (length / times(MAX_POST_SAMPLES)).max(GROUND_STEP_M);
+    let mut gaps: Vec<(f64, f64)> = Vec::new();
+    let mut at = 0.0;
+    while at <= length + EPS_M {
+        if bridge_height(site, at) - ground(at, 0.0) > crate::dips::BRIDGE_DIP_M {
+            let from = (at - GROUND_STEP_M / 2.0).max(0.0);
+            let to = (at + GROUND_STEP_M / 2.0).min(length);
+            match gaps.last_mut() {
+                Some(last) if from <= last.1 + EPS_M => last.1 = last.1.max(to),
+                _ => gaps.push((from, to)),
+            }
+        }
+        at += step;
+    }
+    gaps
+}
+
+/// The interval under a bridge's line that something passes through: the joined runs of the roads below it
+/// ([`BridgeSite::below`], a margin either side of where each crosses; the part's opening is checked against the
+/// road itself), of water and of deep gaps ([`BridgeSite::crossings`], [`deep_gaps`]), clamped to
+/// `[0, length]`. `None` where nothing is underneath: nothing but the ground, which an embankment may fill up to.
+#[must_use]
+pub fn underneath(site: &BridgeSite) -> Option<(f64, f64)> {
+    let length = site.length;
+    if !(length.is_finite() && length > EPS_M) {
+        return None;
+    }
+    let mut runs: Vec<(f64, f64)> = site
+        .below
+        .iter()
+        .map(|b| (b.station - WATER_MARGIN_M, b.station + WATER_MARGIN_M))
+        .chain(site.crossings.iter().copied())
+        .chain(deep_gaps(site))
+        .map(|(a, b)| (a.clamp(0.0, length), b.clamp(0.0, length)))
+        .filter(|(a, b)| b - a > EPS_M && a.is_finite() && b.is_finite())
+        .collect();
+    if runs.is_empty() {
+        return None;
+    }
+    runs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut joined: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in runs {
+        match joined.last_mut() {
+            Some(last) if a <= last.1 + EPS_M => last.1 = last.1.max(b),
+            _ => joined.push((a, b)),
+        }
+    }
+    // several crossings under one bridge are one interval, from the first start to the last end
+    let start = joined.first()?.0;
+    let end = joined.last()?.1;
+    Some((start, end))
+}
+
+/// The model of `models` (shortest first) a part `length` long gets, and how many end to end, leaving out the paths
+/// in `excluded`: the shortest that is at least as long as the part; for a part longer than all of them, a chain of
+/// the longest. A model of [`UNCHAINED_MODELS`] is offered only where it covers the whole part.
 fn pick<'a>(
     models: &[&'a BridgeModel],
     length: f64,
@@ -493,14 +608,13 @@ fn pick<'a>(
         .iter()
         .copied()
         .filter(|m| !excluded.contains(&m.model))
-        .filter(|m| length + EPS_M >= MODEL_FILL * m.length)
         .collect();
     if let Some(covering) = applicable.iter().find(|m| m.length + EPS_M >= length) {
         return Some((covering, 1));
     }
     let longest = applicable.last()?;
     if UNCHAINED_MODELS.contains(&model_name(&longest.model).as_str()) {
-        return (longest.length + EPS_M >= MODEL_FILL * length).then_some((longest, 1));
+        return None;
     }
     let count = whole((length / longest.length - EPS_M).ceil())?.max(1);
     Some((longest, count))
@@ -580,33 +694,54 @@ fn panel_row(catalog: &PieceCatalog, site: &BridgeSite, mut fallback: Vec<Fallba
         lead_radius: lead_radius(catalog, site.family),
         slid: 0.0,
         below: Vec::new(),
+        on_embankment: false,
     }
 }
 
-/// What the bridge `site` is built from, and where it lies: the design's table, then a panel row where a
-/// model does not fit.
+/// Plain road on an embankment over `site`, with `fallback` so far: held to the [`BridgeLine`] instead of the
+/// ground, with the ground filled up to it.
+fn embankment(catalog: &PieceCatalog, site: &BridgeSite, fallback: Vec<Fallback>) -> Choice {
+    Choice {
+        kind: BridgeKind::Embankment,
+        length: 0.0,
+        grown: (0.0, 0.0),
+        fallback,
+        lead_radius: lead_radius(catalog, site.family),
+        slid: 0.0,
+        below: Vec::new(),
+        on_embankment: true,
+    }
+}
+
+/// What the bridge `site` is built from, and where it lies: the design's table, rule by rule.
 ///
 /// - A length that is not a number or not positive, or at most [`FILL_MAX_M`] unless the bridge touches a
 ///   node where only bridges meet: [`BridgeKind::Fill`].
-/// - A model of [`bridge_for`] the bridge fills to at least [`MODEL_FILL`]: the shortest that is at least as long
-///   as the bridge; for a longer bridge a chain of the longest (a model of [`UNCHAINED_MODELS`] alone, where it
-///   covers [`MODEL_FILL`] of the bridge). That model, if it fits the straight room and the bridge's own turn
-///   and the turn of the grown parts are at most [`GROW_TURN_MAX_DEG`] together; a model on posts only where
-///   every post reaches the original ground (within the model's reach below the deck level, the line between
-///   the ground at the part's two ends, and at most [`POST_ABOVE_DECK_M`] above it), else the next model. A
-///   model without room, or on a line that turns too much, becomes a panel row.
-/// - Otherwise a panel row of the bridge's own length (see [`panel_grid`]). Without panels: a fill
+/// - One model of [`bridge_for`] across the whole bridge, grown into the road at both ends: the shortest model at
+///   least as long as the bridge, else a chain of the family's longest (a model of [`UNCHAINED_MODELS`] only where
+///   it covers the whole bridge). It must fit the straight room ([`straight_room`]), the bridge's own turn with
+///   the turn of the grown parts ([`GROW_TURN_MAX_DEG`] together), and a model on posts only where every post
+///   reaches the original ground (within the model's reach below the deck level, the line between the ground at
+///   the part's two ends, and at most [`POST_ABOVE_DECK_M`] above it). A model that fails is left out, its reason
+///   goes to [`Choice::fallback`], and the next model is tried; a bridge is never scaled to fit.
+/// - Where no model fits and nothing is underneath ([`underneath`]): [`BridgeKind::Embankment`], plain road held
+///   to the [`BridgeLine`] that the dips stage fills the ground up to.
+/// - Where something is underneath: one model (or a chain) over that interval, centred on it and reaching into
+///   the road beyond the bridge as far as the room allows (its posts measured against the bridge line), with
+///   [`Choice::on_embankment`] set: the road around it is an embankment.
+/// - Otherwise a panel row of the bridge's own length (see [`panel_grid`]), which says
+///   [`Fallback::PanelsOverCrossing`] where something passes underneath. Without panels: a fill
 ///   ([`Fallback::NoParts`]).
 ///
 /// Where roads cross below the bridge ([`BridgeSite::below`]) the part must also let each pass through its
 /// opening (see [`crate::bridgefit`]), in this order: the part the table gives, slid along the bridge's line
-/// within its straight room (and its turn limit, and its posts); the panel row of the bridge's own length
+/// within its room (and its turn limit, and its posts); the panel row of the bridge's own length
 /// ([`Fallback::ModelBlocksRoad`]); else the placement that leaves the least of the roads' intervals under a
 /// solid part or outside the deck, which [`Choice::below`] reports. Standing geometry (the cross walls of
 /// `bridge_concrete3`) never passes a road. A panel grid not over a road is never lengthened; over a road it is
-/// lengthened into the road beside the bridge until the road passes (by exactly what each end lacks, at most [`GRID_GROW_MAX_M`]). A bridge of at most
-/// [`FILL_MAX_M`] over a road is such a grid, not plain road; without panels it is plain road with
-/// [`Fallback::NoParts`].
+/// lengthened into the road beside the bridge until the road passes (by exactly what each end lacks, at most
+/// [`GRID_GROW_MAX_M`]). A bridge of at most [`FILL_MAX_M`] over a road is such a grid, not plain road; without
+/// panels it is plain road with [`Fallback::NoParts`].
 #[must_use]
 pub fn choose(catalog: &PieceCatalog, site: &BridgeSite) -> Choice {
     let choice = choose_part(catalog, site);
@@ -639,52 +774,65 @@ fn choose_part(catalog: &PieceCatalog, site: &BridgeSite) -> Choice {
     }
     let room = (clean(site.room.0), clean(site.room.1));
     let models = bridge_for(catalog, site.family);
+    let mut fallback: Vec<Fallback> = Vec::new();
+    if let Some(choice) = whole_bridge(catalog, site, &models, room, &mut fallback) {
+        return choice;
+    }
+    fallback.push(Fallback::NoModelFits);
+    let Some(interval) = underneath(site) else {
+        return embankment(catalog, site, fallback);
+    };
+    if let Some(choice) = over_crossing(catalog, site, &models, room, interval, &mut fallback) {
+        return choice;
+    }
+    let mut choice = panel_row(catalog, site, fallback);
+    if matches!(choice.kind, BridgeKind::Panels { .. }) {
+        choice.fallback.push(Fallback::PanelsOverCrossing);
+    }
+    choice
+}
+
+/// Rule 1 of the table: one model, or a chain of one, across the whole bridge, grown into the road at both ends.
+fn whole_bridge(
+    catalog: &PieceCatalog,
+    site: &BridgeSite,
+    models: &[&BridgeModel],
+    room: (f64, f64),
+    fallback: &mut Vec<Fallback>,
+) -> Option<Choice> {
+    let length = site.length;
     let mut excluded: Vec<String> = Vec::new();
-    while let Some((model, count)) = pick(&models, length, &excluded) {
+    while let Some((model, count)) = pick(models, length, &excluded) {
         let part = times(count) * model.length;
         let Some(grown) = place(part, length, room) else {
-            let fallback = vec![Fallback::ModelNoRoom {
+            fallback.push(Fallback::ModelNoRoom {
                 model: model.model.clone(),
-            }];
-            return panel_row(catalog, site, fallback);
-        };
-        // a model shorter than its bridge reaches a node where other bridges meet it; between two such nodes it
-        // has no place
-        let grown = if grown.0 < 0.0 || grown.1 < 0.0 {
-            let gap = -(grown.0 + grown.1);
-            match site.node_ends {
-                (true, true) => {
-                    let fallback = vec![Fallback::ModelBetweenBridges {
-                        model: model.model.clone(),
-                    }];
-                    return panel_row(catalog, site, fallback);
-                }
-                (true, false) => (0.0, -gap),
-                (false, true) => (-gap, 0.0),
-                (false, false) => grown,
-            }
-        } else {
-            grown
+            });
+            excluded.push(model.model.clone());
+            continue;
         };
         let turn = clean(site.turn_deg)
             + turn_over(&site.bends.0, grown.0)
             + turn_over(&site.bends.1, grown.1);
         if turn.is_nan() || turn > GROW_TURN_MAX_DEG + 1e-9 || !site.turn_deg.is_finite() {
-            let fallback = vec![Fallback::ModelBends {
+            fallback.push(Fallback::ModelBends {
                 model: model.model.clone(),
                 deg: if site.turn_deg.is_finite() {
                     turn
                 } else {
                     f64::INFINITY
                 },
-            }];
-            return panel_row(catalog, site, fallback);
-        }
-        if model.posts() && !posts_reach(model, count, site, grown) {
+            });
             excluded.push(model.model.clone());
             continue;
         }
-        return Choice {
+        if model.posts()
+            && !posts_reach(model, count, site, grown, ground_deck(site, length, grown))
+        {
+            excluded.push(model.model.clone());
+            continue;
+        }
+        return Some(Choice {
             kind: BridgeKind::Model {
                 model: model.model.clone(),
                 count,
@@ -695,34 +843,87 @@ fn choose_part(catalog: &PieceCatalog, site: &BridgeSite) -> Choice {
             lead_radius: lead_radius(catalog, site.family),
             slid: 0.0,
             below: Vec::new(),
-        };
+            on_embankment: false,
+        });
     }
-    panel_row(catalog, site, Vec::new())
+    None
+}
+
+/// Rule 3 of the table: one model, or a chain of one, over the interval `interval` that something passes
+/// underneath, centred on it and reaching into the road beyond the bridge as far as the room allows, with the road
+/// around it on an embankment. Its posts are measured against the [`BridgeLine`].
+fn over_crossing(
+    catalog: &PieceCatalog,
+    site: &BridgeSite,
+    models: &[&BridgeModel],
+    room: (f64, f64),
+    interval: (f64, f64),
+    fallback: &mut Vec<Fallback>,
+) -> Option<Choice> {
+    let length = site.length;
+    let (a, b) = interval;
+    if !(a.is_finite() && b.is_finite() && b > a) {
+        return None;
+    }
+    let mut excluded: Vec<String> = Vec::new();
+    while let Some((model, count)) = pick(models, b - a, &excluded) {
+        let part = times(count) * model.length;
+        let (lo, hi) = (-room.0, length + room.1 - part);
+        if !(lo.is_finite() && hi.is_finite()) || lo > hi + EPS_M {
+            return None;
+        }
+        // centred on the crossing and within the room, as long as the part still covers the crossing
+        let start = (f64::midpoint(a, b) - part / 2.0).clamp(lo, hi);
+        if start > a + EPS_M || start + part < b - EPS_M {
+            return None;
+        }
+        let grown = (-start, start + part - length);
+        let turn = line_turn(&slice_points(site.points, start, start + part))
+            + turn_over(&site.bends.0, clean(grown.0))
+            + turn_over(&site.bends.1, clean(grown.1));
+        if turn.is_nan() || turn > GROW_TURN_MAX_DEG + 1e-9 {
+            fallback.push(Fallback::ModelBends {
+                model: model.model.clone(),
+                deg: turn,
+            });
+            excluded.push(model.model.clone());
+            continue;
+        }
+        let deck = (
+            bridge_height(site, start),
+            bridge_height(site, start + part),
+        );
+        if model.posts() && !posts_reach(model, count, site, grown, deck) {
+            excluded.push(model.model.clone());
+            continue;
+        }
+        return Some(Choice {
+            kind: BridgeKind::Model {
+                model: model.model.clone(),
+                count,
+            },
+            length: part,
+            grown,
+            fallback: fallback.clone(),
+            lead_radius: lead_radius(catalog, site.family),
+            slid: 0.0,
+            below: Vec::new(),
+            on_embankment: true,
+        });
+    }
+    None
 }
 
 /// The range of metres a model chain `part` long may reach past the start of a bridge `length` long (`grown.0`),
-/// from the room beyond its ends and the nodes of bridges it keeps to; `None` where it has no place.
-fn growth_range(
-    part: f64,
-    length: f64,
-    room: (f64, f64),
-    node_ends: (bool, bool),
-) -> Option<(f64, f64)> {
+/// from the room beyond its ends; `None` where it has no place.
+fn growth_range(part: f64, length: f64, room: (f64, f64)) -> Option<(f64, f64)> {
     let missing = part - length;
-    if !missing.is_finite() {
+    if !missing.is_finite() || missing < 0.0 {
         return None;
     }
-    if missing >= 0.0 {
-        let lo = (missing - room.1).max(0.0);
-        let hi = room.0.min(missing);
-        return (lo <= hi + EPS_M).then_some((lo, hi.max(lo)));
-    }
-    match node_ends {
-        (true, true) => None,
-        (true, false) => Some((0.0, 0.0)),
-        (false, true) => Some((missing, missing)),
-        (false, false) => Some((missing, 0.0)),
-    }
+    let lo = (missing - room.1).max(0.0);
+    let hi = room.0.min(missing);
+    (lo <= hi + EPS_M).then_some((lo, hi.max(lo)))
 }
 
 /// What every road below `site` needs along a part of shape `shape`.
@@ -743,13 +944,16 @@ const LENGTHEN_ROUNDS: usize = 8;
 pub const GRID_GROW_MAX_M: f64 = 15.0;
 
 /// The panel grid `choice` over the roads below `site`, lengthened into the road beside the bridge where its
-/// own length does not hold what the roads need: each end grows by exactly what it lacks, at most
+/// own length does not hold what the roads need: each end grows by exactly what it still lacks, at most
 /// [`GRID_GROW_MAX_M`] and `site.reach` (a grid needs no straight room and may follow a bend: its steps run chord
 /// to chord along the line), the grid then computed again for the longer length ([`panel_grid`], same width rule)
 /// and measured again. An end where the road's footprint (without the cutting's walls) would still lie outside
 /// the deck after that does not grow at all: more deck would not help the road. An end where only the walls'
 /// run stays outside grows as far as it can. What is still missing is in [`Choice::below`]; a lengthened grid
 /// says so in [`Choice::fallback`].
+///
+/// The grid is a whole number of panels long and centred on the bridge it was grown to, so it reaches `over` past
+/// each of its ends; what the roads below need is measured from where the grid lies, not from the grown bridge.
 fn lengthened_grid(catalog: &PieceCatalog, site: &BridgeSite, mut choice: Choice) -> Choice {
     let Some(slab) = panel_slab(catalog) else {
         return choice;
@@ -773,17 +977,20 @@ fn lengthened_grid(catalog: &PieceCatalog, site: &BridgeSite, mut choice: Choice
     for _ in 0..LENGTHEN_ROUNDS {
         let shape = PartShape::panels(slab, grid.0, grid.1, grid.2);
         let needs = needs_of(catalog, site, &shape);
-        let (mut want0, mut want1) = (0.0_f64, 0.0_f64);
+        // where the grid lies: `over` past each end of the bridge as grown, since it is whole panels long
+        let over = grid_over(slab, grid, site.length + g0 + g1);
+        let (start, end) = (-g0 - over, site.length + g1 + over);
+        let (mut n0, mut n1) = (g0, g1);
         for need in &needs {
-            want0 = want0.max(need.reach.total() - need.station);
-            want1 = want1.max(need.station + need.reach.total() - site.length);
+            n0 += (start - (need.station - need.reach.total())).max(0.0);
+            n1 += (need.station + need.reach.total() - end).max(0.0);
         }
-        let (mut n0, mut n1) = (want0.min(cap.0), want1.min(cap.1));
+        let (mut n0, mut n1) = (n0.min(cap.0), n1.min(cap.1));
         for need in &needs {
-            if need.station - need.reach.footprint + n0 < -EPS_M {
+            if need.station - need.reach.footprint + n0 + over < -EPS_M {
                 n0 = 0.0;
             }
-            if need.station + need.reach.footprint - site.length - n1 > EPS_M {
+            if need.station + need.reach.footprint - site.length - n1 - over > EPS_M {
                 n1 = 0.0;
             }
         }
@@ -803,7 +1010,8 @@ fn lengthened_grid(catalog: &PieceCatalog, site: &BridgeSite, mut choice: Choice
         shape: &shape,
         count: 1,
     };
-    // the crossings lie `g0` further along the grid than along the bridge
+    // the grid starts `over` before its bridge and `g0` before the bridge it was grown from
+    let over = grid_over(slab, grid, site.length + g0 + g1);
     let needs = needs_of(catalog, site, &shape);
     choice.kind = BridgeKind::Panels {
         count: grid.0,
@@ -817,8 +1025,15 @@ fn lengthened_grid(catalog: &PieceCatalog, site: &BridgeSite, mut choice: Choice
             .fallback
             .push(Fallback::GridLengthened { by: (g0, g1) });
     }
-    choice.below = below_fits(&chain, -g0, &site.below, &needs);
+    choice.below = below_fits(&chain, -g0 - over, &site.below, &needs);
     choice
+}
+
+/// How far the grid `grid` of panels `slab` reaches past each end of a bridge `length` long it is centred on: a
+/// whole number of panels is laid on it, so half of what it is longer reaches into the road at each end.
+fn grid_over(slab: &Slab, grid: (usize, usize, f64), length: f64) -> f64 {
+    let total = times(grid.0) * clean(slab.along) * grid.2;
+    ((total - length) / 2.0).max(0.0)
 }
 
 /// `choice` made to let the roads below `site` pass: see [`choose`].
@@ -837,16 +1052,41 @@ fn over_roads(catalog: &PieceCatalog, site: &BridgeSite, mut choice: Choice) -> 
             };
             let needs = needs_of(catalog, site, &shape);
             let wanted = -choice.grown.0;
-            let range = growth_range(choice.length, site.length, room, site.node_ends)
-                .map_or((wanted, wanted), |(lo, hi)| (-hi, -lo));
-            let missing_len = choice.length - site.length;
+            let embankment = choice.on_embankment;
+            let interval = underneath(site);
+            let range = if embankment {
+                // a part over the crossing moves within the room beyond the bridge (it must keep covering the
+                // crossings, which `valid` says)
+                (-room.0, site.length + room.1 - choice.length)
+            } else {
+                growth_range(choice.length, site.length, room)
+                    .map_or((wanted, wanted), |(lo, hi)| (-hi, -lo))
+            };
+            let part = choice.length;
+            let missing_len = part - site.length;
             let valid = |start: f64| {
                 let (g0, g1) = (-start, missing_len + start);
-                let turn = clean(site.turn_deg)
+                let own = if embankment {
+                    line_turn(&slice_points(site.points, start, start + part))
+                } else {
+                    clean(site.turn_deg)
+                };
+                let turn = own
                     + turn_over(&site.bends.0, g0.max(0.0))
                     + turn_over(&site.bends.1, g1.max(0.0));
+                let deck = if embankment {
+                    (
+                        bridge_height(site, start),
+                        bridge_height(site, start + part),
+                    )
+                } else {
+                    ground_deck(site, site.length, (g0, g1))
+                };
                 turn <= GROW_TURN_MAX_DEG + 1e-9
-                    && (!bm.posts() || posts_reach(bm, count, site, (g0, g1)))
+                    && (!bm.posts() || posts_reach(bm, count, site, (g0, g1), deck))
+                    && (!embankment
+                        || interval
+                            .is_none_or(|(a, b)| start <= a + EPS_M && start + part >= b - EPS_M))
             };
             let fit = fit_over(&chain, range, wanted, &needs, &valid);
             if let Fit::Blocked { missing, .. } = fit {
@@ -872,7 +1112,7 @@ fn over_roads(catalog: &PieceCatalog, site: &BridgeSite, mut choice: Choice) -> 
             choice.below = below_fits(&chain, start, &site.below, &needs);
             choice
         }
-        BridgeKind::Fill => choice,
+        BridgeKind::Fill | BridgeKind::Embankment => choice,
     }
 }
 
@@ -1658,10 +1898,8 @@ pub fn fit_bridges(
             turn_deg: own_turn,
             bends: (bends(&before), bends(&after)),
             at_bridge_node: room_end.0 == RoomEnd::BridgeNode || room_end.1 == RoomEnd::BridgeNode,
-            node_ends: (
-                room_end.0 == RoomEnd::BridgeNode,
-                room_end.1 == RoomEnd::BridgeNode,
-            ),
+            points: &s.points,
+            crossings: Vec::new(),
             ground: &beside,
             below: roads_below(&g, i),
             reach,
@@ -1684,13 +1922,16 @@ pub fn fit_bridges(
             grow_into(&mut g, i, false, end.stretch, choice.grown.1);
         }
         if let Some(s) = g.stretches.get_mut(i) {
-            // a panel grid and a model are bridges, a fill is plain road
-            s.bridge = !matches!(choice.kind, BridgeKind::Fill);
+            // a panel grid and a model are bridges; a fill and an embankment are plain road
+            s.bridge = matches!(
+                choice.kind,
+                BridgeKind::Panels { .. } | BridgeKind::Model { .. }
+            );
             // a short model lies this far from the stretch's start (growth is already in the stretch)
             s.bridge_offset = (-choice.grown.0).max(0.0);
             s.bridge_kind = Some(choice.kind.clone());
         }
-        let lead = if matches!(choice.kind, BridgeKind::Fill) {
+        let lead = if matches!(choice.kind, BridgeKind::Fill | BridgeKind::Embankment) {
             (Lead::Unbuilt, Lead::Unbuilt)
         } else {
             let steps = match &choice.kind {

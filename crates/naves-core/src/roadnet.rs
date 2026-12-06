@@ -1183,12 +1183,12 @@ pub(crate) fn span_room(graph: &RoadGraph, i: usize) -> Option<(f64, f64)> {
     Some((lo, hi))
 }
 
-/// Whether stretch `s` is an OpenStreetMap bridge that is built from its own part (anything but a fill): no
-/// span is cut from it.
+/// Whether stretch `s` is an OpenStreetMap bridge that is built from its own part (panels or a model): no span is
+/// cut from it. A fill and an embankment are plain road.
 pub(crate) fn built_as_bridge(s: &Stretch) -> bool {
     s.bridge_kind
         .as_ref()
-        .is_some_and(|k| !matches!(k, BridgeKind::Fill))
+        .is_some_and(|k| matches!(k, BridgeKind::Panels { .. } | BridgeKind::Model { .. }))
 }
 
 /// The graph with the spans cut out of their stretches as bridge stretches. The part before the first

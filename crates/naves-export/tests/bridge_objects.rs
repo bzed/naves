@@ -15,9 +15,9 @@
 
 use std::path::Path;
 
-use naves_core::bridgekind::BridgeKind;
+use naves_core::bridgekind::{BridgeKind, Fallback};
 use naves_core::catalog::testing::synthetic_catalog;
-use naves_core::objects::{PANEL_ORIGIN_BELOW_DECK_M, piece_transform};
+use naves_core::objects::piece_transform;
 use naves_core::project::Project;
 use naves_export::generate::generate;
 use naves_export::testing::FakeEnv;
@@ -222,7 +222,7 @@ fn an_osm_bridge_reaches_the_object_transform_unscaled() {
 }
 
 #[test]
-fn a_bridge_between_two_junctions_without_room_is_a_panel_grid() {
+fn a_bridge_between_two_junctions_without_room_is_an_embankment() {
     let dir = tempfile::tempdir().unwrap();
     let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
     let proj = dir.path().join("proj");
@@ -264,75 +264,26 @@ fn a_bridge_between_two_junctions_without_room_is_a_panel_grid() {
     naves_export::osm_import::import(&proj, &p, false).unwrap();
 
     let generated = generate(&proj, &p, &env.tools(), &|_| {}).unwrap();
-    // there is no warning about room: a panel grid covers the bridge and needs none
-    assert!(
-        generated.warnings.iter().all(|w| !w.contains("no room")),
-        "{:?}",
-        generated.warnings
-    );
     assert_eq!(generated.bridges.len(), 1, "{:?}", generated.bridges);
     let fit = &generated.bridges[0];
     assert_eq!(fit.stretches, vec!["11:2-3".to_string()]);
-    match fit.kind {
-        BridgeKind::Panels {
-            count,
-            abreast,
-            scale,
-        } => {
-            assert_eq!((count, abreast), (2, 1));
-            // whole panels of their own size: they cover the bridge
-            assert!(scale * 3.0 * f64::from(u32::try_from(count).unwrap()) >= fit.length);
-        }
-        _ => panic!("{fit:?}"),
-    }
-    assert!((fit.part_length - fit.length).abs() < 1e-9);
-    assert_eq!(fit.grown, (0.0, 0.0));
-    assert_eq!(fit.fallback, Vec::new());
+    // no model fits the 3.8 m bridge and nothing passes underneath: plain road on an embankment, which the dips
+    // stage fills the ground up to
+    assert_eq!(fit.kind, BridgeKind::Embankment, "{fit:?}");
     assert!(
-        generated
-            .objects
-            .iter()
-            .all(|o| !o.model.contains("bridge")),
-        "no bridge model is laid"
+        matches!(fit.fallback.last(), Some(Fallback::NoModelFits)),
+        "{fit:?}"
     );
-    // the panels are laid: count x abreast objects of their own size, on the deck level less the origin's offset
-    let BridgeKind::Panels {
-        count,
-        abreast,
-        scale,
-    } = fit.kind
-    else {
-        panic!("{fit:?}");
-    };
+    assert!((fit.part_length - 0.0).abs() < 1e-9);
+    assert_eq!(fit.grown, (0.0, 0.0));
+    // the objects are the road's own: no bridge model and no panel is laid
     let catalog = synthetic_catalog();
     let panel = &catalog.panels()[0].model;
-    let panels: Vec<usize> = generated
-        .objects
-        .iter()
-        .enumerate()
-        .filter(|(_, o)| &o.model == panel)
-        .map(|(i, _)| i)
-        .collect();
-    assert_eq!(panels.len(), count * abreast, "{panels:?}");
-    for &i in &panels {
-        let object = &generated.objects[i];
-        assert!((object.scale - scale).abs() < 1e-9, "{}", object.scale);
-        let ground = f64::from(generated.heightmap.sample(object.x, object.y).height);
-        let height = f64::from(generated.heights[i]);
-        assert!(
-            (height + PANEL_ORIGIN_BELOW_DECK_M * scale - ground).abs() < 1.5,
-            "height {height}, ground {ground}"
-        );
+    assert!(!generated.objects.is_empty(), "the road's pieces are laid");
+    for object in &generated.objects {
+        assert!(!object.model.contains("bridge"), "{}", object.model);
+        assert!(&object.model != panel, "{}", object.model);
     }
-    // one level deck: every panel at the same height
-    let first = generated.heights[panels[0]];
-    assert!(
-        panels
-            .iter()
-            .all(|&i| (generated.heights[i] - first).abs() < 1e-4)
-    );
-    // and the roads and junctions around it are built
-    assert_ne!(generated.objects.len(), panels.len());
 }
 
 #[test]

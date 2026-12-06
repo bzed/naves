@@ -732,6 +732,7 @@ fn violation_warnings(generated: &Generated) -> Vec<String> {
 fn bridge_kind_json(kind: &BridgeKind) -> serde_json::Value {
     match kind {
         BridgeKind::Fill => serde_json::json!({ "type": "fill" }),
+        BridgeKind::Embankment => serde_json::json!({ "type": "embankment" }),
         BridgeKind::Panels {
             count,
             abreast,
