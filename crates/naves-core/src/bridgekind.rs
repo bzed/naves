@@ -9,7 +9,8 @@
 //! - one model of [`bridge_for`] at its own size across the whole bridge, the shortest that is at least as long as
 //!   it (a chain of the family's longest model where none is), grown into the road at both ends
 //!   ([`straight_room`]), where the road line under it stays within [`GROW_SIDEWAYS_M`] of the straight deck and its
-//!   deck is clear of the roads beside it ([`BridgeSite::others`], [`DECK_CLEAR_M`]);
+//!   deck is clear of the roads beside it and of their ground ([`BridgeSite::others`], [`DECK_CLEAR_M`],
+//!   [`DECK_ABOVE_M`]);
 //! - where no model fits and nothing passes underneath ([`underneath`]), an embankment: plain road that the dips
 //!   stage fills the ground up to ([`BridgeKind::Embankment`]);
 //! - where something passes underneath, one model over the crossing interval and road on an embankment around it;
@@ -75,8 +76,16 @@ pub const MAX_PARTS: usize = 1000;
 /// How far, in metres, the deck of a model must stay from the footprint of a road beside it (see
 /// [`BridgeSite::others`]): the deck's half width, the half width of a piece of that road and this margin together
 /// must not reach it. A model grows into the road at its ends, and where another road runs beside or ends at that
-/// road its ground is held there; a deck over it would stand in that road's earthwork (the finding `bridge_buried`).
+/// road its ground is held there; a deck over it would stand in that road's earthwork (the finding `bridge_buried`)
+/// where that road's ground is higher than the deck's (see [`DECK_ABOVE_M`]).
 pub const DECK_CLEAR_M: f64 = 1.0;
+/// How far, in metres, the ground of a road beside a bridge may stand above the deck's surface where that road
+/// enters the deck's footprint ([`DECK_CLEAR_M`]) without keeping a model off the bridge: a road that forks off the
+/// bridge's road at the deck's own level, or runs in a cutting below it, passes under the deck's earthwork and is no
+/// obstacle, while one whose ground stands higher by more than this is (the deck would stand in that road's
+/// ground). Where a road enters the footprint on a slope, the deck's own line and the road's are interpolated along
+/// the way the road comes in (see [`BridgeSite::others`], [`Fallback::ModelOverRoad`]).
+pub const DECK_ABOVE_M: f64 = 0.5;
 /// How near, in metres, a road must come to a bridge's line to be one of the roads beside it
 /// ([`BridgeSite::others`]): more than the widest deck, the widest piece of another road and [`DECK_CLEAR_M`] can
 /// reach, with room to spare, so that a road it cannot reach costs nothing to leave out.
@@ -194,13 +203,17 @@ pub enum Fallback {
         /// The model's path.
         model: String,
     },
-    /// The model's deck would lie over a road beside the bridge (see [`BridgeSite::others`], and [`DECK_CLEAR_M`]):
-    /// the next model is tried.
+    /// The model's deck would lie over a road beside the bridge, or under its ground where that road's ground stands
+    /// higher than the deck (see [`BridgeSite::others`], [`DECK_CLEAR_M`] and [`DECK_ABOVE_M`]): the next model is
+    /// tried.
     ModelOverRoad {
         /// The model's path.
         model: String,
         /// The road whose ground its deck would cover, by id.
         road: String,
+        /// How far that road's ground stands above the deck where it enters it, in metres; not a number where the
+        /// road's height there is not one.
+        above: f64,
     },
     /// The install has no panels and no bridge model that fits: plain road.
     NoParts,
@@ -235,11 +248,20 @@ impl fmt::Display for Fallback {
                 "{} would stand on the road below the bridge",
                 model_name(model)
             ),
-            Fallback::ModelOverRoad { model, road } => write!(
-                f,
-                "{} would lie on the road {road} beside it",
-                model_name(model)
-            ),
+            Fallback::ModelOverRoad { model, road, above } => {
+                let name = model_name(model);
+                if above.is_finite() {
+                    write!(
+                        f,
+                        "{name} would lie under the ground of the road {road} beside it, {above:.1} m above its deck"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "{name} would lie under the ground of the road {road} beside it, at a height that is not a number"
+                    )
+                }
+            }
             Fallback::NoParts => write!(
                 f,
                 "the install has no concrete panels and no bridge model that fits"
@@ -323,13 +345,18 @@ impl Choice {
 }
 
 /// A road beside a bridge, other than the bridge's own road and the roads it grows into: a model's deck must not be
-/// laid over it (see [`DECK_CLEAR_M`], [`BridgeSite::others`] and [`choose`]).
+/// laid over it, nor under its ground where that ground stands above the deck (see [`DECK_CLEAR_M`],
+/// [`DECK_ABOVE_M`], [`BridgeSite::others`] and [`choose`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct NearRoad {
     /// The stretch's id, for the report (see [`Fallback::ModelOverRoad`]).
     pub id: String,
     /// Its line, in map metres.
     pub points: Vec<(f64, f64)>,
+    /// The original ground at each of [`NearRoad::points`], in map metres, one per point in the same order: the height
+    /// its ground stands at (roads follow the ground before the height solve). A height that is not a number is a
+    /// conflict (see [`DECK_ABOVE_M`]).
+    pub heights: Vec<f64>,
     /// Its surface, for the width of its road pieces.
     pub family: Family,
 }
@@ -372,7 +399,10 @@ pub struct BridgeSite<'a> {
     /// the bridge at a junction counts, but where the deck ends on that node, as a deck that does not grow that way
     /// does, it reaches only the deck's end, whose footprint is soft by [`DECK_CLEAR_M`]. A bridge or a tunnel beside
     /// it does not count (see `roads_beside`). Collected when the site is made, after the bridges before it were
-    /// fitted, so a later bridge sees the road they left.
+    /// fitted, so a later bridge sees the road they left. Each road carries the original ground at its points
+    /// ([`NearRoad::heights`]): a road whose ground there stands above the deck's by more than [`DECK_ABOVE_M`] keeps
+    /// a model off the bridge, one at or below the deck's level does not, and one whose height there is not a number
+    /// does.
     pub others: Vec<NearRoad>,
     /// How far a panel grid over a road below may be lengthened beyond its start and beyond its end, along the
     /// stretch that continues the bridge there (whatever its turns): the neighbour's length less
@@ -596,6 +626,18 @@ pub(crate) fn samples(from: f64, to: f64) -> Vec<f64> {
     out
 }
 
+/// The deck level at `along` on the line between `deck`, the height at a part's two ends, the part running from
+/// `start` to `end` along the road: what the posts of a model are measured against and what a road beside the deck
+/// must not stand above (see [`DECK_ABOVE_M`]).
+fn deck_level(deck: (f64, f64), start: f64, end: f64, along: f64) -> f64 {
+    let (g0, g1) = deck;
+    if end - start > EPS_M {
+        g0 + (g1 - g0) * (along - start) / (end - start)
+    } else {
+        g0
+    }
+}
+
 /// Whether the posts of `count` copies of `model`, laid from `-grown.0` along the bridge, all reach the
 /// original ground: under every standing rectangle of the model ([`crate::catalog::PartShape::stands`]), at
 /// its corners and every [`GROUND_STEP_M`] along and across it, the ground is within the model's reach below
@@ -612,14 +654,7 @@ fn posts_reach(
     let start = -grown.0;
     let end = site.length + grown.1;
     let ground = site.ground;
-    let (g0, g1) = deck;
-    let level = |along: f64| {
-        if end - start > EPS_M {
-            g0 + (g1 - g0) * (along - start) / (end - start)
-        } else {
-            g0
-        }
-    };
+    let level = |along: f64| deck_level(deck, start, end, along);
     let shape = model.shape();
     let reach = shape.reach_down;
     (0..count).all(|k| {
@@ -907,43 +942,61 @@ fn clip_to_range(
     (last >= first).then_some((first, last))
 }
 
-/// Whether the segment from `p0` to `p1` (metres along the deck from its start and to its left) enters the deck's
-/// footprint: along the deck, `part` metres long, and `-half..half` across it.
+/// Where the segment from `p0` to `p1` (metres along the deck from its start and to its left) enters the deck's
+/// footprint: along the deck, `part` metres long, and `-half..half` across it, at the parameter `0..=1` along the
+/// segment where it comes into the footprint.
 ///
 /// The footprint's ends are soft by [`DECK_CLEAR_M`]: the road network is at a deck's end (the node it stands on and
 /// the roads that leave it), so a road that only reaches that far into the deck is not under it. A segment that only
-/// runs along one of the footprint's sides does not enter it either.
-fn enters_deck(p0: (f64, f64), p1: (f64, f64), part: f64, half: f64) -> bool {
-    let Some((l0, l1)) = clip_to_range(
+/// runs along one of the footprint's sides does not enter it either. `None` where the segment does not enter it.
+fn enters_deck(p0: (f64, f64), p1: (f64, f64), part: f64, half: f64) -> Option<f64> {
+    let (l0, l1) = clip_to_range(
         p0.0,
         p1.0 - p0.0,
         (DECK_CLEAR_M, part - DECK_CLEAR_M),
         (0.0, 1.0),
     )
-    .and_then(|seen| clip_to_range(p0.1, p1.1 - p0.1, (-half, half), seen)) else {
-        return false;
-    };
+    .and_then(|seen| clip_to_range(p0.1, p1.1 - p0.1, (-half, half), seen))?;
     let at = |from: f64, to: f64, l: f64| from + l * (to - from);
     let (s0, s1) = (at(p0.1, p1.1, l0), at(p0.1, p1.1, l1));
     // along one of the footprint's sides
-    !((s0 - s1).abs() <= EPS_M && s0.abs() >= half - EPS_M)
+    if (s0 - s1).abs() <= EPS_M && s0.abs() >= half - EPS_M {
+        return None;
+    }
+    Some(l0)
 }
 
-/// The road of [`BridgeSite::others`] a model's deck would lie over if it were laid from `start` (metres along the
-/// bridge's line from its start, negative into the road before it) `part` metres long, if any.
+/// Whether a road whose ground stands `above` the deck where it enters the deck's footprint keeps a model off it:
+/// more than [`DECK_ABOVE_M`], and also where that height is not a number (ground that is not a number is a conflict
+/// everywhere here).
+fn barred(above: f64) -> bool {
+    !(above.is_finite() && above <= DECK_ABOVE_M + EPS_M)
+}
+
+/// The road of [`BridgeSite::others`] a model's deck would lie over, or under, if it were laid from `start` (metres
+/// along the bridge's line from its start, negative into the road before it) `part` metres long, if any, and how far
+/// that road's ground stands above the deck where it enters it.
 ///
 /// The deck is the rectangle half the model's width wide along the chord of the road line between the part's two ends
 /// (see [`BridgeSite::stray`], which measures the same chord). A road is over it where its line enters the deck's
 /// footprint grown by half a piece of that road and [`DECK_CLEAR_M`]: its ground is held there, and a deck over it
-/// stands in that ground. The footprint's ends are soft by [`DECK_CLEAR_M`] (see [`enters_deck`]). `None` where
-/// nothing is over it (`site.others` empty, no chord to measure).
+/// stands in that ground. The footprint's ends are soft by [`DECK_CLEAR_M`] (see [`enters_deck`]).
+///
+/// Where that road enters the footprint, its ground is the height at its own points ([`NearRoad::heights`], the
+/// original ground the road follows) interpolated along the segment that comes in, and the deck's is `deck`, the
+/// height at the part's two ends (the line the posts of a model are measured against, see [`deck_level`]),
+/// interpolated at the station where the road enters. The road keeps a model off the bridge only where its ground
+/// there stands higher than the deck's by more than [`DECK_ABOVE_M`], and where that height is not a number: a road at
+/// or below the deck's level runs under the deck's earthwork, and one above it stands in the deck's. `None` where
+/// nothing is over it (`site.others` empty, no chord to measure) and where no road that enters it stands above it.
 fn deck_clear<'s>(
     catalog: &PieceCatalog,
     site: &'s BridgeSite<'_>,
     model: &BridgeModel,
     start: f64,
     part: f64,
-) -> Option<&'s NearRoad> {
+    deck: (f64, f64),
+) -> Option<(f64, &'s NearRoad)> {
     if site.others.is_empty() || !(part.is_finite() && part > EPS_M) {
         return None;
     }
@@ -959,22 +1012,34 @@ fn deck_clear<'s>(
     let deck_half = clean(model.width) / 2.0;
     for other in &site.others {
         let half = deck_half + piece_width(catalog, other.family) / 2.0 + DECK_CLEAR_M;
-        let band = |p: (f64, f64), q: (f64, f64)| {
-            enters_deck(along_across(p, a, u), along_across(q, a, u), part, half)
+        // the ground of the other road at its point `k`, and how far that stands above the deck where the segment
+        // from point `k0` to point `k1` comes into the footprint at `entry` along it
+        let height = |k: usize| other.heights.get(k).copied().unwrap_or(f64::NAN);
+        let above_at = |p0: (f64, f64), p1: (f64, f64), k0: usize, k1: usize, entry: f64| {
+            let (h0, h1) = (height(k0), height(k1));
+            h0 + entry * (h1 - h0) - deck_level(deck, 0.0, part, p0.0 + entry * (p1.0 - p0.0))
         };
-        let mut hit = match other.points.as_slice() {
-            [only] => band(*only, *only),
-            _ => false,
-        };
-        let mut before: Option<(f64, f64)> = None;
-        for &p in &other.points {
-            if let Some(q) = before {
-                hit = hit || band(q, p);
+        // a road of one point is a segment onto itself; any other has a segment per pair of neighbours
+        let above = match other.points.as_slice() {
+            [] => None,
+            [only] => {
+                let at = along_across(*only, a, u);
+                enters_deck(at, at, part, half).map(|entry| above_at(*only, *only, 0, 0, entry))
             }
-            before = Some(p);
-        }
-        if hit {
-            return Some(other);
+            points => points.windows(2).enumerate().find_map(|(k, w)| {
+                let &[from, to] = w else { return None };
+                let entry =
+                    enters_deck(along_across(from, a, u), along_across(to, a, u), part, half)?;
+                let above = above_at(from, to, k, k + 1, entry);
+                // a road at or below the deck's own level there is no obstacle: its next segment may still be
+                barred(above).then_some(above)
+            }),
+        };
+        // a road of one point has no next segment to look at
+        if let Some(above) = above
+            && barred(above)
+        {
+            return Some((above, other));
         }
     }
     None
@@ -1076,8 +1141,9 @@ fn embankment(catalog: &PieceCatalog, site: &BridgeSite, fallback: Vec<Fallback>
 ///   least as long as the bridge, else a chain of the family's longest (a model of [`UNCHAINED_MODELS`] only where
 ///   it covers the whole bridge). It must fit the room along the road beyond its ends ([`BridgeSite::room`]), the
 ///   road under its whole length, the bridge's own and the grown parts, must stay within [`GROW_SIDEWAYS_M`] of the
-///   straight deck it is laid on, must keep its deck clear of the roads beside the bridge ([`BridgeSite::others`],
-///   [`DECK_CLEAR_M`], [`Fallback::ModelOverRoad`]), and a model on posts only where every post reaches the original
+///   straight deck it is laid on, must keep its deck clear of the roads beside the bridge and of the ground they
+///   hold where they enter it ([`BridgeSite::others`], [`DECK_CLEAR_M`], [`DECK_ABOVE_M`],
+///   [`Fallback::ModelOverRoad`]), and a model on posts only where every post reaches the original
 ///   ground (within the model's reach below the deck level, the line between the ground at the part's two ends, and
 ///   at most [`POST_ABOVE_DECK_M`] above it). A model that fails is left out, its reason goes to
 ///   [`Choice::fallback`], and the next model is tried; a bridge is never scaled to fit.
@@ -1170,7 +1236,12 @@ fn whole_bridge(
     let mut excluded: Vec<String> = Vec::new();
     while let Some((model, count)) = pick(models, length, &excluded) {
         let part = times(count) * model.length;
-        let clear = |start: f64, part: f64| deck_clear(catalog, site, model, start, part).is_none();
+        // the deck is the line between the original ground at the part's two ends, wherever it is laid (see
+        // `posts_reach` and `deck_clear`)
+        let deck_for = |start: f64| ground_deck(site, length, (-start, start + part - length));
+        let clear = |start: f64, part: f64| {
+            deck_clear(catalog, site, model, start, part, deck_for(start)).is_none()
+        };
         let Some((grown, stray)) = lay_along(site, part, length, room, &clear) else {
             fallback.push(Fallback::ModelNoRoom {
                 model: model.model.clone(),
@@ -1186,17 +1257,17 @@ fn whole_bridge(
             excluded.push(model.model.clone());
             continue;
         }
-        if let Some(road) = deck_clear(catalog, site, model, -grown.0, part) {
+        let deck = ground_deck(site, length, grown);
+        if let Some((above, road)) = deck_clear(catalog, site, model, -grown.0, part, deck) {
             fallback.push(Fallback::ModelOverRoad {
                 model: model.model.clone(),
                 road: road.id.clone(),
+                above,
             });
             excluded.push(model.model.clone());
             continue;
         }
-        if model.posts()
-            && !posts_reach(model, count, site, grown, ground_deck(site, length, grown))
-        {
+        if model.posts() && !posts_reach(model, count, site, grown, deck) {
             excluded.push(model.model.clone());
             continue;
         }
@@ -1255,18 +1326,19 @@ fn over_crossing(
             excluded.push(model.model.clone());
             continue;
         }
-        if let Some(road) = deck_clear(catalog, site, model, start, part) {
-            fallback.push(Fallback::ModelOverRoad {
-                model: model.model.clone(),
-                road: road.id.clone(),
-            });
-            excluded.push(model.model.clone());
-            continue;
-        }
         let deck = (
             bridge_height(site, start),
             bridge_height(site, start + part),
         );
+        if let Some((above, road)) = deck_clear(catalog, site, model, start, part, deck) {
+            fallback.push(Fallback::ModelOverRoad {
+                model: model.model.clone(),
+                road: road.id.clone(),
+                above,
+            });
+            excluded.push(model.model.clone());
+            continue;
+        }
         if model.posts() && !posts_reach(model, count, site, grown, deck) {
             excluded.push(model.model.clone());
             continue;
@@ -1331,15 +1403,18 @@ fn curve_chain(
             if first > a + EPS_M || last < b - EPS_M {
                 continue;
             }
-            // every deck of the chain must be clear of the roads beside the bridge, each on its own chord
+            // every deck of the chain must be clear of the roads beside the bridge, each on its own chord and on the
+            // bridge line the posts of a model over the crossing are measured against
             let over = stations.windows(2).find_map(|w| {
                 let &[from, to] = w else { return None };
-                deck_clear(catalog, site, model, from, to - from)
+                let deck = (bridge_height(site, from), bridge_height(site, to));
+                deck_clear(catalog, site, model, from, to - from, deck)
             });
-            if let Some(road) = over {
+            if let Some((above, road)) = over {
                 fallback.push(Fallback::ModelOverRoad {
                     model: model.model.clone(),
                     road: road.id.clone(),
+                    above,
                 });
                 continue;
             }
@@ -1525,7 +1600,7 @@ fn over_roads(catalog: &PieceCatalog, site: &BridgeSite, mut choice: Choice) -> 
                 };
                 site.stray(start, part)
                     .is_some_and(|stray| stray <= GROW_SIDEWAYS_M + EPS_M)
-                    && deck_clear(catalog, site, bm, start, part).is_none()
+                    && deck_clear(catalog, site, bm, start, part, deck).is_none()
                     && (!bm.posts() || posts_reach(bm, count, site, (g0, g1), deck))
                     && (!embankment
                         || interval
@@ -2313,13 +2388,15 @@ fn near_box(points: &[(f64, f64)], lo: (f64, f64), hi: (f64, f64)) -> bool {
 /// [`NEAR_ROAD_M`] of the site's `line` with a point or a segment, except the bridge's own stretch, the stretches it
 /// grows into at its two ends (`before` and `after`) and the roads that cross below it (`below`, whose clearance
 /// [`crate::bridgefit`] keeps). A bridge or a tunnel beside it is left out: the ground below a deck is cut, and a
-/// tunnel's road runs inside the terrain, so neither holds ground that a deck could stand in.
+/// tunnel's road runs inside the terrain, so neither holds ground that a deck could stand in. The original ground at
+/// each point of a road beside it is taken from `ground` (see [`NearRoad::heights`]).
 fn roads_beside(
     graph: &RoadGraph,
     i: usize,
     ends: (&Result<End, RoomEnd>, &Result<End, RoomEnd>),
     below: &[Below],
     line: &[(f64, f64)],
+    ground: &dyn Fn((f64, f64)) -> f64,
 ) -> Vec<NearRoad> {
     let mut lo = (f64::INFINITY, f64::INFINITY);
     let mut hi = (f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -2354,6 +2431,7 @@ fn roads_beside(
         .map(|(_, s)| NearRoad {
             id: s.id.clone(),
             points: s.points.clone(),
+            heights: s.points.iter().map(|&p| ground(p)).collect(),
             family: s.family,
         })
         .collect()
@@ -2478,7 +2556,7 @@ pub fn fit_bridges_with_water(
         let (line, offset) = site_line(&g, i, (&before, &after), room);
         let beside = |along: f64, across: f64| ground_beside(&line, offset, along, across, ground);
         let below = roads_below(&g, i);
-        let others = roads_beside(&g, i, (&before, &after), &below, &line);
+        let others = roads_beside(&g, i, (&before, &after), &below, &line, ground);
         let site = BridgeSite {
             length,
             family: s.family,
@@ -2714,7 +2792,7 @@ mod tests {
     fn a_road_enters_the_deck_only_where_it_is_over_it() {
         // a 25 m deck, 9.5 m to either side of its axis
         let (length, half) = (25.0, 9.5);
-        let over = |p0: (f64, f64), p1: (f64, f64)| enters_deck(p0, p1, length, half);
+        let over = |p0: (f64, f64), p1: (f64, f64)| enters_deck(p0, p1, length, half).is_some();
         // square across the middle, and along it just inside and just outside
         assert!(over((12.0, -20.0), (12.0, 20.0)));
         assert!(over((1.0, 9.0), (24.0, 9.0)));
@@ -2730,6 +2808,22 @@ mod tests {
         // numbers that are not numbers enter nothing
         assert!(!over((f64::NAN, 0.0), (5.0, 0.0)));
         assert!(!over((0.0, 0.0), (f64::INFINITY, 0.0)));
+        // where it comes in, as the share of the segment that is over the deck: a road square across the middle
+        // enters it where it crosses the footprint's side, 10.5 m of 40 m from its start, and one running along the
+        // deck's axis where it crosses the soft end, a metre of 25 m from its start
+        let at = |p0: (f64, f64), p1: (f64, f64)| enters_deck(p0, p1, length, half);
+        assert!(
+            at((12.0, -20.0), (12.0, 20.0)).is_some_and(|l| (l - 0.2625).abs() < 1e-12),
+            "{:?}",
+            at((12.0, -20.0), (12.0, 20.0))
+        );
+        assert!(
+            at((0.0, 0.0), (25.0, 0.0)).is_some_and(|l| (l - 0.04).abs() < 1e-12),
+            "{:?}",
+            at((0.0, 0.0), (25.0, 0.0))
+        );
+        // a point over the deck is over it from its own start
+        assert_eq!(at((5.0, 1.0), (5.0, 1.0)), Some(0.0));
     }
 
     #[test]

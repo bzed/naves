@@ -36,6 +36,12 @@ fn flat(_: (f64, f64)) -> f64 {
     0.0
 }
 
+/// The original ground at `height` north of y = 502, at 0 on the road line y = 500: a road beside a bridge stands
+/// at `height` against the deck, and the bridge's own deck stays at the deck's level.
+fn bank(height: f64) -> impl Fn((f64, f64)) -> f64 {
+    move |p: (f64, f64)| if p.1 > 502.0 { height } else { 0.0 }
+}
+
 fn feature(
     way: i64,
     family: Family,
@@ -1483,9 +1489,9 @@ fn a_lone_bridge() -> Vec<Feature> {
 #[test]
 fn a_model_does_not_grow_over_a_road_that_ends_beside_its_deck() {
     // 6 m of Asf1 bridge takes the 25 m metal deck, which grows 9.5 m into the road at each end by itself. A dirt
-    // track ends 3 m beside the deck 8 m past the bridge's end: the deck laid that way would lie over the track's
-    // ground, so its growth goes to the other end and its far end stops at the bridge's own end, 8 m short of the
-    // track; without the track it grows at both ends as before
+    // track ends 3 m beside the deck 8 m past the bridge's end, its ground 5 m above the deck there: the deck laid
+    // that way would lie under the track's ground, so its growth goes to the other end and its far end stops at the
+    // bridge's own end, 8 m short of the track; without the track it grows at both ends as before
     let catalog = synthetic_catalog();
     let alone = fits(&a_lone_bridge(), &catalog).1;
     assert!(
@@ -1502,7 +1508,7 @@ fn a_model_does_not_grow_over_a_road_that_ends_beside_its_deck() {
         &[7, 8],
         &[(430.0, 530.0), (414.0, 503.0)],
     ));
-    let (_, beside) = fits(&features, &catalog);
+    let beside = fits_on(&features, &catalog, &bank(5.0));
     let fit = &beside[0];
     assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
     assert!(near(fit.part_length, 25.0, 1e-6), "{fit:?}");
@@ -1511,11 +1517,72 @@ fn a_model_does_not_grow_over_a_road_that_ends_beside_its_deck() {
 }
 
 #[test]
+fn a_road_beside_the_deck_at_its_own_level_does_not_keep_a_model_off_it() {
+    // the same dirt track ending 3 m beside the deck 8 m past the bridge's end, with the ground flat: a side road
+    // that forks off at the deck's level is no obstacle, so the deck grows 9.5 m into the road at both ends as it
+    // does without the track (bridges 258382729 and 258387240 of the Berchtesgaden build)
+    let catalog = synthetic_catalog();
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Mud,
+        false,
+        0,
+        &[7, 8],
+        &[(430.0, 530.0), (414.0, 503.0)],
+    ));
+    let beside = fits(&features, &catalog).1;
+    let fit = &beside[0];
+    assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
+    assert!(
+        near(fit.grown.0, 9.5, 1e-6) && near(fit.grown.1, 9.5, 1e-6),
+        "{:?}",
+        fit.grown
+    );
+    assert!(
+        !fit.fallback
+            .iter()
+            .any(|f| matches!(f, Fallback::ModelOverRoad { .. })),
+        "{fit:?}"
+    );
+}
+
+#[test]
+fn a_road_beside_the_deck_in_a_cutting_below_it_does_not_keep_a_model_off_it() {
+    // the same dirt track, its ground 3 m below the deck's: a road that runs below the deck holds no ground in it,
+    // so the deck grows into the road at both ends as it does without the track
+    let catalog = synthetic_catalog();
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Mud,
+        false,
+        0,
+        &[7, 8],
+        &[(430.0, 530.0), (414.0, 503.0)],
+    ));
+    let beside = fits_on(&features, &catalog, &bank(-3.0));
+    let fit = &beside[0];
+    assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
+    assert!(
+        near(fit.grown.0, 9.5, 1e-6) && near(fit.grown.1, 9.5, 1e-6),
+        "{:?}",
+        fit.grown
+    );
+    assert!(
+        !fit.fallback
+            .iter()
+            .any(|f| matches!(f, Fallback::ModelOverRoad { .. })),
+        "{fit:?}"
+    );
+}
+
+#[test]
 fn a_deck_that_ends_on_a_junction_is_not_counted_as_lying_on_the_road_that_leaves_it() {
     // 6 m of Asf1 bridge with a street leaving its end node at a right angle and the road going on east: the
     // junction there leaves no room, so what the model is longer by goes to the other end and the deck's end sits
-    // on the junction. A road that leaves from that node only touches the deck's end, which is where the road
-    // network is: the model is still laid
+    // on the junction. The street's ground stands 5 m above the deck, but a road that leaves from that node only
+    // touches the deck's end, which is where the road network is: the model is still laid
     let catalog = synthetic_catalog();
     let mut features = a_lone_bridge();
     features.push(feature(
@@ -1526,8 +1593,8 @@ fn a_deck_that_ends_on_a_junction_is_not_counted_as_lying_on_the_road_that_leave
         &[3, 9],
         &[(406.0, 500.0), (406.0, 600.0)],
     ));
-    let (_, fits) = fits(&features, &catalog);
-    let fit = &fits[0];
+    let beside = fits_on(&features, &catalog, &bank(5.0));
+    let fit = &beside[0];
     assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
     assert!(near(fit.grown.1, 0.0, 1e-6), "{:?}", fit.grown);
     assert!(near(fit.grown.0, 19.0, 1e-6), "{:?}", fit.grown);
@@ -1535,8 +1602,9 @@ fn a_deck_that_ends_on_a_junction_is_not_counted_as_lying_on_the_road_that_leave
 
 #[test]
 fn a_road_that_runs_beside_the_bridge_far_away_changes_nothing() {
-    // a dirt track 30 m north of the same bridge, along it for 600 m: further from the deck than its half width,
-    // the track's half width and the margin together, so the model grows as it does without the track
+    // a dirt track 30 m north of the same bridge, along it for 600 m, its ground 5 m above the deck: further from
+    // the deck than its half width, the track's half width and the margin together, so the model grows as it does
+    // without the track
     let catalog = synthetic_catalog();
     let mut features = a_lone_bridge();
     features.push(feature(
@@ -1548,7 +1616,7 @@ fn a_road_that_runs_beside_the_bridge_far_away_changes_nothing() {
         &[(100.0, 530.0), (700.0, 530.0)],
     ));
     let alone = fits(&a_lone_bridge(), &catalog).1;
-    let (_, beside) = fits(&features, &catalog);
+    let beside = fits_on(&features, &catalog, &bank(5.0));
     assert_eq!(beside[0].kind, alone[0].kind, "{:?}", beside[0]);
     assert!(
         near(beside[0].grown.0, 9.5, 1e-6) && near(beside[0].grown.1, 9.5, 1e-6),
@@ -1559,8 +1627,9 @@ fn a_road_that_runs_beside_the_bridge_far_away_changes_nothing() {
 
 #[test]
 fn a_model_that_every_placement_would_lay_over_a_road_says_which_road() {
-    // a dirt track along the bridge 3 m north of it: any deck the 25 m metal model could take from the 6 m bridge
-    // covers the bridge and so lies over the track, which is then reported and the bridge is an embankment
+    // a dirt track along the bridge 3 m north of it, its ground 5 m above the deck: any deck the 25 m metal model
+    // could take from the 6 m bridge covers the bridge and so lies under the track's ground, which is then
+    // reported and the bridge is an embankment
     let catalog = synthetic_catalog();
     let mut features = a_lone_bridge();
     features.push(feature(
@@ -1571,8 +1640,8 @@ fn a_model_that_every_placement_would_lay_over_a_road_says_which_road() {
         &[7, 8],
         &[(398.0, 503.0), (408.0, 503.0)],
     ));
-    let (_, fits) = fits(&features, &catalog);
-    let fit = &fits[0];
+    let beside = fits_on(&features, &catalog, &bank(5.0));
+    let fit = &beside[0];
     assert_eq!(fit.kind, BridgeKind::Embankment, "{fit:?}");
     let road = fit
         .fallback
@@ -1590,6 +1659,38 @@ fn a_model_that_every_placement_would_lay_over_a_road_says_which_road() {
         .unwrap();
     assert_eq!(
         said.to_string(),
-        format!("bridge_metal_25 would lie on the road {road} beside it")
+        format!(
+            "bridge_metal_25 would lie under the ground of the road {road} beside it, 5.0 m above its deck"
+        )
+    );
+}
+
+#[test]
+fn a_road_beside_the_deck_at_an_unknown_height_keeps_the_model_off_it() {
+    // the same dirt track along the bridge, with no ground data at its points: the height it enters the deck at is
+    // not a number, which is a conflict as unknown geometry is everywhere else here, so the bridge is an embankment
+    // and the report names the road without a height
+    let catalog = synthetic_catalog();
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Mud,
+        false,
+        0,
+        &[7, 8],
+        &[(398.0, 503.0), (408.0, 503.0)],
+    ));
+    let beside = fits_on(&features, &catalog, &bank(f64::NAN));
+    let fit = &beside[0];
+    assert_eq!(fit.kind, BridgeKind::Embankment, "{fit:?}");
+    let said = fit
+        .fallback
+        .iter()
+        .find(|f| matches!(f, Fallback::ModelOverRoad { .. }))
+        .unwrap_or_else(|| panic!("no road named: {fit:?}"));
+    assert!(
+        said.to_string()
+            .ends_with(", at a height that is not a number"),
+        "{said}"
     );
 }

@@ -604,16 +604,24 @@ are one bridge, which takes the id of the lower outer way; edits made on the oth
   room for that growth, and the road under its deck, the bridge's own line and the road it grows into together, may
   stray by at most **2 m** sideways from that straight deck: a road that bends is no reason against a model as long
   as the deck stays near it, and a deck that would leave the road at its own placement is laid with all of its growth
-  at the other end where that helps. Its deck must also stay clear of **every other road**: no other road's ground
-  may lie within half the model's width, half a piece of that road's own surface and **1 m** of the deck, since the
-  earthwork the build holds around that road would then stand in the deck (the finding `bridge_buried`). A track
-  that runs along the bridge or ends beside its deck is such a road, and so is a road that meets the bridge where its
-  deck grew past the junction (a road that only leaves the node the deck's end stands on is where the road network
-  is, not beside the deck). Where the deck would lie over such a road the growth goes to the other end, or the next
-  model is tried; a model that every placement of the bridge would lay over one is left out, and
-  `build/report.json` says so as `<model> would lie on the road <id> beside it`. `bridge_wood_25` stands on posts and is used only where the original ground under
-  every post (over the whole post, beside the deck too) is within the posts' reach (2.6 m) below the deck and at most
-  0.5 m above it, the deck taken on the line between the ground at its two ends; else the next model.
+  at the other end where that helps. Its deck must also stay clear of **every other road that stands above it**: no
+  other road's ground may lie within half the model's width, half a piece of that road's own surface and **1 m** of
+  the deck where that ground is higher than the deck's, since the earthwork the build holds around that road would
+  then stand in the deck (the finding `bridge_buried`). A track that runs along the bridge or ends beside its deck is
+  such a road, and so is a road that meets the bridge where its deck grew past the junction (a road that only leaves
+  the node the deck's end stands on is where the road network is, not beside the deck). Only a road whose ground,
+  where it enters that footprint, stands **more than 0.5 m** above the deck's surface keeps the model off: a side
+  road that forks off at the deck's own level, or that runs in a cutting below it, passes under the deck's earthwork.
+  The heights are the original ground at the other road's points, interpolated where it comes into the footprint,
+  against the deck's own line between the ground at the ends of the part (the line the posts of a model are measured
+  against); a height that is not a number counts as a conflict. Where the deck would lie under such a road's ground
+  the growth goes to the other end, or the next model is tried; a model that every placement of the bridge would put
+  under one is left out, and `build/report.json` says so as
+  `<model> would lie under the ground of the road <id> beside it, X m above its deck` (or `, at a height that is not a
+  number` where the road's ground there is unknown). `bridge_wood_25` stands on posts and is used only where the
+  original ground under every post (over the whole post, beside the deck too) is within the posts' reach (2.6 m)
+  below the deck and at most 0.5 m above it, the deck taken on the line between the ground at its two ends; else the
+  next model.
 - **An embankment:** where no model fits and nothing passes underneath, the bridge is plain road held to its own line,
   and the dips stage fills the ground up to it, which makes the embankment. Underneath means a road below, water under
   the bridge (a stream, river, canal, ditch or drain that crosses its line, or a water area on it, see *Water under a
