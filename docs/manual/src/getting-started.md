@@ -491,8 +491,9 @@ line (0.25 m steps, the shortest slide first) until the road ends within 0.1 m a
 behind the deck starts at the deck's end, on the line. Where no such slide exists, or where the road turns into the
 bridge (it arrives more than 2.5 degrees off the line's chord, as on a bridge on a curve), the deck keeps its place and
 follows the road: it starts where the road ends, with the road's heading. This slide, and the deck that follows the
-road, are for a bridge built from a model (the model has ports that the road must reach). A grid of panels is laid node
-to node on its line, and its approach is fitted as described under "How a bridge is laid" below.
+road, are for a bridge built from a model (the model has ports that the road must reach). A grid of panels is laid on
+its line instead, from the panel before the bridge's start to the one past its end, and its approach is fitted as
+described under "How a bridge is laid" below.
 
 **A bridge over a road keeps its clearance.** Where a road tagged as a bridge crosses another road without a shared
 node, the underside of the deck keeps **4.5 m** from the surface of the road below. The room is shared between the
@@ -512,10 +513,11 @@ the cutting's slope of 2). A road nearly along the bridge asks for a long interv
 0.01). The road needs 4.5 m under the deck at its centre line and 3 m over its footprint; standing geometry (end
 blocks, arch flanks, posts, the cross walls of `bridge_concrete3`) never passes a road. The first of these that works is
 used: the part the table gives, slid along the bridge's line within its straight room (and the turn limit and the posts
-of the model); the panel grid, lengthened into the road beside the bridge by exactly what each end lacks (at most 15 m at an end,
+of the model); the panel grid, lengthened into the road beside the bridge by what each end lacks (at most 15 m at an end,
 as far as that road goes on, keeping a metre before a junction, another bridge, a tunnel or a dead end; a grid needs
 no straight room and follows the bend of the road it grows into, its steps running chord to chord along the line, and
-the grid is then computed again for the longer length). An end where the road's footprint would still lie outside the
+the grid is then computed again for the longer length: it is laid in whole panels, so it may reach a little further
+than the length it was computed for). An end where the road's footprint would still lie outside the
 deck after that does not grow at all (more deck would not help the road); an end where only the cutting's walls stay
 outside grows as far as it can. A bridge of 3 m or less over a road is such a grid, not plain road. Else what is still
 missing, the placement that leaves the least of the road's interval
@@ -581,8 +583,8 @@ step is the finding `bridge_end_step`) and the ground below is cut to its ceilin
 alone; the ground starts to be shaped for the road at the abutments. Gravel and dirt roads get the wooden bridges, the
 paved roads the stone and metal ones: asphalt 1 and streets the metal bridge, asphalt 2 the stone bridge, asphalt 3
 the stone bridge or `bridge_concrete3`, gravel and dirt tracks `bridge_wood_25` or `bridge_wood2`. A model may be
-up to 1 m narrower than the road (wider is always fine); a model more than 1 m narrower is not used. Bridge models are never
-scaled (the panels of a grid are). Which of them, or whether a grid of concrete panels, is told below. For each model the
+up to 1 m narrower than the road (wider is always fine); a model more than 1 m narrower is not used. Neither a model
+nor a panel is ever scaled. Which of them, or whether a grid of concrete panels, is told below. For each model the
 catalog measures, on its collision geometry, what hangs below the deck in slices of 1 m: the deck, the solid ends
 (the abutment blocks of the metal bridge, the flanks of the stone arch) and whether they hold the ground back, and
 the wooden posts. The thickness used for the clearance over a road below is what hangs under the deck over that road's
@@ -601,11 +603,12 @@ are one bridge, which takes the id of the lower outer way; edits made on the oth
   only where the original ground under every post (over the whole post, beside the deck too) is within the posts'
   reach (2.6 m) below the deck and at most 0.5 m above it, the deck taken on the line between the ground at its two
   ends; else the next model.
-- **Anything else:** concrete panels (`panel_concrete_1`), laid crosswise as a grid: some one after the other along
-  the bridge's own line, from its start to its end (also on a bend), and as many side by side as the road's width
-  needs. All panels of a bridge have one scale, between 0.75 and 3, chosen so that they cover the bridge's length
-  exactly and the grid comes as near the road's width as it can (not more than 1 m narrower where any grid avoids
-  it). An 8.85 m bridge on a 12 m road gets 3 panels along and 2 abreast, 11.8 m wide.
+- **Anything else:** concrete panels (`panel_concrete_1`), laid crosswise as a grid at their own size (3 m from one
+  to the next, 6 m from side to side): as many along the bridge's own line as its length needs,
+  `ceil(length / 3 m)`, so that they cover it and reach into the road at each end by less than one panel (up to
+  1.5 m); each step runs from the line's point at its start to the one at its end, so a grid follows a bend. Side
+  by side they are the fewest that make the grid at least as wide as the road, so a grid is never narrower than
+  it. An 8.85 m bridge on a 12 m road gets 3 panels along and 2 abreast, 12 m wide.
 
 A panel grid that is not over a road never grows (see the bridge over a road below for the one case where it does). A model longer than the bridge takes the missing length evenly from the road at both ends,
 but **only along a straight line and only on a straight bridge**: the bridge's own line and the road the model grows
@@ -623,14 +626,14 @@ bridges or where the road is too short nothing is moved, the road then still rea
 more than 0.5 m is a `road_gap` finding) and arrives on its own heading; where that heading is more than 5 degrees
 off the deck's, it is a `road_kink` finding at the bridge's end (only there, not at junctions). A panel grid is a real bridge: its panels lie crosswise (the long side across the road),
 each on the heading of the bridge's line at its centre, so a grid follows a bend; the panels of a step are centred on
-the line. The grid is one level deck for the height solve (as a model is), as thick as one panel at its scale, with no
-road under it and no solid part; the origin of every panel is 0.12 m times its scale below the deck level (measured in
-the game: the panels lie flush with the road and carry). Panels are the only objects of a bridge that are scaled. A model lies
+the line. The grid is one level deck for the height solve (as a model is), as thick as one panel, with no
+road under it and no solid part; the origin of every panel is 0.12 m below the deck level (measured in
+the game: the panels lie flush with the road and carry), so no part of a bridge is scaled. A model lies
 the way round its stretch is stored (its first end at the stretch's start); a model shorter than its bridge is centred
 on it (it keeps to the end where another bridge meets it: bridges that meet at a node of bridges end exactly at the
 node), and the road between its end and the end of the bridge is plain road. `build/report.json` has a `bridges`
 list with, for every OpenStreetMap bridge, its ways, its position, what it was built from (`fill`, `panels 3 x 2 at
-scale 0.98`, `bridge_wood2 x 1`) and why it is not the part the table gives first; the build prints the same, one
+scale 1.00`, `bridge_wood2 x 1`) and why it is not the part the table gives first; the build prints the same, one
 line per bridge. The bridge models of the Sakhal archive (`sakhal/addons/structures_sakhal.pbo`) are unpacked for
 `binarize` next to the road models when the map uses them, and removed again; a build that needs such an archive
 that the install does not have stops and names the model.

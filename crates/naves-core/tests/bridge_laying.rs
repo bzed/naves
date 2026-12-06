@@ -150,6 +150,46 @@ fn a_nine_metre_bridge_on_gravel_is_three_panels_three_metres_apart() {
 }
 
 #[test]
+fn a_panel_grid_reaches_into_both_banks() {
+    // a 10 m bridge: four 3 m panels, the grid centred on it, so that it starts a metre before the bridge and
+    // ends a metre after it
+    let (net, fits, catalog) = fitted(&bridged(Family::Grav, 10.0), &flat);
+    let slab = slab(&catalog);
+    let (n, k, s) = panel_grid(10.0, 6.0, &slab);
+    assert_eq!((n, k), (4, 1));
+    assert!(close(s, 1.0, 1e-9));
+    assert!(
+        matches!(fits[0].kind, BridgeKind::Panels { .. }),
+        "{fits:?}"
+    );
+    let panels: Vec<_> = road_objects(&net)
+        .into_iter()
+        .filter(|o| o.model == slab.model)
+        .collect();
+    assert_eq!(panels.len(), 4, "{panels:?}");
+    let mut xs: Vec<f64> = panels.iter().map(|o| o.x).collect();
+    xs.sort_by(f64::total_cmp);
+    for (i, x) in xs.iter().enumerate() {
+        // one panel per step, the first one starting a metre before the bridge's start at 400
+        let step = 3.0 * (i as f64 + 0.5);
+        assert!(close(*x, 399.0 + step, 1e-6), "{xs:?}");
+    }
+    // every panel at its own size, its long side across the line running east
+    for o in &panels {
+        assert!(close(o.scale, 1.0, 1e-12), "{o:?}");
+        assert!(close(wrap(o.yaw - PI), 0.0, 1e-6), "{o:?}");
+    }
+    // the grid's own ends: a metre into each bank, every panel at its own size
+    let b = bridges(&net);
+    assert_eq!(b.len(), 4);
+    assert!(close(b[0].start.x, 399.0, 1e-6), "{b:?}");
+    assert!(close(b[3].end.x, 411.0, 1e-6), "{b:?}");
+    for r in &b {
+        assert!(close(r.scale, 1.0, 1e-12), "{r:?}");
+    }
+}
+
+#[test]
 fn a_grid_two_abreast_lies_either_side_of_the_line() {
     let (net, fits, catalog) = fitted(&bridged(Family::Asf1, 8.85), &flat);
     let slab = slab(&catalog);
@@ -171,13 +211,16 @@ fn a_grid_two_abreast_lies_either_side_of_the_line() {
         .filter(|o| o.model == slab.model)
         .collect();
     assert_eq!(panels.len(), n * k);
+    // the grid is a whole number of steps long and centred on the bridge, so it starts `over` before it
     let step = slab.along * s;
+    let over = (f64::from(u32::try_from(n).unwrap()) * step - 8.85) / 2.0;
+    let start = 400.0 - over;
     let mut xs: Vec<f64> = panels.iter().map(|o| o.x).collect();
     xs.sort_by(f64::total_cmp);
     xs.dedup_by(|a, b| close(*a, *b, 1e-6));
     assert_eq!(xs.len(), n);
     for (i, x) in xs.iter().enumerate() {
-        let expect = 400.0 + step * (i as f64 + 0.5);
+        let expect = start + step * (i as f64 + 0.5);
         assert!(close(*x, expect, 1e-6), "{xs:?}");
     }
     let half = slab.across * s / 2.0;

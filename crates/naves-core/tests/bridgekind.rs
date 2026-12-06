@@ -13,8 +13,8 @@
 
 use naves_core::bridgekind::{
     BridgeFit, BridgeKind, BridgeSite, Choice, FILL_MAX_M, Fallback, GROW_KEEP_M,
-    GROW_TURN_MAX_DEG, Lead, PANEL_SCALE_MAX, PANEL_SCALE_MIN, RoomEnd, bridge_kind, choose,
-    fit_bridges, panel_grid, straight_room,
+    GROW_TURN_MAX_DEG, Lead, RoomEnd, bridge_kind, choose, fit_bridges, panel_grid, panel_slab,
+    straight_room,
 };
 use naves_core::catalog::testing::{synthetic_catalog, synthetic_models};
 use naves_core::catalog::{Family, PANELS_PREFIX, PieceCatalog, Slab};
@@ -114,29 +114,26 @@ fn a_panel_grid_matches_the_road_width_and_covers_the_bridge() {
     };
     // (length, road width, along, abreast, scale)
     for (length, width, n, k, s) in [
-        (8.85, 12.0, 3, 2, 0.983), // 11.8 m wide
-        (7.82, 10.0, 3, 2, 0.869), // 10.43 m
-        (3.01, 10.0, 1, 2, 1.003), // 12.04 m: one panel abreast would be 6 m
-        (8.42, 9.0, 2, 1, 1.403),  // 8.42 m
-        (6.11, 6.0, 2, 1, 1.018),
-        (34.98, 12.0, 6, 1, 1.943), // 11.66 m; 12 along and 2 abreast is as wide with more panels
+        (8.85, 12.0, 3, 2, 1.0), // 12 m wide
+        (7.82, 10.0, 3, 2, 1.0),
+        (3.01, 10.0, 2, 2, 1.0),
+        (8.42, 9.0, 3, 2, 1.0),
+        (6.11, 6.0, 3, 1, 1.0), // one panel abreast is 6 m, as wide as the road
+        (34.98, 12.0, 12, 2, 1.0),
         (12.0, 6.0, 4, 1, 1.0),
-        (12.0, 12.0, 2, 1, 2.0), // 4 along and 2 abreast is as exact with more panels
+        (12.0, 12.0, 4, 2, 1.0),
     ] {
         let (count, abreast, scale) = panel_grid(length, width, &slab);
         assert_eq!((count, abreast), (n, k), "{length} on {width}");
-        assert!(near(scale, s, 1e-3), "{length} on {width}: {scale}");
-        assert!((PANEL_SCALE_MIN..=PANEL_SCALE_MAX).contains(&scale));
-        assert!(near(
-            f64::from(u32::try_from(count).unwrap()) * 3.0 * scale,
-            length,
-            1e-9
-        ));
+        assert!(near(scale, s, 0.0), "{length} on {width}: {scale}");
+        // the panels along cover the bridge, reaching past its ends by less than one panel
+        let along = f64::from(u32::try_from(count).unwrap()) * 3.0;
+        assert!(along >= length - 1e-9 && along - 3.0 < length, "{along}");
     }
-    // no count gives a scale in range (2 m): the nearest count, and abreast to the road's width
+    // a shorter bridge than one panel is one panel, and as wide as the road
     let (count, abreast, scale) = panel_grid(2.0, 12.0, &slab);
-    assert_eq!((count, abreast), (1, 3));
-    assert!(near(scale, 2.0 / 3.0, 1e-9));
+    assert_eq!((count, abreast), (1, 2));
+    assert!(near(scale, 1.0, 0.0));
     // absurd input stays bounded
     let (count, abreast, scale) = panel_grid(1e9, 6.0, &slab);
     assert!((1..=1000).contains(&count) && (1..=1000).contains(&abreast) && scale.is_finite());
@@ -147,13 +144,45 @@ fn a_panel_grid_matches_the_road_width_and_covers_the_bridge() {
 }
 
 #[test]
-fn just_over_three_metres_is_one_panel() {
+fn panels_are_unscaled_and_never_narrower_than_the_road() {
     let c = synthetic_catalog();
-    // two abreast on a 12 m road, one on a 6 m road
+    let slab = panel_slab(&c).unwrap();
+    let times = |n: usize| f64::from(u32::try_from(n).unwrap());
+    for length in [4.0, 10.6, 35.0] {
+        for width in [5.0, 7.6, 12.5] {
+            let (count, abreast, scale) = panel_grid(length, width, slab);
+            let at = format!("{length} on {width}");
+            assert!(near(scale, 1.0, 0.0), "{at}: {scale}");
+            // the fewest panels along that reach the bridge's end
+            assert!(
+                times(count) * slab.along >= length - 1e-9,
+                "{at}: {count} along"
+            );
+            assert!(
+                times(count - 1) * slab.along < length,
+                "{at}: {count} along"
+            );
+            // the fewest abreast that reach the road's edges
+            assert!(
+                times(abreast) * slab.across >= width - 1e-9,
+                "{at}: {abreast} abreast"
+            );
+            assert!(
+                times(abreast - 1) * slab.across < width,
+                "{at}: {abreast} abreast"
+            );
+        }
+    }
+}
+
+#[test]
+fn just_over_three_metres_is_a_panel_row() {
+    let c = synthetic_catalog();
+    // two panels along, two abreast on a 12 m road and one on a 6 m road
     for (family, abreast) in [(Family::Asf1, 2), (Family::Grav, 1)] {
         let choice = choose(&c, &site(3.1, family, ROOM));
         assert!(
-            is_row(&choice.kind, 1, abreast, 3.1 / 3.0),
+            is_row(&choice.kind, 2, abreast, 1.0),
             "{family:?} {choice:?}"
         );
         covers(&choice, 3.1);
@@ -166,16 +195,17 @@ fn just_over_three_metres_is_one_panel() {
 }
 
 #[test]
-fn a_panel_row_is_scaled_to_its_road_and_covers_the_bridge() {
+fn a_panel_row_is_never_narrower_than_its_road() {
     let c = synthetic_catalog();
     let on_six = choose(&c, &site(12.0, Family::Grav, ROOM));
     assert!(is_row(&on_six.kind, 4, 1, 1.0));
     covers(&on_six, 12.0);
+    // 12 m of road: two panels abreast, 12 m wide, on as many along as 12 m needs
     let on_twelve = choose(&c, &site(12.0, Family::Asf1, ROOM));
-    assert!(is_row(&on_twelve.kind, 2, 1, 2.0));
-    // a 7 m road (asphalt 3): three panels of 10 / 9
+    assert!(is_row(&on_twelve.kind, 4, 2, 1.0));
+    // a 7 m road (asphalt 3): two panels abreast, four along
     let asf3 = choose(&c, &site(10.0, Family::Asf3, ROOM));
-    assert!(is_row(&asf3.kind, 3, 1, 10.0 / 9.0), "{asf3:?}");
+    assert!(is_row(&asf3.kind, 4, 2, 1.0), "{asf3:?}");
     covers(&asf3, 10.0);
 }
 
@@ -183,7 +213,7 @@ fn a_panel_row_is_scaled_to_its_road_and_covers_the_bridge() {
 fn a_panel_row_needs_no_room() {
     let c = synthetic_catalog();
     let choice = choose(&c, &site(13.0, Family::Grav, (0.0, 0.0)));
-    assert!(is_row(&choice.kind, 4, 1, 13.0 / 12.0), "{choice:?}");
+    assert!(is_row(&choice.kind, 5, 1, 1.0), "{choice:?}");
     covers(&choice, 13.0);
     assert_eq!(choice.fallback, Vec::new());
 }
@@ -308,8 +338,8 @@ fn room_on_one_side_only_leaves_the_rest_to_the_other() {
 fn a_model_without_room_is_a_panel_row_of_the_bridge_length() {
     let c = synthetic_catalog();
     let choice = choose(&c, &site(16.7, Family::Asf1, (1.0, 1.0)));
-    // 3 panels of 16.7 / 9
-    assert!(is_row(&choice.kind, 3, 1, 16.7 / 9.0), "{choice:?}");
+    // six panels along, two abreast on the 12 m road
+    assert!(is_row(&choice.kind, 6, 2, 1.0), "{choice:?}");
     covers(&choice, 16.7);
     assert!(matches!(
         choice.fallback.as_slice(),
@@ -358,7 +388,7 @@ fn a_short_bridge_at_a_node_of_bridges_is_never_filled() {
     s.at_bridge_node = true;
     s.node_ends = (true, false);
     let choice = choose(&c, &s);
-    assert!(is_row(&choice.kind, 1, 3, 2.0 / 3.0), "{choice:?}");
+    assert!(is_row(&choice.kind, 1, 2, 1.0), "{choice:?}");
     covers(&choice, 2.0);
     // one of no length is still nothing
     s.length = 0.0;
@@ -498,8 +528,8 @@ fn a_bridge_between_two_bends_grows_nothing_and_becomes_panels() {
     ]);
     let (out, fits) = fit(&g);
     let f = &fits[0];
-    // wood2 has no room: 4 panels of 13.2 / 12, covering the bridge
-    assert!(is_row(&f.kind, 4, 1, 1.1), "{f:?}");
+    // wood2 has no room: five panels along, covering the bridge
+    assert!(is_row(&f.kind, 5, 1, 1.0), "{f:?}");
     assert_eq!(f.grown, (0.0, 0.0));
     assert!(near(f.part_length, 13.2, 1e-9));
     assert!(matches!(
@@ -543,7 +573,7 @@ fn a_bridge_between_two_bends_grows_nothing_and_becomes_panels() {
     // a panel grid is a real bridge
     let b = bridge_of(&out);
     assert!(b.bridge);
-    assert!(is_row(b.bridge_kind.as_ref().unwrap(), 4, 1, 1.1));
+    assert!(is_row(b.bridge_kind.as_ref().unwrap(), 5, 1, 1.0));
 }
 
 #[test]
@@ -640,8 +670,8 @@ fn a_bridge_between_two_junction_stubs_never_grows_through_a_junction() {
         road(8, &[4, 9], &[(5.0, 0.0), (5.0, -50.0)]),
     ]);
     let (out, fits) = fit(&g);
-    // one panel of 4 / 3, the bridge's own length: no room is needed
-    assert!(is_row(&fits[0].kind, 1, 2, 4.0 / 3.0), "{:?}", fits[0]);
+    // two panels along, two abreast, over the bridge's own length: no room is needed
+    assert!(is_row(&fits[0].kind, 2, 2, 1.0), "{:?}", fits[0]);
     assert_eq!(
         fits[0].room_end,
         (RoomEnd::ShortNeighbour, RoomEnd::ShortNeighbour)

@@ -222,7 +222,7 @@ fn an_osm_bridge_reaches_the_object_transform_unscaled() {
 }
 
 #[test]
-fn a_bridge_between_two_junctions_without_room_is_a_panel_grid_of_its_length() {
+fn a_bridge_between_two_junctions_without_room_is_a_panel_grid() {
     let dir = tempfile::tempdir().unwrap();
     let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
     let proj = dir.path().join("proj");
@@ -279,8 +279,9 @@ fn a_bridge_between_two_junctions_without_room_is_a_panel_grid_of_its_length() {
             abreast,
             scale,
         } => {
-            assert_eq!((count, abreast), (1, 1));
-            assert!((scale * 3.0 - fit.length).abs() < 1e-9, "{fit:?}");
+            assert_eq!((count, abreast), (2, 1));
+            // whole panels of their own size: they cover the bridge
+            assert!(scale * 3.0 * f64::from(u32::try_from(count).unwrap()) >= fit.length);
         }
         _ => panic!("{fit:?}"),
     }
@@ -294,7 +295,7 @@ fn a_bridge_between_two_junctions_without_room_is_a_panel_grid_of_its_length() {
             .all(|o| !o.model.contains("bridge")),
         "no bridge model is laid"
     );
-    // the panels are laid: count x abreast objects, scaled, on the deck level less the origin's offset
+    // the panels are laid: count x abreast objects of their own size, on the deck level less the origin's offset
     let BridgeKind::Panels {
         count,
         abreast,

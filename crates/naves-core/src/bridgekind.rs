@@ -6,8 +6,8 @@
 //! [`choose`] is the table of the design: a bridge of at most [`FILL_MAX_M`] is plain road on the terrain, a
 //! bridge shorter than [`MODEL_FILL`] of every model its road may have is a row of concrete panels, a longer one
 //! the shortest model that covers it (a chain of the family's longest model when none does). A panel row covers
-//! its bridge exactly and grows only where a road below needs more (its panels are scaled to the bridge and laid as a grid as wide as the
-//! road, [`panel_grid`]). A model longer
+//! its bridge in panels at their own size (a bridge is never scaled) and grows only where a road below needs more
+//! (a grid as wide as the road, [`panel_grid`]). A model longer
 //! than the bridge takes the missing length from the road at both ends, but only along a straight line
 //! ([`straight_room`]) and only on a bridge that is itself straight; where it does not fit, the bridge is a
 //! panel row. [`fit_bridges`] does this for every bridge of a road graph and says for each what it became and
@@ -26,7 +26,7 @@ use crate::roadnet::{
     BridgeOverRoad, RoadGraph, Stretch, built_as_bridge, crossings_of, crossings_under, grow_into,
     polyline_length, slice_points,
 };
-use crate::roadplace::{BRIDGE_NARROWER_M, bridge_for, model_name};
+use crate::roadplace::{bridge_for, model_name};
 
 /// A bridge of at most this length is plain road on the terrain (filled), with no finding; not where it
 /// touches a node where only bridges meet.
@@ -51,10 +51,6 @@ pub const GROUND_STEP_M: f64 = 1.0;
 pub const UNCHAINED_MODELS: [&str; 1] = ["bridge_wood2"];
 /// The most panels along a row or side by side, and the most models in a chain (a guard against absurd input).
 pub const MAX_PARTS: usize = 1000;
-/// A panel is scaled by at least this much.
-pub const PANEL_SCALE_MIN: f64 = 0.75;
-/// A panel is scaled by at most this much.
-pub const PANEL_SCALE_MAX: f64 = 3.0;
 
 /// The radius, in metres, taken for the tightest curve a road can make where the family's pieces have no arc.
 pub const LEAD_RADIUS_M: f64 = 15.0;
@@ -77,8 +73,9 @@ pub enum BridgeKind {
     /// Plain road on the terrain.
     Fill,
     /// Concrete panels laid crosswise as a grid, `count` along the bridge's own line from its start to its end
-    /// (each on the line's heading there) and `abreast` side by side, all scaled by `scale` (so that they cover
-    /// the bridge exactly and come near the road's width).
+    /// (each on the line's heading there) and `abreast` side by side, so that they cover the bridge and come at
+    /// least as wide as the road. `scale` is always 1 (a bridge is never scaled); it stays in the kind and in the
+    /// report.
     Panels {
         /// How many panels along the bridge.
         count: usize,
@@ -524,81 +521,35 @@ pub fn panel_slab(catalog: &PieceCatalog) -> Option<&Slab> {
         .min_by(|a, b| a.model.cmp(&b.model))
 }
 
-/// How many panels abreast a grid of panels `slab` scaled by `scale` gets on a road `road_width` wide, and how far
-/// the grid's width is from the road's: every count from 1 up to the first whose width exceeds the road's (that
-/// one included), the nearest to the road's width among those at most [`BRIDGE_NARROWER_M`] narrower than the
-/// road, else the nearest of all; the fewer panels on a tie. `(abreast, |width - road_width|, at least the
-/// road's width less BRIDGE_NARROWER_M)`.
-fn abreast(scale: f64, road_width: f64, slab: &Slab) -> (usize, f64, bool) {
-    let one = slab.across * scale;
-    let mut best: Option<(usize, f64, bool)> = None;
-    for k in 1..=MAX_PARTS {
-        let width = times(k) * one;
-        let off = (width - road_width).abs();
-        let wide = width >= road_width - BRIDGE_NARROWER_M - 1e-9;
-        let better = best.is_none_or(|(_, b_off, b_wide)| {
-            (wide && !b_wide) || (wide == b_wide && off < b_off - 1e-9)
-        });
-        if better {
-            best = Some((k, off, wide));
-        }
-        if width.is_nan() || width > road_width {
-            break;
-        }
+/// How many panels abreast a grid of panels `slab` gets on a road `road_width` wide: the fewest panels whose
+/// width is at least the road's, so that the grid is never narrower than the road; at least one and at most
+/// [`MAX_PARTS`]. A road width that is not a number counts as 0.
+fn abreast(road_width: f64, slab: &Slab) -> usize {
+    let needed = (clean(road_width) / clean(slab.across) - 1e-9).ceil();
+    if !(needed.is_finite() && needed > 0.0) {
+        return 1;
     }
-    best.unwrap_or((1, f64::INFINITY, false))
+    whole(needed.min(times(MAX_PARTS))).unwrap_or(MAX_PARTS)
 }
 
 /// The grid of panels `slab` over a bridge `length` long on a road `road_width` wide: how many along it, how
-/// many side by side, and their one scale, so that the panels along cover the bridge exactly.
+/// many side by side, and their one scale, which is always 1: a bridge is never scaled.
 ///
-/// The candidates are every count along whose scale `length / (slab.along * count)` lies in
-/// [`PANEL_SCALE_MIN`]..=[`PANEL_SCALE_MAX`], each with the counts abreast from 1 up to the first whose width exceeds the road's. Of
-/// those whose grid is at most [`BRIDGE_NARROWER_M`] narrower than the road the one nearest the road's width,
-/// else the nearest of all; on a tie the fewest panels, then the fewest along. Where no count along gives a
-/// scale in range (not above [`FILL_MAX_M`] with the catalog's panel, but the input is untrusted), the count
-/// nearest `length / slab.along`. A road width that is not a number counts as 0; at most [`MAX_PARTS`] along and
-/// abreast; never a panic. A length that is not finite or not positive gives [`MAX_PARTS`] (or one) along and a scale
-/// that is NaN, infinite or not positive: the callers filter it first ([`choose`] never asks for such a bridge).
+/// The panels along are as many as their own length needs to reach the bridge's end, `ceil(length /
+/// slab.along)`, so that the grid covers the bridge and reaches past its ends by less than one panel; the
+/// panels abreast are the fewest whose width is at least the road's (see `abreast`), so that the grid is never
+/// narrower than the road. At most [`MAX_PARTS`] along and abreast; never a panic. A length that is not finite,
+/// not positive or absurd gives one panel along (the callers filter such a bridge first, [`choose`] never asks
+/// for one).
 #[must_use]
 pub fn panel_grid(length: f64, road_width: f64, slab: &Slab) -> (usize, usize, f64) {
-    let width = clean(road_width);
-    let scale = |n: usize| length / (slab.along * times(n));
-    let first = whole((length / (slab.along * PANEL_SCALE_MAX) - 1e-9).ceil())
-        .unwrap_or(MAX_PARTS)
-        .max(1);
-    let last = whole((length / (slab.along * PANEL_SCALE_MIN) + 1e-9).floor()).unwrap_or(MAX_PARTS);
-    let mut best: Option<(usize, usize, f64, f64, bool)> = None;
-    for n in first..=last.min(MAX_PARTS) {
-        let s = scale(n);
-        if !(PANEL_SCALE_MIN - 1e-9..=PANEL_SCALE_MAX + 1e-9).contains(&s) {
-            continue;
-        }
-        let (k, off, wide) = abreast(s, width, slab);
-        let panels = n.saturating_mul(k);
-        let better = best.is_none_or(|(b_n, b_k, _, b_off, b_wide)| {
-            if wide != b_wide {
-                return wide;
-            }
-            if (off - b_off).abs() > 1e-9 {
-                return off < b_off;
-            }
-            let b_panels = b_n.saturating_mul(b_k);
-            panels < b_panels || (panels == b_panels && n < b_n)
-        });
-        if better {
-            best = Some((n, k, s, off, wide));
-        }
-    }
-    if let Some((n, k, s, _, _)) = best {
-        return (n, k, s);
-    }
-    let n = whole((length / slab.along).round())
-        .unwrap_or(MAX_PARTS)
-        .clamp(1, MAX_PARTS);
-    let s = scale(n);
-    let (k, _, _) = abreast(s, width, slab);
-    (n, k, s)
+    let steps = (length / clean(slab.along) - 1e-9).ceil();
+    let count = if steps.is_finite() && steps > 0.0 {
+        whole(steps.min(times(MAX_PARTS))).unwrap_or(MAX_PARTS)
+    } else {
+        1
+    };
+    (count, abreast(road_width, slab), 1.0)
 }
 
 /// The radius of the tightest curve of `family`'s pieces ([`LEAD_RADIUS_M`] without an arc).
@@ -609,7 +560,7 @@ fn lead_radius(catalog: &PieceCatalog, family: Family) -> f64 {
         .unwrap_or(LEAD_RADIUS_M)
 }
 
-/// A panel row over `site`, with `fallback` so far: it covers the bridge exactly (see [`panel_grid`]) and
+/// A panel row over `site`, with `fallback` so far: it covers the bridge (see [`panel_grid`]) and
 /// needs no room; without panels in the catalog a fill.
 fn panel_row(catalog: &PieceCatalog, site: &BridgeSite, mut fallback: Vec<Fallback>) -> Choice {
     let Some(slab) = panel_slab(catalog) else {
@@ -785,7 +736,7 @@ fn needs_of(catalog: &PieceCatalog, site: &BridgeSite, shape: &PartShape) -> Vec
         .collect()
 }
 
-/// The most times the grid is measured again with the length its last measure asked for (the scale and the
+/// The most times the grid is measured again with the length its last measure asked for (the grid's length and
 /// width change with the length, so does what the road needs).
 const LENGTHEN_ROUNDS: usize = 8;
 /// A panel grid over a road grows by at most this much at each end, in metres.

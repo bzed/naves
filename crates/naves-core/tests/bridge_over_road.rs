@@ -306,7 +306,9 @@ fn a_wide_road_at_an_angle_that_the_truss_cannot_span_blocks_where_the_grid_cann
     let shape = PartShape::panels(slab, count, abreast, scale);
     let reach = below_interval(10.0, std::f64::consts::FRAC_PI_4, &shape);
     let total = reach.total();
-    assert!(near(shape.length, 25.0 + 2.0 * GROW_KEEP_FREE, 1e-6));
+    // whole panels: as many as the grown bridge needs, so they cover it
+    assert!(shape.length >= 25.0 + 2.0 * GROW_KEEP_FREE - 1e-6);
+    assert!(shape.length - slab.along * scale < 25.0 + 2.0 * GROW_KEEP_FREE);
     assert!(
         near(below.interval.1 - below.interval.0, 2.0 * total, 1e-9),
         "{below:?}"
@@ -678,7 +680,7 @@ fn bridge_length(graph: &RoadGraph) -> f64 {
 #[test]
 fn a_short_bridge_over_a_wide_road_gets_a_grid_that_covers_the_road() {
     // 4 m of bridge over a 10 m road with long neighbours, square and at 45 degrees: the grid grows at each end by
-    // what that end lacks, covers exactly its new length, and nothing is missing
+    // what that end lacks, is laid in whole panels that cover its new length, and nothing is missing
     let catalog = synthetic_catalog();
     for angle in [std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_4] {
         let features = over_road(Family::Asf1, 4.0, Family::City, 2.0, angle);
@@ -698,13 +700,15 @@ fn a_short_bridge_over_a_wide_road_gets_a_grid_that_covers_the_road() {
             "{length}"
         );
         assert!(near(fit.part_length, length, 1e-6));
-        // the panels cover the grown bridge exactly
+        // the panels are never scaled and there are as many as the grown bridge needs: they cover it
         let slab = catalog
             .panels()
             .iter()
             .min_by(|a, b| a.model.cmp(&b.model))
             .unwrap();
-        assert!(near(slab.along * scale * count as f64, length, 1e-6));
+        let grid = slab.along * scale * count as f64;
+        assert!(grid >= length - 1e-6, "{grid} for {length}");
+        assert!(grid - slab.along * scale < length, "{grid} for {length}");
         assert!(near(fit.part_start, -fit.grown.0, 1e-9));
         assert!(
             fit.fallback
@@ -719,10 +723,10 @@ fn a_short_bridge_over_a_wide_road_gets_a_grid_that_covers_the_road() {
 }
 
 #[test]
-fn a_grid_stops_a_metre_before_a_junction_and_only_what_is_left_is_missing() {
+fn a_grid_stops_a_metre_before_a_junction_and_its_whole_panels_cover_the_rest() {
     // the road after the bridge is 6 m long and ends at a junction: the grid may take 5 m of it, which brings the
-    // road's footprint under the deck; the cutting's walls still reach past the end, and that is the finding.
-    // The other end has room and grows by what it lacks
+    // road's footprint under the deck. The grid is laid in whole panels, so the last one reaches past where that
+    // end grew and covers the cutting's walls as well; the other end has room and grows by what it lacks
     let catalog = synthetic_catalog();
     let features = over_road_near(
         Family::Asf1,
@@ -736,10 +740,9 @@ fn a_grid_stops_a_metre_before_a_junction_and_only_what_is_left_is_missing() {
     let fit = &fits[0];
     assert!(near(fit.grown.1, 5.0, 1e-6), "{:?}", fit.grown);
     assert!(fit.grown.0 > fit.grown.1 + 1.0, "{:?}", fit.grown);
-    assert!(fit.below[0].missing > 0.1, "{fit:?}");
-    assert!(fit.below[0].missing < 4.0, "{fit:?}");
+    assert!(fit.below[0].missing.abs() < 1e-6, "{fit:?}");
     // with only 3 m of road after the bridge the footprint would still be outside the deck: that end does not
-    // grow, and the whole of what it lacks is missing
+    // grow, and more of what it lacks stays outside the deck than one panel could reach
     let features = over_road_near(
         Family::Asf1,
         4.0,
@@ -751,6 +754,7 @@ fn a_grid_stops_a_metre_before_a_junction_and_only_what_is_left_is_missing() {
     let (_, fits) = fits_of(&features, &catalog);
     assert!(near(fits[0].grown.1, 0.0, 1e-9), "{:?}", fits[0].grown);
     assert!(fits[0].grown.0 > 1.0);
+    assert!(fits[0].below[0].missing > 1.0, "{:?}", fits[0].below);
 }
 
 #[test]
@@ -793,9 +797,32 @@ fn a_grid_follows_the_bend_of_the_road_it_grows_into() {
         .filter(|r| r.kind == PlacedKind::Bridge)
         .collect();
     let (first, last) = (deck[0], deck[deck.len() - 1]);
-    let (a, b) = (bridge.points[0], bridge.points[bridge.points.len() - 1]);
-    assert!(near(first.start.x, a.0, 1e-6) && near(first.start.y, a.1, 1e-6));
-    assert!(near(last.end.x, b.0, 1e-6) && near(last.end.y, b.1, 1e-6));
+    let points = &bridge.points;
+    let (a, b) = (points[0], points[points.len() - 1]);
+    // the grid is whole panels centred on the line of the bridge, so it starts `over` before the line's start
+    // and ends `over` after its end, each along the line
+    let panel = catalog
+        .panels()
+        .iter()
+        .min_by(|x, y| x.model.cmp(&y.model))
+        .unwrap();
+    let over = (panel.along * deck.len() as f64 - bridge_length(&graph)) / 2.0;
+    assert!(over > 0.0, "{over}");
+    let towards = |from: (f64, f64), to: (f64, f64)| {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let far = dx.hypot(dy);
+        (over * dx / far, over * dy / far)
+    };
+    let (ax, ay) = towards(points[1], a);
+    assert!(
+        near(first.start.x, a.0 + ax, 1e-6) && near(first.start.y, a.1 + ay, 1e-6),
+        "{first:?}"
+    );
+    let (bx, by) = towards(points[points.len() - 2], b);
+    assert!(
+        near(last.end.x, b.0 + bx, 1e-6) && near(last.end.y, b.1 + by, 1e-6),
+        "{last:?}"
+    );
     let turned = (last.end.heading - first.start.heading).abs().to_degrees();
     assert!(turned > 5.0, "{turned}");
 }
@@ -912,7 +939,9 @@ fn an_end_grows_by_exactly_what_it_lacks_and_at_most_fifteen_metres() {
     let features = over_road(Family::Asf1, 4.0, Family::City, 3.9, 0.8);
     let (_, fits) = fits_of(&features, &catalog);
     assert!(near(fits[0].grown.1, 15.0, 1e-9), "{:?}", fits[0].grown);
-    assert!(fits[0].below[0].missing > 0.1, "{:?}", fits[0].below);
+    // the grid is whole panels, so the deck the fit counts reaches up to one panel past the 15 m: less of the
+    // walls stays outside it than a scaled grid would have left
+    assert!(fits[0].below[0].missing < 3.0, "{:?}", fits[0].below);
 }
 
 #[test]

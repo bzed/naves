@@ -1666,10 +1666,12 @@ impl<'a> Placer<'a> {
         if reversed { gap - stored } else { stored }
     }
 
-    /// Lays a grid of `count` steps along link `k` of the run, each of `abreast` panels `scale` times the size
-    /// of the panel: the steps share the line of the bridge from its start to its end evenly, each on the
-    /// line's heading at its centre. The road is fitted up to the start of the grid; the grid has no road
-    /// under it.
+    /// Lays a grid of `count` steps along link `k` of the run, each `abreast` panels of their own size: a step is
+    /// one panel long (`slab.along`) and the grid, `count` of them, is centred on the bridge's link, so that it
+    /// reaches past each end by what the bridge lacks of a whole number of panels. Where the road before the link
+    /// is shorter than that reach, the grid starts where the road does and the rest goes past the link's end. Each
+    /// step runs chord to chord on the line's heading there. The road is fitted up to the start of the grid; the
+    /// grid has no road under it.
     fn place_panels(
         &mut self,
         line: &Polyline,
@@ -1692,28 +1694,37 @@ impl<'a> Placer<'a> {
             .get(k + 1)
             .copied()
             .unwrap_or_else(|| line.total());
-        let steps = f64::from(u32::try_from(count.max(1)).unwrap_or(u32::MAX));
-        let step = (s1 - s0) / steps;
+        let count = count.max(1);
+        let steps = f64::from(u32::try_from(count).unwrap_or(u32::MAX));
+        let step = slab.along;
         if !(step.is_finite() && step > 0.0) {
             return Ok(out);
         }
+        // the grid is a whole number of steps long but centred on the link: what the link lacks reaches into the
+        // road at both ends, unless there is less road than that before it
+        let over = (steps * step - (s1 - s0)) / 2.0;
+        let start = if s0 - over < *s_cur {
+            *s_cur
+        } else {
+            s0 - over
+        };
         // every step runs chord to chord: from the line's point at its start to the one at its end, on the
         // heading of that chord; the grid's two ends are ports with the heading of the first and last step
         let chord = |i: usize| {
             let n = f64::from(u32::try_from(i).unwrap_or(u32::MAX));
             let (from, to) = (
-                line.pose_at(s0 + n * step),
-                line.pose_at(s0 + (n + 1.0) * step),
+                line.pose_at(start + n * step),
+                line.pose_at(start + (n + 1.0) * step),
             );
             let heading = (to.x - from.x).atan2(to.y - from.y);
             (Pose { heading, ..from }, Pose { heading, ..to })
         };
         let first_step = chord(0).0;
-        let last_step = chord(count.max(1) - 1).1;
-        if s0 - *s_cur > 1.0 {
+        let last_step = chord(count - 1).1;
+        if start - *s_cur > 1.0 {
             // the approach is fitted to the grid's start on its own heading (with a lead that is the deck's axis),
             // so that it closes in position; what turn is left is a kink
-            let path = line.slice(*s_cur, s0);
+            let path = line.slice(*s_cur, start);
             let arrive = match path.as_slice() {
                 [.., a, b] if a != b => Pose {
                     heading: (b.0 - a.0).atan2(b.1 - a.1),
@@ -1733,8 +1744,12 @@ impl<'a> Placer<'a> {
         let turn = if slab.along_x { PI / 2.0 } else { 0.0 };
         let width =
             f64::from(u32::try_from(abreast.max(1)).unwrap_or(u32::MAX)) * slab.across * scale;
-        for i in 0..count.max(1) {
+        for i in 0..count {
             let (from, to) = chord(i);
+            if (to.x - from.x).hypot(to.y - from.y) < 1e-6 {
+                // a step past the end of the line has no chord to lie on: nothing to lay
+                continue;
+            }
             let n = f64::from(u32::try_from(i).unwrap_or(u32::MAX));
             out.items.push(Item {
                 road: PlacedRoad {
@@ -1757,12 +1772,12 @@ impl<'a> Placer<'a> {
                     scale,
                     abreast: abreast.max(1),
                 },
-                s: s0 + (n + 0.5) * step,
+                s: start + (n + 0.5) * step,
                 link: None,
             });
         }
         *pose = last_step;
-        *s_cur = s1;
+        *s_cur = start + steps * step;
         Ok(out)
     }
 
