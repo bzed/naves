@@ -1449,3 +1449,147 @@ fn a_bridge_with_no_ground_at_its_ends_has_no_bridge_line() {
     );
     assert!(fits[0].line.is_none(), "{:?}", fits[0].line);
 }
+
+/// A bridge of 6 m on an Asf1 road, with 300 m of the same road on each side and nothing below it.
+fn a_lone_bridge() -> Vec<Feature> {
+    vec![
+        feature(
+            1,
+            Family::Asf1,
+            false,
+            0,
+            &[1, 2],
+            &[(100.0, 500.0), (400.0, 500.0)],
+        ),
+        feature(
+            2,
+            Family::Asf1,
+            true,
+            1,
+            &[2, 3],
+            &[(400.0, 500.0), (406.0, 500.0)],
+        ),
+        feature(
+            3,
+            Family::Asf1,
+            false,
+            0,
+            &[3, 4],
+            &[(406.0, 500.0), (706.0, 500.0)],
+        ),
+    ]
+}
+
+#[test]
+fn a_model_does_not_grow_over_a_road_that_ends_beside_its_deck() {
+    // 6 m of Asf1 bridge takes the 25 m metal deck, which grows 9.5 m into the road at each end by itself. A dirt
+    // track ends 3 m beside the deck 8 m past the bridge's end: the deck laid that way would lie over the track's
+    // ground, so its growth goes to the other end and its far end stops at the bridge's own end, 8 m short of the
+    // track; without the track it grows at both ends as before
+    let catalog = synthetic_catalog();
+    let alone = fits(&a_lone_bridge(), &catalog).1;
+    assert!(
+        near(alone[0].grown.0, 9.5, 1e-6) && near(alone[0].grown.1, 9.5, 1e-6),
+        "{:?}",
+        alone[0].grown
+    );
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Mud,
+        false,
+        0,
+        &[7, 8],
+        &[(430.0, 530.0), (414.0, 503.0)],
+    ));
+    let (_, beside) = fits(&features, &catalog);
+    let fit = &beside[0];
+    assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
+    assert!(near(fit.part_length, 25.0, 1e-6), "{fit:?}");
+    assert!(near(fit.grown.1, 0.0, 1e-6), "{:?}", fit.grown);
+    assert!(near(fit.grown.0, 19.0, 1e-6), "{:?}", fit.grown);
+}
+
+#[test]
+fn a_deck_that_ends_on_a_junction_is_not_counted_as_lying_on_the_road_that_leaves_it() {
+    // 6 m of Asf1 bridge with a street leaving its end node at a right angle and the road going on east: the
+    // junction there leaves no room, so what the model is longer by goes to the other end and the deck's end sits
+    // on the junction. A road that leaves from that node only touches the deck's end, which is where the road
+    // network is: the model is still laid
+    let catalog = synthetic_catalog();
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Asf1,
+        false,
+        0,
+        &[3, 9],
+        &[(406.0, 500.0), (406.0, 600.0)],
+    ));
+    let (_, fits) = fits(&features, &catalog);
+    let fit = &fits[0];
+    assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
+    assert!(near(fit.grown.1, 0.0, 1e-6), "{:?}", fit.grown);
+    assert!(near(fit.grown.0, 19.0, 1e-6), "{:?}", fit.grown);
+}
+
+#[test]
+fn a_road_that_runs_beside_the_bridge_far_away_changes_nothing() {
+    // a dirt track 30 m north of the same bridge, along it for 600 m: further from the deck than its half width,
+    // the track's half width and the margin together, so the model grows as it does without the track
+    let catalog = synthetic_catalog();
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Mud,
+        false,
+        0,
+        &[7, 8],
+        &[(100.0, 530.0), (700.0, 530.0)],
+    ));
+    let alone = fits(&a_lone_bridge(), &catalog).1;
+    let (_, beside) = fits(&features, &catalog);
+    assert_eq!(beside[0].kind, alone[0].kind, "{:?}", beside[0]);
+    assert!(
+        near(beside[0].grown.0, 9.5, 1e-6) && near(beside[0].grown.1, 9.5, 1e-6),
+        "{:?}",
+        beside[0].grown
+    );
+}
+
+#[test]
+fn a_model_that_every_placement_would_lay_over_a_road_says_which_road() {
+    // a dirt track along the bridge 3 m north of it: any deck the 25 m metal model could take from the 6 m bridge
+    // covers the bridge and so lies over the track, which is then reported and the bridge is an embankment
+    let catalog = synthetic_catalog();
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Mud,
+        false,
+        0,
+        &[7, 8],
+        &[(398.0, 503.0), (408.0, 503.0)],
+    ));
+    let (_, fits) = fits(&features, &catalog);
+    let fit = &fits[0];
+    assert_eq!(fit.kind, BridgeKind::Embankment, "{fit:?}");
+    let road = fit
+        .fallback
+        .iter()
+        .find_map(|f| match f {
+            Fallback::ModelOverRoad { road, .. } => Some(road.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no road named: {fit:?}"));
+    assert!(road.starts_with("5:"), "{road}");
+    let said = fit
+        .fallback
+        .iter()
+        .find(|f| matches!(f, Fallback::ModelOverRoad { .. }))
+        .unwrap();
+    assert_eq!(
+        said.to_string(),
+        format!("bridge_metal_25 would lie on the road {road} beside it")
+    );
+}

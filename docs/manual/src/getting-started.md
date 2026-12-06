@@ -604,7 +604,14 @@ are one bridge, which takes the id of the lower outer way; edits made on the oth
   room for that growth, and the road under its deck, the bridge's own line and the road it grows into together, may
   stray by at most **2 m** sideways from that straight deck: a road that bends is no reason against a model as long
   as the deck stays near it, and a deck that would leave the road at its own placement is laid with all of its growth
-  at the other end where that helps. `bridge_wood_25` stands on posts and is used only where the original ground under
+  at the other end where that helps. Its deck must also stay clear of **every other road**: no other road's ground
+  may lie within half the model's width, half a piece of that road's own surface and **1 m** of the deck, since the
+  earthwork the build holds around that road would then stand in the deck (the finding `bridge_buried`). A track
+  that runs along the bridge or ends beside its deck is such a road, and so is a road that meets the bridge where its
+  deck grew past the junction (a road that only leaves the node the deck's end stands on is where the road network
+  is, not beside the deck). Where the deck would lie over such a road the growth goes to the other end, or the next
+  model is tried; a model that every placement of the bridge would lay over one is left out, and
+  `build/report.json` says so as `<model> would lie on the road <id> beside it`. `bridge_wood_25` stands on posts and is used only where the original ground under
   every post (over the whole post, beside the deck too) is within the posts' reach (2.6 m) below the deck and at most
   0.5 m above it, the deck taken on the line between the ground at its two ends; else the next model.
 - **An embankment:** where no model fits and nothing passes underneath, the bridge is plain road held to its own line,
@@ -630,8 +637,8 @@ are one bridge, which takes the id of the lower outer way; edits made on the oth
 
 A panel grid that is not over a road never grows (see the bridge over a road below for the one case where it does). A
 model the road beside the bridge takes keeps at least 1 m before a junction, another bridge or a dead end, and where
-one side has no room the other takes the rest (and where the road under a deck leaves it, the deck's growth moves to
-the other end); a bridge whose road strays too far from every model's deck, or whose ends give too little room, is an
+one side has no room the other takes the rest (and where the road under a deck leaves it, or a road beside the deck
+would be under it, the deck's growth moves to the other end); a bridge whose road strays too far from every model's deck, or whose ends give too little room, or whose deck would lie on a road beside it wherever it is laid, is an
 embankment, a model or a chain along the curve where something passes underneath, else a panel grid. No bridge is
 dropped: the build knows for every OpenStreetMap bridge what it became and why (and why its room ends at each end). If the install has neither panels nor a model that fits, the bridge is plain road and the finding
 is `bridge_not_built`.

@@ -75,6 +75,7 @@ fn site_line<'a>(
         at_bridge_node: false,
         ground,
         below: Vec::new(),
+        others: Vec::new(),
         reach: room,
         points: own,
         line,
