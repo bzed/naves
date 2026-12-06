@@ -569,11 +569,15 @@ impl<'a> Builder<'a> {
     }
 
     /// The bank rows: no pair of 4-neighbour vertices outside every road's footprint may jump by more than the cut
-    /// or the fill slope of the ground allows.
+    /// or the fill slope of the ground allows, or than the ground it found already jumps there.
     ///
     /// Which of the two slopes applies comes from the input strips: a vertex is a *fill* when the height of the
     /// nearest strip point is above the ground it found there, a *cut* otherwise. Reading it from the solution
     /// instead would make the limit of the row depend on an unknown and the problem non-convex.
+    ///
+    /// The natural jump of the ground is the larger part of the limit wherever the ground is steeper than either
+    /// slope: a cliff or a step beside a road is ground the map has, not a bank the solve made, so the row only
+    /// stops the solve from making a bank steeper than that.
     fn add_banks(
         &mut self,
         segments: &[Vec<Seg>],
@@ -615,7 +619,14 @@ impl<'a> Builder<'a> {
                 }
                 let both_fill = fill.get(&first).copied().unwrap_or(false)
                     && fill.get(&second).copied().unwrap_or(false);
-                let limit = if both_fill { fill_limit } else { cut_limit };
+                let slope = if both_fill { fill_limit } else { cut_limit };
+                // the ground the solve started from already jumps here, and a cliff or a step it found is no bank
+                // the solve made: the row only stops it from making one steeper than that
+                let natural = (height_of(self.base, first) - height_of(self.base, second)).abs();
+                if !natural.is_finite() {
+                    continue;
+                }
+                let limit = slope.max(natural);
                 let expression = self.vertex(first).sub(&self.vertex(second));
                 let (ax, ay) = position_at(col, row, cell);
                 let (bx, by) = position_at(jc, jr, cell);
@@ -793,6 +804,11 @@ fn stations(length: f64, step: f64) -> Vec<f64> {
         stations.push(length);
     }
     stations
+}
+
+/// The ground `base` found at `vertex`, in metres: what a bank row takes its natural jump from.
+fn height_of(base: &Heightmap, vertex: usize) -> f64 {
+    f64::from(base.h.get(vertex).copied().unwrap_or(f32::NAN))
 }
 
 /// The map position of the vertex in `col` and `row` of a grid with `cell` metre cells.

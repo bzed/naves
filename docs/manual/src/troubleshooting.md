@@ -188,6 +188,8 @@ the finding: the road between them is then steeper than its limit and shows as `
 Two neighbouring terrain vertices beside a road differ by more than a cutting or an embankment may rise or fall there:
 45° for a cutting (rise over run 1.0) and 34° for an embankment (0.667), each over the terrain cell between the two
 vertices. The bank lies outside the roads' own footprints, and the position is the middle between the two vertices.
+Where the original ground already jumps by more than that over a cell (a cliff, a step) the jump it found is what
+counts, so the solve leaves such ground as it is and never reports it.
 Only the experimental grid height solve reports this: it moves the terrain vertices around the roads, and the bank is
 the rule that gives way where two roads at different heights are closer together than the ground can fall between them
 (a hairpin on a steep flank, parallel streets), or where an edit holds a vertex. Usually accept it: the ground beside

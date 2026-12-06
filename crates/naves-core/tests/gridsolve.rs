@@ -527,7 +527,7 @@ fn an_impossible_grade_is_a_finding_not_a_failure() {
 }
 
 #[test]
-fn two_parallel_roads_at_different_heights_get_a_bank() {
+fn a_step_the_ground_has_between_two_roads_is_no_bank() {
     let size = 64;
     // south of the step the ground is at 100, north of it at 108, 8 m over 4 m in between
     let step = terrain(size, |_, y| {
@@ -545,23 +545,75 @@ fn two_parallel_roads_at_different_heights_get_a_bank() {
         straight("b", Family::Asf2, (50.0, north), (200.0, north)),
     ]);
     let result = solve_net(&step, &net);
-    // the pairs of 4-neighbours in the gap between the two roads, where the ground makes its 8 m step
-    let cell = f64::from(CELL_M);
-    let has_bank = result
+    // the two roads stand on two levels the ground itself makes, so the step between them is no bank the solve had
+    // to give way on, and it makes nothing steeper than that
+    let banks: Vec<&UsedSlack> = result
         .slacks
         .iter()
-        .any(|used| used.slack.rule == SlackRule::Bank);
+        .filter(|used| used.slack.rule == SlackRule::Bank)
+        .collect();
+    assert!(banks.is_empty(), "{banks:?}");
+    let cell = f64::from(CELL_M);
+    let (south_row, north_row) = (29, 30);
     for col in 0..size {
-        let south_row = 29;
-        let north_row = 30;
         let i = index(size, col, south_row);
         let j = index(size, col, north_row);
+        let found = (f64::from(step.h[j]) - f64::from(step.h[i])).abs();
         let d = (f64::from(result.heightmap.h[j]) - f64::from(result.heightmap.h[i])).abs();
         assert!(
-            d <= CUT_SLOPE * cell + 1e-3 || has_bank,
-            "the terrain jumps by {d} m between rows {south_row} and {north_row} at column {col}"
+            d <= (CUT_SLOPE * cell).max(found) + 1e-3,
+            "the terrain jumps by {d} m between rows {south_row} and {north_row} at column {col}, the ground by \
+             {found} m"
         );
     }
+}
+
+#[test]
+fn a_cliff_beside_a_road_is_left_alone() {
+    let size = 64;
+    // flat ground under and beside the road, and a natural cliff of 6 m between y = 136 and y = 140: five metres
+    // beyond the road's edge at y = 131, and well inside the corridor of 15.5 m
+    let gap = 6.0;
+    let base = terrain(size, |_, y| if y <= 136.0 { 100.0 } else { 100.0 + gap });
+    let net = network(vec![straight(
+        "a",
+        Family::Asf2,
+        (100.0, 128.0),
+        (200.0, 128.0),
+    )]);
+    let corridor = corridor(&base, &strips_of(&net, &base), &[], &[]).unwrap();
+    let result = solve_net(&base, &net);
+
+    // the two rows of the cliff: what was flat before it, and the ground above
+    let mut checked = 0;
+    for &vertex in &corridor.vertices {
+        let row = u32::try_from(vertex / usize::try_from(size).unwrap()).unwrap();
+        if row != 34 && row != 35 {
+            continue;
+        }
+        checked += 1;
+        let moved = f64::from(result.heightmap.h[vertex]) - f64::from(base.h[vertex]);
+        assert!(
+            moved.abs() <= 0.05,
+            "the natural ground at row {row} moved by {moved} m"
+        );
+    }
+    assert!(checked > 0, "no cliff vertex inside the corridor");
+    // nothing about the cliff is a bank the solve had to give way on
+    let banks: Vec<&UsedSlack> = result
+        .slacks
+        .iter()
+        .filter(|used| used.slack.rule == SlackRule::Bank)
+        .collect();
+    assert!(banks.is_empty(), "{banks:?}");
+    assert!(
+        result
+            .findings
+            .iter()
+            .all(|finding| finding.rule != Rule::BankTooSteep),
+        "{:?}",
+        result.findings
+    );
 }
 
 #[test]
