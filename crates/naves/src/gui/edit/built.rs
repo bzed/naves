@@ -14,7 +14,7 @@ use std::ops::RangeInclusive;
 use eframe::egui::{self, RichText};
 use naves_core::catalog::PieceCatalog;
 use naves_core::edits::objects::{
-    BRIDGE_SCALE, BridgeReplacement, NewBridge, NewObjectEdit, ObjectAction, ObjectEdit,
+    BridgeReplacement, NewBridge, NewObjectEdit, ObjectAction, ObjectEdit,
 };
 use naves_core::edits::{By, Earthwork, ElementId, ObjectEdits};
 use naves_core::heightmap::MapGeo;
@@ -54,8 +54,6 @@ pub enum BuiltChange {
 /// What the properties of a bridge span offer. Each is one edit, so one undo step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SpanChange {
-    /// The scale of the replacement; `None` fits a bridge model to the span.
-    Scale(Option<f64>),
     /// How far above the deck it stands, in real metres.
     Offset(f64),
     /// Whether the ground is shaped to it.
@@ -133,9 +131,9 @@ pub fn built_properties(
     change
 }
 
-/// The properties of the bridge span `span`: what it is, the model that replaced it, its scale, how high it stands,
-/// whether the ground is shaped to it, and Reset. Every widget's label is its accessible name. Returns the change the
-/// person made, if any.
+/// The properties of the bridge span `span`: what it is, the model that replaced it, how high it stands, whether the
+/// ground is shaped to it, and Reset. Every widget's label is its accessible name. Returns the change the person made,
+/// if any.
 pub fn span_properties(
     ui: &mut egui::Ui,
     span: &BuiltSpan,
@@ -163,23 +161,6 @@ pub fn span_properties(
         .num_columns(2)
         .spacing([10.0, 6.0])
         .show(ui, |ui| {
-            let label = ui.label("Scale");
-            if let Some(scale) = gesture_value(
-                ui,
-                id,
-                "scale",
-                &label,
-                replacement.scale.unwrap_or(1.0),
-                Number {
-                    range: BRIDGE_SCALE,
-                    speed: 0.01,
-                    suffix: "",
-                },
-            ) {
-                change = Some(SpanChange::Scale(Some(scale)));
-            }
-            ui.end_row();
-
             let label = ui.label("Height offset");
             if let Some(metres) = gesture_value(
                 ui,
@@ -197,20 +178,6 @@ pub fn span_properties(
             }
             ui.end_row();
         });
-    let mut fitted = replacement.scale.is_none();
-    if checkbox(ui, &mut fitted, "Fit the bridge to the span")
-        .on_hover_text(
-            "On: a bridge model is stretched over the whole span. Off: the scale decides, one is the model's own \
-             size.",
-        )
-        .changed()
-    {
-        change = Some(SpanChange::Scale(if fitted {
-            None
-        } else {
-            Some(replacement.scale.unwrap_or(1.0))
-        }));
-    }
     let mut fit = replacement.earthwork == Earthwork::Fit;
     if checkbox(ui, &mut fit, "Shape the ground to fit")
         .on_hover_text(
@@ -774,32 +741,20 @@ impl NavesApp {
             at,
             ways: existing.ways.clone(),
             model: existing.model.clone(),
-            scale: existing.scale,
             yaw_deg: existing.yaw_deg,
             offset_m: existing.offset_m,
             earthwork: existing.earthwork,
             by: existing.by,
         };
-        let before = (new.scale, new.offset_m, new.earthwork);
+        let before = (new.offset_m, new.earthwork);
         match *change {
-            SpanChange::Scale(scale) => {
-                new.scale =
-                    scale.map(|scale| scale.clamp(*BRIDGE_SCALE.start(), *BRIDGE_SCALE.end()));
-            }
             SpanChange::Offset(metres) => {
                 new.offset_m = metres.clamp(*SPAN_OFFSET_M.start(), *SPAN_OFFSET_M.end());
             }
             SpanChange::Earthwork(earthwork) => new.earthwork = earthwork,
             SpanChange::Reset => {} // handled above
         }
-        let same = |a: Option<f64>, b: Option<f64>| match (a, b) {
-            (Some(a), Some(b)) => a.total_cmp(&b).is_eq(),
-            (None, None) => true,
-            (Some(_), None) | (None, Some(_)) => false,
-        };
-        let unchanged = same(before.0, new.scale)
-            && same(Some(before.1), Some(new.offset_m))
-            && before.2 == new.earthwork;
+        let unchanged = before.0.total_cmp(&new.offset_m).is_eq() && before.1 == new.earthwork;
         if unchanged {
             return Ok(());
         }
@@ -808,8 +763,8 @@ impl NavesApp {
     }
 
     /// Replaces the selected bridge span by the bridge model `model`, if a span is selected and `model` is one of the
-    /// catalogue's bridges: one edit, one undo step (spec 5.6). A replacement that is already there keeps its scale,
-    /// height offset and earthwork. `true` when it did.
+    /// catalogue's bridges: one edit, one undo step (spec 5.6). A replacement that is already there keeps its height
+    /// offset and earthwork. `true` when it did.
     pub(in crate::gui) fn replace_selected_span(&mut self, model: &str) -> bool {
         let Some(id) = self.selected_span() else {
             return false;
@@ -852,7 +807,6 @@ impl NavesApp {
             at,
             ways,
             model: model.to_string(),
-            scale: existing.as_ref().and_then(|bridge| bridge.scale),
             yaw_deg: existing.as_ref().and_then(|bridge| bridge.yaw_deg),
             offset_m: existing.as_ref().map_or(0.0, |bridge| bridge.offset_m),
             earthwork: existing

@@ -30,6 +30,7 @@ All notable changes to this project are documented here. The format follows
 - The chat starts its agent as soon as the panel is open, so that its model and its other settings can be chosen before the first message; an agent that stopped is not started again by itself, the next message or **Start again** does that.
 - Settings → Agent and the manual say plainly that, while access is on, any program you run can use the open editor through `naves mcp --attach` (the entry holds no secret and the bare attach falls back to the newest editor).
 - Edits of generated objects live in `edits/objects.toml` in latitude and longitude and follow their object by place when its name changed; `edits/overrides.toml` is still read, and the editor moves it into `edits/objects.toml` the first time you change an object, keeping the old file as `overrides.toml.migrated`. The moved edits are a step of their own, so undoing your first object edit leaves them in place.
+- A bridge replacement is laid at the model's own size: it is never stretched or shrunk to its span, and a model longer than the span reaches into the ground at its ends. The Scale field and "Fit the bridge to the span" are gone from the span's properties, the MCP tool takes no `scale`, and a `scale` in an existing `objects.toml` is ignored.
 
 ### Removed
 
@@ -38,6 +39,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The in-game check takes usable shots again with the DayZ client of 2026-11-30: the client draws its window at the size of the player's `DayZ.cfg`, so the check makes its headless output that size and scales the shots, instead of photographing the window's top-left corner.
 - One imagery file that is missing or unreadable no longer costs the editor its map: the map opens without the
   satellite base, a banner over the map names the file, and the Problems tab lists it.
 - The map no longer shows stripes beside the map: where the view reaches past the map's edge, the base map is one plain dark colour instead of the edge rows and columns drawn over and over, and the Too steep to walk and Terrain changes layers draw nothing there. `render_topdown` of `naves mcp` draws the same.

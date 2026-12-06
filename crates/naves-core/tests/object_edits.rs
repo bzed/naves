@@ -44,7 +44,6 @@ fn bridge(at: (f64, f64), ways: Vec<ElementId>) -> NewBridge {
         at,
         ways,
         model: "dz/bridges/bridge_stone_25.p3d".to_string(),
-        scale: None,
         yaw_deg: None,
         offset_m: 0.0,
         earthwork: Earthwork::Fit,
@@ -121,7 +120,6 @@ fn an_object_file_round_trips() {
         .unwrap();
 
     let mut span = bridge((47.56, 12.91), vec![ElementId::Osm(9), ElementId::User(2)]);
-    span.scale = Some(1.5);
     span.yaw_deg = Some(-90.0);
     span.offset_m = -1.25;
     span.earthwork = Earthwork::None;
@@ -154,6 +152,45 @@ fn a_missing_file_is_no_edits() {
         ObjectEdits::load(dir.path()).unwrap(),
         ObjectEdits::default()
     );
+}
+
+/// An `edits/objects.toml` as an older Náves wrote it, with a bridge replacement scaled to its span.
+const LEGACY_SCALE: &str = "\
+format = 1
+next_id = 2
+
+[[bridge]]
+id = 1
+scale = 0.6
+at = [47.55, 12.9]
+ways = [9]
+model = \"dz/bridges/bridge_stone_25.p3d\"
+offset_m = 0.0
+";
+
+#[test]
+fn a_bridge_scale_of_an_old_file_is_read_and_never_written() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("edits")).unwrap();
+    std::fs::write(dir.path().join("edits/objects.toml"), LEGACY_SCALE).unwrap();
+
+    // an old file still loads, the scale it gave and all
+    let edits = ObjectEdits::load(dir.path()).unwrap();
+    assert_eq!(edits.bridges.len(), 1);
+    assert_eq!(edits.bridges[0].scale, Some(0.6));
+
+    // a save drops it: the model is laid at its own size, so a scale says nothing
+    edits.save(dir.path()).unwrap();
+    let text = std::fs::read_to_string(dir.path().join("edits/objects.toml")).unwrap();
+    assert!(!text.contains("scale"), "{text}");
+    assert_eq!(
+        ObjectEdits::load(dir.path()).unwrap().bridges[0].scale,
+        None
+    );
+
+    // a value that never was a scale is refused, as before
+    let bad = LEGACY_SCALE.replace("scale = 0.6", "scale = 7.0");
+    assert_eq!(invalid_what(ObjectEdits::parse(&bad)), "bridge 1");
 }
 
 #[test]
@@ -282,12 +319,6 @@ fn limits_are_enforced() {
     nowhere.at = (f64::NAN, 12.9);
     assert!(edits.add_model(nowhere).is_err());
 
-    let mut wide = bridge((47.55, 12.9), vec![ElementId::Osm(1)]);
-    wide.scale = Some(3.0);
-    assert!(edits.set_bridge(wide).is_err());
-    let mut narrow = bridge((47.55, 12.9), vec![ElementId::Osm(1)]);
-    narrow.scale = Some(0.4);
-    assert!(edits.set_bridge(narrow).is_err());
     let many: Vec<ElementId> = (1..=MAX_BRIDGE_WAYS + 1)
         .map(|n| ElementId::Osm(i64::try_from(n).unwrap()))
         .collect();

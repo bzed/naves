@@ -23,7 +23,7 @@ use naves_core::conform::{
 };
 use naves_core::dem::Dem;
 use naves_core::dips::{Dip, DipAction, decide, find_dips};
-use naves_core::edits::objects::{BRIDGE_SCALE, BridgeReplacement, Earthwork, PlacedModel};
+use naves_core::edits::objects::{BridgeReplacement, Earthwork, PlacedModel};
 use naves_core::edits::{
     Attached, By, EditReport, ElementId, Height, HeightMode, ObjectEdits, Shape, ShapeKind, Stage,
     TerrainEdits, TerrainReport, WayAction, WayEdits, apply_lot_edits, apply_terrain_edits,
@@ -1301,19 +1301,6 @@ fn matching_span(
         .map(|(_, index)| index)
 }
 
-/// The scale of a bridge replacement: the one the entry gives, else the span's length over the model's port distance
-/// for a catalog bridge (1 for any other model), never outside [`BRIDGE_SCALE`].
-fn bridge_scale(entry: &BridgeReplacement, span_length: f64, model: Option<&BridgeModel>) -> f64 {
-    let scale = match (entry.scale, model) {
-        (Some(scale), _) => scale,
-        (None, Some(model)) if model.length.is_finite() && model.length > 0.0 => {
-            span_length / model.length
-        }
-        (None, _) => 1.0,
-    };
-    scale.clamp(*BRIDGE_SCALE.start(), *BRIDGE_SCALE.end())
-}
-
 /// What `edits/objects.toml` places and replaces, in the order the world file gets it.
 struct PlacedEdits {
     /// The placed models, by id, then the model that replaced each bridge, by the entry's id.
@@ -1578,8 +1565,10 @@ fn apply_object_edits(
     let mut replaced: Vec<PlacedObject> = Vec::new();
     let mut replaced_heights: Vec<f32> = Vec::new();
     for (_, entry, span) in &resolved.bridges {
+        // a bridge replacement is laid at the model's own size and is never stretched to its span, so a model that is
+        // longer than the span reaches into the ground at its ends
+        let scale = 1.0;
         let model = catalog.and_then(|c| c.bridges().iter().find(|b| b.model == entry.model));
-        let scale = bridge_scale(entry, span.length, model);
         let deck = span.deck + entry.offset_m * height_scale;
         let height = model.map_or(deck, |model| bridge_object_height(deck, model, scale));
         let yaw = entry.yaw_deg.map_or(span.heading, f64::to_radians);

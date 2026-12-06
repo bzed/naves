@@ -617,7 +617,9 @@ fn picking_a_bridge_replaces_the_selected_span() {
     );
     let ways: Vec<i64> = bridge.ways.iter().filter_map(|way| way.raw()).collect();
     assert_eq!(ways, span.ways, "the ways the span was made from");
-    assert_eq!(bridge.scale, None, "a bridge model is fitted to the span");
+    // and no scale: the model is laid at its own size
+    let file = std::fs::read_to_string(s.dir.join("edits/objects.toml")).unwrap();
+    assert!(!file.contains("scale"), "{file}");
     // the properties say what replaced it
     assert!(
         s.h.query_by_label_contains("Replaced by").is_some(),
@@ -626,10 +628,10 @@ fn picking_a_bridge_replaces_the_selected_span() {
 }
 
 #[test]
-fn span_scale_and_offset_are_one_edit_each() {
+fn span_offset_and_earthwork_are_one_edit_each() {
     let (mut s, span) = replaced_span();
     s.h.state_mut()
-        .change_span(&span, &SpanChange::Scale(Some(1.5)))
+        .change_span(&span, &SpanChange::Offset(0.5))
         .unwrap();
     let bridges = s.saved().bridges;
     assert_eq!(
@@ -637,14 +639,7 @@ fn span_scale_and_offset_are_one_edit_each() {
         1,
         "a change of a span is a change of its entry"
     );
-    assert_eq!(bridges[0].scale, Some(1.5));
-    s.h.state_mut()
-        .change_span(&span, &SpanChange::Offset(0.5))
-        .unwrap();
-    let bridges = s.saved().bridges;
-    assert_eq!(bridges.len(), 1);
     assert!((bridges[0].offset_m - 0.5).abs() < 1e-9, "{:?}", bridges[0]);
-    assert_eq!(bridges[0].scale, Some(1.5), "the scale stays");
     s.h.state_mut()
         .change_span(&span, &SpanChange::Earthwork(Earthwork::None))
         .unwrap();
@@ -778,7 +773,7 @@ fn a_replacement() -> BridgeReplacement {
         at: (47.55, 12.97),
         ways: vec![ElementId::Osm(11)],
         model: "dz\\gear\\bridges\\naves_bridge.p3d".to_string(),
-        scale: Some(1.2),
+        scale: None,
         yaw_deg: None,
         offset_m: 0.0,
         earthwork: Earthwork::Fit,
@@ -798,17 +793,18 @@ fn the_span_properties_have_names() {
         (a_span(), Some(a_replacement()), None),
     );
     h.run_steps(3);
-    for name in [
-        "Scale",
-        "Fit the bridge to the span",
-        "Height offset",
-        "Shape the ground to fit",
-        "Reset",
-    ] {
+    for name in ["Height offset", "Shape the ground to fit", "Reset"] {
         assert_eq!(
             h.query_all_by_label(name).count(),
             1,
             "{name} names exactly one widget"
+        );
+    }
+    for gone in ["Scale", "Fit the bridge to the span"] {
+        assert_eq!(
+            h.query_all_by_label(gone).count(),
+            0,
+            "{gone} is gone: a bridge stands at the model's own size"
         );
     }
     assert!(
@@ -816,10 +812,6 @@ fn the_span_properties_have_names() {
         "what the span is"
     );
     assert!(h.query_by_label_contains("Replaced by").is_some());
-    // fitting a bridge model to the span drops the scale
-    h.get_by_label("Fit the bridge to the span").click();
-    h.run_steps(3);
-    assert_eq!(h.state().2, Some(SpanChange::Scale(None)));
 }
 
 #[test]

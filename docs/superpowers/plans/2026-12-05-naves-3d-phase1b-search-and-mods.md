@@ -12,12 +12,13 @@ in-game name, description, file name and path, shown in the model browser with c
 mods list that the build declares in `requiredAddons` and the build output.
 
 **Architecture:** `naves-export::model_catalog` builds the general catalog from `dayzmake-core`'s `index` feature
-(0.6.3: `index::models`, `index::config`, `index::stringtable`, `index::mods`, `index::steam`, `index::cache`) and
-`odol` listings (bounding boxes), cached per user keyed on the PBO stamps. The GUI's palette items for models come from
+(0.6.4: `index::models`, `index::files`, `index::config`, `index::stringtable`, `index::mods`, `index::steam`,
+`index::cache`) and `odol` listings (bounding boxes, read with `index::files::read_entries`: one header read per PBO), cached per user keyed on the PBO stamps. The GUI's palette items for models come from
 it; `catalog_search` (MCP) searches the same fields with the same ranking. The project gains `[[mods]]`; the build
 collects the mods its placed and generated models come from.
 
-**Tech Stack:** Rust 1.99; `dayzmake-core` 0.6.3 with feature `index` (new for Náves); `naves-core` (`project`),
+**Tech Stack:** Rust 1.99; `dayzmake-core` 0.6.4 (bumped from 0.6.3 in all three crates in Task 1) with feature `index`
+(new for Náves); `naves-core` (`project`),
 `naves-export` (`config`, `build`, `generate`), `naves` (GUI `palette`, `palette_list`, `levels`, MCP `objects`).
 
 **Spec:** `docs/superpowers/specs/2026-12-01-3d-view-design.md` sections 5.0 (items 5–7), 5.1, 5.4 ("The general
@@ -63,6 +64,7 @@ extends its browser.
 |---|---|
 | `crates/naves-export/src/model_catalog.rs` | general catalog: models, classes, names, categories, bbox, mod; cache |
 | `crates/naves-export/src/model_catalog/categories.rs` | folder → category table |
+| `crates/naves-export/src/game_files.rs` | `GameFiles`: path lookup over game and mods, batched reads (reused by phases 4 and 7) |
 | `crates/naves-core/src/model_search.rs` | the search and ranking over catalog entries (no I/O) |
 | `crates/naves-core/src/project.rs` | `[[mods]]` |
 | `crates/naves/src/gui/levels/objects.rs`, `gui/palette.rs`, `gui/palette_list.rs` | browser rows, categories, chips |
@@ -74,8 +76,9 @@ extends its browser.
 
 ### Task 1: The general catalog
 
-**Files:** Create `crates/naves-export/src/model_catalog.rs`, `model_catalog/categories.rs`; Modify
-`crates/naves-export/Cargo.toml` (`dayzmake-core` feature `index`), `Cargo.lock`; Test `crates/naves-export/tests/model_catalog.rs`
+**Files:** Create `crates/naves-export/src/model_catalog.rs`, `model_catalog/categories.rs`, `game_files.rs`; Modify
+`Cargo.toml` of `naves-formats`, `naves-export` and `naves` (`dayzmake-core` 0.6.3 → 0.6.4 with `cargo add`; feature
+`index` on `naves-export`), `Cargo.lock`; Test `crates/naves-export/tests/model_catalog.rs`
 
 **Interfaces:**
 - Produces:
@@ -91,10 +94,26 @@ extends its browser.
   ```
   Classes: every config class (game + mods, merged in load order with `index::config::merge_sources`) whose `model`
   property names the `.p3d` (compare lowercase, with and without extension); names via `index::stringtable::resolve`.
+  Which source a model path comes from is decided by `index::files::FileLookup::new([game, mods in load order])`
+  built from the unfiltered `index::files::FileIndex` of each source (cached with `index::cache::cached`, one cache
+  key per source); do not write an own override rule. The lookup and the root of each source live in
+  `naves-export::game_files`, which phases 4 and 7 reuse for textures and materials:
+  ```rust
+  pub struct GameFiles { /* FileLookup + BTreeMap<source name, root> */ }
+  impl GameFiles {
+      pub fn open(game: &Path, mods: &[ResolvedMod], cache_dir: &Path) -> Result<GameFiles, GameFilesError>;
+      pub fn get(&self, path: &str) -> Option<&FileEntry>;          // case and `/`/`\` insensitive
+      pub fn read_many(&self, paths: &[&str]) -> Vec<(String, Result<Vec<u8>, GameFilesError>)>;
+  }
+  ```
+  `read_many` groups the found entries by source and calls `index::files::read_entries` once per source (it takes
+  one root per call), with `ReadEntriesOptions::default()`; the result keeps the input order; a path no mounted PBO
+  holds is an error of that path only. The bounding boxes of the catalog are read with `read_many`.
 
 - [ ] **Step 1: failing tests**: `models_of_game_and_mod_are_listed_with_their_source`, `classes_names_and_descriptions_attach`,
   `categories_follow_the_folder_table`, `a_mod_model_overrides_the_vanilla_path`, `a_broken_pbo_in_a_mod_is_a_warning`,
-  `the_catalog_is_cached_and_invalidated_by_stamps`.
+  `the_catalog_is_cached_and_invalidated_by_stamps`, `game_files_lookup_ignores_case_and_separators`,
+  `game_files_read_many_keeps_the_input_order`, `game_files_a_missing_path_is_an_error_of_that_path_only`.
 - [ ] **Step 2–4:** FAIL → implement → PASS; `make deny`.
 - [ ] **Step 5:** Commit `feat: a catalog of every model of the game and the chosen mods` (crate review in the message).
 

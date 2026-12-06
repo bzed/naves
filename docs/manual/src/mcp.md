@@ -130,7 +130,7 @@ Give the full path of the project folder. The environment variables from [Instal
 | `model_place` | `model`, `point`, `yaw_deg`?, `scale`?, `height`? | the placed model; `model` is a path from `catalog_search`, `point` is `[x, y]` in map metres, `height` in metres above the ground (default: on the ground) |
 | `model_change` | `id`, and any of the above | the model after the change; what is left out stays |
 | `object_edit` | `object`, `action`, `point`?, `yaw_deg`?, `model`? | the entry as `objects_list` shows it; `object` is the id the build gave it (`road/123:1-5/4`), `action` is `moved`, `deleted` or `replaced` |
-| `bridge_replace` | `span`, `model`, `scale`?, `offset_m`? | the entry as `objects_list` shows it, with the `span` it took |
+| `bridge_replace` | `span`, `model`, `offset_m`? | the entry as `objects_list` shows it, with the `span` it took; the model is laid at its own size, never stretched to the span |
 | `object_delete` | `id` | `{"deleted": id}`; the earthwork attached to it goes in the same step |
 | `catalog_search` | `query`, `limit`? | `{models, more}`: the models of the game's files whose path or the group the editor lists them in holds every word, each with `path`, `group`, `length_m`, `width_m` and `footprint`; at most 50 |
 | `view_get` | none | editor only: what the editor shows, `{rect: {x0, y0, x1, y1}, level, base_map, layers, tool, selection, pointer}` (map metres, rounded to 0.01 m; `selection` and `pointer` are `null` when there is none) |
@@ -225,7 +225,7 @@ entry and the problem.
 **`objects_list`, `model_place`, `model_change`, `object_edit`, `bridge_replace` and `object_delete`** work on
 `edits/objects.toml`. `objects_list` takes the rectangle like `roads_list` and answers `{models, objects, bridges,
 spans, more}`: the placed models (`{id, model, point, yaw_deg, scale, height, earthwork, by}`), the edits of
-generated objects (`{id, object, model, at, action, by}`), the bridge replacements (`{id, at, ways, model, scale,
+generated objects (`{id, object, model, at, action, by}`), the bridge replacements (`{id, at, ways, model,
 yaw_deg, offset_m, earthwork, by}`) and the bridge spans of the last build (`{id, at, ways, length, width, kind}`).
 Ids are numbers; `height` is `"ground"` or `{"offset": metres}`; `yaw_deg` is degrees clockwise from north; `scale`
 is a multiplier. Where the spans come from: `naves mcp <dir>` lists the spans of the roads it generated last
@@ -247,8 +247,8 @@ takes a `limit` of at most 50. It needs the DayZ Server install, as the editor's
 1.5}` places a model, `model_change {"id": 3, "point": [720, 700]}` moves it, `object_edit {"object":
 "road/123:1-5/4", "action": "moved", "point": [700, 700], "yaw_deg": 90}` moves an object of the last build
 (`"action": "deleted"` takes it away, `{"action": "replaced", "model": "..."}` puts another model in its place) and
-`bridge_replace {"span": "123:1-5", "model": "dz\\structures\\bridges\\bridge_wood2.p3d", "scale": 1.25,
-"offset_m": 0.2}` replaces a whole span, as Alt+click does in the editor. An object takes one entry: an edit of the
+`bridge_replace {"span": "123:1-5", "model": "dz\\structures\\bridges\\bridge_wood2.p3d", "offset_m": 0.2}` replaces
+a whole span, as Alt+click does in the editor; the model stands at its own size. An object takes one entry: an edit of the
 same object again replaces the entry and keeps its id. `object_edit` and `bridge_replace` take the objects and
 spans of the last build, so they answer "the objects of the last build are needed" (or the bridges) until the roads
 were built. `object_delete {"id": 3}` deletes a placed model, an object edit or a bridge replacement together with

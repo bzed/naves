@@ -55,6 +55,21 @@ class IndexAndSheets(unittest.TestCase):
                              ["sheet1.png", "sheet2.png"])
 
 
+class EyePitch(unittest.TestCase):
+    def test_a_site_without_a_pitch_takes_the_fixed_one(self):
+        self.assertAlmostEqual(drive.eye_pitch(site(1)), -2.0)
+
+    def test_a_site_with_its_own_pitch_takes_it(self):
+        self.assertAlmostEqual(drive.eye_pitch(dict(site(1), pitch_deg=-12.5)), -12.5)
+        self.assertAlmostEqual(drive.eye_pitch(dict(site(2), pitch_deg=0)), 0.0)
+
+    def test_a_pitch_that_is_not_a_number_is_refused_and_the_error_names_the_site(self):
+        for bad in ("high", "5", None, [1]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as caught:
+                drive.eye_pitch(dict(site(4), pitch_deg=bad))
+            self.assertIn("site 4", str(caught.exception))
+
+
 class CameraProbe(unittest.TestCase):
     def test_a_camera_that_went_where_it_was_asked_has_no_offset(self):
         text = ("304822 asked 1524.3 448.59 7319.0 122.1 -2.0\r\n"
@@ -82,6 +97,14 @@ class CameraProbe(unittest.TestCase):
             self.assertAlmostEqual(drive.keep_probe(prof, folder, "01-x-eye"), 0.0)
             self.assertEqual(os.listdir(folder), ["01-x-eye.txt"])
 
+    def test_a_probe_with_no_camera_has_neither_offset_nor_view(self):
+        text = ("7 asked 1524.3 448.59 7319.0 122.1 -2.0\r\n"
+                "cam none\r\n"
+                "player 1524.3 448.59 7319.0\r\n"
+                "objects 0\r\n")
+        self.assertIsNone(drive.camera_offset(text))
+        self.assertIsNone(drive.camera_view(text))
+
     def test_keep_probe_without_a_probe_file_gives_no_offset_and_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             prof = os.path.join(tmp, "profile")
@@ -89,6 +112,88 @@ class CameraProbe(unittest.TestCase):
             folder = os.path.join(tmp, "probes")
             self.assertIsNone(drive.keep_probe(prof, folder, "01-x-eye"))
             self.assertFalse(os.path.exists(folder))
+
+
+class CameraView(unittest.TestCase):
+    def test_the_view_line_gives_the_near_plane_and_the_fov(self):
+        text = ("304822 asked 1524.3 448.59 7319.0 122.1 -2.0\r\n"
+                "cam 1524.3 448.59 7319.0 ori 122.1 -2.0 0.0\r\n"
+                "view near 0.1 fov 70.0\r\n"
+                "objects 0\r\n")
+        self.assertEqual(drive.camera_view(text), {"near": 0.1, "fov": 70.0})
+
+    def test_a_probe_without_the_view_line_gives_nothing(self):
+        self.assertIsNone(drive.camera_view(""))
+        self.assertIsNone(drive.camera_view("1 asked 0.0 100.0 0.0 0.0 -2.0\r\n"
+                                            "cam 0.0 100.0 0.0 ori 0.0 -2.0 0.0\r\nobjects 0\r\n"))
+
+    def test_a_view_line_whose_numbers_are_not_numbers_gives_nothing(self):
+        self.assertIsNone(drive.camera_view("view near abc fov 70.0\r\n"))
+        self.assertIsNone(drive.camera_view("view near 0.1 fov \r\n"))
+        self.assertIsNone(drive.camera_view("view near 0.1\r\n"))
+        self.assertIsNone(drive.camera_view("view 0.1 70.0\r\n"))
+        self.assertIsNone(drive.camera_view("view near_before 0.5 near 0.1 fov 70.0\r\n"))
+
+
+class PlayerPosition(unittest.TestCase):
+    def test_the_player_line_gives_the_position_this_client_sees(self):
+        text = ("1 asked 0.0 100.0 0.0 0.0 -2.0\r\ncam 0.0 100.0 0.0 ori 0.0 -2.0 0.0\r\n"
+                "player 1524.3 448.59 7319.0\r\nobjects 0\r\n")
+        self.assertEqual(drive.player_position(text), (1524.3, 448.59, 7319.0))
+
+    def test_no_player_gives_nothing(self):
+        self.assertIsNone(drive.player_position("1 asked 0.0 100.0 0.0 0.0 -2.0\r\nplayer none\r\n"))
+
+    def test_a_probe_without_the_player_line_gives_nothing(self):
+        self.assertIsNone(drive.player_position(""))
+        self.assertIsNone(drive.player_position("cam 0.0 100.0 0.0 ori 0.0 -2.0 0.0\r\n"))
+
+    def test_a_player_line_whose_numbers_are_not_numbers_gives_nothing(self):
+        self.assertIsNone(drive.player_position("player abc 1.0 2.0\r\n"))
+        self.assertIsNone(drive.player_position("player 1.0 2.0\r\n"))
+        self.assertIsNone(drive.player_position("player 1.0 2.0 3.0 4.0\r\n"))
+
+
+class ShotSize(unittest.TestCase):
+    def test_without_a_size_the_game_window_is_1280_by_720(self):
+        self.assertEqual(drive.shot_size({}), (1280, 720))
+        self.assertEqual(drive.shot_size({"SHOT_SIZE": ""}), (1280, 720))
+        self.assertEqual(drive.shot_size({"SHOT_SIZE": " "}), (1280, 720))
+
+    def test_the_size_comes_from_the_environment_in_pixels(self):
+        self.assertEqual(drive.shot_size({"SHOT_SIZE": "3840x2160"}), (3840, 2160))
+        self.assertEqual(drive.shot_size({"SHOT_SIZE": " 1280 x 720 "}), (1280, 720))
+
+    def test_a_size_that_is_not_width_by_height_is_refused_and_the_error_names_the_variable(self):
+        for bad in ("3840", "3840x", "x2160", "3840x2160x3", "wide x high", "0x720", "3840x-1"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as caught:
+                drive.shot_size({"SHOT_SIZE": bad})
+            self.assertIn("SHOT_SIZE", str(caught.exception))
+
+
+class GrimArgs(unittest.TestCase):
+    def test_the_shot_is_the_whole_window_and_needs_no_scaling_at_1280_px(self):
+        self.assertEqual(drive.grim_args({}), ["-g", "0,0 1280x720"])
+
+    def test_a_larger_window_is_scaled_down_to_1280_px_wide(self):
+        self.assertEqual(drive.grim_args({"SHOT_SIZE": "3840x2160"}),
+                         ["-g", "0,0 3840x2160", "-s", "0.3333"])
+        self.assertEqual(drive.grim_args({"SHOT_SIZE": "1920x1080"}),
+                         ["-g", "0,0 1920x1080", "-s", "0.6667"])
+        self.assertEqual(drive.grim_args({"SHOT_SIZE": "2560x1440"}),
+                         ["-g", "0,0 2560x1440", "-s", "0.5"])
+
+    def test_a_crop_takes_the_region_and_its_scaling_from_its_own_width(self):
+        self.assertEqual(drive.grim_args({"SHOT_CROP": "3,29 1274x688", "SHOT_SIZE": "3840x2160"}),
+                         ["-g", "3,29 1274x688"])
+        self.assertEqual(drive.grim_args({"SHOT_CROP": "0,0 2560x1440"}),
+                         ["-g", "0,0 2560x1440", "-s", "0.5"])
+
+    def test_a_crop_that_is_not_a_region_is_refused_and_the_error_names_the_variable(self):
+        for bad in ("whatever", "0,0"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as caught:
+                drive.grim_args({"SHOT_CROP": bad})
+            self.assertIn("SHOT_CROP", str(caught.exception))
 
 
 if __name__ == "__main__":

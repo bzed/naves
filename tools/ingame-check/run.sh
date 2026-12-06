@@ -23,8 +23,10 @@
 # Needs: dayzmake 2.0.0 or newer, sway, grim, ImageMagick (montage), python3, a DayZ client (app 221100),
 # the DayZ Server (app 223350) and Proton as for dayz-client-headless.sh of the dayz-dev skill.
 # Environment: STEAM_ROOT (default ~/.steam/debian-installation), DAYZ_DEV_SCRIPTS (the dayz-dev skill's
-# scripts folder, default ~/.claude/skills/dayz-dev/scripts), SHOT_CROP (grim region, see drive.py),
-# MIN_FREE_GB (free memory needed to start, default 20).
+# scripts folder, default ~/.claude/skills/dayz-dev/scripts), RES (the headless output's size; defaults to the
+# game window's size from the player's DayZ.cfg), SHOT_CROP (grim region, see drive.py), MIN_FREE_GB (free
+# memory needed to start, default 20). SHOT_SIZE (the game window's size, see drive.py) is passed on by the
+# run itself and not meant to be set.
 set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -200,6 +202,32 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 [ $ready -eq 1 ] || die "the server did not load the mission in 180 s, see $TREE/profiles"
+
+# --- the game window's size ------------------------------------------------------------------------------
+# The client draws its window at the size in the player's DayZ.cfg since its update of 2026-11-30, whatever
+# the headless output is: a shot of the whole output would photograph the corner of the window. The output is
+# made that size instead. The file is only read; 1280x720 when it has no usable pair of values.
+window_size() {
+  local cfg=$1 w h
+  [ -f "$cfg" ] || { echo 1280x720; return; }
+  w=$(sed -n 's/^[[:space:]]*WindowWidth[[:space:]]*=[[:space:]]*\([0-9][0-9]*\)[[:space:]]*;.*$/\1/p' "$cfg" | head -n 1)
+  h=$(sed -n 's/^[[:space:]]*WindowHeight[[:space:]]*=[[:space:]]*\([0-9][0-9]*\)[[:space:]]*;.*$/\1/p' "$cfg" | head -n 1)
+  if [ -n "$w" ] && [ -n "$h" ] && [ "$w" -ge 320 ] && [ "$w" -le 7680 ] && [ "$h" -ge 240 ] && [ "$h" -le 4320 ]
+  then
+    echo "${w}x${h}"
+  else
+    echo 1280x720
+  fi
+}
+
+WINDOW=$(window_size "$DOCS/DayZ.cfg")
+if [ -n "${RES:-}" ]; then
+  echo "game window $WINDOW (from DayZ.cfg), keeping your RES=$RES"
+else
+  echo "game window $WINDOW (from DayZ.cfg)"
+  export RES=$WINDOW
+fi
+export SHOT_SIZE=$WINDOW
 
 # --- start the client, only inside headless sway -------------------------------------------------------
 for m in "$MOD_NAME" @NavesCam; do

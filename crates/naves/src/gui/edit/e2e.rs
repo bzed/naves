@@ -1023,7 +1023,6 @@ pub(crate) fn object_edits(check: &Check<'_>) -> ObjectCheck {
                     at: frame.to_geo(span.at.0, span.at.1).unwrap(),
                     ways: ways.clone(),
                     model: bridge_model.clone(),
-                    scale: None,
                     yaw_deg: None,
                     offset_m: 0.0,
                     earthwork: Earthwork::Fit,
