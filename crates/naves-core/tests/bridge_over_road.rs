@@ -19,7 +19,7 @@ use naves_core::bridgefit::{
     missing_at,
 };
 use naves_core::bridgekind::{
-    BridgeFit, BridgeKind, BridgeWater, Fallback, GROW_TURN_MAX_DEG, choose, crossing_thickness,
+    BridgeFit, BridgeKind, BridgeWater, Fallback, GROW_SIDEWAYS_M, choose, crossing_thickness,
     fit_bridges, fit_bridges_with_water, panel_slab,
 };
 use naves_core::catalog::testing::{Block, bridge_of_blocks, synthetic_catalog, synthetic_models};
@@ -656,11 +656,30 @@ fn a_grown_model_reads_its_interval_from_where_the_part_starts() {
     assert!(near(t, 1.7, 1e-6), "{t}");
 }
 
+/// The most any point of a line lies to the side of the straight chord between its first and last point.
+fn stray_from_chord(points: &[(f64, f64)]) -> f64 {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return 0.0;
+    };
+    let (dx, dy) = (last.0 - first.0, last.1 - first.1);
+    let run = dx.hypot(dy);
+    if !run.is_finite() || run <= 1e-9 {
+        return 0.0;
+    }
+    points
+        .iter()
+        .map(|p| {
+            let t = (((p.0 - first.0) * dx + (p.1 - first.1) * dy) / (run * run)).clamp(0.0, 1.0);
+            (p.0 - first.0 - t * dx).hypot(p.1 - first.1 - t * dy)
+        })
+        .fold(0.0_f64, f64::max)
+}
+
 #[test]
-fn a_model_is_slid_only_within_the_turn_limit() {
-    // the neighbour beyond the bridge's end bends by 3 degrees after 2 m; the model may grow there, but sliding
-    // it further would add the bend of the road beyond (a degree for every 1.5 degrees), and with the first 2.5 m
-    // already used the turn is 3 degrees: another 4 m of growth there would go past 5
+fn a_model_is_slid_only_as_far_as_the_road_stays_under_its_deck() {
+    // the neighbour beyond the bridge's end bends by 3 degrees after 2 m: the model may grow and be slid into it,
+    // and where the fit puts it, the deck (the straight chord of the grown stretch) stays within the 2 m limit of
+    // the road under it, which is what the placement's look at each candidate start measures
     let catalog = synthetic_catalog();
     let mut features = over_road(
         Family::Asf1,
@@ -675,10 +694,20 @@ fn a_model_is_slid_only_within_the_turn_limit() {
     let turned = (end.0 + 22.0, 500.0);
     let after = (turned.0 + 300.0 * bend.cos(), 500.0 - 300.0 * bend.sin());
     features[2] = feature(3, Family::Asf1, false, 0, &[3, 4], &[end, turned, after]);
-    let (_, fits) = fits(&features, &catalog);
+    let (graph, fits) = fits(&features, &catalog);
     let fit = &fits[0];
-    let turn = fit.own_turn_deg + fit.turn_deg.0 + fit.turn_deg.1;
-    assert!(turn <= GROW_TURN_MAX_DEG + 1e-9, "{turn}");
+    assert!(
+        matches!(fit.kind, BridgeKind::Model { .. }),
+        "{:?}",
+        fit.kind
+    );
+    let deck = graph
+        .stretches
+        .iter()
+        .find(|s| s.id == fit.stretch)
+        .unwrap();
+    let stray = stray_from_chord(&deck.points);
+    assert!(stray <= GROW_SIDEWAYS_M + 1e-9, "{stray}");
 }
 
 #[test]

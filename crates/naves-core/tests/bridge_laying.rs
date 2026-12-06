@@ -821,7 +821,13 @@ fn the_lead_changes_the_neighbour_only_within_what_it_replaces() {
     else {
         panic!("{:?}", fits[0].lead);
     };
-    assert!(close(turn_deg, 30.0, 1e-6) && straight >= 4.0 && replaced >= straight + 4.0);
+    // the deck grows into the 30 degree turn of the road, so that road leaves the deck's end heading by less than the
+    // 30 degrees it leaves the bridge's own line by, and the lead is as long as the pieces need
+    assert!(turn_deg > 20.0 && turn_deg < 30.0, "{turn_deg}");
+    assert!(
+        straight >= 4.0 && replaced >= straight + 4.0,
+        "{straight} {replaced}"
+    );
     let before = |g: &naves_core::roadnet::RoadGraph| {
         g.stretches
             .iter()
@@ -831,16 +837,37 @@ fn the_lead_changes_the_neighbour_only_within_what_it_replaces() {
             .clone()
     };
     let (old, new) = (before(&built), before(&graph));
-    // the node is where it was, the point before it is on the deck's axis, and the road beyond `replaced`
-    // metres from the node is the road it was
-    assert_eq!(old.last(), new.last());
+    // the deck grows into the road before it, so that road ends where the deck begins; the lead leaves that place on
+    // the deck's axis, and the road beyond `replaced` metres from it is the road it was
     let node = *new.last().unwrap();
-    let axis = new[new.len() - 2];
-    // the deck leaves the node at 30 degrees, so its axis extended backwards points south-west
-    let (sin, cos) = 30.0_f64.to_radians().sin_cos();
     assert!(
-        close(axis.0, node.0 - straight * cos, 1e-6)
-            && close(axis.1, node.1 - straight * sin, 1e-6)
+        close(node.0, 400.0 - fits[0].grown.0, 1e-3),
+        "{node:?} for {:?}",
+        fits[0].grown
+    );
+    let axis = new[new.len() - 2];
+    // the deck lies on the chord between the ends of the stretch it spans, and the lead leaves the node on that
+    // chord's heading for `straight` metres, towards the road it takes over
+    let deck = graph
+        .stretches
+        .iter()
+        .find(|s| s.id.starts_with("2:"))
+        .unwrap();
+    let far = *deck
+        .points
+        .iter()
+        .max_by(|a, b| {
+            (a.0 - node.0)
+                .hypot(a.1 - node.1)
+                .total_cmp(&(b.0 - node.0).hypot(b.1 - node.1))
+        })
+        .unwrap();
+    let (ux, uy) = (node.0 - far.0, node.1 - far.1);
+    let run = ux.hypot(uy);
+    assert!(
+        close(axis.0, node.0 + straight * ux / run, 1e-6)
+            && close(axis.1, node.1 + straight * uy / run, 1e-6),
+        "{axis:?} of {node:?} on {far:?}"
     );
     assert_eq!(old.first(), new.first());
     assert!(

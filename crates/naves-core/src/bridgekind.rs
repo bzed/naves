@@ -7,8 +7,8 @@
 //!
 //! - a bridge of at most [`FILL_MAX_M`] is plain road on the terrain;
 //! - one model of [`bridge_for`] at its own size across the whole bridge, the shortest that is at least as long as
-//!   it (a chain of the family's longest model where none is), grown into the road at both ends along a straight
-//!   line ([`straight_room`]) and on a bridge that does not turn too much;
+//!   it (a chain of the family's longest model where none is), grown into the road at both ends
+//!   ([`straight_room`]), where the road line under it stays within [`GROW_SIDEWAYS_M`] of the straight deck;
 //! - where no model fits and nothing passes underneath ([`underneath`]), an embankment: plain road that the dips
 //!   stage fills the ground up to ([`BridgeKind::Embankment`]);
 //! - where something passes underneath, one model over the crossing interval and road on an embankment around it;
@@ -40,9 +40,15 @@ use crate::roadplace::{bridge_for, model_name};
 pub const FILL_MAX_M: f64 = 3.0;
 /// How much of the crossing under a bridge a part must cover beyond the crossing itself, on each side, in metres.
 pub const WATER_MARGIN_M: f64 = 1.0;
-/// A model and the road it grows into may turn by at most this many degrees in total: the bridge's own line
-/// and the grown parts at both ends together.
-pub const GROW_TURN_MAX_DEG: f64 = 5.0;
+/// The room a bridge span may reach past the end of its stretch ([`straight_room`]) is cut where the road beyond
+/// turns by more than this many degrees in total from the stretch's own heading at its end on: a span lies on one
+/// straight line, and the road it covers must be straight there. Bridge models grow by [`GROW_SIDEWAYS_M`] instead.
+pub const SPAN_TURN_MAX_DEG: f64 = 5.0;
+/// The farthest, in metres, the road line under a straight model may stray sideways from the model's deck: a deck
+/// is laid straight on the chord between the ends of the road the model spans (see
+/// [`crate::roadplace::place_network`]), and its ends may lie in the banks, so what a model can cover is a road
+/// that stays near that chord, not one that is straight. The same value as [`crate::dips::BRIDGE_STRAIGHT_M`].
+pub const GROW_SIDEWAYS_M: f64 = 2.0;
 /// The road a bridge grows into keeps at least this much of its length (so a grown bridge ends this far
 /// before a junction, another bridge or a dead end).
 pub const GROW_KEEP_M: f64 = 1.0;
@@ -150,13 +156,13 @@ pub enum Fallback {
         /// The model's path.
         model: String,
     },
-    /// The bridge, with the road the model would grow into, turns by more than [`GROW_TURN_MAX_DEG`]: the next
-    /// model is tried.
-    ModelBends {
+    /// The model would lie more than [`GROW_SIDEWAYS_M`] to the side of the straight chord its deck is laid on: the
+    /// next model is tried.
+    ModelStrays {
         /// The model's path.
         model: String,
-        /// The total turn, in degrees.
-        deg: f64,
+        /// How far the road line strays from the deck, in metres.
+        m: f64,
     },
     /// No model of the road could be laid: an embankment where nothing passes underneath, else a part over the
     /// crossing or a panel row.
@@ -190,11 +196,9 @@ impl fmt::Display for Fallback {
                 "{} has no room along the straight road",
                 model_name(model)
             ),
-            Fallback::ModelBends { model, deg } => write!(
-                f,
-                "{} would lie on a line that turns by {deg:.1} degrees",
-                model_name(model)
-            ),
+            Fallback::ModelStrays { model, m } => {
+                write!(f, "{} would leave the road by {m:.1} m", model_name(model))
+            }
             Fallback::NoModelFits => write!(f, "no bridge model fits the whole bridge"),
             Fallback::PanelsOverCrossing => {
                 write!(f, "no model fits over what passes underneath")
@@ -232,19 +236,8 @@ pub enum RoomEnd {
     Bridge,
     /// The end is a dead end.
     DeadEnd,
-    /// The road beyond turns by more than [`GROW_TURN_MAX_DEG`] at the end itself.
-    KinkAtJoint {
-        /// The turn there, in degrees.
-        deg: f64,
-    },
-    /// The road beyond turns by more than [`GROW_TURN_MAX_DEG`] in total after `m` metres.
-    TurnAfter {
-        /// How far the road is straight enough.
-        m: f64,
-        /// The total turn where it ends.
-        deg: f64,
-    },
-    /// The stretch beyond ends (it keeps [`GROW_KEEP_M`]).
+    /// The stretch beyond ends (it keeps [`GROW_KEEP_M`]): how far a model may really grow into it is then up to the
+    /// [`GROW_SIDEWAYS_M`] of the road under it, not to this room.
     ShortNeighbour,
     /// The stretch beyond is a tunnel.
     Tunnel,
@@ -257,10 +250,6 @@ impl fmt::Display for RoomEnd {
             RoomEnd::BridgeNode => write!(f, "node of bridges"),
             RoomEnd::Bridge => write!(f, "another bridge"),
             RoomEnd::DeadEnd => write!(f, "dead end"),
-            RoomEnd::KinkAtJoint { deg } => write!(f, "turn of {deg:.1} degrees at the end"),
-            RoomEnd::TurnAfter { m, deg } => {
-                write!(f, "turn of {deg:.1} degrees after {m:.1} m")
-            }
             RoomEnd::ShortNeighbour => write!(f, "the road beyond ends"),
             RoomEnd::Tunnel => write!(f, "tunnel"),
         }
@@ -310,28 +299,29 @@ impl Choice {
     }
 }
 
-/// The total turn of the road beyond an end of a bridge at each of its points, as `(metres from the end,
-/// degrees)` in order.
-pub type Bends = Vec<(f64, f64)>;
-
 /// An OpenStreetMap bridge as [`choose`] sees it.
 pub struct BridgeSite<'a> {
     /// Its length along its line, before any growth.
     pub length: f64,
     /// The road's surface.
     pub family: Family,
-    /// The room along the straight road beyond its start and beyond its end (see [`straight_room`]).
+    /// The room along the road beyond its start and beyond its end: how far a model may grow into it, whatever the
+    /// turns of that road (the neighbour's length less [`GROW_KEEP_M`]). How far it really grows is then up to the
+    /// road under its deck staying within [`GROW_SIDEWAYS_M`] of the deck.
     pub room: (f64, f64),
-    /// The total turn of its own line, in degrees (the sum of the turns at its points).
-    pub turn_deg: f64,
-    /// Per end (start, end): the total turn of the road beyond it, from the bridge's own heading at that end
-    /// on, at each point of that road, as `(metres from the end, degrees)` in order.
-    pub bends: (Bends, Bends),
     /// Whether one of its ends is a node where only bridges meet.
     pub at_bridge_node: bool,
     /// Its own line, in map metres, in the stretch's stored direction: the line a part is laid along and its
     /// turns are measured on.
     pub points: &'a [(f64, f64)],
+    /// Its own line with the room of the road beyond its two ends (see [`BridgeSite::room`]), in map metres and in
+    /// the stretch's stored direction: the line a model's deck is measured against (see [`GROW_SIDEWAYS_M`]), which
+    /// reaches where a part that grows into the road lies. Empty for a site without a road beyond it; the bridge's
+    /// own [`BridgeSite::points`] are measured then.
+    pub line: &'a [(f64, f64)],
+    /// How far [`BridgeSite::line`] runs before the bridge's own start, in metres: the station of the bridge's start
+    /// along it.
+    pub line_offset: f64,
     /// The intervals under its line that something passes through, in metres from its start along it (see
     /// [`underneath`]), already joined: the crossing intervals of water and the deep gaps.
     pub crossings: Vec<(f64, f64)>,
@@ -353,14 +343,35 @@ impl fmt::Debug for BridgeSite<'_> {
             .field("length", &self.length)
             .field("family", &self.family)
             .field("room", &self.room)
-            .field("turn_deg", &self.turn_deg)
-            .field("bends", &self.bends)
             .field("at_bridge_node", &self.at_bridge_node)
             .field("points", &self.points)
+            .field("line", &self.line)
+            .field("line_offset", &self.line_offset)
             .field("crossings", &self.crossings)
             .field("below", &self.below)
             .field("reach", &self.reach)
             .finish_non_exhaustive()
+    }
+}
+
+impl BridgeSite<'_> {
+    /// The line the sideways limit is measured on, and how far its first point runs before the bridge's start: the
+    /// road beyond the bridge's ends ([`BridgeSite::line`]) where the site has one, else the bridge's own line.
+    fn road_line(&self) -> (&[(f64, f64)], f64) {
+        if self.line.is_empty() {
+            (self.points, 0.0)
+        } else {
+            (self.line, self.line_offset)
+        }
+    }
+
+    /// How far the road line under a part that lies from `start` (metres along the bridge's line from its start,
+    /// negative into the road before it, past its length into the road after it) to `start + part` strays sideways
+    /// from the straight chord its deck is laid on (see [`GROW_SIDEWAYS_M`] and [`crate::roadplace`]); `None` where
+    /// there is no line to measure.
+    fn stray(&self, start: f64, part: f64) -> Option<f64> {
+        let (line, offset) = self.road_line();
+        chord_stray(line, start + offset, start + part + offset)
     }
 }
 
@@ -473,12 +484,44 @@ fn place(part: f64, length: f64, room: (f64, f64)) -> Option<(f64, f64)> {
     (before + after + EPS_M >= missing).then_some((before, after))
 }
 
-/// The total turn of the first `d` metres of the road beyond an end (`bends`, see [`BridgeSite::bends`]), in
-/// degrees; 0 for no growth.
-fn turn_over(bends: &[(f64, f64)], d: f64) -> f64 {
+/// Where a part `part` long lies on a bridge `length` long within `room` at each end, and how far the road under it
+/// then strays from its deck (see [`BridgeSite::stray`]): [`place`]'s placement, and where that one leaves the road,
+/// the same part with all of its growth at one end, which is where the road needs it when it bends at the other. The
+/// first of the three that stays within [`GROW_SIDEWAYS_M`]; where none does, the one that strays least. `None` where
+/// the part does not fit the room at all.
+fn lay_along(
+    site: &BridgeSite,
+    part: f64,
+    length: f64,
+    room: (f64, f64),
+) -> Option<((f64, f64), f64)> {
+    let (before, after) = place(part, length, room)?;
+    let missing = part - length;
+    let at_start = missing.min(clean(room.0)).max(0.0);
+    let at_end = missing.min(clean(room.1)).max(0.0);
+    let mut best: Option<((f64, f64), f64)> = None;
+    for grown in [
+        (before, after),
+        (at_start, missing - at_start),
+        (missing - at_end, at_end),
+    ] {
+        let stray = site.stray(-grown.0, part).unwrap_or(f64::INFINITY);
+        if stray <= GROW_SIDEWAYS_M + EPS_M {
+            return Some((grown, stray));
+        }
+        if best.is_none_or(|(_, least)| stray < least) {
+            best = Some((grown, stray));
+        }
+    }
+    best
+}
+
+/// The total turn of the first `d` metres of the road beyond an end of a bridge, from its `turns` (metres from the
+/// end and the turn up to there, see [`BridgeFit::turn_deg`]), in degrees; 0 for no growth.
+fn turn_over(turns: &[(f64, f64)], d: f64) -> f64 {
     let mut turn = 0.0;
     let mut from = 0.0;
-    for &(to, total) in bends {
+    for &(to, total) in turns {
         if from >= d - EPS_M {
             break;
         }
@@ -666,30 +709,46 @@ fn next_station(points: &[(f64, f64)], from: f64, chord: f64) -> Option<f64> {
     None
 }
 
-/// Whether the line `points` stays within [`crate::dips::BRIDGE_STRAIGHT_M`] of the chord between the stations
-/// `from` and `to`, sampled every [`GROUND_STEP_M`]: a deck on the chord must not stand over the line's own.
-fn follows_chord(points: &[(f64, f64)], from: f64, to: f64) -> bool {
-    let (Some(a), Some(b)) = (point_at(points, from), point_at(points, to)) else {
-        return false;
-    };
+/// How far the line `points` strays sideways from the straight chord between its points at the stations `from` and
+/// `to`: the most any point of the line between them lies to the side of that chord, sampled every [`GROUND_STEP_M`]
+/// and at both ends. `None` where there is no line to measure, where a station is not a number and where the chord
+/// has no direction (nothing strays from such a chord).
+fn chord_stray(points: &[(f64, f64)], from: f64, to: f64) -> Option<f64> {
+    if !(from.is_finite() && to.is_finite()) {
+        return None;
+    }
+    let (a, b) = (point_at(points, from)?, point_at(points, to)?);
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let run = dx.hypot(dy);
     if !(run.is_finite() && run > EPS_M) {
-        return false;
+        return None;
     }
+    let mut most: f64 = 0.0;
     let mut at = from;
-    while at <= to + EPS_M {
-        let Some(p) = point_at(points, at) else {
-            return false;
-        };
+    loop {
+        let p = point_at(points, at)?;
         let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (run * run)).clamp(0.0, 1.0);
         let stray = (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy);
-        if !(stray.is_finite() && stray <= crate::dips::BRIDGE_STRAIGHT_M + EPS_M) {
-            return false;
+        if !stray.is_finite() {
+            return None;
         }
-        at += GROUND_STEP_M;
+        most = most.max(stray);
+        if at >= to - EPS_M {
+            return Some(most);
+        }
+        at = if at + GROUND_STEP_M > to {
+            to
+        } else {
+            at + GROUND_STEP_M
+        };
     }
-    true
+}
+
+/// Whether the line `points` stays within [`crate::dips::BRIDGE_STRAIGHT_M`] of the chord between the stations
+/// `from` and `to`: a deck on the chord must not stand over the line's own.
+fn follows_chord(points: &[(f64, f64)], from: f64, to: f64) -> bool {
+    chord_stray(points, from, to)
+        .is_some_and(|stray| stray <= crate::dips::BRIDGE_STRAIGHT_M + EPS_M)
 }
 
 /// Stations along `points` (arclength, from `from_m`) where `count` straight chords of length `chord` start and end:
@@ -860,11 +919,12 @@ fn embankment(catalog: &PieceCatalog, site: &BridgeSite, fallback: Vec<Fallback>
 ///   node where only bridges meet: [`BridgeKind::Fill`].
 /// - One model of [`bridge_for`] across the whole bridge, grown into the road at both ends: the shortest model at
 ///   least as long as the bridge, else a chain of the family's longest (a model of [`UNCHAINED_MODELS`] only where
-///   it covers the whole bridge). It must fit the straight room ([`straight_room`]), the bridge's own turn with
-///   the turn of the grown parts ([`GROW_TURN_MAX_DEG`] together), and a model on posts only where every post
-///   reaches the original ground (within the model's reach below the deck level, the line between the ground at
-///   the part's two ends, and at most [`POST_ABOVE_DECK_M`] above it). A model that fails is left out, its reason
-///   goes to [`Choice::fallback`], and the next model is tried; a bridge is never scaled to fit.
+///   it covers the whole bridge). It must fit the room along the road beyond its ends ([`BridgeSite::room`]), the
+///   road under its whole length, the bridge's own and the grown parts, must stay within [`GROW_SIDEWAYS_M`] of the
+///   straight deck it is laid on, and a model on posts only where every post reaches the original ground (within the
+///   model's reach below the deck level, the line between the ground at the part's two ends, and at most
+///   [`POST_ABOVE_DECK_M`] above it). A model that fails is left out, its reason goes to [`Choice::fallback`], and
+///   the next model is tried; a bridge is never scaled to fit.
 /// - Where no model fits and nothing is underneath ([`underneath`]): [`BridgeKind::Embankment`], plain road held
 ///   to the [`BridgeLine`] that the dips stage fills the ground up to.
 /// - Where something is underneath: one model (or a chain) over that interval, centred on it and reaching into
@@ -879,7 +939,7 @@ fn embankment(catalog: &PieceCatalog, site: &BridgeSite, fallback: Vec<Fallback>
 ///
 /// Where roads cross below the bridge ([`BridgeSite::below`]) the part must also let each pass through its
 /// opening (see [`crate::bridgefit`]), in this order: the part the table gives, slid along the bridge's line
-/// within its room (and its turn limit, and its posts); the panel row of the bridge's own length
+/// within its room (and the sideways limit of its deck, and its posts); the panel row of the bridge's own length
 /// ([`Fallback::ModelBlocksRoad`]); else the placement that leaves the least of the roads' intervals under a
 /// solid part or outside the deck, which [`Choice::below`] reports. Standing geometry (the cross walls of
 /// `bridge_concrete3`) never passes a road. A panel grid not over a road is never lengthened; over a road it is
@@ -954,24 +1014,17 @@ fn whole_bridge(
     let mut excluded: Vec<String> = Vec::new();
     while let Some((model, count)) = pick(models, length, &excluded) {
         let part = times(count) * model.length;
-        let Some(grown) = place(part, length, room) else {
+        let Some((grown, stray)) = lay_along(site, part, length, room) else {
             fallback.push(Fallback::ModelNoRoom {
                 model: model.model.clone(),
             });
             excluded.push(model.model.clone());
             continue;
         };
-        let turn = clean(site.turn_deg)
-            + turn_over(&site.bends.0, grown.0)
-            + turn_over(&site.bends.1, grown.1);
-        if turn.is_nan() || turn > GROW_TURN_MAX_DEG + 1e-9 || !site.turn_deg.is_finite() {
-            fallback.push(Fallback::ModelBends {
+        if stray.is_nan() || stray > GROW_SIDEWAYS_M + EPS_M {
+            fallback.push(Fallback::ModelStrays {
                 model: model.model.clone(),
-                deg: if site.turn_deg.is_finite() {
-                    turn
-                } else {
-                    f64::INFINITY
-                },
+                m: stray,
             });
             excluded.push(model.model.clone());
             continue;
@@ -1028,13 +1081,11 @@ fn over_crossing(
             return None;
         }
         let grown = (-start, start + part - length);
-        let turn = line_turn(&slice_points(site.points, start, start + part))
-            + turn_over(&site.bends.0, clean(grown.0))
-            + turn_over(&site.bends.1, clean(grown.1));
-        if turn.is_nan() || turn > GROW_TURN_MAX_DEG + 1e-9 {
-            fallback.push(Fallback::ModelBends {
+        let stray = site.stray(start, part).unwrap_or(f64::INFINITY);
+        if stray.is_nan() || stray > GROW_SIDEWAYS_M + EPS_M {
+            fallback.push(Fallback::ModelStrays {
                 model: model.model.clone(),
-                deg: turn,
+                m: stray,
             });
             excluded.push(model.model.clone());
             continue;
@@ -1278,14 +1329,6 @@ fn over_roads(catalog: &PieceCatalog, site: &BridgeSite, mut choice: Choice) -> 
             let missing_len = part - site.length;
             let valid = |start: f64| {
                 let (g0, g1) = (-start, missing_len + start);
-                let own = if embankment {
-                    line_turn(&slice_points(site.points, start, start + part))
-                } else {
-                    clean(site.turn_deg)
-                };
-                let turn = own
-                    + turn_over(&site.bends.0, g0.max(0.0))
-                    + turn_over(&site.bends.1, g1.max(0.0));
                 let deck = if embankment {
                     (
                         bridge_height(site, start),
@@ -1294,7 +1337,8 @@ fn over_roads(catalog: &PieceCatalog, site: &BridgeSite, mut choice: Choice) -> 
                 } else {
                     ground_deck(site, site.length, (g0, g1))
                 };
-                turn <= GROW_TURN_MAX_DEG + 1e-9
+                site.stray(start, part)
+                    .is_some_and(|stray| stray <= GROW_SIDEWAYS_M + EPS_M)
                     && (!bm.posts() || posts_reach(bm, count, site, (g0, g1), deck))
                     && (!embankment
                         || interval
@@ -1414,39 +1458,28 @@ struct End {
     /// Its points from the bridge's end outwards.
     points: Vec<(f64, f64)>,
     /// Per point after the first: the distance from the bridge's end and the total turn up to there, in
-    /// degrees, from the bridge's own heading at its end on.
+    /// degrees, from the bridge's own heading at its end on; the report's [`BridgeFit::turn_deg`].
     turns: Vec<(f64, f64)>,
-    /// How far from the bridge's end the road stays within [`GROW_TURN_MAX_DEG`] of turn, and the turn where
-    /// it stops; `None` if it does not stop before the neighbour's end.
+    /// How far from the bridge's end the road stays within [`SPAN_TURN_MAX_DEG`] of turn, and the turn where it
+    /// stops; `None` if it does not stop before the neighbour's end.
     straight: Option<(f64, f64)>,
     /// The neighbour's length.
     length: f64,
 }
 
 impl End {
-    /// The straight room: as far as the road is straight, with [`GROW_KEEP_M`] of the neighbour kept.
+    /// The room a span may reach into this end ([`straight_room`]): as far as the road is straight, with
+    /// [`GROW_KEEP_M`] of the neighbour kept.
     fn room(&self) -> f64 {
         let straight = self.straight.map_or(self.length, |s| s.0);
         clean(straight.min(self.length - GROW_KEEP_M))
     }
 
-    /// The room whatever the turns.
+    /// The room a bridge model may grow into this end, whatever the turns of the road: the neighbour's length less
+    /// [`GROW_KEEP_M`]. How far it really grows is then up to the road under its deck staying within
+    /// [`GROW_SIDEWAYS_M`] of it.
     fn reach(&self) -> f64 {
         clean(self.length - GROW_KEEP_M)
-    }
-
-    /// Why the room ends.
-    fn why(&self) -> RoomEnd {
-        match self.straight {
-            Some((m, deg)) if m < self.length - GROW_KEEP_M => {
-                if m <= EPS_M {
-                    RoomEnd::KinkAtJoint { deg }
-                } else {
-                    RoomEnd::TurnAfter { m, deg }
-                }
-            }
-            _ => RoomEnd::ShortNeighbour,
-        }
     }
 }
 
@@ -1499,7 +1532,7 @@ fn end_of(
             total += previous.map_or(0.0, |p| turn_deg(p, h));
             previous = Some(h);
         }
-        if total > GROW_TURN_MAX_DEG + 1e-9 {
+        if total > SPAN_TURN_MAX_DEG + 1e-9 {
             straight.get_or_insert((along, total));
         }
         along += seg;
@@ -1522,24 +1555,30 @@ fn ends_of(graph: &RoadGraph, i: usize) -> (Result<End, RoomEnd>, Result<End, Ro
     (before, after)
 }
 
-/// The room of an end, 0 without a road beyond.
+/// The room a span may reach into an end (see [`End::room`]), 0 without a road beyond.
 fn room_of(end: &Result<End, RoomEnd>) -> f64 {
     end.as_ref().map_or(0.0, End::room)
 }
 
-/// Why the room of an end ends.
+/// The room a bridge model may grow into an end (see [`End::reach`]), 0 without a road beyond.
+fn reach_of(end: &Result<End, RoomEnd>) -> f64 {
+    end.as_ref().map_or(0.0, End::reach)
+}
+
+/// Why the room of an end ends: the neighbour's end, or why there is none.
 fn why_of(end: &Result<End, RoomEnd>) -> RoomEnd {
     match end {
-        Ok(e) => e.why(),
+        Ok(_) => RoomEnd::ShortNeighbour,
         Err(why) => *why,
     }
 }
 
-/// How far a bridge on stretch `i` may grow beyond its start and beyond its end: along the stretch that
-/// continues it there (at a crossing of exactly two stretches, plain road; a filled bridge is plain road), as
-/// long as that road turns by at most [`GROW_TURN_MAX_DEG`] in total from the bridge's own heading at its end
-/// on, keeping [`GROW_KEEP_M`] of it. 0 at a junction, a dead end, another bridge or a stretch not in the
-/// graph.
+/// How far a bridge span ([`crate::roadnet::with_bridge_spans`]) may reach beyond the start and beyond the end of
+/// stretch `i`: along the stretch that continues it there (at a crossing of exactly two stretches, plain road; a
+/// filled bridge is plain road), as long as that road turns by at most [`SPAN_TURN_MAX_DEG`] in total from the
+/// stretch's own heading at its end on, keeping [`GROW_KEEP_M`] of it. 0 at a junction, a dead end, another bridge or
+/// a stretch not in the graph. A bridge model does not grow by this: it grows wherever the road under its deck stays
+/// within [`GROW_SIDEWAYS_M`] of it ([`BridgeSite::room`]).
 #[must_use]
 pub fn straight_room(graph: &RoadGraph, stretch: usize) -> (f64, f64) {
     let (before, after) = ends_of(graph, stretch);
@@ -1696,7 +1735,8 @@ pub struct BridgeFit {
     pub lead: (Lead, Lead),
     /// The total turn of the road it grew into at its start and at its end, in degrees.
     pub turn_deg: (f64, f64),
-    /// The straight room beyond its start and its end.
+    /// The room along the road beyond its start and its end: the neighbour's length less [`GROW_KEEP_M`], whatever
+    /// its turns (see [`BridgeSite::room`]; a bridge span's room is [`straight_room`]).
     pub room: (f64, f64),
     /// Why that room ends, at its start and at its end.
     pub room_end: (RoomEnd, RoomEnd),
@@ -2120,13 +2160,14 @@ fn water_crossings(points: &[(f64, f64)], length: f64, water: &BridgeWater<'_>) 
     joined.map(|run| vec![run]).unwrap_or_default()
 }
 
-/// Every OpenStreetMap bridge of `graph` built from the part `choose` gives it, a model grown along the
-/// straight road as far as it needs, and for every bridge what it became and why.
+/// Every OpenStreetMap bridge of `graph` built from the part `choose` gives it, a model grown along the road as
+/// far as it needs, and for every bridge what it became and why.
 ///
 /// Bridge stretches that follow each other are first made one stretch ([`BridgeFit::stretches`] names them).
-/// Then, in the order of the stretches, each bridge's [`BridgeSite`] is measured (its length and own turn,
-/// [`straight_room`] and the turns of the road beyond, whether it touches a node of bridges, and the original
-/// ground from `ground`, a height at a map position) and `choose` decides. A model's growth past each end (where
+/// Then, in the order of the stretches, each bridge's [`BridgeSite`] is measured (its length and own turn, the room
+/// along the road beyond and the line with that road for the sideways limit, why that room ends, whether it touches a
+/// node of bridges, and the original ground from `ground`, a height at a map position) and `choose` decides. A
+/// model's growth past each end (where
 /// it is positive, never closer than [`GROW_KEEP_M`] to the next junction) is moved from the road beside it to
 /// the bridge, so a later bridge sees the road that is left. The nodes stay where they are in the graph, only
 /// their points move. A panel row covers the bridge and does not grow, except over a road below (see [`choose`]). Every stretch that was a bridge gets its
@@ -2181,24 +2222,19 @@ pub fn fit_bridges_with_water(
         let length = if length.is_finite() { length } else { f64::NAN };
         let own_turn = line_turn(&s.points);
         let (before, after) = ends_of(&g, i);
-        let room = (room_of(&before), room_of(&after));
+        let room = (reach_of(&before), reach_of(&after));
         let room_end = (why_of(&before), why_of(&after));
-        let reach = (
-            before.as_ref().map_or(0.0, End::reach),
-            after.as_ref().map_or(0.0, End::reach),
-        );
+        let reach = room;
         let (line, offset) = site_line(&g, i, (&before, &after), room);
         let beside = |along: f64, across: f64| ground_beside(&line, offset, along, across, ground);
-        let bends =
-            |end: &Result<End, RoomEnd>| end.as_ref().map(|e| e.turns.clone()).unwrap_or_default();
         let site = BridgeSite {
             length,
             family: s.family,
             room,
-            turn_deg: own_turn,
-            bends: (bends(&before), bends(&after)),
             at_bridge_node: room_end.0 == RoomEnd::BridgeNode || room_end.1 == RoomEnd::BridgeNode,
             points: &s.points,
+            line: &line,
+            line_offset: offset,
             crossings: water_crossings(&s.points, length, water),
             ground: &beside,
             below: roads_below(&g, i),

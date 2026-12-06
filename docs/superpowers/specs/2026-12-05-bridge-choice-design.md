@@ -31,11 +31,23 @@ For each OpenStreetMap bridge (`BridgeSite`), the first rule that fits decides:
    also over a stream (a culvert-sized crossing). Over a road it is still a panel grid (rule 4).
 1. **One model across the whole bridge.** The models of `bridge_for` for the road's family, shortest first: the
    shortest model at least as long as the bridge. Where no model is that long, a chain of the longest model, as
-   today. Then, as today, the model must have straight room for its growth (`place`, `straight_room`, `GROW_KEEP_M`),
-   must keep to the turn limit (`GROW_TURN_MAX_DEG`) and to the post rule (`posts_reach`), and must let the roads
-   below pass (`over_roads`, `bridgefit`). If a model fails a check, the next model is tried, as today for the post
-   rule. **New: `MODEL_FILL` goes.** A model may be any amount longer than its bridge. The extra length grows into
-   the road at both ends, and the ends lie in or under the banks.
+   today. Then, as today, the model must have room for its growth (`place`, `GROW_KEEP_M`), must keep the road under
+   its deck within the sideways limit (`GROW_SIDEWAYS_M`, see the revision below) and must keep to the post rule
+   (`posts_reach`), and must let the roads below pass (`over_roads`, `bridgefit`). If a model fails a check, the next
+   model is tried, as today for the post rule. **New: `MODEL_FILL` goes.** A model may be any amount longer than its
+   bridge. The extra length grows into the road at both ends, and the ends lie in or under the banks.
+
+   **Revision 2026-12-06 (the maintainer's decision after the Berchtesgaden build).** The 5° turn limit for a
+   model's growth (`GROW_TURN_MAX_DEG`) is replaced by a sideways limit. A model's deck is laid straight on the chord
+   between the ends of the road it spans, and its ends may lie in the banks, so what matters is how far the road
+   line strays sideways from that deck, not how much it turns: a model laid from `start` to `start + part` is accepted
+   where every point of the road between them, sampled every `GROUND_STEP_M` plus both ends, lies within
+   `GROW_SIDEWAYS_M` (2 m, the value of `BRIDGE_STRAIGHT_M`) of the chord. The room beyond a bridge's ends is the
+   neighbour's length less `GROW_KEEP_M`, whatever its turns; a part whose own placement would leave the road is also
+   tried with all of its growth at one end; and `Fallback::ModelBends` becomes `ModelStrays { model, m }` ("would
+   leave the road by X m"). The turn limit stays for the room a dip bridge's span may reach, as `SPAN_TURN_MAX_DEG`.
+   Why: in the Berchtesgaden build 60 of 84 bridges were panel grids, most of them under 20 m, and their 19.7 m to
+   25 m model had "no room along the straight road" only because the road bends by more than 5° at their ends.
 2. **Embankment.** Where rule 1 finds no model and **nothing is underneath** (see below), the bridge is built as
    road on an embankment (`BridgeKind::Embankment`, new): plain road pieces, held to the **bridge line** (see
    *Heights*). The dips stage then fills the ground up to the road (`DipAction::Fill`), which makes the embankment.
@@ -46,8 +58,8 @@ For each OpenStreetMap bridge (`BridgeSite`), the first rule that fits decides:
    - a. **One straight model** at its own size that covers the interval. The rest of the bridge becomes road
      (embankment, as in rule 2), fitted up to the model's ports the way the approach of a shifted model is fitted
      today (`fit_approach`). This is the existing "model shorter than its bridge" placement (`part_start_m`), with
-     the part placed over the interval instead of over the whole bridge. Room, turn, posts and roads below are
-     checked as in rule 1, but along the interval's line, and the room may reach into the road beyond the bridge.
+     the part placed over the interval instead of over the whole bridge. Room, sideways stray, posts and roads below
+     are checked as in rule 1, but along the interval's line, and the room may reach into the road beyond the bridge.
    - b. **A chain of straight models along the curve** where no single model fits because the line turns. The models
      are laid chord by chord along the bridge's line, each at its own size. Each joint turns by at most
      `CHAIN_JOINT_MAX_DEG` (new, proposed 7.5°), and at a joint the next model starts at the previous model's end
@@ -130,7 +142,7 @@ reporting the bridge under the original stretch id.
   is a new kind, `BridgeKind::Curve { model, count }`, whose part poses come from the line (like panels, chord by
   chord). Both kinds keep `Choice::grown`, `slid` and `part_start_m`, and the curve kind reports its joint turns.
 - `Fallback` gains the reasons a report needs: `NoModelFits` (rule 2 and 3), `CurveChain` (rule 3b) and `PanelsOverCrossing { why }` (rule 4, with the reason 3a and 3b failed).
-  `ModelNoRoom`, `ModelBends` and `ModelBlocksRoad` stay for the models tried.
+  `ModelNoRoom`, `ModelStrays` (was `ModelBends`) and `ModelBlocksRoad` stay for the models tried.
 - `report.json` `bridges[]` shows the new kinds and reasons in the same fields as today (`kind`, `built_from`,
   `fallback`). The manual's bridge table (`docs/manual/src/getting-started.md`, about lines 595–640) is rewritten for
   the new table, and `CHANGELOG.md` gets a "Changed" line.
