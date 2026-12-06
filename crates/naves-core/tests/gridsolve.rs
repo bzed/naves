@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::bridgeground::BridgeSpan;
 use naves_core::catalog::{Family, PartShape};
-use naves_core::conform::{CUT_SLOPE, spans_above_underside};
+use naves_core::conform::{CUT_SLOPE, FILL_SLOPE, spans_above_underside};
 use naves_core::gridsolve::constants::EQUAL_TOLERANCE_M;
 use naves_core::gridsolve::{
     GridCrossing, GridFinding, GridInput, GridSolveError, GridSolved, SlackRule, UsedSlack,
@@ -613,6 +613,74 @@ fn a_cliff_beside_a_road_is_left_alone() {
             .all(|finding| finding.rule != Rule::BankTooSteep),
         "{:?}",
         result.findings
+    );
+}
+
+#[test]
+fn an_embankment_has_no_wall_beside_the_shoulder() {
+    let size = 64;
+    // a road held 5 m above the ground it found, with a half width of 4 m on 4 m cells: its edge lies on a row of
+    // vertices, and the row beside it is the first one outside the road's footprint
+    let road = strip_on(0, &[(100.0, 128.0, 105.0), (200.0, 128.0, 105.0)], &[], 4.0);
+    let mut base = flat(size);
+    let mut held = vec![false; base.h.len()];
+    for col in 25..=50 {
+        let centre = index(size, col, 32);
+        base.h[centre] = 105.0;
+        held[centre] = true;
+    }
+    let net = network(vec![straight(
+        "a",
+        Family::Asf2,
+        (100.0, 128.0),
+        (200.0, 128.0),
+    )]);
+    let roads = std::slice::from_ref(&road);
+    let corridor = corridor(&base, roads, &[], &held).unwrap();
+    let result = solve_grid(&plain_input(&base, &net, roads, &held)).unwrap();
+    let foot = footprint_of(size, roads);
+    let cell = f64::from(CELL_M);
+    let banks: Vec<&UsedSlack> = result
+        .slacks
+        .iter()
+        .filter(|used| used.slack.rule == SlackRule::Bank)
+        .collect();
+
+    // every pair of 4-neighbours with one vertex in the road's footprint and one outside it: the drop from the
+    // shoulder is a bank, and the terrain may not fall away faster than the fill slope allows
+    let n = usize::try_from(size).unwrap();
+    let mut checked = 0;
+    for &vertex in &corridor.vertices {
+        let (col, row) = (vertex % n, vertex / n);
+        for (dc, dr) in [(1usize, 0usize), (0, 1)] {
+            let (jc, jr) = (col + dc, row + dr);
+            if jc >= n || jr >= n {
+                continue;
+            }
+            let other = jr * n + jc;
+            if !corridor.unknown_of.contains_key(&other) && !corridor.fixed.contains(&other) {
+                continue;
+            }
+            if foot.contains(&vertex) == foot.contains(&other) {
+                continue;
+            }
+            checked += 1;
+            let d = (f64::from(result.heightmap.h[other]) - f64::from(result.heightmap.h[vertex]))
+                .abs();
+            assert!(
+                d <= FILL_SLOPE * cell + 0.01,
+                "the terrain falls {d} m from the shoulder at ({}, {}) to ({}, {}), more than a fill may \
+                 {banks:?}",
+                col,
+                row,
+                col + dc,
+                row + dr
+            );
+        }
+    }
+    assert!(
+        checked > 0,
+        "no vertex of the footprint has a neighbour outside it"
     );
 }
 

@@ -568,12 +568,18 @@ impl<'a> Builder<'a> {
             .add_square(weight, &expression.terms, expression.constant);
     }
 
-    /// The bank rows: no pair of 4-neighbour vertices outside every road's footprint may jump by more than the cut
-    /// or the fill slope of the ground allows, or than the ground it found already jumps there.
+    /// The bank rows: no pair of 4-neighbour vertices, of which at most one lies on a road's footprint, may jump by
+    /// more than the cut or the fill slope of the ground allows, or than the ground it found already jumps there.
+    ///
+    /// A pair of two footprint vertices is the road's own surface and the road's rows hold it; the pair from the
+    /// shoulder to the first vertex beside the road is a bank like any other, so the terrain falls away from the
+    /// road's edge by the slope limits and does not stand as a wall there.
     ///
     /// Which of the two slopes applies comes from the input strips: a vertex is a *fill* when the height of the
-    /// nearest strip point is above the ground it found there, a *cut* otherwise. Reading it from the solution
-    /// instead would make the limit of the row depend on an unknown and the problem non-convex.
+    /// nearest strip point is above the ground it found there, a *cut* otherwise. A pair of two vertices off the
+    /// roads is a fill where both are, and the pair beside a road's edge takes the class of the vertex off the road.
+    /// Reading it from the solution instead would make the limit of the row depend on an unknown and the problem
+    /// non-convex.
     ///
     /// The natural jump of the ground is the larger part of the limit wherever the ground is steeper than either
     /// slope: a cliff or a step beside a road is ground the map has, not a bank the solve made, so the row only
@@ -611,15 +617,22 @@ impl<'a> Builder<'a> {
                 if !union.contains(&second) {
                     continue;
                 }
-                if footprint.contains(&first) || footprint.contains(&second) {
-                    continue;
-                }
                 if !self.unknown_of.contains_key(&first) && !self.unknown_of.contains_key(&second) {
                     continue;
                 }
-                let both_fill = fill.get(&first).copied().unwrap_or(false)
-                    && fill.get(&second).copied().unwrap_or(false);
-                let slope = if both_fill { fill_limit } else { cut_limit };
+                let slope = match (footprint.contains(&first), footprint.contains(&second)) {
+                    // both on a road's own surface: the road's own rows hold them
+                    (true, true) => continue,
+                    (false, false) => {
+                        let both_fill = fill.get(&first).copied().unwrap_or(false)
+                            && fill.get(&second).copied().unwrap_or(false);
+                        if both_fill { fill_limit } else { cut_limit }
+                    }
+                    // the drop or the rise from the shoulder to the first vertex beside the road: the vertex off
+                    // the road says whether the bank is a fill or a cutting
+                    (true, false) => slope_of(second, &fill, fill_limit, cut_limit),
+                    (false, true) => slope_of(first, &fill, fill_limit, cut_limit),
+                };
                 // the ground the solve started from already jumps here, and a cliff or a step it found is no bank
                 // the solve made: the row only stops it from making one steeper than that
                 let natural = (height_of(self.base, first) - height_of(self.base, second)).abs();
@@ -809,6 +822,16 @@ fn stations(length: f64, step: f64) -> Vec<f64> {
 /// The ground `base` found at `vertex`, in metres: what a bank row takes its natural jump from.
 fn height_of(base: &Heightmap, vertex: usize) -> f64 {
     f64::from(base.h.get(vertex).copied().unwrap_or(f32::NAN))
+}
+
+/// The limit a bank takes at `vertex`: the fill slope where the nearest strip point lies above the ground the solve
+/// found there, the cut slope otherwise.
+fn slope_of(vertex: usize, fill: &BTreeMap<usize, bool>, fill_limit: f64, cut_limit: f64) -> f64 {
+    if fill.get(&vertex).copied().unwrap_or(false) {
+        fill_limit
+    } else {
+        cut_limit
+    }
 }
 
 /// The map position of the vertex in `col` and `row` of a grid with `cell` metre cells.
