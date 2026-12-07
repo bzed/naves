@@ -346,7 +346,8 @@ per square), `orphaned_edit` an edit that outlived its object (the road it was m
 another stretch), `join_without_junction` roads that all end at one point without a junction piece, `tunnel_omitted` a
 tunnel that got no pieces, `tunnel_made_underpass` a tunnel of at most 40 m that a bridge crosses and that is built as
 a plain road below that bridge (the message names the stretch and the bridge, and the finding stands where the two lines
-cross), `bridge_levelled` a bridge that stood less than 10 m above a road it crossed and is plain road there (see below),
+cross; a tunnel under a bridge that is then levelled into a crossing with it is reported only as `bridge_levelled`),
+`bridge_levelled` a bridge that stood less than 10 m above a road it crossed and is plain road there (see below),
 `ramp_dropped` a ramp that a level crossing made unnecessary and that is not placed (see below), and `road_duplicate_dropped` the part of
 a road that OpenStreetMap draws a second time under a higher road and that is not placed. None of them stops the build.
 

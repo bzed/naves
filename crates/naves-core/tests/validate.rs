@@ -2114,6 +2114,29 @@ fn a_levelled_crossing_is_reported_where_the_two_roads_meet() {
 }
 
 #[test]
+fn a_tunnel_levelled_into_a_crossing_is_no_underpass() {
+    // a short tunnel under a low bridge is opened as an underpass first and then meets the bridge in a level crossing:
+    // it is not below the bridge any more, so only the levelled crossing is reported
+    let mut n = net(vec![road(0, PlacedKind::Piece, (10.0, 20.0))]);
+    n.underpasses.push(Underpass {
+        stretch: "7:3-4".to_string(),
+        bridge: "5:1-2".to_string(),
+        at: (10.0, 20.0),
+    });
+    n.levelled.push(Levelled {
+        bridge: "5:1-2".to_string(),
+        road: "7:3-4".to_string(),
+        at: (10.0, 20.0),
+        height_m: 0.2,
+        line: None,
+        pieces: Vec::new(),
+    });
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    assert!(only(Rule::TunnelMadeUnderpass, &v).is_empty(), "{v:?}");
+    assert_eq!(only(Rule::BridgeLevelled, &v).len(), 1, "{v:?}");
+}
+
+#[test]
 fn an_underpass_is_reported_where_it_crosses_under_its_bridge() {
     // the pieces of a short underpass carry the id of the stretches it continues, so the finding is placed by the
     // crossing of the two roads, not by a piece of the underpass' own stretch

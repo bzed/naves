@@ -717,10 +717,16 @@ fn duplicate_violations(duplicates: &[DroppedDuplicate]) -> Vec<Violation> {
 
 /// One violation for each short tunnel that became an underpass (`tunnel_made_underpass`), where it crosses under
 /// the bridge: the place of the crossing, which does not depend on which stretch the pieces of the road below ended
-/// up in (a stretch shorter than a piece is covered by pieces of the stretches it continues).
-fn underpass_violations(underpasses: &[Underpass]) -> Vec<Violation> {
+/// up in (a stretch shorter than a piece is covered by pieces of the stretches it continues). None for an underpass
+/// that was then levelled into a crossing with its bridge: it no longer passes below it (`bridge_levelled` says so).
+fn underpass_violations(underpasses: &[Underpass], levelled: &[Levelled]) -> Vec<Violation> {
     underpasses
         .iter()
+        .filter(|u| {
+            !levelled
+                .iter()
+                .any(|l| l.bridge == u.bridge && l.road == u.stretch)
+        })
         .map(|u| {
             let (stretch, bridge) = (&u.stretch, &u.bridge);
             violation(
@@ -1706,7 +1712,7 @@ pub fn check_roads(
             format!("Tunnel {id} has no pieces: real tunnels need terrain holes"),
         )
     }));
-    out.extend(underpass_violations(&net.underpasses));
+    out.extend(underpass_violations(&net.underpasses, &net.levelled));
     out.extend(levelled_violations(&net.levelled, &net.ramps));
     out.extend(clearance_violations(profiles));
     out.extend(duplicate_violations(&net.duplicates));
