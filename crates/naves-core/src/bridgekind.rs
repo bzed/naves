@@ -1012,25 +1012,26 @@ fn deck_clear<'s>(
     let deck_half = clean(model.width) / 2.0;
     for other in &site.others {
         let half = deck_half + piece_width(catalog, other.family) / 2.0 + DECK_CLEAR_M;
-        // the ground of the other road at its point `k`, and how far that stands above the deck where the segment
-        // from point `k0` to point `k1` comes into the footprint at `entry` along it
+        // the ground of the other road at its point `k`, and how far that stands above the deck where the
+        // segment whose ends lie `along0` and `along1` metres along the deck comes into the footprint at `entry`
+        // along it
         let height = |k: usize| other.heights.get(k).copied().unwrap_or(f64::NAN);
-        let above_at = |p0: (f64, f64), p1: (f64, f64), k0: usize, k1: usize, entry: f64| {
+        let above_at = |along0: f64, along1: f64, k0: usize, k1: usize, entry: f64| {
             let (h0, h1) = (height(k0), height(k1));
-            h0 + entry * (h1 - h0) - deck_level(deck, 0.0, part, p0.0 + entry * (p1.0 - p0.0))
+            h0 + entry * (h1 - h0) - deck_level(deck, 0.0, part, along0 + entry * (along1 - along0))
         };
         // a road of one point is a segment onto itself; any other has a segment per pair of neighbours
         let above = match other.points.as_slice() {
             [] => None,
             [only] => {
                 let at = along_across(*only, a, u);
-                enters_deck(at, at, part, half).map(|entry| above_at(*only, *only, 0, 0, entry))
+                enters_deck(at, at, part, half).map(|entry| above_at(at.0, at.0, 0, 0, entry))
             }
             points => points.windows(2).enumerate().find_map(|(k, w)| {
                 let &[from, to] = w else { return None };
-                let entry =
-                    enters_deck(along_across(from, a, u), along_across(to, a, u), part, half)?;
-                let above = above_at(from, to, k, k + 1, entry);
+                let (from_at, to_at) = (along_across(from, a, u), along_across(to, a, u));
+                let entry = enters_deck(from_at, to_at, part, half)?;
+                let above = above_at(from_at.0, to_at.0, k, k + 1, entry);
                 // a road at or below the deck's own level there is no obstacle: its next segment may still be
                 barred(above).then_some(above)
             }),
@@ -2786,6 +2787,70 @@ mod tests {
         let (a, u) = ((10.0, 5.0), (1.0, 0.0));
         let (along, across) = along_across((14.0, 8.0), a, u);
         assert!((along - 4.0).abs() < 1e-12 && (across - 3.0).abs() < 1e-12);
+    }
+
+    /// A road beside the bridge with the stretch id `id`, its `points` all at the same ground `height`.
+    fn beside(id: &str, points: &[(f64, f64)], height: f64) -> NearRoad {
+        NearRoad {
+            id: id.to_string(),
+            points: points.to_vec(),
+            heights: vec![height; points.len()],
+            family: Family::Asf3,
+        }
+    }
+
+    #[test]
+    fn a_road_beside_a_sloped_deck_is_clear_at_its_own_station() {
+        // a 25 m bridge far out on the map (x around 1700, y around 6700), its deck falling half a metre from
+        // its start to its end: the deck is at 10.26 m in its middle
+        let line = [(1700.0, 6700.0), (1725.0, 6700.0)];
+        let (start, part, deck) = (0.0, 25.0, (10.5, 10.0));
+        let flat = |_: f64, _: f64| 0.0;
+        let catalog = crate::catalog::testing::synthetic_catalog();
+        let model = catalog
+            .bridges()
+            .iter()
+            .find(|m| m.model.contains("bridge_metal_25"))
+            .expect("the synthetic catalog has a 25 m bridge");
+        let site = |others: Vec<NearRoad>| BridgeSite {
+            length: part,
+            family: Family::Asf3,
+            room: (0.0, 0.0),
+            at_bridge_node: false,
+            points: &line,
+            line: &[],
+            line_offset: 0.0,
+            crossings: Vec::new(),
+            ground: &flat,
+            below: Vec::new(),
+            others,
+            reach: (0.0, 0.0),
+        };
+        // a road coming down beside the bridge into its footprint, its ground at the deck's level there
+        let segment = [(1712.0, 6720.0), (1712.0, 6670.0)];
+        let at_level = site(vec![beside("1:1-2", &segment, 10.26)]);
+        let clear = deck_clear(&catalog, &at_level, model, start, part, deck);
+        assert!(clear.is_none(), "{clear:?}");
+        // the same road's ground a metre above the deck's: it keeps a model off the bridge
+        let a_metre_above = site(vec![beside("1:1-2", &segment, 11.26)]);
+        let found = deck_clear(&catalog, &a_metre_above, model, start, part, deck);
+        let (above, road) = found.expect("a road a metre above the deck keeps a model off it");
+        assert!((above - 1.0).abs() < 0.05, "{above}");
+        assert_eq!(road.id, "1:1-2");
+        // a road of one point over the deck is measured at its own station too
+        let point = [(1712.0, 6700.0)];
+        for (height, want) in [(10.26, None), (11.26, Some(1.0))] {
+            let one = site(vec![beside("2:3-4", &point, height)]);
+            let clear = deck_clear(&catalog, &one, model, start, part, deck);
+            match want {
+                None => assert!(clear.is_none(), "{clear:?}"),
+                Some(above) => {
+                    let (got, _) =
+                        clear.expect("a road a metre above the deck keeps a model off it");
+                    assert!((got - above).abs() < 0.05, "{got}");
+                }
+            }
+        }
     }
 
     #[test]
