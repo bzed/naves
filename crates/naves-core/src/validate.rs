@@ -16,7 +16,7 @@ use crate::edits::{EditIssue, EditReport, ElementId, TerrainIssue, TerrainReport
 use crate::heightmap::MapGeo;
 use crate::junctions::{HOLD_M, JunctionKind, Junctions};
 use crate::limits::{CROSS_FALL_LIMIT, RAMP_JOINT_MIN_M, earthwork_allowance_m};
-use crate::lot::{LOT_MAX_MOVE_M, LOT_STEEP, LotReport, Outcome, centre};
+use crate::lot::{LOT_MAX_MOVE_M, LOT_STEEP, LotReport, Outcome, centre, segment_distance};
 use crate::netclean::{ApproachKind, CleanReport};
 use crate::objects::OrphanedEdit;
 use crate::osm::LandPolygon;
@@ -962,16 +962,11 @@ fn buried_violations(
                 }
                 Holder::None => "no road (the ground was not cut there)".to_string(),
                 Holder::Strip(i) => {
-                    let mut ids: Vec<&str> = profiles
+                    let ids = profiles
                         .strips
                         .get(i)
-                        .into_iter()
-                        .flat_map(|s| s.slots.iter())
-                        .filter_map(|r| net.roads.get(*r))
-                        .map(|r| r.slot.stretch.as_str())
-                        .collect();
-                    ids.dedup();
-                    ids.truncate(3);
+                        .map(|strip| nearest_stretches(net, strip, b.at))
+                        .unwrap_or_default();
                     format!("the road {}", ids.join(", "))
                 }
             };
@@ -993,6 +988,34 @@ fn buried_violations(
             )
         })
         .collect()
+}
+
+/// The up to three stretch ids of the roads of `strip` whose placed road comes nearest to `at`, nearest first and
+/// each once: a strip runs over a whole chain, most of whose roads are nowhere near the place it is named for.
+fn nearest_stretches<'a>(
+    net: &'a PlacedNetwork,
+    strip: &crate::profile::RoadStrip,
+    at: (f64, f64),
+) -> Vec<&'a str> {
+    let mut roads: Vec<(f64, &'a str)> = strip
+        .slots
+        .iter()
+        .filter_map(|slot| net.roads.get(*slot))
+        .map(|road| {
+            let distance =
+                segment_distance(at, (road.start.x, road.start.y), (road.end.x, road.end.y));
+            (distance, road.slot.stretch.as_str())
+        })
+        .collect();
+    roads.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut ids: Vec<&'a str> = Vec::new();
+    for (_, id) in roads {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids.truncate(3);
+    ids
 }
 
 /// The stretch ids of a road of the network, junction pieces' `a|b` ids split.

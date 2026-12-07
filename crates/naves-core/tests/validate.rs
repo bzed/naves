@@ -1123,6 +1123,51 @@ fn buried_ground_and_floating_posts_are_findings_with_their_place_and_numbers() 
 }
 
 #[test]
+fn a_buried_deck_held_by_a_strip_names_the_road_nearest_to_it() {
+    use naves_core::conform::{Buried, Holder};
+    // the strip's first segments are roads kilometres away, its last one is the road the deck stands in
+    let mut n = net(vec![
+        road(0, PlacedKind::Piece, (3000.0, 3000.0)),
+        road(1, PlacedKind::Piece, (2000.0, 2000.0)),
+        road(2, PlacedKind::Piece, (1000.0, 1000.0)),
+        road(3, PlacedKind::Piece, (300.0, 40.0)),
+        road(4, PlacedKind::Piece, (300.0, 70.0)),
+    ]);
+    for (slot, stretch) in ["1:1-2", "2:1-2", "3:1-2", "7:1-9", "7:1-9"]
+        .into_iter()
+        .enumerate()
+    {
+        n.roads[slot].slot.stretch = stretch.to_string();
+    }
+    let mut c = conformed();
+    c.buried = vec![Buried {
+        stretch: "9:1-2".to_string(),
+        at: (300.0, 40.0),
+        above_m: 1.2,
+        vertices: 3,
+        holder: Holder::Strip(0),
+        guarded: false,
+    }];
+    let joints: Vec<(f64, f64, f64)> = (0..=5u32)
+        .map(|k| (100.0, 100.0 + 25.0 * f64::from(k), 0.0))
+        .collect();
+    let profiles = Profiles {
+        strips: vec![strip(&[0, 1, 2, 3, 4], &joints, &[])],
+        ..Profiles::default()
+    };
+    let v = run(&n, &profiles, &c, &[], &[], &[], &[]);
+    let buried = only(Rule::BridgeBuried, &v);
+    assert_eq!(buried.len(), 1, "{v:?}");
+    assert!(
+        buried[0]
+            .message
+            .contains("held by the road 7:1-9, 3:1-2, 2:1-2"),
+        "{}",
+        buried[0].message
+    );
+}
+
+#[test]
 fn a_dropped_duplicate_is_one_finding_at_its_middle() {
     let mut n = net(vec![]);
     n.duplicates.push(naves_core::roadnet::DroppedDuplicate {
