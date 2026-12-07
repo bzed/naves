@@ -345,7 +345,8 @@ standing in water, `earthworks_capped` a place where the earthworks stop at thei
 per square), `orphaned_edit` an edit that outlived its object (the road it was made on was removed, replaced or moved to
 another stretch), `join_without_junction` roads that all end at one point without a junction piece, `tunnel_omitted` a
 tunnel that got no pieces, `tunnel_made_underpass` a tunnel of at most 40 m that a bridge crosses and that is built as
-a plain road below that bridge (the message names the stretch and the bridge), and `road_duplicate_dropped` the part of
+a plain road below that bridge (the message names the stretch and the bridge, and the finding stands where the two lines
+cross), and `road_duplicate_dropped` the part of
 a road that OpenStreetMap draws a second time under a higher road and that is not placed. None of them stops the build.
 
 **`road_gap` (warning)**

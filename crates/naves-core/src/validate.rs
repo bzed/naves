@@ -23,7 +23,7 @@ use crate::osm::LandPolygon;
 use crate::profile::{CLEARANCE_TOLERANCE_M, GradeExcess, GradeExcessKind, Profiles};
 use crate::reroute::{RerouteReport, ZoneOutcome};
 use crate::roadnet::DroppedDuplicate;
-use crate::roadplace::{OVERLAY_DROP_M, PlacedKind, PlacedNetwork, PlacedRoad};
+use crate::roadplace::{OVERLAY_DROP_M, PlacedKind, PlacedNetwork, Underpass};
 use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
 
@@ -705,19 +705,17 @@ fn duplicate_violations(duplicates: &[DroppedDuplicate]) -> Vec<Violation> {
         .collect()
 }
 
-/// One violation for each short tunnel that became an underpass (`tunnel_made_underpass`), where the underpass is
-/// placed (at the first point of the map for a stretch that got no pieces).
-fn underpass_violations(underpasses: &[(String, String)], roads: &[PlacedRoad]) -> Vec<Violation> {
+/// One violation for each short tunnel that became an underpass (`tunnel_made_underpass`), where it crosses under
+/// the bridge: the place of the crossing, which does not depend on which stretch the pieces of the road below ended
+/// up in (a stretch shorter than a piece is covered by pieces of the stretches it continues).
+fn underpass_violations(underpasses: &[Underpass]) -> Vec<Violation> {
     underpasses
         .iter()
-        .map(|(stretch, bridge)| {
-            let at = roads
-                .iter()
-                .find(|r| &r.slot.stretch == stretch)
-                .map_or((0.0, 0.0), |r| (r.start.x, r.start.y));
+        .map(|u| {
+            let (stretch, bridge) = (&u.stretch, &u.bridge);
             violation(
                 Rule::TunnelMadeUnderpass,
-                at,
+                u.at,
                 format!(
                     "The tunnel {stretch} is short and passes under the bridge {bridge}: it is built as an underpass below it"
                 ),
@@ -1648,7 +1646,7 @@ pub fn check_roads(
             format!("Tunnel {id} has no pieces: real tunnels need terrain holes"),
         )
     }));
-    out.extend(underpass_violations(&net.underpasses, &net.roads));
+    out.extend(underpass_violations(&net.underpasses));
     out.extend(clearance_violations(profiles));
     out.extend(duplicate_violations(&net.duplicates));
     out.extend(clean_violations(&net.clean));

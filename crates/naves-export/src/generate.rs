@@ -57,7 +57,9 @@ use naves_core::roadnet::{
     crossings_under, drop_duplicates, open_underpasses, over_crossings, stretch_ways,
     with_bridge_spans,
 };
-use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, longest_bridge, place_network};
+use naves_core::roadplace::{
+    PlacedKind, PlacedNetwork, PlacedRoad, Underpass, longest_bridge, place_network,
+};
 use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
     SMOOTH_ENABLED, SmoothParams, SmoothReport, WaterTest, min_radius, smooth_graph_in_water,
@@ -472,9 +474,9 @@ pub struct FittedGraph {
     pub graph: RoadGraph,
     /// The parts of roads that were dropped as drawn twice.
     pub duplicates: Vec<DroppedDuplicate>,
-    /// The short tunnels that a bridge crosses and that are plain roads below it now, each with the bridge, by
-    /// stretch id (see [`open_underpasses`]).
-    pub underpasses: Vec<(String, String)>,
+    /// The short tunnels that a bridge crosses and that are plain roads below it now, each with the bridge and
+    /// where it crosses under it (see [`open_underpasses`]).
+    pub underpasses: Vec<Underpass>,
     /// What the clean-up of the graph did after that (see [`netclean::clean`]), and the roundabouts that were
     /// collapsed before it.
     pub clean: CleanReport,
@@ -696,24 +698,37 @@ pub fn fitted_graph_from(
     }
 }
 
-/// The bridge each stretch of `opened` (see [`open_underpasses`]) passes under, as the underpass and the bridge by
-/// stretch id; the bridge is empty where the graph has none over it.
-fn underpass_bridges(graph: &RoadGraph, opened: &[String]) -> Vec<(String, String)> {
+/// The bridge each stretch of `opened` (see [`open_underpasses`]) passes under, as the underpass, the bridge by
+/// stretch id and where the two cross; the bridge is empty and the place is the first point of the tunnel where the
+/// graph has none over it.
+fn underpass_bridges(graph: &RoadGraph, opened: &[String]) -> Vec<Underpass> {
     let above = |under: usize| {
         graph
             .stretches
             .iter()
             .enumerate()
             .filter(|(_, s)| s.bridge)
-            .find(|&(j, _)| crossings_under(graph, j).iter().any(|c| c.lower == under))
-            .map(|(_, s)| s.id.clone())
-            .unwrap_or_default()
+            .find_map(|(j, s)| {
+                crossings_under(graph, j)
+                    .into_iter()
+                    .find(|c| c.lower == under)
+                    .map(|c| (s.id.clone(), c.at))
+            })
     };
     opened
         .iter()
         .filter_map(|id| {
             let under = graph.stretches.iter().position(|s| &s.id == id)?;
-            Some((id.clone(), above(under)))
+            let start = graph
+                .stretches
+                .get(under)
+                .and_then(|s| s.points.first().copied());
+            let (bridge, at) = above(under).unwrap_or((String::new(), start?));
+            Some(Underpass {
+                stretch: id.clone(),
+                bridge,
+                at,
+            })
         })
         .collect()
 }

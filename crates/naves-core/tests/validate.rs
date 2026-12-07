@@ -20,7 +20,9 @@ use naves_core::osm::LandPolygon;
 use naves_core::profile::{GradeExcess, GradeExcessKind, Profiles, RoadStrip};
 use naves_core::project::Project;
 use naves_core::roadfit::Pose;
-use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, RoadGap, RoadKink, Slot};
+use naves_core::roadplace::{
+    PlacedKind, PlacedNetwork, PlacedRoad, RoadGap, RoadKink, Slot, Underpass,
+};
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::{Rule, Violation, check_roads, water_test};
 
@@ -2021,20 +2023,32 @@ fn a_lot_over_hand_shaped_ground_says_so() {
 }
 
 #[test]
-fn an_underpass_is_reported_with_its_stretch_and_its_bridge() {
+fn an_underpass_is_reported_where_it_crosses_under_its_bridge() {
+    // the pieces of a short underpass carry the id of the stretches it continues, so the finding is placed by the
+    // crossing of the two roads, not by a piece of the underpass' own stretch
     let mut n = net(vec![road(0, PlacedKind::Piece, (10.0, 20.0))]);
-    n.underpasses.push(("s".to_string(), "5:1-2".to_string()));
+    n.underpasses.push(Underpass {
+        stretch: "s".to_string(),
+        bridge: "5:1-2".to_string(),
+        at: (10.0, 20.0),
+    });
     let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
     let found = only(Rule::TunnelMadeUnderpass, &v);
     assert_eq!(found.len(), 1, "{v:?}");
-    assert!(found[0].message.contains("5:1-2"), "{}", found[0].message);
-    // the position is where the underpass is placed, so the finding can be shown on the map
+    assert!(
+        found[0].message.contains("The tunnel s is") && found[0].message.contains("bridge 5:1-2"),
+        "{}",
+        found[0].message
+    );
     assert_eq!(found[0].at, (10.0, 20.0));
-    // a stretch that got no pieces is shown where the map starts
+    // a stretch with no piece of its own at all is still shown where it crosses under the bridge, not at the map's
+    // first point
     let mut unplaced = net(vec![]);
-    unplaced
-        .underpasses
-        .push(("t".to_string(), "6:3-4".to_string()));
+    unplaced.underpasses.push(Underpass {
+        stretch: "t".to_string(),
+        bridge: "6:3-4".to_string(),
+        at: (1234.5, 678.25),
+    });
     let v = run(
         &unplaced,
         &Profiles::default(),
@@ -2044,5 +2058,5 @@ fn an_underpass_is_reported_with_its_stretch_and_its_bridge() {
         &[],
         &[],
     );
-    assert_eq!(only(Rule::TunnelMadeUnderpass, &v)[0].at, (0.0, 0.0));
+    assert_eq!(only(Rule::TunnelMadeUnderpass, &v)[0].at, (1234.5, 678.25));
 }

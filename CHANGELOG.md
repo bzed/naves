@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- A tunnel of at most 40 m that a bridge crosses is built as an underpass: the tunnel stretch becomes an ordinary road below the bridge (it keeps the surface, the line and the pieces of its surface), so the bridge is placed over it and keeps its clearance, instead of leaving the tunnel out and treating the road beside the deck as ground level road whose ground then covers the deck end. A longer tunnel, and a tunnel that no bridge crosses, stays a tunnel as before. Every underpass is reported as `tunnel_made_underpass`, with the stretch and the bridge, in the road findings.
+- A tunnel of at most 40 m that a bridge crosses is built as an underpass: the tunnel stretch becomes an ordinary road below the bridge (it keeps the surface, the line and the pieces of its surface), so the bridge is placed over it and keeps its clearance, instead of leaving the tunnel out and treating the road beside the deck as ground level road whose ground then covers the deck end. A longer tunnel, and a tunnel that no bridge crosses, stays a tunnel as before. Every underpass is reported as `tunnel_made_underpass`, with the stretch, the bridge and the place where the two lines cross (the pieces of a short underpass carry the id of the stretches it continues, so a finding placed by the underpass' own pieces stood at the map's first point), in the road findings.
 
 ### Changed
 
