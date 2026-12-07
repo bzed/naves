@@ -226,7 +226,7 @@ away from the crossing in the data, or accept it.
 **`bridge_blocks_road`: "Bridge ... lies on the road ... below it: 7.0 m of the 33.6 m the road needs are under a solid part or past the end of the deck"**
 A bridge crosses another road and no part of the install's catalog lets that road pass: the road needs more room along the
 bridge than its opening has, within the straight room the part may slide in, and the panel grid, lengthened into the road
-beside the bridge by what each end lacks (at most 15 m, a metre before a junction, another bridge, a tunnel or a dead end),
+beside the bridge by what each end lacks (at most 15 m, a metre before another bridge, a tunnel or a dead end),
 has none either. The usual cause is a wide road crossing a short bridge at a small
 angle (the road's footprint is its width over the sine of the angle), or a crossing close to the end of the bridge.
 The position is where the two lines cross and the number is how much of what the road needs (its footprint, margins,
@@ -338,14 +338,43 @@ edge, the difference stays as a face and is reported (`road_conflict`). Ground y
 kept too: where the lot's surface differs from it by more than 0.3 m, the lot is reported once per 50 m square ("A lot
 meets ground you shaped by hand ...").
 
-**Other road findings: `road_not_drivable`, `path_too_steep`, `road_in_water`, `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `road_duplicate_dropped`**
+**Other road findings: `road_not_drivable`, `path_too_steep`, `road_in_water`, `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `tunnel_made_underpass`, `bridge_levelled`, `ramp_dropped`, `road_duplicate_dropped`**
 Each finding names its rule and a position in map metres. `road_not_drivable` is explained above (steeper or more tilted
 than a vehicle manages) and `path_too_steep` is a path that is too steep to walk. `road_in_water` is a road piece
 standing in water, `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
 per square), `orphaned_edit` an edit that outlived its object (the road it was made on was removed, replaced or moved to
 another stretch), `join_without_junction` roads that all end at one point without a junction piece, `tunnel_omitted` a
-tunnel that got no pieces, and `road_duplicate_dropped` the part of a road that OpenStreetMap draws a second time under
-a higher road and that is not placed. None of them stops the build.
+tunnel that got no pieces, `tunnel_made_underpass` a tunnel of at most 40 m that a bridge crosses and that is built as
+a plain road below that bridge (the message names the stretch and the bridge, and the finding stands where the two lines
+cross; a tunnel under a bridge that is then levelled into a crossing with it is reported only as `bridge_levelled`),
+`bridge_levelled` a bridge that stood less than 10 m above a road it crossed and is plain road there (see below),
+`ramp_dropped` a ramp that a level crossing made unnecessary and that is not placed (see below), and `road_duplicate_dropped` the part of
+a road that OpenStreetMap draws a second time under a higher road and that is not placed. None of them stops the build.
+
+**`ramp_dropped`: "The ramp 1234567 between 8901234 and 5678901 is not needed at the level crossing: dropped"**
+A road tagged `highway=*_link` (a ramp or slip road) runs between the two roads of a level crossing — from a node on the
+bridge's road to a node on the road it crossed, both within 300 m of the crossing — and the ramp's ends lie on those two
+roads only: with the two roads meeting level there, the ramp that brought one of them up to the other has nothing left
+to do and is not placed; the finding stands at the middle of its line. A chain of link ways counts as one ramp where the
+parts follow each other. A ramp stays where a third road meets it at either end (it serves that road too), where any of
+its stretches is held (`naves:keep=yes`), a bridge, a tunnel or a roundabout, and where no level crossing serves it.
+
+**`bridge_levelled`: "Bridge 245085906 stood 4.2 m above the road 1234567 below it: the two meet in a level crossing"**
+A road tagged as a bridge crosses another road and its line stands less than **10 m** above that road's original ground at
+the crossing (the line between the original ground at the bridge's two ends, interpolated along it). The bridge is not an
+overpass any more: both roads are cut at the crossing and meet in one ordinary junction, the bridge's road is built as
+plain road on flattened ground, and the road below keeps level with it. Where the bridge's road ranks **at or above** the
+road below (the order the junction height solve uses: asphalt before gravel, gravel before mud, and the finer asphalt
+before the coarser), the bridge keeps its height and the lower road climbs or falls to it — the terrain is filled or cut
+to meet it; where the road below ranks higher, the bridge comes down to that road's ground instead. Nothing in the project says how high a bridge
+stands, only the terrain does, so look at the site: where the bridge really is above the road (a DEM that is too flat, a
+road in a cutting that the DEM does not show), the crossing is what the terrain gives and the report is information, not
+an error. Water under a bridge keeps it a bridge whatever its height, and so does a road 10 m or more below its line.
+
+A bridge with **nothing** underneath it in the data — no road below, no water, no gap of 10 m or more between its line
+and the original ground under it — is plain road as well, on an embankment that the dips stage fills the ground up to. It
+gets no model and no panels, and there is no finding for it (OpenStreetMap has many bridges over former railways and
+filled-in cuttings). Tag the water or the road below in the data if the bridge is real, or remove the `bridge` tag.
 
 **`road_gap` (warning)**
 A road misses what it has to meet: the pieces end more than 0.5 m from a junction's port, a bridge's end or the road
@@ -360,7 +389,9 @@ within a few metres of a junction.
 **`bridge_end_at_junction` (warning)**
 A junction lies on the end of a bridge and the build could not move it off the deck (the bridge is too short, a road
 passes below the part that would be cut off, or there is no room). The bridge is left as it is. Move the junction
-away from the bridge's end in the data (OpenStreetMap).
+away from the bridge's end in the data (OpenStreetMap). A bridge that is **plain road** — an embankment or a fill, no
+model and no panels — has no deck whose end a junction could sit on, so a junction on its end is no finding at all:
+the level crossings of a low bridge and the ordinary junctions of a filled one are what the build makes on purpose.
 
 **`bridge_end_step`: "The deck of bridge ... ends 1.1 m below the junction at (100, 200) it joins: nothing in the project sets heights, look at the site"**
 A bridge's deck is level, and one end of it lies at a junction of the bridge's roads (or at the end of another road) that

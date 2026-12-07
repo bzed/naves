@@ -188,6 +188,12 @@ fn invalid(what: String) -> ProfileError {
     ProfileError::Invalid { what }
 }
 
+/// Whether the height and tilt of a junction are given instead of solved: a lot entry's, and a levelled crossing's
+/// whose bridge keeps its line (see [`Junction::fixed`]).
+fn given(junction: &Junction) -> bool {
+    junction.kind == JunctionKind::LotEntry || junction.fixed
+}
+
 /// The ring whose plane a junction lies on.
 fn ring_of_junction<'a>(junctions: &'a Junctions, junction: &Junction) -> Option<&'a RingPlane> {
     junctions
@@ -308,7 +314,7 @@ fn hold_sources(
             continue;
         };
         let drop = holds::overlay_drop(j, ids);
-        *slot = if j.kind == JunctionKind::LotEntry {
+        *slot = if given(j) {
             Source::Constant(fixed_height(j, *at)?)
         } else {
             match ring_of_junction(junctions, j) {
@@ -811,9 +817,10 @@ fn junction_unknowns(
                 .flat_map(|d| &d.crossings)
                 .map(|c| c.junction)
                 .filter(|j| {
-                    junctions.points.get(*j).is_some_and(|p| {
-                        ring_of_junction(junctions, p).is_none() && p.kind != JunctionKind::LotEntry
-                    })
+                    junctions
+                        .points
+                        .get(*j)
+                        .is_some_and(|p| ring_of_junction(junctions, p).is_none() && !given(p))
                 }),
         )
         .collect();
@@ -907,7 +914,7 @@ fn add_crossing(
         return Ok(());
     };
     let drop = holds::overlay_drop(point, ids);
-    let plane = if point.kind == JunctionKind::LotEntry {
+    let plane = if given(point) {
         Expr::constant(fixed_height(point, crossing.at)?)
     } else if let Some(ring) = ring_of_junction(junctions, point) {
         Expr::constant(ring_height(ring, crossing.at)? - drop)
@@ -1297,8 +1304,9 @@ pub(crate) struct Crossing {
     pub at: (f64, f64),
     /// The id of the stretch of the bridge.
     pub upper: String,
-    /// The id of the stretch of the road below.
-    pub lower: String,
+    /// The ids of the road below: its own stretch and the stretches it continues (see [`crate::roadnet::Roads`]),
+    /// since a road shorter than a piece is covered by pieces that carry their own ids.
+    pub lower: Vec<String>,
     /// The distance from the surface of the deck to its underside.
     pub thickness: f64,
 }
@@ -1311,13 +1319,14 @@ struct Place {
     t: f64,
 }
 
-/// The place of the stretch `id` nearest `at`: what `surface_near` finds on the strips (both go through
-/// [`nearest_segment`]), so that the rows are made for what the clearance is measured on.
-fn place_near(model: &Model, net: &PlacedNetwork, at: (f64, f64), id: &str) -> Option<Place> {
+/// The place of a road on any of the stretches `ids` nearest `at`: what `surface_near` finds on the strips (both go
+/// through [`nearest_segment`]), so that the rows are made for what the clearance is measured on.
+fn place_near(model: &Model, net: &PlacedNetwork, at: (f64, f64), ids: &[String]) -> Option<Place> {
     let segments = model.chains.iter().enumerate().flat_map(|(ci, mc)| {
         let half = net.roads.get(mc.first).map_or(0.0, |r| r.width / 2.0);
         mc.roads.iter().enumerate().filter_map(move |(k, road)| {
-            if !net.roads.get(*road).is_some_and(|r| road_on_stretch(r, id)) {
+            let road = net.roads.get(*road)?;
+            if !ids.iter().any(|id| road_on_stretch(road, id)) {
                 return None;
             }
             let (from, to) = (mc.chain.joints.get(k)?, mc.chain.joints.get(k + 1)?);
@@ -1349,8 +1358,8 @@ pub(crate) fn add_clearances(model: &mut Model, net: &PlacedNetwork, crossings: 
         problem: std::mem::replace(&mut model.problem, Problem::new(0)),
     };
     for crossing in crossings {
-        let place = |id: &str| place_near(model, net, crossing.at, id);
-        let heights = place(&crossing.upper)
+        let place = |ids: &[String]| place_near(model, net, crossing.at, ids);
+        let heights = place(std::slice::from_ref(&crossing.upper))
             .zip(place(&crossing.lower))
             .and_then(|(upper, lower)| height_at(model, &upper).zip(height_at(model, &lower)));
         let Some((deck, low)) = heights else {

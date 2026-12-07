@@ -289,6 +289,9 @@ fn main() {
         graph: widened,
         built,
         duplicates,
+        underpasses: _,
+        levelled,
+        ramps,
         clean,
         smooth,
         smooth_time,
@@ -570,6 +573,29 @@ fn main() {
         }
     } else {
         println!("SMOOTH off");
+    }
+    println!("LEVELLED {}", levelled.len());
+    for l in &levelled {
+        println!(
+            "LEVELLED {} over {} at ({:.1}, {:.1}) {:.1} m{}",
+            l.bridge,
+            l.road,
+            l.at.0,
+            l.at.1,
+            l.height_m,
+            if l.line.is_some() {
+                " keeping its line"
+            } else {
+                ""
+            }
+        );
+    }
+    println!("RAMP_DROPPED {}", ramps.len());
+    for r in &ramps {
+        println!(
+            "RAMP_DROPPED {} between {} and {} at ({:.1}, {:.1})",
+            r.ramp, r.bridge, r.road, r.at.0, r.at.1
+        );
     }
     {
         // what the clean-up of the graph did: one count per rule, and the connected components
@@ -8706,6 +8732,7 @@ mod tests {
             gradient: (gx, gy),
             tilt_axis: None,
             tilt_cap: 0.0,
+            fixed: false,
         });
         junctions.lots.push(surface);
         (net, profiles, junctions)

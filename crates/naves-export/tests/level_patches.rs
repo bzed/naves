@@ -32,6 +32,7 @@ fn junction(kind: JunctionKind, at: (f64, f64), height: f64) -> Junction {
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     }
 }
 
@@ -157,6 +158,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -257,7 +259,7 @@ fn placing_without_lots_is_placing_bit_for_bit() {
     let thickness = |crossing: &BridgeOverRoad| crossing_thickness(&catalog, crossing);
     let (old_profiles, old_junctions) =
         solve_clearing(&net, &base, &junctions, &side, &graph, &thickness).unwrap();
-    let with = place_once_with(&graph, &catalog, &base, &[], &[], &[]).unwrap();
+    let with = place_once_with(&graph, &catalog, &base, &[], &[], &[], &[]).unwrap();
     assert_eq!(bits_of(&old_profiles, &old_junctions, &side), bits(&with));
     assert_eq!(old_junctions, with.junctions);
     assert_eq!(old_profiles, with.profiles);
@@ -279,7 +281,7 @@ fn an_entry_of_a_lot_without_a_surface_changes_nothing() {
     };
     let plain = place_once(&graph, &catalog, &base).unwrap();
     // the lot is not smoothed (it has no surface), so the entry makes no junction
-    let with = place_once_with(&graph, &catalog, &base, &[], &[entry], &[]).unwrap();
+    let with = place_once_with(&graph, &catalog, &base, &[], &[entry], &[], &[]).unwrap();
     assert_eq!(bits(&plain), bits(&with));
     assert!(
         with.junctions

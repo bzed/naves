@@ -6,9 +6,9 @@
 //! Each rule has a stable id (for the report and for MCP filters) and a message that says what is wrong and
 //! where, in the words the editor shows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::bridgekind::Fallback;
+use crate::bridgekind::{BridgeKind, Fallback};
 use crate::checks::{DriveState, PieceCheck, SteepPathSection};
 use crate::conform::{Buried, Conformed, Holder, POST_FLOATS_M, PostFloat};
 use crate::dips::{Dip, DipAction};
@@ -16,14 +16,14 @@ use crate::edits::{EditIssue, EditReport, ElementId, TerrainIssue, TerrainReport
 use crate::heightmap::MapGeo;
 use crate::junctions::{HOLD_M, JunctionKind, Junctions};
 use crate::limits::{CROSS_FALL_LIMIT, RAMP_JOINT_MIN_M, earthwork_allowance_m};
-use crate::lot::{LOT_MAX_MOVE_M, LOT_STEEP, LotReport, Outcome, centre};
+use crate::lot::{LOT_MAX_MOVE_M, LOT_STEEP, LotReport, Outcome, centre, segment_distance};
 use crate::netclean::{ApproachKind, CleanReport};
 use crate::objects::OrphanedEdit;
 use crate::osm::LandPolygon;
 use crate::profile::{CLEARANCE_TOLERANCE_M, GradeExcess, GradeExcessKind, Profiles};
 use crate::reroute::{RerouteReport, ZoneOutcome};
-use crate::roadnet::DroppedDuplicate;
-use crate::roadplace::{OVERLAY_DROP_M, PlacedKind, PlacedNetwork};
+use crate::roadnet::{DroppedDuplicate, Levelled, RampDropped};
+use crate::roadplace::{OVERLAY_DROP_M, PlacedKind, PlacedNetwork, Underpass};
 use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
 
@@ -73,6 +73,14 @@ pub enum Rule {
     JoinWithoutJunction,
     /// A tunnel that got no pieces.
     TunnelOmitted,
+    /// A short tunnel that a bridge crosses, built as a plain road below it (information).
+    TunnelMadeUnderpass,
+    /// A bridge that stood less than [`crate::bridgekind::LEVEL_MAX_M`] above a road it crossed, built as plain road
+    /// with the two roads meeting in a level crossing (information).
+    BridgeLevelled,
+    /// A ramp (`highway=*_link`) between the two roads of a level crossing, dropped because the two meet level there
+    /// (information).
+    RampDropped,
     /// Two junctions too close together for the difference of their heights.
     JunctionTooSteep,
     /// A road planned further from the original ground than fits its terrain.
@@ -148,7 +156,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 45] = [
+    pub const ALL: [Rule; 48] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -162,6 +170,9 @@ impl Rule {
         Rule::OrphanedEdit,
         Rule::JoinWithoutJunction,
         Rule::TunnelOmitted,
+        Rule::TunnelMadeUnderpass,
+        Rule::BridgeLevelled,
+        Rule::RampDropped,
         Rule::JunctionTooSteep,
         Rule::RoadFarFromGround,
         Rule::RoadOverWater,
@@ -220,6 +231,9 @@ impl Rule {
             Rule::OrphanedEdit => "orphaned_edit",
             Rule::JoinWithoutJunction => "join_without_junction",
             Rule::TunnelOmitted => "tunnel_omitted",
+            Rule::TunnelMadeUnderpass => "tunnel_made_underpass",
+            Rule::BridgeLevelled => "bridge_levelled",
+            Rule::RampDropped => "ramp_dropped",
             Rule::JunctionTooSteep => "junction_too_steep",
             Rule::RoadFarFromGround => "road_far_from_ground",
             Rule::RoadOverWater => "road_over_water",
@@ -701,6 +715,61 @@ fn duplicate_violations(duplicates: &[DroppedDuplicate]) -> Vec<Violation> {
         .collect()
 }
 
+/// One violation for each short tunnel that became an underpass (`tunnel_made_underpass`), where it crosses under
+/// the bridge: the place of the crossing, which does not depend on which stretch the pieces of the road below ended
+/// up in (a stretch shorter than a piece is covered by pieces of the stretches it continues). None for an underpass
+/// that was then levelled into a crossing with its bridge: it no longer passes below it (`bridge_levelled` says so).
+fn underpass_violations(underpasses: &[Underpass], levelled: &[Levelled]) -> Vec<Violation> {
+    underpasses
+        .iter()
+        .filter(|u| {
+            !levelled
+                .iter()
+                .any(|l| l.bridge == u.bridge && l.road == u.stretch)
+        })
+        .map(|u| {
+            let (stretch, bridge) = (&u.stretch, &u.bridge);
+            violation(
+                Rule::TunnelMadeUnderpass,
+                u.at,
+                format!(
+                    "The tunnel {stretch} is short and passes under the bridge {bridge}: it is built as an underpass below it"
+                ),
+            )
+        })
+        .collect()
+}
+
+/// One violation for each bridge that became level road with a road it crossed (`bridge_levelled`), at the crossing -
+/// the place is the one the levelling cut both roads at, so it does not depend on the pieces either road ended up in -
+/// and one for each ramp that the crossing made unnecessary (`ramp_dropped`), at the middle of the ramp.
+fn levelled_violations(levelled: &[Levelled], ramps: &[RampDropped]) -> Vec<Violation> {
+    let mut out: Vec<Violation> = levelled
+        .iter()
+        .map(|l| {
+            violation(
+                Rule::BridgeLevelled,
+                l.at,
+                format!(
+                    "Bridge {} stood {:.1} m above the road {} below it: the two meet in a level crossing",
+                    l.bridge, l.height_m, l.road
+                ),
+            )
+        })
+        .collect();
+    out.extend(ramps.iter().map(|r| {
+        violation(
+            Rule::RampDropped,
+            r.at,
+            format!(
+                "The ramp {} between {} and {} is not needed at the level crossing: dropped",
+                r.ramp, r.bridge, r.road
+            ),
+        )
+    }));
+    out
+}
+
 /// One violation for each curve the smoothing widened (`road_curve_widened`) and one for each curve that could
 /// not be built as a curve (`road_curve_too_tight`), at the tightest point of the curve.
 fn smooth_violations(smooth: Option<&SmoothReport>) -> Vec<Violation> {
@@ -817,8 +886,11 @@ pub fn reroute_violations(reroute: Option<&RerouteReport>) -> Vec<Violation> {
 }
 
 /// One violation for each change the clean-up of the graph made, at the place of the change. Nothing is changed
-/// silently.
-fn clean_violations(clean: &CleanReport) -> Vec<Violation> {
+/// silently. A junction on the end of a bridge that is plain road is no finding: such a bridge has no part whose
+/// end a junction could sit on, and the junction there is what levelling and filling make on purpose (see
+/// [`plain_road_bridges`]).
+fn clean_violations(clean: &CleanReport, net: &PlacedNetwork) -> Vec<Violation> {
+    let plain = plain_road_bridges(net);
     let mut out = Vec::new();
     out.extend(clean.roundabouts.iter().map(|r| {
         violation(
@@ -888,17 +960,34 @@ fn clean_violations(clean: &CleanReport) -> Vec<Violation> {
             ),
         )
     }));
-    out.extend(clean.no_approach.iter().map(|n| {
-        violation(
-            Rule::BridgeEndAtJunction,
-            n.at,
-            format!(
-                "A junction sits on the end {} of bridge {} and could not be moved off it: {}",
-                n.end, n.bridge, n.reason
-            ),
-        )
-    }));
+    out.extend(
+        clean
+            .no_approach
+            .iter()
+            .filter(|n| !plain.contains(n.bridge.as_str()))
+            .map(|n| {
+                violation(
+                    Rule::BridgeEndAtJunction,
+                    n.at,
+                    format!(
+                        "A junction sits on the end {} of bridge {} and could not be moved off it: {}",
+                        n.end, n.bridge, n.reason
+                    ),
+                )
+            }),
+    );
     out
+}
+
+/// The stretches of the bridges that are plain road: no part at all, so no end of a part could be moved off a
+/// junction there — a junction on their end is what levelling a crossing and filling a bridge make on purpose (see
+/// [`crate::roadnet::level_low_crossings`] and [`crate::bridgekind::BridgeKind::Embankment`]).
+fn plain_road_bridges(net: &PlacedNetwork) -> BTreeSet<&str> {
+    net.bridge_fits
+        .iter()
+        .filter(|f| matches!(f.kind, BridgeKind::Fill | BridgeKind::Embankment))
+        .flat_map(|f| f.stretches.iter().map(String::as_str))
+        .collect()
 }
 
 /// An OpenStreetMap bridge that the install has no part for: one violation in its middle.
@@ -962,16 +1051,11 @@ fn buried_violations(
                 }
                 Holder::None => "no road (the ground was not cut there)".to_string(),
                 Holder::Strip(i) => {
-                    let mut ids: Vec<&str> = profiles
+                    let ids = profiles
                         .strips
                         .get(i)
-                        .into_iter()
-                        .flat_map(|s| s.slots.iter())
-                        .filter_map(|r| net.roads.get(*r))
-                        .map(|r| r.slot.stretch.as_str())
-                        .collect();
-                    ids.dedup();
-                    ids.truncate(3);
+                        .map(|strip| nearest_stretches(net, strip, b.at))
+                        .unwrap_or_default();
                     format!("the road {}", ids.join(", "))
                 }
             };
@@ -993,6 +1077,34 @@ fn buried_violations(
             )
         })
         .collect()
+}
+
+/// The up to three stretch ids of the roads of `strip` whose placed road comes nearest to `at`, nearest first and
+/// each once: a strip runs over a whole chain, most of whose roads are nowhere near the place it is named for.
+fn nearest_stretches<'a>(
+    net: &'a PlacedNetwork,
+    strip: &crate::profile::RoadStrip,
+    at: (f64, f64),
+) -> Vec<&'a str> {
+    let mut roads: Vec<(f64, &'a str)> = strip
+        .slots
+        .iter()
+        .filter_map(|slot| net.roads.get(*slot))
+        .map(|road| {
+            let distance =
+                segment_distance(at, (road.start.x, road.start.y), (road.end.x, road.end.y));
+            (distance, road.slot.stretch.as_str())
+        })
+        .collect();
+    roads.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut ids: Vec<&'a str> = Vec::new();
+    for (_, id) in roads {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids.truncate(3);
+    ids
 }
 
 /// The stretch ids of a road of the network, junction pieces' `a|b` ids split.
@@ -1600,9 +1712,11 @@ pub fn check_roads(
             format!("Tunnel {id} has no pieces: real tunnels need terrain holes"),
         )
     }));
+    out.extend(underpass_violations(&net.underpasses, &net.levelled));
+    out.extend(levelled_violations(&net.levelled, &net.ramps));
     out.extend(clearance_violations(profiles));
     out.extend(duplicate_violations(&net.duplicates));
-    out.extend(clean_violations(&net.clean));
+    out.extend(clean_violations(&net.clean, net));
     out.extend(smooth_violations(net.smooth.as_ref()));
     out.extend(reroute_violations(net.reroute.as_ref()));
     out.extend(junction_violations(junctions));

@@ -17,7 +17,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use naves_core::bridgekind::{
-    BridgeFit, BridgeKind, BridgeLine, BridgeWater, Fallback, choose, fit_bridges_with_water,
+    BridgeFit, BridgeKind, BridgeLine, BridgeWater, choose, fit_bridges_with_water,
 };
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::catalog::{Family, PieceCatalog};
@@ -150,11 +150,15 @@ fn track_with_a_bridge(dir: &Path, road_below: bool) -> (std::path::PathBuf, Pro
     // scale): it gets the plain wooden deck (19.7 m), laid as it is (bridges were scaled to the road's width
     // before)
     let lat = 47.55;
+    // a stream under the middle of the bridge: water keeps a bridge whatever its height (see
+    // `crate::bridgekind::LEVEL_MAX_M`), which is what a fixture on real ground needs to get a part
     let mut nodes = vec![
         (1, lat, 12.9715),
         (2, lat, 12.9745),
         (3, lat, 12.9749),
         (4, lat, 12.9776),
+        (7, lat - 0.0008, 12.9747),
+        (8, lat + 0.0008, 12.9747),
     ];
     let track = vec![("highway", "track"), ("tracktype", "grade2")];
     let mut bridge_tags = track.clone();
@@ -163,9 +167,10 @@ fn track_with_a_bridge(dir: &Path, road_below: bool) -> (std::path::PathBuf, Pro
         (10, vec![1, 2], track.clone()),
         (11, vec![2, 3], bridge_tags),
         (12, vec![3, 4], track.clone()),
+        (14, vec![7, 8], vec![("waterway", "stream")]),
     ];
     if road_below {
-        nodes.extend([(5, lat - 0.0008, 12.9747), (6, lat + 0.0008, 12.9747)]);
+        nodes.extend([(5, lat - 0.0008, 12.9745), (6, lat + 0.0008, 12.9745)]);
         ways.push((13, vec![5, 6], track));
     }
     std::fs::write(proj.join("osm/bridge.osm.pbf"), pbf(&nodes, &ways)).unwrap();
@@ -277,13 +282,10 @@ fn a_bridge_between_two_junctions_without_room_is_an_embankment() {
     assert_eq!(generated.bridges.len(), 1, "{:?}", generated.bridges);
     let fit = &generated.bridges[0];
     assert_eq!(fit.stretches, vec!["11:2-3".to_string()]);
-    // no model fits the 3.8 m bridge and nothing passes underneath: plain road on an embankment, which the dips
-    // stage fills the ground up to
+    // no model fits the 3.8 m bridge and nothing passes underneath it: plain road on an embankment, which the dips
+    // stage fills the ground up to. Nothing was tried, so nothing is reported as having failed
     assert_eq!(fit.kind, BridgeKind::Embankment, "{fit:?}");
-    assert!(
-        matches!(fit.fallback.last(), Some(Fallback::NoModelFits)),
-        "{fit:?}"
-    );
+    assert!(fit.fallback.is_empty(), "{fit:?}");
     assert!((fit.part_length - 0.0).abs() < 1e-9);
     assert_eq!(fit.grown, (0.0, 0.0));
     // the objects are the road's own: no bridge model and no panel is laid
@@ -501,6 +503,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)], bridge: bool) -> Feature {
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -541,6 +544,7 @@ fn fitted(
             lines: water,
             in_water: &|_| false,
         },
+        &[],
     )
 }
 
@@ -608,6 +612,7 @@ fn an_embankment_is_held_to_its_bridge_line() {
         &[],
         &[],
         std::slice::from_ref(&line),
+        &[],
     )
     .unwrap();
     let held = joints_on_the_line(&placed, &fit.stretch, &line);
@@ -665,6 +670,7 @@ fn a_model_over_a_stream_holds_the_road_before_it_to_the_line() {
         &[],
         &[],
         std::slice::from_ref(&line),
+        &[],
     )
     .unwrap();
     // the road before the part is its own stretch, held to the line

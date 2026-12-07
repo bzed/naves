@@ -10,12 +10,14 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
+use naves_core::bridgekind::BridgeWater;
 use naves_core::catalog::Family;
-use naves_core::features::{Feature, FeatureKind, Source};
+use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::lot::Paving;
 use naves_core::roadnet::{
-    BridgeSpan, DUPLICATE_MAX_HEADING_DEG, DUPLICATE_MIN_M, RoadGraph, Stretch, build_graph,
-    chains, drop_duplicates, over_crossings, overlay_rank, rings, with_bridge_spans,
+    BridgeSpan, DUPLICATE_MAX_HEADING_DEG, DUPLICATE_MIN_M, RoadGraph, Stretch, UNDERPASS_MAX_M,
+    build_graph, chains, crossings_under, drop_duplicates, drop_levelled_ramps,
+    level_low_crossings, open_underpasses, over_crossings, overlay_rank, rings, with_bridge_spans,
 };
 use proptest::prelude::*;
 
@@ -42,6 +44,7 @@ fn feature(
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1305,4 +1308,373 @@ fn the_untagged_metres_are_what_no_way_tags_and_never_negative() {
     s.paved_m = len(&s) + 1e-13;
     s.unpaved_m = 0.0;
     assert!(s.untagged_m().abs() < 1e-12 && s.untagged_m() >= 0.0);
+}
+
+// --- underpasses ----------------------------------------------------------------------------------------------
+
+/// A way of `family` with its tunnel tag set (and its layer).
+fn tunnel_way(
+    way: i64,
+    family: Family,
+    layer: i8,
+    nodes: &[i64],
+    points: &[(f64, f64)],
+) -> Feature {
+    let mut f = feature(way, family, false, nodes, points);
+    if let FeatureKind::Road {
+        tunnel, layer: l, ..
+    } = &mut f.kind
+    {
+        *tunnel = true;
+        *l = layer;
+    }
+    f
+}
+
+/// A bridge along y = 0 and a tunnel square under it at x = 20: the tunnel is `length` metres long, its two halves
+/// are plain roads of the same surface on either side of it, and `crossing_road` adds a plain road across the
+/// tunnel at the same place (a short tunnel that no bridge spans).
+fn under_a_bridge(length: f64, crossing_road: bool) -> Vec<Feature> {
+    let half = length / 2.0;
+    let mut features = vec![
+        feature(1, Family::Asf2, false, &[1, 2], &[(-50.0, 0.0), (0.0, 0.0)]),
+        feature(2, Family::Asf2, true, &[2, 3], &[(0.0, 0.0), (40.0, 0.0)]),
+        feature(3, Family::Asf2, false, &[3, 4], &[(40.0, 0.0), (90.0, 0.0)]),
+        tunnel_way(4, Family::Grav, -1, &[5, 6], &[(20.0, -half), (20.0, half)]),
+        feature(
+            5,
+            Family::Grav,
+            false,
+            &[7, 5],
+            &[(20.0, -half), (20.0, -half - 50.0)],
+        ),
+        feature(
+            6,
+            Family::Grav,
+            false,
+            &[6, 8],
+            &[(20.0, half), (20.0, half + 50.0)],
+        ),
+    ];
+    if crossing_road {
+        features.push(feature(
+            9,
+            Family::Asf3,
+            false,
+            &[9, 10],
+            &[(-30.0, 2.0), (70.0, 2.0)],
+        ));
+    }
+    features
+}
+
+/// The index of the bridge stretch of `graph`, by its way id.
+fn bridge_at(graph: &RoadGraph, way: i64) -> usize {
+    let id = format!("{way}:");
+    graph
+        .stretches
+        .iter()
+        .position(|s| s.id.starts_with(&id) && s.bridge)
+        .unwrap()
+}
+
+#[test]
+fn a_short_tunnel_under_a_bridge_is_an_underpass_below_it() {
+    let g = build_graph(&under_a_bridge(30.0, false));
+    let bridge = bridge_at(&g, 2);
+    // the tunnel keeps a bridge off it, so nothing is found under the bridge before it is opened
+    let under = crossings_under(&g, bridge);
+    assert!(under.is_empty(), "{under:?}");
+    assert_eq!(g.stretches.iter().filter(|s| s.tunnel).count(), 1);
+    let (opened, changed) = open_underpasses(&g);
+    assert_eq!(changed, vec!["4:5-6".to_string()]);
+    assert_eq!(opened.stretches.iter().filter(|s| s.tunnel).count(), 0);
+    let under = crossings_under(&opened, bridge);
+    assert_eq!(under.len(), 1, "{under:?}");
+    let lower = &opened.stretches[under[0].lower];
+    assert_eq!(lower.id, "4:5-6");
+    assert!((len(lower) - 30.0).abs() < 1e-6);
+    // the underpass is a road of the graph, so the bridge is found over it both ways round
+    assert!(over_crossings(&opened).iter().any(|c| c.upper == bridge));
+}
+
+#[test]
+fn a_long_tunnel_under_a_bridge_stays_a_tunnel() {
+    let g = build_graph(&under_a_bridge(UNDERPASS_MAX_M + 20.0, false));
+    let bridge = bridge_at(&g, 2);
+    let (opened, changed) = open_underpasses(&g);
+    assert!(changed.is_empty(), "{changed:?}");
+    assert_eq!(opened, g);
+    let under = crossings_under(&opened, bridge);
+    assert!(under.is_empty(), "{under:?}");
+}
+
+#[test]
+fn a_short_tunnel_that_crosses_no_bridge_stays_a_tunnel() {
+    // no bridge anywhere: the plain road that crosses the tunnel is no bridge, so the tunnel is no underpass
+    let features: Vec<Feature> = under_a_bridge(30.0, true)
+        .into_iter()
+        .filter(|f| f.way_id != 2)
+        .collect();
+    let g = build_graph(&features);
+    let (opened, changed) = open_underpasses(&g);
+    assert!(changed.is_empty(), "{changed:?}");
+    assert_eq!(opened, g);
+    assert_eq!(opened.stretches.iter().filter(|s| s.tunnel).count(), 1);
+}
+
+// --- low crossings --------------------------------------------------------------------------------------------
+
+/// A bridge along x = 0 from y = -40 to y = 40, with 60 m of the same road at each end, and a plain road square
+/// across it at each of `crossings` (y values).
+fn bridge_over_roads(crossings: &[f64]) -> Vec<Feature> {
+    let mut features = vec![
+        feature(
+            1,
+            Family::Asf2,
+            false,
+            &[1, 2],
+            &[(0.0, -100.0), (0.0, -40.0)],
+        ),
+        feature(2, Family::Asf2, true, &[2, 3], &[(0.0, -40.0), (0.0, 40.0)]),
+        feature(
+            3,
+            Family::Asf2,
+            false,
+            &[3, 4],
+            &[(0.0, 40.0), (0.0, 100.0)],
+        ),
+    ];
+    for (k, &y) in crossings.iter().enumerate() {
+        let way = 10 + i64::try_from(k).unwrap_or(0);
+        let nodes = [100 + 2 * way, 101 + 2 * way];
+        features.push(road(way, &nodes, &[(-50.0, y), (50.0, y)]));
+    }
+    features
+}
+
+#[test]
+fn a_bridge_that_stands_below_the_limit_meets_every_road_it_crosses() {
+    // flat ground: the bridge's line stands 0 m above each road below it, so the bridge and both roads are cut at the
+    // crossings and meet in one node each
+    let g = build_graph(&bridge_over_roads(&[-20.0, 20.0]));
+    let water = BridgeWater {
+        lines: &[],
+        in_water: &|_| false,
+    };
+    assert_eq!(over_crossings(&g).len(), 2, "{:?}", ids(&g));
+    let (out, levelled) = level_low_crossings(&g, &|_| 0.0, &water);
+    assert_eq!(levelled.len(), 2, "{levelled:?}");
+    // the list is sorted by the bridge and the road it crossed, and names the height the bridge stood at
+    assert!(levelled.iter().all(|l| l.bridge == "2:2-3"), "{levelled:?}");
+    assert!(levelled.iter().all(|l| l.height_m == 0.0), "{levelled:?}");
+    let mut roads: Vec<&str> = levelled.iter().map(|l| l.road.as_str()).collect();
+    roads.sort_unstable();
+    roads.dedup();
+    assert_eq!(roads.len(), 2, "{levelled:?}");
+    // the bridge is in three pieces now, each still a bridge, and each road in two
+    let bridges: Vec<&Stretch> = out.stretches.iter().filter(|s| s.bridge).collect();
+    assert_eq!(bridges.len(), 3, "{:?}", ids(&out));
+    assert!(bridges.iter().all(|s| s.id.starts_with("2:2-3")));
+    // both crossings are junctions of four arms now, and no crossing is left over: the roads are joined
+    for (y, road_id) in levelled.iter().map(|l| (l.at.1, l.road.clone())) {
+        let found = out
+            .crossings
+            .iter()
+            .find(|c| (c.point.0 - 0.0).abs() < 1e-9 && (c.point.1 - y).abs() < 1e-9)
+            .unwrap_or_else(|| panic!("no junction at (0, {y}): {:?}", out.crossings));
+        assert_eq!(found.stretches.len(), 4, "{found:?}");
+        assert_eq!(
+            out.stretches
+                .iter()
+                .filter(|s| s.id.starts_with(&road_id))
+                .count(),
+            2,
+            "{:?}",
+            ids(&out)
+        );
+    }
+    assert!(
+        over_crossings(&out).is_empty(),
+        "{:?}",
+        over_crossings(&out)
+    );
+}
+
+#[test]
+fn a_bridge_that_stands_above_the_limit_keeps_its_overpass() {
+    // the ground dips 12 m under the crossing, so the bridge's line stands 12 m above the road below it and nothing
+    // is levelled
+    let g = build_graph(&bridge_over_roads(&[0.0]));
+    let ground = |p: (f64, f64)| {
+        if p.0.abs() < 6.0 && p.1.abs() < 6.0 {
+            -12.0
+        } else {
+            0.0
+        }
+    };
+    let water = BridgeWater {
+        lines: &[],
+        in_water: &|_| false,
+    };
+    let (out, levelled) = level_low_crossings(&g, &ground, &water);
+    assert!(levelled.is_empty(), "{levelled:?}");
+    assert_eq!(out, g);
+}
+
+#[test]
+fn water_under_the_bridge_keeps_the_crossing_its_overpass() {
+    // the same flat ground, but a stream runs under the bridge: water keeps the bridge, whatever its height
+    let g = build_graph(&bridge_over_roads(&[0.0]));
+    let stream = WaterLine {
+        points: vec![(-10.0, 5.0), (10.0, 5.0)],
+        kind: WaterKind::Stream,
+        width_m: None,
+    };
+    let water = BridgeWater {
+        lines: std::slice::from_ref(&stream),
+        in_water: &|_| false,
+    };
+    let (out, levelled) = level_low_crossings(&g, &|_| 0.0, &water);
+    assert!(levelled.is_empty(), "{levelled:?}");
+    assert_eq!(out, g);
+}
+
+// --- the ramps of a level crossing ------------------------------------------------------------------------------
+
+/// A link: a ramp or slip road of `family` through `nodes`.
+fn link(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
+    let mut feature = feature(way, family, false, nodes, points);
+    if let FeatureKind::Road { link, .. } = &mut feature.kind {
+        *link = true;
+    }
+    feature
+}
+
+/// A bridge north to south over a road east to west at (0, 0): the two meet level there. A ramp of two link ways runs
+/// from a node on the bridge's road at (0, -60), outside the bridge, down to a node on the road below at (20, 0) (the
+/// graph joins the two ways into one stretch, `<way>:5-7`); its middle is at (10, -30).
+fn crossing_with_a_ramp() -> Vec<Feature> {
+    vec![
+        // the bridge's road, north to south
+        feature(
+            1,
+            Family::Asf2,
+            false,
+            &[1, 5],
+            &[(0.0, -100.0), (0.0, -60.0)],
+        ),
+        feature(
+            6,
+            Family::Asf2,
+            false,
+            &[5, 2],
+            &[(0.0, -60.0), (0.0, -40.0)],
+        ),
+        feature(2, Family::Asf2, true, &[2, 3], &[(0.0, -40.0), (0.0, 40.0)]),
+        feature(
+            3,
+            Family::Asf2,
+            false,
+            &[3, 4],
+            &[(0.0, 40.0), (0.0, 100.0)],
+        ),
+        // the road below, east to west, with a node at (20, 0) for the ramp
+        road(10, &[20, 7], &[(-50.0, 0.0), (20.0, 0.0)]),
+        road(11, &[7, 22], &[(20.0, 0.0), (50.0, 0.0)]),
+        // the ramp
+        link(20, Family::Asf2, &[5, 30], &[(0.0, -60.0), (10.0, -30.0)]),
+        link(21, Family::Asf2, &[30, 7], &[(10.0, -30.0), (20.0, 0.0)]),
+    ]
+}
+
+#[test]
+fn the_ramp_of_a_level_crossing_is_dropped() {
+    let water = BridgeWater {
+        lines: &[],
+        in_water: &|_| false,
+    };
+    let g = build_graph(&crossing_with_a_ramp());
+    assert!(
+        ids(&g).iter().any(|id| id.starts_with("20:")),
+        "{:?}",
+        ids(&g)
+    );
+    let (levelled_graph, levelled) = level_low_crossings(&g, &|_| 0.0, &water);
+    assert_eq!(levelled.len(), 1, "{levelled:?}");
+    let (out, dropped) = drop_levelled_ramps(&levelled_graph, &levelled);
+    // one ramp, named by its lowest stretch id, with the crossing it served and its middle
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    let ramp = &dropped[0];
+    assert_eq!(ramp.ramp, "20:5-7", "{ramp:?}");
+    assert_eq!(ramp.bridge, "2:2-3", "{ramp:?}");
+    assert_eq!(ramp.road, "10:7-20", "{ramp:?}");
+    assert!(
+        (ramp.at.0 - 10.0).abs() < 1.0 && (ramp.at.1 + 30.0).abs() < 1.0,
+        "{ramp:?}"
+    );
+    // both link stretches are gone and the two roads are left
+    assert!(out.stretches.iter().all(|s| !s.link), "{:?}", ids(&out));
+    assert!(
+        ids(&out).iter().any(|id| id.starts_with("10:")),
+        "{:?}",
+        ids(&out)
+    );
+    assert!(
+        ids(&out).iter().any(|id| id.starts_with("2:")),
+        "{:?}",
+        ids(&out)
+    );
+    // a graph without a levelled crossing drops nothing
+    let (plain, none) = drop_levelled_ramps(&g, &[]);
+    assert!(none.is_empty(), "{none:?}");
+    assert_eq!(plain, g);
+    // and a level crossing drops nothing twice
+    let (again, twice) = drop_levelled_ramps(&out, &levelled);
+    assert!(twice.is_empty(), "{twice:?}");
+    assert_eq!(again, out);
+}
+
+#[test]
+fn a_ramp_that_serves_a_third_road_stays() {
+    // a third road ends on the node where the ramp leaves the road below: the ramp serves it too and stays
+    let mut features = crossing_with_a_ramp();
+    features.push(road(30, &[7, 40], &[(20.0, 0.0), (40.0, -40.0)]));
+    let water = BridgeWater {
+        lines: &[],
+        in_water: &|_| false,
+    };
+    let g = build_graph(&features);
+    let (levelled_graph, levelled) = level_low_crossings(&g, &|_| 0.0, &water);
+    assert_eq!(levelled.len(), 1, "{levelled:?}");
+    let (out, dropped) = drop_levelled_ramps(&levelled_graph, &levelled);
+    assert!(dropped.is_empty(), "{dropped:?}");
+    assert_eq!(out, levelled_graph);
+    assert!(
+        ids(&out).iter().any(|id| id.starts_with("20:")),
+        "{:?}",
+        ids(&out)
+    );
+}
+
+#[test]
+fn a_ramp_between_two_roads_that_do_not_cross_level_stays() {
+    // the bridge stands 12 m above the road below it, so nothing is levelled and its ramp is needed
+    let water = BridgeWater {
+        lines: &[],
+        in_water: &|_| false,
+    };
+    let g = build_graph(&crossing_with_a_ramp());
+    let ground = |p: (f64, f64)| {
+        if p.0.abs() < 6.0 && p.1.abs() < 6.0 {
+            -12.0
+        } else {
+            0.0
+        }
+    };
+    let (levelled_graph, levelled) = level_low_crossings(&g, &ground, &water);
+    assert!(levelled.is_empty(), "{levelled:?}");
+    let (out, dropped) = drop_levelled_ramps(&levelled_graph, &levelled);
+    assert!(dropped.is_empty(), "{dropped:?}");
+    assert_eq!(out, levelled_graph);
 }

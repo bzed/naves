@@ -38,19 +38,22 @@ pub(crate) struct Apart {
     pub at: (f64, f64),
     /// The id of the stretch of the bridge.
     pub upper: String,
-    /// The id of the stretch of the road below.
-    pub lower: String,
+    /// The ids of the road below: its own stretch and the stretches it continues (see [`Roads`]), since a road
+    /// shorter than a piece is covered by pieces that carry their own ids.
+    pub lower: Vec<String>,
 }
 
-/// The chains that have a road on the stretch `id`.
-fn chains_on(net: &PlacedNetwork, drafts: &[Draft], id: &str) -> BTreeSet<usize> {
+/// The chains that have a road on any of the stretches `ids`.
+fn chains_on(net: &PlacedNetwork, drafts: &[Draft], ids: &[String]) -> BTreeSet<usize> {
     drafts
         .iter()
         .enumerate()
         .filter(|(_, d)| {
-            d.roads
-                .iter()
-                .any(|r| net.roads.get(*r).is_some_and(|r| road_on_stretch(r, id)))
+            d.roads.iter().any(|r| {
+                net.roads
+                    .get(*r)
+                    .is_some_and(|r| ids.iter().any(|id| road_on_stretch(r, id)))
+            })
         })
         .map(|(i, _)| i)
         .collect()
@@ -195,7 +198,7 @@ pub(super) fn add(
     let mut crossings: BTreeMap<(usize, usize), Vec<(f64, f64)>> = BTreeMap::new();
     for a in apart {
         let (upper, lower) = (
-            chains_on(net, drafts, &a.upper),
+            chains_on(net, drafts, std::slice::from_ref(&a.upper)),
             chains_on(net, drafts, &a.lower),
         );
         for &u in &upper {

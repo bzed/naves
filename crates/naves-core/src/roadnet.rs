@@ -13,10 +13,11 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::f64::consts::{FRAC_PI_4, PI, TAU};
 
-use crate::bridgekind::{BridgeKind, straight_room};
+use crate::bridgekind::{BridgeKind, BridgeWater, LEVEL_MAX_M, straight_room, water_crossings};
 use crate::catalog::Family;
 use crate::features::{Feature, FeatureKind};
 use crate::lot::Paving;
+use crate::profile::rank;
 
 /// A road from crossing to crossing.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,6 +75,9 @@ pub struct Stretch {
     pub plan: bool,
     /// `naves:earthwork=no` turns this off: the ground is not shaped to the stretch (default true).
     pub earthwork: bool,
+    /// Tagged `highway=*_link`: the ramp or slip road of the class it is held as (`motorway_link` is a motorway piece,
+    /// not a class of its own). The ramp of a levelled crossing may be dropped (see [`drop_levelled_ramps`]).
+    pub link: bool,
 }
 
 impl Stretch {
@@ -163,6 +167,7 @@ struct Attrs {
     held: bool,
     plan: bool,
     earthwork: bool,
+    link: bool,
 }
 
 /// The piece of a way between two consecutive nodes.
@@ -194,6 +199,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             held,
             plan,
             earthwork,
+            link,
         } = feature.kind
         else {
             continue;
@@ -208,6 +214,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             held,
             plan,
             earthwork,
+            link,
         };
         let pairs = feature.nodes.iter().zip(&feature.points);
         for ((&a, &pa), (&b, &pb)) in pairs.clone().zip(pairs.skip(1)) {
@@ -397,6 +404,7 @@ fn walk(
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         }),
         way,
         use_sidepath: seq
@@ -460,6 +468,7 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
         held: w.attrs.held,
         plan: w.attrs.plan,
         earthwork: w.attrs.earthwork,
+        link: w.attrs.link,
     })
 }
 
@@ -568,6 +577,583 @@ pub fn crossings_under(graph: &RoadGraph, upper: usize) -> Vec<OverCrossing> {
         );
     }
     out
+}
+
+/// The longest tunnel, in metres, that a bridge over it turns into an underpass: a tunnel stretch no longer than
+/// this that a bridge stretch crosses (see [`open_underpasses`]) is a road below the bridge, not a tunnel. A longer
+/// tunnel keeps out of the placement as a tunnel does (see [`crate::roadplace`]).
+pub const UNDERPASS_MAX_M: f64 = 40.0;
+
+/// Every tunnel stretch of `graph` that is at most [`UNDERPASS_MAX_M`] long and that a bridge stretch crosses,
+/// turned into a plain road (`tunnel` cleared), and the ids of the stretches that were opened, in the order of
+/// their ids.
+///
+/// The crossing is the one [`over_crossings`] finds for the pair, read with the tunnel as a plain road: two lines
+/// that cross, no node shared, and not within the two roads' half widths of a node the two have in common. The
+/// bridge is the upper one because it is a bridge and the tunnel is not, whatever their `layer` tags say, so
+/// nothing else has to change for the crossing to be found: `layer` is only read between two bridges.
+///
+/// An underpass is placed like any road, so the bridge above it finds it ([`crossings_under`]) and gives it the
+/// room a bridge over a road keeps. A tunnel longer than [`UNDERPASS_MAX_M`] and a tunnel no bridge crosses stay
+/// tunnels.
+#[must_use]
+pub fn open_underpasses(graph: &RoadGraph) -> (RoadGraph, Vec<String>) {
+    let boxes: Vec<Bounds> = graph.stretches.iter().map(|s| bounds(&s.points)).collect();
+    let mut out = graph.clone();
+    let mut opened = Vec::new();
+    for i in 0..out.stretches.len() {
+        let short = out.stretches.get(i).is_some_and(|s| {
+            let length = polyline_length(&s.points);
+            s.tunnel && !s.bridge && length.is_finite() && length <= UNDERPASS_MAX_M
+        });
+        if !short {
+            continue;
+        }
+        // read as a plain road, the tunnel is a lower stretch of a pair with a bridge (see `crossings_of_pair`)
+        if let Some(c) = out.stretches.get_mut(i) {
+            c.tunnel = false;
+        }
+        let under = (0..out.stretches.len()).any(|j| {
+            out.stretches.get(j).is_some_and(|s| s.bridge)
+                && crossings_of_pair(&out, &boxes, i.min(j), i.max(j))
+                    .iter()
+                    .any(|c| c.upper == j)
+        });
+        match out.stretches.get_mut(i) {
+            Some(c) if under => opened.push(c.id.clone()),
+            Some(c) => c.tunnel = true,
+            None => {}
+        }
+    }
+    (out, opened)
+}
+
+/// A bridge that was levelled into a crossing with a road it crossed (see [`level_low_crossings`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Levelled {
+    /// The stretch id of the bridge, before it was split at the crossing.
+    pub bridge: String,
+    /// The stretch id of the road below it, before it was split at the crossing.
+    pub road: String,
+    /// Where the two lines cross, in map metres.
+    pub at: (f64, f64),
+    /// How far the bridge's line stood above the original ground of the road below there, in metres.
+    pub height_m: f64,
+    /// The line the bridge's pieces keep at the crossing (see [`LevelledLine`]): `Some` where the bridge's road
+    /// ranks at or above the road below it, so that the lower road climbs or falls to the bridge instead of the
+    /// bridge coming down to the lower road's ground. `None` where the road below ranks higher, and where an end of
+    /// the bridge has no ground data: the bridge's pieces then follow the ground at their own ends, as every other
+    /// road does.
+    pub line: Option<LevelledLine>,
+    /// The stretch ids the bridge was cut into, in the order of their ids: the bridge's own id first, then
+    /// `<id>/level<n>` for the pieces that follow it. Empty for a bridge that was not split at all.
+    pub pieces: Vec<String>,
+}
+
+/// The line a levelled bridge's pieces keep: the bridge's own line before it was cut at the crossing and the
+/// original ground at its two ends (see [`Levelled`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LevelledLine {
+    /// The bridge's own line before the cut, in map metres.
+    pub points: Vec<(f64, f64)>,
+    /// The original ground at the first and the last of [`LevelledLine::points`].
+    pub heights: (f64, f64),
+}
+
+/// How far from a place a cut of the same stretch counts as that place, in metres: two roads that cross one stretch
+/// at the same place meet in one node.
+const SAME_CUT_M: f64 = 0.01;
+
+/// The graph with every bridge that stands less than [`LEVEL_MAX_M`] above a road it crosses levelled into a crossing
+/// with it, and what was levelled in the order of the crossings.
+///
+/// Each such crossing ([`over_crossings`]) cuts both stretches at the crossing point and gives them one node there, so
+/// the two roads meet in an ordinary junction (an X, or a T where the crossing lies at the end of one of them). The
+/// pieces of a stretch that follow the first are named `<id>/level<n>` and none of a stretch's attributes change: a
+/// bridge's pieces stay bridges, and with nothing below them any more (no road, no water, no gap of [`LEVEL_MAX_M`])
+/// [`crate::bridgekind::choose`] builds them as plain road on an embankment.
+///
+/// A bridge is measured at the crossing: the straight line between the original ground at its two ends
+/// (`ground`, a height at a map position) less the original ground of the road below there. Water under the bridge
+/// ([`BridgeWater`], the lines and areas that pass under it) keeps it an overpass whatever its height, and so does a
+/// crossing that cannot be measured (a stretch without a line, a crossing without ground data).
+///
+/// The new nodes are above all others in the graph, in the order of the crossings, so the result does not depend on
+/// anything but the graph. A stretch with several crossings is cut at all of them.
+#[must_use]
+pub fn level_low_crossings(
+    graph: &RoadGraph,
+    ground: &dyn Fn((f64, f64)) -> f64,
+    water: &BridgeWater<'_>,
+) -> (RoadGraph, Vec<Levelled>) {
+    let mut cuts: BTreeMap<usize, Vec<(f64, i64)>> = BTreeMap::new();
+    let mut levelled: Vec<Levelled> = Vec::new();
+    let mut next_node = first_free_node(graph);
+    for crossing in over_crossings(graph) {
+        let (Some(bridge), Some(road)) = (
+            graph.stretches.get(crossing.upper),
+            graph.stretches.get(crossing.lower),
+        ) else {
+            continue;
+        };
+        let length = polyline_length(&bridge.points);
+        if !(length.is_finite() && length > EPS_M) {
+            continue;
+        }
+        // water under the bridge keeps it an overpass, whatever its height
+        if !water_crossings(&bridge.points, length, water).is_empty() {
+            continue;
+        }
+        let line = line_height(&bridge.points, length, ground, crossing.upper_s);
+        let below = ground(crossing.at);
+        let height = line - below;
+        if !height.is_finite() || height >= LEVEL_MAX_M {
+            continue;
+        }
+        // a place that an earlier crossing already cut one of the two stretches at is that crossing's node
+        let known = [
+            (crossing.upper, crossing.upper_s),
+            (crossing.lower, crossing.lower_s),
+        ]
+        .into_iter()
+        .find_map(|(stretch, along)| {
+            cuts.get(&stretch)?
+                .iter()
+                .find(|(at, _)| (at - along).abs() <= SAME_CUT_M)
+                .map(|&(_, node)| node)
+        });
+        let node = if let Some(node) = known {
+            node
+        } else {
+            let node = next_node;
+            next_node = next_node.saturating_add(1);
+            node
+        };
+        for (stretch, along) in [
+            (crossing.upper, crossing.upper_s),
+            (crossing.lower, crossing.lower_s),
+        ] {
+            if !along.is_finite() {
+                continue;
+            }
+            let list = cuts.entry(stretch).or_default();
+            if list.iter().any(|(at, _)| (at - along).abs() <= SAME_CUT_M) {
+                continue;
+            }
+            list.push((along, node));
+        }
+        // the bridge's road keeps its height where it ranks at or above the road below (the order of the junction
+        // height solve): the pieces are held to the line of the whole bridge, not to the ground at their own ends,
+        // one of which is the crossing, where the ground is the lower road's
+        let line = if rank(bridge.family) >= rank(road.family) {
+            levelled_line(&bridge.points, ground)
+        } else {
+            None
+        };
+        levelled.push(Levelled {
+            bridge: bridge.id.clone(),
+            road: road.id.clone(),
+            at: crossing.at,
+            height_m: height,
+            line,
+            pieces: Vec::new(),
+        });
+    }
+    if cuts.is_empty() {
+        return (graph.clone(), levelled);
+    }
+    let mut stretches: Vec<Stretch> = Vec::new();
+    for (i, s) in graph.stretches.iter().enumerate() {
+        let Some(list) = cuts.get(&i) else {
+            stretches.push(s.clone());
+            continue;
+        };
+        let mut marks: Vec<Mark> = list
+            .iter()
+            .map(|&(along, node)| Mark::Split { along, node })
+            .collect();
+        marks.sort_by(|x, y| x.start().total_cmp(&y.start()));
+        rebuild_stretch(s, &marks, "level", &mut stretches);
+    }
+    stretches.sort_by(|a, b| a.id.cmp(&b.id));
+    pieces_of(&mut levelled, &stretches);
+    let crossings = crossings(&stretches);
+    (
+        RoadGraph {
+            stretches,
+            crossings,
+        },
+        levelled,
+    )
+}
+
+/// The pieces each levelled bridge ended up as in `stretches`, in the order of their ids: its own id and the pieces
+/// `<id>/level<n>` that follow it.
+fn pieces_of(levelled: &mut [Levelled], stretches: &[Stretch]) {
+    let ids: Vec<&str> = stretches.iter().map(|s| s.id.as_str()).collect();
+    for l in levelled {
+        let level = format!("{}/level", l.bridge);
+        l.pieces = ids
+            .iter()
+            .filter(|id| **id == l.bridge || id.starts_with(&level))
+            .map(|id| (*id).to_string())
+            .collect();
+    }
+}
+
+/// The [`LevelledLine`] of a bridge whose own points are `points`, with the original ground at its two ends: `None`
+/// where an end has no ground data.
+fn levelled_line(
+    points: &[(f64, f64)],
+    ground: &dyn Fn((f64, f64)) -> f64,
+) -> Option<LevelledLine> {
+    let heights = (ground(*points.first()?), ground(*points.last()?));
+    (heights.0.is_finite() && heights.1.is_finite()).then(|| LevelledLine {
+        points: points.to_vec(),
+        heights,
+    })
+}
+
+/// How far from the crossing a chain of link stretches may lie and still be a ramp of it, in metres.
+pub const RAMP_REACH_M: f64 = 300.0;
+
+/// A ramp that a levelled crossing made unnecessary: the chain of link stretches that was removed, the bridge and the
+/// road of the crossing, and the middle of the ramp's line (see [`drop_levelled_ramps`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RampDropped {
+    /// The lowest stretch id of the chain, which names the ramp in the finding.
+    pub ramp: String,
+    /// The stretch id of the bridge of the crossing, before it was split there.
+    pub bridge: String,
+    /// The stretch id of the road below it, before it was split there.
+    pub road: String,
+    /// The middle of the ramp's line, in map metres.
+    pub at: (f64, f64),
+}
+
+/// A chain of link stretches: the ramps of one side of a crossing.
+struct LinkChain {
+    /// The stretches in the order along the chain, each with whether its stored points run that way.
+    stretches: Vec<(usize, bool)>,
+    /// The node at the chain's head and the one at its tail.
+    ends: (i64, i64),
+}
+
+/// The graph without the ramps that the levelled crossings made unnecessary, and what was dropped in the order of the
+/// crossings.
+///
+/// A ramp is a chain of stretches tagged `highway=*_link` ([`Stretch::link`]) that are joined at nodes where exactly
+/// two stretches meet and both are links. It is dropped where its two end nodes lie on the two roads of one levelled
+/// crossing — the bridge's own stretches and the road's, with their `<id>/level<n>` pieces and whatever those are
+/// chained to through nodes where exactly two stretches meet — and where it lies wholly within [`RAMP_REACH_M`] of the
+/// crossing: with the two roads meeting level there, the ramp that brought one of them up to the other has nothing to
+/// do any more.
+///
+/// A chain stays where an end node holds a road other than the two (the ramp serves a third road too), where any of
+/// its stretches is held (`naves:keep=yes`), a bridge, a tunnel or a roundabout, and where no levelled crossing serves
+/// it. Every dropped ramp is reported, and the result does not depend on the order of the graph's stretches.
+#[must_use]
+pub fn drop_levelled_ramps(
+    graph: &RoadGraph,
+    levelled: &[Levelled],
+) -> (RoadGraph, Vec<RampDropped>) {
+    if levelled.is_empty() || !graph.stretches.iter().any(|s| s.link) {
+        return (graph.clone(), Vec::new());
+    }
+    let at_node = stretches_at_nodes(graph);
+    let chains = link_chains(graph, &at_node);
+    let mut gone: BTreeSet<usize> = BTreeSet::new();
+    let mut dropped: Vec<RampDropped> = Vec::new();
+    for crossing in levelled {
+        let bridge = road_of(graph, &at_node, &crossing.bridge);
+        let road = road_of(graph, &at_node, &crossing.road);
+        for chain in &chains {
+            if chain.stretches.iter().any(|&(i, _)| gone.contains(&i)) {
+                continue;
+            }
+            if !chain_may_go(graph, chain, crossing.at, &at_node, (&bridge, &road)) {
+                continue;
+            }
+            let Some(ramp) = chain
+                .stretches
+                .iter()
+                .filter_map(|(i, _)| graph.stretches.get(*i))
+                .map(|s| s.id.as_str())
+                .min()
+            else {
+                continue;
+            };
+            let Some(at) = chain_middle(graph, chain) else {
+                continue;
+            };
+            gone.extend(chain.stretches.iter().map(|&(i, _)| i));
+            dropped.push(RampDropped {
+                ramp: ramp.to_string(),
+                bridge: crossing.bridge.clone(),
+                road: crossing.road.clone(),
+                at,
+            });
+        }
+    }
+    if gone.is_empty() {
+        return (graph.clone(), dropped);
+    }
+    let stretches: Vec<Stretch> = graph
+        .stretches
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !gone.contains(i))
+        .map(|(_, s)| s.clone())
+        .collect();
+    let crossings = crossings(&stretches);
+    (
+        RoadGraph {
+            stretches,
+            crossings,
+        },
+        dropped,
+    )
+}
+
+/// The stretch indices at each node, in the order of the graph.
+fn stretches_at_nodes(graph: &RoadGraph) -> BTreeMap<i64, Vec<usize>> {
+    let mut at: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (i, s) in graph.stretches.iter().enumerate() {
+        for node in [s.start, s.end] {
+            let list = at.entry(node).or_default();
+            if !list.contains(&i) {
+                list.push(i);
+            }
+        }
+    }
+    at
+}
+
+/// The stretches of the road that stretch `id` belongs to: `id` itself, its `<id>/level<n>` pieces and whatever those
+/// are chained to through nodes where exactly two stretches meet.
+fn road_of(graph: &RoadGraph, at_node: &BTreeMap<i64, Vec<usize>>, id: &str) -> BTreeSet<usize> {
+    let level = format!("{id}/level");
+    let mut road: BTreeSet<usize> = graph
+        .stretches
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.id == id || s.id.starts_with(&level))
+        .map(|(i, _)| i)
+        .collect();
+    let mut queue: Vec<usize> = road.iter().copied().collect();
+    while let Some(i) = queue.pop() {
+        let Some(s) = graph.stretches.get(i) else {
+            continue;
+        };
+        for node in [s.start, s.end] {
+            let Some(list) = at_node.get(&node) else {
+                continue;
+            };
+            // the road goes on through a node where no other road meets it: a link there is a ramp, not a junction
+            let others: Vec<usize> = list
+                .iter()
+                .copied()
+                .filter(|o| *o != i && !is_link(graph, *o))
+                .collect();
+            if let [next] = others.as_slice()
+                && road.insert(*next)
+            {
+                queue.push(*next);
+            }
+        }
+    }
+    road
+}
+
+/// The link chains of the graph, in the order of their lowest stretch id.
+fn link_chains(graph: &RoadGraph, at_node: &BTreeMap<i64, Vec<usize>>) -> Vec<LinkChain> {
+    let order: Vec<usize> = {
+        let mut order: Vec<usize> = (0..graph.stretches.len()).collect();
+        order.sort_by(|a, b| {
+            let key = |i: &usize| graph.stretches.get(*i).map_or("", |s| s.id.as_str());
+            key(a).cmp(key(b))
+        });
+        order
+    };
+    let mut used = vec![false; graph.stretches.len()];
+    let mut chains = Vec::new();
+    for &start in &order {
+        if used.get(start).copied().unwrap_or(true) || !is_link(graph, start) {
+            continue;
+        }
+        if let Some(u) = used.get_mut(start) {
+            *u = true;
+        }
+        let mut chain = vec![(start, true)];
+        // on along the chain from the start stretch's end node
+        let mut last = start;
+        let mut node = graph.stretches.get(start).map_or(0, |s| s.end);
+        while let Some(next) = link_step(graph, at_node, node, last, &used) {
+            let forward = graph.stretches.get(next).is_some_and(|s| s.start == node);
+            if let Some(u) = used.get_mut(next) {
+                *u = true;
+            }
+            chain.push((next, forward));
+            node = far_end(graph, next, node);
+            last = next;
+        }
+        let tail = node;
+        // back along the chain from the start stretch's start node
+        let mut first = start;
+        let mut node = graph.stretches.get(start).map_or(0, |s| s.start);
+        while let Some(before) = link_step(graph, at_node, node, first, &used) {
+            let forward = graph.stretches.get(before).is_some_and(|s| s.end == node);
+            if let Some(u) = used.get_mut(before) {
+                *u = true;
+            }
+            chain.insert(0, (before, forward));
+            node = far_end(graph, before, node);
+            first = before;
+        }
+        chains.push(LinkChain {
+            stretches: chain,
+            ends: (node, tail),
+        });
+    }
+    chains
+}
+
+/// Whether stretch `i` is a link.
+fn is_link(graph: &RoadGraph, i: usize) -> bool {
+    graph.stretches.get(i).is_some_and(|s| s.link)
+}
+
+/// The other stretch at `node`, where exactly two stretches meet and both are links, unless it is `own` or used.
+fn link_step(
+    graph: &RoadGraph,
+    at_node: &BTreeMap<i64, Vec<usize>>,
+    node: i64,
+    own: usize,
+    used: &[bool],
+) -> Option<usize> {
+    let [a, b] = at_node.get(&node)?.as_slice() else {
+        return None;
+    };
+    let next = if *a == own { *b } else { *a };
+    (next != own
+        && is_link(graph, next)
+        && is_link(graph, own)
+        && !used.get(next).copied().unwrap_or(true))
+    .then_some(next)
+}
+
+/// The node at the other end of stretch `i` than `node`.
+fn far_end(graph: &RoadGraph, i: usize, node: i64) -> i64 {
+    graph
+        .stretches
+        .get(i)
+        .map_or(node, |s| if s.start == node { s.end } else { s.start })
+}
+
+/// Whether `chain` may be dropped for the crossing at `at`: its two ends lie on the two roads (`bridge`, `lower`) —
+/// one on each —, nothing else meets there, no stretch of it is held, a bridge, a tunnel or a roundabout, and its
+/// whole line lies within [`RAMP_REACH_M`] of the crossing.
+fn chain_may_go(
+    graph: &RoadGraph,
+    chain: &LinkChain,
+    at: (f64, f64),
+    at_node: &BTreeMap<i64, Vec<usize>>,
+    roads: (&BTreeSet<usize>, &BTreeSet<usize>),
+) -> bool {
+    let (bridge, lower) = roads;
+    let plain = chain.stretches.iter().all(|&(i, _)| {
+        graph
+            .stretches
+            .get(i)
+            .is_some_and(|s| !s.held && !s.bridge && !s.tunnel && !s.roundabout)
+    });
+    if !plain {
+        return false;
+    }
+    let near = chain.stretches.iter().all(|&(i, _)| {
+        graph.stretches.get(i).is_some_and(|s| {
+            s.points
+                .iter()
+                .all(|p| (p.0 - at.0).hypot(p.1 - at.1) <= RAMP_REACH_M)
+        })
+    });
+    if !near {
+        return false;
+    }
+    let (head, tail) = chain.ends;
+    let on = |roads: &BTreeSet<usize>, node: i64| {
+        at_node
+            .get(&node)
+            .is_some_and(|list| list.iter().any(|i| roads.contains(i)))
+    };
+    let joins = (on(bridge, head) && on(lower, tail)) || (on(lower, head) && on(bridge, tail));
+    joins && !serves_another(graph, chain, at_node, (bridge, lower))
+}
+
+/// Whether a road other than the two of the crossing (`bridge` and `lower`) meets a chain at one of its end nodes: the
+/// ramp then serves that road as well and stays.
+fn serves_another(
+    graph: &RoadGraph,
+    chain: &LinkChain,
+    at_node: &BTreeMap<i64, Vec<usize>>,
+    roads: (&BTreeSet<usize>, &BTreeSet<usize>),
+) -> bool {
+    let (bridge, lower) = roads;
+    let own: BTreeSet<usize> = chain.stretches.iter().map(|&(i, _)| i).collect();
+    [chain.ends.0, chain.ends.1].into_iter().any(|node| {
+        at_node.get(&node).is_some_and(|list| {
+            list.iter().any(|i| {
+                !own.contains(i) && !bridge.contains(i) && !lower.contains(i) && !is_link(graph, *i)
+            })
+        })
+    })
+}
+
+/// The middle of a chain's line, taken in the order along the chain; `None` for a chain without length.
+fn chain_middle(graph: &RoadGraph, chain: &LinkChain) -> Option<(f64, f64)> {
+    let mut total = 0.0;
+    for &(i, _) in &chain.stretches {
+        let length = polyline_length(&graph.stretches.get(i)?.points);
+        if !length.is_finite() {
+            return None;
+        }
+        total += length;
+    }
+    if total <= EPS_M {
+        return None;
+    }
+    let mut left = total / 2.0;
+    for &(i, forward) in &chain.stretches {
+        let points = &graph.stretches.get(i)?.points;
+        let length = polyline_length(points);
+        if left <= length {
+            return Some(if forward {
+                point_along(points, left)
+            } else {
+                point_along(points, length - left)
+            });
+        }
+        left -= length;
+    }
+    None
+}
+
+/// The height at `along` metres of the straight line between the original ground at the two ends of `points` (`length`
+/// metres long): the deck line of a bridge (see `bridge_height` in [`crate::bridgekind`]).
+fn line_height(
+    points: &[(f64, f64)],
+    length: f64,
+    ground: &dyn Fn((f64, f64)) -> f64,
+    along: f64,
+) -> f64 {
+    let (Some(first), Some(last)) = (points.first().copied(), points.last().copied()) else {
+        return f64::NAN;
+    };
+    let (h0, h1) = (ground(first), ground(last));
+    if !(h0.is_finite() && h1.is_finite() && along.is_finite() && length > EPS_M) {
+        return f64::NAN;
+    }
+    h0 + (h1 - h0) * (along / length).clamp(0.0, 1.0)
 }
 
 /// The crossings of stretches `i < j` with the one that is on a bridge above (none if neither is).
@@ -1094,6 +1680,69 @@ pub fn chains_with(graph: &RoadGraph, rings: &[Ring]) -> Vec<Chain> {
             .then_with(|| key(a).1.cmp(&key(b).1))
     });
     found
+}
+
+/// The road each stretch of a graph belongs to: the chain of through roads [`chains`] puts it in.
+///
+/// A placed piece carries the id of the stretch its middle lies in, so a stretch shorter than a piece is in no
+/// piece of its own: the pieces that cover it start in the stretches it continues (a 5 m tunnel under a bridge is
+/// covered by the pieces of the road on either side). What a bridge over a road below, and the height solve under
+/// it, look for at a crossing is therefore the road through the stretch, not the stretch itself.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Roads {
+    /// The chain each stretch belongs to, by stretch id.
+    chain: BTreeMap<String, usize>,
+    /// The ids of the stretches of each chain.
+    ids: Vec<Vec<String>>,
+}
+
+impl Roads {
+    /// The roads of `graph`, by [`chains`]: the stretches that continue each other at their two-arm nodes.
+    pub(crate) fn of(graph: &RoadGraph) -> Roads {
+        let mut roads = Roads::default();
+        for chain in chains(graph) {
+            let ids: Vec<String> = chain
+                .links
+                .iter()
+                .filter_map(|link| graph.stretches.get(link.stretch))
+                .map(|s| s.id.clone())
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let index = roads.ids.len();
+            for id in &ids {
+                roads.chain.insert(id.clone(), index);
+            }
+            roads.ids.push(ids);
+        }
+        roads
+    }
+
+    /// The ids of the stretches of the road through `id`, `id` first; just `id` where the graph does not know it.
+    pub(crate) fn through(&self, id: &str) -> Vec<String> {
+        let mut ids = self
+            .chain
+            .get(id)
+            .and_then(|c| self.ids.get(*c))
+            .cloned()
+            .unwrap_or_default();
+        ids.retain(|other| other != id);
+        ids.insert(0, id.to_string());
+        ids
+    }
+
+    /// Whether the slot of a placed piece (its stretch id, a `<lower>|<higher>` junction pair or a `/before` part)
+    /// is the stretch `id` or another stretch of the road through it.
+    pub(crate) fn holds(&self, slot: &str, id: &str) -> bool {
+        let chain = self.chain.get(id);
+        slot.split('|').any(|part| {
+            part == id
+                || chain
+                    .zip(self.chain.get(part))
+                    .is_some_and(|(one, other)| one == other)
+        })
+    }
 }
 
 /// A part of a stretch that is to be a bridge, in metres along the stretch from its start.
@@ -1958,7 +2607,78 @@ mod tests {
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         }
+    }
+
+    /// A road of `family` through `nodes`, a tunnel if `tunnel` (which keeps it a stretch of its own), for the
+    /// fixtures that only need the graph's shape.
+    fn way(
+        id: i64,
+        family: Family,
+        nodes: &[i64],
+        points: &[(f64, f64)],
+        tunnel: bool,
+    ) -> crate::features::Feature {
+        crate::features::Feature {
+            id: format!("osm/way/{id}/0"),
+            way_id: id,
+            source: crate::features::Source::Osm,
+            kind: crate::features::FeatureKind::Road {
+                family,
+                drivable: true,
+                bridge: false,
+                tunnel,
+                roundabout: false,
+                layer: 0,
+                use_sidepath: false,
+                paving: None,
+                held: false,
+                plan: false,
+                earthwork: true,
+                link: false,
+            },
+            points: points.to_vec(),
+            nodes: nodes.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_stretch_is_found_by_the_pieces_of_the_road_through_it() {
+        // three 5 m stretches of one track end to end, and another track that forks off the middle node: a piece of
+        // the road is longer than one stretch, so the middle one is in no piece of its own, but it is on the road
+        // through the stretches on either side
+        // the middle way is a tunnel, which keeps it a stretch of its own (a short tunnel under a bridge is opened
+        // later, and is a plain road of the graph when the pieces are looked at)
+        let g = build_graph(&[
+            way(1, Family::Mud, &[1, 2], &[(0.0, 0.0), (0.0, 5.0)], false),
+            way(2, Family::Mud, &[2, 3], &[(0.0, 5.0), (0.0, 10.0)], true),
+            way(3, Family::Mud, &[3, 4], &[(0.0, 10.0), (0.0, 15.0)], false),
+            way(
+                4,
+                Family::Asf3,
+                &[3, 5],
+                &[(0.0, 10.0), (20.0, 10.0)],
+                false,
+            ),
+        ]);
+        let roads = Roads::of(&g);
+        let middle = "2:2-3";
+        // the stretches on either side are pieces of the same road
+        assert!(roads.holds("1:1-2", middle), "{:?}", roads.through(middle));
+        assert!(roads.holds("2:2-3", middle));
+        // another road is not, and neither is the junction pair of the other road with the middle one
+        assert!(!roads.holds("4:3-5", middle));
+        assert!(!roads.holds("1:1-2", "4:3-5"));
+        // a piece of another road split at a bridge's end is no piece of this one
+        assert!(!roads.holds("1:1-2/before", middle));
+        // the road through a stretch is that stretch first, so that callers can look at its own pieces first
+        assert_eq!(
+            roads.through(middle).first().map(String::as_str),
+            Some(middle)
+        );
+        // a stretch the graph does not know is its own road
+        assert_eq!(roads.through("9:9-9"), vec!["9:9-9".to_string()]);
     }
 
     #[test]

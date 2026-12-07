@@ -20,7 +20,10 @@ use naves_core::osm::LandPolygon;
 use naves_core::profile::{GradeExcess, GradeExcessKind, Profiles, RoadStrip};
 use naves_core::project::Project;
 use naves_core::roadfit::Pose;
-use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, RoadGap, RoadKink, Slot};
+use naves_core::roadnet::Levelled;
+use naves_core::roadplace::{
+    PlacedKind, PlacedNetwork, PlacedRoad, RoadGap, RoadKink, Slot, Underpass,
+};
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::{Rule, Violation, check_roads, water_test};
 
@@ -514,6 +517,9 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::OrphanedEdit,
         Rule::JoinWithoutJunction,
         Rule::TunnelOmitted,
+        Rule::TunnelMadeUnderpass,
+        Rule::BridgeLevelled,
+        Rule::RampDropped,
         Rule::JunctionTooSteep,
         Rule::RoadFarFromGround,
         Rule::RoadOverWater,
@@ -580,6 +586,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     );
     assert_eq!(Rule::BridgeApproachMade.id(), "bridge_approach_made");
     assert_eq!(Rule::BridgeEndAtJunction.id(), "bridge_end_at_junction");
+    assert_eq!(Rule::RampDropped.id(), "ramp_dropped");
     assert_eq!(Rule::RoadCurveWidened.id(), "road_curve_widened");
     assert_eq!(Rule::RoadCurveTooTight.id(), "road_curve_too_tight");
     assert_eq!(Rule::RoadCurvePlanned.id(), "road_curve_planned");
@@ -921,6 +928,61 @@ fn an_osm_bridge_without_parts_is_a_finding_and_a_fill_is_not() {
 }
 
 #[test]
+fn a_junction_on_the_end_of_plain_road_is_no_finding() {
+    use naves_core::bridgekind::{BridgeFit, BridgeKind, Lead, RoomEnd};
+    use naves_core::netclean::NoApproach;
+    let fit = |id: &str, kind: BridgeKind| BridgeFit {
+        stretches: vec![id.to_string()],
+        stretch: id.to_string(),
+        at: (0.0, 0.0),
+        family: Family::Asf1,
+        length: 20.0,
+        own_turn_deg: 0.0,
+        kind,
+        part_length: 0.0,
+        grown: (0.0, 0.0),
+        part_start: 0.0,
+        lead: (Lead::Unbuilt, Lead::Unbuilt),
+        turn_deg: (0.0, 0.0),
+        room: (0.0, 0.0),
+        room_end: (RoomEnd::Junction, RoomEnd::Junction),
+        fallback: Vec::new(),
+        slid: 0.0,
+        below: Vec::new(),
+        on_embankment: false,
+        line: None,
+    };
+    let mut n = net(vec![]);
+    n.clean.no_approach = ["13:1-2", "14:1-2", "15:1-2"]
+        .iter()
+        .map(|id| NoApproach {
+            bridge: (*id).to_string(),
+            end: 0,
+            reason: "no_room",
+            at: (13.0, 14.0),
+        })
+        .collect();
+    n.bridge_fits = vec![
+        // plain road: a junction on its end is what levelling and filling make on purpose
+        fit("13:1-2", BridgeKind::Embankment),
+        fit("14:1-2", BridgeKind::Fill),
+        // a part whose end a junction could sit on: the finding stays
+        fit(
+            "15:1-2",
+            BridgeKind::Panels {
+                count: 2,
+                abreast: 1,
+                scale: 1.0,
+            },
+        ),
+    ];
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let found = only(Rule::BridgeEndAtJunction, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert!(found[0].message.contains("15:1-2"), "{}", found[0].message);
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one scenario: decks, roads below, fits and the findings"
@@ -1028,7 +1090,12 @@ fn a_bridge_on_the_road_below_is_a_finding_with_the_missing_metres_where_the_roa
         ),
         fit("4:3-4", vec![below("5:7-8", (300.0, 30.0), 1.5)]),
     ];
-    mark_placed(&mut n.bridge_fits, &n.roads);
+    // no graph: the road below is found by its own stretch id, as the pieces of this fixture carry it
+    mark_placed(
+        &mut n.bridge_fits,
+        &n.roads,
+        &naves_core::roadnet::RoadGraph::default(),
+    );
     let placed: Vec<bool> = n.bridge_fits[0].below.iter().map(|b| b.placed).collect();
     assert_eq!(placed, [true, true, false, true]);
     let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
@@ -1123,6 +1190,51 @@ fn buried_ground_and_floating_posts_are_findings_with_their_place_and_numbers() 
 }
 
 #[test]
+fn a_buried_deck_held_by_a_strip_names_the_road_nearest_to_it() {
+    use naves_core::conform::{Buried, Holder};
+    // the strip's first segments are roads kilometres away, its last one is the road the deck stands in
+    let mut n = net(vec![
+        road(0, PlacedKind::Piece, (3000.0, 3000.0)),
+        road(1, PlacedKind::Piece, (2000.0, 2000.0)),
+        road(2, PlacedKind::Piece, (1000.0, 1000.0)),
+        road(3, PlacedKind::Piece, (300.0, 40.0)),
+        road(4, PlacedKind::Piece, (300.0, 70.0)),
+    ]);
+    for (slot, stretch) in ["1:1-2", "2:1-2", "3:1-2", "7:1-9", "7:1-9"]
+        .into_iter()
+        .enumerate()
+    {
+        n.roads[slot].slot.stretch = stretch.to_string();
+    }
+    let mut c = conformed();
+    c.buried = vec![Buried {
+        stretch: "9:1-2".to_string(),
+        at: (300.0, 40.0),
+        above_m: 1.2,
+        vertices: 3,
+        holder: Holder::Strip(0),
+        guarded: false,
+    }];
+    let joints: Vec<(f64, f64, f64)> = (0..=5u32)
+        .map(|k| (100.0, 100.0 + 25.0 * f64::from(k), 0.0))
+        .collect();
+    let profiles = Profiles {
+        strips: vec![strip(&[0, 1, 2, 3, 4], &joints, &[])],
+        ..Profiles::default()
+    };
+    let v = run(&n, &profiles, &c, &[], &[], &[], &[]);
+    let buried = only(Rule::BridgeBuried, &v);
+    assert_eq!(buried.len(), 1, "{v:?}");
+    assert!(
+        buried[0]
+            .message
+            .contains("held by the road 7:1-9, 3:1-2, 2:1-2"),
+        "{}",
+        buried[0].message
+    );
+}
+
+#[test]
 fn a_dropped_duplicate_is_one_finding_at_its_middle() {
     let mut n = net(vec![]);
     n.duplicates.push(naves_core::roadnet::DroppedDuplicate {
@@ -1154,6 +1266,7 @@ fn a_junction_pair_too_close_for_its_heights_is_a_violation() {
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     };
     let junctions = Junctions {
         rings: Vec::new(),
@@ -1333,6 +1446,7 @@ fn an_overlay_is_not_a_conflict_or_a_join_without_junction() {
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1395,6 +1509,7 @@ fn roads_that_all_end_at_a_crossing_are_still_a_join_without_junction() {
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1498,6 +1613,7 @@ fn join(at: (f64, f64), height: f64, stretches: &[&str]) -> Junction {
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     }
 }
 
@@ -1972,4 +2088,89 @@ fn a_lot_over_hand_shaped_ground_says_so() {
         found[0].message,
         "A lot meets ground you shaped by hand 2.0 m away from its height here"
     );
+}
+
+#[test]
+fn a_levelled_crossing_is_reported_where_the_two_roads_meet() {
+    // a bridge that stood less than LEVEL_MAX_M above the road below it is plain road there and the two roads meet in
+    // a crossing: the finding names both stretches and the height at the crossing
+    let mut n = net(vec![road(0, PlacedKind::Piece, (10.0, 20.0))]);
+    n.levelled.push(Levelled {
+        bridge: "5:1-2".to_string(),
+        road: "7:3-4".to_string(),
+        at: (10.0, 20.0),
+        height_m: 3.4,
+        line: None,
+        pieces: Vec::new(),
+    });
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let found = only(Rule::BridgeLevelled, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert_eq!(
+        found[0].message,
+        "Bridge 5:1-2 stood 3.4 m above the road 7:3-4 below it: the two meet in a level crossing"
+    );
+    assert_eq!(found[0].at, (10.0, 20.0));
+}
+
+#[test]
+fn a_tunnel_levelled_into_a_crossing_is_no_underpass() {
+    // a short tunnel under a low bridge is opened as an underpass first and then meets the bridge in a level crossing:
+    // it is not below the bridge any more, so only the levelled crossing is reported
+    let mut n = net(vec![road(0, PlacedKind::Piece, (10.0, 20.0))]);
+    n.underpasses.push(Underpass {
+        stretch: "7:3-4".to_string(),
+        bridge: "5:1-2".to_string(),
+        at: (10.0, 20.0),
+    });
+    n.levelled.push(Levelled {
+        bridge: "5:1-2".to_string(),
+        road: "7:3-4".to_string(),
+        at: (10.0, 20.0),
+        height_m: 0.2,
+        line: None,
+        pieces: Vec::new(),
+    });
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    assert!(only(Rule::TunnelMadeUnderpass, &v).is_empty(), "{v:?}");
+    assert_eq!(only(Rule::BridgeLevelled, &v).len(), 1, "{v:?}");
+}
+
+#[test]
+fn an_underpass_is_reported_where_it_crosses_under_its_bridge() {
+    // the pieces of a short underpass carry the id of the stretches it continues, so the finding is placed by the
+    // crossing of the two roads, not by a piece of the underpass' own stretch
+    let mut n = net(vec![road(0, PlacedKind::Piece, (10.0, 20.0))]);
+    n.underpasses.push(Underpass {
+        stretch: "s".to_string(),
+        bridge: "5:1-2".to_string(),
+        at: (10.0, 20.0),
+    });
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let found = only(Rule::TunnelMadeUnderpass, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert!(
+        found[0].message.contains("The tunnel s is") && found[0].message.contains("bridge 5:1-2"),
+        "{}",
+        found[0].message
+    );
+    assert_eq!(found[0].at, (10.0, 20.0));
+    // a stretch with no piece of its own at all is still shown where it crosses under the bridge, not at the map's
+    // first point
+    let mut unplaced = net(vec![]);
+    unplaced.underpasses.push(Underpass {
+        stretch: "t".to_string(),
+        bridge: "6:3-4".to_string(),
+        at: (1234.5, 678.25),
+    });
+    let v = run(
+        &unplaced,
+        &Profiles::default(),
+        &conformed(),
+        &[],
+        &[],
+        &[],
+        &[],
+    );
+    assert_eq!(only(Rule::TunnelMadeUnderpass, &v)[0].at, (1234.5, 678.25));
 }

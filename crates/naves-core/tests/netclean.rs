@@ -29,6 +29,7 @@ fn road(way: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -123,6 +124,7 @@ fn way(
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         ..road(id, nodes, points)
     }

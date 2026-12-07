@@ -14,9 +14,10 @@
 
 use naves_core::bridgefit::Below;
 use naves_core::bridgekind::{
-    BridgeFit, BridgeKind, BridgeSite, CHAIN_JOINT_MAX_DEG, Choice, FILL_MAX_M, Fallback,
-    GROW_KEEP_M, GROW_SIDEWAYS_M, Lead, RoomEnd, bridge_kind, choose, chord_stations, deep_gaps,
-    fit_bridges, panel_grid, panel_slab, straight_room,
+    BridgeFit, BridgeKind, BridgeSite, BridgeWater, CHAIN_JOINT_MAX_DEG, Choice, FILL_MAX_M,
+    Fallback, GROW_KEEP_M, GROW_SIDEWAYS_M, LEVEL_MAX_M, Lead, RoomEnd, bridge_kind, choose,
+    chord_stations, deep_gaps, fit_bridges, fit_bridges_with_water, panel_grid, panel_slab,
+    straight_room,
 };
 use naves_core::catalog::testing::{synthetic_catalog, synthetic_models};
 use naves_core::catalog::{Family, PANELS_PREFIX, PieceCatalog, Slab};
@@ -31,13 +32,37 @@ fn flat(_: f64, _: f64) -> f64 {
     0.0
 }
 
-/// A bridge `length` long of `family` with `room` of straight road at each end, on flat ground.
+/// A 2 m stream through the middle of a bridge `length` long, in metres from its start: something is underneath it, so
+/// the table's own rules (a model, a chain over the crossing, panels) are what decide.
+fn stream(length: f64) -> Vec<(f64, f64)> {
+    let middle = length / 2.0;
+    vec![(middle - 1.0, middle + 1.0)]
+}
+
+/// A bridge `length` long of `family` with `room` of straight road at each end, on flat ground and over a stream
+/// through its middle.
 fn site(length: f64, family: Family, room: (f64, f64)) -> BridgeSite<'static> {
     site_on(length, family, room, &flat)
 }
 
 /// The same on the ground `ground(along, across)`.
 fn site_on(
+    length: f64,
+    family: Family,
+    room: (f64, f64),
+    ground: &dyn Fn(f64, f64) -> f64,
+) -> BridgeSite<'_> {
+    site_line(length, family, room, &[], stream(length), ground)
+}
+
+/// A bridge with nothing at all underneath it: no water, no gap of [`LEVEL_MAX_M`] and no road. Such a bridge is plain
+/// road held to its line (an embankment), and no model is tried.
+fn site_alone(length: f64, family: Family, room: (f64, f64)) -> BridgeSite<'static> {
+    site_alone_on(length, family, room, &flat)
+}
+
+/// [`site_alone`] on the ground `ground(along, across)`.
+fn site_alone_on(
     length: f64,
     family: Family,
     room: (f64, f64),
@@ -310,22 +335,25 @@ fn a_model_on_posts_needs_ground_its_posts_reach() {
     // on flat ground the posts reach: the wooden 31.6 m bridge covers 22 m
     let flat_site = choose(&c, &site(22.0, Family::Grav, ROOM));
     assert_eq!(model(&flat_site.kind), Some(("bridge_wood_25", 1)));
-    // the ground 4 m down under the middle: the 2.6 m posts do not reach it, and the plain 19.7 m deck is neither
-    // long enough for the 22 m bridge nor ever chained, so nothing is underneath and it is an embankment
+    // the ground 4 m down under the middle: the 2.6 m posts do not reach it, so the model on posts is left out and the
+    // plain 19.7 m deck, which has none, is laid over the stream the bridge crosses
     let valley = |at: f64, _: f64| if (2.0..20.0).contains(&at) { -4.0 } else { 0.0 };
     let deep = choose(&c, &site_on(22.0, Family::Grav, ROOM, &valley));
-    assert_eq!(deep.kind, BridgeKind::Embankment, "{deep:?}");
+    assert_eq!(model(&deep.kind), Some(("bridge_wood2", 1)), "{deep:?}");
+    assert!(deep.on_embankment, "{deep:?}");
+    assert_eq!(deep.fallback, vec![Fallback::NoModelFits], "{deep:?}");
     // nor where the ground rises more than 0.5 m above the deck under a post
     let hump = |at: f64, _: f64| if (8.0..14.0).contains(&at) { 1.0 } else { 0.0 };
     let high = choose(&c, &site_on(22.0, Family::Grav, ROOM, &hump));
-    assert_eq!(high.kind, BridgeKind::Embankment, "{high:?}");
-    // ground that is not known reaches nothing
+    assert_eq!(model(&high.kind), Some(("bridge_wood2", 1)), "{high:?}");
+    assert_eq!(high.fallback, vec![Fallback::NoModelFits], "{high:?}");
+    // ground that is not known reaches nothing: the model on posts is out, the one without posts is laid
     let unknown = |_: f64, _: f64| f64::NAN;
     let none = choose(&c, &site_on(22.0, Family::Grav, ROOM, &unknown));
-    assert_eq!(none.kind, BridgeKind::Embankment, "{none:?}");
+    assert_eq!(model(&none.kind), Some(("bridge_wood2", 1)), "{none:?}");
     // a 40 m bridge is a chain of the model on posts, and its posts must reach along the whole chain
     let long = choose(&c, &site_on(40.0, Family::Grav, ROOM, &valley));
-    assert_eq!(long.kind, BridgeKind::Embankment, "{long:?}");
+    assert_eq!(model(&long.kind), Some(("bridge_wood2", 1)), "{long:?}");
     let chain = choose(&c, &site(40.0, Family::Grav, ROOM));
     assert_eq!(model(&chain.kind), Some(("bridge_wood_25", 2)), "{chain:?}");
 }
@@ -337,7 +365,9 @@ fn posts_are_checked_where_they_stand_not_on_the_centre_line() {
     // either side stand 3.3 m above and below it
     let across = |_: f64, across: f64| across;
     let choice = choose(&c, &site_on(22.0, Family::Grav, ROOM, &across));
-    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
+    // the model on posts is left out and the plain deck, which has none, is laid over the stream
+    assert_eq!(model(&choice.kind), Some(("bridge_wood2", 1)), "{choice:?}");
+    assert_eq!(choice.fallback, vec![Fallback::NoModelFits], "{choice:?}");
     // a gentle one (0.1 per metre: 0.33 m at the posts) they reach
     let gentle = |_: f64, across: f64| 0.1 * across;
     let choice = choose(&c, &site_on(22.0, Family::Grav, ROOM, &gentle));
@@ -365,19 +395,22 @@ fn a_model_needs_the_road_under_its_deck_in_place() {
     let c = synthetic_catalog();
     // 16.7 m of asphalt bridge drawn as 8 m east and 8.7 m at 40 degrees: no matter where the 25 m deck lies, the
     // corner 8 m along the line lies more than 2 m to the side of it (3.7 m where all the growth goes to the far
-    // end), and nothing is underneath, so it is an embankment
+    // end), so no model covers it and the stream under it gets a panel row
     let (s40, c40) = 40.0_f64.to_radians().sin_cos();
     let bent = vec![(0.0, 0.0), (8.0, 0.0), (8.0 + 8.7 * c40, 8.7 * s40)];
     let choice = choose(
         &c,
-        &site_line(16.7, Family::Asf1, ROOM, &bent, Vec::new(), &flat),
+        &site_line(16.7, Family::Asf1, ROOM, &bent, stream(16.7), &flat),
     );
     assert_eq!(model(&choice.kind), None, "{choice:?}");
-    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
+    assert!(
+        matches!(choice.kind, BridgeKind::Panels { .. }),
+        "{choice:?}"
+    );
     assert!(
         matches!(
-            choice.fallback.as_slice(),
-            [Fallback::ModelStrays { m, .. }, Fallback::NoModelFits] if *m > GROW_SIDEWAYS_M
+            choice.fallback.first(),
+            Some(Fallback::ModelStrays { m, .. }) if *m > GROW_SIDEWAYS_M
         ),
         "{:?}",
         choice.fallback
@@ -406,10 +439,14 @@ fn room_on_one_side_only_leaves_the_rest_to_the_other() {
 }
 
 #[test]
-fn a_model_without_room_and_nothing_underneath_is_an_embankment() {
+fn a_model_without_room_over_a_stream_gets_a_panel_row() {
     let c = synthetic_catalog();
     let choice = choose(&c, &site(16.7, Family::Asf1, (1.0, 1.0)));
-    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
+    // the model has no room, and the row that needs none covers the stream under the bridge
+    assert!(
+        matches!(choice.kind, BridgeKind::Panels { .. }),
+        "{choice:?}"
+    );
     assert_eq!(
         choice.fallback.as_slice(),
         [
@@ -417,6 +454,7 @@ fn a_model_without_room_and_nothing_underneath_is_an_embankment() {
                 model: choice_model(&c, Family::Asf1, 0),
             },
             Fallback::NoModelFits,
+            Fallback::PanelsOverCrossing,
         ],
         "{:?}",
         choice.fallback
@@ -432,7 +470,7 @@ fn without_panels() -> PieceCatalog {
 }
 
 #[test]
-fn without_panels_a_model_where_it_fits_else_an_embankment() {
+fn without_panels_a_model_where_it_fits_else_plain_road() {
     let c = without_panels();
     assert_eq!(c.panels().len(), 0);
     for length in [16.7, 10.0, 3.1] {
@@ -443,10 +481,10 @@ fn without_panels_a_model_where_it_fits_else_an_embankment() {
             "{length} {choice:?}"
         );
     }
-    // no model with room for it and nothing underneath: an embankment needs no panels either
+    // no model with room for it and no panels to lay instead: plain road, with the reason
     let no_room = choose(&c, &site(16.7, Family::Asf1, (1.0, 1.0)));
-    assert_eq!(no_room.kind, BridgeKind::Embankment, "{no_room:?}");
-    assert_eq!(no_room.fallback.last(), Some(&Fallback::NoModelFits));
+    assert_eq!(no_room.kind, BridgeKind::Fill, "{no_room:?}");
+    assert_eq!(no_room.fallback.last(), Some(&Fallback::NoParts));
     // over a road it would be a panel row, and without panels plain road with the reason
     let over_a_road = choose(&c, &over_a_crossing(13.0, Family::Asf1));
     assert_eq!(over_a_road.kind, BridgeKind::Fill, "{over_a_road:?}");
@@ -455,11 +493,48 @@ fn without_panels_a_model_where_it_fits_else_an_embankment() {
 }
 
 #[test]
+fn a_bridge_with_nothing_underneath_is_plain_road_and_no_model_is_tried() {
+    // 20 m of asphalt bridge with 50 m of straight road at each end and nothing underneath it: no water, no gap of
+    // LEVEL_MAX_M and no road. The 25 m metal deck would fit, but a bridge with nothing below it is plain road held
+    // to its line, so no model is tried and nothing is reported as having failed
+    let c = synthetic_catalog();
+    let choice = choose(&c, &site_alone(20.0, Family::Asf1, (50.0, 50.0)));
+    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
+    assert!(choice.on_embankment, "{choice:?}");
+    assert_eq!(choice.length, 0.0, "{choice:?}");
+    assert_eq!(choice.grown, (0.0, 0.0), "{choice:?}");
+    assert_eq!(choice.fallback, Vec::new(), "{choice:?}");
+    // with water under the same bridge the model is tried and used, as before
+    let with_water = choose(
+        &c,
+        &site_line(
+            20.0,
+            Family::Asf1,
+            (50.0, 50.0),
+            &[],
+            vec![(9.0, 11.0)],
+            &flat,
+        ),
+    );
+    assert_eq!(model(&with_water.kind), Some(("bridge_metal_25", 1)));
+}
+
+#[test]
 fn rooms_that_are_not_numbers_are_no_room() {
     let c = synthetic_catalog();
     let choice = choose(&c, &site(16.7, Family::Asf1, (f64::NAN, f64::INFINITY)));
-    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
-    assert_eq!(choice.fallback.last(), Some(&Fallback::NoModelFits));
+    assert!(
+        matches!(choice.kind, BridgeKind::Panels { .. }),
+        "{choice:?}"
+    );
+    assert_eq!(
+        choice.fallback.first(),
+        Some(&Fallback::ModelNoRoom {
+            model: choice_model(&c, Family::Asf1, 0),
+        }),
+        "{:?}",
+        choice.fallback
+    );
 }
 
 #[test]
@@ -468,8 +543,12 @@ fn a_short_bridge_at_a_node_of_bridges_is_never_plain_road() {
     let mut s = site(2.0, Family::Asf1, (0.0, 0.0));
     s.at_bridge_node = true;
     let choice = choose(&c, &s);
-    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
-    assert!(choice.on_embankment, "{choice:?}");
+    // a row of panels needs no room, so the 2 m bridge keeps a part of its own
+    assert!(
+        matches!(choice.kind, BridgeKind::Panels { .. }),
+        "{choice:?}"
+    );
+    assert!(!matches!(choice.kind, BridgeKind::Fill), "{choice:?}");
     // one of no length is still nothing
     s.length = 0.0;
     assert_eq!(choose(&c, &s).kind, BridgeKind::Fill);
@@ -497,13 +576,15 @@ fn a_short_straight_bridge_gets_a_model_grown_into_its_banks() {
 #[test]
 fn the_next_model_is_tried_when_one_cannot_be_laid() {
     // the road bends by 40 degrees right at both ends of a 6 m gravel bridge: no deck lies near it, however its
-    // growth is spread, so both models of the family are tried and left out, and with nothing underneath the bridge
-    // is an embankment, never a panel grid
+    // growth is spread, so both models of the family are tried and left out, and the stream under the bridge gets a
+    // panel row
     let c = synthetic_catalog();
     let (_, fits) = fit(&kinked_bridge(40.0));
     let choice = &fits[0];
-    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
-    assert!(choice.on_embankment, "{choice:?}");
+    assert!(
+        matches!(choice.kind, BridgeKind::Panels { .. }),
+        "{choice:?}"
+    );
     assert!(
         matches!(
             choice.fallback.as_slice(),
@@ -511,6 +592,7 @@ fn the_next_model_is_tried_when_one_cannot_be_laid() {
                 Fallback::ModelStrays { model: first, m: first_m },
                 Fallback::ModelStrays { model: second, m: second_m },
                 Fallback::NoModelFits,
+                ..
             ] if *first == choice_model(&c, Family::Grav, 0)
                 && *second == choice_model(&c, Family::Grav, 1)
                 && *first_m > GROW_SIDEWAYS_M
@@ -523,27 +605,29 @@ fn the_next_model_is_tried_when_one_cannot_be_laid() {
 
 #[test]
 fn no_room_and_nothing_underneath_is_an_embankment() {
-    // 6 m of gravel bridge with no straight road beside it: no model fits, and the dips stage fills the ground up
-    // to the road, so the bridge is an embankment
+    // 6 m of gravel bridge with no straight road beside it and nothing underneath: plain road held to its line, and
+    // no model is tried at all, so nothing is reported as having failed
     let c = synthetic_catalog();
-    let mut s = site(6.0, Family::Grav, (0.0, 0.0));
-    let mut choice = choose(&c, &s);
+    let s = site_alone(6.0, Family::Grav, (0.0, 0.0));
+    let choice = choose(&c, &s);
     assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
     assert!(choice.on_embankment, "{choice:?}");
     assert_eq!(choice.length, 0.0);
     assert_eq!(choice.grown, (0.0, 0.0));
-    assert_eq!(choice.fallback.last(), Some(&Fallback::NoModelFits));
+    assert_eq!(choice.fallback, Vec::new(), "{choice:?}");
     assert_eq!(
         Fallback::NoModelFits.to_string(),
         "no bridge model fits the whole bridge"
     );
     // and an embankment is no bridge: the report and the graph say so
     assert_eq!(BridgeKind::Embankment.to_string(), "embankment");
-    assert_ne!(choice.fallback.len(), 0);
-    // with straight road beside it the same bridge is a model again
-    s.room = (20.0, 20.0);
-    choice = choose(&c, &s);
-    assert_eq!(model(&choice.kind), Some(("bridge_wood2", 1)), "{choice:?}");
+    // with straight road beside it and a stream under it the same bridge is a model
+    let with_road = choose(&c, &site(6.0, Family::Grav, (20.0, 20.0)));
+    assert_eq!(
+        model(&with_road.kind),
+        Some(("bridge_wood2", 1)),
+        "{with_road:?}"
+    );
 }
 
 #[test]
@@ -632,17 +716,17 @@ fn a_deep_dry_gap_is_not_an_embankment() {
         ),
         "{choice:?}"
     );
-    // a gap of exactly BRIDGE_DIP_M is not deeper than it, so it is filled: the same line is an embankment
+    // a gap of exactly LEVEL_MAX_M is not deeper than it, so it is filled: the same line is plain road
     let shallow = |at: f64, _: f64| {
         if (8.0..12.0).contains(&at) {
-            -naves_core::dips::BRIDGE_DIP_M
+            -LEVEL_MAX_M
         } else {
             0.0
         }
     };
-    assert!(deep_gaps(&site_on(20.0, Family::Asf1, (0.0, 0.0), &shallow)).is_empty());
+    assert!(deep_gaps(&site_alone_on(20.0, Family::Asf1, (0.0, 0.0), &shallow)).is_empty());
     assert_eq!(
-        choose(&c, &site_on(20.0, Family::Asf1, (0.0, 0.0), &shallow)).kind,
+        choose(&c, &site_alone_on(20.0, Family::Asf1, (0.0, 0.0), &shallow)).kind,
         BridgeKind::Embankment
     );
 }
@@ -653,13 +737,13 @@ fn no_ground_at_the_ends_means_no_deep_gap() {
     // treated as having nothing underneath but what roads and water say
     let c = synthetic_catalog();
     let unknown = |_: f64, _: f64| f64::NAN;
-    let s = site_on(20.0, Family::Asf1, (0.0, 0.0), &unknown);
+    let s = site_alone_on(20.0, Family::Asf1, (0.0, 0.0), &unknown);
     assert!(deep_gaps(&s).is_empty());
     let choice = choose(&c, &s);
     assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
     // one end is enough
     let half = |at: f64, _: f64| if at < 1.0 { f64::NAN } else { 0.0 };
-    assert!(deep_gaps(&site_on(20.0, Family::Asf1, (0.0, 0.0), &half)).is_empty());
+    assert!(deep_gaps(&site_alone_on(20.0, Family::Asf1, (0.0, 0.0), &half)).is_empty());
 }
 
 // --- how far a model's deck may leave the road sideways ---------------------------------------------------------
@@ -726,20 +810,21 @@ fn a_model_may_leave_a_road_that_bends_twelve_degrees_at_the_bridge_end() {
 fn a_model_may_not_leave_a_road_that_bends_forty_degrees_at_the_bridge_end() {
     // the same bridge with a 40 degree turn at each end: the 6.85 m the deck grows into each road strays
     // 6.85 m * sin(40 degrees) = 4.4 m sideways, past the 2 m limit, and so does the longer wooden model (12.8 m of
-    // growth each end): no model fits, nothing passes underneath, so the road is on an embankment
+    // growth each end): no model fits and nothing grows, so the water under the bridge gets a panel row
     let g = kinked_bridge(40.0);
     let (_, fits) = fit(&g);
     let f = &fits[0];
-    assert_eq!(f.kind, BridgeKind::Embankment, "{f:?}");
+    assert!(matches!(f.kind, BridgeKind::Panels { .. }), "{f:?}");
     assert_eq!(f.grown, (0.0, 0.0));
     assert!(
-        f.fallback
-            .iter()
-            .any(|r| matches!(r, Fallback::ModelStrays { m, .. } if *m > GROW_SIDEWAYS_M)),
+        matches!(
+            f.fallback.first(),
+            Some(Fallback::ModelStrays { m, .. }) if *m > GROW_SIDEWAYS_M
+        ),
         "{:?}",
         f.fallback
     );
-    assert_eq!(f.fallback.last(), Some(&Fallback::NoModelFits));
+    assert_eq!(f.fallback.last(), Some(&Fallback::PanelsOverCrossing));
 }
 
 #[test]
@@ -1052,6 +1137,7 @@ fn feature(
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1093,9 +1179,20 @@ fn road_bridge_road(family: Family, bridge_m: f64) -> RoadGraph {
     ])
 }
 
+/// The bridges of `graph` fitted with the synthetic catalog, every bridge over water (a lake on the whole map): a
+/// bridge with nothing underneath it is plain road (see [`choose`]), so a fixture that wants a part has water under it.
 fn fit(graph: &RoadGraph) -> (RoadGraph, Vec<BridgeFit>) {
     let c = synthetic_catalog();
-    fit_bridges(graph, &|s: &BridgeSite| choose(&c, s), &|_| 0.0)
+    fit_bridges_with_water(
+        graph,
+        &|s: &BridgeSite| choose(&c, s),
+        &|_| 0.0,
+        &BridgeWater {
+            lines: &[],
+            in_water: &|_| true,
+        },
+        &[],
+    )
 }
 
 fn bridge_of(g: &RoadGraph) -> &Stretch {
@@ -1281,8 +1378,12 @@ fn a_bridge_between_two_junction_stubs_never_grows_through_a_junction() {
         road(8, &[4, 9], &[(5.0, 0.0), (5.0, -50.0)]),
     ]);
     let (out, fits) = fit(&g);
-    // no model has room for a 4 m bridge here and nothing is underneath: an embankment, no growth
-    assert_eq!(fits[0].kind, BridgeKind::Embankment, "{:?}", fits[0]);
+    // no model has room for a 4 m bridge here, and the stream under it gets a panel row that needs none: no growth
+    assert!(
+        matches!(fits[0].kind, BridgeKind::Panels { .. }),
+        "{:?}",
+        fits[0]
+    );
     assert_eq!(fits[0].grown, (0.0, 0.0));
     assert_eq!(
         fits[0].room_end,
@@ -1292,8 +1393,8 @@ fn a_bridge_between_two_junction_stubs_never_grows_through_a_junction() {
         let o = out.stretches.iter().find(|o| o.id == s.id).unwrap();
         assert_eq!(o.points, s.points);
     }
-    // an embankment is plain road: no stretch of it is a bridge any more
-    assert!(out.stretches.iter().all(|s| !s.bridge));
+    // a panel row is a bridge: the stretch keeps its bridge flag
+    assert!(out.stretches.iter().any(|s| s.bridge));
     assert!(near(total(&out), total(&g), 1e-6));
 }
 
@@ -1419,14 +1520,14 @@ fn a_model_is_never_laid_on_a_bridge_that_strays_too_far() {
     let (_, fits) = fit(&g);
     let f = &fits[0];
     // 36 degrees over its own nine vertices (and 4 at each joint): the deck grown 4.15 m into the straight road at
-    // each end lies 2.9 m to the side of the chord, past the 2 m limit, and nothing is underneath, so the ground is
-    // filled up to the road
+    // each end lies 2.9 m to the side of the chord, past the 2 m limit, so no model covers it and the water under it
+    // gets a panel row
     assert!(f.own_turn_deg > 35.0, "{f:?}");
-    assert_eq!(f.kind, BridgeKind::Embankment, "{f:?}");
+    assert!(matches!(f.kind, BridgeKind::Panels { .. }), "{f:?}");
     assert!(
         matches!(
-            f.fallback.as_slice(),
-            [Fallback::ModelStrays { m, .. }, Fallback::NoModelFits] if *m > GROW_SIDEWAYS_M
+            f.fallback.first(),
+            Some(Fallback::ModelStrays { m, .. }) if *m > GROW_SIDEWAYS_M
         ),
         "{:?}",
         f.fallback
@@ -1602,9 +1703,9 @@ fn every_bridge_of_the_input_is_in_the_output_list() {
         kinds.iter().any(|k| matches!(k, BridgeKind::Model { .. })),
         "{kinds:?}"
     );
-    // the bridge of the ring has no road to grow into and nothing underneath: an embankment
+    // every bridge here is over water, so none of them is plain road held to its line (see `choose`)
     assert!(
-        kinds.iter().any(|k| matches!(k, BridgeKind::Embankment)),
+        kinds.iter().all(|k| !matches!(k, BridgeKind::Embankment)),
         "{kinds:?}"
     );
     // every stretch that was a bridge says what it is to be
@@ -1705,10 +1806,11 @@ fn odd_sites_are_a_fill_or_a_row_and_say_so() {
     let mut s = site(16.7, Family::Asf1, ROOM);
     s.line = &A_LINE_THAT_IS_NOT_A_NUMBER;
     let choice = choose(&c, &s);
-    assert!(matches!(
-        choice.fallback.as_slice(),
-        [Fallback::ModelStrays { m, .. }, Fallback::NoModelFits] if m.is_infinite()
-    ));
+    assert!(
+        matches!(choice.fallback.first(), Some(Fallback::ModelStrays { m, .. }) if m.is_infinite()),
+        "{:?}",
+        choice.fallback
+    );
     assert!(format!("{s:?}").contains("BridgeSite"));
     for f in [
         Fallback::ModelNoRoom {
@@ -1827,16 +1929,15 @@ fn bridges_are_joined_whichever_way_their_ways_run_and_a_ring_of_bridges_stays()
 }
 
 #[test]
-fn a_bridge_whose_models_cannot_stand_on_the_ground_is_an_embankment() {
+fn a_bridge_whose_models_cannot_stand_on_the_ground_gets_one_without_posts() {
     let c = synthetic_catalog();
-    // the posts of bridge_wood_25 do not reach the ground in the middle of a 4 m valley, and bridge_wood2 (19.7 m)
-    // is neither as long as a 25 m bridge nor ever chained: no model fits, nothing is underneath, and the ground
-    // is filled up to the road instead
+    // the posts of bridge_wood_25 do not reach the ground in the middle of a 4 m valley, so that model is out;
+    // bridge_wood2 (19.7 m) has no posts and is laid over the stream the bridge crosses
     let valley = |at: f64, _: f64| if (2.0..20.0).contains(&at) { -4.0 } else { 0.0 };
     let choice = choose(&c, &site_on(25.0, Family::Grav, ROOM, &valley));
-    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
+    assert_eq!(model(&choice.kind), Some(("bridge_wood2", 1)), "{choice:?}");
     assert!(choice.on_embankment, "{choice:?}");
-    assert_eq!(choice.fallback.last(), Some(&Fallback::NoModelFits));
+    assert_eq!(choice.fallback, vec![Fallback::NoModelFits], "{choice:?}");
     // on flat ground the same bridge is the wooden bridge on posts
     let flat_bridge = choose(&c, &site(25.0, Family::Grav, ROOM));
     assert_eq!(

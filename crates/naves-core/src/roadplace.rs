@@ -210,6 +210,19 @@ pub struct Overlay {
     pub lower: Vec<String>,
 }
 
+/// A short tunnel that a bridge crosses and that is built as an underpass below it (see
+/// [`crate::roadnet::open_underpasses`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Underpass {
+    /// The stretch of the tunnel, which is an ordinary road below the bridge now.
+    pub stretch: String,
+    /// The bridge it passes under; empty where the graph has no bridge over it (then it is reported where its own
+    /// line starts).
+    pub bridge: String,
+    /// Where the underpass crosses under the bridge, in map metres: the place the finding names.
+    pub at: (f64, f64),
+}
+
 /// A road that meets the end of a bridge turned away from the deck's heading, at the deck's port.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoadKink {
@@ -243,6 +256,17 @@ pub struct PlacedNetwork {
     pub warnings: Vec<String>,
     /// Parts of roads left out because a higher road runs along them (one road drawn twice in the source).
     pub duplicates: Vec<crate::roadnet::DroppedDuplicate>,
+    /// Short tunnels that a bridge crosses and that are built as plain roads below it, with the bridge and where
+    /// they cross under it (set by the build before the placement, like `duplicates`; see
+    /// [`crate::roadnet::open_underpasses`]).
+    pub underpasses: Vec<Underpass>,
+    /// Bridges that were levelled into a crossing with a road they crossed, with the road and the height they stood
+    /// above it (set by the build before the placement, like `duplicates`; see
+    /// [`crate::roadnet::level_low_crossings`]).
+    pub levelled: Vec<crate::roadnet::Levelled>,
+    /// The ramps that the levelled crossings made unnecessary and that were dropped, with the crossing each served (set
+    /// by the build before the placement, like `duplicates`; see [`crate::roadnet::drop_levelled_ramps`]).
+    pub ramps: Vec<crate::roadnet::RampDropped>,
     /// What the clean-up of the graph did (set by the build after the placement, like `duplicates`).
     pub clean: crate::netclean::CleanReport,
     /// What the smoothing of the graph did (set by the build after the placement, like `duplicates`); `None`

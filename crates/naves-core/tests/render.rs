@@ -415,6 +415,7 @@ fn road_feature(family: Family, points: &[(f64, f64)]) -> Feature {
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: (1..=i64::try_from(points.len()).unwrap()).collect(),

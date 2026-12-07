@@ -1217,6 +1217,7 @@ fn stretch_of(id: &str, start: i64, end: i64, bridge: bool) -> Stretch {
         held: false,
         plan: false,
         earthwork: true,
+        link: false,
     }
 }
 

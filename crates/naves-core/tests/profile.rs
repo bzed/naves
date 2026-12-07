@@ -797,6 +797,7 @@ fn a_side_road_ends_at_the_junction_port_height() {
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     };
     let junctions = Junctions {
         points: vec![piece_junction],
@@ -1042,6 +1043,7 @@ fn feature(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Fe
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1361,6 +1363,7 @@ fn a_span_between_two_junctions_on_ground_at_its_ceiling_stays_within_its_ceilin
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     };
     let junctions = Junctions {
         points: vec![
@@ -1426,6 +1429,7 @@ fn free_span_then_a_short_piece_then_a_held_joint() -> (PlacedNetwork, Heightmap
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     };
     let junctions = Junctions {
         points: vec![junction(100.0, 100.0), junction(504.4, 107.0)],
@@ -1485,6 +1489,7 @@ fn tight_bend_chain(family: Family) -> (PlacedNetwork, Heightmap, Junctions) {
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     };
     let junctions = Junctions {
         points: vec![junction((100.0, 100.0)), junction((560.0, 560.0))],
@@ -1540,6 +1545,7 @@ fn a_profile_that_left_the_ground_for_a_straight_ramp_is_tried_again_at_a_looser
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     };
     let junctions = Junctions {
         points: vec![junction(100.0), junction(1000.0)],
@@ -1615,6 +1621,7 @@ fn the_deck_end_heights_equal_the_approach_heights() {
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -2227,6 +2234,7 @@ fn two_junctions_14_m_apart_on_a_slope_leave_the_road_drivable() {
         gradient: (0.10, 0.0),
         tilt_axis: Some((1.0, 0.0)),
         tilt_cap: 0.10,
+        fixed: false,
     };
     let junctions = Junctions {
         points: vec![tilted(300.0), tilted(314.0)],
@@ -2345,6 +2353,7 @@ fn a_merge_does_not_cross_a_held_joint() {
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     };
     let junctions = Junctions {
         points: vec![junction(112.5, 100.5), junction(112.8, 101.5)],

@@ -94,6 +94,7 @@ fn feature(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Fe
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -212,6 +213,7 @@ fn junction(at: (f64, f64), ground: f64, rank: u8) -> Junction {
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     }
 }
 
@@ -565,6 +567,7 @@ fn one_junction_of(at: (f64, f64), patch_m: f64, names: &[&str], kind: JunctionK
             gradient: (0.0, 0.0),
             tilt_axis: None,
             tilt_cap: 0.0,
+            fixed: false,
         }],
         ..Junctions::default()
     }

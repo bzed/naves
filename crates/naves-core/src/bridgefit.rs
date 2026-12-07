@@ -28,6 +28,7 @@
 use crate::catalog::{Family, PartShape};
 use crate::conform::CUT_SLOPE_MAX;
 use crate::profile::BRIDGE_CLEARANCE_M;
+use crate::roadnet::RoadGraph;
 use crate::roadplace::{PlacedKind, PlacedRoad};
 
 /// The margin on each side of a road's footprint under a bridge, in metres.
@@ -422,11 +423,18 @@ fn is_part_of(slot: &str, id: &str) -> bool {
         .any(|p| p == id || p.strip_prefix(id).is_some_and(|rest| rest.starts_with('/')))
 }
 
-/// Sets [`BelowFit::placed`] of every road below of `fits`: whether a placed piece of that road (the stretch or a
-/// part split from it) has its centre line inside the outline of the placed deck of the bridge, widened by the
-/// road's half width (a step of a grid is measured by its chord and width, so a grid that follows a bend is
-/// followed). A bridge whose deck is not in `roads` leaves them all placed.
-pub fn mark_placed(fits: &mut [crate::bridgekind::BridgeFit], roads: &[PlacedRoad]) {
+/// Sets [`BelowFit::placed`] of every road below of `fits`: whether a placed piece of that road (the stretch, a part
+/// split from it, or a stretch of the road through it) has its centre line inside the outline of the placed deck of
+/// the bridge, widened by the road's half width (a step of a grid is measured by its chord and width, so a grid that
+/// follows a bend is followed). A road below that is shorter than a piece is covered by the pieces of the stretches
+/// it continues, which carry their own ids. A bridge whose deck is not in `roads`
+/// leaves them all placed.
+pub fn mark_placed(
+    fits: &mut [crate::bridgekind::BridgeFit],
+    roads: &[PlacedRoad],
+    graph: &RoadGraph,
+) {
+    let same_road = crate::roadnet::Roads::of(graph);
     for fit in fits {
         let deck: Vec<&PlacedRoad> = roads
             .iter()
@@ -438,7 +446,7 @@ pub fn mark_placed(fits: &mut [crate::bridgekind::BridgeFit], roads: &[PlacedRoa
         for below in &mut fit.below {
             below.placed = roads
                 .iter()
-                .filter(|r| is_part_of(&r.slot.stretch, &below.lower))
+                .filter(|r| same_road.holds(&r.slot.stretch, &below.lower))
                 .any(|piece| {
                     deck.iter().any(|step| {
                         segment_distance(

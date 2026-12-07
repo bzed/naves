@@ -72,6 +72,9 @@ pub enum FeatureKind {
         /// `false` when tagged `naves:earthwork=no`: the ground is not shaped to this road (default true).
         #[serde(default = "earthwork_default")]
         earthwork: bool,
+        /// Tagged `highway=*_link`: the ramp or slip road of the class it is held as.
+        #[serde(default)]
+        link: bool,
     },
     /// A footpath, painted on the ground and never given road pieces.
     Path {
@@ -167,6 +170,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
             held: get("naves:keep") == Some("yes"),
             plan: get("naves:plan") == Some("yes"),
             earthwork: get("naves:earthwork") != Some("no"),
+            link: highway.ends_with("_link"),
         })
     };
     match highway {

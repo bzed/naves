@@ -788,6 +788,7 @@ fn thin(s: &Stretch, start: i64, end: i64) -> Stretch {
         held: s.held,
         plan: s.plan,
         earthwork: s.earthwork,
+        link: s.link,
     }
 }
 
@@ -1045,6 +1046,7 @@ mod tests {
                 held: false,
                 plan: false,
                 earthwork: true,
+                link: false,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),

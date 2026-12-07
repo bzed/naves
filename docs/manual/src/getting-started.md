@@ -282,8 +282,10 @@ meet, and roads that leave a junction side by side are tied like any others. Onl
 each other.
 
 **What is not built:** tunnels (they need terrain holes; the road ends in end caps at the portals and the build
-says so), junctions at an angle other than 90° (the game has only right-angle junctions; the side road bends to the OSM
-line after the junction), railways, houses and trees.
+says so), except a tunnel of at most 40 m that a bridge crosses: that one is built as an underpass, an ordinary road
+below the bridge, which keeps the bridge's clearance over it (`tunnel_made_underpass` says which one). Junctions at an
+angle other than 90° are not built either (the game has only right-angle junctions; the side road bends to the OSM
+line after the junction), and neither are railways, houses and trees.
 
 **Which junction piece is used.** A T crossing needs the game's T piece for the pair of surfaces. For a crossing of two
 roads the game has an X junction for the pair with the roles swapped (the street crossing an asphalt 1 road has only the
@@ -387,7 +389,8 @@ loop ends at that junction (a junction where several decks end stays as it is), 
 is cut off. Otherwise nothing changes and the place is reported with the reason `no_room`, `bridge_too_short` or
 `road_below` (`bridge_end_at_junction`). The findings are `road_sidepath_dropped`, `road_stub_dropped`, `road_junctions_merged`, `road_junctions_not_merged` and
 `bridge_approach_made` (information), and `bridge_end_at_junction` (warning: a junction on a bridge's end that could
-not be moved off it). The tag `foot=use_sidepath` on a road is read from
+not be moved off it). A bridge that is plain road — an embankment or a fill, with no part at all — is not reported:
+there is no deck whose end a junction could sit on, and the junctions at its ends are what levelling and filling make. The tag `foot=use_sidepath` on a road is read from
 OpenStreetMap for the sidepath step. The program does not print a severity: "information" means there is nothing to
 fix, "warning" means a place worth a look.
 
@@ -495,12 +498,31 @@ road, are for a bridge built from a model (the model has ports that the road mus
 its line instead, from the panel before the bridge's start to the one past its end, and its approach is fitted as
 described under "How a bridge is laid" below.
 
+**A bridge less than 10 m over a road is a level crossing.** Where a road tagged as a bridge crosses another road and its
+line stands **less than 10 m** above the original ground of that road at the crossing (the line between the ground at
+the bridge's two ends, interpolated along it), the bridge is no overpass: both roads are cut at the crossing point and
+meet in one node there, an ordinary junction (an X, or a T where the crossing lies at the end of one of them). The
+bridge's road is then built as plain road held to the bridge's own line, with the terrain flattened up to it and the
+higher road keeping its height, and the road below meets it level; the report says so with `bridge_levelled`, naming
+both roads and the height the bridge stood at. Which road keeps its height there is the order of the junction height
+solve: where the bridge's road ranks at or above the road below (asphalt before gravel before mud, and the finer asphalt
+before the coarser), every piece of the levelled bridge keeps the line of the whole bridge — the straight line between
+the original ground at the bridge's two ends, at each point along it — and the junction at the crossing takes that line
+as its plane, so the lower road climbs or falls to the bridge and the terrain is filled or cut to meet it. Where the
+road below ranks higher, the pieces follow the original ground at their own ends, as any road does, and the bridge comes
+down to the lower road. The **ramp** that brought one road up to the other is not needed at a level crossing any more:
+a chain of `highway=*_link` ways whose two ends lie on the two roads of the crossing, and on no other road, and that
+lies wholly within 300 m of it, is dropped from the graph and reported with `ramp_dropped` at the middle of its line. Water under the bridge keeps it an overpass whatever its height, and so
+does a crossing 10 m or more below its line, which keeps its clearance as described next. OpenStreetMap has many
+bridges that no longer stand over anything (a former railway, a filled-in cutting): they are built flat.
+
 **A bridge over a road keeps its clearance.** Where a road tagged as a bridge crosses another road without a shared
-node, the underside of the deck keeps **4.5 m** from the surface of the road below. The room is shared between the
-two roads: the bridge's road rises and the road below may be lowered into a cutting under the bridge, each as far
+node and 10 m or more above it, the underside of the deck keeps **4.5 m** from the surface of the road below. The room is
+shared between the two roads: the bridge's road rises and the road below may be lowered into a cutting under the bridge, each as far
 as its grade limits and its vertical radius allow, and the terrain under the bridge is shaped for both. The deck's thickness is measured from the bridge model's Geometry LOD (the deepest underside over the longest open stretch between its solid parts, at most 4 m; what reaches lower, such as piers and abutments, is not the deck). Every bridge model has its own thickness (stone, wooden and metal bridges differ). A model whose Geometry LOD cannot be read takes the thickest deck measured among the models of its type (stone, wood, metal), else the thickest of all, and the build warns with the model's name; if no bridge model can be read, the clearance is not checked and the build says so. The deck is held at least that high above the road below in the same calculation as all other road heights, so the bridge, its approaches and the junctions near it rise and the road below dips only as far as the cost of moving each road from its ground shares it out. Where the two together cannot make 4.5 m within their limits, the
-finding is `bridge_clearance`, with the clearance reached. Crossings that are not tagged as a bridge (and tunnels) are
-not treated like this.
+finding is `bridge_clearance`, with the clearance reached. A road below that is shorter than a piece of its own surface is
+measured by the road it continues, whose pieces cover it (a track of a few metres under a bridge). Crossings that are not
+tagged as a bridge (and tunnels) are not treated like this.
 
 **A bridge over a road is built so that the road passes through its opening.** For every road below a bridge (a road
 that crosses its line at another height; roads that meet at a node join there, so a crossing within the deck's half
@@ -514,7 +536,9 @@ the cutting's slope of 2). A road nearly along the bridge asks for a long interv
 blocks, arch flanks, posts, the cross walls of `bridge_concrete3`) never passes a road. The first of these that works is
 used: the part the table gives, slid along the bridge's line within its room (and the 2 m sideways limit and the posts
 of the model); the panel grid, lengthened into the road beside the bridge by what each end lacks (at most 15 m at an end,
-as far as that road goes on, keeping a metre before a junction, another bridge, a tunnel or a dead end; a grid needs
+as far as that road goes on, keeping a metre before another bridge, a tunnel or a dead end; a grid over a road below is
+no model and does not keep a junction's area free, its lengthening is what carries the road's footprint under the deck);
+a grid needs
 no straight room and follows the bend of the road it grows into, its steps running chord to chord along the line, and
 the grid is then computed again for the longer length: it is laid in whole panels, so it may reach a little further
 than the length it was computed for). An end where the road's footprint would still lie outside the
@@ -597,11 +621,20 @@ are one bridge, which takes the id of the lower outer way; edits made on the oth
 - **At most 3 m:** plain road on the terrain, on purpose (no finding), unless the bridge meets other bridges at a node
   where only bridges meet (a fork of bridges): then it is at least one panel; a bridge over a road is a panel grid too (so
   that the road passes), and without panels it is plain road with the finding `bridge_not_built`.
+- **Nothing underneath it:** where nothing lies under the bridge in the data — no road below, no water (a stream, river,
+  canal, ditch or drain crossing its line, or a water area on it) and no gap of **10 m** or more between its line and the
+  original ground under it — it is plain road held to its own line, and the dips stage fills the ground up to it, which
+  makes the embankment. No model is tried at all: a bridge that OpenStreetMap draws over nothing is built flat. Water
+  keeps a bridge whatever its height, and so does a road that crosses under it 10 m or more below its line (see *Water
+  under a bridge* below and *A bridge over a road keeps its clearance*).
 - **A model across the whole bridge:** the shortest model of its road's family that is at least as long as the bridge;
   a bridge longer than all of them gets a chain of the longest end to end (`bridge_wood2` is never chained: it is laid
   alone where it is long enough for the whole bridge). Neither a model nor a panel is ever scaled: a model longer than
   its bridge takes the extra length from the road at both ends, so that its ends lie in or under the banks. It needs
-  room for that growth, and the road under its deck, the bridge's own line and the road it grows into together, may
+  room for that growth, and the road it grows into keeps a metre at its own end and, where that road ends at a junction
+  (three or more stretch ends meeting there), the junction's area too (its 4 m hold plus half the widest road there): the
+  model stays out of that area, so the junction's ground does not cover the deck's end and the road between the two can be
+  fitted. The road under its deck, the bridge's own line and the road it grows into together, may
   stray by at most **2 m** sideways from that straight deck: a road that bends is no reason against a model as long
   as the deck stays near it, and a deck that would leave the road at its own placement is laid with all of its growth
   at the other end where that helps. Its deck must also stay clear of **every other road that stands above it**: no
@@ -622,11 +655,11 @@ are one bridge, which takes the id of the lower outer way; edits made on the oth
   original ground under every post (over the whole post, beside the deck too) is within the posts' reach (2.6 m)
   below the deck and at most 0.5 m above it, the deck taken on the line between the ground at its two ends; else the
   next model.
-- **An embankment:** where no model fits and nothing passes underneath, the bridge is plain road held to its own line,
-  and the dips stage fills the ground up to it, which makes the embankment. Underneath means a road below, water under
-  the bridge (a stream, river, canal, ditch or drain that crosses its line, or a water area on it, see *Water under a
-  bridge* below) or a dry gap deeper than 8 m below the bridge line. That last rule is why no earth dam is ever higher
-  than 8 m, and why a stream keeps an embankment from being filled over it.
+- **An embankment around a part:** where a part is laid over what passes underneath, the road before and after it is
+  plain road held to the bridge's own line, and the dips stage fills the ground up to it, which makes the embankment.
+  Underneath means a road below, water under the bridge (a stream, river, canal, ditch or drain that crosses its line,
+  or a water area on it, see *Water under a bridge* below) or a gap of more than 10 m below the bridge line. That last
+  rule is why no earth dam is ever higher than 10 m, and why a stream keeps an embankment from being filled over it.
 - **A model over the crossing:** where no model spans the whole bridge and something does pass underneath, only that
   part is bridged: one model at its own size, centred on the crossing and reaching into the road beyond the bridge as
   far as the room allows, its posts measured against the bridge line; the road around it is an embankment.

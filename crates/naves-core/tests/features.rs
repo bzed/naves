@@ -50,7 +50,42 @@ fn road(family: Family, drivable: bool) -> Option<FeatureKind> {
         held: false,
         plan: false,
         earthwork: true,
+        link: false,
     })
+}
+
+/// A road row whose way is tagged `highway=*_link`: the ramp or slip road of its class.
+fn link(family: Family, drivable: bool) -> Option<FeatureKind> {
+    match road(family, drivable) {
+        Some(FeatureKind::Road {
+            family,
+            drivable,
+            bridge,
+            tunnel,
+            roundabout,
+            layer,
+            use_sidepath,
+            paving,
+            held,
+            plan,
+            earthwork,
+            ..
+        }) => Some(FeatureKind::Road {
+            family,
+            drivable,
+            bridge,
+            tunnel,
+            roundabout,
+            layer,
+            use_sidepath,
+            paving,
+            held,
+            plan,
+            earthwork,
+            link: true,
+        }),
+        other => other,
+    }
 }
 
 #[expect(
@@ -100,6 +135,7 @@ fn road_on(family: Family, drivable: bool, paving: Paving) -> Option<FeatureKind
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         }),
         other => other,
     }
@@ -120,10 +156,14 @@ fn classification_table() {
         (vec![("highway", "motorway")], road(Asf1, true)),
         (vec![("highway", "trunk")], road(Asf1, true)),
         (vec![("highway", "primary")], road(Asf1, true)),
-        (vec![("highway", "primary_link")], road(Asf1, true)),
+        // a link is a ramp of its class, not a class of its own
+        (vec![("highway", "primary_link")], link(Asf1, true)),
+        (vec![("highway", "motorway_link")], link(Asf1, true)),
+        (vec![("highway", "trunk_link")], link(Asf1, true)),
         (vec![("highway", "secondary")], road(Asf2, true)),
-        (vec![("highway", "secondary_link")], road(Asf2, true)),
+        (vec![("highway", "secondary_link")], link(Asf2, true)),
         (vec![("highway", "tertiary")], road(Asf3, true)),
+        (vec![("highway", "tertiary_link")], link(Asf3, true)),
         (vec![("highway", "unclassified")], road(Asf3, true)),
         (vec![("highway", "residential")], road(City, true)),
         (vec![("highway", "living_street")], road(City, true)),
