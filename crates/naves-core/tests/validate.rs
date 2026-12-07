@@ -926,6 +926,61 @@ fn an_osm_bridge_without_parts_is_a_finding_and_a_fill_is_not() {
 }
 
 #[test]
+fn a_junction_on_the_end_of_plain_road_is_no_finding() {
+    use naves_core::bridgekind::{BridgeFit, BridgeKind, Lead, RoomEnd};
+    use naves_core::netclean::NoApproach;
+    let fit = |id: &str, kind: BridgeKind| BridgeFit {
+        stretches: vec![id.to_string()],
+        stretch: id.to_string(),
+        at: (0.0, 0.0),
+        family: Family::Asf1,
+        length: 20.0,
+        own_turn_deg: 0.0,
+        kind,
+        part_length: 0.0,
+        grown: (0.0, 0.0),
+        part_start: 0.0,
+        lead: (Lead::Unbuilt, Lead::Unbuilt),
+        turn_deg: (0.0, 0.0),
+        room: (0.0, 0.0),
+        room_end: (RoomEnd::Junction, RoomEnd::Junction),
+        fallback: Vec::new(),
+        slid: 0.0,
+        below: Vec::new(),
+        on_embankment: false,
+        line: None,
+    };
+    let mut n = net(vec![]);
+    n.clean.no_approach = ["13:1-2", "14:1-2", "15:1-2"]
+        .iter()
+        .map(|id| NoApproach {
+            bridge: (*id).to_string(),
+            end: 0,
+            reason: "no_room",
+            at: (13.0, 14.0),
+        })
+        .collect();
+    n.bridge_fits = vec![
+        // plain road: a junction on its end is what levelling and filling make on purpose
+        fit("13:1-2", BridgeKind::Embankment),
+        fit("14:1-2", BridgeKind::Fill),
+        // a part whose end a junction could sit on: the finding stays
+        fit(
+            "15:1-2",
+            BridgeKind::Panels {
+                count: 2,
+                abreast: 1,
+                scale: 1.0,
+            },
+        ),
+    ];
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let found = only(Rule::BridgeEndAtJunction, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert!(found[0].message.contains("15:1-2"), "{}", found[0].message);
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one scenario: decks, roads below, fits and the findings"

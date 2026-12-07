@@ -377,7 +377,9 @@ within a few metres of a junction.
 **`bridge_end_at_junction` (warning)**
 A junction lies on the end of a bridge and the build could not move it off the deck (the bridge is too short, a road
 passes below the part that would be cut off, or there is no room). The bridge is left as it is. Move the junction
-away from the bridge's end in the data (OpenStreetMap).
+away from the bridge's end in the data (OpenStreetMap). A bridge that is **plain road** — an embankment or a fill, no
+model and no panels — has no deck whose end a junction could sit on, so a junction on its end is no finding at all:
+the level crossings of a low bridge and the ordinary junctions of a filled one are what the build makes on purpose.
 
 **`bridge_end_step`: "The deck of bridge ... ends 1.1 m below the junction at (100, 200) it joins: nothing in the project sets heights, look at the site"**
 A bridge's deck is level, and one end of it lies at a junction of the bridge's roads (or at the end of another road) that

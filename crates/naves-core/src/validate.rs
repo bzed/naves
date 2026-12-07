@@ -6,9 +6,9 @@
 //! Each rule has a stable id (for the report and for MCP filters) and a message that says what is wrong and
 //! where, in the words the editor shows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::bridgekind::Fallback;
+use crate::bridgekind::{BridgeKind, Fallback};
 use crate::checks::{DriveState, PieceCheck, SteepPathSection};
 use crate::conform::{Buried, Conformed, Holder, POST_FLOATS_M, PostFloat};
 use crate::dips::{Dip, DipAction};
@@ -863,8 +863,11 @@ pub fn reroute_violations(reroute: Option<&RerouteReport>) -> Vec<Violation> {
 }
 
 /// One violation for each change the clean-up of the graph made, at the place of the change. Nothing is changed
-/// silently.
-fn clean_violations(clean: &CleanReport) -> Vec<Violation> {
+/// silently. A junction on the end of a bridge that is plain road is no finding: such a bridge has no part whose
+/// end a junction could sit on, and the junction there is what levelling and filling make on purpose (see
+/// [`plain_road_bridges`]).
+fn clean_violations(clean: &CleanReport, net: &PlacedNetwork) -> Vec<Violation> {
+    let plain = plain_road_bridges(net);
     let mut out = Vec::new();
     out.extend(clean.roundabouts.iter().map(|r| {
         violation(
@@ -934,17 +937,34 @@ fn clean_violations(clean: &CleanReport) -> Vec<Violation> {
             ),
         )
     }));
-    out.extend(clean.no_approach.iter().map(|n| {
-        violation(
-            Rule::BridgeEndAtJunction,
-            n.at,
-            format!(
-                "A junction sits on the end {} of bridge {} and could not be moved off it: {}",
-                n.end, n.bridge, n.reason
-            ),
-        )
-    }));
+    out.extend(
+        clean
+            .no_approach
+            .iter()
+            .filter(|n| !plain.contains(n.bridge.as_str()))
+            .map(|n| {
+                violation(
+                    Rule::BridgeEndAtJunction,
+                    n.at,
+                    format!(
+                        "A junction sits on the end {} of bridge {} and could not be moved off it: {}",
+                        n.end, n.bridge, n.reason
+                    ),
+                )
+            }),
+    );
     out
+}
+
+/// The stretches of the bridges that are plain road: no part at all, so no end of a part could be moved off a
+/// junction there — a junction on their end is what levelling a crossing and filling a bridge make on purpose (see
+/// [`crate::roadnet::level_low_crossings`] and [`crate::bridgekind::BridgeKind::Embankment`]).
+fn plain_road_bridges(net: &PlacedNetwork) -> BTreeSet<&str> {
+    net.bridge_fits
+        .iter()
+        .filter(|f| matches!(f.kind, BridgeKind::Fill | BridgeKind::Embankment))
+        .flat_map(|f| f.stretches.iter().map(String::as_str))
+        .collect()
 }
 
 /// An OpenStreetMap bridge that the install has no part for: one violation in its middle.
@@ -1673,7 +1693,7 @@ pub fn check_roads(
     out.extend(levelled_violations(&net.levelled));
     out.extend(clearance_violations(profiles));
     out.extend(duplicate_violations(&net.duplicates));
-    out.extend(clean_violations(&net.clean));
+    out.extend(clean_violations(&net.clean, net));
     out.extend(smooth_violations(net.smooth.as_ref()));
     out.extend(reroute_violations(net.reroute.as_ref()));
     out.extend(junction_violations(junctions));

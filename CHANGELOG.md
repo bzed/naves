@@ -52,6 +52,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `bridge_end_at_junction` is no finding for a bridge that is plain road (an embankment or a fill, with no model and no panels): there is no part whose end a junction could sit on, and the junction there is what levelling a low crossing or filling a bridge makes on purpose. A full map build reported the finding with the reason `no_room` for every piece of a levelled bridge, and for every other bridge built as an embankment or a fill.
+
 - A bridge model keeps a junction's area free: where the road it grows into ends at a junction (three or more
   stretches meeting there), the model stops a junction's hold (4 m) plus half the widest road piece there short of that
   node, instead of a metre, so a deck no longer ends inside the junction's area, where the junction's ground covers the

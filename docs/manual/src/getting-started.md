@@ -389,7 +389,8 @@ loop ends at that junction (a junction where several decks end stays as it is), 
 is cut off. Otherwise nothing changes and the place is reported with the reason `no_room`, `bridge_too_short` or
 `road_below` (`bridge_end_at_junction`). The findings are `road_sidepath_dropped`, `road_stub_dropped`, `road_junctions_merged`, `road_junctions_not_merged` and
 `bridge_approach_made` (information), and `bridge_end_at_junction` (warning: a junction on a bridge's end that could
-not be moved off it). The tag `foot=use_sidepath` on a road is read from
+not be moved off it). A bridge that is plain road — an embankment or a fill, with no part at all — is not reported:
+there is no deck whose end a junction could sit on, and the junctions at its ends are what levelling and filling make. The tag `foot=use_sidepath` on a road is read from
 OpenStreetMap for the sidepath step. The program does not print a severity: "information" means there is nothing to
 fix, "warning" means a place worth a look.
 

@@ -12,9 +12,11 @@
 use naves_core::bridgekind::BridgeKind;
 use naves_core::catalog::Family;
 use naves_core::catalog::testing::synthetic_catalog;
+use naves_core::conform::Conformed;
 use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::project::Project;
+use naves_core::validate::{Rule, Violation, check_roads};
 use naves_export::generate::{FittedGraph, RoadPlan, Stages, fitted_graph_from, plan_roads_with};
 
 /// A road of `family` through `nodes`; `bridge` sets the flag the build reads.
@@ -84,19 +86,52 @@ const LOWER: &str = "1:1-2";
 fn plan(base: &Heightmap) -> RoadPlan {
     let catalog = synthetic_catalog();
     let features = crossing();
-    let frame = MapGeo::new(&Project::new("LowBridge", 47.55, 12.975, 2048.0)).unwrap();
     plan_roads_with(
         &features,
         &catalog,
         base,
         &[],
         &[],
-        &frame,
+        &frame(),
         Stages::DEFAULT,
         &[],
         &|_| {},
     )
     .unwrap()
+}
+
+/// The map frame the fixture is built in.
+fn frame() -> MapGeo {
+    MapGeo::new(&Project::new("LowBridge", 47.55, 12.975, 2048.0)).unwrap()
+}
+
+/// The findings of a plan's roads, with no terrain shaped by anything but the roads.
+fn findings(plan: &RoadPlan) -> Vec<Violation> {
+    let unshaped = Conformed {
+        heightmap: Heightmap {
+            size: 2,
+            cell_m: 1.0,
+            h: vec![0.0; 4],
+        },
+        max_cut_m: 0.0,
+        max_fill_m: 0.0,
+        conflicts: Vec::new(),
+        capped: Vec::new(),
+        buried: Vec::new(),
+        floating: Vec::new(),
+    };
+    check_roads(
+        &plan.placed.net,
+        &plan.placed.profiles,
+        &plan.placed.junctions,
+        &unshaped,
+        &[],
+        &[],
+        &[],
+        &[],
+        &frame(),
+        &plan.dips,
+    )
 }
 
 /// The fitted graph of the same roads with `water` under the bridges.
@@ -215,4 +250,18 @@ fn water_under_the_bridge_keeps_it_a_bridge() {
         "{:?}",
         graph.graph.crossings
     );
+}
+
+#[test]
+fn a_levelled_bridge_is_no_junction_on_a_deck_to_move() {
+    // The levelled bridge's pieces are plain road, and the junctions at their ends are what levelling makes on
+    // purpose: there is no part whose end a junction could sit on, so moving one off the deck is neither possible
+    // nor wanted, and it is not reported.
+    let plan = plan(&flat());
+    let found = findings(&plan);
+    let ends: Vec<_> = found
+        .iter()
+        .filter(|v| v.rule == Rule::BridgeEndAtJunction)
+        .collect();
+    assert!(ends.is_empty(), "{ends:?}");
 }
