@@ -480,12 +480,18 @@ fn a_sixteen_metre_osm_bridge_is_built_from_the_model_it_fills() {
 }
 
 #[test]
-fn an_eight_metre_osm_bridge_lays_panels_and_no_model() {
-    // a panel grid: two panels along (scale 4/3), as wide as the 7 m road
+fn an_eight_metre_osm_bridge_is_one_model_grown_into_its_banks() {
+    // the shortest model at least as long as the bridge, grown into the road on both sides, not a panel grid
     let net = place_fitted(&bridged(8.0));
     let bridges = of_kind(&net, PlacedKind::Bridge);
-    assert_eq!(bridges.len(), 2);
-    assert!(bridges.iter().all(|b| b.model.contains("panel_concrete")));
+    assert_eq!(bridges.len(), 1, "{:?}", net.warnings);
+    assert!(!bridges[0].model.contains("panel"), "{}", bridges[0].model);
+    assert!(
+        bridges[0].start.x < 400.0 && bridges[0].end.x > 408.0,
+        "{:?}",
+        bridges[0]
+    );
+    assert!((bridges[0].scale - 1.0).abs() < 1e-12);
 }
 
 #[test]

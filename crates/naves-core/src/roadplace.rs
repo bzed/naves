@@ -119,13 +119,13 @@ pub fn longest_bridge(catalog: &PieceCatalog, family: Family) -> Option<&BridgeM
         .reduce(|best, b| if b.length > best.length { b } else { best })
 }
 
-/// The bridge model laid on bridge stretch `stretch`: the model its [`Stretch::bridge_kind`] names, else (a
-/// bridge over a dip, or a stretch whose bridges were not fitted) [`longest_bridge`]. `None` where the catalog
-/// has no such model.
+/// The bridge model laid on bridge stretch `stretch`: the model its [`Stretch::bridge_kind`] names (a model, or
+/// one of the chords of a chain along a curve), else (a bridge over a dip, or a stretch whose bridges were not
+/// fitted) [`longest_bridge`]. `None` where the catalog has no such model.
 #[must_use]
 pub fn bridge_model<'a>(catalog: &'a PieceCatalog, stretch: &Stretch) -> Option<&'a BridgeModel> {
     match &stretch.bridge_kind {
-        Some(BridgeKind::Model { model, .. }) => {
+        Some(BridgeKind::Model { model, .. } | BridgeKind::Curve { model, .. }) => {
             catalog.bridges().iter().find(|b| &b.model == model)
         }
         _ => longest_bridge(catalog, stretch.family),
@@ -1501,6 +1501,27 @@ impl<'a> Placer<'a> {
         Some((last.0 - first.0).hypot(last.1 - first.1))
     }
 
+    /// What the stretch of link `k` of chain `c` says about its bridge, copied out so that the placement may borrow
+    /// the placer mutably: its id, how far into it its part starts (`bridge_offset`), its kind and whether the run
+    /// walks it against its stored direction.
+    fn link_bridge(
+        &self,
+        (c, first): (usize, usize),
+        k: usize,
+    ) -> (String, f64, Option<BridgeKind>, bool) {
+        let chained = self.chains.get(c).and_then(|ch| ch.links.get(first + k));
+        let reversed = chained.is_some_and(|l| l.reversed);
+        match chained.and_then(|l| self.graph.stretches.get(l.stretch)) {
+            Some(s) => (
+                s.id.clone(),
+                s.bridge_offset,
+                s.bridge_kind.clone(),
+                reversed,
+            ),
+            None => (String::new(), 0.0, None, reversed),
+        }
+    }
+
     /// Fits the road up to link `k` of the run (which starts at link `first` of chain `c`) and lays the bridge models along its chord.
     #[expect(clippy::too_many_arguments, reason = "the state of one run, passed on")]
     fn place_bridge(
@@ -1527,33 +1548,39 @@ impl<'a> Placer<'a> {
         let (p0, p1) = (line.pose_at(s0), line.pose_at(s1));
         let heading = (p1.x - p0.x).atan2(p1.y - p0.y);
         let chord = (p1.x - p0.x).hypot(p1.y - p0.y);
-        let chained = self.chains.get(c).and_then(|ch| ch.links.get(first + k));
-        let stretch = chained.and_then(|l| self.graph.stretches.get(l.stretch));
-        let id = stretch.map(|s| s.id.clone()).unwrap_or_default();
-        let reversed = chained.is_some_and(|l| l.reversed);
+        let (id, offset, kind, reversed) = self.link_bridge((c, first), k);
         if let Some(BridgeKind::Panels {
             count,
             abreast,
             scale,
-        }) = stretch.and_then(|s| s.bridge_kind.as_ref())
+        }) = kind
         {
-            let (count, abreast, scale) = (*count, *abreast, *scale);
-            return self.place_panels(
+            let grid = (count, abreast, scale);
+            return self.place_panels(line, k, (family, drivable), grid, (pose, s_cur), &id);
+        }
+        if let Some(BridgeKind::Curve { model, count }) = &kind
+            && let Some(placed) = self.place_curve(
                 line,
                 k,
                 (family, drivable),
-                (count, abreast, scale),
+                (model.as_str(), *count),
+                offset,
                 (pose, s_cur),
                 &id,
-            );
+                reversed,
+            )?
+        {
+            return Ok(placed);
         }
-        let fitted = match stretch.and_then(|s| s.bridge_kind.as_ref()) {
-            Some(BridgeKind::Model { count, .. }) => Some(*count),
+        let fitted = match &kind {
+            Some(BridgeKind::Model { count, .. } | BridgeKind::Curve { count, .. }) => Some(*count),
             _ => None,
         };
-        let model = match stretch {
-            Some(s) => bridge_model(self.catalog, s),
-            None => longest_bridge(self.catalog, family),
+        let model = match &kind {
+            Some(BridgeKind::Model { model, .. } | BridgeKind::Curve { model, .. }) => {
+                self.catalog.bridges().iter().find(|b| &b.model == model)
+            }
+            _ => longest_bridge(self.catalog, family),
         };
         let Some(model) = model else {
             return Ok(out);
@@ -1565,11 +1592,7 @@ impl<'a> Placer<'a> {
                 let part = count * length;
                 (
                     count,
-                    Self::offset_in_link(
-                        stretch.map_or(0.0, |s| s.bridge_offset),
-                        (s1 - s0) - part,
-                        reversed,
-                    ),
+                    Self::offset_in_link(offset, (s1 - s0) - part, reversed),
                 )
             }
             None => ((chord / length).round().max(1.0), 0.0),
@@ -1666,10 +1689,12 @@ impl<'a> Placer<'a> {
         if reversed { gap - stored } else { stored }
     }
 
-    /// Lays a grid of `count` steps along link `k` of the run, each of `abreast` panels `scale` times the size
-    /// of the panel: the steps share the line of the bridge from its start to its end evenly, each on the
-    /// line's heading at its centre. The road is fitted up to the start of the grid; the grid has no road
-    /// under it.
+    /// Lays a grid of `count` steps along link `k` of the run, each `abreast` panels of their own size: a step is
+    /// one panel long (`slab.along`) and the grid, `count` of them, is centred on the bridge's link, so that it
+    /// reaches past each end by what the bridge lacks of a whole number of panels. Where the road before the link
+    /// is shorter than that reach, the grid starts where the road does and the rest goes past the link's end. Each
+    /// step runs chord to chord on the line's heading there. The road is fitted up to the start of the grid; the
+    /// grid has no road under it.
     fn place_panels(
         &mut self,
         line: &Polyline,
@@ -1692,28 +1717,37 @@ impl<'a> Placer<'a> {
             .get(k + 1)
             .copied()
             .unwrap_or_else(|| line.total());
-        let steps = f64::from(u32::try_from(count.max(1)).unwrap_or(u32::MAX));
-        let step = (s1 - s0) / steps;
+        let count = count.max(1);
+        let steps = f64::from(u32::try_from(count).unwrap_or(u32::MAX));
+        let step = slab.along;
         if !(step.is_finite() && step > 0.0) {
             return Ok(out);
         }
+        // the grid is a whole number of steps long but centred on the link: what the link lacks reaches into the
+        // road at both ends, unless there is less road than that before it
+        let over = (steps * step - (s1 - s0)) / 2.0;
+        let start = if s0 - over < *s_cur {
+            *s_cur
+        } else {
+            s0 - over
+        };
         // every step runs chord to chord: from the line's point at its start to the one at its end, on the
         // heading of that chord; the grid's two ends are ports with the heading of the first and last step
         let chord = |i: usize| {
             let n = f64::from(u32::try_from(i).unwrap_or(u32::MAX));
             let (from, to) = (
-                line.pose_at(s0 + n * step),
-                line.pose_at(s0 + (n + 1.0) * step),
+                line.pose_at(start + n * step),
+                line.pose_at(start + (n + 1.0) * step),
             );
             let heading = (to.x - from.x).atan2(to.y - from.y);
             (Pose { heading, ..from }, Pose { heading, ..to })
         };
         let first_step = chord(0).0;
-        let last_step = chord(count.max(1) - 1).1;
-        if s0 - *s_cur > 1.0 {
+        let last_step = chord(count - 1).1;
+        if start - *s_cur > 1.0 {
             // the approach is fitted to the grid's start on its own heading (with a lead that is the deck's axis),
             // so that it closes in position; what turn is left is a kink
-            let path = line.slice(*s_cur, s0);
+            let path = line.slice(*s_cur, start);
             let arrive = match path.as_slice() {
                 [.., a, b] if a != b => Pose {
                     heading: (b.0 - a.0).atan2(b.1 - a.1),
@@ -1733,8 +1767,12 @@ impl<'a> Placer<'a> {
         let turn = if slab.along_x { PI / 2.0 } else { 0.0 };
         let width =
             f64::from(u32::try_from(abreast.max(1)).unwrap_or(u32::MAX)) * slab.across * scale;
-        for i in 0..count.max(1) {
+        for i in 0..count {
             let (from, to) = chord(i);
+            if (to.x - from.x).hypot(to.y - from.y) < 1e-6 {
+                // a step past the end of the line has no chord to lie on: nothing to lay
+                continue;
+            }
             let n = f64::from(u32::try_from(i).unwrap_or(u32::MAX));
             out.items.push(Item {
                 road: PlacedRoad {
@@ -1757,13 +1795,119 @@ impl<'a> Placer<'a> {
                     scale,
                     abreast: abreast.max(1),
                 },
-                s: s0 + (n + 0.5) * step,
+                s: start + (n + 0.5) * step,
                 link: None,
             });
         }
         *pose = last_step;
-        *s_cur = s1;
+        *s_cur = start + steps * step;
         Ok(out)
+    }
+
+    /// Lays the chain of `count` copies of `model` chord by chord along link `k` of the run, the first of them
+    /// `offset` metres into the link (counted in the direction the run walks it, as the stretch's own start is
+    /// stored): the stations come from [`crate::bridgekind::chord_stations`], so that every deck is a straight
+    /// chord of the bridge's line and the next one starts at the port the one before it ends at, turned by at most
+    /// [`crate::bridgekind::CHAIN_JOINT_MAX_DEG`]. The road is fitted up to the first deck.
+    ///
+    /// `None` where the line is too short or too bent for the chain here: the caller then lays the decks on the
+    /// link's own chord and reports the kink.
+    #[expect(clippy::too_many_arguments, reason = "the state of one run, passed on")]
+    fn place_curve(
+        &mut self,
+        line: &Polyline,
+        k: usize,
+        (family, drivable): (Family, bool),
+        (model_path, count): (&str, usize),
+        offset: f64,
+        (pose, s_cur): (&mut Pose, &mut f64),
+        id: &str,
+        reversed: bool,
+    ) -> Result<Option<PlacedBridge>, PlaceError> {
+        let Some(model) = self
+            .catalog
+            .bridges()
+            .iter()
+            .find(|b| b.model == model_path)
+        else {
+            return Ok(None);
+        };
+        let count = count.max(1);
+        let chord = model.length;
+        let s0 = line.link_start.get(k).copied().unwrap_or(0.0);
+        let s1 = line
+            .link_start
+            .get(k + 1)
+            .copied()
+            .unwrap_or_else(|| line.total());
+        let steps = f64::from(u32::try_from(count).unwrap_or(u32::MAX));
+        let start = s0 + Self::offset_in_link(offset, (s1 - s0) - steps * chord, reversed);
+        let Some(stations) =
+            crate::bridgekind::chord_stations(&line.slice(s0, s1), start - s0, chord, count)
+        else {
+            return Ok(None);
+        };
+        // every chord: where it starts and where it ends, both on the line, on the heading of the chord
+        let mut chords: Vec<(Pose, Pose)> = Vec::with_capacity(count);
+        for i in 0..count {
+            let (Some(&from_s), Some(&to_s)) = (stations.get(i), stations.get(i + 1)) else {
+                return Ok(None);
+            };
+            let (from, to) = (line.pose_at(s0 + from_s), line.pose_at(s0 + to_s));
+            let heading = (to.x - from.x).atan2(to.y - from.y);
+            if !heading.is_finite() {
+                return Ok(None);
+            }
+            chords.push((Pose { heading, ..from }, Pose { heading, ..to }));
+        }
+        let (Some(&(first, _)), Some(&(_, last))) = (chords.first(), chords.last()) else {
+            return Ok(None);
+        };
+        let mut out = PlacedBridge {
+            fit: Vec::new(),
+            items: Vec::new(),
+        };
+        let first_station = s0 + stations.first().copied().unwrap_or(0.0);
+        if first_station - *s_cur > 1.0 {
+            // the approach is fitted to the first deck on the chord's heading, so that it closes in position; what
+            // turn is left is a kink
+            let path = line.slice(*s_cur, first_station);
+            let arrive = match path.as_slice() {
+                [.., a, b] if a != b => Pose {
+                    heading: (b.0 - a.0).atan2(b.1 - a.1),
+                    ..first
+                },
+                _ => first,
+            };
+            let (pieces, end) = self.fit_part(&path, *pose, EndGoal::Fixed(arrive), family, id)?;
+            self.report_kink(id, first, end);
+            out.fit = pieces;
+            *pose = end;
+        } else {
+            // no approach: the road is where the chain is, and the chain starts on the line; say so if they differ
+            self.report_gap(id, first, *pose);
+            self.report_kink(id, first, *pose);
+        }
+        // the decks lie the way round the stretch is stored: the first at the stretch's start
+        let (entry, exit) = if reversed {
+            (flip(&model.end), flip(&model.start))
+        } else {
+            (pose_of(&model.start), pose_of(&model.end))
+        };
+        for (i, &(from, _)) in chords.iter().enumerate() {
+            let station = s0 + stations.get(i).copied().unwrap_or(0.0);
+            let mut chord_pose = from;
+            out.items.extend(Self::lay_models(
+                model,
+                1.0,
+                (entry, exit),
+                (family, drivable),
+                (&mut chord_pose, station),
+            ));
+        }
+        *pose = last;
+        *s_cur = s0 + stations.last().copied().unwrap_or(0.0);
+        Ok(Some(out))
     }
 
     /// Fits the road from `pose` up to the port of a deck that starts at `deck` (a point on the line of the

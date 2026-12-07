@@ -12,7 +12,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use naves_core::catalog::Family;
-use naves_core::features::{Feature, FeatureKind, Source, classify, road_features, water_lines};
+use naves_core::features::{
+    Feature, FeatureKind, Source, WaterKind, WaterLine, bridge_water_lines, classify,
+    road_features, water_lines,
+};
 use naves_core::heightmap::MapGeo;
 use naves_core::landcover::GeoWindow;
 use naves_core::lot::Paving;
@@ -665,6 +668,12 @@ fn water_way(id: i64, nodes: &[i64], at: &[(f64, f64)], pairs: &[(&str, &str)]) 
     w
 }
 
+/// The water under bridges and dips: the wider set of water lines.
+fn bridge_water_of(ways: Vec<OsmWay>) -> Vec<WaterLine> {
+    let frame = MapGeo::new(&project(MAP, 1.0)).unwrap();
+    bridge_water_lines(&OsmWays { ways, skipped: 0 }, &frame, MAP)
+}
+
 #[test]
 fn streams_rivers_and_canals_are_water_lines_and_not_roads() {
     let ways = water_fixture();
@@ -797,6 +806,64 @@ fn only_streams_rivers_and_canals_that_are_not_tunnels_are_water_lines() {
     assert_eq!(count(&[("waterway", "stream"), ("tunnel", "yes")]), 0);
     assert_eq!(count(&[("waterway", "stream"), ("highway", "track")]), 0);
     assert_eq!(count(&[("highway", "track")]), 0);
+}
+
+// --- water under bridges and dips ----------------------------------------------------------------------------------
+
+#[test]
+fn bridge_water_lines_take_ditches_and_drains() {
+    let at = [(500.0, 500.0), (900.0, 900.0)];
+    let ways = vec![
+        water_way(1, &[1, 2], &at, &[("waterway", "ditch")]),
+        water_way(2, &[1, 2], &at, &[("waterway", "drain")]),
+    ];
+    let lines = bridge_water_of(ways.clone());
+    let kinds: Vec<WaterKind> = lines.iter().map(|l| l.kind).collect();
+    assert_eq!(kinds, vec![WaterKind::Ditch, WaterKind::Drain]);
+    assert!(lines.iter().all(|l| l.points.len() == 2), "{lines:?}");
+    // the water lines of the road planning stay as they are: a ditch and a drain are none of them
+    assert_eq!(water_of(ways).len(), 0);
+}
+
+#[test]
+fn a_water_line_reads_its_width() {
+    let at = [(500.0, 500.0), (900.0, 900.0)];
+    let width = |pairs: &[(&str, &str)]| {
+        let lines = bridge_water_of(vec![water_way(1, &[1, 2], &at, pairs)]);
+        assert_eq!(lines.len(), 1, "{pairs:?}");
+        lines[0].width()
+    };
+    let read = |pairs: &[(&str, &str)], want: f64| {
+        let got = width(pairs);
+        assert!((got - want).abs() < 1e-9, "{pairs:?}: {got} != {want}");
+    };
+    read(&[("waterway", "stream"), ("width", "4.5")], 4.5);
+    read(&[("waterway", "stream"), ("width", "3 m")], 3.0);
+    read(&[("waterway", "stream"), ("width", "3m")], 3.0);
+    // what does not read as metres is no width: the kind's own width counts
+    read(&[("waterway", "river"), ("width", "wide")], 10.0);
+    read(&[("waterway", "canal")], 6.0);
+    read(&[("waterway", "stream")], 2.0);
+    read(&[("waterway", "ditch")], 2.0);
+    read(&[("waterway", "drain")], 2.0);
+    // neither is a width of nothing or less than nothing
+    read(&[("waterway", "river"), ("width", "0")], 10.0);
+    read(&[("waterway", "river"), ("width", "-3")], 10.0);
+}
+
+#[test]
+fn a_culvert_is_no_bridge_water_line() {
+    let at = [(500.0, 500.0), (900.0, 900.0)];
+    let count =
+        |pairs: &[(&str, &str)]| bridge_water_of(vec![water_way(1, &[1, 2], &at, pairs)]).len();
+    // a culvert is not at the surface, whatever the waterway says
+    assert_eq!(count(&[("waterway", "ditch"), ("tunnel", "culvert")]), 0);
+    assert_eq!(count(&[("waterway", "drain"), ("tunnel", "yes")]), 0);
+    assert_eq!(count(&[("waterway", "stream"), ("tunnel", "culvert")]), 0);
+    assert_eq!(count(&[("waterway", "ditch"), ("tunnel", "no")]), 1);
+    // a way that carries a road is that road, not a water line
+    assert_eq!(count(&[("waterway", "ditch"), ("highway", "track")]), 0);
+    assert_eq!(count(&[("waterway", "drain"), ("highway", "footway")]), 0);
 }
 
 #[test]

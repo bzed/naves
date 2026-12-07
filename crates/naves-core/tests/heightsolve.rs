@@ -13,6 +13,7 @@
 
 use std::collections::BTreeSet;
 
+use naves_core::bridgekind::BridgeLine;
 use naves_core::catalog::Family;
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::conform::{AreaPatch, FILL_SLOPE_MAX, conform_areas};
@@ -959,6 +960,7 @@ fn a_link_between_junctions_too_far_apart_in_height_is_unresolved() {
         ],
         points: vec![at(60.0, "r1"), at(70.0, "r2")],
         lots: Vec::new(),
+        bridge_lines: Vec::new(),
         links: vec![Link {
             a: 0,
             b: 1,
@@ -3543,5 +3545,200 @@ fn a_dead_end_two_and_a_half_metres_inside_the_lot_keeps_a_step() {
                 && conflict.height_difference_m >= step - 1e-6),
         "the step of {step:.2} m at the end is not reported: {:?}",
         out.conflicts
+    );
+}
+
+/// A valley 6 m deep across x = 220..280: the ground falls from 100 at x = 220 to 94 at x = 250 and rises back to
+/// 100 at x = 280. Its corners are on the samples of a 10 m cell, and the 10 % of its sides stay under the aim of
+/// an asf3 road, so a road without a bridge line follows it down.
+fn valley() -> Heightmap {
+    terrain(64, 10.0, |x, _| {
+        if x <= 220.0 || x >= 280.0 {
+            100.0
+        } else if x <= 250.0 {
+            100.0 - 6.0 * (x - 220.0) / 30.0
+        } else {
+            94.0 + 6.0 * (x - 250.0) / 30.0
+        }
+    })
+}
+
+/// The bridge line of a bridge over the valley on the line y = `y`: from the ground at (220, y) to the ground at
+/// (280, y), holding the stretches `stretches`.
+fn valley_line(hm: &Heightmap, y: f64, stretches: &[&str]) -> BridgeLine {
+    BridgeLine {
+        points: vec![(220.0, y), (280.0, y)],
+        heights: (ground(hm, 220.0, y), ground(hm, 280.0, y)),
+        stretches: stretches.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+/// The strip of the chain whose roads are all of the stretch `id`.
+fn strip_of_stretch(p: &Profiles, net: &PlacedNetwork, id: &str) -> usize {
+    (0..p.strips.len())
+        .find(|&i| {
+            !p.strips[i].slots.is_empty()
+                && p.strips[i]
+                    .slots
+                    .iter()
+                    .all(|&r| net.roads.get(r).is_some_and(|road| road.slot.stretch == id))
+        })
+        .unwrap()
+}
+
+/// The joint of strip `strip` at `at`, within a millimetre.
+fn joint_near(p: &Profiles, strip: usize, at: (f64, f64)) -> (f64, f64, f64) {
+    *p.strips[strip]
+        .joints
+        .iter()
+        .find(|j| (j.0 - at.0).abs() < 1e-6 && (j.1 - at.1).abs() < 1e-6)
+        .unwrap()
+}
+
+#[test]
+fn an_embankment_road_is_held_to_its_bridge_line() {
+    let hm = valley();
+    let net = network(vec![pieces(
+        "e",
+        Family::Asf3,
+        (200.0, 200.0),
+        (300.0, 200.0),
+        10.0,
+    )]);
+    let line = valley_line(&hm, 200.0, &["e"]);
+    let level = f64::midpoint(line.heights.0, line.heights.1);
+    let junctions = Junctions {
+        bridge_lines: vec![line],
+        ..Junctions::default()
+    };
+    let (held, _) = solve_plain(&net, &hm, &junctions, &[]).unwrap();
+    let free = solve_alone(&net, &hm);
+    let middle = |p: &Profiles| joint_near(p, strip_of_stretch(p, &net, "e"), (250.0, 200.0)).2;
+    assert!(
+        (middle(&held) - level).abs() <= 0.5,
+        "the road over the valley is at {:.2} m, the bridge line at {level:.2} m",
+        middle(&held)
+    );
+    assert!(
+        middle(&free) < level - 2.0,
+        "without the line the road is at {:.2} m",
+        middle(&free)
+    );
+}
+
+#[test]
+fn a_road_beside_a_bridge_line_keeps_its_ground() {
+    // "x" runs 1 m beside the bridge line, well inside the line's reach of 2 m, but it is not one of the line's
+    // stretches: only its own ground holds it
+    let hm = valley();
+    let net = network(vec![pieces(
+        "x",
+        Family::Asf3,
+        (200.0, 201.0),
+        (300.0, 201.0),
+        10.0,
+    )]);
+    let middle = |p: &Profiles| joint_near(p, strip_of_stretch(p, &net, "x"), (250.0, 201.0)).2;
+    let without = solve_alone(&net, &hm);
+    let elsewhere = Junctions {
+        bridge_lines: vec![valley_line(&hm, 200.0, &["e"])],
+        ..Junctions::default()
+    };
+    let (kept, _) = solve_plain(&net, &hm, &elsewhere, &[]).unwrap();
+    assert!(
+        (middle(&kept) - middle(&without)).abs() < 1e-9,
+        "a line of another stretch moved the road from {:.2} m to {:.2} m",
+        middle(&without),
+        middle(&kept)
+    );
+    // the same line, holding the road's own stretch, does lift it: the road is within the line's reach
+    let own = Junctions {
+        bridge_lines: vec![valley_line(&hm, 200.0, &["x"])],
+        ..Junctions::default()
+    };
+    let (held, _) = solve_plain(&net, &hm, &own, &[]).unwrap();
+    assert!(
+        middle(&held) > middle(&without) + 2.0,
+        "the line of the road's own stretch left it at {:.2} m",
+        middle(&held)
+    );
+}
+
+#[test]
+fn a_bridge_line_without_ground_holds_nothing() {
+    let hm = valley();
+    let net = network(vec![pieces(
+        "e",
+        Family::Asf3,
+        (200.0, 200.0),
+        (300.0, 200.0),
+        10.0,
+    )]);
+    let mut line = valley_line(&hm, 200.0, &["e"]);
+    line.heights = (f64::NAN, 3.0);
+    for at in [(220.0, 200.0), (250.0, 200.0), (280.0, 200.0)] {
+        assert!(line.height_at(at).is_none(), "a height at {at:?}");
+    }
+    let junctions = Junctions {
+        bridge_lines: vec![line],
+        ..Junctions::default()
+    };
+    let (p, _) = solve_plain(&net, &hm, &junctions, &[]).unwrap();
+    let free = solve_alone(&net, &hm);
+    let middle = |p: &Profiles| joint_near(p, strip_of_stretch(p, &net, "e"), (250.0, 200.0)).2;
+    assert!(
+        (middle(&p) - middle(&free)).abs() < 1e-6,
+        "a line without ground moved the road from {:.2} m to {:.2} m",
+        middle(&free),
+        middle(&p)
+    );
+}
+
+/// A chain across the valley: road of "e" up to x = 240, a bridge deck of "b" from x = 240 to x = 260, and road
+/// of "e" on to x = 300.
+fn valley_deck() -> Vec<PlacedRoad> {
+    let mut chain = pieces("e", Family::Asf3, (200.0, 200.0), (240.0, 200.0), 10.0);
+    chain.push(piece(
+        "b",
+        0,
+        PlacedKind::Bridge,
+        Family::Asf3,
+        (240.0, 200.0),
+        (260.0, 200.0),
+    ));
+    chain.extend(pieces(
+        "e",
+        Family::Asf3,
+        (260.0, 200.0),
+        (300.0, 200.0),
+        10.0,
+    ));
+    chain
+}
+
+#[test]
+fn a_deck_on_a_bridge_line_is_held_to_it() {
+    // the deck of a model over what passes underneath ends on the bridge line, not on the ground of the gap
+    // under it: the deck's variable is no road's alone (the road before and the road after touch it too), so
+    // only the line of the deck's own road holds it
+    let hm = valley();
+    let net = network(vec![valley_deck()]);
+    let junctions = Junctions {
+        bridge_lines: vec![valley_line(&hm, 200.0, &["b", "e"])],
+        ..Junctions::default()
+    };
+    let (held, _) = solve_plain(&net, &hm, &junctions, &[]).unwrap();
+    let free = solve_alone(&net, &hm);
+    let deck = |p: &Profiles| joint_near(p, 0, (260.0, 200.0)).2;
+    assert!(
+        (deck(&held) - 100.0).abs() <= 0.05,
+        "the deck is at {:.3} m",
+        deck(&held)
+    );
+    assert!(
+        deck(&free) < deck(&held) - 1.0,
+        "the deck is at {:.2} m with the line and {:.2} m without it",
+        deck(&held),
+        deck(&free)
     );
 }

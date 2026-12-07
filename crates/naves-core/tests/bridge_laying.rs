@@ -13,12 +13,12 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use naves_core::bridgekind::{BridgeFit, BridgeKind, choose, fit_bridges, panel_grid};
+use naves_core::bridgekind::{BridgeFit, BridgeKind, BridgeSite, choose, fit_bridges, panel_grid};
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::catalog::{Family, PieceCatalog, Slab};
 use naves_core::features::{Feature, FeatureKind, Source};
 use naves_core::objects::road_objects;
-use naves_core::roadnet::build_graph;
+use naves_core::roadnet::{RoadGraph, build_graph};
 use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, place_network};
 
 fn feature(way: i64, family: Family, bridge: bool, nodes: &[i64], pts: &[(f64, f64)]) -> Feature {
@@ -83,6 +83,33 @@ fn flat(_: (f64, f64)) -> f64 {
     0.0
 }
 
+/// The graph of `features`, fitted and placed with every bridge laid as a panel grid `grid` at its own size as if
+/// the table had given it: what the table gives over a crossing no model spans, without that crossing in the
+/// fixture. Everything else the fitting does (the lead on the bridge's axis, the report) happens as usual.
+fn panelled(
+    features: &[Feature],
+    grid: (usize, usize),
+) -> (RoadGraph, PlacedNetwork, PieceCatalog) {
+    let catalog = synthetic_catalog();
+    let panels = |site: &BridgeSite| {
+        let mut choice = choose(&catalog, site);
+        choice.kind = BridgeKind::Panels {
+            count: grid.0,
+            abreast: grid.1,
+            scale: 1.0,
+        };
+        choice.length = site.length;
+        choice.grown = (0.0, 0.0);
+        choice.slid = 0.0;
+        choice.below.clear();
+        choice.on_embankment = false;
+        choice
+    };
+    let (graph, _) = fit_bridges(&build_graph(features), &panels, &flat);
+    let net = place_network(&graph, &catalog).unwrap();
+    (graph, net, catalog)
+}
+
 fn slab(catalog: &PieceCatalog) -> Slab {
     catalog
         .panels()
@@ -109,15 +136,12 @@ fn close(a: f64, b: f64, tol: f64) -> bool {
 
 #[test]
 fn a_nine_metre_bridge_on_gravel_is_three_panels_three_metres_apart() {
-    let (net, fits, catalog) = fitted(&bridged(Family::Grav, 9.0), &flat);
-    let slab = slab(&catalog);
-    let (n, k, s) = panel_grid(9.0, 6.0, &slab);
+    let slab_side = slab(&synthetic_catalog());
+    let (n, k, s) = panel_grid(9.0, 6.0, &slab_side);
     assert_eq!((n, k), (3, 1));
     assert!(close(s, 1.0, 1e-9));
-    assert!(
-        matches!(fits[0].kind, BridgeKind::Panels { .. }),
-        "{fits:?}"
-    );
+    let (_, net, catalog) = panelled(&bridged(Family::Grav, 9.0), (n, k));
+    let slab = slab(&catalog);
     let panels: Vec<_> = road_objects(&net)
         .into_iter()
         .filter(|o| o.model == slab.model)
@@ -150,34 +174,62 @@ fn a_nine_metre_bridge_on_gravel_is_three_panels_three_metres_apart() {
 }
 
 #[test]
-fn a_grid_two_abreast_lies_either_side_of_the_line() {
-    let (net, fits, catalog) = fitted(&bridged(Family::Asf1, 8.85), &flat);
+fn a_panel_grid_reaches_into_both_banks() {
+    // a 10 m bridge: four 3 m panels, the grid centred on it, so that it starts a metre before the bridge and
+    // ends a metre after it
+    let (n, k, s) = panel_grid(10.0, 6.0, &slab(&synthetic_catalog()));
+    assert_eq!((n, k), (4, 1));
+    assert!(close(s, 1.0, 1e-9));
+    let (_, net, catalog) = panelled(&bridged(Family::Grav, 10.0), (n, k));
     let slab = slab(&catalog);
-    let (n, k, s) = panel_grid(8.85, 12.0, &slab);
-    assert_eq!((n, k), (3, 2));
-    match fits[0].kind {
-        BridgeKind::Panels {
-            count,
-            abreast,
-            scale,
-        } => {
-            assert_eq!((count, abreast), (n, k));
-            assert!(close(scale, s, 1e-6));
-        }
-        _ => panic!("{fits:?}"),
+    let panels: Vec<_> = road_objects(&net)
+        .into_iter()
+        .filter(|o| o.model == slab.model)
+        .collect();
+    assert_eq!(panels.len(), 4, "{panels:?}");
+    let mut xs: Vec<f64> = panels.iter().map(|o| o.x).collect();
+    xs.sort_by(f64::total_cmp);
+    for (i, x) in xs.iter().enumerate() {
+        // one panel per step, the first one starting a metre before the bridge's start at 400
+        let step = 3.0 * (i as f64 + 0.5);
+        assert!(close(*x, 399.0 + step, 1e-6), "{xs:?}");
     }
+    // every panel at its own size, its long side across the line running east
+    for o in &panels {
+        assert!(close(o.scale, 1.0, 1e-12), "{o:?}");
+        assert!(close(wrap(o.yaw - PI), 0.0, 1e-6), "{o:?}");
+    }
+    // the grid's own ends: a metre into each bank, every panel at its own size
+    let b = bridges(&net);
+    assert_eq!(b.len(), 4);
+    assert!(close(b[0].start.x, 399.0, 1e-6), "{b:?}");
+    assert!(close(b[3].end.x, 411.0, 1e-6), "{b:?}");
+    for r in &b {
+        assert!(close(r.scale, 1.0, 1e-12), "{r:?}");
+    }
+}
+
+#[test]
+fn a_grid_two_abreast_lies_either_side_of_the_line() {
+    let (n, k, s) = panel_grid(8.85, 12.0, &slab(&synthetic_catalog()));
+    assert_eq!((n, k), (3, 2));
+    let (_, net, catalog) = panelled(&bridged(Family::Asf1, 8.85), (n, k));
+    let slab = slab(&catalog);
     let panels: Vec<_> = road_objects(&net)
         .into_iter()
         .filter(|o| o.model == slab.model)
         .collect();
     assert_eq!(panels.len(), n * k);
+    // the grid is a whole number of steps long and centred on the bridge, so it starts `over` before it
     let step = slab.along * s;
+    let over = (f64::from(u32::try_from(n).unwrap()) * step - 8.85) / 2.0;
+    let start = 400.0 - over;
     let mut xs: Vec<f64> = panels.iter().map(|o| o.x).collect();
     xs.sort_by(f64::total_cmp);
     xs.dedup_by(|a, b| close(*a, *b, 1e-6));
     assert_eq!(xs.len(), n);
     for (i, x) in xs.iter().enumerate() {
-        let expect = 400.0 + step * (i as f64 + 0.5);
+        let expect = start + step * (i as f64 + 0.5);
         assert!(close(*x, expect, 1e-6), "{xs:?}");
     }
     let half = slab.across * s / 2.0;
@@ -198,7 +250,7 @@ fn a_grid_two_abreast_lies_either_side_of_the_line() {
 
 #[test]
 fn a_panel_grid_follows_a_bend_on_the_headings_of_the_line() {
-    // a bridge of two segments: 6 m east, then 6 m north-east
+    // a bridge of two segments: 6 m east, then 6 m north-east, so that 4 panels of 3 m start a step on each
     let features = vec![
         feature(
             1,
@@ -212,17 +264,26 @@ fn a_panel_grid_follows_a_bend_on_the_headings_of_the_line() {
             Family::Grav,
             true,
             &[2, 5, 3],
-            &[(400.0, 500.0), (406.0, 500.0), (410.0, 504.0)],
+            &[
+                (400.0, 500.0),
+                (406.0, 500.0),
+                (410.242_640_687_119_3, 504.242_640_687_119_3),
+            ],
         ),
         feature(
             3,
             Family::Grav,
             false,
             &[3, 4],
-            &[(410.0, 504.0), (700.0, 504.0)],
+            &[
+                (410.242_640_687_119_3, 504.242_640_687_119_3),
+                (700.0, 504.242_640_687_119_3),
+            ],
         ),
     ];
-    let (net, _, catalog) = fitted(&features, &flat);
+    let (n, _, s) = panel_grid(10.0, 6.0, &slab(&synthetic_catalog()));
+    assert!(close(s, 1.0, 1e-9));
+    let (_, net, catalog) = panelled(&features, (n, 1));
     let slab = slab(&catalog);
     let panels: Vec<_> = road_objects(&net)
         .into_iter()
@@ -268,17 +329,27 @@ fn no_object_of_a_bridge_is_scaled_unless_it_is_a_panel() {
 }
 
 #[test]
-fn a_model_shorter_than_its_bridge_is_centred_on_it() {
-    // a 25 m bridge over a valley: the posts of bridge_wood_25 do not reach it, so bridge_wood2 (19.7 m)
+fn a_model_shorter_than_its_bridge_lies_over_the_crossing() {
+    // a 25 m bridge over a valley with a road crossing under its middle: no model spans 25 m and the posts of
+    // bridge_wood_25 do not reach the valley, so the 19.7 m bridge_wood2 lies over the crossing, centred on it,
+    // with the road around it on an embankment
     let valley = |p: (f64, f64)| {
         if (405.0..420.0).contains(&p.0) {
-            -4.0
+            -6.0
         } else {
             0.0
         }
     };
     for reversed in [false, true] {
         let mut features = bridged(Family::Grav, 25.0);
+        // a 5 m road crossing under the bridge 12.5 m along it
+        features.push(feature(
+            9,
+            Family::Mud,
+            false,
+            &[20, 21],
+            &[(412.5, 470.0), (412.5, 530.0)],
+        ));
         if reversed {
             // stored from the east end, walked from the west
             features[0].nodes = vec![8, 9];
@@ -293,15 +364,23 @@ fn a_model_shorter_than_its_bridge_is_centred_on_it() {
             }
             other => panic!("{other:?}"),
         }
-        assert!(fits[0].grown.0 < 0.0 && fits[0].grown.1 < 0.0);
+        // centred on the crossing at 12.5 m, so it starts 2.65 m into the bridge and stops as far short of its end
+        assert!(close(fits[0].part_start, 2.65, 1e-6), "{:?}", fits[0]);
+        assert!(
+            close(fits[0].grown.0, -2.65, 1e-6) && close(fits[0].grown.1, -2.65, 1e-6),
+            "{:?}",
+            fits[0]
+        );
         let b = bridges(&net);
         assert_eq!(b.len(), 1);
         let (lo, hi) = (b[0].start.x.min(b[0].end.x), b[0].start.x.max(b[0].end.x));
         assert!(
-            close(lo, 402.65, 1e-3) && close(hi, 422.35, 1e-3),
+            close(lo, 402.65, 1e-6) && close(hi, 422.35, 1e-6),
             "{lo} {hi}"
         );
         assert!(close(b[0].scale, 1.0, 1e-12));
+        // no gap where the model reaches past the bridge's own end into nothing
+        assert!(net.gaps.is_empty(), "{:?}", net.gaps);
     }
 }
 
@@ -409,13 +488,8 @@ fn a_panel_grid_is_one_level_deck_that_covers_exactly_the_grid() {
     use naves_core::sideslope::side_slopes;
 
     let features = bridged(Family::Grav, 9.0);
-    let (net, _, _) = fitted(&features, &flat);
-    let catalog = synthetic_catalog();
-    let (graph, _) = fit_bridges(
-        &build_graph(&features),
-        &|site| choose(&catalog, site),
-        &flat,
-    );
+    let (n, _, _) = panel_grid(9.0, 6.0, &slab(&synthetic_catalog()));
+    let (graph, net, catalog) = panelled(&features, (n, 1));
     // a gentle slope up to the east, 2 m per 100 m
     let (size, cell) = (101_u32, 10.0_f32);
     let mut h = Vec::new();
@@ -460,87 +534,6 @@ fn a_panel_grid_is_one_level_deck_that_covers_exactly_the_grid() {
     );
 }
 
-#[test]
-fn a_model_keeps_to_the_end_where_another_bridge_meets_it() {
-    // a 25 m bridge over a valley gets the 19.7 m deck; at the node where two short bridges meet it, the deck
-    // reaches the node and the gap is at the other end
-    let valley = |p: (f64, f64)| {
-        if (405.0..420.0).contains(&p.0) {
-            -4.0
-        } else {
-            0.0
-        }
-    };
-    // (the fork node's id: the stored end of the long bridge when it is the higher one, else its start)
-    for fork in [3_i64, 1] {
-        let (long, a, b) = if fork == 3 {
-            ([2, 3], [3, 4], [3, 5])
-        } else {
-            ([1, 2], [1, 4], [1, 5])
-        };
-        let (long_points, a_points, b_points);
-        if fork == 3 {
-            long_points = [(400.0, 500.0), (425.0, 500.0)];
-            a_points = [(425.0, 500.0), (428.0, 500.0)];
-            b_points = [(425.0, 500.0), (428.0, 503.0)];
-        } else {
-            // the fork at the west end
-            long_points = [(400.0, 500.0), (425.0, 500.0)];
-            a_points = [(400.0, 500.0), (397.0, 500.0)];
-            b_points = [(400.0, 500.0), (397.0, 503.0)];
-        }
-        // the road that gives the long bridge room at its other end
-        let (rest, rest_points) = if fork == 3 {
-            ([2, 10], [(400.0, 500.0), (100.0, 500.0)])
-        } else {
-            ([2, 10], [(425.0, 500.0), (700.0, 500.0)])
-        };
-        let features = vec![
-            feature(1, Family::Grav, true, &long, &long_points),
-            feature(5, Family::Grav, false, &rest, &rest_points),
-            feature(2, Family::Grav, true, &a, &a_points),
-            feature(3, Family::Grav, true, &b, &b_points),
-        ];
-        let (net, fits, _) = fitted(&features, &valley);
-        let long_fit = fits.iter().find(|f| f.stretch.starts_with("1:")).unwrap();
-        assert!(
-            matches!(&long_fit.kind, BridgeKind::Model { model, .. } if model.ends_with("bridge_wood2.p3d")),
-            "{fork}: {long_fit:?}"
-        );
-        // the fit, the report and the placement say the same: the deck lies 5.3 m from the bridge's start where
-        // the fork is at its end, and at its start where the fork is
-        let expected = if fork == 3 { 5.3 } else { 0.0 };
-        assert!(
-            close(long_fit.part_start, expected, 1e-6),
-            "{fork}: {long_fit:?}"
-        );
-        assert!(
-            close(long_fit.grown.0, -expected, 1e-6),
-            "{fork}: {long_fit:?}"
-        );
-        let wood: Vec<&PlacedRoad> = bridges(&net)
-            .into_iter()
-            .filter(|r| r.model.contains("wood2"))
-            .collect();
-        assert_eq!(wood.len(), 1, "{fork}");
-        let (lo, hi) = (
-            wood[0].start.x.min(wood[0].end.x),
-            wood[0].start.x.max(wood[0].end.x),
-        );
-        if fork == 3 {
-            assert!(
-                close(hi, 425.0, 0.05) && close(lo, 405.3, 0.05),
-                "{lo} {hi}"
-            );
-        } else {
-            assert!(
-                close(lo, 400.0, 0.05) && close(hi, 419.7, 0.05),
-                "{lo} {hi}"
-            );
-        }
-    }
-}
-
 /// The pieces of the chain right before and right after the bridge roads of `net`.
 fn neighbours(net: &PlacedNetwork) -> (&PlacedRoad, &PlacedRoad, &PlacedRoad, &PlacedRoad) {
     let first = net
@@ -561,11 +554,14 @@ fn neighbours(net: &PlacedNetwork) -> (&PlacedRoad, &PlacedRoad, &PlacedRoad, &P
     )
 }
 
-/// A road east along y = 500, a 9 m gravel bridge leaving it at `deg` degrees, and the road going on at that
-/// heading: the bridge's end points, in map metres.
+/// A road east along y = 500, a 12 m gravel bridge leaving it at `deg` degrees, and the road going on at that
+/// heading, with a narrow road crossing under the middle of the bridge (a bridge that bends right over a road is a
+/// panel grid): the bridge's end points, in map metres.
 fn turned_bridge(deg: f64) -> (Vec<Feature>, [(f64, f64); 2]) {
     let (dx, dy) = (deg.to_radians().cos(), deg.to_radians().sin());
-    let bridge_end = (400.0 + 9.0 * dx, 500.0 + 9.0 * dy);
+    let bridge_end = (400.0 + 12.0 * dx, 500.0 + 12.0 * dy);
+    let (nx, ny) = (-dy, dx);
+    let middle = (400.0 + 6.0 * dx, 500.0 + 6.0 * dy);
     let features = vec![
         feature(
             1,
@@ -588,6 +584,16 @@ fn turned_bridge(deg: f64) -> (Vec<Feature>, [(f64, f64); 2]) {
             &[3, 4],
             &[bridge_end, (400.0 + 300.0 * dx, 500.0 + 300.0 * dy)],
         ),
+        feature(
+            9,
+            Family::Mud,
+            false,
+            &[20, 21],
+            &[
+                (middle.0 - 40.0 * nx, middle.1 - 40.0 * ny),
+                (middle.0 + 40.0 * nx, middle.1 + 40.0 * ny),
+            ],
+        ),
     ];
     (features, [(400.0, 500.0), bridge_end])
 }
@@ -605,7 +611,8 @@ fn a_grid_joins_the_road_before_and_after_it_whatever_the_turn_at_its_ends() {
     use naves_core::roadfit::{GAP_CLOSED_M, KINK_TOLERATED_DEG};
     for deg in [10.0, 30.0, 66.0] {
         let (features, _) = turned_bridge(deg);
-        let (net, _, catalog) = fitted(&features, &flat);
+        let (n, _, _) = panel_grid(12.0, 6.0, &slab(&synthetic_catalog()));
+        let (_, net, catalog) = panelled(&features, (n, 1));
         let panel = slab(&catalog).model;
         let (before, first, last, after) = neighbours(&net);
         assert_eq!(first.model, panel);
@@ -659,7 +666,8 @@ fn a_neighbour_with_no_room_for_a_lead_is_left_as_it_was_and_still_reaches_the_g
     let (features, _) = bridge_after_a_stub();
     let catalog = synthetic_catalog();
     let built = build_graph(&features);
-    let (graph, _) = fit_bridges(&built, &|site| choose(&catalog, site), &flat);
+    let (n, _, _) = panel_grid(9.0, 6.0, &slab(&catalog));
+    let (graph, net, _) = panelled(&features, (n, 1));
     let find = |g: &naves_core::roadnet::RoadGraph| {
         g.stretches
             .iter()
@@ -669,7 +677,6 @@ fn a_neighbour_with_no_room_for_a_lead_is_left_as_it_was_and_still_reaches_the_g
             .clone()
     };
     assert_eq!(find(&graph), find(&built), "nothing is moved");
-    let net = place_network(&graph, &catalog).unwrap();
     // it arrives where the grid starts, on its own heading
     let (before, first, _, _) = neighbours(&net);
     assert!(
@@ -689,7 +696,8 @@ fn a_neighbour_with_no_room_for_a_lead_is_left_as_it_was_and_still_reaches_the_g
 
 #[test]
 fn a_heading_miss_alone_at_a_bridge_is_a_kink_and_no_gap() {
-    // two grids meet at a fork of three bridges at 150 degrees: the pose after the first is not on the second
+    // two grids of three panels meet at a fork of three bridges at 150 degrees: the pose after the first is not on
+    // the second
     let arm = |deg: f64| {
         (
             400.0 + 9.0 * deg.to_radians().cos(),
@@ -713,7 +721,7 @@ fn a_heading_miss_alone_at_a_bridge_is_a_kink_and_no_gap() {
             &[(400.0, 500.0), arm(270.0)],
         ),
     ];
-    let (net, _, _) = fitted(&features, &flat);
+    let (_, net, _) = panelled(&features, (3, 1));
     assert!(
         net.kinks.iter().any(|k| k.heading_error_deg > 5.0),
         "a heading-only miss is a finding: {:?}",
@@ -779,7 +787,8 @@ fn the_steps_of_a_bent_grid_run_from_chord_end_to_chord_end() {
             &[(415.36, 506.36), (700.0, 506.36 + 284.64)],
         ),
     ];
-    let (net, _, _) = fitted(&features, &flat);
+    let (n, _, _) = panel_grid(18.0, 6.0, &slab(&synthetic_catalog()));
+    let (_, net, _) = panelled(&features, (n, 1));
     let steps: Vec<&PlacedRoad> = bridges(&net);
     assert!(steps.len() >= 4, "{}", steps.len());
     for step in &steps {
@@ -812,7 +821,13 @@ fn the_lead_changes_the_neighbour_only_within_what_it_replaces() {
     else {
         panic!("{:?}", fits[0].lead);
     };
-    assert!(close(turn_deg, 30.0, 1e-6) && straight >= 4.0 && replaced >= straight + 4.0);
+    // the deck grows into the 30 degree turn of the road, so that road leaves the deck's end heading by less than the
+    // 30 degrees it leaves the bridge's own line by, and the lead is as long as the pieces need
+    assert!(turn_deg > 20.0 && turn_deg < 30.0, "{turn_deg}");
+    assert!(
+        straight >= 4.0 && replaced >= straight + 4.0,
+        "{straight} {replaced}"
+    );
     let before = |g: &naves_core::roadnet::RoadGraph| {
         g.stretches
             .iter()
@@ -822,16 +837,37 @@ fn the_lead_changes_the_neighbour_only_within_what_it_replaces() {
             .clone()
     };
     let (old, new) = (before(&built), before(&graph));
-    // the node is where it was, the point before it is on the deck's axis, and the road beyond `replaced`
-    // metres from the node is the road it was
-    assert_eq!(old.last(), new.last());
+    // the deck grows into the road before it, so that road ends where the deck begins; the lead leaves that place on
+    // the deck's axis, and the road beyond `replaced` metres from it is the road it was
     let node = *new.last().unwrap();
-    let axis = new[new.len() - 2];
-    // the deck leaves the node at 30 degrees, so its axis extended backwards points south-west
-    let (sin, cos) = 30.0_f64.to_radians().sin_cos();
     assert!(
-        close(axis.0, node.0 - straight * cos, 1e-6)
-            && close(axis.1, node.1 - straight * sin, 1e-6)
+        close(node.0, 400.0 - fits[0].grown.0, 1e-3),
+        "{node:?} for {:?}",
+        fits[0].grown
+    );
+    let axis = new[new.len() - 2];
+    // the deck lies on the chord between the ends of the stretch it spans, and the lead leaves the node on that
+    // chord's heading for `straight` metres, towards the road it takes over
+    let deck = graph
+        .stretches
+        .iter()
+        .find(|s| s.id.starts_with("2:"))
+        .unwrap();
+    let far = *deck
+        .points
+        .iter()
+        .max_by(|a, b| {
+            (a.0 - node.0)
+                .hypot(a.1 - node.1)
+                .total_cmp(&(b.0 - node.0).hypot(b.1 - node.1))
+        })
+        .unwrap();
+    let (ux, uy) = (node.0 - far.0, node.1 - far.1);
+    let run = ux.hypot(uy);
+    assert!(
+        close(axis.0, node.0 + straight * ux / run, 1e-6)
+            && close(axis.1, node.1 + straight * uy / run, 1e-6),
+        "{axis:?} of {node:?} on {far:?}"
     );
     assert_eq!(old.first(), new.first());
     assert!(
@@ -842,4 +878,119 @@ fn the_lead_changes_the_neighbour_only_within_what_it_replaces() {
                 .skip(2)
                 .all(|p| old.contains(p) || p.0 <= node.0 - replaced + 1e-6)
     );
+}
+
+/// A line of `arc` metres on a circle of `radius`, in steps of 1 m, from the origin, heading east and turning left
+/// (north).
+fn arc_line(radius: f64, arc: f64) -> Vec<(f64, f64)> {
+    let point = |s: f64| {
+        let a = s / radius;
+        (radius * a.sin(), radius * (1.0 - a.cos()))
+    };
+    let mut line = vec![point(0.0)];
+    let mut s = 0.0;
+    while s + 1.0 < arc {
+        s += 1.0;
+        line.push(point(s));
+    }
+    line.push(point(arc));
+    line
+}
+
+/// The way `id` from `points`, one node per point from `first` on (as in a real way); its last node.
+fn way(id: i64, family: Family, bridge: bool, points: &[(f64, f64)], first: i64) -> (Feature, i64) {
+    let nodes: Vec<i64> = (0..points.len())
+        .map(|i| first + i64::try_from(i).unwrap())
+        .collect();
+    let last = *nodes.last().unwrap();
+    (feature(id, family, bridge, &nodes, points), last)
+}
+
+/// A road along y = 500 with a bridge that follows a circle of `radius` over `arc` metres from x = 400, the road
+/// after it going on in the direction the bridge ends in.
+fn curved_bridge(family: Family, radius: f64, arc: f64) -> Vec<Feature> {
+    let line: Vec<(f64, f64)> = arc_line(radius, arc)
+        .into_iter()
+        .map(|(x, y)| (400.0 + x, 500.0 + y))
+        .collect();
+    let Some(end) = line.last().copied() else {
+        return Vec::new();
+    };
+    let before = line.iter().rev().nth(1).copied().unwrap_or(end);
+    let len = (end.0 - before.0).hypot(end.1 - before.1);
+    let mut after = vec![end];
+    for i in 1..=30 {
+        let d = 10.0 * f64::from(i);
+        after.push((
+            end.0 + d * (end.0 - before.0) / len,
+            end.1 + d * (end.1 - before.1) / len,
+        ));
+    }
+    let (one, at) = way(1, family, false, &[(100.0, 500.0), (400.0, 500.0)], 1);
+    let (two, at) = way(2, family, true, &line, at);
+    let (three, _) = way(3, family, false, &after, at);
+    vec![one, two, three]
+}
+
+/// The graph of `features`, fitted and placed with every bridge laid as a curve chain of `count` copies of `model`,
+/// as if the table had given it: what the table gives over a crossing no single model follows, without that
+/// crossing in the fixture.
+fn chained(features: &[Feature], (model, count): (&str, usize)) -> (PlacedNetwork, PieceCatalog) {
+    let catalog = synthetic_catalog();
+    let force = |site: &BridgeSite| {
+        let mut choice = choose(&catalog, site);
+        choice.kind = BridgeKind::Curve {
+            model: model.to_string(),
+            count,
+        };
+        choice.length = site.length;
+        choice.grown = (0.0, 0.0);
+        choice.slid = 0.0;
+        choice.below.clear();
+        choice.on_embankment = true;
+        choice
+    };
+    let (graph, _) = fit_bridges(&build_graph(features), &force, &flat);
+    let net = place_network(&graph, &catalog).unwrap();
+    (net, catalog)
+}
+
+#[test]
+fn a_curve_chain_is_laid_chord_by_chord() {
+    // a 45 m bridge on a 200 m radius in two chords of the concrete bridge (21.1 m): every deck is a chord of the
+    // line, its ends lie on the line, and the next deck starts at the port the one before it ends at
+    let catalog = synthetic_catalog();
+    let model = naves_core::roadplace::bridge_for(&catalog, Family::Asf3)
+        .first()
+        .unwrap()
+        .model
+        .clone();
+    let radius = 200.0;
+    let (net, _) = chained(&curved_bridge(Family::Asf3, radius, 45.0), (&model, 2));
+    let mut decks: Vec<PlacedRoad> = bridges(&net)
+        .into_iter()
+        .filter(|r| r.model == model)
+        .cloned()
+        .collect();
+    assert_eq!(decks.len(), 2, "{decks:?}");
+    decks.sort_by(|a, b| a.start.x.total_cmp(&b.start.x));
+    let centre = (400.0, 500.0 + radius);
+    for r in &decks {
+        assert!(close(r.scale, 1.0, 1e-12), "{r:?}");
+        for port in [r.start, r.end] {
+            let d = (port.x - centre.0).hypot(port.y - centre.1);
+            assert!(close(d, radius, 1e-3), "{port:?} is {d} m from the centre");
+        }
+    }
+    // the second deck starts where the first one ends
+    assert!(
+        close(decks[1].start.x, decks[0].end.x, 1e-3)
+            && close(decks[1].start.y, decks[0].end.y, 1e-3),
+        "{decks:?}"
+    );
+    // and it is turned against the first by what 21.1 m of a 200 m radius turn: 6.05 degrees
+    let turn = wrap(decks[1].origin.heading - decks[0].origin.heading)
+        .abs()
+        .to_degrees();
+    assert!(close(turn, 6.05, 0.05), "{turn}");
 }

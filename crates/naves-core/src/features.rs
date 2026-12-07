@@ -391,29 +391,133 @@ pub fn road_features(ways: &OsmWays, frame: &MapGeo, map_size_m: f64) -> Vec<Fea
 /// road) and it is not a tunnel (`tunnel=*` other than `no`, a culvert: the water is not at the surface). The
 /// lines are cut at the map as [`road_features`] cuts roads, so a way that leaves the map and comes back gives
 /// several lines. `map_size_m` is the side of the square map.
+///
+/// Ditches and drains are not in this set: road planning crosses a stream only as often as the drawn line does,
+/// and a ditch is a shallow cut that a road crosses anywhere (see [`bridge_water_lines`] for the wider set).
 #[must_use]
 pub fn water_lines(ways: &OsmWays, frame: &MapGeo, map_size_m: f64) -> Vec<Vec<(f64, f64)>> {
+    water_lines_of(ways, frame, map_size_m, |kind| {
+        !matches!(kind, WaterKind::Ditch | WaterKind::Drain)
+    })
+    .into_iter()
+    .map(|line| line.points)
+    .collect()
+}
+
+/// What kind of water a [`WaterLine`] is: its `waterway` tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaterKind {
+    /// `waterway=stream`.
+    Stream,
+    /// `waterway=river`.
+    River,
+    /// `waterway=canal`.
+    Canal,
+    /// `waterway=ditch`.
+    Ditch,
+    /// `waterway=drain`.
+    Drain,
+}
+
+impl WaterKind {
+    /// The width a line of this kind has without a readable `width` tag, in metres.
+    fn default_width(self) -> f64 {
+        match self {
+            WaterKind::River => 10.0,
+            WaterKind::Canal => 6.0,
+            WaterKind::Stream | WaterKind::Ditch | WaterKind::Drain => 2.0,
+        }
+    }
+}
+
+/// A water line under a bridge or a dip: where it runs, what it is and how wide.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaterLine {
+    /// The line in map metres, in order along the way it comes from.
+    pub points: Vec<(f64, f64)>,
+    /// What the `waterway` tag says.
+    pub kind: WaterKind,
+    /// The `width` tag read as metres, if it reads as metres: a number, with or without a trailing `m`.
+    pub width_m: Option<f64>,
+}
+
+impl WaterLine {
+    /// The width in metres: [`WaterLine::width_m`] if it is a finite number above zero, else the width of the line's
+    /// kind (a stream, a ditch and a drain 2 m, a canal 6 m, a river 10 m).
+    #[must_use]
+    pub fn width(&self) -> f64 {
+        self.width_m
+            .filter(|width| width.is_finite() && *width > 0.0)
+            .unwrap_or_else(|| self.kind.default_width())
+    }
+}
+
+/// The streams, rivers, canals, ditches and drains of `ways` that lie on the map: the water under a bridge or
+/// a dip, with each line's kind and width.
+///
+/// The ways and the cutting are those of [`water_lines`], and the lines come in the same order; this set is wider
+/// in that it takes ditches and drains too. A dip over one of them is reported rather than filled, and a bridge
+/// over one gets a model over the crossing (spec 2026-12-05).
+#[must_use]
+pub fn bridge_water_lines(ways: &OsmWays, frame: &MapGeo, map_size_m: f64) -> Vec<WaterLine> {
+    water_lines_of(ways, frame, map_size_m, |_| true)
+}
+
+/// The water lines of `ways` of the kinds `keep` takes, in map metres, by way id and along each way.
+///
+/// The one filter and cutting behind [`water_lines`] and [`bridge_water_lines`]: a way with a `highway` tag is
+/// that road, and a tunnel (a culvert above all) has no water at the surface.
+fn water_lines_of(
+    ways: &OsmWays,
+    frame: &MapGeo,
+    map_size_m: f64,
+    keep: fn(WaterKind) -> bool,
+) -> Vec<WaterLine> {
     let (lo, hi) = (CLIP_INSET_M, map_size_m - CLIP_INSET_M);
     if hi <= lo {
         return Vec::new();
     }
-    let mut ordered: Vec<_> = ways
+    let mut ordered: Vec<(WaterKind, &OsmWay)> = ways
         .ways
         .iter()
-        .filter(|w| {
-            !w.tags.contains_key("highway")
-                && matches!(
-                    w.tags.get("waterway").map(String::as_str),
-                    Some("stream" | "river" | "canal")
-                )
-                && !flagged(&w.tags, "tunnel")
-        })
+        .filter(|w| !w.tags.contains_key("highway") && !flagged(&w.tags, "tunnel"))
+        .filter_map(|w| water_kind(&w.tags).map(|kind| (kind, w)))
+        .filter(|(kind, _)| keep(*kind))
         .collect();
-    ordered.sort_by_key(|w| w.id);
-    ordered
-        .into_iter()
-        .filter_map(|way| clipped_runs(way, frame, lo, hi))
-        .flatten()
-        .map(|(points, _)| points)
-        .collect()
+    ordered.sort_by_key(|(_, w)| w.id);
+    let mut lines = Vec::new();
+    for (kind, way) in ordered {
+        let width_m = width_of(&way.tags);
+        let Some(runs) = clipped_runs(way, frame, lo, hi) else {
+            continue;
+        };
+        for (points, _) in runs {
+            lines.push(WaterLine {
+                points,
+                kind,
+                width_m,
+            });
+        }
+    }
+    lines
+}
+
+/// What the `waterway` tag of a way says, if it names one of the five kinds of water line.
+fn water_kind(tags: &BTreeMap<String, String>) -> Option<WaterKind> {
+    match tags.get("waterway").map(String::as_str) {
+        Some("stream") => Some(WaterKind::Stream),
+        Some("river") => Some(WaterKind::River),
+        Some("canal") => Some(WaterKind::Canal),
+        Some("ditch") => Some(WaterKind::Ditch),
+        Some("drain") => Some(WaterKind::Drain),
+        _ => None,
+    }
+}
+
+/// The `width` tag of a way read as metres: a number (`4.5`), with a trailing `m` (`3m`) or a trailing ` m`
+/// (`3 m`). Anything else is no width.
+fn width_of(tags: &BTreeMap<String, String>) -> Option<f64> {
+    let raw = tags.get("width")?.trim();
+    let number = raw.strip_suffix('m').unwrap_or(raw).trim_end();
+    number.parse().ok()
 }

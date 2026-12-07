@@ -8,20 +8,23 @@
     clippy::unwrap_used,
     clippy::indexing_slicing,
     clippy::cast_precision_loss,
+    clippy::panic,
     reason = "test helper code; failing loudly is the point"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::bridgefit::{
     Chain, Fit, Need, PASS_CLEARANCE_M, PASS_MARGIN_M, SIN_MIN, below_interval, fit_over,
+    missing_at,
 };
 use naves_core::bridgekind::{
-    BridgeFit, BridgeKind, Fallback, GROW_TURN_MAX_DEG, choose, crossing_thickness, fit_bridges,
+    BridgeFit, BridgeKind, BridgeWater, Fallback, GROW_SIDEWAYS_M, choose, crossing_thickness,
+    fit_bridges, fit_bridges_with_water, panel_slab,
 };
 use naves_core::catalog::testing::{Block, bridge_of_blocks, synthetic_catalog, synthetic_models};
 use naves_core::catalog::{Family, PartShape, PieceCatalog, SAKHAL_BRIDGES_PREFIX};
-use naves_core::features::{Feature, FeatureKind, Source};
+use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::profile::BRIDGE_CLEARANCE_M;
 use naves_core::roadnet::{BridgeOverRoad, RoadGraph, build_graph, over_crossings};
 
@@ -31,6 +34,12 @@ fn near(a: f64, b: f64, tol: f64) -> bool {
 
 fn flat(_: (f64, f64)) -> f64 {
     0.0
+}
+
+/// The original ground at `height` north of y = 502, at 0 on the road line y = 500: a road beside a bridge stands
+/// at `height` against the deck, and the bridge's own deck stays at the deck's level.
+fn bank(height: f64) -> impl Fn((f64, f64)) -> f64 {
+    move |p: (f64, f64)| if p.1 > 502.0 { height } else { 0.0 }
 }
 
 fn feature(
@@ -153,6 +162,63 @@ fn over_road_near(
 /// The fit of the bridge among `features` with the synthetic catalog (or `catalog`).
 fn fits(features: &[Feature], catalog: &PieceCatalog) -> (RoadGraph, Vec<BridgeFit>) {
     fit_bridges(&build_graph(features), &|site| choose(catalog, site), &flat)
+}
+
+/// The same, with `water` under the bridge and no water area.
+fn fits_over_water(
+    features: &[Feature],
+    catalog: &PieceCatalog,
+    water: &[WaterLine],
+) -> (RoadGraph, Vec<BridgeFit>) {
+    fit_bridges_with_water(
+        &build_graph(features),
+        &|site| choose(catalog, site),
+        &flat,
+        &BridgeWater {
+            lines: water,
+            in_water: &|_| false,
+        },
+    )
+}
+
+/// A bridge of `span` metres on a track of `family` with a junction a metre beyond each of its ends, so that there
+/// is no room to grow into the road.
+fn without_room(family: Family, span: f64) -> Vec<Feature> {
+    let mut features = over_road_near(
+        family,
+        span,
+        family,
+        span / 2.0,
+        std::f64::consts::FRAC_PI_2,
+        (1.0, 1.0),
+    );
+    // the road below is not wanted here (it is the fourth way of `over_road`)
+    features.remove(3);
+    features
+}
+
+/// A stream 2 m wide crossing the line y = 500 at `station` metres from x = 400, square to it.
+fn stream(station: f64) -> WaterLine {
+    WaterLine {
+        points: vec![(400.0 + station, 450.0), (400.0 + station, 550.0)],
+        kind: WaterKind::Stream,
+        width_m: None,
+    }
+}
+
+/// The length of a polyline, in metres.
+fn length(points: &[(f64, f64)]) -> f64 {
+    points
+        .windows(2)
+        .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+        .sum()
+}
+
+/// The ids of the stretches of `graph`, sorted.
+fn ids(graph: &RoadGraph) -> Vec<String> {
+    let mut ids: Vec<String> = graph.stretches.iter().map(|s| s.id.clone()).collect();
+    ids.sort();
+    ids
 }
 
 /// The catalog with a model of the Sakhal folder replaced.
@@ -306,7 +372,9 @@ fn a_wide_road_at_an_angle_that_the_truss_cannot_span_blocks_where_the_grid_cann
     let shape = PartShape::panels(slab, count, abreast, scale);
     let reach = below_interval(10.0, std::f64::consts::FRAC_PI_4, &shape);
     let total = reach.total();
-    assert!(near(shape.length, 25.0 + 2.0 * GROW_KEEP_FREE, 1e-6));
+    // whole panels: as many as the grown bridge needs, so they cover it
+    assert!(shape.length >= 25.0 + 2.0 * GROW_KEEP_FREE - 1e-6);
+    assert!(shape.length - slab.along * scale < 25.0 + 2.0 * GROW_KEEP_FREE);
     assert!(
         near(below.interval.1 - below.interval.0, 2.0 * total, 1e-9),
         "{below:?}"
@@ -594,11 +662,30 @@ fn a_grown_model_reads_its_interval_from_where_the_part_starts() {
     assert!(near(t, 1.7, 1e-6), "{t}");
 }
 
+/// The most any point of a line lies to the side of the straight chord between its first and last point.
+fn stray_from_chord(points: &[(f64, f64)]) -> f64 {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return 0.0;
+    };
+    let (dx, dy) = (last.0 - first.0, last.1 - first.1);
+    let run = dx.hypot(dy);
+    if !run.is_finite() || run <= 1e-9 {
+        return 0.0;
+    }
+    points
+        .iter()
+        .map(|p| {
+            let t = (((p.0 - first.0) * dx + (p.1 - first.1) * dy) / (run * run)).clamp(0.0, 1.0);
+            (p.0 - first.0 - t * dx).hypot(p.1 - first.1 - t * dy)
+        })
+        .fold(0.0_f64, f64::max)
+}
+
 #[test]
-fn a_model_is_slid_only_within_the_turn_limit() {
-    // the neighbour beyond the bridge's end bends by 3 degrees after 2 m; the model may grow there, but sliding
-    // it further would add the bend of the road beyond (a degree for every 1.5 degrees), and with the first 2.5 m
-    // already used the turn is 3 degrees: another 4 m of growth there would go past 5
+fn a_model_is_slid_only_as_far_as_the_road_stays_under_its_deck() {
+    // the neighbour beyond the bridge's end bends by 3 degrees after 2 m: the model may grow and be slid into it,
+    // and where the fit puts it, the deck (the straight chord of the grown stretch) stays within the 2 m limit of
+    // the road under it, which is what the placement's look at each candidate start measures
     let catalog = synthetic_catalog();
     let mut features = over_road(
         Family::Asf1,
@@ -613,10 +700,20 @@ fn a_model_is_slid_only_within_the_turn_limit() {
     let turned = (end.0 + 22.0, 500.0);
     let after = (turned.0 + 300.0 * bend.cos(), 500.0 - 300.0 * bend.sin());
     features[2] = feature(3, Family::Asf1, false, 0, &[3, 4], &[end, turned, after]);
-    let (_, fits) = fits(&features, &catalog);
+    let (graph, fits) = fits(&features, &catalog);
     let fit = &fits[0];
-    let turn = fit.own_turn_deg + fit.turn_deg.0 + fit.turn_deg.1;
-    assert!(turn <= GROW_TURN_MAX_DEG + 1e-9, "{turn}");
+    assert!(
+        matches!(fit.kind, BridgeKind::Model { .. }),
+        "{:?}",
+        fit.kind
+    );
+    let deck = graph
+        .stretches
+        .iter()
+        .find(|s| s.id == fit.stretch)
+        .unwrap();
+    let stray = stray_from_chord(&deck.points);
+    assert!(stray <= GROW_SIDEWAYS_M + 1e-9, "{stray}");
 }
 
 #[test]
@@ -676,53 +773,54 @@ fn bridge_length(graph: &RoadGraph) -> f64 {
 }
 
 #[test]
-fn a_short_bridge_over_a_wide_road_gets_a_grid_that_covers_the_road() {
-    // 4 m of bridge over a 10 m road with long neighbours, square and at 45 degrees: the grid grows at each end by
-    // what that end lacks, covers exactly its new length, and nothing is missing
+fn a_short_bridge_over_a_wide_road_gets_a_part_that_lets_it_pass() {
+    // 4 m of bridge over a 10 m road with long neighbours: square it takes the 25 m truss at its own size, grown
+    // into the road at both ends and slid so that the road below passes through its opening; at 45 degrees the
+    // road wants more of the opening than a truss has, so it is a panel grid, and that holds the road as well
     let catalog = synthetic_catalog();
-    for angle in [std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_4] {
-        let features = over_road(Family::Asf1, 4.0, Family::City, 2.0, angle);
-        let (graph, fits) = fits(&features, &catalog);
-        let fit = &fits[0];
-        let BridgeKind::Panels { count, scale, .. } = fit.kind else {
-            panic!("{fit:?}");
-        };
-        let below = &fit.below[0];
-        assert!(below.missing.abs() < 1e-6, "{angle}: {fit:?}");
-        assert!(fit.grown.0 > 1.0 && fit.grown.1 > 1.0, "{angle}: {fit:?}");
-        // the road is in the middle: both ends lack the same
-        assert!(near(fit.grown.0, fit.grown.1, 1e-6), "{:?}", fit.grown);
-        let length = bridge_length(&graph);
-        assert!(
-            near(length, 4.0 + fit.grown.0 + fit.grown.1, 1e-6),
-            "{length}"
-        );
-        assert!(near(fit.part_length, length, 1e-6));
-        // the panels cover the grown bridge exactly
-        let slab = catalog
-            .panels()
-            .iter()
-            .min_by(|a, b| a.model.cmp(&b.model))
-            .unwrap();
-        assert!(near(slab.along * scale * count as f64, length, 1e-6));
-        assert!(near(fit.part_start, -fit.grown.0, 1e-9));
-        assert!(
-            fit.fallback
-                .iter()
-                .any(|f| matches!(f, Fallback::GridLengthened { .. })),
-            "{fit:?}"
-        );
-        // the interval lies in the grown grid
-        assert!(below.interval.0 + fit.grown.0 > -1e-6);
-        assert!(below.interval.1 + fit.grown.0 < length + 1e-6);
-    }
+    let features = over_road(
+        Family::Asf1,
+        4.0,
+        Family::City,
+        2.0,
+        std::f64::consts::FRAC_PI_2,
+    );
+    let (graph, found) = fits(&features, &catalog);
+    let fit = &found[0];
+    assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
+    assert!(near(fit.part_length, 25.0, 1e-6), "{fit:?}");
+    assert!(
+        near(fit.grown.0 + fit.grown.1, 25.0 - 4.0, 1e-6),
+        "{:?}",
+        fit.grown
+    );
+    assert!(near(bridge_length(&graph), 25.0, 1e-6));
+    let below = &fit.below[0];
+    assert!(below.missing.abs() < 1e-6, "{fit:?}");
+    assert!(
+        below.interval.0 >= fit.part_start - 1e-6
+            && below.interval.1 <= fit.part_start + fit.part_length + 1e-6,
+        "{fit:?}"
+    );
+    // at 45 degrees the truss cannot span what the road needs: whole panels do, and they hold it too
+    let features = over_road(
+        Family::Asf1,
+        4.0,
+        Family::City,
+        2.0,
+        std::f64::consts::FRAC_PI_4,
+    );
+    let (_, slanted) = fits(&features, &catalog);
+    let fit = &slanted[0];
+    assert!(matches!(fit.kind, BridgeKind::Panels { .. }), "{fit:?}");
+    assert!(fit.below[0].missing.abs() < 1e-6, "{fit:?}");
 }
 
 #[test]
-fn a_grid_stops_a_metre_before_a_junction_and_only_what_is_left_is_missing() {
+fn a_grid_stops_a_metre_before_a_junction_and_its_whole_panels_cover_the_rest() {
     // the road after the bridge is 6 m long and ends at a junction: the grid may take 5 m of it, which brings the
-    // road's footprint under the deck; the cutting's walls still reach past the end, and that is the finding.
-    // The other end has room and grows by what it lacks
+    // road's footprint under the deck. The grid is laid in whole panels, so the last one reaches past where that
+    // end grew and covers the cutting's walls as well; the other end has room and grows by what it lacks
     let catalog = synthetic_catalog();
     let features = over_road_near(
         Family::Asf1,
@@ -734,12 +832,12 @@ fn a_grid_stops_a_metre_before_a_junction_and_only_what_is_left_is_missing() {
     );
     let (_, fits) = fits(&features, &catalog);
     let fit = &fits[0];
+    // the end grows by the whole 5 m the road beside the bridge allows, and no further
     assert!(near(fit.grown.1, 5.0, 1e-6), "{:?}", fit.grown);
-    assert!(fit.grown.0 > fit.grown.1 + 1.0, "{:?}", fit.grown);
-    assert!(fit.below[0].missing > 0.1, "{fit:?}");
-    assert!(fit.below[0].missing < 4.0, "{fit:?}");
-    // with only 3 m of road after the bridge the footprint would still be outside the deck: that end does not
-    // grow, and the whole of what it lacks is missing
+    assert!(fit.grown.0 > 1.0, "{:?}", fit.grown);
+    assert!(fit.below[0].missing.abs() < 1e-6, "{fit:?}");
+    // with only 3 m of road after the bridge the footprint stays outside the deck there: that end does not grow,
+    // and what it lacks stays outside
     let features = over_road_near(
         Family::Asf1,
         4.0,
@@ -748,9 +846,10 @@ fn a_grid_stops_a_metre_before_a_junction_and_only_what_is_left_is_missing() {
         std::f64::consts::FRAC_PI_2,
         (300.0, 3.0),
     );
-    let (_, fits) = fits_of(&features, &catalog);
-    assert!(near(fits[0].grown.1, 0.0, 1e-9), "{:?}", fits[0].grown);
-    assert!(fits[0].grown.0 > 1.0);
+    let (_, narrow) = fits_of(&features, &catalog);
+    assert!(near(narrow[0].grown.1, 0.0, 1e-9), "{:?}", narrow[0].grown);
+    assert!(narrow[0].grown.0 > 1.0);
+    assert!(narrow[0].below[0].missing > 1.0, "{:?}", narrow[0].below);
 }
 
 #[test]
@@ -793,15 +892,40 @@ fn a_grid_follows_the_bend_of_the_road_it_grows_into() {
         .filter(|r| r.kind == PlacedKind::Bridge)
         .collect();
     let (first, last) = (deck[0], deck[deck.len() - 1]);
-    let (a, b) = (bridge.points[0], bridge.points[bridge.points.len() - 1]);
-    assert!(near(first.start.x, a.0, 1e-6) && near(first.start.y, a.1, 1e-6));
-    assert!(near(last.end.x, b.0, 1e-6) && near(last.end.y, b.1, 1e-6));
+    let points = &bridge.points;
+    let (a, b) = (points[0], points[points.len() - 1]);
+    // the grid is whole panels centred on the line of the bridge, so it starts `over` before the line's start
+    // and ends `over` after its end, each along the line
+    let panel = catalog
+        .panels()
+        .iter()
+        .min_by(|x, y| x.model.cmp(&y.model))
+        .unwrap();
+    let over = (panel.along * deck.len() as f64 - bridge_length(&graph)) / 2.0;
+    assert!(over > 0.0, "{over}");
+    let towards = |from: (f64, f64), to: (f64, f64)| {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let far = dx.hypot(dy);
+        (over * dx / far, over * dy / far)
+    };
+    let (ax, ay) = towards(points[1], a);
+    assert!(
+        near(first.start.x, a.0 + ax, 1e-6) && near(first.start.y, a.1 + ay, 1e-6),
+        "{first:?}"
+    );
+    let (bx, by) = towards(points[points.len() - 2], b);
+    assert!(
+        near(last.end.x, b.0 + bx, 1e-6) && near(last.end.y, b.1 + by, 1e-6),
+        "{last:?}"
+    );
     let turned = (last.end.heading - first.start.heading).abs().to_degrees();
     assert!(turned > 5.0, "{turned}");
 }
 
 #[test]
-fn a_grid_with_no_road_below_is_not_lengthened() {
+fn a_model_with_no_road_below_grows_only_by_its_own_length() {
+    // 4 m of bridge with no road below: the 25 m truss grows exactly the 21 m it is longer than the bridge, and
+    // nothing lengthens it further
     let catalog = synthetic_catalog();
     let mut features = over_road(
         Family::Asf1,
@@ -812,9 +936,71 @@ fn a_grid_with_no_road_below_is_not_lengthened() {
     );
     features.pop();
     let (graph, fits) = fits(&features, &catalog);
-    assert_eq!(fits[0].grown, (0.0, 0.0));
-    assert!(near(bridge_length(&graph), 4.0, 1e-9));
-    assert_eq!(fits[0].below.len(), 0);
+    let fit = &fits[0];
+    assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
+    assert!(near(fit.grown.0 + fit.grown.1, 21.0, 1e-6), "{fit:?}");
+    assert!(near(bridge_length(&graph), 25.0, 1e-6));
+    assert_eq!(fit.below.len(), 0);
+}
+
+#[test]
+fn a_grid_is_measured_where_it_is_laid_between_its_whole_panels() {
+    // 11 m of bridge with 1 m of road before it and 3 m after: the far end grows by 2 m, as far as that road
+    // allows, which makes the grid five whole panels, 15 m, so it reaches a metre past each end of the 13 m it
+    // was grown to. A gravel road crosses at 8.5 m and needs 2.13..14.87 m: measured from where the grid lies it
+    // lacks 0.87 m at its far end, not the 1.87 m a measure from the grown bridge alone would find
+    let catalog = synthetic_catalog();
+    let features = over_road_near(
+        Family::Asf1,
+        11.0,
+        Family::Grav,
+        8.5,
+        std::f64::consts::FRAC_PI_2,
+        (1.0, 3.0),
+    );
+    let (_, fits) = fits(&features, &catalog);
+    let fit = &fits[0];
+    let BridgeKind::Panels {
+        count,
+        abreast,
+        scale,
+    } = fit.kind
+    else {
+        panic!("{fit:?}");
+    };
+    let slab = panel_slab(&catalog).unwrap();
+    let grid = f64::from(u32::try_from(count).unwrap()) * slab.along * scale;
+    let over = (grid - fit.part_length) / 2.0;
+    assert!(
+        over > 1e-3,
+        "the grid is whole panels: {grid} for {}",
+        fit.part_length
+    );
+    // what the road below needs, measured from the grid's own first panel and from the grown bridge alone
+    let shape = PartShape::panels(slab, count, abreast, scale);
+    let need = Need {
+        station: fit.below[0].station,
+        reach: below_interval(
+            naves_core::catalog::testing::width(Family::Grav),
+            std::f64::consts::FRAC_PI_2,
+            &shape,
+        ),
+    };
+    let chain = Chain {
+        shape: &shape,
+        count: 1,
+    };
+    let laid = missing_at(&chain, -fit.grown.0 - over, &need);
+    let grown_only = missing_at(&chain, -fit.grown.0, &need);
+    assert!(
+        near(fit.below[0].missing, laid, 1e-6),
+        "{:?} against {laid} where the grid lies",
+        fit.below[0]
+    );
+    assert!(
+        (laid - grown_only).abs() > 0.5,
+        "{laid} and {grown_only} are too close: the overhang was not counted"
+    );
 }
 
 /// The fit with `ground` as the original ground.
@@ -863,9 +1049,18 @@ fn a_road_that_turns_back_at_the_bridges_end_is_no_road_below_and_nothing_grows(
         ),
     ];
     let (graph, fits) = fits(&features, &catalog);
+    // nothing crosses under the deck; the truss grows into the road at the one open end, as much as that road
+    // allows
     assert_eq!(fits[0].below.len(), 0, "{:?}", fits[0]);
-    assert_eq!(fits[0].grown, (0.0, 0.0));
-    assert!(near(bridge_length(&graph), 6.0, 1e-6));
+    assert_eq!(
+        model_name(&fits[0].kind),
+        "bridge_metal_25.p3d",
+        "{:?}",
+        fits[0]
+    );
+    assert!(fits[0].grown.0 > 1.0, "{:?}", fits[0].grown);
+    assert!(near(fits[0].grown.1, 0.0, 1e-6), "{:?}", fits[0].grown);
+    assert!(near(bridge_length(&graph), 25.0, 1e-6));
 }
 
 #[test]
@@ -874,45 +1069,72 @@ fn a_grid_is_not_lengthened_for_a_road_nearly_along_it() {
     let catalog = synthetic_catalog();
     let features = over_road(Family::Asf1, 4.0, Family::Grav, 2.0, 0.01);
     let (graph, fits) = fits(&features, &catalog);
-    assert_eq!(fits[0].grown, (0.0, 0.0), "{:?}", fits[0]);
+    let fit = &fits[0];
+    // no model spans a road nearly along the bridge either, so it is a grid as long as the bridge, ungrown
+    assert!(matches!(fit.kind, BridgeKind::Panels { .. }), "{fit:?}");
+    assert_eq!(fit.grown, (0.0, 0.0), "{fit:?}");
     assert!(near(bridge_length(&graph), 4.0, 1e-6));
-    assert!(fits[0].below[0].missing > 100.0, "{:?}", fits[0].below);
+    assert!(fit.below[0].missing > 100.0, "{:?}", fit.below);
 }
 
 #[test]
 fn an_end_that_cannot_be_helped_does_not_grow_and_the_other_end_does() {
-    // 4 m of bridge, a 10 m road at 0.7 rad 3.9 m from the start: the far end would need 18.6 m, more than 15 m
-    // and with the footprint still outside the deck, so it does not grow; the start needs 14.8 m and does
+    // 4 m of bridge with 3 m of road before it and 300 m after, a 10 m road at 0.7 rad 2 m from the start: the
+    // road's footprint there lies outside whatever deck the 2 m of road before the bridge could hold, so that end
+    // does not grow at all; the other end grows by the 15 m it may and no more
     let catalog = synthetic_catalog();
-    let features = over_road(Family::Asf1, 4.0, Family::City, 3.9, 0.7);
+    let features = over_road_near(Family::Asf1, 4.0, Family::City, 2.0, 0.7, (3.0, 300.0));
     let (_, fits) = fits(&features, &catalog);
     let fit = &fits[0];
-    assert!(near(fit.grown.1, 0.0, 1e-9), "{:?}", fit.grown);
-    assert!(near(fit.grown.0, -fit.below[0].interval.0, 1e-3), "{fit:?}");
+    assert!(matches!(fit.kind, BridgeKind::Panels { .. }), "{fit:?}");
+    assert!(near(fit.grown.0, 0.0, 1e-9), "{:?}", fit.grown);
+    assert!(near(fit.grown.1, 15.0, 1e-9), "{:?}", fit.grown);
     assert!(fit.below[0].missing > 10.0, "{:?}", fit.below);
 }
 
+/// How far the laid grid of `fit` reaches past each end of the bridge it was grown to: it is whole panels long.
+fn panel_over(fit: &BridgeFit) -> f64 {
+    let BridgeKind::Panels { count, scale, .. } = fit.kind else {
+        panic!("no panel row: {fit:?}");
+    };
+    (3.0 * scale * f64::from(u32::try_from(count).unwrap()) - fit.part_length) / 2.0
+}
+
 #[test]
-fn an_end_grows_by_exactly_what_it_lacks_and_at_most_fifteen_metres() {
+fn a_grid_end_grows_by_what_it_lacks_and_at_most_fifteen_metres() {
+    // 4 m of bridge with junctions at its ends, a 10 m road at 0.8 rad 3.9 m from its start: no model has room
+    // over the crossing, so it is a panel grid. The far end lacks more than 15 m: it grows by 15 m, the footprint
+    // is in, the walls are not
     let catalog = synthetic_catalog();
-    // square: what each end lacks is what the interval reaches past the bridge
-    let features = over_road(
-        Family::Asf1,
-        4.0,
-        Family::City,
-        3.5,
-        std::f64::consts::FRAC_PI_2,
-    );
-    let (_, fits) = fits(&features, &catalog);
-    let (fit, below) = (&fits[0], &fits[0].below[0]);
-    assert!(near(fit.grown.0, -below.interval.0, 1e-3), "{fit:?}");
-    assert!(near(fit.grown.1, below.interval.1 - 4.0, 1e-3), "{fit:?}");
-    assert!(below.missing.abs() < 1e-6);
-    // at 0.8 rad the far end lacks more than 15 m: it grows by 15 m, the footprint is in, the walls are not
     let features = over_road(Family::Asf1, 4.0, Family::City, 3.9, 0.8);
     let (_, fits) = fits_of(&features, &catalog);
-    assert!(near(fits[0].grown.1, 15.0, 1e-9), "{:?}", fits[0].grown);
-    assert!(fits[0].below[0].missing > 0.1, "{:?}", fits[0].below);
+    let fit = &fits[0];
+    assert!(matches!(fit.kind, BridgeKind::Panels { .. }), "{fit:?}");
+    assert!(near(fit.grown.1, 15.0, 1e-9), "{:?}", fit.grown);
+    let over = panel_over(fit);
+    assert!(
+        near(
+            fit.grown.1 + over,
+            fit.below[0].interval.1 - 4.0 + 15.0 - 15.0,
+            3.0
+        ),
+        "{fit:?}"
+    );
+    // what the road below lacks is what the laid grid lacks, measured from its whole panels
+    let over = panel_over(fit);
+    assert!(
+        near(fit.below[0].missing, below_missing(fit, over), 1e-6),
+        "{fit:?}"
+    );
+    assert!(fit.below[0].missing < 3.0, "{:?}", fit.below);
+}
+
+/// What the road below `fit` lacks at the grid it laid: the part's own interval less what the grid covers.
+fn below_missing(fit: &BridgeFit, over: f64) -> f64 {
+    let below = &fit.below[0];
+    let start = -fit.grown.0 - over;
+    let end = start + fit.part_length + 2.0 * over;
+    (start - below.interval.0).max(0.0) + (below.interval.1 - end).max(0.0)
 }
 
 #[test]
@@ -971,10 +1193,10 @@ fn fits_of(features: &[Feature], catalog: &PieceCatalog) -> (RoadGraph, Vec<Brid
 }
 
 #[test]
-fn a_model_shorter_than_its_bridge_is_slid_over_the_road_below() {
-    // 25 m of bridge on a gravel track; where the ground under the posts of bridge_wood_25 is 10 m down the plain
-    // deck of bridge_wood2 (19.7 m) is laid, centred (2.65 m from the start). A 5 m road square at 18 m needs
-    // 11.8..24.2 m (its footprint and the cutting's walls): the deck must start at 4.5 m
+fn a_model_shorter_than_its_bridge_is_laid_over_the_crossing_and_back_on_an_embankment() {
+    // 25 m of bridge on a gravel track, the ground under the posts of bridge_wood_25 6 m down between 4 m and
+    // 21 m: the model on posts cannot stand, so the plain deck of bridge_wood2 (19.7 m) is laid over the road at
+    // 18 m and the rest of the bridge is road on an embankment
     let catalog = synthetic_catalog();
     let features = over_road(
         Family::Mud,
@@ -985,7 +1207,7 @@ fn a_model_shorter_than_its_bridge_is_slid_over_the_road_below() {
     );
     let valley = |p: (f64, f64)| {
         if (404.0..421.0).contains(&p.0) {
-            -10.0
+            -6.0
         } else {
             0.0
         }
@@ -993,22 +1215,25 @@ fn a_model_shorter_than_its_bridge_is_slid_over_the_road_below() {
     let fits = fits_on(&features, &catalog, &valley);
     let fit = &fits[0];
     assert_eq!(model_name(&fit.kind), "bridge_wood2.p3d", "{fit:?}");
-    assert!(near(fit.part_start, 4.5, 2e-3), "{}", fit.part_start);
-    assert!(near(fit.slid, 4.5 - 2.65, 2e-3), "{}", fit.slid);
+    // the part covers the crossing under it (its line crosses at 18 m) and grows past the bridge's end
+    assert!(fit.part_start <= 18.0, "{fit:?}");
+    assert!(fit.part_start + fit.part_length >= 18.0, "{fit:?}");
     assert!(fit.below[0].missing.abs() < 1e-6, "{fit:?}");
     assert!(near(fit.grown.0, -fit.part_start, 1e-9));
-    // the same where the part keeps to a node of bridges at its start: it cannot move
-    let at_start = over_road(
+    // a crossing near the bridge's start gets the part there instead
+    let early = over_road(
         Family::Mud,
         25.0,
         Family::Mud,
-        8.0,
+        6.0,
         std::f64::consts::FRAC_PI_2,
     );
-    let fits = fits_on(&at_start, &catalog, &valley);
-    // 1.8..14.2 m needs the deck to start at most 1.8 m in: the other way
-    assert!(near(fits[0].part_start, 1.8, 2e-3), "{:?}", fits[0]);
-    assert!(near(fits[0].slid, 1.8 - 2.65, 2e-3), "{:?}", fits[0]);
+    let fits = fits_on(&early, &catalog, &valley);
+    let fit = &fits[0];
+    assert_eq!(model_name(&fit.kind), "bridge_wood2.p3d", "{fit:?}");
+    assert!(fit.part_start <= 6.0, "{fit:?}");
+    assert!(fit.part_start + fit.part_length >= 6.0, "{fit:?}");
+    assert!(fit.part_start < 6.0, "{fit:?}");
 }
 
 #[test]
@@ -1084,4 +1309,388 @@ fn a_fit_with_no_start_to_try_keeps_the_part_where_it_was_asked_for() {
     let fit = fit_over(&chain, (f64::NAN, f64::NAN), f64::NAN, &[need], &|_| true);
     assert!(matches!(fit, Fit::Blocked { .. }), "{fit:?}");
     assert!(fit.start().is_nan());
+}
+
+#[test]
+fn a_stream_under_a_long_bridge_splits_it() {
+    // 40 m of gravel track bridge with no room to grow and a 2 m stream square under its middle: no model spans the
+    // whole bridge, so the shortest one (`bridge_wood2`, 19.7 m) lies over the stream's interval (18..22) and the
+    // road before and after it is an embankment; the bridge's stretch keeps its id and the roads beside it are
+    // `<id>/before` and `<id>/after`, so that the dips stage fills them up to the bridge line
+    let catalog = synthetic_catalog();
+    let features = without_room(Family::Mud, 40.0);
+    let (graph, fits) = fits_over_water(&features, &catalog, &[stream(20.0)]);
+    assert_eq!(fits.len(), 1, "{fits:?}");
+    let fit = &fits[0];
+    assert_eq!(model_name(&fit.kind), "bridge_wood2.p3d", "{fit:?}");
+    assert!(fit.on_embankment, "{fit:?}");
+    let id = fit.stretch.clone();
+    let part = graph
+        .stretches
+        .iter()
+        .find(|s| s.id == id)
+        .unwrap_or_else(|| panic!("no {id} in {:?}", ids(&graph)));
+    assert!(part.bridge, "{id} is not a bridge");
+    assert!(
+        matches!(part.bridge_kind, Some(BridgeKind::Model { .. })),
+        "{:?}",
+        part.bridge_kind
+    );
+    assert!(part.bridge_offset.abs() < 1e-9, "{}", part.bridge_offset);
+    // the part is the model, and the rest of the bridge is road
+    let part_length = length(&part.points);
+    assert!((part_length - 19.7).abs() < 1e-6, "{part_length}");
+    for road_id in [format!("{id}/before"), format!("{id}/after")] {
+        let road = graph
+            .stretches
+            .iter()
+            .find(|s| s.id == road_id)
+            .unwrap_or_else(|| panic!("no {road_id} in {:?}", ids(&graph)));
+        assert!(!road.bridge, "{road_id} is a bridge");
+        assert_eq!(
+            road.bridge_kind,
+            Some(BridgeKind::Embankment),
+            "{road_id} is not marked as held to the bridge line"
+        );
+    }
+    // the line holds every stretch the bridge ends up as
+    let line = fit
+        .line
+        .as_ref()
+        .unwrap_or_else(|| panic!("no bridge line"));
+    let expected: BTreeSet<String> =
+        BTreeSet::from([format!("{id}/before"), id.clone(), format!("{id}/after")]);
+    assert_eq!(line.stretches, expected);
+    // the parts meet: the road before ends where the part starts, and the part ends where the road after starts
+    let before = graph
+        .stretches
+        .iter()
+        .find(|s| s.id == format!("{id}/before"))
+        .unwrap();
+    let after = graph
+        .stretches
+        .iter()
+        .find(|s| s.id == format!("{id}/after"))
+        .unwrap();
+    assert_eq!(
+        before.end, part.start,
+        "the road before does not meet the part"
+    );
+    assert_eq!(
+        part.end, after.start,
+        "the road after does not meet the part"
+    );
+}
+
+#[test]
+fn a_stream_at_the_end_is_clamped() {
+    // a stream 0.2 m into the bridge: half its width and a metre of margin reach past the start, so the crossing
+    // starts at 0, the part is not slid before the bridge and no road is left before it
+    let catalog = synthetic_catalog();
+    let features = without_room(Family::Mud, 40.0);
+    let (graph, fits) = fits_over_water(&features, &catalog, &[stream(0.2)]);
+    let fit = &fits[0];
+    assert!(fit.part_start.abs() < 1e-9, "{fit:?}");
+    assert!(fit.on_embankment, "{fit:?}");
+    let id = &fit.stretch;
+    assert!(
+        graph
+            .stretches
+            .iter()
+            .all(|s| s.id != format!("{id}/before")),
+        "{:?}",
+        ids(&graph)
+    );
+    let line = fit
+        .line
+        .as_ref()
+        .unwrap_or_else(|| panic!("no bridge line"));
+    assert_eq!(
+        line.stretches,
+        BTreeSet::from([id.clone(), format!("{id}/after")])
+    );
+}
+
+#[test]
+fn no_water_means_one_embankment_stretch() {
+    // the same bridge with nothing under it: plain road on an embankment, one stretch held to its line
+    let catalog = synthetic_catalog();
+    let features = without_room(Family::Mud, 40.0);
+    let (graph, fits) = fits_over_water(&features, &catalog, &[]);
+    let fit = &fits[0];
+    assert_eq!(fit.kind, BridgeKind::Embankment, "{fit:?}");
+    assert!(fit.on_embankment, "{fit:?}");
+    assert!(
+        graph.stretches.iter().all(|s| !s.id.contains('/')),
+        "{:?}",
+        ids(&graph)
+    );
+    let part = graph
+        .stretches
+        .iter()
+        .find(|s| s.id == fit.stretch)
+        .unwrap();
+    assert!(!part.bridge);
+    assert_eq!(part.bridge_kind, Some(BridgeKind::Embankment));
+    let line = fit
+        .line
+        .as_ref()
+        .unwrap_or_else(|| panic!("no bridge line"));
+    assert_eq!(line.stretches, BTreeSet::from([fit.stretch.clone()]));
+}
+
+#[test]
+fn a_bridge_with_no_ground_at_its_ends_has_no_bridge_line() {
+    // a bridge whose ends have no ground data has no line to be held to, and nothing panics
+    let catalog = synthetic_catalog();
+    let features = without_room(Family::Mud, 40.0);
+    let (_, fits) = fit_bridges_with_water(
+        &build_graph(&features),
+        &|site| choose(&catalog, site),
+        &|_| f64::NAN,
+        &BridgeWater {
+            lines: &[stream(20.0)],
+            in_water: &|_| false,
+        },
+    );
+    assert!(fits[0].line.is_none(), "{:?}", fits[0].line);
+}
+
+/// A bridge of 6 m on an Asf1 road, with 300 m of the same road on each side and nothing below it.
+fn a_lone_bridge() -> Vec<Feature> {
+    vec![
+        feature(
+            1,
+            Family::Asf1,
+            false,
+            0,
+            &[1, 2],
+            &[(100.0, 500.0), (400.0, 500.0)],
+        ),
+        feature(
+            2,
+            Family::Asf1,
+            true,
+            1,
+            &[2, 3],
+            &[(400.0, 500.0), (406.0, 500.0)],
+        ),
+        feature(
+            3,
+            Family::Asf1,
+            false,
+            0,
+            &[3, 4],
+            &[(406.0, 500.0), (706.0, 500.0)],
+        ),
+    ]
+}
+
+#[test]
+fn a_model_does_not_grow_over_a_road_that_ends_beside_its_deck() {
+    // 6 m of Asf1 bridge takes the 25 m metal deck, which grows 9.5 m into the road at each end by itself. A dirt
+    // track ends 3 m beside the deck 8 m past the bridge's end, its ground 5 m above the deck there: the deck laid
+    // that way would lie under the track's ground, so its growth goes to the other end and its far end stops at the
+    // bridge's own end, 8 m short of the track; without the track it grows at both ends as before
+    let catalog = synthetic_catalog();
+    let alone = fits(&a_lone_bridge(), &catalog).1;
+    assert!(
+        near(alone[0].grown.0, 9.5, 1e-6) && near(alone[0].grown.1, 9.5, 1e-6),
+        "{:?}",
+        alone[0].grown
+    );
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Mud,
+        false,
+        0,
+        &[7, 8],
+        &[(430.0, 530.0), (414.0, 503.0)],
+    ));
+    let beside = fits_on(&features, &catalog, &bank(5.0));
+    let fit = &beside[0];
+    assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
+    assert!(near(fit.part_length, 25.0, 1e-6), "{fit:?}");
+    assert!(near(fit.grown.1, 0.0, 1e-6), "{:?}", fit.grown);
+    assert!(near(fit.grown.0, 19.0, 1e-6), "{:?}", fit.grown);
+}
+
+#[test]
+fn a_road_beside_the_deck_at_its_own_level_does_not_keep_a_model_off_it() {
+    // the same dirt track ending 3 m beside the deck 8 m past the bridge's end, with the ground flat: a side road
+    // that forks off at the deck's level is no obstacle, so the deck grows 9.5 m into the road at both ends as it
+    // does without the track (bridges 258382729 and 258387240 of the Berchtesgaden build)
+    let catalog = synthetic_catalog();
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Mud,
+        false,
+        0,
+        &[7, 8],
+        &[(430.0, 530.0), (414.0, 503.0)],
+    ));
+    let beside = fits(&features, &catalog).1;
+    let fit = &beside[0];
+    assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
+    assert!(
+        near(fit.grown.0, 9.5, 1e-6) && near(fit.grown.1, 9.5, 1e-6),
+        "{:?}",
+        fit.grown
+    );
+    assert!(
+        !fit.fallback
+            .iter()
+            .any(|f| matches!(f, Fallback::ModelOverRoad { .. })),
+        "{fit:?}"
+    );
+}
+
+#[test]
+fn a_road_beside_the_deck_in_a_cutting_below_it_does_not_keep_a_model_off_it() {
+    // the same dirt track, its ground 3 m below the deck's: a road that runs below the deck holds no ground in it,
+    // so the deck grows into the road at both ends as it does without the track
+    let catalog = synthetic_catalog();
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Mud,
+        false,
+        0,
+        &[7, 8],
+        &[(430.0, 530.0), (414.0, 503.0)],
+    ));
+    let beside = fits_on(&features, &catalog, &bank(-3.0));
+    let fit = &beside[0];
+    assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
+    assert!(
+        near(fit.grown.0, 9.5, 1e-6) && near(fit.grown.1, 9.5, 1e-6),
+        "{:?}",
+        fit.grown
+    );
+    assert!(
+        !fit.fallback
+            .iter()
+            .any(|f| matches!(f, Fallback::ModelOverRoad { .. })),
+        "{fit:?}"
+    );
+}
+
+#[test]
+fn a_deck_that_ends_on_a_junction_is_not_counted_as_lying_on_the_road_that_leaves_it() {
+    // 6 m of Asf1 bridge with a street leaving its end node at a right angle and the road going on east: the
+    // junction there leaves no room, so what the model is longer by goes to the other end and the deck's end sits
+    // on the junction. The street's ground stands 5 m above the deck, but a road that leaves from that node only
+    // touches the deck's end, which is where the road network is: the model is still laid
+    let catalog = synthetic_catalog();
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Asf1,
+        false,
+        0,
+        &[3, 9],
+        &[(406.0, 500.0), (406.0, 600.0)],
+    ));
+    let beside = fits_on(&features, &catalog, &bank(5.0));
+    let fit = &beside[0];
+    assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
+    assert!(near(fit.grown.1, 0.0, 1e-6), "{:?}", fit.grown);
+    assert!(near(fit.grown.0, 19.0, 1e-6), "{:?}", fit.grown);
+}
+
+#[test]
+fn a_road_that_runs_beside_the_bridge_far_away_changes_nothing() {
+    // a dirt track 30 m north of the same bridge, along it for 600 m, its ground 5 m above the deck: further from
+    // the deck than its half width, the track's half width and the margin together, so the model grows as it does
+    // without the track
+    let catalog = synthetic_catalog();
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Mud,
+        false,
+        0,
+        &[7, 8],
+        &[(100.0, 530.0), (700.0, 530.0)],
+    ));
+    let alone = fits(&a_lone_bridge(), &catalog).1;
+    let beside = fits_on(&features, &catalog, &bank(5.0));
+    assert_eq!(beside[0].kind, alone[0].kind, "{:?}", beside[0]);
+    assert!(
+        near(beside[0].grown.0, 9.5, 1e-6) && near(beside[0].grown.1, 9.5, 1e-6),
+        "{:?}",
+        beside[0].grown
+    );
+}
+
+#[test]
+fn a_model_that_every_placement_would_lay_over_a_road_says_which_road() {
+    // a dirt track along the bridge 3 m north of it, its ground 5 m above the deck: any deck the 25 m metal model
+    // could take from the 6 m bridge covers the bridge and so lies under the track's ground, which is then
+    // reported and the bridge is an embankment
+    let catalog = synthetic_catalog();
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Mud,
+        false,
+        0,
+        &[7, 8],
+        &[(398.0, 503.0), (408.0, 503.0)],
+    ));
+    let beside = fits_on(&features, &catalog, &bank(5.0));
+    let fit = &beside[0];
+    assert_eq!(fit.kind, BridgeKind::Embankment, "{fit:?}");
+    let road = fit
+        .fallback
+        .iter()
+        .find_map(|f| match f {
+            Fallback::ModelOverRoad { road, .. } => Some(road.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no road named: {fit:?}"));
+    assert!(road.starts_with("5:"), "{road}");
+    let said = fit
+        .fallback
+        .iter()
+        .find(|f| matches!(f, Fallback::ModelOverRoad { .. }))
+        .unwrap();
+    assert_eq!(
+        said.to_string(),
+        format!(
+            "bridge_metal_25 would lie under the ground of the road {road} beside it, 5.0 m above its deck"
+        )
+    );
+}
+
+#[test]
+fn a_road_beside_the_deck_at_an_unknown_height_keeps_the_model_off_it() {
+    // the same dirt track along the bridge, with no ground data at its points: the height it enters the deck at is
+    // not a number, which is a conflict as unknown geometry is everywhere else here, so the bridge is an embankment
+    // and the report names the road without a height
+    let catalog = synthetic_catalog();
+    let mut features = a_lone_bridge();
+    features.push(feature(
+        5,
+        Family::Mud,
+        false,
+        0,
+        &[7, 8],
+        &[(398.0, 503.0), (408.0, 503.0)],
+    ));
+    let beside = fits_on(&features, &catalog, &bank(f64::NAN));
+    let fit = &beside[0];
+    assert_eq!(fit.kind, BridgeKind::Embankment, "{fit:?}");
+    let said = fit
+        .fallback
+        .iter()
+        .find(|f| matches!(f, Fallback::ModelOverRoad { .. }))
+        .unwrap_or_else(|| panic!("no road named: {fit:?}"));
+    assert!(
+        said.to_string()
+            .ends_with(", at a height that is not a number"),
+        "{said}"
+    );
 }

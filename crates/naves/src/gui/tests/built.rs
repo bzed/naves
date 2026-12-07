@@ -77,36 +77,80 @@ struct Setup {
     _root: tempfile::TempDir,
 }
 
-/// The project with one of its roads made a bridge, so that the build lays a span: the roads are placed again
-/// with it.
-fn make_a_bridge(app: &mut NavesApp) {
-    let original = {
-        let session = app.edit.session().expect("the source is read");
-        session
-            .projected()
-            .iter()
-            .filter(|way| way.points.len() >= 3)
-            .filter_map(|way| session.original(way.id))
-            .filter(|way| {
-                matches!(
-                    naves_core::features::classify(&way.tags),
-                    Some(naves_core::features::FeatureKind::Road { .. })
-                )
-            })
-            .find(|way| !way.tags.contains_key("bridge"))
-            .cloned()
-            .expect("a road with three nodes")
-    };
-    let mut tags = original.tags.clone();
-    tags.insert("bridge".to_string(), "yes".to_string());
-    tags.insert("layer".to_string(), "1".to_string());
-    let nodes: Vec<ElementId> = original
-        .nodes
+/// The roads of the project that could be made a bridge: of at least three nodes, each once, the shortest first.
+fn bridge_candidates(app: &NavesApp) -> Vec<naves_core::osm::OsmWay> {
+    let session = app.edit.session().expect("the source is read");
+    let mut ways: Vec<_> = session
+        .projected()
         .iter()
-        .filter_map(|&node| ElementId::from_raw(node))
+        .filter_map(|way| session.original(way.id))
+        .filter(|way| way.nodes.len() >= 3)
+        .filter(|way| {
+            matches!(
+                naves_core::features::classify(&way.tags),
+                Some(naves_core::features::FeatureKind::Road { .. })
+            )
+        })
+        .filter(|way| !way.tags.contains_key("bridge"))
+        .cloned()
         .collect();
-    app.edit_way(|edits, _| edits.modify_way(&original, tags, nodes, By::User))
-        .expect("the bridge is one edit");
+    ways.sort_by(|a, b| {
+        let length = |way: &naves_core::osm::OsmWay| {
+            way.points
+                .windows(2)
+                .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                .sum::<f64>()
+        };
+        length(a).total_cmp(&length(b))
+    });
+    ways
+}
+
+/// The project with one of its roads made a bridge and a road crossing under the middle of it, so that the build
+/// lays a span: a bridge over a road is a panel grid. The roads are placed again with them.
+fn make_a_bridge(app: &mut NavesApp) {
+    let original = bridge_candidates(app)
+        .into_iter()
+        .next()
+        .expect("a road with three nodes");
+    app.edit_way(|edits, source| {
+        let mut tags = original.tags.clone();
+        tags.insert("bridge".to_string(), "yes".to_string());
+        tags.insert("layer".to_string(), "1".to_string());
+        let nodes: Vec<ElementId> = original
+            .nodes
+            .iter()
+            .filter_map(|&node| ElementId::from_raw(node))
+            .collect();
+        edits.modify_way(&original, tags, nodes, By::User)?;
+        // the road below crosses the bridge at its middle, square across its line
+        let frame = &source.frame;
+        let line: Vec<(f64, f64)> = original
+            .points
+            .iter()
+            .filter_map(|&(lat, lon)| frame.to_map(lat, lon).ok())
+            .collect();
+        let half = line.len() / 2;
+        let at = line.get(half).copied();
+        let before = line.get(half.wrapping_sub(1)).copied();
+        let after = line.get(half + 1).copied();
+        let (Some(at), Some(before), Some(after)) = (at, before, after) else {
+            return Ok(());
+        };
+        let (dx, dy) = (after.0 - before.0, after.1 - before.1);
+        let length = dx.hypot(dy);
+        let across = (-dy / length, dx / length);
+        let below = [
+            (at.0 - 40.0 * across.0, at.1 - 40.0 * across.1),
+            (at.0 + 40.0 * across.0, at.1 + 40.0 * across.1),
+        ];
+        let mut tags = std::collections::BTreeMap::new();
+        tags.insert("highway".to_string(), "track".to_string());
+        let index = naves_core::edits::NodeIndex::new(&source.ways, frame);
+        edits.add_line(&index, frame, tags, &below, By::User)?;
+        Ok(())
+    })
+    .expect("the bridge is one edit");
     app.reload_roads();
     wait_for_the_roads(app);
     assert!(

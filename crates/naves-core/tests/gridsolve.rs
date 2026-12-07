@@ -367,6 +367,7 @@ static EMPTY_JUNCTIONS: Junctions = Junctions {
     points: Vec::new(),
     links: Vec::new(),
     unresolved: Vec::new(),
+    bridge_lines: Vec::new(),
 };
 
 /// No water anywhere: the water level test of a dry map.

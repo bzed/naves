@@ -220,6 +220,7 @@ fn two_junctions(length: f64, ceiling: f64, g0: f64, g1: f64, r0: u8, r1: u8) ->
     Junctions {
         rings: Vec::new(),
         lots: Vec::new(),
+        bridge_lines: Vec::new(),
         points: vec![
             junction((0.0, 0.0), g0, r0),
             junction((length, 0.0), g1, r1),

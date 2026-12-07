@@ -1675,6 +1675,22 @@ async fn an_agent_replaces_a_bridge_by_its_span() {
     tags["bridge"] = json!("yes");
     tags["layer"] = json!("1");
     json_of(&call(&f, "road_modify", json!({"id": id, "tags": tags})).await);
+    // a road crossing under the middle of the bridge: a bridge over a road is built as a panel grid, which is the
+    // span a bridge of plain road on an embankment is not
+    let line: Vec<(f64, f64)> = serde_json::from_value(way["points"].clone()).unwrap();
+    let half = line.len() / 2;
+    let at = line[half];
+    let (dx, dy) = match (line.get(half.wrapping_sub(1)), line.get(half + 1)) {
+        (Some(before), Some(after)) => (after.0 - before.0, after.1 - before.1),
+        _ => (0.0, 1.0),
+    };
+    let length = dx.hypot(dy);
+    let (ax, ay) = (-dy / length, dx / length);
+    let below = json!({
+        "points": [[at.0 - 40.0 * ax, at.1 - 40.0 * ay], [at.0 + 40.0 * ax, at.1 + 40.0 * ay]],
+        "tags": track(),
+    });
+    json_of(&call(&f, "road_add", below).await);
     // the build the spans come from
     json_of(&call(&f, "roads_stats", json!({})).await);
 

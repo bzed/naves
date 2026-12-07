@@ -732,6 +732,7 @@ fn violation_warnings(generated: &Generated) -> Vec<String> {
 fn bridge_kind_json(kind: &BridgeKind) -> serde_json::Value {
     match kind {
         BridgeKind::Fill => serde_json::json!({ "type": "fill" }),
+        BridgeKind::Embankment => serde_json::json!({ "type": "embankment" }),
         BridgeKind::Panels {
             count,
             abreast,
@@ -744,6 +745,9 @@ fn bridge_kind_json(kind: &BridgeKind) -> serde_json::Value {
         }),
         BridgeKind::Model { model, count } => {
             serde_json::json!({ "type": "model", "model": model, "count": count })
+        }
+        BridgeKind::Curve { model, count } => {
+            serde_json::json!({ "type": "curve", "model": model, "count": count })
         }
     }
 }
@@ -1088,6 +1092,7 @@ fn write_report(
                     "missing_m": r.missing,
                     "placed": r.placed,
                 })).collect::<Vec<_>>(),
+                "on_embankment": b.on_embankment,
                 "lead": [b.lead.0.to_string(), b.lead.1.to_string()],
                 "fallback": b.fallback.iter().map(ToString::to_string).collect::<Vec<_>>(),
             })
@@ -1406,6 +1411,20 @@ mod tests {
     use crate::generate::lot_classes;
     use naves_core::smooth::WidenedZone;
     use naves_core::surface::SurfaceClass;
+
+    #[test]
+    fn a_curve_chain_is_a_curve_in_the_report() {
+        // the report says what a bridge is built from: a chain of models along a curve has its own kind, with the
+        // model and how many of it
+        let model = r"sakhal\addons\structures_sakhal\data\bridge_concrete3.p3d";
+        let json = bridge_kind_json(&BridgeKind::Curve {
+            model: model.to_string(),
+            count: 2,
+        });
+        assert_eq!(json["type"], "curve");
+        assert_eq!(json["model"], model);
+        assert_eq!(json["count"], 2);
+    }
 
     #[test]
     fn a_failed_widening_keeps_its_reason_in_the_report() {

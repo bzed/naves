@@ -8,13 +8,15 @@
     clippy::unwrap_used,
     clippy::indexing_slicing,
     clippy::panic,
+    clippy::assert_is_empty,
     reason = "test helper code; failing loudly is the point"
 )]
 
+use naves_core::bridgefit::Below;
 use naves_core::bridgekind::{
-    BridgeFit, BridgeKind, BridgeSite, Choice, FILL_MAX_M, Fallback, GROW_KEEP_M,
-    GROW_TURN_MAX_DEG, Lead, PANEL_SCALE_MAX, PANEL_SCALE_MIN, RoomEnd, bridge_kind, choose,
-    fit_bridges, panel_grid, straight_room,
+    BridgeFit, BridgeKind, BridgeSite, CHAIN_JOINT_MAX_DEG, Choice, FILL_MAX_M, Fallback,
+    GROW_KEEP_M, GROW_SIDEWAYS_M, Lead, RoomEnd, bridge_kind, choose, chord_stations, deep_gaps,
+    fit_bridges, panel_grid, panel_slab, straight_room,
 };
 use naves_core::catalog::testing::{synthetic_catalog, synthetic_models};
 use naves_core::catalog::{Family, PANELS_PREFIX, PieceCatalog, Slab};
@@ -41,18 +43,77 @@ fn site_on(
     room: (f64, f64),
     ground: &dyn Fn(f64, f64) -> f64,
 ) -> BridgeSite<'_> {
+    site_line(length, family, room, &[], Vec::new(), ground)
+}
+
+/// The same with its own line `points` (metres from its start, in the stored direction) and the crossings under
+/// it (`crossings`, in metres from its start).
+///
+/// The road beyond the ends is straight along the headings the line's ends have, `room` metres of it at each end: the
+/// line a model's deck is measured against. A site whose line the test gives none is a straight line along x.
+fn site_line<'a>(
+    length: f64,
+    family: Family,
+    room: (f64, f64),
+    points: &'a [(f64, f64)],
+    crossings: Vec<(f64, f64)>,
+    ground: &'a dyn Fn(f64, f64) -> f64,
+) -> BridgeSite<'a> {
+    let straight: &'static [(f64, f64)] = if length.is_finite() && length > 0.0 {
+        Vec::leak(vec![(0.0, 0.0), (length, 0.0)])
+    } else {
+        &[]
+    };
+    let own: &'a [(f64, f64)] = if points.is_empty() { straight } else { points };
+    let (line, line_offset) = line_of(own, room);
+    // leaked: a site outlives the call, as the road beyond a bridge outlives the bridge
+    let line: &'a [(f64, f64)] = Vec::leak(line);
     BridgeSite {
         length,
         family,
         room,
-        turn_deg: 0.0,
-        bends: (Vec::new(), Vec::new()),
         at_bridge_node: false,
-        node_ends: (false, false),
         ground,
         below: Vec::new(),
+        others: Vec::new(),
         reach: room,
+        points: own,
+        line,
+        line_offset,
+        crossings,
     }
+}
+
+/// `points` with `room` metres of straight road at each end along the headings of its ends, and how far that road
+/// before the bridge's start runs: the road beyond a bridge as [`naves_core::bridgekind::fit_bridges`] builds it.
+fn line_of(points: &[(f64, f64)], room: (f64, f64)) -> (Vec<(f64, f64)>, f64) {
+    let unit = |from: (f64, f64), to: (f64, f64)| {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let run = dx.hypot(dy);
+        (run > 1e-9).then(|| (dx / run, dy / run))
+    };
+    let mut line: Vec<(f64, f64)> = Vec::new();
+    let mut before = 0.0;
+    if points.len() >= 2
+        && let Some((ux, uy)) = unit(points[1], points[0])
+        && room.0.is_finite()
+        && room.0 > 0.0
+    {
+        let (x, y) = points[0];
+        line.push((x + room.0 * ux, y + room.0 * uy));
+        before = room.0;
+    }
+    line.extend_from_slice(points);
+    let count = points.len();
+    if count >= 2
+        && let Some((ux, uy)) = unit(points[count - 2], points[count - 1])
+        && room.1.is_finite()
+        && room.1 > 0.0
+    {
+        let (x, y) = points[count - 1];
+        line.push((x + room.1 * ux, y + room.1 * uy));
+    }
+    (line, before)
 }
 
 fn model(kind: &BridgeKind) -> Option<(&str, usize)> {
@@ -90,6 +151,9 @@ fn covers(choice: &Choice, length: f64) {
 
 const ROOM: (f64, f64) = (100.0, 100.0);
 
+/// A line with a point that is not a number, which no deck can be measured against.
+static A_LINE_THAT_IS_NOT_A_NUMBER: [(f64, f64); 3] = [(0.0, 0.0), (f64::NAN, 0.0), (16.7, 0.0)];
+
 // --- the table -------------------------------------------------------------------------------------------------
 
 #[test]
@@ -114,29 +178,26 @@ fn a_panel_grid_matches_the_road_width_and_covers_the_bridge() {
     };
     // (length, road width, along, abreast, scale)
     for (length, width, n, k, s) in [
-        (8.85, 12.0, 3, 2, 0.983), // 11.8 m wide
-        (7.82, 10.0, 3, 2, 0.869), // 10.43 m
-        (3.01, 10.0, 1, 2, 1.003), // 12.04 m: one panel abreast would be 6 m
-        (8.42, 9.0, 2, 1, 1.403),  // 8.42 m
-        (6.11, 6.0, 2, 1, 1.018),
-        (34.98, 12.0, 6, 1, 1.943), // 11.66 m; 12 along and 2 abreast is as wide with more panels
+        (8.85, 12.0, 3, 2, 1.0), // 12 m wide
+        (7.82, 10.0, 3, 2, 1.0),
+        (3.01, 10.0, 2, 2, 1.0),
+        (8.42, 9.0, 3, 2, 1.0),
+        (6.11, 6.0, 3, 1, 1.0), // one panel abreast is 6 m, as wide as the road
+        (34.98, 12.0, 12, 2, 1.0),
         (12.0, 6.0, 4, 1, 1.0),
-        (12.0, 12.0, 2, 1, 2.0), // 4 along and 2 abreast is as exact with more panels
+        (12.0, 12.0, 4, 2, 1.0),
     ] {
         let (count, abreast, scale) = panel_grid(length, width, &slab);
         assert_eq!((count, abreast), (n, k), "{length} on {width}");
-        assert!(near(scale, s, 1e-3), "{length} on {width}: {scale}");
-        assert!((PANEL_SCALE_MIN..=PANEL_SCALE_MAX).contains(&scale));
-        assert!(near(
-            f64::from(u32::try_from(count).unwrap()) * 3.0 * scale,
-            length,
-            1e-9
-        ));
+        assert!(near(scale, s, 0.0), "{length} on {width}: {scale}");
+        // the panels along cover the bridge, reaching past its ends by less than one panel
+        let along = f64::from(u32::try_from(count).unwrap()) * 3.0;
+        assert!(along >= length - 1e-9 && along - 3.0 < length, "{along}");
     }
-    // no count gives a scale in range (2 m): the nearest count, and abreast to the road's width
+    // a shorter bridge than one panel is one panel, and as wide as the road
     let (count, abreast, scale) = panel_grid(2.0, 12.0, &slab);
-    assert_eq!((count, abreast), (1, 3));
-    assert!(near(scale, 2.0 / 3.0, 1e-9));
+    assert_eq!((count, abreast), (1, 2));
+    assert!(near(scale, 1.0, 0.0));
     // absurd input stays bounded
     let (count, abreast, scale) = panel_grid(1e9, 6.0, &slab);
     assert!((1..=1000).contains(&count) && (1..=1000).contains(&abreast) && scale.is_finite());
@@ -147,49 +208,76 @@ fn a_panel_grid_matches_the_road_width_and_covers_the_bridge() {
 }
 
 #[test]
-fn just_over_three_metres_is_one_panel() {
+fn panels_are_unscaled_and_never_narrower_than_the_road() {
     let c = synthetic_catalog();
-    // two abreast on a 12 m road, one on a 6 m road
-    for (family, abreast) in [(Family::Asf1, 2), (Family::Grav, 1)] {
-        let choice = choose(&c, &site(3.1, family, ROOM));
-        assert!(
-            is_row(&choice.kind, 1, abreast, 3.1 / 3.0),
-            "{family:?} {choice:?}"
-        );
-        covers(&choice, 3.1);
+    let slab = panel_slab(&c).unwrap();
+    let times = |n: usize| f64::from(u32::try_from(n).unwrap());
+    for length in [4.0, 10.6, 35.0] {
+        for width in [5.0, 7.6, 12.5] {
+            let (count, abreast, scale) = panel_grid(length, width, slab);
+            let at = format!("{length} on {width}");
+            assert!(near(scale, 1.0, 0.0), "{at}: {scale}");
+            // the fewest panels along that reach the bridge's end
+            assert!(
+                times(count) * slab.along >= length - 1e-9,
+                "{at}: {count} along"
+            );
+            assert!(
+                times(count - 1) * slab.along < length,
+                "{at}: {count} along"
+            );
+            // the fewest abreast that reach the road's edges
+            assert!(
+                times(abreast) * slab.across >= width - 1e-9,
+                "{at}: {abreast} abreast"
+            );
+            assert!(
+                times(abreast - 1) * slab.across < width,
+                "{at}: {abreast} abreast"
+            );
+        }
     }
-    // there is no culvert: 5 m is a panel row too
-    assert!(matches!(
-        bridge_kind(&c, &site(5.0, Family::Grav, ROOM)),
-        BridgeKind::Panels { .. }
-    ));
+}
+
+/// A bridge of `family` `length` long with a crossing under its whole length and no straight room beside it: no
+/// model can be laid over it, so it is a panel row.
+fn over_a_crossing(length: f64, family: Family) -> BridgeSite<'static> {
+    site_line(length, family, (0.0, 0.0), &[], vec![(0.0, length)], &flat)
 }
 
 #[test]
-fn a_panel_row_is_scaled_to_its_road_and_covers_the_bridge() {
+fn a_panel_row_is_never_narrower_than_its_road() {
     let c = synthetic_catalog();
-    let on_six = choose(&c, &site(12.0, Family::Grav, ROOM));
-    assert!(is_row(&on_six.kind, 4, 1, 1.0));
+    // 12 m of gravel road: four panels along, one abreast
+    let on_six = choose(&c, &over_a_crossing(12.0, Family::Grav));
+    assert!(is_row(&on_six.kind, 4, 1, 1.0), "{on_six:?}");
     covers(&on_six, 12.0);
-    let on_twelve = choose(&c, &site(12.0, Family::Asf1, ROOM));
-    assert!(is_row(&on_twelve.kind, 2, 1, 2.0));
-    // a 7 m road (asphalt 3): three panels of 10 / 9
-    let asf3 = choose(&c, &site(10.0, Family::Asf3, ROOM));
-    assert!(is_row(&asf3.kind, 3, 1, 10.0 / 9.0), "{asf3:?}");
+    // 12 m of road: two panels abreast, 12 m wide, on as many along as 12 m needs
+    let on_twelve = choose(&c, &over_a_crossing(12.0, Family::Asf1));
+    assert!(is_row(&on_twelve.kind, 4, 2, 1.0), "{on_twelve:?}");
+    // a 7 m road (asphalt 3): two panels abreast, four along
+    let asf3 = choose(&c, &over_a_crossing(10.0, Family::Asf3));
+    assert!(is_row(&asf3.kind, 4, 2, 1.0), "{asf3:?}");
     covers(&asf3, 10.0);
 }
 
 #[test]
 fn a_panel_row_needs_no_room() {
     let c = synthetic_catalog();
-    let choice = choose(&c, &site(13.0, Family::Grav, (0.0, 0.0)));
-    assert!(is_row(&choice.kind, 4, 1, 13.0 / 12.0), "{choice:?}");
+    let choice = choose(&c, &over_a_crossing(13.0, Family::Grav));
+    assert!(is_row(&choice.kind, 5, 1, 1.0), "{choice:?}");
     covers(&choice, 13.0);
-    assert_eq!(choice.fallback, Vec::new());
+    assert_eq!(
+        choice.fallback.last(),
+        Some(&Fallback::PanelsOverCrossing),
+        "{:?}",
+        choice.fallback
+    );
+    assert!(choice.fallback.contains(&Fallback::NoModelFits));
 }
 
 #[test]
-fn a_model_is_used_from_two_thirds_of_its_length() {
+fn a_model_is_used_at_any_length_of_its_own() {
     let c = synthetic_catalog();
     let cases = [
         (13.2, Family::Grav, "bridge_wood2"),
@@ -203,15 +291,17 @@ fn a_model_is_used_from_two_thirds_of_its_length() {
         assert_eq!(model(&choice.kind), Some((name, 1)), "{length} {family:?}");
         assert_eq!(choice.fallback, Vec::new());
     }
-    // just below two thirds: panels
-    assert!(matches!(
-        bridge_kind(&c, &site(13.0, Family::Grav, ROOM)),
-        BridgeKind::Panels { .. }
-    ));
-    assert!(matches!(
-        bridge_kind(&c, &site(16.5, Family::Asf1, ROOM)),
-        BridgeKind::Panels { .. }
-    ));
+    // a bridge shorter than the model is no reason not to use it: the rest of the model comes out of the road
+    for (length, family, name) in [
+        (13.0, Family::Grav, "bridge_wood2"),
+        (16.5, Family::Asf1, "bridge_metal_25"),
+        (3.1, Family::Asf1, "bridge_metal_25"),
+        (5.0, Family::Grav, "bridge_wood2"),
+    ] {
+        let choice = choose(&c, &site(length, family, ROOM));
+        assert_eq!(model(&choice.kind), Some((name, 1)), "{length} {family:?}");
+        assert!(choice.grown.0 > 0.0 && choice.grown.1 > 0.0, "{choice:?}");
+    }
 }
 
 #[test]
@@ -220,21 +310,24 @@ fn a_model_on_posts_needs_ground_its_posts_reach() {
     // on flat ground the posts reach: the wooden 31.6 m bridge covers 22 m
     let flat_site = choose(&c, &site(22.0, Family::Grav, ROOM));
     assert_eq!(model(&flat_site.kind), Some(("bridge_wood_25", 1)));
-    // the ground 4 m down under the middle: the 2.6 m posts do not reach it, so the plain deck
+    // the ground 4 m down under the middle: the 2.6 m posts do not reach it, and the plain 19.7 m deck is neither
+    // long enough for the 22 m bridge nor ever chained, so nothing is underneath and it is an embankment
     let valley = |at: f64, _: f64| if (2.0..20.0).contains(&at) { -4.0 } else { 0.0 };
     let deep = choose(&c, &site_on(22.0, Family::Grav, ROOM, &valley));
-    assert_eq!(model(&deep.kind), Some(("bridge_wood2", 1)));
+    assert_eq!(deep.kind, BridgeKind::Embankment, "{deep:?}");
     // nor where the ground rises more than 0.5 m above the deck under a post
     let hump = |at: f64, _: f64| if (8.0..14.0).contains(&at) { 1.0 } else { 0.0 };
     let high = choose(&c, &site_on(22.0, Family::Grav, ROOM, &hump));
-    assert_eq!(model(&high.kind), Some(("bridge_wood2", 1)));
+    assert_eq!(high.kind, BridgeKind::Embankment, "{high:?}");
     // ground that is not known reaches nothing
     let unknown = |_: f64, _: f64| f64::NAN;
     let none = choose(&c, &site_on(22.0, Family::Grav, ROOM, &unknown));
-    assert_eq!(model(&none.kind), Some(("bridge_wood2", 1)));
-    // a plain deck shorter than two thirds of the bridge is not used: a panel row instead
+    assert_eq!(none.kind, BridgeKind::Embankment, "{none:?}");
+    // a 40 m bridge is a chain of the model on posts, and its posts must reach along the whole chain
     let long = choose(&c, &site_on(40.0, Family::Grav, ROOM, &valley));
-    assert!(matches!(long.kind, BridgeKind::Panels { .. }), "{long:?}");
+    assert_eq!(long.kind, BridgeKind::Embankment, "{long:?}");
+    let chain = choose(&c, &site(40.0, Family::Grav, ROOM));
+    assert_eq!(model(&chain.kind), Some(("bridge_wood_25", 2)), "{chain:?}");
 }
 
 #[test]
@@ -244,7 +337,7 @@ fn posts_are_checked_where_they_stand_not_on_the_centre_line() {
     // either side stand 3.3 m above and below it
     let across = |_: f64, across: f64| across;
     let choice = choose(&c, &site_on(22.0, Family::Grav, ROOM, &across));
-    assert_eq!(model(&choice.kind), Some(("bridge_wood2", 1)), "{choice:?}");
+    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
     // a gentle one (0.1 per metre: 0.33 m at the posts) they reach
     let gentle = |_: f64, across: f64| 0.1 * across;
     let choice = choose(&c, &site_on(22.0, Family::Grav, ROOM, &gentle));
@@ -268,26 +361,34 @@ fn a_long_bridge_is_a_chain_of_the_family_model() {
 }
 
 #[test]
-fn a_model_needs_a_straight_bridge() {
+fn a_model_needs_the_road_under_its_deck_in_place() {
     let c = synthetic_catalog();
-    let mut bent = site(16.7, Family::Asf1, ROOM);
-    bent.turn_deg = 30.0;
-    let choice = choose(&c, &bent);
+    // 16.7 m of asphalt bridge drawn as 8 m east and 8.7 m at 40 degrees: no matter where the 25 m deck lies, the
+    // corner 8 m along the line lies more than 2 m to the side of it (3.7 m where all the growth goes to the far
+    // end), and nothing is underneath, so it is an embankment
+    let (s40, c40) = 40.0_f64.to_radians().sin_cos();
+    let bent = vec![(0.0, 0.0), (8.0, 0.0), (8.0 + 8.7 * c40, 8.7 * s40)];
+    let choice = choose(
+        &c,
+        &site_line(16.7, Family::Asf1, ROOM, &bent, Vec::new(), &flat),
+    );
     assert_eq!(model(&choice.kind), None, "{choice:?}");
-    covers(&choice, 16.7);
-    assert!(matches!(
-        choice.fallback.as_slice(),
-        [Fallback::ModelBends { deg, .. }] if near(*deg, 30.0, 1e-9)
-    ));
-    // the bridge's own turn and the turn of the road it grows into count together
-    let mut grown = site(16.7, Family::Asf1, ROOM);
-    grown.turn_deg = 3.0;
-    grown.bends = (vec![(10.0, 1.0)], vec![(10.0, 1.5)]);
-    assert!(model(&choose(&c, &grown).kind).is_none());
-    grown.bends = (vec![(10.0, 1.0)], vec![(10.0, 0.5)]);
+    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
+    assert!(
+        matches!(
+            choice.fallback.as_slice(),
+            [Fallback::ModelStrays { m, .. }, Fallback::NoModelFits] if *m > GROW_SIDEWAYS_M
+        ),
+        "{:?}",
+        choice.fallback
+    );
+    // the same bridge with its line straight gets the deck, laid with all of its growth at one end, where the road
+    // is: the corner of the line is what the deck cannot span, not the length
+    let straight = choose(&c, &site(16.7, Family::Asf1, ROOM));
     assert_eq!(
-        model(&choose(&c, &grown).kind),
-        Some(("bridge_metal_25", 1))
+        model(&straight.kind),
+        Some(("bridge_metal_25", 1)),
+        "{straight:?}"
     );
 }
 
@@ -305,16 +406,21 @@ fn room_on_one_side_only_leaves_the_rest_to_the_other() {
 }
 
 #[test]
-fn a_model_without_room_is_a_panel_row_of_the_bridge_length() {
+fn a_model_without_room_and_nothing_underneath_is_an_embankment() {
     let c = synthetic_catalog();
     let choice = choose(&c, &site(16.7, Family::Asf1, (1.0, 1.0)));
-    // 3 panels of 16.7 / 9
-    assert!(is_row(&choice.kind, 3, 1, 16.7 / 9.0), "{choice:?}");
-    covers(&choice, 16.7);
-    assert!(matches!(
+    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
+    assert_eq!(
         choice.fallback.as_slice(),
-        [Fallback::ModelNoRoom { model }] if model.ends_with("bridge_metal_25.p3d")
-    ));
+        [
+            Fallback::ModelNoRoom {
+                model: choice_model(&c, Family::Asf1, 0),
+            },
+            Fallback::NoModelFits,
+        ],
+        "{:?}",
+        choice.fallback
+    );
     assert_ne!(choice.fallback[0].to_string(), "");
 }
 
@@ -326,43 +432,598 @@ fn without_panels() -> PieceCatalog {
 }
 
 #[test]
-fn without_panels_a_model_where_it_fits_else_plain_road_with_a_reason() {
+fn without_panels_a_model_where_it_fits_else_an_embankment() {
     let c = without_panels();
     assert_eq!(c.panels().len(), 0);
-    let fits = choose(&c, &site(16.7, Family::Asf1, ROOM));
-    assert_eq!(model(&fits.kind), Some(("bridge_metal_25", 1)));
-    let short = choose(&c, &site(10.0, Family::Asf1, ROOM));
-    assert_eq!(short.kind, BridgeKind::Fill);
-    assert_eq!(short.fallback, vec![Fallback::NoParts]);
+    for length in [16.7, 10.0, 3.1] {
+        let choice = choose(&c, &site(length, Family::Asf1, ROOM));
+        assert_eq!(
+            model(&choice.kind),
+            Some(("bridge_metal_25", 1)),
+            "{length} {choice:?}"
+        );
+    }
+    // no model with room for it and nothing underneath: an embankment needs no panels either
     let no_room = choose(&c, &site(16.7, Family::Asf1, (1.0, 1.0)));
-    assert_eq!(no_room.kind, BridgeKind::Fill);
-    assert_eq!(no_room.fallback.last(), Some(&Fallback::NoParts));
-    assert_eq!(no_room.fallback.len(), 2);
+    assert_eq!(no_room.kind, BridgeKind::Embankment, "{no_room:?}");
+    assert_eq!(no_room.fallback.last(), Some(&Fallback::NoModelFits));
+    // over a road it would be a panel row, and without panels plain road with the reason
+    let over_a_road = choose(&c, &over_a_crossing(13.0, Family::Asf1));
+    assert_eq!(over_a_road.kind, BridgeKind::Fill, "{over_a_road:?}");
+    assert_eq!(over_a_road.fallback.last(), Some(&Fallback::NoParts));
+    assert!(over_a_road.fallback.contains(&Fallback::NoModelFits));
 }
 
 #[test]
 fn rooms_that_are_not_numbers_are_no_room() {
     let c = synthetic_catalog();
     let choice = choose(&c, &site(16.7, Family::Asf1, (f64::NAN, f64::INFINITY)));
+    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
+    assert_eq!(choice.fallback.last(), Some(&Fallback::NoModelFits));
+}
+
+#[test]
+fn a_short_bridge_at_a_node_of_bridges_is_never_plain_road() {
+    let c = synthetic_catalog();
+    let mut s = site(2.0, Family::Asf1, (0.0, 0.0));
+    s.at_bridge_node = true;
+    let choice = choose(&c, &s);
+    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
+    assert!(choice.on_embankment, "{choice:?}");
+    // one of no length is still nothing
+    s.length = 0.0;
+    assert_eq!(choose(&c, &s).kind, BridgeKind::Fill);
+}
+
+// --- models grown into the banks, an embankment, models over the crossing ---------------------------------------
+
+#[test]
+fn a_short_straight_bridge_gets_a_model_grown_into_its_banks() {
+    // 6 m of gravel road: the plain 19.7 m deck is laid at its own size, and the 13.7 m it is longer than the
+    // bridge comes out of the road at both ends
+    let c = synthetic_catalog();
+    let choice = choose(&c, &site(6.0, Family::Grav, (20.0, 20.0)));
+    assert_eq!(model(&choice.kind), Some(("bridge_wood2", 1)), "{choice:?}");
+    assert!(near(choice.length, 19.7, 1e-6), "{choice:?}");
+    assert!(
+        near(choice.grown.0 + choice.grown.1, 19.7 - 6.0, 1e-6),
+        "{:?}",
+        choice.grown
+    );
+    assert!(!choice.on_embankment, "{choice:?}");
+    assert_eq!(choice.fallback, Vec::new());
+}
+
+#[test]
+fn the_next_model_is_tried_when_one_cannot_be_laid() {
+    // the road bends by 40 degrees right at both ends of a 6 m gravel bridge: no deck lies near it, however its
+    // growth is spread, so both models of the family are tried and left out, and with nothing underneath the bridge
+    // is an embankment, never a panel grid
+    let c = synthetic_catalog();
+    let (_, fits) = fit(&kinked_bridge(40.0));
+    let choice = &fits[0];
+    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
+    assert!(choice.on_embankment, "{choice:?}");
+    assert!(
+        matches!(
+            choice.fallback.as_slice(),
+            [
+                Fallback::ModelStrays { model: first, m: first_m },
+                Fallback::ModelStrays { model: second, m: second_m },
+                Fallback::NoModelFits,
+            ] if *first == choice_model(&c, Family::Grav, 0)
+                && *second == choice_model(&c, Family::Grav, 1)
+                && *first_m > GROW_SIDEWAYS_M
+                && *second_m > *first_m
+        ),
+        "{:?}",
+        choice.fallback
+    );
+}
+
+#[test]
+fn no_room_and_nothing_underneath_is_an_embankment() {
+    // 6 m of gravel bridge with no straight road beside it: no model fits, and the dips stage fills the ground up
+    // to the road, so the bridge is an embankment
+    let c = synthetic_catalog();
+    let mut s = site(6.0, Family::Grav, (0.0, 0.0));
+    let mut choice = choose(&c, &s);
+    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
+    assert!(choice.on_embankment, "{choice:?}");
+    assert_eq!(choice.length, 0.0);
+    assert_eq!(choice.grown, (0.0, 0.0));
+    assert_eq!(choice.fallback.last(), Some(&Fallback::NoModelFits));
+    assert_eq!(
+        Fallback::NoModelFits.to_string(),
+        "no bridge model fits the whole bridge"
+    );
+    // and an embankment is no bridge: the report and the graph say so
+    assert_eq!(BridgeKind::Embankment.to_string(), "embankment");
+    assert_ne!(choice.fallback.len(), 0);
+    // with straight road beside it the same bridge is a model again
+    s.room = (20.0, 20.0);
+    choice = choose(&c, &s);
+    assert_eq!(model(&choice.kind), Some(("bridge_wood2", 1)), "{choice:?}");
+}
+
+#[test]
+fn water_underneath_gets_a_model_over_the_crossing() {
+    // a 30 m asphalt bridge whose own line turns 20 degrees over its first 6 m, a stream under 18..22 m, and no room
+    // at its ends: two decks end to end would span the whole bridge but have nowhere to come out, so one deck is laid
+    // over the crossing, inside the bridge, and the rest of the bridge is road on an embankment
+    let c = synthetic_catalog();
+    let points = turning_line();
+    let s = site_line(
+        30.0,
+        Family::Asf1,
+        (0.0, 0.0),
+        &points,
+        vec![(18.0, 22.0)],
+        &flat,
+    );
+    let choice = choose(&c, &s);
+    assert_eq!(
+        model(&choice.kind),
+        Some(("bridge_metal_25", 1)),
+        "{choice:?}"
+    );
+    assert!(choice.on_embankment, "{choice:?}");
+    let start = -choice.grown.0;
+    let end = start + choice.length;
+    assert!(start <= 18.0 && end >= 22.0, "{start}..{end}");
+    // the deck lies inside the bridge, so it crosses the 10 degree turns of its first 6 m where they stray almost
+    // nothing from its chord
+    assert!(start >= -1e-9 && end <= 30.0 + 1e-9, "{start}..{end}");
+    assert_eq!(
+        choice.fallback.first(),
+        Some(&Fallback::ModelNoRoom {
+            model: choice_model(&c, Family::Asf1, 0),
+        }),
+        "{:?}",
+        choice.fallback
+    );
+}
+
+/// A line 30 m long that runs straight north for 3 m, turns 10 degrees, runs 3 m and turns another 10, then runs
+/// straight to its end: a bridge whose own line turns by 20 degrees over its first 6 m.
+fn turning_line() -> Vec<(f64, f64)> {
+    let (s10, c10) = 10.0_f64.to_radians().sin_cos();
+    let (s20, c20) = 20.0_f64.to_radians().sin_cos();
+    let first = (0.0, 0.0);
+    let second = (0.0, 3.0);
+    let third = (3.0 * s10, second.1 + 3.0 * c10);
+    let end = (third.0 + 24.0 * s20, third.1 + 24.0 * c20);
+    vec![first, second, third, end]
+}
+
+/// The model path of the `n`th model the synthetic catalog offers a road of `family`.
+fn choice_model(c: &PieceCatalog, family: Family, n: usize) -> String {
+    naves_core::roadplace::bridge_for(c, family)
+        .get(n)
+        .map(|m| m.model.clone())
+        .unwrap()
+}
+
+#[test]
+fn a_deep_dry_gap_is_not_an_embankment() {
+    // 20 m of bridge over a gap 12 m deep between 8 m and 12 m: more than BRIDGE_DIP_M (8 m), so it is something
+    // underneath and the bridge is bridged over it, never filled up to it
+    let c = synthetic_catalog();
+    let gap = |at: f64, _: f64| {
+        if (8.0..12.0).contains(&at) {
+            -12.0
+        } else {
+            0.0
+        }
+    };
+    let s = site_on(20.0, Family::Asf1, (0.0, 0.0), &gap);
+    let gaps = deep_gaps(&s);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(
+        near(gaps[0].0, 7.5, 1e-6) && near(gaps[0].1, 11.5, 1e-6),
+        "{gaps:?}"
+    );
+    let choice = choose(&c, &s);
+    assert!(!matches!(choice.kind, BridgeKind::Embankment), "{choice:?}");
+    assert!(
+        matches!(
+            choice.kind,
+            BridgeKind::Model { .. } | BridgeKind::Panels { .. }
+        ),
+        "{choice:?}"
+    );
+    // a gap of exactly BRIDGE_DIP_M is not deeper than it, so it is filled: the same line is an embankment
+    let shallow = |at: f64, _: f64| {
+        if (8.0..12.0).contains(&at) {
+            -naves_core::dips::BRIDGE_DIP_M
+        } else {
+            0.0
+        }
+    };
+    assert!(deep_gaps(&site_on(20.0, Family::Asf1, (0.0, 0.0), &shallow)).is_empty());
+    assert_eq!(
+        choose(&c, &site_on(20.0, Family::Asf1, (0.0, 0.0), &shallow)).kind,
+        BridgeKind::Embankment
+    );
+}
+
+#[test]
+fn no_ground_at_the_ends_means_no_deep_gap() {
+    // a bridge whose ends have no ground data makes no bridge line: no deep gap is measured, and the bridge is
+    // treated as having nothing underneath but what roads and water say
+    let c = synthetic_catalog();
+    let unknown = |_: f64, _: f64| f64::NAN;
+    let s = site_on(20.0, Family::Asf1, (0.0, 0.0), &unknown);
+    assert!(deep_gaps(&s).is_empty());
+    let choice = choose(&c, &s);
+    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
+    // one end is enough
+    let half = |at: f64, _: f64| if at < 1.0 { f64::NAN } else { 0.0 };
+    assert!(deep_gaps(&site_on(20.0, Family::Asf1, (0.0, 0.0), &half)).is_empty());
+}
+
+// --- how far a model's deck may leave the road sideways ---------------------------------------------------------
+
+/// The most any point of a line lies to the side of the straight chord between its first and last point.
+fn stray_from_chord(points: &[(f64, f64)]) -> f64 {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return 0.0;
+    };
+    let (dx, dy) = (last.0 - first.0, last.1 - first.1);
+    let run = dx.hypot(dy);
+    if !run.is_finite() || run <= 1e-9 {
+        return 0.0;
+    }
+    points
+        .iter()
+        .map(|p| {
+            let t = (((p.0 - first.0) * dx + (p.1 - first.1) * dy) / (run * run)).clamp(0.0, 1.0);
+            (p.0 - first.0 - t * dx).hypot(p.1 - first.1 - t * dy)
+        })
+        .fold(0.0_f64, f64::max)
+}
+
+/// A 6 m gravel bridge from (0, 0) to (6, 0) with 40 m of road before it arriving `deg` degrees off its axis and 40 m
+/// after it leaving at `deg` degrees off it: the road turns at both ends of the bridge and then runs straight.
+fn kinked_bridge(deg: f64) -> RoadGraph {
+    let (s, c) = deg.to_radians().sin_cos();
+    build_graph(&[
+        road(1, &[1, 2], &[(-40.0 * c, -40.0 * s), (0.0, 0.0)]),
+        feature(2, Family::Grav, true, 1, &[2, 3], &[(0.0, 0.0), (6.0, 0.0)]),
+        road(3, &[3, 4], &[(6.0, 0.0), (6.0 + 40.0 * c, -40.0 * s)]),
+    ])
+}
+
+#[test]
+fn a_model_may_leave_a_road_that_bends_twelve_degrees_at_the_bridge_end() {
+    // the 6 m bridge bends by 12 degrees right at each end and then runs straight for 40 m: the 19.7 m deck is laid
+    // straight on the chord between the ends of the road it spans, 6.85 m into the road at each end, and the road
+    // under it strays 6.85 m * sin(12 degrees) = 1.42 m from that chord, under the 2 m limit, so the bridge gets the
+    // model grown into both banks (before this rule the 12 degree turn at each joint refused every model and the
+    // bridge was an embankment)
+    let g = kinked_bridge(12.0);
+    let (out, fits) = fit(&g);
+    let f = &fits[0];
+    assert_eq!(model(&f.kind), Some(("bridge_wood2", 1)), "{f:?}");
+    assert!(
+        near(f.grown.0, 6.85, 1e-2) && near(f.grown.1, 6.85, 1e-2),
+        "{:?}",
+        f.grown
+    );
+    assert_eq!(f.fallback, Vec::new(), "{:?}", f.fallback);
+    // the deck is the chord of the grown stretch, and the road it was grown over stays within the limit of it
+    let deck = stray_from_chord(&bridge_of(&out).points);
+    assert!(deck <= GROW_SIDEWAYS_M + 1e-9, "{deck}");
+    // the road leaves the deck at 12 degrees at each end: it is led into the deck's heading there
+    assert!(
+        matches!(f.lead.0, Lead::Laid { .. }) && matches!(f.lead.1, Lead::Laid { .. }),
+        "{:?}",
+        f.lead
+    );
+}
+
+#[test]
+fn a_model_may_not_leave_a_road_that_bends_forty_degrees_at_the_bridge_end() {
+    // the same bridge with a 40 degree turn at each end: the 6.85 m the deck grows into each road strays
+    // 6.85 m * sin(40 degrees) = 4.4 m sideways, past the 2 m limit, and so does the longer wooden model (12.8 m of
+    // growth each end): no model fits, nothing passes underneath, so the road is on an embankment
+    let g = kinked_bridge(40.0);
+    let (_, fits) = fit(&g);
+    let f = &fits[0];
+    assert_eq!(f.kind, BridgeKind::Embankment, "{f:?}");
+    assert_eq!(f.grown, (0.0, 0.0));
+    assert!(
+        f.fallback
+            .iter()
+            .any(|r| matches!(r, Fallback::ModelStrays { m, .. } if *m > GROW_SIDEWAYS_M)),
+        "{:?}",
+        f.fallback
+    );
+    assert_eq!(f.fallback.last(), Some(&Fallback::NoModelFits));
+}
+
+#[test]
+fn a_model_may_sit_on_a_bridge_whose_own_line_bends() {
+    // a 10 m asphalt bridge drawn as 5 m east and 5 m at 12 degrees: its middle point lies 0.52 m off the chord of
+    // the whole (5 m * sin(6 degrees) either side), well under 2 m, so the 25 m metal deck grown 7.5 m into the
+    // straight road at each end holds (before this rule the bridge's own 12 degree turn refused every model)
+    let (s12, c12) = 12.0_f64.to_radians().sin_cos();
+    let middle = (5.0, 0.0);
+    let end = (5.0 + 5.0 * c12, 5.0 * s12);
+    let g = build_graph(&[
+        road(1, &[1, 2], &[(-100.0, 0.0), (0.0, 0.0)]),
+        feature(
+            2,
+            Family::Asf1,
+            true,
+            1,
+            &[2, 3, 5],
+            &[(0.0, 0.0), middle, end],
+        ),
+        road(
+            3,
+            &[5, 4],
+            &[end, (end.0 + 200.0 * c12, end.1 + 200.0 * s12)],
+        ),
+    ]);
+    let (out, fits) = fit(&g);
+    let f = &fits[0];
+    assert!(near(f.own_turn_deg, 12.0, 1e-6), "{f:?}");
+    assert_eq!(model(&f.kind), Some(("bridge_metal_25", 1)), "{f:?}");
+    assert!(
+        near(f.grown.0, 7.5, 1e-2) && near(f.grown.1, 7.5, 1e-2),
+        "{:?}",
+        f.grown
+    );
+    let deck = stray_from_chord(&bridge_of(&out).points);
+    assert!(deck <= GROW_SIDEWAYS_M + 1e-9, "{deck}");
+}
+
+// --- curve chains -----------------------------------------------------------------------------------------------
+
+/// A line of `arc` metres on a circle of `radius`, in steps of 1 m, from the origin, heading east and turning left
+/// (north): the line of a bridge that bends.
+fn arc_line(radius: f64, arc: f64) -> Vec<(f64, f64)> {
+    let point = |s: f64| {
+        let a = s / radius;
+        (radius * a.sin(), radius * (1.0 - a.cos()))
+    };
+    let mut line = vec![point(0.0)];
+    let mut s = 0.0;
+    while s + 1.0 < arc {
+        s += 1.0;
+        line.push(point(s));
+    }
+    line.push(point(arc));
+    line
+}
+
+/// The point `d` metres along a line.
+fn along(line: &[(f64, f64)], d: f64) -> (f64, f64) {
+    let mut at = 0.0;
+    for w in line.windows(2) {
+        let &[a, b] = w else { continue };
+        let seg = (b.0 - a.0).hypot(b.1 - a.1);
+        if d <= at + seg {
+            let t = if seg > 0.0 { (d - at) / seg } else { 0.0 };
+            return (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+        }
+        at += seg;
+    }
+    line.last().copied().unwrap()
+}
+
+/// The turn at the middle station of a line's chords, in degrees.
+fn joint_turn(line: &[(f64, f64)], stations: (f64, f64, f64)) -> f64 {
+    let (before, joint, after) = stations;
+    let heading = |from: f64, to: f64| {
+        let (start, end) = (along(line, from), along(line, to));
+        (end.0 - start.0).atan2(end.1 - start.1)
+    };
+    let turn = (heading(joint, after) - heading(before, joint)).rem_euclid(std::f64::consts::TAU);
+    (if turn > std::f64::consts::PI {
+        std::f64::consts::TAU - turn
+    } else {
+        turn
+    })
+    .to_degrees()
+}
+
+#[test]
+fn chord_stations_follow_a_gentle_curve() {
+    // three chords of 21.1 m (the concrete bridge) on a 200 m radius: each one is a straight deck of its own, and
+    // the joints between them turn by 6.05 degrees
+    let line = arc_line(200.0, 70.0);
+    let stations = chord_stations(&line, 0.0, 21.1, 3).unwrap();
+    assert_eq!(stations.len(), 4, "{stations:?}");
+    assert!(near(stations[0], 0.0, 1e-9), "{stations:?}");
+    for w in stations.windows(2) {
+        let &[a, b] = w else { continue };
+        let (from, to) = (along(&line, a), along(&line, b));
+        assert!(
+            near((to.0 - from.0).hypot(to.1 - from.1), 21.1, 1e-6),
+            "{a}..{b}"
+        );
+    }
+    for w in stations.windows(3) {
+        let &[a, b, c] = w else { continue };
+        let turn = joint_turn(&line, (a, b, c));
+        assert!(turn <= CHAIN_JOINT_MAX_DEG + 1e-9, "{a}..{b}..{c}: {turn}");
+        assert!(near(turn, 6.05, 0.05), "{a}..{b}..{c}: {turn}");
+    }
+}
+
+#[test]
+fn chord_stations_refuse_a_tight_curve() {
+    // 21.1 m chords on a 40 m radius stay within 2 m of the line (1.42 m), but each joint would turn by 30 degrees:
+    // one chord is a deck on the line, two are not
+    let tight = arc_line(40.0, 45.0);
+    assert_eq!(chord_stations(&tight, 0.0, 21.1, 2), None);
+    assert!(chord_stations(&tight, 0.0, 21.1, 1).is_some());
+    // a line that is no line, and a chord that is no length
+    let straight = vec![(0.0, 0.0), (30.0, 0.0)];
+    assert_eq!(chord_stations(&[], 0.0, 21.1, 1), None);
+    assert_eq!(chord_stations(&straight, 0.0, f64::NAN, 1), None);
+    assert_eq!(
+        chord_stations(&[(0.0, 0.0), (f64::NAN, 0.0)], 0.0, 1.0, 1),
+        None
+    );
+}
+
+#[test]
+fn a_chain_past_the_end_of_the_line_is_none() {
+    let line = vec![(0.0, 0.0), (30.0, 0.0)];
+    // one chord fits, two run past the end
+    assert!(chord_stations(&line, 0.0, 21.1, 1).is_some());
+    assert_eq!(chord_stations(&line, 0.0, 21.1, 2), None);
+    // nor does the last one fit from where it starts
+    assert_eq!(chord_stations(&line, 15.0, 21.1, 1), None);
+}
+
+#[test]
+fn a_gentle_curve_over_a_stream_gets_one_model_over_the_crossing() {
+    // a 60 m asphalt 3 bridge on a 150 m radius with a stream under 25..35 m and no straight road beside it: the
+    // 21.1 m concrete deck over the crossing lies on the chord of its own span, which stays 0.37 m to the side of
+    // the curve, so one model covers the crossing and the road around it is an embankment (the 8 degrees its
+    // chord turns by are no reason against it any more)
+    let c = synthetic_catalog();
+    let points = arc_line(150.0, 60.0);
+    let s = site_line(
+        60.0,
+        Family::Asf3,
+        (0.0, 0.0),
+        &points,
+        vec![(25.0, 35.0)],
+        &flat,
+    );
+    let choice = choose(&c, &s);
+    assert_eq!(
+        choice.kind,
+        BridgeKind::Model {
+            model: choice_model(&c, Family::Asf3, 0),
+            count: 1,
+        },
+        "{choice:?}"
+    );
+    assert!(choice.on_embankment, "{choice:?}");
+    // no model spans the whole bridge: the longest, three end to end, needs more room than there is
+    assert_eq!(
+        choice.fallback.first(),
+        Some(&Fallback::ModelNoRoom {
+            model: choice_model(&c, Family::Asf3, 1),
+        }),
+        "{:?}",
+        choice.fallback
+    );
+    assert!(
+        choice.fallback.contains(&Fallback::NoModelFits),
+        "{:?}",
+        choice.fallback
+    );
+    // the deck stays inside the bridge, over the crossing
+    assert!(near(choice.length, 21.1, 0.01), "{choice:?}");
+    assert!(
+        choice.grown.0 <= 1e-9 && choice.grown.1 <= 1e-9,
+        "{choice:?}"
+    );
+    let (start, end) = (-choice.grown.0, -choice.grown.0 + choice.length);
+    assert!(start <= 25.0 && end >= 35.0, "{start}..{end}");
+}
+
+#[test]
+fn a_wide_crossing_on_a_curve_gets_a_chain() {
+    // an 80 m asphalt 3 bridge on a 200 m radius with a river 55 m wide under 10..65 m and no room at its ends:
+    // one model over the crossing would be three concrete decks in a row on one chord, which lies 3.5 m to the
+    // side of the curve, so the decks are chained along it instead, each on a chord of its own (0.28 m off the
+    // line, and 6 degrees against the one before it), and the road around them is an embankment
+    let c = synthetic_catalog();
+    let points = arc_line(200.0, 80.0);
+    let s = site_line(
+        80.0,
+        Family::Asf3,
+        (0.0, 0.0),
+        &points,
+        vec![(10.0, 65.0)],
+        &flat,
+    );
+    let choice = choose(&c, &s);
+    assert!(
+        matches!(choice.kind, BridgeKind::Curve { count: 3, .. }),
+        "{choice:?}"
+    );
+    assert!(choice.on_embankment, "{choice:?}");
+    assert_eq!(choice.fallback.last(), Some(&Fallback::CurveChain));
+    assert!(
+        choice.fallback.iter().any(|f| matches!(
+            f,
+            Fallback::ModelStrays { model, .. } if *model == choice_model(&c, Family::Asf3, 1)
+        )),
+        "{:?}",
+        choice.fallback
+    );
+    assert!(
+        choice.kind.to_string().ends_with("x 3 on a curve"),
+        "{choice:?}"
+    );
+    // the chain lies inside the bridge and covers the crossing
+    assert!(
+        choice.grown.0 <= 1e-9 && choice.grown.1 <= 1e-9,
+        "{choice:?}"
+    );
+    let (start, end) = (-choice.grown.0, -choice.grown.0 + choice.length);
+    assert!(start <= 10.0 && end >= 65.0, "{start}..{end}");
+    assert!(!Fallback::CurveChain.to_string().is_empty());
+}
+
+#[test]
+fn a_curve_over_a_road_gets_panels() {
+    // the same bridge with a road below it: the concrete deck the gentle curve allows would lie right over the
+    // road, but its cross walls stand on the road wherever it lies, so the bridge is a panel grid
+    let c = synthetic_catalog();
+    let points = arc_line(150.0, 60.0);
+    let mut s = site_line(
+        60.0,
+        Family::Asf3,
+        (0.0, 0.0),
+        &points,
+        vec![(25.0, 35.0)],
+        &flat,
+    );
+    s.below = vec![Below {
+        station: 30.0,
+        angle: std::f64::consts::FRAC_PI_2,
+        family: Family::Grav,
+        at: (0.0, 30.0),
+        lower: "2:5-6".to_string(),
+    }];
+    let choice = choose(&c, &s);
     assert!(
         matches!(choice.kind, BridgeKind::Panels { .. }),
         "{choice:?}"
     );
-    covers(&choice, 16.7);
+    assert!(
+        choice
+            .fallback
+            .iter()
+            .any(|f| matches!(f, Fallback::ModelBlocksRoad { .. })),
+        "{:?}",
+        choice.fallback
+    );
+    assert!(
+        !choice.fallback.contains(&Fallback::CurveChain),
+        "{:?}",
+        choice.fallback
+    );
 }
 
 #[test]
-fn a_short_bridge_at_a_node_of_bridges_is_never_filled() {
+fn a_bridge_of_three_metres_is_still_plain_road() {
     let c = synthetic_catalog();
-    let mut s = site(2.0, Family::Asf1, (0.0, 0.0));
-    s.at_bridge_node = true;
-    s.node_ends = (true, false);
-    let choice = choose(&c, &s);
-    assert!(is_row(&choice.kind, 1, 3, 2.0 / 3.0), "{choice:?}");
-    covers(&choice, 2.0);
-    // one of no length is still nothing
-    s.length = 0.0;
-    assert_eq!(choose(&c, &s).kind, BridgeKind::Fill);
+    for family in [Family::Asf1, Family::Grav] {
+        let choice = choose(&c, &site(FILL_MAX_M, family, (20.0, 20.0)));
+        assert_eq!(choice.kind, BridgeKind::Fill, "{family:?}");
+        assert!(!choice.on_embankment, "{family:?}");
+    }
 }
 
 // --- the graph -------------------------------------------------------------------------------------------------
@@ -481,8 +1142,10 @@ fn a_bridge_grows_evenly_along_a_straight_road() {
 }
 
 #[test]
-fn a_bridge_between_two_bends_grows_nothing_and_becomes_panels() {
-    // the road turns by 30 degrees right at both ends of a 13.2 m gravel bridge
+fn a_bridge_between_two_thirty_degree_bends_grows_only_as_far_as_the_road_stays_near() {
+    // the road turns by 30 degrees right at both ends of a 13.2 m gravel bridge: the deck grows 3.25 m into each
+    // side, strays 3.25 m * sin(30 degrees) = 1.63 m from its chord, and is led into the deck's heading at both
+    // ends, since the road there leaves at 30 degrees
     let (s30, c30) = 30.0_f64.to_radians().sin_cos();
     let g = build_graph(&[
         road(1, &[1, 2], &[(-50.0 * c30, 50.0 * s30), (0.0, 0.0)]),
@@ -498,57 +1161,35 @@ fn a_bridge_between_two_bends_grows_nothing_and_becomes_panels() {
     ]);
     let (out, fits) = fit(&g);
     let f = &fits[0];
-    // wood2 has no room: 4 panels of 13.2 / 12, covering the bridge
-    assert!(is_row(&f.kind, 4, 1, 1.1), "{f:?}");
-    assert_eq!(f.grown, (0.0, 0.0));
-    assert!(near(f.part_length, 13.2, 1e-9));
-    assert!(matches!(
-        f.fallback.as_slice(),
-        [Fallback::ModelNoRoom { .. }]
-    ));
+    assert_eq!(model(&f.kind), Some(("bridge_wood2", 1)), "{f:?}");
     assert!(
-        matches!(f.room_end.0, RoomEnd::KinkAtJoint { deg } if near(deg, 30.0, 1e-6)),
+        near(f.grown.0, 3.25, 1e-2) && near(f.grown.1, 3.25, 1e-2),
         "{:?}",
-        f.room_end
+        f.grown
     );
-    // the bridge's own line is as it was; the roads beside it get a straight lead on its axis (30 degrees, so
-    // 2 R tan 15 = 5.36 m with the 10 m radius of the tightest synthetic arc), and only within what is replaced
-    for s in &g.stretches {
-        let o = out.stretches.iter().find(|o| o.id == s.id).unwrap();
-        if s.id.starts_with("2:") {
-            assert_eq!(o.points, s.points);
-        } else {
-            assert_ne!(o.points, s.points, "{}", s.id);
-        }
-    }
+    assert_eq!(f.fallback, Vec::new(), "{:?}", f.fallback);
     assert!(
-        matches!(f.lead.0, Lead::Laid { turn_deg, .. } if near(turn_deg, 30.0, 1e-6)),
+        near(f.room.0, 49.0, 1e-6) && near(f.room.1, 49.0, 1e-6),
+        "{f:?}"
+    );
+    assert_eq!(
+        f.room_end,
+        (RoomEnd::ShortNeighbour, RoomEnd::ShortNeighbour)
+    );
+    let deck = stray_from_chord(&bridge_of(&out).points);
+    assert!(deck <= GROW_SIDEWAYS_M + 1e-9, "{deck}");
+    assert!(
+        matches!(f.lead.0, Lead::Laid { .. }) && matches!(f.lead.1, Lead::Laid { .. }),
         "{:?}",
         f.lead
     );
-    assert!(matches!(f.lead.1, Lead::Laid { .. }), "{:?}", f.lead);
-    let before = out
-        .stretches
-        .iter()
-        .find(|o| o.id.starts_with("1:"))
-        .unwrap();
-    // from the node outwards: the node, a point on the axis (to the west), then the road's own path
-    let node = *before.points.last().unwrap();
-    let axis = before.points[before.points.len() - 2];
-    assert!(
-        near(axis.1, 0.0, 1e-9) && axis.0 < node.0,
-        "{axis:?} {node:?}"
-    );
-    assert!(near(node.0 - axis.0, 5.359, 0.01), "{axis:?}");
-    // a panel grid is a real bridge
-    let b = bridge_of(&out);
-    assert!(b.bridge);
-    assert!(is_row(b.bridge_kind.as_ref().unwrap(), 4, 1, 1.1));
 }
 
 #[test]
-fn a_grown_line_never_turns_more_than_five_degrees() {
-    // after the bridge the road bends by 2 degrees every 2 m
+fn a_model_grows_into_a_road_that_bends_gently() {
+    // after the bridge the road bends by 2 degrees every 2 m: the deck grows 4.15 m into it, where it has turned by
+    // 4 degrees, and the deck's chord stays 0.04 m from the road there, well within the 2 m limit; the turn the
+    // model grew into is reported
     let mut after = vec![(16.7, 0.0)];
     let mut heading = 0.0_f64;
     for _ in 0..40 {
@@ -569,21 +1210,21 @@ fn a_grown_line_never_turns_more_than_five_degrees() {
         ),
         road(3, &nodes, &after),
     ]);
-    let i = g.stretches.iter().position(|s| s.bridge).unwrap();
-    let (_, room) = straight_room(&g, i);
-    // 0, 2 and 4 degrees over the first three segments: the fourth brings it to 6
-    assert!(near(room, 6.0, 1e-6), "{room}");
-    let (_, fits) = fit(&g);
+    let (out, fits) = fit(&g);
     let f = &fits[0];
+    // the room of the model is the whole neighbour less the metre it keeps, whatever its turns (the room of a
+    // bridge span, which `straight_room` gives, is still cut where the road turns)
+    assert!(near(f.room.1, 79.0, 1e-6), "{:?}", f.room);
     assert_eq!(model(&f.kind), Some(("bridge_metal_25", 1)));
-    assert!(f.turn_deg.1 <= GROW_TURN_MAX_DEG + 1e-9, "{:?}", f.turn_deg);
     assert!(
-        matches!(f.room_end.1, RoomEnd::TurnAfter { m, deg } if near(m, 6.0, 1e-6) && near(deg, 6.0, 1e-6)),
+        near(f.grown.0, 4.15, 1e-6) && near(f.grown.1, 4.15, 1e-6),
         "{:?}",
-        f.room_end
+        f.grown
     );
-    assert!(f.grown.1 <= room + 1e-9);
-    assert!(near(f.grown.0 + f.grown.1, 8.3, 1e-6));
+    assert!(near(f.turn_deg.1, 4.0, 1e-6), "{:?}", f.turn_deg);
+    assert_eq!(f.room_end.1, RoomEnd::ShortNeighbour);
+    let deck = stray_from_chord(&bridge_of(&out).points);
+    assert!(deck <= GROW_SIDEWAYS_M + 1e-9, "{deck}");
 }
 
 #[test]
@@ -640,8 +1281,9 @@ fn a_bridge_between_two_junction_stubs_never_grows_through_a_junction() {
         road(8, &[4, 9], &[(5.0, 0.0), (5.0, -50.0)]),
     ]);
     let (out, fits) = fit(&g);
-    // one panel of 4 / 3, the bridge's own length: no room is needed
-    assert!(is_row(&fits[0].kind, 1, 2, 4.0 / 3.0), "{:?}", fits[0]);
+    // no model has room for a 4 m bridge here and nothing is underneath: an embankment, no growth
+    assert_eq!(fits[0].kind, BridgeKind::Embankment, "{:?}", fits[0]);
+    assert_eq!(fits[0].grown, (0.0, 0.0));
     assert_eq!(
         fits[0].room_end,
         (RoomEnd::ShortNeighbour, RoomEnd::ShortNeighbour)
@@ -650,8 +1292,9 @@ fn a_bridge_between_two_junction_stubs_never_grows_through_a_junction() {
         let o = out.stretches.iter().find(|o| o.id == s.id).unwrap();
         assert_eq!(o.points, s.points);
     }
-    // a panel grid is a real bridge, and its stretch stays as it was
-    assert!(out.stretches.iter().any(|s| s.bridge));
+    // an embankment is plain road: no stretch of it is a bridge any more
+    assert!(out.stretches.iter().all(|s| !s.bridge));
+    assert!(near(total(&out), total(&g), 1e-6));
 }
 
 #[test]
@@ -677,8 +1320,6 @@ fn the_room_says_why_it_ends() {
         RoomEnd::BridgeNode,
         RoomEnd::Bridge,
         RoomEnd::DeadEnd,
-        RoomEnd::KinkAtJoint { deg: 8.0 },
-        RoomEnd::TurnAfter { m: 3.0, deg: 6.0 },
         RoomEnd::ShortNeighbour,
         RoomEnd::Tunnel,
     ] {
@@ -687,7 +1328,7 @@ fn the_room_says_why_it_ends() {
 }
 
 #[test]
-fn bridges_that_meet_at_a_node_of_bridges_reach_it_and_none_is_filled() {
+fn bridges_that_meet_at_a_node_of_bridges_reach_it_and_grow_the_other_way() {
     // a fork of three bridges at node 2: a 2 m one and two of 10 m, each with road at its other end
     let g = build_graph(&[
         road(1, &[1, 3], &[(-50.0, 0.0), (-2.0, 0.0)]),
@@ -720,10 +1361,16 @@ fn bridges_that_meet_at_a_node_of_bridges_reach_it_and_none_is_filled() {
     ]);
     let (out, fits) = fit(&g);
     assert_eq!(fits.len(), 3);
+    // at the shared node no model has room, so each of the three reaches it exactly and grows into the road at
+    // its far end only; none of them is filled
     for f in &fits {
-        assert!(matches!(f.kind, BridgeKind::Panels { .. }), "{f:?}");
-        assert!(near(f.part_length, f.length, 1e-9), "{f:?}");
-        assert_eq!(f.grown, (0.0, 0.0));
+        assert_eq!(model(&f.kind), Some(("bridge_metal_25", 1)), "{f:?}");
+        assert!(
+            near(f.grown.0, 0.0, 1e-9) || near(f.grown.1, 0.0, 1e-9),
+            "{f:?}"
+        );
+        assert!(near(f.grown.0 + f.grown.1, 25.0 - f.length, 1e-6), "{f:?}");
+        assert_eq!(f.fallback, Vec::new(), "{f:?}");
         assert!(
             f.room_end.0 == RoomEnd::BridgeNode || f.room_end.1 == RoomEnd::BridgeNode,
             "{f:?}"
@@ -748,17 +1395,17 @@ fn a_filled_bridge_is_plain_road_for_the_room_beside_it() {
 }
 
 #[test]
-fn a_model_is_never_laid_on_a_bent_bridge() {
-    // a 17 m Asf1 bridge drawn as a 30 degree arc between straight roads
-    let radius = 17.0 / 30.0_f64.to_radians();
+fn a_model_is_never_laid_on_a_bridge_that_strays_too_far() {
+    // a 17 m Asf1 bridge drawn as a 40 degree arc between straight roads
+    let radius = 17.0 / 40.0_f64.to_radians();
     let arc: Vec<(f64, f64)> = (0..=10)
         .map(|k| {
-            let a = 30.0_f64.to_radians() * f64::from(k) / 10.0;
+            let a = 40.0_f64.to_radians() * f64::from(k) / 10.0;
             (radius * a.sin(), radius * (1.0 - a.cos()))
         })
         .collect();
     let end = *arc.last().unwrap();
-    let out_dir = (30.0_f64.to_radians().cos(), 30.0_f64.to_radians().sin());
+    let out_dir = (40.0_f64.to_radians().cos(), 40.0_f64.to_radians().sin());
     let nodes: Vec<i64> = (2..=12).collect();
     let g = build_graph(&[
         road(1, &[1, 2], &[(-100.0, 0.0), (0.0, 0.0)]),
@@ -771,13 +1418,19 @@ fn a_model_is_never_laid_on_a_bent_bridge() {
     ]);
     let (_, fits) = fit(&g);
     let f = &fits[0];
-    // 27 degrees over its own nine vertices (and 1.5 at each joint)
-    assert!(f.own_turn_deg > 25.0, "{f:?}");
-    assert!(matches!(f.kind, BridgeKind::Panels { .. }), "{f:?}");
-    assert!(matches!(
-        f.fallback.as_slice(),
-        [Fallback::ModelBends { .. }]
-    ));
+    // 36 degrees over its own nine vertices (and 4 at each joint): the deck grown 4.15 m into the straight road at
+    // each end lies 2.9 m to the side of the chord, past the 2 m limit, and nothing is underneath, so the ground is
+    // filled up to the road
+    assert!(f.own_turn_deg > 35.0, "{f:?}");
+    assert_eq!(f.kind, BridgeKind::Embankment, "{f:?}");
+    assert!(
+        matches!(
+            f.fallback.as_slice(),
+            [Fallback::ModelStrays { m, .. }, Fallback::NoModelFits] if *m > GROW_SIDEWAYS_M
+        ),
+        "{:?}",
+        f.fallback
+    );
 }
 
 #[test]
@@ -944,9 +1597,16 @@ fn every_bridge_of_the_input_is_in_the_output_list() {
     }
     assert_eq!(listed.len(), ids.len());
     let kinds: Vec<&BridgeKind> = fits.iter().map(|f| &f.kind).collect();
-    assert!(kinds.contains(&&BridgeKind::Fill));
-    assert!(kinds.iter().any(|k| matches!(k, BridgeKind::Panels { .. })));
-    assert!(kinds.iter().any(|k| matches!(k, BridgeKind::Model { .. })));
+    assert!(kinds.contains(&&BridgeKind::Fill), "{kinds:?}");
+    assert!(
+        kinds.iter().any(|k| matches!(k, BridgeKind::Model { .. })),
+        "{kinds:?}"
+    );
+    // the bridge of the ring has no road to grow into and nothing underneath: an embankment
+    assert!(
+        kinds.iter().any(|k| matches!(k, BridgeKind::Embankment)),
+        "{kinds:?}"
+    );
     // every stretch that was a bridge says what it is to be
     for id in &ids {
         let s = out.stretches.iter().find(|s| &s.id == id).unwrap();
@@ -972,6 +1632,7 @@ fn a_choice_closure_decides_and_the_graph_follows() {
         lead_radius: 15.0,
         slid: 0.0,
         below: Vec::new(),
+        on_embankment: false,
     };
     let (out, fits) = fit_bridges(&g, &choice, &|_| 0.0);
     assert!(near(len(bridge_of(&out)), 40.0, 1e-6));
@@ -1018,6 +1679,7 @@ fn a_neighbour_is_never_used_up() {
         lead_radius: 15.0,
         slid: 0.0,
         below: Vec::new(),
+        on_embankment: false,
     };
     let (out, fits) = fit_bridges(&g, &greedy, &|_| 0.0);
     assert!(
@@ -1039,23 +1701,25 @@ fn odd_sites_are_a_fill_or_a_row_and_say_so() {
         bridge_kind(&c, &site(f64::INFINITY, Family::Asf1, ROOM)),
         BridgeKind::Fill
     );
-    // an own turn that is not a number is no straight bridge
+    // a line that is not a number cannot be measured: no deck is laid on it
     let mut s = site(16.7, Family::Asf1, ROOM);
-    s.turn_deg = f64::NAN;
+    s.line = &A_LINE_THAT_IS_NOT_A_NUMBER;
     let choice = choose(&c, &s);
     assert!(matches!(
         choice.fallback.as_slice(),
-        [Fallback::ModelBends { deg, .. }] if deg.is_infinite()
+        [Fallback::ModelStrays { m, .. }, Fallback::NoModelFits] if m.is_infinite()
     ));
     assert!(format!("{s:?}").contains("BridgeSite"));
     for f in [
         Fallback::ModelNoRoom {
             model: "a\\b.p3d".to_string(),
         },
-        Fallback::ModelBends {
+        Fallback::ModelStrays {
             model: "a\\b.p3d".to_string(),
-            deg: 7.0,
+            m: 7.0,
         },
+        Fallback::NoModelFits,
+        Fallback::PanelsOverCrossing,
         Fallback::NoParts,
     ] {
         assert_ne!(f.to_string(), "");
@@ -1163,51 +1827,40 @@ fn bridges_are_joined_whichever_way_their_ways_run_and_a_ring_of_bridges_stays()
 }
 
 #[test]
-fn a_short_model_is_centred_or_keeps_to_the_node_of_bridges_and_the_fit_says_where() {
+fn a_bridge_whose_models_cannot_stand_on_the_ground_is_an_embankment() {
     let c = synthetic_catalog();
-    // the posts of bridge_wood_25 do not reach the ground in the middle: bridge_wood2 (19.7 m) on 25 m
+    // the posts of bridge_wood_25 do not reach the ground in the middle of a 4 m valley, and bridge_wood2 (19.7 m)
+    // is neither as long as a 25 m bridge nor ever chained: no model fits, nothing is underneath, and the ground
+    // is filled up to the road instead
     let valley = |at: f64, _: f64| if (2.0..20.0).contains(&at) { -4.0 } else { 0.0 };
-    let gap = 25.0 - 19.7;
-    let mut s = site_on(25.0, Family::Grav, ROOM, &valley);
-    let choice = choose(&c, &s);
-    assert_eq!(model(&choice.kind), Some(("bridge_wood2", 1)));
-    assert!(near(choice.grown.0, -gap / 2.0, 1e-5) && near(choice.grown.1, -gap / 2.0, 1e-5));
-    // it reaches the node of bridges at its start, or at its end
-    s.node_ends = (true, false);
-    let at_start = choose(&c, &s);
-    assert!(
-        near(at_start.grown.0, 0.0, 1e-5) && near(at_start.grown.1, -gap, 1e-5),
-        "{at_start:?}"
+    let choice = choose(&c, &site_on(25.0, Family::Grav, ROOM, &valley));
+    assert_eq!(choice.kind, BridgeKind::Embankment, "{choice:?}");
+    assert!(choice.on_embankment, "{choice:?}");
+    assert_eq!(choice.fallback.last(), Some(&Fallback::NoModelFits));
+    // on flat ground the same bridge is the wooden bridge on posts
+    let flat_bridge = choose(&c, &site(25.0, Family::Grav, ROOM));
+    assert_eq!(
+        model(&flat_bridge.kind),
+        Some(("bridge_wood_25", 1)),
+        "{flat_bridge:?}"
     );
-    s.node_ends = (false, true);
-    let at_end = choose(&c, &s);
-    assert!(
-        near(at_end.grown.0, -gap, 1e-5) && near(at_end.grown.1, 0.0, 1e-5),
-        "{at_end:?}"
-    );
-    // between two nodes of bridges it has no place: a panel grid, with the reason
-    s.node_ends = (true, true);
-    let between = choose(&c, &s);
-    assert!(
-        matches!(between.kind, BridgeKind::Panels { .. }),
-        "{between:?}"
-    );
-    assert!(matches!(
-        between.fallback.as_slice(),
-        [Fallback::ModelBetweenBridges { model }] if model.ends_with("bridge_wood2.p3d")
-    ));
-    assert_ne!(between.fallback[0].to_string(), "");
 }
 
 #[test]
 fn the_deck_thickness_is_the_panels_at_their_scale_or_the_model_measured() {
     use naves_core::bridgekind::deck_thickness;
     let c = synthetic_catalog();
-    // a 9 m bridge on gravel: three panels at scale 1, the synthetic panel is 0.24 m thick
+    // a 9 m gravel bridge with junctions right at its ends and a road crossing under it: no model fits over the
+    // road, so three panels at scale 1, and the synthetic panel is 0.24 m thick
     let g = build_graph(&[
-        road(1, &[1, 2], &[(-100.0, 0.0), (0.0, 0.0)]),
+        road(1, &[1, 2], &[(-1.0, 0.0), (0.0, 0.0)]),
+        road(5, &[1, 6], &[(-1.0, 0.0), (-1.0, 50.0)]),
+        road(6, &[1, 7], &[(-1.0, 0.0), (-1.0, -50.0)]),
         feature(2, Family::Grav, true, 1, &[2, 3], &[(0.0, 0.0), (9.0, 0.0)]),
-        road(3, &[3, 4], &[(9.0, 0.0), (109.0, 0.0)]),
+        road(3, &[3, 4], &[(9.0, 0.0), (10.0, 0.0)]),
+        road(7, &[4, 8], &[(10.0, 0.0), (10.0, 50.0)]),
+        road(8, &[4, 9], &[(10.0, 0.0), (10.0, -50.0)]),
+        road(20, &[20, 21], &[(4.5, -30.0), (4.5, 30.0)]),
     ]);
     let (out, _) = fit(&g);
     let panels = deck_thickness(&c, bridge_of(&out)).unwrap();
@@ -1273,8 +1926,8 @@ fn joined_and_grown_bridges_carry_the_metres_of_their_parts() {
 
 #[test]
 fn a_lead_laid_beyond_a_bend_keeps_the_metres_of_the_road_beside_the_bridge() {
-    // the fixture of the two 30 degree bends, every metre paved: the roads beside the bridge are re-laid on its axis
-    // and change length
+    // the fixture of the two 30 degree bends, every metre paved, on a bridge the plain deck covers exactly: the
+    // roads beside the bridge are re-laid on its axis and change length
     let (s30, c30) = 30.0_f64.to_radians().sin_cos();
     let mut g = build_graph(&[
         road(1, &[1, 2], &[(-50.0 * c30, 50.0 * s30), (0.0, 0.0)]),
@@ -1284,9 +1937,9 @@ fn a_lead_laid_beyond_a_bend_keeps_the_metres_of_the_road_beside_the_bridge() {
             true,
             1,
             &[2, 3],
-            &[(0.0, 0.0), (13.2, 0.0)],
+            &[(0.0, 0.0), (19.7, 0.0)],
         ),
-        road(3, &[3, 4], &[(13.2, 0.0), (13.2 + 50.0 * c30, 50.0 * s30)]),
+        road(3, &[3, 4], &[(19.7, 0.0), (19.7 + 50.0 * c30, 50.0 * s30)]),
     ]);
     for s in &mut g.stretches {
         s.paved_m = len(s);

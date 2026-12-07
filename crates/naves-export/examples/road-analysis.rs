@@ -697,12 +697,16 @@ fn main() {
         for b in &bridges {
             let (kind, count, abreast, scale) = match &b.kind {
                 naves_core::bridgekind::BridgeKind::Fill => ("fill".to_string(), 0, 0, 0.0),
+                naves_core::bridgekind::BridgeKind::Embankment => {
+                    ("embankment".to_string(), 0, 0, 0.0)
+                }
                 naves_core::bridgekind::BridgeKind::Panels {
                     count,
                     abreast,
                     scale,
                 } => ("panels".to_string(), *count, *abreast, *scale),
-                naves_core::bridgekind::BridgeKind::Model { model, count } => (
+                naves_core::bridgekind::BridgeKind::Model { model, count }
+                | naves_core::bridgekind::BridgeKind::Curve { model, count } => (
                     model
                         .rsplit('\\')
                         .next()
@@ -2356,8 +2360,10 @@ fn main() {
         let fits = &net.bridge_fits;
         let kind_of = |k: &naves_core::bridgekind::BridgeKind| match k {
             naves_core::bridgekind::BridgeKind::Fill => "fill".to_string(),
+            naves_core::bridgekind::BridgeKind::Embankment => "embankment".to_string(),
             naves_core::bridgekind::BridgeKind::Panels { .. } => "panels".to_string(),
-            naves_core::bridgekind::BridgeKind::Model { model, .. } => model
+            naves_core::bridgekind::BridgeKind::Model { model, .. }
+            | naves_core::bridgekind::BridgeKind::Curve { model, .. } => model
                 .rsplit('\\')
                 .next()
                 .unwrap_or(model)
@@ -8079,16 +8085,18 @@ fn judging_figures(
         percentile(&mut turns.clone(), 0.95),
         percentile(&mut turns, 1.0)
     );
-    let (mut model, mut panels, mut fill) = (0, 0, 0);
+    let (mut model, mut curve, mut panels, mut embankment, mut fill) = (0, 0, 0, 0, 0);
     for b in bridges {
         match b.kind {
             BridgeKind::Model { .. } => model += 1,
+            BridgeKind::Curve { .. } => curve += 1,
             BridgeKind::Panels { .. } => panels += 1,
+            BridgeKind::Embankment => embankment += 1,
             BridgeKind::Fill => fill += 1,
         }
     }
     println!(
-        "BRIDGEKINDS model {model} panel grid {panels} other {fill} of {}",
+        "BRIDGEKINDS model {model} curve chain {curve} panel grid {panels} embankment {embankment} other {fill} of {}",
         bridges.len()
     );
     let by_id: BTreeMap<&str, &naves_core::roadnet::Stretch> =
