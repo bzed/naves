@@ -376,7 +376,9 @@ an error. Water under a bridge keeps it a bridge whatever its height, and so doe
 A road tagged as a bridge crosses only small water (a stream, ditch or drain of at most 2.5 m) and its line stands
 at least a pipe's diameter plus 0.5 m and less than **6 m** above the original ground at the water. It is not built as a
 bridge: the road is plain road on a fill, and the concrete pipes (as many as the fill is wide, the number is in the
-message) carry the water under it. Information, not an error; look at the site if the bridge was a real one, and tag the
+message) carry the water under it. Their mouths are cut open in the terrain (a channel as wide as the pipe plus 0.5 m on each
+side, 3 m long at the pipe's bottom height, then graded up to the ground); a pipe you cannot see in the game is a
+bug to report. Information, not an error; look at the site if the bridge was a real one, and tag the
 water wider than 2.5 m, or remove it from the data, to keep a bridge there. A bridge higher than that over the stream keeps
 its bridge.
 

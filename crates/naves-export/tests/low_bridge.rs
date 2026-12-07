@@ -555,3 +555,305 @@ fn the_ramp_of_a_levelled_crossing_is_dropped() {
     assert!(found[0].message.contains("20:7-9"), "{}", found[0].message);
     assert!(found[0].message.contains("dropped"), "{}", found[0].message);
 }
+
+/// The whole build over a low bridge: the pipes of the culvert stand at the stream and its mouths are open.
+#[cfg(unix)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::type_complexity,
+    reason = "test helper code; the protobuf helpers are one-off"
+)]
+mod culvert_build {
+    use std::io::Cursor;
+    use std::path::Path;
+
+    use naves_core::bridgekind::BridgeKind;
+    use naves_core::catalog::testing::synthetic_catalog;
+    use naves_core::culvert::MOUTH_M;
+    use naves_core::objects::piece_transform;
+    use naves_core::project::Project;
+    use naves_export::generate::{Generated, generate};
+    use naves_export::testing::FakeEnv;
+    use tiff::encoder::{TiffEncoder, colortype};
+    use tiff::tags::Tag;
+
+    fn varint(mut v: u64, out: &mut Vec<u8>) {
+        while v >= 0x80 {
+            out.push((v & 0x7f) as u8 | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
+
+    fn zigzag(v: i64) -> u64 {
+        ((v << 1) ^ (v >> 63)) as u64
+    }
+
+    fn bytes_field(field: u64, data: &[u8], out: &mut Vec<u8>) {
+        varint(field << 3 | 2, out);
+        varint(data.len() as u64, out);
+        out.extend_from_slice(data);
+    }
+
+    fn varint_field(field: u64, v: u64, out: &mut Vec<u8>) {
+        varint(field << 3, out);
+        varint(v, out);
+    }
+
+    fn packed(values: impl IntoIterator<Item = u64>) -> Vec<u8> {
+        let mut out = Vec::new();
+        for v in values {
+            varint(v, &mut out);
+        }
+        out
+    }
+
+    fn block(kind: &str, body: &[u8], file: &mut Vec<u8>) {
+        let mut blob = Vec::new();
+        bytes_field(1, body, &mut blob);
+        let mut header = Vec::new();
+        bytes_field(1, kind.as_bytes(), &mut header);
+        varint_field(3, blob.len() as u64, &mut header);
+        file.extend_from_slice(&u32::try_from(header.len()).unwrap().to_be_bytes());
+        file.extend_from_slice(&header);
+        file.extend_from_slice(&blob);
+    }
+
+    /// A minimal OSM PBF: nodes (id, lat, lon in degrees) and ways (id, node ids, tags).
+    fn pbf(nodes: &[(i64, f64, f64)], ways: &[(i64, Vec<i64>, Vec<(&str, &str)>)]) -> Vec<u8> {
+        let mut file = Vec::new();
+        let mut header = Vec::new();
+        bytes_field(4, b"OsmSchema-V0.6", &mut header);
+        block("OSMHeader", &header, &mut file);
+        let mut strings: Vec<String> = vec![String::new()];
+        let table = |s: &str, strings: &mut Vec<String>| -> u64 {
+            if let Some(i) = strings.iter().position(|x| x == s) {
+                i as u64
+            } else {
+                strings.push(s.to_string());
+                (strings.len() - 1) as u64
+            }
+        };
+        let mut group = Vec::new();
+        for &(id, lat, lon) in nodes {
+            let mut node = Vec::new();
+            varint_field(1, zigzag(id), &mut node);
+            varint_field(8, zigzag((lat * 1e7).round() as i64), &mut node);
+            varint_field(9, zigzag((lon * 1e7).round() as i64), &mut node);
+            bytes_field(1, &node, &mut group);
+        }
+        for (id, refs, tags) in ways {
+            let mut way = Vec::new();
+            varint_field(1, *id as u64, &mut way);
+            let keys: Vec<u64> = tags.iter().map(|(k, _)| table(k, &mut strings)).collect();
+            let vals: Vec<u64> = tags.iter().map(|(_, v)| table(v, &mut strings)).collect();
+            bytes_field(2, &packed(keys), &mut way);
+            bytes_field(3, &packed(vals), &mut way);
+            let mut last = 0;
+            let deltas: Vec<u64> = refs
+                .iter()
+                .map(|&r| {
+                    let d = zigzag(r - last);
+                    last = r;
+                    d
+                })
+                .collect();
+            bytes_field(8, &packed(deltas), &mut way);
+            bytes_field(3, &way, &mut group);
+        }
+        let mut table_msg = Vec::new();
+        for s in &strings {
+            bytes_field(1, s.as_bytes(), &mut table_msg);
+        }
+        let mut primitive = Vec::new();
+        bytes_field(1, &table_msg, &mut primitive);
+        bytes_field(2, &group, &mut primitive);
+        block("OSMData", &primitive, &mut file);
+        file
+    }
+
+    const CENTRE: (f64, f64) = (47.55, 12.975);
+    const MAP_M: f64 = 1000.0;
+    const FLAT_M: f64 = 500.0;
+    /// The gully is 30 m wide and 5 m deep where the stream crosses the road, and shallower along the stream by
+    /// `GRADE` per metre, so that the stream's ground rises towards both mouths of the pipes.
+    const GRADE: f64 = 0.15;
+
+    fn lon_of(x: f64) -> f64 {
+        CENTRE.1 + (x - MAP_M / 2.0) / 75_100.0
+    }
+
+    fn lat_of(y: f64) -> f64 {
+        CENTRE.0 - (y - MAP_M / 2.0) / 111_000.0
+    }
+
+    /// The DEM: flat ground with a V-shaped gully north to south at x = 500, [`GRADE`] shallower per metre away from
+    /// y = 500.
+    fn dem() -> Vec<u8> {
+        let (west, north, pixel) = (12.96, 47.56, 0.00005);
+        let (columns, rows) = (600_u32, 400_u32);
+        let mut data = Vec::new();
+        for row in 0..rows {
+            let lat = north - (f64::from(row) + 0.5) * pixel;
+            let y = (lat - CENTRE.0) * 111_000.0 + MAP_M / 2.0;
+            let depth = (5.0 - GRADE * (y - 500.0).abs()).max(0.0);
+            for column in 0..columns {
+                let lon = west + (f64::from(column) + 0.5) * pixel;
+                let x = (lon - CENTRE.1) * 75_100.0 + MAP_M / 2.0;
+                let across = ((x - 500.0).abs() / 15.0).min(1.0);
+                data.push((FLAT_M - depth * (1.0 - across)) as f32);
+            }
+        }
+        let mut cur = Cursor::new(Vec::new());
+        {
+            let mut enc = TiffEncoder::new(&mut cur).unwrap();
+            let mut img = enc
+                .new_image::<colortype::Gray32Float>(columns, rows)
+                .unwrap();
+            let keys: [u16; 16] = [1, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326];
+            img.encoder()
+                .write_tag(Tag::ModelPixelScaleTag, &[pixel, pixel, 0.0][..])
+                .unwrap();
+            img.encoder()
+                .write_tag(
+                    Tag::ModelTiepointTag,
+                    &[0.0, 0.0, 0.0, west, north, 0.0][..],
+                )
+                .unwrap();
+            img.encoder()
+                .write_tag(Tag::GeoKeyDirectoryTag, &keys[..])
+                .unwrap();
+            img.write_data(&data).unwrap();
+        }
+        cur.into_inner()
+    }
+
+    /// A gravel track east to west at y = 500 whose 30 m middle is a bridge over the gully, with a stream in the
+    /// gully's bottom.
+    fn built(dir: &Path) -> Generated {
+        let env = FakeEnv::new(&dir.join("fake")).unwrap();
+        let proj = dir.join("proj");
+        std::fs::create_dir_all(proj.join("dem")).unwrap();
+        std::fs::create_dir_all(proj.join("osm")).unwrap();
+        std::fs::write(proj.join("dem/gully.tif"), dem()).unwrap();
+        let nodes = [
+            (50, lat_of(500.0), lon_of(100.0)),
+            (51, lat_of(500.0), lon_of(485.0)),
+            (52, lat_of(500.0), lon_of(515.0)),
+            (53, lat_of(500.0), lon_of(900.0)),
+            (60, lat_of(400.0), lon_of(500.0)),
+            (61, lat_of(600.0), lon_of(500.0)),
+        ];
+        let track = vec![("highway", "track"), ("tracktype", "grade2")];
+        let mut deck = track.clone();
+        deck.push(("bridge", "yes"));
+        let ways = [
+            (10, vec![50, 51], track.clone()),
+            (11, vec![51, 52], deck),
+            (12, vec![52, 53], track),
+            (13, vec![60, 61], vec![("waterway", "stream")]),
+        ];
+        std::fs::write(proj.join("osm/bridge.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+        let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
+        p.scale.horizontal = 1.0;
+        p.scale.height = 1.0;
+        p.grid.terrain_size = 512;
+        p.grid.land_size = 64;
+        p.sources.dem = vec!["dem/gully.tif".into()];
+        p.sources.osm = vec!["osm/bridge.osm.pbf".into()];
+        p.save(&proj).unwrap();
+        naves_export::osm_import::import(&proj, &p, false).unwrap();
+        generate(&proj, &p, &env.tools(), &|_| {}).unwrap()
+    }
+
+    #[test]
+    fn the_pipes_stand_at_the_stream_and_its_mouths_are_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let generated = built(dir.path());
+        let fit = generated
+            .bridges
+            .iter()
+            .find(|f| matches!(f.kind, BridgeKind::Culvert { .. }))
+            .unwrap_or_else(|| panic!("no culvert: {:?}", generated.bridges));
+        let BridgeKind::Culvert { crossings, pipe } = &fit.kind else {
+            unreachable!()
+        };
+        assert_eq!(crossings.len(), 1, "{crossings:?}");
+        let crossing = &crossings[0];
+        assert_eq!(pipe, synthetic_catalog().pipe().unwrap());
+
+        // the build places `count` pipes, end to end along the stream, their bottom on the stream's ground
+        let pipes: Vec<usize> = generated
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.model == pipe.model)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(pipes.len(), crossing.count, "{:?}", generated.objects);
+        let (hx, hy) = crossing.heading;
+        for (n, &i) in pipes.iter().enumerate() {
+            let object = &generated.objects[i];
+            assert!((object.scale - 1.0).abs() < 1e-9);
+            let middle = (n as f64 - (crossing.count as f64 - 1.0) / 2.0) * pipe.length;
+            let (ex, ey) = (crossing.at.0 + middle * hx, crossing.at.1 + middle * hy);
+            assert!(
+                (object.x - ex).abs() < 1e-3 && (object.y - ey).abs() < 1e-3,
+                "pipe {n} is at ({}, {}), not at ({ex}, {ey})",
+                object.x,
+                object.y
+            );
+            let bottom = f64::from(generated.heights[i]) + pipe.bottom;
+            assert!(
+                (bottom - crossing.ground).abs() < 0.1,
+                "pipe {n}: bottom {bottom}, stream {}",
+                crossing.ground
+            );
+            // the model's long axis (z here) lies along the stream: the transform's image of z
+            let t = piece_transform(object, generated.heights[i]);
+            let axis = if pipe.axis_x {
+                (f64::from(t[0]), f64::from(t[2]))
+            } else {
+                (f64::from(t[6]), f64::from(t[8]))
+            };
+            // east, north: the image of x is (cos, -sin), of z (sin, cos)
+            let (east, north) = if pipe.axis_x { (axis.0, -axis.1) } else { axis };
+            assert!(
+                (east * hx + north * hy).abs() > 0.999,
+                "pipe {n} lies across the stream: ({east}, {north}) against ({hx}, {hy})"
+            );
+        }
+
+        // the ground at both mouths is at the pipe's bottom, 1 m and MOUTH_M - 0.5 m beyond the row's ends, on the
+        // stream line. 0.3 m: the grid's cells are 2 m and the channel's edge cells grade up by a quarter of that
+        let half_row = crossing.count as f64 * pipe.length / 2.0;
+        for sign in [-1.0, 1.0] {
+            for beyond in [1.0, MOUTH_M - 0.5] {
+                let d = sign * (half_row + beyond);
+                let at = (crossing.at.0 + d * hx, crossing.at.1 + d * hy);
+                let ground = f64::from(generated.heightmap.sample(at.0, at.1).height);
+                let original = f64::from(generated.base.sample(at.0, at.1).height);
+                assert!(
+                    (ground - crossing.ground).abs() < 0.3,
+                    "the mouth at {beyond} m is at {ground}, the pipe's bottom at {} (the original ground {original})",
+                    crossing.ground
+                );
+            }
+        }
+
+        // the road over the pipes is at least the pipe's top and the cover above it
+        let road = f64::from(
+            generated
+                .heightmap
+                .sample(crossing.at.0, crossing.at.1)
+                .height,
+        );
+        let top = crossing.ground + pipe.diameter;
+        assert!(
+            road >= top + naves_core::bridgekind::COVER_M - 0.05,
+            "the road is at {road}, the pipes' top at {top}"
+        );
+    }
+}

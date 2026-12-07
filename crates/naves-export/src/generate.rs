@@ -23,6 +23,7 @@ use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_w
 use naves_core::conform::{
     AreaPatch, Conformed, LevelPatch, buried_in_decks, conform_held, floating_posts,
 };
+use naves_core::culvert::{open_mouths, pipe_objects};
 use naves_core::dem::Dem;
 use naves_core::dips::{Dip, DipAction, decide, find_dips};
 use naves_core::edits::objects::{BridgeReplacement, Earthwork, PlacedModel};
@@ -2288,6 +2289,9 @@ pub fn generate_from(
         &project.scale,
         &way_exists,
     );
+    // the ground at the mouths of the culverts' pipes, after every earthwork of the roads and of the user's edits:
+    // nothing shapes the terrain after this, so nothing fills a mouth again
+    open_mouths(&mut heightmap, &roads.net.bridge_fits);
     let mut generated = road_objects(&roads.net);
     let placed_edits = apply_object_edits(
         &mut generated,
@@ -2310,6 +2314,11 @@ pub fn generate_from(
     // the placed models come after the generated objects, the replaced bridges after them
     objects.extend(placed_edits.objects);
     heights.extend(placed_edits.heights);
+    // the pipes of the culverts come last, each at the height its bottom lies on the stream's ground
+    for pipe in pipe_objects(&roads.net.bridge_fits) {
+        objects.push(pipe.object);
+        heights.push(narrow(pipe.height));
+    }
 
     let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
     if !unprojected.is_empty() {

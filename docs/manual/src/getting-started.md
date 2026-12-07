@@ -697,7 +697,12 @@ culvert-sized stream, and a ditch or a drain with `tunnel=culvert` is no water a
 deep gap but at the stream itself), its line stands **less than 6 m** above the original ground at the stream, and at
 least a pipe's diameter plus 0.5 m of cover above it, the bridge is not built: the road is plain road on an embankment
 held to the bridge's line, as for a bridge with nothing under it, with the ground filled up to it, and the concrete
-pipe of the game's install carries the stream under it. How many pipes lie end to end along the stream is the
+pipe of the game's install carries the stream under it. The pipes are placed as objects, end to end along the
+stream, centred on its crossing with the road, never scaled, each with its lowest point at the stream's original
+ground. Both ends are kept open: at each end of the row the ground is cut down to the pipe's bottom over a channel as
+wide as the pipe plus 0.5 m on each side, for 3 m out from the pipe end (`naves_core::culvert::MOUTH_M`), and graded
+back up to the ground at the slope of the gentlest cutting (45°). This runs after all other earthworks, so nothing
+fills a mouth again; the ground over the pipes does not stand higher than the road. How many pipes lie end to end along the stream is the
 footprint of the fill (the road's width plus, on each side, the fill's run at the gentlest embankment slope of the
 earthworks, 0.667) over the pipe's length, rounded up, at least one. A bridge 6 m or more above the stream, one lower
 than the pipe and its cover, one over a river, a canal, a wider stream or a water area, and any bridge in an install
