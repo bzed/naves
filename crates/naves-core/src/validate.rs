@@ -23,7 +23,7 @@ use crate::osm::LandPolygon;
 use crate::profile::{CLEARANCE_TOLERANCE_M, GradeExcess, GradeExcessKind, Profiles};
 use crate::reroute::{RerouteReport, ZoneOutcome};
 use crate::roadnet::DroppedDuplicate;
-use crate::roadplace::{OVERLAY_DROP_M, PlacedKind, PlacedNetwork};
+use crate::roadplace::{OVERLAY_DROP_M, PlacedKind, PlacedNetwork, PlacedRoad};
 use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
 
@@ -73,6 +73,8 @@ pub enum Rule {
     JoinWithoutJunction,
     /// A tunnel that got no pieces.
     TunnelOmitted,
+    /// A short tunnel that a bridge crosses, built as a plain road below it (information).
+    TunnelMadeUnderpass,
     /// Two junctions too close together for the difference of their heights.
     JunctionTooSteep,
     /// A road planned further from the original ground than fits its terrain.
@@ -148,7 +150,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 45] = [
+    pub const ALL: [Rule; 46] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -162,6 +164,7 @@ impl Rule {
         Rule::OrphanedEdit,
         Rule::JoinWithoutJunction,
         Rule::TunnelOmitted,
+        Rule::TunnelMadeUnderpass,
         Rule::JunctionTooSteep,
         Rule::RoadFarFromGround,
         Rule::RoadOverWater,
@@ -220,6 +223,7 @@ impl Rule {
             Rule::OrphanedEdit => "orphaned_edit",
             Rule::JoinWithoutJunction => "join_without_junction",
             Rule::TunnelOmitted => "tunnel_omitted",
+            Rule::TunnelMadeUnderpass => "tunnel_made_underpass",
             Rule::JunctionTooSteep => "junction_too_steep",
             Rule::RoadFarFromGround => "road_far_from_ground",
             Rule::RoadOverWater => "road_over_water",
@@ -695,6 +699,27 @@ fn duplicate_violations(duplicates: &[DroppedDuplicate]) -> Vec<Violation> {
                     d.stretch,
                     d.kept,
                     d.to_m - d.from_m
+                ),
+            )
+        })
+        .collect()
+}
+
+/// One violation for each short tunnel that became an underpass (`tunnel_made_underpass`), where the underpass is
+/// placed (at the first point of the map for a stretch that got no pieces).
+fn underpass_violations(underpasses: &[(String, String)], roads: &[PlacedRoad]) -> Vec<Violation> {
+    underpasses
+        .iter()
+        .map(|(stretch, bridge)| {
+            let at = roads
+                .iter()
+                .find(|r| &r.slot.stretch == stretch)
+                .map_or((0.0, 0.0), |r| (r.start.x, r.start.y));
+            violation(
+                Rule::TunnelMadeUnderpass,
+                at,
+                format!(
+                    "The tunnel {stretch} is short and passes under the bridge {bridge}: it is built as an underpass below it"
                 ),
             )
         })
@@ -1623,6 +1648,7 @@ pub fn check_roads(
             format!("Tunnel {id} has no pieces: real tunnels need terrain holes"),
         )
     }));
+    out.extend(underpass_violations(&net.underpasses, &net.roads));
     out.extend(clearance_violations(profiles));
     out.extend(duplicate_violations(&net.duplicates));
     out.extend(clean_violations(&net.clean));

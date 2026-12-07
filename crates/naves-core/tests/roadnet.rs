@@ -14,8 +14,9 @@ use naves_core::catalog::Family;
 use naves_core::features::{Feature, FeatureKind, Source};
 use naves_core::lot::Paving;
 use naves_core::roadnet::{
-    BridgeSpan, DUPLICATE_MAX_HEADING_DEG, DUPLICATE_MIN_M, RoadGraph, Stretch, build_graph,
-    chains, drop_duplicates, over_crossings, overlay_rank, rings, with_bridge_spans,
+    BridgeSpan, DUPLICATE_MAX_HEADING_DEG, DUPLICATE_MIN_M, RoadGraph, Stretch, UNDERPASS_MAX_M,
+    build_graph, chains, crossings_under, drop_duplicates, open_underpasses, over_crossings,
+    overlay_rank, rings, with_bridge_spans,
 };
 use proptest::prelude::*;
 
@@ -1305,4 +1306,117 @@ fn the_untagged_metres_are_what_no_way_tags_and_never_negative() {
     s.paved_m = len(&s) + 1e-13;
     s.unpaved_m = 0.0;
     assert!(s.untagged_m().abs() < 1e-12 && s.untagged_m() >= 0.0);
+}
+
+// --- underpasses ----------------------------------------------------------------------------------------------
+
+/// A way of `family` with its tunnel tag set (and its layer).
+fn tunnel_way(
+    way: i64,
+    family: Family,
+    layer: i8,
+    nodes: &[i64],
+    points: &[(f64, f64)],
+) -> Feature {
+    let mut f = feature(way, family, false, nodes, points);
+    if let FeatureKind::Road {
+        tunnel, layer: l, ..
+    } = &mut f.kind
+    {
+        *tunnel = true;
+        *l = layer;
+    }
+    f
+}
+
+/// A bridge along y = 0 and a tunnel square under it at x = 20: the tunnel is `length` metres long, its two halves
+/// are plain roads of the same surface on either side of it, and `crossing_road` adds a plain road across the
+/// tunnel at the same place (a short tunnel that no bridge spans).
+fn under_a_bridge(length: f64, crossing_road: bool) -> Vec<Feature> {
+    let half = length / 2.0;
+    let mut features = vec![
+        feature(1, Family::Asf2, false, &[1, 2], &[(-50.0, 0.0), (0.0, 0.0)]),
+        feature(2, Family::Asf2, true, &[2, 3], &[(0.0, 0.0), (40.0, 0.0)]),
+        feature(3, Family::Asf2, false, &[3, 4], &[(40.0, 0.0), (90.0, 0.0)]),
+        tunnel_way(4, Family::Grav, -1, &[5, 6], &[(20.0, -half), (20.0, half)]),
+        feature(
+            5,
+            Family::Grav,
+            false,
+            &[7, 5],
+            &[(20.0, -half), (20.0, -half - 50.0)],
+        ),
+        feature(
+            6,
+            Family::Grav,
+            false,
+            &[6, 8],
+            &[(20.0, half), (20.0, half + 50.0)],
+        ),
+    ];
+    if crossing_road {
+        features.push(feature(
+            9,
+            Family::Asf3,
+            false,
+            &[9, 10],
+            &[(-30.0, 2.0), (70.0, 2.0)],
+        ));
+    }
+    features
+}
+
+/// The index of the bridge stretch of `graph`, by its way id.
+fn bridge_at(graph: &RoadGraph, way: i64) -> usize {
+    let id = format!("{way}:");
+    graph
+        .stretches
+        .iter()
+        .position(|s| s.id.starts_with(&id) && s.bridge)
+        .unwrap()
+}
+
+#[test]
+fn a_short_tunnel_under_a_bridge_is_an_underpass_below_it() {
+    let g = build_graph(&under_a_bridge(30.0, false));
+    let bridge = bridge_at(&g, 2);
+    // the tunnel keeps a bridge off it, so nothing is found under the bridge before it is opened
+    let under = crossings_under(&g, bridge);
+    assert!(under.is_empty(), "{under:?}");
+    assert_eq!(g.stretches.iter().filter(|s| s.tunnel).count(), 1);
+    let (opened, changed) = open_underpasses(&g);
+    assert_eq!(changed, vec!["4:5-6".to_string()]);
+    assert_eq!(opened.stretches.iter().filter(|s| s.tunnel).count(), 0);
+    let under = crossings_under(&opened, bridge);
+    assert_eq!(under.len(), 1, "{under:?}");
+    let lower = &opened.stretches[under[0].lower];
+    assert_eq!(lower.id, "4:5-6");
+    assert!((len(lower) - 30.0).abs() < 1e-6);
+    // the underpass is a road of the graph, so the bridge is found over it both ways round
+    assert!(over_crossings(&opened).iter().any(|c| c.upper == bridge));
+}
+
+#[test]
+fn a_long_tunnel_under_a_bridge_stays_a_tunnel() {
+    let g = build_graph(&under_a_bridge(UNDERPASS_MAX_M + 20.0, false));
+    let bridge = bridge_at(&g, 2);
+    let (opened, changed) = open_underpasses(&g);
+    assert!(changed.is_empty(), "{changed:?}");
+    assert_eq!(opened, g);
+    let under = crossings_under(&opened, bridge);
+    assert!(under.is_empty(), "{under:?}");
+}
+
+#[test]
+fn a_short_tunnel_that_crosses_no_bridge_stays_a_tunnel() {
+    // no bridge anywhere: the plain road that crosses the tunnel is no bridge, so the tunnel is no underpass
+    let features: Vec<Feature> = under_a_bridge(30.0, true)
+        .into_iter()
+        .filter(|f| f.way_id != 2)
+        .collect();
+    let g = build_graph(&features);
+    let (opened, changed) = open_underpasses(&g);
+    assert!(changed.is_empty(), "{changed:?}");
+    assert_eq!(opened, g);
+    assert_eq!(opened.stretches.iter().filter(|s| s.tunnel).count(), 1);
 }

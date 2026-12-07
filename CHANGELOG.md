@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A tunnel of at most 40 m that a bridge crosses is built as an underpass: the tunnel stretch becomes an ordinary road below the bridge (it keeps the surface, the line and the pieces of its surface), so the bridge is placed over it and keeps its clearance, instead of leaving the tunnel out and treating the road beside the deck as ground level road whose ground then covers the deck end. A longer tunnel, and a tunnel that no bridge crosses, stays a tunnel as before. Every underpass is reported as `tunnel_made_underpass`, with the stretch and the bridge, in the road findings.
+
 ### Changed
 
 - A bridge model is no longer laid over a road that stands above it: a model's deck (half the model's width plus half a piece of another road's surface plus a metre) must stay clear of every other road of the map, other than its own road, the road it grows into and the roads that pass below it, but only where that road's ground is higher than the deck's. A road that ends beside the deck, runs along it, or meets the bridge where its deck grew past the junction used to leave its ground held in the deck (the finding `bridge_buried`); now the growth goes to the other end, the next model is tried, and a model that every placement would put under such a road's ground is left out with `<model> would lie under the ground of the road <id> beside it, X m above its deck` in `build/report.json` (an unknown height there counts as a conflict). A side road that forks off at the deck's own level, in a cutting below it, or that only leaves the node a deck's end stands on is no reason against a model, so a bridge whose side road forks off level at the deck's end keeps its bridge model again; the height a road is measured at is the original ground at its points, and the deck's is the line between the ground at the ends of the part, as for the posts of a model.

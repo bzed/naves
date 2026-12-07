@@ -54,7 +54,8 @@ use naves_core::project::{HeightSolve, Project, Scale};
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadnet::{
     BridgeOverRoad, DroppedDuplicate, RoadGraph, build_graph, collapse_small_rings,
-    drop_duplicates, over_crossings, stretch_ways, with_bridge_spans,
+    crossings_under, drop_duplicates, open_underpasses, over_crossings, stretch_ways,
+    with_bridge_spans,
 };
 use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, longest_bridge, place_network};
 use naves_core::sideslope::side_slopes;
@@ -471,6 +472,9 @@ pub struct FittedGraph {
     pub graph: RoadGraph,
     /// The parts of roads that were dropped as drawn twice.
     pub duplicates: Vec<DroppedDuplicate>,
+    /// The short tunnels that a bridge crosses and that are plain roads below it now, each with the bridge, by
+    /// stretch id (see [`open_underpasses`]).
+    pub underpasses: Vec<(String, String)>,
     /// What the clean-up of the graph did after that (see [`netclean::clean`]), and the roundabouts that were
     /// collapsed before it.
     pub clean: CleanReport,
@@ -596,8 +600,11 @@ pub fn fitted_graph_from(
     bridge_water: &[WaterLine],
 ) -> FittedGraph {
     // a roundabout smaller than `ROUNDABOUT_KEEP_M` or than the tightest arc of its surface is a plain crossing
-    let (flat, roundabouts) =
+    let (roundabouts_collapsed, roundabouts) =
         collapse_small_rings(&build_graph(features), &|f| catalog.tightest_arc(f));
+    // a short tunnel under a bridge is an underpass: a plain road below the bridge, before anything reads the graph
+    let (flat, opened) = open_underpasses(&roundabouts_collapsed);
+    let underpasses = underpass_bridges(&flat, &opened);
     let (deduplicated, duplicates) = drop_duplicates(&flat);
     let cell_m = f64::from(base.cell_m);
     // The lots are judged on the graph as the roads come in (the duplicates dropped, before the clean-up takes
@@ -677,6 +684,7 @@ pub fn fitted_graph_from(
         built,
         graph,
         duplicates,
+        underpasses,
         clean,
         smooth,
         smooth_time,
@@ -686,6 +694,28 @@ pub fn fitted_graph_from(
         lots_time,
         bridges,
     }
+}
+
+/// The bridge each stretch of `opened` (see [`open_underpasses`]) passes under, as the underpass and the bridge by
+/// stretch id; the bridge is empty where the graph has none over it.
+fn underpass_bridges(graph: &RoadGraph, opened: &[String]) -> Vec<(String, String)> {
+    let above = |under: usize| {
+        graph
+            .stretches
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.bridge)
+            .find(|&(j, _)| crossings_under(graph, j).iter().any(|c| c.lower == under))
+            .map(|(_, s)| s.id.clone())
+            .unwrap_or_default()
+    };
+    opened
+        .iter()
+        .filter_map(|id| {
+            let under = graph.stretches.iter().position(|s| &s.id == id)?;
+            Some((id.clone(), above(under)))
+        })
+        .collect()
 }
 
 /// The length of the bridge model a bridge over a dip on a road of `family` gets.
@@ -785,7 +815,11 @@ pub fn plan_roads_with(
 /// planning keeps a route from crossing more often than the drawn line does. `bridge_water` are the water lines
 /// under the OpenStreetMap bridges ([`bridge_water_lines`]): a line that crosses a bridge is something underneath
 /// it, so the bridge is split around the part that spans it (see [`fit_bridges_with_water`]).
-#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one input per source and switch; the steps read in the order the build takes them"
+)]
 fn plan_roads_from(
     features: &[Feature],
     catalog: &PieceCatalog,
@@ -802,6 +836,7 @@ fn plan_roads_from(
     let FittedGraph {
         graph: widened,
         duplicates,
+        underpasses,
         clean,
         smooth,
         smooth_time,
@@ -890,6 +925,7 @@ fn plan_roads_from(
         (graph, placed, left, true)
     };
     placed.net.duplicates = duplicates;
+    placed.net.underpasses = underpasses;
     // an access road the placement dropped behind its cut gets no entry junction either: count it as a lost entry
     // and keep it for the finding (`road_in_lot_dropped`), as the clean-up does for an entry whose node went
     let unplaced = naves_core::netclean::entries_without_road(&placed.net, &entries);

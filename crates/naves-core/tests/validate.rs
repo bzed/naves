@@ -514,6 +514,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::OrphanedEdit,
         Rule::JoinWithoutJunction,
         Rule::TunnelOmitted,
+        Rule::TunnelMadeUnderpass,
         Rule::JunctionTooSteep,
         Rule::RoadFarFromGround,
         Rule::RoadOverWater,
@@ -2017,4 +2018,31 @@ fn a_lot_over_hand_shaped_ground_says_so() {
         found[0].message,
         "A lot meets ground you shaped by hand 2.0 m away from its height here"
     );
+}
+
+#[test]
+fn an_underpass_is_reported_with_its_stretch_and_its_bridge() {
+    let mut n = net(vec![road(0, PlacedKind::Piece, (10.0, 20.0))]);
+    n.underpasses.push(("s".to_string(), "5:1-2".to_string()));
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let found = only(Rule::TunnelMadeUnderpass, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert!(found[0].message.contains("5:1-2"), "{}", found[0].message);
+    // the position is where the underpass is placed, so the finding can be shown on the map
+    assert_eq!(found[0].at, (10.0, 20.0));
+    // a stretch that got no pieces is shown where the map starts
+    let mut unplaced = net(vec![]);
+    unplaced
+        .underpasses
+        .push(("t".to_string(), "6:3-4".to_string()));
+    let v = run(
+        &unplaced,
+        &Profiles::default(),
+        &conformed(),
+        &[],
+        &[],
+        &[],
+        &[],
+    );
+    assert_eq!(only(Rule::TunnelMadeUnderpass, &v)[0].at, (0.0, 0.0));
 }

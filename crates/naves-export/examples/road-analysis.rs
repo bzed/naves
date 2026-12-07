@@ -289,6 +289,7 @@ fn main() {
         graph: widened,
         built,
         duplicates,
+        underpasses: _,
         clean,
         smooth,
         smooth_time,

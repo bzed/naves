@@ -243,6 +243,10 @@ pub struct PlacedNetwork {
     pub warnings: Vec<String>,
     /// Parts of roads left out because a higher road runs along them (one road drawn twice in the source).
     pub duplicates: Vec<crate::roadnet::DroppedDuplicate>,
+    /// Short tunnels that a bridge crosses and that are built as plain roads below it, with the bridge, by stretch
+    /// id (set by the build before the placement, like `duplicates`; see
+    /// [`crate::roadnet::open_underpasses`]).
+    pub underpasses: Vec<(String, String)>,
     /// What the clean-up of the graph did (set by the build after the placement, like `duplicates`).
     pub clean: crate::netclean::CleanReport,
     /// What the smoothing of the graph did (set by the build after the placement, like `duplicates`); `None`

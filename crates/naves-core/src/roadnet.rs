@@ -570,6 +570,55 @@ pub fn crossings_under(graph: &RoadGraph, upper: usize) -> Vec<OverCrossing> {
     out
 }
 
+/// The longest tunnel, in metres, that a bridge over it turns into an underpass: a tunnel stretch no longer than
+/// this that a bridge stretch crosses (see [`open_underpasses`]) is a road below the bridge, not a tunnel. A longer
+/// tunnel keeps out of the placement as a tunnel does (see [`crate::roadplace`]).
+pub const UNDERPASS_MAX_M: f64 = 40.0;
+
+/// Every tunnel stretch of `graph` that is at most [`UNDERPASS_MAX_M`] long and that a bridge stretch crosses,
+/// turned into a plain road (`tunnel` cleared), and the ids of the stretches that were opened, in the order of
+/// their ids.
+///
+/// The crossing is the one [`over_crossings`] finds for the pair, read with the tunnel as a plain road: two lines
+/// that cross, no node shared, and not within the two roads' half widths of a node the two have in common. The
+/// bridge is the upper one because it is a bridge and the tunnel is not, whatever their `layer` tags say, so
+/// nothing else has to change for the crossing to be found: `layer` is only read between two bridges.
+///
+/// An underpass is placed like any road, so the bridge above it finds it ([`crossings_under`]) and gives it the
+/// room a bridge over a road keeps. A tunnel longer than [`UNDERPASS_MAX_M`] and a tunnel no bridge crosses stay
+/// tunnels.
+#[must_use]
+pub fn open_underpasses(graph: &RoadGraph) -> (RoadGraph, Vec<String>) {
+    let boxes: Vec<Bounds> = graph.stretches.iter().map(|s| bounds(&s.points)).collect();
+    let mut out = graph.clone();
+    let mut opened = Vec::new();
+    for i in 0..out.stretches.len() {
+        let short = out.stretches.get(i).is_some_and(|s| {
+            let length = polyline_length(&s.points);
+            s.tunnel && !s.bridge && length.is_finite() && length <= UNDERPASS_MAX_M
+        });
+        if !short {
+            continue;
+        }
+        // read as a plain road, the tunnel is a lower stretch of a pair with a bridge (see `crossings_of_pair`)
+        if let Some(c) = out.stretches.get_mut(i) {
+            c.tunnel = false;
+        }
+        let under = (0..out.stretches.len()).any(|j| {
+            out.stretches.get(j).is_some_and(|s| s.bridge)
+                && crossings_of_pair(&out, &boxes, i.min(j), i.max(j))
+                    .iter()
+                    .any(|c| c.upper == j)
+        });
+        match out.stretches.get_mut(i) {
+            Some(c) if under => opened.push(c.id.clone()),
+            Some(c) => c.tunnel = true,
+            None => {}
+        }
+    }
+    (out, opened)
+}
+
 /// The crossings of stretches `i < j` with the one that is on a bridge above (none if neither is).
 fn crossings_of_pair(
     graph: &RoadGraph,

@@ -282,8 +282,10 @@ meet, and roads that leave a junction side by side are tied like any others. Onl
 each other.
 
 **What is not built:** tunnels (they need terrain holes; the road ends in end caps at the portals and the build
-says so), junctions at an angle other than 90° (the game has only right-angle junctions; the side road bends to the OSM
-line after the junction), railways, houses and trees.
+says so), except a tunnel of at most 40 m that a bridge crosses: that one is built as an underpass, an ordinary road
+below the bridge, which keeps the bridge's clearance over it (`tunnel_made_underpass` says which one). Junctions at an
+angle other than 90° are not built either (the game has only right-angle junctions; the side road bends to the OSM
+line after the junction), and neither are railways, houses and trees.
 
 **Which junction piece is used.** A T crossing needs the game's T piece for the pair of surfaces. For a crossing of two
 roads the game has an X junction for the pair with the roles swapped (the street crossing an asphalt 1 road has only the
