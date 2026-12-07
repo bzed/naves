@@ -338,7 +338,7 @@ edge, the difference stays as a face and is reported (`road_conflict`). Ground y
 kept too: where the lot's surface differs from it by more than 0.3 m, the lot is reported once per 50 m square ("A lot
 meets ground you shaped by hand ...").
 
-**Other road findings: `road_not_drivable`, `path_too_steep`, `road_in_water`, `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `tunnel_made_underpass`, `bridge_levelled`, `road_duplicate_dropped`**
+**Other road findings: `road_not_drivable`, `path_too_steep`, `road_in_water`, `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `tunnel_made_underpass`, `bridge_levelled`, `ramp_dropped`, `road_duplicate_dropped`**
 Each finding names its rule and a position in map metres. `road_not_drivable` is explained above (steeper or more tilted
 than a vehicle manages) and `path_too_steep` is a path that is too steep to walk. `road_in_water` is a road piece
 standing in water, `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
@@ -347,8 +347,16 @@ another stretch), `join_without_junction` roads that all end at one point withou
 tunnel that got no pieces, `tunnel_made_underpass` a tunnel of at most 40 m that a bridge crosses and that is built as
 a plain road below that bridge (the message names the stretch and the bridge, and the finding stands where the two lines
 cross), `bridge_levelled` a bridge that stood less than 10 m above a road it crossed and is plain road there (see below),
-and `road_duplicate_dropped` the part of
+`ramp_dropped` a ramp that a level crossing made unnecessary and that is not placed (see below), and `road_duplicate_dropped` the part of
 a road that OpenStreetMap draws a second time under a higher road and that is not placed. None of them stops the build.
+
+**`ramp_dropped`: "The ramp 1234567 between 8901234 and 5678901 is not needed at the level crossing: dropped"**
+A road tagged `highway=*_link` (a ramp or slip road) runs between the two roads of a level crossing — from a node on the
+bridge's road to a node on the road it crossed, both within 300 m of the crossing — and the ramp's ends lie on those two
+roads only: with the two roads meeting level there, the ramp that brought one of them up to the other has nothing left
+to do and is not placed; the finding stands at the middle of its line. A chain of link ways counts as one ramp where the
+parts follow each other. A ramp stays where a third road meets it at either end (it serves that road too), where any of
+its stretches is held (`naves:keep=yes`), a bridge, a tunnel or a roundabout, and where no level crossing serves it.
 
 **`bridge_levelled`: "Bridge 245085906 stood 4.2 m above the road 1234567 below it: the two meet in a level crossing"**
 A road tagged as a bridge crosses another road and its line stands less than **10 m** above that road's original ground at

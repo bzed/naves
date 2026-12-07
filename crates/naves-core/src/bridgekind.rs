@@ -3120,6 +3120,7 @@ mod tests {
                 held: false,
                 plan: false,
                 earthwork: true,
+                link: false,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),
@@ -3153,6 +3154,7 @@ mod tests {
                 held: false,
                 plan: false,
                 earthwork: true,
+                link: false,
             };
         }
         if junction {

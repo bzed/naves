@@ -38,10 +38,20 @@ fn way_of(id: i64, nodes: &[i64], points: &[(f64, f64)], family: Family, bridge:
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
     }
+}
+
+/// A ramp: a `highway=*_link` way of `family` through `nodes`.
+fn link_way(id: i64, nodes: &[i64], points: &[(f64, f64)], family: Family) -> Feature {
+    let mut feature = way_of(id, nodes, points, family, false);
+    if let FeatureKind::Road { link, .. } = &mut feature.kind {
+        *link = true;
+    }
+    feature
 }
 
 /// 2048 m of flat ground at 4 m cells.
@@ -96,6 +106,56 @@ fn crossing_of(across: Family, along: Family) -> Vec<Feature> {
         way_of(2, &[3, 4], &[(400.0, 420.0), (487.5, 420.0)], across, false),
         way_of(3, &[4, 5], &[(487.5, 420.0), (512.5, 420.0)], across, true),
         way_of(4, &[5, 6], &[(512.5, 420.0), (600.0, 420.0)], across, false),
+    ]
+}
+
+/// [`crossing`] with a ramp of the primary class: the track is cut at (500, 460) and a link runs from there up to
+/// (540, 420) on the bridge's road, east of the crossing.
+fn crossing_with_a_ramp() -> Vec<Feature> {
+    vec![
+        way_of(
+            1,
+            &[1, 7],
+            &[(500.0, 300.0), (500.0, 460.0)],
+            Family::Asf3,
+            false,
+        ),
+        way_of(
+            7,
+            &[7, 2],
+            &[(500.0, 460.0), (500.0, 540.0)],
+            Family::Asf3,
+            false,
+        ),
+        way_of(
+            2,
+            &[3, 4],
+            &[(400.0, 420.0), (487.5, 420.0)],
+            Family::Asf3,
+            false,
+        ),
+        way_of(
+            3,
+            &[4, 5],
+            &[(487.5, 420.0), (512.5, 420.0)],
+            Family::Asf3,
+            true,
+        ),
+        way_of(
+            4,
+            &[5, 9],
+            &[(512.5, 420.0), (540.0, 420.0)],
+            Family::Asf3,
+            false,
+        ),
+        way_of(
+            8,
+            &[9, 6],
+            &[(540.0, 420.0), (600.0, 420.0)],
+            Family::Asf3,
+            false,
+        ),
+        link_way(20, &[7, 9], &[(500.0, 460.0), (540.0, 420.0)], Family::Asf1),
     ]
 }
 
@@ -412,4 +472,44 @@ fn a_track_bridge_comes_down_to_the_primary_road_beneath_it() {
     );
     assert!(track < 97.0, "the track did not come down: {track} m");
     assert!((junction_height(&plan, at) - primary).abs() < 0.5);
+}
+
+#[test]
+fn the_ramp_of_a_levelled_crossing_is_dropped() {
+    // the track and the bridge's road meet level at (500, 420), so the ramp that brought the track up to the road is
+    // not needed: it is dropped and reported, at the middle of its line
+    let plan = plan_of(&crossing_with_a_ramp(), &flat());
+    let ramps = &plan.placed.net.ramps;
+    assert_eq!(ramps.len(), 1, "{ramps:?}");
+    let ramp = &ramps[0];
+    assert_eq!(ramp.ramp, "20:7-9", "{ramp:?}");
+    assert_eq!(ramp.bridge, BRIDGE, "{ramp:?}");
+    // the track is cut at (500, 460) for the ramp, so its stretch there is `1:1-7`
+    assert_eq!(ramp.road, "1:1-7", "{ramp:?}");
+    assert!(
+        (ramp.at.0 - 520.0).abs() < 1.0 && (ramp.at.1 - 440.0).abs() < 1.0,
+        "{ramp:?}"
+    );
+    // it is gone from the graph, and the two roads are left
+    assert!(
+        plan.graph
+            .stretches
+            .iter()
+            .all(|s| !s.id.starts_with("20:")),
+        "{:?}",
+        plan.graph
+            .stretches
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(plan.graph.stretches.iter().filter(|s| s.link).count(), 0);
+    // and the build says so
+    let found: Vec<_> = findings(&plan)
+        .into_iter()
+        .filter(|v| v.rule == Rule::RampDropped)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].message.contains("20:7-9"), "{}", found[0].message);
+    assert!(found[0].message.contains("dropped"), "{}", found[0].message);
 }

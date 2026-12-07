@@ -519,6 +519,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
         Rule::BridgeLevelled,
+        Rule::RampDropped,
         Rule::JunctionTooSteep,
         Rule::RoadFarFromGround,
         Rule::RoadOverWater,
@@ -585,6 +586,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     );
     assert_eq!(Rule::BridgeApproachMade.id(), "bridge_approach_made");
     assert_eq!(Rule::BridgeEndAtJunction.id(), "bridge_end_at_junction");
+    assert_eq!(Rule::RampDropped.id(), "ramp_dropped");
     assert_eq!(Rule::RoadCurveWidened.id(), "road_curve_widened");
     assert_eq!(Rule::RoadCurveTooTight.id(), "road_curve_too_tight");
     assert_eq!(Rule::RoadCurvePlanned.id(), "road_curve_planned");
@@ -1444,6 +1446,7 @@ fn an_overlay_is_not_a_conflict_or_a_join_without_junction() {
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1506,6 +1509,7 @@ fn roads_that_all_end_at_a_crossing_are_still_a_join_without_junction() {
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),

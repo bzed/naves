@@ -41,6 +41,7 @@ fn feature(way: i64, family: Family, bridge: bool, nodes: &[i64], pts: &[(f64, f
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: pts.to_vec(),
         nodes: nodes.to_vec(),

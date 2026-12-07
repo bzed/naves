@@ -510,7 +510,9 @@ before the coarser), every piece of the levelled bridge keeps the line of the wh
 the original ground at the bridge's two ends, at each point along it — and the junction at the crossing takes that line
 as its plane, so the lower road climbs or falls to the bridge and the terrain is filled or cut to meet it. Where the
 road below ranks higher, the pieces follow the original ground at their own ends, as any road does, and the bridge comes
-down to the lower road. Water under the bridge keeps it an overpass whatever its height, and so
+down to the lower road. The **ramp** that brought one road up to the other is not needed at a level crossing any more:
+a chain of `highway=*_link` ways whose two ends lie on the two roads of the crossing, and on no other road, and that
+lies wholly within 300 m of it, is dropped from the graph and reported with `ramp_dropped` at the middle of its line. Water under the bridge keeps it an overpass whatever its height, and so
 does a crossing 10 m or more below its line, which keeps its clearance as described next. OpenStreetMap has many
 bridges that no longer stand over anything (a former railway, a filled-in cutting): they are built flat.
 

@@ -84,6 +84,7 @@ fn road(way: i64, points: &[Pt], family: Family, paving: Option<Paving>) -> Feat
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: (0..points.len())

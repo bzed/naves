@@ -55,9 +55,9 @@ use naves_core::profile::{Profiles, RoadStrip, solve_clearing};
 use naves_core::project::{HeightSolve, Project, Scale};
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadnet::{
-    BridgeOverRoad, DroppedDuplicate, Levelled, RoadGraph, build_graph, collapse_small_rings,
-    crossings_under, drop_duplicates, level_low_crossings, open_underpasses, over_crossings,
-    stretch_ways, with_bridge_spans,
+    BridgeOverRoad, DroppedDuplicate, Levelled, RampDropped, RoadGraph, build_graph,
+    collapse_small_rings, crossings_under, drop_duplicates, drop_levelled_ramps,
+    level_low_crossings, open_underpasses, over_crossings, stretch_ways, with_bridge_spans,
 };
 use naves_core::roadplace::{
     PlacedKind, PlacedNetwork, PlacedRoad, Underpass, longest_bridge, place_network,
@@ -488,6 +488,9 @@ pub struct FittedGraph {
     /// plain road there, with the road below and the crossing (see
     /// [`naves_core::roadnet::level_low_crossings`]).
     pub levelled: Vec<Levelled>,
+    /// The ramps that the levelled crossings made unnecessary and that were dropped (see
+    /// [`naves_core::roadnet::drop_levelled_ramps`]).
+    pub ramps: Vec<RampDropped>,
     /// What the clean-up of the graph did after that (see [`netclean::clean`]), and the roundabouts that were
     /// collapsed before it.
     pub clean: CleanReport,
@@ -627,6 +630,8 @@ pub fn fitted_graph_from(
         in_water,
     };
     let (flat, levelled) = level_low_crossings(&flat, &ground, &water);
+    // the ramp that brought one of the two roads up to the other is not needed at a level crossing any more
+    let (flat, ramps) = drop_levelled_ramps(&flat, &levelled);
     let (deduplicated, duplicates) = drop_duplicates(&flat);
     let cell_m = f64::from(base.cell_m);
     // The lots are judged on the graph as the roads come in (the duplicates dropped, before the clean-up takes
@@ -708,6 +713,7 @@ pub fn fitted_graph_from(
         duplicates,
         underpasses,
         levelled,
+        ramps,
         clean,
         smooth,
         smooth_time,
@@ -874,6 +880,7 @@ fn plan_roads_from(
         duplicates,
         underpasses,
         levelled,
+        ramps,
         clean,
         smooth,
         smooth_time,
@@ -966,6 +973,7 @@ fn plan_roads_from(
     placed.net.duplicates = duplicates;
     placed.net.underpasses = underpasses;
     placed.net.levelled = levelled;
+    placed.net.ramps = ramps;
     // an access road the placement dropped behind its cut gets no entry junction either: count it as a lost entry
     // and keep it for the finding (`road_in_lot_dropped`), as the clean-up does for an entry whose node went
     let unplaced = naves_core::netclean::entries_without_road(&placed.net, &entries);
@@ -2649,6 +2657,7 @@ mod tests {
             held: false,
             plan: false,
             earthwork,
+            link: false,
         }
     }
 

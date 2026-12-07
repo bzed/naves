@@ -264,6 +264,9 @@ pub struct PlacedNetwork {
     /// above it (set by the build before the placement, like `duplicates`; see
     /// [`crate::roadnet::level_low_crossings`]).
     pub levelled: Vec<crate::roadnet::Levelled>,
+    /// The ramps that the levelled crossings made unnecessary and that were dropped, with the crossing each served (set
+    /// by the build before the placement, like `duplicates`; see [`crate::roadnet::drop_levelled_ramps`]).
+    pub ramps: Vec<crate::roadnet::RampDropped>,
     /// What the clean-up of the graph did (set by the build after the placement, like `duplicates`).
     pub clean: crate::netclean::CleanReport,
     /// What the smoothing of the graph did (set by the build after the placement, like `duplicates`); `None`

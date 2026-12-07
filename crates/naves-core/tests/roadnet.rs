@@ -16,8 +16,8 @@ use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::lot::Paving;
 use naves_core::roadnet::{
     BridgeSpan, DUPLICATE_MAX_HEADING_DEG, DUPLICATE_MIN_M, RoadGraph, Stretch, UNDERPASS_MAX_M,
-    build_graph, chains, crossings_under, drop_duplicates, level_low_crossings, open_underpasses,
-    over_crossings, overlay_rank, rings, with_bridge_spans,
+    build_graph, chains, crossings_under, drop_duplicates, drop_levelled_ramps,
+    level_low_crossings, open_underpasses, over_crossings, overlay_rank, rings, with_bridge_spans,
 };
 use proptest::prelude::*;
 
@@ -44,6 +44,7 @@ fn feature(
             held: false,
             plan: false,
             earthwork: true,
+            link: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1537,4 +1538,143 @@ fn water_under_the_bridge_keeps_the_crossing_its_overpass() {
     let (out, levelled) = level_low_crossings(&g, &|_| 0.0, &water);
     assert!(levelled.is_empty(), "{levelled:?}");
     assert_eq!(out, g);
+}
+
+// --- the ramps of a level crossing ------------------------------------------------------------------------------
+
+/// A link: a ramp or slip road of `family` through `nodes`.
+fn link(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
+    let mut feature = feature(way, family, false, nodes, points);
+    if let FeatureKind::Road { link, .. } = &mut feature.kind {
+        *link = true;
+    }
+    feature
+}
+
+/// A bridge north to south over a road east to west at (0, 0): the two meet level there. A ramp of two link ways runs
+/// from a node on the bridge's road at (0, -60), outside the bridge, down to a node on the road below at (20, 0) (the
+/// graph joins the two ways into one stretch, `<way>:5-7`); its middle is at (10, -30).
+fn crossing_with_a_ramp() -> Vec<Feature> {
+    vec![
+        // the bridge's road, north to south
+        feature(
+            1,
+            Family::Asf2,
+            false,
+            &[1, 5],
+            &[(0.0, -100.0), (0.0, -60.0)],
+        ),
+        feature(
+            6,
+            Family::Asf2,
+            false,
+            &[5, 2],
+            &[(0.0, -60.0), (0.0, -40.0)],
+        ),
+        feature(2, Family::Asf2, true, &[2, 3], &[(0.0, -40.0), (0.0, 40.0)]),
+        feature(
+            3,
+            Family::Asf2,
+            false,
+            &[3, 4],
+            &[(0.0, 40.0), (0.0, 100.0)],
+        ),
+        // the road below, east to west, with a node at (20, 0) for the ramp
+        road(10, &[20, 7], &[(-50.0, 0.0), (20.0, 0.0)]),
+        road(11, &[7, 22], &[(20.0, 0.0), (50.0, 0.0)]),
+        // the ramp
+        link(20, Family::Asf2, &[5, 30], &[(0.0, -60.0), (10.0, -30.0)]),
+        link(21, Family::Asf2, &[30, 7], &[(10.0, -30.0), (20.0, 0.0)]),
+    ]
+}
+
+#[test]
+fn the_ramp_of_a_level_crossing_is_dropped() {
+    let water = BridgeWater {
+        lines: &[],
+        in_water: &|_| false,
+    };
+    let g = build_graph(&crossing_with_a_ramp());
+    assert!(
+        ids(&g).iter().any(|id| id.starts_with("20:")),
+        "{:?}",
+        ids(&g)
+    );
+    let (levelled_graph, levelled) = level_low_crossings(&g, &|_| 0.0, &water);
+    assert_eq!(levelled.len(), 1, "{levelled:?}");
+    let (out, dropped) = drop_levelled_ramps(&levelled_graph, &levelled);
+    // one ramp, named by its lowest stretch id, with the crossing it served and its middle
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    let ramp = &dropped[0];
+    assert_eq!(ramp.ramp, "20:5-7", "{ramp:?}");
+    assert_eq!(ramp.bridge, "2:2-3", "{ramp:?}");
+    assert_eq!(ramp.road, "10:7-20", "{ramp:?}");
+    assert!(
+        (ramp.at.0 - 10.0).abs() < 1.0 && (ramp.at.1 + 30.0).abs() < 1.0,
+        "{ramp:?}"
+    );
+    // both link stretches are gone and the two roads are left
+    assert!(out.stretches.iter().all(|s| !s.link), "{:?}", ids(&out));
+    assert!(
+        ids(&out).iter().any(|id| id.starts_with("10:")),
+        "{:?}",
+        ids(&out)
+    );
+    assert!(
+        ids(&out).iter().any(|id| id.starts_with("2:")),
+        "{:?}",
+        ids(&out)
+    );
+    // a graph without a levelled crossing drops nothing
+    let (plain, none) = drop_levelled_ramps(&g, &[]);
+    assert!(none.is_empty(), "{none:?}");
+    assert_eq!(plain, g);
+    // and a level crossing drops nothing twice
+    let (again, twice) = drop_levelled_ramps(&out, &levelled);
+    assert!(twice.is_empty(), "{twice:?}");
+    assert_eq!(again, out);
+}
+
+#[test]
+fn a_ramp_that_serves_a_third_road_stays() {
+    // a third road ends on the node where the ramp leaves the road below: the ramp serves it too and stays
+    let mut features = crossing_with_a_ramp();
+    features.push(road(30, &[7, 40], &[(20.0, 0.0), (40.0, -40.0)]));
+    let water = BridgeWater {
+        lines: &[],
+        in_water: &|_| false,
+    };
+    let g = build_graph(&features);
+    let (levelled_graph, levelled) = level_low_crossings(&g, &|_| 0.0, &water);
+    assert_eq!(levelled.len(), 1, "{levelled:?}");
+    let (out, dropped) = drop_levelled_ramps(&levelled_graph, &levelled);
+    assert!(dropped.is_empty(), "{dropped:?}");
+    assert_eq!(out, levelled_graph);
+    assert!(
+        ids(&out).iter().any(|id| id.starts_with("20:")),
+        "{:?}",
+        ids(&out)
+    );
+}
+
+#[test]
+fn a_ramp_between_two_roads_that_do_not_cross_level_stays() {
+    // the bridge stands 12 m above the road below it, so nothing is levelled and its ramp is needed
+    let water = BridgeWater {
+        lines: &[],
+        in_water: &|_| false,
+    };
+    let g = build_graph(&crossing_with_a_ramp());
+    let ground = |p: (f64, f64)| {
+        if p.0.abs() < 6.0 && p.1.abs() < 6.0 {
+            -12.0
+        } else {
+            0.0
+        }
+    };
+    let (levelled_graph, levelled) = level_low_crossings(&g, &ground, &water);
+    assert!(levelled.is_empty(), "{levelled:?}");
+    let (out, dropped) = drop_levelled_ramps(&levelled_graph, &levelled);
+    assert!(dropped.is_empty(), "{dropped:?}");
+    assert_eq!(out, levelled_graph);
 }

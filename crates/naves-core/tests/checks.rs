@@ -532,6 +532,7 @@ fn a_track_that_is_not_drivable_is_checked_like_a_path() {
         held: false,
         plan: false,
         earthwork: true,
+        link: false,
     };
     assert_ne!(check_walkable(&[track.clone()], &ramp(steep)).len(), 0);
     // a drivable road is not a path

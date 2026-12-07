@@ -989,6 +989,7 @@ mod tests {
                 held: false,
                 plan: false,
                 earthwork: true,
+                link: false,
             }],
             crossings: Vec::new(),
         }
