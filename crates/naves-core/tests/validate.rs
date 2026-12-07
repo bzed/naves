@@ -1031,7 +1031,12 @@ fn a_bridge_on_the_road_below_is_a_finding_with_the_missing_metres_where_the_roa
         ),
         fit("4:3-4", vec![below("5:7-8", (300.0, 30.0), 1.5)]),
     ];
-    mark_placed(&mut n.bridge_fits, &n.roads);
+    // no graph: the road below is found by its own stretch id, as the pieces of this fixture carry it
+    mark_placed(
+        &mut n.bridge_fits,
+        &n.roads,
+        &naves_core::roadnet::RoadGraph::default(),
+    );
     let placed: Vec<bool> = n.bridge_fits[0].below.iter().map(|b| b.placed).collect();
     assert_eq!(placed, [true, true, false, true]);
     let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);

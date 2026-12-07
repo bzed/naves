@@ -501,8 +501,9 @@ described under "How a bridge is laid" below.
 node, the underside of the deck keeps **4.5 m** from the surface of the road below. The room is shared between the
 two roads: the bridge's road rises and the road below may be lowered into a cutting under the bridge, each as far
 as its grade limits and its vertical radius allow, and the terrain under the bridge is shaped for both. The deck's thickness is measured from the bridge model's Geometry LOD (the deepest underside over the longest open stretch between its solid parts, at most 4 m; what reaches lower, such as piers and abutments, is not the deck). Every bridge model has its own thickness (stone, wooden and metal bridges differ). A model whose Geometry LOD cannot be read takes the thickest deck measured among the models of its type (stone, wood, metal), else the thickest of all, and the build warns with the model's name; if no bridge model can be read, the clearance is not checked and the build says so. The deck is held at least that high above the road below in the same calculation as all other road heights, so the bridge, its approaches and the junctions near it rise and the road below dips only as far as the cost of moving each road from its ground shares it out. Where the two together cannot make 4.5 m within their limits, the
-finding is `bridge_clearance`, with the clearance reached. Crossings that are not tagged as a bridge (and tunnels) are
-not treated like this.
+finding is `bridge_clearance`, with the clearance reached. A road below that is shorter than a piece of its own surface is
+measured by the road it continues, whose pieces cover it (a track of a few metres under a bridge). Crossings that are not
+tagged as a bridge (and tunnels) are not treated like this.
 
 **A bridge over a road is built so that the road passes through its opening.** For every road below a bridge (a road
 that crosses its line at another height; roads that meet at a node join there, so a crossing within the deck's half

@@ -952,7 +952,7 @@ fn plan_roads_from(
     placed.net.reroute = reroute;
     placed.net.lots = lot_report;
     placed.net.bridge_fits = bridges;
-    mark_placed(&mut placed.net.bridge_fits, &placed.net.roads);
+    mark_placed(&mut placed.net.bridge_fits, &placed.net.roads, &widened);
     Ok(RoadPlan {
         graph,
         placed,

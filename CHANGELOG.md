@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - A tunnel of at most 40 m that a bridge crosses is built as an underpass: the tunnel stretch becomes an ordinary road below the bridge (it keeps the surface, the line and the pieces of its surface), so the bridge is placed over it and keeps its clearance, instead of leaving the tunnel out and treating the road beside the deck as ground level road whose ground then covers the deck end. A longer tunnel, and a tunnel that no bridge crosses, stays a tunnel as before. Every underpass is reported as `tunnel_made_underpass`, with the stretch, the bridge and the place where the two lines cross (the pieces of a short underpass carry the id of the stretches it continues, so a finding placed by the underpass' own pieces stood at the map's first point), in the road findings.
+- A road below a bridge that is shorter than a piece of its surface keeps the bridge's clearance like any other: the pieces that cover it start in the stretches it continues and carry their id, so a 5.8 m track under a bridge was in no piece of its own, `build/report.json` said `"placed": false` for it, no clearance row was made, and the bridge stood at ground level over it (Berchtesgaden bridge 258387240 over the tunnel 258387244). What the road below of a crossing is, and which chain of the height solve is not tied to the deck near it, is now the road through the stretch (the chain of through roads `chains` puts it in), not the stretch alone; a stretch's own pieces are looked at first.
 
 ### Changed
 

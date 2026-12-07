@@ -25,7 +25,7 @@ use crate::catalog::Family;
 use crate::heightmap::Heightmap;
 use crate::junctions::{Junctions, RingPlane};
 use crate::qp::{Problem, QpError};
-use crate::roadnet::{BridgeOverRoad, OverCrossing, RoadGraph, over_crossings};
+use crate::roadnet::{BridgeOverRoad, OverCrossing, RoadGraph, Roads, over_crossings};
 use crate::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad};
 
 mod holds;
@@ -937,6 +937,7 @@ pub fn solve_clearing_with(
     thickness: &dyn Fn(&BridgeOverRoad) -> Option<f64>,
     solver: &dyn Fn(&Problem) -> Result<Vec<f64>, QpError>,
 ) -> Result<(Profiles, Junctions), ProfileError> {
+    let roads = Roads::of(graph);
     let crossings: Vec<model::Crossing> = over_crossings(graph)
         .iter()
         .filter_map(|c| {
@@ -945,7 +946,7 @@ pub fn solve_clearing_with(
             Some(model::Crossing {
                 at: c.at,
                 upper: upper.id.clone(),
-                lower: lower.id.clone(),
+                lower: roads.through(&lower.id),
                 thickness: thickness(&BridgeOverRoad {
                     upper,
                     lower,
@@ -954,7 +955,7 @@ pub fn solve_clearing_with(
             })
         })
         .collect();
-    let mut model = model::build(net, hm, junctions, &apart_of(graph))?;
+    let mut model = model::build(net, hm, junctions, &apart_of(graph, &roads))?;
     model::add_clearances(&mut model, net, &crossings);
     let x = model::solve_x(&model, solver)?;
     let (mut profiles, out) = model::read(&model, net, junctions, side, &x)?;
@@ -963,14 +964,14 @@ pub fn solve_clearing_with(
 }
 
 /// The crossings of `graph` that roads are not tied near.
-fn apart_of(graph: &RoadGraph) -> Vec<model::Apart> {
+fn apart_of(graph: &RoadGraph, roads: &Roads) -> Vec<model::Apart> {
     over_crossings(graph)
         .iter()
         .filter_map(|c| {
             Some(model::Apart {
                 at: c.at,
                 upper: graph.stretches.get(c.upper)?.id.clone(),
-                lower: graph.stretches.get(c.lower)?.id.clone(),
+                lower: roads.through(&graph.stretches.get(c.lower)?.id),
             })
         })
         .collect()
@@ -1002,7 +1003,7 @@ pub fn nearby_pairs(
     junctions: &Junctions,
     graph: &RoadGraph,
 ) -> Result<NearbyPairs, ProfileError> {
-    Ok(model::build(net, hm, junctions, &apart_of(graph))?.pairs)
+    Ok(model::build(net, hm, junctions, &apart_of(graph, &Roads::of(graph)))?.pairs)
 }
 
 /// The grade ceilings of one chain of the problem [`solve_clearing`] builds (for measuring).
@@ -1102,6 +1103,20 @@ fn surface_near(
     nearest_segment(at, segments).map(|((low, high), t)| low + t * (high - low))
 }
 
+/// The stretch a segment of a strip belongs to: a junction piece carries the ids of both its roads.
+fn stretch_of<'a>(
+    net: &'a PlacedNetwork,
+    strips: &[RoadStrip],
+    strip: usize,
+    segment: usize,
+) -> Option<&'a str> {
+    strips
+        .get(strip)
+        .and_then(|s| s.slots.get(segment))
+        .and_then(|r| net.roads.get(*r))
+        .map(|r| r.slot.stretch.as_str())
+}
+
 /// Whether the segment of a strip is part of the stretch `id`: junction pieces carry the ids of both roads.
 fn on_stretch(
     net: &PlacedNetwork,
@@ -1110,24 +1125,35 @@ fn on_stretch(
     segment: usize,
     id: &str,
 ) -> bool {
-    strips
-        .get(strip)
-        .and_then(|s| s.slots.get(segment))
-        .and_then(|r| net.roads.get(*r))
-        .is_some_and(|r| r.slot.stretch.split('|').any(|part| part == id))
+    stretch_of(net, strips, strip, segment)
+        .is_some_and(|stretch| stretch.split('|').any(|part| part == id))
+}
+
+/// Whether the segment of a strip is part of the road through the stretch `id` (see [`Roads`]): the stretch itself,
+/// or one that continues it, whose pieces carry their own id where the stretch is shorter than a piece.
+fn on_road(
+    net: &PlacedNetwork,
+    strips: &[RoadStrip],
+    strip: usize,
+    segment: usize,
+    id: &str,
+    roads: &Roads,
+) -> bool {
+    stretch_of(net, strips, strip, segment).is_some_and(|stretch| roads.holds(stretch, id))
 }
 
 /// The height of the surface of the road below `crossing`, as solved in `strips`; found by the lower stretch
-/// of the crossing, not by what lies nearest.
+/// of the crossing and the road through it, not by what lies nearest.
 fn lower_surface(
     net: &PlacedNetwork,
     strips: &[RoadStrip],
     graph: &RoadGraph,
     crossing: &OverCrossing,
+    roads: &Roads,
 ) -> Option<f64> {
     let lower = graph.stretches.get(crossing.lower)?.id.as_str();
     surface_near(strips, crossing.at, &|si, k| {
-        on_stretch(net, strips, si, k, lower)
+        on_road(net, strips, si, k, lower, roads)
     })
 }
 
@@ -1141,12 +1167,13 @@ fn clearance_at(
     graph: &RoadGraph,
     crossing: &OverCrossing,
     thickness: f64,
+    roads: &Roads,
 ) -> Option<f64> {
     let upper = graph.stretches.get(crossing.upper)?.id.as_str();
     let deck = surface_near(strips, crossing.at, &|si, k| {
         on_stretch(net, strips, si, k, upper)
     })?;
-    Some(deck - thickness - lower_surface(net, strips, graph, crossing)?)
+    Some(deck - thickness - lower_surface(net, strips, graph, crossing, roads)?)
 }
 
 /// The clearance under every bridge over a road of `graph` that is placed in `strips` (see [`over_crossings`]).
@@ -1157,6 +1184,7 @@ pub fn measure_clearances(
     graph: &RoadGraph,
     thickness: &dyn Fn(&BridgeOverRoad) -> Option<f64>,
 ) -> Vec<Clearance> {
+    let roads = Roads::of(graph);
     over_crossings(graph)
         .iter()
         .filter_map(|c| {
@@ -1167,7 +1195,7 @@ pub fn measure_clearances(
                 lower,
                 crossing: c,
             })?;
-            clearance_at(net, strips, graph, c, deck).map(|reached| Clearance {
+            clearance_at(net, strips, graph, c, deck, &roads).map(|reached| Clearance {
                 at: c.at,
                 reached,
                 wanted: BRIDGE_CLEARANCE_M,

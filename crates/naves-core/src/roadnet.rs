@@ -1145,6 +1145,69 @@ pub fn chains_with(graph: &RoadGraph, rings: &[Ring]) -> Vec<Chain> {
     found
 }
 
+/// The road each stretch of a graph belongs to: the chain of through roads [`chains`] puts it in.
+///
+/// A placed piece carries the id of the stretch its middle lies in, so a stretch shorter than a piece is in no
+/// piece of its own: the pieces that cover it start in the stretches it continues (a 5 m tunnel under a bridge is
+/// covered by the pieces of the road on either side). What a bridge over a road below, and the height solve under
+/// it, look for at a crossing is therefore the road through the stretch, not the stretch itself.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Roads {
+    /// The chain each stretch belongs to, by stretch id.
+    chain: BTreeMap<String, usize>,
+    /// The ids of the stretches of each chain.
+    ids: Vec<Vec<String>>,
+}
+
+impl Roads {
+    /// The roads of `graph`, by [`chains`]: the stretches that continue each other at their two-arm nodes.
+    pub(crate) fn of(graph: &RoadGraph) -> Roads {
+        let mut roads = Roads::default();
+        for chain in chains(graph) {
+            let ids: Vec<String> = chain
+                .links
+                .iter()
+                .filter_map(|link| graph.stretches.get(link.stretch))
+                .map(|s| s.id.clone())
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let index = roads.ids.len();
+            for id in &ids {
+                roads.chain.insert(id.clone(), index);
+            }
+            roads.ids.push(ids);
+        }
+        roads
+    }
+
+    /// The ids of the stretches of the road through `id`, `id` first; just `id` where the graph does not know it.
+    pub(crate) fn through(&self, id: &str) -> Vec<String> {
+        let mut ids = self
+            .chain
+            .get(id)
+            .and_then(|c| self.ids.get(*c))
+            .cloned()
+            .unwrap_or_default();
+        ids.retain(|other| other != id);
+        ids.insert(0, id.to_string());
+        ids
+    }
+
+    /// Whether the slot of a placed piece (its stretch id, a `<lower>|<higher>` junction pair or a `/before` part)
+    /// is the stretch `id` or another stretch of the road through it.
+    pub(crate) fn holds(&self, slot: &str, id: &str) -> bool {
+        let chain = self.chain.get(id);
+        slot.split('|').any(|part| {
+            part == id
+                || chain
+                    .zip(self.chain.get(part))
+                    .is_some_and(|(one, other)| one == other)
+        })
+    }
+}
+
 /// A part of a stretch that is to be a bridge, in metres along the stretch from its start.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeSpan {
@@ -2008,6 +2071,75 @@ mod tests {
             plan: false,
             earthwork: true,
         }
+    }
+
+    /// A road of `family` through `nodes`, a tunnel if `tunnel` (which keeps it a stretch of its own), for the
+    /// fixtures that only need the graph's shape.
+    fn way(
+        id: i64,
+        family: Family,
+        nodes: &[i64],
+        points: &[(f64, f64)],
+        tunnel: bool,
+    ) -> crate::features::Feature {
+        crate::features::Feature {
+            id: format!("osm/way/{id}/0"),
+            way_id: id,
+            source: crate::features::Source::Osm,
+            kind: crate::features::FeatureKind::Road {
+                family,
+                drivable: true,
+                bridge: false,
+                tunnel,
+                roundabout: false,
+                layer: 0,
+                use_sidepath: false,
+                paving: None,
+                held: false,
+                plan: false,
+                earthwork: true,
+            },
+            points: points.to_vec(),
+            nodes: nodes.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_stretch_is_found_by_the_pieces_of_the_road_through_it() {
+        // three 5 m stretches of one track end to end, and another track that forks off the middle node: a piece of
+        // the road is longer than one stretch, so the middle one is in no piece of its own, but it is on the road
+        // through the stretches on either side
+        // the middle way is a tunnel, which keeps it a stretch of its own (a short tunnel under a bridge is opened
+        // later, and is a plain road of the graph when the pieces are looked at)
+        let g = build_graph(&[
+            way(1, Family::Mud, &[1, 2], &[(0.0, 0.0), (0.0, 5.0)], false),
+            way(2, Family::Mud, &[2, 3], &[(0.0, 5.0), (0.0, 10.0)], true),
+            way(3, Family::Mud, &[3, 4], &[(0.0, 10.0), (0.0, 15.0)], false),
+            way(
+                4,
+                Family::Asf3,
+                &[3, 5],
+                &[(0.0, 10.0), (20.0, 10.0)],
+                false,
+            ),
+        ]);
+        let roads = Roads::of(&g);
+        let middle = "2:2-3";
+        // the stretches on either side are pieces of the same road
+        assert!(roads.holds("1:1-2", middle), "{:?}", roads.through(middle));
+        assert!(roads.holds("2:2-3", middle));
+        // another road is not, and neither is the junction pair of the other road with the middle one
+        assert!(!roads.holds("4:3-5", middle));
+        assert!(!roads.holds("1:1-2", "4:3-5"));
+        // a piece of another road split at a bridge's end is no piece of this one
+        assert!(!roads.holds("1:1-2/before", middle));
+        // the road through a stretch is that stretch first, so that callers can look at its own pieces first
+        assert_eq!(
+            roads.through(middle).first().map(String::as_str),
+            Some(middle)
+        );
+        // a stretch the graph does not know is its own road
+        assert_eq!(roads.through("9:9-9"), vec!["9:9-9".to_string()]);
     }
 
     #[test]
