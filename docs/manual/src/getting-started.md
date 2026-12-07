@@ -516,7 +516,9 @@ the cutting's slope of 2). A road nearly along the bridge asks for a long interv
 blocks, arch flanks, posts, the cross walls of `bridge_concrete3`) never passes a road. The first of these that works is
 used: the part the table gives, slid along the bridge's line within its room (and the 2 m sideways limit and the posts
 of the model); the panel grid, lengthened into the road beside the bridge by what each end lacks (at most 15 m at an end,
-as far as that road goes on, keeping a metre before a junction, another bridge, a tunnel or a dead end; a grid needs
+as far as that road goes on, keeping a metre before another bridge, a tunnel or a dead end and keeping a junction's area
+free where that road ends at one (4 m plus half the widest road there, so the junction's ground does not cover the deck's
+end); a grid needs
 no straight room and follows the bend of the road it grows into, its steps running chord to chord along the line, and
 the grid is then computed again for the longer length: it is laid in whole panels, so it may reach a little further
 than the length it was computed for). An end where the road's footprint would still lie outside the

@@ -339,9 +339,10 @@ fn a_bridge_without_a_road_below_is_laid_as_before() {
 fn a_wide_road_at_an_angle_that_the_truss_cannot_span_blocks_where_the_grid_cannot_grow_either() {
     // a 25 m truss on a 25 m bridge has no room to slide. A 10 m road crossing at 45 degrees needs, on each side of
     // the crossing: the skew over the width of the end blocks (8 m), the footprint (10 / sin 45 degrees / 2 =
-    // 7.07 m) and a metre of margin: 16.07 m, 32 m in all, and the opening is 18.2 m. The panel grid is
-    // lengthened as far as the road beside the bridge allows (3 m of road at each end, 2 m of it free), and
-    // what is still missing is the finding
+    // 7.07 m) and a metre of margin: 16.07 m, 32 m in all, and the opening is 18.2 m. The panel grid may not be
+    // lengthened at all: the 3 m of road at each end end at a junction whose area a model keeps free (the metre and
+    // the 4 m hold plus half the 12 m road there), so the grid is the bridge's own whole panels and what is still
+    // missing is the finding
     let catalog = synthetic_catalog();
     let features = over_road_near(
         Family::Asf1,
@@ -355,7 +356,11 @@ fn a_wide_road_at_an_angle_that_the_truss_cannot_span_blocks_where_the_grid_cann
     let fit = &fits[0];
     let below = &fit.below[0];
     assert!(below.missing > 1.0, "{fit:?}");
-    assert!(near(fit.grown.0, GROW_KEEP_FREE, 1e-6) && near(fit.grown.1, GROW_KEEP_FREE, 1e-6));
+    assert!(
+        near(fit.grown.0, 0.0, 1e-9) && near(fit.grown.1, 0.0, 1e-9),
+        "{:?}",
+        fit.grown
+    );
     let BridgeKind::Panels {
         count,
         abreast,
@@ -372,14 +377,15 @@ fn a_wide_road_at_an_angle_that_the_truss_cannot_span_blocks_where_the_grid_cann
     let shape = PartShape::panels(slab, count, abreast, scale);
     let reach = below_interval(10.0, std::f64::consts::FRAC_PI_4, &shape);
     let total = reach.total();
-    // whole panels: as many as the grown bridge needs, so they cover it
-    assert!(shape.length >= 25.0 + 2.0 * GROW_KEEP_FREE - 1e-6);
-    assert!(shape.length - slab.along * scale < 25.0 + 2.0 * GROW_KEEP_FREE);
+    // whole panels: as many as the bridge itself needs, since nothing grew
+    assert!(near(fit.part_length, 25.0, 1e-6), "{}", fit.part_length);
+    assert!(shape.length >= 25.0 - 1e-6);
+    assert!(shape.length - slab.along * scale < 25.0);
     assert!(
         near(below.interval.1 - below.interval.0, 2.0 * total, 1e-9),
         "{below:?}"
     );
-    // only what the grown grid still lacks is missing
+    // only what the grid still lacks is missing
     assert!(
         near(below.missing, 2.0 * total - shape.length, 0.01),
         "{below:?} {total}"
@@ -391,15 +397,12 @@ fn a_wide_road_at_an_angle_that_the_truss_cannot_span_blocks_where_the_grid_cann
         "{fit:?}"
     );
     assert!(
-        fit.fallback
+        !fit.fallback
             .iter()
             .any(|f| matches!(f, Fallback::GridLengthened { .. })),
         "{fit:?}"
     );
 }
-
-/// What a bridge may grow into a road 3 m long between it and a junction: the road less `GROW_KEEP_M`.
-const GROW_KEEP_FREE: f64 = 2.0;
 
 #[test]
 fn a_road_that_a_truss_cannot_span_gets_a_panel_row_where_the_row_can() {
@@ -817,10 +820,11 @@ fn a_short_bridge_over_a_wide_road_gets_a_part_that_lets_it_pass() {
 }
 
 #[test]
-fn a_grid_stops_a_metre_before_a_junction_and_its_whole_panels_cover_the_rest() {
-    // the road after the bridge is 6 m long and ends at a junction: the grid may take 5 m of it, which brings the
-    // road's footprint under the deck. The grid is laid in whole panels, so the last one reaches past where that
-    // end grew and covers the cutting's walls as well; the other end has room and grows by what it lacks
+fn a_grid_stops_at_the_area_of_the_junction_beyond_the_road_it_grows_into() {
+    // the road after the bridge is 16 m long and ends at a junction where a 12 m road meets it: the grid may take
+    // 5 m of it (16 m less the metre and the junction's area, its 4 m hold plus half the 12 m road), which brings
+    // the road's footprint under the deck. The grid is laid in whole panels, so the last one reaches past where
+    // that end grew and covers the cutting's walls as well; the other end has room and grows by what it lacks
     let catalog = synthetic_catalog();
     let features = over_road_near(
         Family::Asf1,
@@ -828,7 +832,7 @@ fn a_grid_stops_a_metre_before_a_junction_and_its_whole_panels_cover_the_rest() 
         Family::City,
         2.0,
         std::f64::consts::FRAC_PI_2,
-        (300.0, 6.0),
+        (300.0, 16.0),
     );
     let (_, fits) = fits(&features, &catalog);
     let fit = &fits[0];
@@ -836,8 +840,8 @@ fn a_grid_stops_a_metre_before_a_junction_and_its_whole_panels_cover_the_rest() 
     assert!(near(fit.grown.1, 5.0, 1e-6), "{:?}", fit.grown);
     assert!(fit.grown.0 > 1.0, "{:?}", fit.grown);
     assert!(fit.below[0].missing.abs() < 1e-6, "{fit:?}");
-    // with only 3 m of road after the bridge the footprint stays outside the deck there: that end does not grow,
-    // and what it lacks stays outside
+    // with only 3 m of road after the bridge the junction's area takes all of it: that end does not grow, and
+    // what it lacks stays outside
     let features = over_road_near(
         Family::Asf1,
         4.0,
@@ -945,10 +949,11 @@ fn a_model_with_no_road_below_grows_only_by_its_own_length() {
 
 #[test]
 fn a_grid_is_measured_where_it_is_laid_between_its_whole_panels() {
-    // 11 m of bridge with 1 m of road before it and 3 m after: the far end grows by 2 m, as far as that road
-    // allows, which makes the grid five whole panels, 15 m, so it reaches a metre past each end of the 13 m it
-    // was grown to. A gravel road crosses at 8.5 m and needs 2.13..14.87 m: measured from where the grid lies it
-    // lacks 0.87 m at its far end, not the 1.87 m a measure from the grown bridge alone would find
+    // 11 m of bridge with 1 m of road before it and 13 m after it, which ends at a junction: its area keeps the
+    // last 11 m of that road free (the metre and the 4 m hold plus half the 12 m road there), so the far end grows
+    // by the 2 m that road allows, which makes the grid five whole panels, 15 m, so it reaches a metre past each end
+    // of the 13 m it was grown to. A gravel road crosses at 8.5 m and needs 2.13..14.87 m: measured from where the grid
+    // lies it lacks 0.87 m at its far end, not the 1.87 m a measure from the grown bridge alone would find
     let catalog = synthetic_catalog();
     let features = over_road_near(
         Family::Asf1,
@@ -956,7 +961,7 @@ fn a_grid_is_measured_where_it_is_laid_between_its_whole_panels() {
         Family::Grav,
         8.5,
         std::f64::consts::FRAC_PI_2,
-        (1.0, 3.0),
+        (1.0, 13.0),
     );
     let (_, fits) = fits(&features, &catalog);
     let fit = &fits[0];

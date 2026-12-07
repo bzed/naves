@@ -226,7 +226,8 @@ away from the crossing in the data, or accept it.
 **`bridge_blocks_road`: "Bridge ... lies on the road ... below it: 7.0 m of the 33.6 m the road needs are under a solid part or past the end of the deck"**
 A bridge crosses another road and no part of the install's catalog lets that road pass: the road needs more room along the
 bridge than its opening has, within the straight room the part may slide in, and the panel grid, lengthened into the road
-beside the bridge by what each end lacks (at most 15 m, a metre before a junction, another bridge, a tunnel or a dead end),
+beside the bridge by what each end lacks (at most 15 m, a metre before another bridge, a tunnel or a dead end, and short
+of a junction by the junction's area: its 4 m hold plus half the widest road there),
 has none either. The usual cause is a wide road crossing a short bridge at a small
 angle (the road's footprint is its width over the sine of the angle), or a crossing close to the end of the bridge.
 The position is where the two lines cross and the number is how much of what the road needs (its footprint, margins,

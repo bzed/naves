@@ -31,6 +31,7 @@ use crate::bridgefit::{
     Below, BelowFit, Chain, Fit, Need, below_fits, below_interval, clearance_thickness, fit_over,
 };
 use crate::catalog::{BridgeModel, Family, PartShape, PieceCatalog, Slab};
+use crate::junctions::HOLD_M;
 use crate::roadnet::{
     BridgeOverRoad, RoadGraph, Stretch, built_as_bridge, crossings_of, crossings_under, grow_into,
     polyline_length, slice_points,
@@ -52,7 +53,8 @@ pub const SPAN_TURN_MAX_DEG: f64 = 5.0;
 /// that stays near that chord, not one that is straight. The same value as [`crate::dips::BRIDGE_STRAIGHT_M`].
 pub const GROW_SIDEWAYS_M: f64 = 2.0;
 /// The road a bridge grows into keeps at least this much of its length (so a grown bridge ends this far
-/// before a junction, another bridge or a dead end).
+/// before another bridge or a dead end, and this far before the area of a junction, which it keeps free as well:
+/// [`crate::junctions::HOLD_M`] plus half the widest road piece there, see `End::reach`).
 pub const GROW_KEEP_M: f64 = 1.0;
 /// How far from its polyline a [`BridgeLine`] reaches, in metres: a road of one of the line's stretches that is
 /// further from the line keeps its ground.
@@ -368,8 +370,9 @@ pub struct BridgeSite<'a> {
     /// The road's surface.
     pub family: Family,
     /// The room along the road beyond its start and beyond its end: how far a model may grow into it, whatever the
-    /// turns of that road (the neighbour's length less [`GROW_KEEP_M`]). How far it really grows is then up to the
-    /// road under its deck staying within [`GROW_SIDEWAYS_M`] of the deck.
+    /// turns of that road (the neighbour's length less [`GROW_KEEP_M`], and less the junction's area where that road
+    /// ends at a junction: [`HOLD_M`] plus half its widest piece, see `End::reach`). How far it really grows is
+    /// then up to the road under its deck staying within [`GROW_SIDEWAYS_M`] of the deck.
     pub room: (f64, f64),
     /// Whether one of its ends is a node where only bridges meet.
     pub at_bridge_node: bool,
@@ -405,8 +408,9 @@ pub struct BridgeSite<'a> {
     /// does.
     pub others: Vec<NearRoad>,
     /// How far a panel grid over a road below may be lengthened beyond its start and beyond its end, along the
-    /// stretch that continues the bridge there (whatever its turns): the neighbour's length less
-    /// [`GROW_KEEP_M`]; 0 at a junction, another bridge, a tunnel or a dead end.
+    /// stretch that continues the bridge there (whatever its turns): the neighbour's length less what it keeps free,
+    /// [`GROW_KEEP_M`] and the area of a junction the neighbour ends at ([`HOLD_M`] plus half the widest piece there,
+    /// see `End::reach`); 0 at a junction, another bridge, a tunnel or a dead end.
     pub reach: (f64, f64),
 }
 
@@ -1728,21 +1732,26 @@ struct End {
     straight: Option<(f64, f64)>,
     /// The neighbour's length.
     length: f64,
+    /// How much of the neighbour the end keeps free: [`GROW_KEEP_M`], and where the neighbour's far node is a
+    /// junction, that junction's area as well ([`junction_keep`]).
+    keep: f64,
 }
 
 impl End {
     /// The room a span may reach into this end ([`straight_room`]): as far as the road is straight, with
-    /// [`GROW_KEEP_M`] of the neighbour kept.
+    /// [`GROW_KEEP_M`] of the neighbour kept. A junction beyond the neighbour does not change this room: a span is
+    /// cut by the turns of the road, never by a junction.
     fn room(&self) -> f64 {
         let straight = self.straight.map_or(self.length, |s| s.0);
         clean(straight.min(self.length - GROW_KEEP_M))
     }
 
     /// The room a bridge model may grow into this end, whatever the turns of the road: the neighbour's length less
-    /// [`GROW_KEEP_M`]. How far it really grows is then up to the road under its deck staying within
+    /// what the end keeps free ([`End::keep`], [`GROW_KEEP_M`] and, where the neighbour's far node is a junction,
+    /// that junction's area). How far it really grows is then up to the road under its deck staying within
     /// [`GROW_SIDEWAYS_M`] of it.
     fn reach(&self) -> f64 {
-        clean(self.length - GROW_KEEP_M)
+        clean(self.length - self.keep)
     }
 }
 
@@ -1802,13 +1811,51 @@ fn end_of(
         turns.push((along, total));
     }
     let length = polyline_length(&neighbour.points);
+    // the far node is the one the bridge's end does not stand on
+    let far = if neighbour.start == node {
+        neighbour.end
+    } else {
+        neighbour.start
+    };
     Ok(End {
         stretch: n,
         points,
         turns,
         straight,
         length: if length.is_finite() { length } else { 0.0 },
+        keep: GROW_KEEP_M + junction_keep(graph, far),
     })
+}
+
+/// How much of the road beyond an end a bridge model keeps free at its far `node`: nothing where the node is no
+/// junction (two stretch ends, a dead end), and else the junction's hold ([`HOLD_M`]) plus half the widest piece of
+/// the roads that meet there, so that a model stays out of the junction's area and its ground does not cover the
+/// deck's end.
+///
+/// A piece is as wide as its road's family ([`Family::width_m`]): the catalog is not at hand where the ends of a
+/// bridge are measured.
+fn junction_keep(graph: &RoadGraph, node: i64) -> f64 {
+    let Some(crossing) = graph.crossings.iter().find(|c| c.node == node) else {
+        return 0.0;
+    };
+    let (mut ends, mut widest) = (0_usize, 0.0_f64);
+    for stretch in crossing
+        .stretches
+        .iter()
+        .filter_map(|&i| graph.stretches.get(i))
+    {
+        // a loop that starts and ends at the node is one arm here
+        let here = usize::from(stretch.start == node)
+            + usize::from(stretch.end == node && stretch.start != node);
+        if here > 0 {
+            ends += here;
+            widest = widest.max(stretch.family.width_m());
+        }
+    }
+    if ends < 3 {
+        return 0.0;
+    }
+    HOLD_M + widest / 2.0
 }
 
 /// The ends of bridge stretch `i`: the road beyond its start and beyond its end.
@@ -2497,7 +2544,8 @@ fn water_crossings(points: &[(f64, f64)], length: f64, water: &BridgeWater<'_>) 
 /// along the road beyond and the line with that road for the sideways limit, why that room ends, whether it touches a
 /// node of bridges, and the original ground from `ground`, a height at a map position) and `choose` decides. A
 /// model's growth past each end (where
-/// it is positive, never closer than [`GROW_KEEP_M`] to the next junction) is moved from the road beside it to
+/// it is positive, never into the road's last [`GROW_KEEP_M`] nor into the area of a junction that road ends at) is
+/// moved from the road beside it to
 /// the bridge, so a later bridge sees the road that is left. The nodes stay where they are in the graph, only
 /// their points move. A panel row covers the bridge and does not grow, except over a road below (see [`choose`]). Every stretch that was a bridge gets its
 /// [`Stretch::bridge_kind`].
@@ -2998,5 +3046,108 @@ mod tests {
         // a bridge with no length has no crossing, and nothing is not a number
         assert_eq!(water_crossings(&line, 0.0, &water_of(&near)), Vec::new());
         assert_eq!(water_crossings(&[], f64::NAN, &water_of(&near)), Vec::new());
+    }
+
+    /// A plain road of `family` through `nodes`.
+    fn plain(
+        way: i64,
+        family: Family,
+        nodes: &[i64],
+        points: &[(f64, f64)],
+    ) -> crate::features::Feature {
+        crate::features::Feature {
+            id: format!("osm/way/{way}/0"),
+            way_id: way,
+            source: crate::features::Source::Osm,
+            kind: crate::features::FeatureKind::Road {
+                family,
+                drivable: true,
+                bridge: false,
+                tunnel: false,
+                roundabout: false,
+                layer: 0,
+                use_sidepath: false,
+                paving: None,
+                held: false,
+                plan: false,
+                earthwork: true,
+            },
+            points: points.to_vec(),
+            nodes: nodes.to_vec(),
+        }
+    }
+
+    /// A bridge of 20 m along y = 0 from x = 0, with `before` and `after` metres of plain road on either side of it.
+    /// The road before it ends at a dead end, the road after it at a node where two arms meet it too if `junction`,
+    /// else at a dead end. Every road is of `family`.
+    fn bridge_between(
+        before: f64,
+        after: f64,
+        junction: bool,
+        family: Family,
+    ) -> Vec<crate::features::Feature> {
+        let mut features = vec![
+            plain(1, family, &[1, 2], &[(-before, 0.0), (0.0, 0.0)]),
+            plain(2, family, &[2, 3], &[(0.0, 0.0), (20.0, 0.0)]),
+            plain(3, family, &[3, 4], &[(20.0, 0.0), (20.0 + after, 0.0)]),
+        ];
+        if let Some(bridge) = features.get_mut(1) {
+            bridge.kind = crate::features::FeatureKind::Road {
+                family,
+                drivable: true,
+                bridge: true,
+                tunnel: false,
+                roundabout: false,
+                layer: 1,
+                use_sidepath: false,
+                paving: None,
+                held: false,
+                plan: false,
+                earthwork: true,
+            };
+        }
+        if junction {
+            let end = 20.0 + after;
+            for (way, y) in [(11, 50.0), (12, -50.0)] {
+                features.push(plain(way, family, &[4, way], &[(end, 0.0), (end, y)]));
+            }
+        }
+        features
+    }
+
+    #[test]
+    fn a_model_keeps_a_junctions_area_free_where_the_road_it_grows_into_ends_there() {
+        // a 7.3 m road on either side; the one after the bridge ends at a junction of three stretches, the one
+        // before it at a dead end. The junction keeps its hold (4 m) plus half the widest piece there (3.5 m of an
+        // Asf3 road): 7.3 - 1 - 7.5 leaves nothing
+        let g = crate::roadnet::build_graph(&bridge_between(7.3, 7.3, true, Family::Asf3));
+        let bridge = g.stretches.iter().position(|s| s.bridge).unwrap();
+        let (before, after) = ends_of(&g, bridge);
+        assert!(
+            (reach_of(&before) - 6.3).abs() < 1e-9,
+            "{}",
+            reach_of(&before)
+        );
+        assert!(reach_of(&after).abs() < 1e-9, "{}", reach_of(&after));
+        // the same road ending at a dead end keeps the metre it kept before
+        let dead = crate::roadnet::build_graph(&bridge_between(7.3, 7.3, false, Family::Asf3));
+        let bridge = dead.stretches.iter().position(|s| s.bridge).unwrap();
+        let (_, after) = ends_of(&dead, bridge);
+        assert!(
+            (reach_of(&after) - 6.3).abs() < 1e-9,
+            "{}",
+            reach_of(&after)
+        );
+        // the formula is not just a clamp: a 30 m road at the junction keeps 30 - 1 - 7.5
+        let long = crate::roadnet::build_graph(&bridge_between(7.3, 30.0, true, Family::Asf3));
+        let bridge = long.stretches.iter().position(|s| s.bridge).unwrap();
+        let (_, after) = ends_of(&long, bridge);
+        assert!(
+            (reach_of(&after) - 21.5).abs() < 1e-9,
+            "{}",
+            reach_of(&after)
+        );
+        // the room a dip span may reach into the same road does not change
+        assert!((room_of(&after) - 29.0).abs() < 1e-9, "{}", room_of(&after));
     }
 }
