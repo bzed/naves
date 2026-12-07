@@ -332,6 +332,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Security
 
+- The `serde_json` crate is raised from 1.0.154 to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
 - The `url` crate is raised from 2.5.8 to 2.5.9 (RUSTSEC-2026-0592).
 
 ### Fixed
