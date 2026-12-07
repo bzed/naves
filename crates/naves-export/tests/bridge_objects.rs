@@ -333,7 +333,13 @@ fn the_report_and_the_summary_say_what_every_bridge_was_built_from() {
     // the bridge is reported under its own stretch id, and says that its road is no embankment
     assert_eq!(bridges[0]["stretch"], "11:2-3");
     assert_eq!(bridges[0]["on_embankment"], false);
-    assert_eq!(bridges[0]["fallback"].as_array().unwrap().len(), 0);
+    // the only fallback is why the bridge over its stream is no culvert
+    let fallback = bridges[0]["fallback"].as_array().unwrap();
+    assert_eq!(fallback.len(), 1, "{fallback:?}");
+    assert!(
+        fallback[0].as_str().unwrap().starts_with("no culvert: "),
+        "{fallback:?}"
+    );
     assert!(bridges[0]["part_start_m"].is_number());
     assert!(bridges[0]["slid_m"].is_number());
     assert_eq!(bridges[0]["below"].as_array().unwrap().len(), 0);

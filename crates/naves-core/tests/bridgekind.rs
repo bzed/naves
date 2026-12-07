@@ -2103,6 +2103,18 @@ fn without_water(rise: f64) -> Choice {
     choose(&synthetic_catalog(), &over_channel(rise, Vec::new()))
 }
 
+/// `choice` without its reason for not being a culvert, and that reason: a bridge over water that is no culvert is
+/// the bridge it would be without the water, and says why it is no culvert.
+fn no_culvert(mut choice: Choice) -> (Choice, String) {
+    let at = choice
+        .fallback
+        .iter()
+        .position(|f| matches!(f, Fallback::NoCulvert { .. }))
+        .unwrap_or_else(|| panic!("no reason for not being a culvert: {:?}", choice.fallback));
+    let why = choice.fallback.remove(at).to_string();
+    (choice, why)
+}
+
 fn culvert_of(
     kind: &BridgeKind,
 ) -> (
@@ -2171,7 +2183,9 @@ fn a_bridge_of_six_metres_and_more_over_a_stream_stays_a_bridge() {
             &c,
             &over_channel(rise, vec![water_at_middle(WaterKind::Stream, 2.0)]),
         );
+        let (choice, why) = no_culvert(choice);
         assert_eq!(choice, without_water(rise), "{rise}");
+        assert!(why.starts_with("no culvert: it stands"), "{why}");
         assert!(!matches!(choice.kind, BridgeKind::Culvert { .. }));
     }
 }
@@ -2186,7 +2200,9 @@ fn a_river_or_a_wide_stream_keeps_the_bridge() {
         (WaterKind::Ditch, 2.6),
     ] {
         let choice = choose(&c, &over_channel(4.0, vec![water_at_middle(kind, width)]));
+        let (choice, why) = no_culvert(choice);
         assert_eq!(choice, without_water(4.0), "{kind:?} {width}");
+        assert!(why.contains("is no small stream"), "{why}");
     }
     // one big water among small ones is enough
     let choice = choose(
@@ -2206,7 +2222,9 @@ fn a_river_or_a_wide_stream_keeps_the_bridge() {
 fn a_stream_inside_a_water_area_keeps_the_bridge() {
     let mut s = over_channel(4.0, vec![water_at_middle(WaterKind::Stream, 2.0)]);
     s.in_water_area = true;
-    assert_eq!(choose(&synthetic_catalog(), &s), without_water(4.0));
+    let (choice, why) = no_culvert(choose(&synthetic_catalog(), &s));
+    assert_eq!(choice, without_water(4.0));
+    assert_eq!(why, "no culvert: it stands over a water area");
 }
 
 #[test]
@@ -2218,7 +2236,9 @@ fn a_bridge_too_low_for_the_pipe_keeps_the_bridge() {
             &c,
             &over_channel(rise, vec![water_at_middle(WaterKind::Stream, 2.0)]),
         );
+        let (choice, why) = no_culvert(choice);
         assert_eq!(choice, without_water(rise), "{rise}");
+        assert!(why.starts_with("no culvert: it stands"), "{why}");
     }
     let choice = choose(
         &c,

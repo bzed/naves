@@ -280,6 +280,12 @@ pub enum Fallback {
     },
     /// The install has no panels and no bridge model that fits: plain road.
     NoParts,
+    /// Water passes under the bridge, but it is no culvert (see [`BridgeKind::Culvert`]): why not. The bridge keeps
+    /// its table.
+    NoCulvert {
+        /// What ruled the culvert out.
+        why: String,
+    },
 }
 
 impl fmt::Display for Fallback {
@@ -329,6 +335,7 @@ impl fmt::Display for Fallback {
                 f,
                 "the install has no concrete panels and no bridge model that fits"
             ),
+            Fallback::NoCulvert { why } => write!(f, "no culvert: {why}"),
         }
     }
 }
@@ -1300,10 +1307,20 @@ fn choose_part(catalog: &PieceCatalog, site: &BridgeSite) -> Choice {
     let Some(interval) = underneath(site) else {
         return embankment(catalog, site, fallback);
     };
-    if let Some(choice) = culvert(catalog, site, &fallback) {
-        return choice;
+    match culvert(catalog, site, &fallback) {
+        Ok(choice) => return choice,
+        // only a bridge with water under it could have been a culvert: the reason is worth reporting there, also
+        // where a whole model then fits (which reports nothing else)
+        Err(why) if !site.waters.is_empty() => fallback.push(Fallback::NoCulvert { why }),
+        Err(_) => {}
     }
-    if let Some(choice) = whole_bridge(catalog, site, &models, room, &mut fallback) {
+    if let Some(mut choice) = whole_bridge(catalog, site, &models, room, &mut fallback) {
+        choice.fallback.extend(
+            fallback
+                .iter()
+                .filter(|f| matches!(f, Fallback::NoCulvert { .. }))
+                .cloned(),
+        );
         return choice;
     }
     fallback.push(Fallback::NoModelFits);
@@ -1332,16 +1349,31 @@ fn small_stream(water: &WaterUnder) -> bool {
     ) && water.width <= CULVERT_WATER_MAX_M + EPS_M
 }
 
-/// A fill with a culvert at every stream under `site`, where the rule of [`BridgeKind::Culvert`] holds; `None`
-/// where it does not (a bridge keeps its table).
-fn culvert(catalog: &PieceCatalog, site: &BridgeSite, fallback: &[Fallback]) -> Option<Choice> {
-    let pipe = catalog.pipe()?;
-    if site.waters.is_empty()
-        || site.in_water_area
-        || !site.below.is_empty()
-        || !site.waters.iter().all(small_stream)
-    {
-        return None;
+/// A fill with a culvert at every stream under `site`, where the rule of [`BridgeKind::Culvert`] holds; where it
+/// does not, why not (a bridge keeps its table).
+fn culvert(
+    catalog: &PieceCatalog,
+    site: &BridgeSite,
+    fallback: &[Fallback],
+) -> Result<Choice, String> {
+    let pipe = catalog
+        .pipe()
+        .ok_or_else(|| "the install has no concrete pipe".to_string())?;
+    if site.waters.is_empty() {
+        return Err("no water passes under it".to_string());
+    }
+    if site.in_water_area {
+        return Err("it stands over a water area".to_string());
+    }
+    if !site.below.is_empty() {
+        return Err("a road passes under it".to_string());
+    }
+    if let Some(water) = site.waters.iter().find(|w| !small_stream(w)) {
+        return Err(format!(
+            "the {} under it is no small stream ({:.1} m wide, at most {CULVERT_WATER_MAX_M} m for a stream, ditch or drain)",
+            water.kind.name(),
+            water.width
+        ));
     }
     // a deep gap other than at a stream's own crossing is something else underneath
     let intervals: Vec<(f64, f64)> = site
@@ -1357,7 +1389,7 @@ fn culvert(catalog: &PieceCatalog, site: &BridgeSite, fallback: &[Fallback]) -> 
             .iter()
             .any(|&(a, b)| from >= a - EPS_M && to <= b + EPS_M)
     }) {
-        return None;
+        return Err("the ground under it falls away more than at the stream".to_string());
     }
     let road = piece_width(catalog, site.family);
     let mut crossings = Vec::new();
@@ -1368,13 +1400,19 @@ fn culvert(catalog: &PieceCatalog, site: &BridgeSite, fallback: &[Fallback]) -> 
             && height < CULVERT_MAX_M
             && height >= clean(pipe.diameter) + COVER_M)
         {
-            return None;
+            return Err(format!(
+                "it stands {height:.1} m above the {}, a culvert needs {:.1} m to under {CULVERT_MAX_M} m",
+                water.kind.name(),
+                clean(pipe.diameter) + COVER_M
+            ));
         }
         let footprint = road + 2.0 * height / FILL_SLOPE;
         let count = if pipe.length.is_finite() && pipe.length > EPS_M {
-            whole((footprint / pipe.length).ceil())?.max(1)
+            whole((footprint / pipe.length).ceil())
+                .ok_or_else(|| "its pipe count is no number".to_string())?
+                .max(1)
         } else {
-            return None;
+            return Err("the pipe has no length".to_string());
         };
         crossings.push(CulvertCrossing {
             kind: water.kind,
@@ -1390,7 +1428,7 @@ fn culvert(catalog: &PieceCatalog, site: &BridgeSite, fallback: &[Fallback]) -> 
         crossings,
         pipe: pipe.clone(),
     };
-    Some(choice)
+    Ok(choice)
 }
 
 /// Rule 1 of the table: one model, or a chain of one, across the whole bridge, grown into the road at both ends.

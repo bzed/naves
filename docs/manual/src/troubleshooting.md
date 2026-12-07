@@ -380,7 +380,8 @@ message) carry the water under it. Their mouths are cut open in the terrain (a c
 side, 3 m long at the pipe's bottom height, then graded up to the ground); a pipe you cannot see in the game is a
 bug to report. Information, not an error; look at the site if the bridge was a real one, and tag the
 water wider than 2.5 m, or remove it from the data, to keep a bridge there. A bridge higher than that over the stream keeps
-its bridge.
+its bridge. A bridge with water under it that is no culvert says why in its `fallback` list in `build/report.json`
+("no culvert: it stands 2.1 m above the stream, a culvert needs 3.1 m to under 6 m").
 
 A bridge with **nothing** underneath it in the data — no road below, no water, no gap of 10 m or more between its line
 and the original ground under it — is plain road as well, on an embankment that the dips stage fills the ground up to. It
