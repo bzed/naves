@@ -178,6 +178,7 @@ fn fits_over_water(
             lines: water,
             in_water: &|_| false,
         },
+        &[],
     )
 }
 
@@ -1019,6 +1020,7 @@ fn fits_over_a_stream(
             lines: &[stream(3.0)],
             in_water: &|_| false,
         },
+        &[],
     )
     .1
 }
@@ -1481,6 +1483,7 @@ fn a_bridge_with_no_ground_at_its_ends_has_no_bridge_line() {
             lines: &[stream(20.0)],
             in_water: &|_| false,
         },
+        &[],
     );
     assert!(fits[0].line.is_none(), "{:?}", fits[0].line);
 }

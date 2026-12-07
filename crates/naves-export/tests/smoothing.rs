@@ -129,6 +129,7 @@ fn smoothing_runs_before_the_bridges_are_fitted() {
             lines: &[stream()],
             in_water: &|_| false,
         },
+        &[],
     );
     assert_eq!(fitted.graph, graph);
     assert_eq!(fitted.bridges, bridges);
@@ -217,6 +218,7 @@ fn the_switch_off_leaves_the_graph_as_it_was_and_says_so() {
             lines: &[stream()],
             in_water: &|_| false,
         },
+        &[],
     );
     assert_eq!(off.graph, graph);
     assert_eq!(off.bridges, bridges);

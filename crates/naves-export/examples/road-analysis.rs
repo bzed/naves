@@ -8708,6 +8708,7 @@ mod tests {
             gradient: (gx, gy),
             tilt_axis: None,
             tilt_cap: 0.0,
+            fixed: false,
         });
         junctions.lots.push(surface);
         (net, profiles, junctions)

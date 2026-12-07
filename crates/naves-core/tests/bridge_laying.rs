@@ -101,6 +101,7 @@ fn fitted_over_a_stream(
             }],
             in_water: &|_| false,
         },
+        &[],
     );
     let net = place_network(&graph, &catalog).unwrap();
     (net, fits, catalog)
@@ -485,6 +486,7 @@ fn a_model_lies_from_the_start_of_its_stretch_whichever_way_it_is_walked() {
                 }],
                 in_water: &|_| false,
             },
+            &[],
         );
         let net = place_network(&graph, &catalog).unwrap();
         let stretch = graph

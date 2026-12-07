@@ -6,6 +6,7 @@
 
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "test helper code; failing loudly is the point"
 )]
 
@@ -20,13 +21,13 @@ use naves_core::validate::{Rule, Violation, check_roads};
 use naves_export::generate::{FittedGraph, RoadPlan, Stages, fitted_graph_from, plan_roads_with};
 
 /// A road of `family` through `nodes`; `bridge` sets the flag the build reads.
-fn way(id: i64, nodes: &[i64], points: &[(f64, f64)], bridge: bool) -> Feature {
+fn way_of(id: i64, nodes: &[i64], points: &[(f64, f64)], family: Family, bridge: bool) -> Feature {
     Feature {
         id: format!("osm/way/{id}/0"),
         way_id: id,
         source: Source::Osm,
         kind: FeatureKind::Road {
-            family: Family::Asf3,
+            family,
             drivable: true,
             bridge,
             tunnel: false,
@@ -67,14 +68,69 @@ fn cutting(depth: f32) -> Heightmap {
     base
 }
 
-/// A track north to south at x = 500, crossed by a 25 m bridge of the same surface west to east at y = 420, with
-/// 87.5 m of that road before it and 87.5 m after it. The bridge is the stretch `3:4-5`.
+/// The same with a cutting `depth` metres deep along the road west to east at y = 420, from x = 300 to 700: the
+/// ground under the crossing is that far below the ground at a north to south bridge's ends.
+fn cutting_along_the_road(depth: f32) -> Heightmap {
+    let mut base = flat();
+    for (index, h) in base.h.iter_mut().enumerate() {
+        let u32 = |i: usize| u32::try_from(i).unwrap_or(0);
+        let (col, row) = (u32(index % 513), u32(index / 513));
+        let (x, y) = (f64::from(col) * 4.0, f64::from(row) * 4.0);
+        if (300.0..=700.0).contains(&x) && (412.0..=428.0).contains(&y) {
+            *h = 100.0 - depth;
+        }
+    }
+    base
+}
+
+/// A road north to south at x = 500 of the surface `along`, crossed by a 25 m bridge of the surface `across` west to
+/// east at y = 420, with 87.5 m of that road before it and 87.5 m after it.
 fn crossing() -> Vec<Feature> {
+    crossing_of(Family::Asf3, Family::Asf3)
+}
+
+/// [`crossing`] with a surface per road: `across` is the road the bridge is on, `along` the road below it.
+fn crossing_of(across: Family, along: Family) -> Vec<Feature> {
     vec![
-        way(1, &[1, 2], &[(500.0, 300.0), (500.0, 540.0)], false),
-        way(2, &[3, 4], &[(400.0, 420.0), (487.5, 420.0)], false),
-        way(3, &[4, 5], &[(487.5, 420.0), (512.5, 420.0)], true),
-        way(4, &[5, 6], &[(512.5, 420.0), (600.0, 420.0)], false),
+        way_of(1, &[1, 2], &[(500.0, 300.0), (500.0, 540.0)], along, false),
+        way_of(2, &[3, 4], &[(400.0, 420.0), (487.5, 420.0)], across, false),
+        way_of(3, &[4, 5], &[(487.5, 420.0), (512.5, 420.0)], across, true),
+        way_of(4, &[5, 6], &[(512.5, 420.0), (600.0, 420.0)], across, false),
+    ]
+}
+
+/// A track north to south at x = 500 with a 50 m bridge from y = 395 to y = 445, crossed by a primary road west to
+/// east at y = 420. The bridge is the stretch `2:2-3`.
+fn over_a_cutting() -> Vec<Feature> {
+    vec![
+        way_of(
+            1,
+            &[1, 2],
+            &[(500.0, 300.0), (500.0, 395.0)],
+            Family::Grav,
+            false,
+        ),
+        way_of(
+            2,
+            &[2, 3],
+            &[(500.0, 395.0), (500.0, 445.0)],
+            Family::Grav,
+            true,
+        ),
+        way_of(
+            3,
+            &[3, 4],
+            &[(500.0, 445.0), (500.0, 540.0)],
+            Family::Grav,
+            false,
+        ),
+        way_of(
+            4,
+            &[5, 6],
+            &[(300.0, 420.0), (700.0, 420.0)],
+            Family::Asf1,
+            false,
+        ),
     ]
 }
 
@@ -84,10 +140,14 @@ const BRIDGE: &str = "3:4-5";
 const LOWER: &str = "1:1-2";
 
 fn plan(base: &Heightmap) -> RoadPlan {
+    plan_of(&crossing(), base)
+}
+
+/// The plan of `features` on `base`.
+fn plan_of(features: &[Feature], base: &Heightmap) -> RoadPlan {
     let catalog = synthetic_catalog();
-    let features = crossing();
     plan_roads_with(
-        &features,
+        features,
         &catalog,
         base,
         &[],
@@ -264,4 +324,92 @@ fn a_levelled_bridge_is_no_junction_on_a_deck_to_move() {
         .filter(|v| v.rule == Rule::BridgeEndAtJunction)
         .collect();
     assert!(ends.is_empty(), "{ends:?}");
+}
+
+/// The solved heights of every road whose stretch id starts with `prefix`, with the place of each.
+fn heights_of(plan: &RoadPlan, prefix: &str) -> Vec<((f64, f64), f64)> {
+    let mut out = Vec::new();
+    for strip in &plan.placed.profiles.strips {
+        for (k, slot) in strip.slots.iter().enumerate() {
+            let Some(road) = plan.placed.net.roads.get(*slot) else {
+                continue;
+            };
+            if !road.slot.stretch.starts_with(prefix) {
+                continue;
+            }
+            for joint in [k, k + 1] {
+                if let Some(&(x, y, z)) = strip.joints.get(joint) {
+                    out.push(((x, y), z));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The solved height of the junction nearest to `at`.
+fn junction_height(plan: &RoadPlan, at: (f64, f64)) -> f64 {
+    let near = |j: &naves_core::junctions::Junction| (j.at.0 - at.0).hypot(j.at.1 - at.1);
+    plan.placed
+        .junctions
+        .points
+        .iter()
+        .min_by(|a, b| near(a).total_cmp(&near(b)))
+        .map_or_else(|| panic!("no junction near {at:?}"), |j| j.height)
+}
+
+/// The solved height of the joint of the road `prefix` nearest to `at`.
+fn height_near(plan: &RoadPlan, prefix: &str, at: (f64, f64)) -> f64 {
+    let near = |h: &((f64, f64), f64)| (h.0.0 - at.0).hypot(h.0.1 - at.1);
+    heights_of(plan, prefix)
+        .into_iter()
+        .min_by(|a, b| near(a).total_cmp(&near(b)))
+        .map_or_else(|| panic!("no joint of {prefix} near {at:?}"), |h| h.1)
+}
+
+#[test]
+fn a_primary_road_keeps_its_line_over_a_track_in_a_cutting() {
+    // the track runs 6 m down in a cutting and crosses under a bridge of a primary road: the bridge's road ranks at
+    // or above the road below, so its pieces keep the line of the whole bridge and the track climbs to it
+    let plan = plan_of(&crossing_of(Family::Asf1, Family::Asf3), &cutting(6.0));
+    let levelled = &plan.placed.net.levelled;
+    assert_eq!(levelled.len(), 1, "{levelled:?}");
+    assert!(levelled[0].line.is_some(), "{:?}", levelled[0]);
+    // the bridge's ends lie on the ground at 100 m either side of the cutting, so its line is level there
+    for ((x, y), height) in heights_of(&plan, BRIDGE) {
+        assert!(
+            (height - 100.0).abs() < 0.5,
+            "the bridge's road is {height} m at ({x}, {y}), not on its line"
+        );
+    }
+    // the junction at the crossing takes that line, and the track climbs to it
+    assert!(
+        (junction_height(&plan, (500.0, 420.0)) - 100.0).abs() < 0.5,
+        "{:?}",
+        plan.placed.junctions.points
+    );
+    assert!((height_near(&plan, LOWER, (500.0, 420.0)) - 100.0).abs() < 0.5);
+    // the track's far ends stay in the cutting
+    assert!(height_near(&plan, LOWER, (500.0, 300.0)) < 99.0);
+}
+
+#[test]
+fn a_track_bridge_comes_down_to_the_primary_road_beneath_it() {
+    // the other way round: a bridge of a track over a primary road that runs 6 m down in a cutting. The road below
+    // ranks higher, so the track comes down to it, as the ground at the crossing says, and the primary road keeps its
+    // own height there
+    let plan = plan_of(&over_a_cutting(), &cutting_along_the_road(6.0));
+    let levelled = &plan.placed.net.levelled;
+    assert_eq!(levelled.len(), 1, "{levelled:?}");
+    assert!(levelled[0].line.is_none(), "{:?}", levelled[0]);
+    let at = (500.0, 420.0);
+    let track = height_near(&plan, "2:2-3", at);
+    let primary = height_near(&plan, "4:5-6", at);
+    // both meet at the primary road's level, more than 3 m below the line the bridge's ends stand on
+    assert!(
+        (track - primary).abs() < 0.5,
+        "track {track} m, primary {primary} m"
+    );
+    assert!(track < 97.0, "the track did not come down: {track} m");
+    assert!((junction_height(&plan, at) - primary).abs() < 0.5);
 }

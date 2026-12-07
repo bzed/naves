@@ -1264,6 +1264,7 @@ fn a_junction_pair_too_close_for_its_heights_is_a_violation() {
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     };
     let junctions = Junctions {
         rings: Vec::new(),
@@ -1608,6 +1609,7 @@ fn join(at: (f64, f64), height: f64, stretches: &[&str]) -> Junction {
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     }
 }
 
@@ -2094,6 +2096,8 @@ fn a_levelled_crossing_is_reported_where_the_two_roads_meet() {
         road: "7:3-4".to_string(),
         at: (10.0, 20.0),
         height_m: 3.4,
+        line: None,
+        pieces: Vec::new(),
     });
     let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
     let found = only(Rule::BridgeLevelled, &v);

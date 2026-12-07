@@ -472,6 +472,7 @@ fn place_fitted(features: &[Feature]) -> PlacedNetwork {
             }],
             in_water: &|_| false,
         },
+        &[],
     );
     place_network(&graph, &catalog).unwrap()
 }

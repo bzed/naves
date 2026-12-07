@@ -504,7 +504,13 @@ the bridge's two ends, interpolated along it), the bridge is no overpass: both r
 meet in one node there, an ordinary junction (an X, or a T where the crossing lies at the end of one of them). The
 bridge's road is then built as plain road held to the bridge's own line, with the terrain flattened up to it and the
 higher road keeping its height, and the road below meets it level; the report says so with `bridge_levelled`, naming
-both roads and the height the bridge stood at. Water under the bridge keeps it an overpass whatever its height, and so
+both roads and the height the bridge stood at. Which road keeps its height there is the order of the junction height
+solve: where the bridge's road ranks at or above the road below (asphalt before gravel before mud, and the finer asphalt
+before the coarser), every piece of the levelled bridge keeps the line of the whole bridge — the straight line between
+the original ground at the bridge's two ends, at each point along it — and the junction at the crossing takes that line
+as its plane, so the lower road climbs or falls to the bridge and the terrain is filled or cut to meet it. Where the
+road below ranks higher, the pieces follow the original ground at their own ends, as any road does, and the bridge comes
+down to the lower road. Water under the bridge keeps it an overpass whatever its height, and so
 does a crossing 10 m or more below its line, which keeps its clearance as described next. OpenStreetMap has many
 bridges that no longer stand over anything (a former railway, a filled-in cutting): they are built flat.
 

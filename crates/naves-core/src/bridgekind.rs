@@ -26,6 +26,7 @@
 //!
 //! All lengths are metres on the map.
 
+use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 use std::fmt;
 
@@ -35,8 +36,8 @@ use crate::bridgefit::{
 use crate::catalog::{BridgeModel, Family, PartShape, PieceCatalog, Slab};
 use crate::junctions::HOLD_M;
 use crate::roadnet::{
-    BridgeOverRoad, RoadGraph, Stretch, built_as_bridge, crossings_of, crossings_under, grow_into,
-    polyline_length, slice_points,
+    BridgeOverRoad, Levelled, LevelledLine, RoadGraph, Stretch, built_as_bridge, crossings_of,
+    crossings_under, grow_into, polyline_length, slice_points,
 };
 use crate::roadplace::{bridge_for, model_name};
 
@@ -2602,12 +2603,16 @@ pub fn fit_bridges(
             lines: &[],
             in_water: &|_| false,
         },
+        &[],
     )
 }
 
 /// [`fit_bridges`] with the water that may pass under a bridge: a water line that crosses it, or a water area on its
 /// line, is something underneath it (see [`underneath`]), so it gets a part over the crossing instead of an
-/// embankment filled over the water.
+/// embankment filled over the water. `levelled` are the crossings that [`crate::roadnet::level_low_crossings`] made
+/// level: the pieces of a bridge that keeps its line there (see [`crate::roadnet::Levelled::line`]) are held to the
+/// line of the whole bridge instead of the ground at their own ends, so the road does not dip to the lower road's
+/// ground at the crossing.
 ///
 /// A crossing that cannot be measured (a line with no length, a bridge with no length) is left out.
 #[must_use]
@@ -2616,8 +2621,17 @@ pub fn fit_bridges_with_water(
     choose: &dyn Fn(&BridgeSite) -> Choice,
     ground: &dyn Fn((f64, f64)) -> f64,
     water: &BridgeWater<'_>,
+    levelled: &[Levelled],
 ) -> (RoadGraph, Vec<BridgeFit>) {
     let (mut g, members) = join_bridges(graph);
+    // the line of the whole bridge, for every piece of a levelled crossing that keeps its height
+    let mut kept: BTreeMap<&str, &LevelledLine> = BTreeMap::new();
+    for crossing in levelled {
+        let Some(line) = &crossing.line else { continue };
+        for piece in &crossing.pieces {
+            kept.insert(piece.as_str(), line);
+        }
+    }
     let mut fits = Vec::new();
     for i in 0..g.stretches.len() {
         let Some(s) = g.stretches.get(i) else {
@@ -2685,13 +2699,14 @@ pub fn fit_bridges_with_water(
             s.bridge_kind = Some(choice.kind.clone());
         }
         let lead = leads(&mut g, i, &choice);
-        // the ground at the bridge's two ends, before any growth: what its line runs between
-        let line = bridge_line(
-            choice.on_embankment,
-            own_points,
-            (beside(0.0, 0.0), beside(length, 0.0)),
-            &id,
+        // the ground at the bridge's two ends, before any growth: what its line runs between. A piece of a levelled
+        // crossing whose bridge keeps its height is held to the line of the whole bridge instead, whose height the
+        // ground at its own end at the crossing is not.
+        let (points, heights) = kept.get(id.as_str()).map_or_else(
+            || (own_points, (beside(0.0, 0.0), beside(length, 0.0))),
+            |whole| (whole.points.clone(), whole.heights),
         );
+        let line = bridge_line(choice.on_embankment, points, heights, &id);
         g.crossings = crossings_of(&g.stretches);
         let stretches = members
             .iter()

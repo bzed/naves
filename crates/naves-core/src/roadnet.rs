@@ -17,6 +17,7 @@ use crate::bridgekind::{BridgeKind, BridgeWater, LEVEL_MAX_M, straight_room, wat
 use crate::catalog::Family;
 use crate::features::{Feature, FeatureKind};
 use crate::lot::Paving;
+use crate::profile::rank;
 
 /// A road from crossing to crossing.
 #[derive(Debug, Clone, PartialEq)]
@@ -630,6 +631,25 @@ pub struct Levelled {
     pub at: (f64, f64),
     /// How far the bridge's line stood above the original ground of the road below there, in metres.
     pub height_m: f64,
+    /// The line the bridge's pieces keep at the crossing (see [`LevelledLine`]): `Some` where the bridge's road
+    /// ranks at or above the road below it, so that the lower road climbs or falls to the bridge instead of the
+    /// bridge coming down to the lower road's ground. `None` where the road below ranks higher, and where an end of
+    /// the bridge has no ground data: the bridge's pieces then follow the ground at their own ends, as every other
+    /// road does.
+    pub line: Option<LevelledLine>,
+    /// The stretch ids the bridge was cut into, in the order of their ids: the bridge's own id first, then
+    /// `<id>/level<n>` for the pieces that follow it. Empty for a bridge that was not split at all.
+    pub pieces: Vec<String>,
+}
+
+/// The line a levelled bridge's pieces keep: the bridge's own line before it was cut at the crossing and the
+/// original ground at its two ends (see [`Levelled`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LevelledLine {
+    /// The bridge's own line before the cut, in map metres.
+    pub points: Vec<(f64, f64)>,
+    /// The original ground at the first and the last of [`LevelledLine::points`].
+    pub heights: (f64, f64),
 }
 
 /// How far from a place a cut of the same stretch counts as that place, in metres: two roads that cross one stretch
@@ -714,11 +734,21 @@ pub fn level_low_crossings(
             }
             list.push((along, node));
         }
+        // the bridge's road keeps its height where it ranks at or above the road below (the order of the junction
+        // height solve): the pieces are held to the line of the whole bridge, not to the ground at their own ends,
+        // one of which is the crossing, where the ground is the lower road's
+        let line = if rank(bridge.family) >= rank(road.family) {
+            levelled_line(&bridge.points, ground)
+        } else {
+            None
+        };
         levelled.push(Levelled {
             bridge: bridge.id.clone(),
             road: road.id.clone(),
             at: crossing.at,
             height_m: height,
+            line,
+            pieces: Vec::new(),
         });
     }
     if cuts.is_empty() {
@@ -738,6 +768,7 @@ pub fn level_low_crossings(
         rebuild_stretch(s, &marks, "level", &mut stretches);
     }
     stretches.sort_by(|a, b| a.id.cmp(&b.id));
+    pieces_of(&mut levelled, &stretches);
     let crossings = crossings(&stretches);
     (
         RoadGraph {
@@ -746,6 +777,33 @@ pub fn level_low_crossings(
         },
         levelled,
     )
+}
+
+/// The pieces each levelled bridge ended up as in `stretches`, in the order of their ids: its own id and the pieces
+/// `<id>/level<n>` that follow it.
+fn pieces_of(levelled: &mut [Levelled], stretches: &[Stretch]) {
+    let ids: Vec<&str> = stretches.iter().map(|s| s.id.as_str()).collect();
+    for l in levelled {
+        let level = format!("{}/level", l.bridge);
+        l.pieces = ids
+            .iter()
+            .filter(|id| **id == l.bridge || id.starts_with(&level))
+            .map(|id| (*id).to_string())
+            .collect();
+    }
+}
+
+/// The [`LevelledLine`] of a bridge whose own points are `points`, with the original ground at its two ends: `None`
+/// where an end has no ground data.
+fn levelled_line(
+    points: &[(f64, f64)],
+    ground: &dyn Fn((f64, f64)) -> f64,
+) -> Option<LevelledLine> {
+    let heights = (ground(*points.first()?), ground(*points.last()?));
+    (heights.0.is_finite() && heights.1.is_finite()).then(|| LevelledLine {
+        points: points.to_vec(),
+        heights,
+    })
 }
 
 /// The height at `along` metres of the straight line between the original ground at the two ends of `points` (`length`

@@ -543,6 +543,7 @@ fn fitted(
             lines: water,
             in_water: &|_| false,
         },
+        &[],
     )
 }
 
@@ -610,6 +611,7 @@ fn an_embankment_is_held_to_its_bridge_line() {
         &[],
         &[],
         std::slice::from_ref(&line),
+        &[],
     )
     .unwrap();
     let held = joints_on_the_line(&placed, &fit.stretch, &line);
@@ -667,6 +669,7 @@ fn a_model_over_a_stream_holds_the_road_before_it_to_the_line() {
         &[],
         &[],
         std::slice::from_ref(&line),
+        &[],
     )
     .unwrap();
     // the road before the part is its own stretch, held to the line

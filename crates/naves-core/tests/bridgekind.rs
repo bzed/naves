@@ -1190,6 +1190,7 @@ fn fit(graph: &RoadGraph) -> (RoadGraph, Vec<BridgeFit>) {
             lines: &[],
             in_water: &|_| true,
         },
+        &[],
     )
 }
 

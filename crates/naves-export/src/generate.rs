@@ -36,7 +36,9 @@ use naves_core::features::{
 };
 use naves_core::gridsolve::{GridCrossing, GridInput, solve_grid, violations as grid_violations};
 use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo, build_heightmap};
-use naves_core::junctions::{Junction, JunctionKind, Junctions, add_lot_entries, find_junctions};
+use naves_core::junctions::{
+    Junction, JunctionKind, Junctions, add_lot_entries, find_junctions, hold_levelled_crossings,
+};
 use naves_core::lot::{
     Assessed, LOT_INSIDE_TOL_M, LOTS_ENABLED, LotArea, LotReport, LotSurface, SurfaceSource,
     contains, edge_distance,
@@ -425,7 +427,7 @@ pub fn place_once(
     catalog: &PieceCatalog,
     base: &Heightmap,
 ) -> Result<Placed, BuildError> {
-    place_once_with(graph, catalog, base, &[], &[], &[])
+    place_once_with(graph, catalog, base, &[], &[], &[], &[])
 }
 
 /// [`place_once`] with the smoothed lots and the cut access roads of the lot step: an entry becomes a
@@ -435,6 +437,9 @@ pub fn place_once(
 /// `lines` are the bridge lines of the graph's OpenStreetMap bridges on an embankment (see [`BridgeFit::line`]): the
 /// ground target of a joint whose roads are all of one line's stretches is the line's height there, and so is the
 /// end of a deck on one of them, so that the road before and after a part does not follow the gap it crosses.
+/// `levelled` are the crossings that were levelled into a plain junction (see
+/// [`naves_core::roadnet::level_low_crossings`]): the junction at each of them whose bridge road ranks at or above the
+/// road below takes the bridge's line as its ground target.
 ///
 /// # Errors
 /// As [`place_once`].
@@ -445,10 +450,12 @@ pub fn place_once_with(
     lots: &[LotSurface],
     entries: &[CutAccess],
     lines: &[BridgeLine],
+    levelled: &[Levelled],
 ) -> Result<Placed, BuildError> {
     let net = place_network(graph, catalog)?;
     let mut junctions = find_junctions(&net, graph, base);
     junctions.bridge_lines = lines.to_vec();
+    hold_levelled_crossings(&mut junctions, levelled);
     add_lot_entries(&mut junctions, &net, lots, entries, base);
     let side = side_slopes(&net, base);
     // the heights of all roads and junctions are one problem; a bridge over a road keeps its clearance in it
@@ -688,8 +695,13 @@ pub fn fitted_graph_from(
     } else {
         (built, None, std::time::Duration::ZERO)
     };
-    let (graph, bridges) =
-        fit_bridges_with_water(&built, &|site| choose(catalog, site), &ground, &water);
+    let (graph, bridges) = fit_bridges_with_water(
+        &built,
+        &|site| choose(catalog, site),
+        &ground,
+        &water,
+        &levelled,
+    );
     FittedGraph {
         built,
         graph,
@@ -909,7 +921,9 @@ fn plan_roads_from(
     // the bridge lines of the bridges on an embankment: the height solve holds their road and the ends of their decks
     // to them (see `place_once_with`)
     let lines: Vec<BridgeLine> = bridges.iter().filter_map(|fit| fit.line.clone()).collect();
-    let first = place_once_with(&widened, catalog, base, surfaces, &entries, &lines)?;
+    let first = place_once_with(
+        &widened, catalog, base, surfaces, &entries, &lines, &levelled,
+    )?;
     let dips = |graph: &RoadGraph, placed: &Placed, bridges: bool| {
         find_dips(
             graph,
@@ -941,7 +955,7 @@ fn plan_roads_from(
         let graph = with_bridge_spans(&widened, &spans);
         // a span splits a stretch and adds nodes; an entry's node stays as it is, and a bridge line's stretches keep
         // their ids (the part before a span keeps the id of the stretch it was cut from)
-        let placed = place_once_with(&graph, catalog, base, surfaces, &entries, &lines)?;
+        let placed = place_once_with(&graph, catalog, base, surfaces, &entries, &lines, &levelled)?;
         // the dips that are left cannot be bridged any more
         let left = dips(&graph, &placed, false)
             .into_iter()

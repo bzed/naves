@@ -188,6 +188,12 @@ fn invalid(what: String) -> ProfileError {
     ProfileError::Invalid { what }
 }
 
+/// Whether the height and tilt of a junction are given instead of solved: a lot entry's, and a levelled crossing's
+/// whose bridge keeps its line (see [`Junction::fixed`]).
+fn given(junction: &Junction) -> bool {
+    junction.kind == JunctionKind::LotEntry || junction.fixed
+}
+
 /// The ring whose plane a junction lies on.
 fn ring_of_junction<'a>(junctions: &'a Junctions, junction: &Junction) -> Option<&'a RingPlane> {
     junctions
@@ -308,7 +314,7 @@ fn hold_sources(
             continue;
         };
         let drop = holds::overlay_drop(j, ids);
-        *slot = if j.kind == JunctionKind::LotEntry {
+        *slot = if given(j) {
             Source::Constant(fixed_height(j, *at)?)
         } else {
             match ring_of_junction(junctions, j) {
@@ -811,9 +817,10 @@ fn junction_unknowns(
                 .flat_map(|d| &d.crossings)
                 .map(|c| c.junction)
                 .filter(|j| {
-                    junctions.points.get(*j).is_some_and(|p| {
-                        ring_of_junction(junctions, p).is_none() && p.kind != JunctionKind::LotEntry
-                    })
+                    junctions
+                        .points
+                        .get(*j)
+                        .is_some_and(|p| ring_of_junction(junctions, p).is_none() && !given(p))
                 }),
         )
         .collect();
@@ -907,7 +914,7 @@ fn add_crossing(
         return Ok(());
     };
     let drop = holds::overlay_drop(point, ids);
-    let plane = if point.kind == JunctionKind::LotEntry {
+    let plane = if given(point) {
         Expr::constant(fixed_height(point, crossing.at)?)
     } else if let Some(ring) = ring_of_junction(junctions, point) {
         Expr::constant(ring_height(ring, crossing.at)? - drop)

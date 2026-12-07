@@ -334,6 +334,7 @@ fn piece_junction(x: f64, ground: f64) -> Junction {
         gradient: (0.0, 0.0),
         tilt_axis: Some((1.0, 0.0)),
         tilt_cap: 0.08,
+        fixed: false,
     }
 }
 
@@ -904,6 +905,7 @@ fn ring_held(y: f64, stretch: &str, ring: &str) -> Junction {
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     }
 }
 
@@ -1360,6 +1362,7 @@ fn a_deck_and_the_road_below_on_one_junction_is_a_finding() {
             gradient: (0.0, 0.0),
             tilt_axis: None,
             tilt_cap: 0.0,
+            fixed: false,
         }],
         ..Junctions::default()
     };
@@ -1909,6 +1912,7 @@ fn a_junction_on_a_ring_keeps_the_plane_and_the_other_end_takes_the_rest() {
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     };
     let junctions = Junctions {
         rings: vec![level_ring("r", (100.0, 100.0), 100.0)],
@@ -1940,6 +1944,7 @@ fn join_at(at: (f64, f64), ground: f64, patch_m: f64, stretches: &[&str]) -> Jun
         gradient: (0.0, 0.0),
         tilt_axis: None,
         tilt_cap: 0.0,
+        fixed: false,
     }
 }
 
@@ -2204,6 +2209,7 @@ fn junction_on_x300(y: f64, ground: f64, patch_m: f64, ids: &[&str]) -> Junction
         gradient: (0.0, 0.0),
         tilt_axis: Some((1.0, 0.0)),
         tilt_cap: 0.08,
+        fixed: false,
     }
 }
 
@@ -3367,6 +3373,7 @@ fn a_lot_entry_without_a_height_is_an_error_not_a_panic() {
             gradient: (0.0, 0.0),
             tilt_axis: None,
             tilt_cap: 0.0,
+            fixed: false,
         }],
         ..Junctions::default()
     };

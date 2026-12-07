@@ -22,7 +22,7 @@ use crate::limits::{CROSS_FALL_AIM, grade_ceiling};
 use crate::lot::LotSurface;
 use crate::netclean::CutAccess;
 use crate::profile::{ON_ROAD_M, RoadStrip, chain_holds, meeting_bounds, meeting_on, rank};
-use crate::roadnet::{Ring, RoadGraph};
+use crate::roadnet::{Levelled, Ring, RoadGraph, polyline_length};
 use crate::roadplace::{Overlay, PlacedKind, PlacedNetwork};
 
 /// Radius of the circle the ground is sampled in.
@@ -112,6 +112,11 @@ pub struct Junction {
     /// The steepest tilt of the plane along `tilt_axis`, rise per metre: [`JUNCTION_TILT_SHARE`] of the grade
     /// ceiling of the through road, at most [`CROSS_FALL_AIM`]; 0 where there is no axis.
     pub tilt_cap: f64,
+    /// Whether the plane is given instead of solved: the crossing of a levelled bridge that keeps its line holds the
+    /// roads there to the bridge's `height` and `gradient` (see [`hold_levelled_crossings`]), so that the lower road
+    /// climbs or falls to the bridge instead of the bridge coming down to the lower road's ground. A lot entry is
+    /// given through its kind.
+    pub fixed: bool,
 }
 
 impl Junction {
@@ -788,6 +793,75 @@ pub fn find_junctions(net: &PlacedNetwork, graph: &RoadGraph, base: &Heightmap) 
     junctions
 }
 
+/// A levelled crossing's line is taken from a junction closer than this to the crossing, in metres.
+const LEVELLED_MATCH_M: f64 = 2.0;
+
+/// Gives the junction at every levelled crossing the line of the bridge, where the bridge's road ranks at or above the
+/// road below it (see [`Levelled::line`]): its plane is given instead of solved ([`Junction::fixed`]), so that the lower
+/// road climbs or falls to the bridge instead of the bridge coming down to the lower road's ground and the terrain
+/// around the two is shaped for it. The plane's `gradient` is the line's slope, not the ground's along the through road.
+///
+/// A crossing whose junction is not in `junctions` (a place the placement dropped) and one whose line has no height
+/// there is left as it is.
+pub fn hold_levelled_crossings(junctions: &mut Junctions, levelled: &[Levelled]) {
+    for crossing in levelled {
+        let Some(line) = &crossing.line else {
+            continue;
+        };
+        let whole = BridgeLine {
+            points: line.points.clone(),
+            heights: line.heights,
+            stretches: BTreeSet::new(),
+        };
+        let Some(height) = whole.height_at(crossing.at) else {
+            continue;
+        };
+        let gradient = line_gradient(&line.points, line.heights, crossing.at);
+        let junction = junctions
+            .points
+            .iter_mut()
+            .find(|j| (j.at.0 - crossing.at.0).hypot(j.at.1 - crossing.at.1) <= LEVELLED_MATCH_M);
+        if let Some(junction) = junction {
+            junction.ground = height;
+            junction.height = height;
+            junction.gradient = gradient;
+            junction.fixed = true;
+        }
+    }
+}
+
+/// Rise per metre east and north of the straight line between the original ground at the two ends of `points`
+/// (`heights`), at the place along it nearest to `at`: `(0, 0)` where the line has no length there and where its
+/// heights are not numbers.
+fn line_gradient(points: &[(f64, f64)], heights: (f64, f64), at: (f64, f64)) -> (f64, f64) {
+    let length = polyline_length(points);
+    let (from, to) = heights;
+    if !(length.is_finite() && length > 0.0 && from.is_finite() && to.is_finite()) {
+        return (0.0, 0.0);
+    }
+    let slope = (to - from) / length;
+    // the direction of the part of the line nearest to `at`
+    let mut best: Option<(f64, (f64, f64))> = None;
+    for window in points.windows(2) {
+        let [a, b] = window else {
+            continue;
+        };
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let run = dx.hypot(dy);
+        if run > 0.0 {
+            let t = (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / (run * run)).clamp(0.0, 1.0);
+            let distance = (at.0 - a.0 - t * dx).hypot(at.1 - a.1 - t * dy);
+            if best.is_none_or(|(d, _)| distance < d) {
+                best = Some((distance, (dx / run, dy / run)));
+            }
+        }
+    }
+    let Some((_, (ux, uy))) = best else {
+        return (0.0, 0.0);
+    };
+    (slope * ux, slope * uy)
+}
+
 /// The central difference of the base ground over one cell at `at`: 0 for a component whose samples are missing
 /// (no data, or a cell that is not a positive number).
 fn ground_gradient(base: &Heightmap, at: (f64, f64), cell: f64) -> (f64, f64) {
@@ -903,6 +977,7 @@ pub fn add_lot_entries(
             gradient: (gx, gy),
             tilt_axis: None,
             tilt_cap: 0.0,
+            fixed: false,
         });
     }
     if added.is_empty() {
@@ -1147,6 +1222,7 @@ fn one_junction(
         gradient,
         tilt_axis,
         tilt_cap: cap,
+        fixed: false,
     }
 }
 

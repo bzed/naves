@@ -354,7 +354,10 @@ a road that OpenStreetMap draws a second time under a higher road and that is no
 A road tagged as a bridge crosses another road and its line stands less than **10 m** above that road's original ground at
 the crossing (the line between the original ground at the bridge's two ends, interpolated along it). The bridge is not an
 overpass any more: both roads are cut at the crossing and meet in one ordinary junction, the bridge's road is built as
-plain road on flattened ground, and the road below keeps level with it. Nothing in the project says how high a bridge
+plain road on flattened ground, and the road below keeps level with it. Where the bridge's road ranks **at or above** the
+road below (the order the junction height solve uses: asphalt before gravel, gravel before mud, and the finer asphalt
+before the coarser), the bridge keeps its height and the lower road climbs or falls to it — the terrain is filled or cut
+to meet it; where the road below ranks higher, the bridge comes down to that road's ground instead. Nothing in the project says how high a bridge
 stands, only the terrain does, so look at the site: where the bridge really is above the road (a DEM that is too flat, a
 road in a cutting that the DEM does not show), the crossing is what the terrain gives and the report is information, not
 an error. Water under a bridge keeps it a bridge whatever its height, and so does a road 10 m or more below its line.
