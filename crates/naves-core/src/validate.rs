@@ -22,7 +22,7 @@ use crate::objects::OrphanedEdit;
 use crate::osm::LandPolygon;
 use crate::profile::{CLEARANCE_TOLERANCE_M, GradeExcess, GradeExcessKind, Profiles};
 use crate::reroute::{RerouteReport, ZoneOutcome};
-use crate::roadnet::{DroppedDuplicate, Levelled, RampDropped};
+use crate::roadnet::{DroppedDuplicate, Levelled};
 use crate::roadplace::{OVERLAY_DROP_M, PlacedKind, PlacedNetwork, Underpass};
 use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
@@ -78,6 +78,9 @@ pub enum Rule {
     /// A bridge that stood less than [`crate::bridgekind::LEVEL_MAX_M`] above a road it crossed, built as plain road
     /// with the two roads meeting in a level crossing (information).
     BridgeLevelled,
+    /// A bridge that stood between a pipe's height and [`crate::bridgekind::CULVERT_MAX_M`] above a small stream, built
+    /// as plain road on a fill with culvert pipes under it (information).
+    BridgeCulverted,
     /// A ramp (`highway=*_link`) between the two roads of a level crossing, dropped because the two meet level there
     /// (information).
     RampDropped,
@@ -156,7 +159,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 48] = [
+    pub const ALL: [Rule; 49] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -172,6 +175,7 @@ impl Rule {
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
         Rule::BridgeLevelled,
+        Rule::BridgeCulverted,
         Rule::RampDropped,
         Rule::JunctionTooSteep,
         Rule::RoadFarFromGround,
@@ -233,6 +237,7 @@ impl Rule {
             Rule::TunnelOmitted => "tunnel_omitted",
             Rule::TunnelMadeUnderpass => "tunnel_made_underpass",
             Rule::BridgeLevelled => "bridge_levelled",
+            Rule::BridgeCulverted => "bridge_culverted",
             Rule::RampDropped => "ramp_dropped",
             Rule::JunctionTooSteep => "junction_too_steep",
             Rule::RoadFarFromGround => "road_far_from_ground",
@@ -742,8 +747,10 @@ fn underpass_violations(underpasses: &[Underpass], levelled: &[Levelled]) -> Vec
 
 /// One violation for each bridge that became level road with a road it crossed (`bridge_levelled`), at the crossing -
 /// the place is the one the levelling cut both roads at, so it does not depend on the pieces either road ended up in -
-/// and one for each ramp that the crossing made unnecessary (`ramp_dropped`), at the middle of the ramp.
-fn levelled_violations(levelled: &[Levelled], ramps: &[RampDropped]) -> Vec<Violation> {
+/// and one for each ramp that the crossing made unnecessary (`ramp_dropped`), at the middle of the ramp; then the
+/// culverts ([`culvert_violations`]).
+fn levelled_violations(net: &PlacedNetwork) -> Vec<Violation> {
+    let (levelled, ramps) = (&net.levelled, &net.ramps);
     let mut out: Vec<Violation> = levelled
         .iter()
         .map(|l| {
@@ -767,7 +774,38 @@ fn levelled_violations(levelled: &[Levelled], ramps: &[RampDropped]) -> Vec<Viol
             ),
         )
     }));
+    out.extend(culvert_violations(net));
     out
+}
+
+/// One violation for each bridge built as a fill with culvert pipes (`bridge_culverted`), at its first crossing: the
+/// bridge, the water it crossed (by kind), how high its line stood above it (the highest of its crossings) and how
+/// many pipes were laid.
+fn culvert_violations(net: &PlacedNetwork) -> Vec<Violation> {
+    net.bridge_fits
+        .iter()
+        .filter_map(|f| {
+            let BridgeKind::Culvert { crossings, .. } = &f.kind else {
+                return None;
+            };
+            let first = crossings.first()?;
+            let height = crossings.iter().map(|c| c.height).fold(0.0, f64::max);
+            let pipes: usize = crossings.iter().map(|c| c.count).sum();
+            let water: Vec<&str> = crossings.iter().map(|c| c.kind.name()).collect();
+            Some(violation(
+                Rule::BridgeCulverted,
+                first.at,
+                format!(
+                    "Bridge {} stood {:.1} m above the {}: built as a fill with {} culvert {}",
+                    f.stretches.join("+"),
+                    height,
+                    water.join(" and "),
+                    pipes,
+                    if pipes == 1 { "pipe" } else { "pipes" },
+                ),
+            ))
+        })
+        .collect()
 }
 
 /// One violation for each curve the smoothing widened (`road_curve_widened`) and one for each curve that could
@@ -985,7 +1023,12 @@ fn clean_violations(clean: &CleanReport, net: &PlacedNetwork) -> Vec<Violation> 
 fn plain_road_bridges(net: &PlacedNetwork) -> BTreeSet<&str> {
     net.bridge_fits
         .iter()
-        .filter(|f| matches!(f.kind, BridgeKind::Fill | BridgeKind::Embankment))
+        .filter(|f| {
+            matches!(
+                f.kind,
+                BridgeKind::Fill | BridgeKind::Embankment | BridgeKind::Culvert { .. }
+            )
+        })
         .flat_map(|f| f.stretches.iter().map(String::as_str))
         .collect()
 }
@@ -1713,7 +1756,7 @@ pub fn check_roads(
         )
     }));
     out.extend(underpass_violations(&net.underpasses, &net.levelled));
-    out.extend(levelled_violations(&net.levelled, &net.ramps));
+    out.extend(levelled_violations(net));
     out.extend(clearance_violations(profiles));
     out.extend(duplicate_violations(&net.duplicates));
     out.extend(clean_violations(&net.clean, net));

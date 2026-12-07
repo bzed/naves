@@ -692,6 +692,18 @@ crossing and a metre of margin on each side. Several crossings under one bridge 
 gap) are covered by one part, from the first start to the last end. A bridge of at most 3 m stays plain road over a
 culvert-sized stream, and a ditch or a drain with `tunnel=culvert` is no water at the surface at all.
 
+**A low bridge over a small stream is a fill with a culvert.** Where nothing but streams, ditches and drains of at most
+2.5 m (by the `width` tag, 2 m without one) pass under a bridge (no water area, river or canal, no road below, no
+deep gap but at the stream itself), its line stands **less than 6 m** above the original ground at the stream, and at
+least a pipe's diameter plus 0.5 m of cover above it, the bridge is not built: the road is plain road on an embankment
+held to the bridge's line, as for a bridge with nothing under it, with the ground filled up to it, and the concrete
+pipe of the game's install carries the stream under it. How many pipes lie end to end along the stream is the
+footprint of the fill (the road's width plus, on each side, the fill's run at the gentlest embankment slope of the
+earthworks, 0.667) over the pipe's length, rounded up, at least one. A bridge 6 m or more above the stream, one lower
+than the pipe and its cover, one over a river, a canal, a wider stream or a water area, and any bridge in an install
+without the concrete pipe keep their bridge. The report says so with `bridge_culverted`, and `build/report.json`
+lists the bridge with kind `culvert`.
+
 **The bridge line, and the road split around the part.** A bridge's road would follow the ground down into the gap it
 crosses, so the build gives a bridge that is on an embankment a **bridge line**: the straight line in height between
 the original ground at the OpenStreetMap bridge's two ends, before any growth. The road of a bridge on an embankment,

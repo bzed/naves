@@ -519,6 +519,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
         Rule::BridgeLevelled,
+        Rule::BridgeCulverted,
         Rule::RampDropped,
         Rule::JunctionTooSteep,
         Rule::RoadFarFromGround,
@@ -2109,6 +2110,59 @@ fn a_levelled_crossing_is_reported_where_the_two_roads_meet() {
     assert_eq!(
         found[0].message,
         "Bridge 5:1-2 stood 3.4 m above the road 7:3-4 below it: the two meet in a level crossing"
+    );
+    assert_eq!(found[0].at, (10.0, 20.0));
+}
+
+#[test]
+fn a_culvert_bridge_is_reported_at_its_crossing() {
+    use naves_core::bridgekind::{BridgeFit, BridgeKind, CulvertCrossing, Lead, RoomEnd};
+    use naves_core::catalog::Pipe;
+    use naves_core::features::WaterKind;
+    let mut n = net(vec![]);
+    n.bridge_fits = vec![BridgeFit {
+        stretches: vec!["5:1-2".to_string()],
+        stretch: "5:1-2".to_string(),
+        at: (0.0, 0.0),
+        family: Family::Asf1,
+        length: 20.0,
+        own_turn_deg: 0.0,
+        kind: BridgeKind::Culvert {
+            crossings: vec![CulvertCrossing {
+                kind: WaterKind::Stream,
+                at: (10.0, 20.0),
+                heading: (0.0, 1.0),
+                ground: 100.0,
+                height: 4.0,
+                count: 5,
+            }],
+            pipe: Pipe {
+                model: "pipe.p3d".to_string(),
+                length: 3.0,
+                diameter: 2.5,
+                axis_x: false,
+                bottom: -1.25,
+            },
+        },
+        part_length: 0.0,
+        grown: (0.0, 0.0),
+        part_start: 0.0,
+        lead: (Lead::Unbuilt, Lead::Unbuilt),
+        turn_deg: (0.0, 0.0),
+        room: (0.0, 0.0),
+        room_end: (RoomEnd::Junction, RoomEnd::Junction),
+        fallback: Vec::new(),
+        slid: 0.0,
+        below: Vec::new(),
+        on_embankment: true,
+        line: None,
+    }];
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let found = only(Rule::BridgeCulverted, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert_eq!(
+        found[0].message,
+        "Bridge 5:1-2 stood 4.0 m above the stream: built as a fill with 5 culvert pipes"
     );
     assert_eq!(found[0].at, (10.0, 20.0));
 }

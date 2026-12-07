@@ -9,6 +9,10 @@
 //! - where nothing is underneath ([`underneath`]: no water, no gap of [`LEVEL_MAX_M`] and no road below), an
 //!   embankment: plain road that the dips stage fills the ground up to, and no part of its own
 //!   ([`BridgeKind::Embankment`]);
+//! - where only small streams pass underneath ([`WaterUnder`]: streams, ditches and drains of at most
+//!   [`CULVERT_WATER_MAX_M`]) and the line stands less than [`CULVERT_MAX_M`] but at least a pipe and its
+//!   [`COVER_M`] above the stream's ground, the same embankment with a culvert pipe under it
+//!   ([`BridgeKind::Culvert`]);
 //! - one model of [`bridge_for`] at its own size across the whole bridge, the shortest that is at least as long as
 //!   it (a chain of the family's longest model where none is), grown into the road at both ends
 //!   ([`straight_room`]), where the road line under it stays within [`GROW_SIDEWAYS_M`] of the straight deck and its
@@ -33,7 +37,9 @@ use std::fmt;
 use crate::bridgefit::{
     Below, BelowFit, Chain, Fit, Need, below_fits, below_interval, clearance_thickness, fit_over,
 };
-use crate::catalog::{BridgeModel, Family, PartShape, PieceCatalog, Slab};
+use crate::catalog::{BridgeModel, Family, PartShape, PieceCatalog, Pipe, Slab};
+use crate::conform::FILL_SLOPE;
+use crate::features::WaterKind;
 use crate::junctions::HOLD_M;
 use crate::roadnet::{
     BridgeOverRoad, Levelled, LevelledLine, RoadGraph, Stretch, built_as_bridge, crossings_of,
@@ -50,6 +56,17 @@ pub const FILL_MAX_M: f64 = 3.0;
 /// the original ground of the road below it at the crossing, and against the lowest original ground under its line
 /// where it crosses no road (see [`deep_gaps`]). Water keeps a bridge whatever its height.
 pub const LEVEL_MAX_M: f64 = 10.0;
+/// A bridge whose line stands less than this many metres above the original ground of a small stream at the
+/// crossing, over nothing but small streams, is a fill with a culvert ([`BridgeKind::Culvert`]); a higher one keeps
+/// its bridge.
+pub const CULVERT_MAX_M: f64 = 6.0;
+/// The widest a water line may be, by its width tag (2 m where it has none: see
+/// [`crate::features::WaterLine::width`]), to count as a small stream that a culvert carries under the road, in
+/// metres. It lies below the pipe's 2.63 m. Only streams, ditches and drains are small streams.
+pub const CULVERT_WATER_MAX_M: f64 = 2.5;
+/// The cover over a culvert pipe, in metres: the bridge's line must stand at least the pipe's diameter and this
+/// much above the stream's ground, else the bridge keeps its bridge.
+pub const COVER_M: f64 = 0.5;
 /// How much of the crossing under a bridge a part must cover beyond the crossing itself, on each side, in metres.
 pub const WATER_MARGIN_M: f64 = 1.0;
 /// The room a bridge span may reach past the end of its stretch ([`straight_room`]) is cut where the road beyond
@@ -125,6 +142,15 @@ pub enum BridgeKind {
     /// Plain road on an embankment: held to the [`BridgeLine`] between the ground at the bridge's two ends (so the
     /// road does not follow a gap down), with the ground filled up to it. No part of its own.
     Embankment,
+    /// Plain road on an embankment like [`BridgeKind::Embankment`] (held to the [`BridgeLine`], the ground filled up
+    /// to it), with a concrete pipe under it at each small stream it crosses, laid along the stream. The pipes are
+    /// placed by the road placement; here is what it needs.
+    Culvert {
+        /// The crossings, in order along the bridge from its start.
+        crossings: Vec<CulvertCrossing>,
+        /// The pipe of the catalog.
+        pipe: Pipe,
+    },
     /// Concrete panels laid crosswise as a grid, `count` along the bridge's own line from its start to its end
     /// (each on the line's heading there) and `abreast` side by side, so that they cover the bridge and come at
     /// least as wide as the road. `scale` is always 1 (a bridge is never scaled); it stays in the kind and in the
@@ -158,13 +184,39 @@ pub enum BridgeKind {
     },
 }
 
+/// One crossing of a small stream under a [`BridgeKind::Culvert`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CulvertCrossing {
+    /// The kind of the water line.
+    pub kind: WaterKind,
+    /// Where the water line crosses the bridge's line, in map metres.
+    pub at: (f64, f64),
+    /// The unit heading of the water line there, in map metres (x east, y north).
+    pub heading: (f64, f64),
+    /// The original ground at the crossing: the height of the pipe's bottom.
+    pub ground: f64,
+    /// How far the bridge's line stands above that ground, in metres.
+    pub height: f64,
+    /// How many pipes lie end to end along the stream: the footprint of the fill across the stream, the road's
+    /// width and, on each side, the fill's run (`height` over [`crate::conform::FILL_SLOPE`], the gentlest slope of
+    /// an embankment), over the pipe's length, rounded up; at least 1.
+    pub count: usize,
+}
+
 impl fmt::Display for BridgeKind {
-    /// `fill`, `embankment`, `panels 3 x 2 at scale 1.00` (along x abreast), `bridge_wood2 x 1` or
+    /// `fill`, `embankment`, `culvert x 3`, `panels 3 x 2 at scale 1.00` (along x abreast), `bridge_wood2 x 1` or
     /// `bridge_concrete3 x 2 on a curve`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             BridgeKind::Fill => write!(f, "fill"),
             BridgeKind::Embankment => write!(f, "embankment"),
+            BridgeKind::Culvert { crossings, .. } => {
+                write!(
+                    f,
+                    "culvert x {}",
+                    crossings.iter().map(|c| c.count).sum::<usize>()
+                )
+            }
             BridgeKind::Panels {
                 count,
                 abreast,
@@ -372,6 +424,21 @@ pub struct NearRoad {
     pub family: Family,
 }
 
+/// A water line that crosses under a bridge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaterUnder {
+    /// What kind of water it is.
+    pub kind: WaterKind,
+    /// Its width in metres, by its width tag or the default of its kind.
+    pub width: f64,
+    /// Where it crosses the bridge's line, in metres from the bridge's start along it.
+    pub station: f64,
+    /// Where it crosses, in map metres.
+    pub at: (f64, f64),
+    /// The unit heading of the water line there, in map metres.
+    pub heading: (f64, f64),
+}
+
 /// An OpenStreetMap bridge as [`choose`] sees it.
 pub struct BridgeSite<'a> {
     /// Its length along its line, before any growth.
@@ -399,6 +466,11 @@ pub struct BridgeSite<'a> {
     /// The intervals under its line that something passes through, in metres from its start along it (see
     /// [`underneath`]), already joined: the crossing intervals of water and the deep gaps.
     pub crossings: Vec<(f64, f64)>,
+    /// The water lines that cross under it, in order along it (see `water_under`): what a culvert needs to know of
+    /// them. Empty where the site has no water data.
+    pub waters: Vec<WaterUnder>,
+    /// Whether a water area (a lake, a riverbank, a pond) lies under its line.
+    pub in_water_area: bool,
     /// The original ground at `(along, across)`: metres along its line from its start (negative before it,
     /// beyond its length after it, on the road it would grow into) and metres to the left of the line.
     pub ground: &'a dyn Fn(f64, f64) -> f64,
@@ -435,6 +507,8 @@ impl fmt::Debug for BridgeSite<'_> {
             .field("line", &self.line)
             .field("line_offset", &self.line_offset)
             .field("crossings", &self.crossings)
+            .field("waters", &self.waters)
+            .field("in_water_area", &self.in_water_area)
             .field("below", &self.below)
             .field("others", &self.others)
             .field("reach", &self.reach)
@@ -1165,6 +1239,10 @@ fn embankment(catalog: &PieceCatalog, site: &BridgeSite, fallback: Vec<Fallback>
 ///   ground (within the model's reach below the deck level, the line between the ground at the part's two ends, and
 ///   at most [`POST_ABOVE_DECK_M`] above it). A model that fails is left out, its reason goes to
 ///   [`Choice::fallback`], and the next model is tried; a bridge is never scaled to fit.
+/// - Where only small streams pass underneath (streams, ditches and drains of at most [`CULVERT_WATER_MAX_M`]; no
+///   water area, river or canal, no road below, no deep gap but at a stream's own crossing), the bridge's line stands
+///   less than [`CULVERT_MAX_M`] and at least the pipe's diameter and [`COVER_M`] above the original ground at each
+///   stream, and the catalog has a pipe: [`BridgeKind::Culvert`], before any model is tried.
 /// - Where no model fits and something is underneath: one model (or a chain) over that interval, centred on it and
 ///   reaching into the road beyond the bridge as far as the room allows (its posts measured against the bridge
 ///   line), with [`Choice::on_embankment`] set: the road around it is an embankment.
@@ -1222,6 +1300,9 @@ fn choose_part(catalog: &PieceCatalog, site: &BridgeSite) -> Choice {
     let Some(interval) = underneath(site) else {
         return embankment(catalog, site, fallback);
     };
+    if let Some(choice) = culvert(catalog, site, &fallback) {
+        return choice;
+    }
     if let Some(choice) = whole_bridge(catalog, site, &models, room, &mut fallback) {
         return choice;
     }
@@ -1240,6 +1321,76 @@ fn choose_part(catalog: &PieceCatalog, site: &BridgeSite) -> Choice {
         choice.fallback.push(Fallback::PanelsOverCrossing);
     }
     choice
+}
+
+/// Whether `water` is a small stream that a pipe carries: a stream, a ditch or a drain of at most
+/// [`CULVERT_WATER_MAX_M`].
+fn small_stream(water: &WaterUnder) -> bool {
+    matches!(
+        water.kind,
+        WaterKind::Stream | WaterKind::Ditch | WaterKind::Drain
+    ) && water.width <= CULVERT_WATER_MAX_M + EPS_M
+}
+
+/// A fill with a culvert at every stream under `site`, where the rule of [`BridgeKind::Culvert`] holds; `None`
+/// where it does not (a bridge keeps its table).
+fn culvert(catalog: &PieceCatalog, site: &BridgeSite, fallback: &[Fallback]) -> Option<Choice> {
+    let pipe = catalog.pipe()?;
+    if site.waters.is_empty()
+        || site.in_water_area
+        || !site.below.is_empty()
+        || !site.waters.iter().all(small_stream)
+    {
+        return None;
+    }
+    // a deep gap other than at a stream's own crossing is something else underneath
+    let intervals: Vec<(f64, f64)> = site
+        .waters
+        .iter()
+        .map(|w| {
+            let half = clean(w.width) / 2.0 + WATER_MARGIN_M;
+            (w.station - half, w.station + half)
+        })
+        .collect();
+    if !deep_gaps(site).iter().all(|&(from, to)| {
+        intervals
+            .iter()
+            .any(|&(a, b)| from >= a - EPS_M && to <= b + EPS_M)
+    }) {
+        return None;
+    }
+    let road = piece_width(catalog, site.family);
+    let mut crossings = Vec::new();
+    for water in &site.waters {
+        let ground = (site.ground)(water.station, 0.0);
+        let height = bridge_height(site, water.station) - ground;
+        if !(height.is_finite()
+            && height < CULVERT_MAX_M
+            && height >= clean(pipe.diameter) + COVER_M)
+        {
+            return None;
+        }
+        let footprint = road + 2.0 * height / FILL_SLOPE;
+        let count = if pipe.length.is_finite() && pipe.length > EPS_M {
+            whole((footprint / pipe.length).ceil())?.max(1)
+        } else {
+            return None;
+        };
+        crossings.push(CulvertCrossing {
+            kind: water.kind,
+            at: water.at,
+            heading: water.heading,
+            ground,
+            height,
+            count,
+        });
+    }
+    let mut choice = embankment(catalog, site, fallback.to_vec());
+    choice.kind = BridgeKind::Culvert {
+        crossings,
+        pipe: pipe.clone(),
+    };
+    Some(choice)
 }
 
 /// Rule 1 of the table: one model, or a chain of one, across the whole bridge, grown into the road at both ends.
@@ -1648,7 +1799,10 @@ fn over_roads(catalog: &PieceCatalog, site: &BridgeSite, mut choice: Choice) -> 
             choice.below = below_fits(&chain, start, &site.below, &needs);
             choice
         }
-        BridgeKind::Fill | BridgeKind::Embankment | BridgeKind::Curve { .. } => choice,
+        BridgeKind::Fill
+        | BridgeKind::Embankment
+        | BridgeKind::Culvert { .. }
+        | BridgeKind::Curve { .. } => choice,
     }
 }
 
@@ -2567,6 +2721,65 @@ pub(crate) fn water_crossings(
     joined.map(|run| vec![run]).unwrap_or_default()
 }
 
+/// The water lines that cross a bridge on `points` (`length` metres long) and whether a water area lies on its
+/// line: the lines of `water` that cross it, in order along the bridge (equal stations in the order of `water`), each
+/// with its kind, its width, where it crosses and its heading there; and whether any sample every [`GROUND_STEP_M`]
+/// along the bridge lies in a water area. Nothing for a bridge of no length.
+pub(crate) fn water_under(
+    points: &[(f64, f64)],
+    length: f64,
+    water: &BridgeWater<'_>,
+) -> (Vec<WaterUnder>, bool) {
+    if !(length.is_finite() && length > EPS_M && polyline_length(points) > EPS_M) {
+        return (Vec::new(), false);
+    }
+    let mut found: Vec<WaterUnder> = Vec::new();
+    for line in water.lines {
+        for (at, station, along_water, _) in crate::roadnet::line_crossings(points, &line.points) {
+            let Some(heading) = line_heading(&line.points, along_water) else {
+                continue;
+            };
+            found.push(WaterUnder {
+                kind: line.kind,
+                width: clean(line.width()),
+                station,
+                at,
+                heading,
+            });
+        }
+    }
+    found.sort_by(|a, b| a.station.total_cmp(&b.station));
+    let in_water = water.in_water;
+    let mut wet = false;
+    let mut at = 0.0;
+    while at <= length + EPS_M && !wet {
+        wet = point_at(points, at).is_some_and(in_water);
+        at += GROUND_STEP_M;
+    }
+    (found, wet)
+}
+
+/// The unit heading of `points` at the distance `along` from its start (the last segment's past its end); `None`
+/// for a line with no length.
+fn line_heading(points: &[(f64, f64)], along: f64) -> Option<(f64, f64)> {
+    let mut run = 0.0;
+    let mut last = None;
+    for pair in points.windows(2) {
+        let [a, b] = pair else { continue };
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l = dx.hypot(dy);
+        if l <= EPS_M || !l.is_finite() {
+            continue;
+        }
+        last = Some((dx / l, dy / l));
+        run += l;
+        if run >= along {
+            break;
+        }
+    }
+    last
+}
+
 /// Every OpenStreetMap bridge of `graph` built from the part `choose` gives it, a model grown along the road as
 /// far as it needs, and for every bridge what it became and why.
 ///
@@ -2653,6 +2866,7 @@ pub fn fit_bridges_with_water(
         let beside = |along: f64, across: f64| ground_beside(&line, offset, along, across, ground);
         let below = roads_below(&g, i);
         let others = roads_beside(&g, i, (&before, &after), &below, &line, ground);
+        let under = water_under(&s.points, length, water);
         let site = BridgeSite {
             length,
             family: s.family,
@@ -2662,6 +2876,8 @@ pub fn fit_bridges_with_water(
             line: &line,
             line_offset: offset,
             crossings: water_crossings(&s.points, length, water),
+            waters: under.0,
+            in_water_area: under.1,
             ground: &beside,
             below,
             others,
@@ -2690,10 +2906,7 @@ pub fn fit_bridges_with_water(
         }
         if let Some(s) = g.stretches.get_mut(i) {
             // a panel grid, a model and a chain along a curve are bridges; a fill and an embankment are plain road
-            s.bridge = matches!(
-                choice.kind,
-                BridgeKind::Panels { .. } | BridgeKind::Model { .. } | BridgeKind::Curve { .. }
-            );
+            s.bridge = has_part(&choice.kind);
             // a short model lies this far from the stretch's start (growth is already in the stretch)
             s.bridge_offset = (-choice.grown.0).max(0.0);
             s.bridge_kind = Some(choice.kind.clone());
@@ -2738,10 +2951,21 @@ pub fn fit_bridges_with_water(
     (g, fits)
 }
 
+/// Whether `kind` is a part of its own (panels, a model or a chain along a curve) and not plain road.
+fn has_part(kind: &BridgeKind) -> bool {
+    matches!(
+        kind,
+        BridgeKind::Panels { .. } | BridgeKind::Model { .. } | BridgeKind::Curve { .. }
+    )
+}
+
 /// What is done at each end of the bridge `i` so that the road beyond meets its deck on the deck's axis: nothing for
 /// plain road (a fill and an embankment), which has no deck to meet.
 fn leads(g: &mut RoadGraph, i: usize, choice: &Choice) -> (Lead, Lead) {
-    if matches!(choice.kind, BridgeKind::Fill | BridgeKind::Embankment) {
+    if matches!(
+        choice.kind,
+        BridgeKind::Fill | BridgeKind::Embankment | BridgeKind::Culvert { .. }
+    ) {
         return (Lead::Unbuilt, Lead::Unbuilt);
     }
     // a grid has as many steps, a chain as many models: the deck's end heading is that of its last one
@@ -2918,6 +3142,8 @@ mod tests {
             line: &[],
             line_offset: 0.0,
             crossings: Vec::new(),
+            waters: Vec::new(),
+            in_water_area: false,
             ground: &flat,
             below: Vec::new(),
             others,

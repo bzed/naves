@@ -521,11 +521,12 @@ fn track_over_the_valley() -> Vec<Feature> {
     ]
 }
 
-/// A 2 m stream crossing the bridge at its middle, square to it.
+/// A river crossing the bridge at its middle, square to it. (A stream under a bridge that stands less than 6 m above
+/// it is a fill with a culvert, which is not what these tests are about: the valley is 5 m deep.)
 fn stream() -> WaterLine {
     WaterLine {
         points: vec![(500.0, 400.0), (500.0, 600.0)],
-        kind: WaterKind::Stream,
+        kind: WaterKind::River,
         width_m: None,
     }
 }
@@ -755,7 +756,7 @@ fn geotiff(data: &[f32]) -> Vec<u8> {
 }
 
 /// The project of the tests below: a gravel track from x = 100 to 900 at y = 500 whose 30 m middle (way 11, from
-/// x = 485 to 515) is a bridge over the valley, with a stream crossing it square under its middle.
+/// x = 485 to 515) is a bridge over the valley, with a river crossing it square under its middle (see [`stream`]).
 fn valley_project(dir: &Path) -> (PathBuf, Project, FakeEnv) {
     let env = FakeEnv::new(&dir.join("fake")).unwrap();
     let proj = dir.join("proj");
@@ -777,7 +778,7 @@ fn valley_project(dir: &Path) -> (PathBuf, Project, FakeEnv) {
         (10, vec![50, 51], track.clone()),
         (11, vec![51, 52], deck),
         (12, vec![52, 53], track),
-        (13, vec![60, 61], vec![("waterway", "stream")]),
+        (13, vec![60, 61], vec![("waterway", "river")]),
     ];
     std::fs::write(proj.join("osm/bridge.osm.pbf"), pbf(&nodes, &ways)).unwrap();
 

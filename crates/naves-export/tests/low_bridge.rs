@@ -372,6 +372,48 @@ fn water_under_the_bridge_keeps_it_a_bridge() {
     );
 }
 
+/// The road of [`crossing`] without the road below the bridge: a bridge over a cutting with a stream at its bottom.
+fn over_a_stream_only() -> Vec<Feature> {
+    crossing().into_iter().skip(1).collect()
+}
+
+fn fitted_over_stream(base: &Heightmap, features: &[Feature], water: &[WaterLine]) -> FittedGraph {
+    fitted_graph_from(
+        features,
+        &synthetic_catalog(),
+        base,
+        Stages::DEFAULT,
+        &|_| false,
+        &[],
+        &[],
+        water,
+    )
+}
+
+#[test]
+fn a_low_bridge_over_a_small_stream_becomes_a_culvert_and_a_high_one_stays() {
+    let features = over_a_stream_only();
+    // the stream lies 4 m below the bridge's ends: a fill with a culvert
+    let low = fitted_over_stream(&cutting(4.0), &features, &[stream()]);
+    let fit = low.bridges.iter().find(|f| f.stretch == BRIDGE).unwrap();
+    let BridgeKind::Culvert { crossings, .. } = &fit.kind else {
+        panic!("{:?}", fit.kind);
+    };
+    assert_eq!(crossings.len(), 1);
+    assert!((crossings[0].at.0 - 500.0).abs() < 1e-6, "{crossings:?}");
+    assert!((crossings[0].height - 4.0).abs() < 1e-6, "{crossings:?}");
+    assert!(fit.on_embankment);
+    // 7 m: a bridge, as before
+    let high = fitted_over_stream(&cutting(7.0), &features, &[stream()]);
+    let fit = high.bridges.iter().find(|f| f.stretch == BRIDGE).unwrap();
+    assert!(
+        !matches!(fit.kind, BridgeKind::Culvert { .. }),
+        "{:?}",
+        fit.kind
+    );
+    assert!(!plain(&fit.kind), "{:?}", fit.kind);
+}
+
 #[test]
 fn a_levelled_bridge_is_no_junction_on_a_deck_to_move() {
     // The levelled bridge's pieces are plain road, and the junctions at their ends are what levelling makes on

@@ -726,6 +726,9 @@ fn main() {
                 naves_core::bridgekind::BridgeKind::Embankment => {
                     ("embankment".to_string(), 0, 0, 0.0)
                 }
+                naves_core::bridgekind::BridgeKind::Culvert { .. } => {
+                    ("culvert".to_string(), 0, 0, 0.0)
+                }
                 naves_core::bridgekind::BridgeKind::Panels {
                     count,
                     abreast,
@@ -2387,6 +2390,7 @@ fn main() {
         let kind_of = |k: &naves_core::bridgekind::BridgeKind| match k {
             naves_core::bridgekind::BridgeKind::Fill => "fill".to_string(),
             naves_core::bridgekind::BridgeKind::Embankment => "embankment".to_string(),
+            naves_core::bridgekind::BridgeKind::Culvert { .. } => "culvert".to_string(),
             naves_core::bridgekind::BridgeKind::Panels { .. } => "panels".to_string(),
             naves_core::bridgekind::BridgeKind::Model { model, .. }
             | naves_core::bridgekind::BridgeKind::Curve { model, .. } => model
@@ -8117,7 +8121,7 @@ fn judging_figures(
             BridgeKind::Model { .. } => model += 1,
             BridgeKind::Curve { .. } => curve += 1,
             BridgeKind::Panels { .. } => panels += 1,
-            BridgeKind::Embankment => embankment += 1,
+            BridgeKind::Embankment | BridgeKind::Culvert { .. } => embankment += 1,
             BridgeKind::Fill => fill += 1,
         }
     }

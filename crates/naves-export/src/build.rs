@@ -733,6 +733,21 @@ fn bridge_kind_json(kind: &BridgeKind) -> serde_json::Value {
     match kind {
         BridgeKind::Fill => serde_json::json!({ "type": "fill" }),
         BridgeKind::Embankment => serde_json::json!({ "type": "embankment" }),
+        BridgeKind::Culvert { crossings, pipe } => serde_json::json!({
+            "type": "culvert",
+            "pipe": pipe.model,
+            "crossings": crossings
+                .iter()
+                .map(|c| serde_json::json!({
+                    "water": c.kind.name(),
+                    "at": [c.at.0, c.at.1],
+                    "heading": [c.heading.0, c.heading.1],
+                    "ground": c.ground,
+                    "height": c.height,
+                    "pipes": c.count,
+                }))
+                .collect::<Vec<_>>(),
+        }),
         BridgeKind::Panels {
             count,
             abreast,

@@ -338,7 +338,7 @@ edge, the difference stays as a face and is reported (`road_conflict`). Ground y
 kept too: where the lot's surface differs from it by more than 0.3 m, the lot is reported once per 50 m square ("A lot
 meets ground you shaped by hand ...").
 
-**Other road findings: `road_not_drivable`, `path_too_steep`, `road_in_water`, `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `tunnel_made_underpass`, `bridge_levelled`, `ramp_dropped`, `road_duplicate_dropped`**
+**Other road findings: `road_not_drivable`, `path_too_steep`, `road_in_water`, `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `tunnel_made_underpass`, `bridge_levelled`, `bridge_culverted`, `ramp_dropped`, `road_duplicate_dropped`**
 Each finding names its rule and a position in map metres. `road_not_drivable` is explained above (steeper or more tilted
 than a vehicle manages) and `path_too_steep` is a path that is too steep to walk. `road_in_water` is a road piece
 standing in water, `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
@@ -348,6 +348,7 @@ tunnel that got no pieces, `tunnel_made_underpass` a tunnel of at most 40 m that
 a plain road below that bridge (the message names the stretch and the bridge, and the finding stands where the two lines
 cross; a tunnel under a bridge that is then levelled into a crossing with it is reported only as `bridge_levelled`),
 `bridge_levelled` a bridge that stood less than 10 m above a road it crossed and is plain road there (see below),
+`bridge_culverted` a bridge that stood less than 6 m above a small stream and is a fill with culvert pipes (see below),
 `ramp_dropped` a ramp that a level crossing made unnecessary and that is not placed (see below), and `road_duplicate_dropped` the part of
 a road that OpenStreetMap draws a second time under a higher road and that is not placed. None of them stops the build.
 
@@ -370,6 +371,14 @@ to meet it; where the road below ranks higher, the bridge comes down to that roa
 stands, only the terrain does, so look at the site: where the bridge really is above the road (a DEM that is too flat, a
 road in a cutting that the DEM does not show), the crossing is what the terrain gives and the report is information, not
 an error. Water under a bridge keeps it a bridge whatever its height, and so does a road 10 m or more below its line.
+
+**`bridge_culverted`: "Bridge 245085906 stood 4.0 m above the stream: built as a fill with 5 culvert pipes"**
+A road tagged as a bridge crosses only small water (a stream, ditch or drain of at most 2.5 m) and its line stands
+at least a pipe's diameter plus 0.5 m and less than **6 m** above the original ground at the water. It is not built as a
+bridge: the road is plain road on a fill, and the concrete pipes (as many as the fill is wide, the number is in the
+message) carry the water under it. Information, not an error; look at the site if the bridge was a real one, and tag the
+water wider than 2.5 m, or remove it from the data, to keep a bridge there. A bridge higher than that over the stream keeps
+its bridge.
 
 A bridge with **nothing** underneath it in the data — no road below, no water, no gap of 10 m or more between its line
 and the original ground under it — is plain road as well, on an embankment that the dips stage fills the ground up to. It
