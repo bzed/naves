@@ -53,8 +53,8 @@ pub const SPAN_TURN_MAX_DEG: f64 = 5.0;
 /// that stays near that chord, not one that is straight. The same value as [`crate::dips::BRIDGE_STRAIGHT_M`].
 pub const GROW_SIDEWAYS_M: f64 = 2.0;
 /// The road a bridge grows into keeps at least this much of its length (so a grown bridge ends this far
-/// before another bridge or a dead end, and this far before the area of a junction, which it keeps free as well:
-/// [`crate::junctions::HOLD_M`] plus half the widest road piece there, see `End::reach`).
+/// before another bridge or a dead end, and a model this far before the area of a junction, which it keeps free as
+/// well: [`crate::junctions::HOLD_M`] plus half the widest road piece there, see `End::model_room`).
 pub const GROW_KEEP_M: f64 = 1.0;
 /// How far from its polyline a [`BridgeLine`] reaches, in metres: a road of one of the line's stretches that is
 /// further from the line keeps its ground.
@@ -371,7 +371,7 @@ pub struct BridgeSite<'a> {
     pub family: Family,
     /// The room along the road beyond its start and beyond its end: how far a model may grow into it, whatever the
     /// turns of that road (the neighbour's length less [`GROW_KEEP_M`], and less the junction's area where that road
-    /// ends at a junction: [`HOLD_M`] plus half its widest piece, see `End::reach`). How far it really grows is
+    /// ends at a junction: [`HOLD_M`] plus half its widest piece, see `End::model_room`). How far it really grows is
     /// then up to the road under its deck staying within [`GROW_SIDEWAYS_M`] of the deck.
     pub room: (f64, f64),
     /// Whether one of its ends is a node where only bridges meet.
@@ -408,9 +408,10 @@ pub struct BridgeSite<'a> {
     /// does.
     pub others: Vec<NearRoad>,
     /// How far a panel grid over a road below may be lengthened beyond its start and beyond its end, along the
-    /// stretch that continues the bridge there (whatever its turns): the neighbour's length less what it keeps free,
-    /// [`GROW_KEEP_M`] and the area of a junction the neighbour ends at ([`HOLD_M`] plus half the widest piece there,
-    /// see `End::reach`); 0 at a junction, another bridge, a tunnel or a dead end.
+    /// stretch that continues the bridge there (whatever its turns): the neighbour's length less [`GROW_KEEP_M`]
+    /// (see `End::reach`); 0 at a junction, another bridge, a tunnel or a dead end. A grid is no model: it may be
+    /// lengthened up to a junction, and the junction's own area keeps it out of the road it lies over, not the
+    /// junction at the far end of that road.
     pub reach: (f64, f64),
 }
 
@@ -1746,11 +1747,19 @@ impl End {
         clean(straight.min(self.length - GROW_KEEP_M))
     }
 
+    /// How far this end may be used by a part that is not a bridge model, whatever the turns of the road: the
+    /// room a panel grid over a road below may be lengthened by ([`BridgeSite::reach`]), and the room a lead of a
+    /// deck is laid in. The neighbour's length less [`GROW_KEEP_M`]: only a model keeps a junction's area free
+    /// (see [`End::model_room`]), a grid lengthened over a road below does not.
+    fn reach(&self) -> f64 {
+        clean(self.length - GROW_KEEP_M)
+    }
+
     /// The room a bridge model may grow into this end, whatever the turns of the road: the neighbour's length less
     /// what the end keeps free ([`End::keep`], [`GROW_KEEP_M`] and, where the neighbour's far node is a junction,
     /// that junction's area). How far it really grows is then up to the road under its deck staying within
     /// [`GROW_SIDEWAYS_M`] of it.
-    fn reach(&self) -> f64 {
+    fn model_room(&self) -> f64 {
         clean(self.length - self.keep)
     }
 }
@@ -1870,9 +1879,14 @@ fn room_of(end: &Result<End, RoomEnd>) -> f64 {
     end.as_ref().map_or(0.0, End::room)
 }
 
-/// The room a bridge model may grow into an end (see [`End::reach`]), 0 without a road beyond.
+/// How far a part that is not a bridge model may use an end (see [`End::reach`]), 0 without a road beyond.
 fn reach_of(end: &Result<End, RoomEnd>) -> f64 {
     end.as_ref().map_or(0.0, End::reach)
+}
+
+/// The room a bridge model may grow into an end (see [`End::model_room`]), 0 without a road beyond.
+fn model_room_of(end: &Result<End, RoomEnd>) -> f64 {
+    end.as_ref().map_or(0.0, End::model_room)
 }
 
 /// Why the room of an end ends: the neighbour's end, or why there is none.
@@ -2045,8 +2059,9 @@ pub struct BridgeFit {
     pub lead: (Lead, Lead),
     /// The total turn of the road it grew into at its start and at its end, in degrees.
     pub turn_deg: (f64, f64),
-    /// The room along the road beyond its start and its end: the neighbour's length less [`GROW_KEEP_M`], whatever
-    /// its turns (see [`BridgeSite::room`]; a bridge span's room is [`straight_room`]).
+    /// The room along the road beyond its start and its end: the neighbour's length less [`GROW_KEEP_M`] and, where
+    /// that road ends at a junction, less that junction's area, whatever its turns (see [`BridgeSite::room`]; a
+    /// bridge span's room is [`straight_room`]).
     pub room: (f64, f64),
     /// Why that room ends, at its start and at its end.
     pub room_end: (RoomEnd, RoomEnd),
@@ -2544,7 +2559,8 @@ fn water_crossings(points: &[(f64, f64)], length: f64, water: &BridgeWater<'_>) 
 /// along the road beyond and the line with that road for the sideways limit, why that room ends, whether it touches a
 /// node of bridges, and the original ground from `ground`, a height at a map position) and `choose` decides. A
 /// model's growth past each end (where
-/// it is positive, never into the road's last [`GROW_KEEP_M`] nor into the area of a junction that road ends at) is
+/// it is positive, never into the road's last [`GROW_KEEP_M`], and for a model never into the area of a junction
+/// that road ends at) is
 /// moved from the road beside it to
 /// the bridge, so a later bridge sees the road that is left. The nodes stay where they are in the graph, only
 /// their points move. A panel row covers the bridge and does not grow, except over a road below (see [`choose`]). Every stretch that was a bridge gets its
@@ -2599,9 +2615,11 @@ pub fn fit_bridges_with_water(
         let length = if length.is_finite() { length } else { f64::NAN };
         let own_turn = line_turn(&s.points);
         let (before, after) = ends_of(&g, i);
-        let room = (reach_of(&before), reach_of(&after));
+        // how far a panel grid may be lengthened into the road beside the bridge, and how far a model may grow:
+        // only a model keeps a junction's area free at its far end
+        let reach = (reach_of(&before), reach_of(&after));
+        let room = (model_room_of(&before), model_room_of(&after));
         let room_end = (why_of(&before), why_of(&after));
-        let reach = room;
         let (line, offset) = site_line(&g, i, (&before, &after), room);
         let beside = |along: f64, across: f64| ground_beside(&line, offset, along, across, ground);
         let below = roads_below(&g, i);
@@ -2628,7 +2646,8 @@ pub fn fit_bridges_with_water(
         let mut choice = choose(&site);
         // a model grows, and so does a panel grid over a road below (see `choose`); a fill and a grid elsewhere
         // have no growth
-        // whatever `choose` says, a part never reaches closer than GROW_KEEP_M to the next junction
+        // whatever `choose` says, a part never reaches closer than GROW_KEEP_M to the road's end: a model keeps a
+        // junction's area free through its own room (`site.room`), a grid does not grow that far
         choice.grown = (choice.grown.0.min(reach.0), choice.grown.1.min(reach.1));
         let turn = |end: &Result<End, RoomEnd>, d: f64| {
             end.as_ref().map_or(0.0, |e| turn_over(&e.turns, d))
@@ -3124,26 +3143,53 @@ mod tests {
         let bridge = g.stretches.iter().position(|s| s.bridge).unwrap();
         let (before, after) = ends_of(&g, bridge);
         assert!(
+            (model_room_of(&before) - 6.3).abs() < 1e-9,
+            "{}",
+            model_room_of(&before)
+        );
+        assert!(
+            model_room_of(&after).abs() < 1e-9,
+            "{}",
+            model_room_of(&after)
+        );
+        // a panel grid over a road below is lengthened into the same road as before, whatever junction it ends at:
+        // the neighbour less the metre a grown part keeps
+        assert!(
             (reach_of(&before) - 6.3).abs() < 1e-9,
             "{}",
             reach_of(&before)
         );
-        assert!(reach_of(&after).abs() < 1e-9, "{}", reach_of(&after));
-        // the same road ending at a dead end keeps the metre it kept before
-        let dead = crate::roadnet::build_graph(&bridge_between(7.3, 7.3, false, Family::Asf3));
-        let bridge = dead.stretches.iter().position(|s| s.bridge).unwrap();
-        let (_, after) = ends_of(&dead, bridge);
         assert!(
             (reach_of(&after) - 6.3).abs() < 1e-9,
             "{}",
             reach_of(&after)
         );
-        // the formula is not just a clamp: a 30 m road at the junction keeps 30 - 1 - 7.5
+        // the same road ending at a dead end keeps the metre it kept before
+        let dead = crate::roadnet::build_graph(&bridge_between(7.3, 7.3, false, Family::Asf3));
+        let bridge = dead.stretches.iter().position(|s| s.bridge).unwrap();
+        let (_, after) = ends_of(&dead, bridge);
+        assert!(
+            (model_room_of(&after) - 6.3).abs() < 1e-9,
+            "{}",
+            model_room_of(&after)
+        );
+        assert!(
+            (reach_of(&after) - 6.3).abs() < 1e-9,
+            "{}",
+            reach_of(&after)
+        );
+        // the formula is not just a clamp: a 30 m road at the junction keeps 30 - 1 - 7.5 for a model and 30 - 1
+        // for a grid
         let long = crate::roadnet::build_graph(&bridge_between(7.3, 30.0, true, Family::Asf3));
         let bridge = long.stretches.iter().position(|s| s.bridge).unwrap();
         let (_, after) = ends_of(&long, bridge);
         assert!(
-            (reach_of(&after) - 21.5).abs() < 1e-9,
+            (model_room_of(&after) - 21.5).abs() < 1e-9,
+            "{}",
+            model_room_of(&after)
+        );
+        assert!(
+            (reach_of(&after) - 29.0).abs() < 1e-9,
             "{}",
             reach_of(&after)
         );

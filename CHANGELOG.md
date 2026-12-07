@@ -55,7 +55,10 @@ All notable changes to this project are documented here. The format follows
   node, instead of a metre, so a deck no longer ends inside the junction's area, where the junction's ground covers the
   deck end and the road between the two cannot be fitted (a gap at the deck's end, or `bridge_blocks_road`). A road that
   ends at a dead end or in another stretch keeps the metre it kept before, and the room a bridge span over a dip may
-  reach is unchanged.
+  reach is unchanged. Only a model keeps the junction's area: a panel grid is still lengthened into the road beside the
+  bridge by what the road below it lacks, a metre before another bridge, a tunnel, a dead end or a junction, so a grid
+  over a road below keeps the road below passing under its deck again (a grid that kept a junction's area as well lost
+  that lengthening and blocked the road below: 15.0 m of a 21.0 m road instead of 0.4 m).
 - A road beside a bridge keeps a model off it only where its ground really stands above the deck's: that height was compared with the deck's at the road's map coordinate instead of at its station along the deck, so on a map far from the origin (a bridge at 1700 m easting and beyond) a deck that is not level was measured far past its ends. A road at the deck's level was then reported tens of metres above or below it, a model was kept off a bridge it fits, or laid over that road's ground, and `build/report.json` said `<model> would lie under the ground of the road <id> beside it` for a road that is level with the deck. Such a road is now measured where it enters the deck's footprint.
 - The finding `bridge_buried` names the road that holds the ground above a bridge: it said that it was the first three roads of the strip of the chain that was solved last, which can be roads a kilometre from the place it names. It now names the up to three roads of that strip nearest to that place, nearest first, and never one of them twice.
 - The in-game check takes usable shots again with the DayZ client of 2026-11-30: the client draws its window at the size of the player's `DayZ.cfg`, so the check makes its headless output that size and scales the shots, instead of photographing the window's top-left corner.

@@ -516,9 +516,9 @@ the cutting's slope of 2). A road nearly along the bridge asks for a long interv
 blocks, arch flanks, posts, the cross walls of `bridge_concrete3`) never passes a road. The first of these that works is
 used: the part the table gives, slid along the bridge's line within its room (and the 2 m sideways limit and the posts
 of the model); the panel grid, lengthened into the road beside the bridge by what each end lacks (at most 15 m at an end,
-as far as that road goes on, keeping a metre before another bridge, a tunnel or a dead end and keeping a junction's area
-free where that road ends at one (4 m plus half the widest road there, so the junction's ground does not cover the deck's
-end); a grid needs
+as far as that road goes on, keeping a metre before another bridge, a tunnel or a dead end; a grid over a road below is
+no model and does not keep a junction's area free, its lengthening is what carries the road's footprint under the deck);
+a grid needs
 no straight room and follows the bend of the road it grows into, its steps running chord to chord along the line, and
 the grid is then computed again for the longer length: it is laid in whole panels, so it may reach a little further
 than the length it was computed for). An end where the road's footprint would still lie outside the
@@ -605,7 +605,10 @@ are one bridge, which takes the id of the lower outer way; edits made on the oth
   a bridge longer than all of them gets a chain of the longest end to end (`bridge_wood2` is never chained: it is laid
   alone where it is long enough for the whole bridge). Neither a model nor a panel is ever scaled: a model longer than
   its bridge takes the extra length from the road at both ends, so that its ends lie in or under the banks. It needs
-  room for that growth, and the road under its deck, the bridge's own line and the road it grows into together, may
+  room for that growth, and the road it grows into keeps a metre at its own end and, where that road ends at a junction
+  (three or more stretch ends meeting there), the junction's area too (its 4 m hold plus half the widest road there): the
+  model stays out of that area, so the junction's ground does not cover the deck's end and the road between the two can be
+  fitted. The road under its deck, the bridge's own line and the road it grows into together, may
   stray by at most **2 m** sideways from that straight deck: a road that bends is no reason against a model as long
   as the deck stays near it, and a deck that would leave the road at its own placement is laid with all of its growth
   at the other end where that helps. Its deck must also stay clear of **every other road that stands above it**: no
