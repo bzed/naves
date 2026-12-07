@@ -10,7 +10,7 @@
 //! The pipe's model origin is taken to lie on the pipe's axis, in the middle of its length (the catalog knows only
 //! how far its lowest point is below the origin, see [`crate::catalog::Pipe::bottom`]).
 
-use crate::bridgekind::{BridgeFit, BridgeKind, CulvertCrossing};
+use crate::bridgekind::{BridgeFit, BridgeKind, COVER_M, CulvertCrossing};
 use crate::catalog::Pipe;
 use crate::objects::{ObjectId, PlacedObject};
 
@@ -23,7 +23,9 @@ pub struct PlacedPipe {
     /// The object: the pipe model at its place, turned so that its axis lies along the stream, at the crossing's
     /// scale.
     pub object: PlacedObject,
-    /// The height of the model's origin: the crossing's `bottom` less the pipe's bottom above its origin, scaled.
+    /// The height of the model's origin: the pipe's bottom (the crossing's `bottom`, or lower where the road as built
+    /// stands lower, so that the pipe's top stays [`COVER_M`] under it) less the pipe's bottom above its origin,
+    /// scaled.
     pub height: f64,
 }
 
@@ -45,9 +47,18 @@ fn crossing_pipes(
     crossing: &CulvertCrossing,
     pipe: &Pipe,
     first_slot: u32,
+    road: f64,
 ) -> Vec<PlacedPipe> {
     let yaw = yaw_for(pipe, crossing.heading);
-    let height = crossing.bottom - pipe.bottom * crossing.scale;
+    // the road as built may stand lower than the bridge line the crossing was measured against (the height solve cut
+    // it into the ground): the pipe's top stays COVER_M under the road as built
+    let under_road = road - COVER_M - pipe.diameter * crossing.scale;
+    let bottom = if under_road.is_finite() {
+        crossing.bottom.min(under_road)
+    } else {
+        crossing.bottom
+    };
+    let height = bottom - pipe.bottom * crossing.scale;
     let n = crossing.count.max(1);
     (0..n)
         .zip(first_slot..)
@@ -77,7 +88,7 @@ fn crossing_pipes(
 
 /// The pipe objects of every culvert among `fits`, in the order of the fits and, within a bridge, of its crossings.
 #[must_use]
-pub fn pipe_objects(fits: &[BridgeFit]) -> Vec<PlacedPipe> {
+pub fn pipe_objects(fits: &[BridgeFit], road: &dyn Fn((f64, f64)) -> f64) -> Vec<PlacedPipe> {
     let mut out = Vec::new();
     for fit in fits {
         let BridgeKind::Culvert { crossings, pipe } = &fit.kind else {
@@ -85,10 +96,59 @@ pub fn pipe_objects(fits: &[BridgeFit]) -> Vec<PlacedPipe> {
         };
         let mut slot = 0_u32;
         for crossing in crossings {
-            let pipes = crossing_pipes(&fit.stretch, crossing, pipe, slot);
+            let pipes = crossing_pipes(&fit.stretch, crossing, pipe, slot, road(crossing.at));
             slot = slot.saturating_add(u32::try_from(pipes.len()).unwrap_or(u32::MAX));
             out.extend(pipes);
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::WaterKind;
+
+    fn pipe() -> Pipe {
+        Pipe {
+            model: "pipe.p3d".to_string(),
+            length: 3.0,
+            diameter: 2.5,
+            axis_x: false,
+            bottom: -1.25,
+        }
+    }
+
+    fn crossing() -> CulvertCrossing {
+        // a road level with a stream at 100 m: a 2 m pipe (scale 0.8) sunk 0.5 m under the line
+        CulvertCrossing {
+            kind: WaterKind::Stream,
+            at: (10.0, 20.0),
+            heading: (0.0, 1.0),
+            ground: 100.0,
+            height: 0.0,
+            scale: 0.8,
+            bottom: 97.5,
+            count: 2,
+        }
+    }
+
+    #[test]
+    fn a_pipe_under_a_road_cut_below_its_line_goes_down_with_the_road() {
+        // the road was built 2.4 m below the line: the pipe's top stays 0.5 m under the road as built
+        let pipes = crossing_pipes("s", &crossing(), &pipe(), 0, 97.6);
+        assert_eq!(pipes.len(), 2);
+        for p in &pipes {
+            let top = p.height + 1.25 * 0.8;
+            assert!((top - (97.6 - COVER_M)).abs() < 1e-9, "{}", p.height);
+        }
+    }
+
+    #[test]
+    fn a_road_above_the_line_leaves_the_pipe_where_the_crossing_put_it() {
+        let pipes = crossing_pipes("s", &crossing(), &pipe(), 0, 101.0);
+        assert!((pipes[0].height - (97.5 + 1.25 * 0.8)).abs() < 1e-9);
+        let unknown = crossing_pipes("s", &crossing(), &pipe(), 0, f64::NAN);
+        assert!((unknown[0].height - (97.5 + 1.25 * 0.8)).abs() < 1e-9);
+    }
 }

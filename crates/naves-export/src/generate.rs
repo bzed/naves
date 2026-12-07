@@ -2312,7 +2312,9 @@ pub fn generate_from(
     objects.extend(placed_edits.objects);
     heights.extend(placed_edits.heights);
     // the pipes of the culverts come last, each scaled and at the height of its bottom
-    for pipe in pipe_objects(&roads.net.bridge_fits) {
+    // the road as built is what the pipes lie under: the finished terrain under it
+    let road_at = |p: (f64, f64)| f64::from(heightmap.sample(p.0, p.1).height);
+    for pipe in pipe_objects(&roads.net.bridge_fits, &road_at) {
         objects.push(pipe.object);
         heights.push(narrow(pipe.height));
     }
