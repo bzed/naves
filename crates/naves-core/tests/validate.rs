@@ -20,6 +20,7 @@ use naves_core::osm::LandPolygon;
 use naves_core::profile::{GradeExcess, GradeExcessKind, Profiles, RoadStrip};
 use naves_core::project::Project;
 use naves_core::roadfit::Pose;
+use naves_core::roadnet::Levelled;
 use naves_core::roadplace::{
     PlacedKind, PlacedNetwork, PlacedRoad, RoadGap, RoadKink, Slot, Underpass,
 };
@@ -517,6 +518,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::JoinWithoutJunction,
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
+        Rule::BridgeLevelled,
         Rule::JunctionTooSteep,
         Rule::RoadFarFromGround,
         Rule::RoadOverWater,
@@ -2025,6 +2027,27 @@ fn a_lot_over_hand_shaped_ground_says_so() {
         found[0].message,
         "A lot meets ground you shaped by hand 2.0 m away from its height here"
     );
+}
+
+#[test]
+fn a_levelled_crossing_is_reported_where_the_two_roads_meet() {
+    // a bridge that stood less than LEVEL_MAX_M above the road below it is plain road there and the two roads meet in
+    // a crossing: the finding names both stretches and the height at the crossing
+    let mut n = net(vec![road(0, PlacedKind::Piece, (10.0, 20.0))]);
+    n.levelled.push(Levelled {
+        bridge: "5:1-2".to_string(),
+        road: "7:3-4".to_string(),
+        at: (10.0, 20.0),
+        height_m: 3.4,
+    });
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let found = only(Rule::BridgeLevelled, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert_eq!(
+        found[0].message,
+        "Bridge 5:1-2 stood 3.4 m above the road 7:3-4 below it: the two meet in a level crossing"
+    );
+    assert_eq!(found[0].at, (10.0, 20.0));
 }
 
 #[test]

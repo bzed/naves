@@ -320,7 +320,7 @@ fn a_road_that_passes_where_the_table_puts_the_part_leaves_it_there() {
 }
 
 #[test]
-fn a_bridge_without_a_road_below_is_laid_as_before() {
+fn a_bridge_with_a_stream_but_no_road_below_is_laid_as_before() {
     let catalog = synthetic_catalog();
     let mut features = over_road(
         Family::Asf1,
@@ -330,7 +330,7 @@ fn a_bridge_without_a_road_below_is_laid_as_before() {
         std::f64::consts::FRAC_PI_2,
     );
     features.pop();
-    let (_, fits) = fits(&features, &catalog);
+    let (_, fits) = fitted_over_the_stream(&features, &catalog);
     assert!(near(fits[0].part_start, -2.5, 1e-6));
     assert!(fits[0].below.is_empty() && fits[0].slid.abs() < 1e-9);
 }
@@ -521,7 +521,7 @@ fn bridge_concrete3_is_never_laid_over_a_road_and_the_next_kind_takes_the_bridge
         std::f64::consts::FRAC_PI_2,
     );
     let road = features.pop().unwrap();
-    let (_, alone) = fits(&features, &catalog);
+    let (_, alone) = fitted_over_the_stream(&features, &catalog);
     assert_eq!(
         model_name(&alone[0].kind),
         "bridge_concrete3.p3d",
@@ -923,9 +923,9 @@ fn a_grid_follows_the_bend_of_the_road_it_grows_into() {
 }
 
 #[test]
-fn a_model_with_no_road_below_grows_only_by_its_own_length() {
-    // 4 m of bridge with no road below: the 25 m truss grows exactly the 21 m it is longer than the bridge, and
-    // nothing lengthens it further
+fn a_model_over_a_stream_but_no_road_below_grows_only_by_its_own_length() {
+    // 4 m of bridge with a stream under it and no road below: the 25 m truss grows exactly the 21 m it is longer than
+    // the bridge, and nothing lengthens it further
     let catalog = synthetic_catalog();
     let mut features = over_road(
         Family::Asf1,
@@ -935,7 +935,7 @@ fn a_model_with_no_road_below_grows_only_by_its_own_length() {
         std::f64::consts::FRAC_PI_2,
     );
     features.pop();
-    let (graph, fits) = fits(&features, &catalog);
+    let (graph, fits) = fitted_over_the_stream(&features, &catalog);
     let fit = &fits[0];
     assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
     assert!(near(fit.grown.0 + fit.grown.1, 21.0, 1e-6), "{fit:?}");
@@ -1003,6 +1003,35 @@ fn a_grid_is_measured_where_it_is_laid_between_its_whole_panels() {
     );
 }
 
+/// The fit of the bridge among `features` with `ground` as the original ground and a stream through the middle of the
+/// 6 m bridge of [`a_lone_bridge`] (x = 403): something is underneath it, so its models are what the fixture gets (a
+/// bridge with nothing underneath is plain road, see [`choose`]).
+fn fits_over_a_stream(
+    features: &[Feature],
+    catalog: &PieceCatalog,
+    ground: &dyn Fn((f64, f64)) -> f64,
+) -> Vec<BridgeFit> {
+    fit_bridges_with_water(
+        &build_graph(features),
+        &|site| choose(catalog, site),
+        ground,
+        &BridgeWater {
+            lines: &[stream(3.0)],
+            in_water: &|_| false,
+        },
+    )
+    .1
+}
+
+/// The fit of the bridge among `features` with a stream through the middle of its line (the fixtures' bridges run from
+/// x = 400 to x = 400 + their length on y = 500): something is underneath it, so a model is what the fixture gets.
+fn fitted_over_the_stream(
+    features: &[Feature],
+    catalog: &PieceCatalog,
+) -> (RoadGraph, Vec<BridgeFit>) {
+    fits_over_water(features, catalog, &[stream(3.0)])
+}
+
 /// The fit with `ground` as the original ground.
 fn fits_on(
     features: &[Feature],
@@ -1048,9 +1077,9 @@ fn a_road_that_turns_back_at_the_bridges_end_is_no_road_below_and_nothing_grows(
             &[(406.0, 500.0), (307.0, 486.1)],
         ),
     ];
-    let (graph, fits) = fits(&features, &catalog);
-    // nothing crosses under the deck; the truss grows into the road at the one open end, as much as that road
-    // allows
+    let (graph, fits) = fits_over_water(&features, &catalog, &[stream(3.0)]);
+    // no road crosses under the deck, only the stream; the truss grows into the road at the one open end, as much as
+    // that road allows
     assert_eq!(fits[0].below.len(), 0, "{:?}", fits[0]);
     assert_eq!(
         model_name(&fits[0].kind),
@@ -1493,7 +1522,7 @@ fn a_model_does_not_grow_over_a_road_that_ends_beside_its_deck() {
     // that way would lie under the track's ground, so its growth goes to the other end and its far end stops at the
     // bridge's own end, 8 m short of the track; without the track it grows at both ends as before
     let catalog = synthetic_catalog();
-    let alone = fits(&a_lone_bridge(), &catalog).1;
+    let alone = fits_over_a_stream(&a_lone_bridge(), &catalog, &flat);
     assert!(
         near(alone[0].grown.0, 9.5, 1e-6) && near(alone[0].grown.1, 9.5, 1e-6),
         "{:?}",
@@ -1508,7 +1537,7 @@ fn a_model_does_not_grow_over_a_road_that_ends_beside_its_deck() {
         &[7, 8],
         &[(430.0, 530.0), (414.0, 503.0)],
     ));
-    let beside = fits_on(&features, &catalog, &bank(5.0));
+    let beside = fits_over_a_stream(&features, &catalog, &bank(5.0));
     let fit = &beside[0];
     assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
     assert!(near(fit.part_length, 25.0, 1e-6), "{fit:?}");
@@ -1531,7 +1560,7 @@ fn a_road_beside_the_deck_at_its_own_level_does_not_keep_a_model_off_it() {
         &[7, 8],
         &[(430.0, 530.0), (414.0, 503.0)],
     ));
-    let beside = fits(&features, &catalog).1;
+    let beside = fits_over_a_stream(&features, &catalog, &flat);
     let fit = &beside[0];
     assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
     assert!(
@@ -1561,7 +1590,7 @@ fn a_road_beside_the_deck_in_a_cutting_below_it_does_not_keep_a_model_off_it() {
         &[7, 8],
         &[(430.0, 530.0), (414.0, 503.0)],
     ));
-    let beside = fits_on(&features, &catalog, &bank(-3.0));
+    let beside = fits_over_a_stream(&features, &catalog, &bank(-3.0));
     let fit = &beside[0];
     assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
     assert!(
@@ -1593,7 +1622,7 @@ fn a_deck_that_ends_on_a_junction_is_not_counted_as_lying_on_the_road_that_leave
         &[3, 9],
         &[(406.0, 500.0), (406.0, 600.0)],
     ));
-    let beside = fits_on(&features, &catalog, &bank(5.0));
+    let beside = fits_over_a_stream(&features, &catalog, &bank(5.0));
     let fit = &beside[0];
     assert_eq!(model_name(&fit.kind), "bridge_metal_25.p3d", "{fit:?}");
     assert!(near(fit.grown.1, 0.0, 1e-6), "{:?}", fit.grown);
@@ -1615,8 +1644,8 @@ fn a_road_that_runs_beside_the_bridge_far_away_changes_nothing() {
         &[7, 8],
         &[(100.0, 530.0), (700.0, 530.0)],
     ));
-    let alone = fits(&a_lone_bridge(), &catalog).1;
-    let beside = fits_on(&features, &catalog, &bank(5.0));
+    let alone = fits_over_a_stream(&a_lone_bridge(), &catalog, &flat);
+    let beside = fits_over_a_stream(&features, &catalog, &bank(5.0));
     assert_eq!(beside[0].kind, alone[0].kind, "{:?}", beside[0]);
     assert!(
         near(beside[0].grown.0, 9.5, 1e-6) && near(beside[0].grown.1, 9.5, 1e-6),
@@ -1629,7 +1658,7 @@ fn a_road_that_runs_beside_the_bridge_far_away_changes_nothing() {
 fn a_model_that_every_placement_would_lay_over_a_road_says_which_road() {
     // a dirt track along the bridge 3 m north of it, its ground 5 m above the deck: any deck the 25 m metal model
     // could take from the 6 m bridge covers the bridge and so lies under the track's ground, which is then
-    // reported and the bridge is an embankment
+    // reported and the stream under the bridge gets a panel row
     let catalog = synthetic_catalog();
     let mut features = a_lone_bridge();
     features.push(feature(
@@ -1640,9 +1669,9 @@ fn a_model_that_every_placement_would_lay_over_a_road_says_which_road() {
         &[7, 8],
         &[(398.0, 503.0), (408.0, 503.0)],
     ));
-    let beside = fits_on(&features, &catalog, &bank(5.0));
+    let beside = fits_over_a_stream(&features, &catalog, &bank(5.0));
     let fit = &beside[0];
-    assert_eq!(fit.kind, BridgeKind::Embankment, "{fit:?}");
+    assert!(matches!(fit.kind, BridgeKind::Panels { .. }), "{fit:?}");
     let road = fit
         .fallback
         .iter()
@@ -1668,8 +1697,8 @@ fn a_model_that_every_placement_would_lay_over_a_road_says_which_road() {
 #[test]
 fn a_road_beside_the_deck_at_an_unknown_height_keeps_the_model_off_it() {
     // the same dirt track along the bridge, with no ground data at its points: the height it enters the deck at is
-    // not a number, which is a conflict as unknown geometry is everywhere else here, so the bridge is an embankment
-    // and the report names the road without a height
+    // not a number, which is a conflict as unknown geometry is everywhere else here, so the stream under the bridge
+    // gets a panel row and the report names the road without a height
     let catalog = synthetic_catalog();
     let mut features = a_lone_bridge();
     features.push(feature(
@@ -1680,9 +1709,9 @@ fn a_road_beside_the_deck_at_an_unknown_height_keeps_the_model_off_it() {
         &[7, 8],
         &[(398.0, 503.0), (408.0, 503.0)],
     ));
-    let beside = fits_on(&features, &catalog, &bank(f64::NAN));
+    let beside = fits_over_a_stream(&features, &catalog, &bank(f64::NAN));
     let fit = &beside[0];
-    assert_eq!(fit.kind, BridgeKind::Embankment, "{fit:?}");
+    assert!(matches!(fit.kind, BridgeKind::Panels { .. }), "{fit:?}");
     let said = fit
         .fallback
         .iter()

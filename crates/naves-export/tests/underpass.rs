@@ -41,13 +41,24 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)], bridge: bool, tunnel: bool
     }
 }
 
-/// 2048 m of flat ground at 4 m cells.
+/// 2048 m of flat ground at 4 m cells, with the track along x = 500 in a cutting 12 m deep: the bridge over it stands
+/// 12 m above the road below (a bridge that stands less than 10 m above a road it crosses is level road there, see
+/// `naves_core::bridgekind::LEVEL_MAX_M`).
 fn flat() -> Heightmap {
-    Heightmap {
+    let mut base = Heightmap {
         size: 513,
         cell_m: 4.0,
         h: vec![100.0; 513 * 513],
+    };
+    for (index, h) in base.h.iter_mut().enumerate() {
+        let u32 = |i: usize| u32::try_from(i).unwrap_or(0);
+        let (col, row) = (u32(index % 513), u32(index / 513));
+        let (x, y) = (f64::from(col) * 4.0, f64::from(row) * 4.0);
+        if (492.0..=508.0).contains(&x) && (280.0..=560.0).contains(&y) {
+            *h = 88.0;
+        }
     }
+    base
 }
 
 /// A track from the south, its `tunnel` part between `from` and `to` at y, under a 25 m bridge that runs west to

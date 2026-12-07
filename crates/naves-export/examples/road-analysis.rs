@@ -290,6 +290,7 @@ fn main() {
         built,
         duplicates,
         underpasses: _,
+        levelled: _,
         clean,
         smooth,
         smooth_time,

@@ -260,6 +260,10 @@ pub struct PlacedNetwork {
     /// they cross under it (set by the build before the placement, like `duplicates`; see
     /// [`crate::roadnet::open_underpasses`]).
     pub underpasses: Vec<Underpass>,
+    /// Bridges that were levelled into a crossing with a road they crossed, with the road and the height they stood
+    /// above it (set by the build before the placement, like `duplicates`; see
+    /// [`crate::roadnet::level_low_crossings`]).
+    pub levelled: Vec<crate::roadnet::Levelled>,
     /// What the clean-up of the graph did (set by the build after the placement, like `duplicates`).
     pub clean: crate::netclean::CleanReport,
     /// What the smoothing of the graph did (set by the build after the placement, like `duplicates`); `None`

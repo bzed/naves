@@ -1205,6 +1205,29 @@ async fn road_reset_of_a_way_with_only_moved_nodes_says_so() {
     );
 }
 
+/// A stream 2 m wide crossing the map point `at` along the direction `dir`, which the road tools must not touch: it is
+/// written as an edit, so the build reads it as water under whatever bridge crosses it.
+fn stream_under(f: &Fixture, at: (f64, f64), dir: (f64, f64)) -> String {
+    use naves_core::edits::{By, WayEdits};
+
+    let project = naves_core::project::Project::load(&f.proj).unwrap();
+    let frame = naves_core::heightmap::MapGeo::new(&project).unwrap();
+    let mut edits = WayEdits::load(&f.proj).unwrap();
+    let nodes: Vec<_> = [-40.0, 40.0]
+        .into_iter()
+        .map(|along| {
+            let (lat, lon) = frame
+                .to_geo(at.0 + along * dir.0, at.1 + along * dir.1)
+                .unwrap();
+            edits.new_node(lat, lon, By::Ai).unwrap()
+        })
+        .collect();
+    let tags = [("waterway".to_string(), "stream".to_string())].into();
+    let id = edits.add_way(tags, nodes, By::Ai).unwrap();
+    edits.save(&f.proj).unwrap();
+    id.to_string()
+}
+
 /// A way drawn with only a `waterway` tag, which the road tools must not touch.
 fn stream_in(f: &Fixture) -> String {
     use naves_core::edits::{By, WayEdits};
@@ -1691,6 +1714,9 @@ async fn an_agent_replaces_a_bridge_by_its_span() {
         "tags": track(),
     });
     json_of(&call(&f, "road_add", below).await);
+    // and a stream under the same crossing: water keeps a bridge whatever its height (a bridge with nothing
+    // underneath it is plain road, see `naves_core::bridgekind::LEVEL_MAX_M`), which the real ground here is
+    stream_under(&f, at, (ax, ay));
     // the build the spans come from
     json_of(&call(&f, "roads_stats", json!({})).await);
 

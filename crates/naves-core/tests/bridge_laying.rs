@@ -13,10 +13,13 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use naves_core::bridgekind::{BridgeFit, BridgeKind, BridgeSite, choose, fit_bridges, panel_grid};
+use naves_core::bridgekind::{
+    BridgeFit, BridgeKind, BridgeSite, BridgeWater, choose, fit_bridges, fit_bridges_with_water,
+    panel_grid,
+};
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::catalog::{Family, PieceCatalog, Slab};
-use naves_core::features::{Feature, FeatureKind, Source};
+use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::objects::road_objects;
 use naves_core::roadnet::{RoadGraph, build_graph};
 use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, place_network};
@@ -74,6 +77,30 @@ fn fitted(
         &build_graph(features),
         &|site| choose(&catalog, site),
         ground,
+    );
+    let net = place_network(&graph, &catalog).unwrap();
+    (net, fits, catalog)
+}
+
+/// The same with a stream 2 m wide crossing under the bridge at x = 403: something is underneath it, so a model is
+/// what the fixture gets (a bridge with nothing underneath is plain road, see [`choose`]).
+fn fitted_over_a_stream(
+    features: &[Feature],
+    ground: &dyn Fn((f64, f64)) -> f64,
+) -> (PlacedNetwork, Vec<BridgeFit>, PieceCatalog) {
+    let catalog = synthetic_catalog();
+    let (graph, fits) = fit_bridges_with_water(
+        &build_graph(features),
+        &|site| choose(&catalog, site),
+        ground,
+        &BridgeWater {
+            lines: &[WaterLine {
+                points: vec![(403.0, 450.0), (403.0, 550.0)],
+                kind: WaterKind::Stream,
+                width_m: None,
+            }],
+            in_water: &|_| false,
+        },
     );
     let net = place_network(&graph, &catalog).unwrap();
     (net, fits, catalog)
@@ -417,7 +444,7 @@ fn bridge_ways_that_follow_each_other_are_one_bridge_and_abut() {
             &[(434.0, 500.0), (800.0, 500.0)],
         ),
     ];
-    let (net, fits, _) = fitted(&features, &flat);
+    let (net, fits, _) = fitted_over_a_stream(&features, &flat);
     assert_eq!(fits.len(), 1, "joined: {fits:?}");
     let b = bridges(&net);
     assert_ne!(b.len(), 0);
@@ -446,10 +473,18 @@ fn a_model_lies_from_the_start_of_its_stretch_whichever_way_it_is_walked() {
                 f.nodes.reverse();
             }
         }
-        let (graph, fits) = fit_bridges(
+        let (graph, fits) = fit_bridges_with_water(
             &build_graph(&features),
             &|site| choose(&catalog, site),
             &flat,
+            &BridgeWater {
+                lines: &[WaterLine {
+                    points: vec![(403.0, 450.0), (403.0, 550.0)],
+                    kind: WaterKind::Stream,
+                    width_m: None,
+                }],
+                in_water: &|_| false,
+            },
         );
         let net = place_network(&graph, &catalog).unwrap();
         let stretch = graph

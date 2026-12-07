@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::f64::consts::{FRAC_PI_4, PI, TAU};
 
-use crate::bridgekind::{BridgeKind, straight_room};
+use crate::bridgekind::{BridgeKind, BridgeWater, LEVEL_MAX_M, straight_room, water_crossings};
 use crate::catalog::Family;
 use crate::features::{Feature, FeatureKind};
 use crate::lot::Paving;
@@ -617,6 +617,153 @@ pub fn open_underpasses(graph: &RoadGraph) -> (RoadGraph, Vec<String>) {
         }
     }
     (out, opened)
+}
+
+/// A bridge that was levelled into a crossing with a road it crossed (see [`level_low_crossings`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Levelled {
+    /// The stretch id of the bridge, before it was split at the crossing.
+    pub bridge: String,
+    /// The stretch id of the road below it, before it was split at the crossing.
+    pub road: String,
+    /// Where the two lines cross, in map metres.
+    pub at: (f64, f64),
+    /// How far the bridge's line stood above the original ground of the road below there, in metres.
+    pub height_m: f64,
+}
+
+/// How far from a place a cut of the same stretch counts as that place, in metres: two roads that cross one stretch
+/// at the same place meet in one node.
+const SAME_CUT_M: f64 = 0.01;
+
+/// The graph with every bridge that stands less than [`LEVEL_MAX_M`] above a road it crosses levelled into a crossing
+/// with it, and what was levelled in the order of the crossings.
+///
+/// Each such crossing ([`over_crossings`]) cuts both stretches at the crossing point and gives them one node there, so
+/// the two roads meet in an ordinary junction (an X, or a T where the crossing lies at the end of one of them). The
+/// pieces of a stretch that follow the first are named `<id>/level<n>` and none of a stretch's attributes change: a
+/// bridge's pieces stay bridges, and with nothing below them any more (no road, no water, no gap of [`LEVEL_MAX_M`])
+/// [`crate::bridgekind::choose`] builds them as plain road on an embankment.
+///
+/// A bridge is measured at the crossing: the straight line between the original ground at its two ends
+/// (`ground`, a height at a map position) less the original ground of the road below there. Water under the bridge
+/// ([`BridgeWater`], the lines and areas that pass under it) keeps it an overpass whatever its height, and so does a
+/// crossing that cannot be measured (a stretch without a line, a crossing without ground data).
+///
+/// The new nodes are above all others in the graph, in the order of the crossings, so the result does not depend on
+/// anything but the graph. A stretch with several crossings is cut at all of them.
+#[must_use]
+pub fn level_low_crossings(
+    graph: &RoadGraph,
+    ground: &dyn Fn((f64, f64)) -> f64,
+    water: &BridgeWater<'_>,
+) -> (RoadGraph, Vec<Levelled>) {
+    let mut cuts: BTreeMap<usize, Vec<(f64, i64)>> = BTreeMap::new();
+    let mut levelled: Vec<Levelled> = Vec::new();
+    let mut next_node = first_free_node(graph);
+    for crossing in over_crossings(graph) {
+        let (Some(bridge), Some(road)) = (
+            graph.stretches.get(crossing.upper),
+            graph.stretches.get(crossing.lower),
+        ) else {
+            continue;
+        };
+        let length = polyline_length(&bridge.points);
+        if !(length.is_finite() && length > EPS_M) {
+            continue;
+        }
+        // water under the bridge keeps it an overpass, whatever its height
+        if !water_crossings(&bridge.points, length, water).is_empty() {
+            continue;
+        }
+        let line = line_height(&bridge.points, length, ground, crossing.upper_s);
+        let below = ground(crossing.at);
+        let height = line - below;
+        if !height.is_finite() || height >= LEVEL_MAX_M {
+            continue;
+        }
+        // a place that an earlier crossing already cut one of the two stretches at is that crossing's node
+        let known = [
+            (crossing.upper, crossing.upper_s),
+            (crossing.lower, crossing.lower_s),
+        ]
+        .into_iter()
+        .find_map(|(stretch, along)| {
+            cuts.get(&stretch)?
+                .iter()
+                .find(|(at, _)| (at - along).abs() <= SAME_CUT_M)
+                .map(|&(_, node)| node)
+        });
+        let node = if let Some(node) = known {
+            node
+        } else {
+            let node = next_node;
+            next_node = next_node.saturating_add(1);
+            node
+        };
+        for (stretch, along) in [
+            (crossing.upper, crossing.upper_s),
+            (crossing.lower, crossing.lower_s),
+        ] {
+            if !along.is_finite() {
+                continue;
+            }
+            let list = cuts.entry(stretch).or_default();
+            if list.iter().any(|(at, _)| (at - along).abs() <= SAME_CUT_M) {
+                continue;
+            }
+            list.push((along, node));
+        }
+        levelled.push(Levelled {
+            bridge: bridge.id.clone(),
+            road: road.id.clone(),
+            at: crossing.at,
+            height_m: height,
+        });
+    }
+    if cuts.is_empty() {
+        return (graph.clone(), levelled);
+    }
+    let mut stretches: Vec<Stretch> = Vec::new();
+    for (i, s) in graph.stretches.iter().enumerate() {
+        let Some(list) = cuts.get(&i) else {
+            stretches.push(s.clone());
+            continue;
+        };
+        let mut marks: Vec<Mark> = list
+            .iter()
+            .map(|&(along, node)| Mark::Split { along, node })
+            .collect();
+        marks.sort_by(|x, y| x.start().total_cmp(&y.start()));
+        rebuild_stretch(s, &marks, "level", &mut stretches);
+    }
+    stretches.sort_by(|a, b| a.id.cmp(&b.id));
+    let crossings = crossings(&stretches);
+    (
+        RoadGraph {
+            stretches,
+            crossings,
+        },
+        levelled,
+    )
+}
+
+/// The height at `along` metres of the straight line between the original ground at the two ends of `points` (`length`
+/// metres long): the deck line of a bridge (see `bridge_height` in [`crate::bridgekind`]).
+fn line_height(
+    points: &[(f64, f64)],
+    length: f64,
+    ground: &dyn Fn((f64, f64)) -> f64,
+    along: f64,
+) -> f64 {
+    let (Some(first), Some(last)) = (points.first().copied(), points.last().copied()) else {
+        return f64::NAN;
+    };
+    let (h0, h1) = (ground(first), ground(last));
+    if !(h0.is_finite() && h1.is_finite() && along.is_finite() && length > EPS_M) {
+        return f64::NAN;
+    }
+    h0 + (h1 - h0) * (along / length).clamp(0.0, 1.0)
 }
 
 /// The crossings of stretches `i < j` with the one that is on a bridge above (none if neither is).

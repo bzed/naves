@@ -22,7 +22,7 @@ use crate::objects::OrphanedEdit;
 use crate::osm::LandPolygon;
 use crate::profile::{CLEARANCE_TOLERANCE_M, GradeExcess, GradeExcessKind, Profiles};
 use crate::reroute::{RerouteReport, ZoneOutcome};
-use crate::roadnet::DroppedDuplicate;
+use crate::roadnet::{DroppedDuplicate, Levelled};
 use crate::roadplace::{OVERLAY_DROP_M, PlacedKind, PlacedNetwork, Underpass};
 use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
@@ -75,6 +75,9 @@ pub enum Rule {
     TunnelOmitted,
     /// A short tunnel that a bridge crosses, built as a plain road below it (information).
     TunnelMadeUnderpass,
+    /// A bridge that stood less than [`crate::bridgekind::LEVEL_MAX_M`] above a road it crossed, built as plain road
+    /// with the two roads meeting in a level crossing (information).
+    BridgeLevelled,
     /// Two junctions too close together for the difference of their heights.
     JunctionTooSteep,
     /// A road planned further from the original ground than fits its terrain.
@@ -150,7 +153,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 46] = [
+    pub const ALL: [Rule; 47] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -165,6 +168,7 @@ impl Rule {
         Rule::JoinWithoutJunction,
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
+        Rule::BridgeLevelled,
         Rule::JunctionTooSteep,
         Rule::RoadFarFromGround,
         Rule::RoadOverWater,
@@ -224,6 +228,7 @@ impl Rule {
             Rule::JoinWithoutJunction => "join_without_junction",
             Rule::TunnelOmitted => "tunnel_omitted",
             Rule::TunnelMadeUnderpass => "tunnel_made_underpass",
+            Rule::BridgeLevelled => "bridge_levelled",
             Rule::JunctionTooSteep => "junction_too_steep",
             Rule::RoadFarFromGround => "road_far_from_ground",
             Rule::RoadOverWater => "road_over_water",
@@ -718,6 +723,24 @@ fn underpass_violations(underpasses: &[Underpass]) -> Vec<Violation> {
                 u.at,
                 format!(
                     "The tunnel {stretch} is short and passes under the bridge {bridge}: it is built as an underpass below it"
+                ),
+            )
+        })
+        .collect()
+}
+
+/// One violation for each bridge that became level road with a road it crossed (`bridge_levelled`), at the crossing:
+/// the place is the one the levelling cut both roads at, so it does not depend on the pieces either road ended up in.
+fn levelled_violations(levelled: &[Levelled]) -> Vec<Violation> {
+    levelled
+        .iter()
+        .map(|l| {
+            violation(
+                Rule::BridgeLevelled,
+                l.at,
+                format!(
+                    "Bridge {} stood {:.1} m above the road {} below it: the two meet in a level crossing",
+                    l.bridge, l.height_m, l.road
                 ),
             )
         })
@@ -1647,6 +1670,7 @@ pub fn check_roads(
         )
     }));
     out.extend(underpass_violations(&net.underpasses));
+    out.extend(levelled_violations(&net.levelled));
     out.extend(clearance_violations(profiles));
     out.extend(duplicate_violations(&net.duplicates));
     out.extend(clean_violations(&net.clean));

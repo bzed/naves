@@ -6,14 +6,16 @@
 //! [`choose`] is the table of the design:
 //!
 //! - a bridge of at most [`FILL_MAX_M`] is plain road on the terrain;
+//! - where nothing is underneath ([`underneath`]: no water, no gap of [`LEVEL_MAX_M`] and no road below), an
+//!   embankment: plain road that the dips stage fills the ground up to, and no part of its own
+//!   ([`BridgeKind::Embankment`]);
 //! - one model of [`bridge_for`] at its own size across the whole bridge, the shortest that is at least as long as
 //!   it (a chain of the family's longest model where none is), grown into the road at both ends
 //!   ([`straight_room`]), where the road line under it stays within [`GROW_SIDEWAYS_M`] of the straight deck and its
 //!   deck is clear of the roads beside it and of their ground ([`BridgeSite::others`], [`DECK_CLEAR_M`],
 //!   [`DECK_ABOVE_M`]);
-//! - where no model fits and nothing passes underneath ([`underneath`]), an embankment: plain road that the dips
-//!   stage fills the ground up to ([`BridgeKind::Embankment`]);
-//! - where something passes underneath, one model over the crossing interval and road on an embankment around it;
+//! - where no model fits and something passes underneath, one model over the crossing interval and road on an
+//!   embankment around it;
 //! - where no single model follows the turn of that crossing but the line is gentle enough, a chain of straight
 //!   models along it, each on a chord of its own ([`chord_stations`], [`BridgeKind::Curve`]); never over a road
 //!   below;
@@ -41,6 +43,12 @@ use crate::roadplace::{bridge_for, model_name};
 /// A bridge of at most this length is plain road on the terrain (filled), with no finding; not where it
 /// touches a node where only bridges meet.
 pub const FILL_MAX_M: f64 = 3.0;
+/// How high, in metres, a bridge's line must stand above what lies under it to be a bridge at all: less than this and
+/// it is plain road (an [`BridgeKind::Embankment`] held to its line, with the ground filled up to it), and a road it
+/// crosses meets it in a level crossing (see [`crate::roadnet::level_low_crossings`]). A bridge is measured against
+/// the original ground of the road below it at the crossing, and against the lowest original ground under its line
+/// where it crosses no road (see [`deep_gaps`]). Water keeps a bridge whatever its height.
+pub const LEVEL_MAX_M: f64 = 10.0;
 /// How much of the crossing under a bridge a part must cover beyond the crossing itself, on each side, in metres.
 pub const WATER_MARGIN_M: f64 = 1.0;
 /// The room a bridge span may reach past the end of its stretch ([`straight_room`]) is cut where the road beyond
@@ -694,9 +702,9 @@ fn bridge_height(site: &BridgeSite, along: f64) -> f64 {
     h0 + (h1 - h0) * (along / site.length).clamp(0.0, 1.0)
 }
 
-/// The runs of a bridge's line under which the ground is a deep gap: the [`crate::dips::BRIDGE_DIP_M`] or more
-/// below the straight line between the original ground at the bridge's two ends, each run widened by half a
-/// [`GROUND_STEP_M`] and clamped to `[0, length]`, in metres from the bridge's start along it.
+/// The runs of a bridge's line under which the ground is a deep gap: [`LEVEL_MAX_M`] or more below the straight line
+/// between the original ground at the bridge's two ends, each run widened by half a [`GROUND_STEP_M`] and clamped to
+/// `[0, length]`, in metres from the bridge's start along it.
 ///
 /// Empty where either end of the bridge has no ground data: there is no line to measure against, and a bridge is
 /// then treated as having nothing underneath but what roads and water say.
@@ -716,7 +724,7 @@ pub fn deep_gaps(site: &BridgeSite) -> Vec<(f64, f64)> {
     let mut gaps: Vec<(f64, f64)> = Vec::new();
     let mut at = 0.0;
     while at <= length + EPS_M {
-        if bridge_height(site, at) - ground(at, 0.0) > crate::dips::BRIDGE_DIP_M {
+        if bridge_height(site, at) - ground(at, 0.0) > LEVEL_MAX_M {
             let from = (at - GROUND_STEP_M / 2.0).max(0.0);
             let to = (at + GROUND_STEP_M / 2.0).min(length);
             match gaps.last_mut() {
@@ -1143,6 +1151,9 @@ fn embankment(catalog: &PieceCatalog, site: &BridgeSite, fallback: Vec<Fallback>
 ///
 /// - A length that is not a number or not positive, or at most [`FILL_MAX_M`] unless the bridge touches a
 ///   node where only bridges meet: [`BridgeKind::Fill`].
+/// - Where nothing is underneath ([`underneath`]: no water, no gap of [`LEVEL_MAX_M`] and no road below):
+///   [`BridgeKind::Embankment`], plain road held to the [`BridgeLine`] that the dips stage fills the ground up to.
+///   No model is tried, so a bridge over bare ground has no part of its own.
 /// - One model of [`bridge_for`] across the whole bridge, grown into the road at both ends: the shortest model at
 ///   least as long as the bridge, else a chain of the family's longest (a model of [`UNCHAINED_MODELS`] only where
 ///   it covers the whole bridge). It must fit the room along the road beyond its ends ([`BridgeSite::room`]), the
@@ -1153,11 +1164,9 @@ fn embankment(catalog: &PieceCatalog, site: &BridgeSite, fallback: Vec<Fallback>
 ///   ground (within the model's reach below the deck level, the line between the ground at the part's two ends, and
 ///   at most [`POST_ABOVE_DECK_M`] above it). A model that fails is left out, its reason goes to
 ///   [`Choice::fallback`], and the next model is tried; a bridge is never scaled to fit.
-/// - Where no model fits and nothing is underneath ([`underneath`]): [`BridgeKind::Embankment`], plain road held
-///   to the [`BridgeLine`] that the dips stage fills the ground up to.
-/// - Where something is underneath: one model (or a chain) over that interval, centred on it and reaching into
-///   the road beyond the bridge as far as the room allows (its posts measured against the bridge line), with
-///   [`Choice::on_embankment`] set: the road around it is an embankment.
+/// - Where no model fits and something is underneath: one model (or a chain) over that interval, centred on it and
+///   reaching into the road beyond the bridge as far as the room allows (its posts measured against the bridge
+///   line), with [`Choice::on_embankment`] set: the road around it is an embankment.
 /// - Where no single model follows the turn of the line over that interval and no road lies below it: a chain of
 ///   straight models along the curve ([`BridgeKind::Curve`], [`chord_stations`]), each of its chords clear of the
 ///   roads beside the bridge, the road around it an embankment too.
@@ -1207,13 +1216,15 @@ fn choose_part(catalog: &PieceCatalog, site: &BridgeSite) -> Choice {
     let room = (clean(site.room.0), clean(site.room.1));
     let models = bridge_for(catalog, site.family);
     let mut fallback: Vec<Fallback> = Vec::new();
+    // nothing is underneath: no water, no gap of LEVEL_MAX_M and no road below. The bridge is plain road held to its
+    // line, and no model is tried (a model over bare ground is a bridge that nothing says is one)
+    let Some(interval) = underneath(site) else {
+        return embankment(catalog, site, fallback);
+    };
     if let Some(choice) = whole_bridge(catalog, site, &models, room, &mut fallback) {
         return choice;
     }
     fallback.push(Fallback::NoModelFits);
-    let Some(interval) = underneath(site) else {
-        return embankment(catalog, site, fallback);
-    };
     if let Some(choice) = over_crossing(catalog, site, &models, room, interval, &mut fallback) {
         return choice;
     }
@@ -2515,7 +2526,11 @@ pub struct BridgeWater<'a> {
 /// its crossing point ± half the water's width plus [`WATER_MARGIN_M`], and the water area gives the first and last
 /// sample every [`GROUND_STEP_M`] that lies in it, widened by [`WATER_MARGIN_M`]. Empty where no water is under it,
 /// for a bridge of no length, and for water that runs along the bridge (that is no crossing).
-fn water_crossings(points: &[(f64, f64)], length: f64, water: &BridgeWater<'_>) -> Vec<(f64, f64)> {
+pub(crate) fn water_crossings(
+    points: &[(f64, f64)],
+    length: f64,
+    water: &BridgeWater<'_>,
+) -> Vec<(f64, f64)> {
     if !(length.is_finite() && length > EPS_M && polyline_length(points) > EPS_M) {
         return Vec::new();
     }

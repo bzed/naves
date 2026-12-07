@@ -11,11 +11,11 @@
 
 use std::collections::BTreeSet;
 
-use naves_core::bridgekind::{choose, fit_bridges};
+use naves_core::bridgekind::{BridgeWater, choose, fit_bridges_with_water};
 use naves_core::catalog::testing::{synthetic_catalog, synthetic_models_with_bridges, width};
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::dips::{Dip, DipAction, decide};
-use naves_core::features::{Feature, FeatureKind, Source};
+use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::netclean::{CutAccess, entries_without_road};
 use naves_core::roadfit::{GAP_CLOSED_M, KINK_TOLERATED_DEG};
 use naves_core::roadnet::{build_graph, collapse_small_rings, with_bridge_spans};
@@ -455,12 +455,23 @@ fn a_bridge_is_a_straight_run_of_bridge_models() {
 
 /// The network of `features` with every OpenStreetMap bridge built from the part that fits it, as the build
 /// does.
+/// The network of `features` with the bridges fitted over a stream 2 m wide through the middle of the bridge (at
+/// x = 403): a bridge with nothing underneath it is plain road (see [`choose`]), so the fixtures that want a part keep
+/// water under it.
 fn place_fitted(features: &[Feature]) -> PlacedNetwork {
     let catalog = synthetic_catalog();
-    let (graph, _) = fit_bridges(
+    let (graph, _) = fit_bridges_with_water(
         &build_graph(features),
         &|site| choose(&catalog, site),
         &|_| 0.0,
+        &BridgeWater {
+            lines: &[WaterLine {
+                points: vec![(403.0, 450.0), (403.0, 550.0)],
+                kind: WaterKind::Stream,
+                width_m: None,
+            }],
+            in_water: &|_| false,
+        },
     );
     place_network(&graph, &catalog).unwrap()
 }

@@ -497,9 +497,19 @@ road, are for a bridge built from a model (the model has ports that the road mus
 its line instead, from the panel before the bridge's start to the one past its end, and its approach is fitted as
 described under "How a bridge is laid" below.
 
+**A bridge less than 10 m over a road is a level crossing.** Where a road tagged as a bridge crosses another road and its
+line stands **less than 10 m** above the original ground of that road at the crossing (the line between the ground at
+the bridge's two ends, interpolated along it), the bridge is no overpass: both roads are cut at the crossing point and
+meet in one node there, an ordinary junction (an X, or a T where the crossing lies at the end of one of them). The
+bridge's road is then built as plain road held to the bridge's own line, with the terrain flattened up to it and the
+higher road keeping its height, and the road below meets it level; the report says so with `bridge_levelled`, naming
+both roads and the height the bridge stood at. Water under the bridge keeps it an overpass whatever its height, and so
+does a crossing 10 m or more below its line, which keeps its clearance as described next. OpenStreetMap has many
+bridges that no longer stand over anything (a former railway, a filled-in cutting): they are built flat.
+
 **A bridge over a road keeps its clearance.** Where a road tagged as a bridge crosses another road without a shared
-node, the underside of the deck keeps **4.5 m** from the surface of the road below. The room is shared between the
-two roads: the bridge's road rises and the road below may be lowered into a cutting under the bridge, each as far
+node and 10 m or more above it, the underside of the deck keeps **4.5 m** from the surface of the road below. The room is
+shared between the two roads: the bridge's road rises and the road below may be lowered into a cutting under the bridge, each as far
 as its grade limits and its vertical radius allow, and the terrain under the bridge is shaped for both. The deck's thickness is measured from the bridge model's Geometry LOD (the deepest underside over the longest open stretch between its solid parts, at most 4 m; what reaches lower, such as piers and abutments, is not the deck). Every bridge model has its own thickness (stone, wooden and metal bridges differ). A model whose Geometry LOD cannot be read takes the thickest deck measured among the models of its type (stone, wood, metal), else the thickest of all, and the build warns with the model's name; if no bridge model can be read, the clearance is not checked and the build says so. The deck is held at least that high above the road below in the same calculation as all other road heights, so the bridge, its approaches and the junctions near it rise and the road below dips only as far as the cost of moving each road from its ground shares it out. Where the two together cannot make 4.5 m within their limits, the
 finding is `bridge_clearance`, with the clearance reached. A road below that is shorter than a piece of its own surface is
 measured by the road it continues, whose pieces cover it (a track of a few metres under a bridge). Crossings that are not
@@ -602,6 +612,12 @@ are one bridge, which takes the id of the lower outer way; edits made on the oth
 - **At most 3 m:** plain road on the terrain, on purpose (no finding), unless the bridge meets other bridges at a node
   where only bridges meet (a fork of bridges): then it is at least one panel; a bridge over a road is a panel grid too (so
   that the road passes), and without panels it is plain road with the finding `bridge_not_built`.
+- **Nothing underneath it:** where nothing lies under the bridge in the data — no road below, no water (a stream, river,
+  canal, ditch or drain crossing its line, or a water area on it) and no gap of **10 m** or more between its line and the
+  original ground under it — it is plain road held to its own line, and the dips stage fills the ground up to it, which
+  makes the embankment. No model is tried at all: a bridge that OpenStreetMap draws over nothing is built flat. Water
+  keeps a bridge whatever its height, and so does a road that crosses under it 10 m or more below its line (see *Water
+  under a bridge* below and *A bridge over a road keeps its clearance*).
 - **A model across the whole bridge:** the shortest model of its road's family that is at least as long as the bridge;
   a bridge longer than all of them gets a chain of the longest end to end (`bridge_wood2` is never chained: it is laid
   alone where it is long enough for the whole bridge). Neither a model nor a panel is ever scaled: a model longer than
@@ -630,11 +646,11 @@ are one bridge, which takes the id of the lower outer way; edits made on the oth
   original ground under every post (over the whole post, beside the deck too) is within the posts' reach (2.6 m)
   below the deck and at most 0.5 m above it, the deck taken on the line between the ground at its two ends; else the
   next model.
-- **An embankment:** where no model fits and nothing passes underneath, the bridge is plain road held to its own line,
-  and the dips stage fills the ground up to it, which makes the embankment. Underneath means a road below, water under
-  the bridge (a stream, river, canal, ditch or drain that crosses its line, or a water area on it, see *Water under a
-  bridge* below) or a dry gap deeper than 8 m below the bridge line. That last rule is why no earth dam is ever higher
-  than 8 m, and why a stream keeps an embankment from being filled over it.
+- **An embankment around a part:** where a part is laid over what passes underneath, the road before and after it is
+  plain road held to the bridge's own line, and the dips stage fills the ground up to it, which makes the embankment.
+  Underneath means a road below, water under the bridge (a stream, river, canal, ditch or drain that crosses its line,
+  or a water area on it, see *Water under a bridge* below) or a gap of more than 10 m below the bridge line. That last
+  rule is why no earth dam is ever higher than 10 m, and why a stream keeps an embankment from being filled over it.
 - **A model over the crossing:** where no model spans the whole bridge and something does pass underneath, only that
   part is bridged: one model at its own size, centred on the crossing and reaching into the road beyond the bridge as
   far as the room allows, its posts measured against the bridge line; the road around it is an embankment.

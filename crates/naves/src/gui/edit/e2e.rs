@@ -762,6 +762,88 @@ pub(crate) struct ObjectCheck {
 /// placed road pieces, one moved and one deleted generated piece, a replaced bridge span and one model an agent
 /// places through the standalone MCP host — each one edit and one undo step, undone and redone byte for byte.
 /// Panics when the project has no piece or span to edit, which the project of a check must have.
+/// Adds a stream 2 m wide under the middle of the first bridge way of the extract, so that the build lays a span for
+/// it: water keeps a bridge whatever its height, while a bridge with nothing underneath it is plain road.
+///
+/// # Errors
+///
+/// The message of the edit that failed.
+fn stream_under_a_bridge(
+    session: &mut EditSession,
+    dir: &Path,
+    frame: &naves_core::heightmap::MapGeo,
+) -> Result<(), String> {
+    let found = session
+        .source
+        .ways
+        .ways
+        .iter()
+        .find(|way| {
+            matches!(
+                naves_core::features::classify(&way.tags),
+                Some(FeatureKind::Road { bridge: true, .. })
+            )
+        })
+        .and_then(|way| {
+            let line: Vec<(f64, f64)> = way
+                .points
+                .iter()
+                .filter_map(|&(lat, lon)| frame.to_map(lat, lon).ok())
+                .collect();
+            (line.len() >= 2).then_some((way.id, line))
+        });
+    let Some((id, line)) = found else {
+        return Ok(());
+    };
+    let total: f64 = line
+        .windows(2)
+        .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+        .sum();
+    if !(total.is_finite() && total > 0.0) {
+        return Ok(());
+    }
+    // the middle of the line and its direction there
+    let mut at = 0.0;
+    let mut middle = (line[0], line[0]);
+    for pair in line.windows(2) {
+        let [a, b] = pair else { continue };
+        let step = (b.0 - a.0).hypot(b.1 - a.1);
+        if at + step >= total / 2.0 {
+            let f = ((total / 2.0 - at) / step).clamp(0.0, 1.0);
+            middle = (
+                (a.0 + f * (b.0 - a.0), a.1 + f * (b.1 - a.1)),
+                (b.0 - a.0, b.1 - a.1),
+            );
+            break;
+        }
+        at += step;
+    }
+    let (cross, heading) = middle;
+    let length = heading.0.hypot(heading.1);
+    if !(length.is_finite() && length > 0.0) {
+        return Ok(());
+    }
+    let (ax, ay) = (-heading.1 / length, heading.0 / length);
+    let ends: Vec<(f64, f64)> = [
+        (cross.0 - 40.0 * ax, cross.1 - 40.0 * ay),
+        (cross.0 + 40.0 * ax, cross.1 + 40.0 * ay),
+    ]
+    .into_iter()
+    .filter_map(|(x, y)| frame.to_geo(x, y).ok())
+    .collect();
+    session.apply_ways(dir, |edits, _source| {
+        let mut nodes = Vec::new();
+        for (lat, lon) in &ends {
+            nodes.push(edits.new_node(*lat, *lon, By::User)?);
+        }
+        let mut tags = std::collections::BTreeMap::new();
+        tags.insert("waterway".to_string(), "stream".to_string());
+        edits.add_way(tags, nodes, By::User)?;
+        println!("a stream under the bridge {id}");
+        Ok(())
+    })
+}
+
 pub(crate) fn object_edits(check: &Check<'_>) -> ObjectCheck {
     let dir = check.dir;
     let project = check.project;
@@ -786,6 +868,12 @@ pub(crate) fn object_edits(check: &Check<'_>) -> ObjectCheck {
         "the check writes the old file itself"
     );
     println!("edits: no ways, no terrain, no objects.toml, no overrides.toml");
+
+    // a stream under the middle of one of the extract's bridges: water keeps a bridge whatever its height (a bridge
+    // with nothing underneath it is plain road, see `naves_core::bridgekind::LEVEL_MAX_M`), and this check needs a
+    // span of the extract's own bridges to replace
+    stream_under_a_bridge(&mut session, dir, &frame).unwrap();
+    println!("a stream under a bridge of the extract");
 
     println!("baseline generation");
     let (base, base_s) = check.generate(Some((*session.source).clone()));
@@ -1055,11 +1143,15 @@ pub(crate) fn object_edits(check: &Check<'_>) -> ObjectCheck {
         1
     );
 
-    // ---- undo and redo of every step ----
+    // ---- undo and redo of every step of the check ----
     for step in (0..6).rev() {
         assert!(session.undo(dir).unwrap(), "step {step} cannot be undone");
     }
-    assert!(!session.can_undo());
+    // the stream this check added under a bridge is one step older than these six and stays, so it can still be undone
+    assert!(
+        session.can_undo(),
+        "the stream under the bridge is the one step left"
+    );
     let undone = three_files(dir);
     assert_eq!(
         undone[0], after_migration[0],

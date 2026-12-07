@@ -338,7 +338,7 @@ edge, the difference stays as a face and is reported (`road_conflict`). Ground y
 kept too: where the lot's surface differs from it by more than 0.3 m, the lot is reported once per 50 m square ("A lot
 meets ground you shaped by hand ...").
 
-**Other road findings: `road_not_drivable`, `path_too_steep`, `road_in_water`, `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `tunnel_made_underpass`, `road_duplicate_dropped`**
+**Other road findings: `road_not_drivable`, `path_too_steep`, `road_in_water`, `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `tunnel_made_underpass`, `bridge_levelled`, `road_duplicate_dropped`**
 Each finding names its rule and a position in map metres. `road_not_drivable` is explained above (steeper or more tilted
 than a vehicle manages) and `path_too_steep` is a path that is too steep to walk. `road_in_water` is a road piece
 standing in water, `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
@@ -346,8 +346,23 @@ per square), `orphaned_edit` an edit that outlived its object (the road it was m
 another stretch), `join_without_junction` roads that all end at one point without a junction piece, `tunnel_omitted` a
 tunnel that got no pieces, `tunnel_made_underpass` a tunnel of at most 40 m that a bridge crosses and that is built as
 a plain road below that bridge (the message names the stretch and the bridge, and the finding stands where the two lines
-cross), and `road_duplicate_dropped` the part of
+cross), `bridge_levelled` a bridge that stood less than 10 m above a road it crossed and is plain road there (see below),
+and `road_duplicate_dropped` the part of
 a road that OpenStreetMap draws a second time under a higher road and that is not placed. None of them stops the build.
+
+**`bridge_levelled`: "Bridge 245085906 stood 4.2 m above the road 1234567 below it: the two meet in a level crossing"**
+A road tagged as a bridge crosses another road and its line stands less than **10 m** above that road's original ground at
+the crossing (the line between the original ground at the bridge's two ends, interpolated along it). The bridge is not an
+overpass any more: both roads are cut at the crossing and meet in one ordinary junction, the bridge's road is built as
+plain road on flattened ground, and the road below keeps level with it. Nothing in the project says how high a bridge
+stands, only the terrain does, so look at the site: where the bridge really is above the road (a DEM that is too flat, a
+road in a cutting that the DEM does not show), the crossing is what the terrain gives and the report is information, not
+an error. Water under a bridge keeps it a bridge whatever its height, and so does a road 10 m or more below its line.
+
+A bridge with **nothing** underneath it in the data — no road below, no water, no gap of 10 m or more between its line
+and the original ground under it — is plain road as well, on an embankment that the dips stage fills the ground up to. It
+gets no model and no panels, and there is no finding for it (OpenStreetMap has many bridges over former railways and
+filled-in cuttings). Tag the water or the road below in the data if the bridge is real, or remove the `bridge` tag.
 
 **`road_gap` (warning)**
 A road misses what it has to meet: the pieces end more than 0.5 m from a junction's port, a bridge's end or the road

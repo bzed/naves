@@ -148,6 +148,19 @@ fn make_a_bridge(app: &mut NavesApp) {
         tags.insert("highway".to_string(), "track".to_string());
         let index = naves_core::edits::NodeIndex::new(&source.ways, frame);
         edits.add_line(&index, frame, tags, &below, By::User)?;
+        // and a stream under the same crossing: water keeps a bridge whatever its height (a bridge with nothing
+        // underneath it is plain road, see `naves_core::bridgekind::LEVEL_MAX_M`), and the build needs a span here
+        let mut water = std::collections::BTreeMap::new();
+        water.insert("waterway".to_string(), "stream".to_string());
+        let ends: Vec<(f64, f64)> = below
+            .iter()
+            .filter_map(|&(x, y)| frame.to_geo(x, y).ok())
+            .collect();
+        let mut nodes = Vec::new();
+        for (lat, lon) in ends {
+            nodes.push(edits.new_node(lat, lon, By::User)?);
+        }
+        edits.add_way(water, nodes, By::User)?;
         Ok(())
     })
     .expect("the bridge is one edit");
