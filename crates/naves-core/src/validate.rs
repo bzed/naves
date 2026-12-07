@@ -78,7 +78,7 @@ pub enum Rule {
     /// A bridge that stood less than [`crate::bridgekind::LEVEL_MAX_M`] above a road it crossed, built as plain road
     /// with the two roads meeting in a level crossing (information).
     BridgeLevelled,
-    /// A bridge that stood between a pipe's height and [`crate::bridgekind::CULVERT_MAX_M`] above a small stream, built
+    /// A bridge that stood less than [`crate::bridgekind::CULVERT_MAX_M`] above a small stream, built
     /// as plain road on a fill with culvert pipes under it (information).
     BridgeCulverted,
     /// A ramp (`highway=*_link`) between the two roads of a level crossing, dropped because the two meet level there
@@ -792,16 +792,23 @@ fn culvert_violations(net: &PlacedNetwork) -> Vec<Violation> {
             let height = crossings.iter().map(|c| c.height).fold(0.0, f64::max);
             let pipes: usize = crossings.iter().map(|c| c.count).sum();
             let water: Vec<&str> = crossings.iter().map(|c| c.kind.name()).collect();
+            let scale = crossings.iter().map(|c| c.scale).fold(1.0, f64::min);
+            let scaled = if scale < 1.0 - 1e-9 {
+                format!(" at scale {scale:.2}")
+            } else {
+                String::new()
+            };
             Some(violation(
                 Rule::BridgeCulverted,
                 first.at,
                 format!(
-                    "Bridge {} stood {:.1} m above the {}: built as a fill with {} culvert {}",
+                    "Bridge {} stood {:.1} m above the {}: built as a fill with {} culvert {}{}",
                     f.stretches.join("+"),
                     height,
                     water.join(" and "),
                     pipes,
                     if pipes == 1 { "pipe" } else { "pipes" },
+                    scaled,
                 ),
             ))
         })

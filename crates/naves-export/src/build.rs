@@ -744,6 +744,8 @@ fn bridge_kind_json(kind: &BridgeKind) -> serde_json::Value {
                     "heading": [c.heading.0, c.heading.1],
                     "ground": c.ground,
                     "height": c.height,
+                    "scale": c.scale,
+                    "bottom": c.bottom,
                     "pipes": c.count,
                 }))
                 .collect::<Vec<_>>(),

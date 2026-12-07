@@ -64,14 +64,14 @@ fn corner_at(d: f64) -> Vec<Feature> {
     ]
 }
 
-/// A stream 2 m wide under the middle of the 30 m bridge of [`corner_at`]: water keeps a bridge whatever its height (a
+/// A stream 2.6 m wide (too wide for a culvert) under the middle of the 30 m bridge of [`corner_at`]: water keeps a bridge whatever its height (a
 /// bridge with nothing underneath it is plain road, see `naves_core::bridgekind::LEVEL_MAX_M`), so the fixture gets a
 /// part with a lead.
 fn stream() -> WaterLine {
     WaterLine {
         points: vec![(515.0, 450.0), (515.0, 550.0)],
         kind: WaterKind::Stream,
-        width_m: None,
+        width_m: Some(2.6),
     }
 }
 

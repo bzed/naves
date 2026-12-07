@@ -556,13 +556,14 @@ fn the_ramp_of_a_levelled_crossing_is_dropped() {
     assert!(found[0].message.contains("dropped"), "{}", found[0].message);
 }
 
-/// The whole build over a low bridge: the pipes of the culvert stand at the stream and its mouths are open.
+/// The whole build over a low bridge: the pipes of the culvert stand at the stream, scaled to fit.
 #[cfg(unix)]
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_precision_loss,
     clippy::type_complexity,
+    clippy::indexing_slicing,
     reason = "test helper code; the protobuf helpers are one-off"
 )]
 mod culvert_build {
@@ -571,7 +572,6 @@ mod culvert_build {
 
     use naves_core::bridgekind::BridgeKind;
     use naves_core::catalog::testing::synthetic_catalog;
-    use naves_core::culvert::MOUTH_M;
     use naves_core::objects::piece_transform;
     use naves_core::project::Project;
     use naves_export::generate::{Generated, generate};
@@ -677,8 +677,8 @@ mod culvert_build {
     const CENTRE: (f64, f64) = (47.55, 12.975);
     const MAP_M: f64 = 1000.0;
     const FLAT_M: f64 = 500.0;
-    /// The gully is 30 m wide and 5 m deep where the stream crosses the road, and shallower along the stream by
-    /// `GRADE` per metre, so that the stream's ground rises towards both mouths of the pipes.
+    /// The gully is 30 m wide and `depth` deep where the stream crosses the road, and shallower along the stream by
+    /// `GRADE` per metre.
     const GRADE: f64 = 0.15;
 
     fn lon_of(x: f64) -> f64 {
@@ -690,15 +690,15 @@ mod culvert_build {
     }
 
     /// The DEM: flat ground with a V-shaped gully north to south at x = 500, [`GRADE`] shallower per metre away from
-    /// y = 500.
-    fn dem() -> Vec<u8> {
+    /// y = 500 (no gully at all for a depth of 0).
+    fn dem(depth0: f64) -> Vec<u8> {
         let (west, north, pixel) = (12.96, 47.56, 0.00005);
         let (columns, rows) = (600_u32, 400_u32);
         let mut data = Vec::new();
         for row in 0..rows {
             let lat = north - (f64::from(row) + 0.5) * pixel;
             let y = (lat - CENTRE.0) * 111_000.0 + MAP_M / 2.0;
-            let depth = (5.0 - GRADE * (y - 500.0).abs()).max(0.0);
+            let depth = (depth0 - GRADE * (y - 500.0).abs()).max(0.0);
             for column in 0..columns {
                 let lon = west + (f64::from(column) + 0.5) * pixel;
                 let x = (lon - CENTRE.1) * 75_100.0 + MAP_M / 2.0;
@@ -732,12 +732,12 @@ mod culvert_build {
 
     /// A gravel track east to west at y = 500 whose 30 m middle is a bridge over the gully, with a stream in the
     /// gully's bottom.
-    fn built(dir: &Path) -> Generated {
+    fn built(dir: &Path, depth: f64) -> Generated {
         let env = FakeEnv::new(&dir.join("fake")).unwrap();
         let proj = dir.join("proj");
         std::fs::create_dir_all(proj.join("dem")).unwrap();
         std::fs::create_dir_all(proj.join("osm")).unwrap();
-        std::fs::write(proj.join("dem/gully.tif"), dem()).unwrap();
+        std::fs::write(proj.join("dem/gully.tif"), dem(depth)).unwrap();
         let nodes = [
             (50, lat_of(500.0), lon_of(100.0)),
             (51, lat_of(500.0), lon_of(485.0)),
@@ -768,10 +768,9 @@ mod culvert_build {
         generate(&proj, &p, &env.tools(), &|_| {}).unwrap()
     }
 
-    #[test]
-    fn the_pipes_stand_at_the_stream_and_its_mouths_are_open() {
-        let dir = tempfile::tempdir().unwrap();
-        let generated = built(dir.path());
+    /// The culvert of `generated` and its pipes' objects, checked: `count` pipes end to end along the stream, at its
+    /// crossing, the scale and the bottom of the crossing, the pipes' top the cover under the road over them.
+    fn checked_pipes(generated: &Generated) -> (f64, f64) {
         let fit = generated
             .bridges
             .iter()
@@ -784,7 +783,6 @@ mod culvert_build {
         let crossing = &crossings[0];
         assert_eq!(pipe, synthetic_catalog().pipe().unwrap());
 
-        // the build places `count` pipes, end to end along the stream, their bottom on the stream's ground
         let pipes: Vec<usize> = generated
             .objects
             .iter()
@@ -796,8 +794,14 @@ mod culvert_build {
         let (hx, hy) = crossing.heading;
         for (n, &i) in pipes.iter().enumerate() {
             let object = &generated.objects[i];
-            assert!((object.scale - 1.0).abs() < 1e-9);
-            let middle = (n as f64 - (crossing.count as f64 - 1.0) / 2.0) * pipe.length;
+            assert!(
+                (object.scale - crossing.scale).abs() < 1e-9,
+                "pipe {n}: scale {}, the crossing's {}",
+                object.scale,
+                crossing.scale
+            );
+            let length = pipe.length * crossing.scale;
+            let middle = (n as f64 - (crossing.count as f64 - 1.0) / 2.0) * length;
             let (ex, ey) = (crossing.at.0 + middle * hx, crossing.at.1 + middle * hy);
             assert!(
                 (object.x - ex).abs() < 1e-3 && (object.y - ey).abs() < 1e-3,
@@ -805,11 +809,11 @@ mod culvert_build {
                 object.x,
                 object.y
             );
-            let bottom = f64::from(generated.heights[i]) + pipe.bottom;
+            let bottom = f64::from(generated.heights[i]) + pipe.bottom * crossing.scale;
             assert!(
-                (bottom - crossing.ground).abs() < 0.1,
-                "pipe {n}: bottom {bottom}, stream {}",
-                crossing.ground
+                (bottom - crossing.bottom).abs() < 0.1,
+                "pipe {n}: bottom {bottom}, wanted {}",
+                crossing.bottom
             );
             // the model's long axis (z here) lies along the stream: the transform's image of z
             let t = piece_transform(object, generated.heights[i]);
@@ -820,40 +824,52 @@ mod culvert_build {
             };
             // east, north: the image of x is (cos, -sin), of z (sin, cos)
             let (east, north) = if pipe.axis_x { (axis.0, -axis.1) } else { axis };
+            // the transform carries the scale
+            let norm = east.hypot(north);
             assert!(
-                (east * hx + north * hy).abs() > 0.999,
+                (east * hx + north * hy).abs() / norm > 0.999,
                 "pipe {n} lies across the stream: ({east}, {north}) against ({hx}, {hy})"
             );
         }
 
-        // the ground at both mouths is at the pipe's bottom, 1 m and MOUTH_M - 0.5 m beyond the row's ends, on the
-        // stream line. 0.3 m: the grid's cells are 2 m and the channel's edge cells grade up by a quarter of that
-        let half_row = crossing.count as f64 * pipe.length / 2.0;
-        for sign in [-1.0, 1.0] {
-            for beyond in [1.0, MOUTH_M - 0.5] {
-                let d = sign * (half_row + beyond);
-                let at = (crossing.at.0 + d * hx, crossing.at.1 + d * hy);
-                let ground = f64::from(generated.heightmap.sample(at.0, at.1).height);
-                let original = f64::from(generated.base.sample(at.0, at.1).height);
-                assert!(
-                    (ground - crossing.ground).abs() < 0.3,
-                    "the mouth at {beyond} m is at {ground}, the pipe's bottom at {} (the original ground {original})",
-                    crossing.ground
-                );
-            }
-        }
-
-        // the road over the pipes is at least the pipe's top and the cover above it
+        // the road over the pipes is at least the cover above their top
         let road = f64::from(
             generated
                 .heightmap
                 .sample(crossing.at.0, crossing.at.1)
                 .height,
         );
-        let top = crossing.ground + pipe.diameter;
+        let top = crossing.bottom + pipe.diameter * crossing.scale;
         assert!(
             road >= top + naves_core::bridgekind::COVER_M - 0.05,
             "the road is at {road}, the pipes' top at {top}"
+        );
+        (crossing.scale, crossing.height)
+    }
+
+    #[test]
+    fn the_pipes_stand_at_the_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let generated = built(dir.path(), 5.0);
+        let (scale, height) = checked_pipes(&generated);
+        // a 5 m fill has room for the whole pipe, on the stream's bed
+        assert!((scale - 1.0).abs() < 1e-9, "scale {scale}");
+        assert!(height > 3.0, "height {height}");
+    }
+
+    #[test]
+    fn a_bridge_level_with_the_ground_gets_sunk_scaled_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let generated = built(dir.path(), 0.0);
+        let (scale, height) = checked_pipes(&generated);
+        assert!(height.abs() < 0.3, "height {height}");
+        // as wide as the stream (2 m) and not as wide as the model
+        let pipe = synthetic_catalog().pipe().unwrap().clone();
+        assert!(scale < 1.0, "scale {scale}");
+        assert!(
+            (scale * pipe.diameter - 2.0).abs() < 0.3,
+            "diameter {}",
+            scale * pipe.diameter
         );
     }
 }

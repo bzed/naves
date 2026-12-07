@@ -10,8 +10,8 @@
 //!   embankment: plain road that the dips stage fills the ground up to, and no part of its own
 //!   ([`BridgeKind::Embankment`]);
 //! - where only small streams pass underneath ([`WaterUnder`]: streams, ditches and drains of at most
-//!   [`CULVERT_WATER_MAX_M`]) and the line stands less than [`CULVERT_MAX_M`] but at least a pipe and its
-//!   [`COVER_M`] above the stream's ground, the same embankment with a culvert pipe under it
+//!   [`CULVERT_WATER_MAX_M`]) and the line stands less than [`CULVERT_MAX_M`] above the stream's ground (however low),
+//!   the same embankment with a culvert pipe under it, scaled to fit and stuck into the ground where the fill is low
 //!   ([`BridgeKind::Culvert`]);
 //! - one model of [`bridge_for`] at its own size across the whole bridge, the shortest that is at least as long as
 //!   it (a chain of the family's longest model where none is), grown into the road at both ends
@@ -64,8 +64,7 @@ pub const CULVERT_MAX_M: f64 = 6.0;
 /// [`crate::features::WaterLine::width`]), to count as a small stream that a culvert carries under the road, in
 /// metres. It lies below the pipe's 2.63 m. Only streams, ditches and drains are small streams.
 pub const CULVERT_WATER_MAX_M: f64 = 2.5;
-/// The cover over a culvert pipe, in metres: the bridge's line must stand at least the pipe's diameter and this
-/// much above the stream's ground, else the bridge keeps its bridge.
+/// The cover over a culvert pipe, in metres: the pipe's top lies this far under the bridge's line.
 pub const COVER_M: f64 = 0.5;
 /// How much of the crossing under a bridge a part must cover beyond the crossing itself, on each side, in metres.
 pub const WATER_MARGIN_M: f64 = 1.0;
@@ -193,13 +192,20 @@ pub struct CulvertCrossing {
     pub at: (f64, f64),
     /// The unit heading of the water line there, in map metres (x east, y north).
     pub heading: (f64, f64),
-    /// The original ground at the crossing: the height of the pipe's bottom.
+    /// The original ground at the crossing.
     pub ground: f64,
     /// How far the bridge's line stands above that ground, in metres.
     pub height: f64,
+    /// The scale of the pipe model, 1 or less: the pipe's diameter is the room under the line less the
+    /// [`COVER_M`], but at least the stream's width and at most the model's own, over the model's diameter.
+    pub scale: f64,
+    /// The height of the pipe's lowest point (absolute): where it rests on the stream's ground, or, where the fill is
+    /// too low for that, the [`COVER_M`] and the pipe's diameter under the bridge's line, in the ground. A pipe need
+    /// not be passable or visible at its ends.
+    pub bottom: f64,
     /// How many pipes lie end to end along the stream: the footprint of the fill across the stream, the road's
     /// width and, on each side, the fill's run (`height` over [`crate::conform::FILL_SLOPE`], the gentlest slope of
-    /// an embankment), over the pipe's length, rounded up; at least 1.
+    /// an embankment), over the scaled pipe's length, rounded up; at least 1.
     pub count: usize,
 }
 
@@ -1248,8 +1254,9 @@ fn embankment(catalog: &PieceCatalog, site: &BridgeSite, fallback: Vec<Fallback>
 ///   [`Choice::fallback`], and the next model is tried; a bridge is never scaled to fit.
 /// - Where only small streams pass underneath (streams, ditches and drains of at most [`CULVERT_WATER_MAX_M`]; no
 ///   water area, river or canal, no road below, no deep gap but at a stream's own crossing), the bridge's line stands
-///   less than [`CULVERT_MAX_M`] and at least the pipe's diameter and [`COVER_M`] above the original ground at each
-///   stream, and the catalog has a pipe: [`BridgeKind::Culvert`], before any model is tried.
+///   less than [`CULVERT_MAX_M`] above the original ground at each stream (however low: the pipe is scaled down to
+///   the room, never below the stream's width, and stuck into the ground), and the catalog has a pipe:
+///   [`BridgeKind::Culvert`], before any model is tried.
 /// - Where no model fits and something is underneath: one model (or a chain) over that interval, centred on it and
 ///   reaching into the road beyond the bridge as far as the room allows (its posts measured against the bridge
 ///   line), with [`Choice::on_embankment`] set: the road around it is an embankment.
@@ -1396,30 +1403,38 @@ fn culvert(
     for water in &site.waters {
         let ground = (site.ground)(water.station, 0.0);
         let height = bridge_height(site, water.station) - ground;
-        if !(height.is_finite()
-            && height < CULVERT_MAX_M
-            && height >= clean(pipe.diameter) + COVER_M)
-        {
+        if !(height.is_finite() && height < CULVERT_MAX_M) {
             return Err(format!(
-                "it stands {height:.1} m above the {}, a culvert needs {:.1} m to under {CULVERT_MAX_M} m",
-                water.kind.name(),
-                clean(pipe.diameter) + COVER_M
+                "it stands {height:.1} m above the {}, a culvert needs less than {CULVERT_MAX_M} m",
+                water.kind.name()
             ));
         }
-        let footprint = road + 2.0 * height / FILL_SLOPE;
-        let count = if pipe.length.is_finite() && pipe.length > EPS_M {
-            whole((footprint / pipe.length).ceil())
-                .ok_or_else(|| "its pipe count is no number".to_string())?
-                .max(1)
-        } else {
-            return Err("the pipe has no length".to_string());
-        };
+        if !(pipe.length.is_finite()
+            && pipe.length > EPS_M
+            && pipe.diameter.is_finite()
+            && pipe.diameter > EPS_M)
+        {
+            return Err("the pipe has no size".to_string());
+        }
+        // as wide as the stream at least, as high as the room under the line leaves, never larger than the model
+        let diameter = (height - COVER_M)
+            .max(clean(water.width))
+            .min(pipe.diameter);
+        let scale = diameter / pipe.diameter;
+        // resting on the stream's ground where the fill is high, else the cover under the line, in the ground
+        let bottom = ground.min(ground + height - COVER_M - diameter);
+        let footprint = road + 2.0 * height.max(0.0) / FILL_SLOPE;
+        let count = whole((footprint / (pipe.length * scale)).ceil())
+            .ok_or_else(|| "its pipe count is no number".to_string())?
+            .max(1);
         crossings.push(CulvertCrossing {
             kind: water.kind,
             at: water.at,
             heading: water.heading,
             ground,
             height,
+            scale,
+            bottom,
             count,
         });
     }

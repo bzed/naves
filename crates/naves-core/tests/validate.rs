@@ -2116,6 +2116,16 @@ fn a_levelled_crossing_is_reported_where_the_two_roads_meet() {
 
 #[test]
 fn a_culvert_bridge_is_reported_at_its_crossing() {
+    culvert_report(1.0, "");
+}
+
+#[test]
+fn a_scaled_culvert_pipe_is_named_in_the_report() {
+    culvert_report(0.8, " at scale 0.80");
+}
+
+#[expect(clippy::indexing_slicing, reason = "a test helper")]
+fn culvert_report(scale: f64, suffix: &str) {
     use naves_core::bridgekind::{BridgeFit, BridgeKind, CulvertCrossing, Lead, RoomEnd};
     use naves_core::catalog::Pipe;
     use naves_core::features::WaterKind;
@@ -2134,6 +2144,8 @@ fn a_culvert_bridge_is_reported_at_its_crossing() {
                 heading: (0.0, 1.0),
                 ground: 100.0,
                 height: 4.0,
+                scale,
+                bottom: 100.0,
                 count: 5,
             }],
             pipe: Pipe {
@@ -2162,7 +2174,9 @@ fn a_culvert_bridge_is_reported_at_its_crossing() {
     assert_eq!(found.len(), 1, "{v:?}");
     assert_eq!(
         found[0].message,
-        "Bridge 5:1-2 stood 4.0 m above the stream: built as a fill with 5 culvert pipes"
+        format!(
+            "Bridge 5:1-2 stood 4.0 m above the stream: built as a fill with 5 culvert pipes{suffix}"
+        )
     );
     assert_eq!(found[0].at, (10.0, 20.0));
 }

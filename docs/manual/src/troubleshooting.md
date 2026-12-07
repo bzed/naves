@@ -374,14 +374,15 @@ an error. Water under a bridge keeps it a bridge whatever its height, and so doe
 
 **`bridge_culverted`: "Bridge 245085906 stood 4.0 m above the stream: built as a fill with 5 culvert pipes"**
 A road tagged as a bridge crosses only small water (a stream, ditch or drain of at most 2.5 m) and its line stands
-at least a pipe's diameter plus 0.5 m and less than **6 m** above the original ground at the water. It is not built as a
-bridge: the road is plain road on a fill, and the concrete pipes (as many as the fill is wide, the number is in the
-message) carry the water under it. Their mouths are cut open in the terrain (a channel as wide as the pipe plus 0.5 m on each
-side, 3 m long at the pipe's bottom height, then graded up to the ground); a pipe you cannot see in the game is a
-bug to report. Information, not an error; look at the site if the bridge was a real one, and tag the
-water wider than 2.5 m, or remove it from the data, to keep a bridge there. A bridge higher than that over the stream keeps
-its bridge. A bridge with water under it that is no culvert says why in its `fallback` list in `build/report.json`
-("no culvert: it stands 2.1 m above the stream, a culvert needs 3.1 m to under 6 m").
+less than **6 m** above the original ground at the water; there is no lower limit, a bridge level with the ground
+counts. It is not built as a bridge: the road is plain road on a fill, and the concrete pipes (as many as the fill is
+wide, the number is in the message) carry the water under it. The terrain is not cut for them: a pipe is scaled down
+to the room under the road (never narrower than the stream), and the message then adds the scale ("... with 5 culvert
+pipes at scale 0.80"). A pipe under a low fill is stuck into the terrain and may be buried at its ends; it need not
+be passable or visible. Information, not an error; look at the site if the bridge was a real one, and tag the water
+wider than 2.5 m, or remove it from the data, to keep a bridge there. A bridge 6 m or more above the stream keeps its
+bridge. A bridge with water under it that is no culvert says why in its `fallback` list in `build/report.json`
+("no culvert: it stands 7.1 m above the stream, a culvert needs less than 6 m").
 
 A bridge with **nothing** underneath it in the data — no road below, no water, no gap of 10 m or more between its line
 and the original ground under it — is plain road as well, on an embankment that the dips stage fills the ground up to. It

@@ -150,8 +150,8 @@ fn track_with_a_bridge(dir: &Path, road_below: bool) -> (std::path::PathBuf, Pro
     // scale): it gets the plain wooden deck (19.7 m), laid as it is (bridges were scaled to the road's width
     // before)
     let lat = 47.55;
-    // a stream under the middle of the bridge: water keeps a bridge whatever its height (see
-    // `crate::bridgekind::LEVEL_MAX_M`), which is what a fixture on real ground needs to get a part
+    // a river under the middle of the bridge (no culvert): water keeps a bridge whatever its
+    // height (see `crate::bridgekind::LEVEL_MAX_M`), which is what a fixture on real ground needs to get a part
     let mut nodes = vec![
         (1, lat, 12.9715),
         (2, lat, 12.9745),
@@ -167,7 +167,7 @@ fn track_with_a_bridge(dir: &Path, road_below: bool) -> (std::path::PathBuf, Pro
         (10, vec![1, 2], track.clone()),
         (11, vec![2, 3], bridge_tags),
         (12, vec![3, 4], track.clone()),
-        (14, vec![7, 8], vec![("waterway", "stream")]),
+        (14, vec![7, 8], vec![("waterway", "river")]),
     ];
     if road_below {
         nodes.extend([(5, lat - 0.0008, 12.9745), (6, lat + 0.0008, 12.9745)]);

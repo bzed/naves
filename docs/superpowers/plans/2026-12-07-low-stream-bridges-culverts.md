@@ -42,9 +42,9 @@ Then:
 2. Pipes are laid along the stream at the crossing, axis on the stream line's heading, the pipe's bottom at the
    stream's original ground, as many end to end as cover the fill's footprint across the stream: road width plus the
    fill slope on both sides (height × the side slope run of the earthworks), rounded up to whole pipes. No scaling.
-3. The ground at both mouths is cut to the pipe's bottom over the pipe's width plus 0.5 m on each side, for at least
+3. ~~The ground at both mouths is cut to the pipe's bottom over the pipe's width plus 0.5 m on each side, for at least
    `MOUTH_M` (proposed 3 m) out from the pipe end, then graded back to the original stream ground. This is what failed
-   before; the earthworks must not fill the mouths back in (the fill's toe stops at the mouth channel).
+   before; the earthworks must not fill the mouths back in (the fill's toe stops at the mouth channel).~~ (Removed, see the end.)
 4. Information finding `bridge_culverted`: bridge id, the stream, the height and the number of pipes, at the crossing.
 
 ## Tasks
@@ -67,6 +67,30 @@ bump.
 
 ## Decided (maintainer, 2026-12-07)
 
-1. A bridge too low for the pipe (less than the pipe's 2.63 m + `COVER_M` 0.5 m above the stream) keeps the bridge.
+1. ~~A bridge too low for the pipe (less than the pipe's 2.63 m + `COVER_M` 0.5 m above the stream) keeps the bridge.~~ (Replaced, see the end.)
 2. "Small stream": `stream`, `ditch` or `drain` at most `CULVERT_WATER_MAX_M` = 2.5 m wide by its `width` tag, or
    without a width tag (2 m assumed).
+
+## Changed after the first map build (2026-12-07)
+
+A map build of Berchtesgaden gave no culverts: the elevation data has no stream beds, so all 34 bridges over small
+streams stand only -0.9 to 1.0 m above the stream, below the 3.13 m that the full pipe plus cover needs. The
+maintainer decided:
+
+> we don't need to cut the bed for a pipe. pipe can be scaled down as needed (should not be smaller than the stream's width). pipe can be "stuck" into the terrain on both sides, no need to be able to pass through it.
+
+The rule is now: the same conditions as above, except that there is **no lower height limit** (the "at least the
+pipe's diameter plus `COVER_M`" condition is gone; negative and zero heights are culverts too). For each crossing:
+
+- pipe diameter `d = clamp(height - COVER_M, lower = the stream's width, upper = pipe.diameter)`; scale
+  `s = d / pipe.diameter`, uniform (the pipe gets shorter too: length `pipe.length * s`);
+- the pipe's top lies `COVER_M` under the bridge line at the crossing, but never above where it would rest on the
+  stream's ground: `bottom = min(ground, line - COVER_M - d)`, `line = ground + height`;
+- count = ceil(footprint / (pipe.length * s)), at least 1;
+- `CulvertCrossing` carries `scale` and `bottom`; the pipe object has that scale and its model origin at
+  `bottom - pipe.bottom * s`.
+
+~~Mouths: item 3 of "Then" (the channels cut at both pipe ends), `MOUTH_M`, `MOUTH_SIDE_M`, `ROW_CAP_SLACK_M`,
+`open_mouths`~~ are removed. The road is plain road on an embankment held to the bridge line; the terrain is not cut
+for the pipe, and a pipe may be buried at its ends. The "a pipe that is buried at either end is a failed culvert"
+background and Task B's mouth channels no longer apply.
