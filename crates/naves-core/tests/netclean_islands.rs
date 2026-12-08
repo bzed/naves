@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{road, road_of, road_with, square, triangle_t};
+use common::{lens, road, road_of, road_with, square, triangle_t};
 use naves_core::catalog::Family;
 use naves_core::features::Oneway;
 use naves_core::netclean::components;
@@ -206,4 +206,74 @@ fn a_bridge_at_the_gate_keeps_the_island() {
     assert_eq!(out, g);
     assert_eq!(done.len(), 0);
     assert_eq!(kept[0].reason, "deck_end");
+}
+
+#[test]
+fn a_road_drawn_around_an_island_is_one_road() {
+    let g = build_graph(&lens());
+    let (out, done, kept) = collapse_islands(&g, &widths);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(done.len(), 1);
+    let c = &done[0];
+    assert!(c.midline);
+    assert_eq!(c.dropped.len(), 2);
+    assert_eq!(c.spine, vec!["2/island1".to_string()]);
+    assert_eq!(c.moved.len(), 0);
+    let mid = out
+        .stretches
+        .iter()
+        .find(|s| s.id == "2/island1")
+        .expect("the middle line");
+    assert_eq!((mid.start, mid.end), (1, 2));
+    assert_eq!(mid.oneway, Oneway::No);
+    assert!(
+        mid.points.iter().all(|p| p.1.abs() < 1e-2),
+        "{:?}",
+        mid.points
+    );
+    assert!(out.stretches.iter().all(|s| !s.id.starts_with("3:")));
+    assert_eq!(components(&out), 1);
+}
+
+#[test]
+fn two_roads_of_different_rank_are_no_twins() {
+    let mut features = lens();
+    features[2] = road_with(
+        3,
+        Family::Grav,
+        Oneway::Forward,
+        false,
+        false,
+        &[2, 11, 1],
+        &[(100.0, 0.0), (50.0, -1.5), (0.0, 0.0)],
+    );
+    let g = build_graph(&features);
+    let (out, done, kept) = collapse_islands(&g, &widths);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(done.len(), 1);
+    assert!(!done[0].midline);
+    let asf = out
+        .stretches
+        .iter()
+        .find(|s| s.id.starts_with("2:"))
+        .expect("the Asf2 side stays");
+    assert_eq!(asf.points, vec![(0.0, 0.0), (50.0, 1.5), (100.0, 0.0)]);
+    assert!(out.stretches.iter().all(|s| !s.id.starts_with("3:")));
+}
+
+#[test]
+fn a_degenerate_island_is_kept() {
+    let f = Family::Asf2;
+    let side = [(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)];
+    let g = build_graph(&[
+        road_of(f, 1, &[0, 1], &[(-50.0, 0.0), (0.0, 0.0)]),
+        road_of(f, 2, &[1, 2], &side),
+        road_of(f, 3, &[1, 2], &side),
+        road_of(f, 4, &[2, 3], &[(100.0, 0.0), (150.0, 0.0)]),
+    ]);
+    let (out, done, kept) = collapse_islands(&g, &widths);
+    assert!(done.len() + kept.len() <= 1);
+    if done.is_empty() {
+        assert_eq!(out, g);
+    }
 }

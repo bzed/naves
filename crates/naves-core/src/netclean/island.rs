@@ -15,6 +15,7 @@ use super::face::{Face, faces, free_radius};
 use super::sidepath::{segment_distance, tangent_at};
 use super::{
     JUNCTION_MERGE_M, SPECK_M, components, crosses_more_with, degrees, moved_stretch_with, rebuilt,
+    without_specks,
 };
 use crate::catalog::Family;
 use crate::roadnet::{
@@ -95,6 +96,8 @@ struct Plan {
     by: BTreeMap<i64, f64>,
     /// The roads leading away from the gates.
     leading: BTreeSet<String>,
+    /// New stretches the collapse makes (the middle line of twins); they are the spine.
+    added: Vec<Stretch>,
 }
 
 /// One cut of a spine stretch.
@@ -333,22 +336,191 @@ impl Ctx<'_> {
         runs
     }
 
+    /// The boundary steps `from..to` (positions wrap around the boundary).
+    fn steps(face: &Face, from: usize, to: usize) -> Vec<(usize, bool)> {
+        let n = face.boundary.len().max(1);
+        (from..to)
+            .filter_map(|k| face.boundary.get(k % n).copied())
+            .collect()
+    }
+
+    /// The points of a path in walking order.
+    fn walked_points(&self, path: &[(usize, bool)]) -> Vec<Point> {
+        let mut points: Vec<Point> = Vec::new();
+        for &(i, forward) in path {
+            let Some(s) = self.stretch(i) else { continue };
+            let line: Vec<Point> = if forward {
+                s.points.clone()
+            } else {
+                s.points.iter().rev().copied().collect()
+            };
+            points.extend(line.into_iter().skip(usize::from(!points.is_empty())));
+        }
+        points
+    }
+
+    /// Whether the through road of a path leaves it at a node in the middle of the path (a chain link outside the
+    /// path touches the node). At the two ends the paths share the through roads that arrive there.
+    fn leaves_inside(&self, path: &[(usize, bool)]) -> bool {
+        let inner: BTreeSet<i64> = path
+            .iter()
+            .skip(1)
+            .filter_map(|&(i, forward)| {
+                self.stretch(i)
+                    .map(|s| if forward { s.start } else { s.end })
+            })
+            .collect();
+        path.iter()
+            .filter_map(|p| self.chain_of.get(&p.0).and_then(|&k| self.chains.get(k)))
+            .flat_map(|chain| chain.links.iter())
+            .filter(|l| !path.iter().any(|p| p.0 == l.stretch))
+            .filter_map(|l| self.stretch(l.stretch))
+            .any(|s| inner.contains(&s.start) || inner.contains(&s.end))
+    }
+
+    /// The middle line of the boundary if it is two twin paths between the same two nodes: of one family, lengths
+    /// within [`TWIN_LENGTH_RATIO`], and neither is crossed by a through road in the middle where the other is not.
+    /// (At the two ends the paths share the roads that arrive there, so the ends cannot tell them apart.)
+    fn twins(&self, face: &Face) -> Option<Stretch> {
+        let n = face.boundary.len();
+        let all: Vec<&Stretch> = face
+            .boundary
+            .iter()
+            .map(|b| self.stretch(b.0))
+            .collect::<Option<_>>()?;
+        // the node each step starts at, in walking order
+        let nodes: Vec<i64> = face
+            .boundary
+            .iter()
+            .zip(&all)
+            .map(|(&(_, forward), s)| if forward { s.start } else { s.end })
+            .collect();
+        let first = all.first()?;
+        if n < 2
+            || nodes.iter().collect::<BTreeSet<_>>().len() != n
+            || all
+                .iter()
+                .any(|s| s.family != first.family || s.held || s.roundabout || s.bridge || s.tunnel)
+        {
+            return None;
+        }
+        // (ratio of the lengths, first split, second split)
+        let mut best: Option<(f64, usize, usize)> = None;
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let (one, two) = (Self::steps(face, i, j), Self::steps(face, j, i + n));
+                let (l1, l2) = (self.length_of(&one), self.length_of(&two));
+                let (lo, hi) = (l1.min(l2), l1.max(l2));
+                if !(lo > 0.0 && hi <= lo * TWIN_LENGTH_RATIO) {
+                    continue;
+                }
+                let ends = [nodes.get(i).copied()?, nodes.get(j).copied()?];
+                if ends
+                    .iter()
+                    .any(|node| self.degree.get(node).copied().unwrap_or(0) <= 2)
+                    || self.leaves_inside(&one) != self.leaves_inside(&two)
+                {
+                    continue;
+                }
+                if best.is_none_or(|(r, ..)| hi / lo < r) {
+                    best = Some((hi / lo, i, j));
+                }
+            }
+        }
+        let (_, i, j) = best?;
+        self.middle_line(face, i, j)
+    }
+
+    /// The length of a path in metres.
+    fn length_of(&self, path: &[(usize, bool)]) -> f64 {
+        path.iter()
+            .filter_map(|p| self.stretch(p.0))
+            .map(|s| polyline_length(&s.points))
+            .sum()
+    }
+
+    /// The stretch in the middle of the two paths `i..j` and `j..i+n` of the boundary.
+    fn middle_line(&self, face: &Face, i: usize, j: usize) -> Option<Stretch> {
+        let n = face.boundary.len();
+        let (one, two) = (Self::steps(face, i, j), Self::steps(face, j, i + n));
+        let (line1, mut line2) = (self.walked_points(&one), self.walked_points(&two));
+        line2.reverse();
+        let stretches: Vec<&Stretch> = one
+            .iter()
+            .chain(&two)
+            .filter_map(|p| self.stretch(p.0))
+            .collect();
+        let lowest = stretches.iter().min_by(|a, b| a.id.cmp(&b.id))?;
+        let (&(i0, f0), &(i1, f1)) = (one.first()?, one.last()?);
+        let start = self.stretch(i0).map(|s| if f0 { s.start } else { s.end })?;
+        let end = self.stretch(i1).map(|s| if f1 { s.end } else { s.start })?;
+        // every metre along the first path: the midpoint to the nearest point of the second
+        let length = polyline_length(&line1);
+        let mut samples: Vec<Point> = Vec::new();
+        let mut along = 0.0;
+        while along < length {
+            samples.push(slice_points(&line1, 0.0, along).last().copied()?);
+            along += 1.0;
+        }
+        samples.push(*line1.last()?);
+        let middle: Vec<Point> = samples
+            .into_iter()
+            .map(|p| {
+                nearest(&line2, p).map_or(p, |(_, q, _)| {
+                    (f64::midpoint(p.0, q.0), f64::midpoint(p.1, q.1))
+                })
+            })
+            .collect();
+        let mut line = Stretch {
+            id: self.middle_id(&lowest.id),
+            oneway: crate::features::Oneway::No,
+            points: without_specks(&middle).0,
+            start,
+            end,
+            paved_m: stretches.iter().map(|s| s.paved_m).sum::<f64>() / 2.0,
+            unpaved_m: stretches.iter().map(|s| s.unpaved_m).sum::<f64>() / 2.0,
+            ..(*lowest).clone()
+        };
+        if line.start > line.end {
+            line.turn_around();
+        }
+        Some(line)
+    }
+
+    /// `<way id>/island<n>` for the lowest stretch id of the twins, the first n not used in the graph.
+    fn middle_id(&self, lowest: &str) -> String {
+        let way = lowest.split(':').next().unwrap_or(lowest);
+        (1_usize..=self.graph.stretches.len() + 1)
+            .map(|n| format!("{way}/island{n}"))
+            .find(|id| self.graph.stretches.iter().all(|s| &s.id != id))
+            .unwrap_or_else(|| format!("{way}/island"))
+    }
+
     /// The plan to collapse the island, `Ok(None)` if there is nothing to drop, `Err` with the reason to keep it.
     fn plan(&self, face: &Face) -> Result<Option<Plan>, &'static str> {
         if !face.spurs.is_empty() {
             return Err("spur_inside");
         }
-        let runs = self.candidates(face);
-        let Some(spine_run) = runs.first() else {
-            return Ok(None);
+        let made = self.twins(face);
+        let (going, spine): (BTreeSet<usize>, Vec<&Stretch>) = if let Some(line) = &made {
+            (face.boundary.iter().map(|b| b.0).collect(), vec![line])
+        } else {
+            let runs = self.candidates(face);
+            let Some(spine_run) = runs.first() else {
+                return Ok(None);
+            };
+            let spine_at: BTreeSet<usize> = spine_run.stretches.iter().copied().collect();
+            let going: BTreeSet<usize> = face
+                .boundary
+                .iter()
+                .map(|b| b.0)
+                .filter(|i| !spine_at.contains(i))
+                .collect();
+            (
+                going,
+                spine_at.iter().filter_map(|&i| self.stretch(i)).collect(),
+            )
         };
-        let spine_at: BTreeSet<usize> = spine_run.stretches.iter().copied().collect();
-        let going: BTreeSet<usize> = face
-            .boundary
-            .iter()
-            .map(|b| b.0)
-            .filter(|i| !spine_at.contains(i))
-            .collect();
         if going.is_empty() {
             return Ok(None);
         }
@@ -359,7 +531,6 @@ impl Ctx<'_> {
         {
             return Err("fixed_roads");
         }
-        let spine: Vec<&Stretch> = spine_at.iter().filter_map(|&i| self.stretch(i)).collect();
         let spine_nodes: BTreeSet<i64> = spine.iter().flat_map(|s| [s.start, s.end]).collect();
         let gates: BTreeSet<i64> = going
             .iter()
@@ -380,6 +551,7 @@ impl Ctx<'_> {
             moved: BTreeMap::new(),
             by: BTreeMap::new(),
             leading: BTreeSet::new(),
+            added: made.iter().cloned().collect(),
         };
         // arms that stay at a node once the dropped stretches go
         let mut arms = self.degree.clone();
@@ -508,17 +680,20 @@ impl Ctx<'_> {
     ) -> Result<(f64, Point), &'static str> {
         let length = polyline_length(&stretch.points);
         let (mut lo, mut hi) = (0.0, length);
+        let mut clamped = false;
         if self.decks.contains(&stretch.start) {
             lo = super::APPROACH_M;
+            clamped = true;
         }
         if self.decks.contains(&stretch.end) {
             hi = length - super::APPROACH_M;
+            clamped = true;
         }
         if lo > hi {
             return Err("deck_end");
         }
         let along = along.clamp(lo, hi);
-        if (lo, hi) == (0.0, length) {
+        if !clamped {
             return Ok((along, point));
         }
         let at = slice_points(&stretch.points, 0.0, along)
@@ -585,6 +760,12 @@ fn cut_graph(graph: &RoadGraph, plan: &Plan) -> RoadGraph {
         if plan.dropped.contains(&s.id) {
             continue;
         }
+        match plan.cuts.get(&s.id) {
+            Some(cuts) => out.extend(pieces(s, cuts)),
+            None => out.push(s.clone()),
+        }
+    }
+    for s in &plan.added {
         match plan.cuts.get(&s.id) {
             Some(cuts) => out.extend(pieces(s, cuts)),
             None => out.push(s.clone()),
@@ -674,7 +855,7 @@ fn report(plan: &Plan, area_m2: f64, at: Point) -> CollapsedIsland {
         dropped: plan.dropped.iter().cloned().collect(),
         spine: plan.spine.iter().cloned().collect(),
         moved,
-        midline: false,
+        midline: !plan.added.is_empty(),
         area_m2,
         arms: 0,
         at,
