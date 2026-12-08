@@ -19,8 +19,8 @@ use super::{
 };
 use crate::catalog::Family;
 use crate::roadnet::{
-    Chain, Ring, RoadGraph, Stretch, chains_with, family_rank, overlay_rank, polyline_length,
-    rings, slice_points,
+    Chain, Ring, RoadGraph, Stretch, angle_between, arm_heading, chains_with, family_rank,
+    overlay_rank, polyline_length, rings, slice_points,
 };
 use crate::roadplace::JUNCTION_SPACING_M;
 
@@ -29,6 +29,9 @@ pub const ISLAND_FREE_M: f64 = 0.0;
 
 /// A face with a longer boundary is not tested (metres; the limit only keeps the test cheap).
 pub const ISLAND_MAX_PERIMETER_M: f64 = 400.0;
+
+/// The two sides of a lens leave their end nodes within this angle of each other (degrees).
+pub const TWIN_END_ANGLE_DEG: f64 = 8.0;
 
 /// The furthest a gate moves (metres).
 pub const ISLAND_MOVE_MAX_M: f64 = 20.0;
@@ -378,8 +381,35 @@ impl Ctx<'_> {
             .any(|s| inner.contains(&s.start) || inner.contains(&s.end))
     }
 
+    /// Whether the two paths leave both their end nodes in nearly one direction (within
+    /// [`TWIN_END_ANGLE_DEG`]). The two sides of a lens do; a flat slip triangle does not: its base goes straight
+    /// on as the through road while its legs turn away, and the middle line would bend the through road.
+    fn leave_together(&self, one: &[(usize, bool)], two: &[(usize, bool)]) -> bool {
+        // (stretch, whether the path's end at the node is the stretch's start), first and last step of a path
+        let ends = |path: &[(usize, bool)]| -> Option<[(usize, bool); 2]> {
+            let (&(i0, f0), &(i1, f1)) = (path.first()?, path.last()?);
+            Some([(i0, f0), (i1, !f1)])
+        };
+        let (Some(a), Some(b)) = (ends(one), ends(two)) else {
+            return false;
+        };
+        // the second path runs from the first one's end node back to its start node
+        a.iter().zip(b.iter().rev()).all(|(&(ia, sa), &(ib, sb))| {
+            let (Some(x), Some(y)) = (self.stretch(ia), self.stretch(ib)) else {
+                return false;
+            };
+            let node = if sa { x.start } else { x.end };
+            let Some(&place) = self.at.get(&node) else {
+                return false;
+            };
+            angle_between(arm_heading(x, sa, place), arm_heading(y, sb, place))
+                <= TWIN_END_ANGLE_DEG.to_radians()
+        })
+    }
+
     /// The middle line of the boundary if it is two twin paths between the same two nodes: of one family, lengths
-    /// within [`TWIN_LENGTH_RATIO`], and neither is crossed by a through road in the middle where the other is not.
+    /// within [`TWIN_LENGTH_RATIO`], neither is crossed by a through road in the middle where the other is not, and they leave both end nodes together
+    /// (see [`Ctx::leave_together`]).
     /// (At the two ends the paths share the roads that arrive there, so the ends cannot tell them apart.)
     fn twins(&self, face: &Face) -> Option<Stretch> {
         let n = face.boundary.len();
@@ -419,6 +449,7 @@ impl Ctx<'_> {
                     .iter()
                     .any(|node| self.degree.get(node).copied().unwrap_or(0) <= 2)
                     || self.leaves_inside(&one) != self.leaves_inside(&two)
+                    || !self.leave_together(&one, &two)
                 {
                     continue;
                 }

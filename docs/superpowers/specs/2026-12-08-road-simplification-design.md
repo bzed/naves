@@ -310,8 +310,9 @@ there on real small blocks appear (a block of 517 m² at (6811, 6731) has 3.5 m)
 2. Roundabout and held stretches on the boundary are fixed: they are never dropped or moved. If one of them is not
    on the spine, the island is kept (`fixed_roads`). (Bridges and tunnels are never on a boundary, see *Faces*.)
 3. **Twins.** If the boundary is two paths between the same two nodes, of the same family, with lengths within
-   `TWIN_LENGTH_RATIO` (1.25) of each other, and neither goes on as a through road where the other does not (the
-   lens: one road drawn around an island), the spine is the line in the middle of the two, named
+   `TWIN_LENGTH_RATIO` (1.25) of each other, and the two leave both end nodes in nearly one direction, within
+   `TWIN_END_ANGLE_DEG` (8) of each other, so that neither goes straight on as a through road while the other turns
+   away (the lens: one road drawn around an island; a flat slip triangle is no lens), the spine is the line in the middle of the two, named
    `<lowest id>/island<n>`, and both paths go.
 
 **The collapse.** Every boundary stretch that is not on the spine is dropped. A boundary node that is not on the
@@ -416,6 +417,7 @@ whole.
 | `ISLAND_MOVE_MAX_M` | 20.0 | 2 | furthest a node moves onto the spine (site B needs 14 m) |
 | `ISLAND_ROUNDS` | 3 | 2 | times the faces are traced |
 | `TWIN_LENGTH_RATIO` | 1.25 | 2 | two sides of a lens are twins up to this ratio of lengths |
+| `TWIN_END_ANGLE_DEG` | 8.0 | 2 | the two sides of a lens leave their end nodes within this angle of each other (a flat slip triangle does not) |
 | `STAGGER_MAX_M` | 12.5 | 3 | junction pairs closer than this may merge (`JUNCTION_SPACING_M`) |
 | `STAGGER_BEND_MAX_DEG` | 30.0 | 3 | sharpest bend a merge may give a moved arm |
 | `T_ARM_MIN_DEG`, `T_ARM_MAX_DEG` | 70.0, 110.0 | 5 | the T rule's angles **(maintainer)** |

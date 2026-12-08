@@ -547,3 +547,36 @@ fn what_is_left_after_the_last_round_is_reported() {
         assert!(!k.stretches.is_empty() && !k.reason.is_empty(), "{k:?}");
     }
 }
+
+/// A through road whose slip triangle has legs of the same class and together hardly longer than its base.
+fn flat_triangle(side: Family) -> Vec<naves_core::features::Feature> {
+    vec![
+        road_of(
+            Family::Asf1,
+            1,
+            &[1, 2, 3, 4],
+            &[(0.0, -60.0), (0.0, -20.0), (0.0, 20.0), (0.0, 60.0)],
+        ),
+        road_of(side, 2, &[5, 6], &[(-60.0, 0.0), (-6.0, 0.0)]),
+        road_of(Family::Asf1, 3, &[6, 2], &[(-6.0, 0.0), (0.0, -20.0)]),
+        road_of(Family::Asf1, 4, &[6, 3], &[(-6.0, 0.0), (0.0, 20.0)]),
+    ]
+}
+
+#[test]
+fn a_flat_slip_triangle_is_no_lens_and_the_through_road_stays() {
+    for side in [Family::Asf1, Family::Asf3] {
+        let g = build_graph(&flat_triangle(side));
+        let (out, done, _kept) = collapse_islands(&g, &widths);
+        assert!(done.iter().all(|c| !c.midline), "{done:?}");
+        let through = out
+            .stretches
+            .iter()
+            .find(|s| s.id.starts_with("1:2-"))
+            .expect("the through road between the two gates stays");
+        assert!(
+            through.points.iter().all(|p| p.0.abs() < 1e-9),
+            "{through:?}"
+        );
+    }
+}

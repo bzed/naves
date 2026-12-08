@@ -1331,7 +1331,7 @@ type Arm = (usize, bool);
 
 /// Where a stretch leaves a crossing, as a compass heading in radians clockwise from north: towards the
 /// first point at least 4 m away, or the last point.
-fn arm_heading(stretch: &Stretch, at_start: bool, from: (f64, f64)) -> f64 {
+pub(crate) fn arm_heading(stretch: &Stretch, at_start: bool, from: (f64, f64)) -> f64 {
     let along: Vec<(f64, f64)> = if at_start {
         stretch.points.clone()
     } else {
@@ -1347,7 +1347,7 @@ fn arm_heading(stretch: &Stretch, at_start: bool, from: (f64, f64)) -> f64 {
 }
 
 /// The angle in [0, π] between two directions.
-fn angle_between(a: f64, b: f64) -> f64 {
+pub(crate) fn angle_between(a: f64, b: f64) -> f64 {
     let d = (a - b).rem_euclid(TAU);
     if d > PI { TAU - d } else { d }
 }
