@@ -535,6 +535,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RoadStubDropped,
         Rule::RoadIslandCollapsed,
         Rule::RoadIslandKept,
+        Rule::RoadCarriagewaysMerged,
+        Rule::RoadCarriagewaysKept,
         Rule::RoadJunctionsMerged,
         Rule::RoadJunctionsNotMerged,
         Rule::BridgeApproachMade,
@@ -583,6 +585,11 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     assert_eq!(Rule::RoadStubDropped.id(), "road_stub_dropped");
     assert_eq!(Rule::RoadIslandCollapsed.id(), "road_island_collapsed");
     assert_eq!(Rule::RoadIslandKept.id(), "road_island_kept");
+    assert_eq!(
+        Rule::RoadCarriagewaysMerged.id(),
+        "road_carriageways_merged"
+    );
+    assert_eq!(Rule::RoadCarriagewaysKept.id(), "road_carriageways_kept");
     assert_eq!(Rule::RoadJunctionsMerged.id(), "road_junctions_merged");
     assert_eq!(
         Rule::RoadJunctionsNotMerged.id(),
@@ -925,6 +932,36 @@ fn an_island_is_a_finding() {
     let kept = only(Rule::RoadIslandKept, &v);
     assert_eq!(kept.len(), 1);
     assert!(kept[0].message.contains("rounds"));
+}
+
+#[test]
+fn a_carriageway_pair_is_a_finding() {
+    use naves_core::netclean::carriageway::{KeptCarriageways, MergedCarriageways};
+    let mut n = net(vec![]);
+    n.clean.carriageways.push(MergedCarriageways {
+        a: vec!["1:1-2".to_string()],
+        b: vec!["2:3-4".to_string()],
+        into: vec!["1/pair1".to_string()],
+        run_m: 200.0,
+        moved_m: 3.0,
+        at: (1.0, 2.0),
+    });
+    n.clean.carriageways_kept.push(KeptCarriageways {
+        a: vec!["5:1-2".to_string()],
+        b: vec!["6:3-4".to_string()],
+        reason: "bridges_apart",
+        at: (3.0, 4.0),
+    });
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let found = only(Rule::RoadCarriagewaysMerged, &v);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].at, (1.0, 2.0));
+    assert!(found[0].message.contains("200 m"), "{}", found[0].message);
+    assert!(found[0].message.contains("3.0 m"), "{}", found[0].message);
+    let kept = only(Rule::RoadCarriagewaysKept, &v);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].at, (3.0, 4.0));
+    assert!(kept[0].message.contains("bridges_apart"));
 }
 
 #[test]

@@ -148,3 +148,26 @@ pub fn square_of(family: Family) -> Vec<Feature> {
 pub fn square() -> Vec<Feature> {
     square_of(Family::Asf3)
 }
+
+/// A road of way `way` that is a bridge or a tunnel on `layer`.
+pub fn deck_road(
+    way: i64,
+    family: Family,
+    oneway: Oneway,
+    tunnel: bool,
+    layer: i8,
+    nodes: &[i64],
+    points: &[(f64, f64)],
+) -> Feature {
+    let mut f = road_with(way, family, oneway, !tunnel, false, nodes, points);
+    if let FeatureKind::Road {
+        layer: l,
+        tunnel: t,
+        ..
+    } = &mut f.kind
+    {
+        *l = layer;
+        *t = tunnel;
+    }
+    f
+}

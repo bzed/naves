@@ -234,7 +234,7 @@ fn ray_hit(points: &[Point], from: Point, along: Point) -> Option<(f64, Point, f
 }
 
 /// The nearest point of a polyline to `from`: (distance along, point, distance from `from`).
-fn nearest(points: &[Point], from: Point) -> Option<(f64, Point, f64)> {
+pub(super) fn nearest(points: &[Point], from: Point) -> Option<(f64, Point, f64)> {
     let mut run = 0.0;
     let mut best: Option<(f64, Point, f64)> = None;
     for pair in points.windows(2) {

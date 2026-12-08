@@ -600,6 +600,21 @@ pub fn fitted_graph_with(
     )
 }
 
+/// Logs once that the OSM copy has no one-way roads at all (a copy made before the tags were kept): no carriageway of
+/// a divided road can be found then.
+fn note_missing_directions(graph: &RoadGraph) {
+    if !graph.stretches.is_empty()
+        && graph
+            .stretches
+            .iter()
+            .all(|s| s.oneway == naves_core::features::Oneway::No)
+    {
+        tracing::info!(
+            "no one-way roads in the OSM copy: refresh the import to merge split carriageways"
+        );
+    }
+}
+
 /// [`fitted_graph_with`] with the water lines under the bridges: a water line that crosses an OpenStreetMap bridge
 /// (`bridge_water`, the lines of [`bridge_water_lines`]) or a water area on it is something underneath it, so the
 /// bridge gets a part over the crossing instead of an embankment filled over the water.
@@ -633,6 +648,7 @@ pub fn fitted_graph_from(
     // the ramp that brought one of the two roads up to the other is not needed at a level crossing any more
     let (flat, ramps) = drop_levelled_ramps(&flat, &levelled);
     let (deduplicated, duplicates) = drop_duplicates(&flat);
+    note_missing_directions(&deduplicated);
     let cell_m = f64::from(base.cell_m);
     // The lots are judged on the graph as the roads come in (the duplicates dropped, before the clean-up takes
     // anything out), and the clean-up gets their groups in the same run: its step 0 removes the roads inside them.

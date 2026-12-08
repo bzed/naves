@@ -603,6 +603,8 @@ fn main() {
             ("road_roundabout_collapsed", clean.roundabouts.len()),
             ("road_sidepath_dropped", clean.sidepaths.len()),
             ("road_stub_dropped", clean.stubs.len()),
+            ("road_carriageways_merged", clean.carriageways.len()),
+            ("road_carriageways_kept", clean.carriageways_kept.len()),
             ("road_island_collapsed", clean.islands.len()),
             ("road_island_kept", clean.islands_kept.len()),
             ("road_junctions_merged", clean.merged.len()),
@@ -645,6 +647,18 @@ fn main() {
                 d.at.0,
                 d.at.1,
                 d.connectors
+            );
+        }
+        for c in &clean.carriageways {
+            println!(
+                "CLEAN carriageway a {:?} b {:?} into {:?} run {:.0} m moved {:.1} m at ({:.0}, {:.0})",
+                c.a, c.b, c.into, c.run_m, c.moved_m, c.at.0, c.at.1
+            );
+        }
+        for k in &clean.carriageways_kept {
+            println!(
+                "CLEAN carriageway_kept a {:?} b {:?} at ({:.0}, {:.0}): {}",
+                k.a, k.b, k.at.0, k.at.1, k.reason
             );
         }
         for i in &clean.islands {

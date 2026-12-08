@@ -27,6 +27,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::catalog::Family;
+use crate::netclean::carriageway::{KeptCarriageways, MergedCarriageways, merge_carriageways};
 use crate::netclean::island::{CollapsedIsland, KeptIsland, collapse_islands};
 use crate::roadnet::{
     Ring, RoadGraph, Stretch, crossings_of, family_rank, line_crossings, polyline_length,
@@ -52,6 +53,9 @@ pub const STUBS_ENABLED: bool = true;
 /// Whether traffic islands are collapsed (before the junction merge). Switched off until the simplification is
 /// checked in the game.
 pub const ISLANDS_ENABLED: bool = false;
+/// Whether the two carriageways of a divided road that disturb each other are merged into one road (before the
+/// sidepath step). Switched off until the simplification is checked in the game.
+pub const CARRIAGEWAYS_ENABLED: bool = false;
 /// Whether close junctions are merged (step 3).
 pub const MERGE_ENABLED: bool = true;
 /// Whether bridge approaches are made (step 4).
@@ -189,6 +193,10 @@ pub struct CleanReport {
     pub sidepaths_kept: Vec<KeptSidepath>,
     /// Dead-end stubs removed.
     pub stubs: Vec<DroppedStub>,
+    /// Pairs of carriageways that were merged into one road.
+    pub carriageways: Vec<MergedCarriageways>,
+    /// Pairs of carriageways that disturb each other and were left as they are, with the reason.
+    pub carriageways_kept: Vec<KeptCarriageways>,
     /// Traffic islands that were collapsed onto the through road.
     pub islands: Vec<CollapsedIsland>,
     /// Traffic islands that were left as they are, with the reason.
@@ -235,7 +243,8 @@ pub struct CleanReport {
     pub components_after: usize,
     /// The connected components after each step, in the order of the steps (no step makes more): 4 entries (sidepaths,
     /// stubs, merge, approaches) without lot groups, 5 with them, the lot step's first; the island step adds one entry
-    /// after the stubs when it is switched on.
+    /// after the stubs when it is switched on, and the carriageway step one after the lot step (before the
+    /// sidepaths) when it is switched on.
     pub components_by_step: Vec<usize>,
     /// The length of the drivable stretches before the clean-up, in metres.
     pub drivable_m_before: f64,
@@ -941,17 +950,34 @@ pub fn clean_with(
     cell_m: f64,
     groups: &[LotGroup],
 ) -> (RoadGraph, CleanReport) {
-    clean_steps(graph, widths, cell_m, groups, ISLANDS_ENABLED)
+    clean_steps(
+        graph,
+        widths,
+        cell_m,
+        groups,
+        Switches {
+            islands: ISLANDS_ENABLED,
+            carriageways: CARRIAGEWAYS_ENABLED,
+        },
+    )
 }
 
-/// [`clean_with`] with the switch of the island step as an argument.
+/// The switches of the simplification steps, as arguments (the constants are read only by [`clean_with`]).
+#[derive(Debug, Clone, Copy)]
+struct Switches {
+    islands: bool,
+    carriageways: bool,
+}
+
+/// [`clean_with`] with the switches of the simplification steps as an argument.
 fn clean_steps(
     graph: &RoadGraph,
     widths: &dyn Fn(Family) -> f64,
     cell_m: f64,
     groups: &[LotGroup],
-    islands_on: bool,
+    on: Switches,
 ) -> (RoadGraph, CleanReport) {
+    let islands_on = on.islands;
     let step = if groups.is_empty() {
         LotStep {
             graph: graph.clone(),
@@ -966,7 +992,12 @@ fn clean_steps(
     };
     let graph0 = &step.graph;
     let protected = &step.entries;
-    let (graph1, sidepaths, sidepaths_kept) = drop_sidepaths(graph0, widths, cell_m);
+    let (graph0b, carriageways, carriageways_kept) = if on.carriageways {
+        merge_carriageways(graph0, widths, cell_m)
+    } else {
+        (graph0.clone(), Vec::new(), Vec::new())
+    };
+    let (graph1, sidepaths, sidepaths_kept) = drop_sidepaths(&graph0b, widths, cell_m);
     let (graph2, stubs, specks) = stubs_and_specks_if(STUBS_ENABLED, &graph1, widths, protected);
     let (graph2b, islands, islands_kept) = if islands_on {
         collapse_islands(&graph2, widths)
@@ -976,10 +1007,14 @@ fn clean_steps(
     let (graph3, merged, not_merged) = merge_junctions(&graph2b);
     let (graph4, approaches, no_approach) = make_approaches(&graph3);
     let mut steps: Vec<&RoadGraph> = if groups.is_empty() {
-        vec![&graph1, &graph2]
+        Vec::new()
     } else {
-        vec![graph0, &graph1, &graph2]
+        vec![graph0]
     };
+    if on.carriageways {
+        steps.push(&graph0b);
+    }
+    steps.extend([&graph1, &graph2]);
     if islands_on {
         steps.push(&graph2b);
     }
@@ -994,6 +1029,8 @@ fn clean_steps(
     );
     let (components_before, components_after) = (counted.first().copied(), counted.get(1).copied());
     let report = CleanReport {
+        carriageways,
+        carriageways_kept,
         sidepaths,
         sidepaths_kept,
         stubs,
@@ -1238,11 +1275,70 @@ mod tests {
     fn the_island_step_runs_between_the_stubs_and_the_merge() {
         let g = with_a_slip_triangle();
         let w = |f: Family| f.width_m();
-        let (_, off) = clean_steps(&g, &w, 4.0, &[], false);
-        let (out, on) = clean_steps(&g, &w, 4.0, &[], true);
+        let (_, off) = clean_steps(
+            &g,
+            &w,
+            4.0,
+            &[],
+            Switches {
+                islands: false,
+                carriageways: false,
+            },
+        );
+        let (out, on) = clean_steps(
+            &g,
+            &w,
+            4.0,
+            &[],
+            Switches {
+                islands: true,
+                carriageways: false,
+            },
+        );
         assert_eq!((off.islands.len(), off.components_by_step.len()), (0, 4));
         assert_eq!((on.islands.len(), on.components_by_step.len()), (1, 5));
         assert!(out.stretches.len() < g.stretches.len());
         assert_eq!(clean_with(&g, &w, 4.0, &[]).1.islands.len(), 0);
+    }
+
+    fn with_a_divided_road() -> RoadGraph {
+        let stretch = |id: &str, start, end, points: Vec<(f64, f64)>| Stretch {
+            id: id.to_string(),
+            family: Family::Asf1,
+            oneway: crate::features::Oneway::Forward,
+            points,
+            start,
+            end,
+            ..graph().stretches[0].clone()
+        };
+        let mut stretches = vec![
+            stretch("1:1-2", 1, 2, vec![(0.0, 3.0), (100.0, 3.0)]),
+            stretch("2:3-4", 3, 4, vec![(100.0, -3.0), (0.0, -3.0)]),
+        ];
+        stretches.sort_by(|a, b| a.id.cmp(&b.id));
+        let crossings = crossings_of(&stretches);
+        RoadGraph {
+            stretches,
+            crossings,
+        }
+    }
+
+    #[test]
+    fn the_carriageway_step_runs_after_the_lot_step_and_before_the_sidepaths() {
+        let g = with_a_divided_road();
+        let w = |f: Family| f.width_m();
+        let switches = |carriageways| Switches {
+            islands: false,
+            carriageways,
+        };
+        let (_, off) = clean_steps(&g, &w, 4.0, &[], switches(false));
+        let (out, on) = clean_steps(&g, &w, 4.0, &[], switches(true));
+        assert_eq!(
+            (off.carriageways.len(), off.components_by_step.len()),
+            (0, 4)
+        );
+        assert_eq!((on.carriageways.len(), on.components_by_step.len()), (1, 5));
+        assert_eq!(out.stretches.len(), 1);
+        assert_eq!(clean_with(&g, &w, 4.0, &[]).1.carriageways.len(), 0);
     }
 }
