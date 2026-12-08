@@ -2236,13 +2236,16 @@ fn pinned_deck(deg: f64, count: f64, from_port: bool) -> (Vec<Feature>, (f64, f6
     let len = count * deck_model();
     let near = at(7.2);
     let far = at(7.2 + len);
-    let stub = feature(2, Family::Asf3, &[2, 4], &[(500.0, 500.0), near]);
+    // A run starts where a stretch's arm has no partner, so the crossing is numbered below the deck's nearer
+    // node to start the side run at the junction, above it to start the run at the road's far end.
+    let cross = if from_port { 2 } else { 9 };
+    let stub = feature(2, Family::Asf3, &[cross, 4], &[(500.0, 500.0), near]);
     let deck = bridge_feature(3, &[4, 5], &[near, far]);
     let after = feature(4, Family::Asf3, &[5, 6], &[far, at(7.2 + len + 300.0)]);
     let street = feature(
         1,
         Family::Asf3,
-        &[1, 2, 3],
+        &[1, cross, 3],
         &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
     );
     let side = if from_port {
@@ -2357,4 +2360,44 @@ fn a_square_deck_behind_a_port_is_not_turned() {
     let (start, end) = deck_away(&net)[0];
     assert!(start.heading.abs() < 1e-6 && dist((end.x, end.y), far) < 1.0);
     assert!(net.kinks.is_empty(), "{:?}", net.kinks);
+}
+
+#[test]
+fn a_deck_that_ends_at_a_port_points_at_it() {
+    let (features, _, far) = pinned_deck(98.0, 1.0, false);
+    let net = place(&features);
+    // which way the chain runs is the fixture's business: make sure this is the other case
+    let side = net
+        .chains
+        .iter()
+        .find(|c| c.iter().any(|i| net.roads[*i].kind == PlacedKind::Bridge))
+        .unwrap();
+    assert!(
+        dist(
+            (net.roads[side[0]].start.x, net.roads[side[0]].start.y),
+            (500.0, 500.0)
+        ) > 100.0
+    );
+    let (start, end) = deck_away(&net)[0];
+    assert!(dist((end.x, end.y), far) < 0.5, "{end:?}"); // the approach closes on the deck's line
+    // the side port of the placed junction, in the world
+    let j = of_kind(&net, PlacedKind::Junction)[0];
+    let cat = catalog();
+    let model = cat.t_junction(Family::Asf3, Family::Asf3).unwrap();
+    let port = model.side_ports[0];
+    let (px, py, _) = world_port(j, port.x, port.z, port.heading);
+    // the port lies on the deck's axis: its distance from the line through `start` and `end`
+    let along = dist((start.x, start.y), (end.x, end.y));
+    let (ux, uy) = ((end.x - start.x) / along, (end.y - start.y) / along);
+    let beside = ((px - start.x) * uy - (py - start.y) * ux).abs();
+    assert!(beside < 0.05, "{beside}"); // about 1 m before the change
+}
+
+#[test]
+fn both_directions_put_the_deck_in_the_same_place() {
+    let a = deck_away(&place(&pinned_deck(98.0, 1.0, true).0))[0];
+    let b = deck_away(&place(&pinned_deck(98.0, 1.0, false).0))[0];
+    assert!(
+        dist((a.0.x, a.0.y), (b.0.x, b.0.y)) < 1.5 && dist((a.1.x, a.1.y), (b.1.x, b.1.y)) < 1.5
+    );
 }

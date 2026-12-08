@@ -1433,6 +1433,8 @@ impl<'a> Placer<'a> {
             let plan_id = match event {
                 Event::Junction(plan_id) => plan_id,
                 Event::Bridge(k) => {
+                    // the port the run ends at, for the last forced element of a run that ends at a junction
+                    let exit_port = fixed_end.filter(|_| i + 1 == starts.len());
                     let placed = self.place_bridge(
                         &line,
                         (c, first),
@@ -1441,6 +1443,7 @@ impl<'a> Placer<'a> {
                         drivable,
                         &mut pose,
                         &mut s_cur,
+                        exit_port,
                         starts.get(i + 1).copied().unwrap_or_else(|| line.total()) - s_event - 1.0,
                     )?;
                     for p in &placed.fit {
@@ -1704,10 +1707,12 @@ impl<'a> Placer<'a> {
     }
 
     /// Fits the road up to link `k` of the run (which starts at link `first` of chain `c`) and lays the bridge models along its chord.
+    /// `exit_port` is the port the run ends at, given only where the run ends at a junction and this is its last
+    /// forced element: where no road fits between the deck and that port, the deck is turned towards it.
     #[expect(clippy::too_many_arguments, reason = "the state of one run, passed on")]
     #[expect(
         clippy::too_many_lines,
-        reason = "the three cases of a deck's heading, in order"
+        reason = "the cases of a deck's heading, in order"
     )]
     fn place_bridge(
         &mut self,
@@ -1718,6 +1723,7 @@ impl<'a> Placer<'a> {
         drivable: bool,
         pose: &mut Pose,
         s_cur: &mut f64,
+        exit_port: Option<Pose>,
         deck_limit: f64,
     ) -> Result<PlacedBridge, PlaceError> {
         let mut out = PlacedBridge {
@@ -1784,11 +1790,30 @@ impl<'a> Placer<'a> {
         };
         // a model lies on the straight line of its bridge, shifted along it where it is shorter than it
         let s0 = s0 + shift;
-        let p0 = Pose {
+        let mut p0 = Pose {
             x: p0.x + shift * heading.sin(),
             y: p0.y + shift * heading.cos(),
             heading,
         };
+        let beside = (pose.x - p0.x).hypot(pose.y - p0.y);
+        // the road stands beside the start of the deck's line rather than on it and there is no room for an
+        // approach: the deck hangs off a port at its entry, which the branch below turns it about
+        let at_entry = s0 - *s_cur <= 1.0 && (1.0..=BRIDGE_PIN_MAX_M).contains(&beside);
+        // the run ends at a junction port and there is no room for a road between the deck and the port: the
+        // deck is turned about the start of its line towards the port, to close on it from its own side
+        if let Some(port) = exit_port
+            && !at_entry
+            && line.total() - (s0 + count * length) <= JUNCTION_SPACING_M / 2.0 + 1.0
+        {
+            let aim = (port.x - p0.x).atan2(port.y - p0.y);
+            let limit = BRIDGE_PIVOT_MAX_DEG.to_radians();
+            let turn = wrap(aim - heading).clamp(-limit, limit);
+            let turned = wrap(heading + turn);
+            if turned.is_finite() {
+                p0.heading = turned;
+            }
+        }
+        let heading = p0.heading;
         // the model lies the way round the stretch is stored: its first port at the stretch's start
         let (entry, exit) = if reversed {
             (flip(&model.end), flip(&model.start))
@@ -1809,10 +1834,10 @@ impl<'a> Placer<'a> {
             out.fit = pieces;
             *pose = port.unwrap_or(end);
             self.report_kink(&id, p0, *pose);
-        } else if (pose.x - p0.x).hypot(pose.y - p0.y) < 1.0 {
+        } else if beside < 1.0 {
             self.report_kink(&id, p0, *pose);
             pose.heading = heading;
-        } else if (pose.x - p0.x).hypot(pose.y - p0.y) <= BRIDGE_PIN_MAX_M {
+        } else if beside <= BRIDGE_PIN_MAX_M {
             // no room for an approach, and the road stands beside the start of the deck's line rather than on it:
             // the deck hangs off a port that does not point along its line, so it is turned about the port
             // towards its own line, by `BRIDGE_PIVOT_MAX_DEG` at most

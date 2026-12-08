@@ -724,8 +724,10 @@ more than 0.5 m is a `road_gap` finding) and arrives on its own heading; where t
 off the deck's, it is a `road_kink` finding at the bridge's end (only there, not at junctions). A bridge model that
 starts right behind a junction, so that there is no room for a road between the junction's port and the bridge, is
 turned about that port towards its own line, by 10 degrees at most; what the turn leaves is a `road_kink` finding
-at the port. A panel grid is a real bridge: its panels lie crosswise (the long side across the road),
-each on the heading of the bridge's line at its centre, so a grid follows a bend; the panels of a step are centred on
+at the port. A model whose road ends at a junction instead, so that there is no room for a road between the deck and
+the port, is turned about the start of the deck's line towards the port, by 10 degrees at most. A panel grid is a
+real bridge: its panels lie crosswise (the long side across the road), each on the heading of the bridge's line at
+its centre, so a grid follows a bend; the panels of a step are centred on
 the line. The grid is one level deck for the height solve (as a model is), as thick as one panel, with no
 road under it and no solid part; the origin of every panel is 0.12 m below the deck level (measured in
 the game: the panels lie flush with the road and carry), so no part of a bridge is scaled. A model lies
