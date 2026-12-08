@@ -62,8 +62,8 @@ Also read `docs/superpowers/specs/2026-11-18-network-cleanup-design.md` and `AGE
 - Two bridges that are near each other but no pair of one divided road (18 m apart, at an angle, one behind the
   other, on different layers): never one bridge; the pair is kept with `bridges_apart`. (Task 9.)
 - An OSM copy without `oneway`: no carriageway is merged, the build works, the log line appears once. (Task 9.)
-- A graph cut at the map's edge (negative node ids) through an island or a pair: the cut ends stay at the edge, no
-  node with a negative id is moved. (Tasks 6 and 9.)
+- A graph cut at the map's edge (negative node ids) through an island or a pair: the cut ends stay at the edge: no island moves a node with a negative id, and a pair with one cut end keeps it;
+  the two cut ends of a pair (spec: *ends in one node*) meet at their middle, so one of them moves there. (Tasks 6 and 9.)
 - Running the clean-up twice: the second run reports nothing new from these steps. (Task 12.)
 
 ## File structure
