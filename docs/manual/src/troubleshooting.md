@@ -351,6 +351,15 @@ cross; a tunnel under a bridge that is then levelled into a crossing with it is 
 `ramp_dropped` a ramp that a level crossing made unnecessary and that is not placed (see below), and `road_duplicate_dropped` the part of
 a road that OpenStreetMap draws a second time under a higher road and that is not placed. None of them stops the build.
 
+**`junction_angle_overlaid` (information)**
+The game's junction pieces are all square: a straight road 12.5 m long with one or two side roads at right
+angles. Where a side road leaves at less than 70 or more than 110 degrees, or the road it joins turns by 10
+degrees or more within the piece, no piece is placed. The road of the better surface (of two alike, the
+longer one) runs on and the other ends under its edge, as where the game has no piece for the two surfaces.
+The message names the piece, the roads and both angles. Nothing to do; if the crossing should have a piece,
+change the data (OpenStreetMap) so that the side road arrives square and the main road is straight for 6 m
+either side.
+
 **`ramp_dropped`: "The ramp 1234567 between 8901234 and 5678901 is not needed at the level crossing: dropped"**
 A road tagged `highway=*_link` (a ramp or slip road) runs between the two roads of a level crossing — from a node on the
 bridge's road to a node on the road it crossed, both within 300 m of the crossing — and the ramp's ends lie on those two
