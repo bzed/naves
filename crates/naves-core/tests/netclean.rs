@@ -8,7 +8,7 @@ use naves_core::catalog::Family;
 use naves_core::features::{Feature, FeatureKind, Source};
 use naves_core::netclean::{
     ApproachKind, CleanReport, DroppedSpeck, KeptSidepath, clean, components, drop_sidepaths,
-    drop_stubs, make_approaches, merge_junctions,
+    drop_stubs, make_approaches, merge_junctions, merge_staggered,
 };
 use naves_core::roadnet::{RoadGraph, build_graph};
 
@@ -4061,4 +4061,112 @@ fn held_access_road_is_not_cut() {
     let step = drop_lot_roads(&g, &lot);
     assert!(step.access.is_empty(), "{:?}", step.access);
     assert_eq!(step.graph, g);
+}
+
+// ---- staggered junctions ----
+
+/// An Asf1 road along x with junction nodes 2 at (-5, 0) and 3 at (5 + `extra`, 0), a side road north of node 2 and
+/// one south of node 3, each `side` metres long.
+fn staggered(extra: f64, side: f64) -> RoadGraph {
+    build_graph(&[
+        plain(
+            1,
+            &[1, 2, 3, 4],
+            &[(-100.0, 0.0), (-5.0, 0.0), (5.0 + extra, 0.0), (100.0, 0.0)],
+            Family::Asf1,
+        ),
+        plain(2, &[2, 5], &[(-5.0, 0.0), (-5.0, side)], Family::City),
+        plain(
+            3,
+            &[3, 6],
+            &[(5.0 + extra, 0.0), (5.0 + extra, -side)],
+            Family::City,
+        ),
+    ])
+}
+
+#[test]
+fn two_side_roads_10_m_apart_become_one_crossing() {
+    let g = staggered(0.0, 60.0);
+    let (out, merged, not_merged) = merge_staggered(&g);
+    assert_eq!(not_merged, Vec::new());
+    assert_eq!(merged.len(), 1);
+    let node = out
+        .crossings
+        .iter()
+        .find(|c| c.node == merged[0].kept)
+        .unwrap();
+    assert_eq!(node.stretches.len(), 4);
+    for s in out.stretches.iter().filter(|s| s.family == Family::Asf1) {
+        assert!(s.points.iter().all(|p| p.1.abs() < 1e-9), "{:?}", s.points);
+    }
+    assert_eq!(components(&out), components(&g));
+}
+
+#[test]
+fn a_merge_that_bends_an_arm_too_much_is_refused() {
+    let g = staggered(0.0, 8.0);
+    let (out, merged, not_merged) = merge_staggered(&g);
+    assert_eq!(out, g);
+    assert_eq!(merged, Vec::new());
+    assert_eq!(not_merged.len(), 1);
+    assert_eq!(not_merged[0].reason, "bend");
+}
+
+#[test]
+fn five_arms_are_refused() {
+    let mut features = vec![plain(
+        9,
+        &[2, 7],
+        &[(-5.0, 0.0), (-5.0, -60.0)],
+        Family::City,
+    )];
+    features.extend([
+        plain(
+            1,
+            &[1, 2, 3, 4],
+            &[(-100.0, 0.0), (-5.0, 0.0), (5.0, 0.0), (100.0, 0.0)],
+            Family::Asf1,
+        ),
+        plain(2, &[2, 5], &[(-5.0, 0.0), (-5.0, 60.0)], Family::City),
+        plain(3, &[3, 6], &[(5.0, 0.0), (5.0, -60.0)], Family::City),
+    ]);
+    let g = build_graph(&features);
+    let (out, merged, not_merged) = merge_staggered(&g);
+    assert_eq!((out, merged), (g, Vec::new()));
+    assert_eq!(not_merged.len(), 1);
+    assert_eq!(not_merged[0].reason, "arms");
+}
+
+#[test]
+fn three_junctions_in_a_row_are_left() {
+    let g = build_graph(&[
+        plain(
+            1,
+            &[1, 2, 3, 4, 8],
+            &[
+                (-100.0, 0.0),
+                (-10.0, 0.0),
+                (0.0, 0.0),
+                (10.0, 0.0),
+                (100.0, 0.0),
+            ],
+            Family::Asf1,
+        ),
+        plain(2, &[2, 5], &[(-10.0, 0.0), (-10.0, 60.0)], Family::City),
+        plain(3, &[3, 6], &[(0.0, 0.0), (0.0, -60.0)], Family::City),
+        plain(4, &[4, 7], &[(10.0, 0.0), (10.0, 60.0)], Family::City),
+    ]);
+    let (out, merged, not_merged) = merge_staggered(&g);
+    assert_eq!((out, merged), (g, Vec::new()));
+    assert_eq!(not_merged.len(), 1);
+    assert_eq!(not_merged[0].reason, "cluster");
+    assert_eq!(not_merged[0].nodes, [2, 3, 4]);
+}
+
+#[test]
+fn junctions_13_m_apart_are_left() {
+    let g = staggered(3.0, 60.0);
+    let (out, merged, not_merged) = merge_staggered(&g);
+    assert_eq!((out, merged, not_merged), (g, Vec::new(), Vec::new()));
 }

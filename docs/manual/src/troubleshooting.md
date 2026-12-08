@@ -268,7 +268,10 @@ shorter than its own width); for `road_junctions_merged` it names the junction t
 of the data, joined by a stretch shorter than 6 m, all within 12 m of each other). `road_junctions_not_merged` names the close
 junctions that were left as they are and why (a roundabout among them, two bridge ends or junctions next to them, a longer
 road between them, a straightened road that would cross another road, too wide a group, or junctions that a merge itself brought
-closer than 6 m). `road_island_collapsed` (the step is switched off in this release, so the two island findings do
+closer than 6 m). A second pass for pairs of junctions 6 to 12.5 m apart (staggered junctions, which cannot both get a
+junction piece) uses the same two findings; it is switched off in this release, so they do not appear for such pairs yet. Its reasons
+for leaving a pair are `cluster` (a junction is in more than one such pair), `arms` (the merged junction would have more than four
+arms) and `bend` (a road would turn by more than 30 degrees where it is re-aimed), besides the reasons above. `road_island_collapsed` (the step is switched off in this release, so the two island findings do
 not appear yet) says that the roads around a traffic island, a slip road drawn as a triangle at a junction, are one
 junction now: the message gives the area of the island, the number of arms, the stretches that are not placed and the
 largest move of a junction. `road_island_kept` names the roads around an island that stayed as drawn and why (for
