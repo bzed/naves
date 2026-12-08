@@ -1914,15 +1914,15 @@ the branch (*after*), release builds, nothing else changed.
 | T pieces placed (`kr_t_*` in the WRP) | 530 | 177 |
 | X pieces placed (`kr_x_*`) | 26 | 7 |
 | `junction_angle_overlaid` | 0 | 423 |
-| `road_gap` | 353 | **71** |
-| `road_conflict` | 1392 | 1458 |
-| `road_misses_terrain` | 4158 | 4377 |
-| `road_not_drivable` | 162 (3669 m) | 188 (4249 m) |
+| `road_gap` | 353 | **72** |
+| `road_conflict` | 1392 | 1462 |
+| `road_misses_terrain` | 4158 | 4374 |
+| `road_not_drivable` | 162 (3669 m) | 185 (4192 m) |
 | `road_kink` | 17 | 16 |
 | `road_grade` | 16 | 14 |
-| `path_too_steep` | 175 (3870 m) | 172 (3812 m) |
-| road pieces | 24 097 | 22 799 |
-| closed / open road ends | 2469 / 353 | 2751 / 71 |
+| `path_too_steep` | 175 (3870 m) | 171 (3806 m) |
+| road pieces | 24 097 | 22 817 |
+| closed / open road ends | 2469 / 353 | 2750 / 72 |
 
 Every other rule has the same count before and after.
 
@@ -1931,9 +1931,12 @@ that a junction piece keeps free along its through road, so a crossing within 12
 planned too, where before it was skipped as too close. 45 of the 423 refused crossings have another refused crossing
 within 12.5 m.
 
+The table is the branch with the fix of 11.4; the counts near refused crossings below were measured before it, which
+changed each of them by a few.
+
 ### 11.2 What got worse, and why
 
-`road_conflict` (+66), `road_misses_terrain` (+219) and `road_not_drivable` (+26, 580 m) are overlays. Within 15 m of
+`road_conflict` (+70), `road_misses_terrain` (+216) and `road_not_drivable` (+23, 522 m) are overlays. Within 15 m of
 a refused crossing, before and after:
 
 | | before | after |
@@ -1962,3 +1965,16 @@ crossing left its side road unable to close on the side port.
 
 Whether a car gets through at these sites, and at the crossings that are now overlays, is for the game to show
 (task 7 of the plan, after the maintainer's go-ahead).
+
+### 11.4 A street that lost all its pieces
+
+The game check (task 7 of the plan) showed a city street of 100 m without pieces and without a finding, at
+(5810, 5845): way 28885432 ends in a turning circle that comes back to the node it leaves from, and the T piece
+there is refused (136.6 degrees). The run was then no longer split at that node and its line passed through it
+twice; `fit_line`, which measures its progress by projecting onto the line, lost its way there and stopped with a
+free end. Where a piece is refused at a node whose side arm belongs to the chain itself, the run is now split
+there. Before the fix, a comparison of the placed length of every way, before against after, found no other way
+that lost road this way: of the three ways with more than 25 m less, one only lost overlapping short pieces it had
+twice before, and two are forks of 142 and 149 degrees whose side road now ends under the through road's edge.
+A loop tighter than a piece can turn (this circle is about 10 m across) still gets more pieces than its length,
+with or without the T rule.
