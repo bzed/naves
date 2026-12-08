@@ -15,9 +15,10 @@ use naves_core::catalog::Family;
 use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::lot::Paving;
 use naves_core::roadnet::{
-    BridgeSpan, DUPLICATE_MAX_HEADING_DEG, DUPLICATE_MIN_M, RoadGraph, Stretch, UNDERPASS_MAX_M,
-    build_graph, chains, crossings_under, drop_duplicates, drop_levelled_ramps,
-    level_low_crossings, open_underpasses, over_crossings, overlay_rank, rings, with_bridge_spans,
+    BridgeSpan, DUPLICATE_MAX_HEADING_DEG, DUPLICATE_MIN_M, JunctionAngles, RoadGraph, Stretch,
+    UNDERPASS_MAX_M, build_graph, chains, crossings_under, drop_duplicates, drop_levelled_ramps,
+    junction_angles, level_low_crossings, open_underpasses, over_crossings, overlay_rank, rings,
+    with_bridge_spans,
 };
 use proptest::prelude::*;
 
@@ -1677,4 +1678,100 @@ fn a_ramp_between_two_roads_that_do_not_cross_level_stays() {
     let (out, dropped) = drop_levelled_ramps(&levelled_graph, &levelled);
     assert!(dropped.is_empty(), "{dropped:?}");
     assert_eq!(out, levelled_graph);
+}
+
+/// A line from (0, 0) at `deg` from the +x axis, `len` m long.
+fn ray(deg: f64, len: f64) -> Vec<(f64, f64)> {
+    let (s, c) = deg.to_radians().sin_cos();
+    vec![(0.0, 0.0), (len * c, len * s)]
+}
+
+fn angles(before: f64, after: f64, arms: &[f64]) -> JunctionAngles {
+    let lines: Vec<Vec<(f64, f64)>> = arms.iter().map(|a| ray(*a, 100.0)).collect();
+    let refs: Vec<&[(f64, f64)]> = lines.iter().map(Vec::as_slice).collect();
+    junction_angles(&ray(before, 100.0), &ray(after, 100.0), &refs).unwrap()
+}
+
+#[test]
+fn a_square_t_reads_zero_and_ninety() {
+    let a = angles(180.0, 0.0, &[90.0]);
+    assert!(
+        a.bend_deg.abs() < 1e-9 && (a.arm_deg[0] - 90.0).abs() < 1e-9,
+        "{a:?}"
+    );
+    assert!(a.fits());
+}
+
+#[test]
+fn the_window_is_seventy_to_a_hundred_and_ten_inclusive() {
+    for (arm, fits) in [
+        (70.0, true),
+        (110.0, true),
+        (69.5, false),
+        (110.5, false),
+        (270.0, true),
+        (30.0, false),
+    ] {
+        assert_eq!(angles(180.0, 0.0, &[arm]).fits(), fits, "{arm}");
+    }
+    // an X: both arms have to fit
+    assert!(angles(180.0, 0.0, &[72.0, 252.0]).fits());
+    assert!(!angles(180.0, 0.0, &[72.0, 225.0]).fits());
+}
+
+#[test]
+fn a_bend_of_ten_degrees_does_not_fit() {
+    assert!((angles(180.0, 9.0, &[94.5]).bend_deg - 9.0).abs() < 1e-9);
+    assert!(angles(180.0, 9.0, &[94.5]).fits());
+    assert!(!angles(180.0, 10.0, &[95.0]).fits());
+    assert!(!angles(180.0, -25.0, &[77.5]).fits());
+}
+
+#[test]
+fn the_arm_is_measured_against_the_axis_of_the_piece() {
+    // through road kinked by 8 degrees: the axis is 4 degrees, an arm at 94 leaves square to it
+    assert!((angles(180.0, 8.0, &[94.0]).arm_deg[0] - 90.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_kink_at_the_node_does_not_decide_the_arm() {
+    // 2 m at 40 degrees, then square: the point 12.5 m out is what counts
+    let arm = vec![(0.0, 0.0), (1.53, 1.29), (1.53, 60.0)];
+    let a = junction_angles(&ray(180.0, 50.0), &ray(0.0, 50.0), &[&arm]).unwrap();
+    assert!((70.0..=110.0).contains(&a.arm_deg[0]), "{a:?}");
+}
+
+#[test]
+fn a_curve_of_forty_metres_reads_about_nine_degrees() {
+    // points every degree on a circle of radius 40 through the origin, tangent to the x axis
+    let arc = |sign: f64| -> Vec<(f64, f64)> {
+        (0..=30)
+            .map(|i| {
+                let t = f64::from(i).to_radians();
+                (sign * 40.0 * t.sin(), 40.0 * (1.0 - t.cos()))
+            })
+            .collect()
+    };
+    let a = junction_angles(&arc(-1.0), &arc(1.0), &[&ray(270.0, 50.0)]).unwrap();
+    assert!((a.bend_deg - 8.95).abs() < 0.3, "{a:?}");
+}
+
+#[test]
+fn a_short_line_is_measured_to_its_end() {
+    let a = junction_angles(&ray(180.0, 3.0), &ray(10.0, 100.0), &[&ray(90.0, 4.0)]).unwrap();
+    assert!(
+        (a.bend_deg - 10.0).abs() < 1e-9 && a.arm_deg[0].is_finite(),
+        "{a:?}"
+    );
+}
+
+#[test]
+fn lines_without_a_direction_give_none() {
+    let dot = vec![(0.0, 0.0)];
+    let twice = vec![(0.0, 0.0), (0.0, 0.0)];
+    let nan = vec![(0.0, 0.0), (f64::NAN, 1.0)];
+    for bad in [&dot, &twice, &nan, &Vec::new()] {
+        assert!(junction_angles(bad, &ray(0.0, 50.0), &[&ray(90.0, 50.0)]).is_none());
+        assert!(junction_angles(&ray(180.0, 50.0), &ray(0.0, 50.0), &[bad]).is_none());
+    }
 }

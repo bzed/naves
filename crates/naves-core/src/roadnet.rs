@@ -1294,6 +1294,123 @@ fn deviation(a: f64, b: f64) -> f64 {
     PI - angle_between(a, b)
 }
 
+/// The shortest segment, in metres, that gives a line a direction: a stretch of a shorter one is a point.
+const MIN_STEP_M: f64 = 1e-9;
+
+/// The smallest angle in degrees at which a side arm may leave the through road's axis for a junction piece to
+/// be used there (see [`JunctionAngles::fits`]).
+pub const T_ARM_MIN_DEG: f64 = 70.0;
+
+/// The largest angle in degrees at which a side arm may leave the through road's axis for a junction piece to be
+/// used there (see [`JunctionAngles::fits`]).
+pub const T_ARM_MAX_DEG: f64 = 110.0;
+
+/// The sharpest bend in degrees that the through road may have at a crossing for a junction piece to be used
+/// there: a bend of this angle or more gets none (see [`JunctionAngles::fits`]).
+pub const T_THROUGH_BEND_MAX_DEG: f64 = 10.0;
+
+/// How far either way from the crossing the through road's bend is measured, in metres: half the length of a
+/// junction piece (12.5 m / 2), which is where the piece's two through ports come to lie.
+pub const T_BEND_REACH_M: f64 = 6.25;
+
+/// How far out along a side arm its direction is taken, in metres: the length of a junction piece (12.5 m), so
+/// that a kink of a metre or two at the node does not decide the angle, and the first piece behind the side port
+/// does.
+pub const T_ARM_REACH_M: f64 = 12.5;
+
+/// The angles a junction piece has to fit at a crossing, in degrees (see [`junction_angles`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct JunctionAngles {
+    /// How far the through road turns at the crossing: 0 for a straight road.
+    pub bend_deg: f64,
+    /// For each side arm, the angle between the through road's axis and the arm, 0 to 180: 90 for an arm that
+    /// leaves square.
+    pub arm_deg: Vec<f64>,
+}
+
+impl JunctionAngles {
+    /// Whether a square junction piece fits here: the through road bends by less than
+    /// [`T_THROUGH_BEND_MAX_DEG`] and every side arm leaves within [`T_ARM_MIN_DEG`] to [`T_ARM_MAX_DEG`].
+    #[must_use]
+    pub fn fits(&self) -> bool {
+        self.bend_deg < T_THROUGH_BEND_MAX_DEG
+            && self
+                .arm_deg
+                .iter()
+                .all(|d| (T_ARM_MIN_DEG..=T_ARM_MAX_DEG).contains(d))
+    }
+}
+
+/// The point `reach` metres along `line` from its first point (the crossing), or the end of a line that is
+/// shorter; `None` where the line has no direction, that is no finite point further than [`MIN_STEP_M`] from its
+/// first.
+fn reach_point(line: &[(f64, f64)], reach: f64) -> Option<(f64, f64)> {
+    line.first()?;
+    let mut walked = 0.0;
+    let mut last: Option<(f64, f64)> = None;
+    for pair in line.windows(2) {
+        let [from, to] = pair else { continue };
+        let len = (to.0 - from.0).hypot(to.1 - from.1);
+        if len.is_nan() || len <= MIN_STEP_M {
+            continue;
+        }
+        if walked + len >= reach {
+            let t = (reach - walked) / len;
+            return Some((from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1)));
+        }
+        walked += len;
+        last = Some(*to);
+    }
+    last
+}
+
+/// The heading in radians from `from` towards `to`; `None` where the two points are not finite or coincide.
+fn heading_between(from: (f64, f64), to: (f64, f64)) -> Option<f64> {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    if dx.hypot(dy) <= MIN_STEP_M {
+        return None;
+    }
+    let heading = dy.atan2(dx);
+    heading.is_finite().then_some(heading)
+}
+
+/// The angles a junction piece has to fit at a crossing (see [`JunctionAngles`]).
+///
+/// `before` and `after` are the through road seen from the crossing outwards (their first point is the
+/// crossing), `arms` the side arms, each also from the crossing outwards. The bend is the one between the way the
+/// road comes in and the way it goes on, measured [`T_BEND_REACH_M`] each way; the axis is the line between those
+/// two places, the way the piece would lie; an arm's angle is the one between the axis and the arm
+/// [`T_ARM_REACH_M`] out, or its end where it is shorter.
+///
+/// `None` where a line has no direction: fewer than two distinct finite points, a stretch of one point, or a
+/// point that is not a number.
+#[must_use]
+pub fn junction_angles(
+    before: &[(f64, f64)],
+    after: &[(f64, f64)],
+    arms: &[&[(f64, f64)]],
+) -> Option<JunctionAngles> {
+    let crossing = *before.first()?;
+    let back = reach_point(before, T_BEND_REACH_M)?;
+    let ahead = reach_point(after, T_BEND_REACH_M)?;
+    let arriving = (crossing.0 - back.0, crossing.1 - back.1);
+    let leaving = (ahead.0 - crossing.0, ahead.1 - crossing.1);
+    // `atan2(|cross|, dot)`: the turn in [0, π], so that a right angle stays a right angle
+    let cross = (arriving.0 * leaving.1 - arriving.1 * leaving.0).abs();
+    let dot = arriving.0 * leaving.0 + arriving.1 * leaving.1;
+    let bend_deg = cross.atan2(dot).to_degrees();
+    if !bend_deg.is_finite() {
+        return None;
+    }
+    let axis = heading_between(back, ahead)?;
+    let mut arm_deg = Vec::with_capacity(arms.len());
+    for arm in arms {
+        let out = heading_between(crossing, reach_point(arm, T_ARM_REACH_M)?)?;
+        arm_deg.push(angle_between(axis, out).to_degrees());
+    }
+    Some(JunctionAngles { bend_deg, arm_deg })
+}
+
 /// The sharpest bend, in degrees, at which the two arms of a node with no other arm continue each other
 /// (three or more arms: 45 degrees, see [`chains`]).
 pub const TWO_ARM_PAIR_MAX_DEG: f64 = 150.0;
