@@ -651,8 +651,8 @@ fn main() {
         }
         for c in &clean.carriageways {
             println!(
-                "CLEAN carriageway a {:?} b {:?} into {:?} run {:.0} m moved {:.1} m at ({:.0}, {:.0})",
-                c.a, c.b, c.into, c.run_m, c.moved_m, c.at.0, c.at.1
+                "CLEAN carriageway a {:?} b {:?} into {:?} dropped {:?} run {:.0} m moved {:.1} m at ({:.0}, {:.0})",
+                c.a, c.b, c.into, c.dropped, c.run_m, c.moved_m, c.at.0, c.at.1
             );
         }
         for k in &clean.carriageways_kept {

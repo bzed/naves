@@ -281,8 +281,8 @@ road to keep and none to drop). A road line marked `naves:keep=yes` keeps the pl
 `road_carriageways_merged` and `road_carriageways_kept` (the step is switched off in this release, so they do not appear
 yet) are about a divided road drawn as two one-way roads that run against each other within 20 m for at least 30 m and
 leave less than a terrain cell between their pieces somewhere. `road_carriageways_merged` says that the two are one
-two-way road on the middle line between them now (the stretches of both sides, the length, the largest move); side roads
-from both sides meet in one crossing. Two bridges (or tunnels) become one only if they are twins: the same layer, at most
+two-way road on the middle line between them now (the stretches of both sides, the length, the largest move, and the piece of a cross road between the two
+carriageways that is gone); side roads from both sides meet in one crossing. Two bridges (or tunnels) become one only if they are twins: the same layer, at most
 16 m apart, parallel within 15 degrees, and at least 80 % of each deck has the other beside it. `road_carriageways_kept`
 names a pair that stayed as drawn and why: `mixed_bridge` (a bridge or tunnel on one side only), `bridges_apart` (decks
 that are no twins), `deck_end` (a bridge or tunnel of another road ends at a junction that would move), `would_cross` (a re-aimed road would cross a road it did not cross), `held` (a

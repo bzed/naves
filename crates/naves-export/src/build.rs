@@ -1432,6 +1432,7 @@ mod tests {
                 a: vec!["1:1-2".to_string()],
                 b: vec!["2:3-4".to_string()],
                 into: vec!["1/pair1".to_string()],
+                dropped: Vec::new(),
                 run_m: 100.0,
                 moved_m: 3.0,
                 at: (0.0, 0.0),

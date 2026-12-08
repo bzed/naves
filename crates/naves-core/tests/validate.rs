@@ -942,6 +942,7 @@ fn a_carriageway_pair_is_a_finding() {
         a: vec!["1:1-2".to_string()],
         b: vec!["2:3-4".to_string()],
         into: vec!["1/pair1".to_string()],
+        dropped: vec!["7:20-21".to_string()],
         run_m: 200.0,
         moved_m: 3.0,
         at: (1.0, 2.0),
@@ -958,6 +959,7 @@ fn a_carriageway_pair_is_a_finding() {
     assert_eq!(found[0].at, (1.0, 2.0));
     assert!(found[0].message.contains("200 m"), "{}", found[0].message);
     assert!(found[0].message.contains("3.0 m"), "{}", found[0].message);
+    assert!(found[0].message.contains("7:20-21"), "{}", found[0].message);
     let kept = only(Rule::RoadCarriagewaysKept, &v);
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].at, (3.0, 4.0));

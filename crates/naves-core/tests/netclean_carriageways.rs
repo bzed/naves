@@ -297,6 +297,9 @@ fn the_piece_of_a_cross_road_between_the_carriageways_goes() {
     )];
     let (g, done, _) = merged(&closed_dual(6.0, Right::Tip, sides));
     assert_eq!(done.len(), 1);
+    // the piece that went is in the report
+    assert_eq!(done[0].dropped, vec!["5:2-5".to_string()], "{:?}", done[0]);
+    assert!(g.stretches.iter().all(|s| s.id != "5:2-5"));
     let crossing: Vec<usize> = node_arms(&g)
         .into_values()
         .filter(|&arms| arms == 4)

@@ -415,6 +415,9 @@ pub struct MergedCarriageways {
     pub b: Vec<String>,
     /// The ids of the new stretches, sorted.
     pub into: Vec<String>,
+    /// The ids of the stretches that went without being a side: the piece of a cross road between the two
+    /// carriageways, whose two ends became one node. Sorted.
+    pub dropped: Vec<String>,
     /// The metres of the run.
     pub run_m: f64,
     /// The largest distance a point of a carriageway moved to the middle line, in metres.
@@ -966,10 +969,12 @@ fn merge_pair(
         return Err("deck_end");
     }
     let mut out: Vec<Stretch> = Vec::new();
+    let mut dropped: Vec<String> = Vec::new();
     for s in &rest {
         if touches(s) {
             let now = moved_stretch_with(s, &moved, &over);
             if now.start == now.end && polyline_length(&now.points) < CARRIAGEWAY_MAX_M {
+                dropped.push(s.id.clone());
                 continue;
             }
             out.push(now);
@@ -984,12 +989,14 @@ fn merge_pair(
     }
     let mut into: Vec<String> = new_ids.into_iter().collect();
     into.sort();
+    dropped.sort();
     Ok((
         after,
         MergedCarriageways {
             a: pair.a.clone(),
             b: pair.b.clone(),
             into,
+            dropped,
             run_m: pair.run_m,
             moved_m,
             at: middle(&line),

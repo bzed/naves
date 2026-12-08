@@ -943,12 +943,20 @@ fn carriageway_violations(clean: &CleanReport) -> Vec<Violation> {
             m.at,
             format!(
                 "The roads {} and {} are the two carriageways of one road: for {:.0} m they are one road in the \
-                 middle ({}), the largest move is {:.1} m",
+                 middle ({}), the largest move is {:.1} m{}",
                 m.a.join(", "),
                 m.b.join(", "),
                 m.run_m,
                 m.into.join(", "),
-                m.moved_m
+                m.moved_m,
+                if m.dropped.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; the piece of a cross road between them ({}) is gone",
+                        m.dropped.join(", ")
+                    )
+                }
             ),
         )
     }));
