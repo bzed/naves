@@ -630,6 +630,35 @@ pub fn fitted_graph_from(
     lots: &[LotArea],
     bridge_water: &[WaterLine],
 ) -> FittedGraph {
+    fitted_graph_switched(
+        features,
+        catalog,
+        base,
+        stages,
+        in_water,
+        streams,
+        lots,
+        bridge_water,
+        netclean::Switches::DEFAULT,
+    )
+}
+
+/// [`fitted_graph_from`] with the switches of the clean-up's simplification steps as an argument instead of the
+/// constants (`ISLANDS_ENABLED` and the others of [`netclean`]). For tests and measurement of a step before it is
+/// switched on; there is no command line or project option for it.
+#[must_use]
+#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+pub fn fitted_graph_switched(
+    features: &[Feature],
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    stages: Stages,
+    in_water: WaterTest<'_>,
+    streams: &[Vec<(f64, f64)>],
+    lots: &[LotArea],
+    bridge_water: &[WaterLine],
+    switches: netclean::Switches,
+) -> FittedGraph {
     // a roundabout smaller than `ROUNDABOUT_KEEP_M` or than the tightest arc of its surface is a plain crossing
     let (roundabouts_collapsed, roundabouts) =
         collapse_small_rings(&build_graph(features), &|f| catalog.tightest_arc(f));
@@ -668,7 +697,8 @@ pub fn fitted_graph_from(
     // the clean-up runs between the lot work and is timed out of it: its lot step is its first, but it is one run
     // with the other four steps and cannot be separated from them
     let started_clean = std::time::Instant::now();
-    let (built, mut clean) = netclean::clean_with(&deduplicated, &|f| f.width_m(), cell_m, &groups);
+    let (built, mut clean) =
+        netclean::clean_with_switches(&deduplicated, &|f| f.width_m(), cell_m, &groups, switches);
     let clean_time = started_clean.elapsed();
     clean.roundabouts = roundabouts;
     let decided = if stages.lots {

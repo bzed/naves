@@ -1129,25 +1129,28 @@ pub fn clean_with(
     cell_m: f64,
     groups: &[LotGroup],
 ) -> (RoadGraph, CleanReport) {
-    clean_steps(
-        graph,
-        widths,
-        cell_m,
-        groups,
-        Switches {
-            islands: ISLANDS_ENABLED,
-            carriageways: CARRIAGEWAYS_ENABLED,
-            stagger: STAGGER_ENABLED,
-        },
-    )
+    clean_with_switches(graph, widths, cell_m, groups, Switches::DEFAULT)
 }
 
-/// The switches of the simplification steps, as arguments (the constants are read only by [`clean_with`]).
-#[derive(Debug, Clone, Copy)]
-struct Switches {
-    islands: bool,
-    carriageways: bool,
-    stagger: bool,
+/// The switches of the simplification steps, as arguments (the constants are read only by [`clean_with`]). For
+/// tests and measurement: there is no command line or project option for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switches {
+    /// The traffic island step (`ISLANDS_ENABLED`).
+    pub islands: bool,
+    /// The step that merges the two carriageways of a divided road (`CARRIAGEWAYS_ENABLED`).
+    pub carriageways: bool,
+    /// The staggered junction pass after the junction merge (`STAGGER_ENABLED`).
+    pub stagger: bool,
+}
+
+impl Switches {
+    /// The switches as the constants say.
+    pub const DEFAULT: Switches = Switches {
+        islands: ISLANDS_ENABLED,
+        carriageways: CARRIAGEWAYS_ENABLED,
+        stagger: STAGGER_ENABLED,
+    };
 }
 
 /// The junction merge and, if `stagger`, the staggered pass after it: the graph after the first, the graph after
@@ -1166,8 +1169,9 @@ fn merge_steps(
     (first, second, merged, not_merged)
 }
 
-/// [`clean_with`] with the switches of the simplification steps as an argument.
-fn clean_steps(
+/// [`clean_with`] with the switches of the simplification steps as an argument, for tests and measurement.
+#[must_use]
+pub fn clean_with_switches(
     graph: &RoadGraph,
     widths: &dyn Fn(Family) -> f64,
     cell_m: f64,
@@ -1476,7 +1480,7 @@ mod tests {
     fn the_island_step_runs_between_the_stubs_and_the_merge() {
         let g = with_a_slip_triangle();
         let w = |f: Family| f.width_m();
-        let (_, off) = clean_steps(
+        let (_, off) = clean_with_switches(
             &g,
             &w,
             4.0,
@@ -1487,7 +1491,7 @@ mod tests {
                 stagger: false,
             },
         );
-        let (out, on) = clean_steps(
+        let (out, on) = clean_with_switches(
             &g,
             &w,
             4.0,
@@ -1535,8 +1539,8 @@ mod tests {
             carriageways,
             stagger: false,
         };
-        let (_, off) = clean_steps(&g, &w, 4.0, &[], switches(false));
-        let (out, on) = clean_steps(&g, &w, 4.0, &[], switches(true));
+        let (_, off) = clean_with_switches(&g, &w, 4.0, &[], switches(false));
+        let (out, on) = clean_with_switches(&g, &w, 4.0, &[], switches(true));
         assert_eq!(
             (off.carriageways.len(), off.components_by_step.len()),
             (0, 4)
@@ -1579,8 +1583,8 @@ mod tests {
             carriageways: false,
             stagger,
         };
-        let (_, off) = clean_steps(&g, &w, 4.0, &[], switches(false));
-        let (out, on) = clean_steps(&g, &w, 4.0, &[], switches(true));
+        let (_, off) = clean_with_switches(&g, &w, 4.0, &[], switches(false));
+        let (out, on) = clean_with_switches(&g, &w, 4.0, &[], switches(true));
         assert_eq!((off.merged.len(), off.components_by_step.len()), (0, 4));
         assert_eq!((on.merged.len(), on.components_by_step.len()), (1, 5));
         assert_eq!(out.stretches.len(), 4);

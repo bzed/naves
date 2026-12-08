@@ -16,6 +16,24 @@ use naves_core::roadplace::{PlacedKind, PlacedRoad};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// The named sites of the Berchtesgaden example that show the simplified junctions, in map metres at terrain size
+/// 2048: (category, x, z, note). Fixed sites, so every run photographs them: A, B, Bahnhofstrasse, the station, the
+/// St 2097 lens, the B 305 pair and the kept roundabout.
+pub const BERCHTESGADEN_MAP_SITES: [(&str, f64, f64, &str); 7] = [
+    ("fixed-site-a", 6802.0, 7685.0, "site A"),
+    ("fixed-site-b", 6810.5, 7806.3, "site B"),
+    ("fixed-bahnhofstrasse", 6293.0, 7202.0, "Bahnhofstrasse"),
+    ("fixed-station", 6165.0, 7056.0, "the station"),
+    ("fixed-st2097-lens", 5474.0, 7388.0, "the St 2097 lens"),
+    ("fixed-b305-pair", 2807.0, 6014.0, "the B 305 pair"),
+    (
+        "fixed-roundabout-kept",
+        5308.0,
+        6768.0,
+        "the kept roundabout",
+    ),
+];
+
 /// Two picked sites are at least this far apart (fixed sites are exempt).
 pub const MIN_APART_M: f64 = 100.0;
 
@@ -500,6 +518,17 @@ fn findings(report: &Value) -> BTreeMap<String, Vec<Finding>> {
     by_rule
 }
 
+/// The category of the sites of a rule's findings: `island` and `carriageway` for the clean-up's simplification
+/// steps (their findings are the two largest changes: the largest move of a junction, the run in metres),
+/// `finding-<rule>` for every other rule. (`squared-join` comes with the square-join step.)
+fn finding_category(rule: &str) -> String {
+    match rule {
+        "road_island_collapsed" => "island".to_string(),
+        "road_carriageways_merged" => "carriageway".to_string(),
+        _ => format!("finding-{rule}"),
+    }
+}
+
 fn finding_sites(report: &Value, objects: &[PlacedRoad], picker: &mut Picker<'_>) {
     for (rule, mut list) in findings(report) {
         // the worst first; for a vertical radius a smaller one is worse
@@ -517,7 +546,7 @@ fn finding_sites(report: &Value, objects: &[PlacedRoad], picker: &mut Picker<'_>
                 break;
             }
             let numbers: Vec<(&str, f64)> = f.measure.map(|m| ("measure", m)).into_iter().collect();
-            let category = format!("finding-{rule}");
+            let category = finding_category(&rule);
             if picker.try_add(
                 &category,
                 (f.x, f.z),

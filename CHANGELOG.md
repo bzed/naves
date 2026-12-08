@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The in-game road check picks the two largest changes of the island step (`island`, by the largest move of a junction) and of the carriageway step (`carriageway`, by the run in metres) as sites, and `road-sites` adds seven named fixed sites of the Berchtesgaden example at terrain size 2048 (A, B, Bahnhofstrasse, the station, the St 2097 lens, the B 305 pair, the kept roundabout).
 - Pairs of junctions 6 to 12.5 m apart can be merged into one crossing (a second pass of the junction merge, with a
   bend limit of 30 degrees; switched off until it is checked in the game).
 - The clean-up can merge the two carriageways of a divided road that disturb each other (one-way roads of one family and layer that run against each other within 20 m for at least 30 m) into one two-way road on the middle line (where the two parts the merged road ends in one junction and the roads that go on are joined to it), with the findings `road_carriageways_merged` and `road_carriageways_kept` (with the reason) and `roads.simplify.carriageways_merged` in `build/report.json`. Two bridges or tunnels become one only if they are twins (the same layer, within 16 m, parallel, at least 80 % of each beside the other); the step is switched off in this release, and an OSM copy without one-way tags logs that it should be refreshed.

@@ -381,3 +381,62 @@ fn without_a_dip_bridge_any_bridge_serves_and_without_terrain_there_are_no_terra
     assert_eq!(s[0].category, "bridge-over-dip");
     assert_eq!(pick_sites(&json!({}), &[], &Terrain::none(), &[]).len(), 0);
 }
+
+fn island(x: f64, z: f64, by: f64) -> serde_json::Value {
+    json!({"rule": "road_island_collapsed", "x": x, "y": z,
+        "message": format!("The roads around an island of 60 m2 are one junction with 3 arms: 7:1-2 are not placed, \
+            the largest move of a junction is {by:.1} m")})
+}
+
+fn carriageways(x: f64, z: f64, run: f64) -> serde_json::Value {
+    json!({"rule": "road_carriageways_merged", "x": x, "y": z,
+        "message": format!("The roads 1:1-2 and 2:3-4 are the two carriageways of one road: for {run:.0} m they are \
+            one road in the middle (1:1-2), the largest move is 3.5 m")})
+}
+
+#[test]
+fn island_and_carriageway_findings_are_sites_of_their_own_categories_the_largest_first() {
+    let report = json!({"roads": {}, "violations": [
+        island(900.0, 3000.0, 2.0),
+        island(1300.0, 3000.0, 6.5),
+        island(1700.0, 3000.0, 4.0),
+        carriageways(900.0, 3400.0, 80.0),
+        carriageways(1300.0, 3400.0, 240.0),
+        carriageways(1700.0, 3400.0, 120.0),
+    ]});
+    let sites = pick_sites(&report, &fixture(), &Terrain::none(), &[]);
+    let of = |category: &str| -> Vec<&Site> {
+        sites.iter().filter(|s| s.category == category).collect()
+    };
+    let islands = of("island");
+    assert_eq!(islands.len(), 2, "{sites:?}");
+    assert!((islands[0].x - 1300.0).abs() < 1e-9 && (islands[1].x - 1700.0).abs() < 1e-9);
+    let runs = of("carriageway");
+    assert_eq!(runs.len(), 2, "{sites:?}");
+    assert!((runs[0].x - 1300.0).abs() < 1e-9 && (runs[1].x - 1700.0).abs() < 1e-9);
+    assert!(
+        sites
+            .iter()
+            .all(|s| !s.category.starts_with("finding-road_island"))
+    );
+}
+
+#[test]
+fn the_berchtesgaden_fixed_sites_are_the_seven_named_ones() {
+    let at: Vec<(f64, f64)> = naves_export::sites::BERCHTESGADEN_MAP_SITES
+        .iter()
+        .map(|&(_, x, z, _)| (x, z))
+        .collect();
+    for want in [
+        (6802.0, 7685.0),
+        (6810.5, 7806.3),
+        (6293.0, 7202.0),
+        (6165.0, 7056.0),
+        (5474.0, 7388.0),
+        (2807.0, 6014.0),
+        (5308.0, 6768.0),
+    ] {
+        assert!(at.contains(&want), "missing {want:?} in {at:?}");
+    }
+    assert_eq!(at.len(), 7);
+}

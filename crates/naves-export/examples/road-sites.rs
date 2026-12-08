@@ -28,7 +28,7 @@ use naves_core::project::Project;
 use naves_core::surface::LoadedSources;
 use naves_export::catalog_read::road_catalog;
 use naves_export::generate::plan_roads;
-use naves_export::sites::{Site, Terrain, pick_sites, yaw_near};
+use naves_export::sites::{BERCHTESGADEN_MAP_SITES, Site, Terrain, pick_sites, yaw_near};
 use naves_export::tools::Tools;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -137,6 +137,22 @@ fn main() -> Result<()> {
             numbers: BTreeMap::new(),
             note: note.to_string(),
         });
+    }
+    // the named sites of the simplification, given in map metres at terrain size 2048
+    if (size - 2048.0).abs() < 1e-6 {
+        for (category, x, z, note) in BERCHTESGADEN_MAP_SITES {
+            fixed.push(Site {
+                id: 0,
+                category: category.to_string(),
+                x,
+                z,
+                yaw_deg: (yaw_near(&objects, x, z) * 10.0).round() / 10.0,
+                numbers: BTreeMap::new(),
+                note: note.to_string(),
+            });
+        }
+    } else {
+        eprintln!("the simplification sites are for terrain size 2048, left out");
     }
     let sites = pick_sites(&report, &objects, &terrain, &fixed);
     std::fs::write(&out, serde_json::to_string_pretty(&sites)? + "\n")?;
