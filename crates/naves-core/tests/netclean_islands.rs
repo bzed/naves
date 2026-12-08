@@ -436,3 +436,114 @@ fn a_gate_at_the_map_edge_is_never_moved() {
     assert_eq!(done.len(), 0);
     assert_eq!(kept[0].reason, "fixed_roads");
 }
+
+/// A side road that splits at (-12, 0) into legs which meet the through road at the given heights.
+fn fan(heights: &[f64]) -> Vec<naves_core::features::Feature> {
+    let ids = 10_i64..;
+    let mut nodes = vec![1];
+    let mut points = vec![(0.0, -50.0)];
+    for (node, y) in ids.clone().zip(heights) {
+        nodes.push(node);
+        points.push((0.0, *y));
+    }
+    nodes.push(2);
+    points.push((0.0, 50.0));
+    let mut out = vec![
+        road_of(Family::Asf1, 1, &nodes, &points),
+        road_of(Family::Asf2, 2, &[5, 6], &[(-60.0, 0.0), (-12.0, 0.0)]),
+    ];
+    for ((way, node), y) in (3_i64..).zip(ids).zip(heights) {
+        out.push(road_of(
+            Family::Asf2,
+            way,
+            &[6, node],
+            &[(-12.0, 0.0), (0.0, *y)],
+        ));
+    }
+    out
+}
+
+/// Two slip triangles on both sides of a through road that share the through road's node 12 at (0, -20).
+fn two_triangles_sharing_a_node() -> Vec<naves_core::features::Feature> {
+    vec![
+        road_of(
+            Family::Asf1,
+            1,
+            &[1, 10, 12, 13, 2],
+            &[
+                (0.0, -80.0),
+                (0.0, -30.0),
+                (0.0, -20.0),
+                (0.0, -10.0),
+                (0.0, 50.0),
+            ],
+        ),
+        road_of(Family::Asf2, 2, &[5, 6], &[(-60.0, -25.0), (-12.0, -25.0)]),
+        road_of(Family::Asf2, 3, &[6, 10], &[(-12.0, -25.0), (0.0, -30.0)]),
+        road_of(Family::Asf2, 4, &[6, 12], &[(-12.0, -25.0), (0.0, -20.0)]),
+        road_of(Family::Asf2, 5, &[7, 8], &[(60.0, -15.0), (12.0, -15.0)]),
+        road_of(Family::Asf2, 6, &[8, 12], &[(12.0, -15.0), (0.0, -20.0)]),
+        road_of(Family::Asf2, 7, &[8, 13], &[(12.0, -15.0), (0.0, -10.0)]),
+    ]
+}
+
+#[test]
+fn two_triangles_sharing_the_middle_leg_leave_no_road_on_the_through_road() {
+    let g = build_graph(&fan(&[-5.0, 0.0, 5.0]));
+    let legs: Vec<String> = g
+        .stretches
+        .iter()
+        .filter(|s| ["3:", "4:", "5:"].iter().any(|p| s.id.starts_with(p)))
+        .map(|s| s.id.clone())
+        .collect();
+    assert_eq!(legs.len(), 3);
+    let (out, done, kept) = collapse_islands(&g, &widths);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert!(!done.is_empty() && done.len() <= 2, "{done:?}");
+    assert_eq!(components(&out), 1);
+    for leg in &legs {
+        assert!(
+            done.iter().any(|d| d.dropped.contains(leg)),
+            "{leg} {done:?}"
+        );
+        assert!(out.stretches.iter().all(|s| &s.id != leg), "{leg}");
+    }
+    let junctions: Vec<_> = out
+        .crossings
+        .iter()
+        .filter(|c| c.stretches.len() >= 3)
+        .collect();
+    assert_eq!(junctions.len(), 1, "{junctions:?}");
+    for s in out
+        .stretches
+        .iter()
+        .filter(|s| s.points.iter().all(|p| p.0.abs() < 1e-9))
+    {
+        assert!(
+            s.id.starts_with("1:") || s.id.contains("/island"),
+            "{}",
+            s.id
+        );
+    }
+}
+
+#[test]
+fn two_islands_side_by_side_go_in_two_rounds() {
+    let g = build_graph(&two_triangles_sharing_a_node());
+    let (out, done, kept) = collapse_islands(&g, &widths);
+    assert_eq!(done.len(), 2, "{done:?} {kept:?}");
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(components(&out), 1);
+    assert!(out.stretches.len() < g.stretches.len());
+}
+
+#[test]
+fn what_is_left_after_the_last_round_is_reported() {
+    let g = build_graph(&fan(&[-20.0, -10.0, 0.0, 10.0, 20.0, 30.0]));
+    let (out, done, kept) = collapse_islands(&g, &widths);
+    assert!(done.len() + kept.len() >= 1, "{done:?} {kept:?}");
+    assert_eq!(components(&out), 1);
+    for k in &kept {
+        assert!(!k.stretches.is_empty() && !k.reason.is_empty(), "{k:?}");
+    }
+}

@@ -603,6 +603,8 @@ fn main() {
             ("road_roundabout_collapsed", clean.roundabouts.len()),
             ("road_sidepath_dropped", clean.sidepaths.len()),
             ("road_stub_dropped", clean.stubs.len()),
+            ("road_island_collapsed", clean.islands.len()),
+            ("road_island_kept", clean.islands_kept.len()),
             ("road_junctions_merged", clean.merged.len()),
             ("road_junctions_not_merged", clean.not_merged.len()),
             ("bridge_approach_made", clean.approaches.len()),
@@ -643,6 +645,27 @@ fn main() {
                 d.at.0,
                 d.at.1,
                 d.connectors
+            );
+        }
+        for i in &clean.islands {
+            println!(
+                "CLEAN island dropped {:?} spine {:?} moved {:?} arms {} area {:.0} m2 at ({:.0}, {:.0})",
+                i.dropped,
+                i.spine,
+                i.moved
+                    .iter()
+                    .map(|m| (m.node, m.onto, m.by_m))
+                    .collect::<Vec<_>>(),
+                i.arms,
+                i.area_m2,
+                i.at.0,
+                i.at.1
+            );
+        }
+        for k in &clean.islands_kept {
+            println!(
+                "CLEAN island_kept {:?} at ({:.0}, {:.0}): {}",
+                k.stretches, k.at.0, k.at.1, k.reason
             );
         }
         println!("CLEAN specks {}", clean.specks.len());

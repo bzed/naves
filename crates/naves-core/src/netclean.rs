@@ -26,6 +26,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::catalog::Family;
+use crate::netclean::island::{CollapsedIsland, KeptIsland, collapse_islands};
 use crate::roadnet::{
     Ring, RoadGraph, Stretch, crossings_of, family_rank, line_crossings, polyline_length,
 };
@@ -47,6 +48,9 @@ pub const APPROACH_M: f64 = 8.0;
 pub const SIDEPATHS_ENABLED: bool = true;
 /// Whether stubs are removed (step 2).
 pub const STUBS_ENABLED: bool = true;
+/// Whether traffic islands are collapsed (before the junction merge). Switched off until the simplification is
+/// checked in the game.
+pub const ISLANDS_ENABLED: bool = false;
 /// Whether close junctions are merged (step 3).
 pub const MERGE_ENABLED: bool = true;
 /// Whether bridge approaches are made (step 4).
@@ -184,6 +188,10 @@ pub struct CleanReport {
     pub sidepaths_kept: Vec<KeptSidepath>,
     /// Dead-end stubs removed.
     pub stubs: Vec<DroppedStub>,
+    /// Traffic islands that were collapsed onto the through road.
+    pub islands: Vec<CollapsedIsland>,
+    /// Traffic islands that were left as they are, with the reason.
+    pub islands_kept: Vec<KeptIsland>,
     /// Junctions merged.
     pub merged: Vec<MergedJunction>,
     /// Clusters of close junctions that were left as they are.
@@ -225,7 +233,8 @@ pub struct CleanReport {
     /// The connected components of the graph after it.
     pub components_after: usize,
     /// The connected components after each step, in the order of the steps (no step makes more): 4 entries (sidepaths,
-    /// stubs, merge, approaches) without lot groups, 5 with them, the lot step's first.
+    /// stubs, merge, approaches) without lot groups, 5 with them, the lot step's first; the island step adds one entry
+    /// after the stubs when it is switched on.
     pub components_by_step: Vec<usize>,
     /// The length of the drivable stretches before the clean-up, in metres.
     pub drivable_m_before: f64,
@@ -931,6 +940,17 @@ pub fn clean_with(
     cell_m: f64,
     groups: &[LotGroup],
 ) -> (RoadGraph, CleanReport) {
+    clean_steps(graph, widths, cell_m, groups, ISLANDS_ENABLED)
+}
+
+/// [`clean_with`] with the switch of the island step as an argument.
+fn clean_steps(
+    graph: &RoadGraph,
+    widths: &dyn Fn(Family) -> f64,
+    cell_m: f64,
+    groups: &[LotGroup],
+    islands_on: bool,
+) -> (RoadGraph, CleanReport) {
     let step = if groups.is_empty() {
         LotStep {
             graph: graph.clone(),
@@ -947,13 +967,22 @@ pub fn clean_with(
     let protected = &step.entries;
     let (graph1, sidepaths, sidepaths_kept) = drop_sidepaths(graph0, widths, cell_m);
     let (graph2, stubs, specks) = stubs_and_specks_if(STUBS_ENABLED, &graph1, widths, protected);
-    let (graph3, merged, not_merged) = merge_junctions(&graph2);
-    let (graph4, approaches, no_approach) = make_approaches(&graph3);
-    let steps: Vec<&RoadGraph> = if groups.is_empty() {
-        vec![&graph1, &graph2, &graph3, &graph4]
+    let (graph2b, islands, islands_kept) = if islands_on {
+        collapse_islands(&graph2, widths)
     } else {
-        vec![graph0, &graph1, &graph2, &graph3, &graph4]
+        (graph2.clone(), Vec::new(), Vec::new())
     };
+    let (graph3, merged, not_merged) = merge_junctions(&graph2b);
+    let (graph4, approaches, no_approach) = make_approaches(&graph3);
+    let mut steps: Vec<&RoadGraph> = if groups.is_empty() {
+        vec![&graph1, &graph2]
+    } else {
+        vec![graph0, &graph1, &graph2]
+    };
+    if islands_on {
+        steps.push(&graph2b);
+    }
+    steps.extend([&graph3, &graph4]);
     // the graph before, the graph after, then the graph after each step
     let counted = components_each(
         &[graph, &graph4]
@@ -967,6 +996,8 @@ pub fn clean_with(
         sidepaths,
         sidepaths_kept,
         stubs,
+        islands,
+        islands_kept,
         merged,
         not_merged,
         specks,
@@ -1168,5 +1199,49 @@ mod tests {
         assert_eq!((report.len(), none.len(), out.stretches.len()), (1, 0, 4));
         let (out, report, none) = make_approaches_if(false, &g);
         assert_eq!((&out, report.len(), none.len()), (&g, 0, 0));
+    }
+
+    /// The through road of `triangle_t` with a side road that splits into two legs around a slip triangle.
+    fn with_a_slip_triangle() -> RoadGraph {
+        let stretch = |id: &str, family, points: Vec<(f64, f64)>, start, end| Stretch {
+            id: id.to_string(),
+            family,
+            points,
+            start,
+            end,
+            ..graph().stretches[0].clone()
+        };
+        let mut stretches = vec![
+            stretch("1:1-2", Family::Asf1, vec![(0.0, -50.0), (0.0, -5.0)], 1, 2),
+            stretch("1:2-3", Family::Asf1, vec![(0.0, -5.0), (0.0, 5.0)], 2, 3),
+            stretch("1:3-4", Family::Asf1, vec![(0.0, 5.0), (0.0, 50.0)], 3, 4),
+            stretch(
+                "2:5-6",
+                Family::Asf2,
+                vec![(-60.0, 0.0), (-12.0, 0.0)],
+                5,
+                6,
+            ),
+            stretch("3:6-2", Family::Asf2, vec![(-12.0, 0.0), (0.0, -5.0)], 6, 2),
+            stretch("4:6-3", Family::Asf2, vec![(-12.0, 0.0), (0.0, 5.0)], 6, 3),
+        ];
+        stretches.sort_by(|a, b| a.id.cmp(&b.id));
+        let crossings = crossings_of(&stretches);
+        RoadGraph {
+            stretches,
+            crossings,
+        }
+    }
+
+    #[test]
+    fn the_island_step_runs_between_the_stubs_and_the_merge() {
+        let g = with_a_slip_triangle();
+        let w = |f: Family| f.width_m();
+        let (_, off) = clean_steps(&g, &w, 4.0, &[], false);
+        let (out, on) = clean_steps(&g, &w, 4.0, &[], true);
+        assert_eq!((off.islands.len(), off.components_by_step.len()), (0, 4));
+        assert_eq!((on.islands.len(), on.components_by_step.len()), (1, 5));
+        assert!(out.stretches.len() < g.stretches.len());
+        assert_eq!(clean_with(&g, &w, 4.0, &[]).1.islands.len(), 0);
     }
 }

@@ -533,6 +533,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RoadRoundaboutCollapsed,
         Rule::RoadSidepathDropped,
         Rule::RoadStubDropped,
+        Rule::RoadIslandCollapsed,
+        Rule::RoadIslandKept,
         Rule::RoadJunctionsMerged,
         Rule::RoadJunctionsNotMerged,
         Rule::BridgeApproachMade,
@@ -579,6 +581,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     );
     assert_eq!(Rule::RoadSidepathDropped.id(), "road_sidepath_dropped");
     assert_eq!(Rule::RoadStubDropped.id(), "road_stub_dropped");
+    assert_eq!(Rule::RoadIslandCollapsed.id(), "road_island_collapsed");
+    assert_eq!(Rule::RoadIslandKept.id(), "road_island_kept");
     assert_eq!(Rule::RoadJunctionsMerged.id(), "road_junctions_merged");
     assert_eq!(
         Rule::RoadJunctionsNotMerged.id(),
@@ -884,6 +888,43 @@ fn every_change_of_the_clean_up_is_a_finding_at_its_place() {
         assert_eq!(found.len(), 1, "{rule:?}");
         assert_eq!(found[0].at, at);
     }
+}
+
+#[test]
+fn an_island_is_a_finding() {
+    use naves_core::netclean::island::{CollapsedIsland, KeptIsland, MovedNode};
+    let mut n = net(vec![]);
+    n.clean.islands.push(CollapsedIsland {
+        dropped: vec!["3:6-2".to_string(), "4:6-3".to_string()],
+        spine: vec!["1:2-3".to_string()],
+        moved: vec![MovedNode {
+            node: 6,
+            onto: 6,
+            by_m: 12.0,
+        }],
+        midline: false,
+        area_m2: 60.0,
+        arms: 3,
+        at: (1.0, 2.0),
+    });
+    n.clean.islands_kept.push(KeptIsland {
+        stretches: vec!["5:1-2".to_string()],
+        reason: "rounds",
+        at: (3.0, 4.0),
+    });
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let found = only(Rule::RoadIslandCollapsed, &v);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].at, (1.0, 2.0));
+    assert!(
+        found[0].message.contains("3:6-2, 4:6-3"),
+        "{}",
+        found[0].message
+    );
+    assert!(found[0].message.contains("12.0 m"), "{}", found[0].message);
+    let kept = only(Rule::RoadIslandKept, &v);
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].message.contains("rounds"));
 }
 
 #[test]

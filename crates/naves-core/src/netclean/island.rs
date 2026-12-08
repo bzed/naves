@@ -33,7 +33,7 @@ pub const ISLAND_MAX_PERIMETER_M: f64 = 400.0;
 /// The furthest a gate moves (metres).
 pub const ISLAND_MOVE_MAX_M: f64 = 20.0;
 
-/// How often the faces are traced and collapsed again (the rounds belong to the wiring).
+/// How often the faces are traced and collapsed again.
 pub const ISLAND_ROUNDS: usize = 3;
 
 /// Two paths around an island are twins if their lengths are within this ratio.
@@ -838,17 +838,90 @@ fn islands_of(ctx: &Ctx, widths: &dyn Fn(Family) -> f64) -> Vec<Face> {
 }
 
 /// The graph with the plan applied, or the reason it cannot be.
-fn apply(working: &RoadGraph, plan: &Plan) -> Result<RoadGraph, &'static str> {
+///
+/// A road that led away from a moved gate and now runs from one spine node to another along the spine (all of its
+/// points within half the two widths of the spine line) would be a second road on top of the spine: it goes too, and
+/// its id is returned.
+fn apply(
+    working: &RoadGraph,
+    plan: &Plan,
+    widths: &dyn Fn(Family) -> f64,
+) -> Result<(RoadGraph, Vec<String>), &'static str> {
     let cut = cut_graph(working, plan);
     let over = over_of(plan);
     if crosses_more_with(&cut, &plan.moved, &over, &|s| plan.leading.contains(&s.id)) {
         return Err("would_cross");
     }
     let after = move_gates(&cut, plan);
+    let (after, twins) = drop_doubles(&after, plan, widths);
     if components(&after) > components(working) {
         return Err("would_split");
     }
-    Ok(after)
+    Ok((after, twins))
+}
+
+/// The graph without the roads that lead away from the gates and now lie on the spine, and their ids.
+fn drop_doubles(
+    after: &RoadGraph,
+    plan: &Plan,
+    widths: &dyn Fn(Family) -> f64,
+) -> (RoadGraph, Vec<String>) {
+    let on_spine = |s: &Stretch| {
+        let is = |id: &str| {
+            plan.spine.contains(id)
+                || plan.added.iter().any(|a| a.id == id)
+                || id
+                    .rsplit_once("/island")
+                    .is_some_and(|(whole, _)| plan.spine.contains(whole))
+        };
+        is(&s.id)
+    };
+    let spine: Vec<&Stretch> = after.stretches.iter().filter(|s| on_spine(s)).collect();
+    let nodes: BTreeSet<i64> = spine.iter().flat_map(|s| [s.start, s.end]).collect();
+    let doubles: BTreeSet<String> = after
+        .stretches
+        .iter()
+        .filter(|s| plan.leading.contains(&s.id) && !on_spine(s))
+        .filter(|s| s.start != s.end)
+        .filter(|s| !(s.held || s.roundabout || s.bridge || s.tunnel))
+        .filter(|s| {
+            // the road it lies on: the spine, or another road between the same two nodes
+            let under: Vec<&Stretch> = after
+                .stretches
+                .iter()
+                .filter(|t| {
+                    t.id != s.id
+                        && !plan.leading.contains(&t.id)
+                        && ((nodes.contains(&s.start)
+                            && nodes.contains(&s.end)
+                            && spine.iter().any(|x| x.id == t.id))
+                            || (t.start.min(t.end), t.start.max(t.end))
+                                == (s.start.min(s.end), s.start.max(s.end)))
+                })
+                .collect();
+            !s.points.is_empty()
+                && s.points.iter().all(|&p| {
+                    under
+                        .iter()
+                        .filter_map(|t| {
+                            nearest(&t.points, p)
+                                .map(|(_, _, d)| (d, (widths(t.family) + widths(s.family)) / 2.0))
+                        })
+                        .any(|(d, limit)| d <= limit)
+                })
+        })
+        .map(|s| s.id.clone())
+        .collect();
+    if doubles.is_empty() {
+        return (after.clone(), Vec::new());
+    }
+    let kept: Vec<Stretch> = after
+        .stretches
+        .iter()
+        .filter(|s| !doubles.contains(&s.id))
+        .cloned()
+        .collect();
+    (rebuilt(kept), doubles.into_iter().collect())
 }
 
 /// The report of a collapse; `arms` is filled in when the final graph is known.
@@ -877,14 +950,37 @@ fn report(plan: &Plan, area_m2: f64, at: Point) -> CollapsedIsland {
 /// Collapses the islands of the graph: faces with a boundary of at most [`ISLAND_MAX_PERIMETER_M`], not the inside
 /// of a roundabout, with a free radius below [`ISLAND_FREE_M`]. In the order of the free radius, smallest first,
 /// each onto the best through road along it (the spine); an island that shares a stretch or a node with one already
-/// collapsed in this call waits for the next round, which the caller makes.
+/// collapsed in a round waits for the next round. At most [`ISLAND_ROUNDS`] rounds are made, the faces traced anew
+/// each time; an island still waiting after the last round is kept with the reason `"rounds"`.
 ///
-/// Returns the graph, the islands that were collapsed and those that were kept with the reason. The graph is
-/// returned unchanged if nothing was collapsed.
+/// Returns the graph, the islands that were collapsed and those that were kept with the reason (each once, with the
+/// reason of the last round that looked at it). The graph is returned unchanged if nothing was collapsed.
 #[must_use]
 pub fn collapse_islands(
     graph: &RoadGraph,
     widths: &dyn Fn(Family) -> f64,
+) -> (RoadGraph, Vec<CollapsedIsland>, Vec<KeptIsland>) {
+    let mut working = graph.clone();
+    let mut collapsed: Vec<CollapsedIsland> = Vec::new();
+    let mut kept: Vec<KeptIsland> = Vec::new();
+    for round_no in 1..=ISLAND_ROUNDS {
+        let (after, done, left) = round(&working, widths, round_no == ISLAND_ROUNDS);
+        kept = left;
+        if done.is_empty() {
+            break;
+        }
+        working = after;
+        collapsed.extend(done);
+    }
+    collapsed.sort_by(|a, b| a.dropped.cmp(&b.dropped));
+    (working, collapsed, kept)
+}
+
+/// One round of [`collapse_islands`]; with `last`, an island that has to wait is kept with `"rounds"`.
+fn round(
+    graph: &RoadGraph,
+    widths: &dyn Fn(Family) -> f64,
+    last: bool,
 ) -> (RoadGraph, Vec<CollapsedIsland>, Vec<KeptIsland>) {
     let rings = rings(graph);
     let chains = chains_with(graph, &rings);
@@ -910,9 +1006,9 @@ pub fn collapse_islands(
             .filter_map(|b| graph.stretches.get(b.0))
             .flat_map(|s| [s.start, s.end])
             .collect();
-        if face.boundary.iter().any(|b| used_stretches.contains(&b.0))
-            || !nodes.is_disjoint(&used_nodes)
-        {
+        let waits = face.boundary.iter().any(|b| used_stretches.contains(&b.0))
+            || !nodes.is_disjoint(&used_nodes);
+        if waits && !last {
             continue;
         }
         let mut ids: Vec<String> = face
@@ -928,6 +1024,10 @@ pub fn collapse_islands(
             reason,
             at,
         };
+        if waits {
+            kept.push(keep("rounds"));
+            continue;
+        }
         let plan = match ctx.plan(face) {
             Ok(Some(plan)) => plan,
             Ok(None) => continue,
@@ -936,8 +1036,12 @@ pub fn collapse_islands(
                 continue;
             }
         };
-        match apply(&working, &plan) {
-            Ok(after) => working = after,
+        let mut plan = plan;
+        match apply(&working, &plan, widths) {
+            Ok((after, doubles)) => {
+                working = after;
+                plan.dropped.extend(doubles);
+            }
             Err(reason) => {
                 kept.push(keep(reason));
                 continue;
