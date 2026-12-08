@@ -580,3 +580,42 @@ fn a_flat_slip_triangle_is_no_lens_and_the_through_road_stays() {
         );
     }
 }
+
+#[test]
+fn two_lenses_of_one_way_get_two_ids() {
+    let f = Family::Asf2;
+    // way 2 is one side of the lens 1-2 and of the lens 3-4 and runs between them
+    let features = vec![
+        road_of(f, 1, &[0, 1], &[(-50.0, 0.0), (0.0, 0.0)]),
+        road_of(
+            f,
+            2,
+            &[1, 10, 2, 20, 3, 30, 4],
+            &[
+                (0.0, 0.0),
+                (50.0, 1.5),
+                (100.0, 0.0),
+                (150.0, 0.0),
+                (200.0, 0.0),
+                (250.0, 1.5),
+                (300.0, 0.0),
+            ],
+        ),
+        road_of(f, 3, &[2, 11, 1], &[(100.0, 0.0), (50.0, -1.5), (0.0, 0.0)]),
+        road_of(
+            f,
+            5,
+            &[4, 31, 3],
+            &[(300.0, 0.0), (250.0, -1.5), (200.0, 0.0)],
+        ),
+        road_of(f, 4, &[4, 9], &[(300.0, 0.0), (350.0, 0.0)]),
+    ];
+    let g = build_graph(&features);
+    let (out, done, _kept) = collapse_islands(&g, &widths);
+    assert_eq!(done.len(), 2, "{done:?}");
+    let mut ids: Vec<&String> = out.stretches.iter().map(|s| &s.id).collect();
+    let all = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), all, "{ids:?}");
+}

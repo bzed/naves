@@ -411,7 +411,7 @@ impl Ctx<'_> {
     /// within [`TWIN_LENGTH_RATIO`], neither is crossed by a through road in the middle where the other is not, and they leave both end nodes together
     /// (see [`Ctx::leave_together`]).
     /// (At the two ends the paths share the roads that arrive there, so the ends cannot tell them apart.)
-    fn twins(&self, face: &Face) -> Option<Stretch> {
+    fn twins(&self, face: &Face, taken: &BTreeSet<String>) -> Option<Stretch> {
         let n = face.boundary.len();
         let all: Vec<&Stretch> = face
             .boundary
@@ -459,7 +459,7 @@ impl Ctx<'_> {
             }
         }
         let (_, i, j) = best?;
-        self.middle_line(face, i, j)
+        self.middle_line(face, i, j, taken)
     }
 
     /// The length of a path in metres.
@@ -471,7 +471,13 @@ impl Ctx<'_> {
     }
 
     /// The stretch in the middle of the two paths `i..j` and `j..i+n` of the boundary.
-    fn middle_line(&self, face: &Face, i: usize, j: usize) -> Option<Stretch> {
+    fn middle_line(
+        &self,
+        face: &Face,
+        i: usize,
+        j: usize,
+        taken: &BTreeSet<String>,
+    ) -> Option<Stretch> {
         let n = face.boundary.len();
         let (one, two) = (Self::steps(face, i, j), Self::steps(face, j, i + n));
         let (line1, mut line2) = (self.walked_points(&one), self.walked_points(&two));
@@ -503,7 +509,7 @@ impl Ctx<'_> {
             })
             .collect();
         let mut line = Stretch {
-            id: self.middle_id(&lowest.id),
+            id: Self::middle_id(&lowest.id, taken),
             oneway: crate::features::Oneway::No,
             points: without_specks(&middle).0,
             start,
@@ -518,21 +524,22 @@ impl Ctx<'_> {
         Some(line)
     }
 
-    /// `<way id>/island<n>` for the lowest stretch id of the twins, the first n not used in the graph.
-    fn middle_id(&self, lowest: &str) -> String {
+    /// `<way id>/island<n>` for the lowest stretch id of the twins, the first n not in `taken` (the ids of the
+    /// graph as the earlier collapses of the round left it).
+    fn middle_id(lowest: &str, taken: &BTreeSet<String>) -> String {
         let way = lowest.split(':').next().unwrap_or(lowest);
-        (1_usize..=self.graph.stretches.len() + 1)
+        (1_usize..=taken.len() + 1)
             .map(|n| format!("{way}/island{n}"))
-            .find(|id| self.graph.stretches.iter().all(|s| &s.id != id))
+            .find(|id| !taken.contains(id))
             .unwrap_or_else(|| format!("{way}/island"))
     }
 
     /// The plan to collapse the island, `Ok(None)` if there is nothing to drop, `Err` with the reason to keep it.
-    fn plan(&self, face: &Face) -> Result<Option<Plan>, &'static str> {
+    fn plan(&self, face: &Face, taken: &BTreeSet<String>) -> Result<Option<Plan>, &'static str> {
         if !face.spurs.is_empty() {
             return Err("spur_inside");
         }
-        let made = self.twins(face);
+        let made = self.twins(face, taken);
         let (going, spine): (BTreeSet<usize>, Vec<&Stretch>) = if let Some(line) = &made {
             (face.boundary.iter().map(|b| b.0).collect(), vec![line])
         } else {
@@ -1060,7 +1067,8 @@ fn round(
             kept.push(keep("rounds"));
             continue;
         }
-        let plan = match ctx.plan(face) {
+        let taken: BTreeSet<String> = working.stretches.iter().map(|s| s.id.clone()).collect();
+        let plan = match ctx.plan(face, &taken) {
             Ok(Some(plan)) => plan,
             Ok(None) => continue,
             Err(reason) => {
