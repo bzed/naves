@@ -11,6 +11,7 @@
 //! lot are taken out and its access roads cut at the edge (module [`lot`]).
 
 mod approach;
+pub mod face;
 pub mod lot;
 mod sidepath;
 
