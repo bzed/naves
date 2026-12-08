@@ -158,7 +158,7 @@ fn side_of(dir: Point, from: Point, at: Point) -> i8 {
 }
 
 /// The distance from `p` to the segment `a`-`b`.
-fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
+pub(super) fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len2 = dx * dx + dy * dy;
     let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2.max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);

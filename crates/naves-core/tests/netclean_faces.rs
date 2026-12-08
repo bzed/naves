@@ -5,10 +5,10 @@
 
 mod common;
 
-use common::{road, road_with, square, triangle_t};
+use common::{lens, road, road_with, square, square_of, triangle_t};
 use naves_core::catalog::Family;
 use naves_core::features::Oneway;
-use naves_core::netclean::face::faces;
+use naves_core::netclean::face::{faces, free_radius};
 use naves_core::roadnet::build_graph;
 
 #[test]
@@ -96,4 +96,42 @@ fn a_degenerate_stretch_makes_no_face() {
         &[(30.0, 0.0), (f64::NAN, 15.0), (30.0, 30.0)],
     );
     assert_eq!(faces(&build_graph(&features)).len(), 0);
+}
+
+fn widths(f: Family) -> f64 {
+    f.width_m()
+}
+
+#[test]
+fn free_a_block_of_30_m_keeps_10_m_free() {
+    let g = build_graph(&square_of(Family::City));
+    let f = faces(&g);
+    assert_eq!(f.len(), 1);
+    let r = free_radius(&g, &f[0], &widths);
+    assert!((r - 10.0).abs() < 0.5, "{r}");
+}
+
+#[test]
+fn free_a_strip_3_m_wide_has_no_free_ground() {
+    let g = build_graph(&lens());
+    let f = faces(&g);
+    assert_eq!(f.len(), 1);
+    let r = free_radius(&g, &f[0], &widths);
+    assert!(r < -2.5, "{r}");
+}
+
+#[test]
+fn free_the_triangle_of_a_t_has_no_free_ground() {
+    let g = build_graph(&triangle_t());
+    let f = faces(&g);
+    let r = free_radius(&g, &f[0], &widths);
+    assert!(r < 0.0, "{r}");
+}
+
+#[test]
+fn free_a_face_without_polygon_points_has_none() {
+    let g = build_graph(&square());
+    let mut f = faces(&g).remove(0);
+    f.boundary.clear();
+    assert_eq!(free_radius(&g, &f, &widths), f64::NEG_INFINITY);
 }

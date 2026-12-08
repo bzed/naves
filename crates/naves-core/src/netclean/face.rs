@@ -9,10 +9,18 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::sidepath::segment_distance;
+use crate::catalog::Family;
 use crate::roadnet::{RoadGraph, polyline_length};
 
 /// A segment shorter than this does not give a direction (metres).
 const EPS_M: f64 = 1e-6;
+
+/// How many steps the box of a face is divided into each way by [`free_radius`].
+const GRID_STEPS: u32 = 64;
+
+/// The smallest step of that grid (metres).
+const GRID_STEP_MIN_M: f64 = 0.25;
 
 /// One bounded face: its boundary in walking order (stretch index, true if walked from start to end).
 #[derive(Debug, Clone, PartialEq)]
@@ -240,4 +248,86 @@ fn face_of(graph: &RoadGraph, walk: Vec<(usize, bool)>) -> Option<Face> {
         area_m2: area,
         ..face
     })
+}
+
+/// A boundary segment (start, end) and half the width of its road.
+type HalfWidthSegment = ((f64, f64), (f64, f64), f64);
+
+/// Whether `p` is inside the polygon (even-odd rule).
+fn inside(polygon: &[(f64, f64)], p: (f64, f64)) -> bool {
+    let mut inside = false;
+    let mut previous = polygon.last();
+    for b in polygon {
+        if let Some(a) = previous
+            && (a.1 > p.1) != (b.1 > p.1)
+            && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0
+        {
+            inside = !inside;
+        }
+        previous = Some(b);
+    }
+    inside
+}
+
+/// How many steps of at least [`GRID_STEP_MIN_M`] fit into `extent`, at most [`GRID_STEPS`], at least one.
+fn steps(extent: f64) -> u32 {
+    let fit = (extent / GRID_STEP_MIN_M).floor();
+    (1..=GRID_STEPS)
+        .rev()
+        .find(|&n| f64::from(n) <= fit)
+        .unwrap_or(1)
+}
+
+/// The largest free ground inside a face: the maximum, over the points of a grid inside the polygon (the box of the
+/// face divided into 64 steps each way, a step not smaller than 0.25 m, sampled at the middle of each cell), of the
+/// minimum over the boundary segments of the distance to the segment minus half the width of its road. Negative if
+/// the roads cover the ground; `f64::NEG_INFINITY` if no grid point is inside.
+#[must_use]
+pub fn free_radius(graph: &RoadGraph, face: &Face, widths: &dyn Fn(Family) -> f64) -> f64 {
+    let polygon = face.polygon(graph);
+    if polygon.is_empty() {
+        return f64::NEG_INFINITY;
+    }
+    // (segment start, segment end, half width) of every boundary segment
+    let mut segments: Vec<HalfWidthSegment> = Vec::new();
+    for &(index, _) in &face.boundary {
+        let Some(stretch) = graph.stretches.get(index) else {
+            continue;
+        };
+        let half = widths(stretch.family) / 2.0;
+        segments.extend(stretch.points.windows(2).filter_map(|w| {
+            let (a, b) = (w.first()?, w.get(1)?);
+            Some((*a, *b, half))
+        }));
+    }
+    let (mut lo, mut hi) = (
+        (f64::INFINITY, f64::INFINITY),
+        (f64::NEG_INFINITY, f64::NEG_INFINITY),
+    );
+    for p in &polygon {
+        lo = (lo.0.min(p.0), lo.1.min(p.1));
+        hi = (hi.0.max(p.0), hi.1.max(p.1));
+    }
+    let (nx, ny) = (steps(hi.0 - lo.0), steps(hi.1 - lo.1));
+    let (sx, sy) = ((hi.0 - lo.0) / f64::from(nx), (hi.1 - lo.1) / f64::from(ny));
+    let mut best = f64::NEG_INFINITY;
+    for i in 0..nx {
+        for j in 0..ny {
+            let p = (
+                lo.0 + (f64::from(i) + 0.5) * sx,
+                lo.1 + (f64::from(j) + 0.5) * sy,
+            );
+            if !inside(&polygon, p) {
+                continue;
+            }
+            let free = segments
+                .iter()
+                .map(|&(a, b, half)| segment_distance(p, a, b) - half)
+                .fold(f64::INFINITY, f64::min);
+            if free > best {
+                best = free;
+            }
+        }
+    }
+    best
 }
