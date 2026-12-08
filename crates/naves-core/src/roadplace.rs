@@ -20,7 +20,15 @@ use crate::catalog::{BridgeModel, Family, Junction, PieceCatalog, PieceKind, Por
 use crate::roadfit::{
     EndGoal, FitError, FitPiece, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose, fit_line,
 };
-use crate::roadnet::{Chain, Ring, RoadGraph, Stretch, chains_with, overlay_rank, rings};
+use crate::roadnet::{
+    Chain, JunctionAngles, Ring, RoadGraph, Stretch, T_BEND_REACH_M, chains_with, junction_angles,
+    overlay_rank, rings,
+};
+
+/// The file name of a model path, with its extension (`kr_t_city_city.p3d`).
+fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
 
 /// Two junctions on one road must be at least this far apart (the length of a junction piece).
 /// A road that meets a bridge's end turned away from the deck's heading by more than this, in degrees, is a kink
@@ -210,6 +218,22 @@ pub struct Overlay {
     pub lower: Vec<String>,
 }
 
+/// A junction piece that was not used because the roads do not meet the way the piece is built, with what was
+/// measured there (see [`crate::roadnet::junction_angles`]): the roads are overlaid instead.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JunctionRefused {
+    /// The crossing, in map metres.
+    pub at: (f64, f64),
+    /// The piece that was not used, by its file name without the folder (`kr_t_city_city.p3d`).
+    pub model: String,
+    /// The stretch of the through road before the crossing.
+    pub through: String,
+    /// The stretches of the side arms, in the order of `angles.arm_deg`.
+    pub sides: Vec<String>,
+    /// What was measured.
+    pub angles: JunctionAngles,
+}
+
 /// A short tunnel that a bridge crosses and that is built as an underpass below it (see
 /// [`crate::roadnet::open_underpasses`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -248,6 +272,9 @@ pub struct PlacedNetwork {
     pub joins_without_junction: Vec<(f64, f64)>,
     /// Crossings where roads meet without a junction piece and the lower roads end under the higher one.
     pub overlays: Vec<Overlay>,
+    /// Crossings where the game has a junction piece for the pair of road types but the roads do not meet it the
+    /// way it is built: no piece is used and the roads are overlaid as above (see [`JunctionRefused`]).
+    pub junctions_refused: Vec<JunctionRefused>,
     /// Tunnel stretches that got no pieces, with their first point.
     pub tunnels_omitted: Vec<(String, (f64, f64))>,
     /// Indices into `roads`, in driving order, one list per placed run of a chain.
@@ -304,6 +331,20 @@ type Shifts = BTreeMap<(usize, usize), f64>;
 
 /// A stretch end: the stretch and whether the end is its stored start.
 type Arm = (usize, bool);
+
+/// What [`Placer::analyse`] knows about a crossing it is about to plan a junction piece for.
+struct Crossing<'a> {
+    /// Where the crossing is, in map metres.
+    at: (f64, f64),
+    /// The heading of the through road at the crossing.
+    through_heading: f64,
+    /// The arclength of the crossing on the chain's line.
+    s_cross: f64,
+    /// The chain's line.
+    line: &'a Polyline,
+    /// The side arms at the crossing, in the order of the stretches they belong to.
+    sides: &'a [Arm],
+}
 
 /// A junction piece that replaces a crossing of a through road.
 struct Plan<'a> {
@@ -560,6 +601,9 @@ struct Placer<'a> {
     /// lower road at an overlay and the higher road lies across it.
     cuts: BTreeSet<(usize, usize)>,
     overlay_points: BTreeSet<(u64, u64)>,
+    /// The crossings already listed in [`PlacedNetwork::junctions_refused`], so that a crossing that two chains
+    /// meet at is listed once.
+    refused_points: BTreeSet<(u64, u64)>,
     out: PlacedNetwork,
     joins: BTreeSet<(u64, u64)>,
     /// How far each junction is moved along its through road, by `(chain, link)` of its plan.
@@ -632,6 +676,7 @@ impl<'a> Placer<'a> {
             edge: BTreeMap::new(),
             cuts: BTreeSet::new(),
             overlay_points: BTreeSet::new(),
+            refused_points: BTreeSet::new(),
             out: PlacedNetwork {
                 rings,
                 ..PlacedNetwork::default()
@@ -732,6 +777,17 @@ impl<'a> Placer<'a> {
         self.catalog.pieces(family).first().map_or(0.0, |p| p.width)
     }
 
+    /// Whether a junction at the crossing of stretches `a` and `b` would sit beside a bridge or a tunnel, which
+    /// keeps the crossing off the junction's list.
+    fn beside_bridge(&self, a: usize, b: usize) -> bool {
+        [a, b].iter().any(|i| {
+            self.graph
+                .stretches
+                .get(*i)
+                .is_some_and(|s| s.tunnel || s.bridge)
+        })
+    }
+
     /// Decides junctions, joins without a junction, trims and the order of the chains.
     fn analyse(&mut self) {
         let mut seen_nodes: BTreeSet<i64> = BTreeSet::new();
@@ -778,16 +834,18 @@ impl<'a> Placer<'a> {
                 let point = line.pose_at(s_cross);
                 let at = (point.x, point.y);
                 let too_close = last_junction.is_some_and(|l| s_cross - l < JUNCTION_SPACING_M);
-                let beside_bridge = [a.stretch, b.stretch].iter().any(|i| {
-                    self.graph
-                        .stretches
-                        .get(*i)
-                        .is_some_and(|s| s.tunnel || s.bridge)
-                });
+                let beside_bridge = self.beside_bridge(a.stretch, b.stretch);
+                let crossing = Crossing {
+                    at,
+                    through_heading: point.heading,
+                    s_cross,
+                    line: &line,
+                    sides: &sides,
+                };
                 let plan = if too_close || beside_bridge || closed {
                     None
                 } else {
-                    self.plan_junction(c, i, at, point.heading, &chain, &sides)
+                    self.plan_crossing(c, i, &chain, &crossing)
                 };
                 if let Some(plan) = plan {
                     last_junction = Some(s_cross);
@@ -826,6 +884,9 @@ impl<'a> Placer<'a> {
             .sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
         self.out
             .overlays
+            .sort_by(|a, b| a.at.0.total_cmp(&b.at.0).then(a.at.1.total_cmp(&b.at.1)));
+        self.out
+            .junctions_refused
             .sort_by(|a, b| a.at.0.total_cmp(&b.at.0).then(a.at.1.total_cmp(&b.at.1)));
     }
 
@@ -960,44 +1021,134 @@ impl<'a> Placer<'a> {
         }
     }
 
+    /// The plan for the crossing at link boundary `boundary` of chain `c`, or `None` where the piece does not fit
+    /// the roads: the piece is then recorded in [`PlacedNetwork::junctions_refused`] and the crossing is overlaid
+    /// by the caller, as a crossing of a pair without a piece is.
+    fn plan_crossing(
+        &mut self,
+        c: usize,
+        boundary: usize,
+        chain: &Chain,
+        crossing: &Crossing<'_>,
+    ) -> Option<Plan<'a>> {
+        match self.plan_junction(c, boundary, chain, crossing) {
+            Ok(plan) => Some(plan),
+            Err(refused) => {
+                if let Some(refused) = refused
+                    && self.refused_points.insert(bits(crossing.at))
+                {
+                    self.out.junctions_refused.push(refused);
+                }
+                None
+            }
+        }
+    }
+
     fn plan_junction(
         &self,
         chain_index: usize,
         link: usize,
-        at: (f64, f64),
-        through_heading: f64,
         chain: &Chain,
-        sides: &[Arm],
-    ) -> Option<Plan<'a>> {
-        let through = self
-            .graph
-            .stretches
-            .get(chain.links.get(link)?.stretch)?
-            .family;
+        crossing: &Crossing<'_>,
+    ) -> Result<Plan<'a>, Option<JunctionRefused>> {
+        let Crossing {
+            at,
+            through_heading,
+            s_cross,
+            line,
+            sides,
+        } = *crossing;
+        let Some(before_crossing) = chain.links.get(link) else {
+            return Err(None);
+        };
+        let Some(through) = self.graph.stretches.get(before_crossing.stretch) else {
+            return Err(None);
+        };
+        let through_family = through.family;
         let arm_side = |arm: Arm| (self.leaving_heading(arm) - through_heading).sin() > 0.0;
         let family_of = |arm: Arm| self.graph.stretches.get(arm.0).map(|s| s.family);
         let junction = match sides {
-            [one] => Cow::Borrowed(self.catalog.t_junction(through, family_of(*one)?)?),
-            [one, two] => {
-                if family_of(*one)? != family_of(*two)? || arm_side(*one) == arm_side(*two) {
-                    return None;
+            [one] => {
+                let Some(side) = family_of(*one) else {
+                    return Err(None);
+                };
+                match self.catalog.t_junction(through_family, side) {
+                    Some(j) => Cow::Borrowed(j),
+                    None => return Err(None),
                 }
-                let cross = family_of(*one)?;
-                match self.catalog.x_junction(through, cross) {
+            }
+            [one, two] => {
+                let (Some(a), Some(b)) = (family_of(*one), family_of(*two)) else {
+                    return Err(None);
+                };
+                if a != b || arm_side(*one) == arm_side(*two) {
+                    return Err(None);
+                }
+                match self.catalog.x_junction(through_family, a) {
                     Some(j) => Cow::Borrowed(j),
                     // an X looks the same either way round: the piece with the roles swapped,
                     // turned so that its through ports lie on the crossing arms
-                    None => Cow::Owned(swapped(self.catalog.x_junction(cross, through)?)),
+                    None => match self.catalog.x_junction(a, through_family) {
+                        Some(j) => Cow::Owned(swapped(j)),
+                        None => return Err(None),
+                    },
                 }
             }
-            _ => return None,
+            _ => return Err(None),
         };
-        Some(Plan {
+        // the piece is only used where the roads meet it the way it is built: a square through road and side
+        // arms at its ports. Where they do not, the crossing is overlaid as a pair without a piece is.
+        if let Some(angles) = self.crossing_angles(line, s_cross, sides)
+            && !angles.fits()
+        {
+            return Err(Some(JunctionRefused {
+                at,
+                model: file_name(&junction.model).to_string(),
+                through: self.stretch_id(before_crossing.stretch).unwrap_or_default(),
+                sides: sides
+                    .iter()
+                    .map(|arm| self.stretch_id(arm.0).unwrap_or_default())
+                    .collect(),
+                angles,
+            }));
+        }
+        Ok(Plan {
             chain: chain_index,
             link,
             point: at,
             junction,
             sides: sides.iter().map(|a| (*a, arm_side(*a))).collect(),
+        })
+    }
+
+    /// The angles a junction piece would have to fit where the chain's line `line` is crossed at arclength
+    /// `s_cross`, with `sides` its arms; `None` where the crossing cannot be measured (a road without a
+    /// direction).
+    fn crossing_angles(
+        &self,
+        line: &Polyline,
+        s_cross: f64,
+        sides: &[Arm],
+    ) -> Option<JunctionAngles> {
+        // the through road seen from the crossing outwards: the way it comes in, then the way it goes on
+        let mut before = line.slice(s_cross - T_BEND_REACH_M, s_cross);
+        before.reverse();
+        let after = line.slice(s_cross, s_cross + T_BEND_REACH_M);
+        let arms: Vec<Vec<(f64, f64)>> = sides
+            .iter()
+            .map(|arm| self.arm_line(*arm))
+            .collect::<Option<Vec<_>>>()?;
+        let arms: Vec<&[(f64, f64)]> = arms.iter().map(Vec::as_slice).collect();
+        junction_angles(&before, &after, &arms)
+    }
+
+    /// The line of `arm` from its node outwards (its first point is the node).
+    fn arm_line(&self, arm: Arm) -> Option<Vec<(f64, f64)>> {
+        let stretch = self.graph.stretches.get(arm.0)?;
+        Some(if arm.1 {
+            stretch.points.clone()
+        } else {
+            stretch.points.iter().rev().copied().collect()
         })
     }
 
