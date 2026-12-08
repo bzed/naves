@@ -591,6 +591,10 @@ impl Ctx<'_> {
         if leading.iter().any(|s| s.held || s.roundabout) {
             return Err("fixed_roads");
         }
+        // a node with a negative id is a cut at the edge of the map: it is never moved or made a cut node
+        if gate < 0 {
+            return Err("fixed_roads");
+        }
         let here = *self.at.get(&gate).ok_or("too_far")?;
         let highest = leading
             .iter()
@@ -630,14 +634,20 @@ impl Ctx<'_> {
         }
         let (stretch, along, point, _) = hit.ok_or("too_far")?;
         plan.leading.extend(leading.iter().map(|s| s.id.clone()));
+        // a fixed spine stretch (a roundabout, a held road) keeps its points and its id: the gate becomes its node
+        // nearest to the hit, however many arms it has
+        let fixed = stretch.roundabout || stretch.held;
         // a node of the spine that still is a junction, near the hit
         let snap = spine
             .iter()
+            .filter(|s| !fixed || s.roundabout || s.held)
             .flat_map(|s| [s.start, s.end])
             .filter_map(|n| self.at.get(&n).map(|&p| (n, p)))
             .filter(|&(n, p)| {
                 let d = dist(p, point);
-                (arms.get(&n).copied().unwrap_or(0) >= 3 && d < JUNCTION_SPACING_M) || d <= SPECK_M
+                fixed
+                    || (arms.get(&n).copied().unwrap_or(0) >= 3 && d < JUNCTION_SPACING_M)
+                    || d <= SPECK_M
             })
             .filter(|&(_, p)| within(dist(here, p), ISLAND_MOVE_MAX_M))
             .min_by(|a, b| {
@@ -647,6 +657,8 @@ impl Ctx<'_> {
             });
         let (onto, at, by) = if let Some((node, p)) = snap {
             (node, p, dist(here, p))
+        } else if fixed {
+            return Err("fixed_roads");
         } else {
             let (along, at) = self.cut_place(stretch, along, point)?;
             let by = dist(here, at);

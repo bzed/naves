@@ -42,6 +42,15 @@ pub fn road_with(
     }
 }
 
+/// One stretch of a roundabout (one-way, in the direction drawn).
+pub fn ring_road(family: Family, way: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
+    let mut f = road_with(way, family, Oneway::Forward, false, false, nodes, points);
+    if let FeatureKind::Road { roundabout, .. } = &mut f.kind {
+        *roundabout = true;
+    }
+    f
+}
+
 /// A two-way road of the family.
 pub fn road_of(family: Family, way: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
     road_with(way, family, Oneway::No, false, false, nodes, points)
