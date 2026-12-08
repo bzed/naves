@@ -23,9 +23,10 @@ Also read `docs/superpowers/specs/2026-11-18-network-cleanup-design.md` and `AGE
 
 ## Global Constraints
 
-- The spec's open questions are answered by the maintainer before the task they concern starts (question 1 and 2:
-  Task 5; 3, 4, 8: Task 8; 5: Task 10; 6: Task 11; 7: Task 6). Until then the recommendation in the spec holds.
+- The maintainer decided the spec's open questions on 2026-12-08 (spec, *Decisions*): nothing is left to ask
+  before a task starts, except the game runs of Task 13.
 - Constants, exactly: `CARRIAGEWAY_MAX_M = 20.0`, `CARRIAGEWAY_MIN_RUN_M = 30.0`, `CARRIAGEWAY_HEADING_DEG = 25.0`,
+  `TWIN_BRIDGE_MAX_M = 16.0`, `TWIN_BRIDGE_HEADING_DEG = 15.0`, `TWIN_BRIDGE_OVERLAP = 0.8`,
   `ISLAND_FREE_M = 0.0`, `ISLAND_MAX_PERIMETER_M = 400.0`, `ISLAND_MOVE_MAX_M = 20.0`, `ISLAND_ROUNDS = 3`,
   `TWIN_LENGTH_RATIO = 1.25`, `STAGGER_MAX_M = 12.5`, `STAGGER_BEND_MAX_DEG = 30.0`, `T_ARM_MIN_DEG = 70.0`,
   `T_ARM_MAX_DEG = 110.0`, `SQUARE_THROUGH_MAX_DEG = 15.0`, `SQUARE_SHIFT_MAX_M = 30.0`.
@@ -58,6 +59,8 @@ Also read `docs/superpowers/specs/2026-11-18-network-cleanup-design.md` and `AGE
   (Task 2 and Task 5 tests.)
 - An island whose gate would have to move onto a bridge deck or within `APPROACH_M` of its end: kept with
   `deck_end`, the bridge stretch untouched. (Task 6.)
+- Two bridges that are near each other but no pair of one divided road (18 m apart, at an angle, one behind the
+  other, on different layers): never one bridge; the pair is kept with `bridges_apart`. (Task 9.)
 - An OSM copy without `oneway`: no carriageway is merged, the build works, the log line appears once. (Task 9.)
 - A graph cut at the map's edge (negative node ids) through an island or a pair: the cut ends stay at the edge, no
   node with a negative id is moved. (Tasks 6 and 9.)
@@ -357,6 +360,10 @@ manual, changelog; tests in `tests/netclean_carriageways.rs`, `tests/validate.rs
   pub fn merge_carriageways(graph: &RoadGraph, widths: &dyn Fn(Family) -> f64, cell_m: f64)
       -> (RoadGraph, Vec<MergedCarriageways>, Vec<KeptCarriageways>)
   ```
+  `pub const TWIN_BRIDGE_MAX_M: f64 = 16.0; pub const TWIN_BRIDGE_HEADING_DEG: f64 = 15.0;
+  pub const TWIN_BRIDGE_OVERLAP: f64 = 0.8;`
+  `pub fn twin_decks(a: &Stretch, b: &Stretch) -> bool` (both bridges or both tunnels, the same `layer`, and the
+  spec's three measures deck against deck at 1 m samples).
   `pub const CARRIAGEWAYS_ENABLED: bool = false;`, `CleanReport::carriageways`, `CleanReport::carriageways_kept`,
   `Rule::RoadCarriagewaysMerged` (`"road_carriageways_merged"`), `Rule::RoadCarriagewaysKept`
   (`"road_carriageways_kept"`), `roads.simplify.carriageways_merged`.
@@ -372,7 +379,19 @@ manual, changelog; tests in `tests/netclean_carriageways.rs`, `tests/validate.rs
   - `a_pair_that_keeps_its_distance_stays`: `dual(18.0)`: graph unchanged, both lists empty.
   - `a_bridge_on_one_side_keeps_the_pair`: one carriageway `bridge: true`: unchanged, `KeptCarriageways` with
     `"mixed_bridge"`.
-  - `two_bridges_become_one`: both `bridge: true`: the merged stretches are bridges.
+  - `twin_bridges_become_one`: `dual(8.0)` where the part from x = 60 to 140 of both carriageways is a way of its
+    own with `bridge: true`, `layer: 1`: the merged stretch between x = 60 and 140 (± 1) is a bridge, the rest is
+    not; `twin_decks` of the two bridge stretches is `true`.
+  - `bridges_18_m_apart_are_never_one_bridge`: `dual(18.0)` with the same two bridges, and a side road that brings
+    the carriageways to 6 m apart outside the bridges (so that the pair disturbs): the graph is unchanged,
+    `KeptCarriageways` with `"bridges_apart"`; `twin_decks` is `false`. The same at 16.5 m.
+  - `bridges_at_an_angle_are_no_twins`: two bridge stretches 8 m apart at their middles, at 20 degrees to each
+    other: `twin_decks` is `false`.
+  - `a_bridge_behind_the_other_is_no_twin`: one bridge from x = 60 to 100, the other from x = 100 to 140, 8 m
+    apart: `twin_decks` is `false` (no overlap); from x = 60 to 140 and x = 90 to 140: `false` (62 % of the longer
+    deck); from x = 60 to 140 and x = 70 to 140: `true` (87 %).
+  - `bridges_on_different_layers_are_no_twins`: `layer` 1 and 2: `false`.
+  - `twin_tunnels_follow_the_same_rule`: both `tunnel: true`, 8 m apart: `true`; 18 m: `false`.
   - `a_pair_cut_at_the_map_edge_ends_between_the_cuts`: both carriageways end in negative node ids at x = 200: the
     merged road ends at (200, 0) ± 0.1 in a node with a negative id.
   - `a_pair_that_ends_on_a_third_road_ends_in_one_node`: the carriageways end at (200, 3) and (200, -3) on a road
@@ -386,7 +405,8 @@ manual, changelog; tests in `tests/netclean_carriageways.rs`, `tests/validate.rs
   pairs within `JUNCTION_MERGE_M` joined, lower id stays; other stretches rewired and re-aimed over
   `max(JUNCTION_MERGE_M, 2 * move)`; a stretch whose ends are now one node and that is shorter than
   `CARRIAGEWAY_MAX_M` dropped; the ends of the run as the spec lists; names `<lowest way id>/pair<n>`), the
-  refusals, the wiring in `clean_steps` before `drop_sidepaths`, the findings and report fields. In
+  twin test (`twin_decks`; the merged bridge covers what both decks cover; a pair with two bridges or tunnels that
+  are no twins is kept whole), the refusals, the wiring in `clean_steps` before `drop_sidepaths`, the findings and report fields. In
   `fitted_graph_from`, when the graph has roads and no stretch has a direction, one
   `tracing::info!("no one-way roads in the OSM copy: refresh the import to merge split carriageways")`.
 - [ ] **Step 4:** `T netclean_carriageways`, `T validate`, `T netclean`, then `make check`.
@@ -420,8 +440,9 @@ manual, changelog; tests in `tests/netclean_carriageways.rs`, `tests/validate.rs
 
 ### Task 11: square joins
 
-Start only when the T rule (70 to 110 degrees, through road nearly straight) is on `main` or the maintainer has
-answered the spec's question 6. If the T rule has brought its own constants, use them and do not add
+Start only when the T rule (70 to 110 degrees, through road nearly straight) is on `main` (maintainer, spec
+decision 6). If the T rule does not come in that form, this task is dropped: change the sidepath step's shallow
+merge to end at a right angle instead, with a plan of its own. If the T rule has brought its own constants, use them and do not add
 `T_ARM_MIN_DEG`/`T_ARM_MAX_DEG`.
 
 **Files:** create `crates/naves-core/src/netclean/square.rs`, test `crates/naves-core/tests/netclean_square.rs`;

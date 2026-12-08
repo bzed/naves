@@ -8,8 +8,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 Status: design, 2026-12-08. Written by the assistant from the maintainer's task ("find an algorithm to simplify roads
 so they keep their intended usage but road splits - like at large crossings or other parts - are simplified") and two
 game screenshots. The maintainer could not be asked while this was written: decisions the maintainer made earlier
-are marked **(maintainer)**, everything else is the assistant's call, and what needs the maintainer's word is listed
-under *Open questions*, each with a recommendation.
+are marked **(maintainer)**, everything else is the assistant's call. The ten questions this design left open were
+answered by the maintainer on 2026-12-08; they are in *Decisions*.
 
 This design extends the network clean-up (`2026-11-18-network-cleanup-design.md`, module `netclean`). It adds steps to
 that stage; it does not add a second stage or a second graph.
@@ -107,7 +107,7 @@ These are the invariants. Each is a test (see *Tests*).
 - Grade-separated interchanges. Ramps between roads at different heights carry a connection and stay; the ramp of a
   levelled crossing is already dropped (`drop_levelled_ramps`).
 - New junction pieces, a change to how pieces are chosen, the height solve.
-- Parallel roads of the same rank that are not carriageways of one road (a frontage road). See *Open questions*.
+- Parallel roads of the same rank that are not carriageways of one road (a frontage road) **(maintainer)**.
 
 ### Anti-goals
 
@@ -239,7 +239,7 @@ leave less than one terrain cell between them, that is, the lines are closer tha
 **The merge.**
 
 - The new line is the middle between the two, sampled at 1 m and thinned as `without_specks` does. It is two-way,
-  of the pair's family, a bridge where both are bridges, a tunnel where both are tunnels.
+  of the pair's family, a bridge where the two sides are twin bridges, a tunnel where they are twin tunnels.
 - Every node on either carriageway within the run gets its place on the middle line (the nearest point). Two nodes,
   one from each side, that land within `JUNCTION_MERGE_M` (6 m) of each other become one (the lower id stays): a side
   road from the left and one from the right become one crossing.
@@ -253,8 +253,27 @@ leave less than one terrain cell between them, that is, the lines are closer tha
   nodes; otherwise a new node, and each remaining carriageway is re-aimed to it over twice its offset.
 - The new stretches are named `<lowest way id of the pair>/pair<n>`; the carriageways' own stretches go.
 
+**Twin bridges** **(maintainer, 2026-12-08: a road part on the other side of a mountain must never be merged into
+one bridge; only two bridges that are really the pair of one divided road)**. Two bridge stretches of a pair become
+one bridge only if all of this holds, measured deck against deck, not carriageway against carriageway:
+
+- every sample (1 m) of each deck that has the other deck beside it is within `TWIN_BRIDGE_MAX_M` (16 m, centre line
+  to centre line) of the other deck's line. 16 m is the widest road (Asf1, 12 m) plus one terrain cell of 4 m: two
+  decks further apart than that can stand side by side as two bridges, so nothing is gained by merging them. It is
+  stricter than the 20 m of the pair itself;
+- the headings there are opposite in driving direction, the lines parallel, within `TWIN_BRIDGE_HEADING_DEG`
+  (15 degrees, the duplicate drop's number);
+- at least `TWIN_BRIDGE_OVERLAP` (0.8) of the length of each deck has the other deck beside it, so the two start
+  and end at about the same place;
+- the two have the same `layer`.
+
+The merged bridge runs over the part that both decks cover; what one deck is longer by is ordinary road of the merged
+line. Twin tunnels follow the same rule. Two bridges of a pair that fail the test keep the whole pair as two roads
+(`bridges_apart`). No other step merges a bridge with anything: bridges are on no face (step 2), and a bridge end is
+never moved (steps 3 and 5).
+
 **Kept and reported** (`road_carriageways_kept`, with the reason): one side is a bridge or tunnel where the other is
-not (`mixed_bridge`); a re-aimed road would cross a road it did not cross before (`would_cross`); a held stretch
+not (`mixed_bridge`); both are bridges or tunnels that are no twins (`bridges_apart`); a re-aimed road would cross a road it did not cross before (`would_cross`); a held stretch
 would have to move (`held`); a component would split (`would_split`, which cannot happen by construction and is
 checked all the same).
 
@@ -365,7 +384,7 @@ so that it arrives square.
 
 Finding: `road_join_squared` (the stretch, the angle before, the distance the node moved).
 
-This step depends on the T rule's numbers and is built last; see *Open questions*.
+This step depends on the T rule's numbers and is built last, after the T rule is in **(maintainer)**.
 
 ### What a failed step does
 
@@ -389,6 +408,9 @@ whole.
 | `CARRIAGEWAY_MAX_M` | 20.0 | 1 | furthest apart two carriageways of one road run (map metres) |
 | `CARRIAGEWAY_MIN_RUN_M` | 30.0 | 1 | shortest run that is a pair; shorter splits are islands |
 | `CARRIAGEWAY_HEADING_DEG` | 25.0 | 1 | how far from opposite the two headings may be |
+| `TWIN_BRIDGE_MAX_M` | 16.0 | 1 | furthest apart, centre to centre, two decks that become one bridge **(maintainer: a limit; the number is the assistant's)** |
+| `TWIN_BRIDGE_HEADING_DEG` | 15.0 | 1 | how far from parallel two twin decks may be |
+| `TWIN_BRIDGE_OVERLAP` | 0.8 | 1 | share of each deck's length that has the other deck beside it |
 | `ISLAND_FREE_M` | 0.0 | 2 | an island has less free radius than this |
 | `ISLAND_MAX_PERIMETER_M` | 400.0 | 2 | faces longer than this are not tested |
 | `ISLAND_MOVE_MAX_M` | 20.0 | 2 | furthest a node moves onto the spine (site B needs 14 m) |
@@ -434,8 +456,9 @@ extract.
   (the ring unchanged); two islands side by side (two rounds); each refusal with its reason; a held stretch.
 - **Carriageways:** two one-way roads 6 m apart for 200 m with a side road on each side and a cross road (one road,
   one crossing with four arms, the cross road's middle piece gone); the same 30 m apart (untouched, no finding);
-  cut at the map's edge; ending on a third road at two nodes; a bridge on one side only (kept); without one-way tags
-  (untouched).
+  cut at the map's edge; ending on a third road at two nodes; a bridge on one side only (kept, `mixed_bridge`); twin bridges 8 m
+  apart (one bridge); two bridges 18 m apart, two bridges at 20 degrees to each other, and two bridges of which one
+  starts where the other ends (each kept, `bridges_apart`); without one-way tags (untouched).
 - **Staggered:** two side roads 10 m apart on opposite sides (one crossing); 10 m apart with a bend above 30 degrees
   (kept); three junctions in a row (kept: pairs only).
 - **Square joins:** the fillet's numbers at 30 degrees and `R` = 10 m (node 10 m from `X`, arc from (15.0, 8.66) to
@@ -470,36 +493,33 @@ A step that makes a finding count worse without a reason that can be named stays
 run before the first step and one after each step that is switched on, with the same `sites.json`, so that every
 shot has its "before". A step stays on only if its sites look better and can be driven through.
 
-## Open questions
+## Decisions (maintainer, 2026-12-08)
 
-Each with the assistant's recommendation; none blocks steps 0 and 2.
+The maintainer answered the ten questions this design had left open: the assistant's recommendation holds for each,
+with one addition for twin bridges (8).
 
-1. **How much free ground makes an island?** `ISLAND_FREE_M` 0 m (the pieces touch: 70 faces) or half a cell, 2 m
-   (95 faces: also islands too small to hold a terrain point of their own). *Recommendation:* start at 0, which
-   follows "leave what does not disturb", and look at the 25 extra places in the measurement before raising it.
-2. **A crossing with five or six arms.** Three roads that form a small triangle become one node with up to six arms,
-   which gets no junction piece (an overlay). *Recommendation:* collapse all the same: one overlay is better than
-   three overlapping junctions; the finding says how many arms, so the places can be looked at.
-3. **Carriageways need the `oneway` tag**, so projects have to refresh their OSM copy once. Without the tag, two
-   close parallel roads of the same rank could be a road and its frontage road. *Recommendation:* require the tag.
-4. **Same-rank parallel roads that are not carriageways** (frontage roads) overlap as well and no step handles them.
-   *Recommendation:* leave them out; they are rare, and the sidepath step can be widened to equal ranks later if a
-   site shows up.
-5. **Staggered junctions (step 3)** change real geometry: two side roads 10 m apart become one crossing.
-   *Recommendation:* build it, measure it separately, keep it only if `road_gap` and `join_without_junction` fall;
-   it is the open point of the clean-up design and this is the cheapest answer to it.
-6. **Square joins (step 5)** move a join by up to 30 m along the main road and add an arc that OSM does not have.
-   It also needs the T rule's number for "nearly straight". *Recommendation:* build it after the T rule is in, with
-   15 degrees and 30 m; if the T rule is not wanted in that form, step 5 is dropped and the sidepath step's shallow
-   merge is changed to end at a right angle instead.
-7. **Splitter islands of a kept roundabout** are collapsed onto the ring (the ring does not change).
-   *Recommendation:* yes; the legs are 23 m long at (5297, 6782) and cannot be built beside each other.
-8. **Twin bridges** (both carriageways on bridges) become one bridge; a bridge on one side only keeps the pair.
-   *Recommendation:* as written; Berchtesgaden has no case, so it is tested on a synthetic one only.
-9. **When to switch on.** *Recommendation:* each step on its own, after its measurement and its game check, in the
-   order 2, 1, 3, 5; islands first because both screenshots are islands or their neighbours.
-10. **A user option** to keep a place as drawn exists already (`naves:keep=yes` on a way). *Recommendation:* no new
-    option now.
+1. **How much free ground makes an island.** `ISLAND_FREE_M` starts at 0 m (the pieces touch: 70 faces on the
+   input). The 25 further places that 2 m (half a cell) would add are looked at in the measurement before the value
+   is raised.
+2. **A crossing with five or six arms.** Collapsed all the same: one overlay is better than three overlapping
+   junctions. The finding says how many arms the junction has.
+3. **Carriageways need the `oneway` tag.** Required. A project refreshes its OSM copy once to get it; without it
+   nothing is merged and the build still works.
+4. **Same-rank parallel roads that are not carriageways** (frontage roads) are left out. The sidepath step can be
+   widened to equal ranks later if a site shows up.
+5. **Staggered junctions (step 3)** are built, measured on their own and kept only if `road_gap` and
+   `join_without_junction` fall.
+6. **Square joins (step 5)** are built after the T rule is in, with 15 degrees for "nearly straight" and a shift of
+   at most 30 m. If the T rule does not come in that form, step 5 is dropped and the sidepath step's shallow merge
+   is changed to end at a right angle instead.
+7. **Splitter islands of a kept roundabout** are collapsed onto the ring; the ring does not change.
+8. **Twin bridges** become one bridge, a bridge on one side only keeps the pair, and the distance between two
+   bridges that merge is limited: a road part on the other side of a mountain must never be merged into one bridge,
+   only two bridges that are really the pair of one divided road. The limit the assistant chose is in step 1,
+   *Twin bridges*: 16 m centre to centre, parallel within 15 degrees, each deck beside the other for at least 80 %
+   of its length, the same layer. Berchtesgaden has no case, so it is tested on synthetic ones only.
+9. **When to switch on.** Each step on its own, after its measurement and its game check, in the order 2, 1, 3, 5.
+10. **A user option.** None now; `naves:keep=yes` on a way keeps a place as drawn.
 
 ## Sources
 
