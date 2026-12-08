@@ -90,6 +90,13 @@ pipe's diameter plus `COVER_M`" condition is gone; negative and zero heights are
 - `CulvertCrossing` carries `scale` and `bottom`; the pipe object has that scale and its model origin at
   `bottom - pipe.bottom * s`.
 
+**Pipe only on a fill** (maintainer, 2026-12-08): the elevation data has no stream beds, so at almost every site the
+road lies within a few decimetres of the ground and the pipe would lie about 2.5 m deep under flat ground. A crossing
+gets pipes only where the pipe's top stands at least `PIPE_SHOW_M` = 0.3 m above the stream's ground (`bottom + d >=
+ground + PIPE_SHOW_M`), also after `culvert::crossing_pipes` has lowered a pipe under a road built below the line.
+Otherwise the bridge is still the fill (`BridgeKind::Culvert`, possibly with no crossings), the road crosses the
+stream on the ground, and `bridge_culverted` says that no pipe was placed.
+
 ~~Mouths: item 3 of "Then" (the channels cut at both pipe ends), `MOUTH_M`, `MOUTH_SIDE_M`, `ROW_CAP_SLACK_M`,
 `open_mouths`~~ are removed. The road is plain road on an embankment held to the bridge line; the terrain is not cut
 for the pipe, and a pipe may be buried at its ends. The "a pipe that is buried at either end is a failed culvert"

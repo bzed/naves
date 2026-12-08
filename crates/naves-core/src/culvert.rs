@@ -10,7 +10,7 @@
 //! The pipe's model origin is taken to lie on the pipe's axis, in the middle of its length (the catalog knows only
 //! how far its lowest point is below the origin, see [`crate::catalog::Pipe::bottom`]).
 
-use crate::bridgekind::{BridgeFit, BridgeKind, COVER_M, CulvertCrossing};
+use crate::bridgekind::{BridgeFit, BridgeKind, COVER_M, CulvertCrossing, PIPE_SHOW_M};
 use crate::catalog::Pipe;
 use crate::objects::{ObjectId, PlacedObject};
 
@@ -40,7 +40,8 @@ fn yaw_for(pipe: &Pipe, heading: (f64, f64)) -> f64 {
     }
 }
 
-/// The pipes of the culvert at `crossing`: `count` end to end along the stream, centred on the crossing, each
+/// The pipes of the culvert at `crossing`: none where the road as built lowers them under the ground (see
+/// [`PIPE_SHOW_M`]), else `count` end to end along the stream, centred on the crossing, each
 /// at the crossing's scale, with its bottom at the crossing's `bottom`.
 fn crossing_pipes(
     stretch: &str,
@@ -58,6 +59,10 @@ fn crossing_pipes(
     } else {
         crossing.bottom
     };
+    // lowered so far that the pipe's top no longer shows above the stream's ground: no pipe
+    if bottom + pipe.diameter * crossing.scale < crossing.ground + PIPE_SHOW_M {
+        return Vec::new();
+    }
     let height = bottom - pipe.bottom * crossing.scale;
     let n = crossing.count.max(1);
     (0..n)
@@ -120,35 +125,44 @@ mod tests {
     }
 
     fn crossing() -> CulvertCrossing {
-        // a road level with a stream at 100 m: a 2 m pipe (scale 0.8) sunk 0.5 m under the line
+        // a stream at 100 m under a 3.5 m fill: a 2 m pipe (scale 0.8) resting on the ground
         CulvertCrossing {
             kind: WaterKind::Stream,
             at: (10.0, 20.0),
             heading: (0.0, 1.0),
             ground: 100.0,
-            height: 0.0,
+            height: 3.5,
             scale: 0.8,
-            bottom: 97.5,
+            bottom: 100.0,
             count: 2,
         }
     }
 
     #[test]
     fn a_pipe_under_a_road_cut_below_its_line_goes_down_with_the_road() {
-        // the road was built 2.4 m below the line: the pipe's top stays 0.5 m under the road as built
-        let pipes = crossing_pipes("s", &crossing(), &pipe(), 0, 97.6);
+        // the road was built 2.5 m below the line: the pipe's top stays 0.5 m under the road as built, and still
+        // shows 0.5 m above the ground
+        let pipes = crossing_pipes("s", &crossing(), &pipe(), 0, 101.0);
         assert_eq!(pipes.len(), 2);
         for p in &pipes {
             let top = p.height + 1.25 * 0.8;
-            assert!((top - (97.6 - COVER_M)).abs() < 1e-9, "{}", p.height);
+            assert!((top - (101.0 - COVER_M)).abs() < 1e-9, "{}", p.height);
         }
     }
 
     #[test]
     fn a_road_above_the_line_leaves_the_pipe_where_the_crossing_put_it() {
-        let pipes = crossing_pipes("s", &crossing(), &pipe(), 0, 101.0);
-        assert!((pipes[0].height - (97.5 + 1.25 * 0.8)).abs() < 1e-9);
+        let pipes = crossing_pipes("s", &crossing(), &pipe(), 0, 110.0);
+        assert!((pipes[0].height - (100.0 + 1.25 * 0.8)).abs() < 1e-9);
         let unknown = crossing_pipes("s", &crossing(), &pipe(), 0, f64::NAN);
-        assert!((unknown[0].height - (97.5 + 1.25 * 0.8)).abs() < 1e-9);
+        assert!((unknown[0].height - (100.0 + 1.25 * 0.8)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_road_cut_so_low_that_the_pipe_would_lie_buried_gets_no_pipe() {
+        // the road as built at 100.5 m: the pipe's top would lie at 100.0 m, not 0.3 m above the ground
+        assert_eq!(crossing_pipes("s", &crossing(), &pipe(), 0, 100.5).len(), 0);
+        // at 100.9 m its top lies 0.4 m above the ground: it shows
+        assert_eq!(crossing_pipes("s", &crossing(), &pipe(), 0, 100.9).len(), 2);
     }
 }

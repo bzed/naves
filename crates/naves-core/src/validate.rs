@@ -780,7 +780,7 @@ fn levelled_violations(net: &PlacedNetwork) -> Vec<Violation> {
 
 /// One violation for each bridge built as a fill with culvert pipes (`bridge_culverted`), at its first crossing: the
 /// bridge, the water it crossed (by kind), how high its line stood above it (the highest of its crossings) and how
-/// many pipes were laid.
+/// many pipes were laid; a fill whose pipes would all lie buried says so, at the bridge's middle.
 fn culvert_violations(net: &PlacedNetwork) -> Vec<Violation> {
     net.bridge_fits
         .iter()
@@ -788,7 +788,17 @@ fn culvert_violations(net: &PlacedNetwork) -> Vec<Violation> {
             let BridgeKind::Culvert { crossings, .. } = &f.kind else {
                 return None;
             };
-            let first = crossings.first()?;
+            let Some(first) = crossings.first() else {
+                // every pipe would have lain buried: the road crosses the stream on the ground
+                return Some(violation(
+                    Rule::BridgeCulverted,
+                    f.at,
+                    format!(
+                        "Bridge {} stood too low above the stream for a pipe to show: built as a fill, the road crosses the stream on the ground without a pipe",
+                        f.stretches.join("+"),
+                    ),
+                ));
+            };
             let height = crossings.iter().map(|c| c.height).fold(0.0, f64::max);
             let pipes: usize = crossings.iter().map(|c| c.count).sum();
             let water: Vec<&str> = crossings.iter().map(|c| c.kind.name()).collect();

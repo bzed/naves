@@ -66,6 +66,10 @@ pub const CULVERT_MAX_M: f64 = 6.0;
 pub const CULVERT_WATER_MAX_M: f64 = 2.5;
 /// The cover over a culvert pipe, in metres: the pipe's top lies this far under the bridge's line.
 pub const COVER_M: f64 = 0.5;
+/// The least height, in metres, the top of a culvert pipe must stand above the stream's ground for a pipe to be
+/// placed: where the pipe would lie buried (the road level with the ground) the road crosses the stream on the
+/// ground, without a pipe.
+pub const PIPE_SHOW_M: f64 = 0.3;
 /// How much of the crossing under a bridge a part must cover beyond the crossing itself, on each side, in metres.
 pub const WATER_MARGIN_M: f64 = 1.0;
 /// The room a bridge span may reach past the end of its stretch ([`straight_room`]) is cut where the road beyond
@@ -1423,6 +1427,10 @@ fn culvert(
         let scale = diameter / pipe.diameter;
         // resting on the stream's ground where the fill is high, else the cover under the line, in the ground
         let bottom = ground.min(ground + height - COVER_M - diameter);
+        // a pipe that lies buried under the ground is of no use: the road crosses the stream on the ground
+        if bottom + diameter < ground + PIPE_SHOW_M - EPS_M {
+            continue;
+        }
         let footprint = road + 2.0 * height.max(0.0) / FILL_SLOPE;
         let count = whole((footprint / (pipe.length * scale)).ceil())
             .ok_or_else(|| "its pipe count is no number".to_string())?

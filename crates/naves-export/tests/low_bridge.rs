@@ -858,11 +858,12 @@ mod culvert_build {
     }
 
     #[test]
-    fn a_bridge_level_with_the_ground_gets_sunk_scaled_pipes() {
+    fn a_low_bridge_gets_sunk_scaled_pipes_that_show() {
         let dir = tempfile::tempdir().unwrap();
-        let generated = built(dir.path(), 0.0);
+        let generated = built(dir.path(), 1.5);
         let (scale, height) = checked_pipes(&generated);
-        assert!(height.abs() < 0.3, "height {height}");
+        // the stream lies lower than the ground at the ends: the pipe is still 0.3 m above the ground at least
+        assert!(height > 0.5 && height < 1.6, "height {height}");
         // as wide as the stream (2 m) and not as wide as the model
         let pipe = synthetic_catalog().pipe().unwrap().clone();
         assert!(scale < 1.0, "scale {scale}");
@@ -870,6 +871,26 @@ mod culvert_build {
             (scale * pipe.diameter - 2.0).abs() < 0.3,
             "diameter {}",
             scale * pipe.diameter
+        );
+    }
+
+    #[test]
+    fn a_bridge_level_with_the_ground_is_a_fill_without_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let generated = built(dir.path(), 0.0);
+        let fit = generated
+            .bridges
+            .iter()
+            .find(|f| matches!(f.kind, BridgeKind::Culvert { .. }))
+            .unwrap_or_else(|| panic!("no culvert: {:?}", generated.bridges));
+        let BridgeKind::Culvert { crossings, pipe } = &fit.kind else {
+            unreachable!()
+        };
+        assert!(crossings.is_empty(), "{crossings:?}");
+        assert!(
+            generated.objects.iter().all(|o| o.model != pipe.model),
+            "{:?}",
+            generated.objects
         );
     }
 }

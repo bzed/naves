@@ -702,8 +702,11 @@ cut for the pipe. Instead the pipe is **scaled down** to the room under the road
 line above the stream less 0.5 m of cover, but never narrower than the stream and never larger than the model. The
 pipes are placed as objects, end to end along the stream and centred on its crossing with the road, each scaled
 uniformly (so a smaller pipe is also shorter). Their top lies 0.5 m under the line, but never above where the pipe
-rests on the stream's ground: on a high fill the pipe lies on the stream bed, on a low one it is **stuck into the
-terrain** at both ends and need not be passable or visible. How many pipes lie end to end along the stream is the
+rests on the stream's ground: on a high fill the pipe lies on the stream bed, on a low one it is sunk into the
+ground. **A pipe is placed only where it shows:** its top must stand at least 0.3 m above the stream's ground. Where it
+would lie buried (the line level with the ground, or only a little above it, which is almost everywhere, since the
+elevation data has no stream beds) the road still becomes the fill, but crosses the stream on the ground with no
+object at all. How many pipes lie end to end along the stream is the
 footprint of the fill (the road's width plus, on each side, the fill's run at the gentlest embankment slope of the
 earthworks, 0.667) over the scaled pipe's length, rounded up, at least one. A bridge 6 m or more above the stream, one
 over a river, a canal, a wider stream or a water area, and any bridge in an install without the concrete pipe keep
