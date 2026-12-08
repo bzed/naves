@@ -544,6 +544,11 @@ pub const WAY_TAGS: [&str; 14] = [
     "foot",
 ];
 
+/// The tags a water way keeps besides [`WAY_TAGS`]: its `width`, which decides whether a culvert can carry it under a
+/// road (see [`crate::bridgekind::CULVERT_WATER_MAX_M`]). Not part of [`WAY_TAGS`], so the fingerprints of edits on
+/// roads stay as they are.
+pub const WATER_WAY_TAGS: [&str; 1] = ["width"];
+
 /// The `waterway` values that are kept: the water lines that are wide or steady enough to be a dip in a road.
 const WATERWAYS: [&str; 3] = ["stream", "river", "canal"];
 
@@ -552,7 +557,7 @@ const WATERWAYS: [&str; 3] = ["stream", "river", "canal"];
 pub struct OsmWay {
     /// The OSM way id.
     pub id: i64,
-    /// The tags that the classification reads (`highway`, `tracktype`, `surface`, `smoothness`, `service`, `sac_scale`, `trail_visibility`, `bridge`, `tunnel`, `area`, `waterway`, `junction`, `layer`, `foot`).
+    /// The tags that the classification reads (`highway`, `tracktype`, `surface`, `smoothness`, `service`, `sac_scale`, `trail_visibility`, `bridge`, `tunnel`, `area`, `waterway`, `junction`, `layer`, `foot`; a water way also its `width`).
     pub tags: BTreeMap<String, String>,
     /// Node ids in order.
     pub nodes: Vec<i64>,
@@ -570,14 +575,19 @@ pub struct OsmWays {
     pub skipped: usize,
 }
 
-/// The tags of a way kept for the road classification, if it is a highway or a stream, river or canal.
+/// The tags of a way kept for the road classification, if it is a highway or a stream, river or canal, and for a
+/// water way its `width` as well ([`WATER_WAY_TAGS`]).
 fn way_tags_of(tags: &BTreeMap<String, String>) -> Option<BTreeMap<String, String>> {
-    let wanted = tags.iter().any(|(key, value)| {
-        key == "highway" || (key == "waterway" && WATERWAYS.contains(&value.as_str()))
-    });
+    let water = tags
+        .get("waterway")
+        .is_some_and(|value| WATERWAYS.contains(&value.as_str()));
+    let wanted = water || tags.contains_key("highway");
     wanted.then(|| {
         tags.iter()
-            .filter(|(key, _)| WAY_TAGS.contains(&key.as_str()))
+            .filter(|(key, _)| {
+                WAY_TAGS.contains(&key.as_str())
+                    || (water && WATER_WAY_TAGS.contains(&key.as_str()))
+            })
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect()
     })

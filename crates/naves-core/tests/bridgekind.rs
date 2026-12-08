@@ -15,13 +15,13 @@
 use naves_core::bridgefit::Below;
 use naves_core::bridgekind::{
     BridgeFit, BridgeKind, BridgeSite, BridgeWater, CHAIN_JOINT_MAX_DEG, Choice, FILL_MAX_M,
-    Fallback, GROW_KEEP_M, GROW_SIDEWAYS_M, LEVEL_MAX_M, Lead, RoomEnd, bridge_kind, choose,
-    chord_stations, deep_gaps, fit_bridges, fit_bridges_with_water, panel_grid, panel_slab,
+    Fallback, GROW_KEEP_M, GROW_SIDEWAYS_M, LEVEL_MAX_M, Lead, RoomEnd, WaterUnder, bridge_kind,
+    choose, chord_stations, deep_gaps, fit_bridges, fit_bridges_with_water, panel_grid, panel_slab,
     straight_room,
 };
 use naves_core::catalog::testing::{synthetic_catalog, synthetic_models};
 use naves_core::catalog::{Family, PANELS_PREFIX, PieceCatalog, Slab};
-use naves_core::features::{Feature, FeatureKind, Source};
+use naves_core::features::{Feature, FeatureKind, Source, WaterKind};
 use naves_core::roadnet::{RoadGraph, Stretch, build_graph};
 
 fn near(a: f64, b: f64, tol: f64) -> bool {
@@ -102,6 +102,8 @@ fn site_line<'a>(
         below: Vec::new(),
         others: Vec::new(),
         reach: room,
+        waters: Vec::new(),
+        in_water_area: false,
         points: own,
         line,
         line_offset,
@@ -2065,4 +2067,321 @@ fn a_lead_laid_beyond_a_bend_keeps_the_metres_of_the_road_beside_the_bridge() {
             len(s)
         );
     }
+}
+
+// --- culverts: a low bridge over a small stream ------------------------------------------------------------------
+
+/// A 30 m bridge on ground that falls `rise` metres in a 6 m wide channel at its middle (the bridge's line is level
+/// with the ground at its ends), with `water` under it.
+fn over_channel(rise: f64, water: Vec<WaterUnder>) -> BridgeSite<'static> {
+    let ground: &'static dyn Fn(f64, f64) -> f64 =
+        Box::leak(Box::new(move |along: f64, _: f64| {
+            if (along - 15.0).abs() <= 3.0 {
+                -rise
+            } else {
+                0.0
+            }
+        }));
+    let mut s = site_line(30.0, Family::Asf1, ROOM, &[], vec![(12.0, 18.0)], ground);
+    s.waters = water;
+    s
+}
+
+/// A water line of `kind` and `width` crossing the middle of a bridge that runs along x.
+fn water_at_middle(kind: WaterKind, width: f64) -> WaterUnder {
+    WaterUnder {
+        kind,
+        width,
+        station: 15.0,
+        at: (15.0, 0.0),
+        heading: (0.0, 1.0),
+    }
+}
+
+/// What the same bridge becomes without the water data: the choice a culvert must differ from.
+fn without_water(rise: f64) -> Choice {
+    choose(&synthetic_catalog(), &over_channel(rise, Vec::new()))
+}
+
+/// `choice` without its reason for not being a culvert, and that reason: a bridge over water that is no culvert is
+/// the bridge it would be without the water, and says why it is no culvert.
+fn no_culvert(mut choice: Choice) -> (Choice, String) {
+    let at = choice
+        .fallback
+        .iter()
+        .position(|f| matches!(f, Fallback::NoCulvert { .. }))
+        .unwrap_or_else(|| panic!("no reason for not being a culvert: {:?}", choice.fallback));
+    let why = choice.fallback.remove(at).to_string();
+    (choice, why)
+}
+
+fn culvert_of(
+    kind: &BridgeKind,
+) -> (
+    &Vec<naves_core::bridgekind::CulvertCrossing>,
+    &naves_core::catalog::Pipe,
+) {
+    match kind {
+        BridgeKind::Culvert { crossings, pipe } => (crossings, pipe),
+        other => panic!("no culvert: {other:?}"),
+    }
+}
+
+#[test]
+fn a_low_bridge_over_a_small_stream_is_a_fill_with_a_culvert() {
+    let c = synthetic_catalog();
+    let choice = choose(
+        &c,
+        &over_channel(4.0, vec![water_at_middle(WaterKind::Stream, 2.0)]),
+    );
+    let (crossings, pipe) = culvert_of(&choice.kind);
+    assert!(pipe.model.ends_with("misc_concretepipe.p3d"), "{pipe:?}");
+    assert_eq!(crossings.len(), 1, "{crossings:?}");
+    let x = &crossings[0];
+    assert_eq!(x.at, (15.0, 0.0));
+    assert_eq!(x.heading, (0.0, 1.0));
+    assert!(near(x.ground, -4.0, 1e-9), "{x:?}");
+    assert!(near(x.height, 4.0, 1e-9), "{x:?}");
+    // the footprint: the road and the fill's slopes on both sides, in whole pipes
+    let road = c.pieces(Family::Asf1)[0].width;
+    let footprint = road + 2.0 * 4.0 / naves_core::conform::FILL_SLOPE;
+    let expected = (footprint / pipe.length).ceil();
+    assert!(
+        near(f64::from(u32::try_from(x.count).unwrap()), expected, 1e-9),
+        "{x:?} {expected}"
+    );
+    // plain road held to the bridge line, like an embankment
+    assert!(choice.on_embankment);
+    assert_eq!(choice.length, 0.0);
+    assert_eq!(choice.grown, (0.0, 0.0));
+    assert_eq!(choice.kind.to_string(), format!("culvert x {}", x.count));
+}
+
+#[test]
+fn a_ditch_and_a_drain_are_small_streams_too() {
+    let c = synthetic_catalog();
+    for kind in [WaterKind::Ditch, WaterKind::Drain] {
+        let choice = choose(&c, &over_channel(4.0, vec![water_at_middle(kind, 1.0)]));
+        assert!(
+            matches!(choice.kind, BridgeKind::Culvert { .. }),
+            "{kind:?}"
+        );
+    }
+    // a stream of exactly the limit is small
+    let choice = choose(
+        &c,
+        &over_channel(4.0, vec![water_at_middle(WaterKind::Stream, 2.5)]),
+    );
+    assert!(matches!(choice.kind, BridgeKind::Culvert { .. }));
+}
+
+#[test]
+fn a_bridge_of_six_metres_and_more_over_a_stream_stays_a_bridge() {
+    let c = synthetic_catalog();
+    for rise in [6.0, 7.0] {
+        let choice = choose(
+            &c,
+            &over_channel(rise, vec![water_at_middle(WaterKind::Stream, 2.0)]),
+        );
+        let (choice, why) = no_culvert(choice);
+        assert_eq!(choice, without_water(rise), "{rise}");
+        assert!(why.starts_with("no culvert: it stands"), "{why}");
+        assert!(why.ends_with("a culvert needs less than 6 m"), "{why}");
+        assert!(!matches!(choice.kind, BridgeKind::Culvert { .. }));
+    }
+}
+
+#[test]
+fn a_river_or_a_wide_stream_keeps_the_bridge() {
+    let c = synthetic_catalog();
+    for (kind, width) in [
+        (WaterKind::River, 2.0),
+        (WaterKind::Canal, 2.0),
+        (WaterKind::Stream, 4.0),
+        (WaterKind::Ditch, 2.6),
+    ] {
+        let choice = choose(&c, &over_channel(4.0, vec![water_at_middle(kind, width)]));
+        let (choice, why) = no_culvert(choice);
+        assert_eq!(choice, without_water(4.0), "{kind:?} {width}");
+        assert!(why.contains("is no small stream"), "{why}");
+    }
+    // one big water among small ones is enough
+    let choice = choose(
+        &c,
+        &over_channel(
+            4.0,
+            vec![
+                water_at_middle(WaterKind::Stream, 2.0),
+                water_at_middle(WaterKind::River, 8.0),
+            ],
+        ),
+    );
+    assert!(!matches!(choice.kind, BridgeKind::Culvert { .. }));
+}
+
+#[test]
+fn a_stream_inside_a_water_area_keeps_the_bridge() {
+    let mut s = over_channel(4.0, vec![water_at_middle(WaterKind::Stream, 2.0)]);
+    s.in_water_area = true;
+    let (choice, why) = no_culvert(choose(&synthetic_catalog(), &s));
+    assert_eq!(choice, without_water(4.0));
+    assert_eq!(why, "no culvert: it stands over a water area");
+}
+
+/// The scale and the bottom a crossing of `width` at `height` must get: the pipe as wide as the stream at least and
+/// as high as the fill leaves room for (the cover under the line), never larger than the model; its top the cover
+/// under the line, but never above where it rests on the ground.
+fn expected_pipe(pipe: &naves_core::catalog::Pipe, width: f64, height: f64) -> (f64, f64) {
+    use naves_core::bridgekind::COVER_M;
+    let d = (height - COVER_M).max(width).min(pipe.diameter);
+    let ground = -height;
+    (d / pipe.diameter, ground.min(-COVER_M - d))
+}
+
+#[test]
+fn a_bridge_level_with_the_ground_or_low_over_a_stream_is_a_culvert_with_a_scaled_pipe() {
+    let c = synthetic_catalog();
+    for rise in [1.0, 2.9] {
+        let choice = choose(
+            &c,
+            &over_channel(rise, vec![water_at_middle(WaterKind::Stream, 2.0)]),
+        );
+        let (crossings, pipe) = culvert_of(&choice.kind);
+        let x = &crossings[0];
+        let (scale, bottom) = expected_pipe(pipe, 2.0, rise);
+        assert!(near(x.scale, scale, 1e-9), "{rise}: {x:?} {scale}");
+        assert!(near(x.bottom, bottom, 1e-9), "{rise}: {x:?} {bottom}");
+        assert!(x.scale < 1.0, "{rise}: {x:?}");
+        // the pipe is never narrower than the stream
+        assert!(near(x.scale * pipe.diameter, 2.0f64.max(rise - 0.5), 1e-9));
+    }
+    // 1 m: the pipe is as wide as the stream and sunk into the ground, its top 0.5 m above it
+    let choice = choose(
+        &c,
+        &over_channel(1.0, vec![water_at_middle(WaterKind::Stream, 2.0)]),
+    );
+    let (crossings, pipe) = culvert_of(&choice.kind);
+    assert!(near(crossings[0].scale * pipe.diameter, 2.0, 1e-9));
+    assert!(near(crossings[0].bottom, -2.5, 1e-9), "{:?}", crossings[0]);
+}
+
+#[test]
+fn a_pipe_that_would_lie_buried_is_not_placed_but_the_fill_stays() {
+    let c = synthetic_catalog();
+    // level with the ground, or the line under the terrain: the pipe's top would lie under the ground
+    for rise in [0.0, 0.5, -1.0] {
+        let choice = choose(
+            &c,
+            &over_channel(rise, vec![water_at_middle(WaterKind::Stream, 2.0)]),
+        );
+        let (crossings, _) = culvert_of(&choice.kind);
+        assert!(crossings.is_empty(), "{rise}: {crossings:?}");
+        assert!(choice.on_embankment, "{rise}");
+    }
+    // 3 m above the stream the pipe shows
+    let choice = choose(
+        &c,
+        &over_channel(3.0, vec![water_at_middle(WaterKind::Stream, 2.0)]),
+    );
+    assert_eq!(culvert_of(&choice.kind).0.len(), 1);
+}
+
+#[test]
+fn a_high_fill_keeps_the_full_pipe_on_the_stream_bed() {
+    let c = synthetic_catalog();
+    let choice = choose(
+        &c,
+        &over_channel(4.0, vec![water_at_middle(WaterKind::Stream, 2.0)]),
+    );
+    let (crossings, _) = culvert_of(&choice.kind);
+    let x = &crossings[0];
+    assert!(near(x.scale, 1.0, 1e-9), "{x:?}");
+    assert!(near(x.bottom, x.ground, 1e-9), "{x:?}");
+}
+
+#[test]
+fn a_narrow_ditch_level_with_the_ground_gets_a_pipe_as_wide_as_the_ditch() {
+    let c = synthetic_catalog();
+    let choice = choose(
+        &c,
+        &over_channel(1.0, vec![water_at_middle(WaterKind::Ditch, 1.5)]),
+    );
+    let (crossings, pipe) = culvert_of(&choice.kind);
+    assert!(near(crossings[0].scale * pipe.diameter, 1.5, 1e-9));
+    assert!(near(crossings[0].bottom, -2.0, 1e-9), "{:?}", crossings[0]);
+}
+
+#[test]
+fn the_count_follows_the_scaled_pipe_length() {
+    let c = synthetic_catalog();
+    let choice = choose(
+        &c,
+        &over_channel(1.0, vec![water_at_middle(WaterKind::Stream, 2.0)]),
+    );
+    let (crossings, pipe) = culvert_of(&choice.kind);
+    let x = &crossings[0];
+    let road = c.pieces(Family::Asf1)[0].width;
+    let footprint = road + 2.0 / naves_core::conform::FILL_SLOPE;
+    let expected = (footprint / (pipe.length * x.scale)).ceil();
+    assert!(
+        near(f64::from(u32::try_from(x.count).unwrap()), expected, 1e-9),
+        "{x:?} {expected}"
+    );
+}
+
+#[test]
+fn without_a_pipe_in_the_catalog_the_bridge_stays() {
+    let mut models = synthetic_models();
+    models.retain(|path, _| !path.contains("concretepipe"));
+    let c = PieceCatalog::from_models(&models).unwrap();
+    assert!(c.pipe().is_none());
+    let s = over_channel(4.0, vec![water_at_middle(WaterKind::Stream, 2.0)]);
+    let choice = choose(&c, &s);
+    assert!(
+        !matches!(choice.kind, BridgeKind::Culvert { .. }),
+        "{choice:?}"
+    );
+}
+
+#[test]
+fn a_road_below_or_a_deep_gap_beside_the_stream_keeps_the_bridge() {
+    let c = synthetic_catalog();
+    // a road below
+    let mut s = over_channel(4.0, vec![water_at_middle(WaterKind::Stream, 2.0)]);
+    s.below = vec![Below {
+        station: 5.0,
+        angle: 1.5,
+        family: Family::Asf1,
+        at: (5.0, 0.0),
+        lower: "road".to_string(),
+    }];
+    assert!(!matches!(choose(&c, &s).kind, BridgeKind::Culvert { .. }));
+    // a deep gap away from the stream's own crossing
+    let ground: &'static dyn Fn(f64, f64) -> f64 = Box::leak(Box::new(|along: f64, _: f64| {
+        if (along - 15.0).abs() <= 3.0 {
+            -4.0
+        } else if (along - 5.0).abs() <= 2.0 {
+            -(LEVEL_MAX_M + 2.0)
+        } else {
+            0.0
+        }
+    }));
+    let mut s = site_line(30.0, Family::Asf1, ROOM, &[], vec![(12.0, 18.0)], ground);
+    s.waters = vec![water_at_middle(WaterKind::Stream, 2.0)];
+    assert!(!deep_gaps(&s).is_empty());
+    assert!(!matches!(choose(&c, &s).kind, BridgeKind::Culvert { .. }));
+}
+
+#[test]
+fn two_small_streams_under_one_bridge_get_a_culvert_each() {
+    let c = synthetic_catalog();
+    let mut second = water_at_middle(WaterKind::Ditch, 1.0);
+    second.station = 15.0;
+    second.at = (15.0, 0.0);
+    let choice = choose(
+        &c,
+        &over_channel(4.0, vec![water_at_middle(WaterKind::Stream, 2.0), second]),
+    );
+    let (crossings, _) = culvert_of(&choice.kind);
+    assert_eq!(crossings.len(), 2);
 }
