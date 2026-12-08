@@ -852,3 +852,150 @@ fn a_pair_that_ends_on_a_roundabout_at_two_nodes_merges() {
     };
     assert_eq!(ring(&g), ring(&input));
 }
+
+/// Whether two stretches of the graph run between the same two nodes on the same line (every point of each within
+/// half a metre of the other).
+fn coincident(graph: &RoadGraph) -> Vec<(String, String)> {
+    let near = |a: &Stretch, b: &Stretch| {
+        a.points.iter().all(|&p| {
+            b.points.windows(2).any(|w| match w {
+                [x, y] => {
+                    let (dx, dy) = (y.0 - x.0, y.1 - x.1);
+                    let len2 = dx * dx + dy * dy;
+                    let t = if len2 > 0.0 {
+                        (((p.0 - x.0) * dx + (p.1 - x.1) * dy) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    (p.0 - x.0 - t * dx).hypot(p.1 - x.1 - t * dy) < 0.5
+                }
+                _ => false,
+            })
+        })
+    };
+    let mut found = Vec::new();
+    for (i, a) in graph.stretches.iter().enumerate() {
+        for b in graph.stretches.iter().skip(i + 1) {
+            if (a.start.min(a.end), a.start.max(a.end)) == (b.start.min(b.end), b.start.max(b.end))
+                && near(a, b)
+                && near(b, a)
+            {
+                found.push((a.id.clone(), b.id.clone()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_cross_road_that_meets_the_sides_10_m_apart_leaves_no_double() {
+    let f = Family::Asf1;
+    let n = |way, first, last, count| nodes_of(way, first, last, count);
+    let features = vec![
+        road_on_layer(
+            1,
+            f,
+            Oneway::Forward,
+            0,
+            &n(1, 100, 20, 3),
+            &[(-20.0, 0.0), (0.0, 3.0), (95.0, 3.0)],
+        ),
+        road_on_layer(
+            2,
+            f,
+            Oneway::Forward,
+            0,
+            &n(2, 20, 101, 3),
+            &[(95.0, 3.0), (200.0, 3.0), (220.0, 0.0)],
+        ),
+        road_on_layer(
+            3,
+            f,
+            Oneway::Forward,
+            0,
+            &n(3, 101, 21, 3),
+            &[(220.0, 0.0), (200.0, -3.0), (105.0, -3.0)],
+        ),
+        road_on_layer(
+            4,
+            f,
+            Oneway::Forward,
+            0,
+            &n(4, 21, 100, 3),
+            &[(105.0, -3.0), (0.0, -3.0), (-20.0, 0.0)],
+        ),
+        road_of(Family::Asf3, 7, &[100, 102], &[(-20.0, 0.0), (-80.0, 0.0)]),
+        road_of(Family::Asf3, 8, &[101, 103], &[(220.0, 0.0), (280.0, 0.0)]),
+        road_of(
+            Family::Asf3,
+            9,
+            &[30, 20, 21, 31],
+            &[(95.0, 40.0), (95.0, 3.0), (105.0, -3.0), (105.0, -40.0)],
+        ),
+    ];
+    let (g, done, kept) = merged(&features);
+    assert_eq!((done.len(), kept.len()), (1, 0), "{done:?} {kept:?}");
+    assert_eq!(coincident(&g), Vec::new());
+}
+
+#[test]
+fn a_pair_that_meets_at_a_sharp_tip_runs_to_the_tip() {
+    let f = Family::Asf1;
+    let n = |way, first, last, count| nodes_of(way, first, last, count);
+    let features = vec![
+        road_on_layer(
+            1,
+            f,
+            Oneway::Forward,
+            0,
+            &n(1, 100, 2, 3),
+            &[(-20.0, 0.0), (0.0, 3.0), (100.0, 3.0)],
+        ),
+        road_on_layer(
+            2,
+            f,
+            Oneway::Forward,
+            0,
+            &n(2, 2, 101, 3),
+            &[(100.0, 3.0), (190.0, 3.0), (200.0, 0.0)],
+        ),
+        road_on_layer(
+            3,
+            f,
+            Oneway::Forward,
+            0,
+            &n(3, 101, 5, 3),
+            &[(200.0, 0.0), (190.0, -3.0), (100.0, -3.0)],
+        ),
+        road_on_layer(
+            4,
+            f,
+            Oneway::Forward,
+            0,
+            &n(4, 5, 100, 3),
+            &[(100.0, -3.0), (0.0, -3.0), (-20.0, 0.0)],
+        ),
+        road_of(Family::Asf3, 7, &[100, 102], &[(-20.0, 0.0), (-80.0, 0.0)]),
+        road_of(Family::Asf3, 8, &[101, 103], &[(200.0, 0.0), (260.0, 0.0)]),
+        road_of(Family::Asf3, 5, &[2, 7], &[(100.0, 3.0), (100.0, 23.0)]),
+        road_of(Family::Asf3, 6, &[5, 8], &[(100.0, -3.0), (100.0, -23.0)]),
+    ];
+    let (g, done, kept) = merged(&features);
+    assert_eq!((done.len(), kept.len()), (1, 0), "{done:?} {kept:?}");
+    assert_eq!(coincident(&g), Vec::new());
+    // the merged line starts at the tip node
+    let tip = g
+        .stretches
+        .iter()
+        .filter(|s| s.id.contains("/pair") && (s.start == 101 || s.end == 101))
+        .count();
+    assert_eq!(
+        tip,
+        1,
+        "{:?}",
+        g.stretches
+            .iter()
+            .map(|s| (&s.id, s.start, s.end))
+            .collect::<Vec<_>>()
+    );
+}

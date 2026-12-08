@@ -902,7 +902,7 @@ fn apply(
 }
 
 /// The points of a polyline every metre along it, and its last point.
-fn every_metre(points: &[Point]) -> Vec<Point> {
+pub(super) fn every_metre(points: &[Point]) -> Vec<Point> {
     let length = polyline_length(points);
     let mut out: Vec<Point> = Vec::new();
     let mut along = 0.0;

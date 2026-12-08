@@ -970,10 +970,19 @@ fn merge_pair(
     }
     let mut out: Vec<Stretch> = Vec::new();
     let mut dropped: Vec<String> = Vec::new();
+    let piece_nodes: BTreeSet<i64> = pieces.iter().flat_map(|p| [p.start, p.end]).collect();
     for s in &rest {
         if touches(s) {
             let now = moved_stretch_with(s, &moved, &over);
-            if now.start == now.end && polyline_length(&now.points) < CARRIAGEWAY_MAX_M {
+            // a road between two nodes of the merged line that now lies on it (the piece of an oblique cross road
+            // between the carriageways) would be built on top of it
+            let on_line = piece_nodes.contains(&now.start)
+                && piece_nodes.contains(&now.end)
+                && super::island::every_metre(&now.points)
+                    .iter()
+                    .all(|&p| nearest(&line, p).is_some_and(|(_, _, d)| d <= DOUBLE_M));
+            if (now.start == now.end && polyline_length(&now.points) < CARRIAGEWAY_MAX_M) || on_line
+            {
                 dropped.push(s.id.clone());
                 continue;
             }
@@ -1050,6 +1059,13 @@ impl Cuts {
 
 /// How close to the end of a stretch a cut has to be to count as at the end (no stretch is cut).
 const CUT_END_M: f64 = 1.0;
+
+/// The longest stretch at the tip of an island where the carriageways may turn away from each other and still be
+/// one line to the tip (samples of one metre, so metres).
+const TIP_MAX_SAMPLES: usize = 25;
+
+/// A road between two nodes of the merged line that lies within this distance of it all along is a double (metres).
+const DOUBLE_M: f64 = 1.0;
 
 /// Cuts the stretches `ids` of one side at `cuts`; returns the ids of what lies inside the run. `forward` is whether
 /// the side is side a (driven as drawn when `Forward`) or side b (driven against a).
@@ -1147,13 +1163,30 @@ fn trimmed(
 ) -> Result<(RoadGraph, CarriagewayPair), &'static str> {
     let m = Merge::new(graph, pair)?;
     let sampled = m.sample()?;
-    let first = sampled.iter().position(|s| s.ok).ok_or("ends_apart")?;
-    let last = sampled.iter().rposition(|s| s.ok).ok_or("ends_apart")?;
+    let mut first = sampled.iter().position(|s| s.ok).ok_or("ends_apart")?;
+    let mut last = sampled.iter().rposition(|s| s.ok).ok_or("ends_apart")?;
     if sampled
         .get(first..=last)
         .is_none_or(|run| run.iter().any(|s| !s.ok))
     {
         return Err("ends_apart");
+    }
+    // sides that meet in one node (the tip of an island) turn away from each other there: the line runs to the tip
+    // instead of being cut short of it, if only a short stretch of near samples is not beside the other side
+    if let (Some((_, a_nodes)), Some((_, b_nodes))) = (path_of(&m.a), path_of(&m.b)) {
+        let near_only = |run: &[Sampled]| {
+            run.len() <= TIP_MAX_SAMPLES && run.iter().all(|s| within(s.d, CARRIAGEWAY_MAX_M))
+        };
+        if a_nodes.first().is_some_and(|n| b_nodes.first() == Some(n))
+            && sampled.get(..first).is_some_and(near_only)
+        {
+            first = 0;
+        }
+        if a_nodes.last().is_some_and(|n| b_nodes.last() == Some(n))
+            && sampled.get(last + 1..).is_some_and(near_only)
+        {
+            last = sampled.len().saturating_sub(1);
+        }
     }
     let len = |side: &[Stretch]| -> Vec<f64> {
         side.iter().map(|s| polyline_length(&s.points)).collect()
