@@ -2401,3 +2401,122 @@ fn both_directions_put_the_deck_in_the_same_place() {
         dist((a.0.x, a.0.y), (b.0.x, b.0.y)) < 1.5 && dist((a.1.x, a.1.y), (b.1.x, b.1.y)) < 1.5
     );
 }
+
+// ---- a road that comes back to a node it passed, where no junction piece is placed ----
+
+/// A street that ends in a turning circle about 10 m across: it comes up from the south to (500, 500), goes
+/// round the circle and comes back to that node from the north, straight on into itself. The circle's start is
+/// the side arm there and leaves at about 43 degrees, so no T piece is placed; at the street's other end an
+/// asphalt road joins it at 13 degrees, no piece either. The shape (rounded, moved) and the
+/// way and node numbers are those of way 28885432 and the way it continues in on the Berchtesgaden example (©
+/// OpenStreetMap contributors, `ODbL`), where the street lost all its pieces: the numbers decide which way the chain
+/// runs, here from round the circle.
+#[expect(
+    clippy::unreadable_literal,
+    reason = "OpenStreetMap way and node numbers, as written there"
+)]
+fn turning_circle() -> Vec<Feature> {
+    vec![
+        feature(
+            28885432,
+            Family::City,
+            &[
+                317500236,
+                12587533407,
+                6283509082,
+                7461285817,
+                6283509084,
+                317500182,
+                317500240,
+                6283509083,
+                317500239,
+                7461288123,
+                7461285818,
+                317500237,
+                317500236,
+                317500235,
+                317500233,
+                317500232,
+                7461285816,
+                317500227,
+            ],
+            &[
+                (500.0, 500.0),
+                (498.2, 503.2),
+                (496.1, 505.0),
+                (494.9, 507.4),
+                (494.9, 510.4),
+                (495.8, 513.0),
+                (498.9, 514.3),
+                (502.1, 513.9),
+                (503.9, 512.3),
+                (504.9, 509.3),
+                (503.9, 506.0),
+                (501.9, 503.7),
+                (500.0, 500.0),
+                (500.9, 491.6),
+                (499.9, 482.2),
+                (497.0, 475.0),
+                (487.1, 462.6),
+                (477.7, 451.7),
+            ],
+        ),
+        feature(
+            28885464,
+            Family::City,
+            &[
+                254043251, 4568836483, 317500527, 4568836482, 317500528, 317500529, 317500530,
+                317500531, 7461285814, 317500532, 317500533, 7461285815, 2704042528, 317500227,
+            ],
+            &[
+                (448.7, 348.7),
+                (446.8, 351.0),
+                (444.9, 354.4),
+                (444.0, 357.3),
+                (443.4, 361.2),
+                (453.0, 379.7),
+                (458.3, 386.0),
+                (466.8, 395.2),
+                (470.6, 402.3),
+                (472.4, 410.3),
+                (474.0, 421.5),
+                (475.0, 431.8),
+                (475.7, 441.5),
+                (477.7, 451.7),
+            ],
+        ),
+        feature(
+            196249360,
+            Family::Asf3,
+            &[254043250, 317500528],
+            &[(437.9, 346.5), (443.4, 361.2)],
+        ),
+    ]
+}
+
+#[test]
+fn a_street_that_comes_back_to_its_own_node_is_placed_all_the_way() {
+    let net = place(&turning_circle());
+    assert_eq!(of_kind(&net, PlacedKind::Junction).len(), 0);
+    assert_eq!(
+        net.junctions_refused.len(),
+        2,
+        "{:?}",
+        net.junctions_refused
+    );
+    // the street between the circle and the asphalt road, about 160 m, has its pieces all the way: a fit that
+    // ran on along the line through the circle's node lost its way and the street got none
+    for along in [
+        (497.0, 475.0),
+        (477.7, 451.7),
+        (472.4, 410.3),
+        (453.0, 379.7),
+    ] {
+        assert!(
+            net.roads.iter().any(|r| r.kind == PlacedKind::Piece
+                && (dist((r.start.x, r.start.y), along) < 8.0
+                    || dist((r.end.x, r.end.y), along) < 8.0)),
+            "no piece near {along:?}"
+        );
+    }
+}

@@ -870,6 +870,9 @@ impl<'a> Placer<'a> {
                     self.plans.push(plan);
                 } else {
                     self.overlay_at(c, i, at, &sides, true);
+                    if self.refused_points.contains(&bits(at)) {
+                        self.split_where_refused(c, i, &sides);
+                    }
                 }
             }
         }
@@ -927,6 +930,41 @@ impl<'a> Placer<'a> {
         }
         self.trim.insert(arm, Self::cut_depth(half));
         self.edge.insert(arm, half);
+    }
+
+    /// Where a junction piece was refused at a node that chain `c` comes back to (a road round a turning circle:
+    /// one of the side arms is the chain's own), the run is split at the crossing between links `boundary` and
+    /// `boundary + 1`, and the stretch that comes back ends under the road that runs on, as its other end does.
+    /// Without the piece the run would pass through the node twice, and its pieces would be fitted along a line
+    /// that runs into itself, which loses its way after the first time round: at the Berchtesgaden example a
+    /// street of 100 m got no pieces at all.
+    fn split_where_refused(&mut self, c: usize, boundary: usize, sides: &[Arm]) {
+        let Some(chain) = self.chains.get(c) else {
+            return;
+        };
+        let next = (boundary + 1) % chain.links.len().max(1);
+        let (Some(a), Some(b)) = (chain.links.get(boundary), chain.links.get(next)) else {
+            return;
+        };
+        let (exit, entry): (Arm, Arm) = ((a.stretch, a.reversed), (b.stretch, !b.reversed));
+        let half = self
+            .graph
+            .stretches
+            .get(a.stretch)
+            .map_or(0.0, |s| self.family_width(s.family) / 2.0);
+        let own: Vec<Arm> = sides
+            .iter()
+            .copied()
+            .filter(|arm| self.chain_of.get(arm.0) == Some(&c))
+            .collect();
+        for arm in own {
+            self.cuts.insert((c, boundary));
+            for end in [exit, entry] {
+                if end.0 == arm.0 {
+                    self.end_under(end, half);
+                }
+            }
+        }
     }
 
     fn stretch_id(&self, stretch: usize) -> Option<String> {
