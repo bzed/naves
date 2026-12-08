@@ -1900,3 +1900,65 @@ ground's. And a side road that ends on a through road in a dip its vertical radi
 within 1 m of the ground when the junction's height was given and the through road broke its radius to reach it; now
 the radius is kept and the end is 1.92 m off the ground (the through road would be 2.77 m). The terrain shaping and the
 `road_misses_terrain` finding show what those cost.
+
+## 11. The T rule, 2026-12
+
+The rule of `docs/superpowers/specs/2026-12-08-t-junction-rule-design.md` measured on the Berchtesgaden example at
+terrain size 2048: `naves build` of the same project copy with the branch's merge base (2689a80, *before*) and with
+the branch (*after*), release builds, nothing else changed.
+
+### 11.1 Counts
+
+| | before | after |
+|---|---|---|
+| T pieces placed (`kr_t_*` in the WRP) | 530 | 177 |
+| X pieces placed (`kr_x_*`) | 26 | 7 |
+| `junction_angle_overlaid` | 0 | 423 |
+| `road_gap` | 353 | **71** |
+| `road_conflict` | 1392 | 1458 |
+| `road_misses_terrain` | 4158 | 4377 |
+| `road_not_drivable` | 162 (3669 m) | 188 (4249 m) |
+| `road_kink` | 17 | 16 |
+| `road_grade` | 16 | 14 |
+| `path_too_steep` | 175 (3870 m) | 172 (3812 m) |
+| road pieces | 24 097 | 22 799 |
+| closed / open road ends | 2469 / 353 | 2751 / 71 |
+
+Every other rule has the same count before and after.
+
+Refused plus placed pieces is 607, 51 more than the 556 placed before. A refused crossing does not take the 12.5 m
+that a junction piece keeps free along its through road, so a crossing within 12.5 m of a refused one is now
+planned too, where before it was skipped as too close. 45 of the 423 refused crossings have another refused crossing
+within 12.5 m.
+
+### 11.2 What got worse, and why
+
+`road_conflict` (+66), `road_misses_terrain` (+219) and `road_not_drivable` (+26, 580 m) are overlays. Within 15 m of
+a refused crossing, before and after:
+
+| | before | after |
+|---|---|---|
+| `road_conflict` | 196 | 339 |
+| `road_misses_terrain` | 604 | 856 |
+| `road_not_drivable` | 13 | 26 |
+| `road_gap` | 268 | 14 |
+
+At an overlay the lower road ends under the higher one's edge: the two roads overlap and each wants its own height
+there (`road_conflict`, 0.6 to 1.9 m apart in the samples). The ground under the overlap is shaped for one of them, so
+the other misses it (`road_misses_terrain`, 0.2 to 0.7 m in the samples). Where the lower road arrives at a slant on a
+cross-sloped through road, the end under the edge is steep across (`road_not_drivable`, up to 50 % across in the
+samples). These are the costs of the overlay rule wherever it is used. The planned piece had them as gaps instead:
+268 of the 353 gaps before were within 15 m of a crossing that is now refused, because a square piece at an angled
+crossing left its side road unable to close on the side port.
+
+### 11.3 The two bridges
+
+- **Site 5, bridge `39674984:475604412-475604413`:** before, the deck lay on the side port's heading and road
+  `23632067:475604412-5003057650` missed it by 5.6 m (`road_gap` at (6815, 7697)). After, the deck is turned by the
+  full 10 degrees (`road_kink` of 10.0 degrees at the port) and the gap is 1.3 m. The line needs more than 10 degrees,
+  so a gap is left.
+- **Bridge 174770474 at (3079, 5927):** before, a `road_gap` of 4.0 m. After, the T piece of the crossing 18.5 m
+  away (`kr_t_asf1_city`) is refused and the road meets the bridge with no gap and a `road_kink` of 12.5 degrees.
+
+Whether a car gets through at these sites, and at the crossings that are now overlays, is for the game to show
+(task 7 of the plan, after the maintainer's go-ahead).
