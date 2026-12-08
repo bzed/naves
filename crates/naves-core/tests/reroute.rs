@@ -3591,6 +3591,7 @@ fn road_way(
             roundabout,
             layer: 0,
             use_sidepath: false,
+            oneway: naves_core::features::Oneway::No,
             paving: None,
             held: false,
             plan: false,

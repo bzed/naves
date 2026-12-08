@@ -62,6 +62,7 @@ fn feature(
             roundabout: false,
             layer,
             use_sidepath: false,
+            oneway: naves_core::features::Oneway::No,
             paving: None,
             held: false,
             plan: false,

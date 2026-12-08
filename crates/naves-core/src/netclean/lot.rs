@@ -741,18 +741,17 @@ fn apply(graph: &RoadGraph, plans: &[&Plan], first: i64) -> LotStep {
                         from = along;
                     }
                 }
-                let mut points = slice_points(&s.points, from, to);
-                if start > end {
-                    std::mem::swap(&mut start, &mut end);
-                    points.reverse();
-                }
-                Stretch {
+                let points = slice_points(&s.points, from, to);
+                let mut piece = Stretch {
                     points,
                     start,
                     end,
                     ..s.clone()
+                };
+                if piece.start > piece.end {
+                    piece.turn_around();
                 }
-                .rescaled(*before_m)
+                piece.rescaled(*before_m)
             }
             None => s.clone(),
         })
@@ -777,6 +776,7 @@ fn thin(s: &Stretch, start: i64, end: i64) -> Stretch {
         tunnel: s.tunnel,
         roundabout: s.roundabout,
         layer: s.layer,
+        oneway: s.oneway,
         points: Vec::new(),
         start,
         end,
@@ -1042,6 +1042,7 @@ mod tests {
                 roundabout: false,
                 layer: 0,
                 use_sidepath: false,
+                oneway: crate::features::Oneway::No,
                 paving: None,
                 held: false,
                 plan: false,

@@ -55,8 +55,7 @@ struct Change {
 /// `s` with its ends in the order of their ids.
 fn oriented(mut s: Stretch) -> Stretch {
     if s.start > s.end {
-        std::mem::swap(&mut s.start, &mut s.end);
-        s.points.reverse();
+        s.turn_around();
     }
     s
 }

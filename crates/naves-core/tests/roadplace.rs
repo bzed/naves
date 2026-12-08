@@ -34,6 +34,7 @@ fn feature(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Fe
             roundabout: false,
             layer: 0,
             use_sidepath: false,
+            oneway: naves_core::features::Oneway::No,
             paving: None,
             held: false,
             plan: false,

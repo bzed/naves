@@ -1208,8 +1208,7 @@ fn rewire(s: &mut Stretch, old: i64, new: i64, at: Point) {
         s.end = new;
     }
     if s.start > s.end {
-        std::mem::swap(&mut s.start, &mut s.end);
-        s.points.reverse();
+        s.turn_around();
     }
     s.rescale(before);
 }
@@ -1441,8 +1440,7 @@ impl Ctx<'_> {
                     .get(s.id.as_str())
                     .is_none_or(|b| b.points != s.points)
             {
-                std::mem::swap(&mut s.start, &mut s.end);
-                s.points.reverse();
+                s.turn_around();
             }
         }
         connectors
@@ -1641,6 +1639,7 @@ mod tests {
                 bridge_kind: None,
                 bridge_offset: 0.0,
                 use_sidepath: false,
+                oneway: crate::features::Oneway::No,
                 paved_m: 0.0,
                 unpaved_m: 0.0,
                 held: false,

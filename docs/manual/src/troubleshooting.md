@@ -448,7 +448,7 @@ it.
 
 **`edit_original_changed` (information)**
 The OpenStreetMap original of a `modify` or `delete` in `edits/ways.toml` is not what it was when you made the edit, or
-is not in the OpenStreetMap files any more. The edit is applied anyway (edits always win); the message names the way
+is not in the OpenStreetMap files any more (a refreshed OSM copy now keeps the `oneway` tag, so an edit of a way that has one reports this once). The edit is applied anyway (edits always win); the message names the way
 and the position. Look at the place: if the change in OpenStreetMap is what you wanted, remove the edit.
 
 **`edit_outside_map` (information)**

@@ -15,7 +15,7 @@ use std::f64::consts::{FRAC_PI_4, PI, TAU};
 
 use crate::bridgekind::{BridgeKind, BridgeWater, LEVEL_MAX_M, straight_room, water_crossings};
 use crate::catalog::Family;
-use crate::features::{Feature, FeatureKind};
+use crate::features::{Feature, FeatureKind, Oneway};
 use crate::lot::Paving;
 use crate::profile::rank;
 
@@ -44,6 +44,9 @@ pub struct Stretch {
     /// The `layer` tag of the way, -5 to 5: of two stretches that cross, the one with the higher layer is
     /// above (see [`over_crossings`]).
     pub layer: i8,
+    /// The one-way direction relative to `points` (from the `oneway` tag, or the default of a roundabout and a
+    /// motorway). It cuts a stretch where it changes.
+    pub oneway: Oneway,
     /// Positions in map metres, from `start` to `end`.
     pub points: Vec<(f64, f64)>,
     /// Node id at the first point. Of the two ends, this is the one with the lower id.
@@ -96,6 +99,13 @@ impl Stretch {
     pub(crate) fn rescaled(mut self, from_m: f64) -> Stretch {
         self.rescale(from_m);
         self
+    }
+
+    /// Turns the stretch around: the ends swap, the points and the one-way direction are reversed.
+    pub(crate) fn turn_around(&mut self) {
+        std::mem::swap(&mut self.start, &mut self.end);
+        self.points.reverse();
+        self.oneway = self.oneway.reversed();
     }
 
     /// [`Stretch::rescaled`] in place.
@@ -180,8 +190,39 @@ struct Seg {
     way: i64,
     /// Not part of `attrs`: the tags must not cut a stretch.
     use_sidepath: bool,
+    /// The direction from `a` to `b`. It cuts a stretch, but is compared through the node (see `through`).
+    oneway: Oneway,
     /// Not part of `attrs` either: the surface tag counts metres, it does not cut.
     paving: Option<Paving>,
+}
+
+impl Seg {
+    /// The direction as seen when the segment is walked from `a` to `b` (`forward`) or the other way.
+    fn oneway_walked(&self, forward: bool) -> Oneway {
+        if forward {
+            self.oneway
+        } else {
+            self.oneway.reversed()
+        }
+    }
+
+    /// The direction as seen when walking along the segment so that it ends at `node`.
+    fn oneway_into(&self, node: i64) -> Oneway {
+        if self.b == node {
+            self.oneway
+        } else {
+            self.oneway.reversed()
+        }
+    }
+
+    /// The direction as seen when walking along the segment so that it starts at `node`.
+    fn oneway_from(&self, node: i64) -> Oneway {
+        if self.a == node {
+            self.oneway
+        } else {
+            self.oneway.reversed()
+        }
+    }
 }
 
 fn segments(features: &[Feature]) -> Vec<Seg> {
@@ -195,6 +236,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             roundabout,
             layer,
             use_sidepath,
+            oneway,
             paving,
             held,
             plan,
@@ -227,6 +269,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
                     attrs,
                     way: feature.way_id,
                     use_sidepath,
+                    oneway,
                     paving,
                 });
             }
@@ -242,6 +285,8 @@ struct Walked {
     attrs: Attrs,
     way: i64,
     use_sidepath: bool,
+    /// Relative to the walked order of `points`.
+    oneway: Oneway,
     /// The metres of its segments whose way is tagged paved and unpaved.
     paved_m: f64,
     unpaved_m: f64,
@@ -260,7 +305,12 @@ pub fn build_graph(features: &[Feature]) -> RoadGraph {
     }
     // a node is a joint when exactly two segments with the same attributes meet there
     let joint = |node: i64| match incident.get(&node).map(Vec::as_slice) {
-        Some(&[x, y]) => segs.get(x).map(|s| s.attrs) == segs.get(y).map(|s| s.attrs),
+        Some(&[x, y]) => match (segs.get(x), segs.get(y)) {
+            (Some(sx), Some(sy)) => {
+                sx.attrs == sy.attrs && sx.oneway_into(node) == sy.oneway_from(node)
+            }
+            _ => false,
+        },
         _ => false,
     };
     let other = |node: i64, current: usize| {
@@ -365,12 +415,22 @@ fn walk(
             current = next;
         }
     }
+    assemble(&seq, segs, ring)
+}
+
+/// The walked segments `seq` (segment, walked from `a` to `b`) as one stretch.
+fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
+    let first = seq.front().and_then(|&(i, _)| segs.get(i));
     let mut nodes = Vec::new();
     let mut points = Vec::new();
     let mut way = i64::MAX;
     let (mut paved_m, mut unpaved_m) = (0.0, 0.0);
     let attrs = first.map(|x| x.attrs);
-    for &(i, forward) in &seq {
+    let oneway = seq
+        .front()
+        .and_then(|&(i, forward)| segs.get(i).map(|x| x.oneway_walked(forward)))
+        .unwrap_or_default();
+    for &(i, forward) in seq {
         let Some(seg) = segs.get(i) else { continue };
         way = way.min(seg.way);
         let length = polyline_length(&[seg.pa, seg.pb]);
@@ -407,6 +467,7 @@ fn walk(
             link: false,
         }),
         way,
+        oneway,
         use_sidepath: seq
             .iter()
             .any(|&(i, _)| segs.get(i).is_some_and(|x| x.use_sidepath)),
@@ -447,6 +508,7 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
     if turn {
         w.nodes.reverse();
         w.points.reverse();
+        w.oneway = w.oneway.reversed();
     }
     let (start, end) = (*w.nodes.first()?, *w.nodes.last()?);
     Some(Stretch {
@@ -457,6 +519,7 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
         tunnel: w.attrs.tunnel,
         roundabout: w.attrs.roundabout,
         layer: w.attrs.layer,
+        oneway: w.oneway,
         points: w.points,
         start,
         end,
@@ -1521,8 +1584,7 @@ pub fn collapse_small_rings(
             }
         }
         if s.start > s.end {
-            std::mem::swap(&mut s.start, &mut s.end);
-            s.points.reverse();
+            s.turn_around();
         }
         s.rescale(before);
         stretches.push(s);
@@ -2602,6 +2664,7 @@ mod tests {
             bridge_kind: None,
             bridge_offset: 0.0,
             use_sidepath: false,
+            oneway: Oneway::No,
             paved_m,
             unpaved_m: 0.0,
             held: false,
@@ -2632,6 +2695,7 @@ mod tests {
                 roundabout: false,
                 layer: 0,
                 use_sidepath: false,
+                oneway: Oneway::No,
                 paving: None,
                 held: false,
                 plan: false,

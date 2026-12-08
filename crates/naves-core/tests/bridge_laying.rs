@@ -37,6 +37,7 @@ fn feature(way: i64, family: Family, bridge: bool, nodes: &[i64], pts: &[(f64, f
             roundabout: false,
             layer: 0,
             use_sidepath: false,
+            oneway: naves_core::features::Oneway::No,
             paving: None,
             held: false,
             plan: false,

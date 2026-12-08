@@ -80,6 +80,7 @@ fn road(way: i64, points: &[Pt], family: Family, paving: Option<Paving>) -> Feat
             roundabout: false,
             layer: 0,
             use_sidepath: false,
+            oneway: naves_core::features::Oneway::No,
             paving,
             held: false,
             plan: false,

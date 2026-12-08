@@ -726,8 +726,7 @@ fn moved_stretch(s: &Stretch, moved: &BTreeMap<i64, (i64, (f64, f64))>) -> Stret
         s.points = back;
     }
     if s.start > s.end {
-        std::mem::swap(&mut s.start, &mut s.end);
-        s.points.reverse();
+        s.turn_around();
     }
     s.rescaled(before)
 }
@@ -984,6 +983,7 @@ mod tests {
                 bridge_kind: None,
                 bridge_offset: 0.0,
                 use_sidepath: false,
+                oneway: crate::features::Oneway::No,
                 paved_m: 0.0,
                 unpaved_m: 0.0,
                 held: false,

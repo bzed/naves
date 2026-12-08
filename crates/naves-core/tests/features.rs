@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use naves_core::catalog::Family;
 use naves_core::features::{
-    Feature, FeatureKind, Source, WaterKind, WaterLine, bridge_water_lines, classify,
+    Feature, FeatureKind, Oneway, Source, WaterKind, WaterLine, bridge_water_lines, classify,
     road_features, water_lines,
 };
 use naves_core::heightmap::MapGeo;
@@ -46,6 +46,7 @@ fn road(family: Family, drivable: bool) -> Option<FeatureKind> {
         roundabout: false,
         layer: 0,
         use_sidepath: false,
+        oneway: Oneway::No,
         paving: None,
         held: false,
         plan: false,
@@ -65,6 +66,7 @@ fn link(family: Family, drivable: bool) -> Option<FeatureKind> {
             roundabout,
             layer,
             use_sidepath,
+            oneway,
             paving,
             held,
             plan,
@@ -78,6 +80,7 @@ fn link(family: Family, drivable: bool) -> Option<FeatureKind> {
             roundabout,
             layer,
             use_sidepath,
+            oneway,
             paving,
             held,
             plan,
@@ -122,6 +125,7 @@ fn road_on(family: Family, drivable: bool, paving: Paving) -> Option<FeatureKind
             roundabout,
             layer,
             use_sidepath,
+            oneway,
             ..
         }) => Some(FeatureKind::Road {
             family,
@@ -131,6 +135,7 @@ fn road_on(family: Family, drivable: bool, paving: Paving) -> Option<FeatureKind
             roundabout,
             layer,
             use_sidepath,
+            oneway,
             paving: Some(paving),
             held: false,
             plan: false,
@@ -315,7 +320,12 @@ fn classification_table() {
         (vec![], None),
     ];
     for (pairs, expected) in cases {
-        assert_eq!(classify(&tags(&pairs)), expected, "{pairs:?}");
+        let mut got = classify(&tags(&pairs));
+        // the table does not look at the direction (see `oneway_values_are_read`)
+        if let Some(FeatureKind::Road { oneway, .. }) = &mut got {
+            *oneway = Oneway::No;
+        }
+        assert_eq!(got, expected, "{pairs:?}");
     }
 }
 
@@ -1052,4 +1062,54 @@ fn earthwork_no_is_read() {
     assert!(earthwork(&[]));
     assert!(earthwork(&[("naves:earthwork", "yes")]));
     assert!(!earthwork(&[("naves:earthwork", "no")]));
+}
+
+// ---- the oneway tag ----
+
+fn oneway_of(pairs: &[(&str, &str)]) -> Oneway {
+    let kind = classify(&tags(pairs));
+    let Some(FeatureKind::Road { oneway, .. }) = kind else {
+        unreachable!("not a road: {kind:?}")
+    };
+    oneway
+}
+
+#[test]
+fn oneway_values_are_read() {
+    for (value, want) in [
+        ("yes", Oneway::Forward),
+        ("true", Oneway::Forward),
+        ("1", Oneway::Forward),
+        ("-1", Oneway::Backward),
+        ("reverse", Oneway::Backward),
+        ("no", Oneway::No),
+        ("false", Oneway::No),
+        ("0", Oneway::No),
+        ("reversible", Oneway::No),
+        ("alternating", Oneway::No),
+        ("banana", Oneway::No),
+    ] {
+        assert_eq!(
+            oneway_of(&[("highway", "primary"), ("oneway", value)]),
+            want,
+            "oneway={value}"
+        );
+    }
+}
+
+#[test]
+fn a_roundabout_and_a_motorway_are_one_way_without_the_tag() {
+    assert_eq!(
+        oneway_of(&[("highway", "primary"), ("junction", "roundabout")]),
+        Oneway::Forward
+    );
+    assert_eq!(oneway_of(&[("highway", "motorway")]), Oneway::Forward);
+    assert_eq!(oneway_of(&[("highway", "motorway_link")]), Oneway::Forward);
+    assert_eq!(
+        oneway_of(&[("highway", "motorway"), ("oneway", "no")]),
+        Oneway::No
+    );
+    assert_eq!(oneway_of(&[("highway", "primary")]), Oneway::No);
+    assert_eq!(Oneway::Forward.reversed(), Oneway::Backward);
+    assert_eq!(Oneway::No.reversed(), Oneway::No);
 }

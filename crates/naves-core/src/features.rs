@@ -36,6 +36,48 @@ pub enum Source {
     Ai,
 }
 
+/// The one-way direction of a road, relative to the order of its points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Oneway {
+    /// Two-way (or not known to be one-way).
+    #[default]
+    No,
+    /// One-way from the first point to the last.
+    Forward,
+    /// One-way from the last point to the first.
+    Backward,
+}
+
+impl Oneway {
+    /// The direction relative to the reversed point order.
+    #[must_use]
+    pub fn reversed(self) -> Self {
+        match self {
+            Self::No => Self::No,
+            Self::Forward => Self::Backward,
+            Self::Backward => Self::Forward,
+        }
+    }
+}
+
+/// The direction of a way from its tags: `oneway=yes|true|1` forward, `-1|reverse` backward, `no|false|0|reversible|
+/// alternating` none; without a known value a roundabout, a circular junction and a motorway (or its link) are
+/// forward.
+fn oneway_of(tags: &BTreeMap<String, String>) -> Oneway {
+    let get = |key: &str| tags.get(key).map(String::as_str);
+    match get("oneway") {
+        Some("yes" | "true" | "1") => Oneway::Forward,
+        Some("-1" | "reverse") => Oneway::Backward,
+        Some("no" | "false" | "0" | "reversible" | "alternating") => Oneway::No,
+        _ if matches!(get("junction"), Some("roundabout" | "circular"))
+            || matches!(get("highway"), Some("motorway" | "motorway_link")) =>
+        {
+            Oneway::Forward
+        }
+        _ => Oneway::No,
+    }
+}
+
 /// What a feature is.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum FeatureKind {
@@ -59,6 +101,9 @@ pub enum FeatureKind {
         /// Tagged `foot=use_sidepath`: a road that says its pedestrians use a path beside it.
         #[serde(default)]
         use_sidepath: bool,
+        /// The `oneway` tag (or the default of a roundabout or a motorway), relative to the order of the points.
+        #[serde(default)]
+        oneway: Oneway,
         /// Whether the way's `surface` tag names a paved or an unpaved surface; `None` when it has none or an
         /// unknown one. It never changes the family.
         #[serde(default)]
@@ -166,6 +211,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
                 .and_then(|v| v.trim().parse::<i8>().ok())
                 .map_or(0, |v| v.clamp(-5, 5)),
             use_sidepath: get("foot") == Some("use_sidepath"),
+            oneway: oneway_of(tags),
             paving: get("surface").and_then(paving),
             held: get("naves:keep") == Some("yes"),
             plan: get("naves:plan") == Some("yes"),
