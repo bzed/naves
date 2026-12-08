@@ -146,7 +146,7 @@ fn usable(s: &Stretch) -> bool {
 }
 
 /// Which side of the sample's direction `at` lies on: 1 left, -1 right, 0 on it.
-fn side_of(dir: Point, from: Point, at: Point) -> i8 {
+pub(super) fn side_of(dir: Point, from: Point, at: Point) -> i8 {
     let cross = dir.0 * (at.1 - from.1) - dir.1 * (at.0 - from.0);
     if cross > 1e-9 {
         1

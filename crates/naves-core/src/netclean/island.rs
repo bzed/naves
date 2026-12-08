@@ -904,8 +904,9 @@ fn drop_doubles(
                     under
                         .iter()
                         .filter_map(|t| {
-                            nearest(&t.points, p)
-                                .map(|(_, _, d)| (d, (widths(t.family) + widths(s.family)) / 2.0))
+                            nearest(&t.points, p).map(|(_, _, d)| {
+                                (d, f64::midpoint(widths(t.family), widths(s.family)))
+                            })
                         })
                         .any(|(d, limit)| d <= limit)
                 })

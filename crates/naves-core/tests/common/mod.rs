@@ -42,6 +42,22 @@ pub fn road_with(
     }
 }
 
+/// A one-way road of way `way` on `layer`.
+pub fn road_on_layer(
+    way: i64,
+    family: Family,
+    oneway: Oneway,
+    layer: i8,
+    nodes: &[i64],
+    points: &[(f64, f64)],
+) -> Feature {
+    let mut f = road_with(way, family, oneway, false, false, nodes, points);
+    if let FeatureKind::Road { layer: l, .. } = &mut f.kind {
+        *l = layer;
+    }
+    f
+}
+
 /// One stretch of a roundabout (one-way, in the direction drawn).
 pub fn ring_road(family: Family, way: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
     let mut f = road_with(way, family, Oneway::Forward, false, false, nodes, points);
