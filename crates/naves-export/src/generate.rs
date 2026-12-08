@@ -611,13 +611,13 @@ fn directions_missing(graph: &RoadGraph) -> bool {
         })
 }
 
-/// Logs that the OSM copy has no one-way road besides roundabouts and motorways, if the carriageway step is on:
-/// a copy made before the tags were kept cannot give any carriageway of a divided road. With the step off the line
-/// would only say something that has no effect.
+/// Logs that the OSM copy has no one-way road besides roundabouts and main roads (motorway, trunk, primary), if the
+/// carriageway step is on: a copy made before the tags were kept cannot give any carriageway of a divided road. With
+/// the step off the line would only say something that has no effect.
 fn note_missing_directions(graph: &RoadGraph, carriageways: bool) {
     if carriageways && directions_missing(graph) {
         tracing::info!(
-            "no one-way roads besides roundabouts and motorways in the OSM copy: if it was made before the \
+            "no one-way roads besides roundabouts and main roads (motorway, trunk, primary) in the OSM copy: if it was made before the \
              one-way tags were kept, refresh the import to merge split carriageways"
         );
     }
