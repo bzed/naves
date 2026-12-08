@@ -1140,7 +1140,7 @@ struct Plan {
 }
 
 /// The unit direction of the polyline `along` metres from its start.
-fn tangent_at(points: &[Point], along: f64) -> Option<Point> {
+pub(super) fn tangent_at(points: &[Point], along: f64) -> Option<Point> {
     let mut run = 0.0;
     let mut last = None;
     for w in points.windows(2) {

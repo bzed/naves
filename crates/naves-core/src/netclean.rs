@@ -12,6 +12,7 @@
 
 mod approach;
 pub mod face;
+pub mod island;
 pub mod lot;
 mod sidepath;
 
@@ -504,13 +505,18 @@ fn find(parent: &mut BTreeMap<i64, i64>, node: i64) -> i64 {
 /// Replaces the start of `points` by `to`, dropping the points within [`JUNCTION_MERGE_M`] of it along the line
 /// (the last point is never dropped), so that the new end runs straight to the first point that is further away.
 fn reaimed(points: &[(f64, f64)], to: (f64, f64)) -> Vec<(f64, f64)> {
+    reaimed_over(points, to, JUNCTION_MERGE_M)
+}
+
+/// [`reaimed`] over `over_m` metres instead of [`JUNCTION_MERGE_M`].
+fn reaimed_over(points: &[(f64, f64)], to: (f64, f64), over_m: f64) -> Vec<(f64, f64)> {
     let mut out = vec![to];
     let mut run = 0.0;
     let last = points.len().saturating_sub(1);
     for (i, pair) in points.windows(2).enumerate() {
         if let [a, b] = pair {
             run += (b.0 - a.0).hypot(b.1 - a.1);
-            if i + 1 == last || !known_less(run, JUNCTION_MERGE_M) {
+            if i + 1 == last || !known_less(run, over_m) {
                 out.push(*b);
             }
         }
@@ -713,16 +719,26 @@ fn mean_of(places: &[(f64, f64)]) -> (f64, f64) {
 /// stretch as it is after: its ends at the kept nodes, the last [`JUNCTION_MERGE_M`] at each straight, in the order of
 /// its node ids.
 fn moved_stretch(s: &Stretch, moved: &BTreeMap<i64, (i64, (f64, f64))>) -> Stretch {
+    moved_stretch_with(s, moved, &|_| JUNCTION_MERGE_M)
+}
+
+/// [`moved_stretch`] with the end at node `n` straightened over `over(n)` metres.
+fn moved_stretch_with(
+    s: &Stretch,
+    moved: &BTreeMap<i64, (i64, (f64, f64))>,
+    over: &dyn Fn(i64) -> f64,
+) -> Stretch {
     let before = polyline_length(&s.points);
     let mut s = s.clone();
-    if let Some(&(node, at)) = moved.get(&s.start) {
+    let (old_start, old_end) = (s.start, s.end);
+    if let Some(&(node, at)) = moved.get(&old_start) {
         s.start = node;
-        s.points = reaimed(&s.points, at);
+        s.points = reaimed_over(&s.points, at, over(old_start));
     }
-    if let Some(&(node, at)) = moved.get(&s.end) {
+    if let Some(&(node, at)) = moved.get(&old_end) {
         s.end = node;
         let mut back: Vec<(f64, f64)> = s.points.iter().rev().copied().collect();
-        back = reaimed(&back, at);
+        back = reaimed_over(&back, at, over(old_end));
         back.reverse();
         s.points = back;
     }
@@ -735,6 +751,16 @@ fn moved_stretch(s: &Stretch, moved: &BTreeMap<i64, (i64, (f64, f64))>) -> Stret
 /// Whether straightening the ends of the stretches that meet the nodes in `moved` makes one of them cross a road it
 /// did not cross before: the crossings with the stretches that share no node with it are counted before and after.
 fn crosses_more(graph: &RoadGraph, moved: &BTreeMap<i64, (i64, (f64, f64))>) -> bool {
+    crosses_more_with(graph, moved, &|_| JUNCTION_MERGE_M, &|_| true)
+}
+
+/// [`crosses_more`] with the ends straightened over `over(node)` metres, judging only the stretches `judged` accepts.
+fn crosses_more_with(
+    graph: &RoadGraph,
+    moved: &BTreeMap<i64, (i64, (f64, f64))>,
+    over: &dyn Fn(i64) -> f64,
+    judged: &dyn Fn(&Stretch) -> bool,
+) -> bool {
     let kept: BTreeSet<i64> = moved.values().map(|v| v.0).collect();
     let count = |line: &[(f64, f64)], nodes: [i64; 2], own: &str| {
         graph
@@ -753,8 +779,9 @@ fn crosses_more(graph: &RoadGraph, moved: &BTreeMap<i64, (i64, (f64, f64))>) -> 
         .stretches
         .iter()
         .filter(|s| moved.contains_key(&s.start) || moved.contains_key(&s.end))
+        .filter(|s| judged(s))
         .any(|s| {
-            let now = moved_stretch(s, moved);
+            let now = moved_stretch_with(s, moved, over);
             let nodes = [s.start, s.end];
             count(&now.points, nodes, &s.id) > count(&s.points, nodes, &s.id)
         })
