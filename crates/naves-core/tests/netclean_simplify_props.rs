@@ -91,10 +91,14 @@ impl Builder {
     }
 }
 
+/// With `crossovers`, a road between the two carriageways of a pair at some columns (a cross road that goes through
+/// the pair); the islands step finds islands between such roads, which the carriageway step would have merged first,
+/// so only the carriageway step gets them.
+///
 /// A grid of 3 to 5 by 3 to 5 nodes 60 m apart, each edge present with probability 0.8, up to four islands (a
 /// triangle or a lens) planted at random junctions, up to two grid rows doubled into a one-way pair; in the order
 /// of the construction.
-fn build_features(seed: u64) -> Vec<Feature> {
+fn build_features(seed: u64, crossovers: bool) -> Vec<Feature> {
     let mut b = Builder {
         rng: Rng(seed),
         way: 0,
@@ -146,12 +150,40 @@ fn build_features(seed: u64) -> Vec<Feature> {
         let a_nodes: Vec<i64> = (0..w).map(|i| grid_id(i, j)).collect();
         let a_pts: Vec<(f64, f64)> = (0..w).map(|i| pos(i, j)).collect();
         let b_nodes: Vec<i64> = (0..w).map(|_| b.fresh_node()).collect();
-        let b_pts: Vec<(f64, f64)> = a_pts.iter().map(|p| (p.0, p.1 - 2.0 * hh)).collect();
+        // (with crossovers the nodes of side B between the ends lie up to 8 m along the road from those of side A, so
+        // that a cross road between them is oblique; the numbers are drawn either way)
+        let shifts: Vec<f64> = (0..w).map(|_| b.rng.range(-8.0, 8.0)).collect();
+        let b_pts: Vec<(f64, f64)> = a_pts
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                let shift = if crossovers && k > 0 && k + 1 < w {
+                    shifts[k]
+                } else {
+                    0.0
+                };
+                (p.0 + shift, p.1 - 2.0 * hh)
+            })
+            .collect();
         // two ways each so that the middle nodes are ends of stretches where a column meets side A
         for k in 0..w - 1 {
             b.add(f, Oneway::Forward, &a_nodes[k..=k + 1], &a_pts[k..=k + 1]);
             let (n, p) = ([b_nodes[k + 1], b_nodes[k]], [b_pts[k + 1], b_pts[k]]);
             b.add(f, Oneway::Forward, &n, &p);
+        }
+        // a cross road through the pair: its piece between the two sides at some interior columns
+        for k in 1..w - 1 {
+            // (the numbers are drawn either way, so that the rest of the graph is the same with and without)
+            let take = b.rng.unit() < 0.5;
+            let c = b.family();
+            if take && crossovers {
+                b.add(
+                    c,
+                    Oneway::No,
+                    &[a_nodes[k], b_nodes[k]],
+                    &[a_pts[k], b_pts[k]],
+                );
+            }
         }
         let e = b.family();
         b.add(
@@ -303,6 +335,11 @@ fn step_islands(g: &RoadGraph) -> (RoadGraph, Outcome) {
         o.place_ids.extend(c.dropped.iter().cloned());
         o.place_ids.extend(c.spine.iter().cloned());
         o.consumed_nodes.extend(c.moved.iter().map(|m| m.node));
+        // a road between the carriageways of a pair (a crossover) that goes with the island it bounds may have been
+        // the short way between its two end nodes: the report names the road, so it pays for that way
+        for s in g.stretches.iter().filter(|s| c.dropped.contains(&s.id)) {
+            o.consumed_nodes.extend([s.start, s.end]);
+        }
     }
     (out, o)
 }
@@ -316,8 +353,11 @@ fn step_carriageways(g: &RoadGraph) -> (RoadGraph, Outcome) {
         ..Outcome::default()
     };
     for m in &done {
-        o.gone.extend(m.a.iter().chain(&m.b).cloned());
-        o.place_ids.extend(m.a.iter().chain(&m.b).cloned());
+        // the pieces of cross roads between the carriageways that went are in the report too
+        o.gone
+            .extend(m.a.iter().chain(&m.b).chain(&m.dropped).cloned());
+        o.place_ids
+            .extend(m.a.iter().chain(&m.b).chain(&m.dropped).cloned());
         // the nodes of the dropped sides are consumed by the pair report
         for s in g
             .stretches
@@ -369,11 +409,11 @@ fn step_all(g: &RoadGraph) -> (RoadGraph, Outcome) {
     (g3, o)
 }
 
-const STEPS: [(&str, Step); 4] = [
-    ("islands", step_islands),
-    ("carriageways", step_carriageways),
-    ("staggered", step_staggered),
-    ("all", step_all),
+const STEPS: [(&str, Step, bool); 4] = [
+    ("islands", step_islands, false),
+    ("carriageways", step_carriageways, true),
+    ("staggered", step_staggered, false),
+    ("all", step_all, false),
 ];
 
 // ----- the checks -----
@@ -423,6 +463,35 @@ fn dijkstra(g: &RoadGraph, from: i64) -> BTreeMap<i64, f64> {
     }
 }
 
+/// The pairs of stretches between the same two nodes that lie on one line (every point of each within half a metre
+/// of the other).
+fn coincident(g: &RoadGraph) -> BTreeSet<(String, String)> {
+    let near = |a: &[(f64, f64)], b: &[(f64, f64)]| {
+        a.iter().all(|&p| {
+            b.windows(2).any(|w| {
+                let (dx, dy) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+                let len2 = dx * dx + dy * dy;
+                let t = if len2 > 0.0 {
+                    (((p.0 - w[0].0) * dx + (p.1 - w[0].1) * dy) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (p.0 - w[0].0 - t * dx).hypot(p.1 - w[0].1 - t * dy) < 0.5
+            })
+        })
+    };
+    let mut found = BTreeSet::new();
+    for (i, a) in g.stretches.iter().enumerate() {
+        for b in g.stretches.iter().skip(i + 1) {
+            let nodes = |s: &naves_core::roadnet::Stretch| (s.start.min(s.end), s.start.max(s.end));
+            if nodes(a) == nodes(b) && near(&a.points, &b.points) && near(&b.points, &a.points) {
+                found.insert((a.id.clone(), b.id.clone()));
+            }
+        }
+    }
+    found
+}
+
 fn check(
     name: &str,
     before: &RoadGraph,
@@ -435,6 +504,18 @@ fn check(
         "{name}: components grew {} -> {}",
         components(before),
         components(after)
+    );
+    // no two stretches have one id, and none lies on another between the same two nodes
+    let mut ids: Vec<&str> = after.stretches.iter().map(|s| s.id.as_str()).collect();
+    let total = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    prop_assert_eq!(ids.len(), total, "{}: two stretches have one id", name);
+    let fresh = |g: &RoadGraph| coincident(g);
+    let (then, now) = (fresh(before), fresh(after));
+    prop_assert!(
+        now.iter().all(|pair| then.contains(pair)),
+        "{name}: stretches lie on each other: {now:?} (before: {then:?})"
     );
     let (nb, na) = (nodes_of(before), nodes_of(after));
     // every node that had an arm outside every simplified place is still a node, or consumed by a report
@@ -517,11 +598,12 @@ proptest! {
         key in any::<u64>(),
         samples in proptest::collection::vec((0_usize..1000, 0_usize..1000), 10),
     ) {
-        let features = build_features(seed);
-        let before = build_graph(&features);
-        let other = build_graph(&shuffled(&features, key));
-        prop_assert_eq!(&before, &other, "build_graph depends on the order");
-        for (name, step) in STEPS {
+        for (name, step, crossovers) in STEPS {
+            let features = build_features(seed, crossovers);
+            let before = build_graph(&features);
+            let other = build_graph(&shuffled(&features, key));
+            // (build_graph puts its stretches in the order of their ids, so the steps get one input either way)
+            prop_assert_eq!(&before, &other, "build_graph depends on the order");
             let (after, o) = step(&before);
             check(name, &before, &after, &o, &samples)?;
             // the same features in another order: the same graph and the same reports
@@ -529,8 +611,12 @@ proptest! {
             prop_assert_eq!(&after, &after2, "{}: the graph depends on the order", name);
             prop_assert_eq!(&o.text, &o2.text, "{}: the reports depend on the order", name);
             // the step on its own output reports nothing collapsed or merged
-            let (_, again) = step(&after);
+            let (after_again, again) = step(&after);
             prop_assert_eq!(again.settled, 0, "{}: a second run still changes: {}", name, again.text);
+            // and then it leaves the graph as it is
+            if again.reports == 0 {
+                prop_assert_eq!(&after_again, &after, "{}: a second run changed the graph", name);
+            }
         }
     }
 }
