@@ -656,3 +656,32 @@ fn a_gate_never_snaps_onto_the_end_of_a_bridge() {
         assert!(side.start != 2 && side.end != 2, "{side:?}");
     }
 }
+
+#[test]
+fn a_boundary_that_is_one_road_is_kept_with_a_reason() {
+    // a 3 m block of one road, every second side held so that the four sides stay four stretches
+    let corners = [(0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (0.0, 3.0)];
+    let mut features = Vec::new();
+    for (i, (&from, &to)) in corners
+        .iter()
+        .zip(corners.iter().cycle().skip(1))
+        .enumerate()
+    {
+        let a = i64::try_from(i + 1).expect("small");
+        features.push(road_with(
+            a,
+            Family::Asf3,
+            Oneway::No,
+            false,
+            i % 2 == 1,
+            &[a, a % 4 + 1],
+            &[from, to],
+        ));
+    }
+    let g = build_graph(&features);
+    let (out, done, kept) = collapse_islands(&g, &widths);
+    assert_eq!(out, g);
+    assert_eq!(done.len(), 0);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].reason, "no_spine");
+}

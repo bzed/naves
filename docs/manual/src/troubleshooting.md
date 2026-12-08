@@ -275,8 +275,9 @@ arms) and `bend` (a road would turn by more than 30 degrees where it is re-aimed
 not appear yet) says that the roads around a traffic island, a slip road drawn as a triangle at a junction, are one
 junction now: the message gives the area of the island, the number of arms, the stretches that are not placed and the
 largest move of a junction. `road_island_kept` names the roads around an island that stayed as drawn and why (for
-instance a held road, a bridge end, a move that would cross another road or split the network, or `rounds`: other
-islands next to it took all the rounds the step makes). A road line marked `naves:keep=yes` keeps the place as drawn.
+instance a held road, a bridge end, a move that would cross another road or split the network, `rounds`: other
+islands next to it took all the rounds the step makes, or `no_spine`: the whole outline is one road, so there is no
+road to keep and none to drop). A road line marked `naves:keep=yes` keeps the place as drawn.
 `road_carriageways_merged` and `road_carriageways_kept` (the step is switched off in this release, so they do not appear
 yet) are about a divided road drawn as two one-way roads that run against each other within 20 m for at least 30 m and
 leave less than a terrain cell between their pieces somewhere. `road_carriageways_merged` says that the two are one

@@ -79,7 +79,8 @@ pub struct CollapsedIsland {
 pub struct KeptIsland {
     /// The ids of the stretches around it, sorted.
     pub stretches: Vec<String>,
-    /// Why.
+    /// Why: `fixed_roads`, `too_far`, `spur_inside`, `would_cross`, `deck_end`, `would_split`, `rounds`, or
+    /// `no_spine` (the whole boundary is one road, so there is nothing to drop and no spine to choose).
     pub reason: &'static str,
     /// The middle of the island.
     pub at: Point,
@@ -1072,7 +1073,11 @@ fn round(
         let taken: BTreeSet<String> = working.stretches.iter().map(|s| s.id.clone()).collect();
         let plan = match ctx.plan(face, &taken) {
             Ok(Some(plan)) => plan,
-            Ok(None) => continue,
+            // nothing to drop: the whole boundary is one road, so there is no spine to choose
+            Ok(None) => {
+                kept.push(keep("no_spine"));
+                continue;
+            }
             Err(reason) => {
                 kept.push(keep(reason));
                 continue;

@@ -332,7 +332,7 @@ the St 2100's own line onto the B 305, and the St 2100 meets it in one T at abou
 
 **Kept and reported** (`road_island_kept`): `fixed_roads`, `too_far`, `spur_inside` (a road ends inside the
 island), `would_cross` (a moved road would cross a road it did not cross before), `deck_end` (a gate is a bridge or
-tunnel end and is not on the spine), `would_split`.
+tunnel end and is not on the spine), `would_split`, `no_spine` (the whole boundary is one road: nothing to drop).
 
 **Rounds.** Islands are collapsed in the order of their free radius, smallest first (ties: lowest stretch id on the
 boundary); an island that shares a stretch with one already collapsed in this round waits. Then the faces are traced
