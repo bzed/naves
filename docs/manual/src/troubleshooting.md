@@ -290,7 +290,7 @@ road marked `naves:keep=yes` or a roundabout at the pair would have to move), `w
 would be cut off), `not_a_path` (a side is no single line of roads) or `ends_apart` (the two sides run beside each other in
 more than one place, with a gap between, so there is no one run). Where the two sides part (the median widens beyond 20 m or
 the roads turn away from each other) the merged road ends in one new junction and the roads that go on are joined to it. A map imported before one-way tags were kept has no directions: refresh the
-import, the build logs that no one-way roads were found.
+import; once the step is switched on, the build logs that it found no one-way road besides roundabouts and motorways.
 The points of a line that were merged because they lay closer than 0.5 m are not a finding; the
 `road-analysis` example lists each (`CLEAN speck`).
 
