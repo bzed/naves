@@ -901,6 +901,19 @@ fn apply(
     Ok((after, twins))
 }
 
+/// The points of a polyline every metre along it, and its last point.
+fn every_metre(points: &[Point]) -> Vec<Point> {
+    let length = polyline_length(points);
+    let mut out: Vec<Point> = Vec::new();
+    let mut along = 0.0;
+    while along < length {
+        out.extend(slice_points(points, 0.0, along).last().copied());
+        along += 1.0;
+    }
+    out.extend(points.last().copied());
+    out
+}
+
 /// The graph without the roads that lead away from the gates and now lie on the spine, and their ids.
 fn drop_doubles(
     after: &RoadGraph,
@@ -940,8 +953,11 @@ fn drop_doubles(
                                 == (s.start.min(s.end), s.start.max(s.end)))
                 })
                 .collect();
-            !s.points.is_empty()
-                && s.points.iter().all(|&p| {
+            // every metre of the road, not only its vertices: a straight road between two spine nodes must not
+            // be taken for a double of a spine that bends away in between
+            let samples = every_metre(&s.points);
+            !samples.is_empty()
+                && samples.iter().all(|&p| {
                     under
                         .iter()
                         .filter_map(|t| {
@@ -1118,4 +1134,72 @@ fn round(
     collapsed.sort_by(|a, b| a.dropped.cmp(&b.dropped));
     kept.sort_by(|a, b| a.stretches.cmp(&b.stretches));
     (working, collapsed, kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::{Feature, FeatureKind, Oneway, Source};
+    use crate::roadnet::build_graph;
+
+    fn road(way: i64, family: Family, nodes: &[i64], points: &[Point]) -> Feature {
+        Feature {
+            id: format!("osm/way/{way}/0"),
+            way_id: way,
+            source: Source::Osm,
+            kind: FeatureKind::Road {
+                family,
+                drivable: true,
+                bridge: false,
+                tunnel: false,
+                roundabout: false,
+                layer: 0,
+                use_sidepath: false,
+                oneway: Oneway::No,
+                paving: None,
+                held: false,
+                plan: false,
+                earthwork: true,
+                link: false,
+            },
+            points: points.to_vec(),
+            nodes: nodes.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_straight_road_is_no_double_of_a_spine_that_bends_away() {
+        // both ends of the leading road are on the spine, its middle is 24 m from it
+        let g = build_graph(&[
+            road(
+                1,
+                Family::Asf1,
+                &[1, 5, 2],
+                &[(0.0, 0.0), (30.0, 40.0), (60.0, 0.0)],
+            ),
+            road(2, Family::Asf3, &[1, 2], &[(0.0, 0.0), (60.0, 0.0)]),
+        ]);
+        let plan = Plan {
+            dropped: BTreeSet::new(),
+            spine: g
+                .stretches
+                .iter()
+                .filter(|s| s.id.starts_with("1:"))
+                .map(|s| s.id.clone())
+                .collect(),
+            cuts: BTreeMap::new(),
+            moved: BTreeMap::new(),
+            by: BTreeMap::new(),
+            leading: g
+                .stretches
+                .iter()
+                .filter(|s| s.id.starts_with("2:"))
+                .map(|s| s.id.clone())
+                .collect(),
+            added: Vec::new(),
+        };
+        let (out, doubles) = drop_doubles(&g, &plan, &Family::width_m);
+        assert!(doubles.is_empty(), "{doubles:?}");
+        assert_eq!(out, g);
+    }
 }
