@@ -680,6 +680,8 @@ impl Ctx<'_> {
             .iter()
             .filter(|s| !fixed || s.roundabout || s.held)
             .flat_map(|s| [s.start, s.end])
+            // a gate never becomes the end of a bridge or a tunnel
+            .filter(|n| !self.decks.contains(n))
             .filter_map(|n| self.at.get(&n).map(|&p| (n, p)))
             .filter(|&(n, p)| {
                 let d = dist(p, point);

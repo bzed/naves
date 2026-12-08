@@ -619,3 +619,40 @@ fn two_lenses_of_one_way_get_two_ids() {
     ids.dedup();
     assert_eq!(ids.len(), all, "{ids:?}");
 }
+
+#[test]
+fn a_gate_never_snaps_onto_the_end_of_a_bridge() {
+    let mut features = triangle_t();
+    // the through road's node 2 at (0, -5) is the end of a bridge to the south and has one more road
+    features[0] = road_of(
+        Family::Asf1,
+        1,
+        &[2, 3, 4],
+        &[(0.0, -5.0), (0.0, 5.0), (0.0, 50.0)],
+    );
+    features.push(road_with(
+        7,
+        Family::Asf1,
+        Oneway::No,
+        true,
+        false,
+        &[1, 2],
+        &[(0.0, -50.0), (0.0, -5.0)],
+    ));
+    features.push(road_of(
+        Family::Asf3,
+        8,
+        &[2, 9],
+        &[(0.0, -5.0), (20.0, -5.0)],
+    ));
+    let g = build_graph(&features);
+    let (out, done, kept) = collapse_islands(&g, &widths);
+    assert!(
+        done.iter().all(|c| c.moved.iter().all(|m| m.onto != 2)),
+        "{done:?} {kept:?}"
+    );
+    let side = out.stretches.iter().find(|s| s.id.starts_with("2:"));
+    if let Some(side) = side {
+        assert!(side.start != 2 && side.end != 2, "{side:?}");
+    }
+}
