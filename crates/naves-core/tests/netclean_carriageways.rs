@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{deck_road, road_of, road_on_layer, road_with};
+use common::{deck_road, ring_road, road_of, road_on_layer, road_with};
 use naves_core::catalog::Family;
 use naves_core::features::{Feature, Oneway};
 use naves_core::netclean::carriageway::{
@@ -797,4 +797,55 @@ fn pairs_that_an_earlier_merge_consumed_are_not_looked_at_again() {
     let (again, done2, kept2) = merge_carriageways(&g, &width, 4.0);
     assert_eq!(again, g);
     assert!(done2.is_empty() && kept2.is_empty());
+}
+
+/// A roundabout of 20 m radius around (220, 0) whose nodes 201 and 202 lie 6 m apart on its left side.
+fn ring_on_the_right() -> Vec<Feature> {
+    let on = |deg: f64| {
+        let r = deg.to_radians();
+        (220.0 + 20.0 * r.cos(), 20.0 * r.sin())
+    };
+    let arc = |from: f64, to: f64, steps: u32| -> Vec<(f64, f64)> {
+        (0..=steps)
+            .map(|k| on(from + (to - from) * f64::from(k) / f64::from(steps)))
+            .collect()
+    };
+    let f = Family::Asf1;
+    let (a, b) = (171.4_f64, 188.6_f64);
+    // clockwise: 201 -> over the top -> 204 (bottom) -> 202, then the short arc 202 -> 201
+    let top = arc(a, 90.0, 4);
+    let right = arc(90.0, -90.0, 8);
+    let bottom = arc(-90.0, b - 360.0, 4);
+    let mut ways = vec![
+        ring_road(f, 21, &[202, 201], &[on(b), on(a)]),
+        ring_road(f, 22, &nodes_of(22, 201, 203, top.len()), &top),
+        ring_road(f, 23, &nodes_of(23, 203, 204, right.len()), &right),
+        ring_road(f, 24, &nodes_of(24, 204, 202, bottom.len()), &bottom),
+    ];
+    ways.push(road_of(
+        Family::Asf3,
+        25,
+        &[205, 203],
+        &[(260.0, 60.0), on(90.0)],
+    ));
+    ways
+}
+
+#[test]
+fn a_pair_that_ends_on_a_roundabout_at_two_nodes_merges() {
+    let mut f = closed_dual(6.0, Right::Third, stubs(3.0));
+    f.retain(|x| x.way_id != 9);
+    f.extend(ring_on_the_right());
+    let input = build_graph(&f);
+    let (g, done, kept) = merge_carriageways(&input, &width, 4.0);
+    assert_eq!((done.len(), kept.len()), (1, 0), "{done:?} {kept:?}");
+    let ring = |graph: &RoadGraph| -> Vec<Vec<(f64, f64)>> {
+        graph
+            .stretches
+            .iter()
+            .filter(|s| s.roundabout)
+            .map(|s| s.points.clone())
+            .collect()
+    };
+    assert_eq!(ring(&g), ring(&input));
 }

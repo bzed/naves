@@ -734,8 +734,17 @@ fn merge_pair(
     let (a_points, a_nodes) = path_of(&m.a).ok_or("not_a_path")?;
     let (_, b_nodes) = path_of(&m.b).ok_or("not_a_path")?;
     let (a_set, b_set) = (Merge::nodes_of(&m.a), Merge::nodes_of(&m.b));
-    // a held or roundabout road at a node of the pair would have to move
-    if a_set.symmetric_difference(&b_set).any(|&n| m.fixed_at(n)) {
+    // a held or roundabout road at a node between the ends of the pair would have to move; at an end node it only
+    // matters if that node moves, which is checked below (a pair that ends on a roundabout joins its two legs)
+    let ends: BTreeSet<i64> = [&a_nodes, &b_nodes]
+        .into_iter()
+        .flat_map(|nodes| [nodes.first().copied(), nodes.last().copied()])
+        .flatten()
+        .collect();
+    if a_set
+        .symmetric_difference(&b_set)
+        .any(|n| !ends.contains(n) && m.fixed_at(*n))
+    {
         return Err("held");
     }
     // the middle line: every metre of side a to the nearest point of side b, half way
