@@ -880,7 +880,7 @@ fn bridge_project(proj: &Path) -> Project {
         (51, lat_of(500.0), lon_of(400.0)),
         (52, lat_of(500.0), lon_of(430.0)),
         (53, lat_of(500.0), lon_of(900.0)),
-        // a stream under the middle of the deck: water keeps a bridge whatever its height (a bridge with nothing
+        // a river under the middle of the deck: water keeps a bridge whatever its height (a bridge with nothing
         // underneath it is plain road, see `naves_core::bridgekind::LEVEL_MAX_M`)
         (54, lat_of(490.0), lon_of(415.0)),
         (55, lat_of(510.0), lon_of(415.0)),
@@ -892,7 +892,7 @@ fn bridge_project(proj: &Path) -> Project {
         (10, vec![50, 51], track.clone()),
         (11, vec![51, 52], deck),
         (12, vec![52, 53], track),
-        (13, vec![54, 55], vec![("waterway", "stream")]),
+        (13, vec![54, 55], vec![("waterway", "river")]),
     ];
     std::fs::write(proj.join("osm/bridge.osm.pbf"), pbf(&nodes, &ways)).unwrap();
     let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);

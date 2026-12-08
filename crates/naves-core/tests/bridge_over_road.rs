@@ -200,12 +200,12 @@ fn without_room(family: Family, span: f64) -> Vec<Feature> {
     features
 }
 
-/// A stream 2 m wide crossing the line y = 500 at `station` metres from x = 400, square to it.
+/// A stream 2.6 m wide (too wide for a culvert) crossing the line y = 500 at `station` metres from x = 400, square to it.
 fn stream(station: f64) -> WaterLine {
     WaterLine {
         points: vec![(400.0 + station, 450.0), (400.0 + station, 550.0)],
         kind: WaterKind::Stream,
-        width_m: None,
+        width_m: Some(2.6),
     }
 }
 

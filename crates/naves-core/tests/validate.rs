@@ -9,10 +9,12 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
+use naves_core::bridgekind::CulvertCrossing;
 use naves_core::catalog::Family;
 use naves_core::checks::{DriveState, PieceCheck, SteepPathSection};
 use naves_core::conform::{Conformed, RoadConflict};
 use naves_core::dips::{Dip, DipAction};
+use naves_core::features::WaterKind;
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::junctions::{Junction, JunctionKind, Junctions, Link};
 use naves_core::objects::{ObjectId, OrphanedEdit};
@@ -519,6 +521,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
         Rule::BridgeLevelled,
+        Rule::BridgeCulverted,
         Rule::RampDropped,
         Rule::JunctionTooSteep,
         Rule::RoadFarFromGround,
@@ -1014,7 +1017,7 @@ fn a_junction_on_the_end_of_plain_road_is_no_finding() {
     let fit = |id: &str, kind: BridgeKind| BridgeFit {
         stretches: vec![id.to_string()],
         stretch: id.to_string(),
-        at: (0.0, 0.0),
+        at: (1.0, 2.0),
         family: Family::Asf1,
         length: 20.0,
         own_turn_deg: 0.0,
@@ -2193,6 +2196,89 @@ fn a_levelled_crossing_is_reported_where_the_two_roads_meet() {
         "Bridge 5:1-2 stood 3.4 m above the road 7:3-4 below it: the two meet in a level crossing"
     );
     assert_eq!(found[0].at, (10.0, 20.0));
+}
+
+#[test]
+fn a_culvert_bridge_is_reported_at_its_crossing() {
+    culvert_report(1.0, "");
+}
+
+#[test]
+fn a_scaled_culvert_pipe_is_named_in_the_report() {
+    culvert_report(0.8, " at scale 0.80");
+}
+
+#[test]
+fn a_culvert_bridge_without_pipes_is_reported_as_a_fill_on_the_ground() {
+    let v = culvert_violations_of(Vec::new());
+    let found = only(Rule::BridgeCulverted, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert_eq!(
+        found[0].message,
+        "Bridge 5:1-2 stood too low above the stream for a pipe to show: built as a fill, the road crosses the stream on the ground without a pipe"
+    );
+    assert_eq!(found[0].at, (1.0, 2.0));
+}
+
+#[expect(clippy::indexing_slicing, reason = "a test helper")]
+fn culvert_report(scale: f64, suffix: &str) {
+    let v = culvert_violations_of(vec![CulvertCrossing {
+        kind: WaterKind::Stream,
+        at: (10.0, 20.0),
+        heading: (0.0, 1.0),
+        ground: 100.0,
+        height: 4.0,
+        scale,
+        bottom: 100.0,
+        count: 5,
+    }]);
+    let found = only(Rule::BridgeCulverted, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert_eq!(
+        found[0].message,
+        format!(
+            "Bridge 5:1-2 stood 4.0 m above the stream: built as a fill with 5 culvert pipes{suffix}"
+        )
+    );
+    assert_eq!(found[0].at, (10.0, 20.0));
+}
+
+/// The violations of a net with one culvert bridge, middle at (1, 2), with `crossings`.
+fn culvert_violations_of(crossings: Vec<CulvertCrossing>) -> Vec<Violation> {
+    use naves_core::bridgekind::{BridgeFit, BridgeKind, Lead, RoomEnd};
+    use naves_core::catalog::Pipe;
+    let mut n = net(vec![]);
+    n.bridge_fits = vec![BridgeFit {
+        stretches: vec!["5:1-2".to_string()],
+        stretch: "5:1-2".to_string(),
+        at: (1.0, 2.0),
+        family: Family::Asf1,
+        length: 20.0,
+        own_turn_deg: 0.0,
+        kind: BridgeKind::Culvert {
+            crossings,
+            pipe: Pipe {
+                model: "pipe.p3d".to_string(),
+                length: 3.0,
+                diameter: 2.5,
+                axis_x: false,
+                bottom: -1.25,
+            },
+        },
+        part_length: 0.0,
+        grown: (0.0, 0.0),
+        part_start: 0.0,
+        lead: (Lead::Unbuilt, Lead::Unbuilt),
+        turn_deg: (0.0, 0.0),
+        room: (0.0, 0.0),
+        room_end: (RoomEnd::Junction, RoomEnd::Junction),
+        fallback: Vec::new(),
+        slid: 0.0,
+        below: Vec::new(),
+        on_embankment: true,
+        line: None,
+    }];
+    run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[])
 }
 
 #[test]

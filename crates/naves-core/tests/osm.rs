@@ -416,7 +416,12 @@ fn only_the_tags_the_classification_reads_are_kept() {
     let mut seen = std::collections::BTreeSet::new();
     for w in &found.ways {
         for key in w.tags.keys() {
-            assert!(KEPT_TAGS.contains(&key.as_str()), "unexpected tag {key}");
+            assert!(
+                KEPT_TAGS.contains(&key.as_str())
+                    || (w.tags.contains_key("waterway")
+                        && naves_core::osm::WATER_WAY_TAGS.contains(&key.as_str())),
+                "unexpected tag {key}"
+            );
             seen.insert(key.clone());
         }
     }
@@ -654,4 +659,51 @@ fn the_fingerprint_keys_are_the_way_tags() {
             .flat_map(|w| w.tags.keys())
             .all(|k| FINGERPRINT_KEYS.contains(&k.as_str()))
     );
+}
+
+#[test]
+fn a_water_way_keeps_its_width_and_a_road_does_not() {
+    // the culvert rule reads the width of a stream (`width=4`); a road's width is not read, and its kept tags are the
+    // fingerprint of edits, which must not change
+    let mut data = OsmData::default();
+    for (id, lat, lon) in [(1, 47.5, 12.5), (2, 47.5005, 12.5005)] {
+        data.nodes.insert(
+            id,
+            naves_formats::osm::Node {
+                id,
+                lat,
+                lon,
+                tags: BTreeMap::new(),
+            },
+        );
+    }
+    let tags = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    };
+    for (id, pairs) in [
+        (10, tags(&[("waterway", "stream"), ("width", "4")])),
+        (11, tags(&[("highway", "track"), ("width", "3")])),
+    ] {
+        data.ways.insert(
+            id,
+            naves_formats::osm::Way {
+                id,
+                nodes: vec![1, 2],
+                tags: pairs,
+            },
+        );
+    }
+    let window = GeoWindow {
+        south: 47.4,
+        north: 47.6,
+        west: 12.4,
+        east: 12.6,
+    };
+    let found = naves_core::osm::ways_from(&data, window);
+    let way = |id: i64| found.ways.iter().find(|w| w.id == id).unwrap();
+    assert_eq!(way(10).tags.get("width").map(String::as_str), Some("4"));
+    assert_eq!(way(11).tags.get("width"), None);
 }

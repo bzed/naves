@@ -470,6 +470,18 @@ pub enum WaterKind {
 }
 
 impl WaterKind {
+    /// The `waterway` tag value of this kind: `stream`, `river`, `canal`, `ditch` or `drain`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            WaterKind::Stream => "stream",
+            WaterKind::River => "river",
+            WaterKind::Canal => "canal",
+            WaterKind::Ditch => "ditch",
+            WaterKind::Drain => "drain",
+        }
+    }
+
     /// The width a line of this kind has without a readable `width` tag, in metres.
     fn default_width(self) -> f64 {
         match self {
