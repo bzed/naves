@@ -58,6 +58,12 @@ const CUT_TRIES: [f64; 5] = [1.0, 0.75, 0.5, 0.25, 0.1];
 pub const OVERLAY_DROP_M: f64 = 0.05;
 /// A deck slides this far along its line, at most [`BRIDGE_SLIDE_STEPS`] times each way, to let the road close on it.
 const BRIDGE_SLIDE_STEP_M: f64 = 0.25;
+/// The furthest a bridge model is turned about an end that something fixed, towards the straight line of its
+/// bridge: a port the road starts at, or the port a run ends at.
+pub const BRIDGE_PIVOT_MAX_DEG: f64 = 10.0;
+/// A deck whose end lies further than this from the start of its line is not pinned by the road there: it is
+/// [`JUNCTION_TOLERANCE_M`] that says how far a junction piece may lie from its crossing.
+const BRIDGE_PIN_MAX_M: f64 = 3.0;
 /// See [`BRIDGE_SLIDE_STEP_M`]: 2.5 m each way at most, a tenth of a bridge model. The line puts the deck's ends on
 /// the banks; a deck slid by metres has one end over the gap and the other on the ground beyond (research 9.6).
 const BRIDGE_SLIDE_STEPS: u32 = 10;
@@ -1699,6 +1705,10 @@ impl<'a> Placer<'a> {
 
     /// Fits the road up to link `k` of the run (which starts at link `first` of chain `c`) and lays the bridge models along its chord.
     #[expect(clippy::too_many_arguments, reason = "the state of one run, passed on")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the three cases of a deck's heading, in order"
+    )]
     fn place_bridge(
         &mut self,
         line: &Polyline,
@@ -1802,6 +1812,25 @@ impl<'a> Placer<'a> {
         } else if (pose.x - p0.x).hypot(pose.y - p0.y) < 1.0 {
             self.report_kink(&id, p0, *pose);
             pose.heading = heading;
+        } else if (pose.x - p0.x).hypot(pose.y - p0.y) <= BRIDGE_PIN_MAX_M {
+            // no room for an approach, and the road stands beside the start of the deck's line rather than on it:
+            // the deck hangs off a port that does not point along its line, so it is turned about the port
+            // towards its own line, by `BRIDGE_PIVOT_MAX_DEG` at most
+            let end = (
+                p0.x + count * length * heading.sin(),
+                p0.y + count * length * heading.cos(),
+            );
+            let limit = BRIDGE_PIVOT_MAX_DEG.to_radians();
+            let turn =
+                wrap((end.0 - pose.x).atan2(end.1 - pose.y) - pose.heading).clamp(-limit, limit);
+            let turned = Pose {
+                heading: wrap(pose.heading + turn),
+                ..*pose
+            };
+            if turned.heading.is_finite() {
+                self.report_kink(&id, turned, *pose);
+                *pose = turned;
+            }
         }
         out.items = Self::lay_models(model, count, (entry, exit), (family, drivable), (pose, s0));
         *s_cur = if fitted.is_some() {

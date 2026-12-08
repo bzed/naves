@@ -721,7 +721,10 @@ bridge's axis, `2 R tan(turn / 2)` metres long (at least 4 m; R is the tightest 
 pieces can join the deck; the road leaves its OpenStreetMap line by up to the lead's length near a bridge (measured up to 12 m). At a junction, a node of
 bridges or where the road is too short nothing is moved, the road then still reaches the deck's start in position (a miss of
 more than 0.5 m is a `road_gap` finding) and arrives on its own heading; where that heading is more than 5 degrees
-off the deck's, it is a `road_kink` finding at the bridge's end (only there, not at junctions). A panel grid is a real bridge: its panels lie crosswise (the long side across the road),
+off the deck's, it is a `road_kink` finding at the bridge's end (only there, not at junctions). A bridge model that
+starts right behind a junction, so that there is no room for a road between the junction's port and the bridge, is
+turned about that port towards its own line, by 10 degrees at most; what the turn leaves is a `road_kink` finding
+at the port. A panel grid is a real bridge: its panels lie crosswise (the long side across the road),
 each on the heading of the bridge's line at its centre, so a grid follows a bend; the panels of a step are centred on
 the line. The grid is one level deck for the height solve (as a model is), as thick as one panel, with no
 road under it and no solid part; the origin of every panel is 0.12 m below the deck level (measured in

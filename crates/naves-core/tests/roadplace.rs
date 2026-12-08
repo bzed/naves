@@ -17,9 +17,12 @@ use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::dips::{Dip, DipAction, decide};
 use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::netclean::{CutAccess, entries_without_road};
-use naves_core::roadfit::{GAP_CLOSED_M, KINK_TOLERATED_DEG};
+use naves_core::roadfit::{GAP_CLOSED_M, KINK_TOLERATED_DEG, Pose};
 use naves_core::roadnet::{T_ARM_MAX_DEG, build_graph, collapse_small_rings, with_bridge_spans};
-use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, bridge_for, place_network};
+use naves_core::roadplace::{
+    BRIDGE_PIVOT_MAX_DEG, PlacedKind, PlacedNetwork, PlacedRoad, bridge_for, longest_bridge,
+    place_network,
+};
 
 fn feature(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
     Feature {
@@ -2207,4 +2210,151 @@ fn an_access_road_the_placement_has_no_road_for_is_an_unplaced_entry() {
     );
     assert_eq!(entries_without_road(&net, &[placed]), Vec::new());
     assert_eq!(entries_without_road(&net, &[]), Vec::new());
+}
+
+// ---- a deck pinned to a junction port: a bridge that starts right behind it ----
+
+/// The length of the longest bridge model of Asf3: what a bridge without a fitted part gets, so that `count`
+/// copies of it cover a bridge `count` times as long.
+fn deck_model() -> f64 {
+    longest_bridge(&catalog(), Family::Asf3).unwrap().length
+}
+
+/// A street along y = 500, a side road that leaves (500, 500) at `deg` from the +x axis: a stub 7.2 m long
+/// (6.25 m to the junction's side port and 0.95 m, so that no approach fits), a bridge `count * l` m long on
+/// the same heading, then 300 m of road. `from_port` lists the ways from the junction outwards, else from the
+/// far end inwards (the chain then runs the other way). Returns the features, the bridge's node nearer the
+/// street and its far node. For `deg` other than 90 it asserts that the side port of `kr_t_asf3_asf3`, placed
+/// square at (500, 500), is 1.0 to 3.0 m from the nearer node: the case this is about.
+fn pinned_deck(deg: f64, count: f64, from_port: bool) -> (Vec<Feature>, (f64, f64), (f64, f64)) {
+    let at = |len: f64| {
+        (
+            500.0 + len * deg.to_radians().cos(),
+            500.0 + len * deg.to_radians().sin(),
+        )
+    };
+    let len = count * deck_model();
+    let near = at(7.2);
+    let far = at(7.2 + len);
+    let stub = feature(2, Family::Asf3, &[2, 4], &[(500.0, 500.0), near]);
+    let deck = bridge_feature(3, &[4, 5], &[near, far]);
+    let after = feature(4, Family::Asf3, &[5, 6], &[far, at(7.2 + len + 300.0)]);
+    let street = feature(
+        1,
+        Family::Asf3,
+        &[1, 2, 3],
+        &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+    );
+    let side = if from_port {
+        vec![stub, deck, after]
+    } else {
+        let mut ways = [stub, deck, after];
+        ways.reverse();
+        ways.iter_mut()
+            .map(|w| {
+                w.points.reverse();
+                w.nodes.reverse();
+                w.clone()
+            })
+            .collect()
+    };
+    if (deg - 90.0).abs() > 1e-9 {
+        // the port of the square piece the fixture relies on: it has to be where the stub begins
+        let square = place(&t_network(Family::Asf3));
+        let j = of_kind(&square, PlacedKind::Junction)
+            .first()
+            .copied()
+            .unwrap();
+        let cat = catalog();
+        let model = cat.t_junction(Family::Asf3, Family::Asf3).unwrap();
+        let port = model.side_ports.first().unwrap();
+        let (px, py, _) = world_port(j, port.x, port.z, port.heading);
+        let d = dist((px, py), near);
+        assert!(
+            (1.0..=3.0).contains(&d),
+            "the port is {d} m from the stub's end"
+        );
+    }
+    let mut features = vec![street];
+    features.extend(side);
+    (features, near, far)
+}
+
+/// The bridge models of the network, nearest to the street at (500, 500) first, each turned so that it points
+/// away from the street.
+fn deck_away(net: &PlacedNetwork) -> Vec<(Pose, Pose)> {
+    let mut decks: Vec<(f64, (Pose, Pose))> = of_kind(net, PlacedKind::Bridge)
+        .into_iter()
+        .map(|r| {
+            let (near, far) = (r.start, r.end);
+            let (dn, df) = (
+                dist((near.x, near.y), (500.0, 500.0)),
+                dist((far.x, far.y), (500.0, 500.0)),
+            );
+            if dn <= df {
+                (dn, (near, far))
+            } else {
+                // the road is walked from the far end inwards: turn the deck round, headings included
+                let flip = |p: Pose| Pose {
+                    heading: p.heading + std::f64::consts::PI,
+                    ..p
+                };
+                (df, (flip(far), flip(near)))
+            }
+        })
+        .collect();
+    decks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    decks.into_iter().map(|(_, pair)| pair).collect()
+}
+
+#[test]
+fn a_deck_behind_a_port_lies_on_its_line() {
+    let (features, near, far) = pinned_deck(98.0, 1.0, true);
+    let net = place(&features);
+    let decks = deck_away(&net);
+    let [(start, end)] = decks.as_slice() else {
+        panic!("{decks:?}")
+    };
+    assert_eq!(of_kind(&net, PlacedKind::Junction).len(), 1);
+    assert!(dist((start.x, start.y), near) < 1.5, "{start:?}");
+    assert!(dist((end.x, end.y), far) < 1.5, "{end:?}"); // 3.5 m and more before the change
+}
+
+#[test]
+fn a_deck_is_turned_by_ten_degrees_at_most() {
+    let (features, _, _) = pinned_deck(105.0, 1.0, true);
+    let net = place(&features);
+    let (start, _) = deck_away(&net)[0];
+    // the port points at 90 degrees (heading 0); the line needs more than 15
+    let turned = start.heading.to_degrees().abs();
+    assert!((turned - BRIDGE_PIVOT_MAX_DEG).abs() < 1e-6, "{turned}");
+    assert!(
+        net.kinks
+            .iter()
+            .any(|k| (k.heading_error_deg - 10.0).abs() < 1e-6),
+        "{:?}",
+        net.kinks
+    );
+}
+
+#[test]
+fn a_chain_of_models_turns_as_one() {
+    let (features, _, far) = pinned_deck(98.0, 3.0, true);
+    let net = place(&features);
+    let decks = deck_away(&net);
+    assert_eq!(decks.len(), 3);
+    for pair in decks.windows(2) {
+        assert!(dist((pair[0].1.x, pair[0].1.y), (pair[1].0.x, pair[1].0.y)) < 1e-6);
+        assert!((pair[0].0.heading - pair[1].0.heading).abs() < 1e-9);
+    }
+    assert!(dist((decks[2].1.x, decks[2].1.y), far) < 1.5);
+}
+
+#[test]
+fn a_square_deck_behind_a_port_is_not_turned() {
+    let (features, _, far) = pinned_deck(90.0, 1.0, true);
+    let net = place(&features);
+    let (start, end) = deck_away(&net)[0];
+    assert!(start.heading.abs() < 1e-6 && dist((end.x, end.y), far) < 1.0);
+    assert!(net.kinks.is_empty(), "{:?}", net.kinks);
 }

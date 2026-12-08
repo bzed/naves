@@ -56,6 +56,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A bridge model that starts right behind a junction lies on its own line again: with no room for a road between the junction's port and the bridge, the deck was laid on the port's heading, 10 degrees and more off its line where the side road leaves at an angle, so that its far end missed the road behind it by metres (5.4 m at bridge 39674984:475604412-475604413 on the Berchtesgaden example, where that road then reported a `road_gap` of 5.6 m). The deck is now turned about the port towards its own line, by 10 degrees at most, and what the turn leaves is a `road_kink` at the port.
 - `bridge_end_at_junction` is no finding for a bridge that is plain road (an embankment or a fill, with no model and no panels): there is no part whose end a junction could sit on, and the junction there is what levelling a low crossing or filling a bridge makes on purpose. A full map build reported the finding with the reason `no_room` for every piece of a levelled bridge, and for every other bridge built as an embankment or a fill.
 
 - A bridge model keeps a junction's area free: where the road it grows into ends at a junction (three or more
