@@ -587,13 +587,6 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     );
     assert_eq!(Rule::RoadSidepathDropped.id(), "road_sidepath_dropped");
     assert_eq!(Rule::RoadStubDropped.id(), "road_stub_dropped");
-    assert_eq!(Rule::RoadIslandCollapsed.id(), "road_island_collapsed");
-    assert_eq!(Rule::RoadIslandKept.id(), "road_island_kept");
-    assert_eq!(
-        Rule::RoadCarriagewaysMerged.id(),
-        "road_carriageways_merged"
-    );
-    assert_eq!(Rule::RoadCarriagewaysKept.id(), "road_carriageways_kept");
     assert_eq!(Rule::RoadJunctionsMerged.id(), "road_junctions_merged");
     assert_eq!(
         Rule::RoadJunctionsNotMerged.id(),
@@ -606,6 +599,17 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     assert_eq!(Rule::RoadCurveTooTight.id(), "road_curve_too_tight");
     assert_eq!(Rule::RoadCurvePlanned.id(), "road_curve_planned");
     assert_eq!(Rule::RoadCurveNotPlanned.id(), "road_curve_not_planned");
+}
+
+#[test]
+fn the_simplification_rules_have_their_ids() {
+    assert_eq!(Rule::RoadIslandCollapsed.id(), "road_island_collapsed");
+    assert_eq!(Rule::RoadIslandKept.id(), "road_island_kept");
+    assert_eq!(
+        Rule::RoadCarriagewaysMerged.id(),
+        "road_carriageways_merged"
+    );
+    assert_eq!(Rule::RoadCarriagewaysKept.id(), "road_carriageways_kept");
 }
 
 #[test]
