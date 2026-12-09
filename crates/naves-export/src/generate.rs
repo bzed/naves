@@ -601,6 +601,29 @@ pub fn fitted_graph_with(
     )
 }
 
+/// Whether the roads have no direction that was tagged: a roundabout and a motorway (the widest class) are one-way
+/// without a tag, so only a one-way road of another kind tells that the OSM copy has the `oneway` tags.
+fn directions_missing(graph: &RoadGraph) -> bool {
+    !graph.stretches.is_empty()
+        && graph.stretches.iter().all(|s| {
+            s.oneway == naves_core::features::Oneway::No
+                || s.roundabout
+                || s.family == naves_core::catalog::Family::Asf1
+        })
+}
+
+/// Logs that the OSM copy has no one-way road besides roundabouts and main roads (motorway, trunk, primary), if the
+/// carriageway step is on: a copy made before the tags were kept cannot give any carriageway of a divided road. With
+/// the step off the line would only say something that has no effect.
+fn note_missing_directions(graph: &RoadGraph, carriageways: bool) {
+    if carriageways && directions_missing(graph) {
+        tracing::info!(
+            "no one-way roads besides roundabouts and main roads (motorway, trunk, primary) in the OSM copy: if it was made before the \
+             one-way tags were kept, refresh the import to merge split carriageways"
+        );
+    }
+}
+
 /// [`fitted_graph_with`] with the water lines under the bridges: a water line that crosses an OpenStreetMap bridge
 /// (`bridge_water`, the lines of [`bridge_water_lines`]) or a water area on it is something underneath it, so the
 /// bridge gets a part over the crossing instead of an embankment filled over the water.
@@ -615,6 +638,35 @@ pub fn fitted_graph_from(
     streams: &[Vec<(f64, f64)>],
     lots: &[LotArea],
     bridge_water: &[WaterLine],
+) -> FittedGraph {
+    fitted_graph_switched(
+        features,
+        catalog,
+        base,
+        stages,
+        in_water,
+        streams,
+        lots,
+        bridge_water,
+        netclean::Switches::DEFAULT,
+    )
+}
+
+/// [`fitted_graph_from`] with the switches of the clean-up's simplification steps as an argument instead of the
+/// constants (`ISLANDS_ENABLED` and the others of [`netclean`]). For tests and measurement of a step before it is
+/// switched on; there is no command line or project option for it.
+#[must_use]
+#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+pub fn fitted_graph_switched(
+    features: &[Feature],
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    stages: Stages,
+    in_water: WaterTest<'_>,
+    streams: &[Vec<(f64, f64)>],
+    lots: &[LotArea],
+    bridge_water: &[WaterLine],
+    switches: netclean::Switches,
 ) -> FittedGraph {
     // a roundabout smaller than `ROUNDABOUT_KEEP_M` or than the tightest arc of its surface is a plain crossing
     let (roundabouts_collapsed, roundabouts) =
@@ -634,6 +686,7 @@ pub fn fitted_graph_from(
     // the ramp that brought one of the two roads up to the other is not needed at a level crossing any more
     let (flat, ramps) = drop_levelled_ramps(&flat, &levelled);
     let (deduplicated, duplicates) = drop_duplicates(&flat);
+    note_missing_directions(&deduplicated, switches.carriageways);
     let cell_m = f64::from(base.cell_m);
     // The lots are judged on the graph as the roads come in (the duplicates dropped, before the clean-up takes
     // anything out), and the clean-up gets their groups in the same run: its step 0 removes the roads inside them.
@@ -653,7 +706,8 @@ pub fn fitted_graph_from(
     // the clean-up runs between the lot work and is timed out of it: its lot step is its first, but it is one run
     // with the other four steps and cannot be separated from them
     let started_clean = std::time::Instant::now();
-    let (built, mut clean) = netclean::clean_with(&deduplicated, &|f| f.width_m(), cell_m, &groups);
+    let (built, mut clean) =
+        netclean::clean_with_switches(&deduplicated, &|f| f.width_m(), cell_m, &groups, switches);
     let clean_time = started_clean.elapsed();
     clean.roundabouts = roundabouts;
     let decided = if stages.lots {
@@ -2568,6 +2622,56 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    fn way(
+        id: i64,
+        family: naves_core::catalog::Family,
+        oneway: naves_core::features::Oneway,
+        roundabout: bool,
+    ) -> Feature {
+        Feature {
+            id: format!("osm/way/{id}/0"),
+            way_id: id,
+            source: naves_core::features::Source::Osm,
+            kind: naves_core::features::FeatureKind::Road {
+                family,
+                drivable: true,
+                bridge: false,
+                tunnel: false,
+                roundabout,
+                layer: 0,
+                use_sidepath: false,
+                oneway,
+                paving: None,
+                held: false,
+                plan: false,
+                earthwork: true,
+                link: false,
+            },
+            points: vec![(0.0, 0.0), (50.0, 0.0)],
+            nodes: vec![id * 10, id * 10 + 1],
+        }
+    }
+
+    #[test]
+    fn missing_directions_are_told_from_roads_that_have_them_by_tag() {
+        use naves_core::catalog::Family;
+        use naves_core::features::Oneway;
+        let missing = |features: &[Feature]| directions_missing(&build_graph(features));
+        // a roundabout and a motorway are one-way without any tag: they say nothing about the copy
+        assert!(missing(&[
+            way(1, Family::Asf2, Oneway::No, false),
+            way(2, Family::Asf2, Oneway::Forward, true),
+            way(3, Family::Asf1, Oneway::Forward, false),
+        ]));
+        // a one-way street of another kind is from a copy with the tags
+        assert!(!missing(&[
+            way(1, Family::Asf2, Oneway::No, false),
+            way(4, Family::Asf3, Oneway::Forward, false),
+        ]));
+        // nothing at all is nothing to say
+        assert!(!missing(&[]));
+    }
+
     fn object(model: &str, at: (f64, f64), yaw_deg: f64) -> PlacedObject {
         PlacedObject {
             id: None,
@@ -2660,6 +2764,7 @@ mod tests {
             bridge_kind: None,
             bridge_offset: 0.0,
             use_sidepath: false,
+            oneway: naves_core::features::Oneway::No,
             paved_m: 0.0,
             unpaved_m: 0.0,
             held: false,

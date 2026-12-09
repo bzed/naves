@@ -397,7 +397,7 @@ is cut off. Otherwise nothing changes and the place is reported with the reason 
 `bridge_approach_made` (information), and `bridge_end_at_junction` (warning: a junction on a bridge's end that could
 not be moved off it). A bridge that is plain road — an embankment or a fill, with no part at all — is not reported:
 there is no deck whose end a junction could sit on, and the junctions at its ends are what levelling and filling make. The tag `foot=use_sidepath` on a road is read from
-OpenStreetMap for the sidepath step. The program does not print a severity: "information" means there is nothing to
+OpenStreetMap for the sidepath step. The tag `oneway` is read as well (`yes`, `true`, `1` and `-1`, `reverse`; a roundabout and a motorway are one-way without it) and kept on every road and stretch, for later steps that look for the two carriageways of a divided road; it changes nothing in the build yet. A project's OpenStreetMap copy made before this release has no `oneway` tag: refresh the OSM copy of the project to get it. After the refresh, a `modify` or `delete` edit of a way that has a `oneway` tag reports `edit_original_changed` once (the original's fingerprint now includes the tag); the edit is still applied. The program does not print a severity: "information" means there is nothing to
 fix, "warning" means a place worth a look.
 
 **Tight curves can be planned (switched off in this release).** The stage exists but is off (`REROUTE_ENABLED`):

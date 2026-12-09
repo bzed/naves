@@ -146,7 +146,7 @@ fn usable(s: &Stretch) -> bool {
 }
 
 /// Which side of the sample's direction `at` lies on: 1 left, -1 right, 0 on it.
-fn side_of(dir: Point, from: Point, at: Point) -> i8 {
+pub(super) fn side_of(dir: Point, from: Point, at: Point) -> i8 {
     let cross = dir.0 * (at.1 - from.1) - dir.1 * (at.0 - from.0);
     if cross > 1e-9 {
         1
@@ -158,7 +158,7 @@ fn side_of(dir: Point, from: Point, at: Point) -> i8 {
 }
 
 /// The distance from `p` to the segment `a`-`b`.
-fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
+pub(super) fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len2 = dx * dx + dy * dy;
     let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2.max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
@@ -1140,7 +1140,7 @@ struct Plan {
 }
 
 /// The unit direction of the polyline `along` metres from its start.
-fn tangent_at(points: &[Point], along: f64) -> Option<Point> {
+pub(super) fn tangent_at(points: &[Point], along: f64) -> Option<Point> {
     let mut run = 0.0;
     let mut last = None;
     for w in points.windows(2) {
@@ -1208,8 +1208,7 @@ fn rewire(s: &mut Stretch, old: i64, new: i64, at: Point) {
         s.end = new;
     }
     if s.start > s.end {
-        std::mem::swap(&mut s.start, &mut s.end);
-        s.points.reverse();
+        s.turn_around();
     }
     s.rescale(before);
 }
@@ -1441,8 +1440,7 @@ impl Ctx<'_> {
                     .get(s.id.as_str())
                     .is_none_or(|b| b.points != s.points)
             {
-                std::mem::swap(&mut s.start, &mut s.end);
-                s.points.reverse();
+                s.turn_around();
             }
         }
         connectors
@@ -1641,6 +1639,7 @@ mod tests {
                 bridge_kind: None,
                 bridge_offset: 0.0,
                 use_sidepath: false,
+                oneway: crate::features::Oneway::No,
                 paved_m: 0.0,
                 unpaved_m: 0.0,
                 held: false,

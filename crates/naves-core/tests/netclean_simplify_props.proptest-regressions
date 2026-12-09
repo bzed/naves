@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b7caba7118b3f9c20e2da00bb2fa848789bdce57c1aefa195c3acbfce54412cb # shrinks to seed = 5583617923344557681, key = 0, samples = [(0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (1, 172), (363, 785), (201, 587)]
+cc 2699f61a73ab9b43ce486f61f8b7953d39557488093659b4c7e5b622af2fa515 # shrinks to seed = 7924638293884842289, key = 0, samples = [(0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+cc 0b561c332886f24958f5ce8fcb4e429b0a4071570a368d2b2396a75f9954406c # shrinks to seed = 5159156867334889230, key = 0, samples = [(0, 0), (0, 0), (259, 976), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+cc 34e59c53281c0689b84bc7759f72b2b26bd3a50fcb28c09f2adbc1f2483d02b4 # shrinks to seed = 10763806234772471852, key = 0, samples = [(0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)]

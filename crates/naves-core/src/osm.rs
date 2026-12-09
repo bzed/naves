@@ -527,7 +527,7 @@ pub(crate) fn guarded<T>(read: impl FnOnce() -> Result<T, OsmError>) -> Result<T
 // --- highway ways -------------------------------------------------------------------------------------------------
 
 /// The tags of a highway way that are kept: the ones the road classification reads.
-pub const WAY_TAGS: [&str; 14] = [
+pub const WAY_TAGS: [&str; 15] = [
     "highway",
     "tracktype",
     "surface",
@@ -542,6 +542,7 @@ pub const WAY_TAGS: [&str; 14] = [
     "junction",
     "layer",
     "foot",
+    "oneway",
 ];
 
 /// The tags a water way keeps besides [`WAY_TAGS`]: its `width`, which decides whether a culvert can carry it under a
@@ -557,7 +558,7 @@ const WATERWAYS: [&str; 3] = ["stream", "river", "canal"];
 pub struct OsmWay {
     /// The OSM way id.
     pub id: i64,
-    /// The tags that the classification reads (`highway`, `tracktype`, `surface`, `smoothness`, `service`, `sac_scale`, `trail_visibility`, `bridge`, `tunnel`, `area`, `waterway`, `junction`, `layer`, `foot`; a water way also its `width`).
+    /// The tags that the classification reads (`highway`, `tracktype`, `surface`, `smoothness`, `service`, `sac_scale`, `trail_visibility`, `bridge`, `tunnel`, `area`, `waterway`, `junction`, `layer`, `foot`, `oneway`; a water way also its `width`).
     pub tags: BTreeMap<String, String>,
     /// Node ids in order.
     pub nodes: Vec<i64>,

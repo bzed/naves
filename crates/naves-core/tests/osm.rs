@@ -361,7 +361,7 @@ fn village_window() -> GeoWindow {
 }
 
 /// The tags `ways_from` keeps: the ones the road classification reads.
-const KEPT_TAGS: [&str; 14] = [
+const KEPT_TAGS: [&str; 15] = [
     "highway",
     "tracktype",
     "surface",
@@ -376,6 +376,7 @@ const KEPT_TAGS: [&str; 14] = [
     "junction",
     "layer",
     "foot",
+    "oneway",
 ];
 
 #[expect(
@@ -427,6 +428,7 @@ fn only_the_tags_the_classification_reads_are_kept() {
     assert!(seen.contains("tracktype") && seen.contains("bridge") && seen.contains("sac_scale"));
     // `foot=*` is read from real OSM input (the step that removes sidepaths needs `foot=use_sidepath`)
     assert!(seen.contains("foot"), "foot is not kept: {seen:?}");
+    assert!(seen.contains("oneway"), "oneway is not kept: {seen:?}");
 }
 
 #[test]

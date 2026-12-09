@@ -2621,7 +2621,13 @@ fn join(graph: &RoadGraph, chain: &[usize]) -> Option<Stretch> {
         }
     }
     let end = node;
+    let first_oneway = if first.start == start {
+        first.oneway
+    } else {
+        first.oneway.reversed()
+    };
     let mut joined = Stretch {
+        oneway: first_oneway,
         // the first part is the outer stretch with the lower id (see `join_bridges`)
         id: first.id.clone(),
         family: longest.map_or(first.family, |l| l.1),
@@ -2638,8 +2644,7 @@ fn join(graph: &RoadGraph, chain: &[usize]) -> Option<Stretch> {
         ..(*first).clone()
     };
     if joined.start > joined.end {
-        joined.points.reverse();
-        std::mem::swap(&mut joined.start, &mut joined.end);
+        joined.turn_around();
     }
     Some(joined)
 }
@@ -3403,6 +3408,7 @@ mod tests {
                 roundabout: false,
                 layer: 0,
                 use_sidepath: false,
+                oneway: crate::features::Oneway::No,
                 paving: None,
                 held: false,
                 plan: false,
@@ -3437,6 +3443,7 @@ mod tests {
                 roundabout: false,
                 layer: 1,
                 use_sidepath: false,
+                oneway: crate::features::Oneway::No,
                 paving: None,
                 held: false,
                 plan: false,

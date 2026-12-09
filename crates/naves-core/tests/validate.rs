@@ -537,6 +537,10 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RoadRoundaboutCollapsed,
         Rule::RoadSidepathDropped,
         Rule::RoadStubDropped,
+        Rule::RoadIslandCollapsed,
+        Rule::RoadIslandKept,
+        Rule::RoadCarriagewaysMerged,
+        Rule::RoadCarriagewaysKept,
         Rule::RoadJunctionsMerged,
         Rule::RoadJunctionsNotMerged,
         Rule::BridgeApproachMade,
@@ -595,6 +599,17 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     assert_eq!(Rule::RoadCurveTooTight.id(), "road_curve_too_tight");
     assert_eq!(Rule::RoadCurvePlanned.id(), "road_curve_planned");
     assert_eq!(Rule::RoadCurveNotPlanned.id(), "road_curve_not_planned");
+}
+
+#[test]
+fn the_simplification_rules_have_their_ids() {
+    assert_eq!(Rule::RoadIslandCollapsed.id(), "road_island_collapsed");
+    assert_eq!(Rule::RoadIslandKept.id(), "road_island_kept");
+    assert_eq!(
+        Rule::RoadCarriagewaysMerged.id(),
+        "road_carriageways_merged"
+    );
+    assert_eq!(Rule::RoadCarriagewaysKept.id(), "road_carriageways_kept");
 }
 
 #[test]
@@ -888,6 +903,75 @@ fn every_change_of_the_clean_up_is_a_finding_at_its_place() {
         assert_eq!(found.len(), 1, "{rule:?}");
         assert_eq!(found[0].at, at);
     }
+}
+
+#[test]
+fn an_island_is_a_finding() {
+    use naves_core::netclean::island::{CollapsedIsland, KeptIsland, MovedNode};
+    let mut n = net(vec![]);
+    n.clean.islands.push(CollapsedIsland {
+        dropped: vec!["3:6-2".to_string(), "4:6-3".to_string()],
+        spine: vec!["1:2-3".to_string()],
+        moved: vec![MovedNode {
+            node: 6,
+            onto: 6,
+            by_m: 12.0,
+        }],
+        midline: false,
+        area_m2: 60.0,
+        arms: 3,
+        at: (1.0, 2.0),
+    });
+    n.clean.islands_kept.push(KeptIsland {
+        stretches: vec!["5:1-2".to_string()],
+        reason: "rounds",
+        at: (3.0, 4.0),
+    });
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let found = only(Rule::RoadIslandCollapsed, &v);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].at, (1.0, 2.0));
+    assert!(
+        found[0].message.contains("3:6-2, 4:6-3"),
+        "{}",
+        found[0].message
+    );
+    assert!(found[0].message.contains("12.0 m"), "{}", found[0].message);
+    let kept = only(Rule::RoadIslandKept, &v);
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].message.contains("rounds"));
+}
+
+#[test]
+fn a_carriageway_pair_is_a_finding() {
+    use naves_core::netclean::carriageway::{KeptCarriageways, MergedCarriageways};
+    let mut n = net(vec![]);
+    n.clean.carriageways.push(MergedCarriageways {
+        a: vec!["1:1-2".to_string()],
+        b: vec!["2:3-4".to_string()],
+        into: vec!["1/pair1".to_string()],
+        dropped: vec!["7:20-21".to_string()],
+        run_m: 200.0,
+        moved_m: 3.0,
+        at: (1.0, 2.0),
+    });
+    n.clean.carriageways_kept.push(KeptCarriageways {
+        a: vec!["5:1-2".to_string()],
+        b: vec!["6:3-4".to_string()],
+        reason: "bridges_apart",
+        at: (3.0, 4.0),
+    });
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let found = only(Rule::RoadCarriagewaysMerged, &v);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].at, (1.0, 2.0));
+    assert!(found[0].message.contains("200 m"), "{}", found[0].message);
+    assert!(found[0].message.contains("3.0 m"), "{}", found[0].message);
+    assert!(found[0].message.contains("7:20-21"), "{}", found[0].message);
+    let kept = only(Rule::RoadCarriagewaysKept, &v);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].at, (3.0, 4.0));
+    assert!(kept[0].message.contains("bridges_apart"));
 }
 
 #[test]
@@ -1446,6 +1530,7 @@ fn an_overlay_is_not_a_conflict_or_a_join_without_junction() {
             roundabout: false,
             layer: 0,
             use_sidepath: false,
+            oneway: naves_core::features::Oneway::No,
             paving: None,
             held: false,
             plan: false,
@@ -1509,6 +1594,7 @@ fn roads_that_all_end_at_a_crossing_are_still_a_join_without_junction() {
             roundabout: false,
             layer: 0,
             use_sidepath: false,
+            oneway: naves_core::features::Oneway::No,
             paving: None,
             held: false,
             plan: false,

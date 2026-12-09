@@ -123,6 +123,15 @@ pub enum Rule {
     RoadSidepathDropped,
     /// A short dead end that was not placed (the clean-up of the graph).
     RoadStubDropped,
+    /// The roads around a traffic island that became one junction (the clean-up of the graph).
+    RoadIslandCollapsed,
+    /// A traffic island that was left as it is, with the reason (the clean-up of the graph).
+    RoadIslandKept,
+    /// The two carriageways of a divided road that became one road (the clean-up of the graph).
+    RoadCarriagewaysMerged,
+    /// Two carriageways that disturb each other and were left as they are, with the reason (the clean-up of the
+    /// graph).
+    RoadCarriagewaysKept,
     /// Junctions so close together that they became one (the clean-up of the graph).
     RoadJunctionsMerged,
     /// Close junctions that were left as they are, with the reason (the clean-up of the graph).
@@ -167,7 +176,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 50] = [
+    pub const ALL: [Rule; 54] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -199,6 +208,10 @@ impl Rule {
         Rule::RoadRoundaboutCollapsed,
         Rule::RoadSidepathDropped,
         Rule::RoadStubDropped,
+        Rule::RoadIslandCollapsed,
+        Rule::RoadIslandKept,
+        Rule::RoadCarriagewaysMerged,
+        Rule::RoadCarriagewaysKept,
         Rule::RoadJunctionsMerged,
         Rule::RoadJunctionsNotMerged,
         Rule::BridgeApproachMade,
@@ -262,6 +275,10 @@ impl Rule {
             Rule::RoadRoundaboutCollapsed => "road_roundabout_collapsed",
             Rule::RoadSidepathDropped => "road_sidepath_dropped",
             Rule::RoadStubDropped => "road_stub_dropped",
+            Rule::RoadIslandCollapsed => "road_island_collapsed",
+            Rule::RoadIslandKept => "road_island_kept",
+            Rule::RoadCarriagewaysMerged => "road_carriageways_merged",
+            Rule::RoadCarriagewaysKept => "road_carriageways_kept",
             Rule::RoadJunctionsMerged => "road_junctions_merged",
             Rule::RoadJunctionsNotMerged => "road_junctions_not_merged",
             Rule::BridgeApproachMade => "bridge_approach_made",
@@ -994,6 +1011,80 @@ pub fn reroute_violations(reroute: Option<&RerouteReport>) -> Vec<Violation> {
         .collect()
 }
 
+/// The findings of the island step: one for each island collapsed and one for each left as drawn.
+fn island_violations(clean: &CleanReport) -> Vec<Violation> {
+    let mut out = Vec::new();
+    out.extend(clean.islands.iter().map(|i| {
+        let by = i.moved.iter().map(|m| m.by_m).fold(0.0_f64, f64::max);
+        violation(
+            Rule::RoadIslandCollapsed,
+            i.at,
+            format!(
+                "The roads around an island of {:.0} m2 are one junction with {} arms: {} are not placed, the \
+                 largest move of a junction is {:.1} m",
+                i.area_m2,
+                i.arms,
+                i.dropped.join(", "),
+                by
+            ),
+        )
+    }));
+    out.extend(clean.islands_kept.iter().map(|k| {
+        violation(
+            Rule::RoadIslandKept,
+            k.at,
+            format!(
+                "The roads {} around an island were left as they are: {}",
+                k.stretches.join(", "),
+                k.reason
+            ),
+        )
+    }));
+    out
+}
+
+/// The findings of the carriageway step: one for each pair merged and one for each pair left as drawn.
+fn carriageway_violations(clean: &CleanReport) -> Vec<Violation> {
+    let mut out = Vec::new();
+    out.extend(clean.carriageways.iter().map(|m| {
+        violation(
+            Rule::RoadCarriagewaysMerged,
+            m.at,
+            format!(
+                "The roads {} and {} are the two carriageways of one road: for {:.0} m they are one road in the \
+                 middle ({}), the largest move is {:.1} m{}",
+                m.a.join(", "),
+                m.b.join(", "),
+                m.run_m,
+                m.into.join(", "),
+                m.moved_m,
+                if m.dropped.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; the piece of a cross road between them ({}) is gone",
+                        m.dropped.join(", ")
+                    )
+                }
+            ),
+        )
+    }));
+    out.extend(clean.carriageways_kept.iter().map(|k| {
+        violation(
+            Rule::RoadCarriagewaysKept,
+            k.at,
+            format!(
+                "The roads {} and {} are the two carriageways of one road and disturb each other; they were left \
+                 as they are: {}",
+                k.a.join(", "),
+                k.b.join(", "),
+                k.reason
+            ),
+        )
+    }));
+    out
+}
+
 /// One violation for each change the clean-up of the graph made, at the place of the change. Nothing is changed
 /// silently. A junction on the end of a bridge that is plain road is no finding: such a bridge has no part whose
 /// end a junction could sit on, and the junction there is what levelling and filling make on purpose (see
@@ -1033,6 +1124,8 @@ fn clean_violations(clean: &CleanReport, net: &PlacedNetwork) -> Vec<Violation> 
             ),
         )
     }));
+    out.extend(carriageway_violations(clean));
+    out.extend(island_violations(clean));
     out.extend(clean.merged.iter().map(|m| {
         violation(
             Rule::RoadJunctionsMerged,

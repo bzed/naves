@@ -982,6 +982,16 @@ fn edits_summary(generated: &Generated) -> Option<String> {
         })
 }
 
+/// `roads.simplify` of `build/report.json`: what the road simplification steps of the clean-up did.
+fn simplify_json(clean: &CleanReport) -> serde_json::Value {
+    serde_json::json!({
+        "carriageways_merged": clean.carriageways.len(),
+        "carriageways_kept": clean.carriageways_kept.len(),
+        "islands_collapsed": clean.islands.len(),
+        "islands_kept": clean.islands_kept.len(),
+    })
+}
+
 /// `roads.lots` of `build/report.json`: what the lot stage did, or that it is off. `clean` is the clean-up of the
 /// same graph: it holds the roads the lot step removed, the access roads it cut and the stretches that stay as through
 /// roads. Figures that need a surface are `null` for a lot that has none.
@@ -1128,6 +1138,7 @@ fn write_report(
             "planning".to_string(),
             planning_json(generated.reroute.as_ref()),
         );
+        object.insert("simplify".to_string(), simplify_json(&generated.clean));
         object.insert(
             "lots".to_string(),
             lots_json(generated.lots.as_ref(), &generated.clean),
@@ -1428,6 +1439,40 @@ mod tests {
     use crate::generate::lot_classes;
     use naves_core::smooth::WidenedZone;
     use naves_core::surface::SurfaceClass;
+
+    #[test]
+    fn the_simplify_report_counts_the_islands() {
+        use naves_core::netclean::carriageway::{KeptCarriageways, MergedCarriageways};
+        use naves_core::netclean::island::KeptIsland;
+        let clean = CleanReport {
+            carriageways: vec![MergedCarriageways {
+                a: vec!["1:1-2".to_string()],
+                b: vec!["2:3-4".to_string()],
+                into: vec!["1/pair1".to_string()],
+                dropped: Vec::new(),
+                run_m: 100.0,
+                moved_m: 3.0,
+                at: (0.0, 0.0),
+            }],
+            carriageways_kept: vec![KeptCarriageways {
+                a: Vec::new(),
+                b: Vec::new(),
+                reason: "held",
+                at: (0.0, 0.0),
+            }],
+            islands_kept: vec![KeptIsland {
+                stretches: vec!["1:1-2".to_string()],
+                reason: "rounds",
+                at: (0.0, 0.0),
+            }],
+            ..CleanReport::default()
+        };
+        let json = simplify_json(&clean);
+        assert_eq!(json["carriageways_merged"], 1);
+        assert_eq!(json["carriageways_kept"], 1);
+        assert_eq!(json["islands_collapsed"], 0);
+        assert_eq!(json["islands_kept"], 1);
+    }
 
     #[test]
     fn a_curve_chain_is_a_curve_in_the_report() {

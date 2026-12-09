@@ -528,6 +528,7 @@ fn a_track_that_is_not_drivable_is_checked_like_a_path() {
         roundabout: false,
         layer: 0,
         use_sidepath: false,
+        oneway: naves_core::features::Oneway::No,
         paving: None,
         held: false,
         plan: false,

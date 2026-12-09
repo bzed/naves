@@ -34,6 +34,7 @@ fn way_of(id: i64, nodes: &[i64], points: &[(f64, f64)], family: Family, bridge:
             roundabout: false,
             layer: 1_i8.saturating_mul(i8::from(bridge)),
             use_sidepath: false,
+            oneway: naves_core::features::Oneway::No,
             paving: None,
             held: false,
             plan: false,

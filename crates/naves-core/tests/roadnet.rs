@@ -12,7 +12,7 @@
 
 use naves_core::bridgekind::BridgeWater;
 use naves_core::catalog::Family;
-use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
+use naves_core::features::{Feature, FeatureKind, Oneway, Source, WaterKind, WaterLine};
 use naves_core::lot::Paving;
 use naves_core::roadnet::{
     BridgeSpan, DUPLICATE_MAX_HEADING_DEG, DUPLICATE_MIN_M, JunctionAngles, RoadGraph, Stretch,
@@ -41,6 +41,7 @@ fn feature(
             roundabout: false,
             layer: 0,
             use_sidepath: false,
+            oneway: Oneway::No,
             paving: None,
             held: false,
             plan: false,
@@ -1678,6 +1679,57 @@ fn a_ramp_between_two_roads_that_do_not_cross_level_stays() {
     let (out, dropped) = drop_levelled_ramps(&levelled_graph, &levelled);
     assert!(dropped.is_empty(), "{dropped:?}");
     assert_eq!(out, levelled_graph);
+}
+
+// ---- the direction ----
+
+/// A road feature with the given `oneway`.
+fn directed(way: i64, nodes: &[i64], points: &[(f64, f64)], value: Oneway) -> Feature {
+    let mut f = road(way, nodes, points);
+    if let FeatureKind::Road { oneway, .. } = &mut f.kind {
+        *oneway = value;
+    }
+    f
+}
+
+#[test]
+fn a_stretch_stored_against_its_way_turns_its_direction() {
+    let g = build_graph(&[directed(
+        1,
+        &[9, 5],
+        &[(50.0, 0.0), (0.0, 0.0)],
+        Oneway::Forward,
+    )]);
+    assert_eq!(g.stretches.len(), 1);
+    let s = &g.stretches[0];
+    assert_eq!((s.start, s.end), (5, 9));
+    assert_eq!(s.oneway, Oneway::Backward);
+}
+
+#[test]
+fn the_direction_cuts_a_stretch() {
+    let g = build_graph(&[
+        directed(1, &[1, 2], &[(0.0, 0.0), (50.0, 0.0)], Oneway::Forward),
+        directed(2, &[2, 3], &[(50.0, 0.0), (100.0, 0.0)], Oneway::No),
+    ]);
+    assert_eq!(g.stretches.len(), 2, "{:?}", ids(&g));
+}
+
+#[test]
+fn opposed_directions_meeting_head_on_cut_and_agreeing_ones_join() {
+    // 1 -> 2 and 3 -> 2 meet head on: two stretches
+    let g = build_graph(&[
+        directed(1, &[1, 2], &[(0.0, 0.0), (50.0, 0.0)], Oneway::Forward),
+        directed(1, &[3, 2], &[(100.0, 0.0), (50.0, 0.0)], Oneway::Forward),
+    ]);
+    assert_eq!(g.stretches.len(), 2, "{:?}", ids(&g));
+    // 1 -> 2 -> 3 runs through: one stretch, forward
+    let g = build_graph(&[
+        directed(1, &[1, 2], &[(0.0, 0.0), (50.0, 0.0)], Oneway::Forward),
+        directed(1, &[2, 3], &[(50.0, 0.0), (100.0, 0.0)], Oneway::Forward),
+    ]);
+    assert_eq!(g.stretches.len(), 1);
+    assert_eq!(g.stretches[0].oneway, Oneway::Forward);
 }
 
 /// A line from (0, 0) at `deg` from the +x axis, `len` m long.

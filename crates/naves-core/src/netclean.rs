@@ -11,6 +11,9 @@
 //! lot are taken out and its access roads cut at the edge (module [`lot`]).
 
 mod approach;
+pub mod carriageway;
+pub mod face;
+pub mod island;
 pub mod lot;
 mod sidepath;
 
@@ -24,6 +27,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::catalog::Family;
+use crate::netclean::carriageway::{KeptCarriageways, MergedCarriageways, merge_carriageways};
+use crate::netclean::island::{CollapsedIsland, KeptIsland, collapse_islands};
 use crate::roadnet::{
     Ring, RoadGraph, Stretch, crossings_of, family_rank, line_crossings, polyline_length,
 };
@@ -38,6 +43,11 @@ pub const STUB_MAX_M: f64 = 6.0;
 pub const SPECK_M: f64 = 0.5;
 /// Junctions closer than this are merged into one, in map metres.
 pub const JUNCTION_MERGE_M: f64 = 6.0;
+/// Junction pairs closer than this (and not closer than [`JUNCTION_MERGE_M`]) are merged by the second pass, in map
+/// metres: two junctions that cannot both get a junction piece.
+pub const STAGGER_MAX_M: f64 = 12.5;
+/// The most a road that is re-aimed in the staggered pass may turn where it is re-aimed, in degrees.
+pub const STAGGER_BEND_MAX_DEG: f64 = 30.0;
 /// How far from a bridge's end a junction is moved, in map metres.
 pub const APPROACH_M: f64 = 8.0;
 
@@ -45,8 +55,17 @@ pub const APPROACH_M: f64 = 8.0;
 pub const SIDEPATHS_ENABLED: bool = true;
 /// Whether stubs are removed (step 2).
 pub const STUBS_ENABLED: bool = true;
+/// Whether traffic islands are collapsed (before the junction merge). Switched off until the simplification is
+/// checked in the game.
+pub const ISLANDS_ENABLED: bool = false;
+/// Whether the two carriageways of a divided road that disturb each other are merged into one road (before the
+/// sidepath step). Switched off until the simplification is checked in the game.
+pub const CARRIAGEWAYS_ENABLED: bool = false;
 /// Whether close junctions are merged (step 3).
 pub const MERGE_ENABLED: bool = true;
+/// Whether pairs of junctions 6 to 12.5 m apart are merged (after the junction merge). Switched off until the
+/// simplification is checked in the game.
+pub const STAGGER_ENABLED: bool = false;
 /// Whether bridge approaches are made (step 4).
 pub const APPROACHES_ENABLED: bool = true;
 
@@ -182,6 +201,14 @@ pub struct CleanReport {
     pub sidepaths_kept: Vec<KeptSidepath>,
     /// Dead-end stubs removed.
     pub stubs: Vec<DroppedStub>,
+    /// Pairs of carriageways that were merged into one road.
+    pub carriageways: Vec<MergedCarriageways>,
+    /// Pairs of carriageways that disturb each other and were left as they are, with the reason.
+    pub carriageways_kept: Vec<KeptCarriageways>,
+    /// Traffic islands that were collapsed onto the through road.
+    pub islands: Vec<CollapsedIsland>,
+    /// Traffic islands that were left as they are, with the reason.
+    pub islands_kept: Vec<KeptIsland>,
     /// Junctions merged.
     pub merged: Vec<MergedJunction>,
     /// Clusters of close junctions that were left as they are.
@@ -223,7 +250,9 @@ pub struct CleanReport {
     /// The connected components of the graph after it.
     pub components_after: usize,
     /// The connected components after each step, in the order of the steps (no step makes more): 4 entries (sidepaths,
-    /// stubs, merge, approaches) without lot groups, 5 with them, the lot step's first.
+    /// stubs, merge, approaches) without lot groups, 5 with them, the lot step's first; the island step adds one entry
+    /// after the stubs when it is switched on, the carriageway step one after the lot step (before the
+    /// sidepaths) when it is switched on, and the staggered-junction pass one after the merge when it is switched on.
     pub components_by_step: Vec<usize>,
     /// The length of the drivable stretches before the clean-up, in metres.
     pub drivable_m_before: f64,
@@ -503,13 +532,18 @@ fn find(parent: &mut BTreeMap<i64, i64>, node: i64) -> i64 {
 /// Replaces the start of `points` by `to`, dropping the points within [`JUNCTION_MERGE_M`] of it along the line
 /// (the last point is never dropped), so that the new end runs straight to the first point that is further away.
 fn reaimed(points: &[(f64, f64)], to: (f64, f64)) -> Vec<(f64, f64)> {
+    reaimed_over(points, to, JUNCTION_MERGE_M)
+}
+
+/// [`reaimed`] over `over_m` metres instead of [`JUNCTION_MERGE_M`].
+fn reaimed_over(points: &[(f64, f64)], to: (f64, f64), over_m: f64) -> Vec<(f64, f64)> {
     let mut out = vec![to];
     let mut run = 0.0;
     let last = points.len().saturating_sub(1);
     for (i, pair) in points.windows(2).enumerate() {
         if let [a, b] = pair {
             run += (b.0 - a.0).hypot(b.1 - a.1);
-            if i + 1 == last || !known_less(run, JUNCTION_MERGE_M) {
+            if i + 1 == last || !known_less(run, over_m) {
                 out.push(*b);
             }
         }
@@ -534,6 +568,25 @@ pub fn merge_junctions(graph: &RoadGraph) -> (RoadGraph, Vec<MergedJunction>, Ve
     merge_junctions_if(MERGE_ENABLED, graph)
 }
 
+/// The lengths of the stretches that join the junctions of a cluster: at least `min_m` and below `max_m`.
+#[derive(Debug, Clone, Copy)]
+struct Reach {
+    min_m: f64,
+    max_m: f64,
+}
+
+/// The first pass: junctions closer than [`JUNCTION_MERGE_M`].
+const FIRST: Reach = Reach {
+    min_m: 0.0,
+    max_m: JUNCTION_MERGE_M,
+};
+
+/// The second pass: junctions [`JUNCTION_MERGE_M`] to [`STAGGER_MAX_M`] apart.
+const STAGGERED: Reach = Reach {
+    min_m: JUNCTION_MERGE_M,
+    max_m: STAGGER_MAX_M,
+};
+
 /// What is known of the nodes of a graph.
 struct NodeFacts {
     at: BTreeMap<i64, (f64, f64)>,
@@ -547,7 +600,7 @@ struct NodeFacts {
     held_end: BTreeSet<i64>,
 }
 
-fn node_facts(graph: &RoadGraph, order: &[usize]) -> NodeFacts {
+fn node_facts(graph: &RoadGraph, order: &[usize], near_m: f64) -> NodeFacts {
     let mut at = BTreeMap::new();
     let mut bridge_end = BTreeSet::new();
     let mut roundabout = BTreeSet::new();
@@ -573,7 +626,7 @@ fn node_facts(graph: &RoadGraph, order: &[usize]) -> NodeFacts {
         if s.start == s.end
             || s.bridge
             || s.tunnel
-            || !known_less(polyline_length(&s.points), JUNCTION_MERGE_M)
+            || !known_less(polyline_length(&s.points), near_m)
         {
             continue;
         }
@@ -611,7 +664,12 @@ fn deck_nodes(facts: &NodeFacts, cluster: &Cluster) -> Vec<i64> {
 }
 
 /// Why a cluster is not merged, or the node that stays if it is.
-fn judge(graph: &RoadGraph, facts: &NodeFacts, cluster: &Cluster) -> Result<i64, &'static str> {
+fn judge(
+    graph: &RoadGraph,
+    facts: &NodeFacts,
+    cluster: &Cluster,
+    reach: Reach,
+) -> Result<i64, &'static str> {
     if cluster.nodes.iter().any(|n| facts.roundabout.contains(n)) {
         return Err("a roundabout is among the junctions");
     }
@@ -625,7 +683,7 @@ fn judge(graph: &RoadGraph, facts: &NodeFacts, cluster: &Cluster) -> Result<i64,
         );
     }
     let place = |n: &i64| facts.at.get(n).copied();
-    let limit = 2.0 * JUNCTION_MERGE_M;
+    let limit = 2.0 * reach.max_m;
     for a in &cluster.nodes {
         for b in &cluster.nodes {
             if let (Some(p), Some(q)) = (place(a), place(b))
@@ -640,7 +698,7 @@ fn judge(graph: &RoadGraph, facts: &NodeFacts, cluster: &Cluster) -> Result<i64,
     }
     let inside = |s: &Stretch| cluster.nodes.contains(&s.start) && cluster.nodes.contains(&s.end);
     for s in graph.stretches.iter().filter(|s| inside(s)) {
-        if s.start == s.end || !known_less(polyline_length(&s.points), JUNCTION_MERGE_M) {
+        if s.start == s.end || !known_less(polyline_length(&s.points), reach.max_m) {
             return Err("a longer stretch joins junctions of the cluster");
         }
     }
@@ -667,7 +725,7 @@ fn judge(graph: &RoadGraph, facts: &NodeFacts, cluster: &Cluster) -> Result<i64,
 
 /// The clusters of junction nodes joined, one to the next, by a stretch of their own that is shorter than
 /// [`JUNCTION_MERGE_M`], by the lowest node id of each.
-fn clusters_of(graph: &RoadGraph, facts: &NodeFacts) -> BTreeMap<i64, Cluster> {
+fn clusters_of(graph: &RoadGraph, facts: &NodeFacts, reach: Reach) -> BTreeMap<i64, Cluster> {
     let junction = |n: i64| facts.degree.get(&n).copied().unwrap_or(0) >= 3;
     let mut parent: BTreeMap<i64, i64> = BTreeMap::new();
     for s in graph.stretches.iter().filter(|s| {
@@ -675,7 +733,8 @@ fn clusters_of(graph: &RoadGraph, facts: &NodeFacts) -> BTreeMap<i64, Cluster> {
             && !s.roundabout
             && junction(s.start)
             && junction(s.end)
-            && known_less(polyline_length(&s.points), JUNCTION_MERGE_M)
+            && known_less(polyline_length(&s.points), reach.max_m)
+            && !known_less(polyline_length(&s.points), reach.min_m)
     }) {
         parent.entry(s.start).or_insert(s.start);
         parent.entry(s.end).or_insert(s.end);
@@ -709,32 +768,42 @@ fn mean_of(places: &[(f64, f64)]) -> (f64, f64) {
 }
 
 /// Where the nodes of `cluster` that go (`moved`: node to the node that stays and its place) are moved to, the
-/// stretch as it is after: its ends at the kept nodes, the last [`JUNCTION_MERGE_M`] at each straight, in the order of
+/// stretch as it is after: its ends at the kept nodes, the last `over(n)` metres at each straight, in the order of
 /// its node ids.
-fn moved_stretch(s: &Stretch, moved: &BTreeMap<i64, (i64, (f64, f64))>) -> Stretch {
+fn moved_stretch_with(
+    s: &Stretch,
+    moved: &BTreeMap<i64, (i64, (f64, f64))>,
+    over: &dyn Fn(i64) -> f64,
+) -> Stretch {
     let before = polyline_length(&s.points);
     let mut s = s.clone();
-    if let Some(&(node, at)) = moved.get(&s.start) {
+    let (old_start, old_end) = (s.start, s.end);
+    if let Some(&(node, at)) = moved.get(&old_start) {
         s.start = node;
-        s.points = reaimed(&s.points, at);
+        s.points = reaimed_over(&s.points, at, over(old_start));
     }
-    if let Some(&(node, at)) = moved.get(&s.end) {
+    if let Some(&(node, at)) = moved.get(&old_end) {
         s.end = node;
         let mut back: Vec<(f64, f64)> = s.points.iter().rev().copied().collect();
-        back = reaimed(&back, at);
+        back = reaimed_over(&back, at, over(old_end));
         back.reverse();
         s.points = back;
     }
     if s.start > s.end {
-        std::mem::swap(&mut s.start, &mut s.end);
-        s.points.reverse();
+        s.turn_around();
     }
     s.rescaled(before)
 }
 
-/// Whether straightening the ends of the stretches that meet the nodes in `moved` makes one of them cross a road it
-/// did not cross before: the crossings with the stretches that share no node with it are counted before and after.
-fn crosses_more(graph: &RoadGraph, moved: &BTreeMap<i64, (i64, (f64, f64))>) -> bool {
+/// Whether straightening the ends of the stretches that meet the nodes in `moved` (over `over(node)` metres) makes
+/// one of them cross a road it did not cross before: the crossings with the stretches that share no node with it are
+/// counted before and after. Only the stretches `judged` accepts are judged.
+fn crosses_more_with(
+    graph: &RoadGraph,
+    moved: &BTreeMap<i64, (i64, (f64, f64))>,
+    over: &dyn Fn(i64) -> f64,
+    judged: &dyn Fn(&Stretch) -> bool,
+) -> bool {
     let kept: BTreeSet<i64> = moved.values().map(|v| v.0).collect();
     let count = |line: &[(f64, f64)], nodes: [i64; 2], own: &str| {
         graph
@@ -753,8 +822,9 @@ fn crosses_more(graph: &RoadGraph, moved: &BTreeMap<i64, (i64, (f64, f64))>) -> 
         .stretches
         .iter()
         .filter(|s| moved.contains_key(&s.start) || moved.contains_key(&s.end))
+        .filter(|s| judged(s))
         .any(|s| {
-            let now = moved_stretch(s, moved);
+            let now = moved_stretch_with(s, moved, over);
             let nodes = [s.start, s.end];
             count(&now.points, nodes, &s.id) > count(&s.points, nodes, &s.id)
         })
@@ -767,13 +837,155 @@ fn merge_junctions_if(
     if !enabled {
         return (graph.clone(), Vec::new(), Vec::new());
     }
+    merge_pass(graph, FIRST, false)
+}
+
+/// The second pass of the junction merge: pairs of junctions [`JUNCTION_MERGE_M`] to [`STAGGER_MAX_M`] apart
+/// (staggered junctions, which cannot both get a junction piece) become one, with the refusals of
+/// [`merge_junctions`] and these more: a node in more than one such pair, or a cluster of three or more, is left
+/// (reason `"cluster"`); a merged node with more than four arms is not made (`"arms"`); no arm that is re-aimed may
+/// turn by more than [`STAGGER_BEND_MAX_DEG`] where it is (`"bend"`). The node that stays is the one whose roads rank
+/// highest and its roads do not move; the arms of the other are re-aimed over [`JUNCTION_MERGE_M`] or twice the
+/// distance moved, whichever is more. Run on its own, whatever [`STAGGER_ENABLED`] says.
+#[must_use]
+pub fn merge_staggered(graph: &RoadGraph) -> (RoadGraph, Vec<MergedJunction>, Vec<NotMerged>) {
+    merge_pass(graph, STAGGERED, true)
+}
+
+/// The angle in degrees between the directions of `a` and `b` (0 if one has no direction).
+fn angle_between_deg(a: (f64, f64), b: (f64, f64)) -> f64 {
+    if a.0.hypot(a.1) <= f64::EPSILON || b.0.hypot(b.1) <= f64::EPSILON {
+        return 0.0;
+    }
+    let cross = a.0 * b.1 - a.1 * b.0;
+    let dot = a.0 * b.0 + a.1 * b.1;
+    cross.atan2(dot).abs().to_degrees()
+}
+
+/// The point `along_m` metres along `points` from the first (the last point if the line is shorter).
+fn point_along(points: &[(f64, f64)], along_m: f64) -> Option<(f64, f64)> {
+    let mut run = 0.0;
+    for pair in points.windows(2) {
+        if let [a, b] = pair {
+            let len = (b.0 - a.0).hypot(b.1 - a.1);
+            if len > 0.0 && run + len >= along_m {
+                let t = (along_m - run) / len;
+                return Some((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            }
+            run += len;
+        }
+    }
+    points.last().copied()
+}
+
+/// The greatest turn in degrees of the arms of `node` (not the stretches inside the cluster) where they are
+/// re-aimed over `over_m` metres to end at `to`, measured on what remains if an arm is shorter than that.
+fn greatest_bend_deg(
+    graph: &RoadGraph,
+    cluster: &Cluster,
+    node: i64,
+    to: (f64, f64),
+    over_m: f64,
+) -> f64 {
+    let mut worst = 0.0_f64;
+    for s in graph
+        .stretches
+        .iter()
+        .filter(|s| !(cluster.nodes.contains(&s.start) && cluster.nodes.contains(&s.end)))
+    {
+        for from_start in [true, false] {
+            if (if from_start { s.start } else { s.end }) != node {
+                continue;
+            }
+            let mut points = s.points.clone();
+            if !from_start {
+                points.reverse();
+            }
+            let (Some(&first), Some(far)) = (points.first(), point_along(&points, over_m)) else {
+                continue;
+            };
+            let now = reaimed_over(&points, to, over_m);
+            if let [a, b, ..] = now.as_slice() {
+                worst = worst.max(angle_between_deg(
+                    (far.0 - first.0, far.1 - first.1),
+                    (b.0 - a.0, b.1 - a.1),
+                ));
+            }
+        }
+    }
+    worst
+}
+
+/// The length each node of `here` that goes is re-aimed over: [`JUNCTION_MERGE_M`], or in the staggered pass that or
+/// twice the distance to `at` if that is more.
+fn reaim_lengths(
+    facts: &NodeFacts,
+    here: &BTreeMap<i64, (i64, (f64, f64))>,
+    at: (f64, f64),
+    stagger: bool,
+) -> BTreeMap<i64, f64> {
+    here.keys()
+        .map(|&n| {
+            let far = facts
+                .at
+                .get(&n)
+                .map_or(0.0, |p| (p.0 - at.0).hypot(p.1 - at.1));
+            let over = if stagger {
+                JUNCTION_MERGE_M.max(2.0 * far)
+            } else {
+                JUNCTION_MERGE_M
+            };
+            (n, over)
+        })
+        .collect()
+}
+
+/// Why a pair of the staggered pass is not merged beyond the refusals of the first pass: more than four arms or a
+/// bend over [`STAGGER_BEND_MAX_DEG`] (`over_m` the re-aim length of each node that goes).
+fn stagger_refusal(
+    graph: &RoadGraph,
+    facts: &NodeFacts,
+    cluster: &Cluster,
+    here: &BTreeMap<i64, (i64, (f64, f64))>,
+    over_m: &BTreeMap<i64, f64>,
+) -> Option<&'static str> {
+    let inside = graph
+        .stretches
+        .iter()
+        .filter(|s| cluster.nodes.contains(&s.start) && cluster.nodes.contains(&s.end))
+        .count();
+    let ends: usize = cluster
+        .nodes
+        .iter()
+        .map(|n| facts.degree.get(n).copied().unwrap_or(0))
+        .sum();
+    if ends.saturating_sub(2 * inside) > 4 {
+        return Some("arms");
+    }
+    here.iter()
+        .any(|(&n, &(_, to))| {
+            let over = over_m.get(&n).copied().unwrap_or(JUNCTION_MERGE_M);
+            greatest_bend_deg(graph, cluster, n, to, over) > STAGGER_BEND_MAX_DEG
+        })
+        .then_some("bend")
+}
+
+/// One pass of the junction merge over the clusters of `reach`; `stagger` makes it the second pass (pairs only, at
+/// most four arms, bend limit, re-aiming over twice the move).
+fn merge_pass(
+    graph: &RoadGraph,
+    reach: Reach,
+    stagger: bool,
+) -> (RoadGraph, Vec<MergedJunction>, Vec<NotMerged>) {
     let order = by_id(graph);
-    let facts = node_facts(graph, &order);
-    let clusters = clusters_of(graph, &facts);
+    let facts = node_facts(graph, &order, reach.max_m);
+    let clusters = clusters_of(graph, &facts, reach);
     let mut merged = Vec::new();
     let mut not_merged = Vec::new();
     // node -> the node that stays and its place
     let mut moved: BTreeMap<i64, (i64, (f64, f64))> = BTreeMap::new();
+    // node -> the length its roads are re-aimed over
+    let mut overs: BTreeMap<i64, f64> = BTreeMap::new();
     let mut removed_ids: BTreeSet<String> = BTreeSet::new();
     for cluster in clusters.values() {
         let places: Vec<(f64, f64)> = cluster
@@ -781,7 +993,12 @@ fn merge_junctions_if(
             .iter()
             .filter_map(|n| facts.at.get(n).copied())
             .collect();
-        let verdict = judge(graph, &facts, cluster).and_then(|kept| {
+        let verdict = (if stagger && cluster.nodes.len() > 2 {
+            Err("cluster")
+        } else {
+            judge(graph, &facts, cluster, reach)
+        })
+        .and_then(|kept| {
             let at = *facts.at.get(&kept).ok_or("a junction has no place")?;
             let here: BTreeMap<i64, (i64, (f64, f64))> = cluster
                 .nodes
@@ -789,10 +1006,16 @@ fn merge_junctions_if(
                 .filter(|&&n| n != kept)
                 .map(|&n| (n, (kept, at)))
                 .collect();
-            if crosses_more(graph, &here) {
+            let over_m = reaim_lengths(&facts, &here, at, stagger);
+            let over = |n: i64| over_m.get(&n).copied().unwrap_or(JUNCTION_MERGE_M);
+            if stagger && let Some(reason) = stagger_refusal(graph, &facts, cluster, &here, &over_m)
+            {
+                return Err(reason);
+            }
+            if crosses_more_with(graph, &here, &over, &|_| true) {
                 return Err("a straightened road would cross another road");
             }
-            Ok((kept, at, here))
+            Ok((kept, at, here, over_m))
         });
         match verdict {
             Err(reason) => not_merged.push(NotMerged {
@@ -800,7 +1023,7 @@ fn merge_junctions_if(
                 reason,
                 at: mean_of(&places),
             }),
-            Ok((kept, at, here)) => {
+            Ok((kept, at, here, over_m)) => {
                 let removed: Vec<String> = order
                     .iter()
                     .filter_map(|&i| graph.stretches.get(i))
@@ -815,24 +1038,26 @@ fn merge_junctions_if(
                 });
                 removed_ids.extend(removed);
                 moved.extend(here);
+                overs.extend(over_m);
             }
         }
     }
     if merged.is_empty() {
         return (graph.clone(), merged, not_merged);
     }
+    let over = |n: i64| overs.get(&n).copied().unwrap_or(JUNCTION_MERGE_M);
     let stretches: Vec<Stretch> = graph
         .stretches
         .iter()
         .filter(|s| !removed_ids.contains(&s.id))
-        .map(|s| moved_stretch(s, &moved))
+        .map(|s| moved_stretch_with(s, &moved, &over))
         .collect();
     merged.sort_by_key(|m| m.kept);
     let out = rebuilt(stretches);
     // short pairs that the merge made (a straightened road got shorter): reported, not merged again, so that a
     // cluster never grows past what was measured on the input
-    let after = node_facts(&out, &by_id(&out));
-    for cluster in clusters_of(&out, &after).values() {
+    let after = node_facts(&out, &by_id(&out), reach.max_m);
+    for cluster in clusters_of(&out, &after, reach).values() {
         if not_merged
             .iter()
             .any(|n| cluster.nodes.iter().all(|c| n.nodes.contains(c)))
@@ -904,6 +1129,56 @@ pub fn clean_with(
     cell_m: f64,
     groups: &[LotGroup],
 ) -> (RoadGraph, CleanReport) {
+    clean_with_switches(graph, widths, cell_m, groups, Switches::DEFAULT)
+}
+
+/// The switches of the simplification steps, as arguments (the constants are read only by [`clean_with`]). For
+/// tests and measurement: there is no command line or project option for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switches {
+    /// The traffic island step (`ISLANDS_ENABLED`).
+    pub islands: bool,
+    /// The step that merges the two carriageways of a divided road (`CARRIAGEWAYS_ENABLED`).
+    pub carriageways: bool,
+    /// The staggered junction pass after the junction merge (`STAGGER_ENABLED`).
+    pub stagger: bool,
+}
+
+impl Switches {
+    /// The switches as the constants say.
+    pub const DEFAULT: Switches = Switches {
+        islands: ISLANDS_ENABLED,
+        carriageways: CARRIAGEWAYS_ENABLED,
+        stagger: STAGGER_ENABLED,
+    };
+}
+
+/// The junction merge and, if `stagger`, the staggered pass after it: the graph after the first, the graph after
+/// both, and the reports of both.
+fn merge_steps(
+    graph: &RoadGraph,
+    stagger: bool,
+) -> (RoadGraph, RoadGraph, Vec<MergedJunction>, Vec<NotMerged>) {
+    let (first, mut merged, mut not_merged) = merge_junctions(graph);
+    if !stagger {
+        return (first.clone(), first, merged, not_merged);
+    }
+    let (second, merged2, not_merged2) = merge_staggered(&first);
+    merged.extend(merged2);
+    not_merged.extend(not_merged2);
+    (first, second, merged, not_merged)
+}
+
+/// [`clean_with`] with the switches of the simplification steps as an argument, for tests and measurement.
+#[must_use]
+pub fn clean_with_switches(
+    graph: &RoadGraph,
+    widths: &dyn Fn(Family) -> f64,
+    cell_m: f64,
+    groups: &[LotGroup],
+    on: Switches,
+) -> (RoadGraph, CleanReport) {
+    let islands_on = on.islands;
     let step = if groups.is_empty() {
         LotStep {
             graph: graph.clone(),
@@ -918,15 +1193,37 @@ pub fn clean_with(
     };
     let graph0 = &step.graph;
     let protected = &step.entries;
-    let (graph1, sidepaths, sidepaths_kept) = drop_sidepaths(graph0, widths, cell_m);
-    let (graph2, stubs, specks) = stubs_and_specks_if(STUBS_ENABLED, &graph1, widths, protected);
-    let (graph3, merged, not_merged) = merge_junctions(&graph2);
-    let (graph4, approaches, no_approach) = make_approaches(&graph3);
-    let steps: Vec<&RoadGraph> = if groups.is_empty() {
-        vec![&graph1, &graph2, &graph3, &graph4]
+    let (graph0b, carriageways, carriageways_kept) = if on.carriageways {
+        merge_carriageways(graph0, widths, cell_m)
     } else {
-        vec![graph0, &graph1, &graph2, &graph3, &graph4]
+        (graph0.clone(), Vec::new(), Vec::new())
     };
+    let (graph1, sidepaths, sidepaths_kept) = drop_sidepaths(&graph0b, widths, cell_m);
+    let (graph2, stubs, specks) = stubs_and_specks_if(STUBS_ENABLED, &graph1, widths, protected);
+    let (graph2b, islands, islands_kept) = if islands_on {
+        collapse_islands(&graph2, widths)
+    } else {
+        (graph2.clone(), Vec::new(), Vec::new())
+    };
+    let (graph_merged, graph3, merged, not_merged) = merge_steps(&graph2b, on.stagger);
+    let (graph4, approaches, no_approach) = make_approaches(&graph3);
+    let mut steps: Vec<&RoadGraph> = if groups.is_empty() {
+        Vec::new()
+    } else {
+        vec![graph0]
+    };
+    if on.carriageways {
+        steps.push(&graph0b);
+    }
+    steps.extend([&graph1, &graph2]);
+    if islands_on {
+        steps.push(&graph2b);
+    }
+    steps.push(&graph_merged);
+    if on.stagger {
+        steps.push(&graph3);
+    }
+    steps.push(&graph4);
     // the graph before, the graph after, then the graph after each step
     let counted = components_each(
         &[graph, &graph4]
@@ -937,9 +1234,13 @@ pub fn clean_with(
     );
     let (components_before, components_after) = (counted.first().copied(), counted.get(1).copied());
     let report = CleanReport {
+        carriageways,
+        carriageways_kept,
         sidepaths,
         sidepaths_kept,
         stubs,
+        islands,
+        islands_kept,
         merged,
         not_merged,
         specks,
@@ -984,6 +1285,7 @@ mod tests {
                 bridge_kind: None,
                 bridge_offset: 0.0,
                 use_sidepath: false,
+                oneway: crate::features::Oneway::No,
                 paved_m: 0.0,
                 unpaved_m: 0.0,
                 held: false,
@@ -1140,5 +1442,152 @@ mod tests {
         assert_eq!((report.len(), none.len(), out.stretches.len()), (1, 0, 4));
         let (out, report, none) = make_approaches_if(false, &g);
         assert_eq!((&out, report.len(), none.len()), (&g, 0, 0));
+    }
+
+    /// The through road of `triangle_t` with a side road that splits into two legs around a slip triangle.
+    fn with_a_slip_triangle() -> RoadGraph {
+        let stretch = |id: &str, family, points: Vec<(f64, f64)>, start, end| Stretch {
+            id: id.to_string(),
+            family,
+            points,
+            start,
+            end,
+            ..graph().stretches[0].clone()
+        };
+        let mut stretches = vec![
+            stretch("1:1-2", Family::Asf1, vec![(0.0, -50.0), (0.0, -5.0)], 1, 2),
+            stretch("1:2-3", Family::Asf1, vec![(0.0, -5.0), (0.0, 5.0)], 2, 3),
+            stretch("1:3-4", Family::Asf1, vec![(0.0, 5.0), (0.0, 50.0)], 3, 4),
+            stretch(
+                "2:5-6",
+                Family::Asf2,
+                vec![(-60.0, 0.0), (-12.0, 0.0)],
+                5,
+                6,
+            ),
+            stretch("3:6-2", Family::Asf2, vec![(-12.0, 0.0), (0.0, -5.0)], 6, 2),
+            stretch("4:6-3", Family::Asf2, vec![(-12.0, 0.0), (0.0, 5.0)], 6, 3),
+        ];
+        stretches.sort_by(|a, b| a.id.cmp(&b.id));
+        let crossings = crossings_of(&stretches);
+        RoadGraph {
+            stretches,
+            crossings,
+        }
+    }
+
+    #[test]
+    fn the_island_step_runs_between_the_stubs_and_the_merge() {
+        let g = with_a_slip_triangle();
+        let w = |f: Family| f.width_m();
+        let (_, off) = clean_with_switches(
+            &g,
+            &w,
+            4.0,
+            &[],
+            Switches {
+                islands: false,
+                carriageways: false,
+                stagger: false,
+            },
+        );
+        let (out, on) = clean_with_switches(
+            &g,
+            &w,
+            4.0,
+            &[],
+            Switches {
+                islands: true,
+                carriageways: false,
+                stagger: false,
+            },
+        );
+        assert_eq!((off.islands.len(), off.components_by_step.len()), (0, 4));
+        assert_eq!((on.islands.len(), on.components_by_step.len()), (1, 5));
+        assert!(out.stretches.len() < g.stretches.len());
+        assert_eq!(clean_with(&g, &w, 4.0, &[]).1.islands.len(), 0);
+    }
+
+    fn with_a_divided_road() -> RoadGraph {
+        let stretch = |id: &str, start, end, points: Vec<(f64, f64)>| Stretch {
+            id: id.to_string(),
+            family: Family::Asf1,
+            oneway: crate::features::Oneway::Forward,
+            points,
+            start,
+            end,
+            ..graph().stretches[0].clone()
+        };
+        let mut stretches = vec![
+            stretch("1:1-2", 1, 2, vec![(0.0, 3.0), (100.0, 3.0)]),
+            stretch("2:3-4", 3, 4, vec![(100.0, -3.0), (0.0, -3.0)]),
+        ];
+        stretches.sort_by(|a, b| a.id.cmp(&b.id));
+        let crossings = crossings_of(&stretches);
+        RoadGraph {
+            stretches,
+            crossings,
+        }
+    }
+
+    #[test]
+    fn the_carriageway_step_runs_after_the_lot_step_and_before_the_sidepaths() {
+        let g = with_a_divided_road();
+        let w = |f: Family| f.width_m();
+        let switches = |carriageways| Switches {
+            islands: false,
+            carriageways,
+            stagger: false,
+        };
+        let (_, off) = clean_with_switches(&g, &w, 4.0, &[], switches(false));
+        let (out, on) = clean_with_switches(&g, &w, 4.0, &[], switches(true));
+        assert_eq!(
+            (off.carriageways.len(), off.components_by_step.len()),
+            (0, 4)
+        );
+        assert_eq!((on.carriageways.len(), on.components_by_step.len()), (1, 5));
+        assert_eq!(out.stretches.len(), 1);
+        assert_eq!(clean_with(&g, &w, 4.0, &[]).1.carriageways.len(), 0);
+    }
+
+    fn with_staggered_junctions() -> RoadGraph {
+        let stretch = |id: &str, start, end, points: Vec<(f64, f64)>| Stretch {
+            id: id.to_string(),
+            family: Family::Asf1,
+            points,
+            start,
+            end,
+            ..graph().stretches[0].clone()
+        };
+        let mut stretches = vec![
+            stretch("1:1-2", 1, 2, vec![(-100.0, 0.0), (-5.0, 0.0)]),
+            stretch("1:2-3", 2, 3, vec![(-5.0, 0.0), (5.0, 0.0)]),
+            stretch("1:3-4", 3, 4, vec![(5.0, 0.0), (100.0, 0.0)]),
+            stretch("2:2-5", 2, 5, vec![(-5.0, 0.0), (-5.0, 60.0)]),
+            stretch("3:3-6", 3, 6, vec![(5.0, 0.0), (5.0, -60.0)]),
+        ];
+        stretches.sort_by(|a, b| a.id.cmp(&b.id));
+        let crossings = crossings_of(&stretches);
+        RoadGraph {
+            stretches,
+            crossings,
+        }
+    }
+
+    #[test]
+    fn the_staggered_pass_runs_after_the_merge_and_adds_its_reports() {
+        let g = with_staggered_junctions();
+        let w = |f: Family| f.width_m();
+        let switches = |stagger| Switches {
+            islands: false,
+            carriageways: false,
+            stagger,
+        };
+        let (_, off) = clean_with_switches(&g, &w, 4.0, &[], switches(false));
+        let (out, on) = clean_with_switches(&g, &w, 4.0, &[], switches(true));
+        assert_eq!((off.merged.len(), off.components_by_step.len()), (0, 4));
+        assert_eq!((on.merged.len(), on.components_by_step.len()), (1, 5));
+        assert_eq!(out.stretches.len(), 4);
+        assert_eq!(clean_with(&g, &w, 4.0, &[]).1.merged.len(), 0);
     }
 }

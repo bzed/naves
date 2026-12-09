@@ -254,7 +254,7 @@ there. The choice of `bridge_wood_25` looks at the original ground; this finding
 under the deck as it was placed (with the height the road got). The position is the sample furthest from the ground.
 Use a bridge that does not stand on the ground (a panel grid).
 
-**`road_roundabout_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made` (information)**
+**`road_roundabout_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made` (information)**
 The build changed the road graph on purpose and says where: a roundabout smaller than 10 m on the map, or tighter than the
 tightest arc of its surface, became a plain crossing, a part of a road that runs beside a road of higher rank, a short dead end or a junction next to another was
 left out or merged, or a junction was moved off the end of a bridge. Nothing to do; look at the place if the result is
@@ -268,7 +268,30 @@ shorter than its own width); for `road_junctions_merged` it names the junction t
 of the data, joined by a stretch shorter than 6 m, all within 12 m of each other). `road_junctions_not_merged` names the close
 junctions that were left as they are and why (a roundabout among them, two bridge ends or junctions next to them, a longer
 road between them, a straightened road that would cross another road, too wide a group, or junctions that a merge itself brought
-closer than 6 m). The points of a line that were merged because they lay closer than 0.5 m are not a finding; the
+closer than 6 m). A second pass for pairs of junctions 6 to 12.5 m apart (staggered junctions, which cannot both get a
+junction piece) uses the same two findings; it is switched off in this release, so they do not appear for such pairs yet. Its reasons
+for leaving a pair are `cluster` (a junction is in more than one such pair), `arms` (the merged junction would have more than four
+arms) and `bend` (a road would turn by more than 30 degrees where it is re-aimed), besides the reasons above. `road_island_collapsed` (the step is switched off in this release, so the two island findings do
+not appear yet) says that the roads around a traffic island, a slip road drawn as a triangle at a junction, are one
+junction now: the message gives the area of the island, the number of arms, the stretches that are not placed and the
+largest move of a junction. `road_island_kept` names the roads around an island that stayed as drawn and why (for
+instance a held road, a bridge end, a move that would cross another road or split the network, `rounds`: other
+islands next to it took all the rounds the step makes, or `no_spine`: the whole outline is one road, so there is no
+road to keep and none to drop). A road line marked `naves:keep=yes` keeps the place as drawn.
+`road_carriageways_merged` and `road_carriageways_kept` (the step is switched off in this release, so they do not appear
+yet) are about a divided road drawn as two one-way roads that run against each other within 20 m for at least 30 m and
+leave less than a terrain cell between their pieces somewhere. `road_carriageways_merged` says that the two are one
+two-way road on the middle line between them now (the stretches of both sides, the length, the largest move, and the piece of a cross road between the two
+carriageways that is gone); side roads from both sides meet in one crossing. Two bridges (or tunnels) become one only if they are twins: the same layer, at most
+16 m apart, parallel within 15 degrees, and at least 80 % of each deck has the other beside it. `road_carriageways_kept`
+names a pair that stayed as drawn and why: `mixed_bridge` (a bridge or tunnel on one side only), `bridges_apart` (decks
+that are no twins), `deck_end` (a bridge or tunnel of another road ends at a junction that would move), `would_cross` (a re-aimed road would cross a road it did not cross), `held` (a
+road marked `naves:keep=yes` or a roundabout at the pair would have to move), `would_split` (a part of the road network
+would be cut off), `not_a_path` (a side is no single line of roads) or `ends_apart` (the two sides run beside each other in
+more than one place, with a gap between, so there is no one run). Where the two sides part (the median widens beyond 20 m or
+the roads turn away from each other) the merged road ends in one new junction and the roads that go on are joined to it. A map imported before one-way tags were kept has no directions: refresh the
+import; once the step is switched on, the build logs that it found no one-way road besides roundabouts and main roads (motorway, trunk, primary).
+The points of a line that were merged because they lay closer than 0.5 m are not a finding; the
 `road-analysis` example lists each (`CLEAN speck`).
 
 **`road_curve_planned` (information), `road_curve_not_planned` (warning)**
@@ -473,7 +496,7 @@ it.
 
 **`edit_original_changed` (information)**
 The OpenStreetMap original of a `modify` or `delete` in `edits/ways.toml` is not what it was when you made the edit, or
-is not in the OpenStreetMap files any more. The edit is applied anyway (edits always win); the message names the way
+is not in the OpenStreetMap files any more (a refreshed OSM copy now keeps the `oneway` tag, so an edit of a way that has one reports this once). The edit is applied anyway (edits always win); the message names the way
 and the position. Look at the place: if the change in OpenStreetMap is what you wanted, remove the edit.
 
 **`edit_outside_map` (information)**

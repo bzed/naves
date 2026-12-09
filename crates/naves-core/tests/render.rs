@@ -411,6 +411,7 @@ fn road_feature(family: Family, points: &[(f64, f64)]) -> Feature {
             roundabout: false,
             layer: 0,
             use_sidepath: false,
+            oneway: naves_core::features::Oneway::No,
             paving: None,
             held: false,
             plan: false,
