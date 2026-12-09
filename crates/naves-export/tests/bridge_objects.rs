@@ -150,8 +150,8 @@ fn track_with_a_bridge(dir: &Path, road_below: bool) -> (std::path::PathBuf, Pro
     // scale): it gets the plain wooden deck (19.7 m), laid as it is (bridges were scaled to the road's width
     // before)
     let lat = 47.55;
-    // a stream under the middle of the bridge: water keeps a bridge whatever its height (see
-    // `crate::bridgekind::LEVEL_MAX_M`), which is what a fixture on real ground needs to get a part
+    // a river under the middle of the bridge (no culvert): water keeps a bridge whatever its
+    // height (see `crate::bridgekind::LEVEL_MAX_M`), which is what a fixture on real ground needs to get a part
     let mut nodes = vec![
         (1, lat, 12.9715),
         (2, lat, 12.9745),
@@ -167,7 +167,7 @@ fn track_with_a_bridge(dir: &Path, road_below: bool) -> (std::path::PathBuf, Pro
         (10, vec![1, 2], track.clone()),
         (11, vec![2, 3], bridge_tags),
         (12, vec![3, 4], track.clone()),
-        (14, vec![7, 8], vec![("waterway", "stream")]),
+        (14, vec![7, 8], vec![("waterway", "river")]),
     ];
     if road_below {
         nodes.extend([(5, lat - 0.0008, 12.9745), (6, lat + 0.0008, 12.9745)]);
@@ -333,7 +333,13 @@ fn the_report_and_the_summary_say_what_every_bridge_was_built_from() {
     // the bridge is reported under its own stretch id, and says that its road is no embankment
     assert_eq!(bridges[0]["stretch"], "11:2-3");
     assert_eq!(bridges[0]["on_embankment"], false);
-    assert_eq!(bridges[0]["fallback"].as_array().unwrap().len(), 0);
+    // the only fallback is why the bridge over its stream is no culvert
+    let fallback = bridges[0]["fallback"].as_array().unwrap();
+    assert_eq!(fallback.len(), 1, "{fallback:?}");
+    assert!(
+        fallback[0].as_str().unwrap().starts_with("no culvert: "),
+        "{fallback:?}"
+    );
     assert!(bridges[0]["part_start_m"].is_number());
     assert!(bridges[0]["slid_m"].is_number());
     assert_eq!(bridges[0]["below"].as_array().unwrap().len(), 0);
@@ -521,11 +527,12 @@ fn track_over_the_valley() -> Vec<Feature> {
     ]
 }
 
-/// A 2 m stream crossing the bridge at its middle, square to it.
+/// A river crossing the bridge at its middle, square to it. (A stream under a bridge that stands less than 6 m above
+/// it is a fill with a culvert, which is not what these tests are about: the valley is 5 m deep.)
 fn stream() -> WaterLine {
     WaterLine {
         points: vec![(500.0, 400.0), (500.0, 600.0)],
-        kind: WaterKind::Stream,
+        kind: WaterKind::River,
         width_m: None,
     }
 }
@@ -755,7 +762,7 @@ fn geotiff(data: &[f32]) -> Vec<u8> {
 }
 
 /// The project of the tests below: a gravel track from x = 100 to 900 at y = 500 whose 30 m middle (way 11, from
-/// x = 485 to 515) is a bridge over the valley, with a stream crossing it square under its middle.
+/// x = 485 to 515) is a bridge over the valley, with a river crossing it square under its middle (see [`stream`]).
 fn valley_project(dir: &Path) -> (PathBuf, Project, FakeEnv) {
     let env = FakeEnv::new(&dir.join("fake")).unwrap();
     let proj = dir.join("proj");
@@ -777,7 +784,7 @@ fn valley_project(dir: &Path) -> (PathBuf, Project, FakeEnv) {
         (10, vec![50, 51], track.clone()),
         (11, vec![51, 52], deck),
         (12, vec![52, 53], track),
-        (13, vec![60, 61], vec![("waterway", "stream")]),
+        (13, vec![60, 61], vec![("waterway", "river")]),
     ];
     std::fs::write(proj.join("osm/bridge.osm.pbf"), pbf(&nodes, &ways)).unwrap();
 

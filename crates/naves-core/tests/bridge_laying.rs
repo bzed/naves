@@ -83,7 +83,7 @@ fn fitted(
     (net, fits, catalog)
 }
 
-/// The same with a stream 2 m wide crossing under the bridge at x = 403: something is underneath it, so a model is
+/// The same with a stream 2.6 m wide (too wide for a culvert) crossing under the bridge at x = 403: something is underneath it, so a model is
 /// what the fixture gets (a bridge with nothing underneath is plain road, see [`choose`]).
 fn fitted_over_a_stream(
     features: &[Feature],
@@ -98,7 +98,7 @@ fn fitted_over_a_stream(
             lines: &[WaterLine {
                 points: vec![(403.0, 450.0), (403.0, 550.0)],
                 kind: WaterKind::Stream,
-                width_m: None,
+                width_m: Some(2.6),
             }],
             in_water: &|_| false,
         },
@@ -483,7 +483,7 @@ fn a_model_lies_from_the_start_of_its_stretch_whichever_way_it_is_walked() {
                 lines: &[WaterLine {
                     points: vec![(403.0, 450.0), (403.0, 550.0)],
                     kind: WaterKind::Stream,
-                    width_m: None,
+                    width_m: Some(2.6),
                 }],
                 in_water: &|_| false,
             },
