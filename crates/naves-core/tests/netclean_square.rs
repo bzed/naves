@@ -381,10 +381,9 @@ fn running_it_twice_changes_nothing_more() {
 
 /// The lines out of the only junction of `g` (three stretches): the two that carry the way `side_way`'s
 /// stretch is not, and the side road's.
-fn junction_lines(
-    g: &RoadGraph,
-    side_prefix: &str,
-) -> (Vec<(f64, f64)>, Vec<(f64, f64)>, Vec<(f64, f64)>) {
+type Line = Vec<(f64, f64)>;
+
+fn junction_lines(g: &RoadGraph, side_prefix: &str) -> (Line, Line, Line) {
     let node = g
         .crossings
         .iter()
@@ -393,7 +392,7 @@ fn junction_lines(
     let mut through = Vec::new();
     let mut side = Vec::new();
     for &i in &node.stretches {
-        let s = &g.stretches[i];
+        let s = g.stretches.get(i).expect("stretch");
         let mut p = s.points.clone();
         if s.start != node.node {
             p.reverse();
@@ -413,8 +412,9 @@ fn junction_lines(
 fn max_turn_deg(line: &[(f64, f64)]) -> f64 {
     line.windows(3)
         .map(|w| {
-            let h1 = (w[1].1 - w[0].1).atan2(w[1].0 - w[0].0);
-            let h2 = (w[2].1 - w[1].1).atan2(w[2].0 - w[1].0);
+            let &[p0, p1, p2] = w else { return 0.0 };
+            let h1 = (p1.1 - p0.1).atan2(p1.0 - p0.0);
+            let h2 = (p2.1 - p1.1).atan2(p2.0 - p1.0);
             let mut d = (h2 - h1).to_degrees();
             while d > 180.0 {
                 d -= 360.0;
@@ -429,10 +429,11 @@ fn max_turn_deg(line: &[(f64, f64)]) -> f64 {
 
 fn on_polyline(p: (f64, f64), line: &[(f64, f64)]) -> bool {
     line.windows(2).any(|w| {
-        let (dx, dy) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+        let &[w0, w1] = w else { return false };
+        let (dx, dy) = (w1.0 - w0.0, w1.1 - w0.1);
         let len2 = dx * dx + dy * dy;
-        let t = (((p.0 - w[0].0) * dx + (p.1 - w[0].1) * dy) / len2).clamp(0.0, 1.0);
-        (p.0 - (w[0].0 + t * dx)).hypot(p.1 - (w[0].1 + t * dy)) < 1e-9
+        let t = (((p.0 - w0.0) * dx + (p.1 - w0.1) * dy) / len2).clamp(0.0, 1.0);
+        (p.0 - (w0.0 + t * dx)).hypot(p.1 - (w0.1 + t * dy)) < 1e-9
     })
 }
 

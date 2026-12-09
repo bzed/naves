@@ -128,7 +128,9 @@ fn the_island_step_puts_one_t_junction_where_the_triangle_was() {
 }
 
 /// The clean-up report of a side road at 30 degrees to a through road, the square-join step `on` or off.
-fn squared(on: bool) -> (usize, usize, Vec<(f64, f64)>, Vec<(f64, f64)>) {
+type Points = Vec<(f64, f64)>;
+
+fn squared(on: bool) -> (usize, usize, Points, Points) {
     let catalog = synthetic_catalog();
     let base = flat();
     let (x, y) = (256.0, 256.0);
