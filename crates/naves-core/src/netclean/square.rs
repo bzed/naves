@@ -15,7 +15,6 @@
 
 use std::collections::BTreeSet;
 
-use super::SPECK_M;
 use crate::catalog::Family;
 use crate::roadnet::{
     RoadGraph, Stretch, T_ARM_MAX_DEG, T_ARM_MIN_DEG, T_ARM_REACH_M, T_BEND_REACH_M,
@@ -279,7 +278,8 @@ pub struct NotSquared {
     /// Why it stays: `through_not_straight` (the through road bends by [`SQUARE_THROUGH_MAX_DEG`] or more, or is
     /// not straight where the arc ends), `fixed_roads` (a held, bridge, tunnel or roundabout stretch would have
     /// to change), `no_arc` (the family has no arc piece), `too_far` (the node would move more than
-    /// [`SQUARE_SHIFT_MAX_M`]), `too_short` (the side road is shorter than the bend needs), `side_not_straight` (it
+    /// [`SQUARE_SHIFT_MAX_M`]), `too_short` (the side road is shorter than the bend needs, or the through stretch behind the new node is shorter
+    /// than half a junction piece), `side_not_straight` (it
     /// does not run straight to where the bend starts), `junction_near` (the new node would be within
     /// 12.5 m of another junction or a deck end), `would_cross` (the arc would cross a third road)
     /// or `loop` (two of the arms are one stretch).
@@ -494,14 +494,17 @@ fn consider(
     }
     let lean_len = polyline_length(lean_line);
     let decks = deck_nodes(graph);
-    let near = lean_len - f.shift_m < SPECK_M
-        || graph.crossings.iter().any(|c| {
-            c.node != node
-                && (c.stretches.len() >= 3 || decks.contains(&c.node))
-                && (c.point.0 - f.node.0).hypot(c.point.1 - f.node.1) < JUNCTION_SPACING_M
-        });
+    let near = graph.crossings.iter().any(|c| {
+        c.node != node
+            && (c.stretches.len() >= 3 || decks.contains(&c.node))
+            && (c.point.0 - f.node.0).hypot(c.point.1 - f.node.1) < JUNCTION_SPACING_M
+    });
     if near {
         return kept("junction_near");
+    }
+    // the through stretch behind the new node has to hold the T piece's half length
+    if lean_len - f.shift_m < JUNCTION_SPACING_M / 2.0 {
+        return kept("too_short");
     }
     let (lo, hi) = bounds(&f.arc);
     let crosses = graph.stretches.iter().enumerate().any(|(i, o)| {

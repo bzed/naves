@@ -503,3 +503,28 @@ fn a_shallow_merge_of_the_sidepath_step_is_squared() {
     assert_eq!((done.len(), kept.len()), (1, 0), "{done:?} {kept:?}");
     assert_ne!(out, merged);
 }
+
+#[test]
+fn a_through_stretch_that_ends_just_behind_the_new_node_stays() {
+    for (len, squared) in [(21.0, false), (23.0, false), (30.0, true)] {
+        let features = vec![
+            road_of(
+                Family::Asf1,
+                1,
+                &[1, 2, 3],
+                &[(-100.0, 0.0), (0.0, 0.0), (len, 0.0)],
+            ),
+            road_of(Family::City, 2, &[2, 4], &[(0.0, 0.0), at_deg(30.0, 100.0)]),
+        ];
+        let g = build_graph(&features);
+        let (out, done, kept) = square_joins(&g, TEN);
+        if squared {
+            assert_eq!(done.len(), 1, "{len}: {kept:?}");
+        } else {
+            assert!(done.is_empty(), "{len}: {done:?}");
+            assert_eq!(kept.len(), 1, "{len}: {kept:?}");
+            assert_eq!(kept[0].reason, "too_short", "{len}");
+            assert_eq!(out, g);
+        }
+    }
+}
