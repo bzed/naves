@@ -1978,3 +1978,24 @@ that lost road this way: of the three ways with more than 25 m less, one only lo
 twice before, and two are forks of 142 and 149 degrees whose side road now ends under the through road's edge.
 A loop tighter than a piece can turn (this circle is about 10 m across) still gets more pieces than its length,
 with or without the T rule.
+
+### 11.5 The game check: what is not yet as good as it could be
+
+Two runs of `tools/ingame-check` on the Berchtesgaden example (92 sites, before and after, overhead and eye-level
+shots). A car gets through at every site checked. Merged with these points still open (maintainer, 2026-12-09):
+
+- **X crossed at a shallow angle** (site 89, (4166, 6700), arms 142.1 and 139.0 degrees): the X piece is refused and
+  the overlay is drivable, but the kerb lines of the two roads cross in a jagged pattern where they overlap. The X
+  piece looked better there. Open: whether X pieces get a wider window than T pieces.
+- **Bridge 174770474** (site 92, (3079, 5927)): the gap is closed, but the road meets the deck 12.5 degrees off its
+  heading and a sideways jog shows at the near end of the deck.
+- **Short deck at (5260, 5107)** (bridge between road `263005056` and road `172178577`): before, the deck stood
+  nearly on edge (33.8 degrees off the road); now it lies flat with a gap of 0.8 m and a 6.1-degree kink, but a new
+  `road_not_drivable` finding (42 % over 4 m) sits at its end and the deck does not reach the paved road cleanly.
+- **Site 5, bridge `39674984`**: the 10-degree limit leaves a gap of 1.3 m (§11.3).
+- **Seams at overlays** (sites 83, 84, 86, (6811, 7806), (4741, 7143), (6266, 7361)): where a side road is overlaid
+  on a through road that bends, the edge of the side road shows as a seam or a small lip across the through road.
+  Drivable, not pretty; part of the higher `road_conflict` and `road_misses_terrain` counts of §11.2.
+- **Loops tighter than a piece can turn** (§11.4) still get more pieces than their length.
+- Angles are measured at the crossing before any junction shift; a shifted piece can sit up to 25 m away where the
+  roads meet at a different angle.
