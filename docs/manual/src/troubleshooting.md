@@ -271,7 +271,9 @@ road between them, a straightened road that would cross another road, too wide a
 closer than 6 m). A second pass for pairs of junctions 6 to 12.5 m apart (staggered junctions, which cannot both get a
 junction piece) uses the same two findings; it is switched off in this release, so they do not appear for such pairs yet. Its reasons
 for leaving a pair are `cluster` (a junction is in more than one such pair), `arms` (the merged junction would have more than four
-arms) and `bend` (a road would turn by more than 30 degrees where it is re-aimed), besides the reasons above. `road_island_collapsed` (the step is switched off in this release, so the two island findings do
+arms), `through` (the road between the two junctions runs on through both of them, a staggered crossing of a road, and
+they are more than 10 m apart; where it is the side road of a T at one of them the full 12.5 m apply) and `bend` (a road
+would turn by more than 30 degrees where it is re-aimed), besides the reasons above. `road_island_collapsed` (the step is switched off in this release, so the two island findings do
 not appear yet) says that the roads around a traffic island, a slip road drawn as a triangle at a junction, are one
 junction now: the message gives the area of the island, the number of arms, the stretches that are not placed and the
 largest move of a junction. `road_island_kept` names the roads around an island that stayed as drawn and why (for

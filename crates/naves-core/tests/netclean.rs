@@ -4165,6 +4165,42 @@ fn three_junctions_in_a_row_are_left() {
 }
 
 #[test]
+fn a_road_that_runs_through_both_junctions_merges_them_only_up_to_10_m() {
+    // the Asf1 road runs through both nodes, 11.5 m apart: a staggered crossing of a road that is left as it is
+    let g = staggered(1.5, 60.0);
+    let (out, merged, not_merged) = merge_staggered(&g);
+    assert_eq!((out, merged), (g, Vec::new()));
+    assert_eq!(not_merged.len(), 1);
+    assert_eq!(not_merged[0].reason, "through");
+}
+
+#[test]
+fn a_fork_on_a_side_road_11_5_m_off_the_road_is_merged() {
+    // node 2 on the Asf1 road, a street north to node 3 (11.5 m) that runs on north, and a street east from node 3:
+    // the street between them is the side road of the T at node 2, so the full staggered reach applies
+    let g = build_graph(&[
+        plain(
+            1,
+            &[1, 2, 4],
+            &[(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0)],
+            Family::Asf1,
+        ),
+        plain(
+            2,
+            &[2, 3, 5],
+            &[(0.0, 0.0), (0.0, 11.5), (0.0, 80.0)],
+            Family::City,
+        ),
+        plain(3, &[3, 6], &[(0.0, 11.5), (80.0, 11.5)], Family::City),
+    ]);
+    let (out, merged, not_merged) = merge_staggered(&g);
+    assert_eq!(not_merged, Vec::new());
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].kept, 2);
+    assert_eq!(components(&out), components(&g));
+}
+
+#[test]
 fn junctions_13_m_apart_are_left() {
     let g = staggered(3.0, 60.0);
     let (out, merged, not_merged) = merge_staggered(&g);
