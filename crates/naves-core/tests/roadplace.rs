@@ -17,9 +17,12 @@ use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::dips::{Dip, DipAction, decide};
 use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::netclean::{CutAccess, entries_without_road};
-use naves_core::roadfit::{GAP_CLOSED_M, KINK_TOLERATED_DEG};
-use naves_core::roadnet::{build_graph, collapse_small_rings, with_bridge_spans};
-use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, bridge_for, place_network};
+use naves_core::roadfit::{GAP_CLOSED_M, KINK_TOLERATED_DEG, Pose};
+use naves_core::roadnet::{T_ARM_MAX_DEG, build_graph, collapse_small_rings, with_bridge_spans};
+use naves_core::roadplace::{
+    BRIDGE_PIVOT_MAX_DEG, PlacedKind, PlacedNetwork, PlacedRoad, bridge_for, longest_bridge,
+    place_network,
+};
 
 fn feature(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
     Feature {
@@ -857,6 +860,299 @@ fn t_network_of(through: Family, side: Family) -> Vec<Feature> {
     ]
 }
 
+// ---- the T rule: a junction piece only where the roads meet the way it is built ----
+
+/// A through road of `family` along y = 500 that turns by `kink` degrees at (500, 500), and a side road that
+/// leaves there at `arm` degrees from the +x axis.
+fn angled_t(family: Family, arm: f64, kink: f64) -> Vec<Feature> {
+    let at = |deg: f64, len: f64| {
+        (
+            500.0 + len * deg.to_radians().cos(),
+            500.0 + len * deg.to_radians().sin(),
+        )
+    };
+    vec![
+        feature(
+            1,
+            family,
+            &[1, 2, 3],
+            &[(100.0, 500.0), (500.0, 500.0), at(kink, 400.0)],
+        ),
+        feature(2, family, &[2, 4], &[(500.0, 500.0), at(arm, 400.0)]),
+    ]
+}
+
+#[test]
+fn an_arm_inside_the_window_keeps_its_piece() {
+    for arm in [90.0, 72.0, 108.0] {
+        let net = place(&angled_t(Family::Asf3, arm, 0.0));
+        assert_eq!(of_kind(&net, PlacedKind::Junction).len(), 1, "{arm}");
+        assert!(net.junctions_refused.is_empty(), "{arm}");
+    }
+}
+
+#[test]
+fn an_arm_at_forty_five_degrees_is_overlaid_and_reported() {
+    let net = place(&angled_t(Family::Asf3, 45.0, 0.0));
+    assert_eq!(of_kind(&net, PlacedKind::Junction).len(), 0);
+    assert_eq!(net.overlays.len(), 1);
+    assert_eq!(net.joins_without_junction.len(), 0);
+    let [r] = net.junctions_refused.as_slice() else {
+        panic!("{:?}", net.junctions_refused)
+    };
+    assert!(dist(r.at, (500.0, 500.0)) < 1e-6);
+    assert_eq!(r.model, "kr_t_asf3_asf3.p3d");
+    assert!(r.through.starts_with("1:") && r.sides.len() == 1 && r.sides[0].starts_with("2:"));
+    assert!(
+        (r.angles.arm_deg[0] - 45.0).abs() < 0.5 && r.angles.bend_deg < 0.5,
+        "{r:?}"
+    );
+    // the side road ends under the through road's edge, without an end cap there, as at any overlay
+    assert!(
+        of_kind(&net, PlacedKind::EndCap)
+            .iter()
+            .all(|c| dist(centre(c), (500.0, 500.0)) > 50.0)
+    );
+}
+
+#[test]
+fn a_square_arm_in_a_bend_is_overlaid_and_reported() {
+    let net = place(&angled_t(Family::Asf3, 100.0, 20.0));
+    assert_eq!(of_kind(&net, PlacedKind::Junction).len(), 0);
+    let r = &net.junctions_refused[0];
+    assert!(
+        (r.angles.bend_deg - 20.0).abs() < 0.5 && (r.angles.arm_deg[0] - 90.0).abs() < 0.5,
+        "{r:?}"
+    );
+}
+
+#[test]
+fn an_x_with_one_arm_outside_the_window_gets_no_piece() {
+    // the synthetic catalog has an X for a City crossing, not for two Asf3 roads
+    let mut features = angled_t(Family::City, 90.0, 0.0);
+    let far = |deg: f64| {
+        (
+            500.0 + 400.0 * deg.to_radians().cos(),
+            500.0 + 400.0 * deg.to_radians().sin(),
+        )
+    };
+    features.push(feature(
+        3,
+        Family::City,
+        &[2, 5],
+        &[(500.0, 500.0), far(315.0)],
+    ));
+    let net = place(&features);
+    assert_eq!(of_kind(&net, PlacedKind::Junction).len(), 0);
+    assert_eq!(net.junctions_refused.len(), 1);
+    assert_eq!(net.junctions_refused[0].angles.arm_deg.len(), 2);
+    // square, it is an X as before
+    *features.last_mut().unwrap() =
+        feature(3, Family::City, &[2, 5], &[(500.0, 500.0), far(270.0)]);
+    let net = place(&features);
+    assert_eq!(of_kind(&net, PlacedKind::Junction).len(), 1);
+    assert_eq!(net.junctions_refused.len(), 0);
+}
+
+#[test]
+fn a_higher_road_crossing_at_an_angle_interrupts_the_lower_one() {
+    // the surfaces of `an_x_crossing_uses_the_swapped_piece_when_only_that_exists` (a City through road, an Asf1
+    // road across it, `kr_x_asf1_city` the piece for the pair) with the Asf1 road turned to 45 degrees: the piece
+    // is refused and the City chain, being the lower road, ends under the Asf1 edge on both sides as
+    // `a_crossing_without_piece_interrupts_the_lower_road` asserts for a pair without a piece
+    let at = |deg: f64| {
+        (
+            500.0 + 300.0 * deg.to_radians().cos(),
+            500.0 + 300.0 * deg.to_radians().sin(),
+        )
+    };
+    let net = place(&[
+        feature(
+            1,
+            Family::City,
+            &[1, 2, 3],
+            &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+        ),
+        feature(
+            2,
+            Family::Asf1,
+            &[4, 2, 5],
+            &[at(225.0), (500.0, 500.0), at(45.0)],
+        ),
+    ]);
+    assert_eq!(of_kind(&net, PlacedKind::Junction).len(), 0);
+    assert_eq!(net.overlays.len(), 1);
+    assert_eq!(net.joins_without_junction.len(), 0);
+    let [refused] = net.junctions_refused.as_slice() else {
+        panic!("{:?}", net.junctions_refused)
+    };
+    let mut arms = refused.angles.arm_deg.clone();
+    arms.sort_by(f64::total_cmp);
+    assert!(
+        (arms[0] - 45.0).abs() < 0.5 && (arms[1] - 135.0).abs() < 0.5,
+        "{refused:?}"
+    );
+    // the City chain is in two parts
+    let city_chains = net
+        .chains
+        .iter()
+        .filter(|c| c.iter().any(|i| net.roads[*i].family == Family::City))
+        .count();
+    assert_eq!(city_chains, 2, "{:?}", net.chains);
+    // and neither part crosses the Asf1 centre line (y = x through the crossing)
+    let side = |p: (f64, f64)| (p.1 - p.0) / std::f64::consts::SQRT_2;
+    for r in south_north(&net, Family::City) {
+        assert!(
+            side((r.start.x, r.start.y)) * side((r.end.x, r.end.y)) >= 0.0,
+            "{r:?}"
+        );
+    }
+    for north in [true, false] {
+        let mut d: Vec<f64> = south_north(&net, Family::City)
+            .iter()
+            .flat_map(|r| [(r.start.x, r.start.y), (r.end.x, r.end.y)])
+            .filter(|p| (side(*p) > 0.0) == north)
+            .map(|p| side(p).abs())
+            .collect();
+        d.sort_by(f64::total_cmp);
+        assert!(
+            d[0] > 0.0 && d[0] <= half(Family::Asf1) + 1e-6,
+            "{north}: {d:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pair_without_a_piece_is_not_a_refused_piece() {
+    let net = place(&t_network_of(Family::Grav, Family::Mud));
+    assert!(net.junctions_refused.is_empty() && net.overlays.len() == 1);
+}
+
+#[test]
+fn a_crossing_that_cannot_be_measured_keeps_its_piece() {
+    // the side road has two points less than 1e-9 apart after its node and nothing else: the arm has no
+    // direction, so nothing is measured and the piece is planned as it was
+    let net = place(&[
+        feature(
+            1,
+            Family::Asf3,
+            &[1, 2, 3],
+            &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+        ),
+        feature(2, Family::Asf3, &[2, 4], &[(500.0, 500.0), (500.0, 500.0)]),
+    ]);
+    assert_eq!(
+        of_kind(&net, PlacedKind::Junction).len(),
+        1,
+        "{:?} / {:?}",
+        net.overlays,
+        net.junctions_refused
+    );
+    assert!(
+        net.junctions_refused.is_empty(),
+        "{:?}",
+        net.junctions_refused
+    );
+}
+
+/// `offset_ladder(40, 6)` (a network whose junctions are shifted) with one more side road that leaves the first
+/// through road 200 m on, at 45 degrees.
+fn ladder_with_an_angled_side() -> Vec<Feature> {
+    let mut features = offset_ladder(40.0, 6.0);
+    // the first through road gets a node 200 m on for the crossing the angled road makes
+    let first = features.first_mut().unwrap();
+    *first = feature(
+        1,
+        Family::Asf3,
+        &[1, 2, 11, 3],
+        &[
+            (100.0, 300.0),
+            (500.0, 300.0),
+            (700.0, 300.0),
+            (900.0, 300.0),
+        ],
+    );
+    let at = |deg: f64, len: f64| {
+        (
+            700.0 + len * deg.to_radians().cos(),
+            300.0 + len * deg.to_radians().sin(),
+        )
+    };
+    features.push(feature(
+        4,
+        Family::Asf3,
+        &[11, 12],
+        &[(700.0, 300.0), at(315.0, 300.0)],
+    ));
+    features
+}
+
+#[test]
+fn a_refused_piece_is_listed_once_whatever_the_shifts() {
+    let features = ladder_with_an_angled_side();
+    let net = place(&features);
+    // the network is one in which a junction moved (so the placement ran more than one pass)
+    assert!(
+        ladder_offsets(&net, 40.0, 6.0).iter().any(|o| *o > 0.5),
+        "no junction moved: {:?}",
+        ladder_offsets(&net, 40.0, 6.0)
+    );
+    let refused: Vec<_> = net
+        .junctions_refused
+        .iter()
+        .filter(|r| dist(r.at, (700.0, 300.0)) < 1e-6)
+        .collect();
+    assert_eq!(refused.len(), 1, "{:?}", net.junctions_refused);
+    assert!(
+        (refused[0].angles.arm_deg[0] - 45.0).abs() < 0.5,
+        "{:?}",
+        refused[0]
+    );
+    // and the same input gives the same list
+    assert_eq!(place(&features), net);
+}
+
+#[test]
+fn a_loop_at_a_crossing_is_measured_at_both_ends() {
+    // a City road along y = 500, and a City side way that leaves the crossing at 45 degrees and comes back to it
+    // from the south: both ends of the one closed stretch are arms of the crossing and both are measured
+    let net = place(&[
+        feature(
+            1,
+            Family::City,
+            &[1, 2, 3],
+            &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+        ),
+        feature(
+            2,
+            Family::City,
+            &[2, 10, 11, 12, 13, 2],
+            &[
+                (500.0, 500.0),
+                (600.0, 600.0),
+                (400.0, 600.0),
+                (400.0, 400.0),
+                (500.0, 400.0),
+                (500.0, 500.0),
+            ],
+        ),
+    ]);
+    assert_eq!(of_kind(&net, PlacedKind::Junction).len(), 0);
+    let [r] = net.junctions_refused.as_slice() else {
+        panic!("{:?}", net.junctions_refused)
+    };
+    assert_eq!(r.angles.arm_deg.len(), 2, "{r:?}");
+    // both arms are the two ends of the same stretch
+    assert_eq!(r.sides.len(), 2);
+    assert_eq!(r.sides[0], r.sides[1], "{r:?}");
+    let mut arms = r.angles.arm_deg.clone();
+    arms.sort_by(f64::total_cmp);
+    assert!(
+        (arms[0] - 45.0).abs() < 0.5 && (arms[1] - 90.0).abs() < 0.5,
+        "{r:?}"
+    );
+}
+
 // ---- the overlay rule: where no junction piece exists the lower road ends under the higher one ----
 
 /// The pieces of a family, with the distance of their ends from the line y = 500.
@@ -1317,9 +1613,9 @@ fn a_side_road_that_cannot_close_closes_after_the_junction_moves() {
 
 #[test]
 fn the_shift_never_exceeds_25_m() {
-    // (30, 12) does not close at any position but moves a junction by 18.75 m
+    // (35, 2) does not close at any position but moves a junction by 25 m
     let mut moved_far = false;
-    for (dy, dx) in [(30.0, 12.0), (40.0, 6.0), (50.0, 12.0), (30.0, 4.0)] {
+    for (dy, dx) in [(35.0, 2.0), (40.0, 6.0), (50.0, 12.0), (30.0, 4.0)] {
         let net = place(&offset_ladder(dy, dx));
         for offset in ladder_offsets(&net, dy, dx) {
             // 25 m of shift and the 3 m tolerance of the junction
@@ -1337,7 +1633,7 @@ fn the_shift_never_exceeds_25_m() {
 /// rule itself is covered by `a_junction_whose_through_gap_grows_loses_its_shift` in `roadplace.rs`.
 #[test]
 fn the_through_road_gaps_do_not_get_worse() {
-    for (dy, dx) in [(30.0, 4.0), (40.0, 6.0), (50.0, 8.0), (30.0, 12.0)] {
+    for (dy, dx) in [(30.0, 4.0), (40.0, 6.0), (50.0, 8.0), (35.0, 12.0)] {
         let net = place(&offset_ladder(dy, dx));
         for gap in &net.gaps {
             assert!(gap.stretch.starts_with("3:"), "dy {dy} dx {dx}: {gap:?}");
@@ -1347,12 +1643,12 @@ fn the_through_road_gaps_do_not_get_worse() {
 
 #[test]
 fn the_same_network_gives_the_same_shift() {
-    let a = place(&offset_ladder(30.0, 12.0));
-    let b = place(&offset_ladder(30.0, 12.0));
+    let a = place(&offset_ladder(35.0, 2.0));
+    let b = place(&offset_ladder(35.0, 2.0));
     assert_eq!(a, b);
     // and the network is one in which a junction moved
     assert!(
-        ladder_offsets(&a, 30.0, 12.0).iter().any(|o| *o > 15.0),
+        ladder_offsets(&a, 35.0, 2.0).iter().any(|o| *o > 15.0),
         "no junction moved"
     );
 }
@@ -1752,8 +2048,8 @@ fn a_roundabout_stays_only_above_the_keep_radius_and_the_tightest_arc() {
     assert_eq!(collapsed.len(), 1);
 }
 
-/// A through road with junctions at three places and a turn of 135 degrees 3 m behind the first one: the exit of
-/// the first junction points 135 degrees away from the road that goes on, so that no piece gets forward on it.
+/// A through road with junctions at three places and a turn of 135 degrees 0.75 m behind the exit port of the first
+/// one, so that no piece gets forward on the part after it.
 fn corner_behind_a_junction() -> Vec<Feature> {
     vec![
         feature(
@@ -1763,7 +2059,7 @@ fn corner_behind_a_junction() -> Vec<Feature> {
             &[
                 (0.0, 500.0),
                 (300.0, 500.0),
-                (305.0, 500.0),
+                (306.25, 500.0),
                 (205.0, 600.0),
                 (105.0, 700.0),
                 (5.0, 800.0),
@@ -1818,22 +2114,36 @@ fn side_road_that_turns_back(end: (f64, f64)) -> Vec<Feature> {
 }
 
 #[test]
-fn a_side_road_with_a_free_end_that_gets_no_piece_is_reported() {
-    // the port is 6.25 m up the side road, 1.25 m past its corner: the road runs away from it at 135 degrees
+fn a_side_road_that_turns_back_is_overlaid_and_reported() {
+    // the road leaves the crossing north and runs back on itself at 135 degrees: no junction piece fits, and the
+    // road ends under the through road's edge as any overlaid road does (before the T rule it started at the
+    // piece's port, 1.25 m past its corner, where no piece could be fitted and the whole part was a gap)
     let net = place(&side_road_that_turns_back((450.0, 455.0)));
-    let side: Vec<_> = net
-        .gaps
-        .iter()
-        .filter(|g| g.stretch.starts_with("2:"))
-        .collect();
-    assert_eq!(side.len(), 1, "{:?}", net.gaps);
-    // the gap is the length of the part: from the port's end of the road to its end, about 69 m
-    assert!((side[0].gap_m - 68.8).abs() < 2.0, "{:?}", side[0]);
+    assert_eq!(of_kind(&net, PlacedKind::Junction).len(), 0);
+    assert_eq!(net.overlays.len(), 1);
+    let [r] = net.junctions_refused.as_slice() else {
+        panic!("{:?}", net.junctions_refused)
+    };
     assert!(
-        net.roads
-            .iter()
-            .all(|r| r.kind != PlacedKind::Piece || r.slot.stretch != side[0].stretch),
-        "the road has pieces after all"
+        r.angles.arm_deg[0] > T_ARM_MAX_DEG,
+        "{r:?}: the road runs back on itself"
+    );
+    // it starts under the through road's edge, not at a port
+    let nearest = net
+        .roads
+        .iter()
+        .filter(|p| p.kind == PlacedKind::Piece && p.slot.stretch.starts_with("2:"))
+        .flat_map(|p| [p.start.y, p.end.y])
+        .map(|y| (y - 500.0).abs())
+        .fold(f64::MAX, f64::min);
+    assert!(
+        nearest > 0.0 && nearest <= half(Family::Asf3) + 1e-6,
+        "the road starts {nearest} m from the through road's centre line"
+    );
+    assert!(
+        net.gaps.iter().all(|g| !g.stretch.starts_with("2:")),
+        "{:?}",
+        net.gaps
     );
 }
 
@@ -1849,14 +2159,20 @@ fn a_part_shorter_than_the_shortest_piece_is_not_reported() {
 
 #[test]
 fn a_road_that_ends_under_another_and_gets_no_piece_is_reported() {
-    // the exit of the junction at node 2 points 135 degrees away from the road that goes on, which ends under a
-    // gravel road that has no junction model with it: the cut at the end finds no piece
+    // 0.75 m after the exit of the junction at node 2 the road turns back by 135 degrees, so that no piece gets
+    // forward on it, and it ends under a gravel road that has no junction model with it: the cut at the end finds
+    // no piece
     let mut features = vec![
         feature(
             1,
             Family::Asf3,
             &[1, 2, 5, 3],
-            &[(0.0, 500.0), (300.0, 500.0), (305.0, 500.0), (225.0, 580.0)],
+            &[
+                (0.0, 500.0),
+                (300.0, 500.0),
+                (306.25, 500.0),
+                (225.0, 580.0),
+            ],
         ),
         feature(2, Family::Asf3, &[2, 7], &[(300.0, 500.0), (300.0, 200.0)]),
     ];
@@ -1894,4 +2210,313 @@ fn an_access_road_the_placement_has_no_road_for_is_an_unplaced_entry() {
     );
     assert_eq!(entries_without_road(&net, &[placed]), Vec::new());
     assert_eq!(entries_without_road(&net, &[]), Vec::new());
+}
+
+// ---- a deck pinned to a junction port: a bridge that starts right behind it ----
+
+/// The length of the longest bridge model of Asf3: what a bridge without a fitted part gets, so that `count`
+/// copies of it cover a bridge `count` times as long.
+fn deck_model() -> f64 {
+    longest_bridge(&catalog(), Family::Asf3).unwrap().length
+}
+
+/// A street along y = 500, a side road that leaves (500, 500) at `deg` from the +x axis: a stub 7.2 m long
+/// (6.25 m to the junction's side port and 0.95 m, so that no approach fits), a bridge `count * l` m long on
+/// the same heading, then 300 m of road. `from_port` lists the ways from the junction outwards, else from the
+/// far end inwards (the chain then runs the other way). Returns the features, the bridge's node nearer the
+/// street and its far node. For `deg` other than 90 it asserts that the side port of `kr_t_asf3_asf3`, placed
+/// square at (500, 500), is 1.0 to 3.0 m from the nearer node: the case this is about.
+fn pinned_deck(deg: f64, count: f64, from_port: bool) -> (Vec<Feature>, (f64, f64), (f64, f64)) {
+    let at = |len: f64| {
+        (
+            500.0 + len * deg.to_radians().cos(),
+            500.0 + len * deg.to_radians().sin(),
+        )
+    };
+    let len = count * deck_model();
+    let near = at(7.2);
+    let far = at(7.2 + len);
+    // A run starts where a stretch's arm has no partner, so the crossing is numbered below the deck's nearer
+    // node to start the side run at the junction, above it to start the run at the road's far end.
+    let cross = if from_port { 2 } else { 9 };
+    let stub = feature(2, Family::Asf3, &[cross, 4], &[(500.0, 500.0), near]);
+    let deck = bridge_feature(3, &[4, 5], &[near, far]);
+    let after = feature(4, Family::Asf3, &[5, 6], &[far, at(7.2 + len + 300.0)]);
+    let street = feature(
+        1,
+        Family::Asf3,
+        &[1, cross, 3],
+        &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+    );
+    let side = if from_port {
+        vec![stub, deck, after]
+    } else {
+        let mut ways = [stub, deck, after];
+        ways.reverse();
+        ways.iter_mut()
+            .map(|w| {
+                w.points.reverse();
+                w.nodes.reverse();
+                w.clone()
+            })
+            .collect()
+    };
+    if (deg - 90.0).abs() > 1e-9 {
+        // the port of the square piece the fixture relies on: it has to be where the stub begins
+        let square = place(&t_network(Family::Asf3));
+        let j = of_kind(&square, PlacedKind::Junction)
+            .first()
+            .copied()
+            .unwrap();
+        let cat = catalog();
+        let model = cat.t_junction(Family::Asf3, Family::Asf3).unwrap();
+        let port = model.side_ports.first().unwrap();
+        let (px, py, _) = world_port(j, port.x, port.z, port.heading);
+        let d = dist((px, py), near);
+        assert!(
+            (1.0..=3.0).contains(&d),
+            "the port is {d} m from the stub's end"
+        );
+    }
+    let mut features = vec![street];
+    features.extend(side);
+    (features, near, far)
+}
+
+/// The bridge models of the network, nearest to the street at (500, 500) first, each turned so that it points
+/// away from the street.
+fn deck_away(net: &PlacedNetwork) -> Vec<(Pose, Pose)> {
+    let mut decks: Vec<(f64, (Pose, Pose))> = of_kind(net, PlacedKind::Bridge)
+        .into_iter()
+        .map(|r| {
+            let (near, far) = (r.start, r.end);
+            let (dn, df) = (
+                dist((near.x, near.y), (500.0, 500.0)),
+                dist((far.x, far.y), (500.0, 500.0)),
+            );
+            if dn <= df {
+                (dn, (near, far))
+            } else {
+                // the road is walked from the far end inwards: turn the deck round, headings included
+                let flip = |p: Pose| Pose {
+                    heading: p.heading + std::f64::consts::PI,
+                    ..p
+                };
+                (df, (flip(far), flip(near)))
+            }
+        })
+        .collect();
+    decks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    decks.into_iter().map(|(_, pair)| pair).collect()
+}
+
+#[test]
+fn a_deck_behind_a_port_lies_on_its_line() {
+    let (features, near, far) = pinned_deck(98.0, 1.0, true);
+    let net = place(&features);
+    let decks = deck_away(&net);
+    let [(start, end)] = decks.as_slice() else {
+        panic!("{decks:?}")
+    };
+    assert_eq!(of_kind(&net, PlacedKind::Junction).len(), 1);
+    assert!(dist((start.x, start.y), near) < 1.5, "{start:?}");
+    assert!(dist((end.x, end.y), far) < 1.5, "{end:?}"); // 3.5 m and more before the change
+}
+
+#[test]
+fn a_deck_is_turned_by_ten_degrees_at_most() {
+    let (features, _, _) = pinned_deck(105.0, 1.0, true);
+    let net = place(&features);
+    let (start, _) = deck_away(&net)[0];
+    // the port points at 90 degrees (heading 0); the line needs more than 15
+    let turned = start.heading.to_degrees().abs();
+    assert!((turned - BRIDGE_PIVOT_MAX_DEG).abs() < 1e-6, "{turned}");
+    assert!(
+        net.kinks
+            .iter()
+            .any(|k| (k.heading_error_deg - 10.0).abs() < 1e-6),
+        "{:?}",
+        net.kinks
+    );
+}
+
+#[test]
+fn a_chain_of_models_turns_as_one() {
+    let (features, _, far) = pinned_deck(98.0, 3.0, true);
+    let net = place(&features);
+    let decks = deck_away(&net);
+    assert_eq!(decks.len(), 3);
+    for pair in decks.windows(2) {
+        assert!(dist((pair[0].1.x, pair[0].1.y), (pair[1].0.x, pair[1].0.y)) < 1e-6);
+        assert!((pair[0].0.heading - pair[1].0.heading).abs() < 1e-9);
+    }
+    assert!(dist((decks[2].1.x, decks[2].1.y), far) < 1.5);
+}
+
+#[test]
+fn a_square_deck_behind_a_port_is_not_turned() {
+    let (features, _, far) = pinned_deck(90.0, 1.0, true);
+    let net = place(&features);
+    let (start, end) = deck_away(&net)[0];
+    assert!(start.heading.abs() < 1e-6 && dist((end.x, end.y), far) < 1.0);
+    assert!(net.kinks.is_empty(), "{:?}", net.kinks);
+}
+
+#[test]
+fn a_deck_that_ends_at_a_port_points_at_it() {
+    let (features, _, far) = pinned_deck(98.0, 1.0, false);
+    let net = place(&features);
+    // which way the chain runs is the fixture's business: make sure this is the other case
+    let side = net
+        .chains
+        .iter()
+        .find(|c| c.iter().any(|i| net.roads[*i].kind == PlacedKind::Bridge))
+        .unwrap();
+    assert!(
+        dist(
+            (net.roads[side[0]].start.x, net.roads[side[0]].start.y),
+            (500.0, 500.0)
+        ) > 100.0
+    );
+    let (start, end) = deck_away(&net)[0];
+    assert!(dist((end.x, end.y), far) < 0.5, "{end:?}"); // the approach closes on the deck's line
+    // the side port of the placed junction, in the world
+    let j = of_kind(&net, PlacedKind::Junction)[0];
+    let cat = catalog();
+    let model = cat.t_junction(Family::Asf3, Family::Asf3).unwrap();
+    let port = model.side_ports[0];
+    let (px, py, _) = world_port(j, port.x, port.z, port.heading);
+    // the port lies on the deck's axis: its distance from the line through `start` and `end`
+    let along = dist((start.x, start.y), (end.x, end.y));
+    let (ux, uy) = ((end.x - start.x) / along, (end.y - start.y) / along);
+    let beside = ((px - start.x) * uy - (py - start.y) * ux).abs();
+    assert!(beside < 0.05, "{beside}"); // about 1 m before the change
+}
+
+#[test]
+fn both_directions_put_the_deck_in_the_same_place() {
+    let a = deck_away(&place(&pinned_deck(98.0, 1.0, true).0))[0];
+    let b = deck_away(&place(&pinned_deck(98.0, 1.0, false).0))[0];
+    assert!(
+        dist((a.0.x, a.0.y), (b.0.x, b.0.y)) < 1.5 && dist((a.1.x, a.1.y), (b.1.x, b.1.y)) < 1.5
+    );
+}
+
+// ---- a road that comes back to a node it passed, where no junction piece is placed ----
+
+/// A street that ends in a turning circle about 10 m across: it comes up from the south to (500, 500), goes
+/// round the circle and comes back to that node from the north, straight on into itself. The circle's start is
+/// the side arm there and leaves at about 43 degrees, so no T piece is placed; at the street's other end an
+/// asphalt road joins it at 13 degrees, no piece either. The shape (rounded, moved) and the
+/// way and node numbers are those of way 28885432 and the way it continues in on the Berchtesgaden example (©
+/// OpenStreetMap contributors, `ODbL`), where the street lost all its pieces: the numbers decide which way the chain
+/// runs, here from round the circle.
+#[expect(
+    clippy::unreadable_literal,
+    reason = "OpenStreetMap way and node numbers, as written there"
+)]
+fn turning_circle() -> Vec<Feature> {
+    vec![
+        feature(
+            28885432,
+            Family::City,
+            &[
+                317500236,
+                12587533407,
+                6283509082,
+                7461285817,
+                6283509084,
+                317500182,
+                317500240,
+                6283509083,
+                317500239,
+                7461288123,
+                7461285818,
+                317500237,
+                317500236,
+                317500235,
+                317500233,
+                317500232,
+                7461285816,
+                317500227,
+            ],
+            &[
+                (500.0, 500.0),
+                (498.2, 503.2),
+                (496.1, 505.0),
+                (494.9, 507.4),
+                (494.9, 510.4),
+                (495.8, 513.0),
+                (498.9, 514.3),
+                (502.1, 513.9),
+                (503.9, 512.3),
+                (504.9, 509.3),
+                (503.9, 506.0),
+                (501.9, 503.7),
+                (500.0, 500.0),
+                (500.9, 491.6),
+                (499.9, 482.2),
+                (497.0, 475.0),
+                (487.1, 462.6),
+                (477.7, 451.7),
+            ],
+        ),
+        feature(
+            28885464,
+            Family::City,
+            &[
+                254043251, 4568836483, 317500527, 4568836482, 317500528, 317500529, 317500530,
+                317500531, 7461285814, 317500532, 317500533, 7461285815, 2704042528, 317500227,
+            ],
+            &[
+                (448.7, 348.7),
+                (446.8, 351.0),
+                (444.9, 354.4),
+                (444.0, 357.3),
+                (443.4, 361.2),
+                (453.0, 379.7),
+                (458.3, 386.0),
+                (466.8, 395.2),
+                (470.6, 402.3),
+                (472.4, 410.3),
+                (474.0, 421.5),
+                (475.0, 431.8),
+                (475.7, 441.5),
+                (477.7, 451.7),
+            ],
+        ),
+        feature(
+            196249360,
+            Family::Asf3,
+            &[254043250, 317500528],
+            &[(437.9, 346.5), (443.4, 361.2)],
+        ),
+    ]
+}
+
+#[test]
+fn a_street_that_comes_back_to_its_own_node_is_placed_all_the_way() {
+    let net = place(&turning_circle());
+    assert_eq!(of_kind(&net, PlacedKind::Junction).len(), 0);
+    assert_eq!(
+        net.junctions_refused.len(),
+        2,
+        "{:?}",
+        net.junctions_refused
+    );
+    // the street between the circle and the asphalt road, about 160 m, has its pieces all the way: a fit that
+    // ran on along the line through the circle's node lost its way and the street got none
+    for along in [
+        (497.0, 475.0),
+        (477.7, 451.7),
+        (472.4, 410.3),
+        (453.0, 379.7),
+    ] {
+        assert!(
+            net.roads.iter().any(|r| r.kind == PlacedKind::Piece
+                && (dist((r.start.x, r.start.y), along) < 8.0
+                    || dist((r.end.x, r.end.y), along) < 8.0)),
+            "no piece near {along:?}"
+        );
+    }
 }

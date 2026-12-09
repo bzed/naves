@@ -2054,20 +2054,20 @@ fn a_junction_the_road_below_shares_with_the_approach_leaves_both_roads_drivable
 
 #[test]
 fn a_deck_too_thick_for_a_junction_the_roads_share_is_a_finding() {
-    // This scenario cannot be solved inside the limits. The deck needs 4.5 m + 8 m (or + 16 m) over the road below,
-    // and the side road from the T junction on the road below to the junction on the approach (38 m long from
-    // x = 285, 53 m from x = 260, 61 m from x = 250) has to climb most of that: the approach has only 22.5 m to the
-    // deck and the road below 15 to 50 m to the crossing. So something gives, in this order: no road is steeper than
-    // its ceiling (the first to be kept), then the clearance is short (3.6, 1.4 and 2.7 m of 4.5 m, a
+    // This scenario cannot be solved inside the limits. The deck needs 4.5 m + its thickness over the road below,
+    // and the side road from the T junction on the road below to the junction on the approach (43 m long from
+    // x = 275, 57 m from x = 255, 61 m from x = 250) has to climb most of that: the approach has only 22.5 m to the
+    // deck and the road below 25 to 50 m to the crossing. So something gives, in this order: no road is steeper than
+    // its ceiling (the first to be kept), then the clearance is short (0.5, 3.3 and 3.7 m of 4.5 m, a
     // `bridge_clearance` finding) and the changes of grade over a tenth are `road_grade` findings. A change of grade
     // over a fifth costs as much as a hold given up (`GRADE_BREAK_HARD`), the same per metre of misfit as the
     // clearance, so the solve gives the clearance up only until a break that buys it costs more: the breaks measured
-    // are up to 25.6 % (27 % in the first two cases and 34 % in the third before that price), the clearance
-    // reached 0.92, 3.08 and 1.76 m (1.09, 3.51 and 2.34 m before it: less clearance is the price of the bound on
-    // the breaks, a trade the design states as an estimate). Not a break over 27 % anywhere.
-    // (With the vertical radius alone the side road was steeper than its ceiling, 40 % from x = 285, more than a
-    // car can drive.)
-    for (jx, deck, reached_least) in [(285.0, 8.0, 0.6), (260.0, 8.0, 2.8), (250.0, 16.0, 1.5)] {
+    // are up to 22.3 % (21.0 and 20.4 % in the other two cases), and no break is over 27 %.
+    // (With the vertical radius alone the side road was steeper than its ceiling, 40 % on the steepest of them,
+    // more than a car can drive. The three crossings were at x = 285, 260 and 250 until the T rule of 2026-12: a
+    // side road that shallow no longer gets a junction piece, and without the piece's ports the side road climbs
+    // with room to spare, so the cases were moved to where the solve still has to give something up.)
+    for (jx, deck, reached_least) in [(275.0, 12.0, 0.4), (255.0, 20.0, 2.0), (250.0, 20.0, 3.0)] {
         let (p, net, reached, wanted) = a_t_junction_on_the_road_below_at(jx, deck);
         assert!(
             reached < wanted - 0.05,

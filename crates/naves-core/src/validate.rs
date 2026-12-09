@@ -22,8 +22,10 @@ use crate::objects::OrphanedEdit;
 use crate::osm::LandPolygon;
 use crate::profile::{CLEARANCE_TOLERANCE_M, GradeExcess, GradeExcessKind, Profiles};
 use crate::reroute::{RerouteReport, ZoneOutcome};
-use crate::roadnet::{DroppedDuplicate, Levelled};
-use crate::roadplace::{OVERLAY_DROP_M, PlacedKind, PlacedNetwork, Underpass};
+use crate::roadnet::{
+    DroppedDuplicate, Levelled, T_ARM_MAX_DEG, T_ARM_MIN_DEG, T_THROUGH_BEND_MAX_DEG,
+};
+use crate::roadplace::{JunctionRefused, OVERLAY_DROP_M, PlacedKind, PlacedNetwork, Underpass};
 use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
 
@@ -71,6 +73,12 @@ pub enum Rule {
     /// Roads that all end at one point without a junction piece (where one road runs through, the lower
     /// roads end under it instead, see `roadplace::Overlay`).
     JoinWithoutJunction,
+    /// A junction piece that the placement refused because the roads do not meet it the way it is built: the
+    /// side arm leaves the through road's axis outside [`crate::roadnet::T_ARM_MIN_DEG`] to
+    /// [`crate::roadnet::T_ARM_MAX_DEG`] degrees, or the through road bends by
+    /// [`crate::roadnet::T_THROUGH_BEND_MAX_DEG`] degrees or more at the crossing. The roads are overlaid
+    /// instead (see `roadplace::JunctionRefused`).
+    JunctionAngleOverlaid,
     /// A tunnel that got no pieces.
     TunnelOmitted,
     /// A short tunnel that a bridge crosses, built as a plain road below it (information).
@@ -159,7 +167,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 49] = [
+    pub const ALL: [Rule; 50] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -172,6 +180,7 @@ impl Rule {
         Rule::BankTooSteep,
         Rule::OrphanedEdit,
         Rule::JoinWithoutJunction,
+        Rule::JunctionAngleOverlaid,
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
         Rule::BridgeLevelled,
@@ -234,6 +243,7 @@ impl Rule {
             Rule::BankTooSteep => "bank_too_steep",
             Rule::OrphanedEdit => "orphaned_edit",
             Rule::JoinWithoutJunction => "join_without_junction",
+            Rule::JunctionAngleOverlaid => "junction_angle_overlaid",
             Rule::TunnelOmitted => "tunnel_omitted",
             Rule::TunnelMadeUnderpass => "tunnel_made_underpass",
             Rule::BridgeLevelled => "bridge_levelled",
@@ -652,6 +662,50 @@ fn capped_violations(capped: &[(f64, f64)]) -> Vec<Violation> {
             )
         })
         .collect()
+}
+
+/// One finding for each junction piece the placement refused because the roads do not meet it square, at its
+/// crossing, naming the piece, the roads and both angles (see [`crate::roadnet::JunctionAngles`]).
+fn refused_violations(refused: &[JunctionRefused]) -> Vec<Violation> {
+    refused
+        .iter()
+        .map(|r| violation(Rule::JunctionAngleOverlaid, r.at, refused_message(r)))
+        .collect()
+}
+
+/// What [`JunctionAngleOverlaid`](Rule::JunctionAngleOverlaid) says about one refused piece: the piece, the roads
+/// and the two angles with the limits they missed, as one side arm reads and as several do.
+fn refused_message(refused: &JunctionRefused) -> String {
+    let model = &refused.model;
+    let through = &refused.through;
+    let sides = and_list(&refused.sides);
+    let measured: Vec<String> = refused
+        .angles
+        .arm_deg
+        .iter()
+        .map(|d| format!("{d:.1}"))
+        .collect();
+    let (verb, leaves) = if refused.sides.len() == 1 && measured.len() == 1 {
+        ("meets", "it leaves")
+    } else {
+        ("cross", "they leave")
+    };
+    let arms = and_list(&measured);
+    let bend = refused.angles.bend_deg;
+    format!(
+        "No junction piece ({model}) where {sides} {verb} {through}: {leaves} at {arms} degrees \
+         (a piece fits {T_ARM_MIN_DEG:.0} to {T_ARM_MAX_DEG:.0}) and the through road bends by {bend:.1} \
+         degrees (a piece fits less than {T_THROUGH_BEND_MAX_DEG:.0}). The roads are overlaid."
+    )
+}
+
+/// The items as a list in words: `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// One violation for each link that is still over its ceiling after the height solve, at the middle of the two
@@ -1675,7 +1729,11 @@ pub fn lot_violations(report: &LotReport, clean: &CleanReport) -> Vec<Violation>
 /// in water. `dips` are the dips of the final placement with what was decided about each; a dip that is
 /// reported is a violation.
 #[must_use]
-#[expect(clippy::too_many_arguments, reason = "one input per kind of violation")]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one input and one call per kind of violation"
+)]
 pub fn check_roads(
     net: &PlacedNetwork,
     profiles: &Profiles,
@@ -1765,6 +1823,7 @@ pub fn check_roads(
             "Roads end here without a junction piece (the game has none for this pair)".to_string(),
         )
     }));
+    out.extend(refused_violations(&net.junctions_refused));
     out.extend(net.tunnels_omitted.iter().map(|(id, at)| {
         violation(
             Rule::TunnelOmitted,

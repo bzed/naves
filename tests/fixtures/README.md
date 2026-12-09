@@ -174,6 +174,14 @@ Fetched once with `curl https://tiles.mapterhorn.com/16/35130/22901.webp` (the t
 
 ## The fuzz corpus carries these licences
 
+## Shapes in test code taken from OpenStreetMap
+
+`turning_circle()` in `crates/naves-core/tests/roadplace.rs` is the shape of three ways near Berchtesgaden
+(ways 28885432, 28885464 and 196249360, as the Berchtesgaden example projects them), rounded to 0.1 m and
+moved to (500, 500), with their way and node numbers.
+
+> © OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright
+
 Some seeds in `fuzz/corpus/` are copies, truncated copies or damaged copies of the fixtures above, so they carry the
 fixture's licence and attribution, not the project's (`REUSE.toml`): `dem_tile/` (Copernicus DEM), `dem_terrarium/valid` and `dem_terrarium/truncated` (Mapterhorn / Bayerische
 Vermessungsverwaltung, CC-BY-4.0), `imagery_tile/`
