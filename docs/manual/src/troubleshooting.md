@@ -285,7 +285,7 @@ surface followed by a short straight stretch at a right angle to the through roa
 road (at most 30 m, the straight stretch included). `road_join_not_squared` names the road and why it stayed:
 `through_not_straight` (the through road turns by 10 degrees or more, or is not straight where the arc ends),
 `fixed_roads` (a held road, a bridge, a tunnel or a roundabout would have to change), `no_arc` (the surface has no
-curve piece), `too_far` (the junction would move more than 30 m: angles under about 14 degrees), `too_short` or
+curve piece), `too_far` (the junction would move more than 30 m: angles under about 21 degrees at the 10 m curve), `too_short` or
 `side_not_straight` (the side road is shorter than the bend or not straight up to it, or the through road ends less than 6.25 m behind the new junction), `junction_near` (the new
 junction would be within 12.5 m of another or of the end of a bridge), `would_cross` (the arc would cross a third
 road) or `loop`. `roads.simplify.joins_squared` and `joins_not_squared` in `build/report.json` count them.
