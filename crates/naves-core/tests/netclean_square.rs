@@ -376,3 +376,130 @@ fn running_it_twice_changes_nothing_more() {
     assert!(done.is_empty() && kept.is_empty(), "{done:?} {kept:?}");
     assert_eq!(twice, once);
 }
+
+// ---- the review's findings ----
+
+/// The lines out of the only junction of `g` (three stretches): the two that carry the way `side_way`'s
+/// stretch is not, and the side road's.
+fn junction_lines(
+    g: &RoadGraph,
+    side_prefix: &str,
+) -> (Vec<(f64, f64)>, Vec<(f64, f64)>, Vec<(f64, f64)>) {
+    let node = g
+        .crossings
+        .iter()
+        .find(|c| c.stretches.len() == 3)
+        .expect("junction");
+    let mut through = Vec::new();
+    let mut side = Vec::new();
+    for &i in &node.stretches {
+        let s = &g.stretches[i];
+        let mut p = s.points.clone();
+        if s.start != node.node {
+            p.reverse();
+        }
+        if s.id.starts_with(side_prefix) {
+            side = p;
+        } else {
+            through.push(p);
+        }
+    }
+    let b = through.pop().expect("arm");
+    let a = through.pop().expect("arm");
+    (a, b, side)
+}
+
+/// The largest turn between two consecutive segments of `line`, in degrees.
+fn max_turn_deg(line: &[(f64, f64)]) -> f64 {
+    line.windows(3)
+        .map(|w| {
+            let h1 = (w[1].1 - w[0].1).atan2(w[1].0 - w[0].0);
+            let h2 = (w[2].1 - w[1].1).atan2(w[2].0 - w[1].0);
+            let mut d = (h2 - h1).to_degrees();
+            while d > 180.0 {
+                d -= 360.0;
+            }
+            while d < -180.0 {
+                d += 360.0;
+            }
+            d.abs()
+        })
+        .fold(0.0, f64::max)
+}
+
+fn on_polyline(p: (f64, f64), line: &[(f64, f64)]) -> bool {
+    line.windows(2).any(|w| {
+        let (dx, dy) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+        let len2 = dx * dx + dy * dy;
+        let t = (((p.0 - w[0].0) * dx + (p.1 - w[0].1) * dy) / len2).clamp(0.0, 1.0);
+        (p.0 - (w[0].0 + t * dx)).hypot(p.1 - (w[0].1 + t * dy)) < 1e-9
+    })
+}
+
+#[test]
+fn every_squared_join_fits_the_t_rule_on_both_sides_and_both_directions() {
+    let mut squared = 0;
+    for deg in (15..=65).step_by(5) {
+        for (lean_deg, reversed) in [
+            (f64::from(deg), false),
+            (-f64::from(deg), false),
+            (180.0 - f64::from(deg), false),
+            (f64::from(deg) - 180.0, false),
+            (f64::from(deg), true),
+            (-f64::from(deg), true),
+        ] {
+            let mut pts = vec![(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0)];
+            if reversed {
+                pts.reverse();
+            }
+            let features = vec![
+                road_of(Family::Asf1, 1, &[1, 2, 3], &pts),
+                road_of(
+                    Family::City,
+                    2,
+                    &[2, 4],
+                    &[(0.0, 0.0), at_deg(lean_deg, 100.0)],
+                ),
+            ];
+            let g = build_graph(&features);
+            let (out, done, kept) = square_joins(&g, TEN);
+            let what = format!("{deg} degrees, arm {lean_deg}, reversed {reversed}");
+            if done.is_empty() {
+                assert!(
+                    kept.iter().all(|k| k.reason == "too_far"),
+                    "{what}: {kept:?}"
+                );
+                assert!(deg < 25, "{what} should be squared");
+                continue;
+            }
+            squared += 1;
+            let (a, b, side) = junction_lines(&out, "2:");
+            let angles = junction_angles(&a, &b, &[side.as_slice()]).expect("angles");
+            assert!(angles.fits(), "{what}: {angles:?}");
+        }
+    }
+    assert!(squared >= 9 * 6, "{squared}");
+}
+
+#[test]
+fn a_shallow_merge_of_the_sidepath_step_is_squared() {
+    use naves_core::netclean::drop_sidepaths;
+    let road = road_of(
+        Family::Asf3,
+        1,
+        &[1, 2, 3, 4],
+        &[(-50.0, 0.0), (0.0, 0.0), (100.0, 0.0), (150.0, 0.0)],
+    );
+    let track = road_of(
+        Family::Grav,
+        2,
+        &[5, 7, 6],
+        &[(0.0, 30.0), (40.0, 5.0), (150.0, 5.0)],
+    );
+    let g = build_graph(&[road, track]);
+    let (merged, dropped, _) = drop_sidepaths(&g, &|f: Family| f.width_m(), 4.0);
+    assert_eq!(dropped.len(), 1);
+    let (out, done, kept) = square_joins(&merged, TEN);
+    assert_eq!((done.len(), kept.len()), (1, 0), "{done:?} {kept:?}");
+    assert_ne!(out, merged);
+}
