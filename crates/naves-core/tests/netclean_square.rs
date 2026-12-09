@@ -1,0 +1,378 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! A side road that meets a through road at a flat angle is bent to meet it square.
+
+#![expect(
+    clippy::expect_used,
+    reason = "test helper code; failing loudly is the point"
+)]
+
+mod common;
+
+use common::{deck_road, ring_road, road_of, road_with};
+use naves_core::catalog::Family;
+use naves_core::features::{Feature, Oneway};
+use naves_core::netclean::components;
+use naves_core::netclean::square::{
+    SQUARE_SHIFT_MAX_M, SQUARE_THROUGH_MAX_DEG, fillet, fillet_with_lead, square_joins,
+};
+use naves_core::roadnet::{RoadGraph, T_THROUGH_BEND_MAX_DEG, build_graph, junction_angles};
+
+/// The radius of the tightest arc, 10 m for every family.
+const TEN: &dyn Fn(Family) -> Option<f64> = &|_| Some(10.0);
+
+fn close(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol
+}
+
+fn at_deg(deg: f64, length: f64) -> (f64, f64) {
+    let a = deg.to_radians();
+    (length * a.cos(), length * a.sin())
+}
+
+/// An Asf1 road along x with a node at the origin and a City road from there at `deg` degrees, `length` long.
+fn tee(deg: f64, length: f64) -> Vec<Feature> {
+    vec![
+        road_of(
+            Family::Asf1,
+            1,
+            &[1, 2, 3],
+            &[(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0)],
+        ),
+        road_of(Family::City, 2, &[2, 4], &[(0.0, 0.0), at_deg(deg, length)]),
+    ]
+}
+
+fn stretch<'a>(g: &'a RoadGraph, way: &str) -> &'a naves_core::roadnet::Stretch {
+    g.stretches
+        .iter()
+        .find(|s| s.id.starts_with(way))
+        .expect("stretch")
+}
+
+#[test]
+fn the_fillet_without_a_lead_at_30_degrees() {
+    // lead 0: centre at R / sin 30 = 20 on the through road, node 20 - 10 = 10 from x, the arc leaves the arm
+    // R / tan 30 = 17.32 out, at (15.0, 8.660)
+    let (c, s) = (30.0_f64.to_radians().cos(), 30.0_f64.to_radians().sin());
+    let f = fillet_with_lead((0.0, 0.0), (1.0, 0.0), (c, s), 10.0, 0.0).expect("fillet");
+    assert!(
+        close(f.node.0, 10.0, 1e-6) && close(f.node.1, 0.0, 1e-6),
+        "{f:?}"
+    );
+    assert!(close(f.leaves_at.0, 15.0, 1e-3) && close(f.leaves_at.1, 8.660, 1e-3));
+    assert!(close(f.shift_m, 10.0, 1e-6));
+    assert_eq!(f.arc.first(), Some(&f.leaves_at));
+    assert_eq!(f.arc.last(), Some(&f.node));
+    for p in &f.arc {
+        assert!(close((p.0 - 20.0).hypot(p.1), 10.0, 1e-6), "{p:?}");
+    }
+    for w in f.arc.windows(2) {
+        assert!((w[1].0 - w[0].0).hypot(w[1].1 - w[0].1) <= 1.0 + 1e-9);
+    }
+}
+
+#[test]
+fn the_fillet_at_30_degrees_with_a_lead_in_of_5_m() {
+    // along the through road / square to it: the centre is at (s + R, L), the arc ends at (s, L), the node at (s, 0),
+    // the centre is R from the arm's line: s = (R + L cos 30) / sin 30 - R = 2 * (10 + 4.3301) - 10 = 18.6603;
+    // the arc leaves the arm (s + R) cos 30 + L sin 30 = 24.8205 + 2.5 = 27.3205 out, at (23.6603, 13.6603)
+    let (c, s) = (30.0_f64.to_radians().cos(), 30.0_f64.to_radians().sin());
+    let f = fillet_with_lead((0.0, 0.0), (1.0, 0.0), (c, s), 10.0, 5.0).expect("fillet");
+    assert!(close(f.shift_m, 18.6603, 1e-3), "{f:?}");
+    assert!(close(f.node.0, 18.6603, 1e-3) && close(f.node.1, 0.0, 1e-6));
+    assert!(close(f.leaves_at.0, 23.6603, 1e-3) && close(f.leaves_at.1, 13.6603, 1e-3));
+    assert_eq!(f.arc.first(), Some(&f.leaves_at));
+    assert_eq!(f.arc.last(), Some(&f.node));
+    let n = f.arc.len();
+    // the lead-in is the last segment: square to the through road, 5 m long
+    assert!(close(f.arc[n - 2].0, 18.6603, 1e-3) && close(f.arc[n - 2].1, 5.0, 1e-3));
+    for p in &f.arc[..n - 1] {
+        assert!(close((p.0 - 28.6603).hypot(p.1 - 5.0), 10.0, 1e-3), "{p:?}");
+    }
+    // the chosen lead-in is the smallest in half metres that reads at least 75 degrees 12.5 m out
+    let chosen = fillet((0.0, 0.0), (1.0, 0.0), (c, s), 10.0).expect("fillet");
+    assert!(
+        chosen.lead_m > 0.0 && chosen.lead_m < 12.5,
+        "{}",
+        chosen.lead_m
+    );
+}
+
+#[test]
+fn no_fillet_for_parallel_lines_or_bad_input() {
+    let arm = (30.0_f64.to_radians().cos(), 30.0_f64.to_radians().sin());
+    assert!(fillet((0.0, 0.0), (1.0, 0.0), (1.0, 0.0), 10.0).is_none());
+    assert!(fillet((0.0, 0.0), (1.0, 0.0), arm, 0.0).is_none());
+    assert!(fillet((0.0, 0.0), (1.0, 0.0), arm, f64::NAN).is_none());
+    assert!(fillet((0.0, 0.0), (1.0, 0.0), (f64::NAN, 1.0), 10.0).is_none());
+    assert!(fillet((f64::NAN, 0.0), (1.0, 0.0), arm, 10.0).is_none());
+    // leaning away from the through direction
+    assert!(fillet((0.0, 0.0), (1.0, 0.0), (-arm.0, arm.1), 10.0).is_none());
+}
+
+#[test]
+fn a_side_road_at_30_degrees_meets_square() {
+    let g = build_graph(&tee(30.0, 100.0));
+    let (out, done, kept) = square_joins(&g, TEN);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert!(close(done[0].angle_deg, 30.0, 0.5), "{done:?}");
+    // the lead-in adds to the 10 m of the bare arc, and the node is at most the limit from the crossing
+    assert!(
+        done[0].shift_m > 10.0 && done[0].shift_m <= SQUARE_SHIFT_MAX_M,
+        "{done:?}"
+    );
+    let side = stretch(&out, "2:");
+    assert_eq!(side.id, stretch(&g, "2:").id);
+    let end = side.points.first().copied().expect("point");
+    assert!(
+        close(end.0, done[0].shift_m, 1e-6) && close(end.1, 0.0, 1e-6),
+        "{end:?}"
+    );
+    let (a, b) = (side.points[0], side.points[1]);
+    let off_axis = (b.0 - a.0).atan2(b.1 - a.1).to_degrees().abs();
+    assert!(
+        off_axis < 1.0,
+        "the last segment is {off_axis} degrees off the y axis"
+    );
+    for s in out.stretches.iter().filter(|s| s.family == Family::Asf1) {
+        assert!(s.points.iter().all(|p| p.1 == 0.0), "{:?}", s.points);
+    }
+    assert_eq!(components(&out), 1);
+    assert_eq!(components(&out), components(&g));
+    // the node is a junction of three stretches, and the T rule's own test accepts it
+    let node = out
+        .crossings
+        .iter()
+        .find(|c| c.stretches.len() == 3)
+        .expect("junction");
+    assert!(close(node.point.0, done[0].shift_m, 1e-6));
+    let line = |s: &naves_core::roadnet::Stretch| {
+        let mut p = s.points.clone();
+        if s.start != node.node {
+            p.reverse();
+        }
+        p
+    };
+    let mut parts: Vec<Vec<(f64, f64)>> = node
+        .stretches
+        .iter()
+        .map(|&i| line(&out.stretches[i]))
+        .collect();
+    // the side road is the one that does not run along the x axis
+    parts.sort_by(|a, b| a[1].1.abs().total_cmp(&b[1].1.abs()));
+    let angles = junction_angles(&parts[0], &parts[1], &[parts[2].as_slice()]).expect("angles");
+    assert!(angles.fits(), "{angles:?}");
+}
+
+#[test]
+fn eighty_degrees_is_left_alone() {
+    let g = build_graph(&tee(80.0, 100.0));
+    let (out, done, kept) = square_joins(&g, TEN);
+    assert!(done.is_empty() && kept.is_empty());
+    assert_eq!(out, g);
+}
+
+#[test]
+fn a_side_road_of_higher_rank_than_the_through_road_is_left_alone() {
+    let mut f = tee(30.0, 100.0);
+    f[0] = road_of(
+        Family::Asf3,
+        1,
+        &[1, 2, 3],
+        &[(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0)],
+    );
+    f[1] = road_of(Family::Asf1, 2, &[2, 4], &[(0.0, 0.0), at_deg(30.0, 100.0)]);
+    let g = build_graph(&f);
+    let (out, done, kept) = square_joins(&g, TEN);
+    assert!(done.is_empty() && kept.is_empty());
+    assert_eq!(out, g);
+}
+
+#[test]
+fn ten_degrees_is_too_far() {
+    let g = build_graph(&tee(10.0, 200.0));
+    let (out, done, kept) = square_joins(&g, TEN);
+    assert!(done.is_empty(), "{done:?}");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].reason, "too_far");
+    assert!(close(kept[0].angle_deg, 10.0, 0.5));
+    assert_eq!(out, g);
+    assert!(10.0_f64 / 10.0_f64.to_radians().sin() - 10.0 > SQUARE_SHIFT_MAX_M);
+}
+
+#[test]
+fn a_side_road_shorter_than_the_bend_stays() {
+    let g = build_graph(&tee(30.0, 12.0));
+    let (out, done, kept) = square_joins(&g, TEN);
+    assert_eq!(done.len(), 0);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].reason, "too_short");
+    assert_eq!(out, g);
+}
+
+#[test]
+fn a_join_next_to_another_junction_stays() {
+    let mut f = tee(30.0, 100.0);
+    f.push(road_of(
+        Family::City,
+        3,
+        &[5, 6],
+        &[(15.0, 0.0), (15.0, -60.0)],
+    ));
+    f[0] = road_of(
+        Family::Asf1,
+        1,
+        &[1, 2, 5, 3],
+        &[(-100.0, 0.0), (0.0, 0.0), (15.0, 0.0), (100.0, 0.0)],
+    );
+    let g = build_graph(&f);
+    let (out, done, kept) = square_joins(&g, TEN);
+    assert!(done.is_empty(), "{done:?}");
+    assert!(kept.iter().any(|k| k.reason == "junction_near"), "{kept:?}");
+    assert_eq!(out, g);
+}
+
+#[test]
+fn a_bent_through_road_stays() {
+    let f = vec![
+        road_of(
+            Family::Asf1,
+            1,
+            &[1, 2, 3],
+            &[(-100.0, 0.0), (0.0, 0.0), at_deg(20.0, 100.0)],
+        ),
+        road_of(
+            Family::City,
+            2,
+            &[2, 4],
+            &[(0.0, 0.0), at_deg(-40.0, 100.0)],
+        ),
+    ];
+    let g = build_graph(&f);
+    let (out, done, kept) = square_joins(&g, TEN);
+    assert_eq!(done.len(), 0);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].reason, "through_not_straight");
+    assert_eq!(out, g);
+    assert!((T_THROUGH_BEND_MAX_DEG - SQUARE_THROUGH_MAX_DEG).abs() < f64::EPSILON);
+}
+
+#[test]
+fn held_bridge_and_roundabout_stretches_stay() {
+    let side = (0.0, 0.0);
+    let far = at_deg(30.0, 100.0);
+    let through = |held: bool, bridge: bool| {
+        road_with(
+            1,
+            Family::Asf1,
+            Oneway::No,
+            bridge,
+            held,
+            &[1, 2, 3],
+            &[(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0)],
+        )
+    };
+    let cases: Vec<(&str, Vec<Feature>)> = vec![
+        (
+            "held through road",
+            vec![
+                through(true, false),
+                road_of(Family::City, 2, &[2, 4], &[side, far]),
+            ],
+        ),
+        (
+            "held side road",
+            vec![
+                through(false, false),
+                road_with(
+                    2,
+                    Family::City,
+                    Oneway::No,
+                    false,
+                    true,
+                    &[2, 4],
+                    &[side, far],
+                ),
+            ],
+        ),
+        (
+            "bridge side road",
+            vec![
+                through(false, false),
+                deck_road(2, Family::City, Oneway::No, false, 1, &[2, 4], &[side, far]),
+            ],
+        ),
+        (
+            "roundabout side",
+            vec![
+                through(false, false),
+                ring_road(Family::City, 2, &[2, 4], &[side, far]),
+            ],
+        ),
+    ];
+    for (what, features) in cases {
+        let g = build_graph(&features);
+        let (out, done, kept) = square_joins(&g, TEN);
+        assert!(done.is_empty(), "{what}: {done:?}");
+        assert_eq!(kept.len(), 1, "{what}: {kept:?}");
+        assert_eq!(kept[0].reason, "fixed_roads", "{what}");
+        assert_eq!(out, g, "{what}");
+    }
+}
+
+#[test]
+fn a_family_without_an_arc_stays() {
+    let g = build_graph(&tee(30.0, 100.0));
+    let (out, done, kept) = square_joins(&g, &|_| None);
+    assert_eq!(done.len(), 0);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].reason, "no_arc");
+    assert_eq!(out, g);
+}
+
+#[test]
+fn an_arc_that_would_cross_a_third_road_stays() {
+    let mut f = tee(30.0, 100.0);
+    // a road across the wedge between the two roads, not touching either
+    f.push(road_of(
+        Family::Grav,
+        3,
+        &[8, 9],
+        &[(14.0, 2.0), (24.0, 2.0)],
+    ));
+    let g = build_graph(&f);
+    let (out, done, kept) = square_joins(&g, TEN);
+    assert!(done.is_empty(), "{done:?}");
+    assert!(kept.iter().any(|k| k.reason == "would_cross"), "{kept:?}");
+    assert_eq!(out, g);
+}
+
+#[test]
+fn the_other_side_leans_the_same_way() {
+    // an arm leaning towards the start of the through road: 150 degrees from the axis
+    let g = build_graph(&tee(150.0, 100.0));
+    let (out, done, kept) = square_joins(&g, TEN);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(done.len(), 1);
+    assert!(close(done[0].angle_deg, 30.0, 0.5));
+    let side = stretch(&out, "2:");
+    let node = if side.start == 2 {
+        side.points[0]
+    } else {
+        side.points[side.points.len() - 1]
+    };
+    assert!(node.0 < -10.0 && close(node.1, 0.0, 1e-6), "{node:?}");
+    assert_eq!(components(&out), 1);
+}
+
+#[test]
+fn running_it_twice_changes_nothing_more() {
+    let g = build_graph(&tee(30.0, 100.0));
+    let (once, _, _) = square_joins(&g, TEN);
+    let (twice, done, kept) = square_joins(&once, TEN);
+    assert!(done.is_empty() && kept.is_empty(), "{done:?} {kept:?}");
+    assert_eq!(twice, once);
+}

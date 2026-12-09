@@ -22,8 +22,7 @@ it, because it needs the game.
    highest embankment, the deepest cutting and the steepest side slope (rock face) from the height profiles
    against the original ground, the steepest painted path and a long gentle one, the two worst findings of each
    road rule, the two largest changes of the clean-up's island step (category `island`, the largest move of a
-   junction) and carriageway step (category `carriageway`, the run in metres; `squared-join` comes with the
-   square-join step), and fixed sites of the Berchtesgaden example (the roundabout, Hammerstielstrasse, the two
+   junction) and carriageway step (category `carriageway`, the run in metres) and square-join step (category `squared-join`, the distance a node moved), and fixed sites of the Berchtesgaden example (the roundabout, Hammerstielstrasse, the two
    bridges over a road, and at terrain size 2048 the seven named sites of the road simplification: A, B,
    Bahnhofstrasse, the station, the St 2097 lens, the B 305 pair and the kept roundabout). Keep `sites.json`; a later run with the same file photographs the
    same places.

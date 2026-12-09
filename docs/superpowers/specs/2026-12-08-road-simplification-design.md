@@ -376,6 +376,11 @@ so that it arrives square.
   from `X` on the side the road comes from, and the arc leaves the side road's line `R / tan θ` before `X`. At 30
   degrees and `R` = 10 m the node moves 10 m along the through road and the bend starts 17 m out. The arc lies
   between the two roads; it takes the side road away from the main road earlier, which is what removes the overlap.
+  *(The assistant's ruling, 2026-12-09:)* the arc ends not on the through road but on a straight lead-in at a right
+  angle to it, the shortest in half metres for which the side arm reads at least `T_ARM_MIN_DEG` plus 5 degrees at the
+  distance the T rule measures it (12.5 m), because an arc that starts at the node is already turning there and
+  reads about 55 degrees at 30 degrees and `R` = 10 m; the node's shift includes the lead-in (about 17.8 m in that
+  example), and the 30 m limit and the length of the side road apply to it.
 - **Not done, and reported** (`road_join_not_squared`): the node would move more than `SQUARE_SHIFT_MAX_M` (30 m:
   angles under about 14 degrees at `R` = 10 m), the side road is shorter than the bend needs, the new node would be
   within `JUNCTION_SPACING_M` of another junction or `APPROACH_M` of a deck end, the arc would cross a third road,

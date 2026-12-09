@@ -541,6 +541,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RoadIslandKept,
         Rule::RoadCarriagewaysMerged,
         Rule::RoadCarriagewaysKept,
+        Rule::RoadJoinSquared,
+        Rule::RoadJoinNotSquared,
         Rule::RoadJunctionsMerged,
         Rule::RoadJunctionsNotMerged,
         Rule::BridgeApproachMade,
@@ -610,6 +612,46 @@ fn the_simplification_rules_have_their_ids() {
         "road_carriageways_merged"
     );
     assert_eq!(Rule::RoadCarriagewaysKept.id(), "road_carriageways_kept");
+}
+
+#[test]
+fn the_square_join_rules_have_their_ids() {
+    assert_eq!(Rule::RoadJoinSquared.id(), "road_join_squared");
+    assert_eq!(Rule::RoadJoinNotSquared.id(), "road_join_not_squared");
+}
+
+#[test]
+fn a_square_join_is_a_finding() {
+    use naves_core::netclean::square::{NotSquared, SquaredJoin};
+    let mut n = net(vec![]);
+    n.clean.squared.push(SquaredJoin {
+        stretch: "2:2-4".to_string(),
+        onto: "1:2-3".to_string(),
+        angle_deg: 30.0,
+        shift_m: 10.0,
+        at: (1.0, 2.0),
+    });
+    n.clean.not_squared.push(NotSquared {
+        stretch: "5:5-6".to_string(),
+        angle_deg: 10.0,
+        reason: "too_far",
+        at: (3.0, 4.0),
+    });
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let found = only(Rule::RoadJoinSquared, &v);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].at, (1.0, 2.0));
+    assert!(found[0].message.contains("2:2-4"), "{}", found[0].message);
+    assert!(
+        found[0].message.contains("30 degrees"),
+        "{}",
+        found[0].message
+    );
+    assert!(found[0].message.contains("10.0 m"), "{}", found[0].message);
+    let kept = only(Rule::RoadJoinNotSquared, &v);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].at, (3.0, 4.0));
+    assert!(kept[0].message.contains("too_far"));
 }
 
 #[test]

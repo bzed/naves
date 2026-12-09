@@ -92,6 +92,7 @@ fn run(on: bool) -> (usize, Vec<(f64, f64)>) {
             islands: on,
             carriageways: false,
             stagger: false,
+            square: false,
         },
     );
     let placed = place_once_with(
@@ -124,4 +125,67 @@ fn the_island_step_puts_one_t_junction_where_the_triangle_was() {
     );
     let (collapsed, _) = run(false);
     assert_eq!(collapsed, 0);
+}
+
+/// The clean-up report of a side road at 30 degrees to a through road, the square-join step `on` or off.
+fn squared(on: bool) -> (usize, usize, Vec<(f64, f64)>) {
+    let catalog = synthetic_catalog();
+    let base = flat();
+    let (x, y) = (256.0, 256.0);
+    let (c, s) = (30.0_f64.to_radians().cos(), 30.0_f64.to_radians().sin());
+    let features = vec![
+        road_of(
+            Family::Asf1,
+            1,
+            &[1, 2, 3],
+            &[(x - 100.0, y), (x, y), (x + 100.0, y)],
+        ),
+        road_of(
+            Family::City,
+            2,
+            &[2, 4],
+            &[(x, y), (x + 100.0 * c, y + 100.0 * s)],
+        ),
+    ];
+    let fitted = fitted_graph_switched(
+        &features,
+        &catalog,
+        &base,
+        Stages::DEFAULT,
+        &|_| false,
+        &[],
+        &[],
+        &[],
+        Switches {
+            islands: false,
+            carriageways: false,
+            stagger: false,
+            square: on,
+        },
+    );
+    let side = fitted
+        .built
+        .stretches
+        .iter()
+        .find(|s| s.family == Family::City)
+        .unwrap();
+    (
+        fitted.clean.squared.len(),
+        fitted.clean.not_squared.len(),
+        side.points.clone(),
+    )
+}
+
+#[test]
+fn the_square_join_step_bends_the_side_road_when_it_is_switched_on() {
+    let (done, kept, points) = squared(true);
+    assert_eq!((done, kept), (1, 0));
+    // the end of the side road is on the through road, where the arc ends
+    let end = points.first().unwrap();
+    assert!((end.1 - 256.0).abs() < 1e-6, "{end:?}");
+    let (done, kept, straight) = squared(false);
+    assert_eq!((done, kept), (0, 0));
+    assert!((straight.first().unwrap().0 - 256.0).abs() < 1e-6);
+    // and the node slid along the through road, away from where the two lines cross
+    assert!((end.0 - 256.0).abs() > 1.0, "{end:?}");
 }

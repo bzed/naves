@@ -652,6 +652,21 @@ pub fn fitted_graph_from(
     )
 }
 
+/// The square-join step on the cleaned graph if `on`: a side road at a flat angle is bent to meet its through road
+/// square (it needs the catalogue's arcs, so it runs here and not in the clean-up).
+fn squared_if(
+    on: bool,
+    built: RoadGraph,
+    clean: netclean::CleanReport,
+    catalog: &PieceCatalog,
+) -> (RoadGraph, netclean::CleanReport) {
+    if on {
+        netclean::square_into(&built, clean, &|f| catalog.tightest_arc(f))
+    } else {
+        (built, clean)
+    }
+}
+
 /// [`fitted_graph_from`] with the switches of the clean-up's simplification steps as an argument instead of the
 /// constants (`ISLANDS_ENABLED` and the others of [`netclean`]). For tests and measurement of a step before it is
 /// switched on; there is no command line or project option for it.
@@ -706,8 +721,9 @@ pub fn fitted_graph_switched(
     // the clean-up runs between the lot work and is timed out of it: its lot step is its first, but it is one run
     // with the other four steps and cannot be separated from them
     let started_clean = std::time::Instant::now();
-    let (built, mut clean) =
+    let (built, clean) =
         netclean::clean_with_switches(&deduplicated, &|f| f.width_m(), cell_m, &groups, switches);
+    let (built, mut clean) = squared_if(switches.square, built, clean, catalog);
     let clean_time = started_clean.elapsed();
     clean.roundabouts = roundabouts;
     let decided = if stages.lots {

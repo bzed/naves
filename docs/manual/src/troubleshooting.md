@@ -254,7 +254,7 @@ there. The choice of `bridge_wood_25` looks at the original ground; this finding
 under the deck as it was placed (with the height the road got). The position is the sample furthest from the ground.
 Use a bridge that does not stand on the ground (a panel grid).
 
-**`road_roundabout_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made` (information)**
+**`road_roundabout_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_join_squared`, `road_join_not_squared`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made` (information)**
 The build changed the road graph on purpose and says where: a roundabout smaller than 10 m on the map, or tighter than the
 tightest arc of its surface, became a plain crossing, a part of a road that runs beside a road of higher rank, a short dead end or a junction next to another was
 left out or merged, or a junction was moved off the end of a bridge. Nothing to do; look at the place if the result is
@@ -278,6 +278,17 @@ largest move of a junction. `road_island_kept` names the roads around an island 
 instance a held road, a bridge end, a move that would cross another road or split the network, `rounds`: other
 islands next to it took all the rounds the step makes, or `no_spine`: the whole outline is one road, so there is no
 road to keep and none to drop). A road line marked `naves:keep=yes` keeps the place as drawn.
+`road_join_squared` and `road_join_not_squared` (the step is switched off in this release, so they do not appear yet)
+are about a side road that meets a through road at a flat angle (outside 70 to 110 degrees) where a junction piece
+would not fit. `road_join_squared` says that the end of the side road is bent by one arc of the tightest curve of its
+surface followed by a short straight stretch at a right angle to the through road (so that the T piece, which is judged 12.5 m out along the side road, fits), and by how far the junction moved along the through
+road (at most 30 m, the straight stretch included). `road_join_not_squared` names the road and why it stayed:
+`through_not_straight` (the through road turns by 10 degrees or more, or is not straight where the arc ends),
+`fixed_roads` (a held road, a bridge, a tunnel or a roundabout would have to change), `no_arc` (the surface has no
+curve piece), `too_far` (the junction would move more than 30 m: angles under about 14 degrees), `too_short` or
+`side_not_straight` (the side road is shorter than the bend or not straight up to it), `junction_near` (the new
+junction would be within 12.5 m of another or of the end of a bridge), `would_cross` (the arc would cross a third
+road) or `loop`. `roads.simplify.joins_squared` and `joins_not_squared` in `build/report.json` count them.
 `road_carriageways_merged` and `road_carriageways_kept` (the step is switched off in this release, so they do not appear
 yet) are about a divided road drawn as two one-way roads that run against each other within 20 m for at least 30 m and
 leave less than a terrain cell between their pieces somewhere. `road_carriageways_merged` says that the two are one

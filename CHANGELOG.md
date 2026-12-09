@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The clean-up can bend the end of a side road that meets a through road at a flat angle (outside 70 to 110 degrees, the through road nearly straight) by one arc of the tightest curve of its surface and a short straight stretch so that it meets the road at a right angle and the junction piece fits, moving the junction along the through road by at most 30 m, with the findings `road_join_squared` and `road_join_not_squared` (with the reason) and `roads.simplify.joins_squared` in `build/report.json`; the step is switched off in this release, and the in-game check picks the largest moves as sites of the category `squared-join`.
 - The in-game road check picks the two largest changes of the island step (`island`, by the largest move of a junction) and of the carriageway step (`carriageway`, by the run in metres) as sites, and `road-sites` adds seven named fixed sites of the Berchtesgaden example at terrain size 2048 (A, B, Bahnhofstrasse, the station, the St 2097 lens, the B 305 pair, the kept roundabout).
 - Pairs of junctions 6 to 12.5 m apart can be merged into one crossing (a second pass of the junction merge, with a
   bend limit of 30 degrees; switched off until it is checked in the game).

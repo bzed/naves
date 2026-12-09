@@ -989,6 +989,8 @@ fn simplify_json(clean: &CleanReport) -> serde_json::Value {
         "carriageways_kept": clean.carriageways_kept.len(),
         "islands_collapsed": clean.islands.len(),
         "islands_kept": clean.islands_kept.len(),
+        "joins_squared": clean.squared.len(),
+        "joins_not_squared": clean.not_squared.len(),
     })
 }
 
@@ -1472,6 +1474,7 @@ mod tests {
         assert_eq!(json["carriageways_kept"], 1);
         assert_eq!(json["islands_collapsed"], 0);
         assert_eq!(json["islands_kept"], 1);
+        assert_eq!(json["joins_squared"], 0);
     }
 
     #[test]

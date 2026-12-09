@@ -440,3 +440,30 @@ fn the_berchtesgaden_fixed_sites_are_the_seven_named_ones() {
     }
     assert_eq!(at.len(), 7);
 }
+
+fn squared(x: f64, z: f64, shift: f64) -> serde_json::Value {
+    json!({"rule": "road_join_squared", "x": x, "y": z,
+        "message": format!("The road 2:2-4 met 1:2-3 at 30 degrees: its end is bent to meet it square, the junction \
+            moved {shift:.1} m")})
+}
+
+#[test]
+fn square_join_findings_are_sites_of_their_own_category_the_largest_move_first() {
+    let report = json!({"roads": {}, "violations": [
+        squared(900.0, 3800.0, 4.0),
+        squared(1300.0, 3800.0, 21.5),
+        squared(1700.0, 3800.0, 12.0),
+    ]});
+    let sites = pick_sites(&report, &fixture(), &Terrain::none(), &[]);
+    let joins: Vec<&Site> = sites
+        .iter()
+        .filter(|s| s.category == "squared-join")
+        .collect();
+    assert_eq!(joins.len(), 2, "{sites:?}");
+    assert!((joins[0].x - 1300.0).abs() < 1e-9 && (joins[1].x - 1700.0).abs() < 1e-9);
+    assert!(
+        sites
+            .iter()
+            .all(|s| !s.category.starts_with("finding-road_join"))
+    );
+}
