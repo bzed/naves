@@ -540,12 +540,21 @@ fn consider(
     let Some(&node_at) = cut.first() else {
         return Verdict::Skip;
     };
-    let arc = blend_arc(
+    // the arc starts where the side road's own line is `to_bend` out, not on the ideal line beside it
+    let side_len = polyline_length(&line_s);
+    let rest = slice_points(&line_s, to_bend, side_len);
+    let Some(&tangent_at) = rest.first() else {
+        return Verdict::Skip;
+    };
+    let mut arc = blend_arc(
         &f.arc,
         f.lead_m > 0.0,
-        (0.0, 0.0),
+        (tangent_at.0 - f.leaves_at.0, tangent_at.1 - f.leaves_at.1),
         (node_at.0 - f.node.0, node_at.1 - f.node.1),
     );
+    if let Some(first) = arc.first_mut() {
+        *first = tangent_at;
+    }
     let (lo, hi) = bounds(&arc);
     let crosses = graph.stretches.iter().enumerate().any(|(i, o)| {
         if [a.0, b.0, side.0].contains(&i) {
@@ -563,8 +572,6 @@ fn consider(
     }
     // the new lines
     let mut new_side: Vec<Point> = arc.iter().rev().copied().collect();
-    let side_len = polyline_length(&line_s);
-    let rest = slice_points(&line_s, to_bend, side_len);
     new_side.extend(rest.into_iter().skip(1));
     // the through road keeps every point: the cut at the node only splits its line there
     let new_lean = cut;

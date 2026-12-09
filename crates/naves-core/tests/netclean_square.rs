@@ -570,3 +570,38 @@ fn the_through_road_keeps_every_point_and_gains_only_the_split() {
     let split: Vec<_> = after.iter().filter(|p| !before.contains(p)).collect();
     assert!(on_polyline(*split[0], &through), "{split:?}");
 }
+
+#[test]
+fn the_side_road_has_no_kink_where_it_joins_the_arc() {
+    // the side road turns by 3 degrees 15 m out, so that at the bend's start it lies 0.6 m off its first line
+    let a = 30.0_f64;
+    let mid = at_deg(a, 15.0);
+    let along = |d: f64| {
+        (
+            mid.0 + d * (a + 3.0).to_radians().cos(),
+            mid.1 + d * (a + 3.0).to_radians().sin(),
+        )
+    };
+    // a vertex a metre or two behind where the bend starts, and the far end
+    let (near, far) = (along(13.0), along(100.0));
+    let features = vec![
+        road_of(
+            Family::Asf1,
+            1,
+            &[1, 2, 3],
+            &[(-100.0, 0.0), (0.0, 0.0), (100.0, 0.0)],
+        ),
+        road_of(
+            Family::City,
+            2,
+            &[2, 5, 6, 4],
+            &[(0.0, 0.0), mid, near, far],
+        ),
+    ];
+    let g = build_graph(&features);
+    let (out, done, kept) = square_joins(&g, TEN);
+    assert_eq!((done.len(), kept.len()), (1, 0), "{done:?} {kept:?}");
+    let (_, _, side) = junction_lines(&out, "2:");
+    let turn = max_turn_deg(&side);
+    assert!(turn < 10.0, "a kink of {turn} degrees in {side:?}");
+}
