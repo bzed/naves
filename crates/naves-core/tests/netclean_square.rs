@@ -528,3 +528,45 @@ fn a_through_stretch_that_ends_just_behind_the_new_node_stays() {
         }
     }
 }
+
+#[test]
+fn the_through_road_keeps_every_point_and_gains_only_the_split() {
+    let through = [
+        (-100.0, 0.0),
+        (-3.0, 0.4),
+        (0.0, 0.0),
+        (1.0, 0.5),
+        (4.0, 0.3),
+        (11.0, -0.4),
+        (20.0, 0.2),
+        (100.0, 0.0),
+    ];
+    let features = vec![
+        road_of(Family::Asf1, 1, &[1, 5, 2, 6, 7, 8, 9, 3], &through),
+        road_of(Family::City, 2, &[2, 4], &[(0.0, 0.0), at_deg(45.0, 100.0)]),
+    ];
+    let g = build_graph(&features);
+    let (out, done, kept) = square_joins(&g, TEN);
+    assert_eq!((done.len(), kept.len()), (1, 0), "{done:?} {kept:?}");
+    let mut before: Vec<(f64, f64)> = Vec::new();
+    for s in g.stretches.iter().filter(|s| s.family == Family::Asf1) {
+        before.extend(s.points.iter().copied());
+    }
+    let mut after: Vec<(f64, f64)> = Vec::new();
+    for s in out.stretches.iter().filter(|s| s.family == Family::Asf1) {
+        after.extend(s.points.iter().copied());
+    }
+    let distinct = |v: &[(f64, f64)]| {
+        let mut v = v.to_vec();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        v.dedup();
+        v
+    };
+    let (before, after) = (distinct(&before), distinct(&after));
+    for p in &before {
+        assert!(after.contains(p), "{p:?} moved or lost: {after:?}");
+    }
+    assert_eq!(after.len(), before.len() + 1, "{after:?}");
+    let split: Vec<_> = after.iter().filter(|p| !before.contains(p)).collect();
+    assert!(on_polyline(*split[0], &through), "{split:?}");
+}

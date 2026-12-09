@@ -253,6 +253,35 @@ pub fn fillet_with_lead(
     })
 }
 
+/// The sampled end of a side road moved so that its first point goes by `d0` and its last by `d1` (the offset
+/// fades in along the arc; the lead-in, the last point when `lead` is set, moves whole with the end).
+fn blend_arc(arc: &[Point], lead: bool, d0: Point, d1: Point) -> Vec<Point> {
+    let arc_len = arc.len() - usize::from(lead && arc.len() > 1);
+    let mut cum = vec![0.0];
+    for w in arc.iter().take(arc_len).collect::<Vec<_>>().windows(2) {
+        let (Some(p), Some(q)) = (w.first(), w.get(1)) else {
+            continue;
+        };
+        let last = cum.last().copied().unwrap_or(0.0);
+        cum.push(last + (q.0 - p.0).hypot(q.1 - p.1));
+    }
+    let total = cum.get(arc_len.saturating_sub(1)).copied().unwrap_or(0.0);
+    arc.iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let w = if i >= arc_len || total <= 0.0 {
+                1.0
+            } else {
+                cum.get(i).copied().unwrap_or(total) / total
+            };
+            (
+                p.0 + d0.0 * (1.0 - w) + d1.0 * w,
+                p.1 + d0.1 * (1.0 - w) + d1.1 * w,
+            )
+        })
+        .collect()
+}
+
 /// A side road whose end was bent to meet a through road square.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SquaredJoin {
@@ -506,7 +535,18 @@ fn consider(
     if lean_len - f.shift_m < JUNCTION_SPACING_M / 2.0 {
         return kept("too_short");
     }
-    let (lo, hi) = bounds(&f.arc);
+    // the node is on the through road's own line, `shift_m` along it; the arc moves with it
+    let cut = slice_points(lean_line, f.shift_m, lean_len);
+    let Some(&node_at) = cut.first() else {
+        return Verdict::Skip;
+    };
+    let arc = blend_arc(
+        &f.arc,
+        f.lead_m > 0.0,
+        (0.0, 0.0),
+        (node_at.0 - f.node.0, node_at.1 - f.node.1),
+    );
+    let (lo, hi) = bounds(&arc);
     let crosses = graph.stretches.iter().enumerate().any(|(i, o)| {
         if [a.0, b.0, side.0].contains(&i) {
             return false;
@@ -516,24 +556,23 @@ fn consider(
             && ohi.0 >= lo.0 - 1.0
             && olo.1 <= hi.1 + 1.0
             && ohi.1 >= lo.1 - 1.0
-            && !line_crossings(&f.arc, &o.points).is_empty()
+            && !line_crossings(&arc, &o.points).is_empty()
     });
     if crosses {
         return kept("would_cross");
     }
     // the new lines
-    let mut new_side: Vec<Point> = f.arc.iter().rev().copied().collect();
+    let mut new_side: Vec<Point> = arc.iter().rev().copied().collect();
     let side_len = polyline_length(&line_s);
     let rest = slice_points(&line_s, to_bend, side_len);
     new_side.extend(rest.into_iter().skip(1));
-    let mut new_lean = vec![f.node];
-    new_lean.extend(
-        slice_points(lean_line, f.shift_m, lean_len)
-            .into_iter()
-            .skip(1),
-    );
-    let mut new_other = vec![f.node];
-    new_other.extend(other_line.iter().copied());
+    // the through road keeps every point: the cut at the node only splits its line there
+    let new_lean = cut;
+    let mut new_other: Vec<Point> = slice_points(lean_line, 0.0, f.shift_m)
+        .into_iter()
+        .rev()
+        .collect();
+    new_other.extend(other_line.iter().copied().skip(1));
     let Some(lean_stretch) = graph.stretches.get(lean.0) else {
         return Verdict::Skip;
     };
@@ -556,7 +595,7 @@ fn consider(
         onto: lean_stretch.id.clone(),
         angle_deg,
         shift_m: f.shift_m,
-        at: f.node,
+        at: node_at,
     };
     Verdict::Done(Box::new(next), join)
 }
