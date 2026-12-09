@@ -132,6 +132,10 @@ pub enum Rule {
     /// Two carriageways that disturb each other and were left as they are, with the reason (the clean-up of the
     /// graph).
     RoadCarriagewaysKept,
+    /// A side road whose end was bent to meet a through road square (the clean-up of the graph).
+    RoadJoinSquared,
+    /// A side road at a flat angle that was left as it is, with the reason (the clean-up of the graph).
+    RoadJoinNotSquared,
     /// Junctions so close together that they became one (the clean-up of the graph).
     RoadJunctionsMerged,
     /// Close junctions that were left as they are, with the reason (the clean-up of the graph).
@@ -176,7 +180,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 54] = [
+    pub const ALL: [Rule; 56] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -212,6 +216,8 @@ impl Rule {
         Rule::RoadIslandKept,
         Rule::RoadCarriagewaysMerged,
         Rule::RoadCarriagewaysKept,
+        Rule::RoadJoinSquared,
+        Rule::RoadJoinNotSquared,
         Rule::RoadJunctionsMerged,
         Rule::RoadJunctionsNotMerged,
         Rule::BridgeApproachMade,
@@ -279,6 +285,8 @@ impl Rule {
             Rule::RoadIslandKept => "road_island_kept",
             Rule::RoadCarriagewaysMerged => "road_carriageways_merged",
             Rule::RoadCarriagewaysKept => "road_carriageways_kept",
+            Rule::RoadJoinSquared => "road_join_squared",
+            Rule::RoadJoinNotSquared => "road_join_not_squared",
             Rule::RoadJunctionsMerged => "road_junctions_merged",
             Rule::RoadJunctionsNotMerged => "road_junctions_not_merged",
             Rule::BridgeApproachMade => "bridge_approach_made",
@@ -1085,6 +1093,34 @@ fn carriageway_violations(clean: &CleanReport) -> Vec<Violation> {
     out
 }
 
+/// The findings of the square-join step: one for each side road bent to meet its through road square and one for
+/// each left as drawn. (The angle is spelled out in words so that the first measure of the message, which the
+/// in-game check ranks by, is the distance the node moved.)
+fn square_violations(clean: &CleanReport) -> Vec<Violation> {
+    let mut out = Vec::new();
+    out.extend(clean.squared.iter().map(|j| {
+        violation(
+            Rule::RoadJoinSquared,
+            j.at,
+            format!(
+                "The road {} met {} at {:.0} degrees: its end is bent to meet it square, the junction moved {:.1} m",
+                j.stretch, j.onto, j.angle_deg, j.shift_m
+            ),
+        )
+    }));
+    out.extend(clean.not_squared.iter().map(|k| {
+        violation(
+            Rule::RoadJoinNotSquared,
+            k.at,
+            format!(
+                "The road {} meets another at {:.0} degrees and was left as it is: {}",
+                k.stretch, k.angle_deg, k.reason
+            ),
+        )
+    }));
+    out
+}
+
 /// One violation for each change the clean-up of the graph made, at the place of the change. Nothing is changed
 /// silently. A junction on the end of a bridge that is plain road is no finding: such a bridge has no part whose
 /// end a junction could sit on, and the junction there is what levelling and filling make on purpose (see
@@ -1126,6 +1162,7 @@ fn clean_violations(clean: &CleanReport, net: &PlacedNetwork) -> Vec<Violation> 
     }));
     out.extend(carriageway_violations(clean));
     out.extend(island_violations(clean));
+    out.extend(square_violations(clean));
     out.extend(clean.merged.iter().map(|m| {
         violation(
             Rule::RoadJunctionsMerged,

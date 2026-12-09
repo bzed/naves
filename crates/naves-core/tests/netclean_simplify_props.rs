@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Property tests of the road simplification steps (islands, carriageways, staggered junctions and the three in
-//! the clean-up's order) on small random planar graphs with islands and one-way pairs planted in them.
-// square_joins joins this list when Task 11 lands
+//! Property tests of the road simplification steps (islands, carriageways, staggered junctions, square joins and
+//! the three in the clean-up's order) on small random planar graphs with islands and one-way pairs planted in them.
 #![expect(
     clippy::indexing_slicing,
     clippy::many_single_char_names,
@@ -20,6 +19,7 @@ use naves_core::catalog::Family;
 use naves_core::features::{Feature, Oneway};
 use naves_core::netclean::carriageway::merge_carriageways;
 use naves_core::netclean::island::collapse_islands;
+use naves_core::netclean::square::square_joins;
 use naves_core::netclean::{components, merge_staggered};
 use naves_core::roadnet::{RoadGraph, build_graph};
 use proptest::prelude::*;
@@ -386,7 +386,32 @@ fn step_staggered(g: &RoadGraph) -> (RoadGraph, Outcome) {
     (out, o)
 }
 
-/// The clean-up's order: carriageways, islands, staggered junctions.
+fn step_square(g: &RoadGraph) -> (RoadGraph, Outcome) {
+    let (out, done, kept) = square_joins(g, &|_| Some(10.0));
+    let mut o = Outcome {
+        reports: done.len(),
+        settled: done.len(),
+        text: format!("{done:?}{kept:?}"),
+        ..Outcome::default()
+    };
+    // no stretch goes and no node is dropped, but the junction slides along the through road: the stretches of
+    // the join and their end nodes are the place, and the way between them may grow by what the report says
+    for j in &done {
+        for s in g
+            .stretches
+            .iter()
+            .filter(|s| s.id == j.stretch || s.id == j.onto)
+        {
+            o.place_ids.insert(s.id.clone());
+            o.consumed_nodes.extend([s.start, s.end]);
+        }
+    }
+    (out, o)
+}
+
+/// The clean-up's order: carriageways, islands, staggered junctions. (The square joins run after the clean-up, in
+/// the export, and are checked on their own: squaring can make a small face that the island step would collapse
+/// on a later build, so the chain's second run is not settled with it in.)
 fn step_all(g: &RoadGraph) -> (RoadGraph, Outcome) {
     let (g1, o1) = step_carriageways(g);
     let (g2, o2) = step_islands(&g1);
@@ -409,10 +434,11 @@ fn step_all(g: &RoadGraph) -> (RoadGraph, Outcome) {
     (g3, o)
 }
 
-const STEPS: [(&str, Step, bool); 4] = [
+const STEPS: [(&str, Step, bool); 5] = [
     ("islands", step_islands, false),
     ("carriageways", step_carriageways, true),
     ("staggered", step_staggered, false),
+    ("square", step_square, false),
     ("all", step_all, false),
 ];
 

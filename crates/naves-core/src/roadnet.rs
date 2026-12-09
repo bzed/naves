@@ -1407,7 +1407,7 @@ impl JunctionAngles {
 /// The point `reach` metres along `line` from its first point (the crossing), or the end of a line that is
 /// shorter; `None` where the line has no direction, that is no finite point further than [`MIN_STEP_M`] from its
 /// first.
-fn reach_point(line: &[(f64, f64)], reach: f64) -> Option<(f64, f64)> {
+pub(crate) fn reach_point(line: &[(f64, f64)], reach: f64) -> Option<(f64, f64)> {
     line.first()?;
     let mut walked = 0.0;
     let mut last: Option<(f64, f64)> = None;
@@ -1428,7 +1428,7 @@ fn reach_point(line: &[(f64, f64)], reach: f64) -> Option<(f64, f64)> {
 }
 
 /// The heading in radians from `from` towards `to`; `None` where the two points are not finite or coincide.
-fn heading_between(from: (f64, f64), to: (f64, f64)) -> Option<f64> {
+pub(crate) fn heading_between(from: (f64, f64), to: (f64, f64)) -> Option<f64> {
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     if dx.hypot(dy) <= MIN_STEP_M {
         return None;
@@ -1545,6 +1545,12 @@ pub(crate) fn continuation(graph: &RoadGraph, i: usize, at_start: bool) -> Optio
     through_pairs(graph, &rings(graph))
         .get(&(i, at_start))
         .copied()
+}
+
+/// The stretch end that continues each stretch end at a crossing by the chain rule, both ways round (see
+/// [`continuation`], which looks one up; this finds all in one pass).
+pub(crate) fn through_arms(graph: &RoadGraph) -> BTreeMap<(usize, bool), (usize, bool)> {
+    through_pairs(graph, &rings(graph))
 }
 
 /// A roundabout: stretches tagged `junction=roundabout` (or `circular`) that form one closed loop.

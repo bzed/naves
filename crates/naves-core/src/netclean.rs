@@ -16,6 +16,7 @@ pub mod face;
 pub mod island;
 pub mod lot;
 mod sidepath;
+pub mod square;
 
 use lot::components_each;
 pub use lot::{
@@ -29,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::catalog::Family;
 use crate::netclean::carriageway::{KeptCarriageways, MergedCarriageways, merge_carriageways};
 use crate::netclean::island::{CollapsedIsland, KeptIsland, collapse_islands};
+use crate::netclean::square::{NotSquared, SquaredJoin, square_joins};
 use crate::roadnet::{
     Ring, RoadGraph, Stretch, crossings_of, family_rank, line_crossings, polyline_length,
 };
@@ -68,6 +70,10 @@ pub const MERGE_ENABLED: bool = true;
 pub const STAGGER_ENABLED: bool = false;
 /// Whether bridge approaches are made (step 4).
 pub const APPROACHES_ENABLED: bool = true;
+/// Whether a side road that meets a through road at a flat angle is bent to meet it square (after the clean-up,
+/// by [`square_into`]; it needs the catalogue's arcs, so the export runs it). Switched off until the simplification
+/// is checked in the game.
+pub const SQUARE_ENABLED: bool = false;
 
 /// A part of a stretch that runs beside a road and was removed.
 #[derive(Debug, Clone, PartialEq)]
@@ -219,6 +225,11 @@ pub struct CleanReport {
     pub approaches: Vec<Approach>,
     /// Bridge ends with a junction on them that stay as they are, with the reason.
     pub no_approach: Vec<NoApproach>,
+    /// Side roads that were bent to meet a through road square (set by [`square_into`]).
+    pub squared: Vec<SquaredJoin>,
+    /// Side roads that meet a through road at a flat angle and were left as they are, with the reason (set by
+    /// [`square_into`]).
+    pub not_squared: Vec<NotSquared>,
     /// Roundabouts that were turned into plain junctions (set by the caller that collapses them).
     pub roundabouts: Vec<Ring>,
     /// Stretches wholly inside a lot that were removed (step 0, only with lot groups).
@@ -1132,9 +1143,31 @@ pub fn clean_with(
     clean_with_switches(graph, widths, cell_m, groups, Switches::DEFAULT)
 }
 
+/// The square-join step after [`clean_with_switches`] ([`square::square_joins`]): the graph with the side roads bent
+/// to meet their through road square, the report with `squared` and `not_squared` filled in, the length of the
+/// drivable roads after the step and one entry more in `components_by_step`. `radius` is the radius of the
+/// tightest arc of a family, `None` for a family without an arc.
+#[must_use]
+pub fn square_into(
+    graph: &RoadGraph,
+    mut report: CleanReport,
+    radius: &dyn Fn(Family) -> Option<f64>,
+) -> (RoadGraph, CleanReport) {
+    let (out, squared, not_squared) = square_joins(graph, radius);
+    report.squared = squared;
+    report.not_squared = not_squared;
+    report.components_by_step.push(components(&out));
+    report.drivable_m_after = drivable_m(&out);
+    (out, report)
+}
+
 /// The switches of the simplification steps, as arguments (the constants are read only by [`clean_with`]). For
 /// tests and measurement: there is no command line or project option for them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one independent switch for each step"
+)]
 pub struct Switches {
     /// The traffic island step (`ISLANDS_ENABLED`).
     pub islands: bool,
@@ -1142,6 +1175,9 @@ pub struct Switches {
     pub carriageways: bool,
     /// The staggered junction pass after the junction merge (`STAGGER_ENABLED`).
     pub stagger: bool,
+    /// The square-join step (`SQUARE_ENABLED`). [`clean_with_switches`] does not read it: the step needs the
+    /// catalogue and is run by the export with [`square_into`].
+    pub square: bool,
 }
 
 impl Switches {
@@ -1150,6 +1186,7 @@ impl Switches {
         islands: ISLANDS_ENABLED,
         carriageways: CARRIAGEWAYS_ENABLED,
         stagger: STAGGER_ENABLED,
+        square: SQUARE_ENABLED,
     };
 }
 
@@ -1246,6 +1283,8 @@ pub fn clean_with_switches(
         specks,
         approaches,
         no_approach,
+        squared: Vec::new(),
+        not_squared: Vec::new(),
         roundabouts: Vec::new(),
         junctions_in_lots: lot::junctions_removed(graph, graph0, &step.dropped),
         lot_through_kept: step.through.len(),
@@ -1489,6 +1528,7 @@ mod tests {
                 islands: false,
                 carriageways: false,
                 stagger: false,
+                square: false,
             },
         );
         let (out, on) = clean_with_switches(
@@ -1500,6 +1540,7 @@ mod tests {
                 islands: true,
                 carriageways: false,
                 stagger: false,
+                square: false,
             },
         );
         assert_eq!((off.islands.len(), off.components_by_step.len()), (0, 4));
@@ -1538,6 +1579,7 @@ mod tests {
             islands: false,
             carriageways,
             stagger: false,
+            square: false,
         };
         let (_, off) = clean_with_switches(&g, &w, 4.0, &[], switches(false));
         let (out, on) = clean_with_switches(&g, &w, 4.0, &[], switches(true));
@@ -1582,6 +1624,7 @@ mod tests {
             islands: false,
             carriageways: false,
             stagger,
+            square: false,
         };
         let (_, off) = clean_with_switches(&g, &w, 4.0, &[], switches(false));
         let (out, on) = clean_with_switches(&g, &w, 4.0, &[], switches(true));
