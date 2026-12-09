@@ -139,7 +139,7 @@ fn main() -> Result<()> {
         });
     }
     // the named sites of the simplification, given in map metres at terrain size 2048
-    if (size - 2048.0).abs() < 1e-6 {
+    if project.grid.terrain_size == 2048 {
         for (category, x, z, note) in BERCHTESGADEN_MAP_SITES {
             fixed.push(Site {
                 id: 0,
