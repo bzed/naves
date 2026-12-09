@@ -22,9 +22,9 @@ use naves_core::osm::LandPolygon;
 use naves_core::profile::{GradeExcess, GradeExcessKind, Profiles, RoadStrip};
 use naves_core::project::Project;
 use naves_core::roadfit::Pose;
-use naves_core::roadnet::Levelled;
+use naves_core::roadnet::{JunctionAngles, Levelled};
 use naves_core::roadplace::{
-    PlacedKind, PlacedNetwork, PlacedRoad, RoadGap, RoadKink, Slot, Underpass,
+    JunctionRefused, PlacedKind, PlacedNetwork, PlacedRoad, RoadGap, RoadKink, Slot, Underpass,
 };
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::{Rule, Violation, check_roads, water_test};
@@ -518,6 +518,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::BankTooSteep,
         Rule::OrphanedEdit,
         Rule::JoinWithoutJunction,
+        Rule::JunctionAngleOverlaid,
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
         Rule::BridgeLevelled,
@@ -1608,6 +1609,47 @@ fn roads_that_all_end_at_a_crossing_are_still_a_join_without_junction() {
     let n = place_network(&graph, &synthetic_catalog()).unwrap();
     assert_eq!(n.joins_without_junction.len(), 1);
     assert_eq!(n.overlays.len(), 0);
+}
+
+#[test]
+#[expect(
+    clippy::approx_constant,
+    reason = "the bends of the fixtures read as they do in the message, 3.14 is no pi here"
+)]
+fn a_refused_junction_piece_is_reported_with_both_angles() {
+    let mut net = PlacedNetwork::default();
+    net.junctions_refused.push(JunctionRefused {
+        at: (500.0, 400.0),
+        model: "kr_t_city_city.p3d".to_string(),
+        through: "1:1-2".to_string(),
+        sides: vec!["2:2-4".to_string()],
+        angles: JunctionAngles {
+            bend_deg: 3.14,
+            arm_deg: vec![47.04],
+        },
+    });
+    net.junctions_refused.push(JunctionRefused {
+        at: (600.0, 400.0),
+        model: "kr_x_city_city.p3d".to_string(),
+        through: "1:2-3".to_string(),
+        sides: vec!["5:3-6".to_string(), "5:3-7".to_string()],
+        angles: JunctionAngles {
+            bend_deg: 10.1,
+            arm_deg: vec![20.8, 55.6],
+        },
+    });
+    let found = run(&net, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let ours: Vec<&Violation> = only(Rule::JunctionAngleOverlaid, &found);
+    assert_eq!(ours.len(), 2, "{found:?}");
+    assert_eq!(ours[0].at, (500.0, 400.0));
+    assert_eq!(
+        ours[0].message,
+        "No junction piece (kr_t_city_city.p3d) where 2:2-4 meets 1:1-2: it leaves at 47.0 degrees (a piece fits 70 to 110) and the through road bends by 3.1 degrees (a piece fits less than 10). The roads are overlaid."
+    );
+    assert_eq!(
+        ours[1].message,
+        "No junction piece (kr_x_city_city.p3d) where 5:3-6 and 5:3-7 cross 1:2-3: they leave at 20.8 and 55.6 degrees (a piece fits 70 to 110) and the through road bends by 10.1 degrees (a piece fits less than 10). The roads are overlaid."
+    );
 }
 
 #[test]

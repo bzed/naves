@@ -1900,3 +1900,102 @@ ground's. And a side road that ends on a through road in a dip its vertical radi
 within 1 m of the ground when the junction's height was given and the through road broke its radius to reach it; now
 the radius is kept and the end is 1.92 m off the ground (the through road would be 2.77 m). The terrain shaping and the
 `road_misses_terrain` finding show what those cost.
+
+## 11. The T rule, 2026-12
+
+The rule of `docs/superpowers/specs/2026-12-08-t-junction-rule-design.md` measured on the Berchtesgaden example at
+terrain size 2048: `naves build` of the same project copy with the branch's merge base (2689a80, *before*) and with
+the branch (*after*), release builds, nothing else changed.
+
+### 11.1 Counts
+
+| | before | after |
+|---|---|---|
+| T pieces placed (`kr_t_*` in the WRP) | 530 | 177 |
+| X pieces placed (`kr_x_*`) | 26 | 7 |
+| `junction_angle_overlaid` | 0 | 423 |
+| `road_gap` | 353 | **72** |
+| `road_conflict` | 1392 | 1462 |
+| `road_misses_terrain` | 4158 | 4374 |
+| `road_not_drivable` | 162 (3669 m) | 185 (4192 m) |
+| `road_kink` | 17 | 16 |
+| `road_grade` | 16 | 14 |
+| `path_too_steep` | 175 (3870 m) | 171 (3806 m) |
+| road pieces | 24 097 | 22 817 |
+| closed / open road ends | 2469 / 353 | 2750 / 72 |
+
+Every other rule has the same count before and after.
+
+Refused plus placed pieces is 607, 51 more than the 556 placed before. A refused crossing does not take the 12.5 m
+that a junction piece keeps free along its through road, so a crossing within 12.5 m of a refused one is now
+planned too, where before it was skipped as too close. 45 of the 423 refused crossings have another refused crossing
+within 12.5 m.
+
+The table is the branch with the fix of 11.4; the counts near refused crossings below were measured before it, which
+changed each of them by a few.
+
+### 11.2 What got worse, and why
+
+`road_conflict` (+70), `road_misses_terrain` (+216) and `road_not_drivable` (+23, 522 m) are overlays. Within 15 m of
+a refused crossing, before and after:
+
+| | before | after |
+|---|---|---|
+| `road_conflict` | 196 | 339 |
+| `road_misses_terrain` | 604 | 856 |
+| `road_not_drivable` | 13 | 26 |
+| `road_gap` | 268 | 14 |
+
+At an overlay the lower road ends under the higher one's edge: the two roads overlap and each wants its own height
+there (`road_conflict`, 0.6 to 1.9 m apart in the samples). The ground under the overlap is shaped for one of them, so
+the other misses it (`road_misses_terrain`, 0.2 to 0.7 m in the samples). Where the lower road arrives at a slant on a
+cross-sloped through road, the end under the edge is steep across (`road_not_drivable`, up to 50 % across in the
+samples). These are the costs of the overlay rule wherever it is used. The planned piece had them as gaps instead:
+268 of the 353 gaps before were within 15 m of a crossing that is now refused, because a square piece at an angled
+crossing left its side road unable to close on the side port.
+
+### 11.3 The two bridges
+
+- **Site 5, bridge `39674984:475604412-475604413`:** before, the deck lay on the side port's heading and road
+  `23632067:475604412-5003057650` missed it by 5.6 m (`road_gap` at (6815, 7697)). After, the deck is turned by the
+  full 10 degrees (`road_kink` of 10.0 degrees at the port) and the gap is 1.3 m. The line needs more than 10 degrees,
+  so a gap is left.
+- **Bridge 174770474 at (3079, 5927):** before, a `road_gap` of 4.0 m. After, the T piece of the crossing 18.5 m
+  away (`kr_t_asf1_city`) is refused and the road meets the bridge with no gap and a `road_kink` of 12.5 degrees.
+
+Whether a car gets through at these sites, and at the crossings that are now overlays, is for the game to show
+(task 7 of the plan, after the maintainer's go-ahead).
+
+### 11.4 A street that lost all its pieces
+
+The game check (task 7 of the plan) showed a city street of 100 m without pieces and without a finding, at
+(5810, 5845): way 28885432 ends in a turning circle that comes back to the node it leaves from, and the T piece
+there is refused (136.6 degrees). The run was then no longer split at that node and its line passed through it
+twice; `fit_line`, which measures its progress by projecting onto the line, lost its way there and stopped with a
+free end. Where a piece is refused at a node whose side arm belongs to the chain itself, the run is now split
+there. Before the fix, a comparison of the placed length of every way, before against after, found no other way
+that lost road this way: of the three ways with more than 25 m less, one only lost overlapping short pieces it had
+twice before, and two are forks of 142 and 149 degrees whose side road now ends under the through road's edge.
+A loop tighter than a piece can turn (this circle is about 10 m across) still gets more pieces than its length,
+with or without the T rule.
+
+### 11.5 The game check: what is not yet as good as it could be
+
+Two runs of `tools/ingame-check` on the Berchtesgaden example (92 sites, before and after, overhead and eye-level
+shots). A car gets through at every site checked. Merged with these points still open (maintainer, 2026-12-09):
+
+- **X crossed at a shallow angle** (site 89, (4166, 6700), arms 142.1 and 139.0 degrees): the X piece is refused and
+  the overlay is drivable, but the kerb lines of the two roads cross in a jagged pattern where they overlap. The X
+  piece looked better there. Open: whether X pieces get a wider window than T pieces.
+- **Bridge 174770474** (site 92, (3079, 5927)): the gap is closed, but the road meets the deck 12.5 degrees off its
+  heading and a sideways jog shows at the near end of the deck.
+- **Short deck at (5260, 5107)** (bridge between road `263005056` and road `172178577`): before, the deck stood
+  nearly on edge (33.8 degrees off the road); now it lies flat with a gap of 0.8 m and a 6.1-degree kink, but a new
+  `road_not_drivable` finding (42 % over 4 m) sits at its end and the deck does not reach the paved road cleanly.
+- **Site 5, bridge `39674984`**: the 10-degree limit leaves a gap of 1.3 m (§11.3).
+- **Seams at overlays** (sites 83, 84, 86, (6811, 7806), (4741, 7143), (6266, 7361)): where a side road is overlaid
+  on a through road that bends, the edge of the side road shows as a seam or a small lip across the through road.
+  Drivable, not pretty; part of the higher `road_conflict` and `road_misses_terrain` counts of §11.2.
+- **Loops tighter than a piece can turn** (§11.4) still get more pieces than their length.
+- Angles are measured at the crossing before any junction shift; a shifted piece can sit up to 25 m away where the
+  roads meet at a different angle.

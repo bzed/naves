@@ -295,6 +295,12 @@ asphalt 1 road crossing a street); that piece is used, turned by 90°. A T cross
 only changes bridge, tunnel or layer there) are one road up to a bend of 150°, so a bridge that begins in a bend does not
 split the road. Nodes with three or more roads keep a 45° limit for choosing the through road.
 
+**A junction piece only where the roads meet it.** The game's pieces are right-angled: a straight through road 12.5 m
+long with one or two side ports at 90°. A piece is used where the side road leaves the through road at 70 to 110
+degrees and the through road turns by less than 10 degrees within the piece (6.25 m either side of the crossing).
+Anywhere else the roads are overlaid as described next and the build reports a `junction_angle_overlaid` finding with
+both angles. A crossing whose angles cannot be measured, because one of its roads is a point there, keeps its piece.
+
 **Where the game has no junction piece for a pair of road types** (most pairs of different surfaces, and gravel with
 gravel), one road lies on top of the other. The higher road is the one of the better surface (asphalt 1, asphalt 2,
 street, asphalt 3, gravel, dirt track); of two of the same surface the longer one. It runs on unchanged. A lower road
@@ -736,8 +742,13 @@ bridge's axis, `2 R tan(turn / 2)` metres long (at least 4 m; R is the tightest 
 pieces can join the deck; the road leaves its OpenStreetMap line by up to the lead's length near a bridge (measured up to 12 m). At a junction, a node of
 bridges or where the road is too short nothing is moved, the road then still reaches the deck's start in position (a miss of
 more than 0.5 m is a `road_gap` finding) and arrives on its own heading; where that heading is more than 5 degrees
-off the deck's, it is a `road_kink` finding at the bridge's end (only there, not at junctions). A panel grid is a real bridge: its panels lie crosswise (the long side across the road),
-each on the heading of the bridge's line at its centre, so a grid follows a bend; the panels of a step are centred on
+off the deck's, it is a `road_kink` finding at the bridge's end (only there, not at junctions). A bridge model that
+starts right behind a junction, so that there is no room for a road between the junction's port and the bridge, is
+turned about that port towards its own line, by 10 degrees at most; where that turn is more than 5 degrees it is a `road_kink` finding
+at the port. A model whose road ends at a junction instead, so that there is no room for a road between the deck and
+the port, is turned about the start of the deck's line towards the port, by 10 degrees at most. A panel grid is a
+real bridge: its panels lie crosswise (the long side across the road), each on the heading of the bridge's line at
+its centre, so a grid follows a bend; the panels of a step are centred on
 the line. The grid is one level deck for the height solve (as a model is), as thick as one panel, with no
 road under it and no solid part; the origin of every panel is 0.12 m below the deck level (measured in
 the game: the panels lie flush with the road and carry), so no part of a bridge is scaled. A model lies
