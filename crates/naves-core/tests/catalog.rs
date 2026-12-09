@@ -234,7 +234,8 @@ fn the_synthetic_catalog_is_complete() {
         .flat_map(|a| Family::ALL.iter().map(move |b| (*a, *b)))
         .filter(|(a, b)| c.t_junction(*a, *b).is_some() || c.x_junction(*a, *b).is_some())
         .count();
-    assert!(junctions >= 11);
+    // the dirt-track T is left out (`UNUSED_JUNCTIONS`)
+    assert!(junctions >= 10);
 }
 
 #[test]
@@ -474,4 +475,12 @@ fn the_footprint_is_the_selector_outline() {
     assert!(c.is_road_part(&junction.model));
     assert!(!c.is_road_part(&bridge.model));
     assert!(!c.is_road_part("dz\\rocks\\rock_big.p3d"));
+}
+
+#[test]
+fn dirt_tracks_have_no_t_junction() {
+    // the game's T for two dirt tracks is a white concrete slab; tracks meet overlaid instead
+    let c = synthetic_catalog();
+    assert!(c.t_junction(Family::Mud, Family::Mud).is_none());
+    assert!(c.t_junction(Family::Asf3, Family::Mud).is_some());
 }

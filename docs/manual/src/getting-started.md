@@ -289,7 +289,8 @@ line after the junction), and neither are railways, houses and trees.
 
 **Which junction piece is used.** A T crossing needs the game's T piece for the pair of surfaces. For a crossing of two
 roads the game has an X junction for the pair with the roles swapped (the street crossing an asphalt 1 road has only the
-asphalt 1 road crossing a street); that piece is used, turned by 90°. A T crossing is never swapped.
+asphalt 1 road crossing a street); that piece is used, turned by 90°. A T crossing is never swapped. The game's T
+piece for two dirt tracks is not used: it is a white concrete slab, so two dirt tracks always meet overlaid.
 
 **One road through a node.** Two roads of one surface that meet alone at a node (a bridge cut from its way, a way that
 only changes bridge, tunnel or layer there) are one road up to a bend of 150°, so a bridge that begins in a bend does not

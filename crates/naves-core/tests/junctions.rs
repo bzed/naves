@@ -949,7 +949,7 @@ fn the_tilt_stops_at_the_cross_fall_aim() {
     // the plane's fall along the through road is the fall across every road that meets it there, and roads
     // have no fall across of their own: on a 15 % slope the junction tilts by the cross fall aim, not more
     let plane = terrain(256, 3.125, |x, _| 100.0 + 0.15 * x);
-    for family in [Family::City, Family::Mud] {
+    for family in [Family::City, Family::Asf3] {
         let (net, graph) = crossing_of(family, false, false);
         let j = find_junctions(&net, &graph, &plane);
         let piece = j

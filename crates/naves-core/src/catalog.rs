@@ -40,6 +40,9 @@ pub const INDUSTRIAL_MISC_PREFIX: &str = "dz\\structures\\industrial\\misc\\";
 pub const PANEL_MODELS: [&str; 2] = ["panel_concrete_1", "panel_concrete_2"];
 /// The concrete pipe.
 pub const PIPE_MODEL: &str = "misc_concretepipe";
+/// Junction pieces the catalog leaves out: the T for two dirt tracks is a white concrete slab that looks out of
+/// place on a track (maintainer, game check 2026-12-09), so tracks meet overlaid instead.
+pub const UNUSED_JUNCTIONS: [&str; 1] = ["kr_t_mud_mud"];
 
 /// A kind of road surface; one set of pieces each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -418,6 +421,9 @@ fn classify(stem: &str) -> Option<Class> {
     }
     if s == PIPE_MODEL {
         return Some(Class::Pipe);
+    }
+    if UNUSED_JUNCTIONS.contains(&s.as_str()) {
+        return None;
     }
     if let Some(rest) = s.strip_prefix("kr_t_") {
         return two_families(rest).map(|(a, b)| Class::T(a, b));
