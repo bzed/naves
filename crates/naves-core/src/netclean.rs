@@ -62,23 +62,24 @@ pub const APPROACH_M: f64 = 8.0;
 pub const SIDEPATHS_ENABLED: bool = true;
 /// Whether stubs are removed (step 2).
 pub const STUBS_ENABLED: bool = true;
-/// Whether traffic islands are collapsed (before the junction merge). Switched off until the simplification is
-/// checked in the game.
-pub const ISLANDS_ENABLED: bool = false;
+/// Whether traffic islands are collapsed (before the junction merge). Switched on after the in-game check of
+/// 2026-12-09.
+pub const ISLANDS_ENABLED: bool = true;
 /// Whether the two carriageways of a divided road that disturb each other are merged into one road (before the
-/// sidepath step). Switched off until the simplification is checked in the game.
+/// sidepath step). Switched off: in the in-game check of 2026-12-09 the merged roads looked worse (a bridge end cut
+/// off with a parallel road left beside it, a clean curve turned into a cramped crossing).
 pub const CARRIAGEWAYS_ENABLED: bool = false;
 /// Whether close junctions are merged (step 3).
 pub const MERGE_ENABLED: bool = true;
-/// Whether pairs of junctions 6 to 12.5 m apart are merged (after the junction merge). Switched off until the
-/// simplification is checked in the game.
-pub const STAGGER_ENABLED: bool = false;
+/// Whether pairs of junctions 6 to 12.5 m apart are merged (after the junction merge). Switched on after the in-game
+/// check of 2026-12-09.
+pub const STAGGER_ENABLED: bool = true;
 /// Whether bridge approaches are made (step 4).
 pub const APPROACHES_ENABLED: bool = true;
 /// Whether a side road that meets a through road at a flat angle is bent to meet it square (after the clean-up,
-/// by [`square_into`]; it needs the catalogue's arcs, so the export runs it). Switched off until the simplification
-/// is checked in the game.
-pub const SQUARE_ENABLED: bool = false;
+/// by [`square_into`]; it needs the catalogue's arcs, so the export runs it). Switched on after the in-game check of
+/// 2026-12-09.
+pub const SQUARE_ENABLED: bool = true;
 
 /// A part of a stretch that runs beside a road and was removed.
 #[derive(Debug, Clone, PartialEq)]
@@ -1577,7 +1578,7 @@ mod tests {
         assert_eq!((off.islands.len(), off.components_by_step.len()), (0, 4));
         assert_eq!((on.islands.len(), on.components_by_step.len()), (1, 5));
         assert!(out.stretches.len() < g.stretches.len());
-        assert_eq!(clean_with(&g, &w, 4.0, &[]).1.islands.len(), 0);
+        assert_eq!(clean_with(&g, &w, 4.0, &[]).1.islands.len(), 1);
     }
 
     fn with_a_divided_road() -> RoadGraph {
@@ -1662,6 +1663,6 @@ mod tests {
         assert_eq!((off.merged.len(), off.components_by_step.len()), (0, 4));
         assert_eq!((on.merged.len(), on.components_by_step.len()), (1, 5));
         assert_eq!(out.stretches.len(), 4);
-        assert_eq!(clean_with(&g, &w, 4.0, &[]).1.merged.len(), 0);
+        assert_eq!(clean_with(&g, &w, 4.0, &[]).1.merged.len(), 1);
     }
 }

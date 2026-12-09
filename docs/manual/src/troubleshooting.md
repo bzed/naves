@@ -269,18 +269,17 @@ of the data, joined by a stretch shorter than 6 m, all within 12 m of each other
 junctions that were left as they are and why (a roundabout among them, two bridge ends or junctions next to them, a longer
 road between them, a straightened road that would cross another road, too wide a group, or junctions that a merge itself brought
 closer than 6 m). A second pass for pairs of junctions 6 to 12.5 m apart (staggered junctions, which cannot both get a
-junction piece) uses the same two findings; it is switched off in this release, so they do not appear for such pairs yet. Its reasons
+junction piece) uses the same two findings. Its reasons
 for leaving a pair are `cluster` (a junction is in more than one such pair), `arms` (the merged junction would have more than four
 arms), `through` (the road between the two junctions runs on through both of them, a staggered crossing of a road, and
 they are more than 10 m apart; where it is the side road of a T at one of them the full 12.5 m apply) and `bend` (a road
-would turn by more than 30 degrees where it is re-aimed), besides the reasons above. `road_island_collapsed` (the step is switched off in this release, so the two island findings do
-not appear yet) says that the roads around a traffic island, a slip road drawn as a triangle at a junction, are one
+would turn by more than 30 degrees where it is re-aimed), besides the reasons above. `road_island_collapsed` says that the roads around a traffic island, a slip road drawn as a triangle at a junction, are one
 junction now: the message gives the area of the island, the number of arms, the stretches that are not placed and the
 largest move of a junction. `road_island_kept` names the roads around an island that stayed as drawn and why (for
 instance a held road, a bridge end, a move that would cross another road or split the network, `rounds`: other
 islands next to it took all the rounds the step makes, or `no_spine`: the whole outline is one road, so there is no
 road to keep and none to drop). A road line marked `naves:keep=yes` keeps the place as drawn.
-`road_join_squared` and `road_join_not_squared` (the step is switched off in this release, so they do not appear yet)
+`road_join_squared` and `road_join_not_squared`
 are about a side road that meets a through road at a flat angle (outside 70 to 110 degrees) where a junction piece
 would not fit. `road_join_squared` says that the end of the side road is bent by one arc of the tightest curve of its
 surface followed by a short straight stretch at a right angle to the through road (so that the T piece, which is judged 12.5 m out along the side road, fits), and by how far the junction moved along the through

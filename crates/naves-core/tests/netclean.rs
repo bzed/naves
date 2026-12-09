@@ -93,7 +93,7 @@ fn a_graph_with_nothing_to_clean_comes_back_the_same_with_an_empty_report() {
             CleanReport {
                 components_before: components(g),
                 components_after: components(g),
-                components_by_step: vec![components(g); 4],
+                components_by_step: vec![components(g); 6],
                 drivable_m_before: report.drivable_m_before,
                 drivable_m_after: report.drivable_m_before,
                 ..CleanReport::default()
@@ -863,7 +863,7 @@ fn a_cluster_whose_straightened_road_would_cross_another_road_is_not_merged() {
 fn clean_reports_the_components_after_every_step_and_the_drivable_length() {
     let g = road_with_stub(plain(2, &[2, 4], &[(50.0, 0.0), (50.0, 4.0)], Family::Asf3));
     let (_, report) = clean(&g, &widths, 8.0);
-    assert_eq!(report.components_by_step, vec![components(&g); 4]);
+    assert_eq!(report.components_by_step, vec![components(&g); 6]);
     assert!((report.drivable_m_before - 104.0).abs() < 1e-9);
     assert!((report.drivable_m_after - 100.0).abs() < 1e-9);
 }
@@ -1223,7 +1223,7 @@ fn clean_removes_sidepaths_first_and_reports_them() {
     let (out, report) = clean(&g, &widths, CELL_M);
     assert_eq!(report.sidepaths.len(), 1);
     assert_eq!(out.stretches.len(), 3);
-    assert_eq!(report.components_by_step, vec![1; 4]);
+    assert_eq!(report.components_by_step, vec![1; 6]);
     let kept = scene(main_road(Family::Asf3), side_road(14.0, Family::Grav));
     let (_, report) = clean(&kept, &narrow, FINE_CELL_M);
     assert_eq!(kept_reasons(&report.sidepaths_kept), ["clear"]);
@@ -2930,7 +2930,7 @@ fn the_junction_inside_the_lot_is_counted_in_the_report() {
     assert_eq!(report.lots_split.len(), 0);
     assert_eq!(report.components_before, 1);
     assert_eq!(report.components_after, 1);
-    assert_eq!(report.components_by_step, vec![1; 5]);
+    assert_eq!(report.components_by_step, vec![1; 7]);
     assert!(near(
         *stretch(&out, "2:2-5").points.last().unwrap(),
         (20.0, 4.0)
@@ -3283,7 +3283,7 @@ fn without_groups_nothing_changes_and_the_report_has_no_lot_entries() {
     assert!(report.lot_roads.is_empty() && report.lot_access.is_empty());
     assert_eq!(report.lots_split.len(), 0);
     assert_eq!(report.junctions_in_lots, 0);
-    assert_eq!(report.components_by_step.len(), 4);
+    assert_eq!(report.components_by_step.len(), 6);
     assert_eq!(components_with(&g, &[]), components(&g));
     let step = drop_lot_roads(&g, &[]);
     let (same, dropped, cut, split) = (step.graph, step.dropped, step.access, step.unchanged);
