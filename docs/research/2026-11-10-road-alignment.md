@@ -2036,3 +2036,37 @@ by a second round of the dip decisions (the placement is redone when a dip decis
 round (the arriving end is fitted at up to about 20 depths instead of 6). Open: where the 16 new gaps and 20 new grade
 excesses are, how the 345 showing ends are distributed (the first ones listed show 0.1 and 0.2 m at 43 to 51
 degrees), and whether the search can stop earlier.
+
+**After the follow-up** (diagnosis in the plan's Tasks 6–10). Three causes, three changes:
+- The holds made the second round, the grade excesses and the joints off the ground: they added 90 dips, one of them a
+  152 m bridge dip at (4978, 7850). A road's band exit is now held only where that costs at most `HOLD_COST_M` = 1 m
+  against the ground (the junction's ground less the drop, which the solve does not change), and never at a levelled
+  crossing. `chain_holds` and the junction links see the same joints as the solve.
+- All new gaps came from the start-depth search: a part whose far end is fitted to a junction port missed the port from
+  a moved start. Such a part now starts at the default depth.
+- The arriving end was fitted 5x as often as on `main`, because half the searches never hid the end. The step is now
+  0.5 m, and the search stops after three candidates in a row that do not improve.
+
+Same project copy; `main` was run again at the same time for the wall time (895 s, same findings as the first run):
+
+| | `main` | first branch | after the follow-up (79eb233) |
+|---|---|---|---|
+| `road_not_drivable` | 145 | 68 | 107 |
+| `road_misses_terrain` | 3888 | 3134 | 3292 |
+| `road_conflict` | 799 | 631 | 696 |
+| `earthworks_capped` | 79 | 69 | 70 |
+| `road_gap` | 56 | 72 | 54 |
+| `road_grade` | 13 | 33 | 16 |
+| `path_too_steep` | 169 | 173 | 170 |
+| `road_kink` | 6 | 7 | 6 |
+| `road_in_water` / `road_over_water` | 7 / 1 | 6 / 2 | 6 / 1 |
+| `overlay_end_shows` | – | 345 | 475 |
+| `bridge_clearance` / `bridge_blocks_road` | 0 / 0 | 0 / 0 | 0 / 0 |
+| joints more than 5 m off the ground | 268 | 447 | 321 |
+| placement (rounds) | 854 s (1) | 2214 s (2) | 953 s (1) |
+| wall time | 895 s | 2245 s | 983 s (+9.8 %) |
+
+Within the plan's limits: `road_gap` and the wall time. The follow-up set two limits of its own, and both are missed:
+joints off the ground (321 against at most 273) and `road_not_drivable` (107 against at most 75). Both are still
+better than `main` on drivability, but they give back part of the first branch's gain. More ends show (475), because
+starts at junction ports keep the default depth and the coarser search stops earlier.
