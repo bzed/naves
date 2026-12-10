@@ -522,8 +522,9 @@ fn drafts(
     let mut strips: Vec<RoadStrip> = Vec::new();
     let mut bounds: Vec<[f64; 4]> = Vec::new();
     let mut drafts: Vec<Draft> = Vec::new();
+    let ground_at = |p: (f64, f64)| f64::from(hm.sample(p.0, p.1).height);
     for roads in &net.chains {
-        let Some(chain) = chain_of(net, roads, cell, junctions) else {
+        let Some(chain) = chain_of(net, roads, cell, junctions, Some(&ground_at)) else {
             continue;
         };
         let Some((first, road)) = roads.first().and_then(|i| Some((*i, net.roads.get(*i)?))) else {

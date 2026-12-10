@@ -310,7 +310,7 @@ higher road's edge, also where the two meet at an angle or the higher road bends
 centre line for that). It has no end cap there. A lower road that crosses it (two higher roads that leave it on opposite sides) is interrupted: it ends under one edge and starts again under
 the other; two higher roads that leave it on the same side (a fork) do not interrupt it, they end on it. A higher road that ends on a lower one lies on top of it, again without an end cap and with its end wholly on the lower road. Under the higher road the lower
 road is 5 cm below its surface, across the higher road's whole width and not only at the end, so the two surfaces do
-not flicker and the lower road does not rise through the higher one where it comes down a slope onto it; the ground there lies on the
+not flicker and the lower road does not rise through the higher one where it comes down a slope onto it (on a steep bank it is held there only where that costs at most a metre of earthwork, and never at a crossing whose height is given by a levelled bridge); the ground there lies on the
 junction's plane like under any junction. A piece of road between two such cuts that is shorter than half its width is left out, and the
 build says so. These overlaps are intended; they are not `road_conflict` findings and not `join_without_junction`.
 `join_without_junction` is left for crossings where no road runs through (several roads of different surfaces that all

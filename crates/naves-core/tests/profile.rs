@@ -2521,3 +2521,50 @@ fn a_merge_does_not_cross_a_held_joint() {
         j[2].2
     );
 }
+
+#[test]
+fn a_road_coming_down_a_steep_bank_onto_an_overlay_is_not_held_at_the_band_exit() {
+    // a Mud track comes down a bank of 40 % onto an Asf3 road at the foot of the bank: where the track leaves the
+    // band of the Asf3 road the junction's plane lies more than a metre below the ground, so the track is not held
+    // there and its strip has no joint at the band's edge; it keeps the hold at its end.
+    let angle = 45_f64.to_radians();
+    let (net, graph) = placed(&[
+        feature(
+            1,
+            Family::Asf3,
+            &[1, 2, 3],
+            &[(50.0, 200.0), (200.0, 200.0), (350.0, 200.0)],
+        ),
+        feature(
+            2,
+            Family::Mud,
+            &[2, 4],
+            &[
+                (200.0, 200.0),
+                (200.0 + 150.0 * angle.cos(), 200.0 + 150.0 * angle.sin()),
+            ],
+        ),
+    ]);
+    assert_eq!(net.overlays.len(), 1);
+    let hm = terrain(128, 3.125, |_, y| 100.0 + 0.4 * (y - 200.0).max(0.0));
+    let found = find_junctions(&net, &graph, &hm);
+    let (profiles, _) = solve_clearing(&net, &hm, &found, &[], &RoadGraph::default(), &|_| None);
+    let band = found.points[0].patch_m;
+    let mut checked = 0;
+    for (strip, chain) in profiles.strips.iter().zip(&net.chains) {
+        if net.roads[chain[0]].family != Family::Mud {
+            continue;
+        }
+        for joint in &strip.joints {
+            checked += 1;
+            let across = (joint.1 - 200.0).abs();
+            assert!(
+                !(band - 0.5..band + 0.5).contains(&across),
+                "a joint at the band exit ({:.2}, {:.2}), held to a plane a metre below the ground",
+                joint.0,
+                joint.1
+            );
+        }
+    }
+    assert!(checked > 0, "no strip of the track");
+}
