@@ -17,7 +17,7 @@ use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::dips::{Dip, DipAction, decide};
 use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::netclean::{CutAccess, entries_without_road};
-use naves_core::overlay_end::{EndUnder, exposure};
+use naves_core::overlay_end::{EndUnder, SHOWS_TOLERATED_M, exposure};
 use naves_core::roadfit::{GAP_CLOSED_M, KINK_TOLERATED_DEG, Pose};
 use naves_core::roadnet::{T_ARM_MAX_DEG, build_graph, collapse_small_rings, with_bridge_spans};
 use naves_core::roadplace::{
@@ -1411,6 +1411,44 @@ fn a_dirt_track_ends_a_metre_inside_another_at_right_angles() {
             },
         );
         assert!(e < 1e-6, "{forward}: the end of the track shows by {e} m");
+    }
+}
+
+#[test]
+fn a_track_meeting_a_track_at_twenty_degrees_reports_its_end() {
+    // 2.5·cos 20° = 2.35 m of corner spread against a limit of 1.5 m: no depth hides the end
+    for forward in [true, false] {
+        let net = place(&meeting(Family::Mud, 1, Family::Mud, 2, 20.0, forward));
+        assert_eq!(net.overlays.len(), 1, "{forward}");
+        let [e] = net.ends_showing.as_slice() else {
+            panic!("{forward}: {:?}", net.ends_showing)
+        };
+        // at best the end's centre lies on the centre line: the corners 2.35 m off it, 0.85 m past the limit
+        assert!(
+            e.shows_m > SHOWS_TOLERATED_M && e.shows_m < 1.5,
+            "{forward}: {e:?}"
+        );
+        assert!((e.angle_deg - 20.0).abs() < 3.0, "{forward}: {e:?}");
+        assert!(e.stretch.starts_with("2:"), "{forward}: {e:?}");
+        // the track is still placed
+        let pieces = net
+            .roads
+            .iter()
+            .filter(|r| r.kind == PlacedKind::Piece && r.slot.stretch.starts_with("2:"))
+            .count();
+        assert!(pieces > 0, "{forward}");
+    }
+}
+
+#[test]
+fn a_covered_end_is_not_reported() {
+    for forward in [true, false] {
+        let net = place(&meeting(Family::Asf3, 1, Family::Mud, 2, 45.0, forward));
+        assert!(
+            net.ends_showing.is_empty(),
+            "{forward}: {:?}",
+            net.ends_showing
+        );
     }
 }
 

@@ -79,6 +79,9 @@ pub enum Rule {
     /// [`crate::roadnet::T_THROUGH_BEND_MAX_DEG`] degrees or more at the crossing. The roads are overlaid
     /// instead (see `roadplace::JunctionRefused`).
     JunctionAngleOverlaid,
+    /// The end of a road under another one that no depth hides wholly: a corner of it shows beside the other road
+    /// (see `roadplace::EndShowing`).
+    OverlayEndShows,
     /// A tunnel that got no pieces.
     TunnelOmitted,
     /// A short tunnel that a bridge crosses, built as a plain road below it (information).
@@ -180,7 +183,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 56] = [
+    pub const ALL: [Rule; 57] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -194,6 +197,7 @@ impl Rule {
         Rule::OrphanedEdit,
         Rule::JoinWithoutJunction,
         Rule::JunctionAngleOverlaid,
+        Rule::OverlayEndShows,
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
         Rule::BridgeLevelled,
@@ -263,6 +267,7 @@ impl Rule {
             Rule::OrphanedEdit => "orphaned_edit",
             Rule::JoinWithoutJunction => "join_without_junction",
             Rule::JunctionAngleOverlaid => "junction_angle_overlaid",
+            Rule::OverlayEndShows => "overlay_end_shows",
             Rule::TunnelOmitted => "tunnel_omitted",
             Rule::TunnelMadeUnderpass => "tunnel_made_underpass",
             Rule::BridgeLevelled => "bridge_levelled",
@@ -461,7 +466,8 @@ pub fn object_violations(
     out
 }
 
-/// The roads that miss what they have to meet (`road_gap`) and the ones that meet a bridge turned (`road_kink`).
+/// The roads that miss what they have to meet (`road_gap`), the ones that meet a bridge turned (`road_kink`) and the
+/// ends under other roads that show (`overlay_end_shows`).
 fn meeting_violations(net: &PlacedNetwork) -> Vec<Violation> {
     let mut out = Vec::new();
     out.extend(net.gaps.iter().map(|g| {
@@ -488,6 +494,16 @@ fn meeting_violations(net: &PlacedNetwork) -> Vec<Violation> {
             format!(
                 "Road {} meets its bridge {:.1} degrees off the deck's heading",
                 k.stretch, k.heading_error_deg
+            ),
+        )
+    }));
+    out.extend(net.ends_showing.iter().map(|e| {
+        violation(
+            Rule::OverlayEndShows,
+            e.at,
+            format!(
+                "The end of road {} shows {:.1} m beyond the edge of the road it ends under: they meet at {:.0} degrees",
+                e.stretch, e.shows_m, e.angle_deg
             ),
         )
     }));

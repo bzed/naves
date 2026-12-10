@@ -24,7 +24,8 @@ use naves_core::project::Project;
 use naves_core::roadfit::Pose;
 use naves_core::roadnet::{JunctionAngles, Levelled};
 use naves_core::roadplace::{
-    JunctionRefused, PlacedKind, PlacedNetwork, PlacedRoad, RoadGap, RoadKink, Slot, Underpass,
+    EndShowing, JunctionRefused, PlacedKind, PlacedNetwork, PlacedRoad, RoadGap, RoadKink, Slot,
+    Underpass,
 };
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::{Rule, Violation, check_roads, water_test};
@@ -519,6 +520,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::OrphanedEdit,
         Rule::JoinWithoutJunction,
         Rule::JunctionAngleOverlaid,
+        Rule::OverlayEndShows,
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
         Rule::BridgeLevelled,
@@ -1655,6 +1657,25 @@ fn roads_that_all_end_at_a_crossing_are_still_a_join_without_junction() {
     let n = place_network(&graph, &synthetic_catalog()).unwrap();
     assert_eq!(n.joins_without_junction.len(), 1);
     assert_eq!(n.overlays.len(), 0);
+}
+
+#[test]
+fn an_end_that_shows_is_reported() {
+    let mut net = PlacedNetwork::default();
+    net.ends_showing.push(EndShowing {
+        stretch: "2:2-4".to_string(),
+        at: (500.0, 400.0),
+        shows_m: 0.84,
+        angle_deg: 20.4,
+    });
+    let found = run(&net, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let ours: Vec<&Violation> = only(Rule::OverlayEndShows, &found);
+    assert_eq!(ours.len(), 1, "{found:?}");
+    assert_eq!(ours[0].at, (500.0, 400.0));
+    assert_eq!(
+        ours[0].message,
+        "The end of road 2:2-4 shows 0.8 m beyond the edge of the road it ends under: they meet at 20 degrees"
+    );
 }
 
 #[test]

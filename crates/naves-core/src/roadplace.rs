@@ -17,7 +17,9 @@ use std::f64::consts::{PI, TAU};
 
 use crate::bridgekind::BridgeKind;
 use crate::catalog::{BridgeModel, Family, Junction, PieceCatalog, PieceKind, Port, RoadPiece};
-use crate::overlay_end::{EndUnder, candidate_depths, default_depth, exposure};
+use crate::overlay_end::{
+    EndUnder, SHOWS_TOLERATED_M, candidate_depths, default_depth, exposure, meeting_angle_deg,
+};
 use crate::roadfit::{
     EndGoal, FitError, FitPiece, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose, fit_line,
 };
@@ -219,6 +221,20 @@ pub struct Overlay {
     pub lower: Vec<String>,
 }
 
+/// The end of a road under another one (see [`Overlay`]) that no depth hides wholly: a corner of its square end
+/// shows beside the other road (see [`crate::overlay_end`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EndShowing {
+    /// The stretch whose end it is.
+    pub stretch: String,
+    /// The end, in map metres.
+    pub at: (f64, f64),
+    /// How far its corner reaches past the band in which it would be hidden, in metres.
+    pub shows_m: f64,
+    /// The angle at which the two roads meet there, in degrees (0 to 90).
+    pub angle_deg: f64,
+}
+
 /// A junction piece that was not used because the roads do not meet the way the piece is built, with what was
 /// measured there (see [`crate::roadnet::junction_angles`]): the roads are overlaid instead.
 #[derive(Debug, Clone, PartialEq)]
@@ -273,6 +289,8 @@ pub struct PlacedNetwork {
     pub joins_without_junction: Vec<(f64, f64)>,
     /// Crossings where roads meet without a junction piece and the lower roads end under the higher one.
     pub overlays: Vec<Overlay>,
+    /// Ends of roads under other roads that no depth hides wholly, by position.
+    pub ends_showing: Vec<EndShowing>,
     /// Crossings where the game has a junction piece for the pair of road types but the roads do not meet it the
     /// way it is built: no piece is used and the roads are overlaid as above (see [`JunctionRefused`]).
     pub junctions_refused: Vec<JunctionRefused>,
@@ -920,6 +938,21 @@ impl<'a> Placer<'a> {
         );
     }
 
+    /// Reports the end `end` of `stretch` under the road `under` if it shows by more than [`SHOWS_TOLERATED_M`].
+    fn end_shows(&mut self, stretch: usize, end: Pose, shows: f64, under: &EndUnder) {
+        if shows > SHOWS_TOLERATED_M
+            && shows.is_finite()
+            && let Some(id) = self.stretch_id(stretch)
+        {
+            self.out.ends_showing.push(EndShowing {
+                stretch: id,
+                at: (end.x, end.y),
+                shows_m: shows,
+                angle_deg: meeting_angle_deg(end, under),
+            });
+        }
+    }
+
     /// The first [`TOP_REACH_M`] of `arm`, from its node outwards.
     fn arm_reach(&self, arm: Arm) -> Vec<(f64, f64)> {
         self.arm_line(arm)
@@ -1428,11 +1461,11 @@ impl<'a> Placer<'a> {
 
         // a start under another road is placed exactly: at the first depth where its end is hidden, else where it
         // shows least
-        let trim_start = match (self.under.get(&entry_arm), fixed_start) {
+        let trim_start = match (self.under.get(&entry_arm).cloned(), fixed_start) {
             (Some(under), None) => {
                 let mut best: Option<(f64, f64)> = None;
                 for depth in candidate_depths(under.top_half) {
-                    let shows = exposure(line.pose_at(depth), width / 2.0, under);
+                    let shows = exposure(line.pose_at(depth), width / 2.0, &under);
                     if best.is_none_or(|(b, _)| shows < b) {
                         best = Some((shows, depth));
                     }
@@ -1440,7 +1473,13 @@ impl<'a> Placer<'a> {
                         break;
                     }
                 }
-                best.map_or(trim_start, |(_, depth)| depth)
+                match best {
+                    Some((shows, depth)) => {
+                        self.end_shows(head.stretch, line.pose_at(depth), shows, &under);
+                        depth
+                    }
+                    None => trim_start,
+                }
             }
             _ => trim_start,
         };
@@ -1692,7 +1731,10 @@ impl<'a> Placer<'a> {
                     break;
                 }
             }
-            if let Some((_, pieces, end)) = best {
+            if let Some((shows, pieces, end)) = best {
+                if !pieces.is_empty() {
+                    self.end_shows(tail.stretch, end, shows, &under);
+                }
                 if pieces.is_empty() {
                     self.report_unplaced(&stretch_id, family, &whole);
                 }
@@ -2764,6 +2806,14 @@ fn place_with_shifts(
     for c in 0..placer.chains.len() {
         placer.place_chain(c, &mut state)?;
     }
+    let ends = &mut placer.out.ends_showing;
+    ends.sort_by(|a, b| {
+        a.at.0
+            .total_cmp(&b.at.0)
+            .then(a.at.1.total_cmp(&b.at.1))
+            .then_with(|| a.stretch.cmp(&b.stretch))
+    });
+    ends.dedup_by(|a, b| a.stretch == b.stretch && bits(a.at) == bits(b.at));
     Ok(Run {
         net: placer.out,
         found: placer.found,
