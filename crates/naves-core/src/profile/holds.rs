@@ -755,7 +755,8 @@ fn band_exit(
 /// (`RampJoint::existing`), except at the road's end, which needs nothing more.
 ///
 /// A joint is added only where holding it is cheap: where `ground` (the original ground, `None` when it is not
-/// known: every joint is added) lies within [`HOLD_COST_M`] of the height it would be held to, and never at a
+/// known: every joint is added) lies within [`HOLD_COST_M`] of the height it would be held to (the junction's `ground`, less the drop, so
+/// that it is the same before and after the solve), and never at a
 /// junction whose plane is given (`Junction::fixed`, a levelled crossing). Where one is left out the road keeps
 /// the hold at its end only.
 fn overlay_joints(
@@ -830,7 +831,10 @@ fn overlay_joints(
             let lo = edge_crossing(a, b, inner < outer, &off, radius);
             let point = (a.0 + lo * (b.0 - a.0), a.1 + lo * (b.1 - a.1));
             let dear = ground.is_some_and(|ground| {
-                let held = junction.height_at(point) - overlay_drop(junction, ids);
+                // the junction's ground, not its height: that is solved (`Junction::height`) and the holds must be the
+                // same before and after the solve; the plane's tilt is along the through road, which the point of
+                // a band exit lies across
+                let held = junction.ground - overlay_drop(junction, ids);
                 (held - ground(point)).abs() > HOLD_COST_M
             });
             if dear {

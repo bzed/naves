@@ -2602,3 +2602,35 @@ fn the_holds_of_a_chain_have_the_joints_of_its_solved_strip() {
         }
     }
 }
+
+#[test]
+fn the_holds_with_the_solved_junctions_are_those_of_the_solved_strip() {
+    // the junctions the solve returns have the solved heights and tilts, not the ground fit the solve started from;
+    // `chain_holds` on them (the analysis tool does) still lists the joints of the strip
+    let angle = 45_f64.to_radians();
+    let (net, graph) = placed(&[
+        feature(
+            1,
+            Family::Asf3,
+            &[1, 2, 3],
+            &[(50.0, 200.0), (200.0, 200.0), (350.0, 200.0)],
+        ),
+        feature(
+            2,
+            Family::Mud,
+            &[2, 4],
+            &[
+                (200.0, 200.0),
+                (200.0 + 150.0 * angle.cos(), 200.0 + 150.0 * angle.sin()),
+            ],
+        ),
+    ]);
+    let hm = terrain(128, 3.125, |_, y| 100.0 + 0.32 * (y - 200.0).max(0.0));
+    let found = find_junctions(&net, &graph, &hm);
+    let (profiles, solved) =
+        solve_clearing(&net, &hm, &found, &[], &RoadGraph::default(), &|_| None);
+    for (strip, chain) in profiles.strips.iter().zip(&net.chains) {
+        let holds = naves_core::profile::chain_holds(&net, chain, 3.125, &solved, &hm);
+        assert_eq!(holds.len(), strip.joints.len());
+    }
+}
