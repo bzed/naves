@@ -167,8 +167,7 @@ two points each) and `Rail_TrackSmall_Switch` the point `lever_axis`.
 ### `Up` and `Down`
 
 Grade pieces: `Rail_Track_Up_25`, `Up_40`, `Down_25`, `Down_40` (each with `_lc`); only in the plain set.
-**The memory points are not usable for the grade** (map1 -0.675 / map2 -0.037 on all four, which even runs the wrong
-way): the Roadway LOD is the source. Its 30 vertices all lie in the two end sections (z = ±12.5 or ±20), none between
+**The memory points are not usable for the grade** (`Up_*`: map1 -0.675 / map2 -0.037; `Down_*`: map1 -0.037 / map2 -0.675, so the points do not even agree with the deck's direction): the Roadway LOD is the source. Its 30 vertices all lie in the two end sections (z = ±12.5 or ±20), none between
 them, so **the deck is a single constant-grade ramp, no vertical transition**. Rail-top heights (the inner rail
 points, |x| < 1) at the ends:
 
@@ -181,7 +180,7 @@ points, |x| < 1) at the ends:
 
 So `Up` rises towards +z and `Down` falls towards +z. For comparison, the same measure on the flat pieces: `Rail_Track_25`
 0.529 .. 0.669, `TrackE_25` and `TrackE_8` 0.806 .. 0.945. The low end of `Up`/`Down` joins the plain set with a
-0.038 m step; the high end is 0.45 m above the plain set and 0.31 m above the `E` set, and the low end is 0.24 m
+0.038 m step; the high end is 0.59 m above the plain set and 0.31 m above the `E` set, and the low end is 0.24 m
 below the `E` set: **the grade pieces do not join the `E` set at one height** (the `E` deck is 0.277 m above the
 plain deck). The plan's "grade per piece ≤ 0.5 %" cannot be met by these four: the smallest is 1.38 %.
 
