@@ -78,6 +78,8 @@ STATE=$OUT/client-state
 CAM=$OUT/cam
 LINKS=()
 SERVER_PID=
+SINK=
+SINK_ID=
 
 # --- the player's settings: copy before, compare after -------------------------------------------------
 rm -rf "$OUT/documents-before"
@@ -113,6 +115,11 @@ cleanup() {
   fi
   for _ in $(seq 1 30); do pgrep -f '[D]ayZ_x64\.exe' >/dev/null || break; sleep 1; done
   for pid in $(pgrep -f '[D]ayZ_x64\.exe'); do echo "warning: the client is still running, killing $pid" >&2; kill -9 "$pid"; done
+  # the silent output goes only once the client is gone, so that its sound never moves to the default output
+  if [ -n "$SINK" ]; then
+    [ -n "$SINK_ID" ] || SINK_ID=$(sink_id "$SINK")
+    [ -n "$SINK_ID" ] && pw-cli destroy "$SINK_ID" >/dev/null 2>&1
+  fi
   for l in "${LINKS[@]}"; do [ -L "$l" ] && rm -f "$l"; done
   rm -f "$CLIENT_PROFILE/nc_cam.txt" "$CLIENT_PROFILE/nc_cam.txt.tmp" "$CLIENT_PROFILE/nc_ack.txt" \
     "$CLIENT_PROFILE/nc_client.txt"
@@ -228,6 +235,29 @@ else
   export RES=$WINDOW
 fi
 export SHOT_SIZE=$WINDOW
+
+# --- a silent sound output that only the game plays into ------------------------------------------------
+# The client would otherwise play into the player's default output (the one they are listening to). A PipeWire
+# null sink, made here and destroyed in cleanup; the player's default output and settings stay as they are.
+sink_id() {
+  pw-dump 2>/dev/null | python3 -I -c 'import json, sys
+for o in json.load(sys.stdin):
+    if o.get("type", "").endswith("Node") and (o.get("info") or {}).get("props", {}).get("node.name") == sys.argv[1]:
+        print(o["id"])' "$1" | head -n 1
+}
+if command -v pw-cli >/dev/null && command -v pw-dump >/dev/null; then
+  SINK=naves-ingame-check-$$
+  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$SINK node.description=\"naves ingame-check (silent)\" media.class=Audio/Sink audio.position=[FL FR] object.linger=true }" >/dev/null 2>&1 || true
+  SINK_ID=$(sink_id "$SINK" || true)
+  if [ -n "$SINK_ID" ]; then
+    export PULSE_SINK=$SINK
+    echo "sound goes to the silent output $SINK"
+  else
+    echo "warning: no silent output could be made, the game plays into the default output" >&2
+  fi
+else
+  echo "warning: pw-cli or pw-dump not found, the game plays into the default output" >&2
+fi
 
 # --- start the client, only inside headless sway -------------------------------------------------------
 for m in "$MOD_NAME" @NavesCam; do

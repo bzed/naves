@@ -33,6 +33,7 @@ use crate::netclean::island::{CollapsedIsland, KeptIsland, collapse_islands};
 use crate::netclean::square::{NotSquared, SquaredJoin, square_joins};
 use crate::roadnet::{
     Ring, RoadGraph, Stretch, crossings_of, family_rank, line_crossings, polyline_length,
+    through_arms,
 };
 
 /// The furthest a sidepath runs from its road, in map metres.
@@ -48,6 +49,10 @@ pub const JUNCTION_MERGE_M: f64 = 6.0;
 /// Junction pairs closer than this (and not closer than [`JUNCTION_MERGE_M`]) are merged by the second pass, in map
 /// metres: two junctions that cannot both get a junction piece.
 pub const STAGGER_MAX_M: f64 = 12.5;
+/// A pair of the staggered pass whose connecting stretch is the through road at both junctions (a staggered
+/// crossing of a road that runs on) is merged only up to this distance, in map metres; where it is the side road of
+/// a T at one of them, [`STAGGER_MAX_M`] applies (in-game check 2026-12-09).
+pub const STAGGER_THROUGH_MAX_M: f64 = 10.0;
 /// The most a road that is re-aimed in the staggered pass may turn where it is re-aimed, in degrees.
 pub const STAGGER_BEND_MAX_DEG: f64 = 30.0;
 /// How far from a bridge's end a junction is moved, in map metres.
@@ -57,23 +62,24 @@ pub const APPROACH_M: f64 = 8.0;
 pub const SIDEPATHS_ENABLED: bool = true;
 /// Whether stubs are removed (step 2).
 pub const STUBS_ENABLED: bool = true;
-/// Whether traffic islands are collapsed (before the junction merge). Switched off until the simplification is
-/// checked in the game.
-pub const ISLANDS_ENABLED: bool = false;
+/// Whether traffic islands are collapsed (before the junction merge). Switched on after the in-game check of
+/// 2026-12-09.
+pub const ISLANDS_ENABLED: bool = true;
 /// Whether the two carriageways of a divided road that disturb each other are merged into one road (before the
-/// sidepath step). Switched off until the simplification is checked in the game.
+/// sidepath step). Switched off: in the in-game check of 2026-12-09 the merged roads looked worse (a bridge end cut
+/// off with a parallel road left beside it, a clean curve turned into a cramped crossing).
 pub const CARRIAGEWAYS_ENABLED: bool = false;
 /// Whether close junctions are merged (step 3).
 pub const MERGE_ENABLED: bool = true;
-/// Whether pairs of junctions 6 to 12.5 m apart are merged (after the junction merge). Switched off until the
-/// simplification is checked in the game.
-pub const STAGGER_ENABLED: bool = false;
+/// Whether pairs of junctions 6 to 12.5 m apart are merged (after the junction merge). Switched on after the in-game
+/// check of 2026-12-09.
+pub const STAGGER_ENABLED: bool = true;
 /// Whether bridge approaches are made (step 4).
 pub const APPROACHES_ENABLED: bool = true;
 /// Whether a side road that meets a through road at a flat angle is bent to meet it square (after the clean-up,
-/// by [`square_into`]; it needs the catalogue's arcs, so the export runs it). Switched off until the simplification
-/// is checked in the game.
-pub const SQUARE_ENABLED: bool = false;
+/// by [`square_into`]; it needs the catalogue's arcs, so the export runs it). Switched on after the in-game check of
+/// 2026-12-09.
+pub const SQUARE_ENABLED: bool = true;
 
 /// A part of a stretch that runs beside a road and was removed.
 #[derive(Debug, Clone, PartialEq)]
@@ -854,7 +860,9 @@ fn merge_junctions_if(
 /// The second pass of the junction merge: pairs of junctions [`JUNCTION_MERGE_M`] to [`STAGGER_MAX_M`] apart
 /// (staggered junctions, which cannot both get a junction piece) become one, with the refusals of
 /// [`merge_junctions`] and these more: a node in more than one such pair, or a cluster of three or more, is left
-/// (reason `"cluster"`); a merged node with more than four arms is not made (`"arms"`); no arm that is re-aimed may
+/// (reason `"cluster"`); a merged node with more than four arms is not made (`"arms"`); a pair whose connecting
+/// stretch runs through both nodes (it continues a road at each, see [`STAGGER_THROUGH_MAX_M`]) and is longer than
+/// that is left (`"through"`); no arm that is re-aimed may
 /// turn by more than [`STAGGER_BEND_MAX_DEG`] where it is (`"bend"`). The node that stays is the one whose roads rank
 /// highest and its roads do not move; the arms of the other are re-aimed over [`JUNCTION_MERGE_M`] or twice the
 /// distance moved, whichever is more. Run on its own, whatever [`STAGGER_ENABLED`] says.
@@ -952,13 +960,15 @@ fn reaim_lengths(
 }
 
 /// Why a pair of the staggered pass is not merged beyond the refusals of the first pass: more than four arms or a
-/// bend over [`STAGGER_BEND_MAX_DEG`] (`over_m` the re-aim length of each node that goes).
+/// bend over [`STAGGER_BEND_MAX_DEG`] (`over_m` the re-aim length of each node that goes), or a connecting stretch
+/// longer than [`STAGGER_THROUGH_MAX_M`] that is the through road at both ends (`through`: the chain rule's pairs).
 fn stagger_refusal(
     graph: &RoadGraph,
     facts: &NodeFacts,
     cluster: &Cluster,
     here: &BTreeMap<i64, (i64, (f64, f64))>,
     over_m: &BTreeMap<i64, f64>,
+    through: &BTreeMap<(usize, bool), (usize, bool)>,
 ) -> Option<&'static str> {
     let inside = graph
         .stretches
@@ -973,12 +983,31 @@ fn stagger_refusal(
     if ends.saturating_sub(2 * inside) > 4 {
         return Some("arms");
     }
+    let runs_through = graph.stretches.iter().enumerate().any(|(i, s)| {
+        cluster.nodes.contains(&s.start)
+            && cluster.nodes.contains(&s.end)
+            && known_less(STAGGER_THROUGH_MAX_M, polyline_length(&s.points))
+            && through.contains_key(&(i, true))
+            && through.contains_key(&(i, false))
+    });
+    if runs_through {
+        return Some("through");
+    }
     here.iter()
         .any(|(&n, &(_, to))| {
             let over = over_m.get(&n).copied().unwrap_or(JUNCTION_MERGE_M);
             greatest_bend_deg(graph, cluster, n, to, over) > STAGGER_BEND_MAX_DEG
         })
         .then_some("bend")
+}
+
+/// The chain rule's pairs of stretch ends ([`through_arms`]) for the staggered pass, nothing for the first.
+fn through_if(stagger: bool, graph: &RoadGraph) -> BTreeMap<(usize, bool), (usize, bool)> {
+    if stagger {
+        through_arms(graph)
+    } else {
+        BTreeMap::new()
+    }
 }
 
 /// One pass of the junction merge over the clusters of `reach`; `stagger` makes it the second pass (pairs only, at
@@ -991,6 +1020,7 @@ fn merge_pass(
     let order = by_id(graph);
     let facts = node_facts(graph, &order, reach.max_m);
     let clusters = clusters_of(graph, &facts, reach);
+    let through = through_if(stagger, graph);
     let mut merged = Vec::new();
     let mut not_merged = Vec::new();
     // node -> the node that stays and its place
@@ -1019,7 +1049,9 @@ fn merge_pass(
                 .collect();
             let over_m = reaim_lengths(&facts, &here, at, stagger);
             let over = |n: i64| over_m.get(&n).copied().unwrap_or(JUNCTION_MERGE_M);
-            if stagger && let Some(reason) = stagger_refusal(graph, &facts, cluster, &here, &over_m)
+            if stagger
+                && let Some(reason) =
+                    stagger_refusal(graph, &facts, cluster, &here, &over_m, &through)
             {
                 return Err(reason);
             }
@@ -1546,7 +1578,7 @@ mod tests {
         assert_eq!((off.islands.len(), off.components_by_step.len()), (0, 4));
         assert_eq!((on.islands.len(), on.components_by_step.len()), (1, 5));
         assert!(out.stretches.len() < g.stretches.len());
-        assert_eq!(clean_with(&g, &w, 4.0, &[]).1.islands.len(), 0);
+        assert_eq!(clean_with(&g, &w, 4.0, &[]).1.islands.len(), 1);
     }
 
     fn with_a_divided_road() -> RoadGraph {
@@ -1631,6 +1663,6 @@ mod tests {
         assert_eq!((off.merged.len(), off.components_by_step.len()), (0, 4));
         assert_eq!((on.merged.len(), on.components_by_step.len()), (1, 5));
         assert_eq!(out.stretches.len(), 4);
-        assert_eq!(clean_with(&g, &w, 4.0, &[]).1.merged.len(), 0);
+        assert_eq!(clean_with(&g, &w, 4.0, &[]).1.merged.len(), 1);
     }
 }

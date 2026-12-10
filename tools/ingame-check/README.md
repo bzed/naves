@@ -51,6 +51,9 @@ it, because it needs the game.
   size and never changes the file, makes the headless output that size (`RES` for
   `dayz-client-headless.sh`) and reports it with one line, and scales the shots to 1280 px wide. Without a usable
   pair of values in the file it uses 1280x720. A `RES` you set yourself is kept as it is.
+- Makes a silent sound output (a PipeWire null sink, `pw-cli`) and starts the client with `PULSE_SINK` set to it, so
+  the game never plays into the output you are listening to; the sink is removed at the end. Your default output and
+  sound settings are not touched. Without `pw-cli` and `pw-dump` the run says so and the game uses the default output.
 - Takes an eye-level and an overhead shot at each site with `grim`, and keeps what the client itself reports
   about each camera move in `probes/`: the position the camera ended up at against the asked one (the run says
   so when they differ by more than half a metre), the objects the client finds around it, and the camera's
