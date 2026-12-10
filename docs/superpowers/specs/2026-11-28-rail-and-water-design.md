@@ -223,8 +223,8 @@ exactly without overlap** **[my call]**: doubled sleepers and rails would show; 
 Water pieces (6, 12, 24 m) may overlap like roads (the water surface hides it) **[my call]**. Rails tolerate less lateral deviation than roads do
 from the OSM line (a rail line is well mapped) and no kinks: the fit's lateral tolerance and the end-pose closure for
 rails are **[left to the builder]**, measured on the example. Real curves of the branch lines (radius ≥ about 200 m)
-become ≥ 100 m at 1:2; the curve pieces give radii of about 86 m (`L30_20`), 143 m (`L25_10`) and 286 m (`L25_5`)
-**[verify]** from the memory points.
+become ≥ 100 m at 1:2; the curve pieces give radii of 114.6 m (`L30_20`: 10° over 20 m, not 86 m), 143.2 m (`L25_10`) and 286.3 m
+(`L25_5`), measured from the end points and the deck end edges (`docs/formats/rail-water-objects.md`, section 3).
 
 **Profile.** One height per rail joint, solved in the roads' joint height solve. That is `profile::solve_clearing` (the
 build's call; it holds the bridge clearance and the graph ties), not `solve_profiles`. Rails use

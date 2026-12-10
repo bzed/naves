@@ -29,14 +29,18 @@ turnouts also carry `map3`. No rail model has `lb`, `pb`, `le` or `pe`. So the r
 
 - **Order is not fixed.** `map1` is at +z in `Rail_TrackE_25/L*/R*/TurnOut*`, `Rail_Track_25/Down/Up/L25_10/R25_10/
   SP/TurnOut*`, but at -z in `Rail_TrackE_2/4/8/40`, `Rail_Track_Passing_*` and `Rail_TrackSmall_*` (turnouts of the
-  small set: +z). Straights are symmetric, so it does not matter for them; for curves and grades the direction
-  `map1` to `map2` is what "Up", "Down" mean (section 3).
+  small set: +z). Straights are symmetric, so it does not matter for them; for curves and grades take the hand and the
+  direction from the name and the roadway (section 3), not from the order of the points.
 - **The points are on the centre line within 0.07 m** (x of 0.049 / 0.067 on `TrackE_2/4/8/40`, 0 on `TrackE_25`),
   and 0.00 to 0.01 m inside the bounding box length for straights, so they give the length (section 2).
-- **The height `y` of the points is not one reference across pieces:** `-0.075` on `TrackE_25`, curves and
-  turnouts, `0.205` on `TrackE_2/4/8/40`, `0.481` on `Rail_Track_25`, `0.476` on `Passing`, `-0.037` / `-0.675` on
-  `Up`/`Down` (flat end, low end), `0.069` on `TrackSmall`. Joint heights between pieces therefore cannot be taken
-  from the points; they are a fit input to be checked in game (spec 5.4, "does track drape").
+- **The height `y` of the points is not usable, not even within one piece.** Measured: `-0.075` at both ends of
+  `TrackE_25` and of `TrackE_L/R25_5`, `L/R25_10`, `L/R30_20`; `0.205` on `TrackE_2/4/8/40`; `0.481` on
+  `Rail_Track_25`; `0.476` on `Passing`; `0.069` on `TrackSmall`; **`TrackE_TurnOutL`: map1/map2 -0.890, map3
+  +0.386; `TrackE_TurnOutR`: map1/map2 -0.756, map3 +0.520; `Track_TurnOutL/R`: all +0.148; plain `Track_L25_10`
+  and `R25_10`: map1 -0.713, map2 -0.075** (a 0.64 m step inside one piece whose deck is flat, 0.48..0.67 at both
+  ends); `Up`/`Down`: -0.037 and -0.675. **The rail catalog and the fit must use only x and z of the points and take
+  heights from the Roadway LOD (section 3, "Up and Down", gives rail-top heights) or from the fit.** Whether track
+  drapes is a game question (spec 5.4).
 - **Models with no `map1`/`map2`** (no end points, only bounding box and name): `Rail_Bridge_15_3tracks`,
   `Rail_Station_Big`, `Rail_Station_Small`, `Rail_Warehouse_Small`, `Rail_ConcreteRamp`, `Rail_Crossing_Barrier`,
   `Rail_Crossing_Block_10`, `Rail_Crossing_Block_25`, `Rail_Crossing_Block_Small`, `Rail_LineBreak_Concrete`,
@@ -88,18 +92,23 @@ at an end gives the turn at that end, `θ/2`:
 | Piece | chord `c` from the points | end edge turn `θ/2` (measured) | `θ` | `R = c / (2·sin(θ/2))` | arc `R·θ` |
 |---|---|---|---|---|---|
 | `TrackE_L25_10`, `R25_10` | 24.968 m | 5.00° (both ends, L and R) | 10° | **143.2 m** | 25.00 m |
-| `TrackE_L25_5`, `R25_5` | 24.977 m | 2.50° | 5° | **286.3 m** | 24.98 m |
+| `TrackE_L25_5` | 24.977 m | 2.50° | 5° | **286.3 m** | 24.98 m |
+| `TrackE_R25_5` | 24.977 m (map1/map2 at x +0.338) | -2.50° | 5° | 286.3 m | 24.98 m |
 | `TrackE_L30_20`, `R30_20` | 19.974 m | 5.00° | 10° | **114.6 m** | 20.00 m |
 | `Track_L25_10`, `R25_10` | 24.968 m | ≈4.9° (a coarser fit) | 10° | 143.2 m | 25.00 m |
 
 The sagitta check agrees: the end points sit `s/2` off the origin line, `s = R·(1 - cos(θ/2))`: predicted 0.273 /
 0.136 / 0.218 m, measured 0.270 / 0.138 / 0.228 m. **`L30_20` is a 10° curve of 20 m, radius 114.6 m, not 20°
 over 30 m (85.9 m as the design assumed): the two numbers of the name are not "length, angle".** The names `L25_10`
-and `L25_5` match "length 25 m, turn 10° / 5°". Hand: `L` bends towards **-x** when travelling towards +z (end
+and `L25_5` match "length 25 m, turn 10° / 5°". **`R25_5` is not a mirror of `L25_5`:** its points are at x +0.338 (the mirror of `L25_5`'s -0.138 would be
++0.138) and its Roadway LOD extent is x -3.469..3.745 against `L25_5`'s -4.546..4.669 (a mirror would be
+-4.669..4.546); `R25_10`, `R30_20` do mirror their `L`. **The fit must use each piece's own points, never a mirror
+of the other hand.** Hand: `L` bends towards **-x** when travelling towards +z (end
 tangent turned by 5° to -x, measured from the sign of the edge slope), `R` towards +x.
 
 Small set (`Rail_TrackSmall_*`), end points give a chord at the angle `atan(dx/dz)` from the axis, which is `θ/2`
-because `map1` is tangent to z:
+**if `map1` is tangent to z (an assumption, not measured from the roadway; it agrees with the chord tilts below
+within 0.2°)**:
 
 | Piece | chord | `θ` (name) | chord direction check | `R` | arc |
 |---|---|---|---|---|---|
@@ -140,11 +149,12 @@ at `map2`'s end and ends at `map3`.
 | `TrackSmall_TurnOutL` | 0.605, 3.248 | 0.605, -3.252 | -0.674, 1.522 | 6.50 m | 1.279 m to -x, 1.726 m short |
 | `TrackSmall_TurnOutR` | -0.567, 3.248 | -0.567, -3.252 | 0.713, 1.523 | 6.50 m | 1.280 m to +x, 1.725 m short |
 
-**`Rail_TrackE_TurnOutR` has a wrong `map3`.** Its stored `map3` (x = -5.084) lies on the same side (-x) as the
-`L` model's, 3.456 m from the through line. The Roadway LOD says otherwise: its x extent is -5.81 .. +5.82, the
-mirror of `TurnOutL`'s (-5.82 .. +5.81), so the branch of `R` leaves to **+x** and its true branch end is the
-mirror of `L`'s: x = +1.828 (z 11.595). The other three pairs (`Track_`, `TrackSmall_`) are consistent mirrors.
-**A turnout task must take the hand from the name and mirror `L`, not read `map3` of `TrackE_TurnOutR`.**
+**`Rail_TrackE_TurnOutR` has a wrong `map3`.** Its through line is at x = -1.628 and its Roadway LOD reaches
+x +5.82 (the mirror of `TurnOutL`'s -5.82 .. +5.81); a branch ending at the stored x = -5.084 (3.456 m to -x of the
+through line) would push the deck to about -9. Its memory LOD extent (-6.375 .. +3.119) is the mirror of
+`TurnOutL`'s (-3.119 .. +6.375), which also puts the branch at +x. So the branch of `R` leaves to **+x**, and its
+true end is the mirror of `L`'s: x = +1.828 (z 11.595). `Track_` and `TrackSmall_` pairs are consistent mirrors.
+**A turnout task takes the hand from the name and mirrors `L`; it does not read `map3` of `TrackE_TurnOutR`.**
 
 The numbers a later fit needs: the through route is `map2` to `map1` (25.00 m, E and plain sets; 6.50 m, small);
 the branch end is 3.456 m sideways and 0.404 m short of the through end (E), 1.279 m / 1.726 m (small); the chord
@@ -157,17 +167,23 @@ two points each) and `Rail_TrackSmall_Switch` the point `lever_axis`.
 ### `Up` and `Down`
 
 Grade pieces: `Rail_Track_Up_25`, `Up_40`, `Down_25`, `Down_40` (each with `_lc`); only in the plain set.
-Height of the points along z: the flat-side end `y = -0.037`, the low end `y = -0.675`:
+**The memory points are not usable for the grade** (map1 -0.675 / map2 -0.037 on all four, which even runs the wrong
+way): the Roadway LOD is the source. Its 30 vertices all lie in the two end sections (z = ±12.5 or ±20), none between
+them, so **the deck is a single constant-grade ramp, no vertical transition**. Rail-top heights (the inner rail
+points, |x| < 1) at the ends:
 
-| Piece | length (z) | rise | grade |
-|---|---|---|---|
-| `Down_25`, `Up_25` | 25.0 m | 0.638 m | **2.55 %** |
-| `Down_40`, `Up_40` | 40.0 m | 0.638 m | **1.60 %** |
+| Piece | end at -z | end at +z | rise | grade |
+|---|---|---|---|---|
+| `Up_25` | 0.567 .. 0.707 | 1.120 .. 1.259 | 0.553 m over 25 m | **2.21 %** |
+| `Up_40` | 0.567 .. 0.707 | 1.120 .. 1.259 | 0.553 m over 40 m | **1.38 %** |
+| `Down_25` | 1.120 .. 1.259 | 0.567 .. 0.707 | -0.553 m over 25 m | **-2.21 %** |
+| `Down_40` | 1.120 .. 1.259 | 0.567 .. 0.707 | -0.553 m over 40 m | **-1.38 %** |
 
-`Up` and `Down` are defined by the direction `map1` to `map2`: in `Up_25`, `map1` (+z) is at -0.675 and `map2` (-z)
-at -0.037, so travelling `map1` to `map2` the track rises; `Down` is the reverse. The flat end (-0.037) is 0.038 m
-above the `y` of the points of `TrackE_25` and curves (-0.075), so a joint between the sets has a small step. The
-plan's "grade per piece ≤ 0.5 %" cannot be met by these four: the smallest step is 1.6 %.
+So `Up` rises towards +z and `Down` falls towards +z. For comparison, the same measure on the flat pieces: `Rail_Track_25`
+0.529 .. 0.669, `TrackE_25` and `TrackE_8` 0.806 .. 0.945. The low end of `Up`/`Down` joins the plain set with a
+0.038 m step; the high end is 0.45 m above the plain set and 0.31 m above the `E` set, and the low end is 0.24 m
+below the `E` set: **the grade pieces do not join the `E` set at one height** (the `E` deck is 0.277 m above the
+plain deck). The plan's "grade per piece ≤ 0.5 %" cannot be met by these four: the smallest is 1.38 %.
 
 ### `Rail_Track_Passing_10`, `_25`, `Rail_Track_SP`
 
@@ -206,7 +222,7 @@ the track.
 
 | Class | Models | Size (x × z, height) |
 |---|---|---|
-| Level crossing block | `Rail_Crossing_Block_10`, `Rail_Crossing_Block_25` | 9.49 × 10.0 and 9.49 × 25.0, y ±1.058; Roadway LOD is a 3.28 m wide strip, z -4.378..4.679 (10 m piece) and -7.405..7.157 (25 m piece): **the drivable strip is shorter than the piece** |
+| Level crossing block | `Rail_Crossing_Block_10`, `Rail_Crossing_Block_25` | the visual LOD is **one box**, 3.28 m wide (x ±1.64), y ±1.058, z -4.378..4.679 (10) and -7.405..7.157 (25); the Roadway LOD is the same box; no rails or sleepers. The 9.49 m width exists only in 4 unnamed memory corners (x ±4.747, z ±5.0 / ±12.5) and the bounding box |
 | | `Rail_Crossing_Block_Small` (bliss) | 4.08 × 3.95; has the LC LOD and `slopelandcontact` |
 | Barrier | `Rail_Crossing_Barrier` | 1.39 × 1.00, 6.17 high; no roadway LOD |
 | Line break (end of line) | `Rail_LineBreak_Concrete`, `Rail_LineBreak_Iron`, `Rail_LineBreak_Small` | 9.49 × 7.19, 9.49 × 8.70, 2.11 × 3.01 |
@@ -216,9 +232,10 @@ the track.
 | Buildings | `Rail_Station_Big`, `Rail_Station_Small`, `Rail_Warehouse_Small` | 28.1 × 15.8, 18.1 × 9.9, 18.4 × 8.5 |
 | Other | `Rail_ConcreteRamp` | 16.8 × 48.0 (a ramp, 2.75 high) |
 
-- A crossing block is as wide as a track piece (9.494 m) and as long as a straight of the same name (10 m: like
-  `Passing_10`; 25 m: like `Track_25`/`TrackE_25`), and has no points: **it replaces a straight of that length
-  at the same pose.**
+- A crossing block is **not a track piece**: it is a plain box 3.28 m wide, 2.12 m high, shorter than its name (9.06 m
+  and 14.56 m long), with the top at y = 1.058, just above the rail tops of the `E` pieces (about 0.95). It most
+  likely is a **drivable overlay laid on top of a straight** (road surface across the rails), **not a replacement**
+  for it; to be confirmed in game. It has no end points; place by position and yaw over the straight.
 - Platforms: the segment's walkable top is 5.39 m long (z -2.688..2.704) inside a 6.57 m box; `Start` has a ramp
   descending from `z = 0.378` to the end and a flat top of 2.7 m; **the pitch at which segments are laid end to
   end (box, top or something else) cannot be determined from the models**; it needs the game.
