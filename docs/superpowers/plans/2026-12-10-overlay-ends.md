@@ -357,3 +357,43 @@ git commit -m "docs: overlay ends measured on the Berchtesgaden example"
 Expected: eye-level and overhead shots of every site for both builds; side-by-side pairs in `/var/tmp/naves-oe/game/pairs/`.
 
 - [ ] **Step 4: Report** the pairs to the maintainer (sites 66 and 68 first). Write the outcome into §11.6 and commit (`docs: game check of overlay ends`). If `END_REACH_M = 1.0` still shows a cut face, the maintainer decides the new value; change the constant, its tests and the manual line together.
+
+---
+
+## Follow-up after the failed acceptance (maintainer 2026-12-10: "option 1, implement using sonnet subagents")
+
+Task 4 measured `road_gap` 56 → 72, `road_grade` 13 → 33, joints more than 5 m off the ground 268 → 447 and wall
+time 880 → 2245 s (placement 838 s / 1 round → 2214 s / 2 rounds). Tasks 6–8 find the causes, fix what is ours, and
+measure again. Task 5 still waits for the maintainer.
+
+Measurement files (read-only inputs): `/var/tmp/naves-oe/analysis-before.txt` (main 6754860) and
+`/var/tmp/naves-oe/analysis-fixed.txt` (branch 32762fb); the script `/var/tmp/naves-oe/analyse.sh` (env `VERSIONS`,
+binaries in `/var/tmp/naves-oe/bin/<version>/road-analysis`); the project `/var/tmp/naves-oe/proj`. One run takes
+15–40 minutes; run it in the background under the caps the script already sets, one run at a time.
+
+### Task 6: diagnose (no product code changes)
+
+Write `/var/tmp/naves-oe/diagnosis.md`, answering with evidence (file lines, site ids, coordinates):
+
+1. **Second placement round.** Why does the branch place twice ("Placing the roads again with bridges over the dips")?
+   Find the code that decides on a second round (`grep -rn "again with bridges" crates/`), and which dips are new on
+   the branch (compare the two analysis files). Say which branch change makes the new dip(s): the depth search in
+   `roadplace.rs` `place_unit`, or the holds in `profile/holds.rs` `overlay_joints`.
+2. **New `road_gap` findings.** List every `road_gap` site present in `analysis-fixed.txt` but not in
+   `analysis-before.txt` (match by position within 5 m). For each: is there an overlay junction (an end placed under
+   another road) within 30 m? What kind of gap (between which stretches, how wide)?
+3. **New `road_grade` findings and joints > 5 m off the ground.** Same matching; for each new site, is it within 30 m of
+   an overlay end or an `overlay_joints` hold? If the analysis output lacks what you need, you may add temporary
+   `tracing`/print lines in a scratch copy, but commit nothing.
+4. **Placement time.** How many `fit_part` calls the arriving-end depth search makes in total, against main (count with a
+   temporary counter in a scratch build if needed; do not commit it).
+
+End with a ranked list of causes and, for each, the smallest fix you would propose. No product code changes in this
+task; `/var/tmp/naves-oe/diagnosis.md` is the deliverable.
+
+### Task 7: fix (written after Task 6, from its ranked causes)
+
+### Task 8: measure again and update research §11.6
+
+Same as Task 4 with a new binary version `fix2`. Acceptance as before: `road_gap` at most +2 % over main, wall time at
+most +10 %; joints more than 5 m off the ground not above main's 268 by more than 2 %.
