@@ -363,7 +363,7 @@ Expected: eye-level and overhead shots of every site for both builds; side-by-si
 ## Follow-up after the failed acceptance (maintainer 2026-12-10: "option 1, implement using sonnet subagents")
 
 Task 4 measured `road_gap` 56 → 72, `road_grade` 13 → 33, joints more than 5 m off the ground 268 → 447 and wall
-time 880 → 2245 s (placement 838 s / 1 round → 2214 s / 2 rounds). Tasks 6–8 find the causes, fix what is ours, and
+time 880 → 2245 s (placement 838 s / 1 round → 2214 s / 2 rounds). Tasks 6–10 find the causes, fix what is ours, and
 measure again. Task 5 still waits for the maintainer.
 
 Measurement files (read-only inputs): `/var/tmp/naves-oe/analysis-before.txt` (main 6754860) and
@@ -391,9 +391,48 @@ Write `/var/tmp/naves-oe/diagnosis.md`, answering with evidence (file lines, sit
 End with a ranked list of causes and, for each, the smallest fix you would propose. No product code changes in this
 task; `/var/tmp/naves-oe/diagnosis.md` is the deliverable.
 
-### Task 7: fix (written after Task 6, from its ranked causes)
+Task 6 result (`/var/tmp/naves-oe/diagnosis.md`): (1) the `overlay_joints` holds make 90 more dips, one of them a
+152 m bridge dip at (4978, 7850) that forces the second placement round, all 20 new `road_grade` sites and the extra
+joints off the ground; (2) the start-depth search alone makes all new `road_gap` sites (with it off: the same 56 as
+main); (3) the arriving-end search fits 5x as often as main (49 % of the searches never hide the end and try every
+depth).
 
-### Task 8: measure again and update research §11.6
+### Task 7: hold the band exit only where it is cheap
 
-Same as Task 4 with a new binary version `fix2`. Acceptance as before: `road_gap` at most +2 % over main, wall time at
-most +10 %; joints more than 5 m off the ground not above main's 268 by more than 2 %.
+`profile/holds.rs` `overlay_joints`: add a band-exit joint (a chain ending at an Overlay junction) and the
+patch-circle joints of a passing chain only where the held height (the junction plane there, less `OVERLAY_DROP_M`
+for the lower road) lies within `HOLD_COST_M = 1.0` of the ground at that point; and never at a junction that is a
+levelled crossing (the `LEVELLED` cases of the analysis output: find how the profile code knows them). Where a joint is
+left out, the chain keeps only the end-joint hold, as on main. Tests:
+- red first: a profile test in `tests/profile.rs` where a lower road comes down a bank onto an overlay with the plane
+  more than 1 m above the ground at the band exit, and asserts that no joint is held there (or, equivalently, that the
+  road follows the ground there within the grade limit and gets no grade break). It must fail on the current branch.
+- `a_track_coming_down_onto_a_road_stays_below_it_under_the_road` stays green unchanged; if it cannot, stop and report
+  (that test is why the holds exist).
+- `a_deck_too_thick_for_a_junction_the_roads_share_is_a_finding`: if its clearance changes, move the bounds back toward
+  main's (0.5 / 3.3 / 3.7 m) and say so in the report.
+Docs: the getting-started overlay paragraph says the road lies 5 cm below "across the whole width"; add that on a
+steep bank it is held only where that costs at most a metre. `CHANGELOG.md`: adjust the existing Changed line.
+
+### Task 8: the start of a part is searched only when its far end is free
+
+`roadplace.rs` `place_unit`, start-depth search (the `trim_start` match): search only when the part ends free
+(`fixed_end.is_none()`); a part fitted to a fixed junction port starts at `default_depth` as on main (its end may then
+be reported as `overlay_end_shows`). Test first: a `tests/roadplace.rs` case where a road starts under another road and
+ends at a junction piece port, and is placed without a `road_gap` finding (it must fail with the search on; if you
+cannot build a failing case in under an hour of trying, write the test anyway as a guard, say so in the report, and
+continue). Docs/CHANGELOG only if the manual's wording becomes untrue.
+
+### Task 9: a cheaper arriving-end search
+
+`overlay_end.rs`: `DEPTH_STEP_M` 0.25 → 0.5. `roadplace.rs` arriving-end loop: stop also when the exposure has not
+improved for `STALL_TRIES = 3` candidates in a row (keep the best so far). Update the depth-order test in
+`tests/overlay_end.rs` and the manual only where they name the step. Existing roadplace tests stay green.
+
+### Task 10: measure again and update research §11.6
+
+Same as Task 4 with a new binary version `fix2` (build it fresh into `/var/tmp/naves-oe/bin/fix2/`, check its
+hash differs from `fixed`). Acceptance: `road_gap` at most +2 % over main (57), wall time at most +10 % (968 s), one
+placement round; joints more than 5 m off the ground at most 273; `road_not_drivable` not above the branch's 68 + 10 %.
+Write the table into research §11.6 (a new sub-table "after the follow-up"). If the acceptance fails, write the numbers
+anyway and stop.
