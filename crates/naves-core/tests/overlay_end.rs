@@ -96,6 +96,7 @@ fn depths_start_with_the_old_default_and_end_at_the_minimum() {
     let d = candidate_depths(5.0);
     assert!((d[0] - 3.0).abs() < 1e-9, "{d:?}");
     assert!((d[1] - 4.0).abs() < 1e-9, "{d:?}");
+    assert!((d[2] - 3.5).abs() < 1e-9, "{d:?}"); // steps of DEPTH_STEP_M = 0.5
     assert!((d[d.len() - 1] - MIN_UNDER_M).abs() < 1e-9, "{d:?}");
     assert!(d[1..].windows(2).all(|w| w[0] > w[1]), "{d:?}");
     assert!(d.iter().all(|x| (MIN_UNDER_M..=4.0).contains(x)), "{d:?}");

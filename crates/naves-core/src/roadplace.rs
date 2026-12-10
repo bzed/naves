@@ -18,7 +18,8 @@ use std::f64::consts::{PI, TAU};
 use crate::bridgekind::BridgeKind;
 use crate::catalog::{BridgeModel, Family, Junction, PieceCatalog, PieceKind, Port, RoadPiece};
 use crate::overlay_end::{
-    EndUnder, SHOWS_TOLERATED_M, candidate_depths, default_depth, exposure, meeting_angle_deg,
+    EndUnder, SHOWS_TOLERATED_M, STALL_TRIES, candidate_depths, default_depth, exposure,
+    meeting_angle_deg,
 };
 use crate::roadfit::{
     EndGoal, FitError, FitPiece, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose, fit_line,
@@ -1719,6 +1720,7 @@ impl<'a> Placer<'a> {
             // moved until the end of the last piece lies wholly under the road above (see `overlay_end`)
             let whole = path.clone();
             let mut best: Option<(f64, Vec<FitPiece>, Pose)> = None;
+            let mut stalled = 0_usize;
             for depth in candidate_depths(under.top_half) {
                 let s_end = (total - depth).max(s_cur);
                 let mut trial = line.slice(s_cur, s_end);
@@ -1732,8 +1734,11 @@ impl<'a> Placer<'a> {
                 let better = best.as_ref().is_none_or(|(v, _, _)| violation < *v);
                 if better {
                     best = Some((violation, pieces, end));
+                    stalled = 0;
+                } else {
+                    stalled += 1;
                 }
-                if violation <= 0.0 {
+                if violation <= 0.0 || stalled >= STALL_TRIES {
                     break;
                 }
             }

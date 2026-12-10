@@ -22,7 +22,11 @@ pub const SIDE_OVERLAP_M: f64 = 2.0;
 pub const MIN_UNDER_M: f64 = 0.1;
 
 /// The steps in which the depth of an end is tried (see [`candidate_depths`]).
-pub const DEPTH_STEP_M: f64 = 0.25;
+pub const DEPTH_STEP_M: f64 = 0.5;
+
+/// The search for the depth of an end stops after this many candidates in a row that did not expose the end
+/// less than the best so far (the best is kept).
+pub const STALL_TRIES: usize = 3;
 
 /// An end that shows by more than this is reported.
 pub const SHOWS_TOLERATED_M: f64 = 0.1;
