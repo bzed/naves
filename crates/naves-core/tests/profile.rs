@@ -1603,6 +1603,57 @@ fn the_lower_road_sits_five_centimetres_below_at_the_cut() {
 }
 
 #[test]
+fn a_deeper_end_stays_below_the_top_road() {
+    use naves_core::roadplace::OVERLAY_DROP_M;
+    // a regression guard: a Mud track ends at 45 degrees on an Asf3 road on a slope of 5 % across the Asf3 road;
+    // every joint of the track under the Asf3 road lies the drop below the junction's plane, also where the end
+    // now reaches further in
+    let a = 45_f64.to_radians();
+    let (net, graph) = placed(&[
+        feature(
+            1,
+            Family::Asf3,
+            &[1, 2, 3],
+            &[(50.0, 200.0), (200.0, 200.0), (350.0, 200.0)],
+        ),
+        feature(
+            2,
+            Family::Mud,
+            &[2, 4],
+            &[
+                (200.0, 200.0),
+                (200.0 + 150.0 * a.cos(), 200.0 + 150.0 * a.sin()),
+            ],
+        ),
+    ]);
+    assert_eq!(net.overlays.len(), 1);
+    let hm = terrain(128, 3.125, |_, y| 100.0 + 0.05 * y);
+    let found = find_junctions(&net, &graph, &hm);
+    assert_eq!(found.points.len(), 1);
+    let (p, j) = solve_clearing(&net, &hm, &found, &[], &RoadGraph::default(), &|_| None);
+    let half_asf3 = naves_core::catalog::testing::width(Family::Asf3) / 2.0;
+    let mut under = 0;
+    for (strip, chain) in p.strips.iter().zip(&net.chains) {
+        if net.roads[chain[0]].family != Family::Mud {
+            continue;
+        }
+        for joint in strip
+            .joints
+            .iter()
+            .filter(|q| (q.1 - 200.0).abs() < half_asf3)
+        {
+            under += 1;
+            let plane = j.points[0].height_at((joint.0, joint.1));
+            assert!(
+                joint.2 <= plane - OVERLAY_DROP_M + 1e-3,
+                "joint {joint:?} under the Asf3 road, plane {plane}"
+            );
+        }
+    }
+    assert!(under > 0, "no joint of the track under the Asf3 road");
+}
+
+#[test]
 fn the_deck_end_heights_equal_the_approach_heights() {
     // a road that bends before a bridge over a valley: the joints at the two ends of the deck are the ends of
     // the pieces next to it, so the approach meets the deck at its height, with no step
@@ -2060,11 +2111,12 @@ fn a_deck_too_thick_for_a_junction_the_roads_share_is_a_finding() {
     // and the side road from the T junction on the road below to the junction on the approach (43 m long from
     // x = 275, 57 m from x = 255, 61 m from x = 250) has to climb most of that: the approach has only 22.5 m to the
     // deck and the road below 25 to 50 m to the crossing. So something gives, in this order: no road is steeper than
-    // its ceiling (the first to be kept), then the clearance is short (0.5, 3.3 and 3.7 m of 4.5 m, a
-    // `bridge_clearance` finding) and the changes of grade over a tenth are `road_grade` findings. A change of grade
-    // over a fifth costs as much as a hold given up (`GRADE_BREAK_HARD`), the same per metre of misfit as the
+    // its ceiling (the first to be kept), then the clearance is short (2.4, 2.8 and 4.4 m of 4.5 m, a
+    // `bridge_clearance` finding) and the changes of grade over a tenth, if any, are `road_grade` findings. A change
+    // of grade over a fifth costs as much as a hold given up (`GRADE_BREAK_HARD`), the same per metre of misfit as the
     // clearance, so the solve gives the clearance up only until a break that buys it costs more: the breaks measured
-    // are up to 22.3 % (21.0 and 20.4 % in the other two cases), and no break is over 27 %.
+    // are up to 21 % (only at x = 255; before the overlay ends of 2026-12 the side road started nearer the edge of
+    // the road below and every case had one, up to 22.3 %), and no break is over 27 %.
     // (With the vertical radius alone the side road was steeper than its ceiling, 40 % on the steepest of them,
     // more than a car can drive. The three crossings were at x = 285, 260 and 250 until the T rule of 2026-12: a
     // side road that shallow no longer gets a junction piece, and without the piece's ports the side road climbs
@@ -2092,11 +2144,6 @@ fn a_deck_too_thick_for_a_junction_the_roads_share_is_a_finding() {
             .filter(|e| e.kind == GradeExcessKind::GradeBreak)
             .map(|e| e.grade)
             .collect();
-        assert!(
-            !breaks.is_empty(),
-            "x = {jx}, deck {deck} m: {:?}",
-            p.excesses
-        );
         for b in breaks {
             assert!(b < 0.27, "x = {jx}, deck {deck} m: a break of {b}");
         }

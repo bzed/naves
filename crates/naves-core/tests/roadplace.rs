@@ -17,6 +17,7 @@ use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::dips::{Dip, DipAction, decide};
 use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::netclean::{CutAccess, entries_without_road};
+use naves_core::overlay_end::{EndUnder, exposure};
 use naves_core::roadfit::{GAP_CLOSED_M, KINK_TOLERATED_DEG, Pose};
 use naves_core::roadnet::{T_ARM_MAX_DEG, build_graph, collapse_small_rings, with_bridge_spans};
 use naves_core::roadplace::{
@@ -1211,6 +1212,205 @@ fn a_mud_track_ends_under_the_edge_of_a_street() {
                 && dist((r.start.x, r.start.y), (500.0, 500.0)) < 15.0),
             "{nodes:?}"
         );
+    }
+}
+
+/// The exposure (see [`exposure`]) of the end of the `family` pieces nearest `crossing` (of those north of the line
+/// y = 500, or south, if `north` is given), under a road along `top` of half width `top_half`.
+fn end_exposure(
+    net: &PlacedNetwork,
+    family: Family,
+    crossing: (f64, f64),
+    north: Option<bool>,
+    top: &[(f64, f64)],
+    top_half: f64,
+) -> f64 {
+    let pose = south_north(net, family)
+        .iter()
+        .flat_map(|r| [r.start, r.end])
+        .filter(|p| north.is_none_or(|n| (p.y > 500.0) == n))
+        .min_by(|a, b| dist((a.x, a.y), crossing).total_cmp(&dist((b.x, b.y), crossing)))
+        .unwrap();
+    exposure(
+        pose,
+        half(family),
+        &EndUnder {
+            top: top.to_vec(),
+            top_half,
+        },
+    )
+}
+
+/// A road of `top` along y = 500 (nodes 1, 2, 3, way `top_way`) and a road of `lower` that leaves the node at
+/// (500, 500) at `deg` degrees from the east for 300 m (way `lower_way`). `forward` decides whether the second road
+/// starts or ends at the node.
+fn meeting(
+    top: Family,
+    top_way: i64,
+    lower: Family,
+    lower_way: i64,
+    deg: f64,
+    forward: bool,
+) -> Vec<Feature> {
+    let a = deg.to_radians();
+    let mut points = vec![
+        (500.0, 500.0),
+        (500.0 + 300.0 * a.cos(), 500.0 + 300.0 * a.sin()),
+    ];
+    let mut nodes = vec![2_i64, 4];
+    if !forward {
+        points.reverse();
+        nodes.reverse();
+    }
+    vec![
+        feature(
+            top_way,
+            top,
+            &[1, 2, 3],
+            &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+        ),
+        feature(lower_way, lower, &nodes, &points),
+    ]
+}
+
+const ALONG_Y_500: [(f64, f64); 2] = [(100.0, 500.0), (900.0, 500.0)];
+
+#[test]
+fn a_track_at_forty_five_degrees_ends_wholly_under_the_road() {
+    // the old depth (1.75 m along the track) leaves the near corner 1.24 + 2.5·cos 45° = 3.0 m off the centre
+    // line of the Asf3 road, past the limit of 2.5 m
+    for forward in [true, false] {
+        let net = place(&meeting(Family::Asf3, 1, Family::Mud, 2, 45.0, forward));
+        assert_eq!(net.overlays.len(), 1, "{forward}");
+        let e = end_exposure(
+            &net,
+            Family::Mud,
+            (500.0, 500.0),
+            None,
+            &ALONG_Y_500,
+            half(Family::Asf3),
+        );
+        assert!(e < 1e-6, "{forward}: the end of the track shows by {e} m");
+    }
+}
+
+#[test]
+fn both_ends_of_an_interrupted_road_are_covered_at_forty_five_degrees() {
+    // a Grav road crosses an Asf3 road at 45 degrees and is cut; either road may be the through road of the
+    // crossing (the lower way id)
+    let a = 45_f64.to_radians();
+    for grav_first in [true, false] {
+        let (asf3_way, grav_way) = if grav_first { (2, 1) } else { (1, 2) };
+        let net = place(&[
+            feature(
+                asf3_way,
+                Family::Asf3,
+                &[1, 2, 3],
+                &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+            ),
+            feature(
+                grav_way,
+                Family::Grav,
+                &[4, 2, 5],
+                &[
+                    (500.0 - 300.0 * a.cos(), 500.0 - 300.0 * a.sin()),
+                    (500.0, 500.0),
+                    (500.0 + 300.0 * a.cos(), 500.0 + 300.0 * a.sin()),
+                ],
+            ),
+        ]);
+        assert_eq!(net.overlays.len(), 1, "{grav_first}");
+        for north in [true, false] {
+            let e = end_exposure(
+                &net,
+                Family::Grav,
+                (500.0, 500.0),
+                Some(north),
+                &ALONG_Y_500,
+                half(Family::Asf3),
+            );
+            assert!(
+                e < 1e-6,
+                "{grav_first}, north {north}: the Grav end shows by {e} m"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_higher_road_ending_on_a_lower_one_ends_wholly_on_it() {
+    // an Asf3 road (it ranks above gravel) ends at 65 degrees on a Grav road that runs on: it lies on top, and its
+    // end has to lie wholly on the Grav road. The old depth (1.5 m along it) leaves a corner 2.84 m off the Grav
+    // centre line, past the limit of 2.0 m.
+    for forward in [true, false] {
+        let net = place(&meeting(Family::Grav, 1, Family::Asf3, 2, 65.0, forward));
+        assert_eq!(net.overlays.len(), 1, "{forward}");
+        let e = end_exposure(
+            &net,
+            Family::Asf3,
+            (500.0, 500.0),
+            None,
+            &ALONG_Y_500,
+            half(Family::Grav),
+        );
+        assert!(
+            e < 1e-6,
+            "{forward}: the end of the Asf3 road shows by {e} m"
+        );
+    }
+}
+
+#[test]
+fn a_track_ends_covered_under_a_bending_street() {
+    // a regression guard: the street bends by 20 degrees at the node, the track meets its first leg square
+    let bend = (900.0, 500.0 + 400.0 * 20_f64.to_radians().tan());
+    let street = [(100.0, 500.0), (500.0, 500.0), bend];
+    for forward in [true, false] {
+        let mut track = vec![(500.0, 500.0), (500.0, 800.0)];
+        let mut nodes = vec![2_i64, 4];
+        if !forward {
+            track.reverse();
+            nodes.reverse();
+        }
+        let net = place(&[
+            feature(1, Family::City, &[1, 2, 3], &street),
+            feature(2, Family::Mud, &nodes, &track),
+        ]);
+        assert_eq!(net.overlays.len(), 1, "{forward}");
+        let e = end_exposure(
+            &net,
+            Family::Mud,
+            (500.0, 500.0),
+            None,
+            &street,
+            half(Family::City),
+        );
+        assert!(e < 1e-6, "{forward}: the end of the track shows by {e} m");
+    }
+}
+
+#[test]
+fn a_dirt_track_ends_a_metre_inside_another_at_right_angles() {
+    // a regression guard for site 68: a track ends at right angles on a longer track
+    for forward in [true, false] {
+        let net = place(&meeting(Family::Mud, 1, Family::Mud, 2, 90.0, forward));
+        assert_eq!(net.overlays.len(), 1, "{forward}");
+        // the end nearest the crossing that is not on the line y = 500 is the side track's
+        let pose = south_north(&net, Family::Mud)
+            .iter()
+            .flat_map(|r| [r.start, r.end])
+            .filter(|p| (p.y - 500.0).abs() > 1e-6)
+            .min_by(|a, b| (a.y - 500.0).abs().total_cmp(&(b.y - 500.0).abs()))
+            .unwrap();
+        let e = exposure(
+            pose,
+            half(Family::Mud),
+            &EndUnder {
+                top: ALONG_Y_500.to_vec(),
+                top_half: half(Family::Mud),
+            },
+        );
+        assert!(e < 1e-6, "{forward}: the end of the track shows by {e} m");
     }
 }
 

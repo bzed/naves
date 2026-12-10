@@ -305,9 +305,10 @@ both angles. A crossing whose angles cannot be measured, because one of its road
 **Where the game has no junction piece for a pair of road types** (most pairs of different surfaces, and gravel with
 gravel), one road lies on top of the other. The higher road is the one of the better surface (asphalt 1, asphalt 2,
 street, asphalt 3, gravel, dirt track); of two of the same surface the longer one. It runs on unchanged. A lower road
-that ends on it stops just under its edge (it reaches under the edge by up to 2 m, but never past the centre line)
-and has no end cap there. A lower road that crosses it (two higher roads that leave it on opposite sides) is interrupted: it ends under one edge and starts again under
-the other; two higher roads that leave it on the same side (a fork) do not interrupt it, they end on it. A higher road that ends on a lower one lies on top of it, again without an end cap. At the cut the lower
+that ends on it stops under it with its whole end hidden: both corners of its square end lie at least 1 m inside the
+higher road's edge, also where the two meet at an angle or the higher road bends there (the end may reach past the
+centre line for that). It has no end cap there. A lower road that crosses it (two higher roads that leave it on opposite sides) is interrupted: it ends under one edge and starts again under
+the other; two higher roads that leave it on the same side (a fork) do not interrupt it, they end on it. A higher road that ends on a lower one lies on top of it, again without an end cap and with its end wholly on the lower road. At the cut the lower
 road is 5 cm below the surface of the higher one, so the two surfaces do not flicker; the ground there lies on the
 junction's plane like under any junction. A piece of road between two such cuts that is shorter than half its width is left out, and the
 build says so. These overlaps are intended; they are not `road_conflict` findings and not `join_without_junction`.

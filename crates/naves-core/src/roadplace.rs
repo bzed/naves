@@ -17,13 +17,13 @@ use std::f64::consts::{PI, TAU};
 
 use crate::bridgekind::BridgeKind;
 use crate::catalog::{BridgeModel, Family, Junction, PieceCatalog, PieceKind, Port, RoadPiece};
-use crate::overlay_end::{MIN_UNDER_M, SIDE_OVERLAP_M};
+use crate::overlay_end::{EndUnder, candidate_depths, default_depth, exposure};
 use crate::roadfit::{
     EndGoal, FitError, FitPiece, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose, fit_line,
 };
 use crate::roadnet::{
     Chain, JunctionAngles, Ring, RoadGraph, Stretch, T_BEND_REACH_M, chains_with, junction_angles,
-    overlay_rank, rings,
+    overlay_rank, rings, slice_points,
 };
 
 /// The file name of a model path, with its extension (`kr_t_city_city.p3d`).
@@ -46,9 +46,8 @@ pub const JUNCTION_SHIFT_STEP_M: f64 = 6.25;
 pub const JUNCTION_SHIFT_MAX_M: f64 = 25.0;
 /// The number of steps up to [`JUNCTION_SHIFT_MAX_M`] on each side.
 const JUNCTION_SHIFT_STEPS: u32 = 4;
-/// Where the free end of a fit lands cannot be steered exactly (the pieces are 6.25 m and longer), so the
-/// cut is tried at these fractions of the top road's half width until the end lies under its edge.
-const CUT_TRIES: [f64; 5] = [1.0, 0.75, 0.5, 0.25, 0.1];
+/// The centre line of the road an end lies under is taken this far from the crossing along each of its arms.
+const TOP_REACH_M: f64 = 20.0;
 /// Where roads meet without a junction piece, the surface of the lower road is this far below the surface of
 /// the higher road, so that the two do not flicker where they overlap.
 pub const OVERLAY_DROP_M: f64 = 0.05;
@@ -510,15 +509,6 @@ impl Polyline {
     }
 }
 
-/// How far the end of a fit that arrives under another road misses the window under that road's edge: 0 when
-/// the end lies between [`MIN_UNDER_M`] and `edge` short of the crossing at the end of `line`, measured along
-/// the road. Not the Euclidean distance: a fit can overshoot its path, and an end past the crossing projects
-/// onto the end of the line, which is a miss.
-fn end_violation(line: &Polyline, end: Pose, edge: f64) -> f64 {
-    let d = line.total() - line.project((end.x, end.y));
-    (d - edge).max(MIN_UNDER_M - d).max(0.0)
-}
-
 /// How a part of a placement unit ended, for [`next_pose`].
 #[derive(Clone, Copy)]
 enum PartEnd {
@@ -597,8 +587,8 @@ struct Placer<'a> {
     fixed: BTreeMap<Arm, Pose>,
     /// How much of the end of a side arm to leave out, because it ends on a through road without junction.
     trim: BTreeMap<Arm, f64>,
-    /// The half width of the road that a trimmed arm ends under: the end has to lie within it.
-    edge: BTreeMap<Arm, f64>,
+    /// The road that a trimmed arm ends under: its end has to lie wholly under it (see [`crate::overlay_end`]).
+    under: BTreeMap<Arm, EndUnder>,
     /// Link boundaries `(chain, k)` between link `k` and `k + 1` where the chain is interrupted: it is the
     /// lower road at an overlay and the higher road lies across it.
     cuts: BTreeSet<(usize, usize)>,
@@ -675,7 +665,7 @@ impl<'a> Placer<'a> {
             needs,
             fixed: BTreeMap::new(),
             trim: BTreeMap::new(),
-            edge: BTreeMap::new(),
+            under: BTreeMap::new(),
             cuts: BTreeSet::new(),
             overlay_points: BTreeSet::new(),
             refused_points: BTreeSet::new(),
@@ -912,20 +902,54 @@ impl<'a> Placer<'a> {
         .copied()
     }
 
-    /// How far from the crossing a road that ends under a road of half width `half` stops: 2 m inside its
-    /// edge, but not nearer to the centre line than half of `half`.
-    fn cut_depth(half: f64) -> f64 {
-        (half - SIDE_OVERLAP_M).max(half / 2.0)
-    }
-
-    /// Notes that the end of `arm` lies under a road of half width `half`: it stops [`Self::cut_depth`]
-    /// from the crossing. A bridge is not shortened.
-    fn end_under(&mut self, arm: Arm, half: f64) {
+    /// Notes that the end of `arm` lies under a road of half width `half` whose arms at the node are `top`: it
+    /// stops [`default_depth`] from the crossing unless the placement finds a depth at which it is hidden better
+    /// (see [`crate::overlay_end`]). A bridge is not shortened.
+    fn end_under(&mut self, arm: Arm, half: f64, top: &[Arm]) {
         if self.graph.stretches.get(arm.0).is_some_and(|s| s.bridge) {
             return;
         }
-        self.trim.insert(arm, Self::cut_depth(half));
-        self.edge.insert(arm, half);
+        self.trim.insert(arm, default_depth(half));
+        let top = self.top_line(top);
+        self.under.insert(
+            arm,
+            EndUnder {
+                top,
+                top_half: half,
+            },
+        );
+    }
+
+    /// The first [`TOP_REACH_M`] of `arm`, from its node outwards.
+    fn arm_reach(&self, arm: Arm) -> Vec<(f64, f64)> {
+        self.arm_line(arm)
+            .map(|along| slice_points(&along, 0.0, TOP_REACH_M))
+            .unwrap_or_default()
+    }
+
+    /// The centre line near the node of the road whose arms there are `arms`: of two or more arms the pair that
+    /// continue each other best (leaving in the most nearly opposite directions), joined through the node; of one
+    /// arm, that arm alone.
+    fn top_line(&self, arms: &[Arm]) -> Vec<(f64, f64)> {
+        let mut best: Option<(f64, Arm, Arm)> = None;
+        for (i, p) in arms.iter().enumerate() {
+            for q in arms.iter().skip(i + 1) {
+                let turn = wrap(self.leaving_heading(*p) - self.leaving_heading(*q)).abs();
+                let off = PI - turn;
+                if best.is_none_or(|(b, _, _)| off < b) {
+                    best = Some((off, *p, *q));
+                }
+            }
+        }
+        match (best, arms.first()) {
+            (Some((_, p, q)), _) => {
+                let mut line: Vec<(f64, f64)> = self.arm_reach(p).into_iter().rev().collect();
+                line.extend(self.arm_reach(q).into_iter().skip(1));
+                line
+            }
+            (None, Some(p)) => self.arm_reach(*p),
+            (None, None) => Vec::new(),
+        }
     }
 
     /// Where a junction piece was refused at a node that chain `c` comes back to (a road round a turning circle:
@@ -957,7 +981,12 @@ impl<'a> Placer<'a> {
             self.cuts.insert((c, boundary));
             for end in [exit, entry] {
                 if end.0 == arm.0 {
-                    self.end_under(end, half);
+                    let top: Vec<Arm> = self
+                        .arms_at
+                        .get(&self.node_of(end))
+                        .map(|arms| arms.iter().copied().filter(|a| *a != end).collect())
+                        .unwrap_or_default();
+                    self.end_under(end, half, &top);
                 }
             }
         }
@@ -1024,7 +1053,7 @@ impl<'a> Placer<'a> {
                 .map(|arm| half_of(self, arm.0))
                 .fold(0.0, f64::max);
             for arm in [exit, entry] {
-                self.end_under(arm, half);
+                self.end_under(arm, half, sides);
             }
             self.cuts.insert((c, boundary));
             lower.extend(
@@ -1037,7 +1066,7 @@ impl<'a> Placer<'a> {
             let half = half_of(self, a.stretch);
             let mut under = false;
             for arm in sides {
-                self.end_under(*arm, half);
+                self.end_under(*arm, half, &[exit, entry]);
                 if self.chain_of.get(arm.0) == Some(&c) {
                     // the other end of this very chain (a ring): it is not another road
                 } else if outranks(self, *arm) {
@@ -1397,6 +1426,24 @@ impl<'a> Placer<'a> {
             return Ok(());
         }
 
+        // a start under another road is placed exactly: at the first depth where its end is hidden, else where it
+        // shows least
+        let trim_start = match (self.under.get(&entry_arm), fixed_start) {
+            (Some(under), None) => {
+                let mut best: Option<(f64, f64)> = None;
+                for depth in candidate_depths(under.top_half) {
+                    let shows = exposure(line.pose_at(depth), width / 2.0, under);
+                    if best.is_none_or(|(b, _)| shows < b) {
+                        best = Some((shows, depth));
+                    }
+                    if shows <= 0.0 {
+                        break;
+                    }
+                }
+                best.map_or(trim_start, |(_, depth)| depth)
+            }
+            _ => trim_start,
+        };
         let mut items: Vec<Item> = Vec::new();
         let start_pose = fixed_start.unwrap_or_else(|| line.pose_at(trim_start));
         let mut pose = start_pose;
@@ -1618,18 +1665,16 @@ impl<'a> Placer<'a> {
             (line.slice(s_cur, s_end), EndGoal::Free)
         };
         if trim_end > 0.0
-            && let Some(&edge) = self.edge.get(&exit_arm)
+            && let Some(under) = self.under.get(&exit_arm).cloned()
             && !ring
             && fixed_end.is_none()
             && path.len() >= 2
         {
             // the road arrives under another one: the pieces cannot be steered to a metre, so the cut is
-            // moved until the last piece ends under the edge of the road above, short of its centre line
+            // moved until the end of the last piece lies wholly under the road above (see `overlay_end`)
             let whole = path.clone();
             let mut best: Option<(f64, Vec<FitPiece>, Pose)> = None;
-            let depths =
-                std::iter::once(Self::cut_depth(edge)).chain(CUT_TRIES.iter().map(|f| edge * f));
-            for depth in depths {
+            for depth in candidate_depths(under.top_half) {
                 let s_end = (total - depth).max(s_cur);
                 let mut trial = line.slice(s_cur, s_end);
                 trial.dedup();
@@ -1638,7 +1683,7 @@ impl<'a> Placer<'a> {
                 }
                 let (pieces, end) =
                     self.fit_part(&trial, pose, EndGoal::Free, family, &stretch_id)?;
-                let violation = end_violation(&line, end, edge);
+                let violation = exposure(end, width / 2.0, &under);
                 let better = best.as_ref().is_none_or(|(v, _, _)| violation < *v);
                 if better {
                     best = Some((violation, pieces, end));
@@ -2764,15 +2809,6 @@ mod tests {
         );
     }
 
-    /// A road going north for 10 m that ends at the crossing (0, 10).
-    fn line() -> Polyline {
-        Polyline {
-            points: vec![(0.0, 0.0), (0.0, 10.0)],
-            cum: vec![0.0, 10.0],
-            link_start: vec![0.0],
-        }
-    }
-
     fn spots(list: &[(f64, f64, bool)]) -> Vec<Spot> {
         list.iter()
             .map(|&(crossing, place, moved)| Spot {
@@ -2872,24 +2908,5 @@ mod tests {
         assert!(!improves(&base, &network(2, 2, 1)));
         // a join without junction added
         assert!(!improves(&base, &network(2, 3, 2)));
-    }
-
-    #[test]
-    fn an_end_inside_the_window_is_no_miss() {
-        assert!(end_violation(&line(), pose(0.0, 8.0), 3.0) <= 0.0);
-    }
-
-    #[test]
-    fn an_end_short_of_the_edge_is_a_miss() {
-        assert!((end_violation(&line(), pose(0.0, 5.0), 3.0) - 2.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn an_end_past_the_centre_line_is_a_miss_whatever_its_distance() {
-        // 0.5 m beyond the crossing: its Euclidean distance (0.5) lies inside the window, but it is past
-        // the centre line
-        assert!(end_violation(&line(), pose(0.0, 10.5), 3.0) > 0.0);
-        // and one that overshoots sideways as well
-        assert!(end_violation(&line(), pose(1.0, 11.0), 3.0) > 0.0);
     }
 }
