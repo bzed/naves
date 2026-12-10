@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::heightmap::Heightmap;
 use crate::junctions::{ARM_REACH_M, HOLD_M, Junction, JunctionKind, Junctions};
 use crate::limits::RAMP_JOINT_MIN_M;
 use crate::roadplace::{OVERLAY_DROP_M, PlacedKind, PlacedNetwork};
@@ -76,6 +77,9 @@ pub(super) fn overlay_drop(junction: &Junction, ids: &BTreeSet<String>) -> f64 {
 /// The holds of the joints of the chain `roads`, one per joint of the strip as the height solve builds it (the
 /// joints of a bridge deck share one variable), with the position of each joint.
 ///
+/// `ground` is the heightmap the height solve uses: the joints added at an overlay depend on it (see `overlay_joints`),
+/// so that the joints listed here are those of the solved strip.
+///
 /// For measuring (the `road-analysis` tool and the tests); not part of the library's interface.
 #[doc(hidden)]
 #[must_use]
@@ -84,8 +88,9 @@ pub fn chain_holds(
     roads: &[usize],
     cell: f64,
     junctions: &Junctions,
+    ground: &Heightmap,
 ) -> Vec<((f64, f64), Option<Hold>)> {
-    holds_of(net, roads, cell, junctions, true)
+    holds_of(net, roads, cell, junctions, ground, true)
 }
 
 /// [`chain_holds`] without the check that the chain belongs to the junction, to count what the check removes.
@@ -96,8 +101,9 @@ pub fn chain_holds_unchecked(
     roads: &[usize],
     cell: f64,
     junctions: &Junctions,
+    ground: &Heightmap,
 ) -> Vec<((f64, f64), Option<Hold>)> {
-    holds_of(net, roads, cell, junctions, false)
+    holds_of(net, roads, cell, junctions, ground, false)
 }
 
 fn holds_of(
@@ -105,9 +111,11 @@ fn holds_of(
     roads: &[usize],
     cell: f64,
     junctions: &Junctions,
+    ground: &Heightmap,
     check: bool,
 ) -> Vec<((f64, f64), Option<Hold>)> {
-    let Some(chain) = chain_of(net, roads, cell, junctions, None) else {
+    let ground_at = |p: (f64, f64)| f64::from(ground.sample(p.0, p.1).height);
+    let Some(chain) = chain_of(net, roads, cell, junctions, Some(&ground_at)) else {
         return Vec::new();
     };
     let half_width = chain

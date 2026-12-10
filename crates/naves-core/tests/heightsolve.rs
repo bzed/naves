@@ -454,7 +454,7 @@ fn held_joints(
 ) -> Vec<(f64, f64, f64)> {
     let mut out = Vec::new();
     for (strip, roads) in p.strips.iter().zip(&net.chains) {
-        let holds = chain_holds(net, roads, f64::from(hm.cell_m), junctions);
+        let holds = chain_holds(net, roads, f64::from(hm.cell_m), junctions, hm);
         for (joint, (_, hold)) in strip.joints.iter().zip(&holds) {
             if hold.is_some() {
                 out.push(*joint);
@@ -2358,7 +2358,7 @@ fn a_plain_road_is_held_to_a_junction_it_passes_at_a_joint_of_its_own_not_by_a_c
         }],
         ..Junctions::default()
     };
-    let holds = chain_holds(&net, &net.chains[0], 4.0, &junctions);
+    let holds = chain_holds(&net, &net.chains[0], 4.0, &junctions, &flat_100());
     let held: Vec<_> = holds.iter().filter_map(|(_, h)| h.as_ref()).collect();
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0].rule, naves_core::profile::HoldRule::Patch);
@@ -2737,7 +2737,7 @@ fn a_road_that_passes_through_a_patch_without_a_joint_gets_joints_where_it_enter
     for y in [134.6, 137.5, 140.4] {
         assert!((strip_height_at(&p, y) - plane).abs() < 0.01, "{y}");
     }
-    let holds = chain_holds(&net, &net.chains[0], 4.0, &junctions);
+    let holds = chain_holds(&net, &net.chains[0], 4.0, &junctions, &hm);
     let held: Vec<_> = holds.iter().filter_map(|(_, h)| h.as_ref()).collect();
     assert_eq!(held.len(), 2, "{held:?}");
     assert!(
@@ -2756,7 +2756,7 @@ fn a_new_joint_is_not_added_within_the_minimum_distance_of_an_existing_one() {
     let (net, junctions) = passing_junction(127.0, 1.5);
     let (p, solved) = solve_plain(&net, &hm, &junctions, &[]).unwrap();
     assert_eq!(p.strips[0].joints.len(), 9, "{:?}", p.strips[0].joints);
-    let holds = chain_holds(&net, &net.chains[0], 4.0, &junctions);
+    let holds = chain_holds(&net, &net.chains[0], 4.0, &junctions, &hm);
     let held: Vec<(usize, _)> = holds
         .iter()
         .enumerate()
@@ -2927,7 +2927,7 @@ fn an_entry_holds_only_the_joints_inward_that_lie_over_the_lot() {
         &[entry],
         &hm,
     );
-    let holds = chain_holds(&net, &net.chains[0], f64::from(hm.cell_m), &junctions);
+    let holds = chain_holds(&net, &net.chains[0], f64::from(hm.cell_m), &junctions, &hm);
     let hold_at = |x: f64| {
         holds
             .iter()
@@ -2993,7 +2993,7 @@ fn an_entry_holds_only_the_joints_inward_that_lie_within_reach_over_the_lot() {
         &[entry],
         &hm,
     );
-    let holds = chain_holds(&net, &net.chains[0], f64::from(hm.cell_m), &junctions);
+    let holds = chain_holds(&net, &net.chains[0], f64::from(hm.cell_m), &junctions, &hm);
     let hold_at = |x: f64| {
         holds
             .iter()
@@ -3428,7 +3428,7 @@ fn an_entry_follows_the_ground_it_gets_when_the_surface_is_scaled() {
     );
     let (p, _) = solve_plain(&net, &hm, &junctions, &side_slopes(&net, &hm)).unwrap();
     // the joints the entry holds (within its reach) are on the target the terrain gets
-    for (at, _) in chain_holds(&net, &net.chains[0], 6.25, &junctions)
+    for (at, _) in chain_holds(&net, &net.chains[0], 6.25, &junctions, &hm)
         .iter()
         .filter(|(at, hold)| hold.is_some() && (at.0 - 290.0).abs() <= 12.875)
     {

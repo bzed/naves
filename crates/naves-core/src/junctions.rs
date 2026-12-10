@@ -789,7 +789,7 @@ pub fn find_junctions(net: &PlacedNetwork, graph: &RoadGraph, base: &Heightmap) 
         .map(|ring| ring_plane(base, ring, graph))
         .collect();
     let mut junctions = merged(&lines, &raw, &raw_links(&lines, &raw), base, &rings);
-    junctions.links = held_links(net, f64::from(base.cell_m), &junctions);
+    junctions.links = held_links(net, f64::from(base.cell_m), &junctions, base);
     junctions
 }
 
@@ -987,7 +987,7 @@ pub fn add_lot_entries(
     // the junctions stay sorted by position
     junctions.points.sort_by(|a, b| by_position(&a.at, &b.at));
     // the links are made again with the entries among the junctions, so that a link over its ceiling is reported
-    junctions.links = held_links(net, cell, junctions);
+    junctions.links = held_links(net, cell, junctions, base);
     junctions.unresolved.clear();
 }
 
@@ -996,7 +996,12 @@ pub fn add_lot_entries(
 /// length is the length along the chain between the two joints, at least 1 m, so that the grade of a link
 /// is the grade between the places where the heights are actually held. Sorted by ends and
 /// length, which does not depend on the order of the roads.
-fn held_links(net: &PlacedNetwork, cell: f64, junctions: &Junctions) -> Vec<Link> {
+fn held_links(
+    net: &PlacedNetwork,
+    cell: f64,
+    junctions: &Junctions,
+    ground: &Heightmap,
+) -> Vec<Link> {
     let mut out = Vec::new();
     for chain in &net.chains {
         let Some(family) = chain
@@ -1006,7 +1011,7 @@ fn held_links(net: &PlacedNetwork, cell: f64, junctions: &Junctions) -> Vec<Link
         else {
             continue;
         };
-        let holds = chain_holds(net, chain, cell, junctions);
+        let holds = chain_holds(net, chain, cell, junctions, ground);
         let mut along = 0.0;
         let mut previous: Option<((f64, f64), usize, f64)> = None;
         let mut last: Option<(f64, f64)> = None;

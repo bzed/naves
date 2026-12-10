@@ -425,10 +425,10 @@ fn near_reaches_beyond_the_patch_by_the_given_distance() {
 
 /// For every two consecutive held joints of a chain that take their heights from different junctions: a link
 /// between those junctions with the length along the chain between the two joints.
-fn assert_links_are_the_spans(net: &PlacedNetwork, j: &Junctions) {
+fn assert_links_are_the_spans(net: &PlacedNetwork, j: &Junctions, hm: &Heightmap) {
     let mut pairs = 0;
     for chain in &net.chains {
-        let holds = chain_holds(net, chain, 3.125, j);
+        let holds = chain_holds(net, chain, 3.125, j, hm);
         let mut along = 0.0;
         let mut previous: Option<(usize, f64)> = None;
         for (i, (at, hold)) in holds.iter().enumerate() {
@@ -461,10 +461,10 @@ fn assert_links_are_the_spans(net: &PlacedNetwork, j: &Junctions) {
 fn the_links_are_the_spans_between_the_joints_that_are_held() {
     let (net, graph) = grid_of_roads();
     let hm = terrain(256, 3.125, |x, y| 100.0 + 0.2 * x - 0.1 * y);
-    assert_links_are_the_spans(&net, &find_junctions(&net, &graph, &hm));
+    assert_links_are_the_spans(&net, &find_junctions(&net, &graph, &hm), &hm);
     let (net, graph) = two_side_roads_meeting_a_road_at(20.0, 120.0);
     let hm = terrain(128, 3.125, |x, _| 100.0 + 0.01 * x);
-    assert_links_are_the_spans(&net, &find_junctions(&net, &graph, &hm));
+    assert_links_are_the_spans(&net, &find_junctions(&net, &graph, &hm), &hm);
 }
 
 #[test]
@@ -509,7 +509,7 @@ fn a_junction_between_two_joints_holds_a_joint_where_the_road_passes_through_its
     let hm = terrain(128, 3.125, |_, _| 100.0);
     let j = find_junctions(&net, &RoadGraph::default(), &hm);
     assert_eq!(j.points.len(), 2, "{j:?}");
-    let held: Vec<usize> = chain_holds(&net, &net.chains[0], 3.125, &j)
+    let held: Vec<usize> = chain_holds(&net, &net.chains[0], 3.125, &j, &hm)
         .iter()
         .enumerate()
         .filter(|(_, (_, h))| h.is_some())
@@ -518,7 +518,7 @@ fn a_junction_between_two_joints_holds_a_joint_where_the_road_passes_through_its
     assert_eq!(held, vec![5, 10], "{j:?}");
     let spans: Vec<f64> = j.links.iter().map(|l| l.length).collect();
     assert!(spans.iter().any(|s| (s - 100.0).abs() < 1e-6), "{spans:?}");
-    assert_links_are_the_spans(&net, &j);
+    assert_links_are_the_spans(&net, &j, &hm);
 }
 
 /// A chain of `count` pieces of `length` metres from `from` along `direction` (a unit vector), as one stretch.
@@ -574,8 +574,13 @@ fn one_junction_of(at: (f64, f64), patch_m: f64, names: &[&str], kind: JunctionK
     }
 }
 
-fn held_rules(net: &PlacedNetwork, chain: usize, j: &Junctions) -> Vec<Option<HoldRule>> {
-    chain_holds(net, &net.chains[chain], 3.125, j)
+fn held_rules(
+    net: &PlacedNetwork,
+    chain: usize,
+    j: &Junctions,
+    hm: &Heightmap,
+) -> Vec<Option<HoldRule>> {
+    chain_holds(net, &net.chains[chain], 3.125, j, hm)
         .iter()
         .map(|(_, h)| h.map(|h| h.rule))
         .collect()
@@ -589,7 +594,7 @@ fn a_chain_that_ends_beyond_the_patch_is_held_at_its_end() {
         run_of("s", Family::Asf3, (100.0, 103.0), (0.0, 1.0), 25.0, 4),
     ]);
     let j = one_junction_of((100.0, 100.0), 0.5, &["s", "t"], JunctionKind::Join);
-    let rules = held_rules(&net, 1, &j);
+    let rules = held_rules(&net, 1, &j, &terrain(128, 3.125, |_, _| 100.0));
     assert_eq!(rules[0], Some(HoldRule::End), "{rules:?}");
     assert!(rules[1..].iter().all(Option::is_none), "{rules:?}");
 }
@@ -622,7 +627,7 @@ fn joints_inward_of_a_held_end_are_held_while_they_lie_on_the_other_road() {
         side,
     ]);
     let j = one_junction_of((100.0, 100.0), 3.5, &["s", "t"], JunctionKind::Join);
-    let rules = held_rules(&net, 1, &j);
+    let rules = held_rules(&net, 1, &j, &terrain(128, 3.125, |_, _| 100.0));
     assert_eq!(
         rules,
         vec![None, Some(HoldRule::Inward), Some(HoldRule::Patch)]
@@ -639,7 +644,7 @@ fn a_junction_piece_holds_both_its_joints() {
         .iter()
         .position(|c| c.iter().any(|i| net.roads[*i].kind == PlacedKind::Junction))
         .unwrap();
-    let rules = held_rules(&net, through, &j);
+    let rules = held_rules(&net, through, &j, &hm);
     assert_eq!(
         rules
             .iter()
@@ -662,7 +667,7 @@ fn a_chain_that_passes_a_junction_is_held_at_the_one_joint_nearest_it() {
         20,
     )]);
     let j = one_junction_of((100.0, 100.0), 7.0, &["t"], JunctionKind::Join);
-    let rules = held_rules(&net, 0, &j);
+    let rules = held_rules(&net, 0, &j, &terrain(128, 3.125, |_, _| 100.0));
     assert_eq!(rules.iter().filter(|r| r.is_some()).count(), 1, "{rules:?}");
     assert!(rules.contains(&Some(HoldRule::Patch)), "{rules:?}");
 }
@@ -693,9 +698,13 @@ fn a_parallel_street_beside_a_junction_keeps_its_own_height() {
         .iter()
         .position(|c| net.roads[c[0]].slot.stretch.starts_with("3:"))
         .unwrap();
-    assert!(held_rules(&net, street, &j).iter().all(Option::is_none));
+    assert!(
+        held_rules(&net, street, &j, &hm)
+            .iter()
+            .all(Option::is_none)
+    );
     // without the check it would be held: the check is what keeps it
-    let unchecked = chain_holds_unchecked(&net, &net.chains[street], 3.125, &j);
+    let unchecked = chain_holds_unchecked(&net, &net.chains[street], 3.125, &j, &hm);
     assert!(unchecked.iter().any(|(_, h)| h.is_some()));
 }
 
@@ -724,9 +733,9 @@ fn a_road_that_crosses_a_junction_above_it_is_not_held_to_it() {
         .iter()
         .position(|c| net.roads[c[0]].slot.stretch.starts_with("3:"))
         .unwrap();
-    assert!(held_rules(&net, above, &j).iter().all(Option::is_none));
+    assert!(held_rules(&net, above, &j, &hm).iter().all(Option::is_none));
     assert!(
-        chain_holds_unchecked(&net, &net.chains[above], 3.125, &j)
+        chain_holds_unchecked(&net, &net.chains[above], 3.125, &j, &hm)
             .iter()
             .any(|(_, h)| h.is_some())
     );
@@ -1124,7 +1133,7 @@ fn an_entry_is_a_junction_at_the_placed_end_with_the_lots_surface() {
     // the lot is there for the ground target of through roads
     assert_eq!(junctions.lots, [lot]);
     // the links are made again with the entry among the junctions
-    let holds = chain_holds(&net, &net.chains[0], 6.25, &junctions);
+    let holds = chain_holds(&net, &net.chains[0], 6.25, &junctions, &hm);
     assert_eq!(
         holds.last().and_then(|(_, h)| *h).map(|h| h.junction),
         Some(0)

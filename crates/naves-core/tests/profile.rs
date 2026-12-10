@@ -2568,3 +2568,37 @@ fn a_road_coming_down_a_steep_bank_onto_an_overlay_is_not_held_at_the_band_exit(
     }
     assert!(checked > 0, "no strip of the track");
 }
+
+#[test]
+fn the_holds_of_a_chain_have_the_joints_of_its_solved_strip() {
+    // the same steep bank: `chain_holds` decides the joints added at an overlay with the ground the solve uses, so
+    // it lists the joints of the strip, no more
+    let angle = 45_f64.to_radians();
+    let (net, graph) = placed(&[
+        feature(
+            1,
+            Family::Asf3,
+            &[1, 2, 3],
+            &[(50.0, 200.0), (200.0, 200.0), (350.0, 200.0)],
+        ),
+        feature(
+            2,
+            Family::Mud,
+            &[2, 4],
+            &[
+                (200.0, 200.0),
+                (200.0 + 150.0 * angle.cos(), 200.0 + 150.0 * angle.sin()),
+            ],
+        ),
+    ]);
+    let hm = terrain(128, 3.125, |_, y| 100.0 + 0.4 * (y - 200.0).max(0.0));
+    let found = find_junctions(&net, &graph, &hm);
+    let (profiles, _) = solve_clearing(&net, &hm, &found, &[], &RoadGraph::default(), &|_| None);
+    for (strip, chain) in profiles.strips.iter().zip(&net.chains) {
+        let holds = naves_core::profile::chain_holds(&net, chain, 3.125, &found, &hm);
+        assert_eq!(holds.len(), strip.joints.len());
+        for (joint, (at, _)) in strip.joints.iter().zip(&holds) {
+            assert!((joint.0 - at.0).hypot(joint.1 - at.1) < 1e-6);
+        }
+    }
+}
