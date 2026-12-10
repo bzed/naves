@@ -802,8 +802,14 @@ const LEVELLED_MATCH_M: f64 = 2.0;
 /// around the two is shaped for it. The plane's `gradient` is the line's slope, not the ground's along the through road.
 ///
 /// A crossing whose junction is not in `junctions` (a place the placement dropped) and one whose line has no height
-/// there is left as it is.
-pub fn hold_levelled_crossings(junctions: &mut Junctions, levelled: &[Levelled]) {
+/// there is left as it is. The links are made again where a plane was given, with the holds the junctions have then.
+pub fn hold_levelled_crossings(
+    junctions: &mut Junctions,
+    net: &PlacedNetwork,
+    levelled: &[Levelled],
+    base: &Heightmap,
+) {
+    let mut changed = false;
     for crossing in levelled {
         let Some(line) = &crossing.line else {
             continue;
@@ -826,7 +832,12 @@ pub fn hold_levelled_crossings(junctions: &mut Junctions, levelled: &[Levelled])
             junction.height = height;
             junction.gradient = gradient;
             junction.fixed = true;
+            changed = true;
         }
+    }
+    if changed {
+        // a junction whose plane is given is held at fewer joints (see `profile`), so the links are made again
+        junctions.links = held_links(net, f64::from(base.cell_m), junctions, base);
     }
 }
 

@@ -1294,3 +1294,57 @@ fn an_entry_of_a_heightmap_without_a_cell_takes_only_the_surface_gradient() {
     assert!((entry.gradient.0 - 0.02).abs() < 1e-12, "{entry:?}");
     assert!(entry.gradient.1.abs() < 1e-12, "{entry:?}");
 }
+
+#[test]
+fn the_links_follow_the_junctions_a_levelled_crossing_fixes() {
+    use naves_core::junctions::hold_levelled_crossings;
+    use naves_core::roadnet::{Levelled, LevelledLine};
+    // a Mud track between two Asf3 roads on a gentle bank, overlaid at both ends: the junction at its foot is a levelled
+    // crossing, whose plane is given, so the road is not held at its band exit there; the links are those of the
+    // joints that are held after that
+    let angle = 45_f64.to_radians();
+    let (net, graph) = placed(&[
+        feature(
+            1,
+            Family::Asf3,
+            &[1, 2, 3],
+            &[(50.0, 200.0), (200.0, 200.0), (350.0, 200.0)],
+        ),
+        feature(
+            2,
+            Family::Mud,
+            &[2, 5],
+            &[
+                (200.0, 200.0),
+                (200.0 + 50.0 * angle.cos(), 200.0 + 50.0 * angle.sin()),
+            ],
+        ),
+        feature(
+            3,
+            Family::Asf3,
+            &[21, 5, 22],
+            &[
+                (150.0, 200.0 + 50.0 * angle.sin()),
+                (200.0 + 50.0 * angle.cos(), 200.0 + 50.0 * angle.sin()),
+                (350.0, 200.0 + 50.0 * angle.sin()),
+            ],
+        ),
+    ]);
+    let hm = terrain(128, 3.125, |_, y| 100.0 + 0.15 * (y - 200.0).max(0.0));
+    let mut j = find_junctions(&net, &graph, &hm);
+    assert_eq!(j.points.len(), 2, "{:?}", j.points);
+    let levelled = [Levelled {
+        bridge: "1".to_string(),
+        road: "2".to_string(),
+        at: (200.0, 200.0),
+        height_m: 0.0,
+        line: Some(LevelledLine {
+            points: vec![(50.0, 200.0), (350.0, 200.0)],
+            heights: (100.0, 100.0),
+        }),
+        pieces: Vec::new(),
+    }];
+    hold_levelled_crossings(&mut j, &net, &levelled, &hm);
+    assert!(j.points.iter().any(|p| p.fixed));
+    assert_links_are_the_spans(&net, &j, &hm);
+}
