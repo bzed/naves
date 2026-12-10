@@ -17,6 +17,7 @@ use std::f64::consts::{PI, TAU};
 
 use crate::bridgekind::BridgeKind;
 use crate::catalog::{BridgeModel, Family, Junction, PieceCatalog, PieceKind, Port, RoadPiece};
+use crate::overlay_end::{MIN_UNDER_M, SIDE_OVERLAP_M};
 use crate::roadfit::{
     EndGoal, FitError, FitPiece, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose, fit_line,
 };
@@ -45,11 +46,6 @@ pub const JUNCTION_SHIFT_STEP_M: f64 = 6.25;
 pub const JUNCTION_SHIFT_MAX_M: f64 = 25.0;
 /// The number of steps up to [`JUNCTION_SHIFT_MAX_M`] on each side.
 const JUNCTION_SHIFT_STEPS: u32 = 4;
-/// A road that ends under another one reaches this far under its edge (but not past half its width: the
-/// centre line is never crossed).
-const SIDE_OVERLAP_M: f64 = 2.0;
-/// The end of a road under another one is at least this far from the other road's centre line.
-const MIN_UNDER_M: f64 = 0.1;
 /// Where the free end of a fit lands cannot be steered exactly (the pieces are 6.25 m and longer), so the
 /// cut is tried at these fractions of the top road's half width until the end lies under its edge.
 const CUT_TRIES: [f64; 5] = [1.0, 0.75, 0.5, 0.25, 0.1];

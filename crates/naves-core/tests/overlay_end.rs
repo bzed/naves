@@ -1,0 +1,108 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! How far the square end of a road shows beyond the road it ends under.
+
+use naves_core::overlay_end::{
+    END_REACH_M, EndUnder, MIN_UNDER_M, candidate_depths, exposure, meeting_angle_deg,
+};
+use naves_core::roadfit::Pose;
+
+fn straight(top_half: f64) -> EndUnder {
+    EndUnder {
+        top: vec![(-50.0, 0.0), (50.0, 0.0)],
+        top_half,
+    }
+}
+
+fn end(x: f64, y: f64, deg: f64) -> Pose {
+    Pose {
+        x,
+        y,
+        heading: deg.to_radians(),
+    }
+}
+
+#[test]
+fn a_square_end_a_metre_and_a_half_in_is_covered() {
+    // a dirt track (half 2.5) on a dirt track, at right angles, its end 1.5 m from the centre line
+    assert!(exposure(end(0.0, 1.5, 180.0), 2.5, &straight(2.5)).abs() < 1e-9);
+}
+
+#[test]
+fn an_end_at_the_edge_shows_by_the_reach() {
+    // site 68: an end at the nominal edge shows by END_REACH_M
+    let e = exposure(end(0.0, 2.5, 180.0), 2.5, &straight(2.5));
+    assert!((e - END_REACH_M).abs() < 1e-9, "{e}");
+}
+
+#[test]
+fn an_oblique_end_shows_by_its_far_corner() {
+    // a track (half 2.5) at 45 degrees on asphalt 3 (half 3.5), its end 1.24 m from the centre line: the corners
+    // lie 1.24 ± 2.5·cos 45° off it, the limit is 2.5
+    let e = exposure(end(0.0, 1.24, 225.0), 2.5, &straight(3.5));
+    let want = 1.24 + 2.5 * 45_f64.to_radians().cos() - 2.5;
+    assert!((e - want).abs() < 1e-6, "{e}");
+}
+
+#[test]
+fn an_end_past_the_centre_line_is_covered_while_its_corners_are() {
+    assert!(exposure(end(0.0, -0.5, 180.0), 2.5, &straight(3.5)).abs() < 1e-9);
+}
+
+#[test]
+fn the_band_of_a_bent_road_follows_the_bend() {
+    // the top road bends by 30 degrees at the origin; an end beside the second leg, 1 m off it, is covered,
+    // though it lies far off the tangent of the first leg
+    let a = 30_f64.to_radians();
+    let under = EndUnder {
+        top: vec![(-50.0, 0.0), (0.0, 0.0), (50.0 * a.cos(), 50.0 * a.sin())],
+        top_half: 3.5,
+    };
+    let (x, y) = (20.0 * a.cos() - a.sin(), 20.0 * a.sin() + a.cos());
+    // square to the second leg, pointing into it
+    let pose = end(x, y, 180.0 - 30.0);
+    assert!(exposure(pose, 2.5, &under).abs() < 1e-9);
+}
+
+#[test]
+fn bad_input_is_never_covered() {
+    assert!(exposure(end(f64::NAN, 0.0, 180.0), 2.5, &straight(2.5)).is_infinite());
+    let point = EndUnder {
+        top: vec![(0.0, 0.0)],
+        top_half: 2.5,
+    };
+    assert!(exposure(end(0.0, 0.0, 180.0), 2.5, &point).is_infinite());
+    assert!(exposure(end(0.0, 0.0, 180.0), f64::NAN, &straight(2.5)).is_infinite());
+    assert!(exposure(end(0.0, 0.0, 180.0), 2.5, &straight(f64::INFINITY)).is_infinite());
+}
+
+#[test]
+fn the_meeting_angle_is_folded() {
+    for (deg, want) in [
+        (180.0, 90.0),
+        (225.0, 45.0),
+        (315.0, 45.0),
+        (90.0, 0.0),
+        (20.0, 70.0),
+    ] {
+        let got = meeting_angle_deg(end(0.0, 1.0, deg), &straight(2.5));
+        assert!((got - want).abs() < 1e-9, "{deg}: {got}");
+    }
+}
+
+#[test]
+fn depths_start_with_the_old_default_and_end_at_the_minimum() {
+    let d = candidate_depths(5.0);
+    assert!((d[0] - 3.0).abs() < 1e-9, "{d:?}");
+    assert!((d[1] - 4.0).abs() < 1e-9, "{d:?}");
+    assert!((d[d.len() - 1] - MIN_UNDER_M).abs() < 1e-9, "{d:?}");
+    assert!(d[1..].windows(2).all(|w| w[0] > w[1]), "{d:?}");
+    assert!(d.iter().all(|x| (MIN_UNDER_M..=4.0).contains(x)), "{d:?}");
+    // no depth twice: at a half width of 2.5 the default 1.25 lies on the grid that starts at 1.5
+    let d = candidate_depths(2.5);
+    let mut s = d.clone();
+    s.sort_by(f64::total_cmp);
+    s.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    assert_eq!(s.len(), d.len(), "{d:?}");
+}
