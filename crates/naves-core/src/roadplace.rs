@@ -19,7 +19,7 @@ use crate::bridgekind::BridgeKind;
 use crate::catalog::{BridgeModel, Family, Junction, PieceCatalog, PieceKind, Port, RoadPiece};
 use crate::overlay_end::{
     EndUnder, SHOWS_TOLERATED_M, STALL_TRIES, candidate_depths, default_depth, exposure,
-    meeting_angle_deg,
+    exposure_cap, meeting_angle_deg, shortfall,
 };
 use crate::roadfit::{
     EndGoal, FitError, FitPiece, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose, fit_line,
@@ -210,6 +210,9 @@ pub struct RoadGap {
     /// Nothing could be placed on the stretch (its end is free, so it has nothing to miss): `gap_m` is the
     /// length of the part and `at` its start.
     pub nothing_placed: bool,
+    /// The road ends under another road and stops short of it: `gap_m` is how far its end lies from the edge of
+    /// that road and `at` the end.
+    pub short_of_road: bool,
 }
 
 /// A place where roads meet without a junction piece and the higher road runs on over the lower one: the
@@ -940,8 +943,32 @@ impl<'a> Placer<'a> {
     }
 
     /// Reports the end `end` of `stretch` under the road `under` if it shows by more than [`SHOWS_TOLERATED_M`].
-    fn end_shows(&mut self, stretch: usize, end: Pose, shows: f64, under: &EndUnder) {
-        if shows > SHOWS_TOLERATED_M
+    ///
+    /// No square end under a road shows by more than [`exposure_cap`]; what shows more lies away from that road,
+    /// and is reported as a road that does not reach it (a `road_gap`), not as an end that shows.
+    fn end_shows(
+        &mut self,
+        stretch: usize,
+        end: Pose,
+        shows: f64,
+        lower_half: f64,
+        under: &EndUnder,
+    ) {
+        if shows > exposure_cap(lower_half, under) {
+            let short = shortfall(end, under);
+            if short.is_finite()
+                && let Some(id) = self.stretch_id(stretch)
+            {
+                self.out.gaps.push(RoadGap {
+                    stretch: id,
+                    at: (end.x, end.y),
+                    gap_m: short,
+                    heading_error_deg: 0.0,
+                    nothing_placed: false,
+                    short_of_road: true,
+                });
+            }
+        } else if shows > SHOWS_TOLERATED_M
             && shows.is_finite()
             && let Some(id) = self.stretch_id(stretch)
         {
@@ -1329,6 +1356,7 @@ impl<'a> Placer<'a> {
                 gap_m: gap,
                 heading_error_deg: wrap(end.heading - goal.heading).abs().to_degrees(),
                 nothing_placed: false,
+                short_of_road: false,
             });
         }
     }
@@ -1358,6 +1386,7 @@ impl<'a> Placer<'a> {
                 gap_m: length,
                 heading_error_deg: 0.0,
                 nothing_placed: true,
+                short_of_road: false,
             });
         }
     }
@@ -1463,6 +1492,7 @@ impl<'a> Placer<'a> {
         // a start under another road is placed exactly: at the first depth where its end is hidden, else where it
         // shows least; a part whose far end is fitted to a fixed port keeps the default depth, because another start
         // moves the piece lattice and the part then misses the port (a `road_gap`)
+        let mut start_shows: Option<(Pose, f64, EndUnder)> = None;
         let trim_start = match (self.under.get(&entry_arm).cloned(), fixed_start) {
             (Some(under), None) => {
                 let mut best: Option<(f64, f64)> = None;
@@ -1482,7 +1512,8 @@ impl<'a> Placer<'a> {
                 }
                 match best {
                     Some((shows, depth)) => {
-                        self.end_shows(head.stretch, line.pose_at(depth), shows, &under);
+                        // reported only if the run gets pieces (see below)
+                        start_shows = Some((line.pose_at(depth), shows, under));
                         depth
                     }
                     None => trim_start,
@@ -1744,7 +1775,7 @@ impl<'a> Placer<'a> {
             }
             if let Some((shows, pieces, end)) = best {
                 if !pieces.is_empty() {
-                    self.end_shows(tail.stretch, end, shows, &under);
+                    self.end_shows(tail.stretch, end, shows, width / 2.0, &under);
                 }
                 if pieces.is_empty() {
                     self.report_unplaced(&stretch_id, family, &whole);
@@ -1801,6 +1832,11 @@ impl<'a> Placer<'a> {
                     Some(links.len() - 1),
                 ));
             }
+        }
+        if let Some((pose, shows, under)) = start_shows
+            && items.iter().any(|i| i.road.kind == PlacedKind::Piece)
+        {
+            self.end_shows(head.stretch, pose, shows, width / 2.0, &under);
         }
         self.finish_unit(&links, &line, items, cap_start, cap_end);
         Ok(())
@@ -2924,6 +2960,7 @@ mod tests {
                 gap_m: 1.0,
                 heading_error_deg: 0.0,
                 nothing_placed: false,
+                short_of_road: false,
             });
         }
         for _ in 0..junctions {

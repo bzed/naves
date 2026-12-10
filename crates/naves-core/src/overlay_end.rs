@@ -108,6 +108,26 @@ pub fn exposure(end: Pose, lower_half: f64, under: &EndUnder) -> f64 {
     worst
 }
 
+/// The most a square end of a road of half width `lower_half` that lies under the road `under` can show:
+/// `top_half + lower_half`. An end that shows more does not lie under that road at all.
+#[must_use]
+pub fn exposure_cap(lower_half: f64, under: &EndUnder) -> f64 {
+    under.top_half + lower_half
+}
+
+/// How far the centre of the end `end` lies from the edge of the road `under`: its centre line's distance less
+/// `top_half`, never negative. Infinite for input that is not finite and for a centre line of fewer than two points.
+#[must_use]
+pub fn shortfall(end: Pose, under: &EndUnder) -> f64 {
+    if !(end.x.is_finite() && end.y.is_finite() && under.top_half.is_finite()) {
+        return f64::INFINITY;
+    }
+    match distance_to((end.x, end.y), &under.top) {
+        Some(d) if d.is_finite() => (d - under.top_half).max(0.0),
+        _ => f64::INFINITY,
+    }
+}
+
 /// The angle in degrees, 0 to 90, between the heading of `end` and the segment of the other road's centre line
 /// nearest to it. 0 for a centre line of fewer than two points.
 #[must_use]

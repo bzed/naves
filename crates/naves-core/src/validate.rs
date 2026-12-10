@@ -474,7 +474,12 @@ fn meeting_violations(net: &PlacedNetwork) -> Vec<Violation> {
         violation(
             Rule::RoadGap,
             g.at,
-            if g.nothing_placed {
+            if g.short_of_road {
+                format!(
+                    "The end of road {} does not reach the road it ends under: {:.1} m short",
+                    g.stretch, g.gap_m
+                )
+            } else if g.nothing_placed {
                 format!(
                     "Road {} has no pieces: nothing could be placed on its {:.1} m",
                     g.stretch, g.gap_m

@@ -4,7 +4,8 @@
 //! How far the square end of a road shows beyond the road it ends under.
 
 use naves_core::overlay_end::{
-    END_REACH_M, EndUnder, MIN_UNDER_M, candidate_depths, exposure, meeting_angle_deg,
+    END_REACH_M, EndUnder, MIN_UNDER_M, candidate_depths, exposure, exposure_cap,
+    meeting_angle_deg, shortfall,
 };
 use naves_core::roadfit::Pose;
 
@@ -106,4 +107,23 @@ fn depths_start_with_the_old_default_and_end_at_the_minimum() {
     s.sort_by(f64::total_cmp);
     s.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     assert_eq!(s.len(), d.len(), "{d:?}");
+}
+
+#[test]
+fn no_end_under_the_road_shows_more_than_the_cap() {
+    // the worst square end that still lies on the road: its centre on the far edge, square to the road
+    let under = straight(2.5);
+    let cap = exposure_cap(2.5, &under);
+    assert!((cap - 5.0).abs() < 1e-9);
+    assert!(exposure(end(0.0, 2.5, 180.0), 2.5, &under) <= cap);
+    // an end 20 m off the road shows more than that
+    assert!(exposure(end(0.0, 20.0, 180.0), 2.5, &under) > cap);
+}
+
+#[test]
+fn the_shortfall_is_the_distance_from_the_edge_of_the_road() {
+    let under = straight(2.5);
+    assert!((shortfall(end(0.0, 20.0, 180.0), &under) - 17.5).abs() < 1e-9);
+    assert!(shortfall(end(0.0, 1.0, 180.0), &under).abs() < 1e-9);
+    assert!(shortfall(end(f64::NAN, 1.0, 0.0), &under).is_infinite());
 }

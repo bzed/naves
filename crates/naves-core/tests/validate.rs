@@ -274,6 +274,7 @@ fn the_other_rules_each_give_a_violation() {
         gap_m: 1.5,
         heading_error_deg: 3.0,
         nothing_placed: false,
+        short_of_road: false,
     });
     n.kinks.push(RoadKink {
         stretch: "7:1-2".to_string(),
@@ -322,6 +323,7 @@ fn the_other_rules_each_give_a_violation() {
         gap_m: 40.0,
         heading_error_deg: 0.0,
         nothing_placed: true,
+        short_of_road: false,
     });
     let v2 = run(
         &unplaced,
@@ -1657,6 +1659,27 @@ fn roads_that_all_end_at_a_crossing_are_still_a_join_without_junction() {
     let n = place_network(&graph, &synthetic_catalog()).unwrap();
     assert_eq!(n.joins_without_junction.len(), 1);
     assert_eq!(n.overlays.len(), 0);
+}
+
+#[test]
+fn an_end_short_of_its_road_is_a_road_gap() {
+    let mut net = PlacedNetwork::default();
+    net.gaps.push(RoadGap {
+        stretch: "2:2-4".to_string(),
+        at: (500.0, 400.0),
+        gap_m: 17.54,
+        heading_error_deg: 0.0,
+        nothing_placed: false,
+        short_of_road: true,
+    });
+    let found = run(&net, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let ours: Vec<&Violation> = only(Rule::RoadGap, &found);
+    assert_eq!(ours.len(), 1, "{found:?}");
+    assert_eq!(
+        ours[0].message,
+        "The end of road 2:2-4 does not reach the road it ends under: 17.5 m short"
+    );
+    assert_eq!(only(Rule::OverlayEndShows, &found).len(), 0);
 }
 
 #[test]

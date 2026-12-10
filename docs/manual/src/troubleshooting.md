@@ -402,7 +402,9 @@ square end at least 1 m inside the other road's edge. Where the two meet at a fl
 much wider, no place for the end hides both corners: one corner shows beside the other road by the distance in the
 message. The road is placed anyway, at the place where it shows least, and can be driven. To fix it, make the side road
 arrive more nearly square: the clean-up's square joins do that where the main road is straight there; otherwise move
-the node in the data (OpenStreetMap). Or accept it.
+the node in the data (OpenStreetMap). Or accept it. The distance is never more than the half widths of the two
+roads added: an end that lies farther from the other road does not lie under it and is reported as a `road_gap`
+instead.
 
 **`ramp_dropped`: "The ramp 1234567 between 8901234 and 5678901 is not needed at the level crossing: dropped"**
 A road tagged `highway=*_link` (a ramp or slip road) runs between the two roads of a level crossing — from a node on the
@@ -453,6 +455,11 @@ right behind a junction, so that no piece gets forward. A part shorter than the 
 that cannot be fitted no longer takes the rest of its road with it: the next part starts where the line is, so only the
 part itself is reported. Look at the place; change the data (OpenStreetMap) so that the road does not turn away
 within a few metres of a junction.
+
+A road that ends under another road but stops **short of it** is reported as well: "The end of road ... does not
+reach the road it ends under: 17.5 m short", at the end that was placed; the distance is that of the end from the edge
+of the other road. A driver meets the end of the road before the other road. Look at the place; this is not the flat
+angle of `overlay_end_shows`.
 
 **`bridge_end_at_junction` (warning)**
 A junction lies on the end of a bridge and the build could not move it off the deck (the bridge is too short, a road
