@@ -115,8 +115,9 @@ pub fn exposure_cap(lower_half: f64, under: &EndUnder) -> f64 {
     under.top_half + lower_half
 }
 
-/// How far the centre of the end `end` lies from the edge of the road `under`: its centre line's distance less
-/// `top_half`, never negative. Infinite for input that is not finite and for a centre line of fewer than two points.
+/// How far the centre of the end `end` lies from the edge of the road `under`, on whichever side: its centre
+/// line's distance less `top_half`, never negative. The ends this is used for lie on the near side of the road
+/// (the line they follow is cut short of it), so it is how far they stop short. Infinite for input that is not finite and for a centre line of fewer than two points.
 #[must_use]
 pub fn shortfall(end: Pose, under: &EndUnder) -> f64 {
     if !(end.x.is_finite() && end.y.is_finite() && under.top_half.is_finite()) {

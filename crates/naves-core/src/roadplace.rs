@@ -211,7 +211,7 @@ pub struct RoadGap {
     /// length of the part and `at` its start.
     pub nothing_placed: bool,
     /// The road ends under another road and stops short of it: `gap_m` is how far its end lies from the edge of
-    /// that road and `at` the end.
+    /// that road and `at` the end (`heading_error_deg` is 0 then, it means nothing).
     pub short_of_road: bool,
 }
 
@@ -978,6 +978,20 @@ impl<'a> Placer<'a> {
                 shows_m: shows,
                 angle_deg: meeting_angle_deg(end, under),
             });
+        }
+    }
+
+    /// Reports the start noted by the search for its depth (`pending`: its pose, how far it shows and the road above)
+    /// only if the run got pieces: a run without any has no end that shows.
+    fn start_shows(
+        &mut self,
+        stretch: usize,
+        pending: Option<(Pose, f64, EndUnder)>,
+        has_pieces: bool,
+        lower_half: f64,
+    ) {
+        if has_pieces && let Some((pose, shows, under)) = pending {
+            self.end_shows(stretch, pose, shows, lower_half, &under);
         }
     }
 
@@ -1833,11 +1847,8 @@ impl<'a> Placer<'a> {
                 ));
             }
         }
-        if let Some((pose, shows, under)) = start_shows
-            && items.iter().any(|i| i.road.kind == PlacedKind::Piece)
-        {
-            self.end_shows(head.stretch, pose, shows, width / 2.0, &under);
-        }
+        let has_pieces = items.iter().any(|i| i.road.kind == PlacedKind::Piece);
+        self.start_shows(head.stretch, start_shows, has_pieces, width / 2.0);
         self.finish_unit(&links, &line, items, cap_start, cap_end);
         Ok(())
     }
@@ -2871,6 +2882,95 @@ fn place_with_shifts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::testing::synthetic_catalog;
+    use crate::features::{Feature, FeatureKind, Oneway, Source};
+    use crate::roadnet::build_graph;
+
+    fn under_y_500() -> EndUnder {
+        EndUnder {
+            top: vec![(100.0, 500.0), (900.0, 500.0)],
+            top_half: 2.5,
+        }
+    }
+
+    /// A placer over one road, as far as `end_shows` needs it, and what it reported after `run`.
+    fn reported(run: impl FnOnce(&mut Placer<'_>)) -> PlacedNetwork {
+        let graph = build_graph(&[Feature {
+            id: "osm/way/7/0".to_string(),
+            way_id: 7,
+            source: Source::Osm,
+            kind: FeatureKind::Road {
+                family: Family::Grav,
+                drivable: true,
+                bridge: false,
+                tunnel: false,
+                roundabout: false,
+                layer: 0,
+                use_sidepath: false,
+                oneway: Oneway::No,
+                paving: None,
+                held: false,
+                plan: false,
+                earthwork: true,
+                link: false,
+            },
+            points: vec![(0.0, 0.0), (0.0, 100.0)],
+            nodes: vec![1, 2],
+        }]);
+        let catalog = synthetic_catalog();
+        let mut placer = Placer::new(&graph, &catalog, BTreeMap::new());
+        run(&mut placer);
+        placer.out
+    }
+
+    #[test]
+    fn an_end_that_shows_more_than_a_road_can_hide_is_a_gap_not_a_showing_end() {
+        // the cap is 2.5 + 1.5 = 4 m: 20 m shows an end that does not lie under the road at all
+        let end = Pose {
+            x: 500.0,
+            y: 480.0,
+            heading: 0.0,
+        };
+        let net = reported(|p| p.end_shows(0, end, 20.0, 1.5, &under_y_500()));
+        assert!(net.ends_showing.is_empty(), "{:?}", net.ends_showing);
+        assert_eq!(net.gaps.len(), 1);
+        let gap = &net.gaps[0];
+        assert!(gap.short_of_road && !gap.nothing_placed);
+        assert!((gap.gap_m - 17.5).abs() < 1e-9, "{}", gap.gap_m);
+        assert_eq!(gap.at, (500.0, 480.0));
+    }
+
+    #[test]
+    fn an_end_that_shows_a_little_is_a_showing_end_not_a_gap() {
+        let end = Pose {
+            x: 500.0,
+            y: 499.0,
+            heading: 0.0,
+        };
+        let net = reported(|p| p.end_shows(0, end, 0.5, 1.5, &under_y_500()));
+        assert!(net.gaps.is_empty(), "{:?}", net.gaps);
+        assert_eq!(net.ends_showing.len(), 1);
+        assert!((net.ends_showing[0].shows_m - 0.5).abs() < 1e-9);
+        // within the tolerance: nothing at all
+        let net = reported(|p| p.end_shows(0, end, 0.05, 1.5, &under_y_500()));
+        assert!(net.gaps.is_empty() && net.ends_showing.is_empty());
+    }
+
+    #[test]
+    fn a_start_is_reported_only_when_its_run_got_pieces() {
+        let pose = Pose {
+            x: 500.0,
+            y: 499.0,
+            heading: 0.0,
+        };
+        let pending = || Some((pose, 0.5, under_y_500()));
+        let net = reported(|p| p.start_shows(0, pending(), false, 1.5));
+        assert!(net.ends_showing.is_empty() && net.gaps.is_empty());
+        let net = reported(|p| p.start_shows(0, pending(), true, 1.5));
+        assert_eq!(net.ends_showing.len(), 1);
+        let net = reported(|p| p.start_shows(0, None, true, 1.5));
+        assert_eq!(net.ends_showing.len(), 0);
+    }
 
     fn pose(x: f64, y: f64) -> Pose {
         Pose { x, y, heading: 0.0 }
