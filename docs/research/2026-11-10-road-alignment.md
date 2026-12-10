@@ -1999,3 +1999,40 @@ shots). A car gets through at every site checked. Merged with these points still
 - **Loops tighter than a piece can turn** (§11.4) still get more pieces than their length.
 - Angles are measured at the crossing before any junction shift; a shifted piece can sit up to 25 m away where the
   roads meet at a different angle.
+
+### 11.6 Overlay ends (2026-12)
+
+Where roads meet without a junction piece, the end of the road that stops now lies wholly under the other road: both
+corners of its square end at least `END_REACH_M` = 1 m inside the other road's edge, measured to its centre line as it
+runs (`overlay_end`; before, the end's centre had to lie between 0.1 m and the half width short of the crossing along
+its own line, so an end at the edge showed its cut (site 68) and an end at a flat angle stuck out beside the road
+(site 66)). The depth is searched (the old default first, then from 1 m inside the edge down to 0.1 m in steps of
+0.25 m); an end that no depth hides is placed where it shows least and reported (`overlay_end_shows`). In the height
+solve the road that ends gets a joint where it leaves the other road's band, and a road that passes the overlay with
+a joint inside gets joints where it enters and leaves the patch, all on the junction's plane (the lower road 5 cm
+below): held at its end alone, a road coming down a bank onto another rose through it by up to 0.29 m.
+
+Berchtesgaden, `terrain_size = 2048`, `road-analysis` on `main` (6754860) and on the branch (32762fb), the same
+project copy:
+
+| | Before | After |
+|---|---|---|
+| `road_not_drivable` | 145 | 68 |
+| `road_misses_terrain` | 3888 | 3134 |
+| `road_conflict` | 799 | 631 |
+| `earthworks_capped` | 79 | 69 |
+| `road_gap` | 56 | 72 |
+| `road_grade` | 13 | 33 |
+| `path_too_steep` | 169 | 173 |
+| `road_kink` | 6 | 7 |
+| `road_in_water` / `road_over_water` | 7 / 1 | 6 / 2 |
+| `overlay_end_shows` | – | 345 |
+| `bridge_clearance` / `bridge_blocks_road` | 0 / 0 | 0 / 0 |
+| placement (rounds of the dip decisions) | 838 s (1) | 2214 s (2) |
+| wall time | 880 s | 2245 s |
+
+Not accepted as it stands: the plan allowed at most 2 % more `road_gap` and 10 % more wall time. The wall time grew
+by a second round of the dip decisions (the placement is redone when a dip decision changes) and by about a third per
+round (the arriving end is fitted at up to about 20 depths instead of 6). Open: where the 16 new gaps and 20 new grade
+excesses are, how the 345 showing ends are distributed (the first ones listed show 0.1 and 0.2 m at 43 to 51
+degrees), and whether the search can stop earlier.
