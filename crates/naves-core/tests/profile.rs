@@ -1653,6 +1653,101 @@ fn a_deeper_end_stays_below_the_top_road() {
     assert!(under > 0, "no joint of the track under the Asf3 road");
 }
 
+/// The height of the joint line `joints` at the point nearest to `point`, with that point's distance.
+fn height_nearest(joints: &[(f64, f64, f64)], point: (f64, f64)) -> (f64, f64) {
+    let mut best = (f64::INFINITY, 0.0);
+    for pair in joints.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let len2 = dx * dx + dy * dy;
+        let along = if len2 > 0.0 {
+            (((point.0 - from.0) * dx + (point.1 - from.1) * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let off = (point.0 - (from.0 + along * dx)).hypot(point.1 - (from.1 + along * dy));
+        if off < best.0 {
+            best = (off, from.2 + along * (to.2 - from.2));
+        }
+    }
+    (best.1, best.0)
+}
+
+#[test]
+fn a_track_coming_down_onto_a_road_stays_below_it_under_the_road() {
+    use naves_core::roadplace::OVERLAY_DROP_M;
+    // a Mud track comes down a bank at 45 degrees onto an Asf3 road along the foot of the bank: everywhere the track
+    // lies under the Asf3 road (sampled every 0.25 m along its strip), its surface is the drop below the Asf3 surface
+    // there. Held at its end alone, it followed the free tilt of the junction's plane up through the Asf3 road
+    // (by up to 0.29 m at its edge).
+    let angle = 45_f64.to_radians();
+    let (net, graph) = placed(&[
+        feature(
+            1,
+            Family::Asf3,
+            &[1, 2, 3],
+            &[(50.0, 200.0), (200.0, 200.0), (350.0, 200.0)],
+        ),
+        feature(
+            2,
+            Family::Mud,
+            &[2, 4],
+            &[
+                (200.0, 200.0),
+                (200.0 + 150.0 * angle.cos(), 200.0 + 150.0 * angle.sin()),
+            ],
+        ),
+    ]);
+    assert_eq!(net.overlays.len(), 1);
+    // flat up to 4 m north of the Asf3 road, then a bank of 15 %
+    let hm = terrain(128, 3.125, |_, y| 100.0 + 0.15 * (y - 204.0).max(0.0));
+    let found = find_junctions(&net, &graph, &hm);
+    let (profiles, _) = solve_clearing(&net, &hm, &found, &[], &RoadGraph::default(), &|_| None);
+    let strips_of = |family: Family| {
+        profiles
+            .strips
+            .iter()
+            .zip(&net.chains)
+            .filter(|(_, chain)| net.roads[chain[0]].family == family)
+            .map(|(strip, _)| strip.joints.clone())
+            .collect::<Vec<_>>()
+    };
+    let asf3 = strips_of(Family::Asf3);
+    let half_asf3 = naves_core::catalog::testing::width(Family::Asf3) / 2.0;
+    let mut under = 0;
+    for track in strips_of(Family::Mud) {
+        for pair in track.windows(2) {
+            let (from, to) = (pair[0], pair[1]);
+            let steps: u32 = 200;
+            for i in 0..=steps {
+                let along = f64::from(i) / f64::from(steps);
+                let point = (
+                    from.0 + along * (to.0 - from.0),
+                    from.1 + along * (to.1 - from.1),
+                );
+                let height = from.2 + along * (to.2 - from.2);
+                let Some((top, off)) = asf3
+                    .iter()
+                    .map(|joints| height_nearest(joints, point))
+                    .min_by(|p, q| p.1.total_cmp(&q.1))
+                else {
+                    continue;
+                };
+                if off < half_asf3 {
+                    under += 1;
+                    assert!(
+                        height <= top - OVERLAY_DROP_M + 0.005,
+                        "the track at ({:.2}, {:.2}) is at {height:.3}, the Asf3 road above it at {top:.3}",
+                        point.0,
+                        point.1
+                    );
+                }
+            }
+        }
+    }
+    assert!(under > 0, "no part of the track under the Asf3 road");
+}
+
 #[test]
 fn the_deck_end_heights_equal_the_approach_heights() {
     // a road that bends before a bridge over a valley: the joints at the two ends of the deck are the ends of
@@ -2111,17 +2206,19 @@ fn a_deck_too_thick_for_a_junction_the_roads_share_is_a_finding() {
     // and the side road from the T junction on the road below to the junction on the approach (43 m long from
     // x = 275, 57 m from x = 255, 61 m from x = 250) has to climb most of that: the approach has only 22.5 m to the
     // deck and the road below 25 to 50 m to the crossing. So something gives, in this order: no road is steeper than
-    // its ceiling (the first to be kept), then the clearance is short (2.4, 2.8 and 4.4 m of 4.5 m, a
-    // `bridge_clearance` finding) and the changes of grade over a tenth, if any, are `road_grade` findings. A change
-    // of grade over a fifth costs as much as a hold given up (`GRADE_BREAK_HARD`), the same per metre of misfit as the
-    // clearance, so the solve gives the clearance up only until a break that buys it costs more: the breaks measured
-    // are up to 21 % (only at x = 255; before the overlay ends of 2026-12 the side road started nearer the edge of
-    // the road below and every case had one, up to 22.3 %), and no break is over 27 %.
+    // its ceiling (the first to be kept), then the clearance is short (a `bridge_clearance` finding) and the changes of
+    // grade over a tenth are `road_grade` findings. A change of grade over a fifth costs as much as a hold given up
+    // (`GRADE_BREAK_HARD`), the same per metre of misfit as the clearance, so the solve gives the clearance up only
+    // until a break that buys it costs more: the breaks measured are up to 22.6 %, and no break is over 27 %.
+    // Since the overlay ends of 2026-12 the side road lies on the junction's plane across the whole width of the road
+    // below (before, only its end did, and the rest of it could rise through that road), so it climbs from further
+    // out and the clearance gives more: -0.7, 1.4 and 3.0 m of 4.5 m (0.5, 3.3 and 3.7 m before). At x = 275 the road
+    // below then touches the deck: the scenario is not solvable, and the order of what gives is what is tested.
     // (With the vertical radius alone the side road was steeper than its ceiling, 40 % on the steepest of them,
     // more than a car can drive. The three crossings were at x = 285, 260 and 250 until the T rule of 2026-12: a
     // side road that shallow no longer gets a junction piece, and without the piece's ports the side road climbs
     // with room to spare, so the cases were moved to where the solve still has to give something up.)
-    for (jx, deck, reached_least) in [(275.0, 12.0, 0.4), (255.0, 20.0, 2.0), (250.0, 20.0, 3.0)] {
+    for (jx, deck, reached_least) in [(275.0, 12.0, -1.0), (255.0, 20.0, 1.0), (250.0, 20.0, 2.5)] {
         let (p, net, reached, wanted) = a_t_junction_on_the_road_below_at(jx, deck);
         assert!(
             reached < wanted - 0.05,
