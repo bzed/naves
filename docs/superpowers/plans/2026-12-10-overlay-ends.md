@@ -436,3 +436,45 @@ hash differs from `fixed`). Acceptance: `road_gap` at most +2 % over main (57), 
 placement round; joints more than 5 m off the ground at most 273; `road_not_drivable` not above the branch's 68 + 10 %.
 Write the table into research §11.6 (a new sub-table "after the follow-up"). If the acceptance fails, write the numbers
 anyway and stop.
+
+## Before the merge (maintainer 2026-12-10: "go, fix them with sonnet subagents")
+
+From the whole-branch review (`.superpowers/sdd/2026-12-10-overlay-ends/fable-review.md`, items I1, I2, I4 and the
+`trim` doc line). I3 (candidate order vs. `STALL_TRIES`) is the first follow-up after the merge, not here.
+
+### Task 11: no `overlay_end_shows` for an end that does not reach the road
+
+In the first branch's site list (`/var/tmp/naves-oe/rules-fixed.tsv`) ten `overlay_end_shows` findings report 9.2 to
+202.3 m (202.3 m at (6663, 6375), 26.1 m at (5863, 5113), …), more than any square end under a road can show (at most
+about `top_half + lower_half`). Find out why with two of them (read the code path in `roadplace.rs` `end_shows` and
+the arriving-end search; reproduce in a synthetic test where you can — a loop way, or the rest of a road after a
+dropped duplicate, at 12–19°). Then:
+- an exposure above `top_half + lower_half` is not reported as `overlay_end_shows`;
+- if such an end really stops short of the road it should end under (a driver meets the end of the road before the
+  other road), report it as `road_gap` with the message "The end of road {} does not reach the road it ends under: {:.1} m short"
+  — a test with that case must fail first; if it is something else (a wrong top line, a far arm), fix the cause or leave
+  it out of the finding, and say which in the report.
+Also, while in this code: the start's `overlay_end_shows` must not be reported when the run then gets no pieces
+(ledger minor). Manual (`troubleshooting.md`) and `CHANGELOG.md` updated if a finding's meaning changes.
+
+### Task 12: tests that fail without the follow-up fixes
+
+- Replace the 24-case guard `a_part_that_starts_under_a_road_and_ends_at_a_junction_port_is_placed_without_a_gap`
+  (`tests/roadplace.rs`) by one placement that fails with the start search on: e.g. a Mud track meeting a City road at
+  50° that ends at a junction-piece port; assert the first Mud piece starts `default_depth(top_half)` from the
+  crossing (the search would pick another depth there). Prove red by temporarily removing the `fixed_end` condition
+  (`roadplace.rs` ~1466), then restore.
+- Extend `the_links_follow_the_junctions_a_levelled_crossing_fixes` (`tests/junctions.rs`): no joint of the track at the
+  band exit of the fixed junction. Prove red by temporarily removing `|| junction.fixed` (`profile/holds.rs` ~785).
+Test-only commit (`test:`).
+
+### Task 13: the docs say the exceptions
+
+- `docs/manual/src/getting-started.md` overlay paragraph (~305): a part whose far end is fitted to a junction piece
+  starts at the old default depth; arriving ends are moved in steps of `DEPTH_STEP_M` (0.5 m) and the search stops
+  early, so some ends that a finer search could hide are reported instead.
+- `docs/manual/src/troubleshooting.md` `overlay_end_shows`: the causes are a flat angle and these exceptions, not only
+  a flat angle (a third of the findings were at 50° or more).
+- `CHANGELOG.md` lines for the overlay ends match.
+- `roadplace.rs` doc of the `trim` field (~607): it is the default depth, used for the length check; the placed depth
+  is searched.
