@@ -1460,11 +1460,17 @@ impl<'a> Placer<'a> {
         }
 
         // a start under another road is placed exactly: at the first depth where its end is hidden, else where it
-        // shows least
+        // shows least; a part whose far end is fitted to a fixed port keeps the default depth, because another start
+        // moves the piece lattice and the part then misses the port (a `road_gap`)
         let trim_start = match (self.under.get(&entry_arm).cloned(), fixed_start) {
             (Some(under), None) => {
                 let mut best: Option<(f64, f64)> = None;
-                for depth in candidate_depths(under.top_half) {
+                let depths = if fixed_end.is_some() {
+                    vec![trim_start]
+                } else {
+                    candidate_depths(under.top_half)
+                };
+                for depth in depths {
                     let shows = exposure(line.pose_at(depth), width / 2.0, &under);
                     if best.is_none_or(|(b, _)| shows < b) {
                         best = Some((shows, depth));

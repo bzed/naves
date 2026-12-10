@@ -2759,3 +2759,49 @@ fn a_street_that_comes_back_to_its_own_node_is_placed_all_the_way() {
         );
     }
 }
+
+#[test]
+fn a_part_that_starts_under_a_road_and_ends_at_a_junction_port_is_placed_without_a_gap() {
+    // the far end is fixed to the port of a junction piece, so the start stays at the default depth: searching it
+    // shifts the lattice of pieces and the part misses the port (sizes and angles are swept; no sweep of 300 cases failed with the search on, so this is a guard)
+    let mut checked = 0;
+    for length in 0..8 {
+        for deg in [90.0, 70.0, 50.0] {
+            let a = f64::to_radians(deg);
+            let len = 300.0 + 3.1 * f64::from(length);
+            let end = (500.0 + len * a.cos(), 500.0 + len * a.sin());
+            // a through road across the end of the track, so that it ends at a junction piece
+            let (dx, dy) = (-a.sin(), a.cos());
+            let features = vec![
+                feature(
+                    1,
+                    Family::City,
+                    &[1, 2, 3],
+                    &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+                ),
+                feature(2, Family::Mud, &[2, 4], &[(500.0, 500.0), end]),
+                feature(
+                    3,
+                    Family::Asf3,
+                    &[5, 4, 6],
+                    &[
+                        (end.0 - 400.0 * dx, end.1 - 400.0 * dy),
+                        end,
+                        (end.0 + 400.0 * dx, end.1 + 400.0 * dy),
+                    ],
+                ),
+            ];
+            let net = place(&features);
+            if of_kind(&net, PlacedKind::Junction).is_empty() {
+                continue;
+            }
+            checked += 1;
+            assert!(
+                net.gaps.is_empty(),
+                "length {len:.2} at {deg} degrees: {:?}",
+                net.gaps
+            );
+        }
+    }
+    assert!(checked > 10, "only {checked} cases had a junction");
+}
