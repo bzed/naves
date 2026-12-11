@@ -1409,7 +1409,7 @@ pub fn build_with(
     )?;
     let used_imagery: &[ImageryFile] = imagery.as_ref().map_or(&[], |i| i.used.as_slice());
     let mut warnings = generated.warnings.clone();
-    warnings.extend(climate_materials.warnings());
+    warnings.extend(climate_materials.warnings(&layers.classes));
     warnings.extend(violation_warnings(&generated));
     warnings.extend(navmesh_warning(&layout, &generated));
     if let Some(imagery) = &imagery {

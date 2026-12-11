@@ -12,7 +12,7 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::climate::Climate;
 use naves_core::heightmap::{Heightmap, MapGeo};
@@ -396,7 +396,16 @@ fn a_missing_climate_material_falls_back_and_warns() {
         "sand keeps the soil material"
     );
     // and the build says what it drew
-    let warnings = cold.warnings();
+    let warnings = cold.warnings(
+        &[
+            SurfaceClass::Grass,
+            SurfaceClass::Rock,
+            SurfaceClass::ForestConifer,
+            SurfaceClass::Snow,
+            SurfaceClass::Sand,
+        ]
+        .into(),
+    );
     assert!(
         warnings.iter().any(|w| w.contains("DZ_Surfaces_Sakhal")
             && w.contains("snow is drawn with en_stones")
@@ -480,6 +489,65 @@ fn a_missing_dlc_pack_leaves_no_missing_texture() {
     assert!(
         !config.contains("DZ_Surfaces_Sakhal") && !config.contains("DZ_Surfaces_Nasdara"),
         "requiredAddons names no pack the install lacks: {config}"
+    );
+}
+
+#[test]
+fn a_climate_warns_about_a_missing_pack_only_where_the_map_uses_it() {
+    // an install with the Livonia pack only: no sakhal/, no nasdara/. A temperate map of grass and rock names no
+    // texture of either pack, so neither pack is worth a warning on it
+    let dir = tempfile::tempdir().unwrap();
+    let install = dir.path();
+    std::fs::create_dir_all(install.join("Addons")).unwrap();
+    std::fs::write(install.join("Addons/surfaces_bliss.pbo"), "").unwrap();
+    let used = |classes: &[SurfaceClass]| classes.iter().copied().collect::<BTreeSet<_>>();
+    assert_eq!(
+        climate_materials(Climate::Temperate, Some(install)).warnings(&used(&[
+            SurfaceClass::Grass,
+            SurfaceClass::Rock
+        ])),
+        Vec::<String>::new(),
+        "no tile uses snow or sand"
+    );
+    // a map with a glacier on it does name the Sakhal pack's snow, and only that class
+    let warnings =
+        climate_materials(Climate::Temperate, Some(install)).warnings(&used(&[
+            SurfaceClass::Grass,
+            SurfaceClass::Snow,
+        ]));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("DZ_Surfaces_Sakhal") && warnings[0].contains("snow is drawn with en_stones"),
+        "{warnings:?}"
+    );
+    assert!(
+        !warnings[0].contains("DZ_Surfaces_Nasdara") && !warnings[0].contains("sand is drawn with"),
+        "a class no tile uses is not named: {warnings:?}"
+    );
+    // a cold map without the Sakhal pack names the classes it has of that pack, and not those it does not
+    let warnings = climate_materials(Climate::Cold, Some(install)).warnings(&used(&[
+        SurfaceClass::Grass,
+        SurfaceClass::Meadow,
+    ]));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("grass is drawn with en_grass1")
+            && warnings[0].contains("meadow is drawn with")
+            && !warnings[0].contains("rock is drawn with")
+            && !warnings[0].contains("snow is drawn with"),
+        "{warnings:?}"
+    );
+    // every class of the pack still falls back, whatever the map uses
+    let cold = climate_materials(Climate::Cold, Some(install));
+    let sakhal = cold
+        .missing
+        .iter()
+        .find(|pack| pack.addon == "DZ_Surfaces_Sakhal")
+        .unwrap();
+    assert!(
+        sakhal.classes.contains(&SurfaceClass::Rock) && sakhal.classes.contains(&SurfaceClass::Snow),
+        "the mapping itself stays complete: {:?}",
+        sakhal.classes
     );
 }
 

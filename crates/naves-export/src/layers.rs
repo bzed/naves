@@ -337,16 +337,21 @@ pub struct ClimateMaterials {
 }
 
 impl ClimateMaterials {
-    /// The `ground_material_missing` warnings, one per missing pack: the pack, its archive, and for every class that
-    /// lost its texture the surface it is drawn with instead.
+    /// The `ground_material_missing` warnings, one per missing pack that the map uses: the pack, its archive, and for
+    /// every class that lost its texture the surface it is drawn with instead.
+    ///
+    /// `used` is the classes the tile palettes of the map name ([`LayerSet::classes`]): a class that no tile draws
+    /// is no reason to warn, so a temperate map without snow says nothing about the Sakhal pack, and a pack that no
+    /// used class needs is not named at all.
     #[must_use]
-    pub fn warnings(&self) -> Vec<String> {
+    pub fn warnings(&self, used: &BTreeSet<SurfaceClass>) -> Vec<String> {
         self.missing
             .iter()
-            .map(|pack| {
+            .filter_map(|pack| {
                 let classes: Vec<String> = pack
                     .classes
                     .iter()
+                    .filter(|class| used.contains(class))
                     .map(|class| {
                         let surface = self
                             .materials
@@ -355,12 +360,15 @@ impl ClimateMaterials {
                         format!("{} is drawn with {surface}", class.id())
                     })
                     .collect();
-                format!(
+                if classes.is_empty() {
+                    return None;
+                }
+                Some(format!(
                     "ground_material_missing: {} is not installed ({}): {}; install the game's DLC folder",
                     pack.addon,
                     pack.pbo,
                     classes.join(", ")
-                )
+                ))
             })
             .collect()
     }
@@ -541,6 +549,9 @@ pub struct LayerSet {
     /// The surface packs (`CfgPatches` classes) whose material a tile of the map names: what the world's
     /// `requiredAddons` needs next to its own.
     pub addons: BTreeSet<&'static str>,
+    /// The ground classes a tile palette of the map names, in the order of [`SurfaceClass::ALL`]: the classes that
+    /// the map draws at all. What a `ground_material_missing` warning is filtered by.
+    pub classes: BTreeSet<SurfaceClass>,
     /// Mask pixels per ground class that a tile draws with the slot of another class, summed over the whole map:
     /// what the `ground_class_merged` report reads.
     pub merged: BTreeMap<SurfaceClass, u64>,
@@ -747,6 +758,7 @@ pub fn build_layers(
     let mut rvmats = vec![String::new()];
     let mut files = Vec::with_capacity(coords.len() * 3);
     let mut addons = BTreeSet::new();
+    let mut classes = BTreeSet::new();
     for ((&(tx, ty), images), (slots, _)) in coords.iter().zip(rendered).zip(&palettes) {
         rvmats.push(format!("{prefix}\\data\\layers\\p_{tx:03}-{ty:03}.rvmat"));
         files.push((
@@ -758,6 +770,7 @@ pub fn build_layers(
             images.mask,
         ));
         for class in slots.palette.slots.iter().flatten() {
+            classes.insert(*class);
             if let Some(material) = materials.get(*class) {
                 addons.insert(material.addon);
             }
@@ -795,6 +808,7 @@ pub fn build_layers(
         material_index,
         files,
         addons,
+        classes,
         merged,
         pixels,
         imagery_share,

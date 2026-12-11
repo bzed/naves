@@ -111,6 +111,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `ground_material_missing` names only the classes the map uses: a temperate map without a flake of snow on it
+  warned about the Sakhal pack and a cold map without bare rock warned about Sakhal's gravel, although no tile named
+  either texture. The warning is filtered by the classes the tile palettes of the map name
+  (`layers::LayerSet::classes`), and a missing pack that none of them needs is not mentioned at all.
 - A bridge model that starts right behind a junction lies on its own line again: with no room for a road between the junction's port and the bridge, the deck was laid on the port's heading, 10 degrees and more off its line where the side road leaves at an angle, so that its far end missed the road behind it by metres (5.4 m at bridge 39674984:475604412-475604413 on the Berchtesgaden example, where that road then reported a `road_gap` of 5.6 m). The deck is now turned about the port towards its own line, by 10 degrees at most; the road meets the deck at the port with that turn, a `road_kink` finding where it is more than 5 degrees. The same where the chain is walked the other way: a run whose last bridge model ends at a junction port, with no room for a road between the deck and the port, is turned about the start of the deck's line towards the port, by 10 degrees at most, so that the deck lies on the line through the port instead of about a metre beside it (0.87 m where the side road leaves at 98 degrees).
 - `bridge_end_at_junction` is no finding for a bridge that is plain road (an embankment or a fill, with no model and no panels): there is no part whose end a junction could sit on, and the junction there is what levelling a low crossing or filling a bridge makes on purpose. A full map build reported the finding with the reason `no_room` for every piece of a levelled bridge, and for every other bridge built as an embankment or a fill.
 

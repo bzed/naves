@@ -99,8 +99,9 @@ Where a pack is missing, the classes it would draw are drawn with a texture that
 the class, and where that one is a DLC surface too — snow and sand are the surfaces of every climate, not only of the
 cold and the dry one — the material of the class's nearest class in the table further up, so **snow is drawn as rock**
 (`en_stones`) and **sand as soil** (`en_soil`). No tile names a texture of a pack the install lacks, and the world does
-not require a surface addon that is not there. The build warns `ground_material_missing` once per pack, naming every
-class and the surface it was drawn with instead.
+not require a surface addon that is not there. The build warns `ground_material_missing` once per pack that a
+class of the map needs, naming every class of that pack the map uses and the surface it was drawn with
+instead; a pack that no tile of the map names is not mentioned.
 
 The world class of the climate (`Enoch`, `Sakhal`, `Nasdara`) brings the sky, the weather stages, the ocean and the
 terrain materials **by reference**, but not the values: the temperatures of the coldest and the warmest month,
