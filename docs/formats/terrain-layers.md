@@ -166,3 +166,129 @@ Livonia's tile materials have `PixelShaderID = "TerrainX"`, `VertexShaderID = "T
 The file name lists the layer ids of the six slots (`P_000-000_L00_L01_L02_L10_L09_L04.rvmat`; `N` = unused slot).
 Náves names its materials with the plain tile address (`p_XXX-YYY.rvmat`); the name has no meaning for the game
 as long as the 8WVR's material list points at the file.
+
+## Per-tile palettes and the climate worlds
+
+Checked in the game on 2026-12-11 (DayZ 1.30, client and server of the install, a synthetic 1 km project, no imagery):
+whether the four layer slots of a tile may name **different** surfaces from tile to tile, how the seam between two
+palettes looks, and that surfaces of `surfaces_bliss`, `surfaces_sakhal` and `surfaces_nasdara` work in one world.
+
+### What was built
+
+A 1024 m map (`terrain_size` 256, `land_size` 32): 16 tiles of 256 m. The generator was patched on a scratch branch
+(not committed) so that a tile's material takes its four slots from the tile **column**: even columns `en_grass1`,
+`en_stones`, `en_forest_con`, `en_soil`; odd columns `sakhal_snow`, `en_stones`, `nasdara_sand`, `en_grass2`. A
+synthetic WorldCover file gave four bands across the whole map (bare ground, cropland, tree cover, and a 40 m band of
+grassland on top of them), so that every tile of row 2 uses all four slots and a strip of grass runs across the seam at
+x = 256 m, where tile column 0 meets column 1. The world's `CfgPatches` lists `DZ_Surfaces_Sakhal` and
+`DZ_Surfaces_Nasdara` next to `DZ_Surfaces_Bliss` in `requiredAddons`.
+
+### Result: per-tile palettes work
+
+The client draws every tile with its own four surfaces. The seam at x = 256 m is a **hard, straight line**: grass with
+its clutter on one side, bare snow on the other, no blending band, no gap, no dark edge, nothing stretched. Where both
+palettes name the same surface (`en_stones` in slot 1) the seam is invisible — the pebble texture runs through
+uninterrupted. The client logged no missing material or texture.
+
+The palette seam shows only where the detail textures show, that is within `noDetailDist` (65 m, as on Livonia).
+Further out the game draws the tile's satellite image, which Náves paints from the class colours, so a palette seam is
+invisible from a distance and hard up close.
+
+The materials of a tile need **not** be in the world's `UsedTerrainMaterials`: the world inherits Livonia's list, which
+holds only the `surfaces_bliss` materials, and the Sakhal and Nasdara surfaces drew anyway.
+
+Clutter follows the **surface**, not the tile: `CfgSurfaces.<name>.character` names a group of `CfgSurfaceCharacters`,
+and the game places that group's models wherever the surface shows. `sakhal_snow` (`character = "empty"`) and
+`nasdara_sand` (`character = "Empty"`) have no clutter; `en_grass1`, `en_grass2`, `en_soil` and `en_forest_con` have
+theirs, so a tile of snow next to a tile of grass shows the grass tufts and ferns ending in a straight line at the seam.
+
+### The surface packs
+
+| Addon (`CfgPatches`) | PBO | PBO prefix | `requiredAddons` |
+|---|---|---|---|
+| `DZ_Surfaces_Bliss` | `Addons/surfaces_bliss.pbo` | `DZ\surfaces_bliss` | `DZ_Surfaces` |
+| `DZ_Surfaces_Sakhal` | `sakhal/Addons/surfaces_sakhal.pbo` | `DZ\surfaces_sakhal` | `DZ_Surfaces` |
+| `DZ_Surfaces_Nasdara` | `nasdara/addons/surfaces_nasdara.pbo` | `DZ\surfaces_takistan` | `DZ_Surfaces`, `DZ_Worlds_Nasdara` |
+
+The Nasdara pack's prefix is `DZ\surfaces_takistan`, not `DZ\surfaces_nasdara`: its textures are at
+`dz\surfaces_takistan\data\terrain\...`. `DZ_Worlds_Nasdara` exists only inside `nasdara/addons/worlds_nasdara.ebo`,
+which cannot be read (see below); requiring it did not stop the world from loading.
+
+**The DLC folders load by themselves.** The client was started with `-mod=@naves_seamspike;@NavesCam` only, and still
+loaded the Sakhal and Nasdara configs — its RPT shows `walkErc_sakhal_snow_*` and `walkProne_nasdara_*` sound sets being
+loaded — and their surfaces rendered. Neither `sakhal/` nor `nasdara/` needs an entry in `-mod=`.
+
+The `dayzmake` config index does **not** see these packs: `dayzmake api config CfgPatches` on the install lists the
+addons of `Addons/` only and none of the DLC folders. The names above were read from the PBOs
+(`dayzmake cat <pbo> config.bin | dayzmake derapify`).
+
+### Which climates have which surfaces
+
+Every file below is `<prefix>\data\terrain\<name>_nopx.paa` and `..._ca.paa`; a tile material names both.
+
+| Climate | Ground | Surfaces | `_nopx` | `_ca` |
+|---|---|---|---|---|
+| temperate | grass | `en_grass1`, `en_grass2` | yes | yes |
+| temperate | meadow (flowers) | `en_flowers1`, `en_flowers2`, `en_flowers3` | **no** | yes |
+| temperate | rock | `en_stones` | yes | yes |
+| temperate | forest floor | `en_forest_con`, `en_forest_dec` | yes | yes |
+| temperate | farmland | `en_stubble` | yes | yes |
+| temperate | soil | `en_soil` | yes | yes |
+| cold | grass | `sakhal_grass_brown`, `sakhal_grass_green` | yes | yes |
+| cold | rock, gravel | `sakhal_gravel` | yes | yes |
+| cold | forest floor | `sakhal_forest_spruce`, `sakhal_forest_birch` | yes | yes |
+| cold | snow | `sakhal_snow`, `sakhal_snow_forest` | yes | yes |
+| dry | grass | `nasdara_grass_dry` | yes | yes |
+| dry | rock, gravel | `nasdara_desert_gravel`, `nasdara_stony` | yes | yes |
+| dry | forest floor | `nasdara_forest_pine` | yes | yes |
+| dry | sand | `nasdara_sand`, `nasdara_sand_windswept`, `nasdara_desert` | yes | yes |
+
+Also present, not in the climate table: `en_deforested` (**no `_nopx`**), `en_tarmac_old`, `sakhal_beach`,
+`sakhal_concrete`, `sakhal_ice_lake`, `sakhal_ice_sea`, `sakhal_volcanic_red`, `sakhal_volcanic_yellow`,
+`nasdara_asphalt*`, `nasdara_grass_green`, `nasdara_grass_flowers1/2/3` (**no `_nopx`**), `nasdara_lake`,
+`nasdara_mud`, `nasdara_oil`, `nasdara_soil`.
+
+**Surfaces without a `_nopx` file**: `en_flowers1`, `en_flowers2`, `en_flowers3`, `en_deforested`,
+`nasdara_grass_flowers1`, `nasdara_grass_flowers2`, `nasdara_grass_flowers3`. Their own surface material borrows the
+normal map of a grass (`dz\surfaces_bliss\data\terrain\en_grass1_nopx.paa` for the bliss ones,
+`dz\surfaces_takistan\data\terrain\nasdara_grass_green_nopx.paa` for the Nasdara ones). A tile material that names such
+a surface has to borrow that `_nopx` too, or leave the layer's `_nopx` stage empty; what the engine draws then was not
+checked.
+
+### The world classes of cold and dry
+
+| Climate | `CfgWorlds` class | Where it is | Class body |
+|---|---|---|---|
+| cold | `Sakhal` | `Addons/sounds_hpp.pbo` patches `class Sakhal: CAWorld` | `sakhal/Addons/worlds_sakhal.ebo` |
+| dry | `Nasdara` | `nasdara/addons/sounds_nasdara.pbo` and `nasdara/addons/surfaces_nasdara.pbo` patch `class Nasdara: CAWorld` | `nasdara/addons/worlds_nasdara.ebo` |
+
+Both are `CfgWorlds` classes inheriting `CAWorld`, like `Enoch`. What a world class carries can be read off `Enoch`
+(`Addons/worlds_enoch.pbo`): `worldName`, `ceFiles`, `class Weather` (`Overcast` → `Weather1` … `Weather12`, each with
+`overcast`, `sky`, `skyR`, `cloud`, `farCloud`, `horizon`, `godrayStrength`, …), `class OutsideTerrain`, `class Grid`,
+`class Navmesh`, the ocean materials (`oceanMaterial`, `hasOcean`), `class UsedTerrainMaterials`,
+`latitude`/`longitude` and `clutterGrid`/`clutterDist`. Inheriting `Sakhal` or `Nasdara` brings that class's own copy
+of the list: its sky, cloud and horizon set, its ocean material, its material list. Their bodies are inside the
+`worlds_*.ebo` pack, which is obfuscated — no readable config, `dayzmake` cannot open it — so the member lists cannot
+be quoted from the install. Observable are the class names and the CE folder the class points at:
+`DZ\worlds\sakhal\ce` (`sakhal/Addons/worlds_sakhal_ce.pbo`) and `DZ\worlds\nasdara\ce`
+(`nasdara/addons/worlds_nasdara_ce.pbo`).
+
+**Inheriting a world class brings no climate behaviour.** Neither the temperature, nor the lighting, nor the snowfall
+limits, nor the sandstorm are in the world class; they are entries of the mission's `cfggameplay.json`:
+
+| `WorldsData` entry | Livonia | Sakhal | Nasdara |
+|---|---|---|---|
+| `environmentMinTemps`, coldest / warmest month | -7.4 / 20.4 °C | -10 / 10 °C | 3.4 / 14.4 °C |
+| `environmentMaxTemps`, coldest / warmest month | -2.5 / 25 °C | -5 / 17 °C | 17.4 / 38.4 °C |
+| `lightingConfig` | 0 | 2 | 3 |
+| only here | `wetnessWeightModifiers` | `playerRestrictedAreaFiles` | `bunkerBroadcastEnabled`, `SandstormData`, `ExternalLockData` |
+
+The DayZ Server install carries one such file per world in
+`mpmissions/dayzOffline.{enoch,sakhal,nasdara,chernarusplus}/`; a build copies the template it was started from, so a
+map built from the default template gets Livonia's temperatures whatever its world class. A cold or dry map needs its
+climate's `cfggameplay.json` (or hand-edited values) as well.
+
+`cfgweather.xml` sits in the same CE folder, but all three worlds carry `<weather reset="0" enable="0">`, so it does not
+decide the weather: the overcast, fog, rain and snowfall phenomena come from the world's `class Weather` stages and from
+what the mission sets at run time (`Weather.SetSnowfall`, `SetSnowfallThresholds`). Where Sakhal's snowfall limits
+(`snowfall` → `thresholds min="0.3" max="1.0"`) are applied in practice was not traced.
