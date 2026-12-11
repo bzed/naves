@@ -2839,12 +2839,12 @@ fn count_of(v: f64) -> u32 {
 /// How many ends, long and short models cover `wanted` metres best: two ends (one where the line is shorter than two of
 /// them, none where it is shorter than one) and as many long ones as fit, the short ones filling up.
 ///
-/// A chain that covers the line (its length at least `wanted` less the end closure) wins over one that falls short, and
+/// A chain that covers the line (its length at least `wanted` less the end closure of the rail rules, `closure`) wins over one that falls short, and
 /// may reach past the line's end by up to one short model (an end of the bridge may stand in the terrain beyond the
 /// line); among the covering ones the least overshoot wins, with [`BRIDGE_END_COST_M`] for an end that is left out. Only
 /// where no chain covers (a line too short for any piece within the overshoot gets the shortest single piece) the
 /// nearest sum is taken.
-fn bridge_counts(wanted: f64, end: f64, long: f64, short: f64) -> (u32, u32, u32) {
+fn bridge_counts(wanted: f64, end: f64, long: f64, short: f64, closure: f64) -> (u32, u32, u32) {
     let mut covering: Option<(f64, (u32, u32, u32))> = None;
     let mut nearest: Option<(f64, (u32, u32, u32))> = None;
     let wanted = wanted.clamp(0.0, 20_000.0);
@@ -2862,12 +2862,11 @@ fn bridge_counts(wanted: f64, end: f64, long: f64, short: f64) -> (u32, u32, u32
                     continue;
                 }
                 let cost = (total - wanted).abs() + f64::from(2 - ends) * BRIDGE_END_COST_M;
-                let slot =
-                    if total >= wanted - crate::roadfit::GAP_CLOSED_M && total <= wanted + short {
-                        &mut covering
-                    } else {
-                        &mut nearest
-                    };
+                let slot = if total >= wanted - closure && total <= wanted + short {
+                    &mut covering
+                } else {
+                    &mut nearest
+                };
                 if slot.is_none_or(|(c, _)| cost < c - 1e-9) {
                     *slot = Some((cost, (ends, n_long, n_short)));
                 }
@@ -2937,7 +2936,7 @@ pub fn place_rail_bridge(
         if short_only && models.long.model == models.short.model {
             break;
         }
-        match lay_bridge_chain(&models, short_only, path, start, wanted, &rules) {
+        match lay_bridge_chain(&models, short_only, path, start, wanted, &rules, set) {
             Ok(placed) => return Some(Ok(placed)),
             Err(deviation) => strayed = strayed.max(deviation),
         }
@@ -2961,6 +2960,7 @@ fn lay_bridge_chain(
     start: Pose,
     wanted: f64,
     rules: &FitRules,
+    set: Family,
 ) -> Result<RailPlaced, f64> {
     let last = path.last().copied().unwrap_or_default();
     let (ends, n_long, n_short) = bridge_counts(
@@ -2973,6 +2973,7 @@ fn lay_bridge_chain(
             models.long.length_m
         },
         models.short.length_m,
+        rules.end_closure_m,
     );
     // the order along the bridge: an end, the long ones, the short ones, an end (a lone end is the first)
     let mut order: Vec<(&crate::catalog::RailPiece, bool)> = Vec::new();
@@ -3036,7 +3037,7 @@ fn lay_bridge_chain(
         return Err(deviation);
     }
     Ok(RailPlaced {
-        set: Family::Rail,
+        set,
         pieces,
         gap_m: (at.x - last.0).hypot(at.y - last.1),
         max_deviation_m: deviation,

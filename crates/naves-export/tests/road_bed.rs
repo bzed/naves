@@ -383,6 +383,7 @@ fn a_rail_bed_is_painted_as_wide_as_the_bed_and_not_under_a_bridge() {
         points: vec![(50.0, y), (400.0, y)],
         width_m: width,
         shaped,
+        trackbed: false,
     };
     let mut surfaces = SurfaceGrid::from_fn(500, 1.0, |_, _| SurfaceClass::Grass);
     paint_rails(

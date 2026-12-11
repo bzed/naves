@@ -100,6 +100,12 @@ impl Family {
         }
     }
 
+    /// Whether this family is a railway's (`line_kind() == LineKind::Rail`).
+    #[must_use]
+    pub fn is_rail(self) -> bool {
+        self.line_kind() == LineKind::Rail
+    }
+
     /// The prefix of the model names of this family.
     #[must_use]
     pub fn prefix(self) -> &'static str {

@@ -254,7 +254,7 @@ way on the side of the nearest railway that the way is on, following the curve o
 way that encloses the track is no platform). A `railway=station`, `halt` or `stop` node with no platform way within 40 m
 gets a 60 m platform of game size (not scaled with the map) centred on it, on both sides of the track for a station and on
 the right for a halt or stop; beside a double track the platforms stand outside its bed. The objects are laid only where the
-track has a solved profile (not in a tunnel).
+track has a solved profile (not in a tunnel); an abandoned line (a trackbed) gets none, and no platform is laid beside a railway bridge.
 
 These sections (`[[sources.imagery]]`, `[imagery]`, `[roads]` and `[rail]`) are left out of the file while they are empty
 or default.

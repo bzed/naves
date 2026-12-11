@@ -452,6 +452,10 @@ pub const PLATFORM_MAX_M: f64 = 400.0;
 
 /// A rail stretch as the objects of its points are placed on it.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent properties of the stretch, each read on its own"
+)]
 pub struct RailLine {
     /// The stretch's id (the feature of its objects).
     pub id: String,
@@ -465,8 +469,11 @@ pub struct RailLine {
     pub reversed: bool,
     /// Whether the line is of the small (narrow-gauge) set: its buffer stops are `Rail_LineBreak_Small`.
     pub small: bool,
-    /// Whether the line is a railway that is built (a rail stretch that is no tunnel): only such lines carry objects.
+    /// Whether the line is a railway that is built (a rail stretch that is no tunnel, no trackbed): only such lines carry
+    /// objects.
     pub rail: bool,
+    /// Whether the line is a rail bridge: no platform is laid beside it (it would float).
+    pub bridge: bool,
 }
 
 /// The height of the track at a place: `(stretch id, point)`, `None` where there is none (see [`point_objects`]).
@@ -479,6 +486,8 @@ pub struct PointObject {
     pub object: GeneratedObject,
     /// The height of the track's profile at the object, in metres.
     pub height: f64,
+    /// Whether this is the first piece of a platform: one for each platform that was made.
+    pub platform: bool,
 }
 
 /// Which side of the line (in the direction of its points) an object stands: right is clockwise from the direction.
@@ -700,7 +709,8 @@ pub fn point_objects(
             }
             _ => continue,
         };
-        if let Some(height) = height_at(&line.id, p.point) {
+        // the height of the track where the object stands: a buffer stop is set back from its node
+        if let Some(height) = height_at(&line.id, at) {
             out.push(PointObject {
                 object: GeneratedObject {
                     id: object_id(line, base),
@@ -711,6 +721,7 @@ pub fn point_objects(
                     scale: 1.0,
                 },
                 height,
+                platform: false,
             });
         }
     }
@@ -862,7 +873,11 @@ fn way_spans<'a>(
     let mut ways: Vec<(Span, &[(f64, f64)])> = Vec::new();
     for way in platforms {
         let mut nearest: Option<(f64, usize)> = None;
-        for (index, line) in lines.iter().enumerate().filter(|(_, l)| l.rail) {
+        for (index, line) in lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.rail && !l.bridge)
+        {
             let gap = way
                 .iter()
                 .map(|&v| distance_to(&line.points, v))
@@ -924,7 +939,7 @@ fn lay_spans(
                 PLATFORM_EDGE_CLEAR_M + PLATFORM_HALF_WIDTH_M
             };
         let k = used.entry(base).or_insert(0);
-        for (model, s, length, turned) in platform_pieces(from, to) {
+        for (n, (model, s, length, turned)) in platform_pieces(from, to).into_iter().enumerate() {
             if *k >= SLOTS_PER_POINT {
                 break;
             }
@@ -943,6 +958,7 @@ fn lay_spans(
                         scale: 1.0,
                     },
                     height,
+                    platform: n == 0,
                 });
             }
         }

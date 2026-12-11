@@ -1306,7 +1306,7 @@ mod lines {
             way(11, true, &[2, 3], &[(0.0, 100.0), (100.0, 100.0)]),
         ];
         let lines = lines_of(&build_graph(&features).stretches);
-        let found = rail_join_violations(&lines, 0.02);
+        let found = rail_join_violations(&lines, &|_| 0.02);
         let kinks: Vec<_> = found.iter().filter(|v| v.rule == Rule::RailKink).collect();
         assert_eq!(kinks.len(), 1, "{found:?}");
         assert!((kinks[0].at.0 - 0.0).abs() < 1e-6 && (kinks[0].at.1 - 100.0).abs() < 1e-6);
@@ -1318,7 +1318,7 @@ mod lines {
         assert!(gap <= 0.02, "{gap}");
         assert!(found.iter().all(|v| v.rule != Rule::RailGap), "{found:?}");
         // a closure tighter than the distance makes a gap too, with the distance in the words
-        let tight = rail_join_violations(&lines, -1.0);
+        let tight = rail_join_violations(&lines, &|_| -1.0);
         assert!(
             tight
                 .iter()
@@ -1327,11 +1327,41 @@ mod lines {
     }
 
     #[test]
+    fn the_closure_of_a_join_is_the_one_of_the_set_the_stretch_was_placed_with() {
+        use naves_core::validate::{Rule, rail_join_violations};
+        let mut features = vec![
+            way(10, false, &[1, 2], &[(0.0, 0.0), (0.0, 100.0)]),
+            way(11, true, &[2, 3], &[(0.0, 100.0), (100.0, 100.0)]),
+        ];
+        for f in &mut features {
+            if let FeatureKind::Rail { set, .. } = &mut f.kind {
+                *set = Family::RailSmall;
+            }
+        }
+        let lines = lines_of(&build_graph(&features).stretches);
+        assert_eq!(lines[1].outcome.as_ref().unwrap().set, Family::RailSmall);
+        // the small set's closure is asked for, not the standard one's
+        let asked = std::cell::RefCell::new(Vec::new());
+        let _ = rail_join_violations(&lines, &|f| {
+            asked.borrow_mut().push(f);
+            0.02
+        });
+        assert_eq!(*asked.borrow(), [Family::RailSmall]);
+        // and it decides: a closure of -1 for the small set makes a gap, one of 1 for it does not
+        let strict =
+            rail_join_violations(&lines, &|f| if f == Family::RailSmall { -1.0 } else { 1.0 });
+        assert!(strict.iter().any(|v| v.rule == Rule::RailGap));
+        let lax =
+            rail_join_violations(&lines, &|f| if f == Family::RailSmall { 1.0 } else { -1.0 });
+        assert!(lax.iter().all(|v| v.rule != Rule::RailGap));
+    }
+
+    #[test]
     fn a_line_joined_pose_to_pose_and_a_switch_are_no_kink() {
         use naves_core::validate::rail_join_violations;
         let graph = build_graph(&bent([1, 2, 3, 4]));
         assert_eq!(
-            rail_join_violations(&lines_of(&graph.stretches), 0.02).len(),
+            rail_join_violations(&lines_of(&graph.stretches), &|_| 0.02).len(),
             0
         );
         // three stretches meet at node 2 (a switch without turnouts): each starts on its own, no join, no kink
@@ -1339,7 +1369,7 @@ mod lines {
         features.push(way(13, false, &[2, 9], &[(42.9, 180.3), (80.0, 260.0)]));
         let graph = build_graph(&features);
         assert_eq!(
-            rail_join_violations(&lines_of(&graph.stretches), 0.02).len(),
+            rail_join_violations(&lines_of(&graph.stretches), &|_| 0.02).len(),
             0
         );
     }
@@ -2580,6 +2610,28 @@ mod bridges {
         }
     }
 
+    #[test]
+    fn a_chain_that_covers_is_one_that_closes_by_the_rails_own_closure() {
+        let catalog = synthetic_catalog();
+        let place = |length: f64| {
+            place_rail_bridge(&catalog, Family::Rail, &[(0.0, 0.0), (0.0, length)], None)
+                .unwrap()
+                .unwrap()
+        };
+        // a line 5 cm longer than a chain that exists: that chain closes by the 10 cm of a road, not by the 2 cm of a rail,
+        // so it does not count as covering and a longer one is taken
+        let chain = place(60.0).bridge.unwrap().chain_m;
+        let placed = place(chain + 0.05);
+        let choice = placed.bridge.unwrap();
+        assert!(
+            choice.chain_m >= choice.wanted_m - 0.02,
+            "{choice:?} is {} m short",
+            choice.wanted_m - choice.chain_m
+        );
+        assert!(placed.closed);
+        assert_eq!(placed.set, Family::Rail);
+    }
+
     /// A line that bends right with radius `r` for `length` m, as a polyline of 5 m steps.
     fn arc(r: f64, length: f64) -> Vec<(f64, f64)> {
         (0..=(length / 5.0) as u32)
@@ -2871,6 +2923,7 @@ mod points {
             reversed: false,
             small: false,
             rail: true,
+            bridge: false,
         }
     }
 
@@ -3103,6 +3156,7 @@ mod points {
             reversed: false,
             small: false,
             rail: true,
+            bridge: false,
         };
         let mid = (f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1));
         let station = RailPointAt {
@@ -3140,7 +3194,7 @@ mod points {
 
     #[test]
     fn a_station_without_platform_way_gets_two_60_m_platforms() {
-        // a map at 1:2: the way's line is 2 km game length long over 1 km of map; the platform is game size anyway
+        // the line is 1 km long and the platforms are 60 m of game size each
         let station = point(5, RailPointKind::Station, 500.0, &[("name", "Bahnhof")]);
         let out = point_objects(&[north_line(RAIL_BED_SINGLE_M)], &[station], &[], &flat());
         let east: Vec<&PointObject> = out.iter().filter(|o| o.object.x > 0.0).collect();
@@ -3165,6 +3219,60 @@ mod points {
         // the second Start is turned round
         let starts = of_model(&out, PLATFORM_START_MODEL);
         assert!(starts.iter().any(|o| o.object.yaw.abs() > 3.0));
+    }
+
+    #[test]
+    fn each_platform_that_is_made_is_flagged_once() {
+        let flagged = |out: &[PointObject]| out.iter().filter(|o| o.platform).count();
+        let line = || [north_line(RAIL_BED_SINGLE_M)];
+        let station = point(5, RailPointKind::Station, 500.0, &[]);
+        let out = point_objects(&line(), &[station], &[], &flat());
+        assert_eq!(flagged(&out), 2, "a station has two platforms");
+        let halt = point(5, RailPointKind::Halt, 500.0, &[]);
+        let out = point_objects(&line(), &[halt], &[], &flat());
+        assert_eq!(flagged(&out), 1);
+        let way = vec![(-5.0, 200.0), (-5.0, 260.0)];
+        assert_eq!(flagged(&point_objects(&line(), &[], &[way], &flat())), 1);
+        // a signal is no platform, and a platform too short to lay is not counted
+        let signal = point(7, RailPointKind::Signal, 500.0, &[]);
+        assert_eq!(flagged(&point_objects(&line(), &[signal], &[], &flat())), 0);
+        let short = vec![(-5.0, 200.0), (-5.0, 208.0)];
+        assert_eq!(flagged(&point_objects(&line(), &[], &[short], &flat())), 0);
+    }
+
+    #[test]
+    fn no_platform_is_laid_beside_a_rail_bridge_but_a_signal_may_stand_on_it() {
+        let mut line = north_line(RAIL_BED_SINGLE_M);
+        line.bridge = true;
+        let way = vec![(-5.0, 200.0), (-5.0, 260.0)];
+        assert_eq!(
+            point_objects(&[line.clone()], &[], &[way], &flat()).len(),
+            0
+        );
+        let signal = point(7, RailPointKind::Signal, 500.0, &[]);
+        assert_eq!(point_objects(&[line], &[signal], &[], &flat()).len(), 1);
+    }
+
+    #[test]
+    fn a_buffer_stop_is_at_the_height_of_the_track_where_it_stands() {
+        use naves_core::rail::LINE_BREAK_MODEL;
+        // the track rises 0.1 m for each metre along y: the stop is set back from the node, and stands at its own height
+        let stop = point(8, RailPointKind::BufferStop, 1000.0, &[]);
+        let out = point_objects(
+            &[north_line(RAIL_BED_SINGLE_M)],
+            &[stop],
+            &[],
+            &|_: &str, at: (f64, f64)| Some(100.0 + 0.1 * at.1),
+        );
+        let o = of_model(&out, LINE_BREAK_MODEL);
+        assert_eq!(o.len(), 1, "{out:?}");
+        assert!(o[0].object.y < 1000.0 - 0.5, "{:?}", o[0].object);
+        assert!(
+            (o[0].height - (100.0 + 0.1 * o[0].object.y)).abs() < 1e-9,
+            "{} at y = {}",
+            o[0].height,
+            o[0].object.y
+        );
     }
 
     #[test]
@@ -3214,6 +3322,7 @@ mod points {
             reversed: false,
             small: false,
             rail: true,
+            bridge: false,
         };
         let total = std::f64::consts::FRAC_PI_2 * 100.0;
         let p = RailPointAt {

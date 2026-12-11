@@ -15,7 +15,6 @@
 
 use std::collections::{BTreeMap, btree_map::Entry};
 
-use crate::catalog::Family;
 use crate::roadplace::PlacedNetwork;
 use crate::validate::{Rule, Violation};
 
@@ -50,8 +49,7 @@ pub(crate) fn of_slacks(net: &PlacedNetwork, used: &[UsedSlack]) -> Vec<GridFind
         };
         let slack = used.slack.rule;
         let placed = used.slack.road.and_then(|road| net.roads.get(road));
-        let rail =
-            placed.is_some_and(|road| matches!(road.family, Family::Rail | Family::RailSmall));
+        let rail = placed.is_some_and(|road| road.family.is_rail());
         let rule = rule_of(slack, rail);
         let road = placed.map(|road| road.slot.stretch.clone());
         let finding = GridFinding {

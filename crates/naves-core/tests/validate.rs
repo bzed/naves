@@ -2578,3 +2578,30 @@ fn every_rail_rule_has_its_entry_in_the_manual() {
         assert!(rule.is_build_only(), "{}", rule.id());
     }
 }
+
+#[test]
+fn a_line_that_is_not_finite_or_enormous_is_looked_at_a_bounded_number_of_times() {
+    let count = std::cell::Cell::new(0_u32);
+    let wet = |_: (f64, f64)| {
+        count.set(count.get() + 1);
+        false
+    };
+    let huge = [(0.0, 0.0), (1e15, 0.0)];
+    let inf = [(0.0, 0.0), (f64::INFINITY, 0.0)];
+    let nan = [(0.0, 0.0), (f64::NAN, 1.0)];
+    let found = rail_in_water_violations(&[("h", &huge), ("i", &inf), ("n", &nan)], &wet);
+    assert_eq!(found.len(), 0);
+    assert!(count.get() < 30_000, "{} looks", count.get());
+}
+
+#[test]
+fn a_family_is_a_rail_by_its_line_kind() {
+    for family in Family::ALL.into_iter().chain(Family::RAILS) {
+        assert_eq!(
+            family.is_rail(),
+            family.line_kind() == naves_core::catalog::LineKind::Rail,
+            "{family:?}"
+        );
+    }
+    assert!(Family::RailSmall.is_rail() && !Family::Asf3.is_rail());
+}

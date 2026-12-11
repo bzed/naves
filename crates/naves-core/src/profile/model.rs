@@ -518,11 +518,6 @@ fn deck_meetings(
     found
 }
 
-/// Whether `family` is a railway's.
-fn is_rail(family: Family) -> bool {
-    matches!(family, Family::Rail | Family::RailSmall)
-}
-
 /// The grade aim and the grade ceiling of each segment of a chain of `family`: a railway's is one limit everywhere (the
 /// project's, not a meeting grade or a tight bend's), a road's is its family's lowered at meetings and in bends.
 fn chain_limits(
@@ -533,7 +528,7 @@ fn chain_limits(
     family: Family,
     held: &[Option<f64>],
 ) -> (Vec<f64>, Vec<f64>) {
-    if is_rail(family) {
+    if family.is_rail() {
         let all = vec![net.rail_max_grade.unwrap_or(RAIL_MAX_GRADE); chain.spacing.len()];
         return (all.clone(), all);
     }
@@ -580,7 +575,7 @@ fn drafts(
             continue;
         };
         let family = road.family;
-        let rail = is_rail(family);
+        let rail = family.is_rail();
         let junctions = if rail { &no_junctions } else { junctions };
         let Some(chain) = chain_of(net, roads, cell, junctions) else {
             continue;

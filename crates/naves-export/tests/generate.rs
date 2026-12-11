@@ -204,7 +204,7 @@ fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
             grade: false,
             lake: false,
             tunnel: false,
-            edge: false,
+            edge: None,
             deep: false,
         },
     )
@@ -232,9 +232,9 @@ struct Ways {
     lake: bool,
     /// A standard gauge line in a tunnel (way 24) from x = 100 to x = 400 at y = 600.
     tunnel: bool,
-    /// A standard gauge line (way 25) that leaves the map at its east edge, with a bridge (way 35) in the part that is
-    /// cut off at the edge.
-    edge: bool,
+    /// A standard gauge line (way 25) from x = 700 to the given x (way 35 goes on from there, out of the map at its east
+    /// edge, as a bridge when the flag is set).
+    edge: Option<(f64, bool)>,
     /// A hollow of 120 m in 1600 m, so that the lines across it need a cut or fill of more than 10 m.
     deep: bool,
 }
@@ -305,7 +305,7 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         (140, lat_of(600.0), lon_of(100.0)),
         (141, lat_of(600.0), lon_of(400.0)),
         (150, lat_of(400.0), lon_of(700.0)),
-        (151, lat_of(400.0), lon_of(900.0)),
+        (151, lat_of(400.0), lon_of(edge.map_or(900.0, |e| e.0))),
         (152, lat_of(400.0), lon_of(1100.0)),
     ];
     let mut ways = Vec::new();
@@ -338,13 +338,13 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
             vec![("railway", "rail"), ("tunnel", "yes"), ("layer", "-1")],
         ));
     }
-    if edge {
+    if let Some((_, bridge)) = edge {
         ways.push((25, vec![150, 151], vec![("railway", "rail")]));
-        ways.push((
-            35,
-            vec![151, 152],
-            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
-        ));
+        let mut tags = vec![("railway", "rail")];
+        if bridge {
+            tags.extend([("bridge", "yes"), ("layer", "1")]);
+        }
+        ways.push((35, vec![151, 152], tags));
     }
     if short {
         ways.push((23, vec![90, 91], vec![("railway", "rail")]));
@@ -792,7 +792,7 @@ fn side_by_side_rail_and_road_conflict_is_reported() {
             grade: false,
             lake: false,
             tunnel: false,
-            edge: false,
+            edge: None,
             deep: false,
         },
     );
@@ -845,7 +845,7 @@ fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
             grade: false,
             lake: false,
             tunnel: false,
-            edge: false,
+            edge: None,
             deep: false,
         },
     );
@@ -888,7 +888,7 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
             grade: false,
             lake: false,
             tunnel: false,
-            edge: false,
+            edge: None,
             deep: false,
         },
     );
@@ -972,7 +972,7 @@ fn with_the_grid_solve_the_crossing_objects_are_made_too() {
             grade: false,
             lake: false,
             tunnel: false,
-            edge: false,
+            edge: None,
             deep: false,
         },
     );
@@ -994,7 +994,7 @@ fn bridge_project(proj: &Path) -> Project {
             grade: false,
             lake: false,
             tunnel: false,
-            edge: false,
+            edge: None,
             deep: false,
         },
     )
@@ -1015,7 +1015,7 @@ fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends()
             grade: true,
             lake: false,
             tunnel: false,
-            edge: false,
+            edge: None,
             deep: false,
         },
     );
@@ -1257,7 +1257,7 @@ fn rails_and(more: impl FnOnce(&mut Ways)) -> Ways {
         grade: false,
         lake: false,
         tunnel: false,
-        edge: false,
+        edge: None,
         deep: false,
     };
     more(&mut ways);
@@ -1320,31 +1320,48 @@ fn a_tunnel_is_omitted_and_reported_with_its_stretch() {
     );
 }
 
-#[test]
-fn no_rail_object_stands_outside_the_map_at_a_map_edge_cut() {
+/// The objects of the stretches that start with `prefix` and whether the stretch's findings say it reaches over the edge.
+fn edge_case(x: f64, bridge: bool) -> (Vec<(f64, f64)>, Vec<String>) {
     let (_dir, env, proj) = setup();
-    let p = project_full(&proj, rails_and(|w| w.edge = true));
+    let p = project_full(&proj, rails_and(|w| w.edge = Some((x, bridge))));
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
-    let rails: Vec<_> = on
+    let at: Vec<(f64, f64)> = on
         .objects
         .iter()
         .filter(|o| o.id.as_ref().is_some_and(|id| id.preset == "rail"))
+        .map(|o| (o.x, o.y))
         .collect();
-    assert_ne!(rails.len(), 0);
-    // the bridge (way 35) was cut at the edge: it has pieces, and all of them are on the map
+    let edge: Vec<String> = findings(&on, "rail_gap")
+        .iter()
+        .filter(|v| v.message.contains("edge of the map"))
+        .map(|v| v.message.clone())
+        .collect();
+    (at, edge)
+}
+
+#[test]
+fn a_bridge_cut_cleanly_at_the_map_edge_loses_no_piece_and_is_no_gap() {
+    // the chain from x = 938 ends on the edge (the map is 1000 m, not one terrain cell less)
+    let (at, edge) = edge_case(938.0, true);
+    assert_eq!(edge.len(), 0, "{edge:?}");
     assert!(
-        rails
-            .iter()
-            .any(|o| o.id.as_ref().unwrap().feature.starts_with("35:")),
-        "no bridge pieces"
+        at.iter()
+            .all(|p| (0.0..=MAP_M).contains(&p.0) && (0.0..=MAP_M).contains(&p.1))
     );
-    for o in &rails {
+    // the pieces of the bridge reach the last 15 m of the map
+    assert!(at.iter().any(|p| p.0 > 985.0), "{at:?}");
+}
+
+#[test]
+fn a_bridge_chain_that_overshoots_the_map_edge_is_cut_and_reported() {
+    // from x = 954 the chain of models reaches beyond x = 1000: the pieces past the edge are not placed
+    let (at, edge) = edge_case(954.0, true);
+    assert_eq!(edge.len(), 1, "{edge:?}");
+    assert!(edge[0].contains("35:"), "{}", edge[0]);
+    for p in &at {
         assert!(
-            (0.0..=MAP_M).contains(&o.x) && (0.0..=MAP_M).contains(&o.y),
-            "{:?} at ({}, {})",
-            o.id,
-            o.x,
-            o.y
+            (0.0..=MAP_M).contains(&p.0) && (0.0..=MAP_M).contains(&p.1),
+            "{p:?}"
         );
     }
 }

@@ -108,13 +108,8 @@ pub(crate) fn half_width_of(net: &PlacedNetwork, strip: &RoadStrip, k: usize) ->
         .slots
         .get(k)
         .and_then(|slot| net.roads.get(*slot))
-        .filter(|road| is_rail(road.family))
+        .filter(|road| road.family.is_rail())
         .map_or(strip.half_width, |road| road.width / 2.0)
-}
-
-/// Whether `family` is a railway's.
-fn is_rail(family: Family) -> bool {
-    matches!(family, Family::Rail | Family::RailSmall)
 }
 
 /// The heights a road asks about at one point of its line: the centre, and when it has a width the five points
@@ -535,7 +530,7 @@ impl<'a> Builder<'a> {
                 .max(limits::min_vertical_radius(b.family))
                 .max(limits::min_vertical_radius(c.family));
             let run = f64::midpoint(d1, d2);
-            let allowed = if is_rail(b.family) {
+            let allowed = if b.family.is_rail() {
                 // a railway has no ramp zones: the change of grade is the same everywhere (see
                 // `RAIL_GRADE_CHANGE_RUN_M`)
                 RAIL_GRADE_CHANGE * run / RAIL_GRADE_CHANGE_RUN_M
@@ -565,7 +560,7 @@ impl<'a> Builder<'a> {
             let lean = right.sub(left);
             let slack = self.new_slack(SlackRule::Lean, sample.at, Some(sample.road), SLACK_COST);
             // a railway does not lean across at all
-            let fall = if is_rail(sample.family) {
+            let fall = if sample.family.is_rail() {
                 0.0
             } else {
                 limits::CROSS_FALL_LIMIT
@@ -592,7 +587,7 @@ impl<'a> Builder<'a> {
 
     /// The grade ceiling of `family`: a railway's is the network's own.
     fn grade_ceiling(&self, family: Family) -> f64 {
-        if is_rail(family) {
+        if family.is_rail() {
             self.rail_grade
         } else {
             limits::grade_ceiling(family)
@@ -601,7 +596,7 @@ impl<'a> Builder<'a> {
 
     /// The grade `family` is aimed at: a railway's is its ceiling.
     fn grade_aim(&self, family: Family) -> f64 {
-        if is_rail(family) {
+        if family.is_rail() {
             self.rail_grade
         } else {
             limits::grade_aim(family)
@@ -765,7 +760,7 @@ impl<'a> Builder<'a> {
                         (
                             distance,
                             seg.za + along * (seg.zb - seg.za),
-                            is_rail(seg.family),
+                            seg.family.is_rail(),
                         ),
                     );
                 },

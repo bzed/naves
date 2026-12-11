@@ -583,7 +583,10 @@ pub const RAIL_WATER_STEP_M: f64 = 5.0;
 /// headings differ by more than [`RAIL_KINK_DEG`] (both may be told for one join). A line's first stretch has no
 /// join before it, a switch (stretches that start on their own) and a stretch that was left out are no join.
 #[must_use]
-pub fn rail_join_violations(lines: &[RailLine], closure_m: f64) -> Vec<Violation> {
+pub fn rail_join_violations(
+    lines: &[RailLine],
+    closure_m: &dyn Fn(crate::catalog::Family) -> f64,
+) -> Vec<Violation> {
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         // only a stretch that restarted from its own first point is a join the fit could not make pose to pose; the
@@ -591,12 +594,14 @@ pub fn rail_join_violations(lines: &[RailLine], closure_m: f64) -> Vec<Violation
         let Some((at, gap)) = line.broken_join else {
             continue;
         };
+        // the closure of the set the stretch was placed with
+        let closure = line.outcome.as_ref().map_or(0.0, |p| closure_m(p.set));
         let before = i
             .checked_sub(1)
             .and_then(|p| lines.get(p))
             .and_then(|p| p.outcome.as_ref().ok());
         let after = line.outcome.as_ref().ok().and_then(|p| p.pieces.first());
-        if gap > closure_m {
+        if gap > closure {
             out.push(violation(
                 Rule::RailGap,
                 at,
@@ -640,11 +645,16 @@ pub fn rail_in_water_violations(
         for pair in points.windows(2) {
             let [a, b] = pair else { continue };
             let length = (b.0 - a.0).hypot(b.1 - a.1);
-            let mut along = 0.0;
-            while along < length {
-                let t = along / length;
+            if !length.is_finite() {
+                continue;
+            }
+            // a count of looks, at most 10 000 for a segment (a line of 50 km), whatever its length
+            let looks = (length / RAIL_WATER_STEP_M).ceil().clamp(1.0, 10_000.0);
+            let mut k = 0.0;
+            while k < looks {
+                let t = k / looks;
                 samples.push((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)));
-                along += RAIL_WATER_STEP_M;
+                k += 1.0;
             }
         }
         samples.extend(points.last().copied());
