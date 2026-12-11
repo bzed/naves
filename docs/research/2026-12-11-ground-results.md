@@ -172,12 +172,18 @@ The script compiles and wins over the game's own `InitialiseWorldData` in all th
 the game does not know gets `ChernarusPlusData` and Chernarus' temperatures. The temperatures differ by roughly 25 K
 between the cold and the temperate map, and the dry map sits at 17 °C, so the world data is really the climate's.
 
+Since `1414ba7` the class the script declares is not the vanilla one but a subclass per world,
+`Naves_<world>_WorldData`, which overrides `GetDefaultPRAPaths()` to return `null` (log error 1 below). The table
+above is the run before that change; the cold map was checked again on a server with the new script and reports
+class **`Naves_frostvale_WorldData`** with **−5.19125 °C** and no error.
+
 `GetDayTemperature()`/`GetNightTemperature()` print 10 and 6 on all three maps: those two fields are legacy in
 `scripts\3_Game\WorldData.c` ("legacy, no longer used") and say nothing about the climate.
 
 Log errors that concern the ground or the climate:
 
-1. **`SakhalData` makes the server throw a virtual machine exception while the mission starts** (cold map only):
+1. **`SakhalData` made the server throw a virtual machine exception while the mission starts** (cold map only, fixed
+   by `1414ba7`):
    ```
    Reason: [::LoadData] :: [ERROR] :: File "dz/worlds/frostvale/ce/pra/warheadstorage.json" does not exist, check the provided path
    Function: 'LoadData'
@@ -188,8 +194,10 @@ Log errors that concern the ground or the climate:
    `CfgPlayerRestrictedAreaHandler.LoadData()` builds their path from the world name, so it looks for Sakhal's
    restricted-area files in *this* map's `ce/pra/` folder, which the build does not write. The exception is logged
    into a `crash_*.log` and the server carries on: the map loaded, the client connected and all shots were taken. The
-   temperate map (EnochData) and the dry one (NasdaraData) log nothing of the kind. Reported, not fixed: a cold map
-   either needs those files in its CE folder or a `GetDefaultPRAPaths` that does not point at a missing file.
+   temperate map (EnochData) and the dry one (NasdaraData) log nothing of the kind. **Fixed by `1414ba7`**: the mission
+   script declares `Naves_<world>_WorldData`, a subclass of the climate's world data that overrides
+   `GetDefaultPRAPaths()` to return `null`, so a cold map names no restricted areas it does not have and a
+   `cfggameplay.json` with `enableCfgGameplayFile = 1` still applies its own.
 2. **No missing addon, no missing surface.** The Sakhal and Nasdara addons load from the install, `DZ_Worlds_Sakhal`
    and `DZ_Worlds_Nasdara` are found, and neither the server's nor the client's RPT names a `.paa`, `.rvmat` or
    material of the mod as missing or unreadable.
