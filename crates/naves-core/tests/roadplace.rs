@@ -17,7 +17,7 @@ use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::dips::{Dip, DipAction, decide};
 use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::netclean::{CutAccess, entries_without_road};
-use naves_core::overlay_end::{EndUnder, SHOWS_TOLERATED_M, exposure};
+use naves_core::overlay_end::{EndUnder, SHOWS_TOLERATED_M, default_depth, exposure};
 use naves_core::roadfit::{GAP_CLOSED_M, KINK_TOLERATED_DEG, Pose};
 use naves_core::roadnet::{T_ARM_MAX_DEG, build_graph, collapse_small_rings, with_bridge_spans};
 use naves_core::roadplace::{
@@ -2761,47 +2761,51 @@ fn a_street_that_comes_back_to_its_own_node_is_placed_all_the_way() {
 }
 
 #[test]
-fn a_part_that_starts_under_a_road_and_ends_at_a_junction_port_is_placed_without_a_gap() {
-    // the far end is fixed to the port of a junction piece, so the start stays at the default depth: searching it
-    // shifts the lattice of pieces and the part misses the port (sizes and angles are swept; no sweep of 300 cases failed with the search on, so this is a guard)
-    let mut checked = 0;
-    for length in 0..8 {
-        for deg in [90.0, 70.0, 50.0] {
-            let a = f64::to_radians(deg);
-            let len = 300.0 + 3.1 * f64::from(length);
-            let end = (500.0 + len * a.cos(), 500.0 + len * a.sin());
-            // a through road across the end of the track, so that it ends at a junction piece
-            let (dx, dy) = (-a.sin(), a.cos());
-            let features = vec![
-                feature(
-                    1,
-                    Family::City,
-                    &[1, 2, 3],
-                    &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
-                ),
-                feature(2, Family::Mud, &[2, 4], &[(500.0, 500.0), end]),
-                feature(
-                    3,
-                    Family::Asf3,
-                    &[5, 4, 6],
-                    &[
-                        (end.0 - 400.0 * dx, end.1 - 400.0 * dy),
-                        end,
-                        (end.0 + 400.0 * dx, end.1 + 400.0 * dy),
-                    ],
-                ),
-            ];
-            let net = place(&features);
-            if of_kind(&net, PlacedKind::Junction).is_empty() {
-                continue;
-            }
-            checked += 1;
-            assert!(
-                net.gaps.is_empty(),
-                "length {len:.2} at {deg} degrees: {:?}",
-                net.gaps
-            );
-        }
-    }
-    assert!(checked > 10, "only {checked} cases had a junction");
+fn a_part_that_starts_under_a_road_and_ends_at_a_junction_port_keeps_the_default_start_depth() {
+    // The far end of the Mud track is fixed to the port of a junction piece, so its start stays at the default
+    // depth under the Asf3 road: another start shifts the lattice of pieces and the part would miss the port.
+    // At 50 degrees the default depth does not hide the end, so the start search (which this guards against)
+    // would pick a nearer depth (1.0 m instead of 1.75 m).
+    let a = f64::to_radians(50.0);
+    let len = 300.0;
+    let end = (500.0 + len * a.cos(), 500.0 + len * a.sin());
+    let (dx, dy) = (-a.sin(), a.cos());
+    let features = vec![
+        feature(
+            1,
+            Family::Asf3,
+            &[1, 2, 3],
+            &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+        ),
+        feature(2, Family::Mud, &[2, 4], &[(500.0, 500.0), end]),
+        // a through road across the end of the track, so that it ends at a junction piece
+        feature(
+            3,
+            Family::Asf3,
+            &[5, 4, 6],
+            &[
+                (end.0 - 400.0 * dx, end.1 - 400.0 * dy),
+                end,
+                (end.0 + 400.0 * dx, end.1 + 400.0 * dy),
+            ],
+        ),
+    ];
+    let net = place(&features);
+    assert!(
+        !of_kind(&net, PlacedKind::Junction).is_empty(),
+        "the track must end at a junction piece"
+    );
+    let first = net
+        .roads
+        .iter()
+        .filter(|r| r.kind == PlacedKind::Piece && r.family == Family::Mud)
+        .flat_map(|r| [r.start, r.end])
+        .map(|p| dist((p.x, p.y), (500.0, 500.0)))
+        .fold(f64::MAX, f64::min);
+    let default = default_depth(half(Family::Asf3));
+    assert!(
+        (first - default).abs() < 0.01,
+        "the first Mud piece starts {first:.3} m from the crossing, not at the default depth {default:.3} m"
+    );
+    assert!(net.gaps.is_empty(), "{:?}", net.gaps);
 }

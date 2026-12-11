@@ -1347,4 +1347,24 @@ fn the_links_follow_the_junctions_a_levelled_crossing_fixes() {
     hold_levelled_crossings(&mut j, &net, &levelled, &hm);
     assert!(j.points.iter().any(|p| p.fixed));
     assert_links_are_the_spans(&net, &j, &hm);
+    // the road is not held at its band exit of the fixed junction either: no joint is added there (the joints of the
+    // chains, as the height solve builds them, lie at the band's edge only at the junction that is not fixed)
+    let fixed = j.points.iter().find(|p| p.fixed).unwrap();
+    let radius = fixed.patch_m - 0.05;
+    let across = |p: (f64, f64)| match fixed.tilt_axis {
+        Some((ux, uy)) => ((p.0 - fixed.at.0) * uy - (p.1 - fixed.at.1) * ux).abs(),
+        None => (p.0 - fixed.at.0).hypot(p.1 - fixed.at.1),
+    };
+    let mut joints = 0;
+    for chain in &net.chains {
+        for (at, _) in chain_holds(&net, chain, 3.125, &j, &hm) {
+            joints += 1;
+            assert!(
+                (across(at) - radius).abs() > 0.01
+                    || (at.0 - fixed.at.0).hypot(at.1 - fixed.at.1) > fixed.patch_m + 5.0,
+                "a joint at {at:?} lies at the band exit of the fixed junction"
+            );
+        }
+    }
+    assert!(joints > 0);
 }
