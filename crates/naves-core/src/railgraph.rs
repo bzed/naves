@@ -81,7 +81,8 @@ pub struct RailPointAt {
 }
 
 /// The railway points among `nodes` that lie on a rail stretch of `graph` (within [`ON_LINE_M`] of its line), each on
-/// the nearest one. A node whose `railway` tag is not a point, or that lies on no rail stretch, is left out. The result
+/// the nearest one. A node that is the end of rail stretches (a switch) is found by its id and belongs to the stretch with
+/// the lowest index among them. A node whose `railway` tag is not a point, or that lies on no rail stretch, is left out. The result
 /// is in the order of the stretch, then the place along it, then the node id.
 ///
 /// The stretches do not keep the ids of their inner nodes, so a node is found by its position.
@@ -96,6 +97,35 @@ pub fn rail_points(graph: &RoadGraph, nodes: &[RailNode]) -> Vec<RailPointAt> {
         else {
             continue;
         };
+        // a node that is the end of a rail stretch (a switch, a buffer stop, a change of attribute) is found by its id:
+        // the stretch with the lowest index that starts or ends there
+        let at_end = graph.stretches.iter().enumerate().find_map(|(index, s)| {
+            if s.family.line_kind() != LineKind::Rail {
+                return None;
+            }
+            if s.start == node.id {
+                return s.points.first().map(|&p| (index, 0.0, p));
+            }
+            (s.end == node.id)
+                .then(|| {
+                    s.points
+                        .last()
+                        .map(|&p| (index, polyline_length(&s.points), p))
+                })
+                .flatten()
+        });
+        if let Some((stretch, along_m, point)) = at_end {
+            found.push(RailPointAt {
+                node: node.id,
+                kind,
+                stretch,
+                along_m,
+                point,
+                tags: node.tags.clone(),
+            });
+            continue;
+        }
+        // an inner node: by its position on the nearest rail stretch
         let mut best: Option<(f64, usize, f64, (f64, f64))> = None;
         for (index, stretch) in graph.stretches.iter().enumerate() {
             if stretch.family.line_kind() != LineKind::Rail {

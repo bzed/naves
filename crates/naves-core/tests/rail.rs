@@ -207,8 +207,11 @@ fn the_clean_up_leaves_rails_alone() {
     let (with, _) = clean(&build_graph(&features(true)), &widths, 10.0);
     let (roads, rails) = split_rails(&with);
     // the rail stays as it was, and the roads come out as they do without it
-    assert_eq!(rails.len(), 1);
-    assert_eq!(rails[0].points, vec![(0.0, -20.0), (600.0, -20.0)]);
+    assert_eq!(rails.stretches.len(), 1);
+    assert_eq!(
+        rails.stretches[0].points,
+        vec![(0.0, -20.0), (600.0, -20.0)]
+    );
     assert_eq!(roads.stretches, without.stretches);
     assert_eq!(roads.crossings, without.crossings);
     // and a rail beside a road does not make the road beside it a sidepath: the rail alone keeps nothing away
@@ -302,4 +305,60 @@ fn rail_points_are_found_on_their_stretch_by_position() {
     assert!((points[0].along_m - 100.0).abs() < 1e-9);
     assert!((points[1].along_m - 150.0).abs() < 1e-9);
     assert_eq!(points[1].tags["railway:signal:position"], "left");
+}
+
+#[test]
+fn a_shared_inner_node_survives_the_round_trip() {
+    let graph = build_graph(&[
+        rail(10, &[1, 2, 3], &[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)]),
+        road(
+            20,
+            &[7, 2, 8],
+            &[(100.0, -80.0), (100.0, 0.0), (100.0, 80.0)],
+        ),
+        road(30, &[9, 10], &[(150.0, -50.0), (150.0, 50.0)]),
+    ]);
+    let nodes = |g: &RoadGraph| -> Vec<i64> {
+        of_kind(g, (LineKind::Road, LineKind::Rail))
+            .iter()
+            .map(|c| c.node)
+            .collect()
+    };
+    assert_eq!(nodes(&graph), [2, NO_NODE]);
+    let (roads, rails) = split_rails(&graph);
+    let back = join_rails(&roads, &rails);
+    assert_eq!(back, graph);
+    assert_eq!(nodes(&back), [2, NO_NODE]);
+    // a road that moved away from the shared vertex has no node there any more
+    let mut moved = roads.clone();
+    for s in &mut moved.stretches {
+        for p in &mut s.points {
+            p.0 += 0.5;
+        }
+    }
+    assert!(
+        nodes(&join_rails(&moved, &rails))
+            .iter()
+            .all(|&n| n == NO_NODE)
+    );
+}
+
+#[test]
+fn a_switch_node_is_found_by_its_id_on_the_lowest_stretch() {
+    let graph = build_graph(&[
+        rail(10, &[1, 3], &[(0.0, 0.0), (200.0, 0.0)]),
+        rail(12, &[3, 4], &[(200.0, 0.0), (300.0, 0.0)]),
+        rail(13, &[3, 5], &[(200.0, 0.0), (300.0, 50.0)]),
+    ]);
+    let switch = RailNode {
+        id: 3,
+        point: (200.2, 0.0),
+        tags: BTreeMap::from([("railway".to_string(), "switch".to_string())]),
+    };
+    let points = rail_points(&graph, &[switch]);
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0].stretch, 0);
+    assert_eq!(points[0].kind, RailPointKind::Switch);
+    assert!((points[0].along_m - 200.0).abs() < 1e-9);
+    assert_eq!(points[0].point, (200.0, 0.0));
 }

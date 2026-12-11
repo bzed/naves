@@ -495,7 +495,7 @@ pub struct FittedGraph {
     /// The stretches of the railways (joined between switches and ends, cut at the map's edge, nothing else done to
     /// them). Empty with the rail stage off. Kept apart from [`FittedGraph::graph`] until the placement is rail-aware
     /// (rails: Tasks 5 to 10); [`FittedGraph::with_rails`] puts them into one graph.
-    pub rails: Vec<naves_core::roadnet::Stretch>,
+    pub rails: naves_core::roadnet::Rails,
     /// The parts of roads that were dropped as drawn twice.
     pub duplicates: Vec<DroppedDuplicate>,
     /// The short tunnels that a bridge crosses and that are plain roads below it now, each with the bridge and
@@ -532,7 +532,9 @@ pub struct FittedGraph {
 
 impl FittedGraph {
     /// The final graph with the rails among its stretches (in the order of their ids), their switches, and the
-    /// crossings of roads and rails (see [`join_rails`]).
+    /// crossings of roads and rails (see [`join_rails`]). Its stretch indices are in a different index space from
+    /// [`FittedGraph::graph`] and everything built on it (`built`, the placement of `graph`): a stage that places or
+    /// solves rails and roads together works on this graph and its indices only.
     #[must_use]
     pub fn with_rails(&self) -> RoadGraph {
         join_rails(&self.graph, &self.rails)
@@ -716,10 +718,10 @@ pub fn fitted_graph_switched(
     bridge_water: &[WaterLine],
     switches: netclean::Switches,
 ) -> FittedGraph {
-    // a roundabout smaller than `ROUNDABOUT_KEEP_M` or than the tightest arc of its surface is a plain crossing
     // The railways are put aside while the road stages run (they get the join step when the graph is built and the cut at
     // the map's edge when the features are made, nothing else), and come back with the final graph. rails: Task 5.
     let (road_graph, rails) = split_rails(&build_graph(features));
+    // a roundabout smaller than `ROUNDABOUT_KEEP_M` or than the tightest arc of its surface is a plain crossing
     let (roundabouts_collapsed, roundabouts) =
         collapse_small_rings(&road_graph, &|f| catalog.tightest_arc(f));
     // a short tunnel under a bridge is an underpass: a plain road below the bridge, before anything reads the graph

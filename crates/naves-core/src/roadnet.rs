@@ -134,10 +134,13 @@ pub struct Crossing {
     /// Its position in map metres.
     pub point: (f64, f64),
     /// The stretches that start or end here, by index into [`RoadGraph::stretches`], each once. For a crossing of a
-    /// road and a railway (`kinds` is `(Road, Rail)`) the two stretches that cross, the road first: neither ends here
-    /// unless its line does.
+    /// road and a railway (`kinds` is `(Road, Rail)`) the two stretches that cross, the road first: they do not end
+    /// here (unless their line does), so a reader that walks the arms of a node must filter by `kinds`. The graphs the
+    /// road stages work on never have such an entry (see [`split_rails`]).
     pub stretches: Vec<usize>,
-    /// What the stretches here are: `(Road, Road)` for a junction of roads, `(Rail, Rail)` where rails meet (a switch),
+    /// What the stretches here are: `(Road, Road)` for a junction of roads, `(Rail, Rail)` where rails meet: a switch
+    /// (three or more stretches) or a degree-2 node where an attribute changes (a trackbed turns active, one track
+    /// becomes two; two stretches),
     /// `(Road, Rail)` for a road and a railway that cross. A road and a rail never form a junction.
     pub kinds: (LineKind, LineKind),
 }
@@ -444,34 +447,72 @@ fn point_key(p: (f64, f64)) -> (u64, u64) {
     (p.0.to_bits(), p.1.to_bits())
 }
 
+/// The railways put aside by [`split_rails`]: their stretches, and the OpenStreetMap nodes that a road and a railway
+/// shared when the graph was built, which the stretches do not keep (they spell only their end nodes).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rails {
+    /// The rail stretches, in the order of their ids.
+    pub stretches: Vec<Stretch>,
+    /// The position and node id of each vertex a road and a railway shared when the graph was built (the node of a
+    /// build-time [`Crossing`] of kinds `(Road, Rail)` that has one). [`join_rails`] gives a crossing at that vertex its
+    /// node again.
+    pub shared: Vec<((f64, f64), i64)>,
+}
+
 /// The roads of `graph` and its railways apart: a graph of the stretches that are roads, with the crossings among
-/// them, and the stretches that are railways (in the order of their ids). Every stage of the road network that is not
-/// made for railways runs on the first (see [`join_rails`] for putting them back).
+/// them, and the [`Rails`]. Every stage of the road network that is not made for railways runs on the first (see
+/// [`join_rails`] for putting them back).
 #[must_use]
-pub fn split_rails(graph: &RoadGraph) -> (RoadGraph, Vec<Stretch>) {
+pub fn split_rails(graph: &RoadGraph) -> (RoadGraph, Rails) {
     let (rails, roads): (Vec<Stretch>, Vec<Stretch>) = graph
         .stretches
         .iter()
         .cloned()
         .partition(|s| s.family.line_kind() == LineKind::Rail);
     let crossings = crossings(&roads);
+    let shared = graph
+        .crossings
+        .iter()
+        .filter(|c| c.kinds == (LineKind::Road, LineKind::Rail) && c.node != NO_NODE)
+        .map(|c| (c.point, c.node))
+        .collect();
     (
         RoadGraph {
             stretches: roads,
             crossings,
         },
-        rails,
+        Rails {
+            stretches: rails,
+            shared,
+        },
     )
 }
 
 /// The graph of `roads` with the `rails` among its stretches again, in the order of their ids, and its crossings:
-/// the junctions of the roads, the switches of the rails and the places where a road and a railway cross.
+/// the junctions of the roads, the switches of the rails and the places where a road and a railway cross. A crossing at
+/// a vertex of a rail that a road and the rail shared when the graph was built has that node again; the rail does not
+/// move, so the vertex is found by its position (within 1 cm).
 #[must_use]
-pub fn join_rails(roads: &RoadGraph, rails: &[Stretch]) -> RoadGraph {
-    let mut stretches: Vec<Stretch> = roads.stretches.iter().chain(rails).cloned().collect();
+pub fn join_rails(roads: &RoadGraph, rails: &Rails) -> RoadGraph {
+    let mut stretches: Vec<Stretch> = roads
+        .stretches
+        .iter()
+        .chain(&rails.stretches)
+        .cloned()
+        .collect();
     stretches.sort_by(|a, b| a.id.cmp(&b.id));
     let mut crossings = crossings(&stretches);
-    crossings.extend(road_rail_crossings(&stretches));
+    crossings.extend(road_rail_crossings(&stretches).into_iter().map(|mut c| {
+        if c.node == NO_NODE
+            && let Some(&(_, node)) = rails
+                .shared
+                .iter()
+                .find(|(p, _)| polyline_length(&[*p, c.point]) < 0.01)
+        {
+            c.node = node;
+        }
+        c
+    }));
     RoadGraph {
         stretches,
         crossings,
