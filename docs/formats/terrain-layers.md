@@ -133,6 +133,10 @@ Berchtesgaden example area gives trees on 31 % of the ground at 1700 to 1900 m a
 ground on 27 % at 1900 to 2100 m, 58 % at 2100 to 2300 m and 87 % at 2300 to 2500 m. The limit fits the Alps; other
 regions differ.
 
+The limit is a setting now: `[ground] grass_line_m` (2100 m by default, the limit these figures fit) and
+`[ground] snow_line_m`, which the climate gives while a project leaves it out (2900 m temperate, 1200 m cold, 4500 m
+dry). Ground above the snow line is snow, whatever its slope.
+
 ## PAA tags
 
 Livonia's satellite images carry the PAA tags `AVGC` (average colour, stored blue, green, red, alpha; `25 44 3f ff`
