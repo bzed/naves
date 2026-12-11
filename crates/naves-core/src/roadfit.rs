@@ -47,7 +47,7 @@ const MIN_RUN_M: f64 = 6.25;
 const STRAIGHTS: [f64; 3] = [25.0, 12.5, 6.25];
 
 /// A position and a direction.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pose {
     /// East.
     pub x: f64,

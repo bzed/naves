@@ -446,7 +446,8 @@ fn catalog_of_the_installed_game() {
                 + usize::from(catalog.x_junction(a, b).is_some())
         })
         .sum::<usize>();
-    assert!(junctions >= 15, "{junctions} junctions");
+    // 15 with the dirt-track T, which the catalog leaves out
+    assert!(junctions >= 14, "{junctions} junctions");
     assert_ne!(catalog.bridges().len(), 0);
     assert_eq!(catalog.panels().len(), 2);
     assert!(catalog.pipe().is_some());
@@ -461,6 +462,22 @@ fn catalog_of_the_installed_game() {
             .bridges()
             .iter()
             .any(|b| b.model.contains("bridge_concrete3"))
+    );
+    // the rail models, as measured in docs/formats/rail-water-objects.md
+    for (family, lengths) in [
+        (Family::Rail, vec![2.0, 4.0, 8.0, 25.0, 39.69]),
+        (Family::RailSmall, vec![3.0, 10.0, 20.0]),
+    ] {
+        let found = catalog.straights(family);
+        assert_eq!(found.len(), lengths.len(), "{family:?}: {found:?}");
+        for (a, b) in found.iter().zip(&lengths) {
+            assert!((a - b).abs() < 0.03, "{family:?}: {found:?}");
+        }
+    }
+    assert!(
+        !catalog.warnings().iter().any(|w| w.contains("rail")),
+        "{:?}",
+        catalog.warnings()
     );
 }
 
@@ -527,5 +544,48 @@ fn write_fuzz_seeds() {
         ("panel", "structures_roads/Panels/Panel_Concrete_1.p3d"),
     ] {
         std::fs::copy(dir.path().join(model), corpus.join(seed)).unwrap();
+    }
+}
+
+#[test]
+fn the_catalog_reads_the_rail_archives() {
+    use naves_core::catalog::Family;
+    let f = fixture();
+    let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
+    assert_eq!(catalog.warnings().len(), 0, "{:?}", catalog.warnings());
+    // the standard-gauge archive and the Livonia one
+    assert_eq!(
+        catalog.straights(Family::Rail),
+        vec![2.0, 4.0, 8.0, 25.0, 40.0]
+    );
+    assert_eq!(catalog.straights(Family::RailSmall), vec![3.0, 10.0, 20.0]);
+    assert_eq!(catalog, synthetic_catalog());
+    // and from the cache
+    assert_eq!(road_catalog(&f.env.tools(), &f.cache).unwrap(), catalog);
+}
+
+#[test]
+fn a_missing_rail_archive_is_a_warning_not_an_error() {
+    use naves_core::catalog::Family;
+    let f = fixture();
+    for (pbo, family, other) in [
+        ("structures_rail_bliss.pbo", Family::RailSmall, Family::Rail),
+        ("structures_rail.pbo", Family::Rail, Family::RailSmall),
+    ] {
+        std::fs::remove_file(f.env.server.join("addons").join(pbo)).unwrap();
+        let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
+        assert!(
+            catalog.warnings().iter().any(|w| w.contains(pbo)),
+            "{pbo}: {:?}",
+            catalog.warnings()
+        );
+        assert!(catalog.rail(family).is_empty(), "{pbo}");
+        assert!(!catalog.rail(other).is_empty(), "{pbo}");
+        // the roads are read as ever
+        assert_eq!(
+            catalog.pieces(Family::Asf1).len(),
+            synthetic_catalog().pieces(Family::Asf1).len()
+        );
+        f.env.repack().unwrap();
     }
 }

@@ -484,3 +484,184 @@ fn dirt_tracks_have_no_t_junction() {
     assert!(c.t_junction(Family::Mud, Family::Mud).is_none());
     assert!(c.t_junction(Family::Asf3, Family::Mud).is_some());
 }
+
+// ---- rail pieces ----
+
+const RAIL: &str = "dz\\structures\\rail\\";
+
+fn rail_piece<'a>(
+    c: &'a PieceCatalog,
+    family: Family,
+    name: &str,
+) -> &'a naves_core::catalog::RailPiece {
+    let wanted = name.to_ascii_lowercase();
+    c.rail(family)
+        .iter()
+        .find(|p| p.model.rsplit('\\').next() == Some(&format!("{wanted}.p3d")))
+        .unwrap_or_else(|| panic!("no rail piece {name}"))
+}
+
+#[test]
+fn rail_names_classify_as_the_spike_found() {
+    use naves_core::catalog::RailPart::{
+        Arc, Barrier, Bridge, BridgeEnd, CrossingBlock, Down, LineBreak, PlatformSegment,
+        PlatformStart, Signal, Straight, TurnoutL, TurnoutR, Up,
+    };
+    use naves_core::catalog::rail::classify;
+    let table = [
+        ("Rail_TrackE_2", Some(Straight)),
+        ("Rail_TrackE_40", Some(Straight)),
+        ("Rail_TrackE_L25_10", Some(Arc)),
+        ("Rail_TrackE_R25_5", Some(Arc)),
+        ("Rail_TrackE_L30_20", Some(Arc)),
+        ("Rail_TrackE_TurnOutL", Some(TurnoutL)),
+        ("Rail_TrackE_TurnOutR", Some(TurnoutR)),
+        ("Rail_TrackSmall_3m", Some(Straight)),
+        ("Rail_TrackSmall_15deg", Some(Arc)),
+        ("Rail_TrackSmall_TurnOutR", Some(TurnoutR)),
+        ("Rail_Track_Up_25", Some(Up)),
+        ("Rail_Track_Down_40", Some(Down)),
+        ("Rail_Crossing_Block_10", Some(CrossingBlock)),
+        ("Rail_Crossing_Block_Small", Some(CrossingBlock)),
+        ("Rail_Crossing_Barrier", Some(Barrier)),
+        ("Rail_Signals", Some(Signal)),
+        ("Rail_LineBreak_Iron", Some(LineBreak)),
+        ("Rail_Platform_Start", Some(PlatformStart)),
+        ("Rail_Platform_Segment", Some(PlatformSegment)),
+        ("Rail_Bridge_15", Some(Bridge)),
+        ("Rail_Bridge_40", Some(Bridge)),
+        ("Rail_Bridge_15_End", Some(BridgeEnd)),
+        // a path and an extension are fine
+        (
+            "dz\\structures\\rail\\tracks\\Rail_TrackE_8.p3d",
+            Some(Straight),
+        ),
+        // the plain set is not used, except for its grades; passing loops, skew pieces and the rest are not pieces
+        ("Rail_Track_25", None),
+        ("Rail_Track_L25_10", None),
+        ("Rail_Track_TurnOutL", None),
+        ("Rail_Track_Passing_25", None),
+        ("Rail_Track_SP", None),
+        ("Rail_Track_LB_RE", None),
+        ("Rail_TrackSmall_Switch", None),
+        ("Rail_Bridge_15_3tracks", None),
+        ("Rail_Station_Big", None),
+        ("Rail_PoleT", None),
+        // the twins with and without a land-contact line
+        ("Rail_TrackE_25_lc", None),
+        ("Rail_TrackE_8_nolc", None),
+        ("asf1_25", None),
+    ];
+    for (name, part) in table {
+        assert_eq!(classify(name), part, "{name}");
+    }
+}
+
+#[test]
+fn a_rail_piece_without_end_points_takes_its_ends_from_the_box() {
+    use naves_core::catalog::RailPart;
+    let mut models = synthetic_models();
+    // a crossing block: no memory points, a box 3.28 wide and 9.06 long off the origin; the name says 10 m
+    let mut block = empty_model(&[]);
+    block.bbox_min = [-1.64, -1.058, -4.378];
+    block.bbox_max = [1.64, 1.058, 4.679];
+    models.insert(format!("{RAIL}misc\\rail_crossing_block_10.p3d"), block);
+    // a signal: no points, no length in the name: the box says how long it is
+    let mut signal = empty_model(&[]);
+    signal.bbox_min = [-0.5, 0.0, -0.7];
+    signal.bbox_max = [0.5, 8.0, 0.7];
+    models.insert(format!("{RAIL}misc\\rail_signals.p3d"), signal);
+    let c = PieceCatalog::from_models(&models).unwrap();
+    let block = rail_piece(&c, Family::Rail, "rail_crossing_block_10");
+    assert_eq!(block.part, RailPart::CrossingBlock);
+    assert!(near(block.length_m, 10.0, 1e-9), "{}", block.length_m);
+    assert_eq!(block.ports.len(), 2);
+    let centre = f64::midpoint(-4.378, 4.679);
+    assert!(
+        near(block.ports[0].y, centre - 5.0, 1e-4),
+        "{:?}",
+        block.ports
+    );
+    assert!(
+        near(block.ports[1].y, centre + 5.0, 1e-4),
+        "{:?}",
+        block.ports
+    );
+    assert!(block.ports.iter().all(|p| near(p.x, 0.0, 1e-9)));
+    let signal = rail_piece(&c, Family::Rail, "rail_signals");
+    assert!(near(signal.length_m, 1.4, 1e-6), "{}", signal.length_m);
+    assert!(near(signal.ports[0].y, -0.7, 1e-6) && near(signal.ports[1].y, 0.7, 1e-6));
+}
+
+#[test]
+fn straights_of_rail_are_2_4_8_25_40() {
+    let c = synthetic_catalog();
+    assert_eq!(c.straights(Family::Rail), vec![2.0, 4.0, 8.0, 25.0, 40.0]);
+    assert_eq!(c.straights(Family::RailSmall), vec![3.0, 10.0, 20.0]);
+    // a grade, a crossing block and the plain 25 m piece are not straights; roads have no rail straights
+    assert_eq!(c.straights(Family::Asf1).len(), 0);
+    assert!(
+        c.rail(Family::Rail)
+            .iter()
+            .all(|p| !p.model.ends_with("rail_track_25.p3d"))
+    );
+}
+
+#[test]
+fn rail_ends_come_from_the_points_of_each_piece() {
+    use naves_core::catalog::RailPart;
+    let c = synthetic_catalog();
+    // each hand has its own points: R25_5 is not the mirror of L25_5
+    let l = rail_piece(&c, Family::Rail, "rail_tracke_l25_5");
+    let r = rail_piece(&c, Family::Rail, "rail_tracke_r25_5");
+    assert!(near(l.ports[0].x, -0.138, 1e-4) && near(r.ports[0].x, 0.338, 1e-4));
+    // the turn is read from the name's table (L30_20 is 10 degrees), left is negative
+    assert!(near(l.angle_deg, -5.0, 1e-9) && near(r.angle_deg, 5.0, 1e-9));
+    let wide = rail_piece(&c, Family::Rail, "rail_tracke_l30_20");
+    assert!(near(wide.angle_deg, -10.0, 1e-9));
+    // heights of the points are not used
+    assert!(l.ports.iter().all(|p| p.y.abs() < 13.0));
+    // the arc is longer than its chord
+    assert!(l.length_m > 24.977 && l.length_m < 25.0, "{}", l.length_m);
+    assert!(near(l.ports[0].heading, 2.5_f64.to_radians(), 1e-9));
+    assert!(near(l.ports[1].heading, -(2.5_f64.to_radians()), 1e-9));
+    // the small curves turn right as shipped, the chord starts along the axis
+    let small = rail_piece(&c, Family::RailSmall, "rail_tracksmall_15deg");
+    assert!(near(small.angle_deg, 15.0, 1e-9));
+    assert!(near(small.ports[0].heading, 0.0, 1e-9));
+    assert!(near(small.ports[1].heading, 15.0_f64.to_radians(), 1e-9));
+    // turnouts: through route from map2 to map1, the branch end last; TurnOutR's wrong map3 is mirrored
+    let tl = rail_piece(&c, Family::Rail, "rail_tracke_turnoutl");
+    let tr = rail_piece(&c, Family::Rail, "rail_tracke_turnoutr");
+    assert_eq!((tl.part, tr.part), (RailPart::TurnoutL, RailPart::TurnoutR));
+    assert_eq!(tl.ports.len(), 3);
+    assert!(near(tl.length_m, 25.0, 1e-4));
+    assert!(near(tl.ports[2].x, -1.828, 1e-4), "{:?}", tl.ports);
+    assert!(near(tr.ports[2].x, 1.828, 1e-4), "{:?}", tr.ports);
+    assert!(near(tr.ports[2].y, 11.595, 1e-4));
+    // grades: constant ramps, up rises towards +z
+    let up = rail_piece(&c, Family::Rail, "rail_track_up_25");
+    let down = rail_piece(&c, Family::Rail, "rail_track_down_40");
+    assert_eq!((up.part, down.part), (RailPart::Up, RailPart::Down));
+    assert!(near(up.grade, 0.0221, 1e-4) && near(down.grade, -0.0138, 1e-4));
+    // a plain piece has none
+    assert!(near(l.grade, 0.0, 1e-12));
+}
+
+#[test]
+fn the_rail_pieces_do_not_change_the_roads() {
+    // road families are the six, in their order; rail is separate
+    assert_eq!(Family::ALL.len(), 6);
+    assert_eq!(Family::RAILS, [Family::Rail, Family::RailSmall]);
+    for family in Family::RAILS {
+        assert!(near(family.width_m(), 4.5, 1e-12));
+        assert!(Family::from_prefix(family.prefix()).is_none());
+        assert_eq!(
+            PieceCatalog::from_models(&synthetic_models())
+                .unwrap()
+                .pieces(family)
+                .len(),
+            0
+        );
+    }
+}

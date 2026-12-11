@@ -191,6 +191,8 @@ impl FakeEnv {
             ("structures_roads", "addons/structures_roads.pbo"),
             ("structures_industrial", "addons/structures_industrial.pbo"),
             ("structures_sakhal", "sakhal/addons/structures_sakhal.pbo"),
+            ("structures_rail", "addons/structures_rail.pbo"),
+            ("structures_rail_bliss", "addons/structures_rail_bliss.pbo"),
         ] {
             let tree = self.root.join("pbo-trees").join(tree);
             if !tree.is_dir() {
@@ -269,6 +271,16 @@ fn archive_of(path: &str) -> Option<(&'static str, &'static str, &str)> {
             "DZ\\structures\\industrial",
             "dz\\structures\\industrial\\",
         ),
+        (
+            "structures_rail",
+            "DZ\\structures\\rail",
+            "dz\\structures\\rail\\",
+        ),
+        (
+            "structures_rail_bliss",
+            "DZ\\structures_bliss\\rail",
+            "dz\\structures_bliss\\rail\\",
+        ),
     ]
     .into_iter()
     .find_map(|(pbo, prefix, key)| path.strip_prefix(key).map(|rest| (pbo, prefix, rest)))
@@ -291,7 +303,7 @@ fn game_case(name: &str, capitalise: bool) -> String {
         .join("_")
 }
 
-/// Writes the content of the three archives the catalog reads, with synthetic models of all pieces,
+/// Writes the content of the five archives the catalog reads, with synthetic models of all pieces,
 /// junctions, bridges, panels and the pipe, below `dir/<archive>/` (`structures_roads/Parts/`, `.../Bridges/`
 /// and so on, in the mixed case of the game's files), each tree with its prefix in a file `$PBOPREFIX$`.
 ///

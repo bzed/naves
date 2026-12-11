@@ -491,9 +491,11 @@ as open over its whole length, as deep everywhere as its lowest point near the d
 A bridge model whose ports are missing, whose coordinates are not numbers or lie more than 1000 m out, whose ports
 are less than 1 m or more than 200 m apart, or that cannot be read is left out; the roads get the other models.
 
-**`... is not in the DayZ Server install: the bridge parts it holds are not used`, `the bridge part ... is not in the game's files`**
-The Sakhal archive (`sakhal/addons/structures_sakhal.pbo`) or the industrial archive
-(`addons/structures_industrial.pbo`) is missing, or a model in it; the build goes on without those parts.
+**`... is not in the DayZ Server install: the models it holds are not used`, `the bridge part ... is not in the game's files`**
+The Sakhal archive (`sakhal/addons/structures_sakhal.pbo`), the industrial archive
+(`addons/structures_industrial.pbo`) or one of the rail archives (`addons/structures_rail.pbo`,
+`addons/structures_rail_bliss.pbo`) is missing, or a model in it; the build goes on without those parts. The rail
+archives are read for the railways of a later release; nothing is built from them yet.
 
 
 **`edit_broken` (warning)**

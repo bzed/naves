@@ -580,6 +580,8 @@ pub(crate) fn family_name(family: Family) -> &'static str {
         Family::City => "Street",
         Family::Grav => "Gravel",
         Family::Mud => "Dirt track",
+        Family::Rail => "Railway",
+        Family::RailSmall => "Narrow-gauge railway",
     }
 }
 

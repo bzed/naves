@@ -1760,6 +1760,8 @@ pub(crate) fn family_rank(f: Family) -> u8 {
         Family::Asf3 => 3,
         Family::Grav => 4,
         Family::Mud => 5,
+        Family::Rail => 6,
+        Family::RailSmall => 7,
     }
 }
 

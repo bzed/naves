@@ -6229,6 +6229,8 @@ fn fam_rank(f: Family) -> usize {
         Family::City => 3,
         Family::Grav => 4,
         Family::Mud => 5,
+        Family::Rail => 6,
+        Family::RailSmall => 7,
     }
 }
 

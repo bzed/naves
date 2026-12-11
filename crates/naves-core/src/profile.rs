@@ -58,6 +58,8 @@ pub(crate) fn rank(family: Family) -> u8 {
         Family::Asf3 => 3,
         Family::Grav => 2,
         Family::Mud => 1,
+        // a road wins the ground over a railway
+        Family::Rail | Family::RailSmall => 0,
     }
 }
 

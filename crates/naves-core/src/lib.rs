@@ -35,6 +35,7 @@ pub mod profile;
 pub mod project;
 pub mod projection;
 pub mod qp;
+pub mod rail;
 pub mod render;
 pub mod reroute;
 pub mod roadfit;
