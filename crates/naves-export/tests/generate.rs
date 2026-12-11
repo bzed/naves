@@ -25,7 +25,7 @@ use naves_export::testing::FakeEnv;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
 
-// --- a project with a lot, through the build ----------------------------------------------------------------------
+// --- a project with a railway, through the build ----------------------------------------------------------------------
 
 /// A protobuf varint.
 fn varint(mut v: u64, out: &mut Vec<u8>) {
@@ -255,6 +255,14 @@ fn tree(root: &Path) -> Vec<(String, Vec<u8>)> {
     found
 }
 
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+    }
+}
+
 #[test]
 fn the_default_follows_the_constant() {
     assert_eq!(Stages::DEFAULT.rail, RAIL_ENABLED);
@@ -284,10 +292,37 @@ fn with_rail_off_the_build_is_unchanged() {
     assert_eq!(with_rail.warnings, without.warnings);
     // and every file the build writes is the same, byte for byte
     build_with(&proj, &env.tools(), stages(false), &quiet).unwrap();
+    // each project makes its own signing key on its first build, and the signature and the public key follow it: the
+    // second project signs with the key of the first
+    copy_dir(&proj.join("secrets"), &proj2.join("secrets"));
     build_with(&proj2, &env2.tools(), stages(false), &quiet).unwrap();
-    let staged = |dir: &Path| tree(&dir.join("build/staging"));
-    assert!(staged(&proj).len() > 3);
-    assert_eq!(staged(&proj), staged(&proj2));
+    // the whole of `build/`: after a build `Layout::install` has moved the packed mod and the missions out of `staging`.
+    // `logs/` holds the tools' own logs; `report.json` lists the input inventory under "osm", which names a Railway kind
+    // for the project that has the railway, so that key is left out of the comparison
+    let built = |dir: &Path| {
+        tree(&dir.join("build"))
+            .into_iter()
+            .filter(|(name, _)| !name.starts_with("logs/"))
+            .map(|(name, bytes)| {
+                if name == "report.json" {
+                    let mut report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    report.as_object_mut().unwrap().remove("osm");
+                    (name, serde_json::to_vec(&report).unwrap())
+                } else {
+                    (name, bytes)
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (built(&proj), built(&proj2));
+    assert!(a.iter().any(|(n, _)| n == "report.json"));
+    assert!(a.iter().any(|(n, _)| n.starts_with("missions/")));
+    assert!(a.iter().any(|(n, _)| n.starts_with("@naves_")));
+    let names = |t: &[(String, Vec<u8>)]| t.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&a), names(&b));
+    for ((name, left), (_, right)) in a.iter().zip(&b) {
+        assert!(left == right, "{name} differs");
+    }
 }
 
 #[test]
