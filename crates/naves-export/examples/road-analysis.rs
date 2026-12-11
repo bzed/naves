@@ -14,6 +14,12 @@
 //! and the placement times are **not comparable across `STAGES`**; `TIMING reroute` is measured once,
 //! cleanly. `PLAN_STEEP` is per planned zone, not per leg (see its comment below).
 //!
+//! `NAVES_RAIL=on|off` runs the build's whole pipeline once ([`naves_export::generate::generate_with`]) with the rail
+//! stage on or off and prints a `BUILD` block (the road numbers and the findings by rule, for comparing an on run with an
+//! off run) and a `RAIL` block (the build's rail report, the fit tolerances, the object counts and every rail finding
+//! grouped by rule with the ten worst). Without the variable nothing of it runs. `NAVES_RAIL_ONLY=1` ends the run after
+//! the block. The height solve of that build is the one `NAVES_HEIGHT_SOLVE` names.
+//!
 //! `NAVES_HEIGHT_SOLVE=joints|grid` chooses the height solve the run measures. `joints` (the default) is the
 //! build's per-joint solve and the terrain shaped to it; `grid` is the build's grid height solve (`[roads]
 //! height_solve = "grid"`), which prints `GRIDSOLVE unknowns U rows R nonzeros N solver S s total T s`, one
@@ -224,6 +230,12 @@ fn main() {
         project.grid.land_size = size / 8;
     }
     let tools = Tools::locate().expect("tools");
+    if let Ok(switch) = std::env::var("NAVES_RAIL") {
+        rail_measure(dir, &mut project, &tools, &switch, solve == Solve::Grid);
+        if std::env::var("NAVES_RAIL_ONLY").is_ok() {
+            return;
+        }
+    }
     let dem_files: Vec<_> = project.sources.dem.iter().map(|p| dir.join(p)).collect();
     let dem = Dem::open(&dem_files).expect("dem");
     let t_dem = t0.elapsed();
@@ -9008,5 +9020,187 @@ mod tests {
         assert_eq!(stations.len(), 5);
         // every one of them lies on the first segment, none on the deck
         assert!(stations.iter().all(|station| station.0.1.abs() < 1e-9));
+    }
+}
+
+/// `NAVES_RAIL`: the build's pipeline with the rail stage `on` or `off`, and its `BUILD` and `RAIL` blocks.
+fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, grid: bool) {
+    use naves_core::catalog::Family;
+    use naves_core::roadfit::FitRules;
+    let rail = match switch {
+        "on" => true,
+        "off" => false,
+        other => {
+            eprintln!("NAVES_RAIL must be on or off, not {other:?}");
+            std::process::exit(2);
+        }
+    };
+    if grid {
+        project.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    }
+    let stages = Stages {
+        rail,
+        lots: LOTS_ENABLED,
+        ..Stages::DEFAULT
+    };
+    let t = Instant::now();
+    let generated = naves_export::generate::generate_with(dir, project, tools, stages, &|step| {
+        eprintln!("  [{:7.1} s] {step}", t.elapsed().as_secs_f64());
+    })
+    .expect("build");
+    println!(
+        "BUILD rail={rail} solve={} wall {:.1} s",
+        if grid { "grid" } else { "joints" },
+        t.elapsed().as_secs_f64()
+    );
+    println!("BUILD stats {:?}", generated.stats);
+    let mut by_rule: BTreeMap<&str, usize> = BTreeMap::new();
+    for v in &generated.violations {
+        *by_rule.entry(v.rule.id()).or_default() += 1;
+    }
+    for (rule, n) in &by_rule {
+        println!("BUILD finding {rule} {n}");
+    }
+    println!("BUILD objects {}", generated.objects.len());
+    // what OpenStreetMap has in the window, for comparison with the km the build carries
+    if let (Ok(frame), Ok(Some(data))) = (MapGeo::new(project), project_data(dir, project))
+        && let Ok(window) = frame.window(100.0)
+    {
+        {
+            let ways = naves_core::osm::rail_ways_from(&data, window);
+            let mut km: BTreeMap<String, f64> = BTreeMap::new();
+            for feature in naves_core::features::rail_features(&ways, &frame, project.map_size_m())
+            {
+                if let naves_core::features::FeatureKind::Rail {
+                    set,
+                    trackbed_only,
+                    bridge,
+                    tunnel,
+                    ..
+                } = feature.kind
+                {
+                    let length: f64 = feature
+                        .points
+                        .windows(2)
+                        .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                        .sum();
+                    // the tightest bend of the line: the circle through three vertices at least 8 m apart
+                    let mut tight = f64::INFINITY;
+                    let mut at = (0.0, 0.0);
+                    let mut kept: Vec<(f64, f64)> = Vec::new();
+                    for p in &feature.points {
+                        if kept
+                            .last()
+                            .is_none_or(|q| (p.0 - q.0).hypot(p.1 - q.1) >= 8.0)
+                        {
+                            kept.push(*p);
+                        }
+                    }
+                    for w in kept.windows(3) {
+                        let (a, b, c) = (w[0], w[1], w[2]);
+                        let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+                        let (ab, bc, ca) = (
+                            (b.0 - a.0).hypot(b.1 - a.1),
+                            (c.0 - b.0).hypot(c.1 - b.1),
+                            (a.0 - c.0).hypot(a.1 - c.1),
+                        );
+                        if cross.abs() > 1e-9 {
+                            let radius = ab * bc * ca / (2.0 * cross.abs());
+                            if radius < tight {
+                                tight = radius;
+                                at = b;
+                            }
+                        }
+                    }
+                    if tight.is_finite() && !trackbed_only {
+                        println!(
+                            "RAIL osm_line {} {set:?} {:.0} m tightest radius {tight:.0} m at ({:.0}, {:.0})",
+                            feature.id, length, at.0, at.1
+                        );
+                    }
+                    let key = format!(
+                        "{set:?}{}{}{}",
+                        if trackbed_only { " trackbed" } else { " track" },
+                        if bridge { " bridge" } else { "" },
+                        if tunnel { " tunnel" } else { "" }
+                    );
+                    *km.entry(key).or_default() += length / 1000.0;
+                }
+            }
+            for (key, value) in km {
+                println!("RAIL osm_km {key} {value:.3}");
+            }
+        }
+    }
+    let Some(report) = generated.rail.as_ref() else {
+        println!("RAIL none (stage off or no railway to place)");
+        return;
+    };
+    println!("RAIL track_km {:.3}", report.track_km);
+    println!("RAIL trackbed_km {:.3}", report.trackbed_km);
+    println!("RAIL pieces {}", report.pieces);
+    println!("RAIL pieces_per_km {:.1}", report.pieces_per_km);
+    println!("RAIL max_grade {:.4}", report.max_grade);
+    println!("RAIL max_grade_change {:.4}", report.max_grade_change);
+    println!("RAIL bed_cut_m3 {:.0}", report.cut_m3);
+    println!("RAIL bed_fill_m3 {:.0}", report.fill_m3);
+    println!(
+        "RAIL crossings level {} (with block {}) separated {}",
+        report.crossings.level, report.crossings.level_blocks, report.crossings.separated
+    );
+    println!("RAIL bridges {}", report.bridges);
+    println!("RAIL signals {}", report.signals);
+    println!("RAIL platforms {}", report.platforms);
+    println!("RAIL sets {:?}", report.sets);
+    let count = |needle: &str| {
+        generated
+            .objects
+            .iter()
+            .filter(|o| {
+                o.model
+                    .to_ascii_lowercase()
+                    .contains(&needle.to_ascii_lowercase())
+            })
+            .count()
+    };
+    println!("RAIL turnouts {}", count("TurnOut"));
+    println!("RAIL buffer_stops {}", count("LineBreak"));
+    if let Ok(catalog) = road_catalog(tools, &tools.cache_dir) {
+        for family in [Family::Rail, Family::RailSmall] {
+            for piece in catalog.rail(family) {
+                if piece.part == naves_core::catalog::rail::RailPart::Arc {
+                    println!(
+                        "RAIL arc {family:?} {} length {:.2} m angle {:.1} deg",
+                        piece.model, piece.length_m, piece.angle_deg
+                    );
+                }
+            }
+            println!(
+                "RAIL fit_rules {family:?} {:?}",
+                FitRules::for_family(&catalog, family)
+            );
+        }
+    }
+    let by_stretch: Vec<String> = report
+        .stretch_sets
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    println!("RAIL stretch_sets {}", by_stretch.join(" "));
+    let mut rail_rules: BTreeMap<&str, Vec<&naves_core::validate::Violation>> = BTreeMap::new();
+    for v in &generated.violations {
+        let id = v.rule.id();
+        if id.starts_with("rail") || id == "road_rail_conflict" {
+            rail_rules.entry(id).or_default().push(v);
+        }
+    }
+    for (rule, list) in &rail_rules {
+        println!("RAIL finding {rule} count {}", list.len());
+        for v in list.iter().take(10) {
+            println!(
+                "RAIL   worst {rule} at ({:.1}, {:.1}) {}",
+                v.at.0, v.at.1, v.message
+            );
+        }
     }
 }
