@@ -61,9 +61,11 @@ pub fn drive_grade(family: Family) -> f64 {
 #[must_use]
 pub fn grade_ceiling(family: Family) -> f64 {
     match family {
+        Family::Asf1 | Family::Asf2 | Family::Asf3 | Family::City | Family::Grav | Family::Mud => {
+            0.9 * drive_grade(family)
+        }
         // a railway has one limit, not a car's margin below it
         Family::Rail | Family::RailSmall => RAIL_MAX_GRADE,
-        _ => 0.9 * drive_grade(family),
     }
 }
 

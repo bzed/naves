@@ -384,6 +384,46 @@ fn a_grade_and_a_bend_of_the_profile_are_worded_each_their_own_way() {
     );
 }
 
+#[test]
+fn rail_excesses_are_the_rail_rules_with_their_own_words() {
+    let profiles = Profiles {
+        excesses: vec![
+            GradeExcess {
+                at: (1.0, 2.0),
+                kind: GradeExcessKind::RailGrade,
+                grade: -0.065,
+                limit: 0.04,
+            },
+            GradeExcess {
+                at: (3.0, 4.0),
+                kind: GradeExcessKind::RailGradeChange,
+                grade: 0.012,
+                limit: 0.005,
+            },
+        ],
+        ..Profiles::default()
+    };
+    let v = run(&net(vec![]), &profiles, &conformed(), &[], &[], &[], &[]);
+    // none of them is a road's finding
+    assert_eq!(only(Rule::RoadGrade, &v).len(), 0);
+    let grade = only(Rule::RailGrade, &v);
+    assert_eq!(grade.len(), 1);
+    assert_eq!(
+        grade[0].message,
+        "The railway is 6.5 % steep, the limit is 4.0 %"
+    );
+    let change = only(Rule::RailGradeChange, &v);
+    assert_eq!(change.len(), 1);
+    assert_eq!(
+        change[0].message,
+        "The railway's grade changes by 1.20 % at one joint, the most a railway takes is 0.50 %"
+    );
+    assert_eq!(Rule::RailGrade.id(), "rail_grade");
+    assert_eq!(Rule::RailGradeChange.id(), "rail_grade_change");
+    // the rail rules come from the build only
+    assert!(Rule::RailGrade.is_build_only() && Rule::RailGradeChange.is_build_only());
+}
+
 fn lake() -> LandPolygon {
     // about 450 m across, around the centre of the map
     let ring = vec![
@@ -563,6 +603,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::OsmSourceChanged,
         Rule::OsmSourcesChanged,
         Rule::RailGap,
+        Rule::RailGrade,
+        Rule::RailGradeChange,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();

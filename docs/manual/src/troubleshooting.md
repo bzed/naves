@@ -128,6 +128,17 @@ industrial line the standard set and then the small one). The position is the st
 data (OpenStreetMap) so that the curve is wider, or accept the gap. Only the build reports it, not the GUI or the MCP
 tools.
 
+**`rail_grade` (warning)**
+A railway is steeper than its limit (`max_grade` under `[rail]`, 4 % by default) where the height solve could not keep it,
+for example where the track is held at both ends by something else. The message gives the grade found and the limit. Where
+the ground alone is steeper than the limit the solve does not report this: it takes the limit and the terrain is cut or
+filled to the track. Raise `max_grade` if the line may be steeper, or change the data. Only the build reports it, not the
+GUI or the MCP tools.
+
+**`rail_grade_change` (warning)**
+The grade of a railway changes by more than 0.5 % from one piece to the next where the height solve could not keep it. The
+message gives the change found and the limit. Only the build reports it, not the GUI or the MCP tools.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**

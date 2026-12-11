@@ -103,6 +103,13 @@ pub enum GradeExcessKind {
     /// and `limit` the largest one allowed there, [`crate::limits::GRADE_BREAK_MAX`] or, where the family's
     /// vertical radius allows more over the run, that.
     GradeBreak,
+    /// A railway is steeper than its limit ([`crate::rail::RAIL_MAX_GRADE`] or the project's `[rail] max_grade`):
+    /// `grade` and `limit` are rise over run. The validation rule `rail_grade`.
+    RailGrade,
+    /// A railway's grade changes by more than [`crate::rail::RAIL_GRADE_CHANGE`] between two neighbouring pieces:
+    /// `grade` is the change (rise over run) and `limit` the largest one allowed. The validation rule
+    /// `rail_grade_change`.
+    RailGradeChange,
 }
 
 /// A place where the limits could not be kept.
@@ -144,6 +151,44 @@ pub struct Profiles {
     pub strips: Vec<RoadStrip>,
     /// Where the limits are exceeded.
     pub excesses: Vec<GradeExcess>,
+}
+
+/// The profiles of the roads alone, and the strips of the rails, of a solve whose network had the rail chains after
+/// the road chains (see [`crate::roadplace::PlacedNetwork`]): `roads` is the number of road pieces in front of the rail
+/// pieces in [`crate::roadplace::PlacedNetwork::roads`].
+///
+/// A strip whose first piece is a rail piece is a rail strip; its `slots` are made relative to the first rail piece (so
+/// that they index the rail pieces alone). The clearances and the excesses (the rails' have their own
+/// [`GradeExcessKind`]s) stay with the roads' profiles, which the build's checks read.
+#[must_use]
+pub fn split_rail_strips(profiles: Profiles, roads: usize) -> (Profiles, Vec<RoadStrip>) {
+    let Profiles {
+        clearances,
+        strips,
+        excesses,
+    } = profiles;
+    let (rail, road): (Vec<RoadStrip>, Vec<RoadStrip>) = strips
+        .into_iter()
+        .partition(|strip| strip.slots.first().is_some_and(|slot| *slot >= roads));
+    let rail = rail
+        .into_iter()
+        .map(|strip| RoadStrip {
+            slots: strip
+                .slots
+                .iter()
+                .map(|s| s.saturating_sub(roads))
+                .collect(),
+            ..strip
+        })
+        .collect();
+    (
+        Profiles {
+            clearances,
+            strips: road,
+            excesses,
+        },
+        rail,
+    )
 }
 
 /// A place where a chain end meets a road solved earlier: on the strip `owner`, between its

@@ -32,7 +32,7 @@ use naves_core::heightmap::{Heightmap, HeightmapError};
 use naves_core::imagery::{ImageryError, TileImagery, load_imagery};
 use naves_core::lot::{LotReport, SurfaceSource, centre};
 use naves_core::netclean::CleanReport;
-use naves_core::objects::{OverridesError, piece_transform};
+use naves_core::objects::{OverridesError, piece_transform_pitched};
 use naves_core::profile::ProfileError;
 use naves_core::project::{ImageryFile, Project, ProjectError};
 use naves_core::reroute::{Candidate, RerouteReport, ZoneOutcome};
@@ -690,9 +690,10 @@ fn world_objects(generated: &Generated) -> Vec<WorldObject> {
         .objects
         .iter()
         .zip(&generated.heights)
+        .zip(&generated.pitches)
         .enumerate()
-        .map(|(index, (object, height))| WorldObject {
-            transform: piece_transform(object, *height),
+        .map(|(index, ((object, height), pitch))| WorldObject {
+            transform: piece_transform_pitched(object, *height, *pitch),
             id: i32::try_from(index + 1).unwrap_or(i32::MAX),
             model: object.model.clone(),
         })

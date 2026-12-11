@@ -18,6 +18,12 @@ pub const RAIL_ENABLED: bool = false;
 /// The largest change of grade (rise over run) between two neighbouring rail pieces: 0.5 % (spec 5.2).
 pub const RAIL_GRADE_CHANGE: f64 = 0.005;
 
+/// The run over which a change of grade of [`RAIL_GRADE_CHANGE`] is allowed where the track is not made of pieces: the
+/// grid height solve measures the grade at samples half a terrain cell apart and allows a change of grade there of
+/// [`RAIL_GRADE_CHANGE`] times the run between the samples over this length, 25 m, the longest common straight of the
+/// standard track set, so that the vertical curvature is that of a 0.5 % break at every 25 m piece. A design choice.
+pub const RAIL_GRADE_CHANGE_RUN_M: f64 = 25.0;
+
 /// A cut or fill higher than this, in metres, is reported as `rail_earthwork_large` (spec 5.2).
 pub const RAIL_EARTHWORK_REPORT_M: f64 = 10.0;
 
@@ -49,3 +55,17 @@ pub const TRACKBED_PATH_M: f64 = 3.0;
 
 /// The `gauge` in millimetres below which a line uses the small track set: standard gauge is 1435 mm (spec 5.2).
 pub const STANDARD_GAUGE_MM: f64 = 1435.0;
+
+/// Whether the track pieces are pitched to the grade of the rail profile, as rigid models, or left to drape on the
+/// terrain like road pieces: `false`, draping (spec 5.2, "Does track drape?").
+///
+/// Whether track drapes in the game is not known until the first build is looked at in the game (Task 12 sets this).
+/// With `false` a piece stands at the profile height at its origin and is not tilted; with `true` it is also tilted by
+/// [`pitch_of_grade`] of the profile's grade along the piece (see `naves_core::objects::piece_transform_pitched`).
+pub const PITCH_PIECES: bool = false;
+
+/// The pitch angle in radians, nose up when the track climbs, of a piece on a profile with `grade` (rise over run).
+#[must_use]
+pub fn pitch_of_grade(grade: f64) -> f64 {
+    grade.atan()
+}

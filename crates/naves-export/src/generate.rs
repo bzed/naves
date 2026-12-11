@@ -52,9 +52,9 @@ use naves_core::objects::{
 use naves_core::osm::{LandPolygon, OsmLand, OsmWay, OsmWays, rail_ways_from, ways_from};
 use naves_core::osmcopy::{project_copy, project_data};
 use naves_core::osmkind::{PlaceName, place_names};
-use naves_core::profile::{Profiles, RoadStrip, solve_clearing};
+use naves_core::profile::{Profiles, RoadStrip, solve_clearing, split_rail_strips};
 use naves_core::project::{HeightSolve, Project, Scale};
-use naves_core::rail::RAIL_ENABLED;
+use naves_core::rail::{PITCH_PIECES, RAIL_ENABLED, pitch_of_grade};
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadnet::{
     BridgeOverRoad, DroppedDuplicate, Levelled, RampDropped, RoadGraph, build_graph,
@@ -63,8 +63,8 @@ use naves_core::roadnet::{
     with_bridge_spans,
 };
 use naves_core::roadplace::{
-    PlacedKind, PlacedNetwork, PlacedRoad, Underpass, longest_bridge, place_network,
-    place_rail_lines,
+    PlacedKind, PlacedNetwork, PlacedRoad, RailLevel, Underpass, longest_bridge, place_network,
+    place_rail_lines, rail_chains, rail_levels,
 };
 use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
@@ -184,6 +184,10 @@ pub struct Generated {
     pub objects: Vec<PlacedObject>,
     /// The height at which each object stands, in the order of `objects`.
     pub heights: Vec<f32>,
+    /// How far each object is tilted nose up about the axis across its heading, in radians, in the order of `objects`:
+    /// zero for everything but a piece of track on a grade, and for that only while
+    /// [`naves_core::rail::PITCH_PIECES`] is on.
+    pub pitches: Vec<f64>,
     /// The outline of every object on the map in map metres, in the order of `objects`, then the deck of every
     /// span in the order of `spans`: what the map's Objects layer draws.
     pub footprints: Vec<Vec<(f64, f64)>>,
@@ -229,8 +233,6 @@ pub struct Generated {
 
 /// The roads of a project: nothing when it has none.
 struct Roads {
-    /// The rail stretches of the final graph (the track pieces are placed from them).
-    rails: naves_core::roadnet::Rails,
     net: PlacedNetwork,
     graph: RoadGraph,
     profiles: Profiles,
@@ -242,6 +244,8 @@ struct Roads {
     /// What the grid height solve could not keep; empty for the per-joint solve, which reports through
     /// [`Conformed`] instead.
     grid_findings: Vec<Violation>,
+    /// The railways' track, placed and solved, with the rail stage on and a rail to place.
+    rail_track: Option<RailTrack>,
 }
 
 /// The roads and streams read from OpenStreetMap, with the hand-made edits applied.
@@ -481,6 +485,46 @@ pub fn place_once_with(
     lines: &[BridgeLine],
     levelled: &[Levelled],
 ) -> Result<Placed, BuildError> {
+    place_once_rails(graph, catalog, base, lots, entries, lines, levelled, None)
+        .map(|(placed, _)| placed)
+}
+
+/// The railways of a placement: the track of the final graph's rails, placed, to be solved in one
+/// with the roads.
+#[derive(Clone, Copy)]
+pub struct RailInput<'a> {
+    /// The rail stretches ([`FittedGraph::rails`]): they join the graph the height solve is given
+    /// ([`naves_core::roadnet::join_rails`]).
+    pub rails: &'a naves_core::roadnet::Rails,
+    /// The track pieces, one chain per unbroken run of track ([`naves_core::roadplace::rail_chains`]).
+    pub chains: &'a [Vec<PlacedRoad>],
+    /// The steepest grade of a railway (`[rail] max_grade`).
+    pub max_grade: f64,
+}
+
+/// [`place_once_with`] with the railways: with `rails` their track pieces come into the network the height solve works
+/// on after the roads' pieces, and the graph it is given is the final graph with the rails
+/// ([`FittedGraph::with_rails`]), so that roads and rails are one solve (the rails keep their own limits, see
+/// [`naves_core::profile::solve_clearing`]); the strips of the rails come back apart from [`Placed::profiles`], with
+/// their `slots` indexing the pieces of `rails.chains`, chain after chain. Without rails, or with no track to solve,
+/// the solve is the one of [`place_once_with`], with the same input.
+///
+/// # Errors
+/// As [`place_once`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per source of the placement, and the rails"
+)]
+pub fn place_once_rails(
+    graph: &RoadGraph,
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    lots: &[LotSurface],
+    entries: &[CutAccess],
+    lines: &[BridgeLine],
+    levelled: &[Levelled],
+    rails: Option<RailInput<'_>>,
+) -> Result<(Placed, Vec<RoadStrip>), BuildError> {
     let net = place_network(graph, catalog)?;
     let mut junctions = find_junctions(&net, graph, base);
     junctions.bridge_lines = lines.to_vec();
@@ -490,13 +534,48 @@ pub fn place_once_with(
     // the heights of all roads and junctions are one problem; a bridge over a road keeps its clearance in it
     // what the catalog could not measure it says in its own warnings
     let thickness = |c: &naves_core::roadnet::BridgeOverRoad| crossing_thickness(catalog, c);
-    let (profiles, junctions) = solve_clearing(&net, base, &junctions, &side, graph, &thickness)?;
-    Ok(Placed {
-        net,
-        junctions,
-        side,
-        profiles,
-    })
+    let Some(rails) = rails.filter(|r| r.chains.iter().any(|chain| !chain.is_empty())) else {
+        let (profiles, junctions) =
+            solve_clearing(&net, base, &junctions, &side, graph, &thickness)?;
+        return Ok((
+            Placed {
+                net,
+                junctions,
+                side,
+                profiles,
+            },
+            Vec::new(),
+        ));
+    };
+    // the rails' track after the roads' pieces, in the network and the graph of the one solve
+    let roads = net.roads.len();
+    let joint = joint_network(&net, rails.chains, rails.max_grade);
+    let joined = join_rails(graph, rails.rails);
+    let (profiles, junctions) =
+        solve_clearing(&joint, base, &junctions, &side, &joined, &thickness)?;
+    let (profiles, rail_strips) = split_rail_strips(profiles, roads);
+    Ok((
+        Placed {
+            net,
+            junctions,
+            side,
+            profiles,
+        },
+        rail_strips,
+    ))
+}
+
+/// The network of the roads `net` with the rail pieces of `chains` after them, one chain each, and the steepest rail
+/// grade: what the height solves work on when the rails are solved with the roads.
+fn joint_network(net: &PlacedNetwork, chains: &[Vec<PlacedRoad>], max_grade: f64) -> PlacedNetwork {
+    let mut joint = net.clone();
+    joint.rail_max_grade = Some(max_grade);
+    for chain in chains.iter().filter(|chain| !chain.is_empty()) {
+        let first = joint.roads.len();
+        joint.chains.push((first..first + chain.len()).collect());
+        joint.roads.extend(chain.iter().cloned());
+    }
+    joint
 }
 
 /// The road graph of a project before the placement.
@@ -905,6 +984,9 @@ pub struct RoadPlan {
     pub placed_twice: bool,
     /// The stretches of the railways ([`FittedGraph::rails`]); empty with the rail stage off.
     pub rails: naves_core::roadnet::Rails,
+    /// The railways' track as placed and solved with the roads of the final placement; `None` unless the caller asked
+    /// for the rails (the build does with the rail stage on).
+    pub rail_track: Option<RailTrack>,
 }
 
 /// Places the roads and decides what to do about each dip: the order is fixed. Place the graph with the
@@ -976,8 +1058,17 @@ pub fn plan_roads_with(
         frame,
         stages,
         lots,
+        None,
         progress,
     )
+}
+
+/// What the build asks of the placement for the railways: where the tags of the rail ways say a stretch is industrial
+/// and the steepest grade of the project (`[rail] max_grade`). Given, the track is placed and solved with the roads.
+#[derive(Clone, Copy)]
+struct RailOptions<'a> {
+    industrial: &'a BTreeSet<i64>,
+    max_grade: f64,
 }
 
 /// [`plan_roads_with`] with the water the dips are found against given apart from the water road planning avoids:
@@ -1001,6 +1092,7 @@ fn plan_roads_from(
     frame: &MapGeo,
     stages: Stages,
     lots: &[LotArea],
+    rail_options: Option<RailOptions<'_>>,
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
     let FittedGraph {
@@ -1057,8 +1149,24 @@ fn plan_roads_from(
     // the bridge lines of the bridges on an embankment: the height solve holds their road and the ends of their decks
     // to them (see `place_once_with`)
     let lines: Vec<BridgeLine> = bridges.iter().filter_map(|fit| fit.line.clone()).collect();
-    let first = place_once_with(
-        &widened, catalog, base, surfaces, &entries, &lines, &levelled,
+    // the railways' track is placed before the roads' heights are solved, and solved with them
+    let mut rail_track = rail_options.map(|o| place_rails(features, o.industrial, &rails, catalog));
+    let (first, first_rails) = place_once_rails(
+        &widened,
+        catalog,
+        base,
+        surfaces,
+        &entries,
+        &lines,
+        &levelled,
+        rail_track
+            .as_ref()
+            .zip(rail_options)
+            .map(|(track, o)| RailInput {
+                rails: &rails,
+                chains: &track.chains,
+                max_grade: o.max_grade,
+            }),
     )?;
     let dips = |graph: &RoadGraph, placed: &Placed, bridges: bool| {
         find_dips(
@@ -1084,21 +1192,46 @@ fn plan_roads_from(
     let decided = dips(&widened, &first, true);
     let spans: Vec<_> = decided.iter().filter_map(|d| d.2.clone()).collect();
     let first_round: Vec<(Dip, DipAction)> = decided.into_iter().map(|d| (d.0, d.1)).collect();
-    let (graph, mut placed, dips, placed_twice) = if spans.is_empty() {
-        (widened.clone(), first, first_round.clone(), false)
+    let (graph, mut placed, rail_strips, dips, placed_twice) = if spans.is_empty() {
+        (
+            widened.clone(),
+            first,
+            first_rails,
+            first_round.clone(),
+            false,
+        )
     } else {
         progress("Placing the roads again with bridges over the dips");
         let graph = with_bridge_spans(&widened, &spans);
         // a span splits a stretch and adds nodes; an entry's node stays as it is, and a bridge line's stretches keep
         // their ids (the part before a span keeps the id of the stretch it was cut from)
-        let placed = place_once_with(&graph, catalog, base, surfaces, &entries, &lines, &levelled)?;
+        let (placed, rail_strips) = place_once_rails(
+            &graph,
+            catalog,
+            base,
+            surfaces,
+            &entries,
+            &lines,
+            &levelled,
+            rail_track
+                .as_ref()
+                .zip(rail_options)
+                .map(|(track, o)| RailInput {
+                    rails: &rails,
+                    chains: &track.chains,
+                    max_grade: o.max_grade,
+                }),
+        )?;
         // the dips that are left cannot be bridged any more
         let left = dips(&graph, &placed, false)
             .into_iter()
             .map(|d| (d.0, d.1))
             .collect();
-        (graph, placed, left, true)
+        (graph, placed, rail_strips, left, true)
     };
+    if let Some(track) = rail_track.as_mut() {
+        track.solved(rail_strips);
+    }
     placed.net.duplicates = duplicates;
     placed.net.underpasses = underpasses;
     placed.net.levelled = levelled;
@@ -1122,15 +1255,46 @@ fn plan_roads_from(
         dips,
         placed_twice,
         rails,
+        rail_track,
     })
 }
 
-/// The rail track pieces of the build and what was found placing them.
-struct RailTrack {
+/// The rail track pieces of the build and what was found placing and solving them.
+#[derive(Debug, Clone, Default)]
+pub struct RailTrack {
     /// The pieces as generated objects, in the order of the stretches and their slots.
-    objects: Vec<GeneratedObject>,
+    pub objects: Vec<GeneratedObject>,
     /// The `rail_gap` findings: a stretch that no track set can follow.
-    violations: Vec<Violation>,
+    pub violations: Vec<Violation>,
+    /// The pieces as road pieces for the height solve, one chain per unbroken run of track
+    /// ([`naves_core::roadplace::rail_chains`]).
+    pub chains: Vec<Vec<PlacedRoad>>,
+    /// The solved profile of every chain: its `slots` index the pieces of `chains`, chain after chain.
+    pub strips: Vec<RoadStrip>,
+    /// The solved height and grade of every piece, by the id of its object.
+    pub levels: BTreeMap<ObjectId, RailLevel>,
+}
+
+impl RailTrack {
+    /// Sets the solved `strips` and the levels of the pieces from them.
+    fn solved(&mut self, strips: Vec<RoadStrip>) {
+        let flat: Vec<PlacedRoad> = self.chains.iter().flatten().cloned().collect();
+        self.levels = rail_levels(&flat, &strips)
+            .into_iter()
+            .zip(&flat)
+            .filter_map(|(level, piece)| {
+                Some((
+                    ObjectId {
+                        feature: piece.slot.stretch.clone(),
+                        preset: "rail".to_string(),
+                        slot: piece.slot.index,
+                    },
+                    level?,
+                ))
+            })
+            .collect();
+        self.strips = strips;
+    }
 }
 
 /// Places the track pieces of the railways (rail stage on): every rail stretch of `rails` (the stretches of the final
@@ -1140,20 +1304,18 @@ struct RailTrack {
 ///
 /// A stretch that no set can follow is left out with a `rail_gap` finding; one whose end misses its line by more than the
 /// closure (the sums of the straights do not reach it) keeps its pieces and gets a `rail_gap` finding with the miss. A
-/// stretch is a trackbed, a spur or industrial when any of its ways is. The objects stand on the ground as it is (the rail
-/// heights are solved by a later stage).
+/// stretch is a trackbed, a spur or industrial when any of its ways is. The track is returned as chains for the height solve
+/// ([`RailTrack::chains`]); the objects get their heights from its result ([`RailTrack::levels`]).
 fn place_rails(
-    read: &Read,
+    features: &[Feature],
+    industrial: &BTreeSet<i64>,
     rails: &naves_core::roadnet::Rails,
     catalog: &PieceCatalog,
 ) -> RailTrack {
-    let mut track = RailTrack {
-        objects: Vec::new(),
-        violations: Vec::new(),
-    };
+    let mut track = RailTrack::default();
     // (trackbed only, spur) of each way, from the rail features once
     let mut way_flags: BTreeMap<i64, (bool, bool)> = BTreeMap::new();
-    for f in &read.features {
+    for f in features {
         if let FeatureKind::Rail {
             trackbed_only,
             service,
@@ -1171,13 +1333,14 @@ fn place_rails(
         for way in stretch_ways(&stretch.id) {
             let (t, s) = way_flags.get(&way).copied().unwrap_or_default();
             trackbed |= t;
-            spur |= s || read.rail_industrial.contains(&way);
+            spur |= s || industrial.contains(&way);
         }
         (trackbed, spur)
     };
     let lines = place_rail_lines(catalog, &rails.stretches, &|s| tags(s).1, &|s| {
         s.tunnel || tags(s).0
     });
+    track.chains = rail_chains(&lines);
     for line in lines {
         match line.outcome {
             Ok(placed) => {
@@ -1241,7 +1404,11 @@ fn place_rails(
     track
 }
 
-#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one input per source and switch; the steps read in the order the build takes them"
+)]
 fn place_roads(
     read: &Read,
     lots: &[LotArea],
@@ -1252,6 +1419,7 @@ fn place_roads(
     tools: &Tools,
     stages: Stages,
     height_solve: HeightSolve,
+    rail_max_grade: f64,
     progress: &dyn Fn(&str),
 ) -> Result<Roads, BuildError> {
     let features = &read.features;
@@ -1259,20 +1427,24 @@ fn place_roads(
         .iter()
         .any(|f| matches!(f.kind, FeatureKind::Road { .. }));
     if !has_roads {
-        // a project with railways and no road: there is no road stage to run, the rails are the ones the graph holds
-        let rails = if stages.rail {
-            split_rails(&build_graph(features)).1
+        // a project with railways and no road: there is no road stage to run, the rails are the ones the graph holds;
+        // they are solved alone
+        let (rail_track, profiles) = if stages.rail {
+            let rails = split_rails(&build_graph(features)).1;
+            rails_alone(read, &rails, base, rail_max_grade, tools, progress)?
         } else {
-            naves_core::roadnet::Rails::default()
+            (None, Profiles::default())
         };
         // the stage is on: the lots (or their absence) are reported like any other build, never as "off"
-        if stages.lots {
-            return lots_only(lots, features, lakes, base, held, frame, progress)
-                .map(|roads| Roads { rails, ..roads });
-        }
+        let roads = if stages.lots {
+            lots_only(lots, features, lakes, base, held, frame, progress)?
+        } else {
+            empty_roads()
+        };
         return Ok(Roads {
-            rails,
-            ..empty_roads()
+            profiles,
+            rail_track,
+            ..roads
         });
     }
     progress("Reading the road pieces of the game");
@@ -1296,6 +1468,10 @@ fn place_roads(
         frame,
         stages,
         lots,
+        stages.rail.then_some(RailOptions {
+            industrial: &read.rail_industrial,
+            max_grade: rail_max_grade,
+        }),
         progress,
     )?;
     progress("Shaping the terrain to the roads");
@@ -1305,6 +1481,7 @@ fn place_roads(
         profiles,
         ..
     } = plan.placed;
+    let mut rail_track = plan.rail_track;
     let patches = level_patches(&junctions, f64::from(base.cell_m));
     // the lots' smooth ground is a polygon patch beside the discs of the junctions
     let lot_patches = net
@@ -1326,20 +1503,35 @@ fn place_roads(
             profiles,
             Vec::new(),
         ),
-        HeightSolve::Grid => solved_grid(
-            base,
-            &net,
-            &plan.graph,
-            &profiles,
-            &junctions,
-            &lot_patches,
-            &spans,
-            &catalog,
-            held,
-        )?,
+        HeightSolve::Grid => {
+            // the rails are solved in the same program as the roads
+            let rails = rail_track.as_ref().map(|track| {
+                (
+                    track.chains.as_slice(),
+                    track.strips.as_slice(),
+                    rail_max_grade,
+                )
+            });
+            let (conformed, profiles, findings, rail_strips) = solved_grid(
+                base,
+                &net,
+                &plan.graph,
+                &profiles,
+                &junctions,
+                &lot_patches,
+                &spans,
+                &catalog,
+                held,
+                rails,
+            )?;
+            if let Some(track) = rail_track.as_mut() {
+                track.solved(rail_strips);
+            }
+            (conformed, profiles, findings)
+        }
     };
     Ok(Roads {
-        rails: plan.rails,
+        rail_track,
         net,
         graph: plan.graph,
         profiles,
@@ -1350,6 +1542,9 @@ fn place_roads(
         grid_findings,
     })
 }
+
+/// The rails of a grid solve: their chains of pieces, the strips of the joint solve and the steepest grade.
+type RailsSolved<'a> = (&'a [Vec<PlacedRoad>], &'a [RoadStrip], f64);
 
 /// The terrain shaped to the roads by the grid height solve (`[roads] height_solve = "grid"`): the lots' ground
 /// shaped first, then the heights of the terrain vertices around the roads solved as one problem, so that the result
@@ -1377,8 +1572,29 @@ fn solved_grid(
     spans: &[BridgeSpan],
     catalog: &PieceCatalog,
     held: &[bool],
-) -> Result<(Conformed, Profiles, Vec<Violation>), BuildError> {
+    rails: Option<RailsSolved<'_>>,
+) -> Result<(Conformed, Profiles, Vec<Violation>, Vec<RoadStrip>), BuildError> {
     let lot_shaped = conform_held(base, &[], &[], lot_patches, &[], held)?;
+    // the rails' track after the roads' pieces, and their strips after the roads' strips: one solve
+    let roads = net.roads.len();
+    let (joint, strips): (std::borrow::Cow<'_, PlacedNetwork>, Vec<RoadStrip>) = match rails {
+        Some((chains, rail_strips, max_grade)) if !rail_strips.is_empty() => {
+            let strips = profiles
+                .strips
+                .iter()
+                .cloned()
+                .chain(rail_strips.iter().map(|strip| RoadStrip {
+                    slots: strip.slots.iter().map(|slot| slot + roads).collect(),
+                    ..strip.clone()
+                }))
+                .collect();
+            (
+                std::borrow::Cow::Owned(joint_network(net, chains, max_grade)),
+                strips,
+            )
+        }
+        _ => (std::borrow::Cow::Borrowed(net), profiles.strips.clone()),
+    };
     let crossings: Vec<GridCrossing> = over_crossings(graph)
         .iter()
         .filter_map(|c| {
@@ -1402,8 +1618,8 @@ fn solved_grid(
     // Náves has no water surfaces yet, so the solve is given none: a road in water is found by the checks
     let solved = solve_grid(&GridInput {
         base: &lot_shaped.heightmap,
-        net,
-        strips: &profiles.strips,
+        net: &joint,
+        strips: &strips,
         held,
         junctions,
         spans,
@@ -1418,7 +1634,8 @@ fn solved_grid(
     }
     // the decks the solve chose, as the roads now carry them: the build's bridge checks measure the solved terrain
     // against them, the same way they measure the shaped terrain of the per-joint solve
-    let solved_spans = bridge_spans(net, &solved.profiles.strips, catalog, graph);
+    let (solved_profiles, solved_rails) = split_rail_strips(solved.profiles, roads);
+    let solved_spans = bridge_spans(net, &solved_profiles.strips, catalog, graph);
     let buried = buried_in_decks(&solved_spans, &solved.heightmap)?;
     let floating = floating_posts(&solved_spans, &solved.heightmap);
     let conformed = Conformed {
@@ -1434,15 +1651,53 @@ fn solved_grid(
     };
     Ok((
         conformed,
-        solved.profiles,
+        solved_profiles,
         grid_violations(&solved.findings),
+        solved_rails,
     ))
+}
+
+/// The railways of a project that has no road: their track placed and its heights solved alone (there is no road to
+/// solve it with). The profiles carry the findings of the solve (their `excesses`), for the build's checks. `None` and
+/// no findings where the project has no rail to place.
+///
+/// # Errors
+/// [`BuildError`] when the pieces of the game cannot be read or the heights cannot be solved.
+fn rails_alone(
+    read: &Read,
+    rails: &naves_core::roadnet::Rails,
+    base: &Heightmap,
+    max_grade: f64,
+    tools: &Tools,
+    progress: &dyn Fn(&str),
+) -> Result<(Option<RailTrack>, Profiles), BuildError> {
+    if !read
+        .features
+        .iter()
+        .any(|f| matches!(f.kind, FeatureKind::Rail { .. }))
+    {
+        return Ok((None, Profiles::default()));
+    }
+    progress("Reading the road pieces of the game");
+    let catalog = road_catalog(tools, &tools.cache_dir)?;
+    let mut track = place_rails(&read.features, &read.rail_industrial, rails, &catalog);
+    let joint = joint_network(&PlacedNetwork::default(), &track.chains, max_grade);
+    let (profiles, _) = solve_clearing(
+        &joint,
+        base,
+        &Junctions::default(),
+        &[],
+        &join_rails(&RoadGraph::default(), rails),
+        &|_| None,
+    )?;
+    let (profiles, strips) = split_rail_strips(profiles, 0);
+    track.solved(strips);
+    Ok((Some(track), profiles))
 }
 
 /// The roads of a project that has none: nothing placed, nothing shaped.
 fn empty_roads() -> Roads {
     Roads {
-        rails: naves_core::roadnet::Rails::default(),
         net: PlacedNetwork::default(),
         graph: RoadGraph::default(),
         profiles: Profiles::default(),
@@ -1451,6 +1706,7 @@ fn empty_roads() -> Roads {
         catalog: None,
         dips: Vec::new(),
         grid_findings: Vec::new(),
+        rail_track: None,
     }
 }
 
@@ -2064,6 +2320,7 @@ fn object_heights(
     objects: &[PlacedObject],
     heightmap: &Heightmap,
     decks: &BTreeMap<ObjectId, f64>,
+    rails: &BTreeMap<ObjectId, RailLevel>,
     catalog: Option<&PieceCatalog>,
     generated: &[GeneratedObject],
 ) -> Vec<f32> {
@@ -2095,7 +2352,12 @@ fn object_heights(
                     narrow(bridge_object_height(*level, model, object.scale))
                 }
                 (Some(level), None) if panel => narrow(panel_object_height(*level, object.scale)),
-                _ => ground,
+                // a piece of track stands at the height of the rail's profile
+                _ => object
+                    .id
+                    .as_ref()
+                    .and_then(|id| rails.get(id))
+                    .map_or(ground, |rail| narrow(rail.height)),
             }
         })
         .collect()
@@ -2503,6 +2765,7 @@ pub fn generate_from(
         tools,
         stages,
         project.roads.height_solve,
+        project.rail.max_grade,
         progress,
     )?;
     let mut heightmap = roads
@@ -2520,30 +2783,8 @@ pub fn generate_from(
         &way_exists,
     );
     terrain.merge(finish);
-    // the railways' track pieces, with the rail stage on (the stretches are the ones of the final graph's rails)
-    let mut rail_track = RailTrack {
-        objects: Vec::new(),
-        violations: Vec::new(),
-    };
-    if stages.rail {
-        let loaded;
-        let catalog = if let Some(catalog) = roads.catalog.as_ref() {
-            Some(catalog)
-        } else if read
-            .features
-            .iter()
-            .any(|f| matches!(f.kind, FeatureKind::Rail { .. }))
-        {
-            progress("Reading the road pieces of the game");
-            loaded = road_catalog(tools, &tools.cache_dir)?;
-            Some(&loaded)
-        } else {
-            None
-        };
-        if let Some(catalog) = catalog {
-            rail_track = place_rails(&read, &roads.rails, catalog);
-        }
-    }
+    // the railways' track pieces were placed and solved with the roads (rail stage on)
+    let mut rail_track = roads.rail_track.take().unwrap_or_default();
     let features = read.features;
     let (edits, edits_outside) = (read.edits, read.outside);
 
@@ -2591,6 +2832,7 @@ pub fn generate_from(
         &objects,
         &heightmap,
         &decks,
+        &rail_track.levels,
         roads.catalog.as_ref(),
         &generated,
     );
@@ -2604,6 +2846,18 @@ pub fn generate_from(
         objects.push(pipe.object);
         heights.push(narrow(pipe.height));
     }
+    // track that is pitched (see `PITCH_PIECES`) is tilted by the grade of its profile
+    let pitches: Vec<f64> = objects
+        .iter()
+        .map(|object| {
+            object
+                .id
+                .as_ref()
+                .and_then(|id| rail_track.levels.get(id))
+                .filter(|_| PITCH_PIECES)
+                .map_or(0.0, |level| pitch_of_grade(level.grade))
+        })
+        .collect();
 
     let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
     if !unprojected.is_empty() {
@@ -2737,6 +2991,7 @@ pub fn generate_from(
         surfaces,
         objects,
         heights,
+        pitches,
         footprints,
         features,
         pieces,

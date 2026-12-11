@@ -423,6 +423,79 @@ fn with_rail_on_the_track_pieces_are_objects_with_stable_ids() {
 }
 
 #[test]
+fn with_rail_on_the_track_stands_on_the_rail_profile() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    // the pieces of way 20 across the hollow, in the order of their slots, with the height they stand at
+    let mut track: Vec<(u32, f64, f64, f64)> = on
+        .objects
+        .iter()
+        .zip(&on.heights)
+        .filter_map(|(o, h)| {
+            let id = o.id.as_ref()?;
+            id.feature
+                .starts_with("20:")
+                .then_some((id.slot, o.x, o.y, f64::from(*h)))
+        })
+        .collect();
+    track.sort_by_key(|t| t.0);
+    assert!(track.len() > 10, "{} pieces", track.len());
+    let grades: Vec<f64> = track
+        .windows(2)
+        .map(|w| (w[1].3 - w[0].3) / (w[1].1 - w[0].1).hypot(w[1].2 - w[0].2))
+        .collect();
+    let steepest = grades.iter().fold(0.0_f64, |m, g| m.max(g.abs()));
+    assert!(steepest <= 0.04 + 1e-3, "steepest grade {steepest}");
+    // the grade changes gently from piece to piece (the hollow's edges are a 3 % break in the ground)
+    let change = grades
+        .windows(2)
+        .fold(0.0_f64, |m, w| m.max((w[1] - w[0]).abs()));
+    assert!(change <= 0.005 + 2e-3, "biggest change of grade {change}");
+    // so the track does not follow the ground into the hollow
+    let off = track
+        .iter()
+        .map(|t| (t.3 - f64::from(on.heightmap.sample(t.1, t.2).height)).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(off > 0.3, "the track follows the ground: {off} m");
+    // the same build twice stands at the same heights
+    let again = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    assert_eq!(on.heights, again.heights);
+}
+
+#[test]
+fn with_rail_on_the_grid_solve_the_track_keeps_the_rail_grade() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, true);
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let mut track: Vec<(u32, f64, f64, f64)> = on
+        .objects
+        .iter()
+        .zip(&on.heights)
+        .filter_map(|(o, h)| {
+            let id = o.id.as_ref()?;
+            id.feature
+                .starts_with("20:")
+                .then_some((id.slot, o.x, o.y, f64::from(*h)))
+        })
+        .collect();
+    track.sort_by_key(|t| t.0);
+    assert!(track.len() > 10, "{} pieces", track.len());
+    let steepest = track
+        .windows(2)
+        .map(|w| ((w[1].3 - w[0].3) / (w[1].1 - w[0].1).hypot(w[1].2 - w[0].2)).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(steepest <= 0.04 + 5e-3, "steepest grade {steepest}");
+    // the road of the project is still there and the build says nothing about rail limits it could not keep
+    assert!(
+        on.violations.iter().all(|v| v.rule.id() != "rail_grade"),
+        "{:?}",
+        on.violations
+    );
+}
+
+#[test]
 fn a_rail_that_does_not_close_keeps_its_track_and_is_reported() {
     let (_dir, env, proj) = setup();
     let p = project_with(&proj, false, true);

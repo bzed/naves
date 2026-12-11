@@ -6,6 +6,10 @@
 
 #![expect(
     clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
     reason = "test helper code; failing loudly is the point"
 )]
 
@@ -966,5 +970,482 @@ mod lines {
         assert!((at.0 - 0.0).abs() < 1e-9 && (at.1 - 100.0).abs() < 1e-9);
         assert!(gap < 1.0, "{gap}");
         assert!(lines.first().unwrap().broken_join.is_none());
+    }
+
+    #[test]
+    fn a_line_is_one_chain_of_road_pieces_and_a_broken_join_starts_another() {
+        use naves_core::catalog::Family;
+        use naves_core::roadplace::{PlacedKind, rail_chains};
+        let graph = build_graph(&bent([1, 2, 3, 4]));
+        let lines = lines_of(&graph.stretches);
+        let chains = rail_chains(&lines);
+        assert_eq!(chains.len(), 1, "one unbroken track is one chain");
+        let pieces: usize = lines
+            .iter()
+            .map(|l| l.outcome.as_ref().unwrap().pieces.len())
+            .sum();
+        assert_eq!(chains[0].len(), pieces);
+        let first = &chains[0][0];
+        assert_eq!(first.kind, PlacedKind::Piece);
+        assert_eq!(first.family, Family::Rail);
+        assert!(!first.drivable);
+        assert!((first.width - 6.0).abs() < 1e-12);
+        // the slot is the object's: the stretch and the index in it
+        assert_eq!(first.slot.stretch, lines[0].stretch);
+        assert_eq!(first.slot.index, 0);
+        let slots: Vec<(&str, u32)> = chains[0]
+            .iter()
+            .map(|p| (p.slot.stretch.as_str(), p.slot.index))
+            .collect();
+        let mut sorted = slots.clone();
+        sorted.dedup();
+        assert_eq!(sorted.len(), slots.len(), "every slot once");
+        // a corner no piece turns breaks the track: two chains
+        let features = vec![
+            way(10, false, &[1, 2], &[(0.0, 0.0), (0.0, 100.0)]),
+            way(11, true, &[2, 3], &[(0.0, 100.0), (100.0, 100.0)]),
+        ];
+        let corner = lines_of(&build_graph(&features).stretches);
+        assert_eq!(rail_chains(&corner).len(), 2);
+    }
+
+    #[test]
+    fn the_level_of_a_piece_is_the_profile_at_its_origin() {
+        use naves_core::heightmap::Heightmap;
+        use naves_core::junctions::Junctions;
+        use naves_core::profile::solve_clearing;
+        use naves_core::roadnet::RoadGraph;
+        use naves_core::roadplace::{PlacedNetwork, rail_chains, rail_levels};
+        // a straight of 200 m over ground that rises 20 m along it: the profile climbs at its own limit
+        let size = 60_u32;
+        let hm = Heightmap {
+            size,
+            cell_m: 10.0,
+            h: (0..size * size).map(|i| (i / size) as f32 * 0.5).collect(),
+        };
+        let features = vec![way(10, false, &[1, 2], &[(100.0, 100.0), (100.0, 300.0)])];
+        let lines = lines_of(&build_graph(&features).stretches);
+        let chains = rail_chains(&lines);
+        let mut net = PlacedNetwork::default();
+        for chain in &chains {
+            let first = net.roads.len();
+            net.chains.push((first..first + chain.len()).collect());
+            net.roads.extend(chain.iter().cloned());
+        }
+        let (profiles, _) = solve_clearing(
+            &net,
+            &hm,
+            &Junctions::default(),
+            &[],
+            &RoadGraph::default(),
+            &|_| None,
+        )
+        .unwrap();
+        let flat: Vec<_> = chains.iter().flatten().cloned().collect();
+        let levels = rail_levels(&flat, &profiles.strips);
+        assert_eq!(levels.len(), flat.len());
+        assert!(levels.iter().all(Option::is_some));
+        let strip = &profiles.strips[0];
+        for (k, level) in levels.iter().enumerate() {
+            let level = level.unwrap();
+            let (a, b) = (strip.joints[k], strip.joints[k + 1]);
+            // the height is on the segment of the piece (between its two joints), at the piece's origin
+            let (low, high) = (a.2.min(b.2), a.2.max(b.2));
+            assert!(
+                level.height >= low - 1e-9 && level.height <= high + 1e-9,
+                "{level:?} {a:?} {b:?}"
+            );
+            // the grade is the segment's rise over its run
+            assert!((level.grade - (b.2 - a.2) / (b.0 - a.0).hypot(b.1 - a.1)).abs() < 1e-9);
+            assert!(level.grade.abs() <= 0.04 + 1e-6);
+        }
+    }
+}
+
+/// The rail limits of the joint height solve (spec 5.2 "Profile", 5.3): a line over a hill keeps its grade and the
+/// change of grade between pieces, rails and roads are one solve, and `[rail] max_grade` is a project setting.
+mod solve {
+    use naves_core::catalog::Family;
+    use naves_core::heightmap::Heightmap;
+    use naves_core::junctions::Junctions;
+    use naves_core::profile::{
+        GradeExcessKind, Profiles, solve_clearing, solve_clearing_with, split_rail_strips,
+    };
+    use naves_core::project::{Project, ProjectError};
+    use naves_core::rail::{RAIL_GRADE_CHANGE, RAIL_MAX_GRADE};
+    use naves_core::roadfit::Pose;
+    use naves_core::roadnet::RoadGraph;
+    use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, Slot};
+
+    /// A terrain of `size` vertices `cell` metres apart with the height `f(x, y)`.
+    fn terrain(size: u32, cell: f32, f: impl Fn(f64, f64) -> f64) -> Heightmap {
+        let mut h = Vec::new();
+        for row in 0..size {
+            for col in 0..size {
+                h.push(f(
+                    f64::from(col) * f64::from(cell),
+                    f64::from(row) * f64::from(cell),
+                ) as f32);
+            }
+        }
+        Heightmap {
+            size,
+            cell_m: cell,
+            h,
+        }
+    }
+
+    /// A piece of the stretch `stretch` from `a` to `b`.
+    fn piece(
+        stretch: &str,
+        index: u32,
+        family: Family,
+        a: (f64, f64),
+        b: (f64, f64),
+    ) -> PlacedRoad {
+        let heading = (b.0 - a.0).atan2(b.1 - a.1);
+        let pose = |p: (f64, f64)| Pose {
+            x: p.0,
+            y: p.1,
+            heading,
+        };
+        PlacedRoad {
+            slot: Slot {
+                stretch: stretch.to_string(),
+                index,
+            },
+            kind: PlacedKind::Piece,
+            family,
+            drivable: family != Family::Rail,
+            model: "m".to_string(),
+            origin: pose(a),
+            start: pose(a),
+            end: pose(b),
+            width: if family == Family::Rail { 6.0 } else { 7.0 },
+            scale: 1.0,
+            abreast: 1,
+        }
+    }
+
+    /// A line of pieces of `length` metres (the last may be shorter) along `a` to `b`.
+    fn line(
+        stretch: &str,
+        family: Family,
+        a: (f64, f64),
+        b: (f64, f64),
+        length: f64,
+    ) -> Vec<PlacedRoad> {
+        let total = (b.0 - a.0).hypot(b.1 - a.1);
+        let n = (total / length - 1e-9).ceil() as u32;
+        (0..n)
+            .map(|i| {
+                let p = |t: f64| (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+                piece(
+                    stretch,
+                    i,
+                    family,
+                    p(f64::from(i) / f64::from(n)),
+                    p(f64::from(i + 1) / f64::from(n)),
+                )
+            })
+            .collect()
+    }
+
+    fn network(chains: Vec<Vec<PlacedRoad>>) -> PlacedNetwork {
+        let mut net = PlacedNetwork::default();
+        for chain in chains {
+            let base = net.roads.len();
+            net.chains.push((base..base + chain.len()).collect());
+            net.roads.extend(chain);
+        }
+        net
+    }
+
+    fn solve(net: &PlacedNetwork, hm: &Heightmap) -> Profiles {
+        solve_clearing(
+            net,
+            hm,
+            &Junctions::default(),
+            &[],
+            &RoadGraph::default(),
+            &|_| None,
+        )
+        .unwrap()
+        .0
+    }
+
+    /// The grades of the segments of a strip.
+    fn grades(strip: &naves_core::profile::RoadStrip) -> Vec<f64> {
+        strip
+            .joints
+            .windows(2)
+            .filter(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1) > 1e-9)
+            .map(|w| (w[1].2 - w[0].2) / (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+            .collect()
+    }
+
+    /// A 60 m hill, 2 km line over it, at 1:1 scale: 2.2 km of terrain with 10 m cells.
+    fn hill() -> Heightmap {
+        terrain(221, 10.0, |x, _| {
+            60.0 * (-((x - 1100.0) / 250.0).powi(2) / 2.0).exp()
+        })
+    }
+
+    /// 2 km of track over the hill, 25 m pieces.
+    fn over_the_hill() -> Vec<PlacedRoad> {
+        line(
+            "rail/1",
+            Family::Rail,
+            (100.0, 500.0),
+            (2100.0, 500.0),
+            25.0,
+        )
+    }
+
+    #[test]
+    fn a_rail_over_a_hill_keeps_its_grade() {
+        let hm = hill();
+        let net = network(vec![over_the_hill()]);
+        let p = solve(&net, &hm);
+        assert_eq!(p.strips.len(), 1);
+        let grades = grades(&p.strips[0]);
+        assert_eq!(grades.len(), 80);
+        let steepest = grades.iter().fold(0.0_f64, |m, g| m.max(g.abs()));
+        assert!(
+            steepest <= RAIL_MAX_GRADE + 1e-6,
+            "steepest grade {steepest}"
+        );
+        // the hill is steeper than that, so the limit is what the profile takes where the ground is steep
+        assert!(
+            steepest > 0.03,
+            "the profile does not use the limit: {steepest}"
+        );
+        assert!(p.excesses.is_empty(), "{:?}", p.excesses);
+    }
+
+    #[test]
+    fn grade_changes_are_gentle() {
+        let hm = hill();
+        let net = network(vec![over_the_hill()]);
+        let p = solve(&net, &hm);
+        let grades = grades(&p.strips[0]);
+        let biggest = grades
+            .windows(2)
+            .fold(0.0_f64, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(
+            biggest <= RAIL_GRADE_CHANGE + 1e-6,
+            "biggest change {biggest}"
+        );
+        assert!(
+            biggest > 0.002,
+            "the profile does not use the limit: {biggest}"
+        );
+        assert_eq!(p.excesses.len(), 0);
+    }
+
+    #[test]
+    fn a_road_over_the_same_hill_is_steeper_than_a_rail_may_be() {
+        let hm = hill();
+        let net = network(vec![line(
+            "road/1",
+            Family::Asf3,
+            (100.0, 500.0),
+            (2100.0, 500.0),
+            25.0,
+        )]);
+        let p = solve(&net, &hm);
+        let steepest = grades(&p.strips[0])
+            .iter()
+            .fold(0.0_f64, |m, g| m.max(g.abs()));
+        assert!(
+            steepest > RAIL_MAX_GRADE,
+            "the road is held to the rail limits: {steepest}"
+        );
+    }
+
+    #[test]
+    fn the_project_setting_is_the_limit() {
+        let hm = hill();
+        let mut net = network(vec![over_the_hill()]);
+        net.rail_max_grade = Some(0.02);
+        let p = solve(&net, &hm);
+        let steepest = grades(&p.strips[0])
+            .iter()
+            .fold(0.0_f64, |m, g| m.max(g.abs()));
+        assert!(steepest <= 0.02 + 1e-6, "steepest grade {steepest}");
+        assert!(steepest > 0.015, "{steepest}");
+    }
+
+    #[test]
+    fn rails_and_roads_are_one_solve_and_split_apart_after_it() {
+        let hm = hill();
+        let road = line(
+            "road/1",
+            Family::Asf3,
+            (100.0, 300.0),
+            (2100.0, 300.0),
+            25.0,
+        );
+        let rail = line(
+            "rail/1",
+            Family::Rail,
+            (100.0, 700.0),
+            (2100.0, 700.0),
+            25.0,
+        );
+        let roads = road.len();
+        let net = network(vec![road, rail]);
+        let joint = solve(&net, &hm);
+        assert_eq!(joint.strips.len(), 2);
+        let (roads_only, rails) = split_rail_strips(joint.clone(), roads);
+        assert_eq!(roads_only.strips.len(), 1);
+        assert_eq!(rails.len(), 1);
+        // the rail strip's slots index the rails alone
+        assert_eq!(rails[0].slots.first(), Some(&0));
+        assert_eq!(rails[0].joints, joint.strips[1].joints);
+        // the road solves as it would alone
+        let alone = solve(
+            &network(vec![line(
+                "road/1",
+                Family::Asf3,
+                (100.0, 300.0),
+                (2100.0, 300.0),
+                25.0,
+            )]),
+            &hm,
+        );
+        for (a, b) in alone.strips[0]
+            .joints
+            .iter()
+            .zip(&roads_only.strips[0].joints)
+        {
+            assert!((a.2 - b.2).abs() < 1e-3, "{a:?} {b:?}");
+        }
+    }
+
+    /// The heights are free in a rail's chain, so a profile that cannot keep the limit is rare (a line has to be held
+    /// at both ends by something else); the finding is therefore tested with a solver that gives a bad answer.
+    #[test]
+    fn a_profile_over_the_limits_is_reported_with_the_rail_kinds() {
+        let hm = terrain(60, 10.0, |_, _| 0.0);
+        let net = network(vec![line(
+            "rail/1",
+            Family::Rail,
+            (100.0, 100.0),
+            (300.0, 100.0),
+            20.0,
+        )]);
+        // every other unknown 3 m higher: 3 m over 20 m is 15 % and the grade changes by 30 %
+        let zigzag = |p: &naves_core::qp::Problem| {
+            Ok((0..p.unknowns)
+                .map(|k| if k % 2 == 0 { 0.0 } else { 3.0 })
+                .collect())
+        };
+        let (p, _) = solve_clearing_with(
+            &net,
+            &hm,
+            &Junctions::default(),
+            &[],
+            &RoadGraph::default(),
+            &|_| None,
+            &zigzag,
+        )
+        .unwrap();
+        let grade = p
+            .excesses
+            .iter()
+            .find(|e| e.kind == GradeExcessKind::RailGrade);
+        let Some(grade) = grade else {
+            panic!("no rail_grade finding: {:?}", p.excesses)
+        };
+        assert!(
+            grade.grade.abs() > RAIL_MAX_GRADE && (grade.limit - RAIL_MAX_GRADE).abs() < 1e-12,
+            "{grade:?}"
+        );
+        let change = p
+            .excesses
+            .iter()
+            .find(|e| e.kind == GradeExcessKind::RailGradeChange);
+        let Some(change) = change else {
+            panic!("no rail_grade_change finding: {:?}", p.excesses)
+        };
+        assert!(
+            (change.limit - RAIL_GRADE_CHANGE).abs() < 1e-12 && change.grade > RAIL_GRADE_CHANGE,
+            "{change:?}"
+        );
+        // the roads' kinds are not used for rails
+        assert!(p.excesses.iter().all(|e| !matches!(
+            e.kind,
+            GradeExcessKind::Grade | GradeExcessKind::VerticalBend | GradeExcessKind::GradeBreak
+        )));
+    }
+
+    #[test]
+    fn rail_chains_hold_no_junction_and_meet_only_rails() {
+        // a road chain through the same place as a rail's end does not lift or hold the rail: a rail ending on a road
+        // keeps its own profile (the interaction is spec 5.3, not here)
+        let hm = hill();
+        let road = line(
+            "road/1",
+            Family::Asf3,
+            (1100.0, 100.0),
+            (1100.0, 900.0),
+            25.0,
+        );
+        let rail = line(
+            "rail/1",
+            Family::Rail,
+            (100.0, 500.0),
+            (1100.0, 500.0),
+            25.0,
+        );
+        let both = solve(&network(vec![road, rail.clone()]), &hm);
+        let alone = solve(&network(vec![rail]), &hm);
+        for (a, b) in alone.strips[0].joints.iter().zip(&both.strips[1].joints) {
+            // the two problems differ in size, so the solver stops a little apart
+            assert!((a.2 - b.2).abs() < 1e-3, "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn max_grade_setting_round_trips_and_is_validated() {
+        let mut p = Project::new("Rail", 47.5, 12.9, 12800.0);
+        assert!((p.rail.max_grade - 0.04).abs() < 1e-12);
+        // the default is left out of the file
+        assert!(!toml::to_string(&p).unwrap().contains("[rail]"));
+        p.rail.max_grade = 0.025;
+        let text = toml::to_string(&p).unwrap();
+        assert!(
+            text.contains("[rail]") && text.contains("max_grade"),
+            "{text}"
+        );
+        let back = Project::parse(&text).unwrap();
+        assert!((back.rail.max_grade - 0.025).abs() < 1e-12);
+        for bad in [0.004, 0.11, 0.0, -0.01, f64::NAN, f64::INFINITY] {
+            let mut q = p.clone();
+            q.rail.max_grade = bad;
+            match Project::parse(&toml::to_string(&q).unwrap_or_default()) {
+                Err(ProjectError::Invalid(msg)) => assert!(msg.contains("rail.max_grade"), "{msg}"),
+                Err(ProjectError::Parse(_)) => {}
+                other => panic!("{bad} was accepted: {other:?}"),
+            }
+        }
+        for good in [0.005, 0.10, 0.04] {
+            let mut q = p.clone();
+            q.rail.max_grade = good;
+            assert!(
+                Project::parse(&toml::to_string(&q).unwrap()).is_ok(),
+                "{good}"
+            );
+        }
+        // the MCP/CLI way of setting it
+        assert!(
+            p.with_value("rail.max_grade", serde_json::json!(0.03))
+                .is_ok()
+        );
+        assert!(
+            p.with_value("rail.max_grade", serde_json::json!(0.5))
+                .is_err()
+        );
     }
 }

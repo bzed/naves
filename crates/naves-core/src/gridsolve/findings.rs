@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, btree_map::Entry};
 
+use crate::catalog::Family;
 use crate::roadplace::PlacedNetwork;
 use crate::validate::{Rule, Violation};
 
@@ -48,12 +49,11 @@ pub(crate) fn of_slacks(net: &PlacedNetwork, used: &[UsedSlack]) -> Vec<GridFind
             continue;
         };
         let slack = used.slack.rule;
-        let rule = rule_of(slack);
-        let road = used
-            .slack
-            .road
-            .and_then(|road| net.roads.get(road))
-            .map(|road| road.slot.stretch.clone());
+        let placed = used.slack.road.and_then(|road| net.roads.get(road));
+        let rail =
+            placed.is_some_and(|road| matches!(road.family, Family::Rail | Family::RailSmall));
+        let rule = rule_of(slack, rail);
+        let road = placed.map(|road| road.slot.stretch.clone());
         let finding = GridFinding {
             rule,
             at: used.slack.at,
@@ -97,9 +97,12 @@ pub fn violations(findings: &[GridFinding]) -> Vec<Violation> {
         .collect()
 }
 
-/// The rule the report knows a slack by.
-fn rule_of(slack: SlackRule) -> Rule {
+/// The rule the report knows a slack by: the grade and the break of the grade of a railway (`rail`) are the rules
+/// `rail_grade` and `rail_grade_change`.
+fn rule_of(slack: SlackRule, rail: bool) -> Rule {
     match slack {
+        SlackRule::Grade if rail => Rule::RailGrade,
+        SlackRule::GradeBreak if rail => Rule::RailGradeChange,
         SlackRule::Grade | SlackRule::GradeBreak => Rule::RoadGrade,
         SlackRule::Lean | SlackRule::FlatAcross => Rule::RoadNotDrivable,
         SlackRule::Bank => Rule::BankTooSteep,

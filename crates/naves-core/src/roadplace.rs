@@ -318,6 +318,10 @@ pub struct PlacedNetwork {
     /// The roundabouts that are placed as a closed loop (the others, smaller than `ROUNDABOUT_KEEP_M` or than the tightest arc of their
     /// family, are ordinary crossings).
     pub rings: Vec<crate::roadnet::Ring>,
+    /// The steepest grade of the rail pieces of the network (rise over run), where the project sets it
+    /// (`[rail] max_grade`); `None` is [`crate::rail::RAIL_MAX_GRADE`]. Read by the height solves; a network without
+    /// rails does not look at it.
+    pub rail_max_grade: Option<f64>,
 }
 
 /// Why the network could not be placed.
@@ -2981,6 +2985,103 @@ pub fn place_rail_lines(
         }
     }
     out
+}
+
+/// The track pieces of the placed rail lines as road pieces for the height solve, one chain per run of joined stretches
+/// (`lines` as [`place_rail_lines`] gives them): a stretch that ends its line, one that was left out and one that
+/// could not continue the track before it (`broken_join`) each end or start a chain, so a chain is one unbroken track.
+///
+/// A piece is a [`PlacedKind::Piece`] of the set it was fitted with ([`Family::Rail`] or [`Family::RailSmall`]), not
+/// drivable, [`crate::rail::RAIL_BED_SINGLE_M`] wide (the bed the terrain is shaped for, not scaled) and on the slot
+/// `<stretch>`/`<index in its stretch>`, which is also the id of its object (`rail/<stretch>/<slot>`).
+#[must_use]
+pub fn rail_chains(lines: &[RailLine]) -> Vec<Vec<PlacedRoad>> {
+    let mut chains: Vec<Vec<PlacedRoad>> = Vec::new();
+    let mut open = false;
+    for line in lines {
+        let Ok(placed) = &line.outcome else {
+            open = false;
+            continue;
+        };
+        if line.broken_join.is_some() {
+            open = false;
+        }
+        if !open {
+            chains.push(Vec::new());
+        }
+        if let Some(chain) = chains.last_mut() {
+            for (slot, piece) in placed.pieces.iter().enumerate() {
+                let Ok(index) = u32::try_from(slot) else {
+                    break;
+                };
+                chain.push(PlacedRoad {
+                    slot: Slot {
+                        stretch: line.stretch.clone(),
+                        index,
+                    },
+                    kind: PlacedKind::Piece,
+                    family: placed.set,
+                    drivable: false,
+                    model: piece.model.clone(),
+                    origin: piece.origin,
+                    start: piece.start,
+                    end: piece.end,
+                    width: crate::rail::RAIL_BED_SINGLE_M,
+                    scale: 1.0,
+                    abreast: 1,
+                });
+            }
+        }
+        open = !line.ends_line;
+    }
+    chains.retain(|chain| !chain.is_empty());
+    chains
+}
+
+/// The solved height and grade of a rail piece (see [`rail_levels`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RailLevel {
+    /// The height of the profile at the piece's origin, in metres.
+    pub height: f64,
+    /// The grade of the profile along the piece (rise over run in the direction of travel), what a pitched piece is
+    /// tilted by ([`crate::rail::PITCH_PIECES`]).
+    pub grade: f64,
+}
+
+/// The level of every rail piece of `pieces` (flat, chain after chain, as [`rail_chains`] gives them) on the solved
+/// `strips` (whose `slots` index `pieces`): the profile's height at the piece's origin and its grade along the
+/// piece. The result has one entry per piece; `None` for a piece no strip holds.
+#[must_use]
+pub fn rail_levels(
+    pieces: &[PlacedRoad],
+    strips: &[crate::profile::RoadStrip],
+) -> Vec<Option<RailLevel>> {
+    let mut levels: Vec<Option<RailLevel>> = vec![None; pieces.len()];
+    for strip in strips {
+        for (k, pair) in strip.joints.windows(2).enumerate() {
+            let (Some(&slot), [a, b]) = (strip.slots.get(k), pair) else {
+                continue;
+            };
+            let (Some(piece), Some(entry)) = (pieces.get(slot), levels.get_mut(slot)) else {
+                continue;
+            };
+            let run = (b.0 - a.0).hypot(b.1 - a.1);
+            if run <= 0.0 {
+                continue;
+            }
+            // the height at the point of the segment nearest the piece's origin
+            let t = (((piece.origin.x - a.0) * (b.0 - a.0) + (piece.origin.y - a.1) * (b.1 - a.1))
+                / (run * run))
+                .clamp(0.0, 1.0);
+            let level = RailLevel {
+                height: a.2 + t * (b.2 - a.2),
+                grade: (b.2 - a.2) / run,
+            };
+            // the first segment of the piece decides (a piece is one segment unless the solve split it)
+            entry.get_or_insert(level);
+        }
+    }
+    levels
 }
 
 #[cfg(test)]

@@ -28,6 +28,7 @@ use crate::heightmap::Heightmap;
 use crate::limits;
 use crate::profile::RoadStrip;
 use crate::qp;
+use crate::rail::{RAIL_GRADE_CHANGE, RAIL_GRADE_CHANGE_RUN_M, RAIL_MAX_GRADE};
 use crate::roadplace::PlacedNetwork;
 
 use super::constants::{
@@ -97,6 +98,11 @@ impl Expr {
             constant: factor * self.constant,
         }
     }
+}
+
+/// Whether `family` is a railway's.
+fn is_rail(family: Family) -> bool {
+    matches!(family, Family::Rail | Family::RailSmall)
 }
 
 /// The heights a road asks about at one point of its line: the centre, and when it has a width the five points
@@ -212,6 +218,8 @@ pub(crate) struct Builder<'a> {
     footprint: BTreeSet<usize>,
     /// The number of unknowns the problem has so far.
     next: usize,
+    /// The steepest grade of a rail piece: the network's (`[rail] max_grade`) or [`RAIL_MAX_GRADE`].
+    rail_grade: f64,
 }
 
 impl<'a> Builder<'a> {
@@ -241,6 +249,7 @@ impl<'a> Builder<'a> {
             ground,
             footprint: BTreeSet::new(),
             next: corridor.vertices.len(),
+            rail_grade: net.rail_max_grade.unwrap_or(RAIL_MAX_GRADE),
         };
         let segments = builder.add_strips(net, strips)?;
         let footprint = builder.footprints(&segments);
@@ -485,10 +494,12 @@ impl<'a> Builder<'a> {
             }
             let expression = b.centre.sub(&a.centre);
             // a pair that spans two roads (a junction piece of the through road) is held to the tighter ceiling
-            let ceiling = limits::grade_ceiling(a.family).min(limits::grade_ceiling(b.family));
+            let ceiling = self
+                .grade_ceiling(a.family)
+                .min(self.grade_ceiling(b.family));
             let slack = self.new_slack(SlackRule::Grade, a.at, Some(a.road), SLACK_COST);
             self.bound(&expression, ceiling * distance, slack, distance);
-            let aim = limits::grade_aim(a.family).min(limits::grade_aim(b.family));
+            let aim = self.grade_aim(a.family).min(self.grade_aim(b.family));
             let excess = self.new_excess(W_GRADE_AIM);
             self.bound(&expression, aim * distance, excess, distance);
         }
@@ -517,7 +528,11 @@ impl<'a> Builder<'a> {
                 .max(limits::min_vertical_radius(b.family))
                 .max(limits::min_vertical_radius(c.family));
             let run = f64::midpoint(d1, d2);
-            let allowed = if ramp.near(b.along) {
+            let allowed = if is_rail(b.family) {
+                // a railway has no ramp zones: the change of grade is the same everywhere (see
+                // `RAIL_GRADE_CHANGE_RUN_M`)
+                RAIL_GRADE_CHANGE * run / RAIL_GRADE_CHANGE_RUN_M
+            } else if ramp.near(b.along) {
                 (run / radius).max(limits::GRADE_BREAK_MAX)
             } else {
                 run / radius
@@ -542,7 +557,13 @@ impl<'a> Builder<'a> {
             let hw = sample.half_width;
             let lean = right.sub(left);
             let slack = self.new_slack(SlackRule::Lean, sample.at, Some(sample.road), SLACK_COST);
-            self.bound(&lean, limits::CROSS_FALL_LIMIT * 2.0 * hw, slack, 2.0 * hw);
+            // a railway does not lean across at all
+            let fall = if is_rail(sample.family) {
+                0.0
+            } else {
+                limits::CROSS_FALL_LIMIT
+            };
+            self.bound(&lean, fall * 2.0 * hw, slack, 2.0 * hw);
             // the aim that keeps a road level across, where the ground under it falls away
             self.square(W_LEAN_AIM, &lean);
             let flat = self.new_slack(
@@ -559,6 +580,24 @@ impl<'a> Builder<'a> {
             }
             let bend = right.sub(&mid.scale(2.0)).add(left);
             self.square(W_SMOOTH, &bend);
+        }
+    }
+
+    /// The grade ceiling of `family`: a railway's is the network's own.
+    fn grade_ceiling(&self, family: Family) -> f64 {
+        if is_rail(family) {
+            self.rail_grade
+        } else {
+            limits::grade_ceiling(family)
+        }
+    }
+
+    /// The grade `family` is aimed at: a railway's is its ceiling.
+    fn grade_aim(&self, family: Family) -> f64 {
+        if is_rail(family) {
+            self.rail_grade
+        } else {
+            limits::grade_aim(family)
         }
     }
 

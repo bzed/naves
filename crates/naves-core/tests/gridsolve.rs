@@ -1445,3 +1445,81 @@ fn profiles_take_the_deck_level_at_a_deck_port() {
     assert_eq!(clearance.reached, reached);
     assert_eq!(result.profiles.excesses.len(), 0);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Rails in the grid solve (Task 6 of the railways plan).
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The grades of the solved terrain along the straight line `a`–`b`, sampled every `step` metres as the game reads it.
+fn grades_along(solved: &Heightmap, a: (f64, f64), b: (f64, f64), step: f64) -> Vec<f64> {
+    let length = (b.0 - a.0).hypot(b.1 - a.1);
+    let n = (length / step).floor() as u32;
+    let at = |k: u32| {
+        let t = f64::from(k) * step / length;
+        solved.sample_game(a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+    };
+    (0..n).map(|k| (at(k + 1) - at(k)) / step).collect()
+}
+
+#[test]
+fn a_rail_over_a_hill_keeps_its_grade_in_the_grid_solve() {
+    let size = 128;
+    let base = terrain(size, |x, y| {
+        let d = ((x - 256.0).powi(2) + (y - 256.0).powi(2)).sqrt();
+        10.0 * (-(d / 80.0).powi(2) / 2.0).exp()
+    });
+    let line = ((40.0, 256.0), (470.0, 256.0));
+    let make = |family| network(vec![straight("a", family, line.0, line.1)]);
+    let steepest = |net: &PlacedNetwork| {
+        let solved = solve_net(&base, net);
+        grades_along(&solved.heightmap, line.0, line.1, 5.0)
+            .iter()
+            .fold(0.0_f64, |m, g| m.max(g.abs()))
+    };
+    let rail = steepest(&make(Family::Rail));
+    let road = steepest(&make(Family::Asf3));
+    assert!(rail <= 0.04 + 5e-3, "the rail is {rail} steep");
+    assert!(
+        road > 0.05,
+        "the road over the same hill is {road} steep: the hill is too gentle for this test"
+    );
+}
+
+#[test]
+fn the_rail_setting_is_the_grid_solves_limit() {
+    let size = 128;
+    let base = terrain(size, |x, _| {
+        10.0 * (-((x - 256.0) / 80.0).powi(2) / 2.0).exp()
+    });
+    let line = ((40.0, 256.0), (470.0, 256.0));
+    let mut net = network(vec![straight("a", Family::Rail, line.0, line.1)]);
+    net.rail_max_grade = Some(0.02);
+    let solved = solve_net(&base, &net);
+    let steepest = grades_along(&solved.heightmap, line.0, line.1, 5.0)
+        .iter()
+        .fold(0.0_f64, |m, g| m.max(g.abs()));
+    assert!(steepest <= 0.02 + 5e-3, "the rail is {steepest} steep");
+}
+
+#[test]
+fn a_rail_on_a_hillside_does_not_lean_across() {
+    let size = 64;
+    // the ground falls 15 % to the north; a road may lean up to CROSS_FALL_LIMIT, a railway not at all
+    let base = plane(size, 0.15);
+    let lean_of = |family| {
+        let net = network(vec![straight("a", family, (50.0, 128.0), (200.0, 128.0))]);
+        let strips = strips_of(&net, &base);
+        let half_width = strips[0].half_width;
+        let solved = solve_grid(&plain_input(&base, &net, &strips, &[])).unwrap();
+        let mut worst = 0.0_f64;
+        let mut x = 60.0;
+        while x <= 190.0 {
+            let left = solved.heightmap.sample_game(x, 128.0 + half_width);
+            let right = solved.heightmap.sample_game(x, 128.0 - half_width);
+            worst = worst.max((right - left).abs() / (2.0 * half_width));
+            x += 10.0;
+        }
+        worst
+    };
+    assert!(lean_of(Family::Rail) < 0.005, "{}", lean_of(Family::Rail));
+}

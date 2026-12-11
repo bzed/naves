@@ -506,6 +506,30 @@ pub fn piece_transform(object: &PlacedObject, ground_height: f32) -> [f32; 12] {
     ]
 }
 
+/// [`piece_transform`] of a piece that is also tilted by `pitch` radians about its own horizontal axis across its
+/// heading, nose up where `pitch` is positive: what a rigid piece of track needs on a profile with a grade (see
+/// [`crate::rail::PITCH_PIECES`]). With a pitch of zero it is [`piece_transform`], bit for bit.
+#[must_use]
+pub fn piece_transform_pitched(object: &PlacedObject, ground_height: f32, pitch: f64) -> [f32; 12] {
+    let mut transform = piece_transform(object, ground_height);
+    if pitch.abs() <= f64::EPSILON {
+        return transform;
+    }
+    let (sin, cos) = object.yaw.sin_cos();
+    let (p_sin, p_cos) = pitch.sin_cos();
+    let scale = object.scale;
+    // the images of the model's y (up) and z (forward) axes turned about the axis across the heading
+    let up = [-p_sin * sin, p_cos, -p_sin * cos];
+    let forward = [p_cos * sin, p_sin, p_cos * cos];
+    for (slot, value) in transform[3..6].iter_mut().zip(up) {
+        *slot = narrow(value * scale);
+    }
+    for (slot, value) in transform[6..9].iter_mut().zip(forward) {
+        *slot = narrow(value * scale);
+    }
+    transform
+}
+
 /// How far below the deck level the origin of a concrete panel stands, per unit of scale, in metres. Measured in
 /// the game with `panel_concrete_1` and `_2` (a 6.0 x 3.0 x 0.25 m slab): an origin that low sits flush with the
 /// deck; the catalog's own figure for the top of the slab is 0.14 m. The panels were verified flush and carrying at

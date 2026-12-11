@@ -20,6 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::bridgekind::BridgeLine;
+use crate::catalog::Family;
 use crate::heightmap::Heightmap;
 use crate::junctions::{Junction, JunctionKind, Junctions, RingPlane};
 use crate::limits::{
@@ -27,6 +28,7 @@ use crate::limits::{
 };
 use crate::lot::LotSurface;
 use crate::qp::{Problem, QpError, Row};
+use crate::rail::{RAIL_GRADE_CHANGE, RAIL_MAX_GRADE};
 use crate::roadplace::{PlacedKind, PlacedNetwork};
 
 use super::{
@@ -159,6 +161,9 @@ pub(crate) struct ModelChain {
     ceiling: Vec<f64>,
     /// The smallest vertical radius.
     radius: f64,
+    /// For a rail chain, the largest change of grade at a joint ([`RAIL_GRADE_CHANGE`]), which replaces the vertical
+    /// radius and the ramp zones.
+    rail: bool,
     /// The slack `f` of the grade rows of each segment that has them.
     over_ceiling: Vec<Option<usize>>,
     /// The ways along the chain, from its first joint, of the places the ramp zones are measured from (see
@@ -267,6 +272,8 @@ struct Draft {
     aim: Vec<f64>,
     ceiling: Vec<f64>,
     radius: f64,
+    /// Whether the chain is a railway (see [`ModelChain::rail`]).
+    rail: bool,
     /// The junctions the strip runs through the patch of between a deck and the next variable.
     crossings: Vec<holds::Crossing>,
     /// The places the ramp zones are measured from, see [`ramp_anchors`].
@@ -511,7 +518,50 @@ fn deck_meetings(
     found
 }
 
+/// Whether `family` is a railway's.
+fn is_rail(family: Family) -> bool {
+    matches!(family, Family::Rail | Family::RailSmall)
+}
+
+/// The grade aim and the grade ceiling of each segment of a chain of `family`: a railway's is one limit everywhere (the
+/// project's, not a meeting grade or a tight bend's), a road's is its family's lowered at meetings and in bends.
+fn chain_limits(
+    net: &PlacedNetwork,
+    ends: &ChainEnds,
+    chain: &Chain,
+    roads: &[usize],
+    family: Family,
+    held: &[Option<f64>],
+) -> (Vec<f64>, Vec<f64>) {
+    if is_rail(family) {
+        let all = vec![net.rail_max_grade.unwrap_or(RAIL_MAX_GRADE); chain.spacing.len()];
+        return (all.clone(), all);
+    }
+    let per_family = |base: f64| {
+        limits_per_segment(
+            chain,
+            &chain.legs,
+            net,
+            &segment_grades(net, ends, chain, roads, base, held),
+            base,
+        )
+    };
+    (
+        per_family(grade_aim(family)),
+        per_family(grade_ceiling(family)),
+    )
+}
+
 /// Pass one: the chains, which junction holds which variable, the meetings, the targets and the limits.
+///
+/// The rail chains come after the road chains (see [`PlacedNetwork::chains`]). A rail chain has no junctions (a
+/// railway is none of the road network's junctions, rings or lots) and meets only other rail chains; its limits are
+/// those of a railway: the grade [`PlacedNetwork::rail_max_grade`] (or [`RAIL_MAX_GRADE`]) everywhere, with no meeting
+/// grade, and [`RAIL_GRADE_CHANGE`] at every joint (see [`bend_limit_of`]).
+#[expect(
+    clippy::too_many_lines,
+    reason = "pass one is one list of steps in the order they run, as it was before the rails"
+)]
 fn drafts(
     net: &PlacedNetwork,
     hm: &Heightmap,
@@ -522,14 +572,23 @@ fn drafts(
     let mut strips: Vec<RoadStrip> = Vec::new();
     let mut bounds: Vec<[f64; 4]> = Vec::new();
     let mut drafts: Vec<Draft> = Vec::new();
+    let no_junctions = Junctions::default();
+    // the first rail chain's index among the strips and drafts: rails see only rails
+    let mut first_rail: Option<usize> = None;
     for roads in &net.chains {
-        let Some(chain) = chain_of(net, roads, cell, junctions) else {
-            continue;
-        };
         let Some((first, road)) = roads.first().and_then(|i| Some((*i, net.roads.get(*i)?))) else {
             continue;
         };
         let family = road.family;
+        let rail = is_rail(family);
+        let junctions = if rail { &no_junctions } else { junctions };
+        let Some(chain) = chain_of(net, roads, cell, junctions) else {
+            continue;
+        };
+        if rail && first_rail.is_none() {
+            first_rail = Some(drafts.len());
+        }
+        let seen = if rail { first_rail.unwrap_or(0) } else { 0 };
         let count = chain.at.len();
         let mut holds =
             holds::junction_heights(net, &chain, road.width / 2.0, cell, junctions, true);
@@ -539,15 +598,28 @@ fn drafts(
         } else {
             holds::crossings(&chain, junctions, &holds::stretch_ids(net, roads), &holds)
         };
-        // an end that lies at the end of another chain's deck takes the deck's height
-        let on_decks = deck_meetings(&chain, &drafts, &holds);
+        // an end that lies at the end of another chain's deck takes the deck's height (a railway has no deck yet)
+        let on_decks = if rail {
+            Vec::new()
+        } else {
+            deck_meetings(&chain, &drafts, &holds)
+        };
         for &(var, _, _) in &on_decks {
             if let Some(slot) = holds.get_mut(var) {
                 *slot = None;
             }
         }
         let flags: Vec<Option<f64>> = holds.iter().map(|h| h.map(|h| h.height)).collect();
-        let (_, joins) = end_joins(&chain, &strips, &bounds, cell, &flags);
+        let (_, mut joins) = end_joins(
+            &chain,
+            strips.get(seen..).unwrap_or_default(),
+            bounds.get(seen..).unwrap_or_default(),
+            cell,
+            &flags,
+        );
+        for (_, meet) in &mut joins {
+            meet.owner += seen;
+        }
         let ring = ring_of(net, roads, junctions);
         let mut sources = vec![Source::Free; count];
         meeting_sources(&mut sources, &joins, &on_decks, &drafts);
@@ -570,21 +642,7 @@ fn drafts(
         } else {
             flags
         };
-        let (aim_base, ceiling_base) = (grade_aim(family), grade_ceiling(family));
-        let aim = limits_per_segment(
-            &chain,
-            &chain.legs,
-            net,
-            &segment_grades(net, &ends, &chain, roads, aim_base, &held),
-            aim_base,
-        );
-        let ceiling = limits_per_segment(
-            &chain,
-            &chain.legs,
-            net,
-            &segment_grades(net, &ends, &chain, roads, ceiling_base, &held),
-            ceiling_base,
-        );
+        let (aim, ceiling) = chain_limits(net, &ends, &chain, roads, family, &held);
         let ground = if ring.is_some() {
             Vec::new()
         } else {
@@ -612,6 +670,7 @@ fn drafts(
             aim,
             ceiling,
             radius: min_vertical_radius(family),
+            rail,
             crossings,
             anchors,
         });
@@ -723,6 +782,16 @@ fn bend_limit(anchors: &[f64], station: f64, run: f64, radius: f64) -> (f64, boo
         (by_radius.max(GRADE_BREAK_MAX), GRADE_BREAK_MAX > by_radius)
     } else {
         (by_radius, false)
+    }
+}
+
+/// The largest change of grade at a bend of a chain: that of a railway ([`RAIL_GRADE_CHANGE`] at every joint, whatever the
+/// run, never a ramp's) where `rail`, else [`bend_limit`]. Returns the limit and whether it is a ramp's.
+fn bend_limit_of(rail: bool, anchors: &[f64], station: f64, run: f64, radius: f64) -> (f64, bool) {
+    if rail {
+        (RAIL_GRADE_CHANGE, false)
+    } else {
+        bend_limit(anchors, station, run, radius)
     }
 }
 
@@ -998,7 +1067,18 @@ pub(crate) fn build(
     }
     let unknowns = junction_unknowns(&mut builder, &drafts, junctions)?;
     let heights = height_exprs(&drafts, &free, &unknowns, junctions)?;
-    let pairs = nearby::add(&mut builder, net, hm, &drafts, &heights, junctions, apart);
+    // the rows (N) tie roads that share terrain cells: rails are not tied to anything but the ground (the interaction of
+    // rails and roads is its own rules, spec 5.3), and the rail chains come after the road chains
+    let roads_only = drafts.iter().take_while(|d| !d.rail).count();
+    let pairs = nearby::add(
+        &mut builder,
+        net,
+        hm,
+        drafts.get(..roads_only).unwrap_or_default(),
+        heights.get(..roads_only).unwrap_or_default(),
+        junctions,
+        apart,
+    );
     // the cost and the rows of each chain
     let mut chains = Vec::with_capacity(drafts.len());
     for (draft, chain_heights) in drafts.into_iter().zip(heights) {
@@ -1029,6 +1109,7 @@ pub(crate) fn build(
             holders: draft.holders,
             ceiling: draft.ceiling,
             radius: draft.radius,
+            rail: draft.rail,
             over_ceiling,
             anchors: draft.anchors,
         });
@@ -1145,7 +1226,13 @@ fn add_chain(
     }
     // (B)
     for bend in &bends {
-        let (limit, ramp) = bend_limit(&draft.anchors, bend.station, bend.run, draft.radius);
+        let (limit, ramp) = bend_limit_of(
+            draft.rail,
+            &draft.anchors,
+            bend.station,
+            bend.run,
+            draft.radius,
+        );
         builder.bend(&bend.change, limit, bend.lever, ramp);
     }
 }
@@ -1262,9 +1349,16 @@ fn excesses_of(mc: &ModelChain, heights: &[f64]) -> Vec<GradeExcess> {
     let mut excesses = Vec::new();
     for bend in bends_of(chain, &grade) {
         let (change, run) = (bend.change.constant, bend.run);
-        let (limit, ramp) = bend_limit(&mc.anchors, bend.station, run, mc.radius);
+        let (limit, ramp) = bend_limit_of(mc.rail, &mc.anchors, bend.station, run, mc.radius);
         if change.abs() > limit + EXCESS_TOLERANCE {
-            excesses.push(if ramp {
+            excesses.push(if mc.rail {
+                GradeExcess {
+                    at: bend.at,
+                    kind: GradeExcessKind::RailGradeChange,
+                    grade: change.abs(),
+                    limit,
+                }
+            } else if ramp {
                 GradeExcess {
                     at: bend.at,
                     kind: GradeExcessKind::GradeBreak,
@@ -1289,7 +1383,11 @@ fn excesses_of(mc: &ModelChain, heights: &[f64]) -> Vec<GradeExcess> {
         if g.abs() > limit + EXCESS_TOLERANCE {
             excesses.push(GradeExcess {
                 at: chain.at.get(i).copied().unwrap_or_default(),
-                kind: GradeExcessKind::Grade,
+                kind: if mc.rail {
+                    GradeExcessKind::RailGrade
+                } else {
+                    GradeExcessKind::Grade
+                },
                 grade: g,
                 limit,
             });

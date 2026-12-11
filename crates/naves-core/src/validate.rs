@@ -178,11 +178,17 @@ pub enum Rule {
     OsmSourcesChanged,
     /// A railway stretch that no track set can follow: it is left out and has no track pieces (warning).
     RailGap,
+    /// A railway steeper than its limit (`[rail] max_grade`) where the ground does not let the profile keep it
+    /// (warning).
+    RailGrade,
+    /// A railway whose grade changes by more than 0.5 % between two neighbouring pieces where the ground does not let
+    /// the profile keep it (warning).
+    RailGradeChange,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 57] = [
+    pub const ALL: [Rule; 59] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -240,6 +246,8 @@ impl Rule {
         Rule::OsmSourceChanged,
         Rule::OsmSourcesChanged,
         Rule::RailGap,
+        Rule::RailGrade,
+        Rule::RailGradeChange,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -248,7 +256,11 @@ impl Rule {
     pub fn is_build_only(self) -> bool {
         matches!(
             self,
-            Rule::OsmSourceChanged | Rule::OsmSourcesChanged | Rule::RailGap
+            Rule::OsmSourceChanged
+                | Rule::OsmSourcesChanged
+                | Rule::RailGap
+                | Rule::RailGrade
+                | Rule::RailGradeChange
         )
     }
 
@@ -313,6 +325,8 @@ impl Rule {
             Rule::OsmSourceChanged => "osm_source_changed",
             Rule::OsmSourcesChanged => "osm_sources_changed",
             Rule::RailGap => "rail_gap",
+            Rule::RailGrade => "rail_grade",
+            Rule::RailGradeChange => "rail_grade_change",
         }
     }
 }
@@ -1655,6 +1669,17 @@ pub fn bridge_end_steps(
     out
 }
 
+/// The rule a [`GradeExcess`] of this kind is reported as.
+fn excess_rule(kind: GradeExcessKind) -> Rule {
+    match kind {
+        GradeExcessKind::Grade | GradeExcessKind::VerticalBend | GradeExcessKind::GradeBreak => {
+            Rule::RoadGrade
+        }
+        GradeExcessKind::RailGrade => Rule::RailGrade,
+        GradeExcessKind::RailGradeChange => Rule::RailGradeChange,
+    }
+}
+
 /// The message of a [`GradeExcess`]: a grade over its ceiling, a bend sharper than the vertical radius allows, or
 /// a break of the grade over what a vehicle takes in a ramp zone.
 fn excess_message(e: &GradeExcess) -> String {
@@ -1672,6 +1697,16 @@ fn excess_message(e: &GradeExcess) -> String {
         ),
         GradeExcessKind::GradeBreak => format!(
             "The grade changes by {:.0} % at one point, the most a vehicle takes there is {:.0} %",
+            e.grade * 100.0,
+            e.limit * 100.0
+        ),
+        GradeExcessKind::RailGrade => format!(
+            "The railway is {:.1} % steep, the limit is {:.1} %",
+            e.grade.abs() * 100.0,
+            e.limit * 100.0
+        ),
+        GradeExcessKind::RailGradeChange => format!(
+            "The railway's grade changes by {:.2} % at one joint, the most a railway takes is {:.2} %",
             e.grade * 100.0,
             e.limit * 100.0
         ),
@@ -1911,7 +1946,7 @@ pub fn check_roads(
         profiles
             .excesses
             .iter()
-            .map(|e| violation(Rule::RoadGrade, e.at, excess_message(e))),
+            .map(|e| violation(excess_rule(e.kind), e.at, excess_message(e))),
     );
     out.extend(meeting_violations(net));
     out.extend(water_violations(net, water, frame));

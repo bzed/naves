@@ -208,8 +208,21 @@ the roads had to give way in that solve, or what its terrain leaves in a bridge'
 memory than `"joints"`, and the default may change once the two solves have been compared and driven; until then
 `"joints"` stays the default.
 
-These sections (`[[sources.imagery]]`, `[imagery]` and `[roads]`) are left out of the file while they are empty or
-default.
+## `[rail]`
+
+How railways are built. The railway stage is off in this release, so these settings have no effect on a build yet.
+
+| Field | Default | Valid values |
+|---|---|---|
+| `max_grade` | 0.04 | 0.005 to 0.10; the steepest grade of a railway, rise over run (0.04 is 4 %), in map metres after both scales |
+
+The height solve keeps the track at or below `max_grade` everywhere the ground lets it, with a change of grade of at most
+0.5 % from one piece to the next and no tilt across; where the ground is steeper over a long stretch than the limit
+allows, the profile takes the limit and the terrain is cut or filled to it. A railway and the roads of a map are solved
+together. `rail_grade` and `rail_grade_change` say where the limits could not be kept.
+
+These sections (`[[sources.imagery]]`, `[imagery]`, `[roads]` and `[rail]`) are left out of the file while they are empty
+or default.
 
 ## `edits/overrides.toml`
 
