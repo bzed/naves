@@ -15,12 +15,15 @@
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::imagery::{ImageryRaster, TileImagery, merge};
 use naves_core::project::Project;
-use naves_core::surface::{SurfaceClass, SurfaceGrid, procedural_grid};
+use naves_core::surface::{GroundLimits, SurfaceClass, SurfaceGrid, procedural_grid};
 use naves_export::layers::{SURFACES, build_layers, tile_grid};
 
 const PREFIX: &str = "naves\\worlds\\t";
-/// Grass limit in map metres for these tests.
-const LIMIT: f32 = 1000.0;
+/// The ground lines in map metres for these tests: bare ground above 1000 m, no snow.
+const LIMITS: GroundLimits = GroundLimits {
+    grass: 1000.0,
+    snow: f32::INFINITY,
+};
 
 /// A flat heightmap of `size` vertices, 4 m apart.
 fn flat(size: u32, height: f32) -> Heightmap {
@@ -33,7 +36,7 @@ fn flat(size: u32, height: f32) -> Heightmap {
 
 /// The layers of `hm` with the procedural ground.
 fn layers(hm: &Heightmap, land_size: u32) -> naves_export::layers::LayerSet {
-    build_layers(hm, land_size, PREFIX, &procedural_grid(hm, LIMIT), None).unwrap()
+    build_layers(hm, land_size, PREFIX, &procedural_grid(hm, LIMITS), None).unwrap()
 }
 
 fn file<'a>(files: &'a [(String, Vec<u8>)], name: &str) -> &'a [u8] {
@@ -208,7 +211,7 @@ fn quadrants() -> SurfaceGrid {
     SurfaceGrid::from_fn(64, 16.0, |col, row| match (col >= 32, row >= 32) {
         (false, false) => SurfaceClass::Grass,
         (true, false) => SurfaceClass::Rock,
-        (false, true) => SurfaceClass::Forest,
+        (false, true) => SurfaceClass::ForestConifer,
         (true, true) => SurfaceClass::Soil,
     })
 }
@@ -235,7 +238,11 @@ fn every_class_has_its_mask_colour() {
 fn surfaces_are_indexed_by_slot() {
     let names: Vec<_> = SURFACES.iter().map(|s| s.name).collect();
     assert_eq!(names, ["grass", "rock", "forest", "soil", "tarmac"]);
-    assert_eq!(SURFACES.len(), SurfaceClass::ALL.len());
+    // one surface per layer slot; every class is drawn with the surface of its slot
+    assert_eq!(SURFACES.len(), 5);
+    for class in SurfaceClass::ALL {
+        assert!(SURFACES.get(class.slot()).is_some(), "{}", class.id());
+    }
     // tarmac is the worn tarmac of the Livonia surface pack, in colour the average of its texture
     let tarmac = &SURFACES[SurfaceClass::Tarmac.slot()];
     assert_eq!(
@@ -354,7 +361,7 @@ fn with_imagery(
         composite: &composite,
         project: p,
     };
-    build_layers(hm, 32, PREFIX, &procedural_grid(hm, LIMIT), Some(&imagery)).unwrap()
+    build_layers(hm, 32, PREFIX, &procedural_grid(hm, LIMITS), Some(&imagery)).unwrap()
 }
 
 #[test]

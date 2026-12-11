@@ -838,8 +838,8 @@ fn old_project_builds_the_same() {
     let dir = proj.join("build/staging/P/naves/worlds/test/data/layers");
     let hash = fnv(&std::fs::read(dir.join("s_000_000_lco.paa")).unwrap());
     assert_eq!(
-        hash, 8_351_041_523_265_022_602,
-        "satellite image of tile 0, 0 (as it was before imagery existed; pinned again for dayzmake-core 0.6.1: the LZO encoder is rust-lzo1x, which writes other streams than lzo1x and 0.6.0; two runs give the same bytes)"
+        hash, 5_058_089_012_874_471_253,
+        "satellite image of tile 0, 0 (as it was before imagery existed; pinned again for the ground classes of the ground design, which have colours of their own, and for dayzmake-core 0.6.1: the LZO encoder is rust-lzo1x, which writes other streams than lzo1x and 0.6.0; two runs give the same bytes)"
     );
 }
 

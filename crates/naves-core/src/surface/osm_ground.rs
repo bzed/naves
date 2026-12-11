@@ -1,0 +1,137 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The ground areas of OpenStreetMap: the class the tags of an area give it (design 5.2).
+//!
+//! OpenStreetMap draws many kinds of ground that ESA `WorldCover` can only guess at: a meadow, a village green, a
+//! scrub patch, a field, an orchard, a forest with its leaf type. Those areas are ground of their own in this module;
+//! the water beds, the paved lots and the areas with a priority (rock, built-up land) come from [`crate::osm`] and
+//! [`crate::lot`], which need rings and priorities rather than tags.
+//!
+//! Where ground areas overlap, the smallest decides (see [`crate::surface::SurfaceSources::osm_ground`]): a scrub
+//! drawn inside a forest is the more specific drawing. OSM ground wins over `WorldCover` wherever `WorldCover` says
+//! something else, because a drawn area is a statement and `WorldCover` is a classifier.
+
+use std::collections::BTreeMap;
+
+use crate::climate::Climate;
+use crate::osm::{LandPolygon, OsmLand};
+
+use super::SurfaceClass;
+
+/// The tags of an area that decide its ground class.
+pub const GROUND_TAGS: [&str; 7] = [
+    "natural",
+    "landuse",
+    "leisure",
+    "grassland",
+    "leaf_type",
+    "wood",
+    "military",
+];
+
+/// The ground class of an area with these tags: the first row of the table of design 5.2 that matches, `None` if no
+/// row does.
+///
+/// The rows are the same under every climate: snow and sand look the same everywhere, and the climate only decides
+/// which ground the land cover gives (`WorldCover` bare ground is sand in a dry climate and rock elsewhere, see
+/// [`crate::landcover::surface_of`]) and which material a class is drawn with. `climate` is here because the table is
+/// per climate in the design and a row may differ later, not because a row does today.
+#[expect(
+    unused_variables,
+    reason = "no row of the ground table differs between the three climates yet; the parameter is the \
+              interface design 5.2 gives it, so that a row that does can be added without touching the callers"
+)]
+#[must_use]
+pub fn osm_ground_class(tags: &BTreeMap<String, String>, climate: Climate) -> Option<SurfaceClass> {
+    let get = |key: &str| tags.get(key).map_or("", String::as_str);
+    let (natural, landuse, leisure) = (get("natural"), get("landuse"), get("leisure"));
+    // snow
+    if natural == "glacier" {
+        return Some(SurfaceClass::Snow);
+    }
+    // sand
+    if matches!(natural, "sand" | "beach" | "desert") {
+        return Some(SurfaceClass::Sand);
+    }
+    // rock
+    if matches!(natural, "bare_rock" | "scree" | "shingle") || landuse == "quarry" {
+        return Some(SurfaceClass::Rock);
+    }
+    // meadow: a drawn grassland is a meadow (`grassland=meadow` names it explicitly, a pasture reads the same)
+    if landuse == "meadow" || natural == "grassland" || landuse == "village_green" {
+        return Some(SurfaceClass::Meadow);
+    }
+    // grass: parks, gardens, sports grounds, cemeteries and allotments are grass with something on them
+    if matches!(
+        landuse,
+        "grass" | "cemetery" | "recreation_ground" | "allotments"
+    ) || matches!(leisure, "park" | "garden" | "pitch" | "golf_course")
+        || matches!(natural, "heath" | "fell")
+    {
+        return Some(SurfaceClass::Grass);
+    }
+    // the ground under scrub
+    if natural == "scrub" {
+        return Some(SurfaceClass::Scrub);
+    }
+    // farmland
+    if landuse == "farmland" {
+        return Some(SurfaceClass::Farmland);
+    }
+    // orchard and vineyard
+    if matches!(landuse, "orchard" | "vineyard") {
+        return Some(SurfaceClass::Orchard);
+    }
+    // the floor of a forest, from its leaf type; the old `wood` tag says it too, and without either the floor is the
+    // conifer floor
+    if landuse == "forest" || natural == "wood" {
+        let broad_leaved = matches!(get("leaf_type"), "broadleaved" | "deciduous")
+            || matches!(get("wood"), "deciduous" | "broadleaved" | "broad_leaved");
+        return Some(if broad_leaved {
+            SurfaceClass::ForestDeciduous
+        } else {
+            SurfaceClass::ForestConifer
+        });
+    }
+    // settlement ground: it stays soil until buildings come
+    if matches!(
+        landuse,
+        "residential" | "commercial" | "retail" | "industrial" | "farmyard" | "military"
+    ) || !matches!(get("military"), "" | "no")
+    {
+        return Some(SurfaceClass::Settlement);
+    }
+    None
+}
+
+/// Whether these tags make a ground area at all.
+#[must_use]
+pub fn is_ground(tags: &BTreeMap<String, String>) -> bool {
+    osm_ground_class(tags, Climate::Temperate).is_some()
+}
+
+/// The ground areas of `land` with the class the climate gives each of them, in the order they were read in: ways
+/// first, then relations, each by id. Areas whose tags say nothing (`natural=water`, a lot) are left out: the water
+/// beds and the lots have their own places in a project.
+///
+/// A [`LandPolygon`] carries the class in its `class` field as well; its `priority` is 0 and unused, because ground
+/// areas are ordered by size, not by priority.
+#[must_use]
+pub fn osm_ground_polygons(land: &OsmLand, climate: Climate) -> Vec<(LandPolygon, SurfaceClass)> {
+    land.ground
+        .iter()
+        .filter_map(|area| {
+            let class = osm_ground_class(&area.tags, climate)?;
+            Some((
+                LandPolygon {
+                    class,
+                    priority: 0,
+                    outer: area.outer.clone(),
+                    holes: area.holes.clone(),
+                },
+                class,
+            ))
+        })
+        .collect()
+}

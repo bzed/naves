@@ -221,11 +221,15 @@ fn a_car_park_inside_a_camp_site_shows_on_top_of_it() {
     ];
     // the order of the lists does not matter: the larger lot is painted first
     for areas in [[camp.clone(), park.clone()], [park, camp]] {
-        let mut surfaces = SurfaceGrid::from_fn(100, 5.0, |_, _| SurfaceClass::Forest);
+        let mut surfaces = SurfaceGrid::from_fn(100, 5.0, |_, _| SurfaceClass::ForestConifer);
         paint_lots(&mut surfaces, &areas, &decided);
         assert_eq!(surfaces.at(175.0, 175.0), SurfaceClass::Tarmac, "car park");
         assert_eq!(surfaces.at(250.0, 250.0), SurfaceClass::Grass, "camp site");
-        assert_eq!(surfaces.at(50.0, 50.0), SurfaceClass::Forest, "outside");
+        assert_eq!(
+            surfaces.at(50.0, 50.0),
+            SurfaceClass::ForestConifer,
+            "outside"
+        );
     }
 }
 

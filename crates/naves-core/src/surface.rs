@@ -16,39 +16,71 @@ use crate::osmcopy::{CopyError, project_data};
 use crate::project::Project;
 use crate::projection::ProjectionError;
 
+pub mod osm_ground;
+
+pub use self::osm_ground::{GROUND_TAGS, osm_ground_class, osm_ground_polygons};
+
 /// Slope in degrees above which ground counts as rock.
 const ROCK_SLOPE_DEG: f32 = 35.0;
-
-/// Real altitude in metres above which bare ground takes over from grass. Measured with ESA `WorldCover` around
-/// Berchtesgaden: 27 % of the ground is bare at 1900 to 2100 m, 58 % at 2100 to 2300 m, 87 % at 2300 to 2500 m.
-const GRASS_LIMIT_REAL_M: f64 = 2100.0;
 
 /// Largest side of a [`SurfaceGrid`] in cells.
 const MAX_GRID_SIZE: u32 = 8192;
 
-/// The ground surfaces; the slot is the layer slot (and with it the colour in the surface mask).
+/// The ground surfaces.
+///
+/// The first five have a layer slot of their own: slot 0 is grass (black in the surface mask), 1 rock (red), 2 the
+/// conifer floor (green), 3 soil (blue) and 4 tarmac (alpha 128). The classes the data decides besides them (design
+/// 5.2) have no slot yet: [`SurfaceClass::slot`] gives each of them the slot of its nearest of the five, until every
+/// tile carries a palette of four of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SurfaceClass {
     /// Grass (slot 0, black in the mask).
     Grass,
     /// Rock and bare ground (slot 1, red).
     Rock,
-    /// Forest floor (slot 2, green).
-    Forest,
-    /// Soil: fields, built-up areas, water beds (slot 3, blue).
+    /// The floor of a conifer forest (slot 2, green).
+    ForestConifer,
+    /// Soil: fields, bare ground, water beds (slot 3, blue).
     Soil,
     /// Tarmac: the ground of a paved lot (slot 4, selected by alpha 128 in the mask).
     Tarmac,
+    /// Meadow and flowers: a drawn meadow or village green.
+    Meadow,
+    /// The ground under scrub.
+    Scrub,
+    /// Farmland: a field, stubble.
+    Farmland,
+    /// The ground of an orchard or a vineyard.
+    Orchard,
+    /// The floor of a deciduous forest.
+    ForestDeciduous,
+    /// The ground of a settlement: a village, a farmyard, an industrial area.
+    Settlement,
+    /// The bed of a lake, a river or a reservoir.
+    WaterBed,
+    /// Snow and ice.
+    Snow,
+    /// Sand: a beach, a desert.
+    Sand,
 }
 
 impl SurfaceClass {
-    /// Every class, in slot order.
-    pub const ALL: [SurfaceClass; 5] = [
+    /// Every class, in a fixed order: the five with a layer slot first, in slot order, then the others.
+    pub const ALL: [SurfaceClass; 14] = [
         SurfaceClass::Grass,
         SurfaceClass::Rock,
-        SurfaceClass::Forest,
+        SurfaceClass::ForestConifer,
         SurfaceClass::Soil,
         SurfaceClass::Tarmac,
+        SurfaceClass::Meadow,
+        SurfaceClass::Scrub,
+        SurfaceClass::Farmland,
+        SurfaceClass::Orchard,
+        SurfaceClass::ForestDeciduous,
+        SurfaceClass::Settlement,
+        SurfaceClass::WaterBed,
+        SurfaceClass::Snow,
+        SurfaceClass::Sand,
     ];
 
     /// The colour the class has on the satellite image and in the surface overlay. Tarmac has the average colour of
@@ -58,9 +90,18 @@ impl SurfaceClass {
         match self {
             SurfaceClass::Grass => [0x4a, 0x7a, 0x3a],
             SurfaceClass::Rock => [0x8a, 0x87, 0x80],
-            SurfaceClass::Forest => [0x2e, 0x4d, 0x2a],
+            SurfaceClass::ForestConifer => [0x2e, 0x4d, 0x2a],
             SurfaceClass::Soil => [0x7a, 0x68, 0x4e],
             SurfaceClass::Tarmac => [66, 68, 70],
+            SurfaceClass::Meadow => [0x62, 0x8c, 0x46],
+            SurfaceClass::Scrub => [0x5c, 0x6e, 0x42],
+            SurfaceClass::Farmland => [0x9a, 0x8a, 0x5c],
+            SurfaceClass::Orchard => [0x4f, 0x78, 0x38],
+            SurfaceClass::ForestDeciduous => [0x46, 0x62, 0x30],
+            SurfaceClass::Settlement => [0x8a, 0x80, 0x72],
+            SurfaceClass::WaterBed => [0x3f, 0x55, 0x58],
+            SurfaceClass::Snow => [0xe8, 0xe8, 0xea],
+            SurfaceClass::Sand => [0xd8, 0xc4, 0x96],
         }
     }
 
@@ -70,9 +111,18 @@ impl SurfaceClass {
         match self {
             SurfaceClass::Grass => "grass",
             SurfaceClass::Rock => "rock",
-            SurfaceClass::Forest => "forest",
+            SurfaceClass::ForestConifer => "forest_conifer",
             SurfaceClass::Soil => "soil",
             SurfaceClass::Tarmac => "tarmac",
+            SurfaceClass::Meadow => "meadow",
+            SurfaceClass::Scrub => "scrub",
+            SurfaceClass::Farmland => "farmland",
+            SurfaceClass::Orchard => "orchard",
+            SurfaceClass::ForestDeciduous => "forest_deciduous",
+            SurfaceClass::Settlement => "settlement",
+            SurfaceClass::WaterBed => "water_bed",
+            SurfaceClass::Snow => "snow",
+            SurfaceClass::Sand => "sand",
         }
     }
 
@@ -82,20 +132,38 @@ impl SurfaceClass {
         match self {
             SurfaceClass::Grass => "Grass",
             SurfaceClass::Rock => "Rock",
-            SurfaceClass::Forest => "Forest",
+            SurfaceClass::ForestConifer => "Forest conifer",
             SurfaceClass::Soil => "Soil",
             SurfaceClass::Tarmac => "Tarmac",
+            SurfaceClass::Meadow => "Meadow",
+            SurfaceClass::Scrub => "Scrub",
+            SurfaceClass::Farmland => "Farmland",
+            SurfaceClass::Orchard => "Orchard",
+            SurfaceClass::ForestDeciduous => "Forest deciduous",
+            SurfaceClass::Settlement => "Settlement",
+            SurfaceClass::WaterBed => "Water bed",
+            SurfaceClass::Snow => "Snow",
+            SurfaceClass::Sand => "Sand",
         }
     }
 
-    /// The layer slot, 0 to 4.
+    /// The layer slot, 0 to 4: the slot of the class itself for the five that have one, and for the others the slot
+    /// of their nearest of those five (meadow, scrub and orchard are grass, snow is rock, the deciduous floor is the
+    /// conifer floor, sand, farmland, settlement and the water bed are soil).
     #[must_use]
     pub fn slot(self) -> usize {
         match self {
-            SurfaceClass::Grass => 0,
-            SurfaceClass::Rock => 1,
-            SurfaceClass::Forest => 2,
-            SurfaceClass::Soil => 3,
+            SurfaceClass::Grass
+            | SurfaceClass::Meadow
+            | SurfaceClass::Scrub
+            | SurfaceClass::Orchard => 0,
+            SurfaceClass::Rock | SurfaceClass::Snow => 1,
+            SurfaceClass::ForestConifer | SurfaceClass::ForestDeciduous => 2,
+            SurfaceClass::Soil
+            | SurfaceClass::Sand
+            | SurfaceClass::Farmland
+            | SurfaceClass::Settlement
+            | SurfaceClass::WaterBed => 3,
             SurfaceClass::Tarmac => 4,
         }
     }
@@ -300,16 +368,33 @@ fn narrow(v: f64) -> f32 {
     v
 }
 
-/// The grass limit in map metres for a project's `scale.height`.
-#[must_use]
-pub fn grass_limit_m(height_scale: f64) -> f32 {
-    narrow(GRASS_LIMIT_REAL_M * height_scale)
+/// Where the procedural ground turns to bare rock and to snow, in map metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundLimits {
+    /// Above this height bare ground takes over from grass.
+    pub grass: f32,
+    /// Above this height snow covers the ground.
+    pub snow: f32,
 }
 
-/// Rock on slopes above 35° and above `grass_limit` metres of map height, else grass.
+impl GroundLimits {
+    /// The lines of a project: its `[ground]` settings in real metres, times `scale.height`. The snow line of the
+    /// climate stands in while the project leaves it out.
+    #[must_use]
+    pub fn of(project: &Project) -> GroundLimits {
+        GroundLimits {
+            grass: narrow(project.ground.grass_line_m * project.scale.height),
+            snow: narrow(project.ground.snow_line(project.climate) * project.scale.height),
+        }
+    }
+}
+
+/// Snow above the snow line, rock on slopes above 35° and above `limits.grass` metres of map height, else grass.
 #[must_use]
-pub fn procedural_class(sample: &Sample, grass_limit: f32) -> SurfaceClass {
-    if sample.slope_deg() > ROCK_SLOPE_DEG || sample.height > grass_limit {
+pub fn procedural_class(sample: &Sample, limits: GroundLimits) -> SurfaceClass {
+    if sample.height > limits.snow {
+        SurfaceClass::Snow
+    } else if sample.slope_deg() > ROCK_SLOPE_DEG || sample.height > limits.grass {
         SurfaceClass::Rock
     } else {
         SurfaceClass::Grass
@@ -325,12 +410,12 @@ fn grid_geometry(hm: &Heightmap) -> (u32, f64) {
 
 /// The ground from slope and altitude alone.
 #[must_use]
-pub fn procedural_grid(hm: &Heightmap, grass_limit: f32) -> SurfaceGrid {
+pub fn procedural_grid(hm: &Heightmap, limits: GroundLimits) -> SurfaceGrid {
     let (size, cell_m) = grid_geometry(hm);
     SurfaceGrid::from_fn(size, cell_m, |col, row| {
         let x = (f64::from(col) + 0.5) * cell_m;
         let y = (f64::from(row) + 0.5) * cell_m;
-        procedural_class(&hm.sample(x, y), grass_limit)
+        procedural_class(&hm.sample(x, y), limits)
     })
 }
 
@@ -353,8 +438,12 @@ pub enum SurfaceError {
 pub struct SurfaceSources<'a> {
     /// ESA `WorldCover` classes: the complete base.
     pub land_cover: Option<&'a LandCover>,
-    /// OpenStreetMap areas: water, rock and built-up land on top of it.
+    /// OpenStreetMap areas with a priority: water beds, rock and built-up land on top of it.
     pub osm: Option<&'a OsmLand>,
+    /// The OpenStreetMap areas whose class comes from their tags (design 5.2) and that class, in the order they were
+    /// read in (ways first, then relations, each by id). Where they overlap, the smallest area decides; of two equal
+    /// areas, the one that comes first.
+    pub osm_ground: &'a [(LandPolygon, SurfaceClass)],
 }
 
 /// The decided ground and how much of it no source covered.
@@ -574,11 +663,123 @@ impl OsmLayer {
     }
 }
 
+/// The ground areas of OpenStreetMap as a class per cell: among the areas that cover a cell the smallest decides, and
+/// of two equal areas the one that was read first.
+struct GroundLayer {
+    size: usize,
+    filled: Vec<bool>,
+    class: Vec<SurfaceClass>,
+}
+
+impl GroundLayer {
+    /// Projects and sorts the areas, then paints them: `None` when there is no area at all.
+    fn new(
+        project: &Project,
+        areas: &[(LandPolygon, SurfaceClass)],
+        size: u32,
+        cell_m: f64,
+    ) -> Result<Option<GroundLayer>, SurfaceError> {
+        if areas.is_empty() {
+            return Ok(None);
+        }
+        let cells = usize::try_from(size).unwrap_or(0);
+        let mut layer = GroundLayer {
+            size: cells,
+            filled: vec![false; cells * cells],
+            class: vec![SurfaceClass::Grass; cells * cells],
+        };
+        let geo = MapGeo::new(project)?;
+        let mut projected: Vec<ProjectedArea> = Vec::new();
+        for (polygon, class) in areas {
+            let mut rings: Vec<Vec<(f64, f64)>> = Vec::new();
+            for ring in std::iter::once(&polygon.outer).chain(&polygon.holes) {
+                let points = ring
+                    .iter()
+                    .map(|&(lat, lon)| geo.to_map(lat, lon))
+                    .collect::<Result<Vec<_>, _>>()?;
+                rings.push(points);
+            }
+            let area = rings.first().map_or(0.0, |outer| ring_area(outer));
+            // a ring that is not a number cannot be the smallest: it goes last
+            let key = if area.is_finite() {
+                area
+            } else {
+                f64::INFINITY
+            };
+            projected.push((key, *class, rings));
+        }
+        // stable: of two equal areas the one that was read first stays first
+        projected.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, class, rings) in projected {
+            layer.paint(&rings, class, cell_m);
+        }
+        Ok(Some(layer))
+    }
+
+    /// Paints `class` on the cells that no area painted yet, inside the rings as a whole (even-odd over all of them).
+    fn paint(&mut self, rings: &[Vec<(f64, f64)>], class: SurfaceClass, cell_m: f64) {
+        let edges: Vec<Edge> = rings
+            .iter()
+            .flat_map(|points| points.windows(2))
+            .filter_map(|pair| match *pair {
+                [a, b] => Some((a, b)),
+                _ => None,
+            })
+            .collect();
+        let Some((first_row, end_row)) = row_range(&edges, cell_m, self.size) else {
+            return;
+        };
+        let mut crossings: Vec<f64> = Vec::new();
+        for row in first_row..end_row {
+            for (from, to) in row_spans(&edges, row, cell_m, self.size, &mut crossings) {
+                for col in from..to {
+                    let at = row * self.size + col;
+                    if self.filled.get(at).copied().unwrap_or(true) {
+                        continue;
+                    }
+                    if let (Some(flag), Some(cell)) =
+                        (self.filled.get_mut(at), self.class.get_mut(at))
+                    {
+                        *flag = true;
+                        *cell = class;
+                    }
+                }
+            }
+        }
+    }
+
+    fn at(&self, col: u32, row: u32) -> Option<SurfaceClass> {
+        let at = usize::try_from(row).ok()? * self.size + usize::try_from(col).ok()?;
+        self.filled
+            .get(at)
+            .copied()
+            .unwrap_or(false)
+            .then(|| self.class.get(at).copied())
+            .flatten()
+    }
+}
+
+/// One ground area in map metres: the area of its outer ring, its class and its rings (the outer one first).
+type ProjectedArea = (f64, SurfaceClass, Vec<Vec<(f64, f64)>>);
+
+/// The area a closed ring encloses in map metres squared.
+fn ring_area(ring: &[(f64, f64)]) -> f64 {
+    let mut twice = 0.0;
+    for pair in ring.windows(2) {
+        let [(x0, y0), (x1, y1)] = pair else {
+            continue;
+        };
+        twice += x0 * y1 - x1 * y0;
+    }
+    (twice / 2.0).abs()
+}
+
 /// Decides the ground of every map cell, first answer wins:
 ///
-/// 1. an OSM area, highest priority first (inside a hole of an area it does not count);
-/// 2. the `WorldCover` class at the cell;
-/// 3. the slope and altitude rules ([`procedural_class`]): this counts in [`SurfaceBuild::uncovered_share`]
+/// 1. an OSM area with a priority, highest priority first (inside a hole of an area it does not count);
+/// 2. an OSM ground area (design 5.2), the smallest that covers the cell;
+/// 3. the `WorldCover` class at the cell;
+/// 4. the slope and altitude rules ([`procedural_class`]): this counts in [`SurfaceBuild::uncovered_share`]
 ///    when a land cover source was given.
 ///
 /// Slope and altitude do not override real data: grassland on a steep slope stays grass.
@@ -592,11 +793,12 @@ pub fn build_surfaces(
     sources: &SurfaceSources<'_>,
 ) -> Result<SurfaceBuild, SurfaceError> {
     let (size, cell_m) = grid_geometry(hm);
-    let limit = grass_limit_m(project.scale.height);
+    let limits = GroundLimits::of(project);
     let osm = sources
         .osm
         .map(|land| OsmLayer::new(project, land, size, cell_m))
         .transpose()?;
+    let ground = GroundLayer::new(project, sources.osm_ground, size, cell_m)?;
     let lattice = sources
         .land_cover
         .map(|_| GeoLattice::new(project, size, cell_m))
@@ -611,11 +813,14 @@ pub fn build_surfaces(
                     if let Some(class) = osm.as_ref().and_then(|layer| layer.at(col, row)) {
                         return class;
                     }
+                    if let Some(class) = ground.as_ref().and_then(|layer| layer.at(col, row)) {
+                        return class;
+                    }
                     if let (Some(land_cover), Some(lattice)) = (sources.land_cover, &lattice)
                         && let Some(class) = lattice
                             .at(col, row)
                             .and_then(|(lat, lon)| land_cover.class_code(lat, lon))
-                            .and_then(surface_of)
+                            .and_then(|code| surface_of(code, project.climate))
                     {
                         return class;
                     }
@@ -624,7 +829,7 @@ pub fn build_surfaces(
                     }
                     let x = (f64::from(col) + 0.5) * cell_m;
                     let y = (f64::from(row) + 0.5) * cell_m;
-                    procedural_class(&hm.sample(x, y), limit)
+                    procedural_class(&hm.sample(x, y), limits)
                 })
                 .collect();
             (classes, uncovered)
@@ -664,6 +869,8 @@ pub struct LoadedSources {
     pub land_cover: Option<LandCover>,
     /// The OSM areas, if the project lists files.
     pub osm: Option<OsmLand>,
+    /// The OSM ground areas of the climate and their classes, in the order they were read in.
+    pub osm_ground: Vec<(LandPolygon, SurfaceClass)>,
 }
 
 impl LoadedSources {
@@ -713,7 +920,14 @@ impl LoadedSources {
             )?)
         };
         let osm = data.map(|data| land_from(data, window));
-        Ok(LoadedSources { land_cover, osm })
+        let osm_ground = osm
+            .as_ref()
+            .map_or_else(Vec::new, |land| osm_ground_polygons(land, project.climate));
+        Ok(LoadedSources {
+            land_cover,
+            osm,
+            osm_ground,
+        })
     }
 
     /// The sources as [`build_surfaces`] takes them.
@@ -722,6 +936,7 @@ impl LoadedSources {
         SurfaceSources {
             land_cover: self.land_cover.as_ref(),
             osm: self.osm.as_ref(),
+            osm_ground: &self.osm_ground,
         }
     }
 }

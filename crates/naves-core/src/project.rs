@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::climate::Climate;
 use crate::ident::world_ident;
 
 /// File name of the project file inside a project directory.
@@ -21,6 +22,9 @@ pub struct Project {
     pub name: String,
     /// ASCII world identifier (class name, PBO prefix); matches `^[a-z][a-z0-9_]*$`.
     pub world: String,
+    /// The climate of the world: its weather and the default ground material of every ground class.
+    #[serde(default, skip_serializing_if = "Climate::is_temperate")]
+    pub climate: Climate,
     /// The real-world area.
     pub area: Area,
     /// Scale factors from the real world to the map.
@@ -35,6 +39,9 @@ pub struct Project {
     /// How the terrain is fitted to the roads.
     #[serde(default, skip_serializing_if = "RoadSettings::is_default")]
     pub roads: RoadSettings,
+    /// How the ground is decided where no source says anything.
+    #[serde(default, skip_serializing_if = "GroundSettings::is_default")]
+    pub ground: GroundSettings,
 }
 
 /// How the terrain is fitted to the roads.
@@ -78,6 +85,50 @@ impl HeightSolve {
             HeightSolve::Joints => "joints",
             HeightSolve::Grid => "grid",
         }
+    }
+}
+
+/// The grass line of a project that does not set one, in real metres. Measured with ESA `WorldCover` around
+/// Berchtesgaden: 27 % of the ground is bare at 1900 to 2100 m, 58 % at 2100 to 2300 m, 87 % at 2300 to 2500 m.
+pub const DEFAULT_GRASS_LINE_M: f64 = 2100.0;
+
+/// How the ground is decided where neither OpenStreetMap nor the land cover says anything: from the height, and
+/// from the slope for rock. Both lines are real metres; the map height they are compared with is the real height
+/// times [`Scale::height`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GroundSettings {
+    /// Real altitude above which snow covers the ground; `None` is the snow line of the climate
+    /// ([`Climate::snow_line_m`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snow_line_m: Option<f64>,
+    /// Real altitude above which bare ground takes over from grass.
+    #[serde(default = "default_grass_line_m")]
+    pub grass_line_m: f64,
+}
+
+fn default_grass_line_m() -> f64 {
+    DEFAULT_GRASS_LINE_M
+}
+
+impl Default for GroundSettings {
+    fn default() -> Self {
+        GroundSettings {
+            snow_line_m: None,
+            grass_line_m: DEFAULT_GRASS_LINE_M,
+        }
+    }
+}
+
+impl GroundSettings {
+    /// The snow line in real metres: the project's own, or else the default of `climate`.
+    #[must_use]
+    pub fn snow_line(&self, climate: Climate) -> f64 {
+        self.snow_line_m.unwrap_or_else(|| climate.snow_line_m())
+    }
+
+    fn is_default(&self) -> bool {
+        *self == GroundSettings::default()
     }
 }
 
@@ -267,6 +318,7 @@ impl Project {
         Project {
             name: name.to_string(),
             world: world_ident(name),
+            climate: Climate::default(),
             area: Area {
                 center_lat,
                 center_lon,
@@ -291,6 +343,7 @@ impl Project {
             },
             imagery: ImagerySettings::default(),
             roads: RoadSettings::default(),
+            ground: GroundSettings::default(),
         }
     }
 
@@ -406,6 +459,14 @@ impl Project {
                 .or_insert_with(|| serde_json::json!({ "brightness": DEFAULT_BRIGHTNESS }));
             root.entry("roads")
                 .or_insert_with(|| serde_json::json!({ "height_solve": HeightSolve::Joints }));
+            root.entry("climate")
+                .or_insert_with(|| serde_json::json!(Climate::Temperate));
+            root.entry("ground").or_insert_with(|| {
+                serde_json::json!({
+                    "snow_line_m": serde_json::Value::Null,
+                    "grass_line_m": DEFAULT_GRASS_LINE_M,
+                })
+            });
             if let Some(sources) = root.get_mut("sources").and_then(|s| s.as_object_mut()) {
                 for key in ["land_cover", "osm", "imagery"] {
                     sources.entry(key).or_insert_with(|| serde_json::json!([]));
@@ -489,6 +550,15 @@ impl Project {
         for file in &src.imagery {
             check_inside_project("imagery", &file.path)?;
             file.validate()?;
+        }
+        let ground = &self.ground;
+        if !(ground.grass_line_m.is_finite() && ground.grass_line_m > 0.0) {
+            return invalid("ground.grass_line_m must be positive and finite");
+        }
+        if let Some(snow) = ground.snow_line_m
+            && !(snow.is_finite() && snow > 0.0)
+        {
+            return invalid("ground.snow_line_m must be positive and finite");
         }
         let b = self.imagery.brightness;
         if !(b.is_finite() && (0.25..=4.0).contains(&b)) {

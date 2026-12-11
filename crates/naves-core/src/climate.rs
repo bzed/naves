@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The climate of a world (design 5.1).
+//!
+//! The climate is the weather of a whole map: it picks the world the terrain config inherits and the default ground
+//! material of every ground class. It does not decide the ground class of a place: that comes from the data, so snow
+//! lies on a mountain of a map with a temperate climate as well.
+
+use serde::{Deserialize, Serialize};
+
+/// The climate of a world, `[world] climate` of the project file.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Climate {
+    /// The weather of Livonia (`Enoch`); the default.
+    #[default]
+    Temperate,
+    /// Snow and freezing weather.
+    Cold,
+    /// Desert and dry grassland.
+    Dry,
+}
+
+impl Climate {
+    /// The snow line of the climate in real metres, above which snow covers ground that no source decides: 2900 m
+    /// under a temperate climate, 1200 m in the cold one and 4500 m in the dry one.
+    #[must_use]
+    pub fn snow_line_m(self) -> f64 {
+        match self {
+            Climate::Temperate => 2900.0,
+            Climate::Cold => 1200.0,
+            Climate::Dry => 4500.0,
+        }
+    }
+
+    /// The name of the climate in the project file: `"temperate"`, `"cold"` or `"dry"`.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Climate::Temperate => "temperate",
+            Climate::Cold => "cold",
+            Climate::Dry => "dry",
+        }
+    }
+
+    /// Whether this is the default climate, which a project file leaves out.
+    #[must_use]
+    pub fn is_temperate(&self) -> bool {
+        *self == Climate::Temperate
+    }
+}

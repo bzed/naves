@@ -1,0 +1,66 @@
+<!--
+SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Ground
+
+Every cell of the map has one ground class: grass, rock, snow, a meadow, a forest floor and so on. The class decides
+what the terrain looks like from close up (the ground material, and with it the grass tufts and plants the game draws)
+and what colour the cell has on the satellite image where there is no imagery. This page says where each class comes
+from and in what order the sources are asked.
+
+## The order of the sources
+
+The first source that has an answer decides a cell:
+
+1. **Water beds**: the lakes and reservoirs of OpenStreetMap (`natural=water`, `landuse=reservoir`). River beds come
+   with the water stage.
+2. **Paved lots**: a car park or a camp site with a paved surface.
+3. **OpenStreetMap ground areas**: meadows, grass, scrub, farmland, orchards and forests that OpenStreetMap draws.
+   Where areas overlap, the **smallest** one decides: a scrub patch drawn inside a forest is the more specific
+   drawing. Two areas of the same size are decided in the order they were read in (ways, then relations, each by
+   number), so a build is the same every time.
+4. **The land cover** ([ESA WorldCover](https://esa-worldcover.org/)): 10 m pixels of tree cover, grassland,
+   cropland and so on, for everything OpenStreetMap does not draw.
+5. **Height and slope**: snow above the snow line, bare rock on slopes above 35° and above the grass line, grass
+   everywhere else. This is what a map looks like when neither source has data for a cell.
+
+**OpenStreetMap wins over the land cover.** A drawn meadow is a statement about that field; WorldCover is a classifier
+that guesses from a satellite image. This decides the ground class of a cell only: the outline of a forest that
+vegetation fills still comes from WorldCover (the design's section 5.3), and that stage comes later.
+
+## The classes
+
+| Class | Comes from |
+|---|---|
+| water bed | OpenStreetMap `natural=water`, `landuse=reservoir` |
+| tarmac | a paved lot (car park, camp site, rest area) |
+| snow | OpenStreetMap `natural=glacier`; WorldCover snow and ice; ground above the snow line |
+| sand | OpenStreetMap `natural=sand`, `beach`, `desert`; WorldCover bare ground in a `dry` climate |
+| rock | OpenStreetMap `natural=bare_rock`, `scree`, `shingle`, `landuse=quarry`; WorldCover bare ground and moss outside a `dry` climate; a slope above 35° or ground above the grass line |
+| meadow | OpenStreetMap `landuse=meadow`, `natural=grassland`, `landuse=village_green` |
+| grass | OpenStreetMap `landuse=grass`, `leisure=park`, `garden`, `pitch`, `golf_course`, `landuse=cemetery`, `recreation_ground`, `allotments`, `natural=heath`, `fell`; WorldCover grassland and wetland |
+| scrub | OpenStreetMap `natural=scrub`; WorldCover shrubland |
+| farmland | OpenStreetMap `landuse=farmland`; WorldCover cropland |
+| orchard | OpenStreetMap `landuse=orchard`, `vineyard` |
+| forest floor (conifer) | OpenStreetMap `landuse=forest` and `natural=wood` without a broad-leaved `leaf_type`; WorldCover tree cover |
+| forest floor (deciduous) | OpenStreetMap forest and wood with `leaf_type=broadleaved` (or the old `wood=deciduous`) |
+| settlement | OpenStreetMap `landuse=residential`, `retail`, `commercial`, `industrial`, `farmyard`, `military`; WorldCover built-up land. It is drawn as soil until buildings come |
+| grass (fallback) | ground below the grass line that no source covers |
+
+## Slots on a tile
+
+A terrain tile has four layer slots (black, red, green and blue in its mask), so it shows at most four ground
+materials. A class without a slot of its own is drawn with the material of its nearest class: a meadow, scrub and an
+orchard with grass, snow with rock, the deciduous floor with the conifer floor, and sand, farmland, the settlement and
+the water bed with soil. Each tile picking its own four classes is forthcoming.
+
+## Settings
+
+Two altitudes shape the ground where neither source says anything: `[ground] grass_line_m` (2100 m by default, above
+which bare ground takes over from grass) and `[ground] snow_line_m` (the climate's line unless the project sets one:
+2900 m in a temperate climate, 1200 m in a cold one and 4500 m in a dry one). Both are real metres and are multiplied
+by `scale.height` like every other height; see [Project file](project-file.md). The climate itself is `climate` at the
+top of `naves.toml`.

@@ -38,6 +38,7 @@ dem = ["dem/Copernicus_DSM_COG_10_N47_00_E012_00_DEM.tif"]
 |---|---|---|
 | `name` | given to `naves new` | any text; shown in the GUI and as the map's name in the game |
 | `world` | derived from `name` | ASCII identifier, `^[a-z][a-z0-9_]*$`; used for the config class, the PBO prefix and file names |
+| `climate` | `"temperate"` | `"temperate"`, `"cold"` or `"dry"`; the weather of the whole map and the default material of every ground class ([Ground](ground.md)) |
 
 The default `world` is the name with accents removed, lowercased, and every run of other characters
 replaced by one `_`: *Königssee Test* becomes `konigssee_test`, *3 Gipfel* becomes `w3_gipfel`.
@@ -192,6 +193,16 @@ non_commercial = true
 |---|---|---|
 | `brightness` | 1.3 | 0.25 to 4; factor on the colours of the imagery (Sentinel-2 images are dark for a terrain) |
 
+## `[ground]`
+
+How the ground is decided where neither OpenStreetMap nor the land cover says anything ([Ground](ground.md)). Both
+values are real metres and are multiplied by `scale.height` like every other height.
+
+| Field | Default | Valid values |
+|---|---|---|
+| `grass_line_m` | 2100 | greater than 0; above this real altitude bare ground takes over from grass |
+| `snow_line_m` | the climate's line | greater than 0, or left out; above this real altitude snow covers the ground. The climate's line is 2900 m (`temperate`), 1200 m (`cold`) and 4500 m (`dry`) |
+
 ## `[roads]`
 
 How the terrain is fitted to the roads.
@@ -208,8 +219,8 @@ the roads had to give way in that solve, or what its terrain leaves in a bridge'
 memory than `"joints"`, and the default may change once the two solves have been compared and driven; until then
 `"joints"` stays the default.
 
-These sections (`[[sources.imagery]]`, `[imagery]` and `[roads]`) are left out of the file while they are empty or
-default.
+These sections (`[[sources.imagery]]`, `[imagery]`, `[roads]`, `[ground]`) and the `climate` line are left out of the
+file while they are empty or default, so a project of before them loads and saves as it did.
 
 ## `edits/overrides.toml`
 

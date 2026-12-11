@@ -13,6 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
+use naves_core::surface::SurfaceClass;
 use naves_export::testing::FakeEnv;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
@@ -518,12 +519,12 @@ async fn render_topdown_shows_surfaces() {
     assert_ne!(result.is_error, Some(true), "{}", text(&result));
     let seen = colours(&result);
     assert!(
-        seen.contains_key(&[0x7a, 0x68, 0x4e]),
-        "the lake is soil: {seen:?}"
+        seen.contains_key(&SurfaceClass::WaterBed.rgb()),
+        "the lake is a water bed: {seen:?}"
     );
     assert!(
-        seen.contains_key(&[0x2e, 0x4d, 0x2a]),
-        "trees are forest: {seen:?}"
+        seen.contains_key(&SurfaceClass::ForestConifer.rgb()),
+        "trees are the conifer floor: {seen:?}"
     );
 }
 

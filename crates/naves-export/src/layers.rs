@@ -104,9 +104,11 @@ pub struct Surface {
 }
 
 /// The surfaces, indexed by [`naves_core::surface::SurfaceClass::slot`]: slot 0 is grass (black in the mask),
-/// 1 rock (red), 2 forest (green), 3 soil (blue), 4 tarmac (alpha 128). There is no snow texture among the vanilla
-/// terrain surfaces. Tarmac is `en_tarmacold` of the Livonia surface pack, whose files are `en_tarmac_old_*` (the game's
-/// `en_tarmac` has no texture files); a tile material lists it only where the tile's mask uses slot 4.
+/// 1 rock (red), 2 the conifer floor (green), 3 soil (blue), 4 tarmac (alpha 128). A class without a slot of its own
+/// is drawn with the surface of its nearest one (`SurfaceClass::slot`): a meadow with grass, snow with rock, a
+/// deciduous floor with the conifer floor, sand and farmland with soil. Tarmac is `en_tarmacold` of the Livonia
+/// surface pack, whose files are `en_tarmac_old_*` (the game's `en_tarmac` has no texture files); a tile material
+/// lists it only where the tile's mask uses slot 4.
 pub const SURFACES: &[Surface] = &[
     Surface {
         name: "grass",
@@ -124,7 +126,7 @@ pub const SURFACES: &[Surface] = &[
         name: "forest",
         nopx: "dz\\surfaces_bliss\\data\\terrain\\en_forest_con_nopx.paa",
         ca: "dz\\surfaces_bliss\\data\\terrain\\en_forest_con_ca.paa",
-        sat_rgb: SurfaceClass::Forest.rgb(),
+        sat_rgb: SurfaceClass::ForestConifer.rgb(),
     },
     Surface {
         name: "soil",

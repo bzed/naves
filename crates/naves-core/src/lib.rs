@@ -8,6 +8,7 @@ pub mod bridgeground;
 pub mod bridgekind;
 pub mod catalog;
 pub mod checks;
+pub mod climate;
 pub mod conform;
 pub mod culvert;
 pub mod dem;

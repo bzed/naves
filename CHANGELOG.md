@@ -25,9 +25,24 @@ All notable changes to this project are documented here. The format follows
 - A tunnel of at most 40 m that a bridge crosses is built as an underpass: the tunnel stretch becomes an ordinary road below the bridge (it keeps the surface, the line and the pieces of its surface), so the bridge is placed over it and keeps its clearance, instead of leaving the tunnel out and treating the road beside the deck as ground level road whose ground then covers the deck end. A longer tunnel, and a tunnel that no bridge crosses, stays a tunnel as before. Every underpass is reported as `tunnel_made_underpass`, with the stretch, the bridge and the place where the two lines cross (the pieces of a short underpass carry the id of the stretches it continues, so a finding placed by the underpass' own pieces stood at the map's first point), in the road findings.
 - A road below a bridge that is shorter than a piece of its surface keeps the bridge's clearance like any other: the pieces that cover it start in the stretches it continues and carry their id, so a 5.8 m track under a bridge was in no piece of its own, `build/report.json` said `"placed": false` for it, no clearance row was made, and the bridge stood at ground level over it (Berchtesgaden bridge 258387240 over the tunnel 258387244). What the road below of a crossing is, and which chain of the height solve is not tied to the deck near it, is now the road through the stretch (the chain of through roads `chains` puts it in), not the stretch alone; a stretch's own pieces are looked at first.
 - A junction piece the placement refuses is a finding of its own: `junction_angle_overlaid` stands at the crossing and names the piece, the roads and both angles with the limits a piece fits - how far the side road leaves the through road's axis (70 to 110 degrees) and how far the through road bends within the piece (less than 10 degrees).
+- The ground has the classes of the ground design: snow, sand, meadow, scrub, farmland, orchard, a conifer and a
+  deciduous forest floor, settlement and water bed beside grass, rock, soil and tarmac. OpenStreetMap's ground tags
+  (`natural=grassland`, `landuse=meadow`, `scrub`, `farmland`, `orchard`, `forest` with its `leaf_type`, ...) are read
+  for the first time; where ground areas overlap, the smallest decides, and two of the same size in the order they were
+  read in. Every class has an average colour for the satellite image, and the classes the data decides show up in
+  `build/report.json` and in the GUI's ground shares.
+- Two settings place the ground lines: `[ground] grass_line_m` (2100 m real, replacing the fixed grass line) and
+  `[ground] snow_line_m`, which falls back to the snow line of the climate (2900 m temperate, 1200 m cold, 4500 m dry).
+  Above the snow line the ground is snow where no source covers it.
+- A world has a climate: `climate = "temperate" | "cold" | "dry"` at the top of `naves.toml`, `temperate` by default.
+  It picks the weather of the map and, in a later release, the material of each ground class. A project file without it
+  loads and saves as before; an unknown value is refused with the allowed ones named.
 
 ### Changed
 
+- OpenStreetMap's ground tags win over the land cover: a drawn meadow is a meadow even where ESA WorldCover says
+  cropland, and a drawn forest is a forest floor. The land cover still decides where OpenStreetMap draws nothing, and
+  still follows the forest's edge.
 - The clean-up collapses traffic islands, merges pairs of junctions 6 to 12.5 m apart and bends side roads that meet a road at a flat angle to meet it square: the three steps are switched on after an in-game check of the Berchtesgaden example. The merge of divided roads stays switched off (the merged roads looked worse in the game).
 - Two dirt tracks meet without a junction piece: the game's T piece for them (`kr_t_mud_mud`) is a white concrete slab that looks out of place on a track, so the catalog leaves it out and the tracks are overlaid (the higher one runs on, the other ends under its edge).
 - A junction piece is used only where the roads meet it the way it is built: where the side road leaves the through road at 70 to 110 degrees and the through road turns by less than 10 degrees at the crossing (6.25 m either side of it). Everywhere else the roads are overlaid as for a pair of road types without a piece - the higher road runs on, the lower one ends under its edge - and the build reports `junction_angle_overlaid` with both angles.

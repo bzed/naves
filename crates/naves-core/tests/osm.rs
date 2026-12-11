@@ -206,20 +206,36 @@ fn fixture_has_the_koenigssee() {
         .filter(|p| contains(p, 47.5534, 12.9765))
         .collect();
     assert_eq!(lake.len(), 1, "polygons at the lake: {}", lake.len());
-    assert_eq!(lake[0].class, SurfaceClass::Soil);
+    assert_eq!(lake[0].class, SurfaceClass::WaterBed);
     assert_eq!(lake[0].priority, 3, "water");
 }
 
 #[test]
-fn irrelevant_tags_are_ignored() {
-    // the fixture also holds natural=wood and landuse=forest areas: they are not read
+fn forest_areas_are_ground_areas_not_priority_areas() {
+    // the fixture also holds natural=wood and landuse=forest areas: their class comes from their tags, and they are
+    // no priority areas
     let land = land_in(&[fixture()], koenigssee_window()).unwrap();
     assert_ne!(land.polygons, [] as [naves_core::osm::LandPolygon; 0]);
     assert!(
-        land.polygons
-            .iter()
-            .all(|p| matches!(p.class, SurfaceClass::Soil | SurfaceClass::Rock)),
-        "only water, rock and built-up areas are read"
+        land.polygons.iter().all(|p| matches!(
+            p.class,
+            SurfaceClass::WaterBed
+                | SurfaceClass::Snow
+                | SurfaceClass::Rock
+                | SurfaceClass::Settlement
+        )),
+        "only water, snow, rock and built-up areas have a priority"
+    );
+    assert!(
+        land.ground.iter().any(|area| matches!(
+            area.tags.get("landuse").map(String::as_str),
+            Some("forest")
+        ) || matches!(
+            area.tags.get("natural").map(String::as_str),
+            Some("wood")
+        )),
+        "the forest and wood areas of the fixture, {} ground areas",
+        land.ground.len()
     );
 }
 

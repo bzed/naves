@@ -9,8 +9,9 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
+use naves_core::climate::Climate;
 use naves_core::ident::world_ident;
-use naves_core::project::{HeightSolve, Project, ProjectError};
+use naves_core::project::{GroundSettings, HeightSolve, Project, ProjectError};
 
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
@@ -317,6 +318,86 @@ fn setting_the_terrain_grid_sets_the_land_grid() {
         .with_value("grid.land_size", serde_json::json!(256))
         .unwrap_err();
     assert!(err.to_string().contains("terrain_size / 8"), "{err}");
+}
+
+#[test]
+fn a_project_without_the_new_settings_loads_and_writes_as_before() {
+    // a file of before the ground classes: no climate, no `[ground]` table, and neither appears when it is saved
+    let p = Project::parse(&base()).unwrap();
+    assert_eq!(p.climate, Climate::Temperate, "the default climate");
+    assert_eq!(p.ground, GroundSettings::default());
+    let text = toml::to_string(&p).unwrap();
+    assert!(!text.contains("climate"), "{text}");
+    assert!(!text.contains("[ground]"), "{text}");
+    assert_eq!(text, base(), "a project file of before saves unchanged");
+}
+
+#[test]
+fn the_climate_and_the_ground_lines_round_trip() {
+    let mut p = Project::new("x", 47.0, 12.0, 4000.0);
+    p.climate = Climate::Cold;
+    p.ground.snow_line_m = Some(900.0);
+    p.ground.grass_line_m = 1500.0;
+    let text = toml::to_string(&p).unwrap();
+    assert!(text.contains("climate = \"cold\""), "{text}");
+    assert!(text.contains("[ground]"), "{text}");
+    assert!(text.contains("snow_line_m = 900.0"), "{text}");
+    assert!(text.contains("grass_line_m = 1500.0"), "{text}");
+    assert_eq!(Project::parse(&text).unwrap(), p);
+    // the snow line alone may be left to the climate
+    p.ground.snow_line_m = None;
+    let text = toml::to_string(&p).unwrap();
+    assert!(!text.contains("snow_line_m"), "{text}");
+    let back = Project::parse(&text).unwrap();
+    assert_eq!(back.ground.snow_line_m, None);
+    assert!((back.ground.snow_line(Climate::Cold) - 1200.0).abs() < 1e-9);
+}
+
+#[test]
+fn an_unknown_climate_is_a_project_file_error() {
+    let text = base().replacen(
+        "world = \"berchtesgaden\"",
+        "world = \"berchtesgaden\"\nclimate = \"arctic\"",
+        1,
+    );
+    match Project::parse(&text) {
+        Err(ProjectError::Parse(e)) => {
+            let message = e.to_string();
+            assert!(message.contains("climate"), "{message}");
+        }
+        other => panic!("expected a parse error, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_default_snow_line_follows_the_climate() {
+    let ground = GroundSettings::default();
+    assert!((ground.snow_line(Climate::Temperate) - 2900.0).abs() < 1e-9);
+    assert!((ground.snow_line(Climate::Cold) - 1200.0).abs() < 1e-9);
+    assert!((ground.snow_line(Climate::Dry) - 4500.0).abs() < 1e-9);
+}
+
+#[test]
+fn with_value_sets_the_climate_and_the_ground_lines() {
+    let p = Project::new("x", 47.0, 12.0, 4000.0);
+    let q = p.with_value("climate", serde_json::json!("dry")).unwrap();
+    assert_eq!(q.climate, Climate::Dry);
+    let q = p
+        .with_value("ground.grass_line_m", serde_json::json!(1700.0))
+        .unwrap();
+    assert!(close(q.ground.grass_line_m, 1700.0));
+    let q = p
+        .with_value("ground.snow_line_m", serde_json::json!(3200.0))
+        .unwrap();
+    assert_eq!(q.ground.snow_line_m, Some(3200.0));
+    let err = p
+        .with_value("climate", serde_json::json!("arctic"))
+        .unwrap_err();
+    assert!(err.to_string().contains("climate"), "{err}");
+    let err = p
+        .with_value("ground.grass_line_m", serde_json::json!(-5.0))
+        .unwrap_err();
+    assert!(err.to_string().contains("grass_line_m"), "{err}");
 }
 
 #[cfg(unix)]
