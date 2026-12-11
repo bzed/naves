@@ -905,12 +905,23 @@ fn a_dry_climate_turns_worldcover_bare_into_sand() {
     assert_eq!(dry.grid.at(500.0, 500.0), SurfaceClass::Sand);
 }
 
+/// One case of the ground table: what the row is called, its tags and the class it has to give.
+type GroundCase = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    Option<SurfaceClass>,
+);
+
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one line per row of the design's table, which is the point of the test"
+)]
 fn every_row_of_the_osm_ground_table_has_its_class() {
     // one case per row of the OSM ground table of the design (5.2), with the tags the row names. The row decides in
     // the order of the table (snow, sand, rock, meadow, grass, scrub, farmland, orchard, forest, settlement), so a
     // case names one row only.
-    let rows: &[(&str, &[(&str, &str)], Option<SurfaceClass>)] = &[
+    let rows: &[GroundCase] = &[
         (
             "snow: a glacier",
             &[("natural", "glacier")],

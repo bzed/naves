@@ -557,11 +557,13 @@ fn a_cold_or_dry_build_says_when_the_world_pack_is_missing() {
     let install = dir.path();
     std::fs::create_dir_all(install.join("Addons")).unwrap();
     std::fs::write(install.join("Addons/surfaces_bliss.pbo"), "").unwrap();
-    // the temperate world class (Enoch) ships with the game: nothing to check, and no install means no check
-    assert_eq!(missing_world_pack(Climate::Temperate, Some(install)), None);
-    assert_eq!(missing_world_pack(Climate::Cold, None), None);
+    // the temperate world class (Enoch) ships with the game: nothing to check, and a folder that is no DayZ install
+    // (no Addons/) is not checked either
+    assert_eq!(missing_world_pack(Climate::Temperate, install), None);
+    let no_install = tempfile::tempdir().unwrap();
+    assert_eq!(missing_world_pack(Climate::Cold, no_install.path()), None);
     // a cold build without the Sakhal folder names the climate, the folder and the addon, and what it costs
-    let cold = missing_world_pack(Climate::Cold, Some(install)).unwrap();
+    let cold = missing_world_pack(Climate::Cold, install).unwrap();
     for wanted in [
         "cold",
         "sakhal/Addons/worlds_sakhal.ebo",
@@ -572,7 +574,7 @@ fn a_cold_or_dry_build_says_when_the_world_pack_is_missing() {
     }
     assert!(!cold.contains("nasdara"), "{cold}");
     // and a dry build without the Nasdara one
-    let dry = missing_world_pack(Climate::Dry, Some(install)).unwrap();
+    let dry = missing_world_pack(Climate::Dry, install).unwrap();
     assert!(
         dry.contains("dry")
             && dry.contains("nasdara/addons/worlds_nasdara.ebo")
@@ -582,8 +584,8 @@ fn a_cold_or_dry_build_says_when_the_world_pack_is_missing() {
     // the pack that is there is not reported
     std::fs::create_dir_all(install.join("sakhal/Addons")).unwrap();
     std::fs::write(install.join("sakhal/Addons/worlds_sakhal.ebo"), "").unwrap();
-    assert_eq!(missing_world_pack(Climate::Cold, Some(install)), None);
-    assert!(missing_world_pack(Climate::Dry, Some(install)).is_some());
+    assert_eq!(missing_world_pack(Climate::Cold, install), None);
+    assert!(missing_world_pack(Climate::Dry, install).is_some());
 }
 
 #[test]

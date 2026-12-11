@@ -1410,9 +1410,7 @@ pub fn build_with(
     let used_imagery: &[ImageryFile] = imagery.as_ref().map_or(&[], |i| i.used.as_slice());
     let mut warnings = generated.warnings.clone();
     warnings.extend(climate_materials.warnings(&layers.classes));
-    if let Some(warning) = missing_world_pack(project.climate, Some(&tools.binarize.dayz)) {
-        warnings.push(warning);
-    }
+    warnings.extend(missing_world_pack(project.climate, &tools.binarize.dayz));
     warnings.extend(violation_warnings(&generated));
     warnings.extend(navmesh_warning(&layout, &generated));
     if let Some(imagery) = &imagery {

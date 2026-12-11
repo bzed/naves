@@ -425,13 +425,12 @@ pub fn climate_materials(climate: Climate, install: Option<&Path>) -> ClimateMat
 /// the class, so the world does not load at all.
 ///
 /// `None` when the climate needs no pack of its own (temperate: `Enoch` ships with the game), when the pack is there,
-/// and without an install (`None`, or a folder without `Addons/`), when nothing is checked. The pack is looked for
-/// the way [`climate_materials`] looks for a surface pack, by its archive in the install.
+/// and for a folder without `Addons/`, which is no DayZ install and is not checked. The pack is looked for the way
+/// [`climate_materials`] looks for a surface pack, by its archive in the install.
 #[must_use]
-pub fn missing_world_pack(climate: Climate, install: Option<&Path>) -> Option<String> {
+pub fn missing_world_pack(climate: Climate, install: &Path) -> Option<String> {
     let pack = climate.world_pack()?;
-    let install = install.filter(|dir| dir.join("Addons").is_dir())?;
-    if install.join(pack).is_file() {
+    if !install.join("Addons").is_dir() || install.join(pack).is_file() {
         return None;
     }
     Some(format!(

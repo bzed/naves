@@ -71,8 +71,8 @@ impl Climate {
     /// `sakhal/Addons/worlds_sakhal.ebo` for the cold climate, `nasdara/addons/worlds_nasdara.ebo` for the dry one.
     /// `None` for the temperate climate, whose `Enoch` class ships in the game's own `Addons/` for every player.
     ///
-    /// A client that lacks the archive does not know the class and cannot load a world that inherits it
-    /// (`naves_export::layers::missing_world_pack` says so at build time).
+    /// A client that lacks the archive does not know the class and cannot load a world that inherits it; a build
+    /// says so in a warning.
     #[must_use]
     pub fn world_pack(self) -> Option<&'static str> {
         match self {
