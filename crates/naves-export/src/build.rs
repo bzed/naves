@@ -47,7 +47,7 @@ use crate::bridge::copy_tree;
 use crate::catalog_read::{CatalogReadError, unpack_roads, unpack_used};
 use crate::config::{navmesh_seed, prefix, world_config_with};
 use crate::generate::{Generated, Stages, generate_with};
-use crate::layers::{LayerSet, build_layers, climate_materials};
+use crate::layers::{LayerSet, build_layers, climate_materials, missing_world_pack};
 use crate::mission::{MissionError, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
 use crate::scripts::{MISSION_SCRIPT_DIR, MISSION_SCRIPT_FILE, mission_script};
@@ -1410,6 +1410,9 @@ pub fn build_with(
     let used_imagery: &[ImageryFile] = imagery.as_ref().map_or(&[], |i| i.used.as_slice());
     let mut warnings = generated.warnings.clone();
     warnings.extend(climate_materials.warnings(&layers.classes));
+    if let Some(warning) = missing_world_pack(project.climate, Some(&tools.binarize.dayz)) {
+        warnings.push(warning);
+    }
     warnings.extend(violation_warnings(&generated));
     warnings.extend(navmesh_warning(&layout, &generated));
     if let Some(imagery) = &imagery {

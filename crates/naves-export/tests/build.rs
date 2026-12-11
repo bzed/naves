@@ -780,6 +780,34 @@ fn full_coverage_does_not_warn() {
 }
 
 #[test]
+fn a_cold_build_warns_when_the_world_pack_is_missing() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    p.climate = naves_core::climate::Climate::Cold;
+    p.save(&proj).unwrap();
+    // the fake install has every DLC folder, so the cold world class is there
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    assert!(
+        !out.warnings.iter().any(|w| w.contains("world_pack_missing")),
+        "{:?}",
+        out.warnings
+    );
+    // an install without the Sakhal folder cannot give the client the class `Sakhal`, and the build says so
+    let dayz = env.steam.join("steamapps/common/DayZ");
+    std::fs::remove_file(dayz.join("sakhal/Addons/worlds_sakhal.ebo")).unwrap();
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.contains("world_pack_missing")
+                && w.contains("DZ_Worlds_Sakhal")
+                && w.contains("sakhal/Addons/worlds_sakhal.ebo")),
+        "{:?}",
+        out.warnings
+    );
+}
+
+#[test]
 fn cut_osm_polygons_are_reported() {
     let (_dir, env, proj) = setup();
     project(&proj, INSIDE);

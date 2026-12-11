@@ -19,7 +19,9 @@ use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::imagery::{ImageryRaster, TileImagery, merge};
 use naves_core::project::Project;
 use naves_core::surface::{GroundLimits, SurfaceClass, SurfaceGrid, procedural_grid};
-use naves_export::layers::{Materials, build_layers, climate_materials, tile_grid, tile_palette};
+use naves_export::layers::{
+    Materials, build_layers, climate_materials, missing_world_pack, tile_grid, tile_palette,
+};
 
 const PREFIX: &str = "naves\\worlds\\t";
 /// The ground lines in map metres for these tests: bare ground above 1000 m, no snow.
@@ -549,6 +551,44 @@ fn a_climate_warns_about_a_missing_pack_only_where_the_map_uses_it() {
         "the mapping itself stays complete: {:?}",
         sakhal.classes
     );
+}
+
+#[test]
+fn a_cold_or_dry_build_says_when_the_world_pack_is_missing() {
+    // the world class of the climate comes from the DLC folder (`sakhal/Addons/worlds_sakhal.ebo`,
+    // `nasdara/addons/worlds_nasdara.ebo`); without it the client cannot load the world at all, which is worth
+    // more than the material warning that a missing surface pack gives
+    let dir = tempfile::tempdir().unwrap();
+    let install = dir.path();
+    std::fs::create_dir_all(install.join("Addons")).unwrap();
+    std::fs::write(install.join("Addons/surfaces_bliss.pbo"), "").unwrap();
+    // the temperate world class (Enoch) ships with the game: nothing to check, and no install means no check
+    assert_eq!(missing_world_pack(Climate::Temperate, Some(install)), None);
+    assert_eq!(missing_world_pack(Climate::Cold, None), None);
+    // a cold build without the Sakhal folder names the climate, the folder and the addon, and what it costs
+    let cold = missing_world_pack(Climate::Cold, Some(install)).unwrap();
+    for wanted in [
+        "cold",
+        "sakhal/Addons/worlds_sakhal.ebo",
+        "DZ_Worlds_Sakhal",
+        "client",
+    ] {
+        assert!(cold.contains(wanted), "{wanted} is not in {cold}");
+    }
+    assert!(!cold.contains("nasdara"), "{cold}");
+    // and a dry build without the Nasdara one
+    let dry = missing_world_pack(Climate::Dry, Some(install)).unwrap();
+    assert!(
+        dry.contains("dry")
+            && dry.contains("nasdara/addons/worlds_nasdara.ebo")
+            && dry.contains("DZ_Worlds_Nasdara"),
+        "{dry}"
+    );
+    // the pack that is there is not reported
+    std::fs::create_dir_all(install.join("sakhal/Addons")).unwrap();
+    std::fs::write(install.join("sakhal/Addons/worlds_sakhal.ebo"), "").unwrap();
+    assert_eq!(missing_world_pack(Climate::Cold, Some(install)), None);
+    assert!(missing_world_pack(Climate::Dry, Some(install)).is_some());
 }
 
 #[test]

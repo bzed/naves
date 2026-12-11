@@ -67,6 +67,21 @@ impl Climate {
         }
     }
 
+    /// The archive of the DLC pack that defines [`Climate::world_class`], relative to the DayZ install:
+    /// `sakhal/Addons/worlds_sakhal.ebo` for the cold climate, `nasdara/addons/worlds_nasdara.ebo` for the dry one.
+    /// `None` for the temperate climate, whose `Enoch` class ships in the game's own `Addons/` for every player.
+    ///
+    /// A client that lacks the archive does not know the class and cannot load a world that inherits it
+    /// (`naves_export::layers::missing_world_pack` says so at build time).
+    #[must_use]
+    pub fn world_pack(self) -> Option<&'static str> {
+        match self {
+            Climate::Temperate => None,
+            Climate::Cold => Some("sakhal/Addons/worlds_sakhal.ebo"),
+            Climate::Dry => Some("nasdara/addons/worlds_nasdara.ebo"),
+        }
+    }
+
     /// The vanilla `WorldData` class of the climate: `EnochData`, `SakhalData` or `NasdaraData`
     /// (`scripts\4_World\Classes\Worlds\`). It carries the temperatures of the coldest and the warmest month, sunrise
     /// and sunset, and the weather setup of the world (snowfall, the sandstorm).

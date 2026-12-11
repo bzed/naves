@@ -530,6 +530,15 @@ lose their own surface, and its `requiredAddons` names no pack that is not there
 the real snow and sand. The warning comes once per pack and says which surface every class got; without a known client
 install (`DAYZ`) nothing is checked.
 
+**`world_pack_missing`: "the cold climate inherits the world class Sakhal from the DZ_Worlds_Sakhal pack
+(`sakhal/Addons/worlds_sakhal.ebo`), which this install does not have: the client will fail to load the world"**
+The world class that gives a cold or a dry map its sky and its weather stages comes from the **Sakhal** or the
+**Nasdara** DLC folder, and a client without that folder does not know the class: the map does not load there at all.
+Install the game's DLC folders (they come with the game), or give the map `climate = "temperate"`, whose class
+`Enoch` ships in the game's own `Addons/`. This is the harder half of `ground_material_missing` above: there the
+ground classes lose their texture but the map works, here the world class is missing. The warning names the climate,
+the folder and the addon, and is given once per build; without a known client install (`DAYZ`) nothing is checked.
+
 **The map is as warm as Chernarus although `climate = "cold"` or `"dry"`**
 The weather and the temperatures of a map are chosen by the map's own mission script (`modded class MissionBase`,
 `scripts/5_Mission/naves_climate.c` in the mod), not by its world class. Check that the game runs with the mod

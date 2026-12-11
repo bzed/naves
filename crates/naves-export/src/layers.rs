@@ -420,6 +420,29 @@ pub fn climate_materials(climate: Climate, install: Option<&Path>) -> ClimateMat
     }
 }
 
+/// The warning for an install that lacks the world pack of the climate (`world_pack_missing`): the cold and the dry
+/// climate inherit a world class of the Sakhal or the Nasdara DLC folder, and a client without that pack does not know
+/// the class, so the world does not load at all.
+///
+/// `None` when the climate needs no pack of its own (temperate: `Enoch` ships with the game), when the pack is there,
+/// and without an install (`None`, or a folder without `Addons/`), when nothing is checked. The pack is looked for
+/// the way [`climate_materials`] looks for a surface pack, by its archive in the install.
+#[must_use]
+pub fn missing_world_pack(climate: Climate, install: Option<&Path>) -> Option<String> {
+    let pack = climate.world_pack()?;
+    let install = install.filter(|dir| dir.join("Addons").is_dir())?;
+    if install.join(pack).is_file() {
+        return None;
+    }
+    Some(format!(
+        "world_pack_missing: the {} climate inherits the world class {} from the {} pack ({pack}), which this \
+         install does not have: the client will fail to load the world",
+        climate.id(),
+        climate.world_class(),
+        climate.world_addon()
+    ))
+}
+
 /// The four materials of one tile: what the black, red, green and blue pixels of its mask select.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
