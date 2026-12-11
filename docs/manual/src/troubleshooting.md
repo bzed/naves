@@ -537,8 +537,9 @@ The world class that gives a cold or a dry map its sky and its weather stages co
 Install the game's DLC folders (they come with the game), or give the map `climate = "temperate"`, whose class
 `Enoch` ships in the game's own `Addons/`. This is the harder half of `ground_material_missing` above: there the
 ground classes lose their texture but the map works, here the world class is missing. The warning names the climate,
-the folder and the addon, and is given once per build; without a known client install (`DAYZ`) nothing is checked. A map that names snow or sand needs that pack on **every** player's client as
-well, not only on the machine it is built on: its `requiredAddons` lists the pack, and a client without it cannot load
+the folder and the addon, and is given once per build; without a known client install (`DAYZ`) nothing is checked.
+
+A map that names snow or sand needs that pack on **every** player's client as well, not only on the machine it is built on: its `requiredAddons` lists the pack, and a client without it cannot load
 the mod.
 
 **The map is as warm as Chernarus although `climate = "cold"` or `"dry"`**
