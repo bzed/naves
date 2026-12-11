@@ -9072,12 +9072,34 @@ fn rail_fit_probe(dir: &Path, project: &Project, tools: &Tools) {
             &|_| false,
             &skip,
             &skip,
+            &BTreeSet::new(),
         )
     };
     println!(
         "FIT widened {} unreached {} max_move {:.2}",
         r.curves, r.unreached, r.max_move_m
     );
+    if let Ok(id) = std::env::var("NAVES_RAIL_TRY") {
+        for s in rails.stretches.iter().filter(|s| s.id == id) {
+            let min = naves_core::railwiden::min_rail_radius(&catalog, s.family).unwrap();
+            for hold in [(false, false), (true, true), (false, true)] {
+                for inward_ok in [false, true] {
+                    for m in [0.96, 1.0, 1.15] {
+                        let o = naves_core::smooth::WidenOptions {
+                            hold_start_heading: hold.0,
+                            hold_end_heading: hold.1,
+                            inward_ok,
+                        };
+                        let w = naves_core::smooth::widen_line(&s.points, min * m, &|_| false, o);
+                        println!(
+                            "TRY hold {hold:?} inward {inward_ok} m {m}: {:?}",
+                            w.map(|w| (w.zones, w.reached, w.max_move_m))
+                        );
+                    }
+                }
+            }
+        }
+    }
     if let Ok(id) = std::env::var("NAVES_RAIL_DUMP") {
         for (before, after) in rails.stretches.iter().zip(&stretches) {
             if before.id == id {

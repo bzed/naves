@@ -1357,8 +1357,14 @@ fn plan_roads_from(
     let lines: Vec<BridgeLine> = bridges.iter().filter_map(|fit| fit.line.clone()).collect();
     // the railways' track is placed before the roads' heights are solved, and solved with them
     let map_m = frame.map_size_m();
-    let mut rail_track =
-        rail_options.map(|o| place_rails(features, o.industrial, &rails, catalog, map_m));
+    let strict = rail_options.map(|o| strict_nodes(&rails, o.nodes));
+    let mut rail_track = rail_options
+        .zip(strict.as_ref())
+        .map(|(o, strict)| place_rails(features, o.industrial, &rails, strict, catalog, map_m));
+    // the railways are the placed ones (with their curves widened) for every stage after the placement
+    if let Some(track) = &rail_track {
+        rails = track.rails.clone();
+    }
     let (first, first_rails) = place_once_rails(
         &widened,
         catalog,
@@ -1427,7 +1433,16 @@ fn plan_roads_from(
         );
         if !rail_spans.is_empty() {
             rails = naves_core::roadnet::rails_with_bridge_spans(&rails, &rail_spans);
-            rail_track = Some(place_rails(features, o.industrial, &rails, catalog, map_m));
+            let track = place_rails(
+                features,
+                o.industrial,
+                &rails,
+                &strict_nodes(&rails, o.nodes),
+                catalog,
+                map_m,
+            );
+            rails = track.rails.clone();
+            rail_track = Some(track);
         }
     }
     let first_round: Vec<(Dip, DipAction)> = decided.into_iter().map(|d| (d.0, d.1)).collect();
@@ -1579,6 +1594,10 @@ pub struct RailTrack {
     pub widen_unreached: usize,
     /// The furthest a widened line lies from the line of OpenStreetMap, in metres.
     pub widen_max_move_m: f64,
+    /// The railways as they were placed: the rail stretches with the lines that tight curves were widened to. Every later
+    /// stage that reads the railways (signals, platforms, crossings, bridge spans, the height solves) takes them from here,
+    /// not from the lines of OpenStreetMap.
+    pub rails: naves_core::roadnet::Rails,
 }
 
 /// The slot of the first object of the crossings of a rail stretch: the pieces of the track use the slots below it (the
@@ -2471,6 +2490,24 @@ fn drop_outside_the_map(objects: &mut Vec<GeneratedObject>, map_m: f64) -> Vec<V
         .collect()
 }
 
+/// The nodes where a stretch of a railway must close exactly (no slack in the fit): the nodes of level crossings and the nodes
+/// that a road and a railway share.
+fn strict_nodes(
+    rails: &naves_core::roadnet::Rails,
+    nodes: &[naves_core::railgraph::RailNode],
+) -> BTreeSet<i64> {
+    let tagged = nodes.iter().filter(|n| {
+        matches!(
+            n.tags.get("railway").map(String::as_str),
+            Some("level_crossing" | "crossing")
+        )
+    });
+    tagged
+        .map(|n| n.id)
+        .chain(rails.shared.iter().map(|(_, id)| *id))
+        .collect()
+}
+
 /// Places the track pieces of the railways (rail stage on): every rail stretch of `rails` (the stretches of the final
 /// graph) except a trackbed (an abandoned line is only shaped and painted) and a tunnel (its omission is reported by a
 /// later stage) is fitted with the pieces of its set, line by line ([`place_rail_lines`]: the stretches of one line join
@@ -2488,6 +2525,7 @@ fn place_rails(
     features: &[Feature],
     industrial: &BTreeSet<i64>,
     rails: &naves_core::roadnet::Rails,
+    strict_nodes: &BTreeSet<i64>,
     catalog: &PieceCatalog,
     map_m: f64,
 ) -> RailTrack {
@@ -2528,11 +2566,14 @@ fn place_rails(
         &|s| tags(s).1,
         &|s| tags(s).0,
         &|s| s.tunnel || tags(s).0,
+        strict_nodes,
     );
     widened.stretches = stretches;
     track.widened_curves = widening.curves;
     track.widen_unreached = widening.unreached;
     track.widen_max_move_m = widening.max_move_m;
+    // the widened lines are the rails from here on, for every later stage (see `RailTrack::rails`)
+    track.rails = widened.clone();
     let rails = &widened;
     // no piece is placed outside the map: a chain of bridge models that covers its line may reach past the cut at the
     // map's edge
@@ -2976,9 +3017,11 @@ fn rails_alone(
         &read.features,
         &read.rail_industrial,
         rails,
+        &strict_nodes(rails, &read.rail_nodes),
         &catalog,
         frame.map_size_m(),
     );
+    let rails = &track.rails.clone();
     let joint = joint_network(&PlacedNetwork::default(), &track.chains, max_grade);
     let (profiles, _) = solve_clearing(
         &joint,
@@ -5733,7 +5776,14 @@ mod tests {
         };
         let features = vec![way];
         let rails = split_rails(&build_graph(&features)).1;
-        let track = place_rails(&features, &BTreeSet::new(), &rails, &catalog, 2000.0);
+        let track = place_rails(
+            &features,
+            &BTreeSet::new(),
+            &rails,
+            &BTreeSet::new(),
+            &catalog,
+            2000.0,
+        );
         assert_eq!(track.widened_curves, 1);
         assert!(track.widen_max_move_m > 1.0, "{}", track.widen_max_move_m);
         assert!(
@@ -5748,10 +5798,92 @@ mod tests {
     }
 
     #[test]
+    fn the_track_hands_on_the_widened_rails_and_looking_again_changes_nothing() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let mut points = vec![(1000.0, 100.0), (1000.0, 250.0), (1000.0, 400.0)];
+        for i in 1..=30 {
+            let a = std::f64::consts::FRAC_PI_2 * f64::from(i) / 30.0;
+            points.push((1060.0 - 60.0 * a.cos(), 400.0 + 60.0 * a.sin()));
+        }
+        points.push((1210.0, 460.0));
+        points.push((1360.0, 460.0));
+        let way = Feature {
+            id: "osm/way/9/0".to_string(),
+            way_id: 9,
+            source: naves_core::features::Source::Osm,
+            kind: rail_kind(false),
+            nodes: (0..points.len())
+                .map(|i| 9000 + i64::try_from(i).unwrap())
+                .collect(),
+            points,
+        };
+        let features = vec![way];
+        let rails = split_rails(&build_graph(&features)).1;
+        let strict = BTreeSet::new();
+        let track = place_rails(
+            &features,
+            &BTreeSet::new(),
+            &rails,
+            &strict,
+            &catalog,
+            2000.0,
+        );
+        let (osm, widened) = (&rails.stretches[0], &track.rails.stretches[0]);
+        assert_ne!(osm.points, widened.points, "the rails are the widened ones");
+        assert_eq!((osm.start, osm.end), (widened.start, widened.end));
+        assert_eq!(osm.points.first(), widened.points.first());
+        assert_eq!(osm.points.last(), widened.points.last());
+        // the placed pieces lie on the widened line, which is what the signals, crossings and bridges are made from
+        let near = |p: (f64, f64)| {
+            widened
+                .points
+                .windows(2)
+                .map(|w| {
+                    let (a, b) = (w[0], w[1]);
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy)
+                        / (dx * dx + dy * dy).max(1e-12))
+                    .clamp(0.0, 1.0);
+                    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let ends: Vec<(f64, f64)> = track
+            .chains
+            .iter()
+            .flatten()
+            .map(|p| (p.end.x, p.end.y))
+            .collect();
+        assert!(ends.len() > 3, "{ends:?}");
+        assert!(
+            ends.iter().all(|&p| near(p) <= 1.0),
+            "pieces off the widened line"
+        );
+        // placing the widened rails again widens nothing and moves nothing
+        let again = place_rails(
+            &features,
+            &BTreeSet::new(),
+            &track.rails,
+            &strict,
+            &catalog,
+            2000.0,
+        );
+        assert_eq!(again.rails, track.rails);
+        assert_eq!(again.widened_curves, 0);
+    }
+
+    #[test]
     fn the_measures_count_only_stretches_that_carry_pieces() {
         let catalog = naves_core::catalog::testing::synthetic_catalog();
         let (features, rails) = straight_circle_bridge();
-        let track = place_rails(&features, &BTreeSet::new(), &rails, &catalog, 1000.0);
+        let track = place_rails(
+            &features,
+            &BTreeSet::new(),
+            &rails,
+            &BTreeSet::new(),
+            &catalog,
+            1000.0,
+        );
         // the circle is left out: it is a finding and not in the lengths, the sets or the pieces
         assert!(
             track
@@ -5767,7 +5899,14 @@ mod tests {
         assert_eq!(track.bridge_count, 1);
         assert!(track.piece_count >= 6, "{}", track.piece_count);
         // a map that holds none of them clips every stretch to nothing: nothing is counted
-        let none = place_rails(&features, &BTreeSet::new(), &rails, &catalog, 50.0);
+        let none = place_rails(
+            &features,
+            &BTreeSet::new(),
+            &rails,
+            &BTreeSet::new(),
+            &catalog,
+            50.0,
+        );
         assert_eq!(none.sets.len(), 0, "{:?}", none.sets);
         assert_eq!((none.piece_count, none.bridge_count), (0, 0));
         assert!(none.track_m.abs() < 1e-9, "{}", none.track_m);

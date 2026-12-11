@@ -544,6 +544,17 @@ pub fn min_radius(catalog: &PieceCatalog, family: Family) -> Option<f64> {
     catalog.tightest_arc(family)
 }
 
+/// What [`widen_line`] holds and allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WidenOptions {
+    /// Hold the heading at the start of the line (the first segment), not only its position.
+    pub hold_start_heading: bool,
+    /// Hold the heading at the end of the line.
+    pub hold_end_heading: bool,
+    /// Let a zone around an open corner cut inward as well (as the roads do); off, the line is widened outward only.
+    pub inward_ok: bool,
+}
+
 /// A line widened by [`widen_line`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct WidenedLine {
@@ -557,7 +568,7 @@ pub struct WidenedLine {
     pub max_move_m: f64,
 }
 
-/// Widens the tight curves of one open line outward to `minimum` (metres of radius), with the first and last point held:
+/// Widens the tight curves of one open line outward to `minimum` (metres of radius), with the first and last point held (and, as `options` say, the first and last segment with them: the heading at the ends):
 /// the line is resampled at [`SAMPLE_M`] and goes through the widening pass of [`smooth_graph`] as a chain of one
 /// link that is not a bridge and has no fit before it. `None` when the line has no sample tighter than `minimum` (it is
 /// not changed), is shorter than three samples, has a point that is not finite or `minimum` cannot be used; also when
@@ -567,6 +578,7 @@ pub fn widen_line(
     line: &[(f64, f64)],
     minimum: f64,
     in_water: WaterTest<'_>,
+    options: WidenOptions,
 ) -> Option<WidenedLine> {
     if !widen::usable(minimum) || line.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
         return None;
@@ -576,7 +588,15 @@ pub fn widen_line(
     if !(3..=MAX_CHAIN_SAMPLES).contains(&n) {
         return None;
     }
-    let movable: Vec<bool> = (0..n).map(|k| k > 0 && k + 1 < n).collect();
+    // the end samples are held, and the next one where the heading is: a stretch before or after the line meets
+    // it pose to pose
+    let movable: Vec<bool> = (0..n)
+        .map(|k| {
+            let start_held = if options.hold_start_heading { 2 } else { 1 };
+            let end_held = if options.hold_end_heading { 2 } else { 1 };
+            k >= start_held && k + end_held < n
+        })
+        .collect();
     // the fit first, as for a road: the corners of a polyline whose vertices are far apart are not tight curves
     let fit_samples: Vec<Sample> = samples
         .iter()
@@ -597,6 +617,7 @@ pub fn widen_line(
         movable: &movable,
         resampled: &samples,
         in_water,
+        inward_ok: options.inward_ok,
     })?;
     if outcome.error.is_some() {
         return None;
@@ -1134,6 +1155,7 @@ fn solve_chain(
             movable: &movable,
             resampled: &resampled,
             in_water: context.in_water,
+            inward_ok: true,
         }),
         _ => None,
     };

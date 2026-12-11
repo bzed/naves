@@ -86,7 +86,9 @@ pub struct FitRules {
     pub slack_m: f64,
 }
 
-/// The slack ([`FitRules::slack_m`]) of the rails of a stretch that does not end its line.
+/// The slack ([`FitRules::slack_m`]) of the rails of a stretch in the middle of a line whose next stretch is plain track: it may
+/// end up to this far from its node when that takes fewer pieces. Not before a bridge or tunnel, a switch, a node of a crossing
+/// and not at the end of a line: those close to [`FitRules::end_closure_m`] (see `roadplace::slack_for`).
 pub const RAIL_SLACK_M: f64 = 0.5;
 
 impl FitRules {

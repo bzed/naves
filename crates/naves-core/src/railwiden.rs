@@ -14,13 +14,20 @@
 use crate::catalog::{Family, PieceCatalog};
 use crate::roadfit::rail_pieces;
 use crate::roadnet::Stretch;
-use crate::roadplace::{RailLine, place_rail_lines};
-use crate::smooth::widen_line;
+use crate::roadplace::{RailLine, place_rail_lines_strict};
+use crate::smooth::{WidenOptions, widen_line};
+use std::collections::BTreeSet;
 
 /// The radii a curve is widened to, as multiples of the tightest arc of the set, the smallest first (the least move, the fewest
 /// arcs). The first that the widening reaches for every curve of a stretch is tried by the fit; one that the fit cannot follow
-/// (a curve is followed by arcs of a few radii only, and the widening is not exact) gives way to the next.
+/// (a curve is followed by arcs of a few radii only, and the widening is not exact) gives way to the next. The last, 0.97, is
+/// the smallest: a curve may end up widened to **at least 0.97 times the radius of the tightest arc** (the solver reaches a
+/// target within 1 %), the remaining 3 % taken by the lateral tolerance of the fit (1 m).
 pub const RAIL_WIDEN_MARGINS: [f64; 6] = [1.0, 1.05, 1.1, 1.15, 1.25, 0.97];
+
+/// A line without a sample tighter than this multiple of the tightest arc is not widened at all, so that a line that was
+/// widened is left as it is when it is looked at again (the widened lines are at least 0.97 x 0.99 of the radius).
+const RAIL_WIDEN_FLOOR: f64 = 0.96;
 
 /// What the widening did to the stretches of a railway.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -56,13 +63,16 @@ struct Candidate {
     max_move_m: f64,
 }
 
-/// What the stretches' lines may be, best first: widened to each of `margins` (a multiple of the set's tightest arc) where every
-/// tight zone reaches that radius, and the line of OpenStreetMap last. The second is `Some` with the number of zones that
-/// could not be widened where none of the radii is reached for a stretch that has a tight curve.
+/// What the stretches' lines may be, best first: widened outward to each of `margins` (a multiple of the set's tightest arc)
+/// where every tight zone reaches that radius, then the same where the widening may also cut an open corner inward (as the
+/// roads' widening does; only where the outward one cannot reach), and the line of OpenStreetMap last. `hold` says which
+/// ends of the stretch keep their heading (the ones where a stretch of a line joins pose to pose). The second is `Some` with the
+/// number of zones that could not be widened where none of the radii is reached for a stretch that has a tight curve.
 fn candidates(
     catalog: &PieceCatalog,
     s: &Stretch,
     margins: &[f64],
+    hold: (bool, bool),
 ) -> (Vec<Candidate>, Option<usize>) {
     let original = Candidate {
         points: s.points.clone(),
@@ -72,28 +82,102 @@ fn candidates(
     let Some(minimum) = min_rail_radius(catalog, s.family) else {
         return (vec![original], None);
     };
+    let options = |inward_ok, hold: (bool, bool)| WidenOptions {
+        hold_start_heading: hold.0,
+        hold_end_heading: hold.1,
+        inward_ok,
+    };
+    // nothing is tighter than the floor: nothing to widen (and a widened line is not widened again)
+    if widen_line(
+        &s.points,
+        minimum * RAIL_WIDEN_FLOOR,
+        &|_| false,
+        options(false, hold),
+    )
+    .is_none_or(|w| w.zones == 0)
+    {
+        return (vec![original], None);
+    }
+    // the heading held where a stretch joins another pose to pose, and failing that free ends, whose heading is then looked at
+    let mut variants = vec![hold];
+    if hold != (false, false) {
+        variants.push((false, false));
+    }
     let mut out = Vec::new();
+    // widened lines whose heading at a joined end moved: the last choice before the line of OpenStreetMap (a kink there is
+    // reported as `rail_kink`, which beats a stretch left out)
+    let mut bent = Vec::new();
     let mut unreached = None;
-    for &margin in margins {
-        let Some(widened) = widen_line(&s.points, minimum * margin, &|_| false) else {
-            break;
-        };
-        if widened.zones == 0 {
-            break;
-        }
-        if widened.reached == widened.zones {
-            out.push(Candidate {
-                points: widened.line,
-                zones: widened.zones,
-                max_move_m: widened.max_move_m,
-            });
-        } else {
-            unreached = Some(widened.zones - widened.reached);
+    for inward_ok in [false, true] {
+        for &margin in margins {
+            for &variant in &variants {
+                let Some(widened) = widen_line(
+                    &s.points,
+                    minimum * margin,
+                    &|_| false,
+                    options(inward_ok, variant),
+                ) else {
+                    continue;
+                };
+                if widened.zones == 0 {
+                    continue;
+                }
+                if widened.reached == widened.zones {
+                    let kept = heading_kept(&s.points, &widened.line, hold);
+                    let list = if kept { &mut out } else { &mut bent };
+                    list.push(Candidate {
+                        points: widened.line,
+                        zones: widened.zones,
+                        max_move_m: widened.max_move_m,
+                    });
+                } else {
+                    unreached = Some(widened.zones - widened.reached);
+                }
+            }
         }
     }
+    out.extend(bent);
     let unreached = if out.is_empty() { unreached } else { None };
     out.push(original);
     (out, unreached)
+}
+
+/// The largest change of heading at an end where a stretch joins another pose to pose that a widened line may have, in degrees
+/// (the kink the checks tolerate, [`crate::roadfit::KINK_TOLERATED_DEG`]).
+const HEADING_KEPT_DEG: f64 = crate::roadfit::KINK_TOLERATED_DEG;
+
+/// The heading of the line at its start or end: the direction over the first (last) 2 m.
+fn end_heading(points: &[(f64, f64)], at_start: bool) -> Option<f64> {
+    let ordered: Vec<(f64, f64)> = if at_start {
+        points.to_vec()
+    } else {
+        points.iter().rev().copied().collect()
+    };
+    let first = *ordered.first()?;
+    let far = ordered
+        .iter()
+        .find(|p| (p.0 - first.0).hypot(p.1 - first.1) >= 2.0)?;
+    Some((far.0 - first.0).atan2(far.1 - first.1))
+}
+
+/// Whether the widened line has the heading of the original at each end in `hold` (within [`HEADING_KEPT_DEG`]).
+fn heading_kept(original: &[(f64, f64)], widened: &[(f64, f64)], hold: (bool, bool)) -> bool {
+    [(hold.0, true), (hold.1, false)]
+        .into_iter()
+        .filter(|(held, _)| *held)
+        .all(|(_, at_start)| {
+            match (
+                end_heading(original, at_start),
+                end_heading(widened, at_start),
+            ) {
+                (Some(a), Some(b)) => {
+                    let turn = (b - a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+                        - std::f64::consts::PI;
+                    turn.to_degrees().abs() <= HEADING_KEPT_DEG
+                }
+                _ => true,
+            }
+        })
 }
 
 /// Whether `s` is widened at all.
@@ -101,38 +185,18 @@ fn widenable(s: &Stretch, skip: &dyn Fn(&Stretch) -> bool) -> bool {
     !(skip(s) || s.bridge || s.tunnel || !Family::RAILS.contains(&s.family))
 }
 
-/// Widens the tight curves of the `stretches` that `skip` does not name (trackbeds, tunnels, bridges) to the radius of the
-/// tightest arc of their set, to the first of [`RAIL_WIDEN_MARGINS`] that every curve of a stretch reaches; see the module.
-/// Returns what was done.
-pub fn widen_rail_curves(
-    catalog: &PieceCatalog,
-    stretches: &mut [Stretch],
-    skip: &dyn Fn(&Stretch) -> bool,
-) -> RailWidenReport {
-    let mut report = RailWidenReport::default();
-    for s in stretches.iter_mut() {
-        if !widenable(s, skip) {
-            continue;
-        }
-        let (mut options, unreached) = candidates(catalog, s, &RAIL_WIDEN_MARGINS);
-        report.unreached += unreached.unwrap_or(0);
-        if let Some(first) = options.drain(..).next()
-            && first.zones > 0
-        {
-            report.curves += first.zones;
-            report.max_move_m = report.max_move_m.max(first.max_move_m);
-            s.points = first.points;
-        }
-    }
-    report
-}
-
 /// The most rounds of [`place_widened_rails`] (each moves the stretches that were left out to their next line).
-const ROUNDS: usize = 7;
+const ROUNDS: usize = 30;
 
-/// Widens the tight curves of `stretches` (see [`widen_rail_curves`]) and fits the track ([`place_rail_lines`]); a stretch that
-/// is left out is tried again on its next line (a smaller radius, finally the line of OpenStreetMap), as the widening that
-/// the fit can follow depends on the curve. Returns the stretches as they were fitted (widened), the lines and what was widened.
+/// Widens the tight curves of the stretches that `skip_widen` does not name (a trackbed, a bridge, a tunnel are never widened)
+/// to the radius of the tightest arc of their set, the ends of a stretch held in position and heading, and fits the track
+/// ([`place_rail_lines_strict`]; `strict_nodes` are the nodes where a stretch must close exactly). A stretch that is left out is
+/// tried again on its next line (the next radius of [`RAIL_WIDEN_MARGINS`], finally the line of OpenStreetMap), as the
+/// widening that the fit can follow depends on the curve; a stretch is never moved back to an earlier line, and one that is
+/// still left out after the last round keeps the line it was tried on last (it is not counted as widened).
+///
+/// Returns the stretches as they were fitted (with the widened lines, in the order they came), the lines and what was widened.
+/// A line that was widened comes back unchanged when it is given again.
 #[must_use]
 pub fn place_widened_rails(
     catalog: &PieceCatalog,
@@ -140,12 +204,26 @@ pub fn place_widened_rails(
     small_ok: &dyn Fn(&Stretch) -> bool,
     skip_widen: &dyn Fn(&Stretch) -> bool,
     skip: &dyn Fn(&Stretch) -> bool,
+    strict_nodes: &BTreeSet<i64>,
 ) -> (Vec<Stretch>, Vec<RailLine>, RailWidenReport) {
     let mut report = RailWidenReport::default();
     let mut options: Vec<Vec<Candidate>> = Vec::new();
+    // how many placed stretches meet at each node: the heading is held where it is two (the stretches of a line join pose to
+    // pose there); at a switch, the end of a line or a cut at the edge of the map it is not
+    let mut degree: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
+    for s in stretches.iter().filter(|s| !skip(s)) {
+        *degree.entry(s.start).or_default() += 1;
+        *degree.entry(s.end).or_default() += 1;
+    }
+    let joined = |node: i64| degree.get(&node) == Some(&2);
     for s in stretches {
         if widenable(s, skip_widen) {
-            let (list, unreached) = candidates(catalog, s, &RAIL_WIDEN_MARGINS);
+            let (list, unreached) = candidates(
+                catalog,
+                s,
+                &RAIL_WIDEN_MARGINS,
+                (joined(s.start), joined(s.end)),
+            );
             report.unreached += unreached.unwrap_or(0);
             options.push(list);
         } else {
@@ -168,7 +246,7 @@ pub fn place_widened_rails(
             .collect()
     };
     let mut current = build(&chosen);
-    let mut lines = place_rail_lines(catalog, &current, small_ok, skip);
+    let mut lines = place_rail_lines_strict(catalog, &current, small_ok, skip, strict_nodes);
     for _ in 0..ROUNDS {
         let mut moved = false;
         for line in &lines {
@@ -187,10 +265,12 @@ pub fn place_widened_rails(
             break;
         }
         current = build(&chosen);
-        lines = place_rail_lines(catalog, &current, small_ok, skip);
+        lines = place_rail_lines_strict(catalog, &current, small_ok, skip, strict_nodes);
     }
-    for (list, &c) in options.iter().zip(&chosen) {
-        if let Some(candidate) = list.get(c) {
+    // only a stretch that carries track counts: one that is left out after the last round is not a widened curve
+    for ((list, &c), s) in options.iter().zip(&chosen).zip(stretches) {
+        let placed = lines.iter().any(|l| l.stretch == s.id && l.outcome.is_ok());
+        if let Some(candidate) = list.get(c).filter(|_| placed) {
             report.curves += candidate.zones;
             report.max_move_m = report.max_move_m.max(candidate.max_move_m);
         }

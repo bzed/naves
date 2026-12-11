@@ -3277,15 +3277,48 @@ pub struct BranchTie {
 /// at a branch end after the one it branches from; within a line from its start. `small_ok` tells whether a
 /// standard-gauge stretch may use the small set where its own fails.
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one pass over the lines: chains, switches, turnouts, trimming and retries read in the order of the fit"
-)]
 pub fn place_rail_lines(
     catalog: &PieceCatalog,
     stretches: &[Stretch],
     small_ok: &dyn Fn(&Stretch) -> bool,
     skip: &dyn Fn(&Stretch) -> bool,
+) -> Vec<RailLine> {
+    place_rail_lines_strict(catalog, stretches, small_ok, skip, &BTreeSet::new())
+}
+
+/// The slack ([`FitRules::slack_m`]) of a stretch in a line: [`RAIL_SLACK_M`] where the stretch after it is plain track,
+/// 0 (the end closes to the closure of the rules) where it ends its line, where the next stretch or this one is a bridge or a
+/// tunnel, where its end node is a switch (a turnout takes it) or one of `strict_nodes` (a crossing at a shared node).
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "four independent facts of one stretch end, read once"
+)]
+fn slack_for(
+    last_of_line: bool,
+    this_bridge: bool,
+    next_plain: bool,
+    end_node_strict: bool,
+) -> f64 {
+    if last_of_line || this_bridge || end_node_strict || !next_plain {
+        0.0
+    } else {
+        RAIL_SLACK_M
+    }
+}
+
+/// [`place_rail_lines`] where the stretches that end at one of `strict_nodes` (the nodes of level crossings and of crossings with
+/// roads) close exactly to the end closure and get no slack.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the lines: chains, switches, turnouts, trimming and retries read in the order of the fit"
+)]
+pub fn place_rail_lines_strict(
+    catalog: &PieceCatalog,
+    stretches: &[Stretch],
+    small_ok: &dyn Fn(&Stretch) -> bool,
+    skip: &dyn Fn(&Stretch) -> bool,
+    strict_nodes: &BTreeSet<i64>,
 ) -> Vec<RailLine> {
     let mut order: Vec<usize> = (0..stretches.len()).collect();
     order.sort_by(|a, b| {
@@ -3446,14 +3479,19 @@ pub fn place_rail_lines(
                 Some(f) if trim => start_at(&base, (f.x, f.y)),
                 _ => base.clone(),
             };
+            // a stretch in the middle of a line may end a little off its node when the stretch after it is plain track: that
+            // one starts where this one ends, and it takes fewer pieces (see `slack_for` for where it may not)
+            let into_node = nodes_of(&(i, reversed)).1;
+            let slack = slack_for(
+                n == last || switches.contains_key(&into_node),
+                s.bridge,
+                chain
+                    .get(n + 1)
+                    .and_then(|&(next_i, _)| stretches.get(next_i))
+                    .is_some_and(|x| !x.bridge && !x.tunnel),
+                strict_nodes.contains(&into_node),
+            );
             // a bridge gets a chain of bridge models in place of track (the narrow-gauge set has none: its bridges are track)
-            // a stretch in the middle of a line (not before a switch, where a turnout takes the end) may end a little off
-            // its node: the stretch after it starts where it ends, and it takes fewer pieces
-            let slack = if n < last && !switches.contains_key(&nodes_of(&(i, reversed)).1) {
-                RAIL_SLACK_M
-            } else {
-                0.0
-            };
             let place = |from: Option<Pose>, path: &[(f64, f64)]| match (s.bridge && !s.tunnel)
                 .then(|| place_rail_bridge(catalog, s.family, path, from))
                 .flatten()
@@ -3696,6 +3734,21 @@ pub fn rail_levels(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_slack_is_only_for_a_stretch_before_plain_track() {
+        // a mid-line end whose next stretch is plain track
+        assert!((slack_for(false, false, true, false) - RAIL_SLACK_M).abs() < 1e-12);
+        // the end of a line, or a switch (a turnout takes it)
+        assert!(slack_for(true, false, false, false).abs() < 1e-12);
+        assert!(slack_for(true, false, true, false).abs() < 1e-12);
+        // before a bridge or a tunnel, and at a bridge
+        assert!(slack_for(false, false, false, false).abs() < 1e-12);
+        assert!(slack_for(false, false, false, false).abs() < 1e-12);
+        assert!(slack_for(false, true, true, false).abs() < 1e-12);
+        // at a node of a crossing
+        assert!(slack_for(false, false, true, true).abs() < 1e-12);
+    }
+
     use super::*;
 
     fn pose(x: f64, y: f64) -> Pose {

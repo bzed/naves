@@ -3786,9 +3786,9 @@ mod widening {
     use naves_core::catalog::Family;
     use naves_core::catalog::testing::synthetic_catalog;
     use naves_core::features::{Feature, FeatureKind, Source};
-    use naves_core::railwiden::{min_rail_radius, widen_rail_curves};
+    use naves_core::railwiden::{RailWidenReport, min_rail_radius, place_widened_rails};
     use naves_core::roadnet::{Stretch, build_graph};
-    use naves_core::roadplace::place_rail_lines;
+    use naves_core::roadplace::{RailLine, place_rail_lines};
 
     /// A line along +y for `lead` metres, a right turn of `turn` degrees at radius `radius`, then `lead` metres on.
     fn bend(radius: f64, turn_deg: f64, lead: f64) -> Vec<(f64, f64)> {
@@ -3807,18 +3807,22 @@ mod widening {
         points
     }
 
-    fn rail_way(points: &[(f64, f64)]) -> Vec<Feature> {
+    fn rail_way(id: i64, ends: [i64; 2], points: &[(f64, f64)]) -> Feature {
+        rail_way_of(id, ends, points, 1)
+    }
+
+    fn rail_way_of(id: i64, ends: [i64; 2], points: &[(f64, f64)], tracks: u8) -> Feature {
         let last = points.len() - 1;
         let nodes: Vec<i64> = (0..=last)
             .map(|i| match i {
-                0 => 1,
-                n if n == last => 2,
-                n => 100 + i64::try_from(n).unwrap(),
+                0 => ends[0],
+                n if n == last => ends[1],
+                n => 1000 * id + i64::try_from(n).unwrap(),
             })
             .collect();
-        vec![Feature {
-            id: "osm/way/7/0".to_string(),
-            way_id: 7,
+        Feature {
+            id: format!("osm/way/{id}/0"),
+            way_id: id,
             source: Source::Osm,
             kind: FeatureKind::Rail {
                 set: Family::Rail,
@@ -3827,15 +3831,41 @@ mod widening {
                 tunnel: false,
                 service: None,
                 layer: 0,
-                tracks: 1,
+                tracks,
             },
             points: points.to_vec(),
             nodes,
-        }]
+        }
     }
 
     fn stretches(points: &[(f64, f64)]) -> Vec<Stretch> {
-        build_graph(&rail_way(points)).stretches
+        build_graph(&[rail_way(7, [1, 2], points)]).stretches
+    }
+
+    fn widen(stretches: &[Stretch], skip: bool) -> (Vec<Stretch>, Vec<RailLine>, RailWidenReport) {
+        let catalog = synthetic_catalog();
+        place_widened_rails(
+            &catalog,
+            stretches,
+            &|_| false,
+            &|_| skip,
+            &|_| false,
+            &std::collections::BTreeSet::new(),
+        )
+    }
+
+    fn radius(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
+        let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+        let (ab, bc, ca) = (
+            (b.0 - a.0).hypot(b.1 - a.1),
+            (c.0 - b.0).hypot(c.1 - b.1),
+            (a.0 - c.0).hypot(a.1 - c.1),
+        );
+        if cross.abs() < 1e-9 {
+            f64::INFINITY
+        } else {
+            ab * bc * ca / (2.0 * cross.abs())
+        }
     }
 
     #[test]
@@ -3851,63 +3881,123 @@ mod widening {
     #[test]
     fn a_bend_of_60_m_is_widened_outward_and_then_fits() {
         let catalog = synthetic_catalog();
-        let mut stretches = stretches(&bend(60.0, 90.0, 300.0));
-        let before = stretches.clone();
+        let before = stretches(&bend(60.0, 90.0, 300.0));
         // the fit alone cannot follow the bend
-        let plain = place_rail_lines(&catalog, &stretches, &|_| false, &|_| false);
-        let plain_ok = plain.iter().all(|l| {
-            l.outcome
+        let plain = place_rail_lines(&catalog, &before, &|_| false, &|_| false);
+        assert!(
+            !plain.iter().all(|l| l
+                .outcome
                 .as_ref()
-                .is_ok_and(|p| p.max_deviation_m <= 1.0 && p.gap_m <= 1.0)
-        });
-        assert!(!plain_ok, "the bend should be too tight for the set");
-        let report = widen_rail_curves(&catalog, &mut stretches, &|_| false);
+                .is_ok_and(|p| p.max_deviation_m <= 1.0 && p.gap_m <= 1.0)),
+            "the bend should be too tight for the set"
+        );
+        let (after, lines, report) = widen(&before, false);
         assert_eq!(report.curves, 1, "{report:?}");
         assert_eq!(report.unreached, 0, "{report:?}");
         assert!(
             report.max_move_m > 1.0 && report.max_move_m < 60.0,
             "{report:?}"
         );
-        // the end nodes did not move
-        let (a, b) = (&before[0], &stretches[0]);
+        // the end points and nodes did not move
+        let (a, b) = (&before[0], &after[0]);
         assert_eq!(a.points.first(), b.points.first());
         assert_eq!(a.points.last(), b.points.last());
         assert_eq!((a.start, a.end), (b.start, b.end));
-        let lines = place_rail_lines(&catalog, &stretches, &|_| false, &|_| false);
         let placed = lines[0].outcome.as_ref().unwrap();
         assert!(placed.max_deviation_m <= 1.0, "{}", placed.max_deviation_m);
         assert!(placed.gap_m <= 1.0, "{}", placed.gap_m);
+        // outward: nothing nearer to the centre of the bend than the original line (60 m), beyond rounding
+        let centre = (60.0, 300.0);
+        let nearest = b
+            .points
+            .iter()
+            .map(|p| (p.0 - centre.0).hypot(p.1 - centre.1))
+            .fold(f64::INFINITY, f64::min);
+        assert!(nearest >= 59.9, "{nearest}");
+        // and at least 0.97 of the tightest arc (the rest is taken by the lateral tolerance); the ends are the OSM line
+        let minimum = min_rail_radius(&catalog, Family::Rail).unwrap();
+        let pts = &b.points;
+        let tightest = (3..pts.len().saturating_sub(3))
+            .map(|k| radius(pts[k - 3], pts[k], pts[k + 3]))
+            .fold(f64::INFINITY, f64::min);
+        assert!(tightest >= 0.97 * minimum, "{tightest} < 0.97 x {minimum}");
+    }
+
+    #[test]
+    fn a_widened_line_is_not_widened_again() {
+        let before = stretches(&bend(60.0, 90.0, 300.0));
+        let (once, _, first) = widen(&before, false);
+        assert_eq!(first.curves, 1);
+        let (twice, _, second) = widen(&once, false);
+        assert_eq!(second.curves, 0, "{second:?}");
+        assert_eq!(once, twice);
     }
 
     #[test]
     fn a_gentle_curve_is_left_alone() {
-        let catalog = synthetic_catalog();
-        let mut stretches = stretches(&bend(400.0, 40.0, 200.0));
-        let before = stretches.clone();
-        let report = widen_rail_curves(&catalog, &mut stretches, &|_| false);
+        let before = stretches(&bend(400.0, 40.0, 200.0));
+        let (after, _, report) = widen(&before, false);
         assert_eq!(report.curves, 0);
         assert!(report.max_move_m.abs() < 1e-12);
-        assert_eq!(before, stretches);
+        assert_eq!(before, after);
     }
 
     #[test]
     fn a_bend_at_the_end_of_its_stretch_is_left_to_the_fallbacks() {
-        let catalog = synthetic_catalog();
-        let mut stretches = stretches(&bend(20.0, 180.0, 4.0));
-        let before = stretches.clone();
-        let report = widen_rail_curves(&catalog, &mut stretches, &|_| false);
+        let before = stretches(&bend(20.0, 180.0, 4.0));
+        let (after, _, report) = widen(&before, false);
         assert_eq!(report.curves, 0, "{report:?}");
         assert_eq!(report.unreached, 1, "{report:?}");
-        assert_eq!(before, stretches);
+        assert_eq!(before, after);
     }
 
     #[test]
     fn skipped_stretches_are_not_widened() {
-        let catalog = synthetic_catalog();
-        let mut stretches = stretches(&bend(60.0, 90.0, 300.0));
-        let before = stretches.clone();
-        let report = widen_rail_curves(&catalog, &mut stretches, &|_| true);
+        let before = stretches(&bend(60.0, 90.0, 300.0));
+        let (after, _, report) = widen(&before, true);
         assert_eq!(report.curves, 0);
-        assert_eq!(before, stretches);
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn a_widened_curve_next_to_a_join_keeps_the_heading_there() {
+        // two ways joined at a node of degree two: a straight, then 80 m on a tight bend of the second way
+        let catalog = synthetic_catalog();
+        let first: Vec<(f64, f64)> = (0..=10).map(|i| (0.0, 30.0 * f64::from(i))).collect();
+        let mut second = vec![(0.0, 300.0), (0.0, 340.0), (0.0, 380.0)];
+        for i in 1..=30 {
+            let a = std::f64::consts::FRAC_PI_2 * f64::from(i) / 30.0;
+            second.push((60.0 - 60.0 * a.cos(), 380.0 + 60.0 * a.sin()));
+        }
+        second.push((210.0, 440.0));
+        second.push((360.0, 440.0));
+        let graph = build_graph(&[
+            rail_way(10, [1, 2], &first),
+            rail_way_of(11, [2, 3], &second, 2),
+        ]);
+        assert_eq!(graph.stretches.len(), 2);
+        let (after, lines, report) = place_widened_rails(
+            &catalog,
+            &graph.stretches,
+            &|_| false,
+            &|_| false,
+            &|_| false,
+            &std::collections::BTreeSet::new(),
+        );
+        assert_eq!(report.curves, 1, "{report:?}");
+        // the heading at the join is the one of the straight before it
+        let pts = &after[1].points;
+        let heading = (pts[1].0 - pts[0].0).atan2(pts[1].1 - pts[0].1);
+        assert!(heading.abs() < 0.5_f64.to_radians(), "{heading}");
+        assert_eq!(lines.len(), 2);
+        let (a, b) = (
+            lines[0].outcome.as_ref().unwrap(),
+            lines[1].outcome.as_ref().unwrap(),
+        );
+        let end = a.pieces.last().unwrap().end;
+        let start = b.pieces.first().unwrap().start;
+        assert!((end.x - start.x).hypot(end.y - start.y) < 1e-9);
+        assert!((end.heading - start.heading).abs() < 1e-9);
+        assert!(lines[1].broken_join.is_none(), "{:?}", lines[1].broken_join);
     }
 }
