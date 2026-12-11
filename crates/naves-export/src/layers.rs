@@ -7,6 +7,8 @@
 //! `docs/formats/terrain-layers.md`. Tiles are numbered from the north-west corner; the land grid and the
 //! material index are south row first like the heightmap.
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use image::{ImageFormat, RgbImage, RgbaImage};
@@ -27,6 +29,8 @@ const PX_PER_CELL: f64 = 60.0;
 const TILE_PX: u32 = 512;
 /// Overlap on every side of a tile image in pixels.
 const OVERLAP_PX: u32 = 16;
+/// Material slots of one terrain tile: the four colours its mask can select (black, red, green, blue).
+const SLOTS: usize = 4;
 /// The tile grid of a map.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TileGrid {
@@ -88,69 +92,218 @@ impl TileGrid {
         let y = overlap + narrow(f64::from(self.tiles_y.saturating_sub(ty))) * step;
         (x, y)
     }
+
+    /// The map position of image pixel (`px`, `py`) of tile (`tx`, `ty`) of a map `map_size_m` metres wide;
+    /// `ty` counts from the north.
+    fn pixel_pos(&self, map_size_m: f64, tx: u32, ty: u32, px: u32, py: u32) -> (f64, f64) {
+        let tile_m = self.tile_m();
+        let west = f64::from(tx) * tile_m;
+        let north = map_size_m - f64::from(ty) * tile_m;
+        let overlap = f64::from(self.overlap_px);
+        (
+            west + (f64::from(px) - overlap + 0.5) * self.px_m,
+            north - (f64::from(py) - overlap + 0.5) * self.px_m,
+        )
+    }
 }
 
-/// A surface layer: vanilla terrain textures and the colour it has on the satellite image.
+/// A surface's terrain textures: the normal map and the colour map of a ground class. The class itself carries the
+/// colour of the satellite image ([`SurfaceClass::rgb`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Surface {
-    /// Short name.
-    pub name: &'static str,
+pub struct Material {
     /// Normal/height texture path (`_nopx`).
     pub nopx: &'static str,
     /// Colour texture path (`_ca`).
     pub ca: &'static str,
-    /// Colour on the satellite image.
-    pub sat_rgb: [u8; 3],
 }
 
-/// The surfaces, indexed by [`naves_core::surface::SurfaceClass::slot`]: slot 0 is grass (black in the mask),
-/// 1 rock (red), 2 the conifer floor (green), 3 soil (blue), 4 tarmac (alpha 128). A class without a slot of its own
-/// is drawn with the surface of its nearest one (`SurfaceClass::slot`): a meadow with grass, snow with rock, a
-/// deciduous floor with the conifer floor, sand and farmland with soil. Tarmac is `en_tarmacold` of the Livonia
-/// surface pack, whose files are `en_tarmac_old_*` (the game's `en_tarmac` has no texture files); a tile material
-/// lists it only where the tile's mask uses slot 4.
-pub const SURFACES: &[Surface] = &[
-    Surface {
-        name: "grass",
-        nopx: "dz\\surfaces_bliss\\data\\terrain\\en_grass1_nopx.paa",
-        ca: "dz\\surfaces_bliss\\data\\terrain\\en_grass1_ca.paa",
-        sat_rgb: SurfaceClass::Grass.rgb(),
-    },
-    Surface {
-        name: "rock",
-        nopx: "dz\\surfaces_bliss\\data\\terrain\\en_stones_nopx.paa",
-        ca: "dz\\surfaces_bliss\\data\\terrain\\en_stones_ca.paa",
-        sat_rgb: SurfaceClass::Rock.rgb(),
-    },
-    Surface {
-        name: "forest",
-        nopx: "dz\\surfaces_bliss\\data\\terrain\\en_forest_con_nopx.paa",
-        ca: "dz\\surfaces_bliss\\data\\terrain\\en_forest_con_ca.paa",
-        sat_rgb: SurfaceClass::ForestConifer.rgb(),
-    },
-    Surface {
-        name: "soil",
-        nopx: "dz\\surfaces_bliss\\data\\terrain\\en_soil_nopx.paa",
-        ca: "dz\\surfaces_bliss\\data\\terrain\\en_soil_ca.paa",
-        sat_rgb: SurfaceClass::Soil.rgb(),
-    },
-    Surface {
-        name: "tarmac",
-        nopx: "dz\\surfaces_bliss\\data\\terrain\\en_tarmac_old_nopx.paa",
-        ca: "dz\\surfaces_bliss\\data\\terrain\\en_tarmac_old_ca.paa",
-        sat_rgb: SurfaceClass::Tarmac.rgb(),
-    },
-];
+/// The material of surface `name` of `pack`: `<pack>\data\terrain\<name>_nopx.paa` and `..._ca.paa`.
+macro_rules! surface {
+    ($pack:literal, $name:literal) => {
+        Material {
+            nopx: concat!($pack, "\\data\\terrain\\", $name, "_nopx.paa"),
+            ca: concat!($pack, "\\data\\terrain\\", $name, "_ca.paa"),
+        }
+    };
+}
 
-/// The mask colour of a layer slot: black, red, green, blue at full alpha are slots 0 to 3, alpha 128 is slot 4
-/// (Livonia's masks: the colour of an alpha 128 pixel is free, black is written). The game ignores that alpha on a
-/// map's masks, so nothing is painted with it (see `generate::TARMAC_PAINTED`).
+/// The material of a surface of the Livonia pack `surfaces_bliss`.
+macro_rules! bliss {
+    ($name:literal) => {
+        surface!("dz\\surfaces_bliss", $name)
+    };
+}
+
+/// The material of every ground class: what a tile material names in the stage of a slot, and what the game draws
+/// where the mask selects it.
+///
+/// Which set a build uses is the climate's business (design 5.1); until the climate picks it, every project uses
+/// [`Materials::TEMPERATE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Materials {
+    entries: [(SurfaceClass, Material); SurfaceClass::ALL.len()],
+}
+
+impl Materials {
+    /// The temperate materials (design 5.1): the surfaces of the Livonia pack `surfaces_bliss`, except snow from the
+    /// Sakhal pack and sand from the Nasdara one (whose PBO prefix is `surfaces_takistan`). A meadow, a scrub, an
+    /// orchard and every other class that borrows a texture keeps its own class on the satellite image; flowers have
+    /// no `_nopx` file of their own, so the meadow borrows the grass one (see `docs/formats/terrain-layers.md`).
+    pub const TEMPERATE: Materials = Materials {
+        entries: [
+            (SurfaceClass::Grass, bliss!("en_grass1")),
+            (SurfaceClass::Rock, bliss!("en_stones")),
+            (SurfaceClass::ForestConifer, bliss!("en_forest_con")),
+            (SurfaceClass::ForestDeciduous, bliss!("en_forest_dec")),
+            (SurfaceClass::Soil, bliss!("en_soil")),
+            // the game's `en_tarmac` has no texture files; Livonia uses the worn `en_tarmac_old`
+            (SurfaceClass::Tarmac, bliss!("en_tarmac_old")),
+            (
+                SurfaceClass::Meadow,
+                Material {
+                    nopx: "dz\\surfaces_bliss\\data\\terrain\\en_grass1_nopx.paa",
+                    ca: "dz\\surfaces_bliss\\data\\terrain\\en_flowers1_ca.paa",
+                },
+            ),
+            (SurfaceClass::Farmland, bliss!("en_stubble")),
+            (SurfaceClass::Scrub, bliss!("en_grass1")),
+            (SurfaceClass::Orchard, bliss!("en_grass1")),
+            (SurfaceClass::Settlement, bliss!("en_soil")),
+            (SurfaceClass::WaterBed, bliss!("en_soil")),
+            (
+                SurfaceClass::Snow,
+                surface!("dz\\surfaces_sakhal", "sakhal_snow"),
+            ),
+            (
+                SurfaceClass::Sand,
+                surface!("dz\\surfaces_takistan", "nasdara_sand"),
+            ),
+        ],
+    };
+
+    /// The material of `class`.
+    #[must_use]
+    pub fn get(&self, class: SurfaceClass) -> Option<&Material> {
+        self.entries
+            .iter()
+            .find(|(entry, _)| *entry == class)
+            .map(|(_, material)| material)
+    }
+}
+
+/// The four materials of one tile: what the black, red, green and blue pixels of its mask select.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    /// The class of every slot; `None` for a slot that a tile with fewer than four classes leaves empty.
+    pub slots: [Option<SurfaceClass>; SLOTS],
+}
+
+impl Palette {
+    /// The slot `class` is drawn in, if this palette has one for it.
+    fn slot_of(self, class: SurfaceClass) -> Option<usize> {
+        self.slots.iter().position(|slot| *slot == Some(class))
+    }
+
+    /// The class of the palette that `class` is drawn with: [`nearest`] and then the table again until a class of
+    /// the palette is reached, slot 0's class as the last resort. `None` only for a palette without any class.
+    fn merge(self, class: SurfaceClass) -> Option<SurfaceClass> {
+        let mut class = class;
+        for _ in 0..NEAREST_STEPS {
+            if self.slot_of(class).is_some() {
+                return Some(class);
+            }
+            match nearest(class) {
+                Some(next) => class = next,
+                None => break,
+            }
+        }
+        self.slots.first().copied().flatten()
+    }
+}
+
+/// The class a ground class without a slot of its own is drawn with (design 5.2): the fixed nearest table. `None`
+/// for the three classes that are nearest to nothing, which go to slot 0.
+fn nearest(class: SurfaceClass) -> Option<SurfaceClass> {
+    match class {
+        SurfaceClass::Meadow | SurfaceClass::Orchard | SurfaceClass::Scrub => {
+            Some(SurfaceClass::Grass)
+        }
+        SurfaceClass::Farmland
+        | SurfaceClass::Settlement
+        | SurfaceClass::WaterBed
+        | SurfaceClass::Tarmac
+        | SurfaceClass::Sand => Some(SurfaceClass::Soil),
+        SurfaceClass::Snow => Some(SurfaceClass::Rock),
+        // the two forest floors point at each other
+        SurfaceClass::ForestConifer => Some(SurfaceClass::ForestDeciduous),
+        SurfaceClass::ForestDeciduous => Some(SurfaceClass::ForestConifer),
+        SurfaceClass::Grass | SurfaceClass::Rock | SurfaceClass::Soil => None,
+    }
+}
+
+/// How many steps of [`nearest`] a class follows before it goes to slot 0: more than any row of the table needs, and
+/// so also the end of the circle the two forest floors walk.
+const NEAREST_STEPS: usize = 4;
+
+/// The palette of one tile and the classes its slots have no room for.
+///
+/// Slot 0 takes the class with the most mask pixels of the tile, then the slots take the rest in descending order;
+/// of two equal counts the class that comes first in [`SurfaceClass::ALL`] wins, so a build is the same every time.
+/// Every other class of the tile comes back in the second map, mapped to the class of the palette it is drawn with
+/// (the fixed nearest table, followed until a class of the palette is reached); its pixels take that class's slot.
+#[must_use]
+pub fn tile_palette(
+    counts: &BTreeMap<SurfaceClass, u32>,
+) -> (Palette, BTreeMap<SurfaceClass, SurfaceClass>) {
+    // a `BTreeMap` is in the order of the classes, so a stable sort by count keeps the ties in that order
+    let mut ranked: Vec<(SurfaceClass, u32)> = counts
+        .iter()
+        .filter(|(_, count)| **count > 0)
+        .map(|(class, count)| (*class, *count))
+        .collect();
+    ranked.sort_by_key(|(_, count)| Reverse(*count));
+    let mut slots = [None; SLOTS];
+    for (slot, (class, _)) in slots.iter_mut().zip(&ranked) {
+        *slot = Some(*class);
+    }
+    let palette = Palette { slots };
+    let mut merged = BTreeMap::new();
+    for (class, _) in ranked.iter().skip(SLOTS) {
+        if let Some(target) = palette.merge(*class) {
+            merged.insert(*class, target);
+        }
+    }
+    (palette, merged)
+}
+
+/// The slot of every class on one tile: the palette's own classes, and for a class the palette has no room for the
+/// slot of the class it is merged into.
+struct TileSlots {
+    palette: Palette,
+    merged: BTreeMap<SurfaceClass, SurfaceClass>,
+}
+
+impl TileSlots {
+    /// The slot `class` is drawn in; a class that no rule reached falls back to slot 0.
+    fn slot(&self, class: SurfaceClass) -> usize {
+        self.palette
+            .slot_of(class)
+            .or_else(|| {
+                self.merged
+                    .get(&class)
+                    .and_then(|target| self.palette.slot_of(*target))
+            })
+            .unwrap_or(0)
+    }
+}
+
+/// The mask colour of a layer slot: black, red, green and blue at full alpha are slots 0 to 3. A tile has no fifth
+/// slot: the game reads the layer of a pixel from its colour and ignores its alpha (`docs/formats/terrain-layers.md`).
 fn mask_rgba(slot: usize) -> [u8; 4] {
     match slot {
         1 => [255, 0, 0, 255],
         2 => [0, 255, 0, 255],
         3 => [0, 0, 255, 255],
-        4 => [0, 0, 0, 128],
         _ => [0, 0, 0, 255],
     }
 }
@@ -164,6 +317,9 @@ pub struct LayerSet {
     pub material_index: Vec<u16>,
     /// Files relative to the world folder, with `/` separators: PNG images and tile materials.
     pub files: Vec<(String, Vec<u8>)>,
+    /// Mask pixels per ground class that a tile draws with the slot of another class, summed over the whole map:
+    /// what the `ground_class_merged` report reads.
+    pub merged: BTreeMap<SurfaceClass, u64>,
     /// Share of the map that the imagery covers (0 without imagery).
     pub imagery_share: f64,
 }
@@ -178,8 +334,6 @@ fn encode_png(img: &image::DynamicImage) -> Vec<u8> {
 struct TileImages {
     satellite: Vec<u8>,
     mask: Vec<u8>,
-    /// The layer slots the mask uses, in slot order.
-    used: Vec<usize>,
     /// Pixels inside the map that the imagery covers, and pixels inside the map.
     covered: u64,
     inside: u64,
@@ -198,12 +352,15 @@ fn bright(rgb: [u8; 3], brightness: f64) -> [u8; 3] {
     })
 }
 
+/// The satellite image and the mask of one tile: the tile's palette decides the slot of every mask pixel, its ground
+/// class the colour of the pixel on the satellite image.
 fn render_tile(
     hm: &Heightmap,
     grid: &TileGrid,
     map_size_m: f64,
     (tx, ty): (u32, u32),
     surfaces: &SurfaceGrid,
+    slots: &TileSlots,
     imagery: Option<&TileImagery<'_>>,
 ) -> Result<TileImages, ImageryError> {
     let size = grid.tile_px;
@@ -231,16 +388,11 @@ fn render_tile(
         .transpose()?;
     let brightness = imagery.map_or(1.0, |i| i.project.imagery.brightness);
     let (mut covered, mut inside) = (0_u64, 0_u64);
-    let mut used = vec![false; SURFACES.len()];
     for py in 0..size {
-        let y = north - (f64::from(py) - overlap + 0.5) * grid.px_m;
         for px in 0..size {
-            let x = west + (f64::from(px) - overlap + 0.5) * grid.px_m;
+            let (x, y) = grid.pixel_pos(map_size_m, tx, ty, px, py);
             let here = hm.sample(x, y);
-            let slot = surfaces.at(x, y).slot();
-            if let Some(flag) = used.get_mut(slot) {
-                *flag = true;
-            }
+            let class = surfaces.at(x, y);
             let seen = painted.as_ref().and_then(|pixels| {
                 let at = usize::try_from(py * size + px).ok()?;
                 pixels.get(at).copied().flatten()
@@ -249,7 +401,7 @@ fn render_tile(
                 inside += 1;
                 covered += u64::from(seen.is_some());
             }
-            mask.put_pixel(px, py, image::Rgba(mask_rgba(slot)));
+            mask.put_pixel(px, py, image::Rgba(mask_rgba(slots.slot(class))));
             if let Some(colour) = seen {
                 // the image holds its own shadows: no baked shading
                 sat.put_pixel(px, py, image::Rgb(bright(colour, brightness)));
@@ -258,7 +410,6 @@ fn render_tile(
             // Light baked shading: the game lights the terrain itself, and deeper shadows made rock faces
             // nearly black.
             let shade = 0.7 + 0.3 * here.hillshade();
-            let rgb = SURFACES.get(slot).map_or([0; 3], |s| s.sat_rgb);
             let lit = |c: u8| {
                 #[expect(
                     clippy::cast_possible_truncation,
@@ -268,20 +419,48 @@ fn render_tile(
                 let v = (f32::from(c) * shade).round().clamp(0.0, 255.0) as u8;
                 v
             };
-            sat.put_pixel(px, py, image::Rgb(rgb.map(lit)));
+            sat.put_pixel(px, py, image::Rgb(class.rgb().map(lit)));
         }
     }
     Ok(TileImages {
         satellite: encode_png(&image::DynamicImage::ImageRgb8(sat)),
         mask: encode_png(&image::DynamicImage::ImageRgba8(mask)),
-        used: used
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, flag)| flag.then_some(slot))
-            .collect(),
         covered,
         inside,
     })
+}
+
+/// The mask pixels of a tile per ground class, the overlap included: every pixel the mask writes has a slot.
+fn tile_counts(
+    grid: &TileGrid,
+    map_size_m: f64,
+    (tx, ty): (u32, u32),
+    surfaces: &SurfaceGrid,
+) -> BTreeMap<SurfaceClass, u32> {
+    let mut counts: BTreeMap<SurfaceClass, u32> = BTreeMap::new();
+    for py in 0..grid.tile_px {
+        for px in 0..grid.tile_px {
+            let (x, y) = grid.pixel_pos(map_size_m, tx, ty, px, py);
+            *counts.entry(surfaces.at(x, y)).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
+/// The palette of one tile and how many of its pixels each merged class costs.
+fn tile_slots(
+    grid: &TileGrid,
+    map_size_m: f64,
+    tile: (u32, u32),
+    surfaces: &SurfaceGrid,
+) -> (TileSlots, BTreeMap<SurfaceClass, u64>) {
+    let counts = tile_counts(grid, map_size_m, tile, surfaces);
+    let (palette, merged) = tile_palette(&counts);
+    let pixels = merged
+        .keys()
+        .map(|class| (*class, u64::from(counts.get(class).copied().unwrap_or(0))))
+        .collect();
+    (TileSlots { palette, merged }, pixels)
 }
 
 /// Builds satellite images, masks and tile materials for the whole map.
@@ -290,6 +469,9 @@ fn render_tile(
 /// example `naves\worlds\berchtesgaden`; `surfaces` decides the ground of every position. Where `imagery`
 /// covers a pixel, the satellite image shows it (times the project's brightness, without baked shading);
 /// everywhere else the class colour with its shading.
+///
+/// Every tile first counts the ground classes of its mask and takes its own four of them ([`tile_palette`]); the
+/// classes that do not fit are drawn with the slot of the class they are merged into.
 ///
 /// # Errors
 ///
@@ -306,9 +488,25 @@ pub fn build_layers(
     let coords: Vec<(u32, u32)> = (0..grid.tiles_y)
         .flat_map(|ty| (0..grid.tiles_x).map(move |tx| (tx, ty)))
         .collect();
+    // A tile's mask cannot be drawn before its palette is known, so the classes of every tile are counted first.
+    let palettes: Vec<(TileSlots, BTreeMap<SurfaceClass, u64>)> = coords
+        .par_iter()
+        .map(|&tile| tile_slots(&grid, map_size_m, tile, surfaces))
+        .collect();
+    let merged = palettes
+        .iter()
+        .fold(BTreeMap::new(), |mut all, (_, pixels)| {
+            for (class, count) in pixels {
+                *all.entry(*class).or_insert(0) += count;
+            }
+            all
+        });
     let rendered: Vec<TileImages> = coords
         .par_iter()
-        .map(|&tile| render_tile(hm, &grid, map_size_m, tile, surfaces, imagery))
+        .zip(palettes.par_iter())
+        .map(|(&tile, (slots, _))| {
+            render_tile(hm, &grid, map_size_m, tile, surfaces, slots, imagery)
+        })
         .collect::<Result<_, _>>()?;
     let (covered, inside) = rendered
         .iter()
@@ -316,7 +514,7 @@ pub fn build_layers(
 
     let mut materials = vec![String::new()];
     let mut files = Vec::with_capacity(coords.len() * 3);
-    for (&(tx, ty), images) in coords.iter().zip(rendered) {
+    for ((&(tx, ty), images), (slots, _)) in coords.iter().zip(rendered).zip(&palettes) {
         materials.push(format!("{prefix}\\data\\layers\\p_{tx:03}-{ty:03}.rvmat"));
         files.push((
             format!("data/layers/s_{tx:03}_{ty:03}_lco.png"),
@@ -328,7 +526,8 @@ pub fn build_layers(
         ));
         files.push((
             format!("data/layers/p_{tx:03}-{ty:03}.rvmat"),
-            tile_material(&grid, tx, ty, prefix, &images.used).into_bytes(),
+            tile_material(&grid, tx, ty, prefix, &slots.palette, &Materials::TEMPERATE)
+                .into_bytes(),
         ));
     }
 
@@ -358,6 +557,7 @@ pub fn build_layers(
         materials,
         material_index,
         files,
+        merged,
         imagery_share,
     })
 }

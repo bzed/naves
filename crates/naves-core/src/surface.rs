@@ -28,21 +28,20 @@ const MAX_GRID_SIZE: u32 = 8192;
 
 /// The ground surfaces.
 ///
-/// The first five have a layer slot of their own: slot 0 is grass (black in the surface mask), 1 rock (red), 2 the
-/// conifer floor (green), 3 soil (blue) and 4 tarmac (alpha 128). The classes the data decides besides them (design
-/// 5.2) have no slot yet: [`SurfaceClass::slot`] gives each of them the slot of its nearest of the five, until every
-/// tile carries a palette of four of its own.
+/// Each class has a ground material of its own (one per climate, design 5.1); a terrain tile has four material
+/// slots, so every tile picks the four classes it has the most of and draws the rest with their nearest of those
+/// (`naves_export::layers::tile_palette`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SurfaceClass {
-    /// Grass (slot 0, black in the mask).
+    /// Grass.
     Grass,
-    /// Rock and bare ground (slot 1, red).
+    /// Rock and bare ground.
     Rock,
-    /// The floor of a conifer forest (slot 2, green).
+    /// The floor of a conifer forest.
     ForestConifer,
-    /// Soil: fields, bare ground, water beds (slot 3, blue).
+    /// Soil: fields, bare ground, water beds.
     Soil,
-    /// Tarmac: the ground of a paved lot (slot 4, selected by alpha 128 in the mask).
+    /// Tarmac: the ground of a paved lot.
     Tarmac,
     /// Meadow and flowers: a drawn meadow or village green.
     Meadow,
@@ -65,7 +64,8 @@ pub enum SurfaceClass {
 }
 
 impl SurfaceClass {
-    /// Every class, in a fixed order: the five with a layer slot first, in slot order, then the others.
+    /// Every class, in a fixed order: of two classes with the same share of a tile, the one that comes first here
+    /// keeps its material slot.
     pub const ALL: [SurfaceClass; 14] = [
         SurfaceClass::Grass,
         SurfaceClass::Rock,
@@ -144,27 +144,6 @@ impl SurfaceClass {
             SurfaceClass::WaterBed => "Water bed",
             SurfaceClass::Snow => "Snow",
             SurfaceClass::Sand => "Sand",
-        }
-    }
-
-    /// The layer slot, 0 to 4: the slot of the class itself for the five that have one, and for the others the slot
-    /// of their nearest of those five (meadow, scrub and orchard are grass, snow is rock, the deciduous floor is the
-    /// conifer floor, sand, farmland, settlement and the water bed are soil).
-    #[must_use]
-    pub fn slot(self) -> usize {
-        match self {
-            SurfaceClass::Grass
-            | SurfaceClass::Meadow
-            | SurfaceClass::Scrub
-            | SurfaceClass::Orchard => 0,
-            SurfaceClass::Rock | SurfaceClass::Snow => 1,
-            SurfaceClass::ForestConifer | SurfaceClass::ForestDeciduous => 2,
-            SurfaceClass::Soil
-            | SurfaceClass::Sand
-            | SurfaceClass::Farmland
-            | SurfaceClass::Settlement
-            | SurfaceClass::WaterBed => 3,
-            SurfaceClass::Tarmac => 4,
         }
     }
 }

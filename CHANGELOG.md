@@ -40,6 +40,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Each terrain tile picks its own four ground materials: the four ground classes with the largest share of the tile,
+  the largest in slot 0 (black in the mask), then the rest in descending order, ties by the order of the classes. The
+  tile's material lists those four and leaves its spare slots empty. A class the tile has no slot for is drawn with
+  its nearest class (meadow, scrub and orchard as grass, snow as rock, the two forest floors with each other, sand,
+  farmland, settlement, water bed and tarmac as soil) and keeps its own colour on the satellite image. Tarmac is a
+  ground class like any other now, and the fifth mask slot by alpha is gone: a mask has the four colours black, red,
+  green and blue, and the satellite colour of a pixel is always the colour of its ground class. The build counts the
+  merged pixels per class in the layer set for the `ground_class_merged` report.
 - OpenStreetMap's ground tags win over the land cover: a drawn meadow is a meadow even where ESA WorldCover says
   cropland, and a drawn forest is a forest floor. The land cover still decides where OpenStreetMap draws nothing, and
   still follows the forest's edge.

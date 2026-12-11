@@ -41,13 +41,6 @@ fn grid_size_is_capped() {
 }
 
 #[test]
-fn every_class_maps_to_the_slot_of_its_nearest_old_class() {
-    // the five layer slots of the masks stay until a tile carries its own palette
-    let slots: Vec<usize> = SurfaceClass::ALL.iter().map(|c| c.slot()).collect();
-    assert_eq!(slots, vec![0, 1, 2, 3, 4, 0, 0, 3, 0, 2, 3, 3, 1, 3]);
-}
-
-#[test]
 fn at_clamps_to_the_map() {
     // 4 x 4 cells of 10 m; the class encodes the cell: column 0 grass, 1 rock, 2 forest, 3 soil
     let grid = SurfaceGrid::from_fn(4, 10.0, |col, _| match col {
@@ -602,15 +595,12 @@ mod fill_polygon {
     }
 
     #[test]
-    fn tarmac_is_slot_four() {
-        assert_eq!(SurfaceClass::Tarmac.slot(), 4);
+    fn tarmac_is_the_fifth_class() {
         assert_eq!(SurfaceClass::Tarmac.name(), "Tarmac");
         assert_eq!(SurfaceClass::ALL.len(), 14);
         assert_eq!(SurfaceClass::ALL.get(4), Some(&SurfaceClass::Tarmac));
         // the average colour of the texture en_tarmac_old_ca: a dark, slightly blue grey
         assert_eq!(SurfaceClass::Tarmac.rgb(), [66, 68, 70]);
-        let slots: Vec<usize> = SurfaceClass::ALL.iter().take(5).map(|c| c.slot()).collect();
-        assert_eq!(slots, [0, 1, 2, 3, 4]);
     }
 
     #[test]
@@ -850,7 +840,7 @@ fn the_osm_layer_is_painted_as_before_the_shared_scanline() {
         for col in 0..built.grid.size {
             let x = (f64::from(col) + 0.5) * built.grid.cell_m;
             let y = (f64::from(row) + 0.5) * built.grid.cell_m;
-            hash ^= built.grid.at(x, y).slot() as u64;
+            hash ^= class_index(built.grid.at(x, y));
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
     }

@@ -93,37 +93,46 @@ names show how many slots a tile uses (`P_000-000_L00` uses one):
 | 5 or more | colours at alpha 128 | 4 and up (Livonia's masks: alpha 128 selects slot 4 and alpha 0 slot 5, whatever the colour) |
 
 Livonia's masks use the same colours (71 of its masks fitted against their material variants, 3840 land cells without
-a violation: alpha 128 is slot 4, alpha 0 is slot 5, the colour of such a pixel is free). Náves uses five slots:
+a violation: alpha 128 is slot 4, alpha 0 is slot 5, the colour of such a pixel is free). Náves writes four slots, and
+**which ground class a slot holds is the tile's own choice** (the palette, below):
 
-| Slot | Class | Mask | Texture (`dz\surfaces_bliss\data\terrain\`) |
-|---|---|---|---|
-| 0 | grass | `(0, 0, 0, 255)` | `en_grass1` |
-| 1 | rock | `(255, 0, 0, 255)` | `en_stones` |
-| 2 | forest | `(0, 255, 0, 255)` | `en_forest_con` |
-| 3 | soil | `(0, 0, 255, 255)` | `en_soil` |
-| 4 | tarmac | `(0, 0, 0, 128)` | `en_tarmac_old` |
+| Slot | Mask colour | A tile of Livonia |
+|---|---|---|
+| 0 | black, alpha 255 | grass |
+| 1 | red, alpha 255 | rock |
+| 2 | green, alpha 255 | forest |
+| 3 | blue, alpha 255 | soil |
 
-Slots 2 and 3 are read from Bohemia's sample; check them in the game before relying on them (see the test notes in
-`AGENTS.md`).
+Slots 2 and 3 are read from Bohemia's Test_Terrain sample; the in-game check of 2026-12-11 (below) drew all four
+slots of a tile.
 
-Slot 4 is the paved ground of lots (car parks and the like). Its class is `en_tarmacold` of `surfaces_bliss`, whose
-files are `en_tarmac_old_nopx.paa` and `en_tarmac_old_ca.paa` (the game's `en_tarmac` has no texture files, and
-Livonia uses `en_tarmac_old`); on the satellite image and in the surface overlay it has the average colour of the
-texture, `(66, 68, 70)`. The mask value `(0, 0, 0, 128)` is Livonia's alpha 128 with black as the free colour.
+Náves paints slot 0 with the class that has the most mask pixels on the tile, then the slots in descending order; of
+two equal shares the class that comes first in `SurfaceClass::ALL` wins. A tile with fewer than four classes leaves
+the remaining slots empty (empty stages, as in Livonia's own materials of tiles that use fewer layers). The class of a
+slot is the tile's material, not a fixed one: see *Per-tile palettes and the climate worlds* for the in-game check.
 
-**The fifth layer does not show in the game.** Game check of 2026-11-27 on the Berchtesgaden example (a car park of
-12 600 m² and others, mask pixels written with slot 4's value and a tile material that lists the layer): the client draws
-the layer of the pixel's *colour* and ignores its alpha. Alpha 0, 64, 128 and 192 with black gave grass, with red rock,
-with green forest, with blue soil; swapping the tarmac textures for stones in `Stage11`/`Stage12` changed nothing; the
-same result came with Livonia's own mask file (`M_000_005_lca.paa`, whose alpha 128 patches show the layer of their
-colour) in a tile material of the same shape as Livonia's (`TerrainX`, slot 4 in `Stage11`/`Stage12`, empty slots as
-`texture = ""`), with Livonia-style material names (`p_XXX-YYY_L00_L01_L02_L03_L04_N.rvmat`) and with `UsedTerrainMaterials`
-(the generated config inherits Livonia's list anyway). Whether Livonia's own alpha channels work in
-the game was not checked on Livonia itself; if they do, what makes them work is not in the mask, the tile material, the
-material names or the config. Paved lots are painted soil (slot 3) instead
-(`TARMAC_PAINTED` is off); the generator still knows the class and writes slot 4 for it, so a later finding can switch
-it on again. A tile material names the tarmac textures in `Stage11` and `Stage12` only if its mask has a slot 4 pixel
-(including the overlap), so with the fallback on every tile is written exactly as before the layer existed.
+The surface of a class is the file the tile material names; the temperate ones are `en_grass1`, `en_stones`,
+`en_forest_con`, `en_forest_dec`, `en_soil`, `en_stubble`, `en_flowers1` (meadow), `en_tarmac_old`, and snow and sand
+come from the DLC packs (`sakhal_snow`, `nasdara_sand`). The table under *Which climates have which surfaces* lists
+them all.
+
+A class that a tile has no slot for is drawn with its nearest class (the fixed table in `naves-export`): meadow,
+scrub and orchard with grass, the farmland, the settlement, the water bed, sand and tarmac with soil, snow with rock,
+and the two forest floors with each other. Its mask pixels take the target's slot, while the satellite image keeps the
+class's own colour.
+
+**There is no fifth slot.** A fifth layer by alpha does not show in the game. Game check of 2026-11-27 on the
+Berchtesgaden example (a car park of 12 600 m² and others, mask pixels written with `(0, 0, 0, 128)` and a tile
+material that lists the layer): the client draws the layer of the pixel's *colour* and ignores its alpha. Alpha 0, 64,
+128 and 192 with black gave grass, with red rock, with green forest, with blue soil; swapping the tarmac textures for
+stones in `Stage11`/`Stage12` changed nothing; the same result came with Livonia's own mask file (`M_000_005_lca.paa`,
+whose alpha 128 patches show the layer of their colour) in a tile material of the same shape as Livonia's
+(`TerrainX`, slot 4 in `Stage11`/`Stage12`, empty slots as `texture = ""`), with Livonia-style material names
+(`p_XXX-YYY_L00_L01_L02_L03_L04_N.rvmat`) and with `UsedTerrainMaterials` (the generated config inherits Livonia's
+list anyway). Whether Livonia's own alpha channels work in the game was not checked on Livonia itself; if they do,
+what makes them work is not in the mask, the tile material, the material names or the config. Tarmac is therefore a
+ground class like any other: it fights for a slot in the tile's palette (nearest: soil), and `TARMAC_PAINTED` still
+paints a paved lot soil, so a tile with a lot lists tarmac only if some other ground gave it the class.
 
 ## Where grass ends
 
@@ -160,7 +169,8 @@ Livonia's tile materials have `PixelShaderID = "TerrainX"`, `VertexShaderID = "T
 - `Stage0` = satellite image (`texGen = 3`), `Stage1` = mask (`texGen = 4`),
 - `Stage2` = the placeholder `#(rgb,1,1,1)color(0.5,0.5,0.5,1,cdt)` (`texGen = 0`),
 - `Stage3 … Stage14` = six layers as pairs: the layer's `_nopx` texture (`texGen = 1`), then its `_ca` texture
-  (`texGen = 2`); an unused layer has `texture = ""` (Náves lists slot 4, tarmac, only on tiles whose mask uses it),
+  (`texGen = 2`); an unused layer has `texture = ""` (Náves writes the four slots of the tile's palette and leaves the
+  other two empty; a tile with fewer than four classes leaves its spare slots empty too),
 - `TexGen0` identity, `TexGen1` and `TexGen2` scale the surface textures by 10.
 
 The file name lists the layer ids of the six slots (`P_000-000_L00_L01_L02_L10_L09_L04.rvmat`; `N` = unused slot).
