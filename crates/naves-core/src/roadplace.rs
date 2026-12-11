@@ -607,7 +607,9 @@ struct Placer<'a> {
     needs: Vec<Vec<usize>>,
     /// Poses fixed by placed junctions: where a side arm starts, heading away from the through road.
     fixed: BTreeMap<Arm, Pose>,
-    /// How much of the end of a side arm to leave out, because it ends on a through road without junction.
+    /// The default depth of the end of a side arm that ends on a through road without junction, used for the length
+    /// check; the depth the end is placed at is searched (see [`crate::overlay_end::candidate_depths`]), except for a
+    /// start of a part whose far end is fitted to a fixed port, which keeps this depth.
     trim: BTreeMap<Arm, f64>,
     /// The road that a trimmed arm ends under: its end has to lie wholly under it (see [`crate::overlay_end`]).
     under: BTreeMap<Arm, EndUnder>,

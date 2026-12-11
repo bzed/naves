@@ -307,7 +307,12 @@ gravel), one road lies on top of the other. The higher road is the one of the be
 street, asphalt 3, gravel, dirt track); of two of the same surface the longer one. It runs on unchanged. A lower road
 that ends on it stops under it with its whole end hidden: both corners of its square end lie at least 1 m inside the
 higher road's edge, also where the two meet at an angle or the higher road bends there (the end may reach past the
-centre line for that). It has no end cap there. A lower road that crosses it (two higher roads that leave it on opposite sides) is interrupted: it ends under one edge and starts again under
+centre line for that). It has no end cap there. The end is hidden by choosing its depth: the build tries the default
+depth (2 m inside the edge) and then depths from 1 m inside the edge towards the other road's centre line in steps of 0.5 m, and keeps the first
+at which both corners are hidden. The search gives up after three tries in a row that did not improve on the best, so
+an end that a finer search could still hide may be left showing. Where no place hides the end, or the road is fitted at
+its other end to a junction piece (that part keeps the default depth, because another start would move its pieces off
+the piece's port), the end is placed where it shows least and the build reports `overlay_end_shows`. A lower road that crosses it (two higher roads that leave it on opposite sides) is interrupted: it ends under one edge and starts again under
 the other; two higher roads that leave it on the same side (a fork) do not interrupt it, they end on it. A higher road that ends on a lower one lies on top of it, again without an end cap and with its end wholly on the lower road. Under the higher road the lower
 road is 5 cm below its surface, across the higher road's whole width and not only at the end, so the two surfaces do
 not flicker and the lower road does not rise through the higher one where it comes down a slope onto it (on a steep bank it is held there only where that costs at most a metre of earthwork, and never at a crossing whose height is given by a levelled bridge); the ground there lies on the

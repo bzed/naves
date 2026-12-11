@@ -398,13 +398,22 @@ either side.
 
 **`overlay_end_shows`: "The end of road ... shows 0.8 m beyond the edge of the road it ends under: they meet at 20 degrees"**
 Where two roads meet without a junction piece, the road that stops ends under the other one, with both corners of its
-square end at least 1 m inside the other road's edge. Where the two meet at a flat angle and the other road is not
-much wider, no place for the end hides both corners: one corner shows beside the other road by the distance in the
-message. The road is placed anyway, at the place where it shows least, and can be driven. To fix it, make the side road
-arrive more nearly square: the clean-up's square joins do that where the main road is straight there; otherwise move
-the node in the data (OpenStreetMap). Or accept it. The distance is never more than the half widths of the two
-roads added: an end that lies farther from the other road does not lie under it and is reported as a `road_gap`
-instead.
+square end at least 1 m inside the other road's edge. The build tries several depths for the end and places it where
+it shows least; when that is not zero, one corner shows beside the other road by the distance in the message, and
+the message gives the angle at which the two roads meet. The road is placed anyway and can be driven. There are three
+causes, and the angle is only the first:
+- The roads meet at a flat angle and the other road is not much wider, so that no place hides both corners.
+- The road is fitted at its other end to a junction piece. A start of such a part is not moved to another depth,
+  because that would move its pieces off the piece's port, so it keeps the default depth and can show at any angle.
+- The road arrives at the crossing: its last piece cannot be placed to the metre. The depths are tried in steps of
+  0.5 m and the search stops after three tries in a row without improvement, so some ends that a finer search
+  could hide are reported instead. About a third of the findings on the Berchtesgaden example are at 50 degrees or
+  more.
+
+To fix it, make the side road arrive more nearly square where the angle is flat: the clean-up's square joins do that
+where the main road is straight there; otherwise move the node in the data (OpenStreetMap). Or accept it. The
+distance is never more than the half widths of the two roads added: an end that lies farther from the other road
+does not lie under it and is reported as a `road_gap` instead ("does not reach the road it ends under", below).
 
 **`ramp_dropped`: "The ramp 1234567 between 8901234 and 5678901 is not needed at the level crossing: dropped"**
 A road tagged `highway=*_link` (a ramp or slip road) runs between the two roads of a level crossing — from a node on the
