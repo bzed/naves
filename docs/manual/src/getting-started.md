@@ -113,16 +113,18 @@ Add ESA WorldCover tiles and OpenStreetMap extracts to the `[sources]` table
 (see [the project file](project-file.md#sources)) and `naves build` paints the ground from them. For every cell
 of the map the first answer wins:
 
-1. an OpenStreetMap area: water and reservoirs (soil), bare rock, scree, shingle and glaciers (rock), and
-   residential, industrial, commercial, farmyard and military land (soil); where areas overlap, water beats rock
-   beats built-up land;
-2. the WorldCover class: tree cover is forest, grassland, shrubland and wetland are grass, cropland, built-up
-   land and water are soil, and bare ground, snow and moss are rock;
-3. the slope and altitude rules of the first version.
+1. an OpenStreetMap water area (a lake, a reservoir) or a paved car park;
+2. an OpenStreetMap ground area: meadow, grass, scrub, farmland, orchard, a forest floor with its leaf type, snow
+   and ice, sand, rock, and the ground of a settlement. Where areas overlap, the smallest one decides;
+3. the WorldCover class: tree cover is a forest floor, grassland and wetland are grass, shrubland is scrub,
+   cropland is farmland, built-up land is settlement, water is a water bed, and bare ground, snow and moss are
+   rock — bare ground is sand on a map whose climate is `dry`;
+4. the slope and altitude rules of the first version.
 
+OpenStreetMap wins over the land cover: a drawn meadow is a statement about that field, WorldCover a classifier.
 Real data is never overridden by the rules: grassland on a steep slope stays grass. If the files do not cover
 the whole map, the build says how much of it the rules decided and does not fail. Náves reads only the part of
-a WorldCover file that the map needs.
+a WorldCover file that the map needs. [Ground](ground.md) lists every class and the tags that give it.
 
 **Import the OpenStreetMap data once.** The build does not read the extracts in `sources.osm`. It reads the
 project's own copy of the OpenStreetMap data of the map's area, which `naves osm import` cuts out of the extracts
