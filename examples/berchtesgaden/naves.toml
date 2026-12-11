@@ -14,6 +14,9 @@ height = 0.5
 terrain_size = 2048
 land_size = 256
 
+[ground]
+snow_line_m = 2450.0
+
 [sources]
 dem = [
     "dem/Copernicus_DSM_COG_10_N47_00_E012_00_DEM.tif",

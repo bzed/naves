@@ -21,6 +21,9 @@ west.
 | Ground | ESA WorldCover (one tile) and OpenStreetMap (Oberbayern and Austria: the south and east of the map are Austrian) |
 | Satellite image | Sentinel-2, one clear scene of 2025-09-19 (10 m), which covers the whole map |
 
+The project sets `[ground] snow_line_m = 2450.0`: the temperate default of 2900 m is above the Watzmann (2713 m), and
+the Watzmann glacier is not in OpenStreetMap, so without it the massif showed no snow at all.
+
 ## Fetch the inputs
 
 None of the input files are in the repository: about 340 MB of elevation, 85 MB of land cover, the OpenStreetMap
