@@ -1923,16 +1923,24 @@ fn narrow(v: f64) -> f32 {
     narrowed
 }
 
-/// Whether a paved lot is painted as [`SurfaceClass::Tarmac`]: the fifth ground layer, layer slot 4 with the mask
-/// value (0, 0, 0, 128). **Off**: the game check of 2026-11-27 showed that the client ignores the alpha of a map's
-/// mask for the layer choice (alpha 0, 64, 128 and 192 all gave the layer of the colour, also with Livonia's own mask
-/// file and a tile material that lists the fifth layer), so slot 4 never shows and a paved lot is painted soil, the
-/// plan's fallback. This constant and [`lot_classes`] are the one place where that happens.
+/// Whether a paved lot keeps its [`SurfaceClass::Tarmac`] instead of being painted soil.
+///
+/// **Off**: a paved lot is painted [`SurfaceClass::Soil`], and since no lot hands tarmac to the ground, the tarmac
+/// material is never used. This is the state since the fifth layer was disproved: the game check of 2026-11-27 found
+/// that the client takes the layer from the *colour* of a mask pixel and ignores its alpha (alpha 0, 64, 128 and 192
+/// all gave the layer of the colour, also with Livonia's own mask file and a tile material that listed the fifth
+/// layer), so a fifth slot by alpha does not exist.
+///
+/// **On**: tarmac is a ground class like any other. It competes for one of the four slots of a tile's palette by its
+/// share of that tile ([`crate::layers::tile_palette`]), and where it does not make the four it is drawn with its
+/// nearest class, soil. Switching it on is a decision of its own, and it wants an in-game check that
+/// `en_tarmac_old` on a real lot looks right first. This constant and [`lot_classes`] are the one place where that
+/// happens.
 pub const TARMAC_PAINTED: bool = false;
 
 /// The classes the lots are painted with, from the decided ones: [`SurfaceClass::Tarmac`] becomes
-/// [`SurfaceClass::Soil`] when `tarmac_painted` is off. The single fallback for a slot 4 that does not work (see
-/// [`TARMAC_PAINTED`]); the order and the ids stay as they are.
+/// [`SurfaceClass::Soil`] when `tarmac_painted` is off (see [`TARMAC_PAINTED`]); the order and the ids stay as they
+/// are.
 #[must_use]
 pub fn lot_classes(
     classes: &[(String, SurfaceClass)],

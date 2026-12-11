@@ -27,6 +27,8 @@ MAX_OFFSET_M = 0.5  # how far the camera may be from the asked position before t
 SHOT_WIDTH = 1280  # the shots are scaled down to this width, the size of the sheets' cells
 DEFAULT_SIZE = (1280, 720)  # the game window when the run has no SHOT_SIZE to pass on
 SHEET = 6  # sites per contact sheet
+ACK_TIMEOUT_S = 40  # how long a later acknowledgement may take
+FIRST_ACK_TIMEOUT_S = 240  # and the first one: a cold or a dry map still loads its sound sets
 
 
 def write(path, text):
@@ -57,6 +59,27 @@ def shot_size(env):
     if w <= 0 or h <= 0:
         raise ValueError(f"SHOT_SIZE must be positive, not {text!r}")
     return (w, h)
+
+
+def ack_timeout(env):
+    """The timeout of the run's first acknowledgement in seconds: NAVES_ACK_TIMEOUT, else
+    FIRST_ACK_TIMEOUT_S (240).
+
+    A map whose world class is Sakhal or Nasdara needs much longer to get going than Livonia's: the client was
+    still loading sound sets after 40 s, and the run gave up before the mission polled. Every later
+    acknowledgement has the client up and the world streamed in, and keeps ACK_TIMEOUT_S.
+    Raises ValueError for a value that is not a positive whole number of seconds.
+    """
+    text = env.get("NAVES_ACK_TIMEOUT", "").strip()
+    if not text:
+        return FIRST_ACK_TIMEOUT_S
+    try:
+        timeout = int(text)
+    except ValueError:
+        raise ValueError(f"NAVES_ACK_TIMEOUT must be whole seconds, not {text!r}") from None
+    if timeout <= 0:
+        raise ValueError(f"NAVES_ACK_TIMEOUT must be positive, not {text!r}")
+    return timeout
 
 
 def grim_args(env):
@@ -186,7 +209,7 @@ def keep_probe(client_prof, folder, name):
     return camera_offset(text)
 
 
-def wait_ack(path, seq, timeout=40):
+def wait_ack(path, seq, timeout=ACK_TIMEOUT_S):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         try:
@@ -204,6 +227,7 @@ def main():
     sites_file, out, server_prof, client_prof, state, *ids = sys.argv[1:]
     try:
         grim = grim_args(os.environ)
+        first_ack = ack_timeout(os.environ)
     except ValueError as e:
         sys.exit(f"error: {e}")
     with open(sites_file) as f:
@@ -230,7 +254,7 @@ def main():
         seq += 1
         write(os.path.join(server_prof, "nc_site.txt"),
               f"{seq} {s['x'] - fx * (back + 4):.1f} {s['z'] - fz * (back + 4):.1f}")
-        if wait_ack(os.path.join(server_prof, "nc_site_ack.txt"), seq) is None:
+        if wait_ack(os.path.join(server_prof, "nc_site_ack.txt"), seq, timeout=first_ack) is None:
             sys.exit(f"site {s['id']}: the server did not acknowledge the teleport")
         name = f"{s['id']:02d}-{s['category']}"
         probes = os.path.join(out, "probes")
@@ -243,7 +267,9 @@ def main():
             command = (f"{seq} 1 {s['x'] - fx * bk:.1f} {s['z'] - fz * bk:.1f} {dy} "
                        f"{yaw:.1f} {pitch:.1f} 1.0")
             write(os.path.join(client_prof, "nc_cam.txt"), command)
-            if wait_ack(os.path.join(client_prof, "nc_ack.txt"), seq) is None:
+            # the first camera move of the run is the one a cold or a dry map makes it wait for
+            if wait_ack(os.path.join(client_prof, "nc_ack.txt"), seq,
+                        timeout=first_ack if first else ACK_TIMEOUT_S) is None:
                 sys.exit(f"site {s['id']}: the client did not acknowledge the camera")
             # the world around a new position streams in; the first one takes longest
             time.sleep((25 if first else 9) if kind == "eye" else 4)

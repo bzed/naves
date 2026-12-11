@@ -95,6 +95,7 @@ fn builds_mod_keys_and_mission() {
         "data/layers/m_000_000_lca.paa",
         "ce/cfgenvironment.xml",
         "ce/env/bear_territories.xml",
+        "scripts/5_Mission/naves_climate.c",
     ] {
         assert!(
             names.iter().any(|l| l == wanted),
@@ -114,6 +115,13 @@ fn builds_mod_keys_and_mission() {
     );
     assert!(out.mod_dir.join("keys/naves_test.bikey").is_file());
     assert!(proj.join("secrets/naves_test.biprivatekey").is_file());
+    // the map's climate: a mission script that answers for this world's name
+    let script = std::fs::read_to_string(
+        proj.join("build/staging/pack/naves/worlds/test/scripts/5_Mission/naves_climate.c"),
+    )
+    .unwrap();
+    assert!(script.contains("modded class MissionBase"), "{script}");
+    assert!(script.contains(r#"worldName == "test""#), "{script}");
     assert!(
         out.mod_dir
             .join("addons/naves_test.pbo.naves_test.bisign")
@@ -570,8 +578,8 @@ fn sat_at(proj: &Path, p: &Project, lat: f64, lon: f64) -> [u8; 3] {
     [r, g, b]
 }
 
-/// The pixel of a tile image (`m_..._lca` or `s_..._lco`) at a latitude and longitude.
-fn layer_pixel(proj: &Path, p: &Project, lat: f64, lon: f64, kind: &str, suffix: &str) -> [u8; 4] {
+/// The tile (`tx`, `ty`) that holds a latitude and longitude, and the pixel of that tile's image.
+fn tile_pixel(p: &Project, lat: f64, lon: f64) -> (u32, u32, u32, u32) {
     let (x, y) = MapGeo::new(p).unwrap().to_map(lat, lon).unwrap();
     let grid = tile_grid(p.map_size_m(), p.grid.land_size);
     let overlap = f64::from(grid.overlap_px);
@@ -581,13 +589,54 @@ fn layer_pixel(proj: &Path, p: &Project, lat: f64, lon: f64, kind: &str, suffix:
     let ty = f64::from(grid.tiles_y) - 1.0 - ty_from_south;
     let px = (x - tx * tile_m) / grid.px_m + overlap;
     let py = ((ty_from_south + 1.0) * tile_m - y) / grid.px_m + overlap;
-    let name = format!("{kind}_{:03}_{:03}_{suffix}.paa", tx as u32, ty as u32);
-    let path = proj
-        .join("build/staging/P/naves/worlds/test/data/layers")
-        .join(name);
+    (tx as u32, ty as u32, px as u32, py as u32)
+}
+
+/// The folder the build stages the terrain layers in.
+fn layers_dir(proj: &Path) -> std::path::PathBuf {
+    proj.join("build/staging/P/naves/worlds/test/data/layers")
+}
+
+/// The pixel of a tile image (`m_..._lca` or `s_..._lco`) at a latitude and longitude.
+fn layer_pixel(proj: &Path, p: &Project, lat: f64, lon: f64, kind: &str, suffix: &str) -> [u8; 4] {
+    let (tx, ty, px, py) = tile_pixel(p, lat, lon);
+    let path = layers_dir(proj).join(format!("{kind}_{tx:03}_{ty:03}_{suffix}.paa"));
     let paa = dayzmake_core::paa::Paa::read(&mut std::fs::File::open(path).unwrap()).unwrap();
     let image = paa.to_dynamic_image().unwrap().to_rgba8();
-    image.get_pixel(px as u32, py as u32).0
+    image.get_pixel(px, py).0
+}
+
+/// The tile material of the tile that holds a latitude and longitude.
+fn tile_material_text(proj: &Path, p: &Project, lat: f64, lon: f64) -> String {
+    let (tx, ty, _, _) = tile_pixel(p, lat, lon);
+    std::fs::read_to_string(layers_dir(proj).join(format!("p_{tx:03}-{ty:03}.rvmat"))).unwrap()
+}
+
+/// The mask colour that selects the layer of `surface` in the tile material of the tile that holds the position.
+/// Every tile picks its own four materials, so which slot a class gets is the tile's business; that it got one at
+/// all is what the build tests check.
+fn mask_colour_of(proj: &Path, p: &Project, lat: f64, lon: f64, surface: &str) -> [u8; 4] {
+    let text = tile_material_text(proj, p, lat, lon);
+    let mut stage_without = None;
+    for line in text.lines() {
+        if let Some(rest) = line.trim().strip_prefix("class Stage") {
+            let number = rest.split_whitespace().next().unwrap_or("");
+            stage_without = number.trim_end_matches('{').parse::<usize>().ok();
+            continue;
+        }
+        if !line.contains(surface) {
+            continue;
+        }
+        let stage = stage_without.unwrap_or_else(|| panic!("no stage before {surface}:\n{text}"));
+        return match stage.saturating_sub(3) / 2 {
+            0 => [0, 0, 0, 255],
+            1 => [255, 0, 0, 255],
+            2 => [0, 255, 0, 255],
+            3 => [0, 0, 255, 255],
+            other => panic!("stage {stage} is slot {other}, which a tile does not have:\n{text}"),
+        };
+    }
+    panic!("the tile material does not name {surface}:\n{text}");
 }
 
 /// The latitude and longitude of a spot inside the project's area where the land cover is `code` all
@@ -633,14 +682,14 @@ fn land_cover_reaches_the_mask() {
     let (lat, lon) = spot_with_code(&p, 10);
     assert_eq!(
         mask_at(&proj, &p, lat, lon),
-        [0, 255, 0, 255],
-        "trees: forest, green"
+        mask_colour_of(&proj, &p, lat, lon, "en_forest_con"),
+        "trees: the conifer floor, in the slot the tile gives it"
     );
     let (lat, lon) = spot_with_code(&p, 30);
     assert_eq!(
         mask_at(&proj, &p, lat, lon),
-        [0, 0, 0, 255],
-        "grassland: black"
+        mask_colour_of(&proj, &p, lat, lon, "en_grass1"),
+        "grassland: grass, in the slot the tile gives it"
     );
 }
 
@@ -650,8 +699,12 @@ fn osm_reaches_the_mask() {
     project(&proj, INSIDE);
     let p = with_sources(&proj, &[], &["koenigssee.osm.pbf"]);
     build(&proj, &env.tools(), &quiet).unwrap();
-    // the Königssee: soil, blue
-    assert_eq!(mask_at(&proj, &p, 47.5534, 12.9765), [0, 0, 255, 255]);
+    // the Königssee: soil, in the slot the tile gives it
+    let (lat, lon) = (47.5534, 12.9765);
+    assert_eq!(
+        mask_at(&proj, &p, lat, lon),
+        mask_colour_of(&proj, &p, lat, lon, "en_soil")
+    );
 }
 
 #[test]
@@ -724,6 +777,34 @@ fn full_coverage_does_not_warn() {
     with_sources(&proj, &["koenigssee.tif"], &["koenigssee.osm.pbf"]);
     let out = build(&proj, &env.tools(), &quiet).unwrap();
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+}
+
+#[test]
+fn a_cold_build_warns_when_the_world_pack_is_missing() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    p.climate = naves_core::climate::Climate::Cold;
+    p.save(&proj).unwrap();
+    // the fake install has every DLC folder, so the cold world class is there
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    assert!(
+        !out.warnings
+            .iter()
+            .any(|w| w.contains("world_pack_missing")),
+        "{:?}",
+        out.warnings
+    );
+    // an install without the Sakhal folder cannot give the client the class `Sakhal`, and the build says so
+    let dayz = env.steam.join("steamapps/common/DayZ");
+    std::fs::remove_file(dayz.join("sakhal/Addons/worlds_sakhal.ebo")).unwrap();
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    assert!(
+        out.warnings.iter().any(|w| w.contains("world_pack_missing")
+            && w.contains("DZ_Worlds_Sakhal")
+            && w.contains("sakhal/Addons/worlds_sakhal.ebo")),
+        "{:?}",
+        out.warnings
+    );
 }
 
 #[test]
@@ -838,8 +919,8 @@ fn old_project_builds_the_same() {
     let dir = proj.join("build/staging/P/naves/worlds/test/data/layers");
     let hash = fnv(&std::fs::read(dir.join("s_000_000_lco.paa")).unwrap());
     assert_eq!(
-        hash, 8_351_041_523_265_022_602,
-        "satellite image of tile 0, 0 (as it was before imagery existed; pinned again for dayzmake-core 0.6.1: the LZO encoder is rust-lzo1x, which writes other streams than lzo1x and 0.6.0; two runs give the same bytes)"
+        hash, 4_858_465_696_385_464_432,
+        "satellite image of tile 0, 0 (as it was before imagery existed; pinned again for the per-tile ground palettes and for the satellite colour that now is each ground class's own even where the tile draws it with another class's material, so a meadow or a scrub patch no longer takes the grass colour; and for dayzmake-core 0.6.1: the LZO encoder is rust-lzo1x, which writes other streams than lzo1x and 0.6.0; two runs give the same bytes)"
     );
 }
 

@@ -1,0 +1,140 @@
+<!--
+SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Ground
+
+Every cell of the map has one ground class: grass, rock, snow, a meadow, a forest floor and so on. The class decides
+what the terrain looks like from close up (the ground material, and with it the grass tufts and plants the game draws)
+and what colour the cell has on the satellite image where there is no imagery. This page says where each class comes
+from and in what order the sources are asked.
+
+## The order of the sources
+
+The first source that has an answer decides a cell:
+
+1. **Water beds**: the lakes and reservoirs of OpenStreetMap (`natural=water`, `landuse=reservoir`). River beds come
+   with the water stage.
+2. **Paved lots**: a car park or a camp site with a paved surface.
+3. **OpenStreetMap ground areas**: everything else OpenStreetMap draws — meadows, grass, scrub, farmland, orchards,
+   forests, snow and ice, sand and beaches, rock faces, and settlements. Where areas overlap, the **smallest** one
+   decides: a scrub patch drawn inside a forest, a park drawn inside a village, or a forest inside a training area is
+   the more specific drawing. Two areas of the same size are decided in the order they were read in (ways, then
+   relations, each by number), so a build is the same every time.
+4. **The land cover** ([ESA WorldCover](https://esa-worldcover.org/)): 10 m pixels of tree cover, grassland,
+   cropland and so on, for everything OpenStreetMap does not draw.
+5. **Height and slope**: snow above the snow line, bare rock on slopes above 35° and above the grass line, grass
+   everywhere else. This is what a map looks like when neither source has data for a cell.
+
+**OpenStreetMap wins over the land cover.** A drawn meadow is a statement about that field; WorldCover is a classifier
+that guesses from a satellite image. This decides the ground class of a cell only: the outline of a forest that
+vegetation fills still comes from WorldCover (the design's section 5.3), and that stage comes later.
+
+## The classes
+
+| Class | Comes from |
+|---|---|
+| water bed | OpenStreetMap `natural=water`, `landuse=reservoir`; WorldCover water |
+| tarmac | a paved lot (car park, camp site, rest area) |
+| snow | OpenStreetMap `natural=glacier`; WorldCover snow and ice; ground above the snow line |
+| sand | OpenStreetMap `natural=sand`, `beach`, `desert`; WorldCover bare ground in a `dry` climate |
+| rock | OpenStreetMap `natural=bare_rock`, `scree`, `shingle`, `landuse=quarry`; WorldCover bare ground and moss outside a `dry` climate; a slope above 35° or ground above the grass line |
+| meadow | OpenStreetMap `landuse=meadow`, `natural=grassland`, `landuse=village_green` |
+| grass | OpenStreetMap `landuse=grass`, `leisure=park`, `garden`, `pitch`, `golf_course`, `landuse=cemetery`, `recreation_ground`, `allotments`, `natural=heath`, `fell`; WorldCover grassland and wetland |
+| scrub | OpenStreetMap `natural=scrub`; WorldCover shrubland |
+| farmland | OpenStreetMap `landuse=farmland`; WorldCover cropland |
+| orchard | OpenStreetMap `landuse=orchard`, `vineyard` |
+| forest floor (conifer) | OpenStreetMap `landuse=forest` and `natural=wood` without a broad-leaved `leaf_type`; WorldCover tree cover and mangroves |
+| forest floor (deciduous) | OpenStreetMap forest and wood with `leaf_type=broadleaved` (or the old `wood=deciduous`) |
+| settlement | OpenStreetMap `landuse=residential`, `retail`, `commercial`, `industrial`, `farmyard`, `military`; WorldCover built-up land. It is drawn as soil until buildings come |
+| grass (fallback) | ground below the grass line that no source covers |
+
+## Slots on a tile
+
+A terrain tile has four layer slots (black, red, green and blue in its mask), so it shows at most four ground
+materials. **Every tile picks its own four**: the classes with the most pixels on that tile, the largest share in slot
+0, then the others in descending order. Two classes with the same share are decided by the class order of the code
+(`SurfaceClass::ALL`: grass, rock, the conifer floor, soil, tarmac, meadow, scrub, farmland, orchard, the deciduous
+floor, settlement, water bed, snow, sand) — the one that comes first there keeps its slot. The tile's material lists
+those four and leaves the spare slots empty, so a tile with two classes names two materials and a tile with five names
+four.
+
+A class that a tile has no slot for is drawn with its nearest class: a meadow, scrub and an orchard with grass, snow
+with rock, the deciduous floor with the conifer floor, and sand, farmland, the settlement, tarmac and the water bed
+with soil. A nearest class that is itself not on the tile follows the same table once more, and a class that ends
+nowhere — grass, rock and soil have no nearest class at all — is drawn with the class of slot 0. The affected pixels
+take that class's slot in the mask and keep their own colour on the satellite image. On most tiles four or fewer
+classes occur, so merging is the exception.
+
+The seam between two tiles of different palettes is a hard, straight line; where both name the same surface the seam
+is invisible. Grass tufts and other clutter follow the surface, so they end at the seam where the surfaces differ.
+
+## Materials per climate
+
+The climate (`climate` at the top of `naves.toml`) picks the world class the map inherits and, with it, which game
+surfaces the ground classes are drawn with. What the game plants on a surface comes with it: snow and sand have no
+clutter, grass and the forest floors have theirs.
+
+| Class | `temperate` | `cold` | `dry` |
+|---|---|---|---|
+| grass | `en_grass1` | `sakhal_grass_green` | `nasdara_grass_dry` |
+| meadow | `en_flowers1` (with the grass normal map) | `sakhal_grass_brown` | `nasdara_grass_dry` |
+| rock | `en_stones` | `sakhal_gravel` | `nasdara_stony` |
+| forest floor (conifer) | `en_forest_con` | `sakhal_forest_spruce` | `nasdara_forest_pine` |
+| forest floor (deciduous) | `en_forest_dec` | `sakhal_forest_birch` | `nasdara_forest_pine` |
+| soil, settlement, water bed | `en_soil` | `en_soil` | `nasdara_soil` |
+| farmland | `en_stubble` | `en_soil` | `nasdara_soil` |
+| scrub, orchard | `en_grass1` | `sakhal_grass_green` | `nasdara_grass_dry` |
+| tarmac | `en_tarmac_old` | `en_tarmac_old` | `en_tarmac_old` |
+| snow | `sakhal_snow` | `sakhal_snow` | `sakhal_snow` |
+| sand | `nasdara_sand` | `nasdara_sand` | `nasdara_sand` |
+
+The `en_*` surfaces are in the Livonia pack (`surfaces_bliss`) that ships with the game, and tarmac is Livonia's
+worn `en_tarmac_old` because the game's `en_tarmac` has no texture files. **Snow and sand come from the DLC packs**: a
+cold map needs the **Sakhal** surfaces (they hold the snow) and every map that shows sand needs the **Nasdara** ones.
+
+Where a pack is missing, the classes it would draw are drawn with a texture that is installed: the Livonia material of
+the class, and where that one is a DLC surface too — snow and sand are the surfaces of every climate, not only of the
+cold and the dry one — the material of the class's nearest class in the table further up, so **snow is drawn as rock**
+(`en_stones`) and **sand as soil** (`en_soil`). No tile names a texture of a pack the install lacks, and the world does
+not require a surface addon that is not there. The build warns `ground_material_missing` once per pack that a
+class of the map needs, naming every class of that pack the map uses and the surface it was drawn with
+instead; a pack that no tile of the map names is not mentioned.
+
+The world class of the climate (`Enoch`, `Sakhal`, `Nasdara`) brings the sky, the weather stages, the ocean and the
+terrain materials **by reference**, but not the values: the temperatures of the coldest and the warmest month,
+sunrise and sunset, the snowfall of Sakhal and the sandstorm of Nasdara are the map's world data. The game picks that
+data by the world's name and gives a name it does not know Chernarus' weather, temperatures and music
+(`MissionBase.InitialiseWorldData` in the game's own scripts), so the mod ships a small mission script
+(`scripts/5_Mission/naves_climate.c`) that gives this map the world data of its climate. Nothing has to be set for
+it: the map is cold or dry as soon as the mod is loaded. The script takes the climate's world data without the
+player restricted areas of the vanilla map (Sakhal's names a warhead storage this map does not have, and the game
+would log an error at every mission start).
+
+A server admin can still override the map's temperatures and its lighting in the mission's `cfggameplay.json`, but
+the game reads that file only with `enableCfgGameplayFile = 1` in `serverDZ.cfg`, and Náves neither writes nor needs
+it.
+
+## What players need
+
+A map that names snow anywhere needs the **Sakhal** surfaces on every player's client: `sakhal_snow` is the only snow
+surface the game has, so a glacier gives a temperate map that requirement just as a cold map meets it everywhere, and
+the world's `requiredAddons` lists `DZ_Surfaces_Sakhal` as soon as one tile names it. A map that names sand needs
+**Nasdara** (`DZ_Surfaces_Nasdara`) the same way. On top of that a cold map inherits the world class `Sakhal` and a dry
+one `Nasdara` (`DZ_Worlds_Sakhal`, `DZ_Worlds_Nasdara`): without that pack the client does not know the class and the
+world does not load at all ([Troubleshooting](troubleshooting.md#ground) has the warning the build gives then).
+
+The DLC data folders come with the game and are installed in every player's install, whether the account owns the DLC
+or not. Whether a player whose account does not own **Frostline** (the DLC that brings Sakhal) or the **Nasdara** DLC
+can join a server of such a map is **not verified**; nothing in Náves changes the answer, and a map for such players is
+one with `climate = "temperate"`, no sand and no glacier.
+
+## Settings
+
+Two altitudes shape the ground where neither source says anything: `[ground] grass_line_m` (2100 m by default, above
+which bare ground takes over from grass) and `[ground] snow_line_m` (the climate's line unless the project sets one:
+2900 m in a temperate climate, 1200 m in a cold one and 4500 m in a dry one). Both are real metres and are multiplied
+by `scale.height` like every other height; see [Project file](project-file.md). The climate itself is `climate` at the
+top of `naves.toml`.

@@ -518,6 +518,45 @@ edit. A stroke or shape of `edits/terrain.toml` with nothing on the map is repor
 outside the map`) and kept in the file, and so is a placed model or a bridge replacement of `edits/objects.toml`
 (`Placed model 1 lies outside the map`): it is not built.
 
+## Ground
+
+**`ground_material_missing`: "... is not installed (...): snow is drawn with en_stones, rock is drawn with en_stones ..."**
+The install has no surface pack (`surfaces_sakhal.pbo` in `sakhal/`, `surfaces_nasdara.pbo` in `nasdara/`) that the
+climate's ground materials name, usually because the **Sakhal** or **Nasdara** DLC folder is not installed. The
+classes the pack would draw are drawn with a texture that is installed: the Livonia material of the class, and where
+that is a DLC surface itself (snow in every climate, sand in every climate) the material of the class's nearest class
+— snow is drawn as rock (`en_stones`), sand as soil (`en_soil`). The map builds and looks right, only those classes
+lose their own surface, and its `requiredAddons` names no pack that is not there. Install the game's DLC folders to get
+the real snow and sand. The warning comes once per pack and says which surface every class got; without a known client
+install (`DAYZ`) nothing is checked.
+
+**`world_pack_missing`: "the cold climate inherits the world class Sakhal from the DZ_Worlds_Sakhal pack
+(`sakhal/Addons/worlds_sakhal.ebo`), which this install does not have: the client will fail to load the world"**
+The world class that gives a cold or a dry map its sky and its weather stages comes from the **Sakhal** or the
+**Nasdara** DLC folder, and a client without that folder does not know the class: the map does not load there at all.
+Install the game's DLC folders (they come with the game), or give the map `climate = "temperate"`, whose class
+`Enoch` ships in the game's own `Addons/`. This is the harder half of `ground_material_missing` above: there the
+ground classes lose their texture but the map works, here the world class is missing. The warning names the climate,
+the folder and the addon, and is given once per build; without a known client install (`DAYZ`) nothing is checked.
+
+A map that names snow or sand needs that pack on **every** player's client as well, not only on the machine it is built on: its `requiredAddons` lists the pack, and a client without it cannot load
+the mod.
+
+**The map is as warm as Chernarus although `climate = "cold"` or `"dry"`**
+The weather and the temperatures of a map are chosen by the map's own mission script (`modded class MissionBase`,
+`scripts/5_Mission/naves_climate.c` in the mod), not by its world class. Check that the game runs with the mod
+(`-mod=@naves_<world>`, or the mod enabled on the server and by the client): without it the game does not know the
+world's name and gives it Chernarus' weather. A second mod that replaces `MissionBase.InitialiseWorldData` is loaded
+after ours and wins; and a `cfggameplay.json` with temperatures in it wins too, when the server sets
+`enableCfgGameplayFile = 1`.
+
+**`ground_class_merged` (information)**
+A terrain tile has four material slots and each tile picks its own four ground classes, so a class that occurs on a
+tile with four larger ones is drawn with the nearest class's material (its mask pixels take that slot, its colour on
+the satellite image stays). `build/report.json` lists one entry per such class under `ground.merged`, with `share`,
+the fraction of the map's mask pixels that changed slot. Nothing to do: the entry names the class and says how much of
+the map it costs. Merging is the exception, so a large share means that what draws the class is worth a look.
+
 ## Navigation mesh
 
 **`port 36533 is in use; is DayZ already running?`**

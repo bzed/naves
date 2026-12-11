@@ -10,12 +10,20 @@
     reason = "test helper code; failing loudly is the point and the numbers are tiny"
 )]
 
+use std::collections::BTreeMap;
+
+use naves_core::climate::Climate;
 use naves_core::heightmap::Heightmap;
 use naves_core::surface::{
-    SurfaceClass, SurfaceGrid, grass_limit_m, procedural_class, procedural_grid, surface_grid_size,
+    GroundLimits, SurfaceClass, SurfaceGrid, osm_ground_class, osm_ground_polygons,
+    procedural_class, procedural_grid, surface_grid_size,
 };
 
-const LIMIT: f32 = 1000.0;
+/// The procedural lines of these tests in map metres: bare ground above 1000 m, no snow.
+const LIMITS: GroundLimits = GroundLimits {
+    grass: 1000.0,
+    snow: f32::INFINITY,
+};
 
 fn flat(size: u32, height: f32) -> Heightmap {
     Heightmap {
@@ -33,33 +41,19 @@ fn grid_size_is_capped() {
 }
 
 #[test]
-fn slots_follow_the_mask_colours() {
-    let slots: Vec<usize> = [
-        SurfaceClass::Grass,
-        SurfaceClass::Rock,
-        SurfaceClass::Forest,
-        SurfaceClass::Soil,
-    ]
-    .iter()
-    .map(|c| c.slot())
-    .collect();
-    assert_eq!(slots, vec![0, 1, 2, 3]);
-}
-
-#[test]
 fn at_clamps_to_the_map() {
     // 4 x 4 cells of 10 m; the class encodes the cell: column 0 grass, 1 rock, 2 forest, 3 soil
     let grid = SurfaceGrid::from_fn(4, 10.0, |col, _| match col {
         0 => SurfaceClass::Grass,
         1 => SurfaceClass::Rock,
-        2 => SurfaceClass::Forest,
+        2 => SurfaceClass::ForestConifer,
         _ => SurfaceClass::Soil,
     });
     assert_eq!(grid.at(5.0, 5.0), SurfaceClass::Grass);
     assert_eq!(grid.at(15.0, 5.0), SurfaceClass::Rock);
     assert_eq!(grid.at(-100.0, 5.0), SurfaceClass::Grass);
     assert_eq!(grid.at(1.0e6, 5.0), SurfaceClass::Soil);
-    assert_eq!(grid.at(25.0, -50.0), SurfaceClass::Forest);
+    assert_eq!(grid.at(25.0, -50.0), SurfaceClass::ForestConifer);
 }
 
 #[test]
@@ -84,7 +78,7 @@ fn procedural_rule_is_unchanged() {
             hm.h[row * 256 + col] = ((col - 128) as f32) * 4.0 * 3.0_f32.sqrt();
         }
     }
-    let grid = procedural_grid(&hm, LIMIT);
+    let grid = procedural_grid(&hm, LIMITS);
     assert_eq!(grid.size, 1024);
     assert_eq!(
         grid.at(80.0, 400.0),
@@ -93,12 +87,12 @@ fn procedural_rule_is_unchanged() {
     );
     assert_eq!(grid.at(900.0, 400.0), SurfaceClass::Rock, "on the wall");
     assert_eq!(
-        procedural_grid(&flat(256, 1100.0), LIMIT).at(500.0, 500.0),
+        procedural_grid(&flat(256, 1100.0), LIMITS).at(500.0, 500.0),
         SurfaceClass::Rock,
         "flat above the limit"
     );
     assert_eq!(
-        procedural_grid(&flat(256, 900.0), LIMIT).at(500.0, 500.0),
+        procedural_grid(&flat(256, 900.0), LIMITS).at(500.0, 500.0),
         SurfaceClass::Grass
     );
 }
@@ -112,34 +106,48 @@ fn procedural_class_uses_slope_and_height() {
         dz_dy: 0.0,
     };
     assert_eq!(
-        procedural_class(&sample(10.0, 0.0), LIMIT),
+        procedural_class(&sample(10.0, 0.0), LIMITS),
         SurfaceClass::Grass
     );
     assert_eq!(
-        procedural_class(&sample(2000.0, 0.0), LIMIT),
+        procedural_class(&sample(2000.0, 0.0), LIMITS),
         SurfaceClass::Rock
     );
     assert_eq!(
-        procedural_class(&sample(10.0, 1.0), LIMIT),
+        procedural_class(&sample(10.0, 1.0), LIMITS),
         SurfaceClass::Rock
     );
 }
 
 #[test]
-fn the_grass_limit_is_a_real_altitude() {
+fn the_ground_lines_are_real_altitudes() {
     // measured with ESA WorldCover around Berchtesgaden; map heights are real heights times scale.height
-    assert!((grass_limit_m(1.0) - 2100.0).abs() < 1e-3);
-    assert!((grass_limit_m(0.5) - 1050.0).abs() < 1e-3);
+    let mut p = Project::new("t", 47.585, 12.965, 2000.0);
+    p.scale.height = 1.0;
+    let limits = GroundLimits::of(&p);
+    assert!(
+        (limits.grass - 2100.0).abs() < 1e-3,
+        "the default grass line"
+    );
+    assert!(
+        (limits.snow - 2900.0).abs() < 1e-3,
+        "the temperate snow line"
+    );
+    p.scale.height = 0.5;
+    let limits = GroundLimits::of(&p);
+    assert!((limits.grass - 1050.0).abs() < 1e-3);
+    assert!((limits.snow - 1450.0).abs() < 1e-3);
 }
 
 // ---- build_surfaces ----
 
 use naves_core::heightmap::MapGeo;
 use naves_core::landcover::LandCover;
-use naves_core::osm::{LandPolygon, OsmLand};
+use naves_core::osm::{LandPolygon, OsmLand, land_from};
 use naves_core::project::Project;
 use naves_core::projection::LocalProjection;
 use naves_core::surface::{SurfaceSources, build_surfaces};
+use naves_formats::osm::{Node, OsmData, Way};
 
 const LAT: f64 = 47.585;
 const LON: f64 = 12.965;
@@ -202,9 +210,7 @@ fn square_at(
 fn osm(polygons: Vec<LandPolygon>) -> OsmLand {
     OsmLand {
         polygons,
-        lots: Vec::new(),
-        skipped_rings: 0,
-        skipped_lot_rings: 0,
+        ..OsmLand::default()
     }
 }
 
@@ -217,6 +223,105 @@ fn sources<'a>(lc: Option<&'a LandCover>, osm: Option<&'a OsmLand>) -> SurfaceSo
     SurfaceSources {
         land_cover: lc,
         osm,
+        osm_ground: &[],
+    }
+}
+
+/// The sources of a map whose ground areas come from OpenStreetMap alone.
+fn ground_sources<'a>(
+    lc: Option<&'a LandCover>,
+    osm_ground: &'a [(LandPolygon, SurfaceClass)],
+) -> SurfaceSources<'a> {
+    SurfaceSources {
+        land_cover: lc,
+        osm: None,
+        osm_ground,
+    }
+}
+
+/// An OSM ground area (design 5.2): a square of `half` map metres and the class `osm_ground_class` decided for it.
+fn ground_area(
+    p: &Project,
+    x: f64,
+    y: f64,
+    half: f64,
+    class: SurfaceClass,
+) -> (LandPolygon, SurfaceClass) {
+    (square_at(p, x, y, half, class, 0), class)
+}
+
+/// The tags of an OSM element, as [`osm_ground_class`] takes them.
+fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect()
+}
+
+/// An OSM way id, the map position of its centre, half its side in map metres and its tags.
+type Area = (i64, f64, f64, f64, &'static [(&'static str, &'static str)]);
+
+/// An OSM area of four nodes around the map position (`x`, `y`), `half` map metres to each side, closed.
+fn area_way(
+    p: &Project,
+    id: i64,
+    x: f64,
+    y: f64,
+    half: f64,
+    pairs: &[(&str, &str)],
+) -> (Vec<Node>, Way) {
+    let geo = MapGeo::new(p).unwrap();
+    let mut nodes = Vec::new();
+    let mut ids = Vec::new();
+    for (index, (dx, dy)) in [(-half, -half), (half, -half), (half, half), (-half, half)]
+        .into_iter()
+        .enumerate()
+    {
+        let (lat, lon) = geo.to_geo(x + dx, y + dy).unwrap();
+        let node = id * 10 + i64::try_from(index).unwrap_or(0);
+        nodes.push(Node {
+            id: node,
+            lat,
+            lon,
+            tags: BTreeMap::new(),
+        });
+        ids.push(node);
+    }
+    let first = ids.first().copied().unwrap_or_default();
+    ids.push(first);
+    (
+        nodes,
+        Way {
+            id,
+            nodes: ids,
+            tags: tags(pairs),
+        },
+    )
+}
+
+/// The OSM areas of a map as [`land_from`] reads them: the ways and one data set in memory.
+fn land_of_areas(p: &Project, areas: &[Area]) -> OsmLand {
+    let mut data = OsmData::default();
+    for &(id, x, y, half, pairs) in areas {
+        let (nodes, way) = area_way(p, id, x, y, half, pairs);
+        for node in nodes {
+            data.nodes.insert(node.id, node);
+        }
+        data.ways.insert(way.id, way);
+    }
+    let window = MapGeo::new(p).unwrap().window(0.0).unwrap();
+    land_from(&data, window)
+}
+
+/// The sources of a map whose OpenStreetMap data is read, projected and classified the way `LoadedSources` does it.
+fn osm_sources<'a>(
+    land: &'a OsmLand,
+    ground: &'a [(LandPolygon, SurfaceClass)],
+) -> SurfaceSources<'a> {
+    SurfaceSources {
+        land_cover: None,
+        osm: Some(land),
+        osm_ground: ground,
     }
 }
 
@@ -234,7 +339,7 @@ fn osm_beats_land_cover() {
     )]);
     let built = build_surfaces(&p, &flat_map(), &sources(Some(&lc), Some(&lake))).unwrap();
     assert_eq!(built.grid.at(500.0, 500.0), SurfaceClass::Soil);
-    assert_eq!(built.grid.at(100.0, 100.0), SurfaceClass::Forest);
+    assert_eq!(built.grid.at(100.0, 100.0), SurfaceClass::ForestConifer);
 }
 
 #[test]
@@ -297,10 +402,7 @@ fn without_any_source_it_is_the_procedural_grid() {
         }
     });
     let built = build_surfaces(&p, &wall, &sources(None, None)).unwrap();
-    assert_eq!(
-        built.grid,
-        procedural_grid(&wall, grass_limit_m(p.scale.height))
-    );
+    assert_eq!(built.grid, procedural_grid(&wall, GroundLimits::of(&p)));
     assert!(
         built.uncovered_share.abs() < 1e-12,
         "nothing to be uncovered by"
@@ -321,9 +423,13 @@ fn uncovered_part_uses_the_rules_and_is_reported() {
         0.0001,
         |_, _| 10,
     );
-    let map = heightmap(|x, _| if x < 500.0 { 100.0 } else { 5000.0 });
+    let map = heightmap(|x, _| if x < 500.0 { 100.0 } else { 2500.0 });
     let built = build_surfaces(&p, &map, &sources(Some(&lc), None)).unwrap();
-    assert_eq!(built.grid.at(250.0, 500.0), SurfaceClass::Forest, "covered");
+    assert_eq!(
+        built.grid.at(250.0, 500.0),
+        SurfaceClass::ForestConifer,
+        "covered"
+    );
     assert_eq!(
         built.grid.at(750.0, 500.0),
         SurfaceClass::Rock,
@@ -489,15 +595,12 @@ mod fill_polygon {
     }
 
     #[test]
-    fn tarmac_is_slot_four() {
-        assert_eq!(SurfaceClass::Tarmac.slot(), 4);
+    fn tarmac_is_the_fifth_class() {
         assert_eq!(SurfaceClass::Tarmac.name(), "Tarmac");
-        assert_eq!(SurfaceClass::ALL.len(), 5);
+        assert_eq!(SurfaceClass::ALL.len(), 14);
         assert_eq!(SurfaceClass::ALL.get(4), Some(&SurfaceClass::Tarmac));
         // the average colour of the texture en_tarmac_old_ca: a dark, slightly blue grey
         assert_eq!(SurfaceClass::Tarmac.rgb(), [66, 68, 70]);
-        let slots: Vec<usize> = SurfaceClass::ALL.iter().map(|c| c.slot()).collect();
-        assert_eq!(slots, [0, 1, 2, 3, 4]);
     }
 
     #[test]
@@ -726,7 +829,7 @@ fn the_osm_layer_is_painted_as_before_the_shared_scanline() {
             &p,
             &rect(900.0, 800.0, 1100.0, 1100.0),
             &[],
-            SurfaceClass::Forest,
+            SurfaceClass::ForestConifer,
             1,
         ),
     ]);
@@ -737,7 +840,7 @@ fn the_osm_layer_is_painted_as_before_the_shared_scanline() {
         for col in 0..built.grid.size {
             let x = (f64::from(col) + 0.5) * built.grid.cell_m;
             let y = (f64::from(row) + 0.5) * built.grid.cell_m;
-            hash ^= built.grid.at(x, y).slot() as u64;
+            hash ^= class_index(built.grid.at(x, y));
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
     }
@@ -757,7 +860,7 @@ fn without_a_copy_the_surfaces_are_made_without_osm_and_the_error_comes_back() {
         "{error:?}"
     );
     // no OSM, no land cover: the default ground, not a failure
-    assert_eq!(grid, procedural_grid(&wall, grass_limit_m(p.scale.height)));
+    assert_eq!(grid, procedural_grid(&wall, GroundLimits::of(&p)));
     // the strict function still refuses
     assert!(naves_core::surface::project_surfaces(&p, dir.path(), &wall).is_err());
     // a project without OSM files has nothing to complain about
@@ -765,4 +868,611 @@ fn without_a_copy_the_surfaces_are_made_without_osm_and_the_error_comes_back() {
     let (_, error) =
         naves_core::surface::project_surfaces_or_without_osm(&p, dir.path(), &wall).unwrap();
     assert!(error.is_none());
+}
+
+// ---- the ground classes of design 5.2 --------------------------------------------------------------------------
+
+#[test]
+fn an_osm_meadow_over_worldcover_cropland_is_meadow() {
+    let p = project();
+    let lc = land_cover(|_, _| 40); // cropland everywhere: farmland
+    let ground = [ground_area(&p, 500.0, 500.0, 100.0, SurfaceClass::Meadow)];
+    let built = build_surfaces(&p, &flat_map(), &ground_sources(Some(&lc), &ground)).unwrap();
+    assert_eq!(
+        built.grid.at(500.0, 500.0),
+        SurfaceClass::Meadow,
+        "the OSM meadow wins over the WorldCover cropland"
+    );
+    assert_eq!(built.grid.at(100.0, 100.0), SurfaceClass::Farmland);
+}
+
+#[test]
+fn worldcover_snow_is_snow() {
+    let p = project();
+    let lc = land_cover(|_, _| 70); // snow and ice
+    let built = build_surfaces(&p, &flat_map(), &sources(Some(&lc), None)).unwrap();
+    assert_eq!(built.grid.at(500.0, 500.0), SurfaceClass::Snow);
+}
+
+#[test]
+fn a_dry_climate_turns_worldcover_bare_into_sand() {
+    let lc = land_cover(|_, _| 60); // bare and sparse vegetation
+    let mut p = project();
+    let temperate = build_surfaces(&p, &flat_map(), &sources(Some(&lc), None)).unwrap();
+    assert_eq!(temperate.grid.at(500.0, 500.0), SurfaceClass::Rock);
+    p.climate = Climate::Dry;
+    let dry = build_surfaces(&p, &flat_map(), &sources(Some(&lc), None)).unwrap();
+    assert_eq!(dry.grid.at(500.0, 500.0), SurfaceClass::Sand);
+}
+
+/// One case of the ground table: what the row is called, its tags and the class it has to give.
+type GroundCase = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    Option<SurfaceClass>,
+);
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one line per row of the design's table, which is the point of the test"
+)]
+fn every_row_of_the_osm_ground_table_has_its_class() {
+    // one case per row of the OSM ground table of the design (5.2), with the tags the row names. The row decides in
+    // the order of the table (snow, sand, rock, meadow, grass, scrub, farmland, orchard, forest, settlement), so a
+    // case names one row only.
+    let rows: &[GroundCase] = &[
+        (
+            "snow: a glacier",
+            &[("natural", "glacier")],
+            Some(SurfaceClass::Snow),
+        ),
+        (
+            "sand: natural=sand",
+            &[("natural", "sand")],
+            Some(SurfaceClass::Sand),
+        ),
+        (
+            "sand: a beach",
+            &[("natural", "beach")],
+            Some(SurfaceClass::Sand),
+        ),
+        (
+            "sand: a desert",
+            &[("natural", "desert")],
+            Some(SurfaceClass::Sand),
+        ),
+        (
+            "rock: bare rock",
+            &[("natural", "bare_rock")],
+            Some(SurfaceClass::Rock),
+        ),
+        (
+            "rock: scree",
+            &[("natural", "scree")],
+            Some(SurfaceClass::Rock),
+        ),
+        (
+            "rock: shingle",
+            &[("natural", "shingle")],
+            Some(SurfaceClass::Rock),
+        ),
+        (
+            "rock: a quarry",
+            &[("landuse", "quarry")],
+            Some(SurfaceClass::Rock),
+        ),
+        (
+            "meadow: landuse=meadow",
+            &[("landuse", "meadow")],
+            Some(SurfaceClass::Meadow),
+        ),
+        (
+            "meadow: natural=grassland",
+            &[("natural", "grassland")],
+            Some(SurfaceClass::Meadow),
+        ),
+        (
+            "meadow: a village green",
+            &[("landuse", "village_green")],
+            Some(SurfaceClass::Meadow),
+        ),
+        (
+            "grass: landuse=grass",
+            &[("landuse", "grass")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: a park",
+            &[("leisure", "park")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: a garden",
+            &[("leisure", "garden")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: a pitch",
+            &[("leisure", "pitch")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: a golf course",
+            &[("leisure", "golf_course")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: a cemetery",
+            &[("landuse", "cemetery")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: a recreation ground",
+            &[("landuse", "recreation_ground")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: allotments",
+            &[("landuse", "allotments")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: heath",
+            &[("natural", "heath")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: fell",
+            &[("natural", "fell")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "scrub ground",
+            &[("natural", "scrub")],
+            Some(SurfaceClass::Scrub),
+        ),
+        (
+            "farmland",
+            &[("landuse", "farmland")],
+            Some(SurfaceClass::Farmland),
+        ),
+        (
+            "orchard: an orchard",
+            &[("landuse", "orchard")],
+            Some(SurfaceClass::Orchard),
+        ),
+        (
+            "orchard: a vineyard",
+            &[("landuse", "vineyard")],
+            Some(SurfaceClass::Orchard),
+        ),
+        (
+            "forest floor: a forest without a leaf type",
+            &[("landuse", "forest")],
+            Some(SurfaceClass::ForestConifer),
+        ),
+        (
+            "forest floor: a wood without a leaf type",
+            &[("natural", "wood")],
+            Some(SurfaceClass::ForestConifer),
+        ),
+        (
+            "forest floor: leaf_type=broadleaved",
+            &[("landuse", "forest"), ("leaf_type", "broadleaved")],
+            Some(SurfaceClass::ForestDeciduous),
+        ),
+        (
+            "forest floor: leaf_type=deciduous",
+            &[("natural", "wood"), ("leaf_type", "deciduous")],
+            Some(SurfaceClass::ForestDeciduous),
+        ),
+        (
+            "forest floor: leaf_type=needleleaved",
+            &[("landuse", "forest"), ("leaf_type", "needleleaved")],
+            Some(SurfaceClass::ForestConifer),
+        ),
+        (
+            "forest floor: leaf_type=mixed",
+            &[("landuse", "forest"), ("leaf_type", "mixed")],
+            Some(SurfaceClass::ForestConifer),
+        ),
+        (
+            "forest floor: leaf_type=leafless",
+            &[("landuse", "forest"), ("leaf_type", "leafless")],
+            Some(SurfaceClass::ForestConifer),
+        ),
+        (
+            "forest floor: the old wood=deciduous",
+            &[("natural", "wood"), ("wood", "deciduous")],
+            Some(SurfaceClass::ForestDeciduous),
+        ),
+        (
+            "settlement: residential",
+            &[("landuse", "residential")],
+            Some(SurfaceClass::Settlement),
+        ),
+        (
+            "settlement: commercial",
+            &[("landuse", "commercial")],
+            Some(SurfaceClass::Settlement),
+        ),
+        (
+            "settlement: retail",
+            &[("landuse", "retail")],
+            Some(SurfaceClass::Settlement),
+        ),
+        (
+            "settlement: industrial",
+            &[("landuse", "industrial")],
+            Some(SurfaceClass::Settlement),
+        ),
+        (
+            "settlement: a farmyard",
+            &[("landuse", "farmyard")],
+            Some(SurfaceClass::Settlement),
+        ),
+        (
+            "settlement: military",
+            &[("landuse", "military")],
+            Some(SurfaceClass::Settlement),
+        ),
+        // the table names `landuse=military`, not `military=*`: a danger area says nothing about the ground under it
+        (
+            "no ground: military=danger_area alone",
+            &[("military", "danger_area")],
+            None,
+        ),
+    ];
+    for (what, pairs, want) in rows {
+        let tags = tags(pairs);
+        for climate in [Climate::Temperate, Climate::Cold, Climate::Dry] {
+            assert_eq!(
+                osm_ground_class(&tags, climate),
+                *want,
+                "{what} under the {} climate: {pairs:?}",
+                climate.id()
+            );
+        }
+    }
+}
+
+#[test]
+fn allotments_are_grass() {
+    let allotment = tags(&[("landuse", "allotments")]);
+    assert_eq!(
+        osm_ground_class(&allotment, Climate::Temperate),
+        Some(SurfaceClass::Grass)
+    );
+}
+
+#[test]
+fn farmland_is_farmland() {
+    assert_eq!(
+        osm_ground_class(&tags(&[("landuse", "farmland")]), Climate::Temperate),
+        Some(SurfaceClass::Farmland)
+    );
+    // the WorldCover cropland is farmland too
+    let p = project();
+    let lc = land_cover(|_, _| 40);
+    let built = build_surfaces(&p, &flat_map(), &sources(Some(&lc), None)).unwrap();
+    assert_eq!(built.grid.at(500.0, 500.0), SurfaceClass::Farmland);
+}
+
+#[test]
+fn an_osm_forest_floor_follows_the_leaf_type() {
+    for (leaf_type, class) in [
+        ("broadleaved", SurfaceClass::ForestDeciduous),
+        ("needleleaved", SurfaceClass::ForestConifer),
+        ("mixed", SurfaceClass::ForestConifer),
+        ("leafless", SurfaceClass::ForestConifer),
+    ] {
+        assert_eq!(
+            osm_ground_class(
+                &tags(&[("landuse", "forest"), ("leaf_type", leaf_type)]),
+                Climate::Temperate
+            ),
+            Some(class),
+            "leaf_type = {leaf_type}"
+        );
+    }
+    // the old tag says the same
+    assert_eq!(
+        osm_ground_class(
+            &tags(&[("natural", "wood"), ("wood", "deciduous")]),
+            Climate::Temperate
+        ),
+        Some(SurfaceClass::ForestDeciduous)
+    );
+    assert_eq!(
+        osm_ground_class(
+            &tags(&[("natural", "wood"), ("wood", "coniferous")]),
+            Climate::Temperate
+        ),
+        Some(SurfaceClass::ForestConifer)
+    );
+    assert_eq!(
+        osm_ground_class(&tags(&[("natural", "wood")]), Climate::Temperate),
+        Some(SurfaceClass::ForestConifer),
+        "no leaf type: the conifer floor"
+    );
+}
+
+#[test]
+fn the_smallest_overlapping_area_wins() {
+    let p = project();
+    // a big meadow with a small scrub drawn inside it: the more specific drawing decides
+    let ground = [
+        ground_area(&p, 500.0, 500.0, 200.0, SurfaceClass::Meadow),
+        ground_area(&p, 500.0, 500.0, 40.0, SurfaceClass::Scrub),
+    ];
+    let built = build_surfaces(&p, &flat_map(), &ground_sources(None, &ground)).unwrap();
+    assert_eq!(
+        built.grid.at(500.0, 500.0),
+        SurfaceClass::Scrub,
+        "the smaller area"
+    );
+    assert_eq!(
+        built.grid.at(500.0, 650.0),
+        SurfaceClass::Meadow,
+        "only the big one"
+    );
+}
+
+#[test]
+fn areas_of_the_same_size_are_decided_in_the_order_they_come_in() {
+    // equal areas are decided by the order they were read in (ways and relations by id), never by timing
+    let p = project();
+    let scrub = ground_area(&p, 500.0, 500.0, 100.0, SurfaceClass::Scrub);
+    let meadow = ground_area(&p, 500.0, 500.0, 100.0, SurfaceClass::Meadow);
+    let first = build_surfaces(
+        &p,
+        &flat_map(),
+        &ground_sources(None, &[scrub.clone(), meadow.clone()]),
+    )
+    .unwrap();
+    let second = build_surfaces(&p, &flat_map(), &ground_sources(None, &[meadow, scrub])).unwrap();
+    assert_eq!(first.grid.at(500.0, 500.0), SurfaceClass::Scrub);
+    assert_eq!(second.grid.at(500.0, 500.0), SurfaceClass::Meadow);
+}
+
+#[test]
+fn above_the_snow_line_is_snow() {
+    let mut p = project();
+    let high = heightmap(|_, _| 1200.0);
+    p.ground.snow_line_m = Some(800.0);
+    let snowed = build_surfaces(&p, &high, &sources(None, None)).unwrap();
+    assert_eq!(snowed.grid.at(500.0, 500.0), SurfaceClass::Snow);
+    // below the snow line the rock line decides, as before
+    p.ground.snow_line_m = Some(1400.0);
+    p.ground.grass_line_m = 900.0;
+    let bare = build_surfaces(&p, &high, &sources(None, None)).unwrap();
+    assert_eq!(
+        bare.grid.at(500.0, 500.0),
+        SurfaceClass::Rock,
+        "above the grass line, below the snow line"
+    );
+}
+
+#[test]
+fn the_grass_line_setting_moves_the_rock_line() {
+    let mut p = project();
+    let high = heightmap(|_, _| 2200.0);
+    let above = |p: &Project| {
+        build_surfaces(p, &high, &sources(None, None))
+            .unwrap()
+            .grid
+            .at(500.0, 500.0)
+    };
+    assert_eq!(above(&p), SurfaceClass::Rock, "above the default 2100 m");
+    p.ground.grass_line_m = 2400.0;
+    assert_eq!(above(&p), SurfaceClass::Grass, "below the new grass line");
+}
+
+/// [`SurfaceClass::ALL`] index of `class`: the number the golden grid is hashed with.
+fn class_index(class: SurfaceClass) -> u64 {
+    u64::try_from(
+        SurfaceClass::ALL
+            .iter()
+            .position(|c| *c == class)
+            .unwrap_or(0),
+    )
+    .unwrap_or(0)
+}
+
+/// An FNV-1a hash over the classes of a grid.
+fn grid_hash(grid: &SurfaceGrid) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for row in 0..grid.size {
+        for col in 0..grid.size {
+            let x = (f64::from(col) + 0.5) * grid.cell_m;
+            let y = (f64::from(row) + 0.5) * grid.cell_m;
+            hash ^= class_index(grid.at(x, y));
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+#[test]
+fn an_old_project_builds_the_pinned_ground() {
+    // A project file of before the ground classes: it names neither a climate nor a `[ground]` table, so the
+    // defaults decide. The grid is pinned by its hash, so any change to the ground classes, to the order of the
+    // sources or to the rules shows up here.
+    let p = Project::parse(&format!(
+        "name = \"Pinned\"\n\
+         world = \"pinned\"\n\
+         \n\
+         [area]\n\
+         center_lat = {LAT}\n\
+         center_lon = {LON}\n\
+         real_extent_m = 2000.0\n\
+         \n\
+         [scale]\n\
+         horizontal = 0.5\n\
+         height = 1.0\n\
+         \n\
+         [grid]\n\
+         terrain_size = 256\n\
+         land_size = 32\n\
+         \n\
+         [sources]\n\
+         dem = [\"dem/a.tif\"]\n"
+    ))
+    .unwrap();
+    assert_eq!(p.climate, Climate::Temperate, "the default climate");
+    // WorldCover over the western half only: cropland in the south, shrubland in the north
+    let (mid_lat, mid_lon) = MapGeo::new(&p).unwrap().to_geo(500.0, 500.0).unwrap();
+    let lc = LandCover::from_fn(
+        LON - 0.05,
+        LAT - 0.05,
+        mid_lon,
+        LAT + 0.05,
+        0.0001,
+        |lat, _| if lat > mid_lat { 20 } else { 40 },
+    );
+    // the rules: snow above the snow line, a 60 degree slope in the east
+    let map = heightmap(|x, y| {
+        if y > 700.0 {
+            3000.0
+        } else if x > 700.0 {
+            (100.0 + (x - 700.0) * 3.0) as f32
+        } else {
+            100.0
+        }
+    });
+    let water = osm(vec![square_at(
+        &p,
+        150.0,
+        150.0,
+        60.0,
+        SurfaceClass::WaterBed,
+        3,
+    )]);
+    let ground = [
+        ground_area(&p, 350.0, 600.0, 80.0, SurfaceClass::Meadow),
+        ground_area(&p, 700.0, 300.0, 50.0, SurfaceClass::ForestDeciduous),
+    ];
+    let sources = SurfaceSources {
+        land_cover: Some(&lc),
+        osm: Some(&water),
+        osm_ground: &ground,
+    };
+    let built = build_surfaces(&p, &map, &sources).unwrap();
+    let at = |x: f64, y: f64| built.grid.at(x, y);
+    assert_eq!(at(100.0, 100.0), SurfaceClass::WaterBed, "the lake");
+    assert_eq!(at(300.0, 200.0), SurfaceClass::Farmland, "WorldCover 40");
+    assert_eq!(at(200.0, 600.0), SurfaceClass::Scrub, "WorldCover 20");
+    assert_eq!(at(350.0, 600.0), SurfaceClass::Meadow, "the OSM meadow");
+    assert_eq!(
+        at(700.0, 300.0),
+        SurfaceClass::ForestDeciduous,
+        "the OSM broad-leaved wood"
+    );
+    assert_eq!(at(900.0, 300.0), SurfaceClass::Rock, "the wall");
+    assert_eq!(at(600.0, 900.0), SurfaceClass::Snow, "above the snow line");
+    assert_eq!(at(600.0, 100.0), SurfaceClass::Grass, "the fallback");
+    assert!(
+        (built.uncovered_share - 0.5).abs() < 0.02,
+        "the eastern half has no land cover: {}",
+        built.uncovered_share
+    );
+    assert_eq!(grid_hash(&built.grid), 17_157_774_938_929_598_457);
+}
+
+// ---- the OSM ground areas compete by size ----------------------------------------------------------------------
+
+#[test]
+fn a_park_inside_a_residential_area_is_grass() {
+    // a village drawn as one area, with its park drawn on top of it: the smaller drawing decides, and a settlement is
+    // no priority area
+    let p = project();
+    let land = land_of_areas(
+        &p,
+        &[
+            (1, 500.0, 500.0, 200.0, &[("landuse", "residential")]),
+            (2, 500.0, 500.0, 40.0, &[("leisure", "park")]),
+        ],
+    );
+    let ground = osm_ground_polygons(&land, p.climate);
+    let built = build_surfaces(&p, &flat_map(), &osm_sources(&land, &ground)).unwrap();
+    assert_eq!(
+        built.grid.at(500.0, 500.0),
+        SurfaceClass::Grass,
+        "the park inside the village"
+    );
+    assert_eq!(
+        built.grid.at(500.0, 650.0),
+        SurfaceClass::Settlement,
+        "the village around it"
+    );
+}
+
+#[test]
+fn a_forest_inside_a_military_area_is_a_forest_floor() {
+    let p = project();
+    let land = land_of_areas(
+        &p,
+        &[
+            (1, 500.0, 500.0, 200.0, &[("landuse", "military")]),
+            (2, 500.0, 500.0, 50.0, &[("landuse", "forest")]),
+        ],
+    );
+    let ground = osm_ground_polygons(&land, p.climate);
+    let built = build_surfaces(&p, &flat_map(), &osm_sources(&land, &ground)).unwrap();
+    assert_eq!(
+        built.grid.at(500.0, 500.0),
+        SurfaceClass::ForestConifer,
+        "the forest inside the training area"
+    );
+    assert_eq!(
+        built.grid.at(500.0, 650.0),
+        SurfaceClass::Settlement,
+        "the training area around it"
+    );
+}
+
+#[test]
+fn sand_inside_scree_is_sand() {
+    let p = project();
+    let land = land_of_areas(
+        &p,
+        &[
+            (1, 500.0, 500.0, 200.0, &[("natural", "scree")]),
+            (2, 500.0, 500.0, 40.0, &[("natural", "sand")]),
+        ],
+    );
+    let ground = osm_ground_polygons(&land, p.climate);
+    let built = build_surfaces(&p, &flat_map(), &osm_sources(&land, &ground)).unwrap();
+    assert_eq!(
+        built.grid.at(500.0, 500.0),
+        SurfaceClass::Sand,
+        "the sand inside the scree"
+    );
+    assert_eq!(
+        built.grid.at(500.0, 650.0),
+        SurfaceClass::Rock,
+        "the scree around it"
+    );
+}
+
+#[test]
+fn a_military_area_alone_is_not_ground() {
+    // the table names `landuse=military` only: a danger area says nothing about the ground under it
+    assert_eq!(
+        osm_ground_class(&tags(&[("military", "danger_area")]), Climate::Temperate),
+        None
+    );
+    assert_eq!(
+        osm_ground_class(
+            &tags(&[("military", "danger_area"), ("landuse", "forest")]),
+            Climate::Temperate
+        ),
+        Some(SurfaceClass::ForestConifer),
+        "the forest inside it is ground"
+    );
+    assert_eq!(
+        osm_ground_class(&tags(&[("landuse", "military")]), Climate::Temperate),
+        Some(SurfaceClass::Settlement)
+    );
 }

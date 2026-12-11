@@ -206,20 +206,38 @@ fn fixture_has_the_koenigssee() {
         .filter(|p| contains(p, 47.5534, 12.9765))
         .collect();
     assert_eq!(lake.len(), 1, "polygons at the lake: {}", lake.len());
-    assert_eq!(lake[0].class, SurfaceClass::Soil);
+    assert_eq!(lake[0].class, SurfaceClass::WaterBed);
     assert_eq!(lake[0].priority, 3, "water");
 }
 
 #[test]
-fn irrelevant_tags_are_ignored() {
-    // the fixture also holds natural=wood and landuse=forest areas: they are not read
+fn only_water_has_a_priority_and_the_rest_is_ground() {
+    // the fixture holds natural=wood and landuse=forest areas and built-up land: their class comes from their tags, and
+    // they compete with the areas drawn inside them by size, so they are no priority areas
     let land = land_in(&[fixture()], koenigssee_window()).unwrap();
     assert_ne!(land.polygons, [] as [naves_core::osm::LandPolygon; 0]);
     assert!(
         land.polygons
             .iter()
-            .all(|p| matches!(p.class, SurfaceClass::Soil | SurfaceClass::Rock)),
-        "only water, rock and built-up areas are read"
+            .all(|p| p.class == SurfaceClass::WaterBed),
+        "only the water beds have a priority"
+    );
+    let has = |key: &str, value: &str| {
+        land.ground
+            .iter()
+            .any(|area| area.tags.get(key).map(String::as_str) == Some(value))
+    };
+    assert!(
+        has("landuse", "forest") || has("natural", "wood"),
+        "the forest"
+    );
+    assert!(
+        has("landuse", "residential")
+            || has("landuse", "industrial")
+            || has("landuse", "commercial")
+            || has("landuse", "farmyard"),
+        "the built-up land, {} ground areas",
+        land.ground.len()
     );
 }
 

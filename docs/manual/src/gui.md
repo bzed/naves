@@ -84,10 +84,11 @@ be placed). *Base map* holds the box *Problems on the map* and the **base maps**
 (green flat to red at 45° and steeper; the surface painter makes ground above 35° rock), **Height**, **Ground**
 and **Imagery**.
 
-- **Ground** shows the ground classes Náves will paint (grass, rock, forest, soil and tarmac, the paved ground of car parks), in the colours of the
-  satellite image, with a legend under the row. It is decided from the land cover and OpenStreetMap files
-  of the project, and from slope and altitude where they say nothing, exactly as the build does. The map takes
-  a little longer to appear when the project lists such files.
+- **Ground** shows the ground classes Náves will paint, in the colours of the satellite image, with a legend
+  under the row: grass, rock, meadow, scrub, farmland, orchard, the two forest floors, soil, settlement, the
+  water bed, tarmac, snow and sand ([Ground](ground.md) says what gives each class). It is decided from the land
+  cover and OpenStreetMap files of the project, and from slope and altitude where they say nothing, exactly as
+  the build does. The map takes a little longer to appear when the project lists such files.
 - **Imagery** shows the satellite or aerial images of `sources.imagery`, merged as the build merges them, so
   you can check the result before a long build. Ground that no file covers is drawn in a checkered grey, so
   a gap cannot be mistaken for ground. Without imagery files the map says how to add them.

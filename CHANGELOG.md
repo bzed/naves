@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A cold or a dry build warns `world_pack_missing` when the install has no Sakhal or Nasdara folder: the world class
+  the map inherits from it (`Sakhal`, `Nasdara`) is not in the client, so the map does not load there. The warning
+  names the climate, the folder (`sakhal/Addons/worlds_sakhal.ebo`, `nasdara/addons/worlds_nasdara.ebo`) and the
+  addon (`DZ_Worlds_Sakhal`, `DZ_Worlds_Nasdara`); the ground materials of those classes already fall back to the
+  Livonia ones (`ground_material_missing`), but a world class cannot.
 - The clean-up can bend the end of a side road that meets a through road at a flat angle (outside 70 to 110 degrees, the through road nearly straight) by one arc of the tightest curve of its surface and a short straight stretch so that it meets the road at a right angle and the junction piece fits, moving the junction along the through road by at most 30 m, with the findings `road_join_squared` and `road_join_not_squared` (with the reason) and `roads.simplify.joins_squared` in `build/report.json`; the in-game check picks the largest moves as sites of the category `squared-join`.
 - The in-game road check picks the two largest changes of the island step (`island`, by the largest move of a junction) and of the carriageway step (`carriageway`, by the run in metres) as sites, and `road-sites` adds seven named fixed sites of the Berchtesgaden example at terrain size 2048 (A, B, Bahnhofstrasse, the station, the St 2097 lens, the B 305 pair, the kept roundabout).
 - Pairs of junctions 6 to 12.5 m apart can be merged into one crossing (a second pass of the junction merge, with a
@@ -25,9 +30,53 @@ All notable changes to this project are documented here. The format follows
 - A tunnel of at most 40 m that a bridge crosses is built as an underpass: the tunnel stretch becomes an ordinary road below the bridge (it keeps the surface, the line and the pieces of its surface), so the bridge is placed over it and keeps its clearance, instead of leaving the tunnel out and treating the road beside the deck as ground level road whose ground then covers the deck end. A longer tunnel, and a tunnel that no bridge crosses, stays a tunnel as before. Every underpass is reported as `tunnel_made_underpass`, with the stretch, the bridge and the place where the two lines cross (the pieces of a short underpass carry the id of the stretches it continues, so a finding placed by the underpass' own pieces stood at the map's first point), in the road findings.
 - A road below a bridge that is shorter than a piece of its surface keeps the bridge's clearance like any other: the pieces that cover it start in the stretches it continues and carry their id, so a 5.8 m track under a bridge was in no piece of its own, `build/report.json` said `"placed": false` for it, no clearance row was made, and the bridge stood at ground level over it (Berchtesgaden bridge 258387240 over the tunnel 258387244). What the road below of a crossing is, and which chain of the height solve is not tied to the deck near it, is now the road through the stretch (the chain of through roads `chains` puts it in), not the stretch alone; a stretch's own pieces are looked at first.
 - A junction piece the placement refuses is a finding of its own: `junction_angle_overlaid` stands at the crossing and names the piece, the roads and both angles with the limits a piece fits - how far the side road leaves the through road's axis (70 to 110 degrees) and how far the through road bends within the piece (less than 10 degrees).
+- The ground has the classes of the ground design: snow, sand, meadow, scrub, farmland, orchard, a conifer and a
+  deciduous forest floor, settlement and water bed beside grass, rock, soil and tarmac. OpenStreetMap's ground tags
+  (`natural=grassland`, `landuse=meadow`, `scrub`, `farmland`, `orchard`, `forest` with its `leaf_type`, ...) are read
+  for the first time; where ground areas overlap, the smallest decides, and two of the same size in the order they were
+  read in. Every class has an average colour for the satellite image, and the classes the data decides show up in
+  `build/report.json` and in the GUI's ground shares.
+- Two settings place the ground lines: `[ground] grass_line_m` (2100 m real, replacing the fixed grass line) and
+  `[ground] snow_line_m`, which falls back to the snow line of the climate (2900 m temperate, 1200 m cold, 4500 m dry).
+  Above the snow line the ground is snow where no source covers it.
+- The map ships its climate's weather and temperatures: the mod carries a mission script
+  (`scripts/5_Mission/naves_climate.c`, a `modded class MissionBase`) that answers the game's world-data lookup for
+  the map's own world name with the climate's `WorldData` (`EnochData`, `SakhalData` or `NasdaraData`) and music
+  registry (a subclass per world, `Naves_<world>_WorldData`, that names no player restricted areas: Sakhal's
+  warhead storage file does not exist on another map). Without it the game gives a world name it does not know Chernarus' weather, temperatures and music
+  (`MissionBase.InitialiseWorldData`). The world's `config.cpp` gains `class CfgMods` with `type = "mod"`, a
+  `missionScriptModule` pointing at the mod's `scripts/5_Mission`, and `requiredAddons` lists `DZ_Scripts`. The
+  mission's `cfggameplay.json` is neither written nor read: it only carries a server admin's overrides, and the game
+  reads it only with `enableCfgGameplayFile = 1`.
+- A world has a climate: `climate = "temperate" | "cold" | "dry"` at the top of `naves.toml`, `temperate` by default.
+  It picks the weather of the map: the world class the terrain config inherits. A project file without it loads and
+  saves as before; an unknown value is refused with the allowed ones named.
+- The climate picks the world class (`Enoch`, `Sakhal` or `Nasdara`, with that class declared next to `CAWorld` as
+  before, and its own world addon in `requiredAddons`) and the material of every ground class: Livonia's `en_*`
+  surfaces for a temperate map, Sakhal's grass, gravel and two forest floors for a cold one, Nasdara's dry grass,
+  stony ground and pine floor for a dry one, snow and sand in every climate and the worn `en_tarmac_old` for tarmac.
+  A class whose surface pack the install lacks (the Sakhal or Nasdara DLC folder) is drawn with a texture that is
+  installed: the Livonia material of the class, and for snow and sand, whose surface comes from a DLC pack in every
+  climate, the material of their nearest class (snow as rock, sand as soil). The build warns
+  `ground_material_missing` once per pack, naming every class and the surface it got.
+  `requiredAddons` now also lists the surface packs the tile materials of the map use, sorted and each once.
+  `build/report.json` gains `ground`: the climate, and `ground_class_merged`, one entry per class a tile had no slot
+  for with its share of the map.
 
 ### Changed
 
+- Each terrain tile picks its own four ground materials: the four ground classes with the largest share of the tile,
+  the largest in slot 0 (black in the mask), then the rest in descending order, ties by the order of the classes. The
+  tile's material lists those four and leaves its spare slots empty. A class the tile has no slot for is drawn with
+  its nearest class (meadow, scrub and orchard as grass, snow as rock, the two forest floors with each other, sand,
+  farmland, settlement, water bed and tarmac as soil) and keeps its own colour on the satellite image. Tarmac is a
+  ground class like any other now, and the fifth mask slot by alpha is gone: a mask has the four colours black, red,
+  green and blue, and the satellite colour of a pixel is always the colour of its ground class. The build counts the
+  merged pixels per class in the layer set for the `ground_class_merged` report.
+- OpenStreetMap's ground tags win over the land cover: a drawn meadow is a meadow even where ESA WorldCover says
+  cropland, and a drawn forest is a forest floor. The land cover decides where OpenStreetMap draws nothing. A drawn
+  forest decides its floor over the whole area it covers, clearings included: the forest outline that keeps an
+  OpenStreetMap meadow free and adds a forest WorldCover misses (design 5.3) comes with the vegetation.
 - The clean-up collapses traffic islands, merges pairs of junctions 6 to 12.5 m apart and bends side roads that meet a road at a flat angle to meet it square: the three steps are switched on after an in-game check of the Berchtesgaden example. The merge of divided roads stays switched off (the merged roads looked worse in the game).
 - Two dirt tracks meet without a junction piece: the game's T piece for them (`kr_t_mud_mud`) is a white concrete slab that looks out of place on a track, so the catalog leaves it out and the tracks are overlaid (the higher one runs on, the other ends under its edge).
 - A junction piece is used only where the roads meet it the way it is built: where the side road leaves the through road at 70 to 110 degrees and the through road turns by less than 10 degrees at the crossing (6.25 m either side of it). Everywhere else the roads are overlaid as for a pair of road types without a piece - the higher road runs on, the lower one ends under its edge - and the build reports `junction_angle_overlaid` with both angles.
@@ -67,6 +116,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The in-game road check waits 240 s for the first acknowledgement of a run and 40 s for the later ones
+  (`NAVES_ACK_TIMEOUT` sets the first in whole seconds): a map whose world class is `Sakhal` or `Nasdara` was still
+  loading its sound sets after 40 s, and the run gave up before the mission polled. It also removes the
+  `@naves_<world>` and `@NavesCam` symlinks a killed run left in the DayZ install at its start, and only those: a
+  folder or a file at that path still stops it.
+- `ground_material_missing` names only the classes the map uses: a temperate map without a flake of snow on it
+  warned about the Sakhal pack and a cold map without bare rock warned about Sakhal's gravel, although no tile named
+  either texture. The warning is filtered by the classes the tile palettes of the map name
+  (`layers::LayerSet::classes`), and a missing pack that none of them needs is not mentioned at all.
 - A bridge model that starts right behind a junction lies on its own line again: with no room for a road between the junction's port and the bridge, the deck was laid on the port's heading, 10 degrees and more off its line where the side road leaves at an angle, so that its far end missed the road behind it by metres (5.4 m at bridge 39674984:475604412-475604413 on the Berchtesgaden example, where that road then reported a `road_gap` of 5.6 m). The deck is now turned about the port towards its own line, by 10 degrees at most; the road meets the deck at the port with that turn, a `road_kink` finding where it is more than 5 degrees. The same where the chain is walked the other way: a run whose last bridge model ends at a junction port, with no room for a road between the deck and the port, is turned about the start of the deck's line towards the port, by 10 degrees at most, so that the deck lies on the line through the port instead of about a metre beside it (0.87 m where the side road leaves at 98 degrees).
 - `bridge_end_at_junction` is no finding for a bridge that is plain road (an embankment or a fill, with no model and no panels): there is no part whose end a junction could sit on, and the junction there is what levelling a low crossing or filling a bridge makes on purpose. A full map build reported the finding with the reason `no_room` for every piece of a levelled bridge, and for every other bridge built as an embankment or a fill.
 

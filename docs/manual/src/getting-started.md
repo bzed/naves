@@ -113,16 +113,18 @@ Add ESA WorldCover tiles and OpenStreetMap extracts to the `[sources]` table
 (see [the project file](project-file.md#sources)) and `naves build` paints the ground from them. For every cell
 of the map the first answer wins:
 
-1. an OpenStreetMap area: water and reservoirs (soil), bare rock, scree, shingle and glaciers (rock), and
-   residential, industrial, commercial, farmyard and military land (soil); where areas overlap, water beats rock
-   beats built-up land;
-2. the WorldCover class: tree cover is forest, grassland, shrubland and wetland are grass, cropland, built-up
-   land and water are soil, and bare ground, snow and moss are rock;
-3. the slope and altitude rules of the first version.
+1. an OpenStreetMap water area (a lake, a reservoir) or a paved car park;
+2. an OpenStreetMap ground area: meadow, grass, scrub, farmland, orchard, a forest floor with its leaf type, snow
+   and ice, sand, rock, and the ground of a settlement. Where areas overlap, the smallest one decides;
+3. the WorldCover class: tree cover is a forest floor, grassland and wetland are grass, shrubland is scrub,
+   cropland is farmland, built-up land is settlement, water is a water bed, and bare ground, snow and moss are
+   rock — bare ground is sand on a map whose climate is `dry`;
+4. the slope and altitude rules of the first version.
 
+OpenStreetMap wins over the land cover: a drawn meadow is a statement about that field, WorldCover a classifier.
 Real data is never overridden by the rules: grassland on a steep slope stays grass. If the files do not cover
 the whole map, the build says how much of it the rules decided and does not fail. Náves reads only the part of
-a WorldCover file that the map needs.
+a WorldCover file that the map needs. [Ground](ground.md) lists every class and the tags that give it.
 
 **Import the OpenStreetMap data once.** The build does not read the extracts in `sources.osm`. It reads the
 project's own copy of the OpenStreetMap data of the map's area, which `naves osm import` cuts out of the extracts
@@ -166,12 +168,12 @@ painted as one area: after the decided ground, before the paths and the road bed
   each metre by its way's `surface` tag and, without one, by its road type (asphalt 1 to 3 and street paved, gravel and
   dirt track grass); a lot with none of its own takes the street beside it within reach of a road's earthwork; a lot
   with nothing is grass.
-- **The paved ground.** A paved lot is painted with the soil surface (layer slot 3) and a grass lot is painted grass
-  (layer slot 0), whatever the ground decision gave the place around it. A tarmac surface as a fifth layer (slot 4,
-  mask value (0, 0, 0, 128), as Livonia's masks seem to encode it) does not show in the game: the client takes the
-  layer from the mask's colour and ignores its alpha on a map's masks (tested 2026-11-27, also with Livonia's own mask
-  file). `TARMAC_PAINTED` in the generation is the one place where a paved lot is painted soil instead of tarmac. A map
-  keeps its four ground layers.
+- **The paved ground.** A paved lot is painted soil and a grass lot is painted grass, whatever the ground decision
+  gave the place around it; a tile shows the four materials that have the largest shares of it, so a lot appears as
+  soil or as grass beside its neighbours. Tarmac as a fifth layer does not show in the game (the client takes the
+  layer from the mask's colour and ignores its alpha; tested 2026-11-27, also with Livonia's own mask file), so
+  `TARMAC_PAINTED` is the one place where a paved lot is painted soil instead of tarmac. A map keeps four ground
+  layers per tile.
 - **Smooth ground.** The ground of a lot and one and a half cells beyond its edge is one plane, or, where the ground is
   curved, a gentle quadratic whose curvature is at most that of the gentlest road (a 600 m vertical radius). Inside a
   lot the ground does not go up and down by more than about 0.1 m over 24 m (a lot whose change had to be scaled down
@@ -434,7 +436,7 @@ the MCP `build` tool returns) has a line `Planning the tight curves (0.4 s)` wit
 **Lots: a car park or a camp site gets one surface and smooth ground .** Car parks,
 camp sites and similar areas are *lots*: an area tagged `amenity=parking`, `amenity=tourist_bus_parking`,
 `highway=rest_area`, `tourism=camp_site` or `tourism=caravan_site`. In short: a lot gets one surface (grass, or paved,
-which is painted as soil because the fifth ground layer for tarmac does not show in the game), the roads inside it are
+which is painted as soil because a tarmac layer of its own does not show in the game), the roads inside it are
 removed, and an access road is kept and ends just inside it. The lot step runs before every other step of the
 clean-up:
 - The streets inside a lot are not built, whatever their tags: aisles, driveways and yard roads become neither road

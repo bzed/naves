@@ -54,6 +54,9 @@ it, because it needs the game.
 - Makes a silent sound output (a PipeWire null sink, `pw-cli`) and starts the client with `PULSE_SINK` set to it, so
   the game never plays into the output you are listening to; the sink is removed at the end. Your default output and
   sound settings are not touched. Without `pw-cli` and `pw-dump` the run says so and the game uses the default output.
+- Waits 240 s for the first acknowledgement of a run and 40 s for the later ones. A map whose world class is
+  `Sakhal` or `Nasdara` takes much longer to start than Livonia's (the client was still loading sound sets after
+  40 s), so `NAVES_ACK_TIMEOUT` sets the first one (whole seconds, 240 when unset).
 - Takes an eye-level and an overhead shot at each site with `grim`, and keeps what the client itself reports
   about each camera move in `probes/`: the position the camera ended up at against the asked one (the run says
   so when they differ by more than half a metre), the objects the client finds around it, and the camera's
@@ -73,4 +76,7 @@ it, because it needs the game.
   edits, replaces or deletes those files.
 - Its only files in the client's profile folder are `nc_cam.txt`, `nc_ack.txt` and `nc_client.txt`, removed
   at the end.
+- A run that was killed hard leaves its `@naves_<world>` and `@NavesCam` symlinks in the install. A new run removes
+  those at the start, with a line for each, and only when they are symlinks: a folder or a file at that path stops
+  the run instead of being touched.
 - A `trap` stops client, server and sway and removes the symlinks in the install on every exit, also on failure.

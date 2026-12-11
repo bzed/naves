@@ -152,6 +152,20 @@ impl FakeEnv {
             &common.join("Proton Hotfix/files/bin/wineserver"),
             WINESERVER,
         )?;
+        // the client's surface and world packs, whose files a build only checks for
+        for pbo in [
+            "Addons/surfaces_bliss.pbo",
+            "sakhal/Addons/surfaces_sakhal.pbo",
+            "sakhal/Addons/worlds_sakhal.ebo",
+            "nasdara/addons/surfaces_nasdara.pbo",
+            "nasdara/addons/worlds_nasdara.ebo",
+        ] {
+            let path = common.join("DayZ").join(pbo);
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(path, "")?;
+        }
         let enoch = server.join("mpmissions/dayzOffline.enoch");
         std::fs::create_dir_all(enoch.join("db"))?;
         std::fs::write(enoch.join("cfgplayerspawnpoints.xml"), SPAWNS)?;

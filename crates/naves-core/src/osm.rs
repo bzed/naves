@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Land polygons from OpenStreetMap `.osm.pbf` extracts: water, rock and built-up areas, and the lots (car parks,
-//! camp sites and similar areas) that the `lot` module reads.
+//! Land polygons from OpenStreetMap `.osm.pbf` extracts: the water areas (the only class this module decides, a lake
+//! or a reservoir is a water bed), the ground areas, which keep their tags because the class of one comes from them
+//! ([`crate::surface::osm_ground`]), and the lots (car parks, camp sites and similar areas) that the `lot` module
+//! reads.
 //!
-//! Forest and grass tags are deliberately not read: ESA `WorldCover` draws those edges better (10 m, every
-//! pixel), and `landuse=forest` polygons are large and coarse.
+//! The ground areas have no priority and keep their tags, because the class of one depends on the climate: they are
+//! classes when the project's climate is known, in [`crate::surface::LoadedSources`].
 //!
 //! The areas and the highway ways are derived from the project's own copy of the OSM data ([`OsmData`], see
 //! [`crate::osmcopy`]): [`land_from`] and [`ways_from`] look up relations, ways and nodes by id in memory.
@@ -79,6 +81,22 @@ pub struct LotPolygon {
     pub holes: Vec<Vec<(f64, f64)>>,
 }
 
+/// An area whose ground class comes from its tags (design 5.2): a meadow, a scrub patch, a field, an orchard, a
+/// forest.
+///
+/// Not a [`LandPolygon`]: the class depends on the climate and is decided later, by
+/// [`crate::surface::osm_ground_class`]; and where ground areas overlap, the smallest decides rather than a priority.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroundArea {
+    /// The tags that decide the class (`natural`, `landuse`, `leisure`, `grassland`, `leaf_type`, `wood`:
+    /// [`crate::surface::GROUND_TAGS`]).
+    pub tags: BTreeMap<String, String>,
+    /// The outer ring, closed, as (lat, lon).
+    pub outer: Vec<(f64, f64)>,
+    /// Holes in the area, closed rings.
+    pub holes: Vec<Vec<(f64, f64)>>,
+}
+
 /// The tags kept on a [`LotPolygon`].
 pub const LOT_TAGS: [&str; 10] = [
     "amenity",
@@ -98,6 +116,9 @@ pub const LOT_TAGS: [&str; 10] = [
 pub struct OsmLand {
     /// The areas, ways first and relations after them, each in id order.
     pub polygons: Vec<LandPolygon>,
+    /// The ground areas (meadow, grass, scrub, farmland, orchard, forest and the like), ways first and relations
+    /// after them, each in id order, and the parts of a relation in ring order.
+    pub ground: Vec<GroundArea>,
     /// The lots (car parks, camp sites and similar areas), ways first and relations after them, each in id
     /// order and the parts of a relation in ring order.
     pub lots: Vec<LotPolygon>,
@@ -130,27 +151,19 @@ pub struct Rings {
     pub skipped: usize,
 }
 
-/// The class and priority of an area with these tags.
+/// The class and priority of an area with these tags: the water beds alone.
+///
+/// Every other class of the table of design 5.2 is a [`GroundArea`]: the snow, sand, rock and settlement areas of
+/// OpenStreetMap compete with the meadows, forests and parks drawn inside them like any other ground area, by size, so
+/// a park inside a village and a forest inside a training area keep their class. A water bed needs no such rule: it is
+/// the bed of a lake whatever is drawn on it.
 fn classify<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Option<(SurfaceClass, u8)> {
-    let mut best: Option<(SurfaceClass, u8)> = None;
-    for (key, value) in tags {
-        let found = match (key, value) {
-            ("natural", "water") | ("landuse", "reservoir") => Some((SurfaceClass::Soil, 3)),
-            ("natural", "glacier" | "bare_rock" | "scree" | "shingle") => {
-                Some((SurfaceClass::Rock, 2))
-            }
-            ("landuse", "residential" | "industrial" | "commercial" | "farmyard" | "military") => {
-                Some((SurfaceClass::Soil, 1))
-            }
+    tags.into_iter()
+        .find_map(|(key, value)| match (key, value) {
+            // the priority of the water beds; `validate::water_test` reads it
+            ("natural", "water") | ("landuse", "reservoir") => Some((SurfaceClass::WaterBed, 3)),
             _ => None,
-        };
-        if let Some((class, priority)) = found
-            && best.is_none_or(|(_, p)| priority > p)
-        {
-            best = Some((class, priority));
-        }
-    }
-    best
+        })
 }
 
 /// The kept tags of an area that is a lot: a way or relation tagged `amenity=parking`, `amenity=tourist_bus_parking`,
@@ -180,6 +193,17 @@ fn lot_tags<'a>(
 #[must_use]
 pub fn lot_tags_of(tags: &BTreeMap<String, String>) -> Option<BTreeMap<String, String>> {
     lot_tags(tags.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+}
+
+/// The kept tags of `tags` if they make a ground area (design 5.2), else `None`.
+fn ground_tags<'a>(
+    tags: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Option<BTreeMap<String, String>> {
+    let kept: BTreeMap<String, String> = tags
+        .filter(|(key, _)| crate::surface::GROUND_TAGS.contains(key))
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
+    crate::surface::osm_ground::is_ground(&kept).then_some(kept)
 }
 
 /// Even-odd test of `point` against a closed ring.
@@ -309,6 +333,7 @@ pub(crate) fn is_land_area<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + 
 struct Relation {
     id: i64,
     area: Option<(SurfaceClass, u8)>,
+    ground: Option<BTreeMap<String, String>>,
     lot: Option<BTreeMap<String, String>>,
     /// (way id, role is `inner`)
     members: Vec<(i64, bool)>,
@@ -318,6 +343,7 @@ struct Relation {
 struct WayRecord {
     id: i64,
     area: Option<(SurfaceClass, u8)>,
+    ground: Option<BTreeMap<String, String>>,
     lot: Option<BTreeMap<String, String>>,
     nodes: Vec<i64>,
 }
@@ -337,6 +363,7 @@ fn touches(window: GeoWindow, ring: &[Point]) -> bool {
 /// A group of ways that make one area: a tagged way, or the members of a multipolygon relation.
 struct Group {
     area: Option<(SurfaceClass, u8)>,
+    ground: Option<BTreeMap<String, String>>,
     /// The id, whether it is a relation, and the kept tags, if the group is a lot.
     lot: Option<(i64, bool, BTreeMap<String, String>)>,
     ways: Vec<RawWay>,
@@ -396,6 +423,17 @@ fn add_group(land: &mut OsmLand, group: &Group, nodes: &BTreeMap<i64, Point>, wi
                 holes: holes.clone(),
             });
         }
+        // A water bed is decided before every ground area, so an area that is water and something else needs no ground
+        // area: it would never decide a cell and only be painted a second time.
+        if group.area.is_none()
+            && let Some(tags) = &group.ground
+        {
+            land.ground.push(GroundArea {
+                tags: tags.clone(),
+                outer: outer.clone(),
+                holes: holes.clone(),
+            });
+        }
         if let Some((id, relation, tags)) = &group.lot {
             land.lots.push(LotPolygon {
                 id: *id,
@@ -418,9 +456,10 @@ fn land_of(
 ) -> OsmLand {
     let mut groups: Vec<Group> = Vec::new();
     for way in ways {
-        if way.area.is_some() || way.lot.is_some() {
+        if way.area.is_some() || way.lot.is_some() || way.ground.is_some() {
             groups.push(Group {
                 area: way.area,
+                ground: way.ground.clone(),
                 lot: way.lot.clone().map(|tags| (way.id, false, tags)),
                 ways: vec![RawWay {
                     nodes: way.nodes.clone(),
@@ -434,6 +473,7 @@ fn land_of(
     for relation in relations {
         let mut group = Group {
             area: relation.area,
+            ground: relation.ground.clone(),
             lot: relation.lot.clone().map(|tags| (relation.id, true, tags)),
             ways: Vec::new(),
             missing: 0,
@@ -474,10 +514,12 @@ pub fn land_from(data: &OsmData, window: GeoWindow) -> OsmLand {
                 .get("type")
                 .is_some_and(|value| value == "multipolygon");
             let area = classify(tags());
+            let ground = ground_tags(tags());
             let lot = lot_tags(tags());
-            (is_area && (area.is_some() || lot.is_some())).then(|| Relation {
+            (is_area && (area.is_some() || ground.is_some() || lot.is_some())).then(|| Relation {
                 id: relation.id,
                 area,
+                ground,
                 lot,
                 members: relation
                     .members
@@ -492,21 +534,24 @@ pub fn land_from(data: &OsmData, window: GeoWindow) -> OsmLand {
         .iter()
         .flat_map(|r| r.members.iter().map(|&(id, _)| id))
         .collect();
-    let ways: Vec<WayRecord> = data
-        .ways
-        .values()
-        .filter_map(|way| {
-            let tags = || way.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
-            let area = classify(tags());
-            let lot = lot_tags(tags());
-            (area.is_some() || lot.is_some() || members.contains(&way.id)).then(|| WayRecord {
-                id: way.id,
-                area,
-                lot,
-                nodes: way.nodes.clone(),
+    let ways: Vec<WayRecord> =
+        data.ways
+            .values()
+            .filter_map(|way| {
+                let tags = || way.tags.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+                let area = classify(tags());
+                let ground = ground_tags(tags());
+                let lot = lot_tags(tags());
+                (area.is_some() || ground.is_some() || lot.is_some() || members.contains(&way.id))
+                    .then(|| WayRecord {
+                        id: way.id,
+                        area,
+                        ground,
+                        lot,
+                        nodes: way.nodes.clone(),
+                    })
             })
-        })
-        .collect();
+            .collect();
     let nodes: BTreeMap<i64, Point> = ways
         .iter()
         .flat_map(|w| w.nodes.iter())

@@ -93,37 +93,47 @@ names show how many slots a tile uses (`P_000-000_L00` uses one):
 | 5 or more | colours at alpha 128 | 4 and up (Livonia's masks: alpha 128 selects slot 4 and alpha 0 slot 5, whatever the colour) |
 
 Livonia's masks use the same colours (71 of its masks fitted against their material variants, 3840 land cells without
-a violation: alpha 128 is slot 4, alpha 0 is slot 5, the colour of such a pixel is free). Náves uses five slots:
+a violation: alpha 128 is slot 4, alpha 0 is slot 5, the colour of such a pixel is free). Náves writes four slots, and
+**which ground class a slot holds is the tile's own choice** (the palette, below):
 
-| Slot | Class | Mask | Texture (`dz\surfaces_bliss\data\terrain\`) |
-|---|---|---|---|
-| 0 | grass | `(0, 0, 0, 255)` | `en_grass1` |
-| 1 | rock | `(255, 0, 0, 255)` | `en_stones` |
-| 2 | forest | `(0, 255, 0, 255)` | `en_forest_con` |
-| 3 | soil | `(0, 0, 255, 255)` | `en_soil` |
-| 4 | tarmac | `(0, 0, 0, 128)` | `en_tarmac_old` |
+| Slot | Mask colour | A tile of Livonia |
+|---|---|---|
+| 0 | black, alpha 255 | grass |
+| 1 | red, alpha 255 | rock |
+| 2 | green, alpha 255 | forest |
+| 3 | blue, alpha 255 | soil |
 
-Slots 2 and 3 are read from Bohemia's sample; check them in the game before relying on them (see the test notes in
-`AGENTS.md`).
+Slots 2 and 3 are read from Bohemia's Test_Terrain sample; the in-game check of 2026-12-11 (below) drew all four
+slots of a tile.
 
-Slot 4 is the paved ground of lots (car parks and the like). Its class is `en_tarmacold` of `surfaces_bliss`, whose
-files are `en_tarmac_old_nopx.paa` and `en_tarmac_old_ca.paa` (the game's `en_tarmac` has no texture files, and
-Livonia uses `en_tarmac_old`); on the satellite image and in the surface overlay it has the average colour of the
-texture, `(66, 68, 70)`. The mask value `(0, 0, 0, 128)` is Livonia's alpha 128 with black as the free colour.
+Náves paints slot 0 with the class that has the most mask pixels on the tile, then the slots in descending order; of
+two equal shares the class that comes first in `SurfaceClass::ALL` wins. A tile with fewer than four classes leaves
+the remaining slots empty (empty stages, as in Livonia's own materials of tiles that use fewer layers). The class of a
+slot is the tile's material, not a fixed one: see *Per-tile palettes and the climate worlds* for the in-game check.
 
-**The fifth layer does not show in the game.** Game check of 2026-11-27 on the Berchtesgaden example (a car park of
-12 600 m² and others, mask pixels written with slot 4's value and a tile material that lists the layer): the client draws
-the layer of the pixel's *colour* and ignores its alpha. Alpha 0, 64, 128 and 192 with black gave grass, with red rock,
-with green forest, with blue soil; swapping the tarmac textures for stones in `Stage11`/`Stage12` changed nothing; the
-same result came with Livonia's own mask file (`M_000_005_lca.paa`, whose alpha 128 patches show the layer of their
-colour) in a tile material of the same shape as Livonia's (`TerrainX`, slot 4 in `Stage11`/`Stage12`, empty slots as
-`texture = ""`), with Livonia-style material names (`p_XXX-YYY_L00_L01_L02_L03_L04_N.rvmat`) and with `UsedTerrainMaterials`
-(the generated config inherits Livonia's list anyway). Whether Livonia's own alpha channels work in
-the game was not checked on Livonia itself; if they do, what makes them work is not in the mask, the tile material, the
-material names or the config. Paved lots are painted soil (slot 3) instead
-(`TARMAC_PAINTED` is off); the generator still knows the class and writes slot 4 for it, so a later finding can switch
-it on again. A tile material names the tarmac textures in `Stage11` and `Stage12` only if its mask has a slot 4 pixel
-(including the overlap), so with the fallback on every tile is written exactly as before the layer existed.
+The surface of a class is the file the tile material names; the temperate ones are `en_grass1`, `en_stones`,
+`en_forest_con`, `en_forest_dec`, `en_soil`, `en_stubble`, `en_flowers1` (meadow), `en_tarmac_old`, and snow and sand
+come from the DLC packs (`sakhal_snow`, `nasdara_sand`). The table under *Which climates have which surfaces* lists
+them all.
+
+A class that a tile has no slot for is drawn with its nearest class (the fixed table in `naves-export`): meadow,
+scrub and orchard with grass, the farmland, the settlement, the water bed, sand and tarmac with soil, snow with rock,
+and the two forest floors with each other. A nearest class that is itself not on the tile follows the table again, and
+a class that ends nowhere (grass, rock and soil have no nearest class at all) takes slot 0's class. Its mask pixels
+take the target's slot, while the satellite image keeps the class's own colour.
+
+**There is no fifth slot.** A fifth layer by alpha does not show in the game. Game check of 2026-11-27 on the
+Berchtesgaden example (a car park of 12 600 m² and others, mask pixels written with `(0, 0, 0, 128)` and a tile
+material that lists the layer): the client draws the layer of the pixel's *colour* and ignores its alpha. Alpha 0, 64,
+128 and 192 with black gave grass, with red rock, with green forest, with blue soil; swapping the tarmac textures for
+stones in `Stage11`/`Stage12` changed nothing; the same result came with Livonia's own mask file (`M_000_005_lca.paa`,
+whose alpha 128 patches show the layer of their colour) in a tile material of the same shape as Livonia's
+(`TerrainX`, slot 4 in `Stage11`/`Stage12`, empty slots as `texture = ""`), with Livonia-style material names
+(`p_XXX-YYY_L00_L01_L02_L03_L04_N.rvmat`) and with `UsedTerrainMaterials` (the generated config inherits Livonia's
+list anyway). Whether Livonia's own alpha channels work in the game was not checked on Livonia itself; if they do,
+what makes them work is not in the mask, the tile material, the material names or the config. Tarmac is therefore a
+ground class like any other: it fights for a slot in the tile's palette (nearest: soil), and `TARMAC_PAINTED` still
+paints a paved lot soil, so a tile with a lot lists tarmac only if some other ground gave it the class.
 
 ## Where grass ends
 
@@ -132,6 +142,10 @@ height divided by `scale.height`). The limit is measured: ESA WorldCover 2021 (1
 Berchtesgaden example area gives trees on 31 % of the ground at 1700 to 1900 m and 2.5 % at 1900 to 2100 m; bare
 ground on 27 % at 1900 to 2100 m, 58 % at 2100 to 2300 m and 87 % at 2300 to 2500 m. The limit fits the Alps; other
 regions differ.
+
+The limit is a setting now: `[ground] grass_line_m` (2100 m by default, the limit these figures fit) and
+`[ground] snow_line_m`, which the climate gives while a project leaves it out (2900 m temperate, 1200 m cold, 4500 m
+dry). Ground above the snow line is snow, whatever its slope.
 
 ## PAA tags
 
@@ -156,9 +170,146 @@ Livonia's tile materials have `PixelShaderID = "TerrainX"`, `VertexShaderID = "T
 - `Stage0` = satellite image (`texGen = 3`), `Stage1` = mask (`texGen = 4`),
 - `Stage2` = the placeholder `#(rgb,1,1,1)color(0.5,0.5,0.5,1,cdt)` (`texGen = 0`),
 - `Stage3 … Stage14` = six layers as pairs: the layer's `_nopx` texture (`texGen = 1`), then its `_ca` texture
-  (`texGen = 2`); an unused layer has `texture = ""` (Náves lists slot 4, tarmac, only on tiles whose mask uses it),
+  (`texGen = 2`); an unused layer has `texture = ""` (Náves writes the four slots of the tile's palette and leaves the
+  other two empty; a tile with fewer than four classes leaves its spare slots empty too),
 - `TexGen0` identity, `TexGen1` and `TexGen2` scale the surface textures by 10.
 
 The file name lists the layer ids of the six slots (`P_000-000_L00_L01_L02_L10_L09_L04.rvmat`; `N` = unused slot).
 Náves names its materials with the plain tile address (`p_XXX-YYY.rvmat`); the name has no meaning for the game
 as long as the 8WVR's material list points at the file.
+
+## Per-tile palettes and the climate worlds
+
+Checked in the game on 2026-12-11 (DayZ 1.30, client and server of the install, a synthetic 1 km project, no imagery):
+whether the four layer slots of a tile may name **different** surfaces from tile to tile, how the seam between two
+palettes looks, and that surfaces of `surfaces_bliss`, `surfaces_sakhal` and `surfaces_nasdara` work in one world.
+
+### What was built
+
+A 1024 m map (`terrain_size` 256, `land_size` 32): 16 tiles of 256 m. The generator was patched on a scratch branch
+(not committed) so that a tile's material takes its four slots from the tile **column**: even columns `en_grass1`,
+`en_stones`, `en_forest_con`, `en_soil`; odd columns `sakhal_snow`, `en_stones`, `nasdara_sand`, `en_grass2`. A
+synthetic WorldCover file gave four bands across the whole map (bare ground, cropland, tree cover, and a 40 m band of
+grassland on top of them), so that every tile of row 2 uses all four slots and a strip of grass runs across the seam at
+x = 256 m, where tile column 0 meets column 1. The world's `CfgPatches` lists `DZ_Surfaces_Sakhal` and
+`DZ_Surfaces_Nasdara` next to `DZ_Surfaces_Bliss` in `requiredAddons`.
+
+### Result: per-tile palettes work
+
+The client draws every tile with its own four surfaces. The seam at x = 256 m is a **hard, straight line**: grass with
+its clutter on one side, bare snow on the other, no blending band, no gap, no dark edge, nothing stretched. Where both
+palettes name the same surface (`en_stones` in slot 1) the seam is invisible — the pebble texture runs through
+uninterrupted. The client logged no missing material or texture.
+
+The palette seam shows only where the detail textures show, that is within `noDetailDist` (65 m, as on Livonia).
+Further out the game draws the tile's satellite image, which Náves paints from the class colours, so a palette seam is
+invisible from a distance and hard up close.
+
+The materials of a tile need **not** be in the world's `UsedTerrainMaterials`: the world inherits Livonia's list, which
+holds only the `surfaces_bliss` materials, and the Sakhal and Nasdara surfaces drew anyway.
+
+Clutter follows the **surface**, not the tile: `CfgSurfaces.<name>.character` names a group of `CfgSurfaceCharacters`,
+and the game places that group's models wherever the surface shows. `sakhal_snow` (`character = "empty"`) and
+`nasdara_sand` (`character = "Empty"`) have no clutter; `en_grass1`, `en_grass2`, `en_soil` and `en_forest_con` have
+theirs, so a tile of snow next to a tile of grass shows the grass tufts and ferns ending in a straight line at the seam.
+
+### The surface packs
+
+| Addon (`CfgPatches`) | PBO | PBO prefix | `requiredAddons` |
+|---|---|---|---|
+| `DZ_Surfaces_Bliss` | `Addons/surfaces_bliss.pbo` | `DZ\surfaces_bliss` | `DZ_Surfaces` |
+| `DZ_Surfaces_Sakhal` | `sakhal/Addons/surfaces_sakhal.pbo` | `DZ\surfaces_sakhal` | `DZ_Surfaces` |
+| `DZ_Surfaces_Nasdara` | `nasdara/addons/surfaces_nasdara.pbo` | `DZ\surfaces_takistan` | `DZ_Surfaces`, `DZ_Worlds_Nasdara` |
+
+The Nasdara pack's prefix is `DZ\surfaces_takistan`, not `DZ\surfaces_nasdara`: its textures are at
+`dz\surfaces_takistan\data\terrain\...`. `DZ_Worlds_Nasdara` exists only inside `nasdara/addons/worlds_nasdara.ebo`,
+which cannot be read (see below); requiring it did not stop the world from loading.
+
+**The DLC folders load by themselves.** The client was started with `-mod=@naves_seamspike;@NavesCam` only, and still
+loaded the Sakhal and Nasdara configs — its RPT shows `walkErc_sakhal_snow_*` and `walkProne_nasdara_*` sound sets being
+loaded — and their surfaces rendered. Neither `sakhal/` nor `nasdara/` needs an entry in `-mod=`.
+
+The `dayzmake` config index does **not** see these packs: `dayzmake api config CfgPatches` on the install lists the
+addons of `Addons/` only and none of the DLC folders. The names above were read from the PBOs
+(`dayzmake cat <pbo> config.bin | dayzmake derapify`).
+
+### Which climates have which surfaces
+
+Every file below is `<prefix>\data\terrain\<name>_nopx.paa` and `..._ca.paa`; a tile material names both.
+
+| Climate | Ground | Surfaces | `_nopx` | `_ca` |
+|---|---|---|---|---|
+| temperate | grass | `en_grass1`, `en_grass2` | yes | yes |
+| temperate | meadow (flowers) | `en_flowers1`, `en_flowers2`, `en_flowers3` | **no** | yes |
+| temperate | rock | `en_stones` | yes | yes |
+| temperate | forest floor | `en_forest_con`, `en_forest_dec` | yes | yes |
+| temperate | farmland | `en_stubble` | yes | yes |
+| temperate | soil | `en_soil` | yes | yes |
+| cold | grass | `sakhal_grass_brown`, `sakhal_grass_green` | yes | yes |
+| cold | rock, gravel | `sakhal_gravel` | yes | yes |
+| cold | forest floor | `sakhal_forest_spruce`, `sakhal_forest_birch` | yes | yes |
+| cold | snow | `sakhal_snow`, `sakhal_snow_forest` | yes | yes |
+| dry | grass | `nasdara_grass_dry` | yes | yes |
+| dry | rock, gravel | `nasdara_desert_gravel`, `nasdara_stony` | yes | yes |
+| dry | forest floor | `nasdara_forest_pine` | yes | yes |
+| dry | sand | `nasdara_sand`, `nasdara_sand_windswept`, `nasdara_desert` | yes | yes |
+
+Also present, not in the climate table: `en_deforested` (**no `_nopx`**), `en_tarmac_old`, `sakhal_beach`,
+`sakhal_concrete`, `sakhal_ice_lake`, `sakhal_ice_sea`, `sakhal_volcanic_red`, `sakhal_volcanic_yellow`,
+`nasdara_asphalt*`, `nasdara_grass_green`, `nasdara_grass_flowers1/2/3` (**no `_nopx`**), `nasdara_lake`,
+`nasdara_mud`, `nasdara_oil`, `nasdara_soil`.
+
+**Surfaces without a `_nopx` file**: `en_flowers1`, `en_flowers2`, `en_flowers3`, `en_deforested`,
+`nasdara_grass_flowers1`, `nasdara_grass_flowers2`, `nasdara_grass_flowers3`. Their own surface material borrows the
+normal map of a grass (`dz\surfaces_bliss\data\terrain\en_grass1_nopx.paa` for the bliss ones,
+`dz\surfaces_takistan\data\terrain\nasdara_grass_green_nopx.paa` for the Nasdara ones). A tile material that names such
+a surface has to borrow that `_nopx` too, or leave the layer's `_nopx` stage empty; what the engine draws then was not
+checked.
+
+### The world classes of cold and dry
+
+| Climate | `CfgWorlds` class | Where it is | Class body |
+|---|---|---|---|
+| cold | `Sakhal` | `Addons/sounds_hpp.pbo` patches `class Sakhal: CAWorld` | `sakhal/Addons/worlds_sakhal.ebo` |
+| dry | `Nasdara` | `nasdara/addons/sounds_nasdara.pbo` and `nasdara/addons/surfaces_nasdara.pbo` patch `class Nasdara: CAWorld` | `nasdara/addons/worlds_nasdara.ebo` |
+
+Both are `CfgWorlds` classes inheriting `CAWorld`, like `Enoch`. The addon that defines them (`requiredAddons`) is
+`DZ_Worlds_Nasdara` for Nasdara — `surfaces_nasdara.pbo` requires it — and `DZ_Worlds_Sakhal` for Sakhal, the name
+`worlds_sakhal_ce.pbo`, `worlds_sakhal_data.pbo` and `worlds_sakhal_nav.pbo` carry next to their own
+(`DZ_Worlds_Sakhal_CE` and so on); both live in the obfuscated `worlds_*.ebo` and cannot be read directly. What a world class carries can be read off `Enoch`
+(`Addons/worlds_enoch.pbo`): `worldName`, `ceFiles`, `class Weather` (`Overcast` → `Weather1` … `Weather12`, each with
+`overcast`, `sky`, `skyR`, `cloud`, `farCloud`, `horizon`, `godrayStrength`, …), `class OutsideTerrain`, `class Grid`,
+`class Navmesh`, the ocean materials (`oceanMaterial`, `hasOcean`), `class UsedTerrainMaterials`,
+`latitude`/`longitude` and `clutterGrid`/`clutterDist`. Inheriting `Sakhal` or `Nasdara` brings that class's own copy
+of the list: its sky, cloud and horizon set, its ocean material, its material list. Their bodies are inside the
+`worlds_*.ebo` pack, which is obfuscated — no readable config, `dayzmake` cannot open it — so the member lists cannot
+be quoted from the install. Observable are the class names and the CE folder the class points at:
+`DZ\worlds\sakhal\ce` (`sakhal/Addons/worlds_sakhal_ce.pbo`) and `DZ\worlds\nasdara\ce`
+(`nasdara/addons/worlds_nasdara_ce.pbo`).
+
+**Inheriting a world class brings no climate behaviour.** Neither the temperature, nor the lighting, nor the snowfall
+limits, nor the sandstorm are in the world class. They are the mission's world data, which
+`MissionBase.InitialiseWorldData()` (`dta/scripts.pbo`, `scripts\5_Mission\mission\missionBase.c`) picks by the
+lowercased world name — `ChernarusPlusData`, `EnochData`, `SakhalData` or `NasdaraData` from
+`scripts\4_World\Classes\Worlds\`, each with its temperatures (`m_MinTemps`/`m_MaxTemps`), sunrise, sunset and its
+`SetupWeatherSettings`/`WeatherOnBeforeChange` — and every name it does not know falls to `ChernarusPlusData`. A
+world of our own is such a name, so it needs a script of its own (`modded class MissionBase` in the mod's
+`scripts/5_Mission`) to get its climate; the mod does that since 2026-12. What a server admin's `cfggameplay.json`
+holds are the same entries, and the game reads it only with `enableCfgGameplayFile = 1` in `serverDZ.cfg`:
+
+| `WorldsData` entry | Livonia | Sakhal | Nasdara |
+|---|---|---|---|
+| `environmentMinTemps`, coldest / warmest month | -7.4 / 20.4 °C | -10 / 10 °C | 3.4 / 14.4 °C |
+| `environmentMaxTemps`, coldest / warmest month | -2.5 / 25 °C | -5 / 17 °C | 17.4 / 38.4 °C |
+| `lightingConfig` | 0 | 2 | 3 |
+| only here | `wetnessWeightModifiers` | `playerRestrictedAreaFiles` | `bunkerBroadcastEnabled`, `SandstormData`, `ExternalLockData` |
+
+The DayZ Server install carries one such file per world in
+`mpmissions/dayzOffline.{enoch,sakhal,nasdara,chernarusplus}/`; a build copies the template it was started from, so a
+map built from the default template gets Livonia's temperatures whatever its world class. A cold or dry map needs its
+climate's `cfggameplay.json` (or hand-edited values) as well.
+
+`cfgweather.xml` sits in the same CE folder, but all three worlds carry `<weather reset="0" enable="0">`, so it does not
+decide the weather: the overcast, fog, rain and snowfall phenomena come from the world's `class Weather` stages and from
+what the mission sets at run time (`Weather.SetSnowfall`, `SetSnowfallThresholds`). Where Sakhal's snowfall limits
+(`snowfall` → `thresholds min="0.3" max="1.0"`) are applied in practice was not traced.
