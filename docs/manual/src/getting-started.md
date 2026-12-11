@@ -790,6 +790,35 @@ Your own changes to what was generated are kept in `edits/objects.toml`
 `naves build` warns about that when the project has one. Run `naves navmesh berchtesgaden` again after such a change,
 and `naves build` once more to pack the new mesh.
 
+## Railways
+
+**The rail stage is off in this release**, so a build leaves railways out and its output does not change; nothing in
+this section appears in the files of a build yet. With the stage on (the tests and the in-game checks turn it on, the
+release does not), the railways of the OpenStreetMap copy are built with the roads:
+
+- **Track.** Every railway stretch (between switches, bridge changes and the map's edge) is laid with the game's rail
+  pieces, the standard set or, for a narrow-gauge line and for a spur or industrial line the standard set cannot follow,
+  the small one. The straights close exactly, end to end, and the pieces of one line join pose to pose, with no gap and
+  no kink. A curve tighter than every set turns is left out and reported as `rail_gap`.
+- **Bridges, crossings, objects.** Railway bridges are chains of the game's rail bridge models, level crossings get a
+  crossing block and barriers, and signals, buffer stops and platforms stand beside the track; a tunnel is left out
+  (`rail_tunnel_omitted`). An abandoned railway gets its profile, bed and a gravel path (a trackbed), no track.
+- **Terrain.** The ground is shaped to a level bed (6 m, 10.5 m for double track) at the height of the rail's profile,
+  and the roads and rails are solved together. See [`[rail]`](project-file.md#rail) for `max_grade` and the rules for
+  crossings, bridges and the objects.
+
+The checks of the rail stage are findings of their own, listed in [Troubleshooting](troubleshooting.md#railways):
+`rail_gap`, `rail_kink`, `rail_in_water`, `rail_tunnel_omitted`, `rail_grade`, `rail_grade_change`,
+`rail_earthwork_large`, `rail_bridge_not_built`, `rail_clearance`, `rail_level_crossing_step` and `road_rail_conflict`.
+No railway object is placed outside the map: what a chain of bridge models would reach past the map's edge is left out
+and reported as `rail_gap`.
+
+A build with the stage on adds a `rail` section to `build/report.json` (a build without it has none): `track_km` and
+`trackbed_km`, `pieces` and `pieces_per_km`, `max_grade` and `max_grade_change` of the solved track, `cut_m3` and
+`fill_m3` (the earth moved under the beds, the slopes beside them not counted), the `crossings` (`level`, the
+`level_blocks` among them that got a block, and `separated`), the numbers of `bridges`, `signals` and `platforms`, and the
+set each stretch was fitted with (`sets` counts them, `stretch_sets` names them).
+
 ## Fix a road
 
 When the generator got a road wrong, or the map has none, you fix it in the [GUI](gui.md). Every change is saved at

@@ -1157,6 +1157,17 @@ fn write_report(
         "osm": generated.osm.as_ref().map(OsmSummary::json),
         "violations": violations,
     });
+    // the rail section is there only for a build with the rail stage on: the report of a build without it is unchanged
+    let mut report = report;
+    if let (Some(rail), Some(object)) = (generated.rail.as_ref(), report.as_object_mut()) {
+        object.insert(
+            "rail".to_string(),
+            serde_json::to_value(rail).map_err(|e| BuildError::Io {
+                path: layout.project_dir.join("build/report.json"),
+                source: std::io::Error::other(e),
+            })?,
+        );
+    }
     let text = serde_json::to_string_pretty(&sorted_keys(report)).map_err(|e| BuildError::Io {
         path: layout.project_dir.join("build/report.json"),
         source: std::io::Error::other(e),

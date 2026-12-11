@@ -1299,6 +1299,113 @@ mod lines {
     }
 
     #[test]
+    fn a_broken_join_is_a_kink_by_its_heading_and_a_gap_only_above_the_closure() {
+        use naves_core::validate::{Rule, rail_join_violations};
+        let features = vec![
+            way(10, false, &[1, 2], &[(0.0, 0.0), (0.0, 100.0)]),
+            way(11, true, &[2, 3], &[(0.0, 100.0), (100.0, 100.0)]),
+        ];
+        let lines = lines_of(&build_graph(&features).stretches);
+        let found = rail_join_violations(&lines, 0.02);
+        let kinks: Vec<_> = found.iter().filter(|v| v.rule == Rule::RailKink).collect();
+        assert_eq!(kinks.len(), 1, "{found:?}");
+        assert!((kinks[0].at.0 - 0.0).abs() < 1e-6 && (kinks[0].at.1 - 100.0).abs() < 1e-6);
+        // the corner is 90 degrees, and the message says so and names the stretch
+        assert!(kinks[0].message.contains("90.0"), "{}", kinks[0].message);
+        assert!(kinks[0].message.contains("11:"), "{}", kinks[0].message);
+        // the distance of the join is below the closure here: no rail_gap
+        let (_, gap) = lines[1].broken_join.unwrap();
+        assert!(gap <= 0.02, "{gap}");
+        assert!(found.iter().all(|v| v.rule != Rule::RailGap), "{found:?}");
+        // a closure tighter than the distance makes a gap too, with the distance in the words
+        let tight = rail_join_violations(&lines, -1.0);
+        assert!(
+            tight
+                .iter()
+                .any(|v| v.rule == Rule::RailGap && v.message.contains("11:"))
+        );
+    }
+
+    #[test]
+    fn a_line_joined_pose_to_pose_and_a_switch_are_no_kink() {
+        use naves_core::validate::rail_join_violations;
+        let graph = build_graph(&bent([1, 2, 3, 4]));
+        assert_eq!(
+            rail_join_violations(&lines_of(&graph.stretches), 0.02).len(),
+            0
+        );
+        // three stretches meet at node 2 (a switch without turnouts): each starts on its own, no join, no kink
+        let mut features = bent([1, 2, 3, 4]);
+        features.push(way(13, false, &[2, 9], &[(42.9, 180.3), (80.0, 260.0)]));
+        let graph = build_graph(&features);
+        assert_eq!(
+            rail_join_violations(&lines_of(&graph.stretches), 0.02).len(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_miss_before_a_stretch_that_is_left_out_ends_the_line() {
+        // way 10 (100.3 m, not a sum of the straights) is followed by a 10 m half circle that no piece can follow
+        let circle: Vec<(f64, f64)> = (0..=30)
+            .map(|i| {
+                let t = std::f64::consts::PI * f64::from(i) / 30.0;
+                (10.0 - 10.0 * t.cos(), 100.3 + 10.0 * t.sin())
+            })
+            .collect();
+        let features = vec![
+            way(10, false, &[1, 2], &[(0.0, 0.0), (0.0, 100.3)]),
+            way(11, true, &[2, 3], &circle),
+        ];
+        let lines = lines_of(&build_graph(&features).stretches);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].outcome.is_err(), "{:?}", lines[1]);
+        let first = lines[0].outcome.as_ref().unwrap();
+        assert!(!first.closed, "{first:?}");
+        // the stretch before a left-out one is the last of its line, so its miss is reported
+        assert!(lines[0].ends_line);
+    }
+
+    #[test]
+    fn each_run_of_tunnel_stretches_is_one_omitted_finding() {
+        use naves_core::validate::{Rule, rail_tunnel_violations};
+        let tunnel = |id: i64, ends: [i64; 2], layer: i8, points: &[(f64, f64)]| {
+            let mut f = way(id, false, &ends, points);
+            if let FeatureKind::Rail {
+                tunnel, layer: l, ..
+            } = &mut f.kind
+            {
+                *tunnel = true;
+                *l = layer;
+            }
+            f
+        };
+        // a line of five ways: two tunnel ways on other layers that meet (two stretches, one run), a way of track, one
+        // more tunnel way (a second run)
+        let features = vec![
+            way(10, false, &[1, 2], &[(0.0, 0.0), (0.0, 100.0)]),
+            tunnel(11, [2, 3], -1, &[(0.0, 100.0), (0.0, 200.0)]),
+            tunnel(12, [3, 4], -2, &[(0.0, 200.0), (0.0, 300.0)]),
+            way(13, false, &[4, 5], &[(0.0, 300.0), (0.0, 400.0)]),
+            tunnel(14, [5, 6], -1, &[(0.0, 400.0), (0.0, 500.0)]),
+        ];
+        let graph = build_graph(&features);
+        let found = rail_tunnel_violations(&graph.stretches);
+        assert!(found.iter().all(|v| v.rule == Rule::RailTunnelOmitted));
+        assert_eq!(found.len(), 2, "{found:?}");
+        // the first run names both stretches and lies at the start of the first
+        assert!(
+            found[0].message.contains("11:") && found[0].message.contains("12:"),
+            "{}",
+            found[0].message
+        );
+        assert!((found[0].at.1 - 100.0).abs() < 1e-9);
+        assert!(found[1].message.contains("14:"), "{}", found[1].message);
+        assert_eq!(Rule::RailTunnelOmitted.id(), "rail_tunnel_omitted");
+        assert!(Rule::RailTunnelOmitted.is_build_only());
+    }
+
+    #[test]
     fn a_line_is_one_chain_of_road_pieces_and_a_broken_join_starts_another() {
         use naves_core::catalog::Family;
         use naves_core::roadplace::{PlacedKind, rail_chains};
@@ -2056,7 +2163,7 @@ mod earthwork {
         RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, RAIL_CUT_SLOPE, RAIL_EARTHWORK_REPORT_M,
         RAIL_FILL_SLOPE,
     };
-    use naves_core::railbed::{bed_strips, claim_at, large_earthwork};
+    use naves_core::railbed::{bed_strips, claim_at, earthwork_volumes, large_earthwork};
 
     /// A terrain of `size` vertices `cell` metres apart with the height `f(x, y)`.
     fn terrain(size: u32, cell: f32, f: impl Fn(f64, f64) -> f64) -> Heightmap {
@@ -2263,6 +2370,28 @@ mod earthwork {
             large_earthwork(std::slice::from_ref(&rail), &ids, &edge).len(),
             0
         );
+    }
+
+    #[test]
+    fn the_volumes_are_the_depth_over_the_bed_for_cut_and_fill() {
+        // the line is 520 m long, the bed 6 m wide: 10 m over ground at 90 m is a fill of 10 * 6 * 520, and 10 m below
+        // ground at 110 m a cut of the same
+        let rail = strip(100.0, RAIL_BED_SINGLE_M / 2.0, RAIL_RANK);
+        let low = terrain(100, 6.25, |_, _| 90.0);
+        let (cut, fill) = earthwork_volumes(std::slice::from_ref(&rail), &low);
+        assert!(cut.abs() < 1e-9, "{cut}");
+        assert!((fill - 10.0 * 6.0 * 520.0).abs() < 1e-6, "{fill}");
+        let high = terrain(100, 6.25, |_, _| 110.0);
+        let (cut, fill) = earthwork_volumes(std::slice::from_ref(&rail), &high);
+        assert!((cut - 10.0 * 6.0 * 520.0).abs() < 1e-6, "{cut}");
+        assert!(fill.abs() < 1e-9, "{fill}");
+        // nothing to move on the ground itself, and no strips no volume
+        let level = terrain(100, 6.25, |_, _| 100.0);
+        assert_eq!(
+            earthwork_volumes(std::slice::from_ref(&rail), &level),
+            (0.0, 0.0)
+        );
+        assert_eq!(earthwork_volumes(&[], &level), (0.0, 0.0));
     }
 }
 

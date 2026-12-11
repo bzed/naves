@@ -202,6 +202,10 @@ fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
             crossing: false,
             bridges: false,
             grade: false,
+            lake: false,
+            tunnel: false,
+            edge: false,
+            deep: false,
         },
     )
 }
@@ -224,6 +228,15 @@ struct Ways {
     bridges: bool,
     /// A standard gauge line of three ways (58, 68 and 78) whose middle one is a bridge on the slope of a steep hollow.
     grade: bool,
+    /// A lake (way 90, `natural=water`) of 120 m by 60 m around the standard gauge line of way 20 at x = 500.
+    lake: bool,
+    /// A standard gauge line in a tunnel (way 24) from x = 100 to x = 400 at y = 600.
+    tunnel: bool,
+    /// A standard gauge line (way 25) that leaves the map at its east edge, with a bridge (way 35) in the part that is
+    /// cut off at the edge.
+    edge: bool,
+    /// A hollow of 120 m in 1600 m, so that the lines across it need a cut or fill of more than 10 m.
+    deep: bool,
 }
 
 /// [`project_with`], and with `beside` also a road (way 30) 4 m from the double track, inside its bed (way 20), the length of the map.
@@ -240,10 +253,16 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         crossing,
         bridges,
         grade,
+        lake,
+        tunnel,
+        edge,
+        deep,
     } = ways;
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
-    let dem = if grade {
+    let dem = if deep {
+        dem_with(120.0, 1600.0)
+    } else if grade {
         dem_with(120.0, 4000.0)
     } else {
         dem()
@@ -279,6 +298,15 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         (120, lat_of(300.0), lon_of(500.0)),
         (121, lat_of(300.0), lon_of(620.0)),
         (123, lat_of(300.0), lon_of(900.0)),
+        (130, lat_of(140.0), lon_of(440.0)),
+        (131, lat_of(140.0), lon_of(560.0)),
+        (132, lat_of(260.0), lon_of(560.0)),
+        (133, lat_of(260.0), lon_of(440.0)),
+        (140, lat_of(600.0), lon_of(100.0)),
+        (141, lat_of(600.0), lon_of(400.0)),
+        (150, lat_of(400.0), lon_of(700.0)),
+        (151, lat_of(400.0), lon_of(900.0)),
+        (152, lat_of(400.0), lon_of(1100.0)),
     ];
     let mut ways = Vec::new();
     if road {
@@ -295,6 +323,28 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
     if crossing {
         ways.push((40, vec![40, 41], vec![("highway", "tertiary")]));
         ways.push((41, vec![42, 43], vec![("highway", "residential")]));
+    }
+    if lake {
+        ways.push((
+            90,
+            vec![130, 131, 132, 133, 130],
+            vec![("natural", "water")],
+        ));
+    }
+    if tunnel {
+        ways.push((
+            24,
+            vec![140, 141],
+            vec![("railway", "rail"), ("tunnel", "yes"), ("layer", "-1")],
+        ));
+    }
+    if edge {
+        ways.push((25, vec![150, 151], vec![("railway", "rail")]));
+        ways.push((
+            35,
+            vec![151, 152],
+            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
+        ));
     }
     if short {
         ways.push((23, vec![90, 91], vec![("railway", "rail")]));
@@ -740,6 +790,10 @@ fn side_by_side_rail_and_road_conflict_is_reported() {
             crossing: false,
             bridges: false,
             grade: false,
+            lake: false,
+            tunnel: false,
+            edge: false,
+            deep: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -789,6 +843,10 @@ fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
             crossing: false,
             bridges: false,
             grade: false,
+            lake: false,
+            tunnel: false,
+            edge: false,
+            deep: false,
         },
     );
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
@@ -828,6 +886,10 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
             crossing: true,
             bridges: false,
             grade: false,
+            lake: false,
+            tunnel: false,
+            edge: false,
+            deep: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -908,6 +970,10 @@ fn with_the_grid_solve_the_crossing_objects_are_made_too() {
             crossing: true,
             bridges: false,
             grade: false,
+            lake: false,
+            tunnel: false,
+            edge: false,
+            deep: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -926,6 +992,10 @@ fn bridge_project(proj: &Path) -> Project {
             crossing: false,
             bridges: true,
             grade: false,
+            lake: false,
+            tunnel: false,
+            edge: false,
+            deep: false,
         },
     )
 }
@@ -943,6 +1013,10 @@ fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends()
             crossing: false,
             bridges: false,
             grade: true,
+            lake: false,
+            tunnel: false,
+            edge: false,
+            deep: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1166,5 +1240,194 @@ fn a_trackbed_stops_at_a_bridge_gap() {
         off.violations
             .iter()
             .all(|v| v.rule != naves_core::validate::Rule::RailBridgeNotBuilt)
+    );
+}
+
+// --- the checks and the measures of the rail stage ---------------------------------------------------------------------
+
+/// The ways of a project with the rails and one more feature switched on.
+fn rails_and(more: impl FnOnce(&mut Ways)) -> Ways {
+    let mut ways = Ways {
+        rail: true,
+        short: false,
+        beside: false,
+        road: true,
+        crossing: false,
+        bridges: false,
+        grade: false,
+        lake: false,
+        tunnel: false,
+        edge: false,
+        deep: false,
+    };
+    more(&mut ways);
+    ways
+}
+
+fn findings<'a>(
+    on: &'a naves_export::generate::Generated,
+    rule: &str,
+) -> Vec<&'a naves_core::validate::Violation> {
+    on.violations
+        .iter()
+        .filter(|v| v.rule.id() == rule)
+        .collect()
+}
+
+#[test]
+fn a_rail_in_a_lake_is_reported_once_for_the_run() {
+    let (_dir, env, proj) = setup();
+    let p = project_full(&proj, rails_and(|w| w.lake = true));
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let wet = findings(&on, "rail_in_water");
+    assert_eq!(wet.len(), 1, "{wet:?}");
+    assert!(wet[0].message.contains("20:"), "{}", wet[0].message);
+    // the lake lies between x = 440 and 560 at the line of way 20 (y = 200 from the north edge, 800 on the map)
+    assert!(
+        wet[0].at.0 > 400.0 && wet[0].at.0 < 560.0 && (wet[0].at.1 - 800.0).abs() < 15.0,
+        "{:?}",
+        wet[0].at
+    );
+    // with no lake there is no finding
+    let (_dir2, env2, proj2) = setup();
+    let p2 = project_full(&proj2, rails_and(|_| {}));
+    let dry = generate_with(&proj2, &p2, &env2.tools(), stages(true), &quiet).unwrap();
+    assert_eq!(findings(&dry, "rail_in_water").len(), 0);
+}
+
+#[test]
+fn a_tunnel_is_omitted_and_reported_with_its_stretch() {
+    let (_dir, env, proj) = setup();
+    let p = project_full(&proj, rails_and(|w| w.tunnel = true));
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let omitted = findings(&on, "rail_tunnel_omitted");
+    assert_eq!(omitted.len(), 1, "{omitted:?}");
+    assert!(omitted[0].message.contains("24:"), "{}", omitted[0].message);
+    assert!(
+        (omitted[0].at.1 - 400.0).abs() < 15.0,
+        "{:?}",
+        omitted[0].at
+    );
+    // nothing is placed for it, and no other finding blames it
+    assert!(!on.objects.iter().any(|o| {
+        o.id.as_ref()
+            .is_some_and(|id| id.to_string().starts_with("rail/24:"))
+    }));
+    assert!(
+        findings(&on, "rail_gap")
+            .iter()
+            .all(|v| !v.message.contains("24:"))
+    );
+}
+
+#[test]
+fn no_rail_object_stands_outside_the_map_at_a_map_edge_cut() {
+    let (_dir, env, proj) = setup();
+    let p = project_full(&proj, rails_and(|w| w.edge = true));
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let rails: Vec<_> = on
+        .objects
+        .iter()
+        .filter(|o| o.id.as_ref().is_some_and(|id| id.preset == "rail"))
+        .collect();
+    assert_ne!(rails.len(), 0);
+    // the bridge (way 35) was cut at the edge: it has pieces, and all of them are on the map
+    assert!(
+        rails
+            .iter()
+            .any(|o| o.id.as_ref().unwrap().feature.starts_with("35:")),
+        "no bridge pieces"
+    );
+    for o in &rails {
+        assert!(
+            (0.0..=MAP_M).contains(&o.x) && (0.0..=MAP_M).contains(&o.y),
+            "{:?} at ({}, {})",
+            o.id,
+            o.x,
+            o.y
+        );
+    }
+}
+
+#[test]
+fn the_report_has_rail_measures() {
+    let (_dir, env, proj) = setup();
+    project_full(&proj, rails_and(|w| w.crossing = true));
+    build_with(&proj, &env.tools(), stages(true), &quiet).unwrap();
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(proj.join("build/report.json")).unwrap()).unwrap();
+    let rail = &report["rail"];
+    assert!(rail.is_object(), "{report}");
+    let number = |key: &str| {
+        rail[key]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{key}: {rail}"))
+    };
+    // the standard line of way 20 (800 m), the narrow gauge line (800 m); the abandoned line (800 m) is trackbed
+    assert!(
+        number("track_km") > 1.5 && number("track_km") < 1.7,
+        "{rail}"
+    );
+    assert!((number("trackbed_km") - 0.8).abs() < 0.05, "{rail}");
+    assert!(number("pieces") > 20.0, "{rail}");
+    let per_km = number("pieces_per_km");
+    assert!((per_km - number("pieces") / number("track_km")).abs() < 1e-6);
+    assert!(
+        number("max_grade") >= 0.0 && number("max_grade") <= 0.045,
+        "{rail}"
+    );
+    assert!(number("max_grade_change") >= 0.0, "{rail}");
+    assert!(
+        number("cut_m3") >= 0.0 && number("fill_m3") >= 0.0,
+        "{rail}"
+    );
+    assert!(
+        number("cut_m3") + number("fill_m3") > 0.0,
+        "the beds move earth: {rail}"
+    );
+    // the tertiary road and the residential street cross the standard line level
+    assert!(rail["crossings"]["level"].as_u64().unwrap() >= 1, "{rail}");
+    assert!(rail["crossings"]["separated"].is_u64());
+    assert!(rail["crossings"]["level_blocks"].is_u64());
+    assert!(rail["bridges"].is_u64() && rail["signals"].is_u64() && rail["platforms"].is_u64());
+    // one standard and one small set stretch, each named
+    assert_eq!(rail["sets"]["standard"], 1, "{rail}");
+    assert_eq!(rail["sets"]["small"], 1, "{rail}");
+    let stretch_sets = rail["stretch_sets"].as_object().unwrap();
+    assert!(
+        stretch_sets
+            .iter()
+            .any(|(k, v)| k.starts_with("20:") && v == "standard")
+    );
+    assert!(
+        stretch_sets
+            .iter()
+            .any(|(k, v)| k.starts_with("22:") && v == "small")
+    );
+    // the same numbers are on the generated result
+    let (_dir2, env2, proj2) = setup();
+    let p2 = project_full(&proj2, rails_and(|w| w.crossing = true));
+    let on = generate_with(&proj2, &p2, &env2.tools(), stages(true), &quiet).unwrap();
+    let measures = on.rail.expect("a rail report with the stage on");
+    assert!((measures.track_km - number("track_km")).abs() < 1e-9);
+    // with the stage off there is no rail section at all
+    let (_dir3, env3, proj3) = setup();
+    let p3 = project_full(&proj3, rails_and(|_| {}));
+    let off = generate_with(&proj3, &p3, &env3.tools(), stages(false), &quiet).unwrap();
+    assert!(off.rail.is_none());
+}
+
+#[test]
+fn a_cut_or_fill_over_the_limit_at_the_bed_is_a_rail_earthwork_large_finding() {
+    let (_dir, env, proj) = setup();
+    let p = project_full(&proj, rails_and(|w| w.deep = true));
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let ids: Vec<_> = on.violations.iter().map(|v| v.rule.id()).collect();
+    let large = findings(&on, "rail_earthwork_large");
+    assert!(!large.is_empty(), "{ids:?}");
+    assert!(
+        large[0].message.contains("more than 10 m"),
+        "{}",
+        large[0].message
     );
 }

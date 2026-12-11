@@ -23,9 +23,11 @@ use crate::osm::LandPolygon;
 use crate::profile::{CLEARANCE_TOLERANCE_M, GradeExcess, GradeExcessKind, Profiles};
 use crate::reroute::{RerouteReport, ZoneOutcome};
 use crate::roadnet::{
-    DroppedDuplicate, Levelled, T_ARM_MAX_DEG, T_ARM_MIN_DEG, T_THROUGH_BEND_MAX_DEG,
+    DroppedDuplicate, Levelled, Stretch, T_ARM_MAX_DEG, T_ARM_MIN_DEG, T_THROUGH_BEND_MAX_DEG,
 };
-use crate::roadplace::{JunctionRefused, OVERLAY_DROP_M, PlacedKind, PlacedNetwork, Underpass};
+use crate::roadplace::{
+    JunctionRefused, OVERLAY_DROP_M, PlacedKind, PlacedNetwork, RailLine, Underpass,
+};
 use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
 
@@ -203,11 +205,21 @@ pub enum Rule {
     /// ends at the gap on both sides (warning). Once for each gap. Also an active railway whose bridge curves too
     /// tightly for the bridge models: no bridge and no track over the gap.
     RailBridgeNotBuilt,
+    /// A railway whose track changes heading by more than [`RAIL_KINK_DEG`] where two pieces or two stretches meet and
+    /// the fit could not join them pose to pose (a stretch that restarts from its own first point): a kink in the
+    /// track (warning). The message gives the heading change. A switch with no turnout is no kink.
+    RailKink,
+    /// A railway (track or trackbed) on ground that lies in water, with no bridge over it (warning). Once for each run
+    /// along a stretch.
+    RailInWater,
+    /// A railway that is a tunnel in OpenStreetMap: no tunnel is built, so the line is left out there (warning). Once for
+    /// each run of tunnel stretches, naming them.
+    RailTunnelOmitted,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 64] = [
+    pub const ALL: [Rule; 67] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -272,6 +284,9 @@ impl Rule {
         Rule::RailClearance,
         Rule::RailLevelCrossingStep,
         Rule::RailBridgeNotBuilt,
+        Rule::RailKink,
+        Rule::RailInWater,
+        Rule::RailTunnelOmitted,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -290,6 +305,9 @@ impl Rule {
                 | Rule::RailClearance
                 | Rule::RailLevelCrossingStep
                 | Rule::RailBridgeNotBuilt
+                | Rule::RailKink
+                | Rule::RailInWater
+                | Rule::RailTunnelOmitted
         )
     }
 
@@ -361,6 +379,9 @@ impl Rule {
             Rule::RailClearance => "rail_clearance",
             Rule::RailLevelCrossingStep => "rail_level_crossing_step",
             Rule::RailBridgeNotBuilt => "rail_bridge_not_built",
+            Rule::RailKink => "rail_kink",
+            Rule::RailInWater => "rail_in_water",
+            Rule::RailTunnelOmitted => "rail_tunnel_omitted",
         }
     }
 }
@@ -546,6 +567,153 @@ fn meeting_violations(net: &PlacedNetwork) -> Vec<Violation> {
             ),
         )
     }));
+    out
+}
+
+/// The heading change, in degrees, that is a kink where two pieces of a rail meet (`rail_kink`). The fit joins rail
+/// pieces pose to pose, so a change this size only comes from a join that could not be made that way.
+pub const RAIL_KINK_DEG: f64 = 1.0;
+
+/// How far apart, in metres, a line is looked at for `rail_in_water`: a lake narrower than this may slip between two
+/// samples, as a road piece (25 m apart) may.
+pub const RAIL_WATER_STEP_M: f64 = 5.0;
+
+/// The findings at the joins of the placed rail `lines`: where one piece or one stretch of a line meets the next,
+/// `rail_gap` when the end of the one is more than `closure_m` from the start of the other, and `rail_kink` when their
+/// headings differ by more than [`RAIL_KINK_DEG`] (both may be told for one join). A line's first stretch has no
+/// join before it, a switch (stretches that start on their own) and a stretch that was left out are no join.
+#[must_use]
+pub fn rail_join_violations(lines: &[RailLine], closure_m: f64) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        // only a stretch that restarted from its own first point is a join the fit could not make pose to pose; the
+        // others start at the exact end pose of the track before them
+        let Some((at, gap)) = line.broken_join else {
+            continue;
+        };
+        let before = i
+            .checked_sub(1)
+            .and_then(|p| lines.get(p))
+            .and_then(|p| p.outcome.as_ref().ok());
+        let after = line.outcome.as_ref().ok().and_then(|p| p.pieces.first());
+        if gap > closure_m {
+            out.push(violation(
+                Rule::RailGap,
+                at,
+                format!(
+                    "railway stretch {} cannot continue the track before it: it starts {gap:.2} m from where that track ends",
+                    line.stretch
+                ),
+            ));
+        }
+        if let (Some(before), Some(after)) = (before, after) {
+            let turn = (after.start.heading - before.end.heading + std::f64::consts::PI)
+                .rem_euclid(std::f64::consts::TAU)
+                - std::f64::consts::PI;
+            if turn.to_degrees().abs() > RAIL_KINK_DEG {
+                out.push(violation(
+                    Rule::RailKink,
+                    at,
+                    format!(
+                        "railway stretch {} starts {:.1} degrees off the heading of the track before it",
+                        line.stretch,
+                        turn.to_degrees().abs()
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The `rail_in_water` findings: for each of `lines` (an id and the points of the line, in map metres), each run along
+/// it, looked at every [`RAIL_WATER_STEP_M`], that `in_water` says is in water, at the first point of the run. Pass only
+/// lines that lie on the ground (no bridge, no tunnel).
+#[must_use]
+pub fn rail_in_water_violations(
+    lines: &[(&str, &[(f64, f64)])],
+    in_water: &dyn Fn((f64, f64)) -> bool,
+) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (id, points) in lines {
+        let mut samples: Vec<(f64, f64)> = Vec::new();
+        for pair in points.windows(2) {
+            let [a, b] = pair else { continue };
+            let length = (b.0 - a.0).hypot(b.1 - a.1);
+            let mut along = 0.0;
+            while along < length {
+                let t = along / length;
+                samples.push((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)));
+                along += RAIL_WATER_STEP_M;
+            }
+        }
+        samples.extend(points.last().copied());
+        let mut wet = false;
+        for at in samples {
+            let now = in_water(at);
+            if now && !wet {
+                out.push(violation(
+                    Rule::RailInWater,
+                    at,
+                    format!("Railway {id} stands in water with no bridge over it"),
+                ));
+            }
+            wet = now;
+        }
+    }
+    out
+}
+
+/// The `rail_tunnel_omitted` findings: one for each run of tunnel stretches of `stretches` that meet end to end, at
+/// the first point of the run (the stretch with the lowest id), naming its stretches.
+#[must_use]
+pub fn rail_tunnel_violations(stretches: &[Stretch]) -> Vec<Violation> {
+    let mut tunnels: Vec<&Stretch> = stretches.iter().filter(|s| s.tunnel).collect();
+    tunnels.sort_by(|a, b| a.id.cmp(&b.id));
+    // runs: stretches that share an end node (not a cut end) are one tunnel
+    let mut group: Vec<usize> = (0..tunnels.len()).collect();
+    for i in 0..tunnels.len() {
+        for j in i + 1..tunnels.len() {
+            let (Some(a), Some(b)) = (tunnels.get(i), tunnels.get(j)) else {
+                continue;
+            };
+            let shared = [a.start, a.end]
+                .iter()
+                .any(|n| *n != crate::roadnet::NO_NODE && (*n == b.start || *n == b.end));
+            if shared {
+                let (ri, rj) = (
+                    group.get(i).copied().unwrap_or(i),
+                    group.get(j).copied().unwrap_or(j),
+                );
+                let (keep, drop) = (ri.min(rj), ri.max(rj));
+                for g in &mut group {
+                    if *g == drop {
+                        *g = keep;
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (i, stretch) in tunnels.iter().enumerate() {
+        if group.get(i) != Some(&i) {
+            continue;
+        }
+        let members: Vec<&str> = tunnels
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| group.get(*k) == Some(&i))
+            .map(|(_, s)| s.id.as_str())
+            .collect();
+        out.push(violation(
+            Rule::RailTunnelOmitted,
+            stretch.points.first().copied().unwrap_or_default(),
+            format!(
+                "railway tunnel {} is not built: the line is left out there",
+                members.join(", ")
+            ),
+        ));
+    }
     out
 }
 

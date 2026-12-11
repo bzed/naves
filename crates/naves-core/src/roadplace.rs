@@ -3201,8 +3201,9 @@ pub struct RailLine {
     pub outcome: Result<RailPlaced, RailLeftOut>,
     /// Whether the line runs from the stretch's end to its start.
     pub reversed: bool,
-    /// Whether the stretch is the last of its line (before a switch, a skipped stretch or the end of the data): only
-    /// there is a miss of the end a miss of the line; in the middle the next stretch starts where this one ends.
+    /// Whether the stretch is the last of its line (before a switch, a skipped stretch, a stretch that is left out or the
+    /// end of the data): only there is a miss of the end a miss of the line; in the middle the next stretch starts where
+    /// this one ends.
     pub ends_line: bool,
     /// For a stretch that could not be fitted from the end of the one before it but was from its own first point: the
     /// place of the join and the gap there, in metres (the join is broken).
@@ -3283,6 +3284,7 @@ pub fn place_rail_lines(
         }
         let mut from: Option<Pose> = None;
         let last = chain.len().saturating_sub(1);
+        let first_out = out.len();
         for (n, (i, reversed)) in chain.into_iter().enumerate() {
             if let Some(d) = done.get_mut(i) {
                 *d = true;
@@ -3321,6 +3323,15 @@ pub fn place_rail_lines(
                 ends_line: n == last,
                 broken_join,
             });
+        }
+        // a stretch before one that is left out ends its line as well: nothing continues from its end, so its miss is
+        // a miss of the line
+        for n in first_out..out.len().saturating_sub(1) {
+            if out.get(n + 1).is_some_and(|next| next.outcome.is_err())
+                && let Some(line) = out.get_mut(n)
+            {
+                line.ends_line = true;
+            }
         }
     }
     out

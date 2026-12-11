@@ -124,9 +124,31 @@ Railways are built only when the rail stage is on (it is off in this release, so
 A railway stretch that no set of track pieces can follow: a curve tighter than the pieces turn, or a line that the
 pieces cannot follow within 1 m. The stretch gets no track pieces and the build goes on; the message names what each
 set that was tried did (a narrow-gauge line tries the small set and then the standard one, a standard-gauge spur or
-industrial line the standard set and then the small one). The position is the start of the stretch. Change the
+industrial line the standard set and then the small one). The position is the start of the stretch. The same finding says
+that a stretch ends more than 2 cm from its line (the sums of the pieces do not reach it), that a stretch cannot continue
+the track before it (it starts again from its own first point; `rail_kink` tells the heading change), that a bridge falls
+short of its line, and that pieces or objects that would stand beyond the edge of the map are not placed. Change the
 data (OpenStreetMap) so that the curve is wider, or accept the gap. Only the build reports it, not the GUI or the MCP
 tools.
+
+**`rail_kink` (warning)**
+The track changes heading by more than 1 degree where two stretches of a line meet. The pieces of a line join pose to
+pose, so this only happens where a stretch could not continue the track before it and started again from its own first
+point (the join is then also a `rail_gap` when the two ends are more than 2 cm apart). The message names the stretch and
+the heading change. A switch (three or more stretches at a node) is no kink; the stretches there start on their own. Smooth the
+line in the data. Only the build reports it, not the GUI or the MCP tools.
+
+**`rail_in_water` (warning)**
+A railway (its track, or the trackbed of an abandoned line) lies on ground that is in a lake or other water area of
+OpenStreetMap, with no bridge over it. The line is looked at every 5 m and there is one finding for each run in the water,
+at its first point, naming the stretch; a lake narrower than 5 m may slip between two looks. Give the line a bridge in the
+data or move it. Only the build reports it, not the GUI or the MCP tools.
+
+**`rail_tunnel_omitted` (warning)**
+A railway is a tunnel in OpenStreetMap. Náves builds no tunnels, so the line is left out there: no track, bed or path, and
+the ground above is untouched. One finding for each run of tunnel stretches that meet end to end, at its first point,
+naming them. Nothing needs fixing; the line starts again where the tunnel ends. Only the build reports it, not the GUI or the
+MCP tools.
 
 **`rail_grade` (warning)**
 A railway is steeper than its limit (`max_grade` under `[rail]`, 4 % by default) where the height solve could not keep it,

@@ -27,7 +27,9 @@ use naves_core::roadplace::{
     JunctionRefused, PlacedKind, PlacedNetwork, PlacedRoad, RoadGap, RoadKink, Slot, Underpass,
 };
 use naves_core::surface::SurfaceClass;
-use naves_core::validate::{Rule, Violation, check_roads, water_test};
+use naves_core::validate::{
+    RAIL_WATER_STEP_M, Rule, Violation, check_roads, rail_in_water_violations, water_test,
+};
 
 fn road(index: u32, kind: PlacedKind, at: (f64, f64)) -> PlacedRoad {
     PlacedRoad {
@@ -614,6 +616,9 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RailClearance,
         Rule::RailLevelCrossingStep,
         Rule::RailBridgeNotBuilt,
+        Rule::RailKink,
+        Rule::RailInWater,
+        Rule::RailTunnelOmitted,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -2514,4 +2519,62 @@ fn an_underpass_is_reported_where_it_crosses_under_its_bridge() {
         &[],
     );
     assert_eq!(only(Rule::TunnelMadeUnderpass, &v)[0].at, (1234.5, 678.25));
+}
+
+#[test]
+fn a_rail_in_water_is_one_finding_for_each_run_and_a_dry_line_is_none() {
+    let in_lake = water_test(&[lake()], &frame());
+    // one line through the lake, one beside it, one that goes through, out and in again
+    let through = [(250.0, 50.0), (250.0, 450.0)];
+    let dry = [(20.0, 50.0), (20.0, 450.0)];
+    let twice = [(200.0, 50.0), (200.0, 450.0), (300.0, 450.0), (300.0, 50.0)];
+    let v = rail_in_water_violations(
+        &[("20:1-2", &through), ("21:3-4", &dry), ("22:5-6", &twice)],
+        &in_lake,
+    );
+    assert!(v.iter().all(|f| f.rule == Rule::RailInWater), "{v:?}");
+    assert_eq!(only(Rule::RailInWater, &v).len(), 3, "{v:?}");
+    // the finding is at the first sample in the water and names the stretch
+    let first = &v[0];
+    assert!((first.at.0 - 250.0).abs() < 1e-9);
+    assert!(first.at.1 > 50.0 && first.at.1 < 250.0, "{:?}", first.at);
+    assert!(first.message.contains("20:1-2"), "{}", first.message);
+    assert_eq!(v.iter().filter(|f| f.message.contains("22:5-6")).count(), 2);
+    assert!(v.iter().all(|f| !f.message.contains("21:3-4")));
+    assert_eq!(Rule::RailInWater.id(), "rail_in_water");
+    assert!(Rule::RailInWater.is_build_only());
+    // a lake narrower than the step may slip between two samples: the step is the documented one
+    assert!((RAIL_WATER_STEP_M - 5.0).abs() < 1e-12);
+}
+
+#[test]
+fn a_rail_line_with_no_points_or_nothing_in_water_makes_no_finding() {
+    let none = rail_in_water_violations(&[("a", &[]), ("b", &[(1.0, 1.0)])], &|_| false);
+    assert_eq!(none.len(), 0);
+    // a single point in water is a run of one
+    let one = rail_in_water_violations(&[("b", &[(1.0, 1.0)])], &|_| true);
+    assert_eq!(one.len(), 1);
+}
+
+#[test]
+fn every_rail_rule_has_its_entry_in_the_manual() {
+    let page = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/manual/src/troubleshooting.md"),
+    )
+    .unwrap();
+    let rail: Vec<Rule> = Rule::ALL
+        .into_iter()
+        .filter(|r| r.id().starts_with("rail_") || *r == Rule::RoadRailConflict)
+        .collect();
+    // the ten rules of the rail stage and the level crossing step
+    assert_eq!(rail.len(), 11, "{rail:?}");
+    for rule in rail {
+        assert!(
+            page.contains(&format!("**`{}` (warning)**", rule.id())),
+            "{} has no entry in troubleshooting.md",
+            rule.id()
+        );
+        assert!(rule.is_build_only(), "{}", rule.id());
+    }
 }

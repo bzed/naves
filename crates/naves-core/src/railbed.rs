@@ -229,6 +229,39 @@ pub fn large_earthwork(
     out
 }
 
+/// The volume of earth moved under the beds of `strips` (the strips of [`bed_strips`], one bed width each), in cubic
+/// metres: `(cut, fill)`, from the original ground `base` to the profile's height over the bed's width. The slopes beside
+/// the bed are not counted. The line is read every half cell. Deterministic: strips and segments in order.
+#[must_use]
+pub fn earthwork_volumes(strips: &[RoadStrip], base: &Heightmap) -> (f64, f64) {
+    let step = (f64::from(base.cell_m) / 2.0).max(0.5);
+    let (mut cut, mut fill) = (0.0, 0.0);
+    for strip in strips {
+        let width = 2.0 * strip.half_width;
+        for pair in strip.joints.windows(2) {
+            let [from, to] = pair else { continue };
+            let length = (to.0 - from.0).hypot(to.1 - from.1);
+            if !length.is_finite() || !width.is_finite() {
+                continue;
+            }
+            let steps = length_steps(length, step);
+            for step_no in 0..steps {
+                // the middle of each part of the segment
+                let t = (f64::from(step_no) + 0.5) / f64::from(steps);
+                let (px, py) = (from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1));
+                let depth = (from.2 + t * (to.2 - from.2)) - f64::from(base.sample(px, py).height);
+                let volume = depth.abs() * width * length / f64::from(steps);
+                if depth > 0.0 {
+                    fill += volume;
+                } else {
+                    cut += volume;
+                }
+            }
+        }
+    }
+    (cut, fill)
+}
+
 /// The number of steps of `step` metres along `length` metres, at least 1 and at most 10 000.
 fn length_steps(length: f64, step: f64) -> u32 {
     let n = (length / step).ceil().clamp(1.0, 10_000.0);
