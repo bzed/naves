@@ -50,7 +50,8 @@ use naves_core::objects::{
     panel_object_height, road_object_id, road_objects,
 };
 use naves_core::osm::{
-    LandPolygon, OsmLand, OsmRailNode, OsmWay, OsmWays, rail_nodes_from, rail_ways_from, ways_from,
+    LandPolygon, OsmLand, OsmRailNode, OsmWay, OsmWays, rail_nodes_from, rail_platforms_from,
+    rail_ways_from, ways_from,
 };
 use naves_core::osmcopy::{project_copy, project_data};
 use naves_core::osmkind::{PlaceName, place_names};
@@ -285,6 +286,8 @@ struct Read {
     /// The railway points of the extract in map metres (only with the rail stage on): the tags of level crossings and
     /// the like.
     rail_nodes: Vec<naves_core::railgraph::RailNode>,
+    /// The `railway=platform` ways in map metres (only with the rail stage on): what station platforms follow.
+    rail_platforms: Vec<Vec<(f64, f64)>>,
 }
 
 /// The source layer of a project: the OpenStreetMap ways as read, the hand-made edits of `edits/ways.toml` and
@@ -307,6 +310,8 @@ pub struct Source {
     pub rails: Vec<OsmWay>,
     /// The railway points of the extract ([`rail_nodes_from`]): kept apart like [`Source::rails`].
     pub rail_nodes: Vec<OsmRailNode>,
+    /// The `railway=platform` ways of the extract ([`rail_platforms_from`]): kept apart like [`Source::rails`].
+    pub rail_platforms: Vec<OsmWay>,
     /// What applying the edits did.
     pub report: EditReport,
     /// The terrain strokes and earthwork shapes of `edits/terrain.toml`.
@@ -343,16 +348,17 @@ pub(crate) fn read_source_with(
     data: Option<&OsmData>,
 ) -> Result<Source, BuildError> {
     let frame = MapGeo::new(project).map_err(HeightmapError::from)?;
-    let (extract, rails, rail_nodes) = match data {
+    let (extract, rails, rail_nodes, rail_platforms) = match data {
         Some(data) => {
             let window = frame.window(WAY_MARGIN_M).map_err(HeightmapError::from)?;
             (
                 ways_from(data, window),
                 rail_ways_from(data, window),
                 rail_nodes_from(data, window),
+                rail_platforms_from(data, window),
             )
         }
-        None => (OsmWays::default(), Vec::new(), Vec::new()),
+        None => (OsmWays::default(), Vec::new(), Vec::new(), Vec::new()),
     };
     let edits = WayEdits::load(project_dir).map_err(|source| BuildError::Edits {
         path: project_dir.join("edits/ways.toml"),
@@ -375,6 +381,7 @@ pub(crate) fn read_source_with(
         ways,
         rails,
         rail_nodes,
+        rail_platforms,
         report,
         terrain,
         objects,
@@ -426,6 +433,21 @@ fn read_features(
                         point: frame.to_map(n.lat, n.lon).ok()?,
                         tags: n.tags.clone(),
                     })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
+        rail_platforms: if rail {
+            source
+                .rail_platforms
+                .iter()
+                .map(|w| {
+                    // a point that cannot be projected is no point of the way
+                    w.points
+                        .iter()
+                        .filter_map(|&(lat, lon)| frame.to_map(lat, lon).ok())
+                        .collect()
                 })
                 .collect()
         } else {
@@ -1116,6 +1138,7 @@ struct RailOptions<'a> {
     industrial: &'a BTreeSet<i64>,
     max_grade: f64,
     nodes: &'a [naves_core::railgraph::RailNode],
+    platforms: &'a [Vec<(f64, f64)>],
 }
 
 /// [`plan_roads_with`] with the water the dips are found against given apart from the water road planning avoids:
@@ -1314,6 +1337,7 @@ fn plan_roads_from(
         // the level crossings of the final graph get their block and barriers; the other crossings are told
         if let Some(o) = rail_options {
             let joined = join_rails(&graph, &rails);
+            track.set_points(&joined, o.nodes, o.platforms);
             let crossings = classify_crossings(&joined, base, o.nodes, &placed.junctions.points);
             track.set_crossings(
                 &joined,
@@ -1387,6 +1411,13 @@ pub struct RailTrack {
     pub turned: BTreeSet<ObjectId>,
     /// Every level crossing that was found, before the heights are checked: `sites` are the ones that keep one.
     candidates: Vec<CrossingCandidate>,
+    /// The rail stretches as the objects of their points are placed on them (indexed like the graph the points were found
+    /// in, [`RailTrack::set_points`]).
+    point_lines: Vec<naves_core::rail::RailLine>,
+    /// The signals, buffer stops, stations, halts and stops on the rail stretches.
+    points: Vec<naves_core::railgraph::RailPointAt>,
+    /// The `railway=platform` ways in map metres.
+    platforms: Vec<Vec<(f64, f64)>>,
     /// The crossings of a road and a rail that are not level: a road over a rail, a rail over a road
     /// ([`RailCrossing::RailOver`] with `bridge: false` is where the rail bridge stage has to build one).
     pub separations: Vec<RailCrossing>,
@@ -1461,6 +1492,79 @@ impl RailTrack {
             .collect();
         self.strips = strips;
         self.refresh_crossings();
+    }
+
+    /// Takes the railway points of `nodes` on the rail stretches of `joined` (the graph with the rails) and the platform
+    /// ways `platforms` for the objects of signals, buffer stops and platforms ([`naves_core::rail::point_objects`]); the
+    /// objects are made by [`RailTrack::refresh_points`] on the solved heights. A platform on a bridge is left out.
+    fn set_points(
+        &mut self,
+        joined: &RoadGraph,
+        nodes: &[naves_core::railgraph::RailNode],
+        platforms: &[Vec<(f64, f64)>],
+    ) {
+        use naves_core::railgraph::RailPointKind;
+        let widths: BTreeMap<&str, f64> = self
+            .beds
+            .iter()
+            .map(|b| (b.stretch.as_str(), b.width_m))
+            .collect();
+        self.point_lines = joined
+            .stretches
+            .iter()
+            .map(|s| naves_core::rail::RailLine {
+                id: s.id.clone(),
+                points: s.points.clone(),
+                bed_m: widths
+                    .get(s.id.as_str())
+                    .copied()
+                    .unwrap_or(naves_core::rail::RAIL_BED_SINGLE_M),
+            })
+            .collect();
+        self.points = naves_core::railgraph::rail_points(joined, nodes)
+            .into_iter()
+            .filter(|p| match p.kind {
+                RailPointKind::Signal | RailPointKind::BufferStop => true,
+                RailPointKind::Station | RailPointKind::Halt | RailPointKind::Stop => {
+                    !joined.stretches.get(p.stretch).is_some_and(|s| s.bridge)
+                }
+                _ => false,
+            })
+            .collect();
+        self.platforms = platforms.to_vec();
+    }
+
+    /// Makes the objects of the railway points again on the solved strips ([`naves_core::rail::point_objects`]), with
+    /// the slots from [`naves_core::rail::POINT_SLOT_BASE`], and gives each the height of its track in [`RailTrack::levels`].
+    fn refresh_points(&mut self) {
+        use naves_core::rail::POINT_SLOT_BASE;
+        let is_point = |id: &ObjectId| id.preset == "rail" && id.slot >= POINT_SLOT_BASE;
+        self.objects.retain(|o| !is_point(&o.id));
+        self.levels.retain(|id, _| !is_point(id));
+        let stretches = self.piece_stretches();
+        let made = naves_core::rail::point_objects(
+            &self.point_lines,
+            &self.points,
+            &self.platforms,
+            &|id, at| {
+                height_on(
+                    &self.strips,
+                    &|slot| stretches.get(slot).map(String::as_str),
+                    id,
+                    at,
+                )
+            },
+        );
+        for m in made {
+            self.levels.insert(
+                m.object.id.clone(),
+                RailLevel {
+                    height: m.height,
+                    grade: 0.0,
+                },
+            );
+            self.objects.push(m.object);
+        }
     }
 
     /// Takes the level crossings of `crossings` (found in `joined`, the graph with the rails) as the sites of the crossing
@@ -1570,13 +1674,15 @@ impl RailTrack {
 
     /// Makes the objects of the sites again on the solved strips: a crossing block laid on the track along the rail at the
     /// height of the rail's profile, and where the road has barriers one on each side of the track facing the road. The
-    /// ids are `rail/<stretch>/<slot>` with the slots from [`CROSSING_SLOT_BASE`], the crossings of a stretch counted
+    /// ids are `rail/<stretch>/<slot>` with the slots from [`CROSSING_SLOT_BASE`] up to [`naves_core::rail::POINT_SLOT_BASE`], the crossings of a stretch counted
     /// along it, so they stay the same however the track is made. With no solved strip a site has no object.
     fn refresh_crossings(&mut self) {
-        self.objects
-            .retain(|o| !(o.id.preset == "rail" && o.id.slot >= CROSSING_SLOT_BASE));
-        self.levels
-            .retain(|id, _| !(id.preset == "rail" && id.slot >= CROSSING_SLOT_BASE));
+        let is_crossing = |id: &ObjectId| {
+            id.preset == "rail"
+                && (CROSSING_SLOT_BASE..naves_core::rail::POINT_SLOT_BASE).contains(&id.slot)
+        };
+        self.objects.retain(|o| !is_crossing(&o.id));
+        self.levels.retain(|id, _| !is_crossing(id));
         let mut order: Vec<&CrossingSite> = self.sites.iter().collect();
         order.sort_by(|a, b| {
             a.rail
@@ -1644,6 +1750,7 @@ impl RailTrack {
         }
         self.objects
             .extend(added.into_iter().map(|(object, _)| object));
+        self.refresh_points();
     }
 
     /// The stretch of every piece of the chains, flat, in the order the slots of the strips index them.
@@ -2284,6 +2391,7 @@ fn place_roads(
             industrial: &read.rail_industrial,
             max_grade: rail_max_grade,
             nodes: &read.rail_nodes,
+            platforms: &read.rail_platforms,
         }),
         progress,
     )?;
@@ -4714,6 +4822,50 @@ mod tests {
                 .values()
                 .all(|l| (l.height - 110.0).abs() < 1e-9)
         );
+    }
+
+    #[test]
+    fn the_point_objects_have_their_own_slots_and_are_made_again_on_new_strips() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, _) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let crossings = classify_crossings(&joined, &level_ground(), &[], &[]);
+        let rail = rails.stretches[0].id.clone();
+        let mut track = RailTrack {
+            chains: vec![vec![rail_piece(&rail)]],
+            ..RailTrack::default()
+        };
+        let signal = naves_core::railgraph::RailNode {
+            id: 99,
+            point: (550.0, 600.0),
+            tags: BTreeMap::from([("railway".to_string(), "signal".to_string())]),
+        };
+        track.set_points(&joined, &[signal], &[]);
+        track.set_crossings(&joined, &crossings, &catalog, None);
+        // no solved strip, no object
+        assert_eq!(track.objects.len(), 0);
+        let strip = |height: f64| {
+            strip_at(
+                vec![0],
+                vec![(500.0, 600.0, height), (700.0, 600.0, height)],
+            )
+        };
+        track.solved(vec![strip(120.0)]);
+        // the crossing's block and two barriers, and the signal in its own slot range
+        assert_eq!(track.objects.len(), 4, "{:?}", track.objects);
+        let signals: Vec<_> = track
+            .objects
+            .iter()
+            .filter(|o| o.model == naves_core::rail::SIGNAL_MODEL)
+            .collect();
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0].id.slot, naves_core::rail::POINT_SLOT_BASE);
+        let signal_id = signals[0].id.clone();
+        assert!(track.levels.contains_key(&signal_id));
+        // solved again: replaced, not doubled, at the new height
+        track.solved(vec![strip(110.0)]);
+        assert_eq!(track.objects.len(), 4);
+        assert!((track.levels[&signal_id].height - 110.0).abs() < 1e-9);
     }
 
     #[test]

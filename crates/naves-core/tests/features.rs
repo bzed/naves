@@ -1395,4 +1395,8 @@ fn rails_are_kept_apart_from_the_ways_of_roads() {
     assert_eq!(rails[0].tags.get("usage").map(String::as_str), Some("main"));
     assert!(!rails[0].tags.contains_key("name"));
     assert_eq!(rails[0].nodes, vec![1, 2]);
+    // a platform way is kept apart as well, and only a platform
+    let platforms = naves_core::osm::rail_platforms_from(&data, window);
+    assert_eq!(platforms.iter().map(|w| w.id).collect::<Vec<_>>(), vec![13]);
+    assert_eq!(platforms[0].points.len(), 2);
 }

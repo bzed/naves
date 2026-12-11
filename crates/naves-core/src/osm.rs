@@ -753,6 +753,40 @@ pub fn rail_ways_from(data: &OsmData, window: GeoWindow) -> Vec<OsmWay> {
     result
 }
 
+/// The `railway=platform` ways of `data` that touch `window` (a platform beside a track; the area of `public_transport=platform`
+/// is not read), each with the positions of its nodes, in id order: what the platforms of stations and halts follow. Kept apart
+/// from the other ways like [`rail_ways_from`]. A way that misses nodes in `data` or has fewer than two is left out.
+#[must_use]
+pub fn rail_platforms_from(data: &OsmData, window: GeoWindow) -> Vec<OsmWay> {
+    let inside = |lat: f64, lon: f64| {
+        lat >= window.south && lat <= window.north && lon >= window.west && lon <= window.east
+    };
+    let mut result = Vec::new();
+    for way in data.ways.values() {
+        if way.tags.get("railway").map(String::as_str) != Some("platform") {
+            continue;
+        }
+        let points: Option<Vec<Point>> = way
+            .nodes
+            .iter()
+            .map(|id| data.nodes.get(id).map(|n| (n.lat, n.lon)))
+            .collect();
+        let Some(points) = points.filter(|p| p.len() >= 2) else {
+            continue;
+        };
+        if !points.iter().any(|&(lat, lon)| inside(lat, lon)) {
+            continue;
+        }
+        result.push(OsmWay {
+            id: way.id,
+            tags: BTreeMap::from([("railway".to_string(), "platform".to_string())]),
+            nodes: way.nodes.clone(),
+            points,
+        });
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

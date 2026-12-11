@@ -2721,3 +2721,231 @@ mod bridges {
         );
     }
 }
+
+// ---- signals, buffer stops and platforms (Task 9) ----
+
+mod points {
+    use std::collections::BTreeMap;
+
+    use naves_core::rail::{
+        LINE_BREAK_MODEL, PLATFORM_SEGMENT_MODEL, PLATFORM_SEGMENT_PITCH_M, PLATFORM_START_MODEL,
+        POINT_SLOT_BASE, PointObject, RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, RailLine, SIGNAL_MODEL,
+        point_objects,
+    };
+    use naves_core::railgraph::{RailPointAt, RailPointKind};
+
+    fn north_line(bed_m: f64) -> RailLine {
+        RailLine {
+            id: "osm/way/1:1-2".to_string(),
+            points: vec![(0.0, 0.0), (0.0, 1000.0)],
+            bed_m,
+        }
+    }
+
+    fn point(node: i64, kind: RailPointKind, along: f64, tags: &[(&str, &str)]) -> RailPointAt {
+        RailPointAt {
+            node,
+            kind,
+            stretch: 0,
+            along_m: along,
+            point: (0.0, along),
+            tags: tags
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect::<BTreeMap<_, _>>(),
+        }
+    }
+
+    fn flat() -> impl Fn(&str, (f64, f64)) -> Option<f64> {
+        |_, _| Some(100.0)
+    }
+
+    fn of_model<'a>(objects: &'a [PointObject], model: &str) -> Vec<&'a PointObject> {
+        objects.iter().filter(|o| o.object.model == model).collect()
+    }
+
+    fn signal_at(tags: &[(&str, &str)]) -> PointObject {
+        let p = point(7, RailPointKind::Signal, 500.0, tags);
+        let out = point_objects(&[north_line(RAIL_BED_SINGLE_M)], &[p], &[], &flat());
+        assert_eq!(out.len(), 1, "{out:?}");
+        out.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn a_signal_stands_on_its_tagged_side() {
+        let right = signal_at(&[("railway:signal:position", "right")]);
+        let left = signal_at(&[("railway:signal:position", "left")]);
+        assert_eq!(right.object.model, SIGNAL_MODEL);
+        // the line runs north, so right is east; the model stands 1.5 m beyond the 3 m half bed
+        assert!((right.object.x - 4.5).abs() < 1e-9, "{right:?}");
+        assert!((left.object.x + 4.5).abs() < 1e-9, "{left:?}");
+        assert!((right.object.y - 500.0).abs() < 1e-9);
+        // it faces along the track
+        assert!(right.object.yaw.abs() < 1e-9);
+        assert!((right.height - 100.0).abs() < 1e-9);
+        assert_eq!(
+            right.object.id.to_string(),
+            format!("rail/osm/way/1:1-2/{POINT_SLOT_BASE}")
+        );
+    }
+
+    #[test]
+    fn an_unknown_signal_side_goes_right() {
+        for tags in [
+            vec![("railway:signal:position", "bridge")],
+            vec![("railway:signal:position", "overhead")],
+            vec![("railway:signal:position", "")],
+            vec![],
+        ] {
+            let s = signal_at(&tags);
+            assert!(s.object.x > 4.0, "{tags:?}: {s:?}");
+        }
+    }
+
+    #[test]
+    fn a_buffer_stop_ends_the_track() {
+        let end = RailPointAt {
+            along_m: 1000.0,
+            point: (0.0, 1000.0),
+            ..point(9, RailPointKind::BufferStop, 1000.0, &[])
+        };
+        let out = point_objects(&[north_line(RAIL_BED_SINGLE_M)], &[end], &[], &flat());
+        assert_eq!(out.len(), 1);
+        let o = &out[0].object;
+        assert_eq!(o.model, LINE_BREAK_MODEL);
+        assert!(o.x.abs() < 1e-9 && (o.y - 1000.0).abs() < 1e-9, "{o:?}");
+        // its width lies across the track: the model's z runs along the line
+        assert!(o.yaw.abs() < 1e-9);
+        // a node that is no end gets one all the same
+        let middle = point(10, RailPointKind::BufferStop, 400.0, &[]);
+        let out = point_objects(&[north_line(RAIL_BED_SINGLE_M)], &[middle], &[], &flat());
+        assert!((out[0].object.y - 400.0).abs() < 1e-9);
+    }
+
+    fn platform_extent(objects: &[&PointObject]) -> f64 {
+        // from the first end to the last end along y: the starts are 6.16 m, the segments at their pitch
+        let ys: Vec<f64> = objects.iter().map(|o| o.object.y).collect();
+        let lo = ys.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        hi - lo + naves_core::rail::PLATFORM_START_M
+    }
+
+    #[test]
+    fn a_station_without_platform_way_gets_two_60_m_platforms_at_scale() {
+        // a map at 1:2: the way's line is 2 km game length long over 1 km of map; the platform is game size anyway
+        let station = point(5, RailPointKind::Station, 500.0, &[("name", "Bahnhof")]);
+        let out = point_objects(&[north_line(RAIL_BED_SINGLE_M)], &[station], &[], &flat());
+        let east: Vec<&PointObject> = out.iter().filter(|o| o.object.x > 0.0).collect();
+        let west: Vec<&PointObject> = out.iter().filter(|o| o.object.x < 0.0).collect();
+        for side in [&east, &west] {
+            assert_ne!(side.len(), 0);
+            let length = platform_extent(side);
+            assert!(
+                (length - 60.0).abs() <= PLATFORM_SEGMENT_PITCH_M,
+                "platform {length} m"
+            );
+            assert_eq!(
+                side.iter()
+                    .filter(|o| o.object.model == PLATFORM_START_MODEL)
+                    .count(),
+                2
+            );
+        }
+        // a single track: the platform's middle stands 2 + 1.885 m from the centre line
+        assert!((east[0].object.x - 3.885).abs() < 1e-6, "{:?}", east[0]);
+        assert_ne!(of_model(&out, PLATFORM_SEGMENT_MODEL).len(), 0);
+        // the second Start is turned round
+        let starts = of_model(&out, PLATFORM_START_MODEL);
+        assert!(starts.iter().any(|o| o.object.yaw.abs() > 3.0));
+    }
+
+    #[test]
+    fn a_halt_gets_one_platform_on_the_right_and_a_stop_is_a_halt() {
+        for kind in [RailPointKind::Halt, RailPointKind::Stop] {
+            let p = point(5, kind, 500.0, &[]);
+            let out = point_objects(&[north_line(RAIL_BED_SINGLE_M)], &[p], &[], &flat());
+            assert_ne!(out.len(), 0);
+            assert!(out.iter().all(|o| o.object.x > 0.0), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_platform_beside_a_double_track_stands_outside_its_bed() {
+        let p = point(5, RailPointKind::Halt, 500.0, &[]);
+        let out = point_objects(&[north_line(RAIL_BED_DOUBLE_M)], &[p], &[], &flat());
+        assert!((out[0].object.x - (RAIL_BED_DOUBLE_M / 2.0 + 1.885)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_platform_way_sets_the_side_and_the_length() {
+        // a way 100 m long on the west side, 6 m from the line
+        let way = vec![(-6.0, 440.0), (-6.0, 540.0)];
+        let p = point(5, RailPointKind::Halt, 500.0, &[]);
+        let out = point_objects(&[north_line(RAIL_BED_SINGLE_M)], &[p], &[way], &flat());
+        assert!(out.iter().all(|o| o.object.x < 0.0), "{out:?}");
+        let length = platform_extent(&out.iter().collect::<Vec<_>>());
+        assert!(
+            (length - 100.0).abs() <= PLATFORM_SEGMENT_PITCH_M,
+            "{length}"
+        );
+    }
+
+    #[test]
+    fn a_platform_follows_the_curve_of_the_track() {
+        // a quarter circle of 100 m radius, anticlockwise from (100, 0) to (0, 100): the track turns left; right is outside
+        let points: Vec<(f64, f64)> = (0..=90)
+            .map(|d| {
+                let a = f64::from(d).to_radians();
+                (100.0 * a.cos(), 100.0 * a.sin())
+            })
+            .collect();
+        let line = RailLine {
+            id: "c".to_string(),
+            points,
+            bed_m: RAIL_BED_SINGLE_M,
+        };
+        let total = std::f64::consts::FRAC_PI_2 * 100.0;
+        let p = RailPointAt {
+            stretch: 0,
+            point: (0.0, 0.0),
+            ..point(5, RailPointKind::Halt, total / 2.0, &[])
+        };
+        let out = point_objects(&[line], &[p], &[], &flat());
+        assert!(out.len() > 5);
+        // right of an anticlockwise path is away from the centre: radius 100 + 3.885, to within the chord's sagitta
+        for o in &out {
+            let r = o.object.x.hypot(o.object.y);
+            assert!((r - 103.885).abs() < 0.2, "radius {r} at {o:?}");
+        }
+    }
+
+    #[test]
+    fn point_objects_are_seeded_and_stable() {
+        let points = vec![
+            point(1, RailPointKind::Station, 500.0, &[]),
+            point(
+                2,
+                RailPointKind::Signal,
+                300.0,
+                &[("railway:signal:position", "left")],
+            ),
+            point(3, RailPointKind::BufferStop, 1000.0, &[]),
+            point(4, RailPointKind::Signal, 300.0, &[]),
+        ];
+        let line = [north_line(RAIL_BED_SINGLE_M)];
+        let first = point_objects(&line, &points, &[], &flat());
+        let mut reversed = points.clone();
+        reversed.reverse();
+        assert_eq!(first, point_objects(&line, &reversed, &[], &flat()));
+        // unique ids, all in the points' slot range, every point in its own block
+        let mut ids: Vec<_> = first.iter().map(|o| o.object.id.clone()).collect();
+        let n = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), n);
+        assert!(first.iter().all(|o| o.object.id.slot >= POINT_SLOT_BASE));
+        // a point without a height gets no object
+        let none = point_objects(&line, &points, &[], &|_, _| None);
+        assert_eq!(none.len(), 0);
+    }
+}
