@@ -152,6 +152,12 @@ limits), so the road gives way. The message names the road stretch and the rail 
 reported as well. Move the road or the railway in the data, or give the road a bridge. Only the build reports it, not the
 GUI or the MCP tools.
 
+**`rail_clearance` (warning)**
+A road bridge over a railway clears the track by less than 5.5 m, or a railway bridge over a road clears the road by less
+than 4.5 m (measured from the surface of the line below to the underside of the deck), where the height solve could not
+lift the deck or lower the line below any further. The message gives what was reached and the minimum. Give the bridge
+more room in the data (a longer approach), or move the crossing. Only the build reports it, not the GUI or the MCP tools.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**

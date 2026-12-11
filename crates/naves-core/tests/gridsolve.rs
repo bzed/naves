@@ -1008,6 +1008,8 @@ fn a_bridge_over_a_road_keeps_its_clearance() {
         stretch: "b".to_string(),
         at: (128.0, 128.0),
         thickness: 1.0,
+        wanted: naves_core::profile::BRIDGE_CLEARANCE_M,
+        rail: false,
     };
     let roads = [below, deck_road];
     let mut input = plain_input(&base, &net, &roads, &[]);
@@ -1424,6 +1426,8 @@ fn profiles_take_the_deck_level_at_a_deck_port() {
         stretch: "b".to_string(),
         at: (128.0, 128.0),
         thickness: 1.0,
+        wanted: naves_core::profile::BRIDGE_CLEARANCE_M,
+        rail: false,
     };
     let roads = [below, deck_road];
     let mut input = plain_input(&base, &net, &roads, &[]);

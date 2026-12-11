@@ -107,6 +107,7 @@ fn rule_of(slack: SlackRule, rail: bool) -> Rule {
         SlackRule::Lean | SlackRule::FlatAcross => Rule::RoadNotDrivable,
         SlackRule::Bank => Rule::BankTooSteep,
         SlackRule::Clearance => Rule::BridgeClearance,
+        SlackRule::RailClearance => Rule::RailClearance,
         SlackRule::DeckEnd => Rule::BridgeEndStep,
         SlackRule::Water => Rule::RoadInWater,
     }
@@ -138,6 +139,10 @@ fn message(finding: &GridFinding) -> String {
         SlackRule::Bank => format!(
             "The grid height solve could not keep the bank here: the bank is {:.2} m steeper than the cut or fill \
              slope allows",
+            finding.amount
+        ),
+        SlackRule::RailClearance => format!(
+            "The grid height solve could not keep the clearance over or under the railway here: {:.2} m are missing",
             finding.amount
         ),
         SlackRule::Clearance => format!(

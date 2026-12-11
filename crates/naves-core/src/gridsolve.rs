@@ -47,7 +47,7 @@ use std::time::Instant;
 use crate::bridgeground::BridgeSpan;
 use crate::heightmap::Heightmap;
 use crate::junctions::Junctions;
-use crate::profile::{BRIDGE_CLEARANCE_M, Clearance, Profiles, RoadStrip};
+use crate::profile::{Clearance, Profiles, RoadStrip};
 use crate::qp;
 use crate::roadplace::PlacedNetwork;
 
@@ -120,6 +120,8 @@ pub enum SlackRule {
     /// A bridge hangs too low: the ground under a span does not stay below its underside, or the deck leaves too
     /// little room over a road it crosses (metres).
     Clearance,
+    /// As [`SlackRule::Clearance`], at a crossing of a road and a rail.
+    RailClearance,
     /// The terrain at the end of a bridge deck does not meet the deck (metres).
     DeckEnd,
     /// The ground of a road lies below the water surface beside it (metres).
@@ -305,7 +307,8 @@ fn solved_profiles(
                 reached: deck
                     - crossing.thickness
                     - heightmap.sample_game(crossing.at.0, crossing.at.1),
-                wanted: BRIDGE_CLEARANCE_M,
+                wanted: crossing.wanted,
+                rail: crossing.rail,
             })
         })
         .collect();

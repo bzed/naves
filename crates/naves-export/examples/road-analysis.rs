@@ -4139,6 +4139,8 @@ fn grid_solve(
                 stretch: upper.id.clone(),
                 at: crossing.at,
                 thickness,
+                wanted: naves_core::profile::clearance_wanted(upper, lower),
+                rail: naves_core::profile::involves_rail(upper, lower),
             })
         })
         .collect();

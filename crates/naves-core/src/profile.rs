@@ -143,8 +143,11 @@ pub struct Clearance {
     pub at: (f64, f64),
     /// The distance from the surface of the road below to the underside of the deck, in metres.
     pub reached: f64,
-    /// What it should be: [`BRIDGE_CLEARANCE_M`].
+    /// What it should be: [`BRIDGE_CLEARANCE_M`] over a road, [`crate::rail::RAIL_CLEARANCE_M`] for a road bridge over a
+    /// rail.
     pub wanted: f64,
+    /// Whether one of the two lines is a rail: the finding is `rail_clearance` then, not `bridge_clearance`.
+    pub rail: bool,
 }
 
 /// All profiles.
@@ -989,6 +992,81 @@ pub fn solve_clearing_with(
     thickness: &dyn Fn(&BridgeOverRoad) -> Option<f64>,
     solver: &dyn Fn(&Problem) -> Result<Vec<f64>, QpError>,
 ) -> Result<(Profiles, Junctions), ProfileError> {
+    solve_tied_with(net, hm, junctions, side, graph, thickness, &[], solver)
+}
+
+/// A level crossing of a road and a rail that the height solve holds at one height: where, and the ids of the two
+/// stretches (see [`level_ties`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LevelTie {
+    /// Where the lines cross, in map metres.
+    pub at: (f64, f64),
+    /// The id of the road stretch.
+    pub road: String,
+    /// The id of the rail stretch.
+    pub rail: String,
+}
+
+/// The [`LevelTie`] of every level crossing among `crossings` (as [`crate::rail::classify_crossings`] found them in `graph`).
+#[must_use]
+pub fn level_ties(graph: &RoadGraph, crossings: &[crate::rail::RailCrossing]) -> Vec<LevelTie> {
+    crossings
+        .iter()
+        .filter_map(|c| match *c {
+            crate::rail::RailCrossing::Level { road, rail, at, .. } => Some(LevelTie {
+                at,
+                road: graph.stretches.get(road)?.id.clone(),
+                rail: graph.stretches.get(rail)?.id.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// [`solve_clearing`] with the level crossings of roads and rails in `ties`: the road and the rail of a tie are held at
+/// one height where their lines cross. The tie is a row of the same problem as everything else: the rail's grade limits
+/// and the road's own are kept before it, so the rail's limits win and the road gets a hump only within its own
+/// (spec 5.3). `graph` is the graph with the rails ([`crate::roadnet::join_rails`]); a bridge over a rail keeps
+/// [`crate::rail::RAIL_CLEARANCE_M`].
+///
+/// # Errors
+///
+/// As [`solve_clearing`].
+pub fn solve_clearing_tied(
+    net: &PlacedNetwork,
+    hm: &Heightmap,
+    junctions: &Junctions,
+    side: &[f64],
+    graph: &RoadGraph,
+    thickness: &dyn Fn(&BridgeOverRoad) -> Option<f64>,
+    ties: &[LevelTie],
+) -> Result<(Profiles, Junctions), ProfileError> {
+    solve_tied_with(
+        net,
+        hm,
+        junctions,
+        side,
+        graph,
+        thickness,
+        ties,
+        &crate::qp::solve,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the inputs of the solve, the ties and the solver"
+)]
+fn solve_tied_with(
+    net: &PlacedNetwork,
+    hm: &Heightmap,
+    junctions: &Junctions,
+    side: &[f64],
+    graph: &RoadGraph,
+    thickness: &dyn Fn(&BridgeOverRoad) -> Option<f64>,
+    ties: &[LevelTie],
+    solver: &dyn Fn(&Problem) -> Result<Vec<f64>, QpError>,
+) -> Result<(Profiles, Junctions), ProfileError> {
     let roads = Roads::of(graph);
     let crossings: Vec<model::Crossing> = over_crossings(graph)
         .iter()
@@ -1004,15 +1082,44 @@ pub fn solve_clearing_with(
                     lower,
                     crossing: c,
                 })?,
+                wanted: clearance_wanted(upper, lower),
             })
+        })
+        .collect();
+    let level: Vec<model::Tie> = ties
+        .iter()
+        .map(|t| model::Tie {
+            at: t.at,
+            road: roads.through(&t.road),
+            rail: roads.through(&t.rail),
         })
         .collect();
     let mut model = model::build(net, hm, junctions, &apart_of(graph, &roads))?;
     model::add_clearances(&mut model, net, &crossings);
+    model::add_level_ties(&mut model, net, &level);
     let x = model::solve_x(&model, solver)?;
     let (mut profiles, out) = model::read(&model, net, junctions, side, &x)?;
     profiles.clearances = measure_clearances(net, &profiles.strips, graph, thickness);
     Ok((profiles, out))
+}
+
+/// Whether one of the stretches is a railway.
+#[must_use]
+pub fn involves_rail(upper: &crate::roadnet::Stretch, lower: &crate::roadnet::Stretch) -> bool {
+    use crate::catalog::LineKind;
+    upper.family.line_kind() == LineKind::Rail || lower.family.line_kind() == LineKind::Rail
+}
+
+/// The room a bridge `upper` keeps over the line `lower`: [`crate::rail::RAIL_CLEARANCE_M`] for a road over a rail,
+/// [`BRIDGE_CLEARANCE_M`] for anything else (a bridge over a road, a rail over a road).
+#[must_use]
+pub fn clearance_wanted(upper: &crate::roadnet::Stretch, lower: &crate::roadnet::Stretch) -> f64 {
+    use crate::catalog::LineKind;
+    if upper.family.line_kind() == LineKind::Road && lower.family.line_kind() == LineKind::Rail {
+        crate::rail::RAIL_CLEARANCE_M
+    } else {
+        BRIDGE_CLEARANCE_M
+    }
 }
 
 /// The crossings of `graph` that roads are not tied near.
@@ -1250,7 +1357,8 @@ pub fn measure_clearances(
             clearance_at(net, strips, graph, c, deck, &roads).map(|reached| Clearance {
                 at: c.at,
                 reached,
-                wanted: BRIDGE_CLEARANCE_M,
+                wanted: clearance_wanted(upper, lower),
+                rail: involves_rail(upper, lower),
             })
         })
         .collect()

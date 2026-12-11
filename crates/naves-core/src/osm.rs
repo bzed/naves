@@ -556,6 +556,61 @@ pub const RAIL_WAY_TAGS: [&str; 8] = [
     "railway", "gauge", "tracks", "usage", "service", "bridge", "tunnel", "layer",
 ];
 
+/// The tags a railway node keeps: the ones the stages of the railway read ([`crate::railgraph::RailNode`]).
+pub const RAIL_NODE_TAGS: [&str; 8] = [
+    "railway",
+    "railway:signal:position",
+    "name",
+    "public_transport",
+    "platform",
+    "local_ref",
+    "ref",
+    "crossing:barrier",
+];
+
+/// An OpenStreetMap node with a `railway` tag that is a point of a railway (see [`rail_nodes_from`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OsmRailNode {
+    /// The OSM node id.
+    pub id: i64,
+    /// Latitude in degrees.
+    pub lat: f64,
+    /// Longitude in degrees.
+    pub lon: f64,
+    /// The tags of [`RAIL_NODE_TAGS`] the node has.
+    pub tags: BTreeMap<String, String>,
+}
+
+/// The nodes of `data` inside `window` whose `railway` tag is a point of a railway (a switch, a level crossing, a
+/// signal, a stop, a buffer stop: see [`crate::railgraph::RailPointKind`]), in the order of their ids. Like
+/// [`rail_ways_from`] they are kept apart from everything the road stages read.
+#[must_use]
+pub fn rail_nodes_from(data: &OsmData, window: GeoWindow) -> Vec<OsmRailNode> {
+    data.nodes
+        .values()
+        .filter(|n| {
+            n.lat >= window.south
+                && n.lat <= window.north
+                && n.lon >= window.west
+                && n.lon <= window.east
+                && n.tags
+                    .get("railway")
+                    .is_some_and(|v| crate::railgraph::RailPointKind::from_tag(v).is_some())
+        })
+        .map(|n| OsmRailNode {
+            id: n.id,
+            lat: n.lat,
+            lon: n.lon,
+            tags: n
+                .tags
+                .iter()
+                .filter(|(key, _)| RAIL_NODE_TAGS.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        })
+        .collect()
+}
+
 /// The `railway` values of a line of rails (not a platform or a point): the rows of [`crate::osmkind::Kind::Railway`].
 const RAILWAYS: [&str; 6] = [
     "rail",

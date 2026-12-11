@@ -611,6 +611,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RailGradeChange,
         Rule::RoadRailConflict,
         Rule::RailEarthworkLarge,
+        Rule::RailClearance,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -1748,6 +1749,35 @@ fn a_refused_junction_piece_is_reported_with_both_angles() {
 }
 
 #[test]
+fn a_bridge_over_a_rail_that_misses_its_clearance_is_a_rail_clearance_finding() {
+    use naves_core::profile::Clearance;
+    let profiles = Profiles {
+        clearances: vec![
+            Clearance {
+                at: (10.0, 20.0),
+                reached: 4.6,
+                wanted: 5.5,
+                rail: true,
+            },
+            Clearance {
+                at: (30.0, 40.0),
+                reached: 5.5,
+                wanted: 5.5,
+                rail: true,
+            },
+        ],
+        ..Profiles::default()
+    };
+    let v = run(&net(vec![]), &profiles, &conformed(), &[], &[], &[], &[]);
+    assert_eq!(only(Rule::BridgeClearance, &v).len(), 0);
+    let found = only(Rule::RailClearance, &v);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].at, (10.0, 20.0));
+    assert!(found[0].message.contains("4.6 m"), "{}", found[0].message);
+    assert!(found[0].message.contains("5.5 m"), "{}", found[0].message);
+}
+
+#[test]
 fn a_bridge_that_misses_its_clearance_is_a_finding_that_names_what_was_reached() {
     use naves_core::profile::Clearance;
     let profiles = Profiles {
@@ -1756,11 +1786,13 @@ fn a_bridge_that_misses_its_clearance_is_a_finding_that_names_what_was_reached()
                 at: (10.0, 20.0),
                 reached: 3.2,
                 wanted: 4.5,
+                rail: false,
             },
             Clearance {
                 at: (30.0, 40.0),
                 reached: 4.48,
                 wanted: 4.5,
+                rail: false,
             },
         ],
         ..Profiles::default()

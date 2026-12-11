@@ -191,11 +191,15 @@ pub enum Rule {
     /// A cut or fill at a railway's bed higher than [`crate::rail::RAIL_EARTHWORK_REPORT_M`], once for each run on a
     /// stretch (warning): the profile keeps its limits and the ground is shaped to it.
     RailEarthworkLarge,
+    /// A bridge of a road over a rail that clears the rail by less than [`crate::rail::RAIL_CLEARANCE_M`], or of a rail
+    /// over a road by less than [`crate::profile::BRIDGE_CLEARANCE_M`] (warning): a grade separation whose clearance cannot
+    /// be met. The message gives what was reached.
+    RailClearance,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 61] = [
+    pub const ALL: [Rule; 62] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -257,6 +261,7 @@ impl Rule {
         Rule::RailGradeChange,
         Rule::RoadRailConflict,
         Rule::RailEarthworkLarge,
+        Rule::RailClearance,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -272,6 +277,7 @@ impl Rule {
                 | Rule::RailGradeChange
                 | Rule::RoadRailConflict
                 | Rule::RailEarthworkLarge
+                | Rule::RailClearance
         )
     }
 
@@ -340,6 +346,7 @@ impl Rule {
             Rule::RailGradeChange => "rail_grade_change",
             Rule::RoadRailConflict => "road_rail_conflict",
             Rule::RailEarthworkLarge => "rail_earthwork_large",
+            Rule::RailClearance => "rail_clearance",
         }
     }
 }
@@ -536,11 +543,17 @@ fn clearance_violations(profiles: &Profiles) -> Vec<Violation> {
         .filter(|c| c.reached < c.wanted - CLEARANCE_TOLERANCE_M)
         .map(|c| {
             violation(
-                Rule::BridgeClearance,
+                if c.rail {
+                    Rule::RailClearance
+                } else {
+                    Rule::BridgeClearance
+                },
                 c.at,
                 format!(
-                    "A bridge clears the road below by only {:.1} m, the minimum is {:.1} m",
-                    c.reached, c.wanted
+                    "A bridge clears the {} below by only {:.1} m, the minimum is {:.1} m",
+                    if c.rail { "line" } else { "road" },
+                    c.reached,
+                    c.wanted
                 ),
             )
         })

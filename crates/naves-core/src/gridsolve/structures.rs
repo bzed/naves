@@ -11,7 +11,7 @@
 //!   stays below the underside it hangs down to plus [`BRIDGE_AIR_M`] and, within the end guard of a free end, below
 //!   the deck's surface (the same vertices and the same heights the build's own check measures, see
 //!   [`crate::conform::spans_above_underside`]), and over a road it crosses the deck keeps
-//!   [`BRIDGE_CLEARANCE_M`] above the ground the road below lies on.
+//!   [`crate::profile::BRIDGE_CLEARANCE_M`] above the ground the road below lies on.
 //! - A **junction** and a **ring** hold the ground of their patch on a plane of three free unknowns: the plane may
 //!   tilt along the ground it found, and the ground of the patch is moved onto it.
 //! - A **lot**'s surface is not free: it is the surface [`crate::lot`] fitted, and the ground of a road over a lot
@@ -29,7 +29,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::bridgeground::BridgeSpan;
 use crate::conform::{BRIDGE_AIR_M, Grid, band, free_ends, guard_length};
 use crate::junctions::Junctions;
-use crate::profile::BRIDGE_CLEARANCE_M;
 
 use super::constants::{EQUAL_TOLERANCE_M, SLACK_COST, W_GROUND};
 use super::corridor::Corridor;
@@ -49,6 +48,11 @@ pub struct GridCrossing {
     pub at: (f64, f64),
     /// How thick the deck is at the crossing, in metres: what hangs below its surface there.
     pub thickness: f64,
+    /// The room the deck keeps over the line below, in metres: [`crate::profile::BRIDGE_CLEARANCE_M`], or
+    /// [`crate::rail::RAIL_CLEARANCE_M`] for a road bridge over a rail.
+    pub wanted: f64,
+    /// Whether one of the two lines is a rail: a shortage is `rail_clearance`, not `bridge_clearance`.
+    pub rail: bool,
 }
 
 impl Builder<'_> {
@@ -193,7 +197,7 @@ impl Builder<'_> {
         });
     }
 
-    /// The row of `crossing`: the deck keeps [`BRIDGE_CLEARANCE_M`] over the ground the road it crosses lies on.
+    /// The row of `crossing`: the deck keeps [`crate::profile::BRIDGE_CLEARANCE_M`] over the ground the road it crosses lies on.
     fn add_crossing(
         &mut self,
         deck: usize,
@@ -213,8 +217,13 @@ impl Builder<'_> {
         let clear = Expr::unknown(deck)
             .sub(&Expr::constant(crossing.thickness))
             .sub(&self.sample(crossing.at.0, crossing.at.1));
-        let slack = self.new_slack(SlackRule::Clearance, crossing.at, None, SLACK_COST);
-        self.bound_lower(&clear, BRIDGE_CLEARANCE_M, slack, 1.0);
+        let rule = if crossing.rail {
+            SlackRule::RailClearance
+        } else {
+            SlackRule::Clearance
+        };
+        let slack = self.new_slack(rule, crossing.at, None, SLACK_COST);
+        self.bound_lower(&clear, crossing.wanted, slack, 1.0);
         Ok(())
     }
 

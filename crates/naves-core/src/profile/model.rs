@@ -32,10 +32,10 @@ use crate::rail::{RAIL_GRADE_CHANGE, RAIL_MAX_GRADE};
 use crate::roadplace::{PlacedKind, PlacedNetwork};
 
 use super::{
-    BRIDGE_CLEARANCE_M, Chain, ChainCeilings, ChainEnds, GradeExcess, GradeExcessKind,
-    MIN_STENCIL_M, NearbyPairs, ProfileError, Profiles, REFERENCE_M, RoadStrip, SMOOTHNESS,
-    SegmentCeiling, chain_of, end_joins, holds, joint_heights, meeting_bounds, nearest_segment,
-    ring_of, road_on_stretch, segment_grades, strip_of,
+    Chain, ChainCeilings, ChainEnds, GradeExcess, GradeExcessKind, MIN_STENCIL_M, NearbyPairs,
+    ProfileError, Profiles, REFERENCE_M, RoadStrip, SMOOTHNESS, SegmentCeiling, chain_of,
+    end_joins, holds, joint_heights, meeting_bounds, nearest_segment, ring_of, road_on_stretch,
+    segment_grades, strip_of,
 };
 
 mod nearby;
@@ -1407,6 +1407,19 @@ pub(crate) struct Crossing {
     pub lower: Vec<String>,
     /// The distance from the surface of the deck to its underside.
     pub thickness: f64,
+    /// The room to keep between the surface of the line below and the underside of the deck: [`super::BRIDGE_CLEARANCE_M`] over a
+    /// road, [`crate::rail::RAIL_CLEARANCE_M`] for a road over a rail.
+    pub wanted: f64,
+}
+
+/// A level crossing of a road and a rail: the two lines at one height at `at`.
+pub(crate) struct Tie {
+    /// Where the lines cross.
+    pub at: (f64, f64),
+    /// The ids of the stretches of the road (see [`Crossing::lower`]).
+    pub road: Vec<String>,
+    /// The ids of the stretches of the rail.
+    pub rail: Vec<String>,
 }
 
 /// A place on a chain: `t` of the way from its variable `from` to its variable `to`.
@@ -1443,9 +1456,40 @@ fn height_at(model: &Model, place: &Place) -> Option<Expr> {
     ]))
 }
 
+/// The weight of the slack of a level crossing's tie: a quarter of [`HARD`], so that the grade ceilings (the rail's
+/// 4 %, the road's own) are given up after it: the rail's limits win and the road follows within its own.
+const LEVEL_TIE: f64 = HARD / 4.0;
+
+/// The rows (T) of every level crossing in `ties` whose road and rail are both placed: the surface of the road and of the
+/// rail at the crossing differ by `d`, `−e ≤ d ≤ e` with `e ≥ 0` costing [`LEVEL_TIE`], so that the two lines are at one
+/// height unless the grade limits of one of them do not let them (the ceilings weigh more).
+pub(crate) fn add_level_ties(model: &mut Model, net: &PlacedNetwork, ties: &[Tie]) {
+    let mut builder = Builder {
+        next: model.problem.unknowns,
+        problem: std::mem::replace(&mut model.problem, Problem::new(0)),
+    };
+    for tie in ties {
+        let heights = place_near(model, net, tie.at, &tie.road)
+            .zip(place_near(model, net, tie.at, &tie.rail))
+            .and_then(|(road, rail)| height_at(model, &road).zip(height_at(model, &rail)));
+        let Some((road, rail)) = heights else {
+            continue;
+        };
+        let d = Expr::sum(&[(&road, 1.0), (&rail, -1.0)]);
+        if d.terms.is_empty() {
+            continue;
+        }
+        let e = builder.band(&d, 0.0);
+        builder.problem.add_linear(LEVEL_TIE, e);
+        builder.problem.add_square(LEVEL_TIE, &[(e, 1.0)], 0.0);
+    }
+    builder.problem.unknowns = builder.next;
+    model.problem = builder.problem;
+}
+
 /// The rows (C) of every crossing in `crossings` that is placed.
 ///
-/// The deck is held at least [`BRIDGE_CLEARANCE_M`] and its thickness above the surface of the road below at the
+/// The deck is held at least [`super::BRIDGE_CLEARANCE_M`] and its thickness above the surface of the road below at the
 /// crossing, less a slack that costs as the other hard ones: `h_deck − h_low ≥ BRIDGE_CLEARANCE_M + thickness − q`,
 /// `q ≥ 0`. Both heights are expressions in the unknowns (the surface of the road below between the two variables
 /// that bracket the crossing), so the bridge's road may rise and the road below may be lowered, each within its own
@@ -1467,7 +1511,7 @@ pub(crate) fn add_clearances(model: &mut Model, net: &PlacedNetwork, crossings: 
         let short = builder.unknown();
         builder.row(
             gap.terms_with(short, 1.0),
-            BRIDGE_CLEARANCE_M + crossing.thickness - gap.constant,
+            crossing.wanted + crossing.thickness - gap.constant,
             f64::INFINITY,
         );
         builder.row(vec![(short, 1.0)], 0.0, f64::INFINITY);

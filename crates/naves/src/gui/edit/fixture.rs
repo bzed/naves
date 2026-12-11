@@ -44,6 +44,7 @@ pub fn session(ways: &[(i64, &[(f64, f64)])]) -> EditSession {
         edits,
         ways,
         rails: Vec::new(),
+        rail_nodes: Vec::new(),
         report,
         terrain: naves_core::edits::TerrainEdits::default(),
         objects: naves_core::edits::ObjectEdits::default(),

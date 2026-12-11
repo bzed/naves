@@ -194,6 +194,7 @@ fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
             short,
             beside: false,
             road: true,
+            crossing: false,
         },
     )
 }
@@ -209,6 +210,8 @@ struct Ways {
     short: bool,
     beside: bool,
     road: bool,
+    /// Two roads across the standard gauge line: a tertiary road (way 40) and a residential street (way 41).
+    crossing: bool,
 }
 
 /// [`project_with`], and with `beside` also a road (way 30) 4 m from the double track, inside its bed (way 20), the length of the map.
@@ -218,6 +221,7 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         short,
         beside,
         road,
+        crossing,
     } = ways;
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
@@ -235,6 +239,10 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         (81, lat_of(850.0), lon_of(900.0)),
         (30, lat_of(204.0), lon_of(100.0)),
         (31, lat_of(204.0), lon_of(900.0)),
+        (40, lat_of(100.0), lon_of(300.0)),
+        (41, lat_of(400.0), lon_of(300.0)),
+        (42, lat_of(100.0), lon_of(800.0)),
+        (43, lat_of(400.0), lon_of(800.0)),
     ];
     let mut ways = Vec::new();
     if road {
@@ -247,6 +255,10 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
     }
     if beside {
         ways.push((30, vec![30, 31], vec![("highway", "tertiary")]));
+    }
+    if crossing {
+        ways.push((40, vec![40, 41], vec![("highway", "tertiary")]));
+        ways.push((41, vec![42, 43], vec![("highway", "residential")]));
     }
     if short {
         ways.push((23, vec![90, 91], vec![("railway", "rail")]));
@@ -663,6 +675,7 @@ fn side_by_side_rail_and_road_conflict_is_reported() {
             short: false,
             beside: true,
             road: true,
+            crossing: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -709,6 +722,7 @@ fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
             short: false,
             beside: false,
             road: false,
+            crossing: false,
         },
     );
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
@@ -717,4 +731,116 @@ fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
     assert!((track - ground).abs() > 0.5, "{track} over {ground}");
     assert!((at(&on, x, y) - track).abs() < 0.1);
     assert!((at(&off, x, y) - ground).abs() < 0.1);
+}
+
+/// The objects of the crossings of way 20: `(model, slot, x, y, height)`, in the order of their slots.
+fn crossing_objects(on: &naves_export::generate::Generated) -> Vec<(String, u32, f64, f64, f64)> {
+    let mut found: Vec<_> = on
+        .objects
+        .iter()
+        .zip(&on.heights)
+        .filter_map(|(o, h)| {
+            let id = o.id.as_ref()?;
+            (id.preset == "rail" && id.feature.starts_with("20:") && id.slot >= 1_000_000)
+                .then(|| (o.model.clone(), id.slot, o.x, o.y, f64::from(*h)))
+        })
+        .collect();
+    found.sort_by_key(|f| f.1);
+    found
+}
+
+#[test]
+fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
+    let (_dir, env, proj) = setup();
+    let p = project_full(
+        &proj,
+        Ways {
+            rail: true,
+            short: false,
+            beside: false,
+            road: false,
+            crossing: true,
+        },
+    );
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let found = crossing_objects(&on);
+    // the tertiary road at x = 300: a block of the narrow kind (7 m) and two barriers; the street at x = 800: a block
+    // for the wider road (10 m) and no barriers
+    let models: Vec<&str> = found.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(
+        models,
+        [
+            "Rail_Crossing_Block_10",
+            "Rail_Crossing_Barrier",
+            "Rail_Crossing_Barrier",
+            "Rail_Crossing_Block_25"
+        ],
+        "{found:?}"
+    );
+    // the slots are their own namespace, the crossings counted along the stretch
+    assert_eq!(
+        found.iter().map(|f| f.1).collect::<Vec<_>>(),
+        [1_000_000, 1_000_001, 1_000_002, 1_000_008]
+    );
+    // the block lies on the track at the crossing, the barriers on each side of it along the road
+    let block = &found[0];
+    // (the map's axes are turned against the parallels by the convergence of the grid, 1.5 degrees here)
+    assert!(
+        (block.2 - 300.0).abs() < 12.0 && (block.3 - 800.0).abs() < 12.0,
+        "{block:?}"
+    );
+    let (a, b) = (&found[1], &found[2]);
+    assert!((a.2 - block.2).abs() < 8.0 && (b.2 - block.2).abs() < 8.0);
+    assert!(
+        (a.3 - block.3) * (b.3 - block.3) < 0.0,
+        "one barrier on each side: {a:?} {b:?}"
+    );
+    // all of it stands at the height of the rail's profile there, and so does the road
+    assert!(
+        found[..3].iter().all(|f| (f.4 - block.4).abs() < 1e-3),
+        "{found:?}"
+    );
+    let road = on
+        .objects
+        .iter()
+        .zip(&on.heights)
+        .filter(|(o, _)| {
+            o.id.as_ref()
+                .is_some_and(|id| id.feature.starts_with("40:"))
+                && (o.x - block.2).abs() < 13.0
+                && (o.y - block.3).abs() < 13.0
+        })
+        .map(|(_, h)| f64::from(*h))
+        .collect::<Vec<_>>();
+    assert_ne!(road.len(), 0);
+    assert!(
+        road.iter().all(|h| (h - block.4).abs() < 1.5),
+        "road {road:?} against the rail {}",
+        block.4
+    );
+    // the same build twice gives the same objects
+    let again = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    assert_eq!(found, crossing_objects(&again));
+    // and with the stage off none of this exists
+    let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
+    assert_eq!(crossing_objects(&off).len(), 0);
+    assert!(off.objects.iter().all(|o| !o.model.starts_with("Rail_")));
+}
+
+#[test]
+fn with_the_grid_solve_the_crossing_objects_are_made_too() {
+    let (_dir, env, proj) = setup();
+    let mut p = project_full(
+        &proj,
+        Ways {
+            rail: true,
+            short: false,
+            beside: false,
+            road: false,
+            crossing: true,
+        },
+    );
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    assert_eq!(crossing_objects(&on).len(), 4);
 }

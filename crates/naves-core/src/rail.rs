@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Railways: the numbers every rail stage shares.
+//! Railways: the numbers every rail stage shares, and how roads and rails cross.
+
+use crate::catalog::LineKind;
+use crate::heightmap::Heightmap;
+use crate::railgraph::{RailNode, RailPointKind, rail_points};
+use crate::roadnet::{NO_NODE, RoadGraph, polyline_length};
 
 /// The steepest grade of a railway (rise over run): 4 %.
 ///
@@ -68,4 +73,290 @@ pub const PITCH_PIECES: bool = false;
 #[must_use]
 pub fn pitch_of_grade(grade: f64) -> f64 {
     grade.atan()
+}
+
+/// How far from the computed crossing of a road and a rail a tagged railway point of the same rail stretch may lie and
+/// still be the tag of that crossing, in map metres: for a crossing whose shared OpenStreetMap node is not known
+/// because a road stage moved the road off the vertex (see [`crate::roadnet::NO_NODE`]).
+pub const TAG_REACH_M: f64 = 5.0;
+
+/// How far from a crossing of a road and a rail a junction of the road (three or more stretches) may lie and still
+/// make the spot a junction piece, where no crossing block is laid, in map metres.
+pub const JUNCTION_REACH_M: f64 = 12.0;
+
+/// How far along a line on each side of a crossing its ground is read for the height it keeps there, in metres.
+pub const GROUND_WINDOW_M: f64 = 20.0;
+
+/// The distance between the samples of the ground along a line, in metres.
+const GROUND_STEP_M: f64 = 4.0;
+
+/// The model of the crossing block of a standard-gauge rail for a road up to [`CROSSING_BLOCK_10_M`] wide.
+pub const CROSSING_BLOCK_10: &str = "Rail_Crossing_Block_10";
+/// The model of the crossing block of a standard-gauge rail for a wider road.
+pub const CROSSING_BLOCK_25: &str = "Rail_Crossing_Block_25";
+/// The model of the crossing block of a narrow-gauge rail.
+pub const CROSSING_BLOCK_SMALL: &str = "Rail_Crossing_Block_Small";
+/// The model of the barrier beside a level crossing.
+pub const CROSSING_BARRIER: &str = "Rail_Crossing_Barrier";
+
+/// The length of `Rail_Crossing_Block_10` along the track, in metres: the widest road it covers (the model is 9.06 m
+/// long, `docs/formats/rail-water-objects.md` section 5).
+pub const CROSSING_BLOCK_10_M: f64 = 9.06;
+
+/// How a road and a rail cross (see [`classify_crossings`]). The indices are into the stretches of the graph that was
+/// classified (the graph with the rails, see [`crate::roadnet::join_rails`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RailCrossing {
+    /// The road and the rail cross at one height: a crossing block lies on the track, and a barrier on each side of it
+    /// on a road of class tertiary and above.
+    Level {
+        /// The road stretch.
+        road: usize,
+        /// The rail stretch.
+        rail: usize,
+        /// Where the lines cross, in map metres.
+        at: (f64, f64),
+        /// Whether barriers stand beside the track: the road is of class tertiary or above.
+        barrier: bool,
+    },
+    /// The road passes over the rail on a bridge: it keeps [`RAIL_CLEARANCE_M`] over it.
+    RoadOver {
+        /// The road stretch (the bridge).
+        road: usize,
+        /// The rail stretch below it.
+        rail: usize,
+        /// Where the lines cross, in map metres.
+        at: (f64, f64),
+        /// Whether the road is a bridge already (OpenStreetMap, or built); `false` where the road has to become one.
+        bridge: bool,
+    },
+    /// The rail passes over the road on a bridge: it keeps [`crate::profile::BRIDGE_CLEARANCE_M`] over it. The rail
+    /// bridge itself is built by the rail bridge stage; this records where one is needed.
+    RailOver {
+        /// The rail stretch (the bridge).
+        rail: usize,
+        /// The road stretch below it.
+        road: usize,
+        /// Where the lines cross, in map metres.
+        at: (f64, f64),
+        /// Whether the rail is a bridge already (OpenStreetMap); `false` where it has to become one.
+        bridge: bool,
+    },
+}
+
+impl RailCrossing {
+    /// Where the lines cross, in map metres.
+    #[must_use]
+    pub fn at(&self) -> (f64, f64) {
+        match *self {
+            Self::Level { at, .. } | Self::RoadOver { at, .. } | Self::RailOver { at, .. } => at,
+        }
+    }
+}
+
+/// Whether a road of `family` has barriers at a level crossing: tertiary and above, which is the families `Asf1`
+/// (motorway to primary), `Asf2` (secondary) and `Asf3` (tertiary and unclassified); town streets, gravel roads and
+/// dirt tracks have none (spec 5.2, a design choice).
+#[must_use]
+pub fn has_barriers(family: crate::catalog::Family) -> bool {
+    use crate::catalog::Family;
+    matches!(family, Family::Asf1 | Family::Asf2 | Family::Asf3)
+}
+
+/// The crossing block model for a rail of `family` and a road `road_width_m` wide.
+#[must_use]
+pub fn crossing_block_model(family: crate::catalog::Family, road_width_m: f64) -> &'static str {
+    if family == crate::catalog::Family::RailSmall {
+        CROSSING_BLOCK_SMALL
+    } else if road_width_m <= CROSSING_BLOCK_10_M {
+        CROSSING_BLOCK_10
+    } else {
+        CROSSING_BLOCK_25
+    }
+}
+
+/// How every crossing of a road and a rail in `graph` (a graph with the rails, [`crate::roadnet::join_rails`]) is made.
+///
+/// - A crossing the OpenStreetMap data tags (`railway=level_crossing` or `railway=crossing` on a node that road and rail
+///   share; where a road stage moved the road off that node, a tagged railway point of the rail stretch within
+///   [`TAG_REACH_M`] of the crossing) is [`RailCrossing::Level`], unless one of the two lines is a bridge there or
+///   the spot is a junction piece of the road (a junction of three or more stretches within [`JUNCTION_REACH_M`]):
+///   no crossing block lies inside a bridge or a junction piece, and a level-crossing tag on a road bridge is no
+///   crossing at all, the bridge passes over.
+/// - An untagged crossing is level when the ground the two lines keep there (their mean height on the original
+///   ground `base` within [`GROUND_WINDOW_M`] on each side of the crossing; at the crossing itself it is one and the
+///   same ground) differs by at most [`LEVEL_CROSSING_MAX_M`]; with a larger difference the line on the higher ground
+///   passes over the other.
+/// - A line that is a bridge there is the upper one; between two bridges the higher `layer`, and where nothing says it
+///   (a junction piece), the higher ground.
+///
+/// Crossings with a tunnel are left out. The result is in the order of the crossings of the graph.
+#[must_use]
+pub fn classify_crossings(
+    graph: &RoadGraph,
+    base: &Heightmap,
+    nodes: &[RailNode],
+) -> Vec<RailCrossing> {
+    let points = rail_points(graph, nodes);
+    let mut out = Vec::new();
+    for c in &graph.crossings {
+        if c.kinds != (LineKind::Road, LineKind::Rail) {
+            continue;
+        }
+        let [road, rail] = c.stretches[..] else {
+            continue;
+        };
+        let (Some(r), Some(t)) = (graph.stretches.get(road), graph.stretches.get(rail)) else {
+            continue;
+        };
+        if r.tunnel || t.tunnel {
+            continue;
+        }
+        let at = c.point;
+        let tagged = (c.node != NO_NODE
+            && nodes.iter().any(|n| {
+                n.id == c.node
+                    && matches!(
+                        n.tags
+                            .get("railway")
+                            .and_then(|v| RailPointKind::from_tag(v)),
+                        Some(RailPointKind::LevelCrossing | RailPointKind::Crossing)
+                    )
+            }))
+            || points.iter().any(|p| {
+                p.stretch == rail
+                    && matches!(
+                        p.kind,
+                        RailPointKind::LevelCrossing | RailPointKind::Crossing
+                    )
+                    && (p.point.0 - at.0).hypot(p.point.1 - at.1) <= TAG_REACH_M
+            });
+        let junction = graph.crossings.iter().any(|j| {
+            j.kinds == (LineKind::Road, LineKind::Road)
+                && j.stretches.len() >= 3
+                && j.stretches.contains(&road)
+                && (j.point.0 - at.0).hypot(j.point.1 - at.1) <= JUNCTION_REACH_M
+        });
+        let bridged = r.bridge || t.bridge || junction;
+        let road_ground = ground_near(base, &r.points, at);
+        let rail_ground = ground_near(base, &t.points, at);
+        let higher_road = || match (r.bridge, t.bridge) {
+            (true, false) => true,
+            (false, true) => false,
+            (true, true) if r.layer != t.layer => r.layer > t.layer,
+            _ => road_ground >= rail_ground,
+        };
+        let crossing = if tagged && !bridged {
+            level(graph, road, rail, at)
+        } else if bridged || (road_ground - rail_ground).abs() > LEVEL_CROSSING_MAX_M {
+            if higher_road() {
+                RailCrossing::RoadOver {
+                    road,
+                    rail,
+                    at,
+                    bridge: r.bridge,
+                }
+            } else {
+                RailCrossing::RailOver {
+                    rail,
+                    road,
+                    at,
+                    bridge: t.bridge,
+                }
+            }
+        } else {
+            level(graph, road, rail, at)
+        };
+        out.push(crossing);
+    }
+    out
+}
+
+/// A level crossing of road `road` and rail `rail` at `at`.
+fn level(graph: &RoadGraph, road: usize, rail: usize, at: (f64, f64)) -> RailCrossing {
+    RailCrossing::Level {
+        road,
+        rail,
+        at,
+        barrier: graph
+            .stretches
+            .get(road)
+            .is_some_and(|s| has_barriers(s.family)),
+    }
+}
+
+/// The mean height of `base` along the line `points` within [`GROUND_WINDOW_M`] on each side of the place nearest `at`.
+fn ground_near(base: &Heightmap, points: &[(f64, f64)], at: (f64, f64)) -> f64 {
+    let centre = along_nearest(points, at);
+    let from = (centre - GROUND_WINDOW_M).max(0.0);
+    let to = centre + GROUND_WINDOW_M;
+    let mut sum = 0.0;
+    let mut count = 0.0_f64;
+    let mut s = from;
+    let total = polyline_length(points);
+    while s <= to.min(total) + 1e-9 {
+        let p = point_along(points, s);
+        sum += base.sample_game(p.0, p.1);
+        count += 1.0;
+        s += GROUND_STEP_M;
+    }
+    if count > 0.0 {
+        sum / count
+    } else {
+        base.sample_game(at.0, at.1)
+    }
+}
+
+/// The distance along the line `points` of the place nearest `at`, in metres.
+#[must_use]
+pub fn along_line(points: &[(f64, f64)], at: (f64, f64)) -> f64 {
+    along_nearest(points, at)
+}
+
+/// The heading of the line `points` at the place nearest `at`, in radians clockwise from north (the heading of a
+/// piece: `atan2(dx, dy)`), 0 for a line of no length.
+#[must_use]
+pub fn line_heading_at(points: &[(f64, f64)], at: (f64, f64)) -> f64 {
+    let mut best: Option<(f64, f64)> = None;
+    for pair in points.windows(2) {
+        let [a, b] = pair else { continue };
+        let (foot, _) = crate::railgraph::nearest_on_segment(*a, *b, at);
+        let gap = (foot.0 - at.0).hypot(foot.1 - at.1);
+        if (b.0 - a.0).hypot(b.1 - a.1) > 0.0 && best.is_none_or(|(g, _)| gap < g) {
+            best = Some((gap, (b.0 - a.0).atan2(b.1 - a.1)));
+        }
+    }
+    best.map_or(0.0, |(_, heading)| heading)
+}
+
+/// The distance along `points` of the place nearest `at`.
+fn along_nearest(points: &[(f64, f64)], at: (f64, f64)) -> f64 {
+    let mut best = (f64::INFINITY, 0.0);
+    let mut run = 0.0;
+    for pair in points.windows(2) {
+        let [a, b] = pair else { continue };
+        let (foot, t) = crate::railgraph::nearest_on_segment(*a, *b, at);
+        let gap = (foot.0 - at.0).hypot(foot.1 - at.1);
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if gap < best.0 {
+            best = (gap, run + t * length);
+        }
+        run += length;
+    }
+    best.1
+}
+
+/// The point at the distance `s` along `points` (the last point beyond the end).
+fn point_along(points: &[(f64, f64)], s: f64) -> (f64, f64) {
+    let mut run = 0.0;
+    for pair in points.windows(2) {
+        let [a, b] = pair else { continue };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if s <= run + length && length > 0.0 {
+            let t = ((s - run) / length).clamp(0.0, 1.0);
+            return (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+        }
+        run += length;
+    }
+    points.last().copied().unwrap_or_default()
 }

@@ -221,6 +221,16 @@ The height solve keeps the track at or below `max_grade` everywhere the ground l
 allows, the profile takes the limit and the terrain is cut or filled to it. A railway and the roads of a map are solved
 together. `rail_grade` and `rail_grade_change` say where the limits could not be kept.
 
+Where a road and a railway cross, the crossing is **level** when OpenStreetMap tags it (`railway=level_crossing` or
+`railway=crossing` on a node the two share) or when the ground under the two lines differs by at most 1.5 m (the mean
+height within 20 m on each side of the crossing); both are then held at one height, the railway keeping its grade limit and
+the road a hump only within its own, and a crossing block (`Rail_Crossing_Block_10` or `_25`, by the width of the road;
+`Rail_Crossing_Block_Small` on a narrow-gauge line) lies on the track, with a barrier (`Rail_Crossing_Barrier`) on each
+side on roads of class tertiary and above. A bridge or a junction piece of the road at the crossing means there is no level
+crossing: the bridge passes over (a level-crossing tag on a bridge is ignored). An untagged crossing over more difference
+in height makes a bridge of the road on the higher ground, which keeps 5.5 m over the rail (a railway bridge over a road
+keeps 4.5 m); `rail_clearance` reports a clearance that could not be kept.
+
 These sections (`[[sources.imagery]]`, `[imagery]`, `[roads]` and `[rail]`) are left out of the file while they are empty
 or default.
 

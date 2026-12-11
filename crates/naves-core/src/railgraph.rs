@@ -168,7 +168,7 @@ pub fn rail_points(graph: &RoadGraph, nodes: &[RailNode]) -> Vec<RailPointAt> {
     clippy::many_single_char_names,
     reason = "the names of the two segments and their intersection, as in the textbook formula"
 )]
-fn nearest_on_segment(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> ((f64, f64), f64) {
+pub(crate) fn nearest_on_segment(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> ((f64, f64), f64) {
     let d = (b.0 - a.0, b.1 - a.1);
     let len2 = d.0 * d.0 + d.1 * d.1;
     let t = if len2 > 0.0 {
