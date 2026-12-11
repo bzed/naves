@@ -1663,7 +1663,8 @@ mod tests {
             ("osm/way/1".to_string(), SurfaceClass::Tarmac),
             ("osm/way/2".to_string(), SurfaceClass::Grass),
         ];
-        // the constant is the single switch of the fallback: on, the design's slot 4; off, soil
+        // the constant is the single switch of the lot surface: on, the lot keeps tarmac and it competes for a slot
+        // of the tile's palette like any other class; off, soil
         assert_eq!(lot_classes(&classes, true), classes);
         assert_eq!(
             lot_classes(&classes, false),

@@ -118,8 +118,9 @@ them all.
 
 A class that a tile has no slot for is drawn with its nearest class (the fixed table in `naves-export`): meadow,
 scrub and orchard with grass, the farmland, the settlement, the water bed, sand and tarmac with soil, snow with rock,
-and the two forest floors with each other. Its mask pixels take the target's slot, while the satellite image keeps the
-class's own colour.
+and the two forest floors with each other. A nearest class that is itself not on the tile follows the table again, and
+a class that ends nowhere (grass, rock and soil have no nearest class at all) takes slot 0's class. Its mask pixels
+take the target's slot, while the satellite image keeps the class's own colour.
 
 **There is no fifth slot.** A fifth layer by alpha does not show in the game. Game check of 2026-11-27 on the
 Berchtesgaden example (a car park of 12 600 m² and others, mask pixels written with `(0, 0, 0, 128)` and a tile

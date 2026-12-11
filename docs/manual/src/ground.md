@@ -55,14 +55,18 @@ vegetation fills still comes from WorldCover (the design's section 5.3), and tha
 
 A terrain tile has four layer slots (black, red, green and blue in its mask), so it shows at most four ground
 materials. **Every tile picks its own four**: the classes with the most pixels on that tile, the largest share in slot
-0, then the others in descending order; of two equal shares the class that comes first in the class table above wins.
-The tile's material lists those four and leaves the spare slots empty, so a tile with two classes names two materials
-and a tile with five names four.
+0, then the others in descending order. Two classes with the same share are decided by the class order of the code
+(`SurfaceClass::ALL`: grass, rock, the conifer floor, soil, tarmac, meadow, scrub, farmland, orchard, the deciduous
+floor, settlement, water bed, snow, sand) — the one that comes first there keeps its slot. The tile's material lists
+those four and leaves the spare slots empty, so a tile with two classes names two materials and a tile with five names
+four.
 
 A class that a tile has no slot for is drawn with its nearest class: a meadow, scrub and an orchard with grass, snow
 with rock, the deciduous floor with the conifer floor, and sand, farmland, the settlement, tarmac and the water bed
-with soil. Its pixels take that class's slot in the mask and keep their own colour on the satellite image. On most
-tiles four or fewer classes occur, so merging is the exception.
+with soil. A nearest class that is itself not on the tile follows the same table once more, and a class that ends
+nowhere — grass, rock and soil have no nearest class at all — is drawn with the class of slot 0. The affected pixels
+take that class's slot in the mask and keep their own colour on the satellite image. On most tiles four or fewer
+classes occur, so merging is the exception.
 
 The seam between two tiles of different palettes is a hard, straight line; where both name the same surface the seam
 is invisible. Grass tufts and other clutter follow the surface, so they end at the seam where the surfaces differ.
