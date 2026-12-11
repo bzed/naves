@@ -1092,6 +1092,7 @@ impl Lattice {
 
 /// Covers every straight run of `elems` with straights that add up to a length near it, one run after the other,
 /// and after each run closes the free runs after it on `goal` again, so that a run's rest is made up in the next one.
+/// `false` when a run has no sum of straights anywhere near it: such a fit must not be used (a rail never overlaps).
 fn snap_runs(
     start: Pose,
     elems: &mut [Element],
@@ -1100,14 +1101,14 @@ fn snap_runs(
     lattice: &Lattice,
     straights: &[(String, Variant)],
     min_run: f64,
-) {
+) -> bool {
     for i in 0..elems.len() {
         let Some(Element::Run(target)) = elems.get(i) else {
             continue;
         };
         let target = *target;
         let Some((plan, sum)) = lattice.nearest(target, straights) else {
-            continue;
+            return false;
         };
         if let Some(e) = elems.get_mut(i) {
             *e = Element::Planned(plan, sum);
@@ -1116,6 +1117,7 @@ fn snap_runs(
             close(start, elems, vars, g, min_run);
         }
     }
+    true
 }
 
 /// Fits pieces to `path`, starting at `start`, with the rules of roads ([`FitRules::road`]).
@@ -1194,22 +1196,26 @@ pub fn fit_line_with(
         if let Some(g) = goal_point {
             close(start, &mut elems, &vars, g, min_run);
         }
-        if let Some(lattice) = &lattice {
-            snap_runs(
+        if let Some(lattice) = &lattice
+            && !snap_runs(
                 start, &mut elems, &vars, goal_point, lattice, &straights, min_run,
-            );
+            )
+        {
+            continue;
         }
         let (_, end) = walk(start, &elems, &vars);
         let (gap_m, heading_error_deg) = miss(end, goal_pose, goal_point);
         let score = gap_m + 0.2 * heading_error_deg + 1e-3 * found.cost / line.length().max(1.0);
         let closed =
             exact && gap_m <= rules.end_closure_m && heading_error_deg <= KINK_TOLERATED_DEG;
+        // the candidates come in the order of their cost: the first that closes is the cheapest that does, and it is
+        // taken over a cheaper one that does not
+        if closed {
+            best = Some((score, elems, end));
+            break;
+        }
         if best.as_ref().is_none_or(|(s, _, _)| score < *s) {
             best = Some((score, elems, end));
-        }
-        // the candidates come in the order of their cost: the first that closes is the cheapest that does
-        if closed {
-            break;
         }
     }
     let (_, elems, end) = best.ok_or(FitError::NoPieces)?;

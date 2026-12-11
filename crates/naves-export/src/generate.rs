@@ -64,7 +64,7 @@ use naves_core::roadnet::{
 };
 use naves_core::roadplace::{
     PlacedKind, PlacedNetwork, PlacedRoad, Underpass, longest_bridge, place_network,
-    place_rail_stretch,
+    place_rail_lines,
 };
 use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
@@ -229,6 +229,8 @@ pub struct Generated {
 
 /// The roads of a project: nothing when it has none.
 struct Roads {
+    /// The rail stretches of the final graph (the track pieces are placed from them).
+    rails: naves_core::roadnet::Rails,
     net: PlacedNetwork,
     graph: RoadGraph,
     profiles: Profiles,
@@ -901,6 +903,8 @@ pub struct RoadPlan {
     pub dips: Vec<(Dip, DipAction)>,
     /// Whether the roads were placed a second time with bridges over dips.
     pub placed_twice: bool,
+    /// The stretches of the railways ([`FittedGraph::rails`]); empty with the rail stage off.
+    pub rails: naves_core::roadnet::Rails,
 }
 
 /// Places the roads and decides what to do about each dip: the order is fixed. Place the graph with the
@@ -1013,6 +1017,7 @@ fn plan_roads_from(
         lots: lot_report,
         lots_time,
         bridges,
+        rails,
         ..
     } = fitted_graph_from(
         features,
@@ -1116,6 +1121,7 @@ fn plan_roads_from(
         first_round,
         dips,
         placed_twice,
+        rails,
     })
 }
 
@@ -1127,44 +1133,75 @@ struct RailTrack {
     violations: Vec<Violation>,
 }
 
-/// Places the track pieces of the railways (rail stage on): every rail stretch except a trackbed (an abandoned line
-/// is only shaped and painted) and a tunnel (its omission is reported by a later stage) is fitted with the pieces of
-/// its set ([`place_rail_stretch`]) and becomes the objects `rail/<stretch>/<slot>`. A stretch that no set can follow
-/// is left out with a `rail_gap` finding. The objects stand on the ground as it is (the rail heights are solved by a
-/// later stage).
-fn place_rails(read: &Read, catalog: &PieceCatalog) -> RailTrack {
-    let rails = split_rails(&build_graph(&read.features)).1;
+/// Places the track pieces of the railways (rail stage on): every rail stretch of `rails` (the stretches of the final
+/// graph) except a trackbed (an abandoned line is only shaped and painted) and a tunnel (its omission is reported by a
+/// later stage) is fitted with the pieces of its set, line by line ([`place_rail_lines`]: the stretches of one line join
+/// pose to pose), and becomes the objects `rail/<stretch>/<slot>`.
+///
+/// A stretch that no set can follow is left out with a `rail_gap` finding; one whose end misses its line by more than the
+/// closure (the sums of the straights do not reach it) keeps its pieces and gets a `rail_gap` finding with the miss. A
+/// stretch is a trackbed, a spur or industrial when any of its ways is. The objects stand on the ground as it is (the rail
+/// heights are solved by a later stage).
+fn place_rails(
+    read: &Read,
+    rails: &naves_core::roadnet::Rails,
+    catalog: &PieceCatalog,
+) -> RailTrack {
     let mut track = RailTrack {
         objects: Vec::new(),
         violations: Vec::new(),
     };
-    for stretch in &rails.stretches {
+    // (trackbed only, spur) of the rail features of the ways of a stretch
+    let tags = |stretch: &naves_core::roadnet::Stretch| -> (bool, bool) {
         let ways = stretch_ways(&stretch.id);
-        let kind = ways.iter().find_map(|way| {
-            read.features.iter().find_map(|f| match &f.kind {
-                FeatureKind::Rail {
-                    trackbed_only,
-                    service,
-                    ..
-                } if f.way_id == *way => Some((*trackbed_only, service.clone())),
-                _ => None,
-            })
-        });
-        let (trackbed_only, service) = kind.unwrap_or((false, None));
-        if trackbed_only || stretch.tunnel {
-            continue;
+        let (mut trackbed, mut spur) = (false, false);
+        for f in &read.features {
+            if let FeatureKind::Rail {
+                trackbed_only,
+                service,
+                ..
+            } = &f.kind
+                && ways.contains(&f.way_id)
+            {
+                trackbed |= *trackbed_only;
+                spur |= service.as_deref() == Some("spur");
+            }
         }
-        let small_ok = service.as_deref() == Some("spur")
-            || ways.iter().any(|way| read.rail_industrial.contains(way));
-        match place_rail_stretch(catalog, stretch.family, small_ok, &stretch.points) {
+        (
+            trackbed,
+            spur || ways.iter().any(|w| read.rail_industrial.contains(w)),
+        )
+    };
+    let lines = place_rail_lines(catalog, &rails.stretches, &|s| tags(s).1, &|s| {
+        s.tunnel || tags(s).0
+    });
+    for line in lines {
+        match line.outcome {
             Ok(placed) => {
+                if !placed.closed {
+                    track.violations.push(Violation {
+                        rule: Rule::RailGap,
+                        at: (placed.end.x, placed.end.y),
+                        message: format!(
+                            "railway stretch {} ends {:.2} m from its line: the pieces of the {} do not add up to \
+                             its length; the track is kept",
+                            line.stretch,
+                            placed.gap_m,
+                            if placed.set == naves_core::catalog::Family::RailSmall {
+                                "small set"
+                            } else {
+                                "standard set"
+                            }
+                        ),
+                    });
+                }
                 for (slot, piece) in placed.pieces.iter().enumerate() {
                     let Ok(slot) = u32::try_from(slot) else {
                         break;
                     };
                     track.objects.push(GeneratedObject {
                         id: ObjectId {
-                            feature: stretch.id.clone(),
+                            feature: line.stretch.clone(),
                             preset: "rail".to_string(),
                             slot,
                         },
@@ -1181,7 +1218,7 @@ fn place_rails(read: &Read, catalog: &PieceCatalog) -> RailTrack {
                 at: left_out.at,
                 message: format!(
                     "railway stretch {} is left out, no track set follows it: {}",
-                    stretch.id, left_out.reason
+                    line.stretch, left_out.reason
                 ),
             }),
         }
@@ -1207,11 +1244,21 @@ fn place_roads(
         .iter()
         .any(|f| matches!(f.kind, FeatureKind::Road { .. }));
     if !has_roads {
+        // a project with railways and no road: there is no road stage to run, the rails are the ones the graph holds
+        let rails = if stages.rail {
+            split_rails(&build_graph(features)).1
+        } else {
+            naves_core::roadnet::Rails::default()
+        };
         // the stage is on: the lots (or their absence) are reported like any other build, never as "off"
         if stages.lots {
-            return lots_only(lots, features, lakes, base, held, frame, progress);
+            return lots_only(lots, features, lakes, base, held, frame, progress)
+                .map(|roads| Roads { rails, ..roads });
         }
-        return Ok(empty_roads());
+        return Ok(Roads {
+            rails,
+            ..empty_roads()
+        });
     }
     progress("Reading the road pieces of the game");
     let catalog = road_catalog(tools, &tools.cache_dir)?;
@@ -1277,6 +1324,7 @@ fn place_roads(
         )?,
     };
     Ok(Roads {
+        rails: plan.rails,
         net,
         graph: plan.graph,
         profiles,
@@ -1379,6 +1427,7 @@ fn solved_grid(
 /// The roads of a project that has none: nothing placed, nothing shaped.
 fn empty_roads() -> Roads {
     Roads {
+        rails: naves_core::roadnet::Rails::default(),
         net: PlacedNetwork::default(),
         graph: RoadGraph::default(),
         profiles: Profiles::default(),
@@ -2477,7 +2526,7 @@ pub fn generate_from(
             None
         };
         if let Some(catalog) = catalog {
-            rail_track = place_rails(&read, catalog);
+            rail_track = place_rails(&read, &roads.rails, catalog);
         }
     }
     let features = read.features;

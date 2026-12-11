@@ -182,6 +182,11 @@ fn dem() -> Vec<u8> {
 /// A project of 1000 m with a road, and with `with_rail` a standard gauge line, an abandoned line and a narrow gauge
 /// line across it.
 fn project(proj: &Path, with_rail: bool) -> Project {
+    project_with(proj, with_rail, false)
+}
+
+/// [`project`], and with `short` also a line of 100.3 m (way 23): not a sum of the synthetic straights.
+fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
     std::fs::write(proj.join("dem/hollow.tif"), dem()).unwrap();
@@ -193,6 +198,8 @@ fn project(proj: &Path, with_rail: bool) -> Project {
         (70, lat_of(700.0), lon_of(100.0)),
         (71, lat_of(700.0), lon_of(900.0)),
         (80, lat_of(850.0), lon_of(100.0)),
+        (90, lat_of(300.0), lon_of(100.0)),
+        (91, lat_of(300.0), lon_of(200.3)),
         (81, lat_of(850.0), lon_of(900.0)),
     ];
     let mut ways = vec![(10, vec![50, 51], vec![("highway", "service")])];
@@ -200,6 +207,9 @@ fn project(proj: &Path, with_rail: bool) -> Project {
         ways.push((20, vec![60, 61], vec![("railway", "rail"), ("tracks", "2")]));
         ways.push((21, vec![70, 71], vec![("railway", "abandoned")]));
         ways.push((22, vec![80, 81], vec![("railway", "narrow_gauge")]));
+    }
+    if short {
+        ways.push((23, vec![90, 91], vec![("railway", "rail")]));
     }
     std::fs::write(proj.join("osm/rail.osm.pbf"), pbf(&nodes, &ways)).unwrap();
     let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
@@ -397,8 +407,12 @@ fn with_rail_on_the_track_pieces_are_objects_with_stable_ids() {
         .map(|o| o.id.as_ref().unwrap().to_string())
         .collect();
     assert_eq!(ids, ids_again);
-    // a straight line is no gap
-    assert!(on.violations.iter().all(|v| v.rule.id() != "rail_gap"));
+    // a straight line is never left out (its end may miss by what the straights' sums cannot reach: a reported miss)
+    assert!(
+        on.violations
+            .iter()
+            .all(|v| v.rule.id() != "rail_gap" || !v.message.contains("left out"))
+    );
     // and with the stage off none of this exists
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
     assert!(
@@ -406,4 +420,22 @@ fn with_rail_on_the_track_pieces_are_objects_with_stable_ids() {
             .iter()
             .all(|o| o.id.as_ref().is_none_or(|id| id.preset != "rail"))
     );
+}
+
+#[test]
+fn a_rail_that_does_not_close_keeps_its_track_and_is_reported() {
+    let (_dir, env, proj) = setup();
+    let p = project_with(&proj, false, true);
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let gaps: Vec<_> = on
+        .violations
+        .iter()
+        .filter(|v| v.rule.id() == "rail_gap")
+        .collect();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(gaps[0].message.contains("23:"), "{}", gaps[0].message);
+    assert!(on.objects.iter().any(|o| {
+        o.id.as_ref()
+            .is_some_and(|id| id.to_string().starts_with("rail/23:"))
+    }));
 }

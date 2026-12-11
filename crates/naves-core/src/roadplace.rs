@@ -2742,6 +2742,12 @@ pub struct RailPlaced {
     pub gap_m: f64,
     /// The largest distance of a piece from the line, in metres.
     pub max_deviation_m: f64,
+    /// Whether the end closed: [`RailPlaced::gap_m`] is within the set's `end_closure_m`. A stretch that did not close
+    /// keeps its pieces (the miss is within the lateral tolerance) and is reported as `rail_gap`.
+    pub closed: bool,
+    /// The pose at the end of the last piece (the start pose for a stretch without pieces): where the next stretch of
+    /// the line starts.
+    pub end: Pose,
 }
 
 /// A rail stretch that no set fits within the tolerance: it is left out (the `rail_gap` finding).
@@ -2781,6 +2787,21 @@ pub fn place_rail_stretch(
     small_ok: bool,
     path: &[(f64, f64)],
 ) -> Result<RailPlaced, RailLeftOut> {
+    place_rail_from(catalog, set, small_ok, path, None)
+}
+
+/// [`place_rail_stretch`] starting at the pose `from` (the end of the stretch before it in a line) instead of at the
+/// first point of `path` with the heading of its first segment.
+///
+/// # Errors
+/// As [`place_rail_stretch`].
+pub fn place_rail_from(
+    catalog: &PieceCatalog,
+    set: Family,
+    small_ok: bool,
+    path: &[(f64, f64)],
+    from: Option<Pose>,
+) -> Result<RailPlaced, RailLeftOut> {
     let origin = path.first().copied().unwrap_or((0.0, 0.0));
     let left_out = |reason: String| RailLeftOut { at: origin, reason };
     let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
@@ -2793,11 +2814,11 @@ pub fn place_rail_stretch(
     }) else {
         return Err(left_out("the line has no two different points".to_string()));
     };
-    let start = Pose {
+    let start = from.unwrap_or(Pose {
         x: first.0,
         y: first.1,
         heading,
-    };
+    });
     let mut tried: Vec<String> = Vec::new();
     for family in rail_sets(set, small_ok) {
         let rules = FitRules::for_family(catalog, family);
@@ -2818,9 +2839,11 @@ pub fn place_rail_stretch(
             {
                 return Ok(RailPlaced {
                     set: family,
-                    pieces: fit.pieces,
                     gap_m: fit.gap_m,
                     max_deviation_m: fit.max_deviation_m,
+                    closed: fit.gap_m <= rules.end_closure_m,
+                    end: fit.pieces.last().map_or(start, |p| p.end),
+                    pieces: fit.pieces,
                 });
             }
             Ok(fit) => tried.push(format!(
@@ -2831,6 +2854,113 @@ pub fn place_rail_stretch(
         }
     }
     Err(left_out(tried.join("; ")))
+}
+
+/// One stretch of a rail line as placed by [`place_rail_lines`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailLine {
+    /// The stretch's id.
+    pub stretch: String,
+    /// The pieces, or why the stretch is left out. The pieces run in the direction of the line, which is the reverse of
+    /// the stretch's points where [`RailLine::reversed`].
+    pub outcome: Result<RailPlaced, RailLeftOut>,
+    /// Whether the line runs from the stretch's end to its start.
+    pub reversed: bool,
+}
+
+/// Places the track of the rail `stretches` as lines: stretches that meet at a node where no other stretch ends (a bridge
+/// or tunnel change, a change of an attribute) are one line, fitted one after the other. The first stretch of a line is
+/// fitted from its first point; each next one starts at the exact end pose (position and heading) of the last piece
+/// before it, so that the join has no gap and no kink. A node where three or more stretches end (a switch) ends a line
+/// and each stretch there starts on its own; so does a stretch that is left out (`skip`, or one that no set fits):
+/// the stretch after it starts from its own first point. A stretch of `skip` (a trackbed, a tunnel) is not placed and
+/// not joined to.
+///
+/// Every stretch ends on its own last point ([`EndGoal::Point`]), so that a line does not drift off its data over
+/// many stretches. Lines come in the order of the first stretch's id that is not already in a line; within a line
+/// from its start. `small_ok` tells whether a standard-gauge stretch may use the small set where its own fails.
+#[must_use]
+pub fn place_rail_lines(
+    catalog: &PieceCatalog,
+    stretches: &[Stretch],
+    small_ok: &dyn Fn(&Stretch) -> bool,
+    skip: &dyn Fn(&Stretch) -> bool,
+) -> Vec<RailLine> {
+    let mut order: Vec<usize> = (0..stretches.len()).collect();
+    order.sort_by(|a, b| {
+        let key = |i: &usize| stretches.get(*i).map(|s| s.id.as_str());
+        key(a).cmp(&key(b))
+    });
+    // the stretches that end at each node, with whether it is their last point
+    let mut at_node: BTreeMap<i64, Vec<(usize, bool)>> = BTreeMap::new();
+    for &i in &order {
+        if let Some(s) = stretches.get(i) {
+            at_node.entry(s.start).or_default().push((i, false));
+            at_node.entry(s.end).or_default().push((i, true));
+        }
+    }
+    let skipped: Vec<bool> = stretches.iter().map(skip).collect();
+    // the stretch that continues a line at `node`, with whether it is entered at its last point
+    let next = |from: usize, node: i64| -> Option<(usize, bool)> {
+        if node == crate::roadnet::NO_NODE || skipped.get(from) != Some(&false) {
+            return None;
+        }
+        let here = at_node.get(&node)?;
+        match here.as_slice() {
+            [a, b] => {
+                let other = if a.0 == from { b } else { a };
+                (other.0 != from && skipped.get(other.0) == Some(&false)).then_some(*other)
+            }
+            _ => None,
+        }
+    };
+    let mut done = vec![false; stretches.len()];
+    let mut out = Vec::new();
+    for &first in &order {
+        if done.get(first) != Some(&false) || skipped.get(first) != Some(&false) {
+            continue;
+        }
+        // back to the head of the line (a ring stops where it comes round)
+        let mut chain: Vec<(usize, bool)> = vec![(first, false)];
+        let mut seen: BTreeSet<usize> = BTreeSet::from([first]);
+        while let Some(&(head, reversed)) = chain.first() {
+            let Some(s) = stretches.get(head) else { break };
+            let node = if reversed { s.end } else { s.start };
+            match next(head, node) {
+                // entered at its last point: it runs forwards into the node
+                Some((i, is_end)) if seen.insert(i) => chain.insert(0, (i, !is_end)),
+                _ => break,
+            }
+        }
+        while let Some(&(tail, reversed)) = chain.last() {
+            let Some(s) = stretches.get(tail) else { break };
+            let node = if reversed { s.start } else { s.end };
+            match next(tail, node) {
+                Some((i, is_end)) if seen.insert(i) => chain.push((i, is_end)),
+                _ => break,
+            }
+        }
+        let mut from: Option<Pose> = None;
+        for (i, reversed) in chain {
+            if let Some(d) = done.get_mut(i) {
+                *d = true;
+            }
+            let Some(s) = stretches.get(i) else { continue };
+            let mut path = s.points.clone();
+            if reversed {
+                path.reverse();
+            }
+            let outcome = place_rail_from(catalog, s.family, small_ok(s), &path, from);
+            // a stretch that is left out breaks the line
+            from = outcome.as_ref().ok().map(|p| p.end);
+            out.push(RailLine {
+                stretch: s.id.clone(),
+                outcome,
+                reversed,
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]

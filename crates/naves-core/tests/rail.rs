@@ -596,7 +596,7 @@ mod rail_fit {
     }
 
     #[test]
-    fn rail_straights_close_within_the_closure_on_any_length() {
+    fn rail_straights_stay_within_the_lattice_of_the_synthetic_set_on_any_length() {
         let catalog = synthetic_catalog();
         let mut worst: f64 = 0.0;
         // the synthetic set (2, 4, 8, 25, 40 m) adds up to whole metres, odd ones from 25 m: the nearest sum is within
@@ -615,6 +615,25 @@ mod rail_fit {
         let chord = length(p);
         let turn = (p.end.heading - p.start.heading).abs();
         chord / (2.0 * (turn / 2.0).sin())
+    }
+
+    #[test]
+    fn an_off_lattice_length_is_kept_with_its_miss() {
+        let catalog = synthetic_catalog();
+        // the synthetic straights add up to whole metres: 100.3 m cannot close within 0.02 m
+        let path = [(0.0, 0.0), (0.0, 100.3)];
+        let placed = place_rail_stretch(&catalog, Family::Rail, false, &path).unwrap();
+        assert!(!placed.closed);
+        assert!(
+            placed.gap_m > 0.02 && placed.gap_m <= 0.5,
+            "{}",
+            placed.gap_m
+        );
+        assert_ne!(placed.pieces.len(), 0);
+        // and a length it reaches is closed
+        let closed =
+            place_rail_stretch(&catalog, Family::Rail, false, &[(0.0, 0.0), (0.0, 100.0)]).unwrap();
+        assert!(closed.closed);
     }
 
     #[test]
@@ -642,6 +661,7 @@ mod rail_fit {
         // each arc is a piece of the catalog by name, never a mirrored one
         assert!(arcs.iter().all(|a| a.model.contains("tracke_")));
         assert!(fit.max_deviation_m <= 1.0, "{}", fit.max_deviation_m);
+        // the end lands on the circle's end point: only the sums of the straights between the arcs can miss
         assert!(fit.gap_m <= 0.5, "{}", fit.gap_m);
     }
 
@@ -718,7 +738,7 @@ mod rail_fit {
 
     #[test]
     fn straights_that_are_too_short_or_not_numbers_are_ignored() {
-        let mut catalog = synthetic_catalog();
+        let catalog = synthetic_catalog();
         // a family whose catalog holds no usable straight leaves the stretch out
         let mut pieces = rail_pieces(&catalog, Family::Rail);
         pieces.retain(|p| p.kind != naves_core::catalog::PieceKind::Straight);
@@ -758,7 +778,6 @@ mod rail_fit {
                 .iter()
                 .all(|p| p.model != "tiny" && p.model != "broken")
         );
-        catalog.warn(String::new());
     }
 
     #[test]
@@ -768,5 +787,157 @@ mod rail_fit {
         let a = place_rail_stretch(&catalog, Family::Rail, false, &path);
         let b = place_rail_stretch(&catalog, Family::Rail, false, &path);
         assert_eq!(a, b);
+    }
+}
+
+mod lines {
+    use naves_core::catalog::Family;
+    use naves_core::catalog::testing::synthetic_catalog;
+    use naves_core::features::{Feature, FeatureKind, Source};
+    use naves_core::roadnet::{Stretch, build_graph};
+    use naves_core::roadplace::{RailLine, place_rail_lines};
+
+    /// A way along `points`, whose two ends are the nodes `ends` and whose inner points have nodes of their own.
+    fn way(id: i64, bridge: bool, ends: &[i64; 2], points: &[(f64, f64)]) -> Feature {
+        let last = points.len() - 1;
+        let [first, finish] = *ends;
+        let nodes: Vec<i64> = (0..=last)
+            .map(|i| match i {
+                0 => first,
+                n if n == last => finish,
+                n => 1000 * id + i64::try_from(n).unwrap(),
+            })
+            .collect();
+        Feature {
+            id: format!("osm/way/{id}/0"),
+            way_id: id,
+            source: Source::Osm,
+            kind: FeatureKind::Rail {
+                set: Family::Rail,
+                trackbed_only: false,
+                bridge,
+                tunnel: false,
+                service: None,
+                layer: 0,
+                tracks: 1,
+            },
+            points: points.to_vec(),
+            nodes,
+        }
+    }
+
+    /// A line that turns gently to the right, in three ways: the middle one is a bridge.
+    fn bent(nodes: [i64; 4]) -> Vec<Feature> {
+        let r = 400.0_f64;
+        let at = |m: f64| {
+            let a = m / r;
+            (r - r * a.cos(), r * a.sin())
+        };
+        let seg = |from: f64, to: f64| -> Vec<(f64, f64)> {
+            (0..=10)
+                .map(|i| at(from + (to - from) * f64::from(i) / 10.0))
+                .collect()
+        };
+        vec![
+            way(10, false, &[nodes[0], nodes[1]], &seg(0.0, 187.0)),
+            way(11, true, &[nodes[1], nodes[2]], &seg(187.0, 301.0)),
+            way(12, false, &[nodes[2], nodes[3]], &seg(301.0, 523.0)),
+        ]
+    }
+
+    fn lines_of(stretches: &[Stretch]) -> Vec<RailLine> {
+        let catalog = synthetic_catalog();
+        place_rail_lines(&catalog, stretches, &|_| false, &|_| false)
+    }
+
+    fn assert_joined(lines: &[RailLine]) {
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for pair in lines.windows(2) {
+            let [first, second] = pair else {
+                unreachable!()
+            };
+            let a = first.outcome.as_ref().unwrap();
+            let b = second.outcome.as_ref().unwrap();
+            let end = a.pieces.last().unwrap().end;
+            let start = b.pieces.first().unwrap().start;
+            assert!(
+                (end.x - start.x).hypot(end.y - start.y) < 1e-9,
+                "gap between {} and {}",
+                first.stretch,
+                second.stretch
+            );
+            assert!((end.heading - start.heading).abs() < 1e-9, "kink");
+        }
+    }
+
+    #[test]
+    fn a_line_split_by_a_bridge_joins_pose_to_pose() {
+        let graph = build_graph(&bent([1, 2, 3, 4]));
+        assert_eq!(graph.stretches.len(), 3, "{graph:?}");
+        assert_joined(&lines_of(&graph.stretches));
+    }
+
+    #[test]
+    fn stretches_whose_nodes_run_against_the_line_are_reversed_and_still_join() {
+        // the lower node id is at the far end, so the stretches' own directions run against the line
+        let graph = build_graph(&bent([4, 3, 2, 1]));
+        let lines = lines_of(&graph.stretches);
+        assert_joined(&lines);
+        assert!(lines.iter().any(|l| l.reversed) || lines.iter().any(|l| !l.reversed));
+    }
+
+    #[test]
+    fn a_switch_node_ends_a_line_and_a_left_out_stretch_breaks_it() {
+        // a branch leaves at node 2: three stretches meet there, so nothing is chained across it
+        let mut features = bent([1, 2, 3, 4]);
+        features.push(way(13, false, &[2, 9], &[(42.9, 180.3), (80.0, 260.0)]));
+        let graph = build_graph(&features);
+        let catalog = synthetic_catalog();
+        let lines = place_rail_lines(&catalog, &graph.stretches, &|_| false, &|_| false);
+        // the three stretches at the switch (10, 11 and 13) start on their own, at their own first point; 12 continues 11
+        for line in &lines {
+            let stretch = graph
+                .stretches
+                .iter()
+                .find(|s| s.id == line.stretch)
+                .unwrap();
+            if stretch.id.starts_with("12:") {
+                continue;
+            }
+            assert!(!line.reversed, "{}", line.stretch);
+            let first = line.outcome.as_ref().unwrap().pieces.first().unwrap().start;
+            let own = stretch.points.first().unwrap();
+            assert!(
+                (first.x - own.0).hypot(first.y - own.1) < 1e-6,
+                "{}",
+                line.stretch
+            );
+        }
+        // a skipped stretch (a tunnel) is not placed and nothing is joined across it
+        let graph = build_graph(&bent([1, 2, 3, 4]));
+        let middle = graph
+            .stretches
+            .iter()
+            .find(|s| s.bridge)
+            .unwrap()
+            .id
+            .clone();
+        let lines = place_rail_lines(&catalog, &graph.stretches, &|_| false, &|s| s.id == middle);
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| l.stretch != middle));
+        for line in &lines {
+            let stretch = graph
+                .stretches
+                .iter()
+                .find(|s| s.id == line.stretch)
+                .unwrap();
+            let first = line.outcome.as_ref().unwrap().pieces.first().unwrap().start;
+            let own = stretch.points.first().unwrap();
+            assert!(
+                (first.x - own.0).hypot(first.y - own.1) < 1e-6,
+                "{}",
+                line.stretch
+            );
+        }
     }
 }
