@@ -438,11 +438,11 @@ pub enum SurfaceError {
 pub struct SurfaceSources<'a> {
     /// ESA `WorldCover` classes: the complete base.
     pub land_cover: Option<&'a LandCover>,
-    /// OpenStreetMap areas with a priority: water beds, rock and built-up land on top of it.
+    /// The OpenStreetMap water beds, which come before every ground area.
     pub osm: Option<&'a OsmLand>,
-    /// The OpenStreetMap areas whose class comes from their tags (design 5.2) and that class, in the order they were
-    /// read in (ways first, then relations, each by id). Where they overlap, the smallest area decides; of two equal
-    /// areas, the one that comes first.
+    /// The other OpenStreetMap areas and the class their tags give them (design 5.2), in the order they were read in
+    /// (ways first, then relations, each by id). Where they overlap, the smallest area decides; of two equal areas,
+    /// the one that comes first.
     pub osm_ground: &'a [(LandPolygon, SurfaceClass)],
 }
 
@@ -595,7 +595,7 @@ fn row_spans(
 /// A polygon edge in map metres, from one (x, y) point to the next.
 type Edge = ((f64, f64), (f64, f64));
 
-/// The areas of OSM as a class and priority per cell.
+/// The water beds of OSM as a class and priority per cell.
 struct OsmLayer {
     size: usize,
     priority: Vec<u8>,
@@ -776,7 +776,7 @@ fn ring_area(ring: &[(f64, f64)]) -> f64 {
 
 /// Decides the ground of every map cell, first answer wins:
 ///
-/// 1. an OSM area with a priority, highest priority first (inside a hole of an area it does not count);
+/// 1. an OSM water bed (inside a hole of an area it does not count);
 /// 2. an OSM ground area (design 5.2), the smallest that covers the cell;
 /// 3. the `WorldCover` class at the cell;
 /// 4. the slope and altitude rules ([`procedural_class`]): this counts in [`SurfaceBuild::uncovered_share`]

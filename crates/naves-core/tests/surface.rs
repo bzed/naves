@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use naves_core::climate::Climate;
 use naves_core::heightmap::Heightmap;
 use naves_core::surface::{
-    GroundLimits, SurfaceClass, SurfaceGrid, osm_ground_class, procedural_class, procedural_grid,
-    surface_grid_size,
+    GroundLimits, SurfaceClass, SurfaceGrid, osm_ground_class, osm_ground_polygons,
+    procedural_class, procedural_grid, surface_grid_size,
 };
 
 /// The procedural lines of these tests in map metres: bare ground above 1000 m, no snow.
@@ -150,10 +150,11 @@ fn the_ground_lines_are_real_altitudes() {
 
 use naves_core::heightmap::MapGeo;
 use naves_core::landcover::LandCover;
-use naves_core::osm::{LandPolygon, OsmLand};
+use naves_core::osm::{LandPolygon, OsmLand, land_from};
 use naves_core::project::Project;
 use naves_core::projection::LocalProjection;
 use naves_core::surface::{SurfaceSources, build_surfaces};
+use naves_formats::osm::{Node, OsmData, Way};
 
 const LAT: f64 = 47.585;
 const LON: f64 = 12.965;
@@ -262,6 +263,73 @@ fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .iter()
         .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
         .collect()
+}
+
+/// An OSM way id, the map position of its centre, half its side in map metres and its tags.
+type Area = (i64, f64, f64, f64, &'static [(&'static str, &'static str)]);
+
+/// An OSM area of four nodes around the map position (`x`, `y`), `half` map metres to each side, closed.
+fn area_way(
+    p: &Project,
+    id: i64,
+    x: f64,
+    y: f64,
+    half: f64,
+    pairs: &[(&str, &str)],
+) -> (Vec<Node>, Way) {
+    let geo = MapGeo::new(p).unwrap();
+    let mut nodes = Vec::new();
+    let mut ids = Vec::new();
+    for (index, (dx, dy)) in [(-half, -half), (half, -half), (half, half), (-half, half)]
+        .into_iter()
+        .enumerate()
+    {
+        let (lat, lon) = geo.to_geo(x + dx, y + dy).unwrap();
+        let node = id * 10 + i64::try_from(index).unwrap_or(0);
+        nodes.push(Node {
+            id: node,
+            lat,
+            lon,
+            tags: BTreeMap::new(),
+        });
+        ids.push(node);
+    }
+    let first = ids.first().copied().unwrap_or_default();
+    ids.push(first);
+    (
+        nodes,
+        Way {
+            id,
+            nodes: ids,
+            tags: tags(pairs),
+        },
+    )
+}
+
+/// The OSM areas of a map as [`land_from`] reads them: the ways and one data set in memory.
+fn land_of_areas(p: &Project, areas: &[Area]) -> OsmLand {
+    let mut data = OsmData::default();
+    for &(id, x, y, half, pairs) in areas {
+        let (nodes, way) = area_way(p, id, x, y, half, pairs);
+        for node in nodes {
+            data.nodes.insert(node.id, node);
+        }
+        data.ways.insert(way.id, way);
+    }
+    let window = MapGeo::new(p).unwrap().window(0.0).unwrap();
+    land_from(&data, window)
+}
+
+/// The sources of a map whose OpenStreetMap data is read, projected and classified the way `LoadedSources` does it.
+fn osm_sources<'a>(
+    land: &'a OsmLand,
+    ground: &'a [(LandPolygon, SurfaceClass)],
+) -> SurfaceSources<'a> {
+    SurfaceSources {
+        land_cover: None,
+        osm: Some(land),
+        osm_ground: ground,
+    }
 }
 
 #[test]
@@ -1088,4 +1156,101 @@ fn an_old_project_builds_the_pinned_ground() {
         built.uncovered_share
     );
     assert_eq!(grid_hash(&built.grid), 17_157_774_938_929_598_457);
+}
+
+// ---- the OSM ground areas compete by size ----------------------------------------------------------------------
+
+#[test]
+fn a_park_inside_a_residential_area_is_grass() {
+    // a village drawn as one area, with its park drawn on top of it: the smaller drawing decides, and a settlement is
+    // no priority area
+    let p = project();
+    let land = land_of_areas(
+        &p,
+        &[
+            (1, 500.0, 500.0, 200.0, &[("landuse", "residential")]),
+            (2, 500.0, 500.0, 40.0, &[("leisure", "park")]),
+        ],
+    );
+    let ground = osm_ground_polygons(&land, p.climate);
+    let built = build_surfaces(&p, &flat_map(), &osm_sources(&land, &ground)).unwrap();
+    assert_eq!(
+        built.grid.at(500.0, 500.0),
+        SurfaceClass::Grass,
+        "the park inside the village"
+    );
+    assert_eq!(
+        built.grid.at(500.0, 650.0),
+        SurfaceClass::Settlement,
+        "the village around it"
+    );
+}
+
+#[test]
+fn a_forest_inside_a_military_area_is_a_forest_floor() {
+    let p = project();
+    let land = land_of_areas(
+        &p,
+        &[
+            (1, 500.0, 500.0, 200.0, &[("landuse", "military")]),
+            (2, 500.0, 500.0, 50.0, &[("landuse", "forest")]),
+        ],
+    );
+    let ground = osm_ground_polygons(&land, p.climate);
+    let built = build_surfaces(&p, &flat_map(), &osm_sources(&land, &ground)).unwrap();
+    assert_eq!(
+        built.grid.at(500.0, 500.0),
+        SurfaceClass::ForestConifer,
+        "the forest inside the training area"
+    );
+    assert_eq!(
+        built.grid.at(500.0, 650.0),
+        SurfaceClass::Settlement,
+        "the training area around it"
+    );
+}
+
+#[test]
+fn sand_inside_scree_is_sand() {
+    let p = project();
+    let land = land_of_areas(
+        &p,
+        &[
+            (1, 500.0, 500.0, 200.0, &[("natural", "scree")]),
+            (2, 500.0, 500.0, 40.0, &[("natural", "sand")]),
+        ],
+    );
+    let ground = osm_ground_polygons(&land, p.climate);
+    let built = build_surfaces(&p, &flat_map(), &osm_sources(&land, &ground)).unwrap();
+    assert_eq!(
+        built.grid.at(500.0, 500.0),
+        SurfaceClass::Sand,
+        "the sand inside the scree"
+    );
+    assert_eq!(
+        built.grid.at(500.0, 650.0),
+        SurfaceClass::Rock,
+        "the scree around it"
+    );
+}
+
+#[test]
+fn a_military_area_alone_is_not_ground() {
+    // the table names `landuse=military` only: a danger area says nothing about the ground under it
+    assert_eq!(
+        osm_ground_class(&tags(&[("military", "danger_area")]), Climate::Temperate),
+        None
+    );
+    assert_eq!(
+        osm_ground_class(
+            &tags(&[("military", "danger_area"), ("landuse", "forest")]),
+            Climate::Temperate
+        ),
+        Some(SurfaceClass::ForestConifer),
+        "the forest inside it is ground"
+    );
+    assert_eq!(
+        osm_ground_class(&tags(&[("landuse", "military")]), Climate::Temperate),
+        Some(SurfaceClass::Settlement)
+    );
 }

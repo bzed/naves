@@ -4,13 +4,13 @@
 //! The ground areas of OpenStreetMap: the class the tags of an area give it (design 5.2).
 //!
 //! OpenStreetMap draws many kinds of ground that ESA `WorldCover` can only guess at: a meadow, a village green, a
-//! scrub patch, a field, an orchard, a forest with its leaf type. Those areas are ground of their own in this module;
-//! the water beds, the paved lots and the areas with a priority (rock, built-up land) come from [`crate::osm`] and
+//! scrub patch, a field, an orchard, a forest with its leaf type, a rock face, a beach, a settlement. Those areas are
+//! ground of their own in this module; only the water beds come from [`crate::osm`] and the paved lots from
 //! [`crate::lot`], which need rings and priorities rather than tags.
 //!
 //! Where ground areas overlap, the smallest decides (see [`crate::surface::SurfaceSources::osm_ground`]): a scrub
-//! drawn inside a forest is the more specific drawing. OSM ground wins over `WorldCover` wherever `WorldCover` says
-//! something else, because a drawn area is a statement and `WorldCover` is a classifier.
+//! drawn inside a forest, or a park inside a village, is the more specific drawing. OSM ground wins over `WorldCover`
+//! wherever `WorldCover` says something else, because a drawn area is a statement and `WorldCover` is a classifier.
 
 use std::collections::BTreeMap;
 
@@ -20,14 +20,13 @@ use crate::osm::{LandPolygon, OsmLand};
 use super::SurfaceClass;
 
 /// The tags of an area that decide its ground class.
-pub const GROUND_TAGS: [&str; 7] = [
+pub const GROUND_TAGS: [&str; 6] = [
     "natural",
     "landuse",
     "leisure",
     "grassland",
     "leaf_type",
     "wood",
-    "military",
 ];
 
 /// The ground class of an area with these tags: the first row of the table of design 5.2 that matches, `None` if no
@@ -94,12 +93,12 @@ pub fn osm_ground_class(tags: &BTreeMap<String, String>, climate: Climate) -> Op
             SurfaceClass::ForestConifer
         });
     }
-    // settlement ground: it stays soil until buildings come
+    // settlement ground: it stays soil until buildings come. Only `landuse=military` is the ground of a training
+    // area; a `military=danger_area` or `range` says nothing about the ground under it
     if matches!(
         landuse,
         "residential" | "commercial" | "retail" | "industrial" | "farmyard" | "military"
-    ) || !matches!(get("military"), "" | "no")
-    {
+    ) {
         return Some(SurfaceClass::Settlement);
     }
     None

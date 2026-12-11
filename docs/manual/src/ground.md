@@ -18,10 +18,11 @@ The first source that has an answer decides a cell:
 1. **Water beds**: the lakes and reservoirs of OpenStreetMap (`natural=water`, `landuse=reservoir`). River beds come
    with the water stage.
 2. **Paved lots**: a car park or a camp site with a paved surface.
-3. **OpenStreetMap ground areas**: meadows, grass, scrub, farmland, orchards and forests that OpenStreetMap draws.
-   Where areas overlap, the **smallest** one decides: a scrub patch drawn inside a forest is the more specific
-   drawing. Two areas of the same size are decided in the order they were read in (ways, then relations, each by
-   number), so a build is the same every time.
+3. **OpenStreetMap ground areas**: everything else OpenStreetMap draws — meadows, grass, scrub, farmland, orchards,
+   forests, snow and ice, sand and beaches, rock faces, and settlements. Where areas overlap, the **smallest** one
+   decides: a scrub patch drawn inside a forest, a park drawn inside a village, or a forest inside a training area is
+   the more specific drawing. Two areas of the same size are decided in the order they were read in (ways, then
+   relations, each by number), so a build is the same every time.
 4. **The land cover** ([ESA WorldCover](https://esa-worldcover.org/)): 10 m pixels of tree cover, grassland,
    cropland and so on, for everything OpenStreetMap does not draw.
 5. **Height and slope**: snow above the snow line, bare rock on slopes above 35° and above the grass line, grass

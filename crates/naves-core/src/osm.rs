@@ -87,8 +87,8 @@ pub struct LotPolygon {
 /// [`crate::surface::osm_ground_class`]; and where ground areas overlap, the smallest decides rather than a priority.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroundArea {
-    /// The tags that decide the class (`natural`, `landuse`, `leisure`, `grassland`, `leaf_type`, `wood`,
-    /// `military`: [`crate::surface::GROUND_TAGS`]).
+    /// The tags that decide the class (`natural`, `landuse`, `leisure`, `grassland`, `leaf_type`, `wood`:
+    /// [`crate::surface::GROUND_TAGS`]).
     pub tags: BTreeMap<String, String>,
     /// The outer ring, closed, as (lat, lon).
     pub outer: Vec<(f64, f64)>,
@@ -150,32 +150,19 @@ pub struct Rings {
     pub skipped: usize,
 }
 
-/// The class and priority of an area with these tags: the water beds, the snow and rock, and the built-up land.
+/// The class and priority of an area with these tags: the water beds alone.
 ///
-/// The other ground of the table of design 5.2 (meadow, grass, scrub, farmland, orchard and forest) is no priority
-/// area but a [`GroundArea`], whose class the climate decides.
+/// Every other class of the table of design 5.2 is a [`GroundArea`]: the snow, sand, rock and settlement areas of
+/// OpenStreetMap compete with the meadows, forests and parks drawn inside them like any other ground area, by size, so
+/// a park inside a village and a forest inside a training area keep their class. A water bed needs no such rule: it is
+/// the bed of a lake whatever is drawn on it.
 fn classify<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Option<(SurfaceClass, u8)> {
-    let mut best: Option<(SurfaceClass, u8)> = None;
-    for (key, value) in tags {
-        let found = match (key, value) {
+    tags.into_iter()
+        .find_map(|(key, value)| match (key, value) {
+            // the priority of the water beds; `validate::water_test` reads it
             ("natural", "water") | ("landuse", "reservoir") => Some((SurfaceClass::WaterBed, 3)),
-            ("natural", "glacier") => Some((SurfaceClass::Snow, 2)),
-            ("natural", "bare_rock" | "scree" | "shingle") | ("landuse", "quarry") => {
-                Some((SurfaceClass::Rock, 2))
-            }
-            (
-                "landuse",
-                "residential" | "retail" | "industrial" | "commercial" | "farmyard" | "military",
-            ) => Some((SurfaceClass::Settlement, 1)),
             _ => None,
-        };
-        if let Some((class, priority)) = found
-            && best.is_none_or(|(_, p)| priority > p)
-        {
-            best = Some((class, priority));
-        }
-    }
-    best
+        })
 }
 
 /// The kept tags of an area that is a lot: a way or relation tagged `amenity=parking`, `amenity=tourist_bus_parking`,
@@ -435,8 +422,8 @@ fn add_group(land: &mut OsmLand, group: &Group, nodes: &BTreeMap<i64, Point>, wi
                 holes: holes.clone(),
             });
         }
-        // An area with a priority already has its class (water, snow, rock, built-up land) and is decided before any
-        // ground area; reading it as ground as well would paint it a second time.
+        // A water bed is decided before every ground area, so an area that is water and something else needs no ground
+        // area: it would never decide a cell and only be painted a second time.
         if group.area.is_none()
             && let Some(tags) = &group.ground
         {
