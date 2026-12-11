@@ -879,11 +879,11 @@ mod lines {
 
     #[test]
     fn stretches_whose_nodes_run_against_the_line_are_reversed_and_still_join() {
-        // the lower node id is at the far end, so the stretches' own directions run against the line
-        let graph = build_graph(&bent([4, 3, 2, 1]));
+        // the middle way's lower node id is at its far end, so that stretch's own direction runs against the line
+        let graph = build_graph(&bent([1, 3, 2, 4]));
         let lines = lines_of(&graph.stretches);
         assert_joined(&lines);
-        assert!(lines.iter().any(|l| l.reversed) || lines.iter().any(|l| !l.reversed));
+        assert!(lines.iter().any(|l| l.reversed), "{lines:?}");
     }
 
     #[test]
@@ -939,5 +939,32 @@ mod lines {
                 line.stretch
             );
         }
+    }
+
+    #[test]
+    fn only_the_last_stretch_of_a_line_ends_it() {
+        let graph = build_graph(&bent([1, 2, 3, 4]));
+        let lines = lines_of(&graph.stretches);
+        let flags: Vec<bool> = lines.iter().map(|l| l.ends_line).collect();
+        assert_eq!(flags, [false, false, true]);
+    }
+
+    #[test]
+    fn a_stretch_that_cannot_continue_the_track_starts_again_and_the_broken_join_is_told() {
+        // a corner of 90 degrees at node 2, which no piece turns: the second stretch cannot follow from the end of the
+        // first, but it fits from its own first point
+        let features = vec![
+            way(10, false, &[1, 2], &[(0.0, 0.0), (0.0, 100.0)]),
+            way(11, true, &[2, 3], &[(0.0, 100.0), (100.0, 100.0)]),
+        ];
+        let graph = build_graph(&features);
+        let lines = lines_of(&graph.stretches);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.iter().all(|l| l.outcome.is_ok()), "{lines:?}");
+        let second = lines.last().unwrap();
+        let (at, gap) = second.broken_join.expect("a broken join");
+        assert!((at.0 - 0.0).abs() < 1e-9 && (at.1 - 100.0).abs() < 1e-9);
+        assert!(gap < 1.0, "{gap}");
+        assert!(lines.first().unwrap().broken_join.is_none());
     }
 }

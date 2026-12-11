@@ -2866,6 +2866,12 @@ pub struct RailLine {
     pub outcome: Result<RailPlaced, RailLeftOut>,
     /// Whether the line runs from the stretch's end to its start.
     pub reversed: bool,
+    /// Whether the stretch is the last of its line (before a switch, a skipped stretch or the end of the data): only
+    /// there is a miss of the end a miss of the line; in the middle the next stretch starts where this one ends.
+    pub ends_line: bool,
+    /// For a stretch that could not be fitted from the end of the one before it but was from its own first point: the
+    /// place of the join and the gap there, in metres (the join is broken).
+    pub broken_join: Option<((f64, f64), f64)>,
 }
 
 /// Places the track of the rail `stretches` as lines: stretches that meet at a node where no other stretch ends (a bridge
@@ -2941,7 +2947,8 @@ pub fn place_rail_lines(
             }
         }
         let mut from: Option<Pose> = None;
-        for (i, reversed) in chain {
+        let last = chain.len().saturating_sub(1);
+        for (n, (i, reversed)) in chain.into_iter().enumerate() {
             if let Some(d) = done.get_mut(i) {
                 *d = true;
             }
@@ -2950,13 +2957,26 @@ pub fn place_rail_lines(
             if reversed {
                 path.reverse();
             }
-            let outcome = place_rail_from(catalog, s.family, small_ok(s), &path, from);
+            let mut outcome = place_rail_from(catalog, s.family, small_ok(s), &path, from);
+            let mut broken_join = None;
+            // a stretch that does not fit from the end of the one before it gets one more try from its own first
+            // point: if that fits, the join is broken and reported
+            if let (Err(_), Some(prev)) = (&outcome, from) {
+                let retry = place_rail_from(catalog, s.family, small_ok(s), &path, None);
+                if let (Ok(_), Some(first)) = (&retry, path.first()) {
+                    let gap = (first.0 - prev.x).hypot(first.1 - prev.y);
+                    broken_join = Some(((first.0, first.1), gap));
+                    outcome = retry;
+                }
+            }
             // a stretch that is left out breaks the line
             from = outcome.as_ref().ok().map(|p| p.end);
             out.push(RailLine {
                 stretch: s.id.clone(),
                 outcome,
                 reversed,
+                ends_line: n == last,
+                broken_join,
             });
         }
     }

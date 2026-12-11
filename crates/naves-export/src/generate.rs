@@ -1151,26 +1151,29 @@ fn place_rails(
         objects: Vec::new(),
         violations: Vec::new(),
     };
-    // (trackbed only, spur) of the rail features of the ways of a stretch
-    let tags = |stretch: &naves_core::roadnet::Stretch| -> (bool, bool) {
-        let ways = stretch_ways(&stretch.id);
-        let (mut trackbed, mut spur) = (false, false);
-        for f in &read.features {
-            if let FeatureKind::Rail {
-                trackbed_only,
-                service,
-                ..
-            } = &f.kind
-                && ways.contains(&f.way_id)
-            {
-                trackbed |= *trackbed_only;
-                spur |= service.as_deref() == Some("spur");
-            }
+    // (trackbed only, spur) of each way, from the rail features once
+    let mut way_flags: BTreeMap<i64, (bool, bool)> = BTreeMap::new();
+    for f in &read.features {
+        if let FeatureKind::Rail {
+            trackbed_only,
+            service,
+            ..
+        } = &f.kind
+        {
+            let flags = way_flags.entry(f.way_id).or_default();
+            flags.0 |= *trackbed_only;
+            flags.1 |= service.as_deref() == Some("spur");
         }
-        (
-            trackbed,
-            spur || ways.iter().any(|w| read.rail_industrial.contains(w)),
-        )
+    }
+    // (trackbed only, spur or industrial) of a stretch: any of its ways
+    let tags = |stretch: &naves_core::roadnet::Stretch| -> (bool, bool) {
+        let (mut trackbed, mut spur) = (false, false);
+        for way in stretch_ways(&stretch.id) {
+            let (t, s) = way_flags.get(&way).copied().unwrap_or_default();
+            trackbed |= t;
+            spur |= s || read.rail_industrial.contains(&way);
+        }
+        (trackbed, spur)
     };
     let lines = place_rail_lines(catalog, &rails.stretches, &|s| tags(s).1, &|s| {
         s.tunnel || tags(s).0
@@ -1178,7 +1181,19 @@ fn place_rails(
     for line in lines {
         match line.outcome {
             Ok(placed) => {
-                if !placed.closed {
+                if let Some((at, gap)) = line.broken_join {
+                    track.violations.push(Violation {
+                        rule: Rule::RailGap,
+                        at,
+                        message: format!(
+                            "railway stretch {} cannot continue the track before it: it starts {:.2} m from where that track ends",
+                            line.stretch, gap
+                        ),
+                    });
+                }
+                // a stretch in the middle of a line only ends off its OSM node: the next stretch starts where it ends,
+                // so nothing is reported there
+                if !placed.closed && line.ends_line {
                     track.violations.push(Violation {
                         rule: Rule::RailGap,
                         at: (placed.end.x, placed.end.y),
