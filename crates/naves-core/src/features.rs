@@ -20,6 +20,7 @@ use crate::edits::ElementId;
 use crate::heightmap::MapGeo;
 use crate::lot::{Paving, paving};
 use crate::osm::{OsmWay, OsmWays};
+use crate::rail::{STANDARD_GAUGE_MM, TRACKBED_PATH_M};
 
 /// How far inside the map's edge ways are cut, in metres: half the longest straight piece (12.5 m)
 /// and a little more.
@@ -79,7 +80,7 @@ fn oneway_of(tags: &BTreeMap<String, String>) -> Oneway {
 }
 
 /// What a feature is.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FeatureKind {
     /// A road that gets road pieces.
     Road {
@@ -128,6 +129,29 @@ pub enum FeatureKind {
         /// A street of a lot: `service=driveway` or `service=parking_aisle`.
         #[serde(default)]
         street: bool,
+        /// The trackbed of an abandoned railway (see [`FeatureKind::Rail::trackbed_only`]): made by the rail stage,
+        /// so that it is dropped with the stage off.
+        #[serde(default)]
+        trackbed: bool,
+    },
+    /// A line of rails (`railway=rail|light_rail|narrow_gauge|abandoned|disused|razed`). Made only by
+    /// [`rail_features`], which the build calls only with the rail stage on.
+    Rail {
+        /// The set of pieces: [`Family::Rail`] or [`Family::RailSmall`] (a narrow gauge line, or a `gauge` under
+        /// [`STANDARD_GAUGE_MM`]).
+        set: Family,
+        /// An abandoned, disused or razed line: only the trackbed is shaped and painted, no pieces are placed.
+        trackbed_only: bool,
+        /// A bridge (`bridge=*` other than `no`).
+        bridge: bool,
+        /// A tunnel (`tunnel=*` other than `no`).
+        tunnel: bool,
+        /// The `service` tag as it is (`siding`, `yard`, `spur`, `crossover` or anything else), if there is one.
+        service: Option<String>,
+        /// The `layer` tag, clamped to -5 to 5; 0 when absent or not a number.
+        layer: i8,
+        /// The number of tracks (`tracks=*`): 1 when absent or not a number from 1 to 8.
+        tracks: u8,
     },
 }
 
@@ -169,7 +193,9 @@ const MOUNTAIN_TRAIL_M: f64 = 1.0;
 #[must_use]
 pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
     let get = |key: &str| tags.get(key).map(String::as_str);
-    let highway = get("highway")?;
+    let Some(highway) = get("highway") else {
+        return classify_rail(tags);
+    };
     if matches!(
         highway,
         "construction" | "proposed" | "raceway" | "platform" | "abandoned" | "razed"
@@ -190,12 +216,14 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
             return Some(FeatureKind::Path {
                 width_m: FOOTPATH_M,
                 street: false,
+                trackbed: false,
             });
         }
         Some("demanding_mountain_hiking") => {
             return Some(FeatureKind::Path {
                 width_m: MOUNTAIN_TRAIL_M,
                 street: false,
+                trackbed: false,
             });
         }
         _ => {}
@@ -230,6 +258,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
             Some("driveway" | "parking_aisle") => Some(FeatureKind::Path {
                 width_m: DRIVEWAY_M,
                 street: true,
+                trackbed: false,
             }),
             _ => road(Family::City, true),
         },
@@ -238,10 +267,50 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
             Some(FeatureKind::Path {
                 width_m: FOOTPATH_M,
                 street: false,
+                trackbed: false,
             })
         }
         _ => None,
     }
+}
+
+/// The line of rails a way with a `railway` tag and no `highway` tag is, if it is one.
+///
+/// The small set is for `narrow_gauge` and for a `gauge` below [`STANDARD_GAUGE_MM`] (the first number of a list such as
+/// `1000;1435`; junk keeps the normal set). `usage` and `service` do not change the set; the choice of the small set for a
+/// spur with tight curves is made by the fit, not here.
+fn classify_rail(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
+    let get = |key: &str| tags.get(key).map(String::as_str);
+    let value = get("railway")?;
+    if !matches!(
+        value,
+        "rail" | "light_rail" | "narrow_gauge" | "abandoned" | "disused" | "razed"
+    ) {
+        return None;
+    }
+    let narrow_gauge = get("gauge")
+        .and_then(|g| g.split(';').next())
+        .and_then(|g| g.trim().parse::<f64>().ok())
+        .is_some_and(|mm| mm > 0.0 && mm < STANDARD_GAUGE_MM);
+    let small = value == "narrow_gauge" || narrow_gauge;
+    Some(FeatureKind::Rail {
+        set: if small {
+            Family::RailSmall
+        } else {
+            Family::Rail
+        },
+        trackbed_only: matches!(value, "abandoned" | "disused" | "razed"),
+        bridge: flagged(tags, "bridge"),
+        tunnel: flagged(tags, "tunnel"),
+        service: get("service").map(str::to_string),
+        layer: get("layer")
+            .and_then(|v| v.trim().parse::<i8>().ok())
+            .map_or(0, |v| v.clamp(-5, 5)),
+        tracks: get("tracks")
+            .and_then(|v| v.trim().parse::<u8>().ok())
+            .filter(|n| (1..=8).contains(n))
+            .unwrap_or(1),
+    })
 }
 
 fn classify_track(
@@ -401,16 +470,62 @@ fn clipped_runs(way: &OsmWay, frame: &MapGeo, lo: f64, hi: f64) -> Option<Vec<Ru
 /// projected, or that needs a cut end and has no positive id or one that is too large, is left out.
 #[must_use]
 pub fn road_features(ways: &OsmWays, frame: &MapGeo, map_size_m: f64) -> Vec<Feature> {
+    features_of_ways(&ways.ways, frame, map_size_m, |way| {
+        // the ways of roads never are lines of rails: railways are kept apart ([`crate::osm::rail_ways_from`])
+        classify(&way.tags).filter(|kind| !matches!(kind, FeatureKind::Rail { .. }))
+    })
+}
+
+/// The railways of `rails` that lie on the map ([`crate::osm::rail_ways_from`]), in map coordinates, in way id order,
+/// cut at the map's edge like [`road_features`] cuts roads.
+///
+/// A line of rails is a [`FeatureKind::Rail`] with the id `osm/way/<id>/<part>`. An abandoned, disused or razed line gets,
+/// besides, a [`FeatureKind::Path`] of [`TRACKBED_PATH_M`] with `trackbed: true` on the same line and the id
+/// `osm/way/<id>/<part>/trackbed`. The build calls this only with the rail stage on.
+#[must_use]
+pub fn rail_features(rails: &[OsmWay], frame: &MapGeo, map_size_m: f64) -> Vec<Feature> {
+    let lines = features_of_ways(rails, frame, map_size_m, |way| classify_rail(&way.tags));
+    let mut features = Vec::with_capacity(lines.len());
+    for line in lines {
+        let trackbed = matches!(
+            line.kind,
+            FeatureKind::Rail {
+                trackbed_only: true,
+                ..
+            }
+        )
+        .then(|| Feature {
+            id: format!("{}/trackbed", line.id),
+            kind: FeatureKind::Path {
+                width_m: TRACKBED_PATH_M,
+                street: false,
+                trackbed: true,
+            },
+            ..line.clone()
+        });
+        features.push(line);
+        features.extend(trackbed);
+    }
+    features
+}
+
+/// The features of the ways whose kind `kind_of` tells, cut at the map's edge, in way id order.
+fn features_of_ways(
+    ways: &[OsmWay],
+    frame: &MapGeo,
+    map_size_m: f64,
+    kind_of: impl Fn(&OsmWay) -> Option<FeatureKind>,
+) -> Vec<Feature> {
     let (lo, hi) = (CLIP_INSET_M, map_size_m - CLIP_INSET_M);
     if hi <= lo {
         return Vec::new();
     }
     let mut features = Vec::new();
     // in way id order whatever the order of the input, so that the ids of the cut ends are reproducible
-    let mut ordered: Vec<_> = ways.ways.iter().collect();
+    let mut ordered: Vec<_> = ways.iter().collect();
     ordered.sort_by_key(|w| w.id);
     for way in ordered {
-        let Some(kind) = classify(&way.tags) else {
+        let Some(kind) = kind_of(way) else {
             continue;
         };
         let Some(runs) = clipped_runs(way, frame, lo, hi) else {
@@ -426,7 +541,7 @@ pub fn road_features(ways: &OsmWays, frame: &MapGeo, map_size_m: f64) -> Vec<Fea
                 id,
                 way_id: way.id,
                 source,
-                kind,
+                kind: kind.clone(),
                 points,
                 nodes,
             });

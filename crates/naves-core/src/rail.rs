@@ -8,3 +8,44 @@
 /// Real mainlines stay far below it (1 to 2.5 %); 4 % is the most a branch or a mountain line takes. It is the
 /// `grade_ceiling` of both rail families (see [`crate::limits::grade_ceiling`]).
 pub const RAIL_MAX_GRADE: f64 = 0.04;
+
+/// Whether railways are built: off until the rail stages were checked in the game (spec 5.9).
+///
+/// Read through `naves_export::generate::Stages::rail`. With it off no rail feature reaches the build and the output
+/// is the same as without the railway in the OpenStreetMap data.
+pub const RAIL_ENABLED: bool = false;
+
+/// The largest change of grade (rise over run) between two neighbouring rail pieces: 0.5 % (spec 5.2).
+pub const RAIL_GRADE_CHANGE: f64 = 0.005;
+
+/// A cut or fill higher than this, in metres, is reported as `rail_earthwork_large` (spec 5.2).
+pub const RAIL_EARTHWORK_REPORT_M: f64 = 10.0;
+
+/// The width of the bed of a single track, in map metres at game size (not scaled): 6 m (spec 5.2, "Track bed").
+pub const RAIL_BED_SINGLE_M: f64 = 6.0;
+
+/// The width of the bed of a double track, in map metres at game size (not scaled): 10.5 m (spec 5.2).
+pub const RAIL_BED_DOUBLE_M: f64 = 10.5;
+
+/// The slope of a cut beside a track as vertical over horizontal: 1:1.5, the walls rise one metre per 1.5 m (spec 5.2).
+pub const RAIL_CUT_SLOPE: f64 = 1.0 / 1.5;
+
+/// The slope of a fill beside a track as vertical over horizontal: 1:2 (spec 5.2).
+pub const RAIL_FILL_SLOPE: f64 = 0.5;
+
+/// A road and a rail cross level when their heights differ by no more than this, in metres: 1.5 m (spec 5.3).
+pub const LEVEL_CROSSING_MAX_M: f64 = 1.5;
+
+/// The clearance of a road bridge over a rail, in metres: 5.5 m (spec 5.3). A rail over a road uses
+/// [`crate::profile::BRIDGE_CLEARANCE_M`].
+pub const RAIL_CLEARANCE_M: f64 = 5.5;
+
+/// The length of a platform when OpenStreetMap gives none, in real metres (scaled with the map like any length
+/// along a line): 60 m (spec 5.2).
+pub const RAIL_PLATFORM_M: f64 = 60.0;
+
+/// The width of the painted path on an abandoned trackbed, in metres (spec 5.2).
+pub const TRACKBED_PATH_M: f64 = 3.0;
+
+/// The `gauge` in millimetres below which a line uses the small track set: standard gauge is 1435 mm (spec 5.2).
+pub const STANDARD_GAUGE_MM: f64 = 1435.0;

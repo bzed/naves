@@ -33,7 +33,7 @@ use naves_core::edits::{
     apply_way_edits,
 };
 use naves_core::features::{
-    Feature, FeatureKind, WaterLine, bridge_water_lines, road_features, water_lines,
+    Feature, FeatureKind, WaterLine, bridge_water_lines, rail_features, road_features, water_lines,
 };
 use naves_core::gridsolve::{GridCrossing, GridInput, solve_grid, violations as grid_violations};
 use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo, build_heightmap};
@@ -49,11 +49,12 @@ use naves_core::objects::{
     GeneratedObject, ObjectId, Overrides, PlacedObject, apply_overrides, bridge_object_height,
     panel_object_height, road_object_id, road_objects,
 };
-use naves_core::osm::{LandPolygon, OsmLand, OsmWays, ways_from};
+use naves_core::osm::{LandPolygon, OsmLand, OsmWay, OsmWays, rail_ways_from, ways_from};
 use naves_core::osmcopy::{project_copy, project_data};
 use naves_core::osmkind::{PlaceName, place_names};
 use naves_core::profile::{Profiles, RoadStrip, solve_clearing};
 use naves_core::project::{HeightSolve, Project, Scale};
+use naves_core::rail::RAIL_ENABLED;
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadnet::{
     BridgeOverRoad, DroppedDuplicate, Levelled, RampDropped, RoadGraph, build_graph,
@@ -279,6 +280,9 @@ pub struct Source {
     pub edits: WayEdits,
     /// The ways with `edits` applied to `extract`.
     pub ways: OsmWays,
+    /// The railway ways of the extract ([`rail_ways_from`]). Kept apart from `ways` so that the editor and the road graph
+    /// see none; the build reads them only with the rail stage on. Way edits do not reach them.
+    pub rails: Vec<OsmWay>,
     /// What applying the edits did.
     pub report: EditReport,
     /// The terrain strokes and earthwork shapes of `edits/terrain.toml`.
@@ -315,12 +319,12 @@ pub(crate) fn read_source_with(
     data: Option<&OsmData>,
 ) -> Result<Source, BuildError> {
     let frame = MapGeo::new(project).map_err(HeightmapError::from)?;
-    let extract = match data {
+    let (extract, rails) = match data {
         Some(data) => {
             let window = frame.window(WAY_MARGIN_M).map_err(HeightmapError::from)?;
-            ways_from(data, window)
+            (ways_from(data, window), rail_ways_from(data, window))
         }
-        None => OsmWays::default(),
+        None => (OsmWays::default(), Vec::new()),
     };
     let edits = WayEdits::load(project_dir).map_err(|source| BuildError::Edits {
         path: project_dir.join("edits/ways.toml"),
@@ -341,6 +345,7 @@ pub(crate) fn read_source_with(
         extract,
         edits,
         ways,
+        rails,
         report,
         terrain,
         objects,
@@ -351,6 +356,7 @@ fn read_features(
     project: &Project,
     project_dir: &Path,
     frame: &MapGeo,
+    rail: bool,
     source: Option<Source>,
     data: Option<&OsmData>,
     progress: &dyn Fn(&str),
@@ -364,8 +370,13 @@ fn read_features(
         read_source_with(project_dir, project, data)?
     };
     let map_size = project.map_size_m();
+    let mut features = road_features(&source.ways, frame, map_size);
+    // with the rail stage off no rail-derived feature, not even the path of an abandoned trackbed, is made
+    if rail {
+        features.extend(rail_features(&source.rails, frame, map_size));
+    }
     Ok(Read {
-        features: road_features(&source.ways, frame, map_size),
+        features,
         water: water_lines(&source.ways, frame, map_size),
         bridge_water: bridge_water_lines(&source.ways, frame, map_size),
         outside: ways_outside(&source.ways, &source.edits, frame, map_size),
@@ -515,11 +526,18 @@ pub struct FittedGraph {
 }
 
 /// Which of the stages that change the roads run: road planning (`reroute_graph`), the smoothing of the road lines
-/// (`smooth_graph_in_water`) and the lot stage. Each is on or off as its switch says, but they can be chosen per
+/// (`smooth_graph_in_water`), the lot stage and the railways. Each is on or off as its switch says, but they can be chosen per
 /// call, so `road-analysis` runs the combinations with the same binary. The switches are constants, not project
 /// settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one switch per stage, as the constants are; an enum per switch would only hide them"
+)]
 pub struct Stages {
+    /// Railways: the lines of rails and the trackbeds of abandoned lines (`RAIL_ENABLED`). With it off no rail-derived
+    /// feature reaches the build.
+    pub rail: bool,
     /// Road planning: re-route the tight curves (`REROUTE_ENABLED`).
     pub reroute: bool,
     /// The smoothing of the road lines (`SMOOTH_ENABLED`).
@@ -532,6 +550,7 @@ impl Stages {
     /// The stages as their switches say: road planning and the smoothing are off until they were judged, the lot
     /// stage is on (`REROUTE_ENABLED`, `SMOOTH_ENABLED`, `LOTS_ENABLED`).
     pub const DEFAULT: Stages = Stages {
+        rail: RAIL_ENABLED,
         reroute: REROUTE_ENABLED,
         smooth: SMOOTH_ENABLED,
         lots: LOTS_ENABLED,
@@ -2014,7 +2033,10 @@ fn path_in_lot(points: &[(f64, f64)], lots: &[LotArea]) -> bool {
 /// with a decision): pass no lot that is excluded. Paint the lots first.
 pub fn paint_paths_with(surfaces: &mut SurfaceGrid, features: &[Feature], lots: &[LotArea]) {
     for feature in features {
-        if let FeatureKind::Path { width_m, street } = feature.kind {
+        if let FeatureKind::Path {
+            width_m, street, ..
+        } = feature.kind
+        {
             if street && path_in_lot(&feature.points, lots) {
                 continue;
             }
@@ -2244,6 +2266,7 @@ pub fn generate_from(
         project,
         project_dir,
         &frame,
+        stages.rail,
         source,
         osm_data.as_deref(),
         progress,

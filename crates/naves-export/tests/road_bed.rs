@@ -197,6 +197,7 @@ fn path(id: i64, points: &[(f64, f64)], street: bool) -> Feature {
         kind: FeatureKind::Path {
             width_m: 3.0,
             street,
+            trackbed: false,
         },
         points: points.to_vec(),
         nodes: (0..100).take(points.len()).map(|i| id * 100 + i).collect(),

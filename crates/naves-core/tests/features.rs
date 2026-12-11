@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use naves_core::catalog::Family;
 use naves_core::features::{
     Feature, FeatureKind, Oneway, Source, WaterKind, WaterLine, bridge_water_lines, classify,
-    road_features, water_lines,
+    rail_features, road_features, water_lines,
 };
 use naves_core::heightmap::MapGeo;
 use naves_core::landcover::GeoWindow;
@@ -99,6 +99,7 @@ fn path(width_m: f64) -> Option<FeatureKind> {
     Some(FeatureKind::Path {
         width_m,
         street: false,
+        trackbed: false,
     })
 }
 
@@ -111,6 +112,7 @@ fn street(width_m: f64) -> Option<FeatureKind> {
     Some(FeatureKind::Path {
         width_m,
         street: true,
+        trackbed: false,
     })
 }
 
@@ -1112,4 +1114,269 @@ fn a_roundabout_and_a_motorway_are_one_way_without_the_tag() {
     assert_eq!(oneway_of(&[("highway", "primary")]), Oneway::No);
     assert_eq!(Oneway::Forward.reversed(), Oneway::Backward);
     assert_eq!(Oneway::No.reversed(), Oneway::No);
+}
+
+// --- railways -----------------------------------------------------------------------------------------------------
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "reads as the expected value of a table row"
+)]
+fn rail(
+    set: Family,
+    trackbed_only: bool,
+    bridge: bool,
+    tunnel: bool,
+    service: Option<&str>,
+    layer: i8,
+    tracks: u8,
+) -> Option<FeatureKind> {
+    Some(FeatureKind::Rail {
+        set,
+        trackbed_only,
+        bridge,
+        tunnel,
+        service: service.map(str::to_string),
+        layer,
+        tracks,
+    })
+}
+
+#[test]
+fn rail_tags_make_rail_features() {
+    let plain = |value: &str| classify(&tags(&[("railway", value)]));
+    assert_eq!(
+        plain("rail"),
+        rail(Family::Rail, false, false, false, None, 0, 1)
+    );
+    assert_eq!(
+        plain("light_rail"),
+        rail(Family::Rail, false, false, false, None, 0, 1)
+    );
+    assert_eq!(
+        plain("narrow_gauge"),
+        rail(Family::RailSmall, false, false, false, None, 0, 1)
+    );
+    assert_eq!(
+        plain("abandoned"),
+        rail(Family::Rail, true, false, false, None, 0, 1)
+    );
+    assert_eq!(
+        plain("disused"),
+        rail(Family::Rail, true, false, false, None, 0, 1)
+    );
+    assert_eq!(
+        plain("razed"),
+        rail(Family::Rail, true, false, false, None, 0, 1)
+    );
+    assert_eq!(
+        classify(&tags(&[
+            ("railway", "rail"),
+            ("bridge", "viaduct"),
+            ("layer", "1"),
+            ("service", "siding"),
+            ("tracks", "2"),
+        ])),
+        rail(Family::Rail, false, true, false, Some("siding"), 1, 2)
+    );
+    assert_eq!(
+        classify(&tags(&[
+            ("railway", "rail"),
+            ("tunnel", "yes"),
+            ("layer", "-1")
+        ])),
+        rail(Family::Rail, false, false, true, None, -1, 1)
+    );
+    // `no` is not a bridge
+    assert_eq!(
+        classify(&tags(&[
+            ("railway", "rail"),
+            ("bridge", "no"),
+            ("tunnel", "no")
+        ])),
+        rail(Family::Rail, false, false, false, None, 0, 1)
+    );
+    // what is not a line stays none, and a highway tag wins
+    assert_eq!(plain("platform"), None);
+    assert_eq!(plain("switch"), None);
+    assert!(matches!(
+        classify(&tags(&[("railway", "rail"), ("highway", "service")])),
+        Some(FeatureKind::Road { .. })
+    ));
+}
+
+#[test]
+fn odd_rail_tags_fall_back_to_defaults() {
+    let with = |extra: &[(&str, &str)]| {
+        let mut all = vec![("railway", "rail")];
+        all.extend_from_slice(extra);
+        classify(&tags(&all))
+    };
+    let normal = rail(Family::Rail, false, false, false, None, 0, 1);
+    // a tourist line of 600 mm gauge is a small railway whatever the usage says
+    assert_eq!(
+        with(&[("usage", "tourism"), ("gauge", "600")]),
+        rail(Family::RailSmall, false, false, false, None, 0, 1)
+    );
+    // the first number of a list counts, junk and standard gauge keep the normal set
+    assert_eq!(
+        with(&[("gauge", "1000;1435")]),
+        rail(Family::RailSmall, false, false, false, None, 0, 1)
+    );
+    assert_eq!(with(&[("gauge", "1435")]), normal);
+    assert_eq!(with(&[("gauge", "1668;1435")]), normal);
+    assert_eq!(with(&[("gauge", "wide")]), normal);
+    assert_eq!(with(&[("gauge", "")]), normal);
+    assert_eq!(with(&[("gauge", "nan")]), normal);
+    assert_eq!(with(&[("gauge", "-5")]), normal);
+    assert_eq!(with(&[("usage", "tourism")]), normal);
+    assert_eq!(
+        with(&[("usage", "branch"), ("service", "spur")]),
+        rail(Family::Rail, false, false, false, Some("spur"), 0, 1)
+    );
+    // junk tracks and layers
+    assert_eq!(with(&[("tracks", "many")]), normal);
+    assert_eq!(with(&[("tracks", "0")]), normal);
+    assert_eq!(with(&[("tracks", "-2")]), normal);
+    assert_eq!(with(&[("tracks", "999")]), normal);
+    assert_eq!(
+        with(&[("tracks", "3")]),
+        rail(Family::Rail, false, false, false, None, 0, 3)
+    );
+    assert_eq!(with(&[("layer", "high")]), normal);
+    assert_eq!(with(&[("layer", "300")]), normal);
+    assert_eq!(
+        with(&[("layer", "-2")]),
+        rail(Family::Rail, false, false, false, None, -2, 1)
+    );
+    // an unknown service is kept as the string
+    assert_eq!(
+        with(&[("service", "weird")]),
+        rail(Family::Rail, false, false, false, Some("weird"), 0, 1)
+    );
+    // `railway:signal:position=bridge` is not a line tag and changes nothing
+    assert_eq!(with(&[("railway:signal:position", "bridge")]), normal);
+}
+
+fn rail_way_on_map(id: i64, value: &str, nodes: &[i64], at: &[(f64, f64)]) -> OsmWay {
+    OsmWay {
+        tags: tags(&[("railway", value)]),
+        ..way_on_map(id, nodes, at)
+    }
+}
+
+#[test]
+fn an_abandoned_line_is_a_trackbed_and_a_path() {
+    let frame = MapGeo::new(&project(MAP, 1.0)).unwrap();
+    let rails = vec![
+        rail_way_on_map(5, "rail", &[1, 2], &[(500.0, 500.0), (900.0, 500.0)]),
+        rail_way_on_map(6, "abandoned", &[3, 4], &[(500.0, 700.0), (900.0, 700.0)]),
+    ];
+    let found = rail_features(&rails, &frame, MAP);
+    let kinds: Vec<_> = found.iter().map(|f| (f.id.as_str(), &f.kind)).collect();
+    assert_eq!(found.len(), 3, "{kinds:?}");
+    assert_eq!(found[0].id, "osm/way/5/0");
+    assert!(matches!(
+        found[0].kind,
+        FeatureKind::Rail {
+            trackbed_only: false,
+            ..
+        }
+    ));
+    assert_eq!(found[1].id, "osm/way/6/0");
+    assert!(matches!(
+        found[1].kind,
+        FeatureKind::Rail {
+            trackbed_only: true,
+            ..
+        }
+    ));
+    // the path lies on the same line, is marked as the trackbed of a railway and has an id of its own
+    assert_eq!(found[2].id, "osm/way/6/0/trackbed");
+    assert_eq!(found[2].points, found[1].points);
+    assert_eq!(found[2].nodes, found[1].nodes);
+    assert!(matches!(
+        found[2].kind,
+        FeatureKind::Path {
+            width_m,
+            street: false,
+            trackbed: true,
+        } if near(width_m, 3.0)
+    ));
+}
+
+#[test]
+fn a_rail_leaving_the_map_is_cut_like_a_road() {
+    let frame = MapGeo::new(&project(MAP, 1.0)).unwrap();
+    let rails = vec![rail_way_on_map(
+        7,
+        "rail",
+        &[1, 2],
+        &[(500.0, 500.0), (2500.0, 500.0)],
+    )];
+    let found = rail_features(&rails, &frame, MAP);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].nodes[1] < 0);
+    assert!(near(found[0].points[1].0, MAP - INSET));
+}
+
+#[test]
+fn rails_are_kept_apart_from_the_ways_of_roads() {
+    use naves_core::osm::rail_ways_from;
+    use naves_formats::osm::{Node, OsmData, Way};
+    let node = |id: i64, lon: f64| Node {
+        id,
+        lat: 47.5,
+        lon,
+        tags: BTreeMap::new(),
+    };
+    let way = |id: i64, nodes: &[i64], pairs: &[(&str, &str)]| Way {
+        id,
+        nodes: nodes.to_vec(),
+        tags: tags(pairs),
+    };
+    let mut data = OsmData::default();
+    for (id, lon) in [(1, 12.0), (2, 12.001), (3, 12.002)] {
+        data.nodes.insert(id, node(id, lon));
+    }
+    for w in [
+        way(
+            10,
+            &[1, 2],
+            &[
+                ("railway", "rail"),
+                ("gauge", "1000"),
+                ("usage", "main"),
+                ("name", "x"),
+            ],
+        ),
+        way(11, &[2, 3], &[("highway", "service")]),
+        way(
+            12,
+            &[1, 3],
+            &[("railway", "abandoned"), ("highway", "track")],
+        ),
+        way(13, &[1, 3], &[("railway", "platform")]),
+        way(14, &[1, 9], &[("railway", "rail")]),
+    ] {
+        data.ways.insert(w.id, w);
+    }
+    let window = GeoWindow {
+        south: 47.0,
+        north: 48.0,
+        west: 11.0,
+        east: 13.0,
+    };
+    // the rails come apart from the roads, so that nothing that reads the ways of the roads sees them
+    let ways = ways_from(&data, window);
+    let ids: Vec<i64> = ways.ways.iter().map(|w| w.id).collect();
+    assert_eq!(ids, vec![11, 12]);
+    let rails = rail_ways_from(&data, window);
+    assert_eq!(rails.len(), 1);
+    assert_eq!(rails[0].id, 10);
+    // the tags the classification reads are kept, others are not
+    assert_eq!(rails[0].tags.get("gauge").map(String::as_str), Some("1000"));
+    assert_eq!(rails[0].tags.get("usage").map(String::as_str), Some("main"));
+    assert!(!rails[0].tags.contains_key("name"));
+    assert_eq!(rails[0].nodes, vec![1, 2]);
 }

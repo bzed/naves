@@ -200,6 +200,7 @@ fn paths_are_not_in_the_graph() {
     p.kind = FeatureKind::Path {
         width_m: 1.6,
         street: false,
+        trackbed: false,
     };
     assert_eq!(build_graph(&[p]).stretches.len(), 0);
 }

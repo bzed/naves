@@ -550,6 +550,22 @@ pub const WAY_TAGS: [&str; 15] = [
 /// roads stay as they are.
 pub const WATER_WAY_TAGS: [&str; 1] = ["width"];
 
+/// The tags a railway way keeps: the ones [`crate::features::classify`] reads for a line of rails. Kept apart from
+/// [`WAY_TAGS`] so that the fingerprints of edits on roads stay as they are.
+pub const RAIL_WAY_TAGS: [&str; 8] = [
+    "railway", "gauge", "tracks", "usage", "service", "bridge", "tunnel", "layer",
+];
+
+/// The `railway` values of a line of rails (not a platform or a point): the rows of [`crate::osmkind::Kind::Railway`].
+const RAILWAYS: [&str; 6] = [
+    "rail",
+    "light_rail",
+    "narrow_gauge",
+    "abandoned",
+    "disused",
+    "razed",
+];
+
 /// The `waterway` values that are kept: the water lines that are wide or steady enough to be a dip in a road.
 const WATERWAYS: [&str; 3] = ["stream", "river", "canal"];
 
@@ -631,6 +647,53 @@ pub fn ways_from(data: &OsmData, window: GeoWindow) -> OsmWays {
             }),
             _ => result.skipped += 1,
         }
+    }
+    result
+}
+
+/// The railway ways of `data` that touch `window`, with the positions of their nodes, in id order.
+///
+/// They are kept out of [`ways_from`] on purpose: everything that reads the ways of roads (the editor, the way edits,
+/// the road graph) sees no railway while the rail stage is off. A way that also has a `highway` tag is a road and is not
+/// listed. A way that misses nodes in `data` or has fewer than two is left out.
+#[must_use]
+pub fn rail_ways_from(data: &OsmData, window: GeoWindow) -> Vec<OsmWay> {
+    let inside = |lat: f64, lon: f64| {
+        lat >= window.south && lat <= window.north && lon >= window.west && lon <= window.east
+    };
+    let mut result = Vec::new();
+    for way in data.ways.values() {
+        let is_rail = way
+            .tags
+            .get("railway")
+            .is_some_and(|value| RAILWAYS.contains(&value.as_str()))
+            && !way.tags.contains_key("highway");
+        if !is_rail {
+            continue;
+        }
+        let points: Option<Vec<Point>> = way
+            .nodes
+            .iter()
+            .map(|id| data.nodes.get(id).map(|n| (n.lat, n.lon)))
+            .collect();
+        let Some(points) = points.filter(|p| p.len() >= 2) else {
+            continue;
+        };
+        if !points.iter().any(|&(lat, lon)| inside(lat, lon)) {
+            continue;
+        }
+        let tags = way
+            .tags
+            .iter()
+            .filter(|(key, _)| RAIL_WAY_TAGS.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        result.push(OsmWay {
+            id: way.id,
+            tags,
+            nodes: way.nodes.clone(),
+            points,
+        });
     }
     result
 }

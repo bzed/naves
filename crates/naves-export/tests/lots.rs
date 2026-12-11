@@ -107,6 +107,7 @@ fn with_the_stage_off_a_lot_changes_nothing_and_no_report_is_made() {
     let base = flat();
     let features = camp_site_roads();
     let stages = Stages {
+        rail: false,
         reroute: false,
         smooth: false,
         lots: false,
@@ -148,6 +149,7 @@ fn a_camp_site_holding_a_t_of_service_roads_loses_both_stretches_and_gets_one_ac
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: true,
@@ -204,6 +206,7 @@ fn with_the_stage_off_per_call_no_lot_is_looked_at() {
     let base = flat();
     let features = camp_site_roads();
     let off = Stages {
+        rail: false,
         reroute: false,
         smooth: false,
         lots: false,
@@ -234,6 +237,7 @@ fn the_components_are_counted_per_step_with_the_lot_step_first() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: true,
@@ -248,6 +252,7 @@ fn the_components_are_counted_per_step_with_the_lot_step_first() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: false,
@@ -271,6 +276,7 @@ fn surviving_entries_keeps_the_cuts_whose_node_the_graph_has() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: true,
@@ -541,6 +547,7 @@ fn setup() -> (tempfile::TempDir, FakeEnv, PathBuf) {
 
 fn stages(lots: bool) -> Stages {
     Stages {
+        rail: false,
         lots,
         ..Stages::default()
     }
@@ -838,6 +845,7 @@ fn plan_roads_places_the_roads_without_the_lots() {
         &[],
         &frame,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: false,
@@ -903,6 +911,7 @@ fn the_smoothing_stage_has_its_own_progress_line_when_it_is_on() {
         &[],
         &frame,
         Stages {
+            rail: false,
             reroute: false,
             smooth: true,
             lots: false,

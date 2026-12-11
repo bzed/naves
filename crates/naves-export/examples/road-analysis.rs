@@ -176,27 +176,32 @@ fn stages_from_env() -> Stages {
     };
     let Ok(value) = std::env::var("STAGES") else {
         return Stages {
+            rail: false,
             lots,
             ..Stages::DEFAULT
         };
     };
     match value.as_str() {
         "off" => Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots,
         },
         "plan" => Stages {
+            rail: false,
             reroute: true,
             smooth: false,
             lots,
         },
         "smooth" => Stages {
+            rail: false,
             reroute: false,
             smooth: true,
             lots,
         },
         "plan+smooth" => Stages {
+            rail: false,
             reroute: true,
             smooth: true,
             lots,
@@ -403,6 +408,7 @@ fn main() {
             &catalog,
             &base,
             Stages {
+                rail: false,
                 reroute: false,
                 smooth: false,
                 lots: stages.lots,

@@ -1,0 +1,316 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The rail stage in the build: with it off, the railways of the OpenStreetMap data change no output, with it on
+//! their features reach the build.
+
+#![cfg(unix)]
+#![expect(
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::type_complexity,
+    reason = "test helper code; failing loudly is the point, and the protobuf helpers are one-off"
+)]
+
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+
+use naves_core::features::FeatureKind;
+use naves_core::project::Project;
+use naves_core::rail::RAIL_ENABLED;
+use naves_export::build::build_with;
+use naves_export::generate::{Stages, generate_with};
+use naves_export::testing::FakeEnv;
+use tiff::encoder::{TiffEncoder, colortype};
+use tiff::tags::Tag;
+
+// --- a project with a lot, through the build ----------------------------------------------------------------------
+
+/// A protobuf varint.
+fn varint(mut v: u64, out: &mut Vec<u8>) {
+    while v >= 0x80 {
+        out.push((v & 0x7f) as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn zigzag(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)) as u64
+}
+
+/// A length-delimited field.
+fn bytes_field(field: u64, data: &[u8], out: &mut Vec<u8>) {
+    varint(field << 3 | 2, out);
+    varint(data.len() as u64, out);
+    out.extend_from_slice(data);
+}
+
+fn varint_field(field: u64, v: u64, out: &mut Vec<u8>) {
+    varint(field << 3, out);
+    varint(v, out);
+}
+
+fn packed(values: impl IntoIterator<Item = u64>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for v in values {
+        varint(v, &mut out);
+    }
+    out
+}
+
+/// One file block: its length-prefixed header and an uncompressed blob.
+fn block(kind: &str, body: &[u8], file: &mut Vec<u8>) {
+    let mut blob = Vec::new();
+    bytes_field(1, body, &mut blob);
+    let mut header = Vec::new();
+    bytes_field(1, kind.as_bytes(), &mut header);
+    varint_field(3, blob.len() as u64, &mut header);
+    file.extend_from_slice(&u32::try_from(header.len()).unwrap().to_be_bytes());
+    file.extend_from_slice(&header);
+    file.extend_from_slice(&blob);
+}
+
+/// A minimal OSM PBF: nodes (id, lat, lon in degrees) and ways (id, node ids, tags).
+fn pbf(nodes: &[(i64, f64, f64)], ways: &[(i64, Vec<i64>, Vec<(&str, &str)>)]) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut header = Vec::new();
+    bytes_field(4, b"OsmSchema-V0.6", &mut header);
+    block("OSMHeader", &header, &mut file);
+
+    let mut strings: Vec<String> = vec![String::new()];
+    let table = |s: &str, strings: &mut Vec<String>| -> u64 {
+        if let Some(i) = strings.iter().position(|x| x == s) {
+            i as u64
+        } else {
+            strings.push(s.to_string());
+            (strings.len() - 1) as u64
+        }
+    };
+    let mut group = Vec::new();
+    for &(id, lat, lon) in nodes {
+        let mut node = Vec::new();
+        varint_field(1, zigzag(id), &mut node);
+        varint_field(8, zigzag((lat * 1e7).round() as i64), &mut node);
+        varint_field(9, zigzag((lon * 1e7).round() as i64), &mut node);
+        bytes_field(1, &node, &mut group);
+    }
+    for (id, refs, tags) in ways {
+        let mut way = Vec::new();
+        varint_field(1, *id as u64, &mut way);
+        let keys: Vec<u64> = tags.iter().map(|(k, _)| table(k, &mut strings)).collect();
+        let vals: Vec<u64> = tags.iter().map(|(_, v)| table(v, &mut strings)).collect();
+        bytes_field(2, &packed(keys), &mut way);
+        bytes_field(3, &packed(vals), &mut way);
+        let mut last = 0;
+        let deltas: Vec<u64> = refs
+            .iter()
+            .map(|&r| {
+                let d = zigzag(r - last);
+                last = r;
+                d
+            })
+            .collect();
+        bytes_field(8, &packed(deltas), &mut way);
+        bytes_field(3, &way, &mut group);
+    }
+    let mut table_msg = Vec::new();
+    for s in &strings {
+        bytes_field(1, s.as_bytes(), &mut table_msg);
+    }
+    let mut primitive = Vec::new();
+    bytes_field(1, &table_msg, &mut primitive);
+    bytes_field(2, &group, &mut primitive);
+    block("OSMData", &primitive, &mut file);
+    file
+}
+
+/// The flat height of the DEM, and the hollow at the middle of the map.
+const FLAT_M: f32 = 500.0;
+const HOLLOW_M: f64 = 200.0;
+const DEPTH_M: f64 = 3.0;
+/// The map centre, in degrees and in map metres.
+const CENTRE: (f64, f64) = (47.55, 12.975);
+const MAP_M: f64 = 1000.0;
+
+/// Degrees of longitude and latitude per map metre around [`CENTRE`].
+fn lon_of(x: f64) -> f64 {
+    CENTRE.1 + (x - MAP_M / 2.0) / 75_100.0
+}
+
+fn lat_of(y: f64) -> f64 {
+    CENTRE.0 - (y - MAP_M / 2.0) / 111_000.0
+}
+
+/// A GeoTIFF of 0.00005 degree pixels around the map with a hollow at its middle.
+fn dem() -> Vec<u8> {
+    let (west, north, pixel) = (12.96, 47.56, 0.00005);
+    let (columns, rows) = (600_u32, 400_u32);
+    let mut data = Vec::new();
+    for _ in 0..rows {
+        for c in 0..columns {
+            let lon = west + (f64::from(c) + 0.5) * pixel;
+            let across = (lon - CENTRE.1).abs() / (HOLLOW_M / 2.0 / 75_100.0);
+            data.push(FLAT_M - (DEPTH_M * (1.0 - across).max(0.0)) as f32);
+        }
+    }
+    let mut cur = Cursor::new(Vec::new());
+    {
+        let mut enc = TiffEncoder::new(&mut cur).unwrap();
+        let mut img = enc
+            .new_image::<colortype::Gray32Float>(columns, rows)
+            .unwrap();
+        let keys: [u16; 16] = [1, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326];
+        img.encoder()
+            .write_tag(Tag::ModelPixelScaleTag, &[pixel, pixel, 0.0][..])
+            .unwrap();
+        img.encoder()
+            .write_tag(
+                Tag::ModelTiepointTag,
+                &[0.0, 0.0, 0.0, west, north, 0.0][..],
+            )
+            .unwrap();
+        img.encoder()
+            .write_tag(Tag::GeoKeyDirectoryTag, &keys[..])
+            .unwrap();
+        img.write_data(&data).unwrap();
+    }
+    cur.into_inner()
+}
+
+/// A project of 1000 m with a road, and with `with_rail` a standard gauge line, an abandoned line and a narrow gauge
+/// line across it.
+fn project(proj: &Path, with_rail: bool) -> Project {
+    std::fs::create_dir_all(proj.join("dem")).unwrap();
+    std::fs::create_dir_all(proj.join("osm")).unwrap();
+    std::fs::write(proj.join("dem/hollow.tif"), dem()).unwrap();
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (50, lat_of(500.0), lon_of(100.0)),
+        (51, lat_of(500.0), lon_of(400.0)),
+        (60, lat_of(200.0), lon_of(100.0)),
+        (61, lat_of(200.0), lon_of(900.0)),
+        (70, lat_of(700.0), lon_of(100.0)),
+        (71, lat_of(700.0), lon_of(900.0)),
+        (80, lat_of(850.0), lon_of(100.0)),
+        (81, lat_of(850.0), lon_of(900.0)),
+    ];
+    let mut ways = vec![(10, vec![50, 51], vec![("highway", "service")])];
+    if with_rail {
+        ways.push((20, vec![60, 61], vec![("railway", "rail"), ("tracks", "2")]));
+        ways.push((21, vec![70, 71], vec![("railway", "abandoned")]));
+        ways.push((22, vec![80, 81], vec![("railway", "narrow_gauge")]));
+    }
+    std::fs::write(proj.join("osm/rail.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+    let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
+    p.scale.horizontal = 1.0;
+    p.scale.height = 1.0;
+    p.grid.terrain_size = 512;
+    p.grid.land_size = 64;
+    p.sources.dem = vec!["dem/hollow.tif".into()];
+    p.sources.osm = vec!["osm/rail.osm.pbf".into()];
+    p.save(proj).unwrap();
+    naves_export::osm_import::import(proj, &p, false).unwrap();
+    p
+}
+
+fn quiet(_: &str) {}
+
+fn setup() -> (tempfile::TempDir, FakeEnv, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
+    let proj = dir.path().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    (dir, env, proj)
+}
+
+fn stages(rail: bool) -> Stages {
+    Stages {
+        rail,
+        ..Stages::default()
+    }
+}
+
+/// Every file under `root`, relative path and bytes, sorted by path.
+fn tree(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                found.push((relative, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+#[test]
+fn the_default_follows_the_constant() {
+    assert_eq!(Stages::DEFAULT.rail, RAIL_ENABLED);
+    // the switch ships off until the rails were checked in the game (spec 5.9)
+    assert_eq!(format!("{RAIL_ENABLED}"), "false");
+}
+
+#[test]
+fn with_rail_off_the_build_is_unchanged() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let with_rail = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
+    // no rail-derived feature, not even the path of the abandoned line, reaches the build
+    assert!(
+        with_rail
+            .features
+            .iter()
+            .all(|f| matches!(f.kind, FeatureKind::Road { .. }))
+    );
+    let (_dir2, env2, proj2) = setup();
+    let p2 = project(&proj2, false);
+    let without = generate_with(&proj2, &p2, &env2.tools(), stages(false), &quiet).unwrap();
+    assert_eq!(with_rail.heightmap.h, without.heightmap.h);
+    assert_eq!(with_rail.surfaces, without.surfaces);
+    assert_eq!(with_rail.features, without.features);
+    assert_eq!(with_rail.violations, without.violations);
+    assert_eq!(with_rail.warnings, without.warnings);
+    // and every file the build writes is the same, byte for byte
+    build_with(&proj, &env.tools(), stages(false), &quiet).unwrap();
+    build_with(&proj2, &env2.tools(), stages(false), &quiet).unwrap();
+    let staged = |dir: &Path| tree(&dir.join("build/staging"));
+    assert!(staged(&proj).len() > 3);
+    assert_eq!(staged(&proj), staged(&proj2));
+}
+
+#[test]
+fn with_rail_on_the_rail_features_reach_the_build() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let rails = on
+        .features
+        .iter()
+        .filter(|f| matches!(f.kind, FeatureKind::Rail { .. }))
+        .count();
+    assert_eq!(rails, 3);
+    let trackbeds = on
+        .features
+        .iter()
+        .filter(|f| matches!(f.kind, FeatureKind::Path { trackbed: true, .. }))
+        .count();
+    assert_eq!(trackbeds, 1);
+    // the road is still there
+    assert!(
+        on.features
+            .iter()
+            .any(|f| matches!(f.kind, FeatureKind::Road { .. }))
+    );
+}
