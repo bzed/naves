@@ -2070,3 +2070,10 @@ Within the plan's limits: `road_gap` and the wall time. The follow-up set two li
 joints off the ground (321 against at most 273) and `road_not_drivable` (107 against at most 75). Both are still
 better than `main` on drivability, but they give back part of the first branch's gain. More ends show (475), because
 starts at junction ports keep the default depth and the coarser search stops earlier.
+
+**Before the merge** (99c587b). The placement is the same as 79eb233: every count is unchanged except two. Nine ends
+that the first branch reported as showing by 6 to 199 m are not under the other road at all. Their fit stops short
+(the worst: 2 pieces, about 9 m, of a 242 m road). They are now `road_gap` "does not reach the road it ends under",
+so `road_gap` goes 54 → 63 and `overlay_end_shows` 475 → 466. Why a free fit stops short is open, as its own task.
+The wall time of this run was 1105 s against 983 s for the same placement, from other load on the machine: wall times
+on this machine vary by about 12 % between runs.
