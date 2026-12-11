@@ -221,6 +221,8 @@ The height solve keeps the track at or below `max_grade` everywhere the ground l
 allows, the profile takes the limit and the terrain is cut or filled to it. A railway and the roads of a map are solved
 together. `rail_grade` and `rail_grade_change` say where the limits could not be kept.
 
+A railway curve tighter than the tightest arc of its track set (about 115 m for the standard set, as the game's curve pieces give it) is widened toward the outside of the bend to that radius before the track is laid; the ends of a stretch stay where OpenStreetMap has them, and the bed and the earthwork follow the widened line. `build/report.json` (`rail`) tells how many curves were widened (`widened_curves`) and how far the line moved at most (`widen_max_move_m`). A curve that cannot be widened that far is laid with the small set where that is allowed, or left out and reported as `rail_gap`.
+
 Where a road and a railway cross, the crossing is **level** when OpenStreetMap tags it (`railway=level_crossing` or
 `railway=crossing` on a node the two share) or when the ground under the two lines differs by at most 1.5 m (the mean
 height within 20 m on each side of the crossing); both are then held at one height, the railway keeping its grade limit and

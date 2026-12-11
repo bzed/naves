@@ -20,7 +20,7 @@ use crate::catalog::{BridgeModel, Family, Junction, PieceCatalog, PieceKind, Por
 use crate::railswitch::{self, end_at, find_switches, place_turnout, start_at};
 use crate::roadfit::{
     EndGoal, FitError, FitPiece, FitRules, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose,
-    fit_line, fit_line_with, rail_pieces,
+    RAIL_SLACK_M, fit_line, fit_line_with, rail_pieces,
 };
 use crate::roadnet::{
     Chain, JunctionAngles, Ring, RoadGraph, Stretch, T_BEND_REACH_M, chains_with, junction_angles,
@@ -3134,6 +3134,22 @@ pub fn place_rail_from(
     path: &[(f64, f64)],
     from: Option<Pose>,
 ) -> Result<RailPlaced, RailLeftOut> {
+    place_rail_slack(catalog, set, small_ok, path, from, 0.0)
+}
+
+/// [`place_rail_from`] where the sum of the straights of a run may be up to `slack_m` off its length when that takes fewer
+/// pieces ([`FitRules::slack_m`]): for a stretch in the middle of a line, which the stretch after it makes up for.
+///
+/// # Errors
+/// As [`place_rail_stretch`].
+pub fn place_rail_slack(
+    catalog: &PieceCatalog,
+    set: Family,
+    small_ok: bool,
+    path: &[(f64, f64)],
+    from: Option<Pose>,
+    slack_m: f64,
+) -> Result<RailPlaced, RailLeftOut> {
     let origin = path.first().copied().unwrap_or((0.0, 0.0));
     let left_out = |reason: String| RailLeftOut {
         at: origin,
@@ -3157,7 +3173,8 @@ pub fn place_rail_from(
     });
     let mut tried: Vec<String> = Vec::new();
     for family in rail_sets(set, small_ok) {
-        let rules = FitRules::for_family(catalog, family);
+        let mut rules = FitRules::for_family(catalog, family);
+        rules.slack_m = slack_m;
         let pieces = rail_pieces(catalog, family);
         let name = if family == Family::RailSmall {
             "small set"
@@ -3430,12 +3447,19 @@ pub fn place_rail_lines(
                 _ => base.clone(),
             };
             // a bridge gets a chain of bridge models in place of track (the narrow-gauge set has none: its bridges are track)
+            // a stretch in the middle of a line (not before a switch, where a turnout takes the end) may end a little off
+            // its node: the stretch after it starts where it ends, and it takes fewer pieces
+            let slack = if n < last && !switches.contains_key(&nodes_of(&(i, reversed)).1) {
+                RAIL_SLACK_M
+            } else {
+                0.0
+            };
             let place = |from: Option<Pose>, path: &[(f64, f64)]| match (s.bridge && !s.tunnel)
                 .then(|| place_rail_bridge(catalog, s.family, path, from))
                 .flatten()
             {
                 Some(result) => result,
-                None => place_rail_from(catalog, s.family, small_ok(s), path, from),
+                None => place_rail_slack(catalog, s.family, small_ok(s), path, from, slack),
             };
             let mut outcome = place(from, &path);
             let mut broken_join = None;

@@ -881,6 +881,63 @@ mod rail_fit {
         (p.end.x - p.start.x).hypot(p.end.y - p.start.y)
     }
 
+    /// The straights of the catalog at the lengths the game's models have (39.687, 24.99998, 7.988, 3.988 and 1.988 m), which do not
+    /// add up to round lengths.
+    fn real_lengths(catalog: &PieceCatalog) -> (Vec<naves_core::catalog::RoadPiece>, FitRules) {
+        let lengths = [
+            (40.0, 39.686_594_41),
+            (25.0, 24.999_980_93),
+            (8.0, 7.988_285_485),
+            (4.0, 3.988_308_854),
+            (2.0, 1.988_348_022),
+        ];
+        let mut pieces = rail_pieces(catalog, Family::Rail);
+        for p in &mut pieces {
+            let chord = (p.end.z - p.start.z).abs();
+            if let Some((_, real)) = lengths.iter().find(|(l, _)| (chord - l).abs() < 1e-6) {
+                p.end.z = p.start.z + real * (p.end.z - p.start.z).signum();
+            }
+        }
+        let mut rules = FitRules::for_family(catalog, Family::Rail);
+        rules.straights = lengths.iter().map(|(_, r)| *r).collect();
+        (pieces, rules)
+    }
+
+    #[test]
+    fn a_run_in_the_middle_of_a_line_uses_the_fewest_pieces_within_the_slack() {
+        let catalog = synthetic_catalog();
+        let (pieces, mut rules) = real_lengths(&catalog);
+        rules.slack_m = naves_core::roadfit::RAIL_SLACK_M;
+        for (run, most) in [(200.0, 6), (500.0, 15), (1000.0, 27)] {
+            let path = [(0.0, 0.0), (0.0, run)];
+            let f = fit_line_with(
+                &path,
+                at(0.0, 0.0, 0.0),
+                EndGoal::Point((0.0, run)),
+                &pieces,
+                &rules,
+            )
+            .unwrap();
+            assert!(f.pieces.len() <= most, "{run} m: {} pieces", f.pieces.len());
+            assert!(
+                f.gap_m <= naves_core::roadfit::RAIL_SLACK_M + 1e-6,
+                "{run} m: gap {}",
+                f.gap_m
+            );
+        }
+        // the end of a line closes exactly, as before
+        rules.slack_m = 0.0;
+        let f = fit_line_with(
+            &[(0.0, 0.0), (0.0, 200.0)],
+            at(0.0, 0.0, 0.0),
+            EndGoal::Point((0.0, 200.0)),
+            &pieces,
+            &rules,
+        )
+        .unwrap();
+        assert!(f.gap_m <= 0.02, "{}", f.gap_m);
+    }
+
     #[test]
     fn the_rules_of_the_families() {
         let catalog = synthetic_catalog();
@@ -3722,5 +3779,135 @@ mod turnouts {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), lines.len());
+    }
+}
+
+mod widening {
+    use naves_core::catalog::Family;
+    use naves_core::catalog::testing::synthetic_catalog;
+    use naves_core::features::{Feature, FeatureKind, Source};
+    use naves_core::railwiden::{min_rail_radius, widen_rail_curves};
+    use naves_core::roadnet::{Stretch, build_graph};
+    use naves_core::roadplace::place_rail_lines;
+
+    /// A line along +y for `lead` metres, a right turn of `turn` degrees at radius `radius`, then `lead` metres on.
+    fn bend(radius: f64, turn_deg: f64, lead: f64) -> Vec<(f64, f64)> {
+        let turn = turn_deg.to_radians();
+        let mut points = vec![(0.0, 0.0), (0.0, lead / 2.0), (0.0, lead)];
+        // the arc around the centre (radius, lead)
+        let steps = 30;
+        for i in 1..=steps {
+            let a = turn * f64::from(i) / f64::from(steps);
+            points.push((radius - radius * a.cos(), lead + radius * a.sin()));
+        }
+        let (x, y) = *points.last().unwrap();
+        let (dx, dy) = (turn.sin(), turn.cos());
+        points.push((x + dx * lead / 2.0, y + dy * lead / 2.0));
+        points.push((x + dx * lead, y + dy * lead));
+        points
+    }
+
+    fn rail_way(points: &[(f64, f64)]) -> Vec<Feature> {
+        let last = points.len() - 1;
+        let nodes: Vec<i64> = (0..=last)
+            .map(|i| match i {
+                0 => 1,
+                n if n == last => 2,
+                n => 100 + i64::try_from(n).unwrap(),
+            })
+            .collect();
+        vec![Feature {
+            id: "osm/way/7/0".to_string(),
+            way_id: 7,
+            source: Source::Osm,
+            kind: FeatureKind::Rail {
+                set: Family::Rail,
+                trackbed_only: false,
+                bridge: false,
+                tunnel: false,
+                service: None,
+                layer: 0,
+                tracks: 1,
+            },
+            points: points.to_vec(),
+            nodes,
+        }]
+    }
+
+    fn stretches(points: &[(f64, f64)]) -> Vec<Stretch> {
+        build_graph(&rail_way(points)).stretches
+    }
+
+    #[test]
+    fn the_minimum_radius_comes_from_the_arcs_of_the_set() {
+        let catalog = synthetic_catalog();
+        let r = min_rail_radius(&catalog, Family::Rail).unwrap();
+        // the 20 m arc over 10 degrees: chord / (2 sin 5 deg)
+        assert!((r - 114.5).abs() < 1.5, "{r}");
+        let small = min_rail_radius(&catalog, Family::RailSmall).unwrap();
+        assert!(small < 30.0, "{small}");
+    }
+
+    #[test]
+    fn a_bend_of_60_m_is_widened_outward_and_then_fits() {
+        let catalog = synthetic_catalog();
+        let mut stretches = stretches(&bend(60.0, 90.0, 300.0));
+        let before = stretches.clone();
+        // the fit alone cannot follow the bend
+        let plain = place_rail_lines(&catalog, &stretches, &|_| false, &|_| false);
+        let plain_ok = plain.iter().all(|l| {
+            l.outcome
+                .as_ref()
+                .is_ok_and(|p| p.max_deviation_m <= 1.0 && p.gap_m <= 1.0)
+        });
+        assert!(!plain_ok, "the bend should be too tight for the set");
+        let report = widen_rail_curves(&catalog, &mut stretches, &|_| false);
+        assert_eq!(report.curves, 1, "{report:?}");
+        assert_eq!(report.unreached, 0, "{report:?}");
+        assert!(
+            report.max_move_m > 1.0 && report.max_move_m < 60.0,
+            "{report:?}"
+        );
+        // the end nodes did not move
+        let (a, b) = (&before[0], &stretches[0]);
+        assert_eq!(a.points.first(), b.points.first());
+        assert_eq!(a.points.last(), b.points.last());
+        assert_eq!((a.start, a.end), (b.start, b.end));
+        let lines = place_rail_lines(&catalog, &stretches, &|_| false, &|_| false);
+        let placed = lines[0].outcome.as_ref().unwrap();
+        assert!(placed.max_deviation_m <= 1.0, "{}", placed.max_deviation_m);
+        assert!(placed.gap_m <= 1.0, "{}", placed.gap_m);
+    }
+
+    #[test]
+    fn a_gentle_curve_is_left_alone() {
+        let catalog = synthetic_catalog();
+        let mut stretches = stretches(&bend(400.0, 40.0, 200.0));
+        let before = stretches.clone();
+        let report = widen_rail_curves(&catalog, &mut stretches, &|_| false);
+        assert_eq!(report.curves, 0);
+        assert!(report.max_move_m.abs() < 1e-12);
+        assert_eq!(before, stretches);
+    }
+
+    #[test]
+    fn a_bend_at_the_end_of_its_stretch_is_left_to_the_fallbacks() {
+        let catalog = synthetic_catalog();
+        let mut stretches = stretches(&bend(20.0, 180.0, 4.0));
+        let before = stretches.clone();
+        let report = widen_rail_curves(&catalog, &mut stretches, &|_| false);
+        assert_eq!(report.curves, 0, "{report:?}");
+        assert_eq!(report.unreached, 1, "{report:?}");
+        assert_eq!(before, stretches);
+    }
+
+    #[test]
+    fn skipped_stretches_are_not_widened() {
+        let catalog = synthetic_catalog();
+        let mut stretches = stretches(&bend(60.0, 90.0, 300.0));
+        let before = stretches.clone();
+        let report = widen_rail_curves(&catalog, &mut stretches, &|_| true);
+        assert_eq!(report.curves, 0);
+        assert_eq!(before, stretches);
     }
 }

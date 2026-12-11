@@ -230,6 +230,10 @@ fn main() {
         project.grid.land_size = size / 8;
     }
     let tools = Tools::locate().expect("tools");
+    if std::env::var("NAVES_RAIL_FIT").is_ok() {
+        rail_fit_probe(dir, &project, &tools);
+        return;
+    }
     if let Ok(switch) = std::env::var("NAVES_RAIL") {
         rail_measure(dir, &mut project, &tools, &switch, solve == Solve::Grid);
         if std::env::var("NAVES_RAIL_ONLY").is_ok() {
@@ -9023,6 +9027,108 @@ mod tests {
     }
 }
 
+/// `NAVES_RAIL_FIT=1`: only the rail fit, in seconds: the rail ways of the project's OpenStreetMap data as stretches, widened
+/// (unless `NAVES_RAIL_WIDEN=off`) and fitted line by line with the catalog of the game, a `FIT` line for each stretch.
+fn rail_fit_probe(dir: &Path, project: &Project, tools: &Tools) {
+    use naves_core::catalog::Family;
+    let frame = MapGeo::new(project).expect("frame");
+    let data = project_data(dir, project).expect("osm").expect("osm data");
+    let window = frame.window(100.0).expect("window");
+    let ways = naves_core::osm::rail_ways_from(&data, window);
+    let features = naves_core::features::rail_features(&ways, &frame, project.map_size_m());
+    let rails = naves_core::roadnet::split_rails(&naves_core::roadnet::build_graph(&features)).1;
+    let catalog = road_catalog(tools, &tools.cache_dir).expect("catalog");
+    let trackbed: BTreeSet<i64> = features
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.kind,
+                naves_core::features::FeatureKind::Rail {
+                    trackbed_only: true,
+                    ..
+                }
+            )
+        })
+        .map(|f| f.way_id)
+        .collect();
+    let skip = |s: &naves_core::roadnet::Stretch| {
+        s.tunnel
+            || naves_core::roadnet::stretch_ways(&s.id)
+                .iter()
+                .any(|w| trackbed.contains(w))
+    };
+    let (stretches, lines, r) = if std::env::var("NAVES_RAIL_WIDEN").as_deref() == Ok("off") {
+        let lines =
+            naves_core::roadplace::place_rail_lines(&catalog, &rails.stretches, &|_| false, &skip);
+        (
+            rails.stretches.clone(),
+            lines,
+            naves_core::railwiden::RailWidenReport::default(),
+        )
+    } else {
+        naves_core::railwiden::place_widened_rails(
+            &catalog,
+            &rails.stretches,
+            &|_| false,
+            &skip,
+            &skip,
+        )
+    };
+    println!(
+        "FIT widened {} unreached {} max_move {:.2}",
+        r.curves, r.unreached, r.max_move_m
+    );
+    if let Ok(id) = std::env::var("NAVES_RAIL_DUMP") {
+        for (before, after) in rails.stretches.iter().zip(&stretches) {
+            if before.id == id {
+                for (name, s) in [("orig", before), ("wide", after)] {
+                    for p in &s.points {
+                        println!("DUMP {name} {:.3} {:.3}", p.0, p.1);
+                    }
+                }
+            }
+        }
+    }
+    let (mut pieces, mut km, mut gaps, mut out) = (0usize, 0.0, 0usize, 0usize);
+    for line in &lines {
+        let len: f64 = stretches
+            .iter()
+            .find(|s| s.id == line.stretch)
+            .map_or(0.0, |s| {
+                s.points
+                    .windows(2)
+                    .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                    .sum()
+            });
+        match &line.outcome {
+            Ok(p) => {
+                pieces += p.pieces.len();
+                km += len / 1000.0;
+                let miss = !p.closed;
+                gaps += usize::from(miss && line.ends_line);
+                println!(
+                    "FIT {} len {len:.1} set {:?} pieces {} gap {:.3} dev {:.2} ends_line {} closed {}",
+                    line.stretch,
+                    p.set == Family::RailSmall,
+                    p.pieces.len(),
+                    p.gap_m,
+                    p.max_deviation_m,
+                    line.ends_line,
+                    p.closed
+                );
+            }
+            Err(e) => {
+                out += 1;
+                println!("FIT {} len {len:.1} LEFT OUT {}", line.stretch, e.reason);
+            }
+        }
+    }
+    println!(
+        "FIT total track_km {km:.3} pieces {pieces} per_km {:.1} line_end_misses {gaps} left_out {out}",
+        pieces as f64 / km.max(1e-9)
+    );
+}
+
 /// `NAVES_RAIL`: the build's pipeline with the rail stage `on` or `off`, and its `BUILD` and `RAIL` blocks.
 fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, grid: bool) {
     use naves_core::catalog::Family;
@@ -9140,6 +9246,10 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
     println!("RAIL trackbed_km {:.3}", report.trackbed_km);
     println!("RAIL pieces {}", report.pieces);
     println!("RAIL pieces_per_km {:.1}", report.pieces_per_km);
+    println!(
+        "RAIL widened_curves {} unreached {} max_move_m {:.2}",
+        report.widened_curves, report.widen_unreached, report.widen_max_move_m
+    );
     println!("RAIL max_grade {:.4}", report.max_grade);
     println!("RAIL max_grade_change {:.4}", report.max_grade_change);
     println!("RAIL bed_cut_m3 {:.0}", report.cut_m3);

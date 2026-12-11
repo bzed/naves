@@ -66,6 +66,7 @@ use naves_core::rail::{
 use naves_core::railbed::{
     bed_strips, claim_at, earthwork_volumes, large_earthwork, profile_height_at,
 };
+use naves_core::railwiden::place_widened_rails;
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadfit::FitRules;
 use naves_core::roadnet::{
@@ -76,7 +77,7 @@ use naves_core::roadnet::{
 };
 use naves_core::roadplace::{
     PlacedKind, PlacedNetwork, PlacedRoad, RailLevel, Underpass, longest_bridge, place_network,
-    place_rail_lines, rail_chains, rail_levels,
+    rail_chains, rail_levels,
 };
 use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
@@ -177,6 +178,12 @@ pub struct RailReport {
     pub sets: BTreeMap<String, usize>,
     /// The set of each stretch: `standard` or `small`, by stretch id.
     pub stretch_sets: BTreeMap<String, String>,
+    /// How many tight curves were widened outward to the radius of the set's tightest arc before the fit.
+    pub widened_curves: usize,
+    /// How many tight curves could not be widened that far (their stretches are fitted as they are).
+    pub widen_unreached: usize,
+    /// The furthest a widened line lies from the line of OpenStreetMap, in metres.
+    pub widen_max_move_m: f64,
 }
 
 impl RailTrack {
@@ -251,6 +258,9 @@ impl RailTrack {
             platforms: self.platforms_made,
             sets,
             stretch_sets,
+            widened_curves: self.widened_curves,
+            widen_unreached: self.widen_unreached,
+            widen_max_move_m: self.widen_max_move_m,
         }
     }
 }
@@ -1563,6 +1573,12 @@ pub struct RailTrack {
     pub track_m: f64,
     /// The length of the lines of the stretches that are a trackbed only, in metres.
     pub trackbed_m: f64,
+    /// How many tight curves were widened outward before the fit.
+    pub widened_curves: usize,
+    /// How many tight curves could not be widened to the radius of the set (left to the fallbacks).
+    pub widen_unreached: usize,
+    /// The furthest a widened line lies from the line of OpenStreetMap, in metres.
+    pub widen_max_move_m: f64,
 }
 
 /// The slot of the first object of the crossings of a rail stretch: the pieces of the track use the slots below it (the
@@ -2503,9 +2519,21 @@ fn place_rails(
         }
         (trackbed, spur, tracks)
     };
-    let mut lines = place_rail_lines(catalog, &rails.stretches, &|s| tags(s).1, &|s| {
-        s.tunnel || tags(s).0
-    });
+    // tight curves are widened outward to the radius of the set's tightest arc before the fit (ruling R18); the widened
+    // line is the line of the stretch from here on: the fit, the bed and the earthwork follow it
+    let mut widened = rails.clone();
+    let (stretches, mut lines, widening) = place_widened_rails(
+        catalog,
+        &rails.stretches,
+        &|s| tags(s).1,
+        &|s| tags(s).0,
+        &|s| s.tunnel || tags(s).0,
+    );
+    widened.stretches = stretches;
+    track.widened_curves = widening.curves;
+    track.widen_unreached = widening.unreached;
+    track.widen_max_move_m = widening.max_move_m;
+    let rails = &widened;
     // no piece is placed outside the map: a chain of bridge models that covers its line may reach past the cut at the
     // map's edge
     let (edge_found, clipped) = clip_to_map(&mut lines, map_m, &rails.stretches);
@@ -5541,7 +5569,7 @@ mod tests {
             [(50.0, 0.0), (50.0, 100.0)],
         );
         let graph = build_graph(&[rail]);
-        let lines = place_rail_lines(
+        let lines = naves_core::roadplace::place_rail_lines(
             &naves_core::catalog::testing::synthetic_catalog(),
             &graph.stretches,
             &|_| false,
@@ -5680,6 +5708,43 @@ mod tests {
         ];
         let rails = split_rails(&build_graph(&features)).1;
         (features, rails)
+    }
+
+    #[test]
+    fn a_tight_bend_is_widened_and_counted_and_the_stretch_is_not_left_out() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        // 300 m north, a right turn of 90 degrees at 60 m radius, 300 m east
+        let mut points = vec![(1000.0, 100.0), (1000.0, 250.0), (1000.0, 400.0)];
+        for i in 1..=30 {
+            let a = std::f64::consts::FRAC_PI_2 * f64::from(i) / 30.0;
+            points.push((1060.0 - 60.0 * a.cos(), 400.0 + 60.0 * a.sin()));
+        }
+        points.push((1210.0, 460.0));
+        points.push((1360.0, 460.0));
+        let way = Feature {
+            id: "osm/way/9/0".to_string(),
+            way_id: 9,
+            source: naves_core::features::Source::Osm,
+            kind: rail_kind(false),
+            nodes: (0..points.len())
+                .map(|i| 9000 + i64::try_from(i).unwrap())
+                .collect(),
+            points,
+        };
+        let features = vec![way];
+        let rails = split_rails(&build_graph(&features)).1;
+        let track = place_rails(&features, &BTreeSet::new(), &rails, &catalog, 2000.0);
+        assert_eq!(track.widened_curves, 1);
+        assert!(track.widen_max_move_m > 1.0, "{}", track.widen_max_move_m);
+        assert!(
+            track
+                .violations
+                .iter()
+                .all(|v| !v.message.contains("left out")),
+            "{:?}",
+            track.violations
+        );
+        assert_eq!(track.sets.len(), 1);
     }
 
     #[test]

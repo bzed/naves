@@ -80,7 +80,14 @@ pub struct FitRules {
     /// The end gap that counts as closed, in metres: [`GAP_CLOSED_M`] for a road; for a rail the sum of the straights
     /// of a run is looked for within this of the run's length (start value 0.02 m).
     pub end_closure_m: f64,
+    /// For a rail run: how far from its length the sum of its straights may be, in metres, when that takes fewer pieces
+    /// (0 for a road and where the end must close: a run is then covered with the sum nearest to it). A stretch in the middle
+    /// of a line may end this far off its node: the stretch after it starts where it ends ([`RAIL_SLACK_M`]).
+    pub slack_m: f64,
 }
+
+/// The slack ([`FitRules::slack_m`]) of the rails of a stretch that does not end its line.
+pub const RAIL_SLACK_M: f64 = 0.5;
 
 impl FitRules {
     /// The rules roads have always been fitted with.
@@ -91,6 +98,7 @@ impl FitRules {
             max_overlap_m: 6.25,
             lateral_tolerance_m: GAP_TOLERATED_M,
             end_closure_m: GAP_CLOSED_M,
+            slack_m: 0.0,
         }
     }
 
@@ -113,6 +121,7 @@ impl FitRules {
             max_overlap_m: 0.0,
             lateral_tolerance_m: 1.0,
             end_closure_m: 0.02,
+            slack_m: 0.0,
         }
     }
 
@@ -1032,7 +1041,12 @@ impl Lattice {
     /// The straights (indices) whose lengths add up to the length nearest to `target_m` that any combination
     /// reaches, in order from the longest, and the exact sum of their lengths in metres (`straights` as the table was
     /// made from). `None` if nothing is within [`LATTICE_REACH_MM`].
-    fn nearest(&self, target_m: f64, straights: &[(String, Variant)]) -> Option<(Vec<usize>, f64)> {
+    fn nearest(
+        &self,
+        target_m: f64,
+        slack_m: f64,
+        straights: &[(String, Variant)],
+    ) -> Option<(Vec<usize>, f64)> {
         let wanted = (target_m / LATTICE_UNIT_M).round();
         if !wanted.is_finite() || wanted < 0.0 || wanted > 1e12 {
             return None;
@@ -1057,7 +1071,23 @@ impl Lattice {
                 .is_some_and(|n| *n != u32::MAX)
         };
         let mut found = None;
+        // with slack: the fewest pieces within it of the target (the nearest of those), if any length there is reached
+        let slack = (slack_m.max(0.0) / LATTICE_UNIT_M).round().min(1e6);
+        #[expect(clippy::cast_possible_truncation, reason = "a rounded value below 1e6")]
+        let slack = slack as i64;
+        if slack > 0 {
+            found = (wanted - slack..=(wanted + slack).min(top))
+                .filter_map(|at| {
+                    let n = *self.fewest.get(usize::try_from(at).ok()?)?;
+                    (n != u32::MAX).then_some((n, (at - wanted).abs(), at))
+                })
+                .min()
+                .map(|(_, _, at)| at);
+        }
         for d in 0..=LATTICE_REACH_MM {
+            if found.is_some() {
+                break;
+            }
             if reached(wanted - d) {
                 found = Some(wanted - d);
                 break;
@@ -1100,14 +1130,14 @@ fn snap_runs(
     goal: Option<(f64, f64)>,
     lattice: &Lattice,
     straights: &[(String, Variant)],
-    min_run: f64,
+    (min_run, slack_m): (f64, f64),
 ) -> bool {
     for i in 0..elems.len() {
         let Some(Element::Run(target)) = elems.get(i) else {
             continue;
         };
         let target = *target;
-        let Some((plan, sum)) = lattice.nearest(target, straights) else {
+        let Some((plan, sum)) = lattice.nearest(target, slack_m, straights) else {
             return false;
         };
         if let Some(e) = elems.get_mut(i) {
@@ -1198,7 +1228,13 @@ pub fn fit_line_with(
         }
         if let Some(lattice) = &lattice
             && !snap_runs(
-                start, &mut elems, &vars, goal_point, lattice, &straights, min_run,
+                start,
+                &mut elems,
+                &vars,
+                goal_point,
+                lattice,
+                &straights,
+                (min_run, rules.slack_m),
             )
         {
             continue;

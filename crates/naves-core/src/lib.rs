@@ -39,6 +39,7 @@ pub mod rail;
 pub mod railbed;
 pub mod railgraph;
 mod railswitch;
+pub mod railwiden;
 pub mod render;
 pub mod reroute;
 pub mod roadfit;
