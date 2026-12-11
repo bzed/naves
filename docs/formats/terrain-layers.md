@@ -273,7 +273,10 @@ checked.
 | cold | `Sakhal` | `Addons/sounds_hpp.pbo` patches `class Sakhal: CAWorld` | `sakhal/Addons/worlds_sakhal.ebo` |
 | dry | `Nasdara` | `nasdara/addons/sounds_nasdara.pbo` and `nasdara/addons/surfaces_nasdara.pbo` patch `class Nasdara: CAWorld` | `nasdara/addons/worlds_nasdara.ebo` |
 
-Both are `CfgWorlds` classes inheriting `CAWorld`, like `Enoch`. What a world class carries can be read off `Enoch`
+Both are `CfgWorlds` classes inheriting `CAWorld`, like `Enoch`. The addon that defines them (`requiredAddons`) is
+`DZ_Worlds_Nasdara` for Nasdara — `surfaces_nasdara.pbo` requires it — and `DZ_Worlds_Sakhal` for Sakhal, the name
+`worlds_sakhal_ce.pbo`, `worlds_sakhal_data.pbo` and `worlds_sakhal_nav.pbo` carry next to their own
+(`DZ_Worlds_Sakhal_CE` and so on); both live in the obfuscated `worlds_*.ebo` and cannot be read directly. What a world class carries can be read off `Enoch`
 (`Addons/worlds_enoch.pbo`): `worldName`, `ceFiles`, `class Weather` (`Overcast` → `Weather1` … `Weather12`, each with
 `overcast`, `sky`, `skyR`, `cloud`, `farCloud`, `horizon`, `godrayStrength`, …), `class OutsideTerrain`, `class Grid`,
 `class Navmesh`, the ocean materials (`oceanMaterial`, `hasOcean`), `class UsedTerrainMaterials`,

@@ -44,6 +44,40 @@ impl Climate {
         }
     }
 
+    /// The `CfgWorlds` class the world inherits: Livonia's `Enoch`, and the classes of Sakhal and Nasdara
+    /// (`docs/formats/terrain-layers.md`).
+    #[must_use]
+    pub fn world_class(self) -> &'static str {
+        match self {
+            Climate::Temperate => "Enoch",
+            Climate::Cold => "Sakhal",
+            Climate::Dry => "Nasdara",
+        }
+    }
+
+    /// The addon that defines [`Climate::world_class`], for the world's `requiredAddons`: Enoch's class comes from
+    /// `Addons/worlds_enoch.pbo`, and the class of the other two from the pack their own addons require
+    /// (`DZ_Worlds_Sakhal`, `DZ_Worlds_Nasdara`).
+    #[must_use]
+    pub fn world_addon(self) -> &'static str {
+        match self {
+            Climate::Temperate => "DZ_Worlds_Enoch",
+            Climate::Cold => "DZ_Worlds_Sakhal",
+            Climate::Dry => "DZ_Worlds_Nasdara",
+        }
+    }
+
+    /// The world of the DayZ Server's own missions (`mpmissions/dayzOffline.<this>`) whose `cfggameplay.json` carries
+    /// the temperatures of the climate.
+    #[must_use]
+    pub fn mission_world(self) -> &'static str {
+        match self {
+            Climate::Temperate => "enoch",
+            Climate::Cold => "sakhal",
+            Climate::Dry => "nasdara",
+        }
+    }
+
     /// Whether this is the default climate, which a project file leaves out.
     #[must_use]
     pub fn is_temperate(&self) -> bool {

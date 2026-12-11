@@ -152,6 +152,18 @@ impl FakeEnv {
             &common.join("Proton Hotfix/files/bin/wineserver"),
             WINESERVER,
         )?;
+        // the client's surface packs, whose texture files a build only checks for
+        for pbo in [
+            "Addons/surfaces_bliss.pbo",
+            "sakhal/Addons/surfaces_sakhal.pbo",
+            "nasdara/addons/surfaces_nasdara.pbo",
+        ] {
+            let path = common.join("DayZ").join(pbo);
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(path, "")?;
+        }
         let enoch = server.join("mpmissions/dayzOffline.enoch");
         std::fs::create_dir_all(enoch.join("db"))?;
         std::fs::write(enoch.join("cfgplayerspawnpoints.xml"), SPAWNS)?;

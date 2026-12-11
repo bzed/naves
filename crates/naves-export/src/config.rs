@@ -3,12 +3,14 @@
 
 //! The world's `config.cpp`, generated as text.
 //!
-//! The world inherits from Livonia's world class (`class <world>: Enoch`) so that sky, clouds, weather, ocean
-//! and terrain materials come from the game by reference, not copied (without them the game client crashes
-//! when it starts drawing the world). Livonia's navmesh and holes are replaced by empty classes. The
-//! field list is what `tools/bridge-experiment/config.cpp` needed for binarize and a 1.30 server to
+//! The world inherits the world class of its climate (`class <world>: <class>`, `Enoch` for a temperate map) so
+//! that sky, clouds, weather, ocean and terrain materials come from the game by reference, not copied (without them
+//! the game client crashes when it starts drawing the world). Livonia's navmesh and holes are replaced by empty
+//! classes. The field list is what `tools/bridge-experiment/config.cpp` needed for binarize and a 1.30 server to
 //! load a world, see `docs/formats/binarize-world.md`. The text contains no Bohemia content, only paths
 //! that refer to files of the game.
+
+use std::collections::BTreeSet;
 
 use naves_core::heightmap::Heightmap;
 use naves_core::ident::ascii_name;
@@ -98,25 +100,44 @@ pub(crate) fn navmesh_seed(project: &Project, hm: &Heightmap) -> [f64; 3] {
 /// The `config.cpp` text of the project's world; `hm` supplies the highest point for `centerPosition`.
 #[must_use]
 pub fn world_config(project: &Project, hm: &Heightmap) -> String {
-    world_config_with(project, hm, false, &[])
+    world_config_with(project, hm, false, &[], &[])
+}
+
+/// The `requiredAddons` of the world: the addons every world of Náves needs, the world addon that defines the class
+/// it inherits, the road pieces when the world has roads, and the surface packs its tile materials name, sorted and
+/// each once.
+fn required_addons(project: &Project, road_objects: bool, surface_addons: &[&str]) -> String {
+    let mut addons: BTreeSet<&str> = BTreeSet::from([
+        "DZ_Data",
+        "DZ_Surfaces_Bliss",
+        project.climate.world_addon(),
+    ]);
+    if road_objects {
+        addons.insert("DZ_Structures_Roads");
+    }
+    addons.extend(surface_addons.iter().copied());
+    addons
+        .iter()
+        .map(|addon| format!("\"{addon}\""))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Like [`world_config`]. With `road_objects` the world lists the addon of the road pieces among the ones it
 /// requires, so that the game loads their models. `names` become the entries of `class Names` next to `Center`, which
-/// the in-game map shows as place names.
+/// the in-game map shows as place names. `surface_addons` are the surface packs the tile materials of the map name
+/// (see [`crate::layers::LayerSet::addons`]), which the world has to require as well.
 #[must_use]
 pub fn world_config_with(
     project: &Project,
     hm: &Heightmap,
     road_objects: bool,
     names: &[PlaceName],
+    surface_addons: &[&str],
 ) -> String {
-    let addons = if road_objects {
-        r#""DZ_Data", "DZ_Surfaces_Bliss", "DZ_Worlds_Enoch", "DZ_Structures_Roads""#
-    } else {
-        r#""DZ_Data", "DZ_Surfaces_Bliss", "DZ_Worlds_Enoch""#
-    };
+    let addons = required_addons(project, road_objects, surface_addons);
     let world = &project.world;
+    let base = project.climate.world_class();
     let map = project.map_size_m();
     let top = hm.min_max().1;
     // The generation seed must lie on a polygon of the world: dayzmake-core only picks up the island of
@@ -146,12 +167,12 @@ class CfgWorldList {{
 }};
 class CfgWorlds {{
     class CAWorld;
-    class Enoch: CAWorld {{
+    class {base}: CAWorld {{
         class Navmesh {{
             class GenParams;
         }};
     }};
-    class {world}: Enoch {{
+    class {world}: {base} {{
         access = 3;
         description = "{shown}";
         worldName = "{path}\{world}.wrp";

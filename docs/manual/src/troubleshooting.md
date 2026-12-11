@@ -518,6 +518,23 @@ edit. A stroke or shape of `edits/terrain.toml` with nothing on the map is repor
 outside the map`) and kept in the file, and so is a placed model or a bridge replacement of `edits/objects.toml`
 (`Placed model 1 lies outside the map`): it is not built.
 
+## Ground
+
+**`ground_material_missing`: "... is not installed (...): rock, forest_conifer, snow keep the temperate material ..."**
+The install has no surface pack (`surfaces_sakhal.pbo` in `sakhal/`, `surfaces_nasdara.pbo` in `nasdara/`) that the
+climate's ground materials name, usually because the **Sakhal** or **Nasdara** DLC folder is not installed. The
+classes the pack would draw keep the temperate material instead (a map with snow needs the Sakhal pack even under a
+temperate climate, a map with sand the Nasdara one), so a missing pack leaves those classes without their texture.
+Install the game's DLC folders, or accept the temperate surfaces. The warning comes once per pack and names the pack,
+its archive and the classes; without a known client install (`DAYZ`) nothing is checked.
+
+**`ground_class_merged` (information)**
+A terrain tile has four material slots and each tile picks its own four ground classes, so a class that occurs on a
+tile with four larger ones is drawn with the nearest class's material (its mask pixels take that slot, its colour on
+the satellite image stays). `build/report.json` lists one entry per such class under `ground.merged`, with `share`,
+the fraction of the map's mask pixels that changed slot. Nothing to do: the entry names the class and says how much of
+the map it costs. Merging is the exception, so a large share means that what draws the class is worth a look.
+
 ## Navigation mesh
 
 **`port 36533 is in use; is DayZ already running?`**

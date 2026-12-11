@@ -14,11 +14,12 @@
 
 use std::collections::BTreeMap;
 
+use naves_core::climate::Climate;
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::imagery::{ImageryRaster, TileImagery, merge};
 use naves_core::project::Project;
 use naves_core::surface::{GroundLimits, SurfaceClass, SurfaceGrid, procedural_grid};
-use naves_export::layers::{Materials, build_layers, tile_grid, tile_palette};
+use naves_export::layers::{Materials, build_layers, climate_materials, tile_grid, tile_palette};
 
 const PREFIX: &str = "naves\\worlds\\t";
 /// The ground lines in map metres for these tests: bare ground above 1000 m, no snow.
@@ -38,7 +39,15 @@ fn flat(size: u32, height: f32) -> Heightmap {
 
 /// The layers of `hm` with the procedural ground.
 fn layers(hm: &Heightmap, land_size: u32) -> naves_export::layers::LayerSet {
-    build_layers(hm, land_size, PREFIX, &procedural_grid(hm, LIMITS), None).unwrap()
+    build_layers(
+        hm,
+        land_size,
+        PREFIX,
+        &procedural_grid(hm, LIMITS),
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap()
 }
 
 fn file<'a>(files: &'a [(String, Vec<u8>)], name: &str) -> &'a [u8] {
@@ -232,7 +241,15 @@ fn every_class_has_its_mask_colour() {
         12..=14 => SurfaceClass::ForestConifer,
         _ => SurfaceClass::Soil,
     });
-    let set = build_layers(&flat(256, 100.0), 32, PREFIX, &grid, None).unwrap();
+    let set = build_layers(
+        &flat(256, 100.0),
+        32,
+        PREFIX,
+        &grid,
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap();
     // the shares per tile: grass half, rock a quarter, the conifer floor a fifth, soil the rest
     for (tx, ty) in [(0_u32, 0_u32), (1, 0), (0, 3), (3, 3)] {
         let tile = format!("{tx:03}_{ty:03}");
@@ -271,10 +288,18 @@ fn every_class_has_its_mask_colour() {
 
 #[test]
 fn every_class_has_a_material() {
-    let materials = Materials::TEMPERATE;
-    for class in SurfaceClass::ALL {
-        assert!(materials.get(class).is_some(), "{}", class.id());
+    for climate in [Climate::Temperate, Climate::Cold, Climate::Dry] {
+        let materials = Materials::of(climate);
+        for class in SurfaceClass::ALL {
+            assert!(
+                materials.get(class).is_some(),
+                "{} under {}",
+                class.id(),
+                climate.id()
+            );
+        }
     }
+    let materials = Materials::TEMPERATE;
     let of = |class| {
         let material = materials.get(class).unwrap();
         (material.nopx, material.ca)
@@ -321,6 +346,60 @@ fn every_class_has_a_material() {
 }
 
 #[test]
+fn a_missing_climate_material_falls_back_and_warns() {
+    // a client install with the Livonia pack only: the Sakhal and Nasdara DLC folders are not there
+    let dir = tempfile::tempdir().unwrap();
+    let install = dir.path();
+    std::fs::create_dir_all(install.join("Addons")).unwrap();
+    std::fs::write(install.join("Addons/surfaces_bliss.pbo"), "").unwrap();
+    let ca = |materials: &Materials, class: SurfaceClass| {
+        materials
+            .get(class)
+            .map(|material| material.ca)
+            .unwrap_or_default()
+    };
+    let cold = climate_materials(Climate::Cold, Some(install));
+    assert_eq!(
+        ca(&cold.materials, SurfaceClass::Grass),
+        ca(&Materials::TEMPERATE, SurfaceClass::Grass),
+        "a class whose pack is missing keeps the temperate material"
+    );
+    let missing: Vec<&str> = cold.missing.iter().map(|pack| pack.addon).collect();
+    assert_eq!(
+        missing,
+        ["DZ_Surfaces_Nasdara", "DZ_Surfaces_Sakhal"],
+        "one entry per missing pack, sorted"
+    );
+    let sakhal = cold
+        .missing
+        .iter()
+        .find(|pack| pack.addon == "DZ_Surfaces_Sakhal")
+        .unwrap();
+    assert_eq!(sakhal.pbo, "sakhal/Addons/surfaces_sakhal.pbo");
+    assert!(
+        sakhal.classes.contains(&SurfaceClass::Rock)
+            && sakhal.classes.contains(&SurfaceClass::ForestConifer),
+        "the classes that keep the temperate material: {:?}",
+        sakhal.classes
+    );
+
+    // with every pack installed the climate's own materials are used
+    std::fs::create_dir_all(install.join("sakhal/Addons")).unwrap();
+    std::fs::write(install.join("sakhal/Addons/surfaces_sakhal.pbo"), "").unwrap();
+    std::fs::create_dir_all(install.join("nasdara/addons")).unwrap();
+    std::fs::write(install.join("nasdara/addons/surfaces_nasdara.pbo"), "").unwrap();
+    let cold = climate_materials(Climate::Cold, Some(install));
+    assert!(cold.missing.is_empty(), "{:?}", cold.missing);
+    assert_eq!(
+        ca(&cold.materials, SurfaceClass::Grass),
+        "dz\\surfaces_sakhal\\data\\terrain\\sakhal_grass_green_ca.paa"
+    );
+    // no install known: nothing is checked
+    let unchecked = climate_materials(Climate::Cold, None);
+    assert_eq!(unchecked.missing, Vec::new());
+}
+
+#[test]
 fn rvmat_lists_the_palette_of_the_tile() {
     // a tile of grass and rock only: two slots, the other two stay empty
     let grid = column_bands(|col| {
@@ -330,7 +409,15 @@ fn rvmat_lists_the_palette_of_the_tile() {
             SurfaceClass::Rock
         }
     });
-    let set = build_layers(&flat(256, 100.0), 32, PREFIX, &grid, None).unwrap();
+    let set = build_layers(
+        &flat(256, 100.0),
+        32,
+        PREFIX,
+        &grid,
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap();
     let text = rvmat(&set, "000-000");
     let dir = "dz\\surfaces_bliss\\data\\terrain\\";
     for (slot, name) in ["en_grass1", "en_stones"].iter().enumerate() {
@@ -365,6 +452,7 @@ fn baked_shading_stays_light() {
         32,
         PREFIX,
         &SurfaceGrid::from_fn(64, 16.0, |_, _| SurfaceClass::Rock),
+        &Materials::TEMPERATE,
         None,
     )
     .unwrap();
@@ -514,7 +602,15 @@ fn each_tile_writes_its_own_palette() {
             SurfaceClass::Rock
         }
     });
-    let set = build_layers(&flat(256, 100.0), 32, PREFIX, &grid, None).unwrap();
+    let set = build_layers(
+        &flat(256, 100.0),
+        32,
+        PREFIX,
+        &grid,
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap();
     let bliss = "dz\\surfaces_bliss\\data\\terrain\\";
     let stage = |slot: usize, texture: &str| {
         format!(
@@ -560,7 +656,15 @@ fn the_mask_colour_follows_the_tile_slot() {
             SurfaceClass::Grass
         }
     });
-    let set = build_layers(&flat(256, 100.0), 32, PREFIX, &grid, None).unwrap();
+    let set = build_layers(
+        &flat(256, 100.0),
+        32,
+        PREFIX,
+        &grid,
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap();
     let mask = |tile: &str| {
         image::load_from_memory(file(&set.files, &format!("data/layers/m_{tile}_lca.png")))
             .unwrap()
@@ -614,8 +718,24 @@ fn merges_are_counted() {
     let with_meadow =
         SurfaceGrid::from_fn(64, 16.0, |col, row| bands(SurfaceClass::Meadow, col, row));
     let as_grass = SurfaceGrid::from_fn(64, 16.0, |col, row| bands(SurfaceClass::Grass, col, row));
-    let merged_set = build_layers(&flat(256, 100.0), 32, PREFIX, &with_meadow, None).unwrap();
-    let plain_set = build_layers(&flat(256, 100.0), 32, PREFIX, &as_grass, None).unwrap();
+    let merged_set = build_layers(
+        &flat(256, 100.0),
+        32,
+        PREFIX,
+        &with_meadow,
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap();
+    let plain_set = build_layers(
+        &flat(256, 100.0),
+        32,
+        PREFIX,
+        &as_grass,
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap();
     // the mask and the tile materials do not depend on the merged class, the satellite image does
     for ((name, merged_bytes), (plain_name, plain_bytes)) in
         merged_set.files.iter().zip(&plain_set.files)
@@ -701,7 +821,15 @@ fn with_imagery(
         composite: &composite,
         project: p,
     };
-    build_layers(hm, 32, PREFIX, &procedural_grid(hm, LIMITS), Some(&imagery)).unwrap()
+    build_layers(
+        hm,
+        32,
+        PREFIX,
+        &procedural_grid(hm, LIMITS),
+        &Materials::TEMPERATE,
+        Some(&imagery),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -833,7 +961,15 @@ fn forest() -> SurfaceGrid {
 
 #[test]
 fn a_tile_of_one_class_lists_only_its_material() {
-    let set = build_layers(&flat(256, 100.0), 32, PREFIX, &forest(), None).unwrap();
+    let set = build_layers(
+        &flat(256, 100.0),
+        32,
+        PREFIX,
+        &forest(),
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap();
     // one class on every tile: the material has one layer and five empty ones
     let text = rvmat(&set, "001-001");
     let dir = "dz\\surfaces_bliss\\data\\terrain\\";
@@ -882,7 +1018,15 @@ fn with_tarmac() -> SurfaceGrid {
 
 #[test]
 fn a_tile_with_tarmac_lists_the_tarmac_textures_and_selects_them_in_its_mask() {
-    let set = build_layers(&flat(256, 100.0), 32, PREFIX, &with_tarmac(), None).unwrap();
+    let set = build_layers(
+        &flat(256, 100.0),
+        32,
+        PREFIX,
+        &with_tarmac(),
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap();
     let dir = "dz\\surfaces_bliss\\data\\terrain\\";
     // tile (0, 0) counts from the north-west and holds the tarmac: the conifer floor has the larger share, so the
     // tarmac takes slot 1
@@ -923,7 +1067,15 @@ fn a_tile_with_tarmac_lists_the_tarmac_textures_and_selects_them_in_its_mask() {
 
 #[test]
 fn a_tarmac_cell_shows_the_tarmac_colour_on_the_satellite_image() {
-    let set = build_layers(&flat(256, 100.0), 32, PREFIX, &with_tarmac(), None).unwrap();
+    let set = build_layers(
+        &flat(256, 100.0),
+        32,
+        PREFIX,
+        &with_tarmac(),
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap();
     let sat = image::load_from_memory(file(&set.files, "data/layers/s_000_000_lco.png"))
         .unwrap()
         .to_rgb8();

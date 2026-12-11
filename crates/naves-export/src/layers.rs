@@ -8,10 +8,12 @@
 //! material index are south row first like the heightmap.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
+use std::path::Path;
 
 use image::{ImageFormat, RgbImage, RgbaImage};
+use naves_core::climate::Climate;
 use naves_core::heightmap::Heightmap;
 use naves_core::imagery::{ImageryError, MapRect, TileImagery};
 use naves_core::surface::{SurfaceClass, SurfaceGrid};
@@ -109,46 +111,85 @@ impl TileGrid {
 
 /// A surface's terrain textures: the normal map and the colour map of a ground class. The class itself carries the
 /// colour of the satellite image ([`SurfaceClass::rgb`]).
+///
+/// Every texture lives in one of the surface packs of the install, which a project needs at build time: `addon` is
+/// the pack's `CfgPatches` class (a world lists it in `requiredAddons`) and `pbo` its archive, relative to the
+/// install (`docs/formats/terrain-layers.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Material {
     /// Normal/height texture path (`_nopx`).
     pub nopx: &'static str,
     /// Colour texture path (`_ca`).
     pub ca: &'static str,
+    /// The pack's `CfgPatches` class, as a world names it in `requiredAddons`.
+    pub addon: &'static str,
+    /// The pack's archive, relative to the DayZ install.
+    pub pbo: &'static str,
 }
 
-/// The material of surface `name` of `pack`: `<pack>\data\terrain\<name>_nopx.paa` and `..._ca.paa`.
+/// The material of surface `name` of `pack`: `<pack>\data\terrain\<name>_nopx.paa` and `..._ca.paa`, from the
+/// surface pack `addon` in `pbo`.
 macro_rules! surface {
-    ($pack:literal, $name:literal) => {
+    ($pack:literal, $name:literal, $addon:literal, $pbo:literal) => {
         Material {
             nopx: concat!($pack, "\\data\\terrain\\", $name, "_nopx.paa"),
             ca: concat!($pack, "\\data\\terrain\\", $name, "_ca.paa"),
+            addon: $addon,
+            pbo: $pbo,
         }
     };
 }
 
-/// The material of a surface of the Livonia pack `surfaces_bliss`.
+/// The material of a surface of the Livonia pack `surfaces_bliss`, which ships with the game.
 macro_rules! bliss {
     ($name:literal) => {
-        surface!("dz\\surfaces_bliss", $name)
+        surface!(
+            "dz\\surfaces_bliss",
+            $name,
+            "DZ_Surfaces_Bliss",
+            "Addons/surfaces_bliss.pbo"
+        )
+    };
+}
+
+/// The material of a surface of the Sakhal DLC pack `surfaces_sakhal`.
+macro_rules! sakhal {
+    ($name:literal) => {
+        surface!(
+            "dz\\surfaces_sakhal",
+            $name,
+            "DZ_Surfaces_Sakhal",
+            "sakhal/Addons/surfaces_sakhal.pbo"
+        )
+    };
+}
+
+/// The material of a surface of the Nasdara DLC pack `surfaces_nasdara`, whose PBO prefix is `surfaces_takistan`.
+macro_rules! nasdara {
+    ($name:literal) => {
+        surface!(
+            "dz\\surfaces_takistan",
+            $name,
+            "DZ_Surfaces_Nasdara",
+            "nasdara/addons/surfaces_nasdara.pbo"
+        )
     };
 }
 
 /// The material of every ground class: what a tile material names in the stage of a slot, and what the game draws
 /// where the mask selects it.
 ///
-/// Which set a build uses is the climate's business (design 5.1); until the climate picks it, every project uses
-/// [`Materials::TEMPERATE`].
+/// There is one table per climate (design 5.1); [`Materials::of`] returns the one a project uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Materials {
     entries: [(SurfaceClass, Material); SurfaceClass::ALL.len()],
 }
 
 impl Materials {
-    /// The temperate materials (design 5.1): the surfaces of the Livonia pack `surfaces_bliss`, except snow from the
-    /// Sakhal pack and sand from the Nasdara one (whose PBO prefix is `surfaces_takistan`). A meadow, a scrub, an
-    /// orchard and every other class that borrows a texture keeps its own class on the satellite image; flowers have
-    /// no `_nopx` file of their own, so the meadow borrows the grass one (see `docs/formats/terrain-layers.md`).
+    /// The temperate materials: the surfaces of the Livonia pack `surfaces_bliss`, except snow from the Sakhal pack
+    /// and sand from the Nasdara one. A meadow, a scrub, an orchard and every other class that borrows a texture
+    /// keeps its own class on the satellite image; flowers have no `_nopx` file of their own, so the meadow borrows
+    /// the grass one (see `docs/formats/terrain-layers.md`).
     pub const TEMPERATE: Materials = Materials {
         entries: [
             (SurfaceClass::Grass, bliss!("en_grass1")),
@@ -163,6 +204,8 @@ impl Materials {
                 Material {
                     nopx: "dz\\surfaces_bliss\\data\\terrain\\en_grass1_nopx.paa",
                     ca: "dz\\surfaces_bliss\\data\\terrain\\en_flowers1_ca.paa",
+                    addon: "DZ_Surfaces_Bliss",
+                    pbo: "Addons/surfaces_bliss.pbo",
                 },
             ),
             (SurfaceClass::Farmland, bliss!("en_stubble")),
@@ -170,16 +213,70 @@ impl Materials {
             (SurfaceClass::Orchard, bliss!("en_grass1")),
             (SurfaceClass::Settlement, bliss!("en_soil")),
             (SurfaceClass::WaterBed, bliss!("en_soil")),
-            (
-                SurfaceClass::Snow,
-                surface!("dz\\surfaces_sakhal", "sakhal_snow"),
-            ),
-            (
-                SurfaceClass::Sand,
-                surface!("dz\\surfaces_takistan", "nasdara_sand"),
-            ),
+            (SurfaceClass::Snow, sakhal!("sakhal_snow")),
+            (SurfaceClass::Sand, nasdara!("nasdara_sand")),
         ],
     };
+
+    /// The cold materials: Sakhal's surfaces, which have a grass, a gravel and two forest floors of their own. The
+    /// pack has no soil, so soil, farmland, the settlement and the water bed keep Livonia's `en_soil`, and tarmac
+    /// stays `en_tarmac_old`.
+    pub const COLD: Materials = Materials {
+        entries: [
+            (SurfaceClass::Grass, sakhal!("sakhal_grass_green")),
+            (SurfaceClass::Rock, sakhal!("sakhal_gravel")),
+            (SurfaceClass::ForestConifer, sakhal!("sakhal_forest_spruce")),
+            (
+                SurfaceClass::ForestDeciduous,
+                sakhal!("sakhal_forest_birch"),
+            ),
+            (SurfaceClass::Soil, bliss!("en_soil")),
+            (SurfaceClass::Tarmac, bliss!("en_tarmac_old")),
+            (SurfaceClass::Meadow, sakhal!("sakhal_grass_brown")),
+            (SurfaceClass::Farmland, bliss!("en_soil")),
+            (SurfaceClass::Scrub, sakhal!("sakhal_grass_green")),
+            (SurfaceClass::Orchard, sakhal!("sakhal_grass_green")),
+            (SurfaceClass::Settlement, bliss!("en_soil")),
+            (SurfaceClass::WaterBed, bliss!("en_soil")),
+            (SurfaceClass::Snow, sakhal!("sakhal_snow")),
+            (SurfaceClass::Sand, nasdara!("nasdara_sand")),
+        ],
+    };
+
+    /// The dry materials: Nasdara's dry grass, stony ground and one pine forest floor. The pack has a soil, which
+    /// soil, farmland, the settlement and the water bed take; a meadow is the same dry grass (the pack's flower
+    /// surfaces have no `_nopx` file), and tarmac stays Livonia's `en_tarmac_old`.
+    pub const DRY: Materials = Materials {
+        entries: [
+            (SurfaceClass::Grass, nasdara!("nasdara_grass_dry")),
+            (SurfaceClass::Rock, nasdara!("nasdara_stony")),
+            (SurfaceClass::ForestConifer, nasdara!("nasdara_forest_pine")),
+            (
+                SurfaceClass::ForestDeciduous,
+                nasdara!("nasdara_forest_pine"),
+            ),
+            (SurfaceClass::Soil, nasdara!("nasdara_soil")),
+            (SurfaceClass::Tarmac, bliss!("en_tarmac_old")),
+            (SurfaceClass::Meadow, nasdara!("nasdara_grass_dry")),
+            (SurfaceClass::Farmland, nasdara!("nasdara_soil")),
+            (SurfaceClass::Scrub, nasdara!("nasdara_grass_dry")),
+            (SurfaceClass::Orchard, nasdara!("nasdara_grass_dry")),
+            (SurfaceClass::Settlement, nasdara!("nasdara_soil")),
+            (SurfaceClass::WaterBed, nasdara!("nasdara_soil")),
+            (SurfaceClass::Snow, sakhal!("sakhal_snow")),
+            (SurfaceClass::Sand, nasdara!("nasdara_sand")),
+        ],
+    };
+
+    /// The materials of `climate`.
+    #[must_use]
+    pub fn of(climate: Climate) -> &'static Materials {
+        match climate {
+            Climate::Temperate => &Materials::TEMPERATE,
+            Climate::Cold => &Materials::COLD,
+            Climate::Dry => &Materials::DRY,
+        }
+    }
 
     /// The material of `class`.
     #[must_use]
@@ -188,6 +285,70 @@ impl Materials {
             .iter()
             .find(|(entry, _)| *entry == class)
             .map(|(_, material)| material)
+    }
+}
+
+/// A surface pack that the install lacks, and the ground classes that keep the temperate material because of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingPack {
+    /// The pack's `CfgPatches` class.
+    pub addon: &'static str,
+    /// The pack's archive, relative to the DayZ install.
+    pub pbo: &'static str,
+    /// The classes whose material `addon` holds.
+    pub classes: Vec<SurfaceClass>,
+}
+
+/// The materials of a climate, and the packs of the install that it names but does not have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClimateMaterials {
+    /// The material of every class: the climate's own, or for a class whose pack is missing the temperate one.
+    pub materials: Materials,
+    /// One entry per missing pack, in the order of the addon names.
+    pub missing: Vec<MissingPack>,
+}
+
+/// The materials of `climate` for a project whose DayZ install is `install` (the folder with `Addons/`), with every
+/// class whose surface pack the install lacks falling back to the temperate material of the class.
+///
+/// A missing pack is reported so that the build can say so (`ground_material_missing`); a missing DLC folder (the
+/// Sakhal or Nasdara surfaces) is the usual cause. Without an install (`None`, or a folder without `Addons/`)
+/// nothing is checked and nothing falls back.
+#[must_use]
+pub fn climate_materials(climate: Climate, install: Option<&Path>) -> ClimateMaterials {
+    let materials = *Materials::of(climate);
+    let temperate = Materials::TEMPERATE;
+    let install = install.filter(|dir| dir.join("Addons").is_dir());
+    let Some(install) = install else {
+        return ClimateMaterials {
+            materials,
+            missing: Vec::new(),
+        };
+    };
+    let mut missing: BTreeMap<(&'static str, &'static str), Vec<SurfaceClass>> = BTreeMap::new();
+    let mut entries = materials.entries;
+    for (class, material) in &mut entries {
+        if install.join(material.pbo).is_file() {
+            continue;
+        }
+        missing
+            .entry((material.addon, material.pbo))
+            .or_default()
+            .push(*class);
+        if let Some(own) = temperate.get(*class) {
+            *material = *own;
+        }
+    }
+    ClimateMaterials {
+        materials: Materials { entries },
+        missing: missing
+            .into_iter()
+            .map(|((addon, pbo), classes)| MissingPack {
+                addon,
+                pbo,
+                classes,
+            })
+            .collect(),
     }
 }
 
@@ -317,9 +478,14 @@ pub struct LayerSet {
     pub material_index: Vec<u16>,
     /// Files relative to the world folder, with `/` separators: PNG images and tile materials.
     pub files: Vec<(String, Vec<u8>)>,
+    /// The surface packs (`CfgPatches` classes) whose material a tile of the map names: what the world's
+    /// `requiredAddons` needs next to its own.
+    pub addons: BTreeSet<&'static str>,
     /// Mask pixels per ground class that a tile draws with the slot of another class, summed over the whole map:
     /// what the `ground_class_merged` report reads.
     pub merged: BTreeMap<SurfaceClass, u64>,
+    /// Mask pixels the map writes, the overlaps of the tiles included: the whole that `merged` counts a share of.
+    pub pixels: u64,
     /// Share of the map that the imagery covers (0 without imagery).
     pub imagery_share: f64,
 }
@@ -466,7 +632,8 @@ fn tile_slots(
 /// Builds satellite images, masks and tile materials for the whole map.
 ///
 /// `land_size` is the material grid size (a multiple of 8); `prefix` is the world's in-game path, for
-/// example `naves\worlds\berchtesgaden`; `surfaces` decides the ground of every position. Where `imagery`
+/// example `naves\worlds\berchtesgaden`; `surfaces` decides the ground of every position and `materials` the
+/// textures every ground class gets (the table of the world's climate). Where `imagery`
 /// covers a pixel, the satellite image shows it (times the project's brightness, without baked shading);
 /// everywhere else the class colour with its shading.
 ///
@@ -481,6 +648,7 @@ pub fn build_layers(
     land_size: u32,
     prefix: &str,
     surfaces: &SurfaceGrid,
+    materials: &Materials,
     imagery: Option<&TileImagery<'_>>,
 ) -> Result<LayerSet, ImageryError> {
     let map_size_m = f64::from(hm.size) * f64::from(hm.cell_m);
@@ -501,6 +669,8 @@ pub fn build_layers(
             }
             all
         });
+    let pixels = u64::try_from(coords.len()).unwrap_or(0)
+        * u64::from(grid.tile_px).saturating_mul(u64::from(grid.tile_px));
     let rendered: Vec<TileImages> = coords
         .par_iter()
         .zip(palettes.par_iter())
@@ -512,10 +682,11 @@ pub fn build_layers(
         .iter()
         .fold((0_u64, 0_u64), |(c, i), t| (c + t.covered, i + t.inside));
 
-    let mut materials = vec![String::new()];
+    let mut rvmats = vec![String::new()];
     let mut files = Vec::with_capacity(coords.len() * 3);
+    let mut addons = BTreeSet::new();
     for ((&(tx, ty), images), (slots, _)) in coords.iter().zip(rendered).zip(&palettes) {
-        materials.push(format!("{prefix}\\data\\layers\\p_{tx:03}-{ty:03}.rvmat"));
+        rvmats.push(format!("{prefix}\\data\\layers\\p_{tx:03}-{ty:03}.rvmat"));
         files.push((
             format!("data/layers/s_{tx:03}_{ty:03}_lco.png"),
             images.satellite,
@@ -524,10 +695,14 @@ pub fn build_layers(
             format!("data/layers/m_{tx:03}_{ty:03}_lca.png"),
             images.mask,
         ));
+        for class in slots.palette.slots.iter().flatten() {
+            if let Some(material) = materials.get(*class) {
+                addons.insert(material.addon);
+            }
+        }
         files.push((
             format!("data/layers/p_{tx:03}-{ty:03}.rvmat"),
-            tile_material(&grid, tx, ty, prefix, &slots.palette, &Materials::TEMPERATE)
-                .into_bytes(),
+            tile_material(&grid, tx, ty, prefix, &slots.palette, materials).into_bytes(),
         ));
     }
 
@@ -554,10 +729,12 @@ pub fn build_layers(
         covered as f64 / inside as f64
     };
     Ok(LayerSet {
-        materials,
+        materials: rvmats,
         material_index,
         files,
+        addons,
         merged,
+        pixels,
         imagery_share,
     })
 }

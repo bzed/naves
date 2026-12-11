@@ -38,7 +38,7 @@ dem = ["dem/Copernicus_DSM_COG_10_N47_00_E012_00_DEM.tif"]
 |---|---|---|
 | `name` | given to `naves new` | any text; shown in the GUI and as the map's name in the game |
 | `world` | derived from `name` | ASCII identifier, `^[a-z][a-z0-9_]*$`; used for the config class, the PBO prefix and file names |
-| `climate` | `"temperate"` | `"temperate"`, `"cold"` or `"dry"`; the weather of the whole map and the default material of every ground class ([Ground](ground.md)) |
+| `climate` | `"temperate"` | `"temperate"`, `"cold"` or `"dry"`; the world class the map inherits (`Enoch`, `Sakhal`, `Nasdara`) and the material of every ground class ([Ground](ground.md)) |
 
 The default `world` is the name with accents removed, lowercased, and every run of other characters
 replaced by one `_`: *Königssee Test* becomes `konigssee_test`, *3 Gipfel* becomes `w3_gipfel`.

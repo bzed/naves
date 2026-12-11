@@ -8,6 +8,7 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
+use naves_core::climate::Climate;
 use naves_core::heightmap::Heightmap;
 use naves_core::project::Project;
 use naves_export::config::{prefix, world_config};
@@ -168,13 +169,58 @@ fn navmesh_class_inherits_livonia_and_points_at_our_file() {
 #[test]
 fn required_addons_follow_the_objects() {
     use naves_export::config::world_config_with;
-    let without = world_config_with(&project(), &heightmap(300.0), false, &[]);
+    let without = world_config_with(&project(), &heightmap(300.0), false, &[], &[]);
     assert_eq!(without, world_config(&project(), &heightmap(300.0)));
     assert!(!without.contains("DZ_Structures_Roads"));
-    let with = world_config_with(&project(), &heightmap(300.0), true, &[]);
+    let with = world_config_with(&project(), &heightmap(300.0), true, &[], &[]);
     assert!(
-        with.contains(r#"requiredAddons[] = {"DZ_Data", "DZ_Surfaces_Bliss", "DZ_Worlds_Enoch", "DZ_Structures_Roads"};"#),
+        with.contains(r#"requiredAddons[] = {"DZ_Data", "DZ_Structures_Roads", "DZ_Surfaces_Bliss", "DZ_Worlds_Enoch"};"#),
         "{with}"
+    );
+}
+
+#[test]
+fn cold_inherits_the_cold_world_class() {
+    let mut p = project();
+    p.climate = Climate::Cold;
+    let c = world_config(&p, &heightmap(300.0));
+    assert!(c.contains("class berchtesgaden: Sakhal"), "{c}");
+    // the base class must be declared for binarize, like Enoch's
+    assert!(
+        c.contains("class Sakhal: CAWorld {") && c.contains("class GenParams;"),
+        "{c}"
+    );
+    assert!(
+        c.contains(r#"requiredAddons[] = {"DZ_Data", "DZ_Surfaces_Bliss", "DZ_Worlds_Sakhal"};"#),
+        "the cold climate requires the addon that defines its world class: {c}"
+    );
+    assert!(
+        !c.contains("DZ_Worlds_Enoch") && !c.contains("class Enoch"),
+        "nothing of Livonia's world class is left: {c}"
+    );
+    // and the dry climate its own
+    p.climate = Climate::Dry;
+    let c = world_config(&p, &heightmap(300.0));
+    assert!(c.contains("class berchtesgaden: Nasdara"), "{c}");
+    assert!(c.contains("class Nasdara: CAWorld {"), "{c}");
+    assert!(c.contains(r#""DZ_Worlds_Nasdara""#), "{c}");
+}
+
+#[test]
+fn required_addons_list_the_used_surface_addons() {
+    use naves_export::config::world_config_with;
+    // the addons of the materials that the tiles palettes name: sorted, each once
+    let surfaces = [
+        "DZ_Surfaces_Sakhal",
+        "DZ_Surfaces_Nasdara",
+        "DZ_Surfaces_Sakhal",
+    ];
+    let c = world_config_with(&project(), &heightmap(300.0), false, &[], &surfaces);
+    assert!(
+        c.contains(
+            r#"requiredAddons[] = {"DZ_Data", "DZ_Surfaces_Bliss", "DZ_Surfaces_Nasdara", "DZ_Surfaces_Sakhal", "DZ_Worlds_Enoch"};"#
+        ),
+        "{c}"
     );
 }
 
@@ -198,7 +244,7 @@ fn names_become_classes_next_to_the_centre() {
             kind: NameKind::Local,
         },
     ];
-    let c = world_config_with(&project(), &heightmap(300.0), false, &names);
+    let c = world_config_with(&project(), &heightmap(300.0), false, &names, &[]);
     assert!(
         c.contains(
             "class Name_n7 {\n                name = \"Schönau \"\"am\"\" Königssee\";\n                \

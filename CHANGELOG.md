@@ -35,8 +35,17 @@ All notable changes to this project are documented here. The format follows
   `[ground] snow_line_m`, which falls back to the snow line of the climate (2900 m temperate, 1200 m cold, 4500 m dry).
   Above the snow line the ground is snow where no source covers it.
 - A world has a climate: `climate = "temperate" | "cold" | "dry"` at the top of `naves.toml`, `temperate` by default.
-  It picks the weather of the map and, in a later release, the material of each ground class. A project file without it
-  loads and saves as before; an unknown value is refused with the allowed ones named.
+  It picks the weather of the map: the world class the terrain config inherits. A project file without it loads and
+  saves as before; an unknown value is refused with the allowed ones named.
+- The climate picks the world class (`Enoch`, `Sakhal` or `Nasdara`, with that class declared next to `CAWorld` as
+  before, and its own world addon in `requiredAddons`) and the material of every ground class: Livonia's `en_*`
+  surfaces for a temperate map, Sakhal's grass, gravel and two forest floors for a cold one, Nasdara's dry grass,
+  stony ground and pine floor for a dry one, snow and sand in every climate and the worn `en_tarmac_old` for tarmac.
+  A class whose surface pack the install lacks (the Sakhal or Nasdara DLC folder) keeps the temperate material, and
+  the build warns `ground_material_missing` once per pack, naming the classes and the addon.
+  `requiredAddons` now also lists the surface packs the tile materials of the map use, sorted and each once.
+  `build/report.json` gains `ground`: the climate, and `ground_class_merged`, one entry per class a tile had no slot
+  for with its share of the map.
 
 ### Changed
 

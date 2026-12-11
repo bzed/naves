@@ -71,6 +71,35 @@ classes occur, so merging is the exception.
 The seam between two tiles of different palettes is a hard, straight line; where both name the same surface the seam
 is invisible. Grass tufts and other clutter follow the surface, so they end at the seam where the surfaces differ.
 
+## Materials per climate
+
+The climate (`climate` at the top of `naves.toml`) picks the world class the map inherits and, with it, which game
+surfaces the ground classes are drawn with. What the game plants on a surface comes with it: snow and sand have no
+clutter, grass and the forest floors have theirs.
+
+| Class | `temperate` | `cold` | `dry` |
+|---|---|---|---|
+| grass | `en_grass1` | `sakhal_grass_green` | `nasdara_grass_dry` |
+| meadow | `en_flowers1` (with the grass normal map) | `sakhal_grass_brown` | `nasdara_grass_dry` |
+| rock | `en_stones` | `sakhal_gravel` | `nasdara_stony` |
+| forest floor (conifer) | `en_forest_con` | `sakhal_forest_spruce` | `nasdara_forest_pine` |
+| forest floor (deciduous) | `en_forest_dec` | `sakhal_forest_birch` | `nasdara_forest_pine` |
+| soil, settlement, water bed | `en_soil` | `en_soil` | `nasdara_soil` |
+| farmland | `en_stubble` | `en_soil` | `nasdara_soil` |
+| scrub, orchard | `en_grass1` | `sakhal_grass_green` | `nasdara_grass_dry` |
+| tarmac | `en_tarmac_old` | `en_tarmac_old` | `en_tarmac_old` |
+| snow | `sakhal_snow` | `sakhal_snow` | `sakhal_snow` |
+| sand | `nasdara_sand` | `nasdara_sand` | `nasdara_sand` |
+
+The `en_*` surfaces are in the Livonia pack (`surfaces_bliss`) that ships with the game, and tarmac is Livonia's
+worn `en_tarmac_old` because the game's `en_tarmac` has no texture files. **Snow and sand come from the DLC packs**: a cold map
+needs the **Sakhal** surfaces and every map that shows sand needs the **Nasdara** ones, so a map with snow or a beach
+needs those DLC folders installed. Where a pack is missing, the affected classes fall back to the temperate material
+(so sand is drawn as soil) and the build warns `ground_material_missing` once per pack.
+
+The world class of the climate (`Enoch`, `Sakhal`, `Nasdara`) brings the weather, the sky, the ocean and terrain
+materials **by reference**.
+
 ## Settings
 
 Two altitudes shape the ground where neither source says anything: `[ground] grass_line_m` (2100 m by default, above

@@ -17,7 +17,7 @@
 //! `staging`, the mod folder and `missions` are removed before every build, so nothing of an earlier
 //! build (a different grid size, an old PBO) ends up in the new mod. `<project>/secrets/` is never removed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -38,7 +38,7 @@ use naves_core::project::{ImageryFile, Project, ProjectError};
 use naves_core::reroute::{Candidate, RerouteReport, ZoneOutcome};
 use naves_core::roadplace::PlaceError;
 use naves_core::smooth::SmoothReport;
-use naves_core::surface::SurfaceError;
+use naves_core::surface::{SurfaceClass, SurfaceError};
 use naves_formats::paa::{ColourTags, PaaError, with_colour_tags};
 use naves_formats::wrp8::{EditableWorld, WorldObject};
 use rayon::prelude::*;
@@ -47,7 +47,7 @@ use crate::bridge::copy_tree;
 use crate::catalog_read::{CatalogReadError, unpack_roads, unpack_used};
 use crate::config::{navmesh_seed, prefix, world_config_with};
 use crate::generate::{Generated, Stages, generate_with};
-use crate::layers::{LayerSet, build_layers};
+use crate::layers::{ClimateMaterials, LayerSet, build_layers, climate_materials};
 use crate::mission::{MissionError, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
 use crate::tools::{ToolError, Tools};
@@ -434,7 +434,14 @@ fn stage_world(
     write_file(&world_dir.join(format!("{}.wrp", layout.world)), &wrp)?;
     write_file(
         &world_dir.join("config.cpp"),
-        world_config_with(project, heightmap, has_roads, names).as_bytes(),
+        world_config_with(
+            project,
+            heightmap,
+            has_roads,
+            names,
+            &layers.addons.iter().copied().collect::<Vec<_>>(),
+        )
+        .as_bytes(),
     )?;
 
     for (name, bytes) in &layers.files {
@@ -702,6 +709,25 @@ fn world_objects(generated: &Generated) -> Vec<WorldObject> {
 /// How many violations go into the warnings, one line each; the rest is in the report.
 const MAX_VIOLATION_LINES: usize = 50;
 
+/// The classes whose surface pack the install lacks, one warning per pack: without its DLC folder a class is drawn
+/// with the temperate material, and the game draws nothing where that material is missing too.
+fn missing_material_warnings(materials: &ClimateMaterials) -> Vec<String> {
+    materials
+        .missing
+        .iter()
+        .map(|pack| {
+            let classes: Vec<&str> = pack.classes.iter().map(|class| class.id()).collect();
+            format!(
+                "ground_material_missing: {} is not installed ({}): {} keep the temperate material; install the \
+                 game's DLC folder",
+                pack.addon,
+                pack.pbo,
+                classes.join(", ")
+            )
+        })
+        .collect()
+}
+
 /// The violations as warnings, one line each, and a last line for what does not fit.
 fn violation_warnings(generated: &Generated) -> Vec<String> {
     let mut lines: Vec<String> = generated
@@ -726,6 +752,36 @@ fn violation_warnings(generated: &Generated) -> Vec<String> {
         lines.push(format!("... and {more} more, see build/report.json"));
     }
     lines
+}
+
+/// `ground` of `build/report.json`: the climate, and `ground_class_merged` — one entry per ground class that a tile
+/// had no slot for, with the share of the map's mask pixels that a tile draws with another class's slot instead
+/// (design 5.2). `pixels` is how many mask pixels the map writes.
+fn ground_json(
+    climate: naves_core::climate::Climate,
+    merged: &BTreeMap<SurfaceClass, u64>,
+    pixels: u64,
+) -> serde_json::Value {
+    // a map of any size has pixels, and a merged class has at least one of them
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "pixel counts are far below 2^52"
+    )]
+    let share = |count: u64| count as f64 / pixels.max(1) as f64;
+    let entries: Vec<serde_json::Value> = merged
+        .iter()
+        .map(|(class, count)| {
+            serde_json::json!({
+                "rule": "ground_class_merged",
+                "class": class.id(),
+                "share": share(*count),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "climate": climate.id(),
+        "merged": entries,
+    })
 }
 
 /// What a bridge is built from, for `build/report.json`.
@@ -1082,6 +1138,7 @@ fn write_report(
     layout: &Layout,
     generated: &Generated,
     project: &Project,
+    layers: &LayerSet,
 ) -> Result<(), BuildError> {
     let violations: Vec<serde_json::Value> = generated
         .violations
@@ -1148,6 +1205,7 @@ fn write_report(
     }
     let report = serde_json::json!({
         "height_solve": project.roads.height_solve.as_str(),
+        "ground": ground_json(project.climate, &layers.merged, layers.pixels),
         "roads": roads,
         "bridges": bridges,
         "edits": edits_json(generated),
@@ -1345,15 +1403,20 @@ pub fn build_with(
         composite: &i.composite,
         project: &project,
     });
+    // The surfaces of the climate, unless the install lacks the pack of one: that class keeps the temperate
+    // material and the user hears about it, because a missing DLC folder is the usual cause.
+    let climate_materials = climate_materials(project.climate, Some(&tools.binarize.dayz));
     let layers = build_layers(
         heightmap,
         project.grid.land_size,
         &layout.prefix,
         &generated.surfaces,
+        &climate_materials.materials,
         tile_imagery.as_ref(),
     )?;
     let used_imagery: &[ImageryFile] = imagery.as_ref().map_or(&[], |i| i.used.as_slice());
     let mut warnings = generated.warnings.clone();
+    warnings.extend(missing_material_warnings(&climate_materials));
     warnings.extend(violation_warnings(&generated));
     warnings.extend(navmesh_warning(&layout, &generated));
     if let Some(imagery) = &imagery {
@@ -1416,7 +1479,7 @@ pub fn build_with(
         mod_cpp(&project, used_imagery).as_bytes(),
     )?;
     layout.install()?;
-    write_report(&layout, &generated, &project)?;
+    write_report(&layout, &generated, &project, &layers)?;
     let mission_dir = layout
         .missions
         .join(format!("dayzOffline.{}", layout.world));
@@ -1440,7 +1503,6 @@ mod tests {
     use super::*;
     use crate::generate::lot_classes;
     use naves_core::smooth::WidenedZone;
-    use naves_core::surface::SurfaceClass;
 
     #[test]
     fn the_simplify_report_counts_the_islands() {
@@ -1475,6 +1537,32 @@ mod tests {
         assert_eq!(json["islands_collapsed"], 0);
         assert_eq!(json["islands_kept"], 1);
         assert_eq!(json["joins_squared"], 0);
+    }
+
+    #[test]
+    fn the_ground_report_names_the_merged_classes() {
+        // a tile has four slots, so a class that does not fit its tile is drawn with another class's material:
+        // the report says which class that was and how much of the map it cost
+        let merged = BTreeMap::from([
+            (SurfaceClass::Meadow, 1_000_u64),
+            (SurfaceClass::Sand, 250_u64),
+        ]);
+        let json = ground_json(naves_core::climate::Climate::Cold, &merged, 10_000);
+        assert_eq!(json["climate"], "cold");
+        assert_eq!(json["merged"][0]["rule"], "ground_class_merged");
+        assert_eq!(json["merged"][0]["class"], "meadow");
+        assert_eq!(json["merged"][0]["share"], 0.1);
+        assert_eq!(json["merged"][1]["class"], "sand");
+        assert_eq!(json["merged"][1]["share"], 0.025);
+        // a map whose tiles all fit their classes has nothing to report
+        assert_eq!(
+            ground_json(
+                naves_core::climate::Climate::Temperate,
+                &BTreeMap::new(),
+                10_000
+            )["merged"],
+            serde_json::json!([])
+        );
     }
 
     #[test]
