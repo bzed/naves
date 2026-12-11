@@ -906,6 +906,227 @@ fn a_dry_climate_turns_worldcover_bare_into_sand() {
 }
 
 #[test]
+fn every_row_of_the_osm_ground_table_has_its_class() {
+    // one case per row of the OSM ground table of the design (5.2), with the tags the row names. The row decides in
+    // the order of the table (snow, sand, rock, meadow, grass, scrub, farmland, orchard, forest, settlement), so a
+    // case names one row only.
+    let rows: &[(&str, &[(&str, &str)], Option<SurfaceClass>)] = &[
+        (
+            "snow: a glacier",
+            &[("natural", "glacier")],
+            Some(SurfaceClass::Snow),
+        ),
+        (
+            "sand: natural=sand",
+            &[("natural", "sand")],
+            Some(SurfaceClass::Sand),
+        ),
+        (
+            "sand: a beach",
+            &[("natural", "beach")],
+            Some(SurfaceClass::Sand),
+        ),
+        (
+            "sand: a desert",
+            &[("natural", "desert")],
+            Some(SurfaceClass::Sand),
+        ),
+        (
+            "rock: bare rock",
+            &[("natural", "bare_rock")],
+            Some(SurfaceClass::Rock),
+        ),
+        (
+            "rock: scree",
+            &[("natural", "scree")],
+            Some(SurfaceClass::Rock),
+        ),
+        (
+            "rock: shingle",
+            &[("natural", "shingle")],
+            Some(SurfaceClass::Rock),
+        ),
+        (
+            "rock: a quarry",
+            &[("landuse", "quarry")],
+            Some(SurfaceClass::Rock),
+        ),
+        (
+            "meadow: landuse=meadow",
+            &[("landuse", "meadow")],
+            Some(SurfaceClass::Meadow),
+        ),
+        (
+            "meadow: natural=grassland",
+            &[("natural", "grassland")],
+            Some(SurfaceClass::Meadow),
+        ),
+        (
+            "meadow: a village green",
+            &[("landuse", "village_green")],
+            Some(SurfaceClass::Meadow),
+        ),
+        (
+            "grass: landuse=grass",
+            &[("landuse", "grass")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: a park",
+            &[("leisure", "park")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: a garden",
+            &[("leisure", "garden")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: a pitch",
+            &[("leisure", "pitch")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: a golf course",
+            &[("leisure", "golf_course")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: a cemetery",
+            &[("landuse", "cemetery")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: a recreation ground",
+            &[("landuse", "recreation_ground")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: allotments",
+            &[("landuse", "allotments")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: heath",
+            &[("natural", "heath")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "grass: fell",
+            &[("natural", "fell")],
+            Some(SurfaceClass::Grass),
+        ),
+        (
+            "scrub ground",
+            &[("natural", "scrub")],
+            Some(SurfaceClass::Scrub),
+        ),
+        (
+            "farmland",
+            &[("landuse", "farmland")],
+            Some(SurfaceClass::Farmland),
+        ),
+        (
+            "orchard: an orchard",
+            &[("landuse", "orchard")],
+            Some(SurfaceClass::Orchard),
+        ),
+        (
+            "orchard: a vineyard",
+            &[("landuse", "vineyard")],
+            Some(SurfaceClass::Orchard),
+        ),
+        (
+            "forest floor: a forest without a leaf type",
+            &[("landuse", "forest")],
+            Some(SurfaceClass::ForestConifer),
+        ),
+        (
+            "forest floor: a wood without a leaf type",
+            &[("natural", "wood")],
+            Some(SurfaceClass::ForestConifer),
+        ),
+        (
+            "forest floor: leaf_type=broadleaved",
+            &[("landuse", "forest"), ("leaf_type", "broadleaved")],
+            Some(SurfaceClass::ForestDeciduous),
+        ),
+        (
+            "forest floor: leaf_type=deciduous",
+            &[("natural", "wood"), ("leaf_type", "deciduous")],
+            Some(SurfaceClass::ForestDeciduous),
+        ),
+        (
+            "forest floor: leaf_type=needleleaved",
+            &[("landuse", "forest"), ("leaf_type", "needleleaved")],
+            Some(SurfaceClass::ForestConifer),
+        ),
+        (
+            "forest floor: leaf_type=mixed",
+            &[("landuse", "forest"), ("leaf_type", "mixed")],
+            Some(SurfaceClass::ForestConifer),
+        ),
+        (
+            "forest floor: leaf_type=leafless",
+            &[("landuse", "forest"), ("leaf_type", "leafless")],
+            Some(SurfaceClass::ForestConifer),
+        ),
+        (
+            "forest floor: the old wood=deciduous",
+            &[("natural", "wood"), ("wood", "deciduous")],
+            Some(SurfaceClass::ForestDeciduous),
+        ),
+        (
+            "settlement: residential",
+            &[("landuse", "residential")],
+            Some(SurfaceClass::Settlement),
+        ),
+        (
+            "settlement: commercial",
+            &[("landuse", "commercial")],
+            Some(SurfaceClass::Settlement),
+        ),
+        (
+            "settlement: retail",
+            &[("landuse", "retail")],
+            Some(SurfaceClass::Settlement),
+        ),
+        (
+            "settlement: industrial",
+            &[("landuse", "industrial")],
+            Some(SurfaceClass::Settlement),
+        ),
+        (
+            "settlement: a farmyard",
+            &[("landuse", "farmyard")],
+            Some(SurfaceClass::Settlement),
+        ),
+        (
+            "settlement: military",
+            &[("landuse", "military")],
+            Some(SurfaceClass::Settlement),
+        ),
+        // the table names `landuse=military`, not `military=*`: a danger area says nothing about the ground under it
+        (
+            "no ground: military=danger_area alone",
+            &[("military", "danger_area")],
+            None,
+        ),
+    ];
+    for (what, pairs, want) in rows {
+        let tags = tags(pairs);
+        for climate in [Climate::Temperate, Climate::Cold, Climate::Dry] {
+            assert_eq!(
+                osm_ground_class(&tags, climate),
+                *want,
+                "{what} under the {} climate: {pairs:?}",
+                climate.id()
+            );
+        }
+    }
+}
+
+#[test]
 fn allotments_are_grass() {
     let allotment = tags(&[("landuse", "allotments")]);
     assert_eq!(

@@ -504,22 +504,18 @@ fn a_climate_warns_about_a_missing_pack_only_where_the_map_uses_it() {
     std::fs::write(install.join("Addons/surfaces_bliss.pbo"), "").unwrap();
     let used = |classes: &[SurfaceClass]| classes.iter().copied().collect::<BTreeSet<_>>();
     assert_eq!(
-        climate_materials(Climate::Temperate, Some(install)).warnings(&used(&[
-            SurfaceClass::Grass,
-            SurfaceClass::Rock
-        ])),
+        climate_materials(Climate::Temperate, Some(install))
+            .warnings(&used(&[SurfaceClass::Grass, SurfaceClass::Rock])),
         Vec::<String>::new(),
         "no tile uses snow or sand"
     );
     // a map with a glacier on it does name the Sakhal pack's snow, and only that class
-    let warnings =
-        climate_materials(Climate::Temperate, Some(install)).warnings(&used(&[
-            SurfaceClass::Grass,
-            SurfaceClass::Snow,
-        ]));
+    let warnings = climate_materials(Climate::Temperate, Some(install))
+        .warnings(&used(&[SurfaceClass::Grass, SurfaceClass::Snow]));
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
-        warnings[0].contains("DZ_Surfaces_Sakhal") && warnings[0].contains("snow is drawn with en_stones"),
+        warnings[0].contains("DZ_Surfaces_Sakhal")
+            && warnings[0].contains("snow is drawn with en_stones"),
         "{warnings:?}"
     );
     assert!(
@@ -527,10 +523,8 @@ fn a_climate_warns_about_a_missing_pack_only_where_the_map_uses_it() {
         "a class no tile uses is not named: {warnings:?}"
     );
     // a cold map without the Sakhal pack names the classes it has of that pack, and not those it does not
-    let warnings = climate_materials(Climate::Cold, Some(install)).warnings(&used(&[
-        SurfaceClass::Grass,
-        SurfaceClass::Meadow,
-    ]));
+    let warnings = climate_materials(Climate::Cold, Some(install))
+        .warnings(&used(&[SurfaceClass::Grass, SurfaceClass::Meadow]));
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
         warnings[0].contains("grass is drawn with en_grass1")
@@ -547,7 +541,8 @@ fn a_climate_warns_about_a_missing_pack_only_where_the_map_uses_it() {
         .find(|pack| pack.addon == "DZ_Surfaces_Sakhal")
         .unwrap();
     assert!(
-        sakhal.classes.contains(&SurfaceClass::Rock) && sakhal.classes.contains(&SurfaceClass::Snow),
+        sakhal.classes.contains(&SurfaceClass::Rock)
+            && sakhal.classes.contains(&SurfaceClass::Snow),
         "the mapping itself stays complete: {:?}",
         sakhal.classes
     );

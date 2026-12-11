@@ -788,7 +788,9 @@ fn a_cold_build_warns_when_the_world_pack_is_missing() {
     // the fake install has every DLC folder, so the cold world class is there
     let out = build(&proj, &env.tools(), &quiet).unwrap();
     assert!(
-        !out.warnings.iter().any(|w| w.contains("world_pack_missing")),
+        !out.warnings
+            .iter()
+            .any(|w| w.contains("world_pack_missing")),
         "{:?}",
         out.warnings
     );
@@ -797,11 +799,9 @@ fn a_cold_build_warns_when_the_world_pack_is_missing() {
     std::fs::remove_file(dayz.join("sakhal/Addons/worlds_sakhal.ebo")).unwrap();
     let out = build(&proj, &env.tools(), &quiet).unwrap();
     assert!(
-        out.warnings
-            .iter()
-            .any(|w| w.contains("world_pack_missing")
-                && w.contains("DZ_Worlds_Sakhal")
-                && w.contains("sakhal/Addons/worlds_sakhal.ebo")),
+        out.warnings.iter().any(|w| w.contains("world_pack_missing")
+            && w.contains("DZ_Worlds_Sakhal")
+            && w.contains("sakhal/Addons/worlds_sakhal.ebo")),
         "{:?}",
         out.warnings
     );
