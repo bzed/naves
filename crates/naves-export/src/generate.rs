@@ -1343,6 +1343,8 @@ pub struct RailTrack {
     pub beds: Vec<RailBed>,
     /// Where a rail crosses a road level: the crossing block and the barriers are made from these.
     pub sites: Vec<CrossingSite>,
+    /// Every level crossing that was found, before the heights are checked: `sites` are the ones that keep one.
+    candidates: Vec<CrossingCandidate>,
     /// The crossings of a road and a rail that are not level: a road over a rail, a rail over a road
     /// ([`RailCrossing::RailOver`] with `bridge: false` is where the rail bridge stage has to build one).
     pub separations: Vec<RailCrossing>,
@@ -1354,6 +1356,16 @@ pub const CROSSING_SLOT_BASE: u32 = 1_000_000;
 
 /// How far beyond the road's edge the barriers stand, in metres.
 const BARRIER_BESIDE_M: f64 = 1.0;
+
+/// A level crossing found by the classification, whose heights are checked once they are solved.
+#[derive(Debug, Clone, PartialEq)]
+struct CrossingCandidate {
+    /// The id of the road stretch.
+    road: String,
+    /// Whether a junction piece covers the crossing (no block).
+    junction: bool,
+    site: CrossingSite,
+}
 
 /// A level crossing of a road and a rail, as the objects are made from it.
 #[derive(Debug, Clone, PartialEq)]
@@ -1418,17 +1430,7 @@ impl RailTrack {
         catalog: &PieceCatalog,
         roads: Option<(&PlacedNetwork, &[RoadStrip])>,
     ) {
-        let stretches = self.piece_stretches();
-        let rail_at = |id: &str, at: (f64, f64)| {
-            height_on(
-                &self.strips,
-                &|slot| stretches.get(slot).map(String::as_str),
-                id,
-                at,
-            )
-        };
-        let mut steps = Vec::new();
-        self.sites = crossings
+        self.candidates = crossings
             .iter()
             .filter_map(|c| {
                 let RailCrossing::Level {
@@ -1442,49 +1444,21 @@ impl RailTrack {
                     return None;
                 };
                 let (road, rail) = (joined.stretches.get(road)?, joined.stretches.get(rail)?);
-                // a junction piece covers the crossing: no block
-                if junction {
-                    return None;
-                }
-                // a tie that the solve could not keep leaves a step: no block on it
-                if let Some((net, strips)) = roads
-                    && let (Some(on_road), Some(on_rail)) = (
-                        height_on(
-                            strips,
-                            &|slot| net.roads.get(slot).map(|r| r.slot.stretch.as_str()),
-                            &road.id,
-                            at,
-                        ),
-                        rail_at(&rail.id, at),
-                    )
-                    && (on_road - on_rail).abs() > naves_core::rail::LEVEL_STEP_TOLERANCE_M
-                {
-                    steps.push(Violation {
-                        rule: Rule::RailLevelCrossingStep,
+                Some(CrossingCandidate {
+                    road: road.id.clone(),
+                    junction,
+                    site: CrossingSite {
+                        rail: rail.id.clone(),
+                        small: rail.family == naves_core::catalog::Family::RailSmall,
                         at,
-                        message: format!(
-                            "road {} and railway {} cross level but stand {:.2} m apart (road {:.2} m, rail {:.2} m): \
-                             the solve could not keep them at one height, so no crossing block is laid",
-                            road.id,
-                            rail.id,
-                            (on_road - on_rail).abs(),
-                            on_road,
-                            on_rail
-                        ),
-                    });
-                    return None;
-                }
-                Some(CrossingSite {
-                    rail: rail.id.clone(),
-                    small: rail.family == naves_core::catalog::Family::RailSmall,
-                    at,
-                    rail_heading: naves_core::rail::line_heading_at(&rail.points, at),
-                    road_heading: naves_core::rail::line_heading_at(&road.points, at),
-                    road_width: catalog
-                        .pieces(road.family)
-                        .first()
-                        .map_or_else(|| road.family.width_m(), |p| p.width),
-                    barrier,
+                        rail_heading: naves_core::rail::line_heading_at(&rail.points, at),
+                        road_heading: naves_core::rail::line_heading_at(&road.points, at),
+                        road_width: catalog
+                            .pieces(road.family)
+                            .first()
+                            .map_or_else(|| road.family.width_m(), |p| p.width),
+                        barrier,
+                    },
                 })
             })
             .collect();
@@ -1493,6 +1467,59 @@ impl RailTrack {
             .filter(|c| !matches!(c, RailCrossing::Level { .. }))
             .copied()
             .collect();
+        self.check_ties(roads);
+    }
+
+    /// Reads the heights of the road and of the rail at every level crossing ([`RailTrack::set_crossings`]) on the solved
+    /// `roads` (the network and its strips) and the track's own strips: a crossing whose two lines stand more than
+    /// [`naves_core::rail::LEVEL_STEP_TOLERANCE_M`] apart is reported as `rail_level_crossing_step` (also inside a
+    /// junction piece, where no block would lie anyway) and gets no block; a crossing inside a junction piece gets none
+    /// either. Called again when the heights change (the grid solve), it replaces the findings and the sites made before.
+    fn check_ties(&mut self, roads: Option<(&PlacedNetwork, &[RoadStrip])>) {
+        let stretches = self.piece_stretches();
+        let mut steps = Vec::new();
+        let mut sites = Vec::new();
+        for candidate in &self.candidates {
+            let site = &candidate.site;
+            let at = site.at;
+            if let Some((net, strips)) = roads
+                && let (Some(on_road), Some(on_rail)) = (
+                    height_on(
+                        strips,
+                        &|slot| net.roads.get(slot).map(|r| r.slot.stretch.as_str()),
+                        &candidate.road,
+                        at,
+                    ),
+                    height_on(
+                        &self.strips,
+                        &|slot| stretches.get(slot).map(String::as_str),
+                        &site.rail,
+                        at,
+                    ),
+                )
+                && (on_road - on_rail).abs() > naves_core::rail::LEVEL_STEP_TOLERANCE_M
+            {
+                steps.push(Violation {
+                    rule: Rule::RailLevelCrossingStep,
+                    at,
+                    message: format!(
+                        "road {} and railway {} cross level but stand {:.2} m apart (road {:.2} m, rail {:.2} m): \
+                         the solve could not keep them at one height, so no crossing block is laid",
+                        candidate.road,
+                        site.rail,
+                        (on_road - on_rail).abs(),
+                        on_road,
+                        on_rail
+                    ),
+                });
+                continue;
+            }
+            // a junction piece covers the crossing: no block
+            if !candidate.junction {
+                sites.push(site.clone());
+            }
+        }
+        self.sites = sites;
         self.violations
             .retain(|v| v.rule != Rule::RailLevelCrossingStep);
         self.violations.extend(steps);
@@ -2115,6 +2142,8 @@ fn place_roads(
             )?;
             if let Some(track) = rail_track.as_mut() {
                 track.solved(rail_strips);
+                // the heights are the grid's now: the ties are read again, so the findings and the blocks follow them
+                track.check_ties(Some((&net, &profiles.strips)));
             }
             (conformed, profiles, findings)
         }
@@ -4465,6 +4494,101 @@ mod tests {
         let mut track = RailTrack::default();
         track.set_crossings(&joined, &crossings, &catalog, None);
         assert_eq!(track.sites.len(), 0);
+    }
+
+    /// A track at y = 600 on `rail_height` with the road strip at x = 600 on `road_height`, and the network of that road.
+    fn tie_case(
+        graph: &RoadGraph,
+        rails: &naves_core::roadnet::Rails,
+        rail_height: f64,
+    ) -> (RailTrack, PlacedNetwork) {
+        let rail = rails.stretches[0].id.clone();
+        let mut track = RailTrack {
+            chains: vec![vec![rail_piece(&rail)]],
+            ..RailTrack::default()
+        };
+        track.solved(vec![strip_at(
+            vec![0],
+            vec![(500.0, 600.0, rail_height), (700.0, 600.0, rail_height)],
+        )]);
+        let mut net = PlacedNetwork::default();
+        let mut piece = rail_piece(&graph.stretches[0].id);
+        piece.family = naves_core::catalog::Family::Asf3;
+        net.roads.push(piece);
+        (track, net)
+    }
+
+    fn road_strip_at(height: f64) -> RoadStrip {
+        strip_at(
+            vec![0],
+            vec![(600.0, 500.0, height), (600.0, 700.0, height)],
+        )
+    }
+
+    #[test]
+    fn a_broken_tie_inside_a_junction_piece_is_reported_too() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, valley) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let piece = Junction {
+            at: (600.0, 606.0),
+            kind: JunctionKind::Piece,
+            ground: 100.0,
+            height: 100.0,
+            rank: 1,
+            patch_m: 12.0,
+            stretches: BTreeSet::new(),
+            lower: BTreeSet::new(),
+            gradient: (0.0, 0.0),
+            tilt_axis: None,
+            tilt_cap: 0.0,
+            fixed: false,
+        };
+        let crossings = classify_crossings(&joined, &valley, &[], &[piece]);
+        let (mut track, net) = tie_case(&graph, &rails, 120.0);
+        let apart = [road_strip_at(120.5)];
+        track.set_crossings(&joined, &crossings, &catalog, Some((&net, &apart)));
+        let steps = |t: &RailTrack| {
+            t.violations
+                .iter()
+                .filter(|v| v.rule == Rule::RailLevelCrossingStep)
+                .count()
+        };
+        assert_eq!(steps(&track), 1, "{:?}", track.violations);
+        assert_eq!(track.sites.len(), 0);
+        // kept: no finding, and still no block inside the piece
+        let kept = [road_strip_at(120.0)];
+        track.set_crossings(&joined, &crossings, &catalog, Some((&net, &kept)));
+        assert_eq!(steps(&track), 0);
+        assert_eq!(track.sites.len(), 0);
+    }
+
+    #[test]
+    fn the_ties_are_read_again_on_the_heights_of_the_grid_solve() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, _) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let crossings = classify_crossings(&joined, &level_ground(), &[], &[]);
+        let (mut track, net) = tie_case(&graph, &rails, 120.0);
+        let joint = [road_strip_at(120.0)];
+        track.set_crossings(&joined, &crossings, &catalog, Some((&net, &joint)));
+        assert_eq!(track.objects.len(), 3);
+        // the grid solve left a step: the finding appears and the block goes
+        let grid = [road_strip_at(121.0)];
+        track.check_ties(Some((&net, &grid)));
+        assert_eq!(track.objects.len(), 0);
+        assert_eq!(
+            track
+                .violations
+                .iter()
+                .filter(|v| v.rule == Rule::RailLevelCrossingStep)
+                .count(),
+            1
+        );
+        // and a later result without one brings the block back and removes the finding
+        track.check_ties(Some((&net, &joint)));
+        assert_eq!(track.objects.len(), 3);
+        assert_eq!(track.violations.len(), 0);
     }
 
     fn oblique(degrees: f64) -> CrossingSite {

@@ -619,6 +619,31 @@ mod crossing_classes {
             matches!(found[..], [RailCrossing::Level { junction: true, .. }]),
             "{found:?}"
         );
+        // a piece of another road (a parallel street) does not keep this road's crossing level
+        let mut parallel = piece((600.0, 606.0));
+        parallel.stretches.insert("999:1-2".to_string());
+        let found =
+            naves_core::rail::classify_crossings(&graph, &valley_along_x(), &[], &[parallel]);
+        assert!(
+            matches!(found[..], [RailCrossing::RoadOver { .. }]),
+            "{found:?}"
+        );
+        // a piece that names the road's stretch does
+        let mut own = piece((600.0, 606.0));
+        own.stretches.insert(
+            graph
+                .stretches
+                .iter()
+                .find(|s| s.id.starts_with("20:"))
+                .unwrap()
+                .id
+                .clone(),
+        );
+        let found = naves_core::rail::classify_crossings(&graph, &valley_along_x(), &[], &[own]);
+        assert!(
+            matches!(found[..], [RailCrossing::Level { junction: true, .. }]),
+            "{found:?}"
+        );
         // a piece too far away does not
         let far = [piece((600.0, 640.0))];
         let found = naves_core::rail::classify_crossings(&graph, &valley_along_x(), &[], &far);

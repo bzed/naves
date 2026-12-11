@@ -187,8 +187,8 @@ pub fn crossing_block_model(family: crate::catalog::Family, road_width_m: f64) -
 
 /// How every crossing of a road and a rail in `graph` (a graph with the rails, [`crate::roadnet::join_rails`]) is made.
 ///
-/// - A crossing in the footprint of a placed junction piece (`junctions` of kind [`JunctionKind::Piece`], within its
-///   patch) with no bridge there stays level and is tied; the piece covers it, so it is marked `junction` and gets no block.
+/// - A crossing in the footprint of a placed junction piece of the road (`junctions` of kind [`JunctionKind::Piece`], within
+///   its patch, with the road's stretch among its `stretches`) with no bridge there stays level and is tied; the piece covers it, so it is marked `junction` and gets no block.
 ///   Only a bridge makes a crossing grade-separated (a graph node of degree three is no piece).
 /// - A crossing the OpenStreetMap data tags (`railway=level_crossing` or `railway=crossing` on a node that road and rail
 ///   share; where a road stage moved the road off that node, a tagged railway point of the rail stretch within
@@ -249,7 +249,11 @@ pub fn classify_crossings(
                     && (p.point.0 - at.0).hypot(p.point.1 - at.1) <= TAG_REACH_M
             });
         let junction = junctions.iter().any(|j| {
-            j.kind == JunctionKind::Piece && (j.at.0 - at.0).hypot(j.at.1 - at.1) <= j.patch_m
+            j.kind == JunctionKind::Piece
+                && (j.at.0 - at.0).hypot(j.at.1 - at.1) <= j.patch_m
+                // a piece of another road (a parallel street) does not cover this road's crossing; a piece that records no
+                // stretches belongs to every road
+                && (j.stretches.is_empty() || j.stretches.contains(&r.id))
         });
         let bridged = r.bridge || t.bridge;
         let road_ground = ground_near(base, &r.points, at);
