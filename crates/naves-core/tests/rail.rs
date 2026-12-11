@@ -3369,3 +3369,256 @@ mod points {
         assert_eq!(none.len(), 0);
     }
 }
+
+/// Turnouts at the switches of a railway (spec 5.2, design call 6): a node where three stretches meet gets a
+/// `Rail_TrackE_TurnOut` piece, and the three stretches start or end at its ports.
+mod turnouts {
+    use naves_core::catalog::testing::synthetic_catalog;
+    use naves_core::catalog::{Family, RailPart};
+    use naves_core::features::{Feature, FeatureKind, Source};
+    use naves_core::roadfit::Pose;
+    use naves_core::roadnet::build_graph;
+    use naves_core::roadplace::{RailLine, place_rail_lines};
+
+    fn way(id: i64, ends: [i64; 2], points: &[(f64, f64)]) -> Feature {
+        let last = points.len() - 1;
+        let nodes: Vec<i64> = (0..=last)
+            .map(|i| match i {
+                0 => ends[0],
+                n if n == last => ends[1],
+                n => 1000 * id + i64::try_from(n).unwrap(),
+            })
+            .collect();
+        Feature {
+            id: format!("osm/way/{id}/0"),
+            way_id: id,
+            source: Source::Osm,
+            kind: FeatureKind::Rail {
+                set: Family::Rail,
+                trackbed_only: false,
+                bridge: false,
+                tunnel: false,
+                service: None,
+                layer: 0,
+                tracks: 1,
+            },
+            points: points.to_vec(),
+            nodes,
+        }
+    }
+
+    /// A line north from (0, 0) through the switch node 2 at (0, 100) to (0, 300); a branch leaves node 2 at about 8
+    /// degrees, to the east (`east`) or the west.
+    fn switch(east: bool) -> Vec<Feature> {
+        let sign = if east { 1.0 } else { -1.0 };
+        vec![
+            way(10, [1, 2], &[(0.0, 0.0), (0.0, 100.0)]),
+            way(11, [2, 3], &[(0.0, 100.0), (0.0, 300.0)]),
+            way(
+                12,
+                [2, 4],
+                &[(0.0, 100.0), (sign * 21.1, 250.0), (sign * 42.2, 400.0)],
+            ),
+        ]
+    }
+
+    fn lines(features: &[Feature]) -> Vec<RailLine> {
+        let catalog = synthetic_catalog();
+        place_rail_lines(
+            &catalog,
+            &build_graph(features).stretches,
+            &|_| false,
+            &|_| false,
+        )
+    }
+
+    fn line_of<'a>(lines: &'a [RailLine], prefix: &str) -> &'a RailLine {
+        lines
+            .iter()
+            .find(|l| l.stretch.starts_with(prefix))
+            .unwrap()
+    }
+
+    fn is_turnout(model: &str) -> bool {
+        model.contains("turnout")
+    }
+
+    fn turnouts_of(lines: &[RailLine]) -> Vec<(String, usize, String)> {
+        let mut out = Vec::new();
+        for line in lines {
+            for (slot, p) in line.outcome.as_ref().unwrap().pieces.iter().enumerate() {
+                if is_turnout(&p.model) {
+                    out.push((line.stretch.clone(), slot, p.model.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The pose of port `n` of the turnout `model` placed with `origin`, in the world.
+    fn port(model: &str, origin: Pose, n: usize) -> Pose {
+        let catalog = synthetic_catalog();
+        let piece = catalog
+            .rail(Family::Rail)
+            .iter()
+            .find(|p| p.model == model)
+            .unwrap();
+        let p = piece.ports[n];
+        let (s, c) = origin.heading.sin_cos();
+        Pose {
+            x: origin.x + p.x * c + p.y * s,
+            y: origin.y - p.x * s + p.y * c,
+            heading: p.heading + origin.heading,
+        }
+    }
+
+    #[test]
+    fn a_switch_gets_a_turnout_on_the_diverging_side() {
+        let catalog = synthetic_catalog();
+        assert!(
+            catalog
+                .rail(Family::Rail)
+                .iter()
+                .any(|p| p.part == RailPart::TurnoutR)
+        );
+        // the branch leaves to the east: the right-hand turnout, one only, on the stretch that arrives at its toe
+        let east = lines(&switch(true));
+        let found = turnouts_of(&east);
+        assert_eq!(found.len(), 1, "{east:?}");
+        assert!(found[0].2.contains("turnoutr"), "{found:?}");
+        assert!(found[0].0.starts_with("10:"), "{found:?}");
+        // and to the west: the left-hand one
+        let west = lines(&switch(false));
+        let found = turnouts_of(&west);
+        assert_eq!(found.len(), 1, "{west:?}");
+        assert!(found[0].2.contains("turnoutl"), "{found:?}");
+        // it is the last piece of the stretch before the switch, so that its id is rail/<stretch>/<slot>
+        let first = line_of(&east, "10:").outcome.as_ref().unwrap();
+        assert!(is_turnout(&first.pieces.last().unwrap().model));
+        // the toe is on the line at the switch node
+        let toe = &first.pieces.last().unwrap().start;
+        assert!((toe.x - 0.0).hypot(toe.y - 100.0) < 0.03, "{toe:?}");
+    }
+
+    #[test]
+    fn both_tracks_start_at_the_turnout_ports() {
+        let lines = lines(&switch(true));
+        let first = line_of(&lines, "10:").outcome.as_ref().unwrap();
+        let turnout = first.pieces.last().unwrap();
+        // the through stretch starts where the turnout's through route ends, with its heading
+        let through = line_of(&lines, "11:").outcome.as_ref().unwrap();
+        let start = through.pieces.first().unwrap().start;
+        let end = port(&turnout.model, turnout.origin, 1);
+        assert!(
+            (start.x - end.x).hypot(start.y - end.y) < 1e-6,
+            "{start:?} {end:?}"
+        );
+        assert!((start.heading - turnout.end.heading).abs() < 1e-9);
+        assert!((start.x - turnout.end.x).hypot(start.y - turnout.end.y) < 1e-6);
+        // the diverging stretch starts at the branch end, with its heading
+        let branch = line_of(&lines, "12:");
+        assert!(branch.branch, "{branch:?}");
+        let diverging = branch
+            .outcome
+            .as_ref()
+            .unwrap()
+            .pieces
+            .first()
+            .unwrap()
+            .start;
+        let map3 = port(&turnout.model, turnout.origin, 2);
+        assert!(
+            (diverging.x - map3.x).hypot(diverging.y - map3.y) < 1e-6,
+            "{diverging:?} {map3:?}"
+        );
+        assert!((diverging.heading - map3.heading).abs() < 1e-9);
+        // no join is broken
+        assert!(lines.iter().all(|l| l.broken_join.is_none()), "{lines:?}");
+        // the toe stretch ends at the toe
+        let toe = port(&turnout.model, turnout.origin, 0);
+        assert!((toe.x - turnout.start.x).hypot(toe.y - turnout.start.y) < 1e-6);
+    }
+
+    #[test]
+    fn a_passing_loop_gets_two_turnouts_and_plain_track() {
+        // two switches (nodes 2 and 3) joined by the main track and a loop that runs 4.2 m beside it
+        let features = vec![
+            way(10, [1, 2], &[(0.0, 0.0), (0.0, 100.0)]),
+            way(11, [2, 3], &[(0.0, 100.0), (0.0, 400.0)]),
+            way(
+                12,
+                [2, 3],
+                &[(0.0, 100.0), (4.2, 130.0), (4.2, 370.0), (0.0, 400.0)],
+            ),
+            way(13, [3, 4], &[(0.0, 400.0), (0.0, 500.0)]),
+        ];
+        let lines = lines(&features);
+        let found = turnouts_of(&lines);
+        assert_eq!(found.len(), 2, "{found:?} {lines:?}");
+        // the loop has none of its own and is fitted with ordinary track from one turnout to the other
+        let loop_line = line_of(&lines, "12:").outcome.as_ref().unwrap();
+        assert!(!loop_line.pieces.iter().any(|p| is_turnout(&p.model)));
+        assert_ne!(loop_line.pieces.len(), 0);
+        assert!(lines.iter().all(|l| l.outcome.is_ok()), "{lines:?}");
+        // the end of the loop is the branch end of the second turnout
+        let end = loop_line.pieces.last().unwrap().end;
+        let near_second = found.iter().any(|(stretch, slot, _)| {
+            let piece = &line_of(&lines, &stretch[..3])
+                .outcome
+                .as_ref()
+                .unwrap()
+                .pieces[*slot];
+            let map3 = port(&piece.model, piece.origin, 2);
+            (map3.x - end.x).hypot(map3.y - end.y) < 0.5
+        });
+        assert!(near_second, "{end:?}");
+    }
+
+    #[test]
+    fn a_switch_whose_branch_does_not_fit_a_turnout_stays_plain_track() {
+        // a branch that leaves at 45 degrees is far from the 8 degrees of the turnout: three stretches on their own
+        let mut features = switch(true);
+        features.pop();
+        features.push(way(12, [2, 4], &[(0.0, 100.0), (100.0, 200.0)]));
+        let placed = lines(&features);
+        assert_eq!(turnouts_of(&placed).len(), 0, "{placed:?}");
+        assert!(placed.iter().all(|l| l.outcome.is_ok() && !l.branch));
+        // a node where four stretches meet is no switch either
+        let mut features = switch(true);
+        features.push(way(13, [2, 5], &[(0.0, 100.0), (-30.0, 160.0)]));
+        assert_eq!(turnouts_of(&lines(&features)).len(), 0);
+    }
+
+    #[test]
+    fn a_switch_next_to_a_bridge_stays_plain_track() {
+        let mut features = switch(true);
+        if let FeatureKind::Rail { bridge, .. } = &mut features[1].kind {
+            *bridge = true;
+        }
+        assert_eq!(turnouts_of(&lines(&features)).len(), 0);
+    }
+
+    #[test]
+    fn the_small_set_gets_the_small_turnout() {
+        let mut features = switch(false);
+        for f in &mut features {
+            if let FeatureKind::Rail { set, .. } = &mut f.kind {
+                *set = Family::RailSmall;
+            }
+        }
+        let found = turnouts_of(&lines(&features));
+        assert_eq!(found.len(), 1);
+        assert!(found[0].2.contains("tracksmall_turnoutl"), "{found:?}");
+    }
+
+    #[test]
+    fn turnouts_are_deterministic_and_the_stretch_ids_stay_unique() {
+        let features = switch(true);
+        assert_eq!(lines(&features), lines(&features));
+        let lines = lines(&features);
+        let mut ids: Vec<String> = lines.iter().map(|l| l.stretch.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), lines.len());
+    }
+}

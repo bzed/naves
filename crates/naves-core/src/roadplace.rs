@@ -17,6 +17,7 @@ use std::f64::consts::{PI, TAU};
 
 use crate::bridgekind::BridgeKind;
 use crate::catalog::{BridgeModel, Family, Junction, PieceCatalog, PieceKind, Port, RoadPiece};
+use crate::railswitch::{self, end_at, find_switches, place_turnout, start_at};
 use crate::roadfit::{
     EndGoal, FitError, FitPiece, FitRules, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose,
     fit_line, fit_line_with, rail_pieces,
@@ -3209,20 +3210,36 @@ pub struct RailLine {
     /// For a stretch that could not be fitted from the end of the one before it but was from its own first point: the
     /// place of the join and the gap there, in metres (the join is broken).
     pub broken_join: Option<((f64, f64), f64)>,
+    /// Whether the stretch starts at the branch end of a turnout (not at the end of the track before it in the data), so
+    /// that the stretch before it in a list of lines is not the one it continues.
+    pub branch: bool,
 }
 
 /// Places the track of the rail `stretches` as lines: stretches that meet at a node where no other stretch ends (a bridge
 /// or tunnel change, a change of an attribute) are one line, fitted one after the other. The first stretch of a line is
 /// fitted from its first point; each next one starts at the exact end pose (position and heading) of the last piece
-/// before it, so that the join has no gap and no kink. A node where three or more stretches end (a switch) ends a line
-/// and each stretch there starts on its own; so does a stretch that is left out (`skip`, or one that no set fits):
-/// the stretch after it starts from its own first point. A stretch of `skip` (a trackbed, a tunnel) is not placed and
-/// not joined to.
+/// before it, so that the join has no gap and no kink.
+///
+/// A node where three stretches meet is a **switch** (tagged `railway=switch` or not, see the module `railswitch`): the
+/// two stretches of the through pair are one line and a turnout piece (`Rail_TrackE_TurnOutL/R`, in the small set
+/// `Rail_TrackSmall_TurnOutL/R`) is laid between them, as the last piece of the stretch that arrives first; the stretch
+/// after it starts at the turnout's through port, trimmed to begin there. The diverging stretch is a line of its own that
+/// starts at the turnout's branch end (or ends there, when it is fitted after it arrives: its goal is the branch end) and
+/// is fitted after the line through the switch. A switch with no turnout that fits (a branch angle far from the turnout's,
+/// a stretch shorter than the turnout, a bridge, a tunnel or a skipped stretch, four stretches at the node) ends a line
+/// and each stretch there starts on its own, as before. A stretch that is left out (`skip`, or one that no set fits)
+/// breaks its line: the stretch after it starts from its own first point. A stretch of `skip` (a trackbed, a tunnel) is
+/// not placed and not joined to.
 ///
 /// Every stretch ends on its own last point ([`EndGoal::Point`]), so that a line does not drift off its data over
-/// many stretches. Lines come in the order of the first stretch's id that is not already in a line; within a line
-/// from its start. `small_ok` tells whether a standard-gauge stretch may use the small set where its own fails.
+/// many stretches. Lines come in the order of the first stretch's id that is not already in a line, a line that starts
+/// at a branch end after the one it branches from; within a line from its start. `small_ok` tells whether a
+/// standard-gauge stretch may use the small set where its own fails.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the lines: chains, switches, turnouts, trimming and retries read in the order of the fit"
+)]
 pub fn place_rail_lines(
     catalog: &PieceCatalog,
     stretches: &[Stretch],
@@ -3243,7 +3260,9 @@ pub fn place_rail_lines(
         }
     }
     let skipped: Vec<bool> = stretches.iter().map(skip).collect();
-    // the stretch that continues a line at `node`, with whether it is entered at its last point
+    let switches = find_switches(stretches, &at_node, &skipped);
+    // the stretch that continues a line at `node`, with whether it is entered at its last point: the other one at a node
+    // of two, the other of the through pair at a switch
     let next = |from: usize, node: i64| -> Option<(usize, bool)> {
         if node == crate::roadnet::NO_NODE || skipped.get(from) != Some(&false) {
             return None;
@@ -3254,11 +3273,22 @@ pub fn place_rail_lines(
                 let other = if a.0 == from { b } else { a };
                 (other.0 != from && skipped.get(other.0) == Some(&false)).then_some(*other)
             }
+            [_, _, _] => {
+                let switch = switches.get(&node)?;
+                let other = if switch.toe.stretch == from {
+                    switch.heel
+                } else if switch.heel.stretch == from {
+                    switch.toe
+                } else {
+                    return None;
+                };
+                Some((other.stretch, other.at_end))
+            }
             _ => None,
         }
     };
     let mut done = vec![false; stretches.len()];
-    let mut out = Vec::new();
+    let mut chains: Vec<Vec<(usize, bool)>> = Vec::new();
     for &first in &order {
         if done.get(first) != Some(&false) || skipped.get(first) != Some(&false) {
             continue;
@@ -3283,47 +3313,163 @@ pub fn place_rail_lines(
                 _ => break,
             }
         }
-        let mut from: Option<Pose> = None;
-        let last = chain.len().saturating_sub(1);
-        let first_out = out.len();
-        for (n, (i, reversed)) in chain.into_iter().enumerate() {
+        for &(i, _) in &chain {
             if let Some(d) = done.get_mut(i) {
                 *d = true;
             }
+        }
+        chains.push(chain);
+    }
+    // the nodes a stretch of a line flows out of and into
+    let nodes_of = |&(i, reversed): &(usize, bool)| -> (i64, i64) {
+        stretches
+            .get(i)
+            .map_or((crate::roadnet::NO_NODE, crate::roadnet::NO_NODE), |s| {
+                if reversed {
+                    (s.end, s.start)
+                } else {
+                    (s.start, s.end)
+                }
+            })
+    };
+    // the switch node where the end of a line is the diverging stretch: the line waits for the turnout there
+    let diverging_at = |node: i64, stretch: usize| -> Option<i64> {
+        switches
+            .get(&node)
+            .is_some_and(|sw| sw.diverging.stretch == stretch)
+            .then_some(node)
+    };
+    // the branch end of the turnout of each switch once it is decided: `None` for a switch left plain
+    let mut decided: BTreeMap<i64, Option<Pose>> = BTreeMap::new();
+    let mut pending: std::collections::VecDeque<Vec<(usize, bool)>> = chains.into();
+    let mut out = Vec::new();
+    while !pending.is_empty() {
+        let waits = |chain: &Vec<(usize, bool)>| -> (Option<i64>, Option<i64>) {
+            let head = chain.first().and_then(|c| diverging_at(nodes_of(c).0, c.0));
+            let tail = chain.last().and_then(|c| diverging_at(nodes_of(c).1, c.0));
+            (head, tail)
+        };
+        // the first line whose turnouts are decided; with none (lines that wait for each other) the first one goes on
+        // without them
+        let ready = pending.iter().position(|c| {
+            let (head, tail) = waits(c);
+            [head, tail]
+                .into_iter()
+                .flatten()
+                .all(|n| decided.contains_key(&n))
+        });
+        let Some(chain) = pending.remove(ready.unwrap_or(0)) else {
+            break;
+        };
+        let (head_div, tail_div) = waits(&chain);
+        let mut from: Option<Pose> = None;
+        let mut trim = false;
+        let mut branch_head = false;
+        if let Some(Some(branch)) = head_div.and_then(|n| decided.get(&n)) {
+            from = Some(*branch);
+            trim = true;
+            branch_head = true;
+        }
+        let tail_goal = tail_div
+            .and_then(|n| decided.get(&n).copied().flatten())
+            .map(|b| (b.x, b.y));
+        let last = chain.len().saturating_sub(1);
+        let first_out = out.len();
+        for (n, &(i, reversed)) in chain.iter().enumerate() {
             let Some(s) = stretches.get(i) else { continue };
-            let mut path = s.points.clone();
+            let mut base = s.points.clone();
             if reversed {
-                path.reverse();
+                base.reverse();
             }
+            // the last stretch of a diverging line ends at the branch end of the turnout it arrives at
+            if n == last
+                && let Some(goal) = tail_goal
+            {
+                base = end_at(&base, goal);
+            }
+            // a stretch that follows a turnout begins at its port
+            let path = match from {
+                Some(f) if trim => start_at(&base, (f.x, f.y)),
+                _ => base.clone(),
+            };
             // a bridge gets a chain of bridge models in place of track (the narrow-gauge set has none: its bridges are track)
-            let place = |from: Option<Pose>| match (s.bridge && !s.tunnel)
-                .then(|| place_rail_bridge(catalog, s.family, &path, from))
+            let place = |from: Option<Pose>, path: &[(f64, f64)]| match (s.bridge && !s.tunnel)
+                .then(|| place_rail_bridge(catalog, s.family, path, from))
                 .flatten()
             {
                 Some(result) => result,
-                None => place_rail_from(catalog, s.family, small_ok(s), &path, from),
+                None => place_rail_from(catalog, s.family, small_ok(s), path, from),
             };
-            let mut outcome = place(from);
+            let mut outcome = place(from, &path);
             let mut broken_join = None;
             // a stretch that does not fit from the end of the one before it gets one more try from its own first
             // point: if that fits, the join is broken and reported
             if let (Err(_), Some(prev)) = (&outcome, from) {
-                let retry = place(None);
-                if let (Ok(_), Some(first)) = (&retry, path.first()) {
+                let retry = place(None, &base);
+                if let (Ok(_), Some(first)) = (&retry, base.first()) {
                     let gap = (first.0 - prev.x).hypot(first.1 - prev.y);
                     broken_join = Some(((first.0, first.1), gap));
                     outcome = retry;
                 }
             }
             // a stretch that is left out breaks the line
-            from = outcome.as_ref().ok().map(|p| p.end);
+            let mut next_from = outcome.as_ref().ok().map(|p| p.end);
+            let mut next_trim = false;
+            let mut cut = false;
+            // the switch this stretch flows into: a turnout after it, or the end of the line
+            let into = nodes_of(&(i, reversed)).1;
+            if n < last
+                && let Some(switch) = switches.get(&into)
+                && !decided.contains_key(&into)
+            {
+                let lengths = [
+                    railswitch::length_of(stretches, switch.toe.stretch),
+                    railswitch::length_of(stretches, switch.heel.stretch),
+                    railswitch::length_of(stretches, switch.diverging.stretch),
+                ];
+                let made = outcome.as_ref().ok().and_then(|p| {
+                    place_turnout(
+                        catalog,
+                        p.set,
+                        switch,
+                        switch.toe.stretch == i,
+                        p.end,
+                        lengths,
+                    )
+                });
+                if let Some(turnout) = made {
+                    if let Ok(placed) = outcome.as_mut() {
+                        placed.pieces.push(turnout.piece);
+                    }
+                    decided.insert(into, Some(turnout.branch));
+                    next_from = Some(turnout.exit);
+                    next_trim = true;
+                } else {
+                    decided.insert(into, None);
+                    next_from = None;
+                    cut = true;
+                }
+            }
+            from = next_from;
+            trim = next_trim;
             out.push(RailLine {
                 stretch: s.id.clone(),
                 outcome,
                 reversed,
-                ends_line: n == last,
+                ends_line: n == last || cut,
                 broken_join,
+                branch: branch_head && n == 0,
             });
+        }
+        // a switch whose turnout this line did not decide stays plain
+        for &(i, _) in &chain {
+            if let Some(s) = stretches.get(i) {
+                for node in [s.start, s.end] {
+                    if switches.contains_key(&node) {
+                        decided.entry(node).or_insert(None);
+                    }
+                }
+            }
         }
         // a stretch before one that is left out ends its line as well: nothing continues from its end, so its miss is
         // a miss of the line

@@ -596,8 +596,11 @@ pub fn rail_join_violations(
         };
         // the closure of the set the stretch was placed with
         let closure = line.outcome.as_ref().map_or(0.0, |p| closure_m(p.set));
+        // the track before it is the stretch before it in the list, except at a branch end of a turnout (the list has the
+        // line it branches from elsewhere)
         let before = i
             .checked_sub(1)
+            .filter(|_| !line.branch)
             .and_then(|p| lines.get(p))
             .and_then(|p| p.outcome.as_ref().ok());
         let after = line.outcome.as_ref().ok().and_then(|p| p.pieces.first());

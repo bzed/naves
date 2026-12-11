@@ -308,6 +308,8 @@ LOD. The `short_slanted` pair: proxy x offset 0.63.
 3. Joint heights between pieces and sets (the `y` of the points is not one reference).
 4. The bridge ground contact (point at the pier bottom for the `15` set).
 5. The platform segment pitch, the use of `Passing`, `SP`, `LB*`/`LE*`.
+   Náves does not use `Rail_Track_Passing_*`: a passing loop is two turnouts and ordinary fitted track between them; the
+   Passing pieces are left for the game check (Task 12).
 6. Exit points and angles of the curved water pieces; whether the streambed proxy looks like water; scaling of
    water planes.
 7. Which small-set curve direction a mirrored placement would give.
