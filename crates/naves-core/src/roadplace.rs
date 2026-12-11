@@ -2746,8 +2746,9 @@ pub struct RailPlaced {
     pub gap_m: f64,
     /// The largest distance of a piece from the line, in metres.
     pub max_deviation_m: f64,
-    /// Whether the end closed: [`RailPlaced::gap_m`] is within the set's `end_closure_m`. A stretch that did not close
-    /// keeps its pieces (the miss is within the lateral tolerance) and is reported as `rail_gap`.
+    /// Whether the end closed: [`RailPlaced::gap_m`] is within the set's `end_closure_m` (for a bridge: the chain covers
+    /// the line, or misses its end by no more than that). A stretch that did not close keeps its pieces (the miss is
+    /// within the lateral tolerance) and is reported as `rail_gap`, also in the middle of a line.
     pub closed: bool,
     /// The pose at the end of the last piece (the start pose for a stretch without pieces): where the next stretch of
     /// the line starts.
@@ -2783,10 +2784,6 @@ impl RailBridgeChoice {
         )
     }
 }
-
-/// How much longer than its line a chain of rail bridge models may be before it counts as not fitting, in metres: half
-/// of the shorter bridge model. A chain that is short is never refused, only reported.
-const BRIDGE_OVERSHOOT_M: f64 = 7.0;
 
 /// What a missing end costs in the choice of a rail bridge chain, in metres of length: a bridge has an end at both
 /// sides where it fits.
@@ -2840,39 +2837,46 @@ fn count_of(v: f64) -> u32 {
 }
 
 /// How many ends, long and short models cover `wanted` metres best: two ends (one where the line is shorter than two of
-/// them, none where it is shorter than one) and as many long ones as fit, the short ones filling up. The nearest sum
-/// wins, with [`BRIDGE_END_COST_M`] for an end that is left out and no chain longer than the line by more than
-/// [`BRIDGE_OVERSHOOT_M`]; a line too short for any piece gets the shortest single piece.
+/// them, none where it is shorter than one) and as many long ones as fit, the short ones filling up.
+///
+/// A chain that covers the line (its length at least `wanted` less the end closure) wins over one that falls short, and
+/// may reach past the line's end by up to one short model (an end of the bridge may stand in the terrain beyond the
+/// line); among the covering ones the least overshoot wins, with [`BRIDGE_END_COST_M`] for an end that is left out. Only
+/// where no chain covers (a line too short for any piece within the overshoot gets the shortest single piece) the
+/// nearest sum is taken.
 fn bridge_counts(wanted: f64, end: f64, long: f64, short: f64) -> (u32, u32, u32) {
-    let mut best: Option<(f64, (u32, u32, u32))> = None;
+    let mut covering: Option<(f64, (u32, u32, u32))> = None;
+    let mut nearest: Option<(f64, (u32, u32, u32))> = None;
     let wanted = wanted.clamp(0.0, 20_000.0);
     for ends in [2_u32, 1, 0] {
         let rest = wanted - f64::from(ends) * end;
         let max_long = (rest.max(0.0) / long).floor() + 1.0;
         for n_long in 0..=count_of(max_long) {
             let after = rest - f64::from(n_long) * long;
-            let base = (after / short).round().max(0.0);
-            for n_short in [base, base + 1.0] {
+            let base = (after / short).floor().max(0.0);
+            for n_short in [base, base + 1.0, base + 2.0] {
                 let n_short = count_of(n_short);
                 let total =
                     f64::from(ends) * end + f64::from(n_long) * long + f64::from(n_short) * short;
-                if total <= 0.0 || total > wanted + BRIDGE_OVERSHOOT_M {
+                if total <= 0.0 {
                     continue;
                 }
                 let cost = (total - wanted).abs() + f64::from(2 - ends) * BRIDGE_END_COST_M;
-                if best.is_none_or(|(c, _)| cost < c - 1e-9) {
-                    best = Some((cost, (ends, n_long, n_short)));
+                let slot =
+                    if total >= wanted - crate::roadfit::GAP_CLOSED_M && total <= wanted + short {
+                        &mut covering
+                    } else {
+                        &mut nearest
+                    };
+                if slot.is_none_or(|(c, _)| cost < c - 1e-9) {
+                    *slot = Some((cost, (ends, n_long, n_short)));
                 }
             }
         }
     }
-    best.map_or_else(
-        || {
-            // nothing fits within the overshoot: the shortest single piece
-            if short <= end { (0, 0, 1) } else { (1, 0, 0) }
-        },
-        |(_, counts)| counts,
-    )
+    covering
+        .or(nearest)
+        .map_or_else(|| (1, 0, 0), |(_, counts)| counts)
 }
 
 /// Lays a chain of rail bridge models along `path`, the line of a bridge stretch, from its start (`from`, the end pose of
@@ -2881,24 +2885,35 @@ fn bridge_counts(wanted: f64, end: f64, long: f64, short: f64) -> (u32, u32, u32
 /// each model's own end points, so that the track after the bridge starts at its end pose. The pieces are
 /// [`crate::catalog::RailPart::Bridge`] and [`crate::catalog::RailPart::BridgeEnd`] models of `set`.
 ///
-/// Each piece lies straight along the chord from where the one before ends to the line one piece length on, so a bridge on
-/// a curve is a chain of chords; the first piece keeps the heading of `from`. The chain's length is that of its models
-/// (a bridge is not scaled): where it misses the line's end, [`RailPlaced::gap_m`] says by how much and
-/// [`RailPlaced::closed`] is false; the track after the bridge fits itself from the bridge's end.
+/// A chain covers its line where it can and may reach past its end by up to one short model; where it cannot cover it,
+/// it is the nearest sum, [`RailPlaced::closed`] is false and [`RailBridgeChoice::describe`] says what was laid. Each
+/// piece lies straight along the chord from where the one before ends to the line one piece length on, so a bridge on a
+/// curve is a chain of chords; the first piece keeps the heading of `from`. A chain that strays from the line by more than
+/// the set's lateral tolerance is tried again with the short models only; if that strays too, the bridge is left out.
 ///
 /// The ramp end of `Rail_Bridge_15_End` is taken to be the end of its first end point (the lower z): its box reaches
-/// 0.6 m beyond it and 0.07 m beyond the other (to be seen in the game). `None` where `set` has no bridge models
-/// (the narrow-gauge set has none), the line has no length, or it turns away from the chain by more than the set's lateral
-/// tolerance: the stretch is then fitted with track.
+/// 0.6 m beyond it and 0.07 m beyond the other (to be seen in the game). The last end lies turned round (its pose is
+/// reversed: its pitch is the grade's with the other sign, see the build's pitches).
+///
+/// A double-track line gets this single-track bridge too (the game has no double-track rail bridge): the second track has
+/// no bridge of its own.
+///
+/// Only a standard-gauge bridge has models (`structures_rail.pbo` has the bridges; the narrow-gauge set has none): `None`
+/// for a `set` without them, and for a line with no length, which the track fit then judges. `Some(Err)` (with
+/// [`RailLeftOut::bridge`] set, "curve too tight for the bridge models") where no chain follows the line: no track is laid
+/// over the gap either.
+///
+/// # Errors
+/// [`RailLeftOut`] as above, inside the `Some`.
 #[must_use]
 pub fn place_rail_bridge(
     catalog: &PieceCatalog,
     set: Family,
     path: &[(f64, f64)],
     from: Option<Pose>,
-) -> Option<RailPlaced> {
+) -> Option<Result<RailPlaced, RailLeftOut>> {
     let models = rail_bridge_models(catalog, set)?;
-    let (&first, &last) = (path.first()?, path.last()?);
+    let (&first, _) = (path.first()?, path.last()?);
     let heading = path.windows(2).find_map(|w| match w {
         [a, b] if (b.0 - a.0).hypot(b.1 - a.1) > 1e-6 => Some((b.0 - a.0).atan2(b.1 - a.1)),
         _ => None,
@@ -2916,10 +2931,47 @@ pub fn place_rail_bridge(
     if !wanted.is_finite() || wanted < 1.0 {
         return None;
     }
+    let rules = FitRules::for_family(catalog, set);
+    let mut strayed = 0.0_f64;
+    for short_only in [false, true] {
+        if short_only && models.long.model == models.short.model {
+            break;
+        }
+        match lay_bridge_chain(&models, short_only, path, start, wanted, &rules) {
+            Ok(placed) => return Some(Ok(placed)),
+            Err(deviation) => strayed = strayed.max(deviation),
+        }
+    }
+    Some(Err(RailLeftOut {
+        at: first,
+        reason: format!(
+            "curve too tight for the bridge models: a chain of them strays up to {strayed:.1} m from the line \
+             (tolerance {:.1} m), so no bridge is built and no track is laid over the gap",
+            rules.lateral_tolerance_m
+        ),
+        bridge: true,
+    }))
+}
+
+/// One try of [`place_rail_bridge`], with the long model or without; `Err` is how far the chain strays from the line.
+fn lay_bridge_chain(
+    models: &RailBridgeModels<'_>,
+    short_only: bool,
+    path: &[(f64, f64)],
+    start: Pose,
+    wanted: f64,
+    rules: &FitRules,
+) -> Result<RailPlaced, f64> {
+    let last = path.last().copied().unwrap_or_default();
     let (ends, n_long, n_short) = bridge_counts(
         wanted,
         models.end.length_m,
-        models.long.length_m,
+        // a model that is never used is infinitely long
+        if short_only {
+            f64::INFINITY
+        } else {
+            models.long.length_m
+        },
         models.short.length_m,
     );
     // the order along the bridge: an end, the long ones, the short ones, an end (a lone end is the first)
@@ -2939,7 +2991,7 @@ pub fn place_rail_bridge(
     let mut deviation: f64 = 0.0;
     for (n, (piece, reversed)) in order.into_iter().enumerate() {
         let (Some(p0), Some(p1)) = (piece.ports.first(), piece.ports.get(1)) else {
-            return None;
+            return Err(f64::INFINITY);
         };
         // the heading of the piece: the first keeps the one it is given, the others aim at the line one piece on
         let h = if n == 0 {
@@ -2979,19 +3031,17 @@ pub fn place_rail_bridge(
         deviation = deviation.max(distance_to_line(path, (end.x, end.y)));
         at = end;
     }
-    let rules = FitRules::for_family(catalog, set);
-    // a line that turns away from the chain (a corner, a curve tighter than chords follow) is left to the track fit
+    // a line that turns away from the chain (a corner, a curve tighter than chords follow)
     if deviation > rules.lateral_tolerance_m {
-        return None;
+        return Err(deviation);
     }
-    let end_closure = rules.end_closure_m;
-    let gap_m = (at.x - last.0).hypot(at.y - last.1);
-    Some(RailPlaced {
-        set,
+    Ok(RailPlaced {
+        set: Family::Rail,
         pieces,
-        gap_m,
+        gap_m: (at.x - last.0).hypot(at.y - last.1),
         max_deviation_m: deviation,
-        closed: gap_m <= end_closure,
+        // a chain that covers the line is closed, whatever it reaches past its end
+        closed: chain_m >= wanted - rules.end_closure_m,
         end: at,
         bridge: Some(RailBridgeChoice {
             ends,
@@ -3034,6 +3084,9 @@ pub struct RailLeftOut {
     pub at: (f64, f64),
     /// What was tried and how far it was off, for people: "the narrow set: ... m off the line; the standard set: ...".
     pub reason: String,
+    /// Whether the stretch is a bridge whose chain of bridge models cannot follow its line (`rail_bridge_not_built`, not
+    /// `rail_gap`).
+    pub bridge: bool,
 }
 
 /// The sets a rail stretch is fitted with, in order: its own first; a narrow-gauge line then tries the standard set;
@@ -3080,7 +3133,11 @@ pub fn place_rail_from(
     from: Option<Pose>,
 ) -> Result<RailPlaced, RailLeftOut> {
     let origin = path.first().copied().unwrap_or((0.0, 0.0));
-    let left_out = |reason: String| RailLeftOut { at: origin, reason };
+    let left_out = |reason: String| RailLeftOut {
+        at: origin,
+        reason,
+        bridge: false,
+    };
     let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
         return Err(left_out("the line has no points".to_string()));
     };
@@ -3240,7 +3297,7 @@ pub fn place_rail_lines(
                 .then(|| place_rail_bridge(catalog, s.family, &path, from))
                 .flatten()
             {
-                Some(placed) => Ok(placed),
+                Some(result) => result,
                 None => place_rail_from(catalog, s.family, small_ok(s), &path, from),
             };
             let mut outcome = place(from);
@@ -3297,7 +3354,7 @@ pub fn rail_chains(lines: &[RailLine]) -> Vec<Vec<PlacedRoad>> {
                     break;
                 };
                 // the models of a rail bridge are decks for the height solve, as the bridges of a road are
-                let deck = crate::rail::bridge_deck_y(&piece.model).is_some();
+                let deck = placed.bridge.is_some();
                 chain.push(PlacedRoad {
                     slot: Slot {
                         stretch: line.stretch.clone(),

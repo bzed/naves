@@ -58,20 +58,16 @@ pub const RAIL_CLEARANCE_M: f64 = 5.5;
 /// for the first game check (spec 5.6).
 pub const RAIL_BRIDGE_THICKNESS_M: f64 = 1.0;
 
-/// The height of the track surface above the model's origin for the rail bridge `model` (a file name, with or without
-/// folder and extension), in metres: the model's roadway LOD (`docs/formats/rail-water-objects.md`, section 4). The
-/// `15` family's deck lies at 6.25 to 6.55 m (the track on top of it: 6.55), `Rail_Bridge_40` at 4.015 m. A bridge
-/// object is placed so that this height is at the rail profile. `None` for a model that is no rail bridge.
+/// The height of the track surface above the origin of the rail bridge model `piece`, in metres: the model's roadway LOD
+/// (`docs/formats/rail-water-objects.md`, section 4). The `15` family (a bridge or an end, 14.4 to 14.5 m long) has its deck
+/// at 6.25 to 6.55 m (the track on top of it: 6.55), the long truss bridge (`Rail_Bridge_40`, 42 m) at 4.015 m. A bridge
+/// object is placed so that this height is at the rail profile. `None` for a piece that is no bridge model.
 #[must_use]
-pub fn bridge_deck_y(model: &str) -> Option<f64> {
+pub fn bridge_deck_y(piece: &crate::catalog::RailPiece) -> Option<f64> {
     use crate::catalog::RailPart;
-    match crate::catalog::rail::classify(model)? {
+    match piece.part {
         RailPart::Bridge | RailPart::BridgeEnd => {
-            if model.to_ascii_lowercase().contains("bridge_40") {
-                Some(4.015)
-            } else {
-                Some(6.55)
-            }
+            Some(if piece.length_m > 30.0 { 4.015 } else { 6.55 })
         }
         _ => None,
     }

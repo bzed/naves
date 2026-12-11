@@ -1946,6 +1946,54 @@ mod solve {
         );
     }
 
+    #[test]
+    fn a_rail_bridge_over_a_road_that_is_no_bridge_keeps_4_5_m() {
+        let hm = terrain(120, 10.0, |_, _| 100.0);
+        // a rail east along y = 600 whose middle way is a bridge (an untagged crossing cut into one) over a road north
+        let mut deck_way = super::rail(11, &[3, 4], &[(578.0, 600.0), (622.0, 600.0)]);
+        if let naves_core::features::FeatureKind::Rail { bridge, layer, .. } = &mut deck_way.kind {
+            *bridge = true;
+            *layer = 1;
+        }
+        let graph = super::build_graph(&[
+            super::rail(10, &[1, 3], &[(100.0, 600.0), (578.0, 600.0)]),
+            deck_way,
+            super::rail(12, &[4, 2], &[(622.0, 600.0), (1100.0, 600.0)]),
+            super::road(30, &[5, 6], &[(600.0, 100.0), (600.0, 1100.0)]),
+        ]);
+        let mut rail = line("10:1-3", Family::Rail, (100.0, 600.0), (578.0, 600.0), 22.0);
+        let mut deck = line("11:3-4", Family::Rail, (578.0, 600.0), (622.0, 600.0), 22.0);
+        for piece in &mut deck {
+            piece.kind = PlacedKind::Bridge;
+        }
+        rail.extend(deck);
+        rail.extend(line(
+            "12:4-2",
+            Family::Rail,
+            (622.0, 600.0),
+            (1100.0, 600.0),
+            22.0,
+        ));
+        let road = line(
+            "30:5-6",
+            Family::Asf3,
+            (600.0, 100.0),
+            (600.0, 1100.0),
+            25.0,
+        );
+        let net = network(vec![road, rail]);
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let thickness = |c: &naves_core::roadnet::BridgeOverRoad| {
+            naves_core::bridgekind::crossing_thickness(&catalog, c)
+        };
+        let p = solve_tied(&net, &hm, &graph, &[], &thickness);
+        assert_eq!(p.clearances.len(), 1, "{:?}", p.clearances);
+        let c = p.clearances[0];
+        assert!((c.wanted - 4.5).abs() < 1e-9, "{c:?}");
+        assert!(c.rail, "{c:?}");
+        assert!(c.reached >= 4.5 - 0.06, "{c:?}");
+    }
+
     /// A road way that is a bridge.
     fn bridged(way: i64, nodes: &[i64], points: &[(f64, f64)]) -> naves_core::features::Feature {
         let mut f = super::road(way, nodes, points);
@@ -2224,7 +2272,7 @@ mod bridges {
     use naves_core::catalog::testing::synthetic_catalog;
     use naves_core::catalog::{Family, PieceCatalog};
     use naves_core::features::{Feature, FeatureKind, Source};
-    use naves_core::rail::{RAIL_BRIDGE_THICKNESS_M, bridge_deck_y};
+    use naves_core::rail::RAIL_BRIDGE_THICKNESS_M;
     use naves_core::roadfit::Pose;
     use naves_core::roadnet::{
         BridgeOverRoad, BridgeSpan, Rails, Stretch, build_graph, over_crossings,
@@ -2279,7 +2327,7 @@ mod bridges {
     #[test]
     fn a_rail_bridge_chains_40_and_15_with_ends() {
         let catalog = synthetic_catalog();
-        let lines = lines_of(&catalog, &line_with_bridge(100.0));
+        let lines = lines_of(&catalog, &line_with_bridge(120.0));
         let bridge = lines
             .iter()
             .find(|l| l.stretch.starts_with("2:"))
@@ -2290,9 +2338,11 @@ mod bridges {
         let choice = bridge
             .bridge
             .expect("a bridge stretch is a chain of bridges");
-        // 100 m: an end at each side (2 x 14.40), one 40 m model (42.09) and two 15 m models (2 x 14.45) are 99.79 m
-        assert_eq!((choice.ends, choice.long, choice.short), (2, 1, 2));
-        assert!((choice.chain_m - 99.79).abs() < 0.01, "{choice:?}");
+        // 120 m: an end at each side (2 x 14.40), two 40 m models (2 x 42.09) and one 15 m model (14.45) are 127.43 m: the
+        // chain covers the line and reaches 7.43 m past its end (the nearest sum below it, 113.0 m, would be short)
+        assert_eq!((choice.ends, choice.long, choice.short), (2, 2, 1));
+        assert!((choice.chain_m - 127.43).abs() < 0.01, "{choice:?}");
+        assert!(bridge.closed, "a chain that covers its line is closed");
         let models: Vec<&str> = bridge
             .pieces
             .iter()
@@ -2303,7 +2353,7 @@ mod bridges {
             [
                 format!("{END}.p3d"),
                 "rail_bridge_40.p3d".to_string(),
-                "rail_bridge_15.p3d".to_string(),
+                "rail_bridge_40.p3d".to_string(),
                 "rail_bridge_15.p3d".to_string(),
                 format!("{END}.p3d")
             ]
@@ -2370,23 +2420,107 @@ mod bridges {
     }
 
     #[test]
-    fn a_bridge_shorter_than_two_ends_uses_what_fits() {
+    fn a_bridge_shorter_than_two_ends_uses_what_fits_and_covers_the_line() {
         let catalog = synthetic_catalog();
-        let path = [(0.0, 0.0), (0.0, 20.0)];
-        let placed = place_rail_bridge(&catalog, Family::Rail, &path, None).unwrap();
+        let place = |length: f64| {
+            place_rail_bridge(&catalog, Family::Rail, &[(0.0, 0.0), (0.0, length)], None)
+                .unwrap()
+                .unwrap()
+        };
+        // 10 m: two ends (28.8 m) would reach 18.8 m past it; one end covers it with 4.4 m to spare
+        let placed = place(10.0);
         let choice = placed.bridge.unwrap();
-        // one piece of 14.4 or 14.45 m: the misses are reported, not hidden
-        assert_eq!(placed.pieces.len(), 1, "{choice:?}");
-        assert!(!placed.closed && placed.gap_m > 5.0, "{}", placed.gap_m);
+        assert_eq!((choice.ends, placed.pieces.len()), (1, 1), "{choice:?}");
+        assert!(placed.closed && choice.chain_m >= 10.0);
         assert!(
-            choice.describe().contains("20.00 m"),
+            choice.describe().contains("10.00 m"),
             "{}",
             choice.describe()
         );
-        // a longer one that is short of the grid by a few metres keeps both ends
-        let path = [(0.0, 0.0), (0.0, 36.0)];
-        let placed = place_rail_bridge(&catalog, Family::Rail, &path, None).unwrap();
+        // 20 m: two ends cover it, 8.8 m over
+        let placed = place(20.0);
         assert_eq!(placed.bridge.unwrap().ends, 2);
+        assert!(placed.closed);
+        // whatever the length, the chain covers the line and reaches past it by less than one short model
+        for length in [1.0, 5.0, 14.0, 29.0, 36.0, 57.0, 100.0, 333.3] {
+            let choice = place(length).bridge.unwrap();
+            assert!(
+                choice.chain_m >= length - 0.02 && choice.chain_m <= length + 14.45 + 1e-9,
+                "{length}: {choice:?}"
+            );
+        }
+    }
+
+    /// A line that bends right with radius `r` for `length` m, as a polyline of 5 m steps.
+    fn arc(r: f64, length: f64) -> Vec<(f64, f64)> {
+        (0..=(length / 5.0) as u32)
+            .map(|i| {
+                let a = f64::from(i) * 5.0 / r;
+                (r - r * a.cos(), r * a.sin())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_curved_bridge_takes_the_short_models_when_the_long_one_strays() {
+        let catalog = synthetic_catalog();
+        // R = 150 m: the 42 m chord strays 1.5 m from the line, the 14 m one 0.17 m
+        let path = arc(150.0, 100.0);
+        let placed = place_rail_bridge(&catalog, Family::Rail, &path, None)
+            .unwrap()
+            .unwrap();
+        let choice = placed.bridge.unwrap();
+        assert_eq!(choice.long, 0, "{choice:?}");
+        assert!(placed.max_deviation_m <= 1.0, "{}", placed.max_deviation_m);
+        // R = 2000 m: the long model follows it
+        let path = arc(2000.0, 120.0);
+        let placed = place_rail_bridge(&catalog, Family::Rail, &path, None)
+            .unwrap()
+            .unwrap();
+        assert!(placed.bridge.unwrap().long > 0);
+    }
+
+    #[test]
+    fn a_curve_too_tight_for_the_bridge_models_is_not_built_and_no_track_is_laid() {
+        let catalog = synthetic_catalog();
+        let path = arc(20.0, 60.0);
+        let left_out = place_rail_bridge(&catalog, Family::Rail, &path, None)
+            .unwrap()
+            .unwrap_err();
+        assert!(left_out.bridge);
+        assert!(
+            left_out
+                .reason
+                .contains("curve too tight for the bridge models"),
+            "{}",
+            left_out.reason
+        );
+        // as a stretch of a line: nothing is placed on it (no track over the gap), the track on both sides is
+        let mut features = line_with_bridge(60.0);
+        let b = &mut features[1];
+        b.points = arc(20.0, 60.0)
+            .into_iter()
+            .map(|(x, y)| (x, 100.0 + y))
+            .collect();
+        // the ends keep their nodes, the points between are nodes of their own
+        let n = b.points.len();
+        b.nodes = std::iter::once(2)
+            .chain((500..).take(n - 2))
+            .chain(std::iter::once(3))
+            .collect();
+        let graph = build_graph(&features);
+        let lines = place_rail_lines(&catalog, &graph.stretches, &|_| false, &|_| false);
+        let bridge = lines.iter().find(|l| l.stretch.starts_with("2:")).unwrap();
+        assert!(
+            bridge.outcome.as_ref().is_err_and(|e| e.bridge),
+            "{bridge:?}"
+        );
+        assert!(
+            rail_chains(&lines)
+                .iter()
+                .flatten()
+                .all(|p| !p.slot.stretch.starts_with("2:"))
+        );
     }
 
     #[test]
@@ -2409,7 +2543,9 @@ mod bridges {
             y: 0.0,
             heading: 0.01,
         };
-        let placed = place_rail_bridge(&catalog, Family::Rail, &path, Some(from)).unwrap();
+        let placed = place_rail_bridge(&catalog, Family::Rail, &path, Some(from))
+            .unwrap()
+            .unwrap();
         let first = &placed.pieces[0];
         assert!((first.start.x - 0.3).abs() < 1e-9 && (first.start.heading - 0.01).abs() < 1e-9);
     }
@@ -2459,15 +2595,80 @@ mod bridges {
     }
 
     #[test]
-    fn the_deck_of_a_bridge_model_is_known_and_a_track_has_none() {
-        assert_eq!(
-            bridge_deck_y("dz\\structures\\rail\\bridges\\Rail_Bridge_15.p3d"),
-            Some(6.55)
+    fn the_deck_of_a_bridge_model_comes_from_its_catalog_piece() {
+        let catalog = synthetic_catalog();
+        let deck = |name: &str| {
+            catalog
+                .rail(Family::Rail)
+                .iter()
+                .find(|p| p.model.ends_with(&format!("{name}.p3d")))
+                .map(naves_core::rail::bridge_deck_y)
+        };
+        assert_eq!(deck("rail_bridge_15"), Some(Some(6.55)));
+        assert_eq!(deck("rail_bridge_15_end"), Some(Some(6.55)));
+        assert_eq!(deck("rail_bridge_40"), Some(Some(4.015)));
+        assert_eq!(deck("rail_tracke_25"), Some(None));
+    }
+
+    #[test]
+    fn a_road_bridge_over_a_rail_is_fitted_so_that_the_track_passes_its_opening() {
+        use naves_core::bridgekind::{
+            BridgeWater, choose, fit_bridges_with_rails, fit_bridges_with_water,
+        };
+        let catalog = synthetic_catalog();
+        // an Asf1 bridge of 20 m on x = 400..420 along y = 500; a railway crosses under it square at 17 m
+        let mut bridge =
+            super::road_of(2, Family::Asf1, &[2, 3], &[(400.0, 500.0), (420.0, 500.0)]);
+        if let FeatureKind::Road {
+            bridge: b, layer, ..
+        } = &mut bridge.kind
+        {
+            *b = true;
+            *layer = 1;
+        }
+        let roads = [
+            super::road_of(1, Family::Asf1, &[1, 2], &[(100.0, 500.0), (400.0, 500.0)]),
+            bridge,
+            super::road_of(3, Family::Asf1, &[3, 4], &[(420.0, 500.0), (720.0, 500.0)]),
+        ];
+        let graph = split_rails(&build_graph(&roads)).0;
+        let rails = split_rails(&build_graph(&[rail_way(
+            9,
+            false,
+            [5, 6],
+            &[(417.0, 200.0), (417.0, 800.0)],
+        )]))
+        .1;
+        let water = BridgeWater {
+            lines: &[],
+            in_water: &|_| false,
+        };
+        let flat = |_: (f64, f64)| 0.0;
+        let pick = |site: &naves_core::bridgekind::BridgeSite| choose(&catalog, site);
+        let (_, with) = fit_bridges_with_rails(&graph, &pick, &flat, &water, &[], &rails);
+        let (_, without) = fit_bridges_with_water(&graph, &pick, &flat, &water, &[]);
+        // the rail below is a line below like a road: the part is slid until the track passes its opening
+        assert_eq!(with[0].below.len(), 1, "{:?}", with[0]);
+        assert_eq!(with[0].below[0].lower, rails.stretches[0].id);
+        assert!(with[0].below[0].missing.abs() < 1e-9, "{:?}", with[0].below);
+        assert_eq!(without[0].below.len(), 0);
+        assert!(
+            (with[0].part_start - without[0].part_start).abs() > 0.1
+                || with[0].kind != without[0].kind,
+            "the rail changed nothing: {:?} {:?}",
+            with[0],
+            without[0]
         );
-        assert_eq!(bridge_deck_y("Rail_Bridge_15_End"), Some(6.55));
-        assert_eq!(bridge_deck_y("rail_bridge_40"), Some(4.015));
-        assert_eq!(bridge_deck_y("Rail_TrackE_25"), None);
-        assert_eq!(bridge_deck_y("Rail_Bridge_15_3tracks"), None);
+        // no rails: the same result
+        let (_, none) = fit_bridges_with_rails(
+            &graph,
+            &pick,
+            &flat,
+            &water,
+            &[],
+            &naves_core::roadnet::Rails::default(),
+        );
+        assert_eq!(none, without);
     }
 
     #[test]

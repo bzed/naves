@@ -16,7 +16,7 @@ use std::sync::Arc;
 use naves_core::bridgefit::mark_placed;
 use naves_core::bridgeground::{BridgeSpan, bridge_spans};
 use naves_core::bridgekind::{
-    BridgeFit, BridgeLine, BridgeWater, choose, crossing_thickness, fit_bridges_with_water,
+    BridgeFit, BridgeLine, BridgeWater, choose, crossing_thickness, fit_bridges_with_rails,
 };
 use naves_core::catalog::{BridgeModel, PieceCatalog};
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
@@ -626,7 +626,7 @@ pub struct FittedGraph {
     /// [`smooth_graph_in_water`] and [`SMOOTH_ENABLED`]): its bridges are those of OpenStreetMap.
     pub built: RoadGraph,
     /// The same with every OpenStreetMap bridge built from the part that fits it, grown along the straight road
-    /// as far as the part needs (see [`fit_bridges_with_water`]).
+    /// as far as the part needs (see [`naves_core::bridgekind::fit_bridges_with_rails`]).
     pub graph: RoadGraph,
     /// The stretches of the railways (joined between switches and ends, cut at the map's edge, nothing else done to
     /// them). Empty with the rail stage off. Kept apart from [`FittedGraph::graph`] until the placement is rail-aware
@@ -842,7 +842,11 @@ fn squared_if(
 /// constants (`ISLANDS_ENABLED` and the others of [`netclean`]). For tests and measurement of a step before it is
 /// switched on; there is no command line or project option for it.
 #[must_use]
-#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one input per source and switch; the stages of the clean-up run in a row"
+)]
 pub fn fitted_graph_switched(
     features: &[Feature],
     catalog: &PieceCatalog,
@@ -945,12 +949,13 @@ pub fn fitted_graph_switched(
     } else {
         (built, None, std::time::Duration::ZERO)
     };
-    let (graph, bridges) = fit_bridges_with_water(
+    let (graph, bridges) = fit_bridges_with_rails(
         &built,
         &|site| choose(catalog, site),
         &ground,
         &water,
         &levelled,
+        &rails,
     );
     FittedGraph {
         built,
@@ -1333,7 +1338,18 @@ fn plan_roads_from(
     placed.net.reroute = reroute;
     placed.net.lots = lot_report;
     placed.net.bridge_fits = bridges;
-    mark_placed(&mut placed.net.bridge_fits, &placed.net.roads, &widened);
+    // a rail under a bridge is looked for among the pieces of the track as well
+    if let Some(track) = rail_track.as_ref().filter(|t| !t.chains.is_empty()) {
+        let mut pieces = placed.net.roads.clone();
+        pieces.extend(track.chains.iter().flatten().cloned());
+        mark_placed(
+            &mut placed.net.bridge_fits,
+            &pieces,
+            &join_rails(&widened, &rails),
+        );
+    } else {
+        mark_placed(&mut placed.net.bridge_fits, &placed.net.roads, &widened);
+    }
     Ok(RoadPlan {
         graph,
         placed,
@@ -1366,6 +1382,9 @@ pub struct RailTrack {
     /// The rail bridge objects and how far their track surface lies above the model's origin
     /// ([`naves_core::rail::bridge_deck_y`]): the object stands that much below the profile and is pitched with it.
     pub deck_offsets: BTreeMap<ObjectId, f64>,
+    /// The rail bridge objects that lie turned round (the far end of a bridge: its model's front points against the
+    /// travel), whose tilt is the grade's with the other sign.
+    pub turned: BTreeSet<ObjectId>,
     /// Every level crossing that was found, before the heights are checked: `sites` are the ones that keep one.
     candidates: Vec<CrossingCandidate>,
     /// The crossings of a road and a rail that are not level: a road over a rail, a rail over a road
@@ -2037,6 +2056,10 @@ fn trackbed_bridge_gaps(
 /// closure (the sums of the straights do not reach it) keeps its pieces and gets a `rail_gap` finding with the miss. A
 /// stretch is a trackbed, a spur or industrial when any of its ways is. The track is returned as chains for the height solve
 /// ([`RailTrack::chains`]); the objects get their heights from its result ([`RailTrack::levels`]).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the stretches: pieces, bridges, gaps and findings"
+)]
 fn place_rails(
     features: &[Feature],
     industrial: &BTreeSet<i64>,
@@ -2090,9 +2113,21 @@ fn place_rails(
                         ),
                     });
                 }
-                // a stretch in the middle of a line only ends off its OSM node: the next stretch starts where it ends,
-                // so nothing is reported there
-                if !placed.closed && line.ends_line {
+                // a bridge that does not cover its line is told whether it ends the line or not (the next track starts at
+                // its end, but the stretch before the gap between them is not on the ground)
+                if let Some(choice) = placed.bridge.filter(|_| !placed.closed) {
+                    track.violations.push(Violation {
+                        rule: Rule::RailGap,
+                        at: (placed.end.x, placed.end.y),
+                        message: format!(
+                            "railway bridge {} falls short of its line: {}; the bridge is kept",
+                            line.stretch,
+                            choice.describe()
+                        ),
+                    });
+                } else if !placed.closed && line.ends_line {
+                    // a stretch in the middle of a line only ends off its OSM node: the next stretch starts where it ends,
+                    // so nothing is reported there
                     track.violations.push(Violation {
                         rule: Rule::RailGap,
                         at: (placed.end.x, placed.end.y),
@@ -2118,8 +2153,21 @@ fn place_rails(
                         preset: "rail".to_string(),
                         slot,
                     };
-                    if let Some(deck) = naves_core::rail::bridge_deck_y(&piece.model) {
+                    let deck = placed
+                        .bridge
+                        .and(
+                            catalog
+                                .rail(placed.set)
+                                .iter()
+                                .find(|p| p.model == piece.model),
+                        )
+                        .and_then(naves_core::rail::bridge_deck_y);
+                    if let Some(deck) = deck {
                         track.deck_offsets.insert(id.clone(), deck);
+                        // the far end of a bridge lies turned round: its model's front points against the travel
+                        if (piece.origin.heading - piece.start.heading).cos() < 0.0 {
+                            track.turned.insert(id.clone());
+                        }
                     }
                     track.objects.push(GeneratedObject {
                         id,
@@ -2131,6 +2179,14 @@ fn place_rails(
                     });
                 }
             }
+            Err(left_out) if left_out.bridge => track.violations.push(Violation {
+                rule: Rule::RailBridgeNotBuilt,
+                at: left_out.at,
+                message: format!(
+                    "railway bridge {} is not built: {}",
+                    line.stretch, left_out.reason
+                ),
+            }),
             Err(left_out) => track.violations.push(Violation {
                 rule: Rule::RailGap,
                 at: left_out.at,
@@ -2878,6 +2934,13 @@ fn default_earthwork(model: &str, catalog: Option<&PieceCatalog>) -> Earthwork {
     } else {
         Earthwork::None
     }
+}
+
+/// The pitch of an object on the profile of grade `grade`. A model that lies turned round (the far end of a bridge: its
+/// front points against the travel) leans the other way for the same grade.
+fn deck_pitch(grade: f64, turned: bool) -> f64 {
+    let pitch = pitch_of_grade(grade);
+    if turned { -pitch } else { pitch }
 }
 
 /// The rectangle of half `half_length` along `heading` (radians clockwise from north) and half `half_width` across it,
@@ -3772,7 +3835,9 @@ pub fn generate_from(
                 .and_then(|id| rail_track.levels.get(id).map(|level| (id, level)))
                 // a bridge is a rigid model: always tilted with its profile
                 .filter(|(id, _)| PITCH_PIECES || rail_track.deck_offsets.contains_key(*id))
-                .map_or(0.0, |(_, level)| pitch_of_grade(level.grade))
+                .map_or(0.0, |(id, level)| {
+                    deck_pitch(level.grade, rail_track.turned.contains(id))
+                })
         })
         .collect();
 
@@ -4127,6 +4192,19 @@ mod tests {
             assert!((corner.0 - 100.0).abs() <= 1.0 + 1e-9, "{square:?}");
             assert!((corner.1 - 50.0).abs() <= 1.0 + 1e-9, "{square:?}");
         }
+    }
+
+    #[test]
+    fn a_turned_model_leans_the_other_way_on_the_same_grade() {
+        for grade in [0.04, 0.01, -0.03] {
+            let forward = deck_pitch(grade, false);
+            assert!(
+                forward != 0.0 && forward.signum() == grade.signum(),
+                "{grade}: {forward}"
+            );
+            assert!((deck_pitch(grade, true) + forward).abs() < 1e-12, "{grade}");
+        }
+        assert!(deck_pitch(0.0, true).abs() < 1e-12);
     }
 
     #[test]

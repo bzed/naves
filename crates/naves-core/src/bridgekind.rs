@@ -2674,6 +2674,25 @@ fn roads_below(graph: &RoadGraph, i: usize) -> Vec<Below> {
         .collect()
 }
 
+/// The rails that cross below the bridge line `points`, as the fit needs them (see [`fit_bridges_with_rails`]): where the
+/// lines cross, the angle and the rail's family; a rail that is a bridge or a tunnel passes over or under on its own.
+fn rails_below(points: &[(f64, f64)], rails: &crate::roadnet::Rails) -> Vec<Below> {
+    let mut found = Vec::new();
+    for rail in rails.stretches.iter().filter(|r| !r.bridge && !r.tunnel) {
+        for (at, upper_s, _, angle) in crate::roadnet::line_crossings(points, &rail.points) {
+            found.push(Below {
+                station: upper_s,
+                angle,
+                family: rail.family,
+                at,
+                lower: rail.id.clone(),
+            });
+        }
+    }
+    found.sort_by(|a, b| a.station.total_cmp(&b.station).then(a.lower.cmp(&b.lower)));
+    found
+}
+
 /// Whether a point of `points`, or a segment of it, lies within the box from `lo` to `hi`: a segment by the box its
 /// two ends span, so a long straight that only passes through is not missed.
 fn near_box(points: &[(f64, f64)], lo: (f64, f64), hi: (f64, f64)) -> bool {
@@ -2910,6 +2929,29 @@ pub fn fit_bridges_with_water(
     water: &BridgeWater<'_>,
     levelled: &[Levelled],
 ) -> (RoadGraph, Vec<BridgeFit>) {
+    fit_bridges_with_rails(
+        graph,
+        choose,
+        ground,
+        water,
+        levelled,
+        &crate::roadnet::Rails::default(),
+    )
+}
+
+/// [`fit_bridges_with_water`] with the railways: a rail of `rails` (not a bridge, not a tunnel) that passes under a bridge
+/// is a line below it like a road, in [`BridgeSite::below`], so that the part is laid where the track passes through its
+/// opening and no pier stands on it. The rails themselves are not changed; with none, the result is that of
+/// [`fit_bridges_with_water`].
+#[must_use]
+pub fn fit_bridges_with_rails(
+    graph: &RoadGraph,
+    choose: &dyn Fn(&BridgeSite) -> Choice,
+    ground: &dyn Fn((f64, f64)) -> f64,
+    water: &BridgeWater<'_>,
+    levelled: &[Levelled],
+    rails: &crate::roadnet::Rails,
+) -> (RoadGraph, Vec<BridgeFit>) {
     let (mut g, members) = join_bridges(graph);
     // the line of the whole bridge, for every piece of a levelled crossing that keeps its height
     let mut kept: BTreeMap<&str, &LevelledLine> = BTreeMap::new();
@@ -2938,7 +2980,8 @@ pub fn fit_bridges_with_water(
         let room_end = (why_of(&before), why_of(&after));
         let (line, offset) = site_line(&g, i, (&before, &after), room);
         let beside = |along: f64, across: f64| ground_beside(&line, offset, along, across, ground);
-        let below = roads_below(&g, i);
+        let mut below = roads_below(&g, i);
+        below.extend(rails_below(&s.points, rails));
         let others = roads_beside(&g, i, (&before, &after), &below, &line, ground);
         let under = water_under(&s.points, length, water);
         let site = BridgeSite {

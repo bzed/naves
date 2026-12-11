@@ -234,9 +234,13 @@ keeps 4.5 m); `rail_clearance` reports a clearance that could not be kept.
 A railway that OpenStreetMap marks as a bridge (`bridge=*`), and an untagged railway that passes over a road on higher
 ground, gets a chain of the game's rail bridge models in place of track: a `Rail_Bridge_15_End` at each end (the ramp end
 outward), `Rail_Bridge_40` as many as fit and `Rail_Bridge_15` to fill, end to end by the models' own end points. The
-bridge models are not scaled, so the chain is as long as the nearest sum of them: where it misses the line's end the next
-piece of track starts at the bridge's end, and a miss at the end of a line is reported as `rail_gap`. A bridge shorter than
-two ends gets one end or a single model. The chain follows the rail's profile as a straight deck, tilted with it. A
+bridge models are not scaled, so the chain is as long as a sum of them: Náves takes one that covers the line (at most one
+short model longer, so an end may stand in the terrain). Where none reaches the line's end, the next piece of track starts
+at the bridge's end and the miss is reported as `rail_gap`, at the end of a line or in the middle of it. A bridge shorter
+than two ends gets one end or a single model. The chain follows the rail's profile as a straight deck, tilted with it. A
+bridge curves only as far as the chords of its models follow the line: where a curve is too tight even for the short
+models, no bridge is built, no track is laid over the gap and `rail_bridge_not_built` says so. A double-track line gets
+the single-track bridge (the game has no double-track rail bridge), so the second track has no bridge of its own. A
 narrow-gauge line has no bridge models and keeps its track over the bridge. An abandoned railway (a trackbed) that is a
 bridge gets no bridge: its trackbed ends at the gap on both sides, and `rail_bridge_not_built` says so once for the gap.
 

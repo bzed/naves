@@ -168,7 +168,10 @@ the road a bridge. Only the build reports it, not the GUI or the MCP tools.
 An abandoned, disused or razed railway (it has a trackbed, not track) is a bridge in OpenStreetMap. Náves builds no
 bridge for a trackbed: the trackbed, with its profile, its bed and its gravel path, ends at the gap on both sides. One
 finding for each gap (a run of such stretches that meet end to end), naming the stretch ids. Nothing needs fixing; if the
-bridge should stand, tag the line as an active railway. Only the build reports it, not the GUI or the MCP tools.
+bridge should stand, tag the line as an active railway. The same finding (with the reason "curve too tight for the bridge
+models") is made for an active railway whose bridge curves so tightly that not even the short bridge models follow it:
+no bridge is built and no track is laid over the gap; straighten the line in the OpenStreetMap data or in the project's
+edits. Only the build reports it, not the GUI or the MCP tools.
 
 ## Roads
 

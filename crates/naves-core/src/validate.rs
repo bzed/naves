@@ -200,7 +200,8 @@ pub enum Rule {
     /// in the road, and no crossing block is laid. The message gives both heights.
     RailLevelCrossingStep,
     /// An abandoned railway that is a bridge in OpenStreetMap: no bridge is built, and its trackbed (profile, bed, path)
-    /// ends at the gap on both sides (warning). Once for each gap.
+    /// ends at the gap on both sides (warning). Once for each gap. Also an active railway whose bridge curves too
+    /// tightly for the bridge models: no bridge and no track over the gap.
     RailBridgeNotBuilt,
 }
 

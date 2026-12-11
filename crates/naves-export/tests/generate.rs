@@ -145,14 +145,19 @@ fn lat_of(y: f64) -> f64 {
 
 /// A GeoTIFF of 0.00005 degree pixels around the map with a hollow at its middle.
 fn dem() -> Vec<u8> {
+    dem_with(DEPTH_M, HOLLOW_M)
+}
+
+/// [`dem`] with a hollow of `depth` m and `width` m.
+fn dem_with(depth: f64, width: f64) -> Vec<u8> {
     let (west, north, pixel) = (12.96, 47.56, 0.00005);
     let (columns, rows) = (600_u32, 400_u32);
     let mut data = Vec::new();
     for _ in 0..rows {
         for c in 0..columns {
             let lon = west + (f64::from(c) + 0.5) * pixel;
-            let across = (lon - CENTRE.1).abs() / (HOLLOW_M / 2.0 / 75_100.0);
-            data.push(FLAT_M - (DEPTH_M * (1.0 - across).max(0.0)) as f32);
+            let across = (lon - CENTRE.1).abs() / (width / 2.0 / 75_100.0);
+            data.push(FLAT_M - (depth * (1.0 - across).max(0.0)) as f32);
         }
     }
     let mut cur = Cursor::new(Vec::new());
@@ -196,6 +201,7 @@ fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
             road: true,
             crossing: false,
             bridges: false,
+            grade: false,
         },
     )
 }
@@ -216,9 +222,15 @@ struct Ways {
     /// A standard gauge line of three ways with a bridge in the middle over a tertiary road (ways 28, 38, 48 and 49), and
     /// an abandoned line of three ways whose middle one is a bridge (ways 29, 39 and 59).
     bridges: bool,
+    /// A standard gauge line of three ways (58, 68 and 78) whose middle one is a bridge on the slope of a steep hollow.
+    grade: bool,
 }
 
 /// [`project_with`], and with `beside` also a road (way 30) 4 m from the double track, inside its bed (way 20), the length of the map.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the node and way tables of the fixture"
+)]
 fn project_full(proj: &Path, ways: Ways) -> Project {
     let Ways {
         rail: with_rail,
@@ -227,10 +239,16 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         road,
         crossing,
         bridges,
+        grade,
     } = ways;
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
-    std::fs::write(proj.join("dem/hollow.tif"), dem()).unwrap();
+    let dem = if grade {
+        dem_with(120.0, 4000.0)
+    } else {
+        dem()
+    };
+    std::fs::write(proj.join("dem/hollow.tif"), dem).unwrap();
     let nodes: Vec<(i64, f64, f64)> = vec![
         (50, lat_of(500.0), lon_of(100.0)),
         (51, lat_of(500.0), lon_of(400.0)),
@@ -258,6 +276,9 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         (111, lat_of(930.0), lon_of(450.0)),
         (112, lat_of(930.0), lon_of(550.0)),
         (113, lat_of(930.0), lon_of(900.0)),
+        (120, lat_of(300.0), lon_of(500.0)),
+        (121, lat_of(300.0), lon_of(620.0)),
+        (123, lat_of(300.0), lon_of(900.0)),
     ];
     let mut ways = Vec::new();
     if road {
@@ -294,6 +315,15 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
             vec![("railway", "abandoned"), ("bridge", "yes")],
         ));
         ways.push((59, vec![112, 113], vec![("railway", "abandoned")]));
+    }
+    if grade {
+        // a line whose bridge (way 68) stands on the slope into the hollow
+        ways.push((
+            68,
+            vec![120, 121],
+            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
+        ));
+        ways.push((78, vec![121, 123], vec![("railway", "rail")]));
     }
     std::fs::write(proj.join("osm/rail.osm.pbf"), pbf(&nodes, &ways)).unwrap();
     let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
@@ -709,6 +739,7 @@ fn side_by_side_rail_and_road_conflict_is_reported() {
             road: true,
             crossing: false,
             bridges: false,
+            grade: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -757,6 +788,7 @@ fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
             road: false,
             crossing: false,
             bridges: false,
+            grade: false,
         },
     );
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
@@ -795,6 +827,7 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
             road: false,
             crossing: true,
             bridges: false,
+            grade: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -874,6 +907,7 @@ fn with_the_grid_solve_the_crossing_objects_are_made_too() {
             road: false,
             crossing: true,
             bridges: false,
+            grade: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -891,8 +925,77 @@ fn bridge_project(proj: &Path) -> Project {
             road: false,
             crossing: false,
             bridges: true,
+            grade: false,
         },
     )
+}
+
+#[test]
+fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends() {
+    let (_dir, env, proj) = setup();
+    let p = project_full(
+        &proj,
+        Ways {
+            rail: false,
+            short: false,
+            beside: false,
+            road: false,
+            crossing: false,
+            bridges: false,
+            grade: true,
+        },
+    );
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let bridge = stretch_objects(&on, "68:");
+    assert!(bridge.len() >= 3, "{bridge:?}");
+    let catalog = naves_core::catalog::testing::synthetic_catalog();
+    let stem = |b: &(String, u32, f64, f64, f64, f64)| {
+        b.0.rsplit('\\')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(".p3d")
+            .to_string()
+    };
+    let piece = |b: &(String, u32, f64, f64, f64, f64)| {
+        catalog
+            .rail(naves_core::catalog::Family::Rail)
+            .iter()
+            .find(|p| {
+                p.model.to_lowercase().replace('\\', "/") == b.0.to_lowercase().replace('\\', "/")
+            })
+            .unwrap()
+            .clone()
+    };
+    let deck = |b: &(String, u32, f64, f64, f64, f64)| {
+        b.4 + naves_core::rail::bridge_deck_y(&piece(b)).unwrap()
+    };
+    let first = &bridge[0];
+    let last = bridge.last().unwrap();
+    assert_eq!(stem(first), "rail_bridge_15_end");
+    assert_eq!(stem(last), "rail_bridge_15_end");
+    // the last end stands turned round (its origin is at the far end), so the same grade pitches it the other way
+    assert!((last.5 + first.5).abs() < 1e-6, "{bridge:?}");
+    assert!(
+        bridge[1..bridge.len() - 1]
+            .iter()
+            .all(|b| (b.5 - first.5).abs() < 1e-6),
+        "{bridge:?}"
+    );
+    // the deck surface is continuous at each joint: a piece's end is the next piece's start, along the pitch
+    let slope = first.5.tan();
+    for pair in bridge.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let end_of_a = deck(a) + slope * piece(a).length_m;
+        let start_of_b = if std::ptr::eq(b, last) {
+            deck(b) - slope * piece(b).length_m
+        } else {
+            deck(b)
+        };
+        assert!(
+            (end_of_a - start_of_b).abs() < 0.05,
+            "{a:?} -> {b:?}: {end_of_a} vs {start_of_b}"
+        );
+    }
 }
 
 /// The objects of the stretch of way `way` with their heights: model, slot, x, y, height, pitch.
@@ -942,8 +1045,16 @@ fn with_rail_on_a_rail_bridge_is_a_chain_of_bridge_models_at_the_profile() {
     );
     // the track surface (the origin height plus the model's deck) follows one profile with the rail's grade limit: the
     // chain is pitched with it, and no step lies between neighbours
+    let catalog = naves_core::catalog::testing::synthetic_catalog();
     let deck = |b: &(String, u32, f64, f64, f64, f64)| {
-        b.4 + naves_core::rail::bridge_deck_y(&b.0).unwrap()
+        let piece = catalog
+            .rail(naves_core::catalog::Family::Rail)
+            .iter()
+            .find(|p| {
+                p.model.to_lowercase().replace('\\', "/") == b.0.to_lowercase().replace('\\', "/")
+            })
+            .unwrap();
+        b.4 + naves_core::rail::bridge_deck_y(piece).unwrap()
     };
     for pair in bridge.windows(2) {
         let run = (pair[1].2 - pair[0].2).hypot(pair[1].3 - pair[0].3);
