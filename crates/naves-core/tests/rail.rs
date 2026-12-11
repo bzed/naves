@@ -3532,6 +3532,10 @@ mod turnouts {
             "{diverging:?} {map3:?}"
         );
         assert!((diverging.heading - map3.heading).abs() < 1e-9);
+        // the branch end is on the diverging side (east of the through line for switch(true)), ahead of the node
+        assert!(map3.x > 1.0 && map3.y > 100.0, "{map3:?}");
+        // M5: the stretch's end is the end of its last piece, the turnout
+        assert_eq!(first.end, turnout.end);
         // no join is broken
         assert!(lines.iter().all(|l| l.broken_join.is_none()), "{lines:?}");
         // the toe stretch ends at the toe
@@ -3572,6 +3576,104 @@ mod turnouts {
             (map3.x - end.x).hypot(map3.y - end.y) < 0.5
         });
         assert!(near_second, "{end:?}");
+        // M8: at node 3 the stretch 11 arrives at the heel and the stretch 13 starts at the toe port of the second turnout
+        let (second, slot, model) = found.iter().find(|f| f.0.starts_with("11:")).unwrap();
+        let piece = &line_of(&lines, &second[..3])
+            .outcome
+            .as_ref()
+            .unwrap()
+            .pieces[*slot];
+        assert!(model.contains("turnoutl"), "{model}");
+        let heel = port(&piece.model, piece.origin, 1);
+        let arriving = line_of(&lines, "11:").outcome.as_ref().unwrap().pieces[*slot - 1].end;
+        assert!(
+            (heel.x - arriving.x).hypot(heel.y - arriving.y) < 1e-6,
+            "{heel:?} {arriving:?}"
+        );
+        let toe = port(&piece.model, piece.origin, 0);
+        let after = line_of(&lines, "13:").outcome.as_ref().unwrap().pieces[0].start;
+        assert!(
+            (toe.x - after.x).hypot(toe.y - after.y) < 1e-6,
+            "{toe:?} {after:?}"
+        );
+        // I2: the loop arrives at the branch end of that turnout with a heading of its own: the kink is told, with the node
+        let found = naves_core::validate::rail_join_violations(&lines, &|_| 0.02);
+        let kink = found.iter().find(|v| {
+            v.rule == naves_core::validate::Rule::RailKink && v.message.contains("node 3")
+        });
+        assert!(kink.is_some(), "{found:?}");
+    }
+
+    #[test]
+    fn a_switch_without_a_fitting_turnout_still_joins_the_through_pair_pose_to_pose() {
+        // the third stretch leaves 25 degrees off the through line, too far for a turnout: plain switch, but the through
+        // line (east of north by 8 degrees from node 2) goes on from the end of the stretch before it, with its heading
+        let features = vec![
+            way(10, [1, 2], &[(0.0, 0.0), (0.0, 100.0)]),
+            way(11, [2, 3], &[(0.0, 100.0), (21.1, 250.0), (42.2, 400.0)]),
+            way(12, [2, 4], &[(0.0, 100.0), (-9.0, 130.0), (-18.0, 160.0)]),
+        ];
+        let lines = lines(&features);
+        assert_eq!(turnouts_of(&lines).len(), 0, "{lines:?}");
+        let before = line_of(&lines, "10:")
+            .outcome
+            .as_ref()
+            .unwrap()
+            .pieces
+            .last()
+            .unwrap()
+            .end;
+        let after = line_of(&lines, "11:").outcome.as_ref().unwrap().pieces[0].start;
+        // either the line goes on pose to pose, or the broken join is told (the heading change is a kink)
+        let joined = (before.x - after.x).hypot(before.y - after.y) < 1e-6
+            && (before.heading - after.heading).abs() < 1e-9;
+        let told = naves_core::validate::rail_join_violations(&lines, &|_| 0.02)
+            .iter()
+            .any(|v| v.rule == naves_core::validate::Rule::RailKink && v.message.contains("11:"));
+        assert!(joined || told, "{before:?} {after:?}");
+    }
+
+    #[test]
+    fn a_short_stretch_before_the_switch_still_gets_the_turnout() {
+        // the stretch that arrives holds no part of the turnout: 20 m is enough for it
+        let mut features = switch(true);
+        features[0] = way(10, [1, 2], &[(0.0, 80.0), (0.0, 100.0)]);
+        let found = turnouts_of(&lines(&features));
+        assert_eq!(found.len(), 1, "{found:?}");
+    }
+
+    #[test]
+    fn two_switches_that_wait_for_each_other_both_keep_their_turnouts() {
+        // a crossed passing loop: stretch 11 is the main track at node 2 and the diverging one at node 3, 12 the other way round
+        let features = vec![
+            way(10, [1, 2], &[(0.0, 0.0), (0.0, 100.0)]),
+            way(
+                11,
+                [2, 3],
+                &[
+                    (0.0, 100.0),
+                    (0.0, 130.0),
+                    (-4.2, 160.0),
+                    (-4.2, 370.0),
+                    (0.0, 400.0),
+                ],
+            ),
+            way(
+                12,
+                [2, 3],
+                &[
+                    (0.0, 100.0),
+                    (4.2, 130.0),
+                    (4.2, 200.0),
+                    (0.0, 230.0),
+                    (0.0, 400.0),
+                ],
+            ),
+            way(13, [3, 4], &[(0.0, 400.0), (0.0, 500.0)]),
+        ];
+        let lines = lines(&features);
+        assert_eq!(turnouts_of(&lines).len(), 2, "{lines:?}");
+        assert!(lines.iter().all(|l| l.outcome.is_ok()), "{lines:?}");
     }
 
     #[test]

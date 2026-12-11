@@ -3195,6 +3195,10 @@ pub fn place_rail_from(
 
 /// One stretch of a rail line as placed by [`place_rail_lines`].
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts of one stretch: its direction, whether it ends its line and how it starts"
+)]
 pub struct RailLine {
     /// The stretch's id.
     pub stretch: String,
@@ -3213,6 +3217,26 @@ pub struct RailLine {
     /// Whether the stretch starts at the branch end of a turnout (not at the end of the track before it in the data), so
     /// that the stretch before it in a list of lines is not the one it continues.
     pub branch: bool,
+    /// Whether the stretch starts at a port of a turnout (the through port or the branch end), not at the end of the
+    /// track before it: a stretch that cannot continue from there starts at its own first point, which lies inside the
+    /// turnout (the finding says so).
+    pub after_turnout: bool,
+    /// How the stretch is tied to the turnouts of switches where it is the diverging stretch and its far end is not at the
+    /// port it starts from (see [`BranchTie`]).
+    pub ties: Vec<BranchTie>,
+}
+
+/// The end of a diverging stretch at a turnout it arrives at (not the one it starts from).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BranchTie {
+    /// The switch node.
+    pub node: i64,
+    /// Where the stretch meets the branch end.
+    pub at: (f64, f64),
+    /// How far the heading of the stretch's last piece is from the branch end's (the branch end's heading turned round),
+    /// in degrees; `None` where the stretch was fitted before the turnout of that switch was placed, so that it is not tied
+    /// to it at all.
+    pub kink_deg: Option<f64>,
 }
 
 /// Places the track of the rail `stretches` as lines: stretches that meet at a node where no other stretch ends (a bridge
@@ -3387,6 +3411,19 @@ pub fn place_rail_lines(
             {
                 base = end_at(&base, goal);
             }
+            let after_turnout = trim && from.is_some();
+            let mut ties: Vec<BranchTie> = Vec::new();
+            // a line that goes on before the turnout of its switch is decided is not tied to it
+            if n == 0
+                && let Some(node) = head_div.filter(|node| !decided.contains_key(node))
+                && let Some(first) = base.first()
+            {
+                ties.push(BranchTie {
+                    node,
+                    at: *first,
+                    kink_deg: None,
+                });
+            }
             // a stretch that follows a turnout begins at its port
             let path = match from {
                 Some(f) if trim => start_at(&base, (f.x, f.y)),
@@ -3412,6 +3449,32 @@ pub fn place_rail_lines(
                     outcome = retry;
                 }
             }
+            if n == last
+                && let Some(node) = tail_div
+            {
+                match decided.get(&node) {
+                    Some(Some(branch)) => {
+                        if let Ok(placed) = &outcome {
+                            let turn = wrap(placed.end.heading - (branch.heading + PI));
+                            ties.push(BranchTie {
+                                node,
+                                at: (branch.x, branch.y),
+                                kink_deg: Some(turn.to_degrees().abs()),
+                            });
+                        }
+                    }
+                    Some(None) => {}
+                    None => {
+                        if let Some(end) = base.last() {
+                            ties.push(BranchTie {
+                                node,
+                                at: *end,
+                                kink_deg: None,
+                            });
+                        }
+                    }
+                }
+            }
             // a stretch that is left out breaks the line
             let mut next_from = outcome.as_ref().ok().map(|p| p.end);
             let mut next_trim = false;
@@ -3422,9 +3485,14 @@ pub fn place_rail_lines(
                 && let Some(switch) = switches.get(&into)
                 && !decided.contains_key(&into)
             {
-                let lengths = [
-                    railswitch::length_of(stretches, switch.toe.stretch),
-                    railswitch::length_of(stretches, switch.heel.stretch),
+                // the stretches that lose track to the turnout: the other one of the pair and the diverging one
+                let other = if switch.toe.stretch == i {
+                    switch.heel.stretch
+                } else {
+                    switch.toe.stretch
+                };
+                let holders = [
+                    railswitch::length_of(stretches, other),
                     railswitch::length_of(stretches, switch.diverging.stretch),
                 ];
                 let made = outcome.as_ref().ok().and_then(|p| {
@@ -3434,20 +3502,23 @@ pub fn place_rail_lines(
                         switch,
                         switch.toe.stretch == i,
                         p.end,
-                        lengths,
+                        holders,
                     )
                 });
                 if let Some(turnout) = made {
                     if let Ok(placed) = outcome.as_mut() {
+                        // the stretch now ends with the turnout: its end is where the through route leaves it
+                        placed.end = turnout.piece.end;
                         placed.pieces.push(turnout.piece);
                     }
                     decided.insert(into, Some(turnout.branch));
                     next_from = Some(turnout.exit);
                     next_trim = true;
                 } else {
+                    // no turnout fits: the through pair stays one line, joined pose to pose like any other join (a
+                    // stretch that cannot follow starts again at its own first point and the broken join is told)
                     decided.insert(into, None);
-                    next_from = None;
-                    cut = true;
+                    cut = next_from.is_none();
                 }
             }
             from = next_from;
@@ -3459,13 +3530,20 @@ pub fn place_rail_lines(
                 ends_line: n == last || cut,
                 broken_join,
                 branch: branch_head && n == 0,
+                after_turnout,
+                ties,
             });
         }
         // a switch whose turnout this line did not decide stays plain
         for &(i, _) in &chain {
             if let Some(s) = stretches.get(i) {
                 for node in [s.start, s.end] {
-                    if switches.contains_key(&node) {
+                    // only the node the line passes (as the through pair) is left plain; the diverging end of a line
+                    // waits for the turnout that the line through the switch places
+                    if switches
+                        .get(&node)
+                        .is_some_and(|sw| sw.toe.stretch == i || sw.heel.stretch == i)
+                    {
                         decided.entry(node).or_insert(None);
                     }
                 }
@@ -3480,6 +3558,11 @@ pub fn place_rail_lines(
                 line.ends_line = true;
             }
         }
+    }
+    // a line fitted before the turnout of its switch existed is a finding only where the turnout was placed at last
+    for line in &mut out {
+        line.ties
+            .retain(|t| t.kink_deg.is_some() || matches!(decided.get(&t.node), Some(Some(_))));
     }
     out
 }

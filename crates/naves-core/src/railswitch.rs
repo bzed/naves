@@ -207,20 +207,20 @@ fn classify(ends: [Arm; 3]) -> Option<Switch> {
     })
 }
 
-/// Places the turnout of `switch` (a switch of `lengths`: the toe, the heel and the diverging stretch, in metres) of
-/// the set `set` so that the track that arrives at the pose `arrival` (position and heading of the line, from the toe
-/// side when `from_toe`, else from the heel side) continues into it. `None` when the catalog has no turnout of that
-/// hand, when the diverging stretch does not leave at about the turnout's branch angle (between
-/// [`ANGLE_MIN_RATIO`] and [`ANGLE_MAX_RATIO`] of it), when the arriving track is more than
-/// [`HEADING_TOLERANCE_DEG`] off the switch's direction, or when a stretch is shorter than the turnout and
-/// [`MARGIN_M`].
+/// Places the turnout of `switch` of the set `set` so that the track that arrives at the pose `arrival` (position and
+/// heading of the line, from the toe side when `from_toe`, else from the heel side) continues into it. `holders` are the
+/// lengths of the other through stretch and of the diverging stretch, the two that lose track to the turnout (the
+/// arriving one does not). `None` when the catalog has no turnout of that hand, when the diverging stretch does not leave
+/// at about the turnout's branch angle (between [`ANGLE_MIN_RATIO`] and [`ANGLE_MAX_RATIO`] of it), when the arriving
+/// track is more than [`HEADING_TOLERANCE_DEG`] off the switch's direction, or when one of the two is shorter than the
+/// part of the turnout it holds and [`MARGIN_M`].
 pub(crate) fn place_turnout(
     catalog: &PieceCatalog,
     set: Family,
     switch: &Switch,
     from_toe: bool,
     arrival: Pose,
-    lengths: [f64; 3],
+    holders: [f64; 2],
 ) -> Option<Turnout> {
     let part = if switch.right {
         RailPart::TurnoutR
@@ -242,7 +242,12 @@ pub(crate) fn place_turnout(
     {
         return None;
     }
-    if lengths.iter().any(|l| *l < through_m + MARGIN_M) {
+    // the diverging stretch loses what lies between the arriving port and the branch end along the line, if it is ahead
+    let arriving_port = if from_toe { toe } else { heel };
+    let branch_ahead = (branch.y - arriving_port.y).abs().max(0.0);
+    let [other_through, diverging] = holders;
+    let ahead = if from_toe { branch_ahead } else { 0.0 };
+    if other_through < through_m + MARGIN_M || diverging < ahead + MARGIN_M {
         return None;
     }
     // the heading the line has where the switch geometry says it flows

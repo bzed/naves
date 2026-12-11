@@ -589,10 +589,38 @@ pub fn rail_join_violations(
 ) -> Vec<Violation> {
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
+        // a diverging stretch that arrives at a turnout it was not started from: its heading at the branch end, or that it
+        // is not tied to the turnout at all
+        for tie in &line.ties {
+            match tie.kink_deg {
+                Some(kink) if kink > RAIL_KINK_DEG => out.push(violation(
+                    Rule::RailKink,
+                    tie.at,
+                    format!(
+                        "railway stretch {} arrives {kink:.1} degrees off the heading of the branch end of the turnout at switch node {}",
+                        line.stretch, tie.node
+                    ),
+                )),
+                None => out.push(violation(
+                    Rule::RailGap,
+                    tie.at,
+                    format!(
+                        "railway stretch {} is not joined to the turnout at switch node {}: it was fitted before the turnout was placed",
+                        line.stretch, tie.node
+                    ),
+                )),
+                Some(_) => {}
+            }
+        }
         // only a stretch that restarted from its own first point is a join the fit could not make pose to pose; the
         // others start at the exact end pose of the track before them
         let Some((at, gap)) = line.broken_join else {
             continue;
+        };
+        let overlap = if line.after_turnout {
+            " (it starts inside a turnout: the stretch overlaps it)"
+        } else {
+            ""
         };
         // the closure of the set the stretch was placed with
         let closure = line.outcome.as_ref().map_or(0.0, |p| closure_m(p.set));
@@ -609,7 +637,7 @@ pub fn rail_join_violations(
                 Rule::RailGap,
                 at,
                 format!(
-                    "railway stretch {} cannot continue the track before it: it starts {gap:.2} m from where that track ends",
+                    "railway stretch {} cannot continue the track before it: it starts {gap:.2} m from where that track ends{overlap}",
                     line.stretch
                 ),
             ));
