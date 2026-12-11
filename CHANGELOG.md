@@ -69,8 +69,9 @@ All notable changes to this project are documented here. The format follows
   green and blue, and the satellite colour of a pixel is always the colour of its ground class. The build counts the
   merged pixels per class in the layer set for the `ground_class_merged` report.
 - OpenStreetMap's ground tags win over the land cover: a drawn meadow is a meadow even where ESA WorldCover says
-  cropland, and a drawn forest is a forest floor. The land cover still decides where OpenStreetMap draws nothing, and
-  still follows the forest's edge.
+  cropland, and a drawn forest is a forest floor. The land cover decides where OpenStreetMap draws nothing. A drawn
+  forest decides its floor over the whole area it covers, clearings included: the forest outline that keeps an
+  OpenStreetMap meadow free and adds a forest WorldCover misses (design 5.3) comes with the vegetation.
 - The clean-up collapses traffic islands, merges pairs of junctions 6 to 12.5 m apart and bends side roads that meet a road at a flat angle to meet it square: the three steps are switched on after an in-game check of the Berchtesgaden example. The merge of divided roads stays switched off (the merged roads looked worse in the game).
 - Two dirt tracks meet without a junction piece: the game's T piece for them (`kr_t_mud_mud`) is a white concrete slab that looks out of place on a track, so the catalog leaves it out and the tracks are overlaid (the higher one runs on, the other ends under its edge).
 - A junction piece is used only where the roads meet it the way it is built: where the side road leaves the through road at 70 to 110 degrees and the through road turns by less than 10 degrees at the crossing (6.25 m either side of it). Everywhere else the roads are overlaid as for a pair of road types without a piece - the higher road runs on, the lower one ends under its edge - and the build reports `junction_angle_overlaid` with both angles.

@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Land polygons from OpenStreetMap `.osm.pbf` extracts: water, rock and built-up areas, the ground areas whose class
-//! comes from their tags (meadow, grass, scrub, farmland, orchard, forest; see [`crate::surface::osm_ground`]), and
-//! the lots (car parks, camp sites and similar areas) that the `lot` module reads.
+//! Land polygons from OpenStreetMap `.osm.pbf` extracts: the water areas (the only class this module decides, a lake
+//! or a reservoir is a water bed), the ground areas, which keep their tags because the class of one comes from them
+//! ([`crate::surface::osm_ground`]), and the lots (car parks, camp sites and similar areas) that the `lot` module
+//! reads.
 //!
 //! The ground areas have no priority and keep their tags, because the class of one depends on the climate: they are
 //! classes when the project's climate is known, in [`crate::surface::LoadedSources`].

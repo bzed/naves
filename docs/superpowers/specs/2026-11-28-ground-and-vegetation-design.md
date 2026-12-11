@@ -126,7 +126,8 @@ Maintainer's decisions (2026-11-28):
 
 ### 5.1 Climate of the world
 
-`[world] climate = "temperate" | "cold" | "dry"` in `naves.toml`, default `temperate` **[my call]**.
+`climate = "temperate" | "cold" | "dry"` at the top of `naves.toml` (not in `[world]`: the top-level `world` is the
+map's name), default `temperate` **[my call]**.
 
 | Climate | World inherits (weather, sky, temperature, snowfall) | Grass | Bare | Forest floor |
 |---|---|---|---|---|

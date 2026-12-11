@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The climate of a world, `[world] climate` of the project file.
+/// The climate of a world: the top-level `climate` of the project file.
 #[derive(Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Climate {
