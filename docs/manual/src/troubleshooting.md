@@ -520,13 +520,15 @@ outside the map`) and kept in the file, and so is a placed model or a bridge rep
 
 ## Ground
 
-**`ground_material_missing`: "... is not installed (...): rock, forest_conifer, snow keep the temperate material ..."**
+**`ground_material_missing`: "... is not installed (...): snow is drawn with en_stones, rock is drawn with en_stones ..."**
 The install has no surface pack (`surfaces_sakhal.pbo` in `sakhal/`, `surfaces_nasdara.pbo` in `nasdara/`) that the
 climate's ground materials name, usually because the **Sakhal** or **Nasdara** DLC folder is not installed. The
-classes the pack would draw keep the temperate material instead (a map with snow needs the Sakhal pack even under a
-temperate climate, a map with sand the Nasdara one), so a missing pack leaves those classes without their texture.
-Install the game's DLC folders, or accept the temperate surfaces. The warning comes once per pack and names the pack,
-its archive and the classes; without a known client install (`DAYZ`) nothing is checked.
+classes the pack would draw are drawn with a texture that is installed: the Livonia material of the class, and where
+that is a DLC surface itself (snow in every climate, sand in every climate) the material of the class's nearest class
+— snow is drawn as rock (`en_stones`), sand as soil (`en_soil`). The map builds and looks right, only those classes
+lose their own surface, and its `requiredAddons` names no pack that is not there. Install the game's DLC folders to get
+the real snow and sand. The warning comes once per pack and says which surface every class got; without a known client
+install (`DAYZ`) nothing is checked.
 
 **The map is as warm as Chernarus although `climate = "cold"` or `"dry"`**
 The weather and the temperatures of a map are chosen by the map's own mission script (`modded class MissionBase`,

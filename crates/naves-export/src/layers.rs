@@ -288,15 +288,43 @@ impl Materials {
     }
 }
 
-/// A surface pack that the install lacks, and the ground classes that keep the temperate material because of it.
+/// The material `class` is drawn with when its own surface pack is missing: the (temperate) material of the class,
+/// and for a class whose temperate material is in a missing pack as well the material of its nearest class from the
+/// palette table ([`nearest`]: snow → rock, sand → soil), until a pack the install has is reached — the Livonia pack
+/// holds a texture for every class. `None` only when no surface pack at all is installed.
+fn fallback(class: SurfaceClass, temperate: &Materials, install: &Path) -> Option<Material> {
+    let mut class = Some(class);
+    for _ in 0..NEAREST_STEPS {
+        let here = class?;
+        if let Some(material) = temperate.get(here)
+            && install.join(material.pbo).is_file()
+        {
+            return Some(*material);
+        }
+        class = nearest(here);
+    }
+    None
+}
+
+/// A surface pack that the install lacks, and the ground classes that lose their own texture because of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingPack {
     /// The pack's `CfgPatches` class.
     pub addon: &'static str,
     /// The pack's archive, relative to the DayZ install.
     pub pbo: &'static str,
-    /// The classes whose material `addon` holds.
+    /// The classes that lose their own texture to this pack, in the order of [`SurfaceClass::ALL`].
     pub classes: Vec<SurfaceClass>,
+}
+
+impl Material {
+    /// The name of the surface whose textures this material holds, taken from its colour map: `en_stones` for
+    /// `...\en_stones_ca.paa`. What a warning or a report calls the material.
+    #[must_use]
+    pub fn surface(&self) -> &'static str {
+        let name = self.ca.rsplit('\\').next().unwrap_or(self.ca);
+        name.strip_suffix("_ca.paa").unwrap_or(name)
+    }
 }
 
 /// The materials of a climate, and the packs of the install that it names but does not have.
@@ -308,8 +336,40 @@ pub struct ClimateMaterials {
     pub missing: Vec<MissingPack>,
 }
 
+impl ClimateMaterials {
+    /// The `ground_material_missing` warnings, one per missing pack: the pack, its archive, and for every class that
+    /// lost its texture the surface it is drawn with instead.
+    #[must_use]
+    pub fn warnings(&self) -> Vec<String> {
+        self.missing
+            .iter()
+            .map(|pack| {
+                let classes: Vec<String> = pack
+                    .classes
+                    .iter()
+                    .map(|class| {
+                        let surface = self
+                            .materials
+                            .get(*class)
+                            .map_or("no texture", Material::surface);
+                        format!("{} is drawn with {surface}", class.id())
+                    })
+                    .collect();
+                format!(
+                    "ground_material_missing: {} is not installed ({}): {}; install the game's DLC folder",
+                    pack.addon,
+                    pack.pbo,
+                    classes.join(", ")
+                )
+            })
+            .collect()
+    }
+}
+
 /// The materials of `climate` for a project whose DayZ install is `install` (the folder with `Addons/`), with every
-/// class whose surface pack the install lacks falling back to the temperate material of the class.
+/// class whose surface pack the install lacks falling back to the (temperate) material of the class, and for a class
+/// whose temperate material is in a missing pack as well to the material of its nearest class (snow → rock,
+/// sand → soil), which the Livonia pack holds.
 ///
 /// A missing pack is reported so that the build can say so (`ground_material_missing`); a missing DLC folder (the
 /// Sakhal or Nasdara surfaces) is the usual cause. Without an install (`None`, or a folder without `Addons/`)
@@ -335,8 +395,8 @@ pub fn climate_materials(climate: Climate, install: Option<&Path>) -> ClimateMat
             .entry((material.addon, material.pbo))
             .or_default()
             .push(*class);
-        if let Some(own) = temperate.get(*class) {
-            *material = *own;
+        if let Some(replacement) = fallback(*class, &temperate, install) {
+            *material = replacement;
         }
     }
     ClimateMaterials {

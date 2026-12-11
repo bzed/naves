@@ -362,7 +362,7 @@ fn a_missing_climate_material_falls_back_and_warns() {
     assert_eq!(
         ca(&cold.materials, SurfaceClass::Grass),
         ca(&Materials::TEMPERATE, SurfaceClass::Grass),
-        "a class whose pack is missing keeps the temperate material"
+        "a class whose pack is missing takes the Livonia material"
     );
     let missing: Vec<&str> = cold.missing.iter().map(|pack| pack.addon).collect();
     assert_eq!(
@@ -378,9 +378,36 @@ fn a_missing_climate_material_falls_back_and_warns() {
     assert_eq!(sakhal.pbo, "sakhal/Addons/surfaces_sakhal.pbo");
     assert!(
         sakhal.classes.contains(&SurfaceClass::Rock)
-            && sakhal.classes.contains(&SurfaceClass::ForestConifer),
-        "the classes that keep the temperate material: {:?}",
+            && sakhal.classes.contains(&SurfaceClass::ForestConifer)
+            && sakhal.classes.contains(&SurfaceClass::Snow),
+        "the classes that lose their own texture: {:?}",
         sakhal.classes
+    );
+    // snow and sand are DLC surfaces in every climate, so their temperate material is missing as well: they take the
+    // texture of their nearest class from the palette table, which is in the Livonia pack
+    assert_eq!(
+        ca(&cold.materials, SurfaceClass::Snow),
+        "dz\\surfaces_bliss\\data\\terrain\\en_stones_ca.paa",
+        "snow keeps the rock material"
+    );
+    assert_eq!(
+        ca(&cold.materials, SurfaceClass::Sand),
+        "dz\\surfaces_bliss\\data\\terrain\\en_soil_ca.paa",
+        "sand keeps the soil material"
+    );
+    // and the build says what it drew
+    let warnings = cold.warnings();
+    assert!(
+        warnings.iter().any(|w| w.contains("DZ_Surfaces_Sakhal")
+            && w.contains("snow is drawn with en_stones")
+            && w.contains("rock is drawn with en_stones")),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("DZ_Surfaces_Nasdara") && w.contains("sand is drawn with en_soil")),
+        "{warnings:?}"
     );
 
     // with every pack installed the climate's own materials are used
@@ -397,6 +424,63 @@ fn a_missing_climate_material_falls_back_and_warns() {
     // no install known: nothing is checked
     let unchecked = climate_materials(Climate::Cold, None);
     assert_eq!(unchecked.missing, Vec::new());
+}
+
+#[test]
+fn a_missing_dlc_pack_leaves_no_missing_texture() {
+    // an install with the Livonia pack only: a temperate map with snow and sand on it
+    let dir = tempfile::tempdir().unwrap();
+    let install = dir.path();
+    std::fs::create_dir_all(install.join("Addons")).unwrap();
+    std::fs::write(install.join("Addons/surfaces_bliss.pbo"), "").unwrap();
+    let materials = climate_materials(Climate::Temperate, Some(install)).materials;
+    let grid = column_bands(|col| {
+        if col < 32 {
+            SurfaceClass::Snow
+        } else {
+            SurfaceClass::Sand
+        }
+    });
+    let set = build_layers(&flat(256, 100.0), 32, PREFIX, &grid, &materials, None).unwrap();
+    let bliss = "dz\\surfaces_bliss\\data\\terrain\\";
+    // the western tiles are snow, the eastern ones sand
+    let snow = rvmat(&set, "000-000");
+    assert!(
+        snow.contains(&format!("texture = \"{bliss}en_stones_ca.paa\";")),
+        "snow is drawn with the rock texture: {snow}"
+    );
+    let sand = rvmat(&set, "002-000");
+    assert!(
+        sand.contains(&format!("texture = \"{bliss}en_soil_ca.paa\";")),
+        "sand is drawn with the soil texture: {sand}"
+    );
+    for (name, bytes) in &set.files {
+        if !name.contains(".rvmat") {
+            continue;
+        }
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(
+            !text.contains("sakhal") && !text.contains("nasdara"),
+            "no tile names a texture of a pack the install lacks ({name}): {text}"
+        );
+    }
+    // so the world requires the Livonia pack alone
+    assert_eq!(
+        set.addons.iter().copied().collect::<Vec<_>>(),
+        ["DZ_Surfaces_Bliss"]
+    );
+    let addons: Vec<&str> = set.addons.iter().copied().collect();
+    let config = naves_export::config::world_config_with(
+        &Project::new("Berchtesgaden", 47.585, 12.965, 2000.0),
+        &flat(256, 100.0),
+        false,
+        &[],
+        &addons,
+    );
+    assert!(
+        !config.contains("DZ_Surfaces_Sakhal") && !config.contains("DZ_Surfaces_Nasdara"),
+        "requiredAddons names no pack the install lacks: {config}"
+    );
 }
 
 #[test]

@@ -92,10 +92,15 @@ clutter, grass and the forest floors have theirs.
 | sand | `nasdara_sand` | `nasdara_sand` | `nasdara_sand` |
 
 The `en_*` surfaces are in the Livonia pack (`surfaces_bliss`) that ships with the game, and tarmac is Livonia's
-worn `en_tarmac_old` because the game's `en_tarmac` has no texture files. **Snow and sand come from the DLC packs**: a cold map
-needs the **Sakhal** surfaces and every map that shows sand needs the **Nasdara** ones, so a map with snow or a beach
-needs those DLC folders installed. Where a pack is missing, the affected classes fall back to the temperate material
-(so sand is drawn as soil) and the build warns `ground_material_missing` once per pack.
+worn `en_tarmac_old` because the game's `en_tarmac` has no texture files. **Snow and sand come from the DLC packs**: a
+cold map needs the **Sakhal** surfaces (they hold the snow) and every map that shows sand needs the **Nasdara** ones.
+
+Where a pack is missing, the classes it would draw are drawn with a texture that is installed: the Livonia material of
+the class, and where that one is a DLC surface too — snow and sand are the surfaces of every climate, not only of the
+cold and the dry one — the material of the class's nearest class in the table further up, so **snow is drawn as rock**
+(`en_stones`) and **sand as soil** (`en_soil`). No tile names a texture of a pack the install lacks, and the world does
+not require a surface addon that is not there. The build warns `ground_material_missing` once per pack, naming every
+class and the surface it was drawn with instead.
 
 The world class of the climate (`Enoch`, `Sakhal`, `Nasdara`) brings the sky, the weather stages, the ocean and the
 terrain materials **by reference**, but not the values: the temperatures of the coldest and the warmest month,

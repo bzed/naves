@@ -47,7 +47,7 @@ use crate::bridge::copy_tree;
 use crate::catalog_read::{CatalogReadError, unpack_roads, unpack_used};
 use crate::config::{navmesh_seed, prefix, world_config_with};
 use crate::generate::{Generated, Stages, generate_with};
-use crate::layers::{ClimateMaterials, LayerSet, build_layers, climate_materials};
+use crate::layers::{LayerSet, build_layers, climate_materials};
 use crate::mission::{MissionError, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
 use crate::scripts::{MISSION_SCRIPT_DIR, MISSION_SCRIPT_FILE, mission_script};
@@ -719,25 +719,6 @@ fn world_objects(generated: &Generated) -> Vec<WorldObject> {
 
 /// How many violations go into the warnings, one line each; the rest is in the report.
 const MAX_VIOLATION_LINES: usize = 50;
-
-/// The classes whose surface pack the install lacks, one warning per pack: without its DLC folder a class is drawn
-/// with the temperate material, and the game draws nothing where that material is missing too.
-fn missing_material_warnings(materials: &ClimateMaterials) -> Vec<String> {
-    materials
-        .missing
-        .iter()
-        .map(|pack| {
-            let classes: Vec<&str> = pack.classes.iter().map(|class| class.id()).collect();
-            format!(
-                "ground_material_missing: {} is not installed ({}): {} keep the temperate material; install the \
-                 game's DLC folder",
-                pack.addon,
-                pack.pbo,
-                classes.join(", ")
-            )
-        })
-        .collect()
-}
 
 /// The violations as warnings, one line each, and a last line for what does not fit.
 fn violation_warnings(generated: &Generated) -> Vec<String> {
@@ -1414,8 +1395,9 @@ pub fn build_with(
         composite: &i.composite,
         project: &project,
     });
-    // The surfaces of the climate, unless the install lacks the pack of one: that class keeps the temperate
-    // material and the user hears about it, because a missing DLC folder is the usual cause.
+    // The surfaces of the climate, unless the install lacks the pack of one: that class is drawn with a material
+    // the install has (see `layers::climate_materials`) and the user hears about it, because a missing DLC folder is
+    // the usual cause.
     let climate_materials = climate_materials(project.climate, Some(&tools.binarize.dayz));
     let layers = build_layers(
         heightmap,
@@ -1427,7 +1409,7 @@ pub fn build_with(
     )?;
     let used_imagery: &[ImageryFile] = imagery.as_ref().map_or(&[], |i| i.used.as_slice());
     let mut warnings = generated.warnings.clone();
-    warnings.extend(missing_material_warnings(&climate_materials));
+    warnings.extend(climate_materials.warnings());
     warnings.extend(violation_warnings(&generated));
     warnings.extend(navmesh_warning(&layout, &generated));
     if let Some(imagery) = &imagery {

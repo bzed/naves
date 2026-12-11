@@ -49,8 +49,10 @@ All notable changes to this project are documented here. The format follows
   before, and its own world addon in `requiredAddons`) and the material of every ground class: Livonia's `en_*`
   surfaces for a temperate map, Sakhal's grass, gravel and two forest floors for a cold one, Nasdara's dry grass,
   stony ground and pine floor for a dry one, snow and sand in every climate and the worn `en_tarmac_old` for tarmac.
-  A class whose surface pack the install lacks (the Sakhal or Nasdara DLC folder) keeps the temperate material, and
-  the build warns `ground_material_missing` once per pack, naming the classes and the addon.
+  A class whose surface pack the install lacks (the Sakhal or Nasdara DLC folder) is drawn with a texture that is
+  installed: the Livonia material of the class, and for snow and sand, whose surface comes from a DLC pack in every
+  climate, the material of their nearest class (snow as rock, sand as soil). The build warns
+  `ground_material_missing` once per pack, naming every class and the surface it got.
   `requiredAddons` now also lists the surface packs the tile materials of the map use, sorted and each once.
   `build/report.json` gains `ground`: the climate, and `ground_class_merged`, one entry per class a tile had no slot
   for with its share of the map.
