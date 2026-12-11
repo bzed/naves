@@ -37,7 +37,8 @@ All notable changes to this project are documented here. The format follows
 - The map ships its climate's weather and temperatures: the mod carries a mission script
   (`scripts/5_Mission/naves_climate.c`, a `modded class MissionBase`) that answers the game's world-data lookup for
   the map's own world name with the climate's `WorldData` (`EnochData`, `SakhalData` or `NasdaraData`) and music
-  registry. Without it the game gives a world name it does not know Chernarus' weather, temperatures and music
+  registry (a subclass per world, `Naves_<world>_WorldData`, that names no player restricted areas: Sakhal's
+  warhead storage file does not exist on another map). Without it the game gives a world name it does not know Chernarus' weather, temperatures and music
   (`MissionBase.InitialiseWorldData`). The world's `config.cpp` gains `class CfgMods` with `type = "mod"`, a
   `missionScriptModule` pointing at the mod's `scripts/5_Mission`, and `requiredAddons` lists `DZ_Scripts`. The
   mission's `cfggameplay.json` is neither written nor read: it only carries a server admin's overrides, and the game

@@ -5,7 +5,7 @@
 
 use naves_core::climate::Climate;
 use naves_core::project::Project;
-use naves_export::scripts::{MISSION_SCRIPT_DIR, mission_script};
+use naves_export::scripts::{MISSION_SCRIPT_DIR, mission_script, world_data_class};
 
 fn project() -> Project {
     Project::new("Berchtesgaden", 47.585, 12.965, 2000.0)
@@ -46,7 +46,12 @@ fn the_script_gives_this_world_its_climates_world_data() {
             "the override answers for this world only: {text}"
         );
         assert!(
-            text.contains(&format!("m_WorldData = new {data}();")),
+            text.contains(&format!("class Naves_berchtesgaden_WorldData : {data}")),
+            "{}: {text}",
+            climate.id()
+        );
+        assert!(
+            text.contains("m_WorldData = new Naves_berchtesgaden_WorldData();"),
             "{}: {text}",
             climate.id()
         );
@@ -70,5 +75,24 @@ fn the_script_is_the_same_every_time() {
     assert!(
         MISSION_SCRIPT_DIR.ends_with("5_Mission"),
         "{MISSION_SCRIPT_DIR}"
+    );
+}
+
+#[test]
+fn the_world_data_names_no_player_restricted_areas() {
+    // Sakhal's world data names pra/warheadstorage.json, which the game looks for under this world's name
+    // (`CfgPlayerRestrictedAreaHandler.LoadData`); the map has no such file, so a cold map logged an error at
+    // every mission start.
+    let mut p = project();
+    p.climate = Climate::Cold;
+    let text = mission_script(&p);
+    assert_eq!(
+        world_data_class("berchtesgaden"),
+        "Naves_berchtesgaden_WorldData"
+    );
+    assert!(
+        text.contains("override TStringArray GetDefaultPRAPaths()")
+            && text.contains("return null;"),
+        "{text}"
     );
 }

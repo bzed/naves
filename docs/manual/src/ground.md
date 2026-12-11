@@ -108,7 +108,9 @@ sunrise and sunset, the snowfall of Sakhal and the sandstorm of Nasdara are the 
 data by the world's name and gives a name it does not know Chernarus' weather, temperatures and music
 (`MissionBase.InitialiseWorldData` in the game's own scripts), so the mod ships a small mission script
 (`scripts/5_Mission/naves_climate.c`) that gives this map the world data of its climate. Nothing has to be set for
-it: the map is cold or dry as soon as the mod is loaded.
+it: the map is cold or dry as soon as the mod is loaded. The script takes the climate's world data without the
+player restricted areas of the vanilla map (Sakhal's names a warhead storage this map does not have, and the game
+would log an error at every mission start).
 
 A server admin can still override the map's temperatures and its lighting in the mission's `cfggameplay.json`, but
 the game reads that file only with `enableCfgGameplayFile = 1` in `serverDZ.cfg`, and Náves neither writes nor needs

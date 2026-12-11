@@ -19,6 +19,13 @@ pub const MISSION_SCRIPT_DIR: &str = "scripts/5_Mission";
 /// The name of the script file in [`MISSION_SCRIPT_DIR`].
 pub const MISSION_SCRIPT_FILE: &str = "naves_climate.c";
 
+/// The `WorldData` class the mission script declares for `world`: the climate's class without the player restricted
+/// areas of its vanilla map. The name holds the world name, so two Náves maps loaded together do not clash.
+#[must_use]
+pub fn world_data_class(world: &str) -> String {
+    format!("Naves_{world}_WorldData")
+}
+
 /// The mission script of `project`: a `MissionBase` that sets the `WorldData` and the music registry of the
 /// project's climate when the game asks for this world's, and calls the game's own method for every other world.
 ///
@@ -35,6 +42,18 @@ pub fn mission_script(project: &Project) -> String {
 // Chernarus' weather (vanilla scripts\5_Mission\mission\missionBase.c, InitialiseWorldData). This map is such a
 // name: the method below sets the world data of its climate instead, which carries the temperatures, sunrise,
 // sunset, snowfall and sandstorm of that climate.
+//
+// The world data of a climate is taken with one change: it names no player restricted areas. Sakhal's names
+// pra/warheadstorage.json, and the game looks for that file under this world's name, which this map does not have
+// (an error at every mission start). With enableCfgGameplayFile = 1 the areas of cfggameplay.json apply as before.
+class {class} : {data}
+{{
+	override TStringArray GetDefaultPRAPaths()
+	{{
+		return null;
+	}}
+}};
+
 modded class MissionBase
 {{
 	override void InitialiseWorldData()
@@ -44,7 +63,7 @@ modded class MissionBase
 		worldName.ToLower();
 		if (worldName == "{world}")
 		{{
-			m_WorldData = new {data}();
+			m_WorldData = new {class}();
 			m_DynamicMusicPlayerRegistry = new {music}();
 			return;
 		}}
@@ -54,6 +73,7 @@ modded class MissionBase
 "#,
         climate = climate.id(),
         data = climate.world_data_class(),
+        class = world_data_class(world),
         music = climate.music_registry_class(),
     )
 }
