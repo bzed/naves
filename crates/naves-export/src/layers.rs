@@ -729,8 +729,10 @@ pub fn build_layers(
             }
             all
         });
-    let pixels = u64::try_from(coords.len()).unwrap_or(0)
-        * u64::from(grid.tile_px).saturating_mul(u64::from(grid.tile_px));
+    let pixels = u64::try_from(coords.len())
+        .unwrap_or(0)
+        .saturating_mul(u64::from(grid.tile_px))
+        .saturating_mul(u64::from(grid.tile_px));
     let rendered: Vec<TileImages> = coords
         .par_iter()
         .zip(palettes.par_iter())
