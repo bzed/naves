@@ -407,8 +407,7 @@ causes, and the angle is only the first:
   because that would move its pieces off the piece's port, so it keeps the default depth and can show at any angle.
 - The road arrives at the crossing: its last piece cannot be placed to the metre. The depths are tried in steps of
   0.5 m and the search stops after three tries in a row without improvement, so some ends that a finer search
-  could hide are reported instead. About a third of the findings on the Berchtesgaden example are at 50 degrees or
-  more.
+  could hide are reported instead.
 
 To fix it, make the side road arrive more nearly square where the angle is flat: the clean-up's square joins do that
 where the main road is straight there; otherwise move the node in the data (OpenStreetMap). Or accept it. The

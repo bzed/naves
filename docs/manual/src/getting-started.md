@@ -308,7 +308,7 @@ street, asphalt 3, gravel, dirt track); of two of the same surface the longer on
 that ends on it stops under it with its whole end hidden: both corners of its square end lie at least 1 m inside the
 higher road's edge, also where the two meet at an angle or the higher road bends there (the end may reach past the
 centre line for that). It has no end cap there. The end is hidden by choosing its depth: the build tries the default
-depth (2 m inside the edge) and then depths from 1 m inside the edge towards the other road's centre line in steps of 0.5 m, and keeps the first
+depth (2 m inside the edge, half way to the centre line on a road narrower than 8 m) and then depths from 1 m inside the edge towards the other road's centre line in steps of 0.5 m, and keeps the first
 at which both corners are hidden. The search gives up after three tries in a row that did not improve on the best, so
 an end that a finer search could still hide may be left showing. Where no place hides the end, or the road is fitted at
 its other end to a junction piece (that part keeps the default depth, because another start would move its pieces off
