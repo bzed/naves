@@ -116,6 +116,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The in-game road check waits 240 s for the first acknowledgement of a run and 40 s for the later ones
+  (`NAVES_ACK_TIMEOUT` sets the first in whole seconds): a map whose world class is `Sakhal` or `Nasdara` was still
+  loading its sound sets after 40 s, and the run gave up before the mission polled. It also removes the
+  `@naves_<world>` and `@NavesCam` symlinks a killed run left in the DayZ install at its start, and only those: a
+  folder or a file at that path still stops it.
 - `ground_material_missing` names only the classes the map uses: a temperate map without a flake of snow on it
   warned about the Sakhal pack and a cold map without bare rock warned about Sakhal's gravel, although no tile named
   either texture. The warning is filtered by the classes the tile palettes of the map name

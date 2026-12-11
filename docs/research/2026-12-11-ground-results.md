@@ -213,10 +213,11 @@ Log errors that concern the ground or the climate:
 - The first `drybasin` run and two `berchtesgaden` attempts died because the client crashed with
   `Assertion 's' failed at ../src/pulse/stream.c:2500, function pa_stream_get_time()`. Restarting `wireplumber` and
   destroying the null sinks that killed runs leave behind (`object.linger=true`) made the next attempt work.
-- `tools/ingame-check`'s `drive.py` waits 40 s for the client's acknowledgement of a camera move. The dry and cold
+- `tools/ingame-check`'s `drive.py` waited 40 s for the client's acknowledgement of a camera move. The dry and cold
   world classes need more: the client was still loading sound sets after 40 s and the run gave up before
-  `MissionGameplay` polled. The run above used a copy of `tools/ingame-check` in `/var/tmp` whose `wait_ack` timeout
-  is 240 s; the tool in the repository is unchanged.
+  `MissionGameplay` polled. The run above used a copy of `tools/ingame-check` in `/var/tmp` with a 240 s timeout; the
+  tool in the repository waits 240 s for the first acknowledgement of a run now (`NAVES_ACK_TIMEOUT` overrides it)
+  and 40 s for the later ones.
 - I removed the `@naves_`/`@NavesCam` symlinks of the two runs I stopped by hand myself, and every game, server,
   sway session and null sink of this check is gone.
 
