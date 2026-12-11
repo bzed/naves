@@ -40,6 +40,7 @@ fn way_of(id: i64, nodes: &[i64], points: &[(f64, f64)], family: Family, bridge:
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),

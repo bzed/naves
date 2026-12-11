@@ -1385,6 +1385,7 @@ mod tests {
                 plan: false,
                 earthwork: true,
                 link: false,
+                unclassified: false,
             }],
             crossings: Vec::new(),
         }

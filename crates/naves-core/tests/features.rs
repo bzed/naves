@@ -52,6 +52,7 @@ fn road(family: Family, drivable: bool) -> Option<FeatureKind> {
         plan: false,
         earthwork: true,
         link: false,
+        unclassified: false,
     })
 }
 
@@ -86,6 +87,7 @@ fn link(family: Family, drivable: bool) -> Option<FeatureKind> {
             plan,
             earthwork,
             link: true,
+            unclassified: false,
         }),
         other => other,
     }
@@ -143,6 +145,7 @@ fn road_on(family: Family, drivable: bool, paving: Paving) -> Option<FeatureKind
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         }),
         other => other,
     }
@@ -324,9 +327,22 @@ fn classification_table() {
     for (pairs, expected) in cases {
         let mut got = classify(&tags(&pairs));
         // the table does not look at the direction (see `oneway_values_are_read`)
-        if let Some(FeatureKind::Road { oneway, .. }) = &mut got {
+        let mut unclassified = false;
+        if let Some(FeatureKind::Road {
+            oneway,
+            unclassified: u,
+            ..
+        }) = &mut got
+        {
             *oneway = Oneway::No;
+            // read only for the barriers of a level crossing: only `highway=unclassified` sets it
+            unclassified = std::mem::take(u);
         }
+        assert_eq!(
+            unclassified,
+            pairs.contains(&("highway", "unclassified")),
+            "{pairs:?}"
+        );
         assert_eq!(got, expected, "{pairs:?}");
     }
 }

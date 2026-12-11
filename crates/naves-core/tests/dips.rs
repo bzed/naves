@@ -63,6 +63,7 @@ fn feature(id: i64, points: &[(f64, f64)], nodes: &[i64], family: Family) -> Fea
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),

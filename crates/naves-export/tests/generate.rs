@@ -814,7 +814,7 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
         .collect::<Vec<_>>();
     assert_ne!(road.len(), 0);
     assert!(
-        road.iter().all(|h| (h - block.4).abs() < 1.5),
+        road.iter().all(|h| (h - block.4).abs() < 0.2),
         "road {road:?} against the rail {}",
         block.4
     );

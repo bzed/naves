@@ -612,6 +612,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RoadRailConflict,
         Rule::RailEarthworkLarge,
         Rule::RailClearance,
+        Rule::RailLevelCrossingStep,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -1628,6 +1629,7 @@ fn an_overlay_is_not_a_conflict_or_a_join_without_junction() {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1692,6 +1694,7 @@ fn roads_that_all_end_at_a_crossing_are_still_a_join_without_junction() {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),

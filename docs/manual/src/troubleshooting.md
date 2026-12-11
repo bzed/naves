@@ -158,6 +158,12 @@ than 4.5 m (measured from the surface of the line below to the underside of the 
 lift the deck or lower the line below any further. The message gives what was reached and the minimum. Give the bridge
 more room in the data (a longer approach), or move the crossing. Only the build reports it, not the GUI or the MCP tools.
 
+**`rail_level_crossing_step` (warning)**
+A road and a railway cross level, but after the height solve their surfaces stand more than 10 cm apart at the crossing:
+the rail's grade limit (or a junction that holds the road) did not let the road reach the track's height. The road has a
+step there, and no crossing block is laid. The message gives both heights. Move the crossing to flatter ground, or give
+the road a bridge. Only the build reports it, not the GUI or the MCP tools.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**

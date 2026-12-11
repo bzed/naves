@@ -121,6 +121,10 @@ pub enum FeatureKind {
         /// Tagged `highway=*_link`: the ramp or slip road of the class it is held as.
         #[serde(default)]
         link: bool,
+        /// Tagged `highway=unclassified`: held as a road of the tertiary family, but of no class that has barriers at a
+        /// level crossing (see [`crate::rail::has_barriers`]).
+        #[serde(default)]
+        unclassified: bool,
     },
     /// A footpath, painted on the ground and never given road pieces.
     Path {
@@ -245,6 +249,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
             plan: get("naves:plan") == Some("yes"),
             earthwork: get("naves:earthwork") != Some("no"),
             link: highway.ends_with("_link"),
+            unclassified: highway == "unclassified",
         })
     };
     match highway {

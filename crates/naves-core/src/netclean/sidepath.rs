@@ -1646,6 +1646,7 @@ mod tests {
                 plan: false,
                 earthwork: true,
                 link: false,
+                unclassified: false,
             })
             .collect();
         rebuilt(stretches)

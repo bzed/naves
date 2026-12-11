@@ -82,6 +82,8 @@ pub struct Stretch {
     /// Tagged `highway=*_link`: the ramp or slip road of the class it is held as (`motorway_link` is a motorway piece,
     /// not a class of its own). The ramp of a levelled crossing may be dropped (see [`drop_levelled_ramps`]).
     pub link: bool,
+    /// Tagged `highway=unclassified` (held as the tertiary family): no barriers at a level crossing.
+    pub unclassified: bool,
 }
 
 impl Stretch {
@@ -191,6 +193,7 @@ struct Attrs {
     plan: bool,
     earthwork: bool,
     link: bool,
+    unclassified: bool,
     /// An abandoned railway (only its trackbed is made): not a road's attribute, cuts a railway from an active line.
     trackbed_only: bool,
     /// The number of tracks of a railway (1 for a road).
@@ -267,6 +270,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
                 plan: false,
                 earthwork: true,
                 link: false,
+                unclassified: false,
                 trackbed_only,
                 tracks,
             };
@@ -287,6 +291,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             plan,
             earthwork,
             link,
+            unclassified,
         } = feature.kind
         else {
             continue;
@@ -302,6 +307,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             plan,
             earthwork,
             link,
+            unclassified,
             trackbed_only: false,
             tracks: 1,
         };
@@ -730,6 +736,7 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
             trackbed_only: false,
             tracks: 1,
         }),
@@ -799,6 +806,7 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
         plan: w.attrs.plan,
         earthwork: w.attrs.earthwork,
         link: w.attrs.link,
+        unclassified: w.attrs.unclassified,
     })
 }
 
@@ -3066,6 +3074,7 @@ mod tests {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         }
     }
 
@@ -3096,6 +3105,7 @@ mod tests {
                 plan: false,
                 earthwork: true,
                 link: false,
+                unclassified: false,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),

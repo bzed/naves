@@ -69,6 +69,7 @@ fn road_of(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Fe
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         nodes,
         points,
@@ -379,7 +380,29 @@ fn a_switch_node_is_found_by_its_id_on_the_lowest_stretch() {
 mod crossing_classes {
     use super::*;
     use naves_core::heightmap::Heightmap;
-    use naves_core::rail::{RailCrossing, classify_crossings};
+    use naves_core::junctions::{Junction, JunctionKind};
+    use naves_core::rail::RailCrossing;
+
+    fn classify(graph: &RoadGraph, base: &Heightmap, nodes: &[RailNode]) -> Vec<RailCrossing> {
+        naves_core::rail::classify_crossings(graph, base, nodes, &[])
+    }
+
+    fn piece(at: (f64, f64)) -> Junction {
+        Junction {
+            at,
+            kind: JunctionKind::Piece,
+            ground: 100.0,
+            height: 100.0,
+            rank: 1,
+            patch_m: 12.0,
+            stretches: std::collections::BTreeSet::new(),
+            lower: std::collections::BTreeSet::new(),
+            gradient: (0.0, 0.0),
+            tilt_axis: None,
+            tilt_cap: 0.0,
+            fixed: false,
+        }
+    }
 
     fn flat() -> Heightmap {
         Heightmap {
@@ -443,7 +466,7 @@ mod crossing_classes {
 
     #[test]
     fn an_untagged_close_crossing_is_level() {
-        let found = classify_crossings(&cross(Family::Asf3), &flat(), &[]);
+        let found = classify(&cross(Family::Asf3), &flat(), &[]);
         assert_eq!(found.len(), 1, "{found:?}");
         let RailCrossing::Level { at, .. } = found[0] else {
             panic!("level: {found:?}")
@@ -452,7 +475,7 @@ mod crossing_classes {
         // a hump of one metre is within 1.5 m
         let low = terrain(|_, y| 100.0 + 0.02 * (y - 600.0).abs());
         assert!(matches!(
-            classify_crossings(&cross(Family::Asf3), &low, &[])[0],
+            classify(&cross(Family::Asf3), &low, &[])[0],
             RailCrossing::Level { .. }
         ));
     }
@@ -460,13 +483,13 @@ mod crossing_classes {
     #[test]
     fn an_untagged_high_crossing_becomes_a_bridge() {
         // the road crosses a valley the rail follows: the road is on the higher ground and passes over
-        let found = classify_crossings(&cross(Family::Asf3), &valley_along_x(), &[]);
+        let found = classify(&cross(Family::Asf3), &valley_along_x(), &[]);
         assert!(
             matches!(found[..], [RailCrossing::RoadOver { bridge: false, .. }]),
             "{found:?}"
         );
         // the rail crosses a valley the road follows: the rail is on the higher ground
-        let found = classify_crossings(&cross(Family::Asf3), &valley_along_y(), &[]);
+        let found = classify(&cross(Family::Asf3), &valley_along_y(), &[]);
         assert!(
             matches!(found[..], [RailCrossing::RailOver { bridge: false, .. }]),
             "{found:?}"
@@ -489,20 +512,20 @@ mod crossing_classes {
             ),
         ]);
         let tagged = [node(5, (600.0, 600.0), "level_crossing")];
-        let found = classify_crossings(&graph, &valley_along_x(), &tagged);
+        let found = classify(&graph, &valley_along_x(), &tagged);
         assert!(
             matches!(found[..], [RailCrossing::Level { .. }]),
             "{found:?}"
         );
         // without the tag the same spot is a bridge
-        let found = classify_crossings(&graph, &valley_along_x(), &[]);
+        let found = classify(&graph, &valley_along_x(), &[]);
         assert!(
             matches!(found[..], [RailCrossing::RoadOver { .. }]),
             "{found:?}"
         );
         // a node with another railway tag is no crossing
         let other = [node(5, (600.0, 600.0), "signal")];
-        let found = classify_crossings(&graph, &valley_along_x(), &other);
+        let found = classify(&graph, &valley_along_x(), &other);
         assert!(
             matches!(found[..], [RailCrossing::RoadOver { .. }]),
             "{found:?}"
@@ -514,14 +537,14 @@ mod crossing_classes {
         // the road does not share the node (a road stage moved it): the tagged point 3 m along the rail counts
         let graph = cross(Family::Asf3);
         let tagged = [node(99, (603.0, 600.0), "level_crossing")];
-        let found = classify_crossings(&graph, &valley_along_x(), &tagged);
+        let found = classify(&graph, &valley_along_x(), &tagged);
         assert!(
             matches!(found[..], [RailCrossing::Level { .. }]),
             "{found:?}"
         );
         // 8 m away it is another crossing's tag
         let far = [node(99, (608.0, 600.0), "level_crossing")];
-        let found = classify_crossings(&graph, &valley_along_x(), &far);
+        let found = classify(&graph, &valley_along_x(), &far);
         assert!(
             matches!(found[..], [RailCrossing::RoadOver { .. }]),
             "{found:?}"
@@ -544,7 +567,7 @@ mod crossing_classes {
             ),
         ]);
         let tagged = [node(5, (600.0, 600.0), "level_crossing")];
-        let found = classify_crossings(&graph, &flat(), &tagged);
+        let found = classify(&graph, &flat(), &tagged);
         assert!(
             found
                 .iter()
@@ -555,7 +578,17 @@ mod crossing_classes {
             matches!(found[..], [RailCrossing::RoadOver { bridge: true, .. }]),
             "{found:?}"
         );
-        // a junction piece of the road next to the crossing is no place for a block either
+        // and a road bridge with no tag is the same
+        let found = classify(&graph, &flat(), &[]);
+        assert!(
+            matches!(found[..], [RailCrossing::RoadOver { bridge: true, .. }]),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_junction_next_to_a_crossing_is_no_bridge_and_a_piece_over_it_is_no_block() {
+        // a side street joins the road 6 m beyond the crossing: three stretches meet in the graph
         let graph = build_graph(&[
             rail(10, &[1, 3], &[(100.0, 600.0), (1100.0, 600.0)]),
             road(
@@ -565,31 +598,71 @@ mod crossing_classes {
             ),
             road(21, &[5, 9], &[(600.0, 606.0), (700.0, 606.0)]),
         ]);
-        let tagged = [node(77, (600.0, 600.0), "level_crossing")];
-        let found = classify_crossings(&graph, &flat(), &tagged);
+        // on flat ground: level, no junction piece placed, so a block is laid
+        let found = classify(&graph, &flat(), &[]);
         assert!(
-            found
-                .iter()
-                .all(|c| !matches!(c, RailCrossing::Level { .. })),
+            matches!(
+                found[..],
+                [RailCrossing::Level {
+                    junction: false,
+                    ..
+                }]
+            ),
+            "{found:?}"
+        );
+        // on the valley floor, where the ground would make the road a bridge, a placed piece over the crossing keeps it
+        // level, tied and covered by the piece
+        let with_piece = [piece((600.0, 606.0))];
+        let found =
+            naves_core::rail::classify_crossings(&graph, &valley_along_x(), &[], &with_piece);
+        assert!(
+            matches!(found[..], [RailCrossing::Level { junction: true, .. }]),
+            "{found:?}"
+        );
+        // a piece too far away does not
+        let far = [piece((600.0, 640.0))];
+        let found = naves_core::rail::classify_crossings(&graph, &valley_along_x(), &[], &far);
+        assert!(
+            matches!(found[..], [RailCrossing::RoadOver { .. }]),
+            "{found:?}"
+        );
+        // a bridge there passes over whatever piece lies near
+        let bridge = build_graph(&[
+            rail(10, &[1, 3], &[(100.0, 600.0), (1100.0, 600.0)]),
+            bridge_road(20, &[7, 8], &[(600.0, 100.0), (600.0, 1100.0)], 1),
+        ]);
+        let found = naves_core::rail::classify_crossings(&bridge, &flat(), &[], &with_piece);
+        assert!(
+            matches!(found[..], [RailCrossing::RoadOver { bridge: true, .. }]),
             "{found:?}"
         );
     }
 
     #[test]
     fn barriers_only_on_tertiary_and_above() {
-        for (family, barrier) in [
-            (Family::Asf1, true),
-            (Family::Asf2, true),
-            (Family::Asf3, true),
-            (Family::City, false),
-            (Family::Grav, false),
-            (Family::Mud, false),
+        // the class comes from the OpenStreetMap tag: unclassified is held as tertiary but has none
+        for (highway, barrier) in [
+            ("motorway", true),
+            ("trunk", true),
+            ("primary", true),
+            ("secondary", true),
+            ("tertiary", true),
+            ("unclassified", false),
+            ("residential", false),
+            ("service", false),
+            ("track", false),
         ] {
-            let found = classify_crossings(&cross(family), &flat(), &[]);
+            let tags = BTreeMap::from([("highway".to_string(), highway.to_string())]);
+            let kind = naves_core::features::classify(&tags).unwrap();
+            let graph = build_graph(&[
+                rail(10, &[1, 3], &[(100.0, 600.0), (1100.0, 600.0)]),
+                line(20, kind, &[7, 8], &[(600.0, 100.0), (600.0, 1100.0)]),
+            ]);
+            let found = classify(&graph, &flat(), &[]);
             let [RailCrossing::Level { barrier: b, .. }] = found[..] else {
-                panic!("{family:?}: {found:?}")
+                panic!("{highway}: {found:?}")
             };
-            assert_eq!(b, barrier, "{family:?}");
+            assert_eq!(b, barrier, "{highway}");
         }
     }
 
@@ -600,7 +673,7 @@ mod crossing_classes {
             *tunnel = true;
         }
         let graph = build_graph(&[rail(10, &[1, 3], &[(100.0, 600.0), (1100.0, 600.0)]), f]);
-        assert_eq!(classify_crossings(&graph, &flat(), &[]).len(), 0);
+        assert_eq!(classify(&graph, &flat(), &[]).len(), 0);
     }
 }
 
@@ -1711,7 +1784,7 @@ mod solve {
     fn a_tagged_level_crossing_puts_road_and_rail_at_one_height() {
         let hm = hill();
         let (net, graph) = road_across_the_rail();
-        let crossings = naves_core::rail::classify_crossings(&graph, &hm, &[]);
+        let crossings = naves_core::rail::classify_crossings(&graph, &hm, &[], &[]);
         assert!(
             matches!(crossings[..], [RailCrossing::Level { .. }]),
             "{crossings:?}"
@@ -1738,6 +1811,68 @@ mod solve {
                 "road grade {g}"
             );
         }
+    }
+
+    #[test]
+    fn a_tagged_crossing_is_tied_where_the_ground_would_make_it_a_bridge() {
+        // a hill along x and a ground that rises 30 % either side of y = 700: the road across the rail climbs to both sides
+        let hm = terrain(221, 10.0, |x, y| {
+            60.0 * (-((x - 1100.0) / 250.0).powi(2) / 2.0).exp() + 0.3 * (y - 700.0).abs()
+        });
+        let graph = super::build_graph(&[
+            super::rail(
+                10,
+                &[1, 5, 2],
+                &[(100.0, 700.0), (1100.0, 700.0), (2100.0, 700.0)],
+            ),
+            super::road(
+                20,
+                &[7, 5, 8],
+                &[(1100.0, 100.0), (1100.0, 700.0), (1100.0, 1300.0)],
+            ),
+        ]);
+        let road = line(
+            "20:7-8",
+            Family::Asf3,
+            (1100.0, 100.0),
+            (1100.0, 1300.0),
+            25.0,
+        );
+        let rail = line(
+            "10:1-2",
+            Family::Rail,
+            (100.0, 700.0),
+            (2100.0, 700.0),
+            25.0,
+        );
+        let net = network(vec![road, rail]);
+        // untagged it is a bridge of the road
+        let untagged = naves_core::rail::classify_crossings(&graph, &hm, &[], &[]);
+        assert!(
+            matches!(untagged[..], [RailCrossing::RoadOver { .. }]),
+            "{untagged:?}"
+        );
+        // the node says it is a level crossing
+        let node = naves_core::roadnet::RailNode {
+            id: 5,
+            point: (1100.0, 700.0),
+            tags: std::collections::BTreeMap::from([(
+                "railway".to_string(),
+                "level_crossing".to_string(),
+            )]),
+        };
+        let crossings = naves_core::rail::classify_crossings(&graph, &hm, &[node], &[]);
+        assert!(
+            matches!(crossings[..], [RailCrossing::Level { .. }]),
+            "{crossings:?}"
+        );
+        let links = level_ties(&graph, &crossings);
+        let held = solve_tied(&net, &hm, &graph, &links, &|_| None);
+        let at = crossings[0].at();
+        let gap = (height_at(&held, &net, "20:7-8", at, false)
+            - height_at(&held, &net, "10:1-2", at, false))
+        .abs();
+        assert!(gap < 0.1, "{gap}");
     }
 
     #[test]

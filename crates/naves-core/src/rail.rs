@@ -5,6 +5,7 @@
 
 use crate::catalog::LineKind;
 use crate::heightmap::Heightmap;
+use crate::junctions::{Junction, JunctionKind};
 use crate::railgraph::{RailNode, RailPointKind, rail_points};
 use crate::roadnet::{NO_NODE, RoadGraph, polyline_length};
 
@@ -80,9 +81,14 @@ pub fn pitch_of_grade(grade: f64) -> f64 {
 /// because a road stage moved the road off the vertex (see [`crate::roadnet::NO_NODE`]).
 pub const TAG_REACH_M: f64 = 5.0;
 
-/// How far from a crossing of a road and a rail a junction of the road (three or more stretches) may lie and still
-/// make the spot a junction piece, where no crossing block is laid, in map metres.
-pub const JUNCTION_REACH_M: f64 = 12.0;
+/// How far apart the height of a road and of a rail at a level crossing may be after the solve, in metres, before the
+/// tie counts as broken (`rail_level_crossing_step`) and no crossing block is laid: a block 10 cm off the surface of
+/// either line is still read as one level, more is a step in the road.
+pub const LEVEL_STEP_TOLERANCE_M: f64 = 0.1;
+
+/// How far from the middle of a crossing the barriers stand clear of the track's centre line, in metres: half the bed
+/// of a single track plus a metre ([`RAIL_BED_SINGLE_M`]).
+pub const BARRIER_CLEAR_M: f64 = RAIL_BED_SINGLE_M / 2.0 + 1.0;
 
 /// How far along a line on each side of a crossing its ground is read for the height it keeps there, in metres.
 pub const GROUND_WINDOW_M: f64 = 20.0;
@@ -118,6 +124,9 @@ pub enum RailCrossing {
         at: (f64, f64),
         /// Whether barriers stand beside the track: the road is of class tertiary or above.
         barrier: bool,
+        /// Whether the crossing lies in the footprint of a placed junction piece of the road: the piece covers it, so no
+        /// crossing block is laid, but the two lines are still held at one height.
+        junction: bool,
     },
     /// The road passes over the rail on a bridge: it keeps [`RAIL_CLEARANCE_M`] over it.
     RoadOver {
@@ -155,12 +164,13 @@ impl RailCrossing {
 }
 
 /// Whether a road of `family` has barriers at a level crossing: tertiary and above, which is the families `Asf1`
-/// (motorway to primary), `Asf2` (secondary) and `Asf3` (tertiary and unclassified); town streets, gravel roads and
-/// dirt tracks have none (spec 5.2, a design choice).
+/// (motorway to primary), `Asf2` (secondary) and `Asf3` (tertiary) unless the way is `highway=unclassified`
+/// (`unclassified`, see [`crate::roadnet::Stretch::unclassified`], also held as `Asf3`); town streets (residential,
+/// service), gravel roads and dirt tracks have none (spec 5.2, a design choice).
 #[must_use]
-pub fn has_barriers(family: crate::catalog::Family) -> bool {
+pub fn has_barriers(family: crate::catalog::Family, unclassified: bool) -> bool {
     use crate::catalog::Family;
-    matches!(family, Family::Asf1 | Family::Asf2 | Family::Asf3)
+    matches!(family, Family::Asf1 | Family::Asf2 | Family::Asf3) && !unclassified
 }
 
 /// The crossing block model for a rail of `family` and a road `road_width_m` wide.
@@ -177,18 +187,24 @@ pub fn crossing_block_model(family: crate::catalog::Family, road_width_m: f64) -
 
 /// How every crossing of a road and a rail in `graph` (a graph with the rails, [`crate::roadnet::join_rails`]) is made.
 ///
+/// - A crossing in the footprint of a placed junction piece (`junctions` of kind [`JunctionKind::Piece`], within its
+///   patch) with no bridge there stays level and is tied; the piece covers it, so it is marked `junction` and gets no block.
+///   Only a bridge makes a crossing grade-separated (a graph node of degree three is no piece).
 /// - A crossing the OpenStreetMap data tags (`railway=level_crossing` or `railway=crossing` on a node that road and rail
 ///   share; where a road stage moved the road off that node, a tagged railway point of the rail stretch within
-///   [`TAG_REACH_M`] of the crossing) is [`RailCrossing::Level`], unless one of the two lines is a bridge there or
-///   the spot is a junction piece of the road (a junction of three or more stretches within [`JUNCTION_REACH_M`]):
-///   no crossing block lies inside a bridge or a junction piece, and a level-crossing tag on a road bridge is no
-///   crossing at all, the bridge passes over.
+///   [`TAG_REACH_M`] of the crossing) is [`RailCrossing::Level`], unless one of the two lines is a bridge there: no
+///   crossing block lies inside a bridge, and a level-crossing tag on a road bridge is no crossing at all, the bridge
+///   passes over.
 /// - An untagged crossing is level when the ground the two lines keep there (their mean height on the original
 ///   ground `base` within [`GROUND_WINDOW_M`] on each side of the crossing; at the crossing itself it is one and the
 ///   same ground) differs by at most [`LEVEL_CROSSING_MAX_M`]; with a larger difference the line on the higher ground
 ///   passes over the other.
-/// - A line that is a bridge there is the upper one; between two bridges the higher `layer`, and where nothing says it
-///   (a junction piece), the higher ground.
+/// - A line that is a bridge there is the upper one; between two bridges the higher `layer`, and where nothing says it,
+///   the higher ground.
+///
+/// Design note: the height difference is read from the ground. A truer measure would be the heights the two lines get
+/// in a first, untied solve; the ground is used because the classification has to come before the solve (it decides the
+/// bridges and the ties).
 ///
 /// Crossings with a tunnel are left out. The result is in the order of the crossings of the graph.
 #[must_use]
@@ -196,6 +212,7 @@ pub fn classify_crossings(
     graph: &RoadGraph,
     base: &Heightmap,
     nodes: &[RailNode],
+    junctions: &[Junction],
 ) -> Vec<RailCrossing> {
     let points = rail_points(graph, nodes);
     let mut out = Vec::new();
@@ -231,13 +248,10 @@ pub fn classify_crossings(
                     )
                     && (p.point.0 - at.0).hypot(p.point.1 - at.1) <= TAG_REACH_M
             });
-        let junction = graph.crossings.iter().any(|j| {
-            j.kinds == (LineKind::Road, LineKind::Road)
-                && j.stretches.len() >= 3
-                && j.stretches.contains(&road)
-                && (j.point.0 - at.0).hypot(j.point.1 - at.1) <= JUNCTION_REACH_M
+        let junction = junctions.iter().any(|j| {
+            j.kind == JunctionKind::Piece && (j.at.0 - at.0).hypot(j.at.1 - at.1) <= j.patch_m
         });
-        let bridged = r.bridge || t.bridge || junction;
+        let bridged = r.bridge || t.bridge;
         let road_ground = ground_near(base, &r.points, at);
         let rail_ground = ground_near(base, &t.points, at);
         let higher_road = || match (r.bridge, t.bridge) {
@@ -246,8 +260,8 @@ pub fn classify_crossings(
             (true, true) if r.layer != t.layer => r.layer > t.layer,
             _ => road_ground >= rail_ground,
         };
-        let crossing = if tagged && !bridged {
-            level(graph, road, rail, at)
+        let crossing = if (tagged || junction) && !bridged {
+            level(graph, road, rail, at, junction)
         } else if bridged || (road_ground - rail_ground).abs() > LEVEL_CROSSING_MAX_M {
             if higher_road() {
                 RailCrossing::RoadOver {
@@ -265,7 +279,7 @@ pub fn classify_crossings(
                 }
             }
         } else {
-            level(graph, road, rail, at)
+            level(graph, road, rail, at, false)
         };
         out.push(crossing);
     }
@@ -273,7 +287,13 @@ pub fn classify_crossings(
 }
 
 /// A level crossing of road `road` and rail `rail` at `at`.
-fn level(graph: &RoadGraph, road: usize, rail: usize, at: (f64, f64)) -> RailCrossing {
+fn level(
+    graph: &RoadGraph,
+    road: usize,
+    rail: usize,
+    at: (f64, f64),
+    junction: bool,
+) -> RailCrossing {
     RailCrossing::Level {
         road,
         rail,
@@ -281,20 +301,23 @@ fn level(graph: &RoadGraph, road: usize, rail: usize, at: (f64, f64)) -> RailCro
         barrier: graph
             .stretches
             .get(road)
-            .is_some_and(|s| has_barriers(s.family)),
+            .is_some_and(|s| has_barriers(s.family, s.unclassified)),
+        junction,
     }
 }
 
 /// The mean height of `base` along the line `points` within [`GROUND_WINDOW_M`] on each side of the place nearest `at`.
 fn ground_near(base: &Heightmap, points: &[(f64, f64)], at: (f64, f64)) -> f64 {
     let centre = along_nearest(points, at);
-    let from = (centre - GROUND_WINDOW_M).max(0.0);
-    let to = centre + GROUND_WINDOW_M;
+    let total = polyline_length(points);
+    // both sides are as long as the shorter of the two available: a window cut at one end would bias the mean on a slope
+    let half = GROUND_WINDOW_M.min(centre).min((total - centre).max(0.0));
+    let from = centre - half;
+    let to = centre + half;
     let mut sum = 0.0;
     let mut count = 0.0_f64;
     let mut s = from;
-    let total = polyline_length(points);
-    while s <= to.min(total) + 1e-9 {
+    while s <= to + 1e-9 {
         let p = point_along(points, s);
         sum += base.sample_game(p.0, p.1);
         count += 1.0;

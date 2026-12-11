@@ -195,11 +195,15 @@ pub enum Rule {
     /// over a road by less than [`crate::profile::BRIDGE_CLEARANCE_M`] (warning): a grade separation whose clearance cannot
     /// be met. The message gives what was reached.
     RailClearance,
+    /// A road and a railway that cross level but stand more than [`crate::rail::LEVEL_STEP_TOLERANCE_M`] apart after the
+    /// height solve (warning): the tie could not be kept (the rail's grade limits or a held junction), so there is a step
+    /// in the road, and no crossing block is laid. The message gives both heights.
+    RailLevelCrossingStep,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 62] = [
+    pub const ALL: [Rule; 63] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -262,6 +266,7 @@ impl Rule {
         Rule::RoadRailConflict,
         Rule::RailEarthworkLarge,
         Rule::RailClearance,
+        Rule::RailLevelCrossingStep,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -278,6 +283,7 @@ impl Rule {
                 | Rule::RoadRailConflict
                 | Rule::RailEarthworkLarge
                 | Rule::RailClearance
+                | Rule::RailLevelCrossingStep
         )
     }
 
@@ -347,6 +353,7 @@ impl Rule {
             Rule::RoadRailConflict => "road_rail_conflict",
             Rule::RailEarthworkLarge => "rail_earthwork_large",
             Rule::RailClearance => "rail_clearance",
+            Rule::RailLevelCrossingStep => "rail_level_crossing_step",
         }
     }
 }

@@ -588,7 +588,10 @@ pub fn place_once_rails(
     let joint = joint_network(&net, rails.chains, rails.max_grade);
     let joined = join_rails(graph, rails.rails);
     // a road and a rail that cross level are held at one height
-    let ties = level_ties(&joined, &classify_crossings(&joined, base, rails.nodes));
+    let ties = level_ties(
+        &joined,
+        &classify_crossings(&joined, base, rails.nodes, &junctions.points),
+    );
     let (profiles, junctions) =
         solve_clearing_tied(&joint, base, &junctions, &side, &joined, &thickness, &ties)?;
     let (profiles, rail_strips) = split_rail_strips(profiles, roads);
@@ -1233,7 +1236,14 @@ fn plan_roads_from(
     let mut spans: Vec<_> = decided.iter().filter_map(|d| d.2.clone()).collect();
     // a road that passes over a rail it is no bridge over becomes one there, as over a dip
     if let Some(o) = rail_options {
-        spans.extend(separation_spans(&widened, &rails, base, o.nodes, catalog));
+        spans.extend(separation_spans(
+            &widened,
+            &rails,
+            base,
+            o.nodes,
+            catalog,
+            &first.junctions.points,
+        ));
     }
     let first_round: Vec<(Dip, DipAction)> = decided.into_iter().map(|d| (d.0, d.1)).collect();
     let (graph, mut placed, rail_strips, dips, placed_twice) = if spans.is_empty() {
@@ -1279,8 +1289,13 @@ fn plan_roads_from(
         // the level crossings of the final graph get their block and barriers; the other crossings are told
         if let Some(o) = rail_options {
             let joined = join_rails(&graph, &rails);
-            let crossings = classify_crossings(&joined, base, o.nodes);
-            track.set_crossings(&joined, &crossings, catalog);
+            let crossings = classify_crossings(&joined, base, o.nodes, &placed.junctions.points);
+            track.set_crossings(
+                &joined,
+                &crossings,
+                catalog,
+                Some((&placed.net, &placed.profiles.strips)),
+            );
         }
     }
     placed.net.duplicates = duplicates;
@@ -1337,8 +1352,6 @@ pub struct RailTrack {
 /// slot of a crossing object is `CROSSING_SLOT_BASE + 8 * crossing + part`, the crossing counted along the stretch).
 pub const CROSSING_SLOT_BASE: u32 = 1_000_000;
 
-/// How far from the middle of a crossing the barriers stand along the road, in metres (clear of the bed's sleepers).
-const BARRIER_ALONG_M: f64 = 3.5;
 /// How far beyond the road's edge the barriers stand, in metres.
 const BARRIER_BESIDE_M: f64 = 1.0;
 
@@ -1403,7 +1416,18 @@ impl RailTrack {
         joined: &RoadGraph,
         crossings: &[RailCrossing],
         catalog: &PieceCatalog,
+        roads: Option<(&PlacedNetwork, &[RoadStrip])>,
     ) {
+        let stretches = self.piece_stretches();
+        let rail_at = |id: &str, at: (f64, f64)| {
+            height_on(
+                &self.strips,
+                &|slot| stretches.get(slot).map(String::as_str),
+                id,
+                at,
+            )
+        };
+        let mut steps = Vec::new();
         self.sites = crossings
             .iter()
             .filter_map(|c| {
@@ -1412,11 +1436,44 @@ impl RailTrack {
                     rail,
                     at,
                     barrier,
+                    junction,
                 } = *c
                 else {
                     return None;
                 };
                 let (road, rail) = (joined.stretches.get(road)?, joined.stretches.get(rail)?);
+                // a junction piece covers the crossing: no block
+                if junction {
+                    return None;
+                }
+                // a tie that the solve could not keep leaves a step: no block on it
+                if let Some((net, strips)) = roads
+                    && let (Some(on_road), Some(on_rail)) = (
+                        height_on(
+                            strips,
+                            &|slot| net.roads.get(slot).map(|r| r.slot.stretch.as_str()),
+                            &road.id,
+                            at,
+                        ),
+                        rail_at(&rail.id, at),
+                    )
+                    && (on_road - on_rail).abs() > naves_core::rail::LEVEL_STEP_TOLERANCE_M
+                {
+                    steps.push(Violation {
+                        rule: Rule::RailLevelCrossingStep,
+                        at,
+                        message: format!(
+                            "road {} and railway {} cross level but stand {:.2} m apart (road {:.2} m, rail {:.2} m): \
+                             the solve could not keep them at one height, so no crossing block is laid",
+                            road.id,
+                            rail.id,
+                            (on_road - on_rail).abs(),
+                            on_road,
+                            on_rail
+                        ),
+                    });
+                    return None;
+                }
                 Some(CrossingSite {
                     rail: rail.id.clone(),
                     small: rail.family == naves_core::catalog::Family::RailSmall,
@@ -1436,6 +1493,9 @@ impl RailTrack {
             .filter(|c| !matches!(c, RailCrossing::Level { .. }))
             .copied()
             .collect();
+        self.violations
+            .retain(|v| v.rule != Rule::RailLevelCrossingStep);
+        self.violations.extend(steps);
         self.refresh_crossings();
     }
 
@@ -1457,8 +1517,15 @@ impl RailTrack {
         });
         let mut counted: BTreeMap<String, u32> = BTreeMap::new();
         let mut added = Vec::new();
+        let stretches = self.piece_stretches();
         for site in order {
-            let Some(height) = strip_height_at(&self.strips, site.at) else {
+            // the height of the site's own rail
+            let Some(height) = height_on(
+                &self.strips,
+                &|slot| stretches.get(slot).map(String::as_str),
+                &site.rail,
+                site.at,
+            ) else {
                 continue;
             };
             let n = counted.entry(site.rail.clone()).or_insert(0);
@@ -1487,32 +1554,18 @@ impl RailTrack {
             } else {
                 naves_core::catalog::Family::Rail
             };
+            // the block covers the road's width measured along the track
+            let covered = site.road_width / crossing_sine(site).max(MIN_CROSSING_SINE);
             added.push(make(
                 0,
-                naves_core::rail::crossing_block_model(family, site.road_width),
+                naves_core::rail::crossing_block_model(family, covered),
                 site.at,
                 site.rail_heading,
             ));
             if site.barrier {
-                // the road's direction and the side of a driver who arrives from behind it, on the right
-                let (u, n) = (
-                    (site.road_heading.sin(), site.road_heading.cos()),
-                    (site.road_heading.cos(), -site.road_heading.sin()),
-                );
-                let beside = site.road_width / 2.0 + BARRIER_BESIDE_M;
-                for (part, sign, yaw) in [
-                    (1, -1.0, site.road_heading + std::f64::consts::PI),
-                    (2, 1.0, site.road_heading),
-                ] {
-                    added.push(make(
-                        part,
-                        naves_core::rail::CROSSING_BARRIER,
-                        (
-                            site.at.0 + sign * (BARRIER_ALONG_M * u.0 - beside * n.0),
-                            site.at.1 + sign * (BARRIER_ALONG_M * u.1 - beside * n.1),
-                        ),
-                        yaw,
-                    ));
+                for (part, (at, yaw)) in barrier_spots(site).into_iter().enumerate() {
+                    let part = u32::try_from(part).unwrap_or(0).saturating_add(1);
+                    added.push(make(part, naves_core::rail::CROSSING_BARRIER, at, yaw));
                 }
             }
             for (_, id) in added.iter().rev().take(if site.barrier { 3 } else { 1 }) {
@@ -1577,12 +1630,76 @@ impl RailTrack {
     }
 }
 
-/// The height of the profile of the strip nearest to `at`, `None` without a strip.
-fn strip_height_at(strips: &[RoadStrip], at: (f64, f64)) -> Option<f64> {
+/// The sine of the angle between the road and the track at a crossing, 0 for lines along each other.
+fn crossing_sine(site: &CrossingSite) -> f64 {
+    (site.road_heading - site.rail_heading).sin().abs()
+}
+
+/// The smallest sine of a crossing angle the block and the barriers are laid for: below it (about 12 degrees) the
+/// lines are taken for this angle, so that nothing is placed hundreds of metres away.
+const MIN_CROSSING_SINE: f64 = 0.2;
+
+/// The farthest a barrier is moved along the road from the road's edge, in metres.
+const BARRIER_ALONG_MAX_M: f64 = 40.0;
+
+/// Where the two barriers of a crossing stand and which way they face: from the point on each edge of the road
+/// (beside the carriageway by [`BARRIER_BESIDE_M`]) moved along the road until it is [`naves_core::rail::BARRIER_CLEAR_M`]
+/// from the track's centre line, one on each side of the track. With `e` the edge offset, `u` the road's direction and `m`
+/// the track's normal the move is `k = (±D − e·m) / (u·m)`; at 90 degrees it is `D`, at shallow angles it grows (limited
+/// to [`BARRIER_ALONG_MAX_M`]), so that no barrier lands on the bed. The first is behind the crossing for a driver who goes
+/// along the road (on the right, facing the driver), the second ahead of it.
+fn barrier_spots(site: &CrossingSite) -> [((f64, f64), f64); 2] {
+    let heading = site.road_heading;
+    let along = (heading.sin(), heading.cos());
+    let across = (heading.cos(), -heading.sin());
+    let normal = (site.rail_heading.cos(), -site.rail_heading.sin());
+    let um = along.0 * normal.0 + along.1 * normal.1;
+    let nm = across.0 * normal.0 + across.1 * normal.1;
+    let um = if um.abs() < MIN_CROSSING_SINE {
+        MIN_CROSSING_SINE.copysign(um)
+    } else {
+        um
+    };
+    let beside = site.road_width / 2.0 + BARRIER_BESIDE_M;
+    let spot = |edge: f64, side: f64, yaw: f64| {
+        let target = side * naves_core::rail::BARRIER_CLEAR_M * um.signum();
+        let k =
+            ((target - edge * beside * nm) / um).clamp(-BARRIER_ALONG_MAX_M, BARRIER_ALONG_MAX_M);
+        (
+            (
+                site.at.0 + edge * beside * across.0 + k * along.0,
+                site.at.1 + edge * beside * across.1 + k * along.1,
+            ),
+            yaw,
+        )
+    };
+    [
+        spot(1.0, -1.0, heading + std::f64::consts::PI),
+        spot(-1.0, 1.0, heading),
+    ]
+}
+
+/// The height of the profile of the stretch `id` at the place of its own strips nearest to `at`: only the segments whose
+/// piece (`stretch_of` gives the stretch of the piece a slot indexes, a junction piece's `a|b` id belongs to both) is on
+/// the stretch are looked at, so another line close by is not mistaken for it. `None` where none is.
+fn height_on<'a>(
+    strips: &[RoadStrip],
+    stretch_of: &dyn Fn(usize) -> Option<&'a str>,
+    id: &str,
+    at: (f64, f64),
+) -> Option<f64> {
     let mut best: Option<(f64, f64)> = None;
     for strip in strips {
-        for pair in strip.joints.windows(2) {
+        for (k, pair) in strip.joints.windows(2).enumerate() {
             let [a, b] = pair else { continue };
+            let on = strip
+                .slots
+                .get(k)
+                .and_then(|slot| stretch_of(*slot))
+                .is_some_and(|s| s.split('|').any(|part| part == id));
+            if !on {
+                continue;
+            }
             let (dx, dy) = (b.0 - a.0, b.1 - a.1);
             let length2 = dx * dx + dy * dy;
             let t = if length2 > 0.0 {
@@ -1608,9 +1725,10 @@ fn separation_spans(
     base: &Heightmap,
     nodes: &[naves_core::railgraph::RailNode],
     catalog: &PieceCatalog,
+    junctions: &[Junction],
 ) -> Vec<naves_core::roadnet::BridgeSpan> {
     let joined = join_rails(widened, rails);
-    classify_crossings(&joined, base, nodes)
+    classify_crossings(&joined, base, nodes, junctions)
         .iter()
         .filter_map(|c| {
             let RailCrossing::RoadOver {
@@ -3760,6 +3878,7 @@ mod tests {
                 plan: false,
                 earthwork: true,
                 link: false,
+                unclassified: false,
             },
             points: vec![(0.0, 0.0), (50.0, 0.0)],
             nodes: vec![id * 10, id * 10 + 1],
@@ -3885,6 +4004,7 @@ mod tests {
             plan: false,
             earthwork,
             link: false,
+            unclassified: false,
         }
     }
 
@@ -4128,7 +4248,7 @@ mod tests {
     fn a_road_over_a_rail_that_is_no_bridge_gets_a_span_over_it() {
         let catalog = naves_core::catalog::testing::synthetic_catalog();
         let (graph, rails, base) = road_over_a_rail();
-        let spans = separation_spans(&graph, &rails, &base, &[], &catalog);
+        let spans = separation_spans(&graph, &rails, &base, &[], &catalog, &[]);
         assert_eq!(spans.len(), 1, "{spans:?}");
         let span = &spans[0];
         assert_eq!(
@@ -4146,9 +4266,54 @@ mod tests {
             ..base
         };
         assert_eq!(
-            separation_spans(&graph, &rails, &flat, &[], &catalog).len(),
+            separation_spans(&graph, &rails, &flat, &[], &catalog, &[]).len(),
             0
         );
+    }
+
+    /// A piece of the rail stretch `stretch` (what the strips' slots index).
+    fn rail_piece(stretch: &str) -> PlacedRoad {
+        let pose = naves_core::roadfit::Pose {
+            x: 600.0,
+            y: 600.0,
+            heading: std::f64::consts::FRAC_PI_2,
+        };
+        PlacedRoad {
+            slot: naves_core::roadplace::Slot {
+                stretch: stretch.to_string(),
+                index: 0,
+            },
+            kind: PlacedKind::Piece,
+            family: naves_core::catalog::Family::Rail,
+            drivable: false,
+            model: "m".to_string(),
+            origin: pose,
+            start: pose,
+            end: pose,
+            width: 6.0,
+            scale: 1.0,
+            abreast: 1,
+        }
+    }
+
+    fn strip_at(slots: Vec<usize>, joints: Vec<(f64, f64, f64)>) -> RoadStrip {
+        RoadStrip {
+            slots,
+            joints,
+            bridge: Vec::new(),
+            junction: Vec::new(),
+            side_slope: Vec::new(),
+            half_width: 3.0,
+            rank: naves_core::profile::RAIL_RANK,
+        }
+    }
+
+    fn level_ground() -> Heightmap {
+        Heightmap {
+            size: 120,
+            cell_m: 10.0,
+            h: vec![100.0; 120 * 120],
+        }
     }
 
     #[test]
@@ -4156,25 +4321,21 @@ mod tests {
         let catalog = naves_core::catalog::testing::synthetic_catalog();
         let (graph, rails, _) = road_over_a_rail();
         let joined = join_rails(&graph, &rails);
-        let flat = Heightmap {
-            size: 120,
-            cell_m: 10.0,
-            h: vec![100.0; 120 * 120],
+        let crossings = classify_crossings(&joined, &level_ground(), &[], &[]);
+        let rail = rails.stretches[0].id.clone();
+        let mut track = RailTrack {
+            chains: vec![vec![rail_piece(&rail)]],
+            ..RailTrack::default()
         };
-        let crossings = classify_crossings(&joined, &flat, &[]);
-        let mut track = RailTrack::default();
-        track.set_crossings(&joined, &crossings, &catalog);
+        track.set_crossings(&joined, &crossings, &catalog, None);
         // no solved strip, no object
         assert_eq!(track.sites.len(), 1);
         assert_eq!(track.objects.len(), 0);
-        let strip = |height: f64| RoadStrip {
-            slots: vec![0],
-            joints: vec![(500.0, 600.0, height), (700.0, 600.0, height)],
-            bridge: Vec::new(),
-            junction: Vec::new(),
-            side_slope: Vec::new(),
-            half_width: 3.0,
-            rank: naves_core::profile::RAIL_RANK,
+        let strip = |height: f64| {
+            strip_at(
+                vec![0],
+                vec![(500.0, 600.0, height), (700.0, 600.0, height)],
+            )
         };
         track.solved(vec![strip(120.0)]);
         // a block and, on a road of class tertiary, two barriers
@@ -4194,5 +4355,171 @@ mod tests {
                 .values()
                 .all(|l| (l.height - 110.0).abs() < 1e-9)
         );
+    }
+
+    #[test]
+    fn a_tie_that_was_not_kept_is_reported_and_gets_no_block() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, _) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let crossings = classify_crossings(&joined, &level_ground(), &[], &[]);
+        let (rail, road) = (rails.stretches[0].id.clone(), graph.stretches[0].id.clone());
+        let mut track = RailTrack {
+            chains: vec![vec![rail_piece(&rail)]],
+            ..RailTrack::default()
+        };
+        track.solved(vec![strip_at(
+            vec![0],
+            vec![(500.0, 600.0, 120.0), (700.0, 600.0, 120.0)],
+        )]);
+        let mut net = PlacedNetwork::default();
+        let mut piece = rail_piece(&road);
+        piece.family = naves_core::catalog::Family::Asf3;
+        net.roads.push(piece);
+        let road_strip = |height: f64| {
+            strip_at(
+                vec![0],
+                vec![(600.0, 500.0, height), (600.0, 700.0, height)],
+            )
+        };
+        // 0.5 m apart: a step
+        let apart = [road_strip(120.5)];
+        track.set_crossings(&joined, &crossings, &catalog, Some((&net, &apart)));
+        assert_eq!(track.sites.len(), 0);
+        assert_eq!(track.objects.len(), 0);
+        let steps: Vec<_> = track
+            .violations
+            .iter()
+            .filter(|v| v.rule == Rule::RailLevelCrossingStep)
+            .collect();
+        assert_eq!(steps.len(), 1, "{:?}", track.violations);
+        assert!(steps[0].message.contains("0.50 m"), "{}", steps[0].message);
+        // within 0.1 m: kept, and the report is gone
+        let kept = [road_strip(120.05)];
+        track.set_crossings(&joined, &crossings, &catalog, Some((&net, &kept)));
+        assert_eq!(track.objects.len(), 3);
+        assert!(
+            track
+                .violations
+                .iter()
+                .all(|v| v.rule != Rule::RailLevelCrossingStep)
+        );
+        // a road strip of another stretch is not the road
+        let mut other = net.clone();
+        other.roads[0].slot.stretch = "other".to_string();
+        track.set_crossings(&joined, &crossings, &catalog, Some((&other, &apart)));
+        assert_eq!(track.objects.len(), 3, "no road height, no check");
+    }
+
+    #[test]
+    fn the_rail_height_is_read_from_its_own_stretch() {
+        // the strips of another rail close by are not the rail of the crossing
+        let strips = [
+            strip_at(vec![0], vec![(0.0, 0.0, 50.0), (100.0, 0.0, 50.0)]),
+            strip_at(vec![1], vec![(0.0, 2.0, 70.0), (100.0, 2.0, 70.0)]),
+        ];
+        let names = ["near", "far"];
+        let stretch = |slot: usize| names.get(slot).copied();
+        assert_eq!(
+            height_on(&strips, &stretch, "near", (50.0, 1.9)),
+            Some(50.0)
+        );
+        assert_eq!(height_on(&strips, &stretch, "far", (50.0, 0.0)), Some(70.0));
+        assert_eq!(height_on(&strips, &stretch, "none", (50.0, 0.0)), None);
+    }
+
+    #[test]
+    fn a_crossing_in_a_junction_piece_gets_no_block_and_no_span() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        // the valley would make the road a bridge over the rail
+        let (graph, rails, valley) = road_over_a_rail();
+        assert_eq!(
+            separation_spans(&graph, &rails, &valley, &[], &catalog, &[]).len(),
+            1
+        );
+        let piece = Junction {
+            at: (600.0, 606.0),
+            kind: JunctionKind::Piece,
+            ground: 100.0,
+            height: 100.0,
+            rank: 1,
+            patch_m: 12.0,
+            stretches: BTreeSet::new(),
+            lower: BTreeSet::new(),
+            gradient: (0.0, 0.0),
+            tilt_axis: None,
+            tilt_cap: 0.0,
+            fixed: false,
+        };
+        let pieces = [piece];
+        assert_eq!(
+            separation_spans(&graph, &rails, &valley, &[], &catalog, &pieces).len(),
+            0
+        );
+        let joined = join_rails(&graph, &rails);
+        let crossings = classify_crossings(&joined, &valley, &[], &pieces);
+        assert!(matches!(
+            crossings[..],
+            [RailCrossing::Level { junction: true, .. }]
+        ));
+        let mut track = RailTrack::default();
+        track.set_crossings(&joined, &crossings, &catalog, None);
+        assert_eq!(track.sites.len(), 0);
+    }
+
+    fn oblique(degrees: f64) -> CrossingSite {
+        CrossingSite {
+            rail: "r".to_string(),
+            small: false,
+            at: (500.0, 500.0),
+            rail_heading: std::f64::consts::FRAC_PI_2,
+            road_heading: std::f64::consts::FRAC_PI_2 + degrees.to_radians(),
+            road_width: 7.0,
+            barrier: true,
+        }
+    }
+
+    #[test]
+    fn barriers_stand_clear_of_the_track_at_any_crossing_angle() {
+        for degrees in [90.0, 60.0, 30.0, 20.0, -30.0] {
+            let site = oblique(degrees);
+            let spots = barrier_spots(&site);
+            // the track runs east along y = 500: the distance from it is the offset in y
+            let offsets: Vec<f64> = spots.iter().map(|(p, _)| p.1 - 500.0).collect();
+            for offset in &offsets {
+                assert!(
+                    offset.abs() >= naves_core::rail::BARRIER_CLEAR_M - 1e-6,
+                    "{degrees} degrees: {offsets:?}"
+                );
+            }
+            assert!(
+                offsets[0] * offsets[1] < 0.0,
+                "{degrees} degrees: {offsets:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_block_covers_the_road_along_the_track() {
+        // a 7 m road across fits the short block; the same road at 30 degrees covers 14 m of track
+        let rail = "r".to_string();
+        for (degrees, model) in [
+            (90.0, "Rail_Crossing_Block_10"),
+            (30.0, "Rail_Crossing_Block_25"),
+        ] {
+            let mut track = RailTrack {
+                chains: vec![vec![rail_piece(&rail)]],
+                sites: vec![CrossingSite {
+                    rail: rail.clone(),
+                    ..oblique(degrees)
+                }],
+                ..RailTrack::default()
+            };
+            track.solved(vec![strip_at(
+                vec![0],
+                vec![(400.0, 500.0, 100.0), (600.0, 500.0, 100.0)],
+            )]);
+            assert_eq!(track.objects[0].model, model, "{degrees}");
+        }
     }
 }
