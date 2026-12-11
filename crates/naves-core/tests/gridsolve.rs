@@ -1523,3 +1523,57 @@ fn a_rail_on_a_hillside_does_not_lean_across() {
     };
     assert!(lean_of(Family::Rail) < 0.005, "{}", lean_of(Family::Rail));
 }
+
+#[test]
+fn a_rail_keeps_its_grade_change_over_a_change_of_bed_width() {
+    let size = 128;
+    // a hill at the place where the bed gets wider
+    let base = terrain(size, |x, _| 0.03 * (x - 250.0).max(0.0));
+    let single = straight("a", Family::Rail, (40.0, 256.0), (250.0, 256.0));
+    let mut double = straight("b", Family::Rail, (250.0, 256.0), (470.0, 256.0));
+    for p in &mut double {
+        p.width = 10.5;
+    }
+    let net = network(vec![single.into_iter().chain(double).collect()]);
+    let solved = solve_net(&base, &net);
+    // one strip over the whole line: the grade and the grade-change rows run over the change of width
+    let strips = strips_of(&net, &base);
+    assert_eq!(strips.len(), 1);
+    let at_join = |solved: &Heightmap| {
+        // the change of grade over the join, between the 25 m before and after it
+        let g = |a: f64, b: f64| {
+            (solved.sample_game(b, 256.0) - solved.sample_game(a, 256.0)) / (b - a)
+        };
+        (g(250.0, 262.5) - g(237.5, 250.0)).abs()
+    };
+    // the same line cut into two strips at the join, as it was given to the solve before: no row holds the change
+    let cut: Vec<RoadStrip> = {
+        let s = &strips[0];
+        let k = s.slots.len() / 2;
+        let part = |r: std::ops::Range<usize>| RoadStrip {
+            slots: s.slots[r.clone()].to_vec(),
+            joints: s.joints[r.start..=r.end].to_vec(),
+            ..s.clone()
+        };
+        vec![part(0..k), part(k..s.slots.len())]
+    };
+    let cut_solved = solve_grid(&plain_input(&base, &net, &cut, &[])).unwrap();
+    // the join is held to the limit with the whole strip, and the cut strips are no better than that
+    assert!(
+        at_join(&solved.heightmap) <= 0.005 + 2e-3,
+        "change of grade over the join {}",
+        at_join(&solved.heightmap)
+    );
+    assert!(at_join(&solved.heightmap) <= at_join(&cut_solved.heightmap) + 1e-6);
+    let grades = grades_along(&solved.heightmap, (40.0, 256.0), (470.0, 256.0), 25.0);
+    let change = grades
+        .windows(2)
+        .fold(0.0_f64, |m, w| m.max((w[1] - w[0]).abs()));
+    assert!(change <= 0.005 + 2e-3, "change of grade {change}");
+    // the bed is held level across to the width of its piece: 10.5 m wide on the double side only
+    let level = |x: f64, d: f64| {
+        (solved.heightmap.sample_game(x, 256.0 + d) - solved.heightmap.sample_game(x, 256.0)).abs()
+    };
+    assert!(level(400.0, 5.0) < 0.05, "{}", level(400.0, 5.0));
+    assert!(level(400.0, -5.0) < 0.05);
+}

@@ -1501,8 +1501,11 @@ mod earthwork {
 
     #[test]
     fn the_bed_is_level_across_and_slopes_1_5_and_2() {
-        // a hillside that rises 0.5 m for every metre to the east: a cut on the east side, a fill on the west
-        let base = terrain(100, 6.25, |x, _| 100.0 + 0.5 * (x - 300.0));
+        // a hillside that rises 0.5 m for every metre to the east (a cut) and falls 1 m for every metre to the west
+        // (a fill: the ground falls faster than the fill slope, so the slope is the rail's and not the ground's)
+        let base = terrain(100, 6.25, |x, _| {
+            100.0 + if x > 300.0 { 0.5 } else { 1.0 } * (x - 300.0)
+        });
         let rail = strip(100.0, RAIL_BED_SINGLE_M / 2.0, RAIL_RANK);
         let out = conform(&base, std::slice::from_ref(&rail), &[]).unwrap();
         let reach = core_reach_m(RAIL_BED_SINGLE_M / 2.0, 6.25);
@@ -1520,11 +1523,19 @@ mod earthwork {
             (cut - RAIL_CUT_SLOPE).abs() < 0.08,
             "cut slope {cut}, wanted {RAIL_CUT_SLOPE}"
         );
-        let fill = rise(-reach - 14.0, -reach - 6.0);
+        let fill = rise(-14.0, -8.0);
         assert!(
             (fill - RAIL_FILL_SLOPE).abs() < 0.08,
             "fill slope {fill}, wanted {RAIL_FILL_SLOPE}"
         );
+        // and it is a fill: the shaped ground there is above the original
+        for d in [-9.0, -12.0] {
+            assert!(
+                height_at(&out, 300.0 + d, 300.0)
+                    > f64::from(base.sample(300.0 + d, 300.0).height) + 0.2,
+                "{d}"
+            );
+        }
     }
 
     #[test]
@@ -1580,19 +1591,20 @@ mod earthwork {
 
     #[test]
     fn a_rail_wins_the_ground_over_a_road_of_any_rank() {
-        // a road beside the rail wants another height on the same ground: the rail's height holds there
-        let base = terrain(100, 6.25, |_, _| 100.0);
+        // a rail at x = 300 and the best road at x = 310 want different heights on the ground between them; the vertex
+        // at x = 305 is as far from the edge of one as of the other, so only the rank decides
+        let base = terrain(100, 5.0, |_, _| 100.0);
         let rail = strip(104.0, RAIL_BED_SINGLE_M / 2.0, RAIL_RANK);
-        let mut road = strip(100.0, 3.5, 6);
+        let mut road = strip(100.0, RAIL_BED_SINGLE_M / 2.0, 6);
         for j in &mut road.joints {
-            j.0 = 308.0;
+            j.0 = 310.0;
         }
         let out = conform(&base, &[road, rail], &[]).unwrap();
-        let h = height_at(&out, 300.0, 300.0);
-        assert!((h - 104.0).abs() < 0.05, "the rail's bed: {h}");
-        // the road's own centre line is in the rail's ring
-        let at_road = height_at(&out, 308.0, 300.0);
-        assert!((at_road - 104.0).abs() < 0.05 || (at_road - 100.0).abs() < 0.05);
+        let h = height_at(&out, 305.0, 300.0);
+        assert!((h - 104.0).abs() < 0.05, "the tie goes to the rail: {h}");
+        // each keeps its own centre line
+        assert!((height_at(&out, 300.0, 300.0) - 104.0).abs() < 0.05);
+        assert!((height_at(&out, 310.0, 300.0) - 100.0).abs() < 0.05);
     }
 
     #[test]

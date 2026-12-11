@@ -101,6 +101,17 @@ impl Expr {
     }
 }
 
+/// Half the width of segment `k` of `strip`: a railway piece's own bed (its `width` in the network: 6 m, 10.5 m for two
+/// tracks), the strip's `half_width` for a road.
+pub(crate) fn half_width_of(net: &PlacedNetwork, strip: &RoadStrip, k: usize) -> f64 {
+    strip
+        .slots
+        .get(k)
+        .and_then(|slot| net.roads.get(*slot))
+        .filter(|road| is_rail(road.family))
+        .map_or(strip.half_width, |road| road.width / 2.0)
+}
+
 /// Whether `family` is a railway's.
 fn is_rail(family: Family) -> bool {
     matches!(family, Family::Rail | Family::RailSmall)
@@ -418,7 +429,7 @@ impl<'a> Builder<'a> {
                     .collect(),
             };
             for run in runs_of(&segments) {
-                self.add_run(&segments, &run, &ramp, strip.half_width);
+                self.add_run(&segments, &run, &ramp);
             }
             all.push(segments);
         }
@@ -426,7 +437,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The rows of one run of non-bridge segments of a strip.
-    fn add_run(&mut self, segments: &[Seg], run: &[usize], ramp: &RampZones, half_width: f64) {
+    fn add_run(&mut self, segments: &[Seg], run: &[usize], ramp: &RampZones) {
         let Some(first) = run.first().and_then(|&k| segments.get(k)) else {
             return;
         };
@@ -437,7 +448,7 @@ impl<'a> Builder<'a> {
         let length = last.s1 - start;
         let samples: Vec<Sample> = stations(length, self.cell() / 2.0)
             .into_iter()
-            .filter_map(|along| self.sample_at(segments, run, start + along, half_width))
+            .filter_map(|along| self.sample_at(segments, run, start + along))
             .collect();
         self.add_grade(&samples);
         self.add_grade_break(&samples, ramp);
@@ -445,18 +456,13 @@ impl<'a> Builder<'a> {
     }
 
     /// The sample of `run` `s` metres along the strip.
-    fn sample_at(
-        &self,
-        segments: &[Seg],
-        run: &[usize],
-        s: f64,
-        half_width: f64,
-    ) -> Option<Sample> {
+    fn sample_at(&self, segments: &[Seg], run: &[usize], s: f64) -> Option<Sample> {
         let seg = run
             .iter()
             .filter_map(|&k| segments.get(k))
             .find(|seg| s >= seg.s0 - 1e-9 && s <= seg.s1 + 1e-9)
             .or_else(|| run.last().and_then(|&k| segments.get(k)))?;
+        let half_width = seg.half_width;
         let at = seg.point(s);
         let direction = seg.direction();
         let normal = (-direction.1, direction.0);
@@ -832,7 +838,7 @@ fn segments_of(net: &PlacedNetwork, strip: &RoadStrip) -> Result<Vec<Seg>, GridS
             b: (b.0, b.1),
             za: a.2,
             zb: b.2,
-            half_width: strip.half_width,
+            half_width: half_width_of(net, strip, k),
             family,
             road,
             bridge: strip.bridge.get(k) == Some(&true),

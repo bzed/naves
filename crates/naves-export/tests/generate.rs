@@ -211,7 +211,7 @@ struct Ways {
     road: bool,
 }
 
-/// [`project_with`], and with `beside` also a road (way 30) 8 m from the double track (way 20), the length of the map.
+/// [`project_with`], and with `beside` also a road (way 30) 4 m from the double track, inside its bed (way 20), the length of the map.
 fn project_full(proj: &Path, ways: Ways) -> Project {
     let Ways {
         rail: with_rail,
@@ -233,8 +233,8 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         (90, lat_of(300.0), lon_of(100.0)),
         (91, lat_of(300.0), lon_of(200.3)),
         (81, lat_of(850.0), lon_of(900.0)),
-        (30, lat_of(208.0), lon_of(100.0)),
-        (31, lat_of(208.0), lon_of(900.0)),
+        (30, lat_of(204.0), lon_of(100.0)),
+        (31, lat_of(204.0), lon_of(900.0)),
     ];
     let mut ways = Vec::new();
     if road {
@@ -558,10 +558,13 @@ fn a_rail_that_does_not_close_keeps_its_track_and_is_reported() {
 fn deepest(on: &naves_export::generate::Generated, prefix: &str) -> (f64, f64, f64, f64) {
     let mut best = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     for (o, h) in on.objects.iter().zip(&on.heights) {
-        let Some(id) = o.id.as_ref().filter(|id| id.feature.starts_with(prefix)) else {
+        if !o
+            .id
+            .as_ref()
+            .is_some_and(|id| id.feature.starts_with(prefix))
+        {
             continue;
-        };
-        let _ = id;
+        }
         let ground = f64::from(on.base.sample(o.x, o.y).height);
         if (f64::from(*h) - ground).abs() > (best.2 - best.3).abs() {
             best = (o.x, o.y, f64::from(*h), ground);

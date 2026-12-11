@@ -131,6 +131,33 @@ pub fn claim_at(strips: &[RoadStrip], base: &Heightmap, at: (f64, f64)) -> Optio
     best.map(|(_, claim)| claim)
 }
 
+/// The height of the profile of the strip nearest to `at` among those whose bed, shoulder ring and one cell more reach it
+/// ([`crate::conform::core_reach_m`]); `None` where no strip does.
+#[must_use]
+pub fn profile_height_at(strips: &[RoadStrip], cell: f64, at: (f64, f64)) -> Option<f64> {
+    let mut best: Option<(f64, f64)> = None;
+    for strip in strips {
+        for pair in strip.joints.windows(2) {
+            let [a, b] = pair else { continue };
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let length2 = dx * dx + dy * dy;
+            let t = if length2 > 0.0 {
+                (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let distance = (at.0 - a.0 - t * dx).hypot(at.1 - a.1 - t * dy);
+            if distance.is_finite()
+                && distance <= core_reach_m(strip.half_width, cell) + cell
+                && best.is_none_or(|(d, _)| distance < d)
+            {
+                best = Some((distance, a.2 + t * (b.2 - a.2)));
+            }
+        }
+    }
+    best.map(|(_, height)| height)
+}
+
 /// A run of a rail's bed where the cut or fill is larger than [`RAIL_EARTHWORK_REPORT_M`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LargeEarthwork {

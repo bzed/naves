@@ -57,7 +57,7 @@ use naves_core::project::{HeightSolve, Project, Scale};
 use naves_core::rail::{
     PITCH_PIECES, RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, RAIL_ENABLED, pitch_of_grade,
 };
-use naves_core::railbed::{bed_strips, claim_at, large_earthwork};
+use naves_core::railbed::{bed_strips, claim_at, large_earthwork, profile_height_at};
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadnet::{
     BridgeOverRoad, DroppedDuplicate, Levelled, RampDropped, RoadGraph, build_graph,
@@ -1324,6 +1324,31 @@ impl RailTrack {
             .collect()
     }
 
+    /// The chains of the track with the width of each piece set to the bed of its stretch.
+    #[must_use]
+    pub fn sized_chains(&self) -> Vec<Vec<PlacedRoad>> {
+        let widths: BTreeMap<&str, f64> = self
+            .beds
+            .iter()
+            .map(|b| (b.stretch.as_str(), b.width_m))
+            .collect();
+        self.chains
+            .iter()
+            .map(|chain| {
+                chain
+                    .iter()
+                    .map(|piece| PlacedRoad {
+                        width: widths
+                            .get(piece.slot.stretch.as_str())
+                            .copied()
+                            .unwrap_or(piece.width),
+                        ..piece.clone()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     /// The strips of the track cut into runs of one bed width ([`naves_core::railbed::bed_strips`]), the widths of
     /// [`RailTrack::beds`]; with `shaped_only` a stretch that is not shaped (under a bridge) is left out.
     #[must_use]
@@ -1599,12 +1624,13 @@ fn place_roads(
             .map(|track| track.bed_strips(&track.strips, true))
             .unwrap_or_default();
         if !beds.is_empty() {
-            let start = roads.conformed.as_ref().map_or(base, |c| &c.heightmap);
-            let mut shaped = conform_held(start, &beds, &[], &[], &[], held)?;
-            if let Some(lots) = roads.conformed.take() {
-                shaped.conflicts.splice(0..0, lots.conflicts);
-            }
-            roads.conformed = Some(shaped);
+            // the lots' ground and the beds are shaped together from the original ground, as the joint solve does
+            let lot_patches = roads
+                .net
+                .lots
+                .as_ref()
+                .map_or_else(Vec::new, |report| area_patches(&report.surfaces));
+            roads.conformed = Some(conform_held(base, &beds, &[], &lot_patches, &[], held)?);
         }
         return Ok(roads);
     }
@@ -1674,14 +1700,14 @@ fn place_roads(
         ),
         HeightSolve::Grid => {
             // the rails are solved in the same program as the roads
-            // the beds are as wide as the stretch's (double track 10.5 m): the strips are cut where the width changes
-            let beds = rail_track
-                .as_ref()
-                .map(|track| track.bed_strips(&track.strips, false));
+            // the solve is given the rails' whole strips (grade and grade-change rows run along the line, over a change of
+            // width) and chains whose pieces carry their bed width (double track 10.5 m), which the footprint, the
+            // bank and the across rows read per segment
+            let sized = rail_track.as_ref().map(RailTrack::sized_chains);
             let rails = rail_track
                 .as_ref()
-                .zip(beds.as_deref())
-                .map(|(track, beds)| (track.chains.as_slice(), beds, rail_max_grade));
+                .zip(sized.as_deref())
+                .map(|(track, chains)| (chains, track.strips.as_slice(), rail_max_grade));
             let (conformed, profiles, findings, rail_strips) = solved_grid(
                 base,
                 &net,
@@ -2683,7 +2709,7 @@ pub fn paint_roads(
     }
 }
 
-/// Paints the beds of the railways on the ground: every bed that is not under a bridge is painted along its line with
+/// Paints the beds of the railways on the ground (before the lots, paths and road beds, which are painted over it): every bed that is not under a bridge is painted along its line with
 /// its width and 2 m more, as [`SurfaceClass::Soil`]: the surface of the bed is gravel (design 5.2),
 /// and the ground has no gravel layer yet. The path of an abandoned line (its gravel path) lies on it, painted the same.
 pub fn paint_rails(surfaces: &mut SurfaceGrid, beds: &[RailBed]) {
@@ -2696,21 +2722,37 @@ pub fn paint_rails(surfaces: &mut SurfaceGrid, beds: &[RailBed]) {
     }
 }
 
+/// What [`rail_bed_violations`] reads: the rails' beds and the stretch of each of their pieces, the placed roads and
+/// their strips, the ground before the shaping and the terrain after it.
+struct RailCheck<'a> {
+    beds: &'a [RoadStrip],
+    ids: &'a [String],
+    net: &'a PlacedNetwork,
+    road_strips: &'a [RoadStrip],
+    base: &'a Heightmap,
+    shaped: &'a Heightmap,
+}
+
+/// How far the shaped ground may be from what the rail's claim or the road's profile says, in metres.
+const ATTRIBUTION_TOL_M: f64 = 0.3;
+
 /// The findings about the earthwork of the railways: `rail_earthwork_large` for each run of a stretch whose cut or fill
 /// at the bed exceeds [`naves_core::rail::RAIL_EARTHWORK_REPORT_M`], and `road_rail_conflict` for each road finding in
-/// `found` ([`Rule::RoadNotDrivable`], [`Rule::RoadMissesTerrain`], [`Rule::RoadConflict`]) that lies where a rail's bed
-/// or slopes claim the ground ([`claim_at`]), once for each pair of stretches and 50 m square. The conflict comes in
-/// addition to the road's own finding, so that the count of road findings stays what it was. `beds` are the rails' beds,
-/// `ids` the stretch of each of their pieces, `base` the ground before the shaping.
-fn rail_bed_violations(
-    beds: &[RoadStrip],
-    ids: &[String],
-    net: &PlacedNetwork,
-    base: &Heightmap,
-    found: &[Violation],
-) -> Vec<Violation> {
+/// `found` ([`Rule::RoadNotDrivable`], [`Rule::RoadMissesTerrain`], [`Rule::RoadConflict`]) that the rail caused:
+///
+/// - a rail's bed or slopes claim the place ([`claim_at`]);
+/// - a placed road lies there, within its own reach (its bed, shoulder ring and a cell), so that the finding is about a
+///   road and not about two rails or ground held by hand;
+/// - the shaped terrain there is the rail's: between the original ground and the rail's height, and not at the height
+///   of the road's own profile, and moved from the original ground. A road that fails with the terrain at its own profile fails for its own reasons (its
+///   grade, its cross fall) and is left alone.
+///
+/// The conflict comes in addition to the road's own finding (the count of road findings stays what it was), once for each
+/// pair of stretches and 50 m square. A conflict that conform found between two rails, or between a rail and ground
+/// held by hand, has no road near it: it stays the plain `road_conflict` finding it was.
+fn rail_bed_violations(check: &RailCheck<'_>, found: &[Violation]) -> Vec<Violation> {
     let mut out = Vec::new();
-    for large in large_earthwork(beds, ids, base) {
+    for large in large_earthwork(check.beds, check.ids, check.base) {
         out.push(Violation {
             rule: Rule::RailEarthworkLarge,
             at: large.at,
@@ -2724,6 +2766,7 @@ fn rail_bed_violations(
             ),
         });
     }
+    let cell = f64::from(check.base.cell_m);
     let mut seen: BTreeSet<(String, String, i64, i64)> = BTreeSet::new();
     for v in found.iter().filter(|v| {
         matches!(
@@ -2731,15 +2774,27 @@ fn rail_bed_violations(
             Rule::RoadNotDrivable | Rule::RoadMissesTerrain | Rule::RoadConflict
         )
     }) {
-        let Some(claim) = claim_at(beds, base, v.at) else {
+        let Some(claim) = claim_at(check.beds, check.base, v.at) else {
             continue;
         };
-        let rail = beds
+        let (Some(road), Some(road_height)) = (
+            nearest_road(check.net, cell, v.at),
+            profile_height_at(check.road_strips, cell, v.at),
+        ) else {
+            continue;
+        };
+        let ground = f64::from(check.base.sample(v.at.0, v.at.1).height);
+        let shaped = f64::from(check.shaped.sample(v.at.0, v.at.1).height);
+        let rails = (shaped - ground).abs() > ATTRIBUTION_TOL_M
+            && shaped >= ground.min(claim.height) - ATTRIBUTION_TOL_M
+            && shaped <= ground.max(claim.height) + ATTRIBUTION_TOL_M
+            && (shaped - road_height).abs() > ATTRIBUTION_TOL_M;
+        let rail = check
+            .beds
             .get(claim.strip)
             .and_then(|strip| strip.slots.get(claim.segment))
-            .and_then(|slot| ids.get(*slot));
-        let road = nearest_road(net, v.at);
-        let (Some(rail), Some(road)) = (rail, road) else {
+            .and_then(|slot| check.ids.get(*slot));
+        let Some(rail) = rail.filter(|_| rails) else {
             continue;
         };
         // a floor of the 50 m square the place lies in
@@ -2766,17 +2821,19 @@ fn rail_bed_violations(
     out
 }
 
-/// The stretch of the placed road nearest to `at` (by the straight from the start to the end of each piece).
-fn nearest_road(net: &PlacedNetwork, at: (f64, f64)) -> Option<String> {
+/// The stretch of the placed road nearest to `at` (by the straight from the start to the end of each piece) among
+/// those whose bed, shoulder ring and one cell reach it; `None` where no road does.
+fn nearest_road(net: &PlacedNetwork, cell: f64, at: (f64, f64)) -> Option<String> {
     net.roads
         .iter()
         .map(|road| {
             let line = [(road.start.x, road.start.y), (road.end.x, road.end.y)];
-            (polyline_distance(&line, at), &road.slot.stretch)
+            let reach = naves_core::conform::core_reach_m(road.width / 2.0, cell) + cell;
+            (polyline_distance(&line, at), reach, &road.slot.stretch)
         })
-        .filter(|(d, _)| d.is_finite())
+        .filter(|(d, reach, _)| d.is_finite() && d <= reach)
         .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, stretch)| stretch.clone())
+        .map(|(_, _, stretch)| stretch.clone())
 }
 
 fn polyline_distance(points: &[(f64, f64)], at: (f64, f64)) -> f64 {
@@ -3148,6 +3205,9 @@ pub fn generate_from(
     let classes = roads.net.lots.as_ref().map_or_else(Vec::new, |report| {
         lot_classes(&report.classes, TARMAC_PAINTED)
     });
+    // the railways' beds first: a lot's own surface (a car park a line crosses) and the road beds are painted over
+    // them, so a lot wins over a road and a road over a bed
+    paint_rails(&mut surfaces, &rail_track.beds);
     paint_lots(&mut surfaces, &lots, &classes);
     let painted: Vec<LotArea> = lots
         .iter()
@@ -3161,7 +3221,6 @@ pub fn generate_from(
         &roads.net,
         roads.catalog.as_ref(),
     );
-    paint_rails(&mut surfaces, &rail_track.beds);
 
     progress("Checking the roads");
     let pieces = check_roads_on_terrain(
@@ -3210,7 +3269,19 @@ pub fn generate_from(
         violations.append(&mut rail_track.violations);
         sort_violations(&mut violations);
     }
-    let found = rail_bed_violations(&rail_beds, &rail_ids, &roads.net, &base, &violations);
+    let found = roads.conformed.as_ref().map_or_else(Vec::new, |conformed| {
+        rail_bed_violations(
+            &RailCheck {
+                beds: &rail_beds,
+                ids: &rail_ids,
+                net: &roads.net,
+                road_strips: &roads.profiles.strips,
+                base: &base,
+                shaped: &conformed.heightmap,
+            },
+            &violations,
+        )
+    });
     if !found.is_empty() {
         violations.extend(found);
         sort_violations(&mut violations);
@@ -3581,6 +3652,104 @@ mod tests {
             half_width: 3.5,
             rank: 3,
         }
+    }
+
+    /// A flat ground of 100 m, 64 vertices a side.
+    fn flat_ground(height: f32) -> Heightmap {
+        Heightmap {
+            size: 64,
+            cell_m: 5.0,
+            h: vec![height; 64 * 64],
+        }
+    }
+
+    /// A strip along x = `x` from y = 100 to y = 200 at `height`.
+    fn line_strip(x: f64, height: f64, half_width: f64, rank: u8) -> RoadStrip {
+        RoadStrip {
+            slots: vec![0],
+            joints: vec![(x, 100.0, height), (x, 200.0, height)],
+            bridge: Vec::new(),
+            junction: Vec::new(),
+            side_slope: Vec::new(),
+            half_width,
+            rank,
+        }
+    }
+
+    fn road_net(x: f64) -> PlacedNetwork {
+        let pose = |y: f64| naves_core::roadfit::Pose { x, y, heading: 0.0 };
+        let mut net = PlacedNetwork::default();
+        net.roads.push(PlacedRoad {
+            slot: naves_core::roadplace::Slot {
+                stretch: "9:1-2".to_string(),
+                index: 0,
+            },
+            kind: PlacedKind::Piece,
+            family: naves_core::catalog::Family::Asf3,
+            drivable: true,
+            model: "m".to_string(),
+            origin: pose(100.0),
+            start: pose(100.0),
+            end: pose(200.0),
+            width: 7.0,
+            scale: 1.0,
+            abreast: 1,
+        });
+        net
+    }
+
+    /// The rail conflicts found for a road finding at `at`, with the terrain shaped to `shaped` and the road's own profile at
+    /// `road_height`; the rail's bed (stretch `r:1-2`) is 10 m from the road at 104 m on ground of 100 m.
+    fn conflicts_at(at: (f64, f64), shaped: f32, road_height: f64) -> Vec<Violation> {
+        let beds = [line_strip(
+            100.0,
+            104.0,
+            3.0,
+            naves_core::profile::RAIL_RANK,
+        )];
+        let roads = [line_strip(110.0, road_height, 3.5, 3)];
+        let (base, shaped) = (flat_ground(100.0), flat_ground(shaped));
+        let net = road_net(110.0);
+        let found = [Violation {
+            rule: Rule::RoadNotDrivable,
+            at,
+            message: "Not drivable".to_string(),
+        }];
+        rail_bed_violations(
+            &RailCheck {
+                beds: &beds,
+                ids: &["r:1-2".to_string()],
+                net: &net,
+                road_strips: &roads,
+                base: &base,
+                shaped: &shaped,
+            },
+            &found,
+        )
+        .into_iter()
+        .filter(|v| v.rule == Rule::RoadRailConflict)
+        .collect()
+    }
+
+    #[test]
+    fn a_road_finding_on_ground_the_rail_holds_is_a_rail_conflict() {
+        let found = conflicts_at((110.0, 150.0), 103.0, 100.0);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("9:1-2") && found[0].message.contains("r:1-2"));
+    }
+
+    #[test]
+    fn a_road_that_fails_for_its_own_reasons_is_no_rail_conflict() {
+        // the terrain there is the road's own profile (it is steep or leans by itself), though the rail's slope reaches it
+        assert_eq!(conflicts_at((110.0, 150.0), 102.0, 102.0).len(), 0);
+        // the rail did not change the ground there
+        assert_eq!(conflicts_at((110.0, 150.0), 100.0, 101.0).len(), 0);
+    }
+
+    #[test]
+    fn a_finding_with_no_road_near_is_no_road_rail_conflict() {
+        // two rails or held ground (no road within its reach): the finding stays what it was
+        assert_eq!(conflicts_at((110.0, 190.0 + 80.0), 103.0, 100.0).len(), 0);
     }
 
     #[test]

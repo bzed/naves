@@ -36,6 +36,7 @@ mod findings;
 pub(crate) mod rules;
 mod structures;
 
+use corridor::corridor_widths;
 pub use corridor::{Corridor, corridor, corridor_limited};
 pub use findings::{GridFinding, violations};
 pub use structures::GridCrossing;
@@ -194,7 +195,14 @@ pub fn solve_grid_with(
     input: &GridInput<'_>,
     solver: &dyn Fn(&qp::Problem) -> Result<Vec<f64>, qp::QpError>,
 ) -> Result<GridSolved, GridSolveError> {
-    let corridor = corridor(input.base, input.strips, input.spans, input.held)?;
+    let corridor = corridor_widths(
+        input.base,
+        input.strips,
+        &|strip, k| rules::half_width_of(input.net, strip, k),
+        input.spans,
+        input.held,
+        constants::MAX_UNKNOWNS,
+    )?;
     let mut builder = rules::Builder::new(input.base, input.net, input.strips, &corridor)?;
     let decks = builder.add_structures(input, &corridor)?;
     let started = Instant::now();
