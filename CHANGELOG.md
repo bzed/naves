@@ -34,6 +34,14 @@ All notable changes to this project are documented here. The format follows
 - Two settings place the ground lines: `[ground] grass_line_m` (2100 m real, replacing the fixed grass line) and
   `[ground] snow_line_m`, which falls back to the snow line of the climate (2900 m temperate, 1200 m cold, 4500 m dry).
   Above the snow line the ground is snow where no source covers it.
+- The map ships its climate's weather and temperatures: the mod carries a mission script
+  (`scripts/5_Mission/naves_climate.c`, a `modded class MissionBase`) that answers the game's world-data lookup for
+  the map's own world name with the climate's `WorldData` (`EnochData`, `SakhalData` or `NasdaraData`) and music
+  registry. Without it the game gives a world name it does not know Chernarus' weather, temperatures and music
+  (`MissionBase.InitialiseWorldData`). The world's `config.cpp` gains `class CfgMods` with `type = "mod"`, a
+  `missionScriptModule` pointing at the mod's `scripts/5_Mission`, and `requiredAddons` lists `DZ_Scripts`. The
+  mission's `cfggameplay.json` is neither written nor read: it only carries a server admin's overrides, and the game
+  reads it only with `enableCfgGameplayFile = 1`.
 - A world has a climate: `climate = "temperate" | "cold" | "dry"` at the top of `naves.toml`, `temperate` by default.
   It picks the weather of the map: the world class the terrain config inherits. A project file without it loads and
   saves as before; an unknown value is refused with the allowed ones named.

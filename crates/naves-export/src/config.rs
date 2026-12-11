@@ -17,6 +17,8 @@ use naves_core::ident::ascii_name;
 use naves_core::osmkind::PlaceName;
 use naves_core::project::Project;
 
+use crate::scripts::MISSION_SCRIPT_DIR;
+
 /// The map grid zoom levels of the in-game map.
 const GRID_ZOOMS: &str = r#"            class Zoom1 {
                 zoomMax = 0.15;
@@ -109,6 +111,8 @@ pub fn world_config(project: &Project, hm: &Heightmap) -> String {
 fn required_addons(project: &Project, road_objects: bool, surface_addons: &[&str]) -> String {
     let mut addons: BTreeSet<&str> = BTreeSet::from([
         "DZ_Data",
+        // the mod ships a mission script (see `crate::scripts`), so the game's own scripts come first
+        "DZ_Scripts",
         "DZ_Surfaces_Bliss",
         project.climate.world_addon(),
     ]);
@@ -150,6 +154,8 @@ pub fn world_config_with(
         shown.as_str()
     };
     let path = prefix(world);
+    // the game names the folders of a script module with forward slashes, below the PBO prefix
+    let script_path = format!("{}/{}", path.replace('\\', "/"), MISSION_SCRIPT_DIR);
     let names = names_classes(names);
     // the game counts latitude positive to the south (Livonia -54, Chernarus -56)
     let (lat, lon) = (-project.area.center_lat, project.area.center_lon);
@@ -160,6 +166,19 @@ pub fn world_config_with(
         weapons[] = {{}};
         requiredVersion = 1.14;
         requiredAddons[] = {{{addons}}};
+    }};
+}};
+class CfgMods {{
+    class naves_{world} {{
+        name = "{shown}";
+        type = "mod";
+        dependencies[] = {{"Mission"}};
+        class defs {{
+            class missionScriptModule {{
+                value = "";
+                files[] = {{"{script_path}"}};
+            }};
+        }};
     }};
 }};
 class CfgWorldList {{

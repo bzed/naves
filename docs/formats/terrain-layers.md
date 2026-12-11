@@ -288,7 +288,14 @@ be quoted from the install. Observable are the class names and the CE folder the
 (`nasdara/addons/worlds_nasdara_ce.pbo`).
 
 **Inheriting a world class brings no climate behaviour.** Neither the temperature, nor the lighting, nor the snowfall
-limits, nor the sandstorm are in the world class; they are entries of the mission's `cfggameplay.json`:
+limits, nor the sandstorm are in the world class. They are the mission's world data, which
+`MissionBase.InitialiseWorldData()` (`dta/scripts.pbo`, `scripts\5_Mission\mission\missionBase.c`) picks by the
+lowercased world name — `ChernarusPlusData`, `EnochData`, `SakhalData` or `NasdaraData` from
+`scripts\4_World\Classes\Worlds\`, each with its temperatures (`m_MinTemps`/`m_MaxTemps`), sunrise, sunset and its
+`SetupWeatherSettings`/`WeatherOnBeforeChange` — and every name it does not know falls to `ChernarusPlusData`. A
+world of our own is such a name, so it needs a script of its own (`modded class MissionBase` in the mod's
+`scripts/5_Mission`) to get its climate; the mod does that since 2026-12. What a server admin's `cfggameplay.json`
+holds are the same entries, and the game reads it only with `enableCfgGameplayFile = 1` in `serverDZ.cfg`:
 
 | `WorldsData` entry | Livonia | Sakhal | Nasdara |
 |---|---|---|---|

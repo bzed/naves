@@ -95,6 +95,7 @@ fn builds_mod_keys_and_mission() {
         "data/layers/m_000_000_lca.paa",
         "ce/cfgenvironment.xml",
         "ce/env/bear_territories.xml",
+        "scripts/5_Mission/naves_climate.c",
     ] {
         assert!(
             names.iter().any(|l| l == wanted),
@@ -114,6 +115,13 @@ fn builds_mod_keys_and_mission() {
     );
     assert!(out.mod_dir.join("keys/naves_test.bikey").is_file());
     assert!(proj.join("secrets/naves_test.biprivatekey").is_file());
+    // the map's climate: a mission script that answers for this world's name
+    let script = std::fs::read_to_string(
+        proj.join("build/staging/pack/naves/worlds/test/scripts/5_Mission/naves_climate.c"),
+    )
+    .unwrap();
+    assert!(script.contains("modded class MissionBase"), "{script}");
+    assert!(script.contains(r#"worldName == "test""#), "{script}");
     assert!(
         out.mod_dir
             .join("addons/naves_test.pbo.naves_test.bisign")

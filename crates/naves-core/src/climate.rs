@@ -67,14 +67,26 @@ impl Climate {
         }
     }
 
-    /// The world of the DayZ Server's own missions (`mpmissions/dayzOffline.<this>`) whose `cfggameplay.json` carries
-    /// the temperatures of the climate.
+    /// The vanilla `WorldData` class of the climate: `EnochData`, `SakhalData` or `NasdaraData`
+    /// (`scripts\4_World\Classes\Worlds\`). It carries the temperatures of the coldest and the warmest month, sunrise
+    /// and sunset, and the weather setup of the world (snowfall, the sandstorm).
     #[must_use]
-    pub fn mission_world(self) -> &'static str {
+    pub fn world_data_class(self) -> &'static str {
         match self {
-            Climate::Temperate => "enoch",
-            Climate::Cold => "sakhal",
-            Climate::Dry => "nasdara",
+            Climate::Temperate => "EnochData",
+            Climate::Cold => "SakhalData",
+            Climate::Dry => "NasdaraData",
+        }
+    }
+
+    /// The `DynamicMusicPlayerRegistry` of the climate, which the game sets next to the world data: the mission
+    /// needs one of these, and it picks the music of the world.
+    #[must_use]
+    pub fn music_registry_class(self) -> &'static str {
+        match self {
+            Climate::Temperate => "DynamicMusicPlayerRegistryEnoch",
+            Climate::Cold => "DynamicMusicPlayerRegistrySakhal",
+            Climate::Dry => "DynamicMusicPlayerRegistryNasdara",
         }
     }
 

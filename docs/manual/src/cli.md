@@ -45,7 +45,8 @@ Builds the mod and the server mission of the project in `<DIR>`:
 3. reads the land cover and OpenStreetMap files of the project, if any (a missing or unreadable file is an error
    that names it; a map that they only partly cover is a warning), and decides the ground of every map cell;
 4. paints the satellite image, the surface mask and the tile materials;
-5. converts the images, runs `binarize.exe` on the world, packs and signs the PBO;
+5. converts the images, runs `binarize.exe` on the world, packs and signs the PBO together with the map's mission
+   script (`scripts/5_Mission/naves_climate.c`, which gives the map the weather and the temperatures of its climate);
 6. assembles the server mission from the installed `dayzOffline.enoch`, and writes `ATTRIBUTION.txt` into the mod
    folder.
 

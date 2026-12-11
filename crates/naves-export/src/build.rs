@@ -50,6 +50,7 @@ use crate::generate::{Generated, Stages, generate_with};
 use crate::layers::{ClimateMaterials, LayerSet, build_layers, climate_materials};
 use crate::mission::{MissionError, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
+use crate::scripts::{MISSION_SCRIPT_DIR, MISSION_SCRIPT_FILE, mission_script};
 use crate::tools::{ToolError, Tools};
 use naves_core::edits::{EditIssue, TerrainIssue};
 use naves_core::osmkind::PlaceName;
@@ -511,8 +512,14 @@ fn png_to_paa(name: &Path, png: &[u8], kind: PaaKind) -> Result<Vec<u8>, BuildEr
     })
 }
 
-/// Packs the binarized world with its config and images and signs the PBO; returns nothing but writes the mod.
-fn pack_mod(layout: &Layout, binarized_world: &Path, mission_dir: &Path) -> Result<(), BuildError> {
+/// Packs the binarized world with its config, images and mission script and signs the PBO; returns nothing but
+/// writes the mod.
+fn pack_mod(
+    layout: &Layout,
+    project: &Project,
+    binarized_world: &Path,
+    mission_dir: &Path,
+) -> Result<(), BuildError> {
     let pack_dir = layout
         .staging
         .join("pack")
@@ -538,6 +545,10 @@ fn pack_mod(layout: &Layout, binarized_world: &Path, mission_dir: &Path) -> Resu
     )
     .map_err(io_err(&pack_dir))?;
     write_file(&pack_dir.join("$PBOPREFIX$"), layout.prefix.as_bytes())?;
+    // The map's own climate: the game reads the weather and the temperatures of a world from the mission's
+    // WorldData, which `config.cpp` does not fill in for a world of our own (see `crate::scripts`).
+    let script = pack_dir.join(MISSION_SCRIPT_DIR).join(MISSION_SCRIPT_FILE);
+    write_file(&script, mission_script(project).as_bytes())?;
     // A navmesh made with DayZDiag (see the manual) goes where the config's navmeshName points.
     let navmesh = layout
         .project_dir
@@ -1463,7 +1474,7 @@ pub fn build_with(
     )?;
 
     progress("Packing and signing the mod");
-    pack_mod(&layout, &oprw, &new_mission)?;
+    pack_mod(&layout, &project, &oprw, &new_mission)?;
     let osm_dates = generated.osm.as_ref().and_then(OsmSummary::dates);
     let credits = attribution(
         generated.used_land_cover,

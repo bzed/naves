@@ -528,6 +528,14 @@ temperate climate, a map with sand the Nasdara one), so a missing pack leaves th
 Install the game's DLC folders, or accept the temperate surfaces. The warning comes once per pack and names the pack,
 its archive and the classes; without a known client install (`DAYZ`) nothing is checked.
 
+**The map is as warm as Chernarus although `climate = "cold"` or `"dry"`**
+The weather and the temperatures of a map are chosen by the map's own mission script (`modded class MissionBase`,
+`scripts/5_Mission/naves_climate.c` in the mod), not by its world class. Check that the game runs with the mod
+(`-mod=@naves_<world>`, or the mod enabled on the server and by the client): without it the game does not know the
+world's name and gives it Chernarus' weather. A second mod that replaces `MissionBase.InitialiseWorldData` is loaded
+after ours and wins; and a `cfggameplay.json` with temperatures in it wins too, when the server sets
+`enableCfgGameplayFile = 1`.
+
 **`ground_class_merged` (information)**
 A terrain tile has four material slots and each tile picks its own four ground classes, so a class that occurs on a
 tile with four larger ones is drawn with the nearest class's material (its mask pixels take that slot, its colour on

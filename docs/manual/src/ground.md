@@ -97,8 +97,17 @@ needs the **Sakhal** surfaces and every map that shows sand needs the **Nasdara*
 needs those DLC folders installed. Where a pack is missing, the affected classes fall back to the temperate material
 (so sand is drawn as soil) and the build warns `ground_material_missing` once per pack.
 
-The world class of the climate (`Enoch`, `Sakhal`, `Nasdara`) brings the weather, the sky, the ocean and terrain
-materials **by reference**.
+The world class of the climate (`Enoch`, `Sakhal`, `Nasdara`) brings the sky, the weather stages, the ocean and the
+terrain materials **by reference**, but not the values: the temperatures of the coldest and the warmest month,
+sunrise and sunset, the snowfall of Sakhal and the sandstorm of Nasdara are the map's world data. The game picks that
+data by the world's name and gives a name it does not know Chernarus' weather, temperatures and music
+(`MissionBase.InitialiseWorldData` in the game's own scripts), so the mod ships a small mission script
+(`scripts/5_Mission/naves_climate.c`) that gives this map the world data of its climate. Nothing has to be set for
+it: the map is cold or dry as soon as the mod is loaded.
+
+A server admin can still override the map's temperatures and its lighting in the mission's `cfggameplay.json`, but
+the game reads that file only with `enableCfgGameplayFile = 1` in `serverDZ.cfg`, and Náves neither writes nor needs
+it.
 
 ## Settings
 

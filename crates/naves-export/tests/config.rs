@@ -49,7 +49,10 @@ fn config_names_world() {
         "{c}"
     );
     assert!(
-        c.contains("requiredAddons[] = {\"DZ_Data\", \"DZ_Surfaces_Bliss\", \"DZ_Worlds_Enoch\"};")
+        c.contains(
+            "requiredAddons[] = {\"DZ_Data\", \"DZ_Scripts\", \"DZ_Surfaces_Bliss\", \"DZ_Worlds_Enoch\"};"
+        ),
+        "{c}"
     );
 }
 
@@ -174,7 +177,9 @@ fn required_addons_follow_the_objects() {
     assert!(!without.contains("DZ_Structures_Roads"));
     let with = world_config_with(&project(), &heightmap(300.0), true, &[], &[]);
     assert!(
-        with.contains(r#"requiredAddons[] = {"DZ_Data", "DZ_Structures_Roads", "DZ_Surfaces_Bliss", "DZ_Worlds_Enoch"};"#),
+        with.contains(
+            r#"requiredAddons[] = {"DZ_Data", "DZ_Scripts", "DZ_Structures_Roads", "DZ_Surfaces_Bliss", "DZ_Worlds_Enoch"};"#
+        ),
         "{with}"
     );
 }
@@ -191,7 +196,9 @@ fn cold_inherits_the_cold_world_class() {
         "{c}"
     );
     assert!(
-        c.contains(r#"requiredAddons[] = {"DZ_Data", "DZ_Surfaces_Bliss", "DZ_Worlds_Sakhal"};"#),
+        c.contains(
+            r#"requiredAddons[] = {"DZ_Data", "DZ_Scripts", "DZ_Surfaces_Bliss", "DZ_Worlds_Sakhal"};"#
+        ),
         "the cold climate requires the addon that defines its world class: {c}"
     );
     assert!(
@@ -207,6 +214,26 @@ fn cold_inherits_the_cold_world_class() {
 }
 
 #[test]
+fn the_mod_ships_its_mission_scripts() {
+    let c = world_config(&project(), &heightmap(300.0));
+    assert!(c.contains("class CfgMods {"), "{c}");
+    assert!(c.contains("class naves_berchtesgaden {"), "{c}");
+    assert!(c.contains(r#"type = "mod";"#), "{c}");
+    assert!(
+        c.contains(r#"dependencies[] = {"Mission"};"#),
+        "the script module compiles after the game's own mission module: {c}"
+    );
+    assert!(
+        c.contains(r#"files[] = {"naves/worlds/berchtesgaden/scripts/5_Mission"};"#),
+        "the folder is the PBO prefix and the script module of the mod: {c}"
+    );
+    assert!(
+        c.contains(r#"name = "Berchtesgaden";"#),
+        "the mod is named like the map: {c}"
+    );
+}
+
+#[test]
 fn required_addons_list_the_used_surface_addons() {
     use naves_export::config::world_config_with;
     // the addons of the materials that the tiles palettes name: sorted, each once
@@ -218,7 +245,7 @@ fn required_addons_list_the_used_surface_addons() {
     let c = world_config_with(&project(), &heightmap(300.0), false, &[], &surfaces);
     assert!(
         c.contains(
-            r#"requiredAddons[] = {"DZ_Data", "DZ_Surfaces_Bliss", "DZ_Surfaces_Nasdara", "DZ_Surfaces_Sakhal", "DZ_Worlds_Enoch"};"#
+            r#"requiredAddons[] = {"DZ_Data", "DZ_Scripts", "DZ_Surfaces_Bliss", "DZ_Surfaces_Nasdara", "DZ_Surfaces_Sakhal", "DZ_Worlds_Enoch"};"#
         ),
         "{c}"
     );
