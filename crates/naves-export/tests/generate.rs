@@ -195,6 +195,7 @@ fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
             beside: false,
             road: true,
             crossing: false,
+            bridges: false,
         },
     )
 }
@@ -212,6 +213,9 @@ struct Ways {
     road: bool,
     /// Two roads across the standard gauge line: a tertiary road (way 40) and a residential street (way 41).
     crossing: bool,
+    /// A standard gauge line of three ways with a bridge in the middle over a tertiary road (ways 28, 38, 48 and 49), and
+    /// an abandoned line of three ways whose middle one is a bridge (ways 29, 39 and 59).
+    bridges: bool,
 }
 
 /// [`project_with`], and with `beside` also a road (way 30) 4 m from the double track, inside its bed (way 20), the length of the map.
@@ -222,6 +226,7 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         beside,
         road,
         crossing,
+        bridges,
     } = ways;
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
@@ -243,6 +248,16 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         (41, lat_of(400.0), lon_of(300.0)),
         (42, lat_of(100.0), lon_of(800.0)),
         (43, lat_of(400.0), lon_of(800.0)),
+        (100, lat_of(150.0), lon_of(100.0)),
+        (101, lat_of(150.0), lon_of(300.0)),
+        (102, lat_of(150.0), lon_of(400.0)),
+        (103, lat_of(150.0), lon_of(900.0)),
+        (104, lat_of(50.0), lon_of(350.0)),
+        (105, lat_of(250.0), lon_of(350.0)),
+        (110, lat_of(930.0), lon_of(100.0)),
+        (111, lat_of(930.0), lon_of(450.0)),
+        (112, lat_of(930.0), lon_of(550.0)),
+        (113, lat_of(930.0), lon_of(900.0)),
     ];
     let mut ways = Vec::new();
     if road {
@@ -262,6 +277,23 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
     }
     if short {
         ways.push((23, vec![90, 91], vec![("railway", "rail")]));
+    }
+    if bridges {
+        ways.push((28, vec![100, 101], vec![("railway", "rail")]));
+        ways.push((
+            38,
+            vec![101, 102],
+            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
+        ));
+        ways.push((48, vec![102, 103], vec![("railway", "rail")]));
+        ways.push((49, vec![104, 105], vec![("highway", "tertiary")]));
+        ways.push((29, vec![110, 111], vec![("railway", "abandoned")]));
+        ways.push((
+            39,
+            vec![111, 112],
+            vec![("railway", "abandoned"), ("bridge", "yes")],
+        ));
+        ways.push((59, vec![112, 113], vec![("railway", "abandoned")]));
     }
     std::fs::write(proj.join("osm/rail.osm.pbf"), pbf(&nodes, &ways)).unwrap();
     let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
@@ -676,6 +708,7 @@ fn side_by_side_rail_and_road_conflict_is_reported() {
             beside: true,
             road: true,
             crossing: false,
+            bridges: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -723,6 +756,7 @@ fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
             beside: false,
             road: false,
             crossing: false,
+            bridges: false,
         },
     );
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
@@ -760,6 +794,7 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
             beside: false,
             road: false,
             crossing: true,
+            bridges: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -838,9 +873,187 @@ fn with_the_grid_solve_the_crossing_objects_are_made_too() {
             beside: false,
             road: false,
             crossing: true,
+            bridges: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
     assert_eq!(crossing_objects(&on).len(), 4);
+}
+
+fn bridge_project(proj: &Path) -> Project {
+    project_full(
+        proj,
+        Ways {
+            rail: false,
+            short: false,
+            beside: false,
+            road: false,
+            crossing: false,
+            bridges: true,
+        },
+    )
+}
+
+/// The objects of the stretch of way `way` with their heights: model, slot, x, y, height, pitch.
+fn stretch_objects(
+    on: &naves_export::generate::Generated,
+    way: &str,
+) -> Vec<(String, u32, f64, f64, f64, f64)> {
+    let mut found: Vec<_> = on
+        .objects
+        .iter()
+        .zip(on.heights.iter().zip(&on.pitches))
+        .filter_map(|(o, (h, pitch))| {
+            let id = o.id.as_ref()?;
+            (id.preset == "rail" && id.feature.starts_with(way) && id.slot < 1_000_000)
+                .then(|| (o.model.clone(), id.slot, o.x, o.y, f64::from(*h), *pitch))
+        })
+        .collect();
+    found.sort_by_key(|f| f.1);
+    found
+}
+
+#[test]
+fn with_rail_on_a_rail_bridge_is_a_chain_of_bridge_models_at_the_profile() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let bridge = stretch_objects(&on, "38:");
+    assert!(bridge.len() >= 3, "{bridge:?}");
+    // an end at each side, bridges between, in the stable slots 0, 1, ...
+    let name = |b: &(String, u32, f64, f64, f64, f64)| {
+        b.0.rsplit('\\')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(".p3d")
+            .to_string()
+    };
+    assert_eq!(name(&bridge[0]), "rail_bridge_15_end", "{bridge:?}");
+    assert_eq!(name(bridge.last().unwrap()), "rail_bridge_15_end");
+    assert!(
+        bridge[1..bridge.len() - 1]
+            .iter()
+            .all(|b| matches!(name(b).as_str(), "rail_bridge_40" | "rail_bridge_15"))
+    );
+    assert_eq!(
+        bridge.iter().map(|b| b.1).collect::<Vec<_>>(),
+        (0..u32::try_from(bridge.len()).unwrap()).collect::<Vec<_>>()
+    );
+    // the track surface (the origin height plus the model's deck) follows one profile with the rail's grade limit: the
+    // chain is pitched with it, and no step lies between neighbours
+    let deck = |b: &(String, u32, f64, f64, f64, f64)| {
+        b.4 + naves_core::rail::bridge_deck_y(&b.0).unwrap()
+    };
+    for pair in bridge.windows(2) {
+        let run = (pair[1].2 - pair[0].2).hypot(pair[1].3 - pair[0].3);
+        assert!(
+            (deck(&pair[1]) - deck(&pair[0])).abs() <= 0.04 * run + 0.05,
+            "{pair:?}"
+        );
+    }
+    // the track before and after meets the bridge's decks (the same profile)
+    let before = stretch_objects(&on, "28:");
+    let last = before.last().unwrap();
+    let step = (last.4 - deck(&bridge[0])).abs();
+    assert!(step <= 0.04 * 40.0 + 0.1, "{step}");
+    // the bridge's whole chain is the track's: 28, 38 and 48 are one line, so the next track starts at the bridge's end
+    let after = stretch_objects(&on, "48:");
+    assert_ne!(after.len(), 0);
+    assert!(
+        (after[0].2 - bridge.last().unwrap().2).hypot(after[0].3 - bridge.last().unwrap().3) < 40.0
+    );
+    // the same build twice gives the same objects
+    let again = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    assert_eq!(bridge, stretch_objects(&again, "38:"));
+    // the rail over the tertiary road (way 49) clears it by 4.5 m, the deck's thickness below the track: the road is the
+    // terrain under it where the rail's line crosses it
+    let crossing = bridge
+        .iter()
+        .min_by(|a, b| (a.2 - 350.0).abs().total_cmp(&(b.2 - 350.0).abs()))
+        .unwrap();
+    let road_x = on
+        .objects
+        .iter()
+        .filter(|o| {
+            o.id.as_ref()
+                .is_some_and(|id| id.feature.starts_with("49:"))
+                && (o.y - crossing.3).abs() < 15.0
+        })
+        .map(|o| o.x)
+        .sum::<f64>()
+        / 2.0;
+    let road = at(&on, road_x, crossing.3);
+    // the rail's profile at the road: the deck's height (the bridge is a straight deck)
+    assert!(
+        deck(crossing) - naves_core::rail::RAIL_BRIDGE_THICKNESS_M - road
+            >= naves_core::profile::BRIDGE_CLEARANCE_M - 0.1,
+        "deck {} over the road {road}",
+        deck(crossing)
+    );
+    assert!(
+        !on.violations
+            .iter()
+            .any(|v| v.rule == naves_core::validate::Rule::RailClearance),
+        "{:?}",
+        on.violations
+    );
+    // with the stage off there is none of it
+    let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
+    assert!(off.objects.iter().all(|o| !o.model.starts_with("Rail_")));
+}
+
+#[test]
+fn a_trackbed_stops_at_a_bridge_gap() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    // one finding for the gap, with the stretch's id, and no object for it
+    let found: Vec<_> = on
+        .violations
+        .iter()
+        .filter(|v| v.rule == naves_core::validate::Rule::RailBridgeNotBuilt)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].message.contains("39:"), "{}", found[0].message);
+    assert!(
+        (found[0].at.1 - 70.0).abs() < 20.0 && found[0].at.0 > 400.0 && found[0].at.0 < 560.0,
+        "{:?}",
+        found[0].at
+    );
+    assert!(on.objects.iter().all(|o| {
+        o.id.as_ref()
+            .is_none_or(|id| !id.feature.starts_with("39:") && !id.feature.starts_with("29:"))
+    }));
+    // the gravel path covers the two trackbeds and not the bridge
+    let paths: Vec<_> = on
+        .features
+        .iter()
+        .filter(|f| matches!(f.kind, FeatureKind::Path { trackbed: true, .. }))
+        .map(|f| f.way_id)
+        .collect();
+    assert_eq!(paths, [29, 59], "{paths:?}");
+    // the ground in the gap is not shaped for a bed, the ground at the ends of the trackbed is
+    let y = 70.0;
+    for x in [480.0, 500.0, 520.0] {
+        assert!(
+            (at(&on, x, y) - at(&off, x, y)).abs() < 0.02,
+            "{x}: {} {}",
+            at(&on, x, y),
+            at(&off, x, y)
+        );
+    }
+    let shaped = (400..=450)
+        .step_by(5)
+        .chain((550..=600).step_by(5))
+        .map(|x| (at(&on, f64::from(x), y) - at(&off, f64::from(x), y)).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(shaped > 0.02, "the trackbed ends are not shaped: {shaped}");
+    // with the stage off the finding does not exist
+    assert!(
+        off.violations
+            .iter()
+            .all(|v| v.rule != naves_core::validate::Rule::RailBridgeNotBuilt)
+    );
 }

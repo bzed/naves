@@ -164,6 +164,12 @@ the rail's grade limit (or a junction that holds the road) did not let the road 
 step there, and no crossing block is laid. The message gives both heights. Move the crossing to flatter ground, or give
 the road a bridge. Only the build reports it, not the GUI or the MCP tools.
 
+**`rail_bridge_not_built` (warning)**
+An abandoned, disused or razed railway (it has a trackbed, not track) is a bridge in OpenStreetMap. Náves builds no
+bridge for a trackbed: the trackbed, with its profile, its bed and its gravel path, ends at the gap on both sides. One
+finding for each gap (a run of such stretches that meet end to end), naming the stretch ids. Nothing needs fixing; if the
+bridge should stand, tag the line as an active railway. Only the build reports it, not the GUI or the MCP tools.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**

@@ -1151,7 +1151,7 @@ fn plan_roads_from(
         lots: lot_report,
         lots_time,
         bridges,
-        rails,
+        mut rails,
         ..
     } = fitted_graph_from(
         features,
@@ -1245,45 +1245,65 @@ fn plan_roads_from(
             &first.junctions.points,
         ));
     }
-    let first_round: Vec<(Dip, DipAction)> = decided.into_iter().map(|d| (d.0, d.1)).collect();
-    let (graph, mut placed, rail_strips, dips, placed_twice) = if spans.is_empty() {
-        (
-            widened.clone(),
-            first,
-            first_rails,
-            first_round.clone(),
-            false,
-        )
-    } else {
-        progress("Placing the roads again with bridges over the dips");
-        let graph = with_bridge_spans(&widened, &spans);
-        // a span splits a stretch and adds nodes; an entry's node stays as it is, and a bridge line's stretches keep
-        // their ids (the part before a span keeps the id of the stretch it was cut from)
-        let (placed, rail_strips) = place_once_rails(
-            &graph,
-            catalog,
+    // a rail that passes over a road it is no bridge over becomes one there: the rail's stretch is cut and the rails are
+    // placed again, with a chain of bridge models over the road
+    let mut rail_spans = Vec::new();
+    if let Some(o) = rail_options {
+        let trackbed = trackbed_ways(features);
+        rail_spans = rail_separation_spans(
+            &widened,
+            &rails,
             base,
-            surfaces,
-            &entries,
-            &lines,
-            &levelled,
-            rail_track
-                .as_ref()
-                .zip(rail_options)
-                .map(|(track, o)| RailInput {
-                    rails: &rails,
-                    chains: &track.chains,
-                    max_grade: o.max_grade,
-                    nodes: o.nodes,
-                }),
-        )?;
-        // the dips that are left cannot be bridged any more
-        let left = dips(&graph, &placed, false)
-            .into_iter()
-            .map(|d| (d.0, d.1))
-            .collect();
-        (graph, placed, rail_strips, left, true)
-    };
+            o.nodes,
+            catalog,
+            &first.junctions.points,
+            &|s| stretch_ways(&s.id).iter().any(|w| trackbed.contains(w)),
+        );
+        if !rail_spans.is_empty() {
+            rails = naves_core::roadnet::rails_with_bridge_spans(&rails, &rail_spans);
+            rail_track = Some(place_rails(features, o.industrial, &rails, catalog));
+        }
+    }
+    let first_round: Vec<(Dip, DipAction)> = decided.into_iter().map(|d| (d.0, d.1)).collect();
+    let (graph, mut placed, rail_strips, dips, placed_twice) =
+        if spans.is_empty() && rail_spans.is_empty() {
+            (
+                widened.clone(),
+                first,
+                first_rails,
+                first_round.clone(),
+                false,
+            )
+        } else {
+            progress("Placing the roads again with bridges over the dips");
+            let graph = with_bridge_spans(&widened, &spans);
+            // a span splits a stretch and adds nodes; an entry's node stays as it is, and a bridge line's stretches keep
+            // their ids (the part before a span keeps the id of the stretch it was cut from)
+            let (placed, rail_strips) = place_once_rails(
+                &graph,
+                catalog,
+                base,
+                surfaces,
+                &entries,
+                &lines,
+                &levelled,
+                rail_track
+                    .as_ref()
+                    .zip(rail_options)
+                    .map(|(track, o)| RailInput {
+                        rails: &rails,
+                        chains: &track.chains,
+                        max_grade: o.max_grade,
+                        nodes: o.nodes,
+                    }),
+            )?;
+            // the dips that are left cannot be bridged any more
+            let left = dips(&graph, &placed, false)
+                .into_iter()
+                .map(|d| (d.0, d.1))
+                .collect();
+            (graph, placed, rail_strips, left, true)
+        };
     if let Some(track) = rail_track.as_mut() {
         track.solved(rail_strips);
         // the level crossings of the final graph get their block and barriers; the other crossings are told
@@ -1343,6 +1363,9 @@ pub struct RailTrack {
     pub beds: Vec<RailBed>,
     /// Where a rail crosses a road level: the crossing block and the barriers are made from these.
     pub sites: Vec<CrossingSite>,
+    /// The rail bridge objects and how far their track surface lies above the model's origin
+    /// ([`naves_core::rail::bridge_deck_y`]): the object stands that much below the profile and is pitched with it.
+    pub deck_offsets: BTreeMap<ObjectId, f64>,
     /// Every level crossing that was found, before the heights are checked: `sites` are the ones that keep one.
     candidates: Vec<CrossingCandidate>,
     /// The crossings of a road and a rail that are not level: a road over a rail, a rail over a road
@@ -1780,6 +1803,72 @@ fn separation_spans(
         .collect()
 }
 
+/// The spans that make a bridge of every rail that passes over a road without being one (see [`classify_crossings`]): a
+/// span of the length of the longest rail bridge model, centred on the crossing, cut from the rail's stretch (`spans`
+/// index `rails.stretches`). An abandoned line (`trackbed`) gets none: it has no track to carry over.
+fn rail_separation_spans(
+    widened: &RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+    base: &Heightmap,
+    nodes: &[naves_core::railgraph::RailNode],
+    catalog: &PieceCatalog,
+    junctions: &[Junction],
+    trackbed: &dyn Fn(&naves_core::roadnet::Stretch) -> bool,
+) -> Vec<naves_core::roadnet::BridgeSpan> {
+    let joined = join_rails(widened, rails);
+    let long = catalog
+        .rail(naves_core::catalog::Family::Rail)
+        .iter()
+        .filter(|p| p.part == naves_core::catalog::RailPart::Bridge && !p.model.contains("curve"))
+        .map(|p| p.length_m)
+        .fold(0.0_f64, f64::max);
+    if long <= 0.0 {
+        return Vec::new();
+    }
+    classify_crossings(&joined, base, nodes, junctions)
+        .iter()
+        .filter_map(|c| {
+            let RailCrossing::RailOver {
+                rail,
+                at,
+                bridge: false,
+                ..
+            } = *c
+            else {
+                return None;
+            };
+            let stretch = joined.stretches.get(rail)?;
+            if trackbed(stretch) || stretch.family != naves_core::catalog::Family::Rail {
+                return None;
+            }
+            let index = rails.stretches.iter().position(|s| s.id == stretch.id)?;
+            let along = naves_core::rail::along_line(&stretch.points, at);
+            Some(naves_core::roadnet::BridgeSpan {
+                stretch: index,
+                from_m: along - long / 2.0,
+                to_m: along + long / 2.0,
+            })
+        })
+        .collect()
+}
+
+/// The ids of the ways of `features` that are an abandoned, disused or razed line (a trackbed only).
+fn trackbed_ways(features: &[Feature]) -> BTreeSet<i64> {
+    features
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.kind,
+                FeatureKind::Rail {
+                    trackbed_only: true,
+                    ..
+                }
+            )
+        })
+        .map(|f| f.way_id)
+        .collect()
+}
+
 /// The longest straight of the chain of a trackbed, in metres: about a piece of track.
 const TRACKBED_PIECE_M: f64 = 25.0;
 
@@ -1868,13 +1957,75 @@ fn add_beds(
             },
             shaped: !stretch.bridge,
         });
-        if trackbed {
+        // an abandoned line over a bridge has no bridge: its trackbed ends at the gap (`rail_bridge_not_built`)
+        if trackbed && !stretch.bridge {
             let chain = trackbed_chain(stretch);
             if !chain.is_empty() {
                 track.chains.push(chain);
             }
         }
     }
+}
+
+/// The `rail_bridge_not_built` findings: an abandoned line (trackbed only) that is a bridge in OpenStreetMap gets no
+/// bridge, so its trackbed ends at the gap on both sides (it has no profile, no bed and no path there). One finding for
+/// each gap, a run of such stretches that meet end to end, at the first point of its first stretch (the lowest id), naming
+/// the stretches. `tags` tell (trackbed only, spur or industrial, tracks) of a stretch.
+fn trackbed_bridge_gaps(
+    rails: &naves_core::roadnet::Rails,
+    tags: &dyn Fn(&naves_core::roadnet::Stretch) -> (bool, bool, u8),
+) -> Vec<Violation> {
+    let gaps: Vec<&naves_core::roadnet::Stretch> = rails
+        .stretches
+        .iter()
+        .filter(|s| s.bridge && !s.tunnel && tags(s).0)
+        .collect();
+    // runs: stretches that share an end node (not a cut end) belong to one gap
+    let mut group: Vec<usize> = (0..gaps.len()).collect();
+    for i in 0..gaps.len() {
+        for j in i + 1..gaps.len() {
+            let (Some(a), Some(b)) = (gaps.get(i), gaps.get(j)) else {
+                continue;
+            };
+            let shared = [a.start, a.end]
+                .iter()
+                .any(|n| *n != naves_core::roadnet::NO_NODE && (*n == b.start || *n == b.end));
+            if shared {
+                let (ri, rj) = (
+                    group.get(i).copied().unwrap_or(i),
+                    group.get(j).copied().unwrap_or(j),
+                );
+                let (keep, drop) = (ri.min(rj), ri.max(rj));
+                for g in &mut group {
+                    if *g == drop {
+                        *g = keep;
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (i, stretch) in gaps.iter().enumerate() {
+        if group.get(i) != Some(&i) {
+            continue;
+        }
+        let members: Vec<&str> = gaps
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| group.get(*k) == Some(&i))
+            .map(|(_, s)| s.id.as_str())
+            .collect();
+        out.push(Violation {
+            rule: Rule::RailBridgeNotBuilt,
+            at: stretch.points.first().copied().unwrap_or_default(),
+            message: format!(
+                "abandoned railway stretch {} is a bridge in OpenStreetMap: no bridge is built and its trackbed ends at the \
+                 gap",
+                members.join(", ")
+            ),
+        });
+    }
+    out
 }
 
 /// Places the track pieces of the railways (rail stage on): every rail stretch of `rails` (the stretches of the final
@@ -1925,6 +2076,7 @@ fn place_rails(
     });
     track.chains = rail_chains(&lines);
     add_beds(&mut track, rails, &tags);
+    track.violations.extend(trackbed_bridge_gaps(rails, &tags));
     for line in lines {
         match line.outcome {
             Ok(placed) => {
@@ -1961,12 +2113,16 @@ fn place_rails(
                     let Ok(slot) = u32::try_from(slot) else {
                         break;
                     };
+                    let id = ObjectId {
+                        feature: line.stretch.clone(),
+                        preset: "rail".to_string(),
+                        slot,
+                    };
+                    if let Some(deck) = naves_core::rail::bridge_deck_y(&piece.model) {
+                        track.deck_offsets.insert(id.clone(), deck);
+                    }
                     track.objects.push(GeneratedObject {
-                        id: ObjectId {
-                            feature: line.stretch.clone(),
-                            preset: "rail".to_string(),
-                            slot,
-                        },
+                        id,
                         model: piece.model.clone(),
                         x: piece.origin.x,
                         y: piece.origin.y,
@@ -3586,6 +3742,16 @@ pub fn generate_from(
         roads.catalog.as_ref(),
         &generated,
     );
+    // a rail bridge stands with its track surface at the profile: its origin is the deck's height below it
+    for (object, height) in objects.iter().zip(heights.iter_mut()) {
+        if let Some(deck) = object
+            .id
+            .as_ref()
+            .and_then(|id| rail_track.deck_offsets.get(id))
+        {
+            *height -= narrow(*deck);
+        }
+    }
     // the placed models come after the generated objects, the replaced bridges after them
     objects.extend(placed_edits.objects);
     heights.extend(placed_edits.heights);
@@ -3603,9 +3769,10 @@ pub fn generate_from(
             object
                 .id
                 .as_ref()
-                .and_then(|id| rail_track.levels.get(id))
-                .filter(|_| PITCH_PIECES)
-                .map_or(0.0, |level| pitch_of_grade(level.grade))
+                .and_then(|id| rail_track.levels.get(id).map(|level| (id, level)))
+                // a bridge is a rigid model: always tilted with its profile
+                .filter(|(id, _)| PITCH_PIECES || rail_track.deck_offsets.contains_key(*id))
+                .map_or(0.0, |(_, level)| pitch_of_grade(level.grade))
         })
         .collect();
 
@@ -4271,6 +4438,91 @@ mod tests {
                 h,
             },
         )
+    }
+
+    /// A road along y = 600 on the valley floor and a rail across it at x = 600, which climbs the valley's sides.
+    fn rail_over_a_road() -> (RoadGraph, naves_core::roadnet::Rails, Heightmap) {
+        let road = Feature {
+            points: vec![(100.0, 600.0), (1100.0, 600.0)],
+            ..way(
+                2,
+                naves_core::catalog::Family::Asf3,
+                naves_core::features::Oneway::No,
+                false,
+            )
+        };
+        let rail = line_way(
+            1,
+            naves_core::features::FeatureKind::Rail {
+                set: naves_core::catalog::Family::Rail,
+                trackbed_only: false,
+                bridge: false,
+                tunnel: false,
+                service: None,
+                layer: 0,
+                tracks: 1,
+            },
+            [(600.0, 100.0), (600.0, 1100.0)],
+        );
+        let (graph, rails) = split_rails(&build_graph(&[road, rail]));
+        let mut h = Vec::new();
+        for row in 0..120_u32 {
+            for _ in 0..120_u32 {
+                h.push(100.0 + 5.0 * (f32::from(u16::try_from(row).unwrap_or(0)) - 60.0).abs());
+            }
+        }
+        (
+            graph,
+            rails,
+            Heightmap {
+                size: 120,
+                cell_m: 10.0,
+                h,
+            },
+        )
+    }
+
+    #[test]
+    fn a_rail_over_a_road_that_is_no_bridge_gets_a_span_of_the_longest_bridge_over_it() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, base) = rail_over_a_road();
+        let nobody = |_: &naves_core::roadnet::Stretch| false;
+        let spans = rail_separation_spans(&graph, &rails, &base, &[], &catalog, &[], &nobody);
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        let span = &spans[0];
+        assert_eq!(
+            rails.stretches[span.stretch].family,
+            naves_core::catalog::Family::Rail
+        );
+        // centred on the crossing, 500 m along the rail, as long as Rail_Bridge_40
+        assert!(
+            (f64::midpoint(span.from_m, span.to_m) - 500.0).abs() < 1.0
+                && (span.to_m - span.from_m - 42.09).abs() < 0.01,
+            "{span:?}"
+        );
+        // the cut makes a bridge stretch the rails' placement chains pieces on
+        let cut = naves_core::roadnet::rails_with_bridge_spans(&rails, &spans);
+        assert_eq!(cut.stretches.iter().filter(|s| s.bridge).count(), 1);
+        let joined = join_rails(&graph, &cut);
+        assert!(
+            classify_crossings(&joined, &base, &[], &[])
+                .iter()
+                .any(|c| matches!(c, RailCrossing::RailOver { bridge: true, .. }))
+        );
+        // an abandoned line has no track to carry over
+        assert_eq!(
+            rail_separation_spans(&graph, &rails, &base, &[], &catalog, &[], &|_| true).len(),
+            0
+        );
+        // on flat ground the crossing is level and nothing is spanned
+        let flat = Heightmap {
+            h: vec![100.0; base.h.len()],
+            ..base
+        };
+        assert_eq!(
+            rail_separation_spans(&graph, &rails, &flat, &[], &catalog, &[], &nobody).len(),
+            0
+        );
     }
 
     #[test]

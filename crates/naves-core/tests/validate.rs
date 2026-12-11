@@ -613,6 +613,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RailEarthworkLarge,
         Rule::RailClearance,
         Rule::RailLevelCrossingStep,
+        Rule::RailBridgeNotBuilt,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();

@@ -1016,6 +1016,10 @@ fn pick<'a>(
 
 /// The width of the road piece of `family`; 0 where it is not known.
 fn piece_width(catalog: &PieceCatalog, family: Family) -> f64 {
+    // a rail below a bridge needs the room of its bed, whatever the set
+    if family.line_kind() == crate::catalog::LineKind::Rail {
+        return crate::rail::RAIL_BED_SINGLE_M;
+    }
     clean(catalog.pieces(family).first().map_or(0.0, |p| p.width))
 }
 
@@ -2433,6 +2437,10 @@ fn lead_beyond(
 /// thick as one panel at its scale, a model as measured on it (`None` where it cannot be measured).
 #[must_use]
 pub fn deck_thickness(catalog: &PieceCatalog, s: &Stretch) -> Option<f64> {
+    // a rail bridge is a chain of rail models, not measured: a fixed thickness
+    if s.family.line_kind() == crate::catalog::LineKind::Rail {
+        return Some(crate::rail::RAIL_BRIDGE_THICKNESS_M);
+    }
     match &s.bridge_kind {
         Some(BridgeKind::Panels { scale, .. }) => {
             panel_slab(catalog).map(|slab| slab.thickness * scale)

@@ -486,7 +486,8 @@ pub fn road_features(ways: &OsmWays, frame: &MapGeo, map_size_m: f64) -> Vec<Fea
 ///
 /// A line of rails is a [`FeatureKind::Rail`] with the id `osm/way/<id>/<part>`. An abandoned, disused or razed line gets,
 /// besides, a [`FeatureKind::Path`] of [`TRACKBED_PATH_M`] with `trackbed: true` on the same line and the id
-/// `osm/way/<id>/<part>/trackbed`. The build calls this only with the rail stage on.
+/// `osm/way/<id>/<part>/trackbed`, except on a bridge (`bridge=*`: no bridge is built for a trackbed, so there is no path
+/// over the gap, see `rail_bridge_not_built`). The build calls this only with the rail stage on.
 #[must_use]
 pub fn rail_features(rails: &[OsmWay], frame: &MapGeo, map_size_m: f64) -> Vec<Feature> {
     let lines = features_of_ways(rails, frame, map_size_m, |way| classify_rail(&way.tags));
@@ -496,6 +497,7 @@ pub fn rail_features(rails: &[OsmWay], frame: &MapGeo, map_size_m: f64) -> Vec<F
             line.kind,
             FeatureKind::Rail {
                 trackbed_only: true,
+                bridge: false,
                 ..
             }
         )

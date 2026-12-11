@@ -231,6 +231,15 @@ crossing: the bridge passes over (a level-crossing tag on a bridge is ignored). 
 in height makes a bridge of the road on the higher ground, which keeps 5.5 m over the rail (a railway bridge over a road
 keeps 4.5 m); `rail_clearance` reports a clearance that could not be kept.
 
+A railway that OpenStreetMap marks as a bridge (`bridge=*`), and an untagged railway that passes over a road on higher
+ground, gets a chain of the game's rail bridge models in place of track: a `Rail_Bridge_15_End` at each end (the ramp end
+outward), `Rail_Bridge_40` as many as fit and `Rail_Bridge_15` to fill, end to end by the models' own end points. The
+bridge models are not scaled, so the chain is as long as the nearest sum of them: where it misses the line's end the next
+piece of track starts at the bridge's end, and a miss at the end of a line is reported as `rail_gap`. A bridge shorter than
+two ends gets one end or a single model. The chain follows the rail's profile as a straight deck, tilted with it. A
+narrow-gauge line has no bridge models and keeps its track over the bridge. An abandoned railway (a trackbed) that is a
+bridge gets no bridge: its trackbed ends at the gap on both sides, and `rail_bridge_not_built` says so once for the gap.
+
 These sections (`[[sources.imagery]]`, `[imagery]`, `[roads]` and `[rail]`) are left out of the file while they are empty
 or default.
 

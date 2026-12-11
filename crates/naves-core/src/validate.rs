@@ -199,11 +199,14 @@ pub enum Rule {
     /// height solve (warning): the tie could not be kept (the rail's grade limits or a held junction), so there is a step
     /// in the road, and no crossing block is laid. The message gives both heights.
     RailLevelCrossingStep,
+    /// An abandoned railway that is a bridge in OpenStreetMap: no bridge is built, and its trackbed (profile, bed, path)
+    /// ends at the gap on both sides (warning). Once for each gap.
+    RailBridgeNotBuilt,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 63] = [
+    pub const ALL: [Rule; 64] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -267,6 +270,7 @@ impl Rule {
         Rule::RailEarthworkLarge,
         Rule::RailClearance,
         Rule::RailLevelCrossingStep,
+        Rule::RailBridgeNotBuilt,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -284,6 +288,7 @@ impl Rule {
                 | Rule::RailEarthworkLarge
                 | Rule::RailClearance
                 | Rule::RailLevelCrossingStep
+                | Rule::RailBridgeNotBuilt
         )
     }
 
@@ -354,6 +359,7 @@ impl Rule {
             Rule::RailEarthworkLarge => "rail_earthwork_large",
             Rule::RailClearance => "rail_clearance",
             Rule::RailLevelCrossingStep => "rail_level_crossing_step",
+            Rule::RailBridgeNotBuilt => "rail_bridge_not_built",
         }
     }
 }

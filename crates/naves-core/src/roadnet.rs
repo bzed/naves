@@ -2321,7 +2321,32 @@ pub(crate) fn built_as_bridge(s: &Stretch) -> bool {
 /// the stretch it was cut from.
 #[must_use]
 pub fn with_bridge_spans(graph: &RoadGraph, spans: &[BridgeSpan]) -> RoadGraph {
-    let mut next_node = first_free_node(graph);
+    with_bridge_spans_from(graph, spans, 0)
+}
+
+/// The first node id the pieces cut from the rails get ([`rails_with_bridge_spans`]): far above any id the roads' own
+/// cuts ([`with_bridge_spans`]) hand out, so that a rail's new node is never a road's.
+pub const RAIL_CUT_NODE_BASE: i64 = 1 << 52;
+
+/// The rails with the spans cut out of their stretches as bridge stretches, as [`with_bridge_spans`] does for roads
+/// (`spans` index [`Rails::stretches`]). The new ends get node ids from [`RAIL_CUT_NODE_BASE`] up, so that they cannot
+/// meet the ones the roads' spans add.
+#[must_use]
+pub fn rails_with_bridge_spans(rails: &Rails, spans: &[BridgeSpan]) -> Rails {
+    let stretches = rails.stretches.clone();
+    let graph = RoadGraph {
+        crossings: crossings(&stretches),
+        stretches,
+    };
+    Rails {
+        stretches: with_bridge_spans_from(&graph, spans, RAIL_CUT_NODE_BASE).stretches,
+        shared: rails.shared.clone(),
+    }
+}
+
+/// [`with_bridge_spans`] with the new nodes numbered from at least `min_node`.
+fn with_bridge_spans_from(graph: &RoadGraph, spans: &[BridgeSpan], min_node: i64) -> RoadGraph {
+    let mut next_node = first_free_node(graph).max(min_node);
     let mut stretches: Vec<Stretch> = Vec::new();
     for (i, s) in graph.stretches.iter().enumerate() {
         let total = polyline_length(&s.points);

@@ -52,6 +52,31 @@ pub const LEVEL_CROSSING_MAX_M: f64 = 1.5;
 /// [`crate::profile::BRIDGE_CLEARANCE_M`].
 pub const RAIL_CLEARANCE_M: f64 = 5.5;
 
+/// How far a rail bridge's structure hangs below the track surface over a road below it, in metres, for the clearance
+/// rows of the height solve. The game's rail bridge models are not measured for it (their roadway LOD is a 0.3 m deck,
+/// the truss of the 40 m model is deeper): 1.0 m is the deck, the ballast and the rails with a margin. A design value
+/// for the first game check (spec 5.6).
+pub const RAIL_BRIDGE_THICKNESS_M: f64 = 1.0;
+
+/// The height of the track surface above the model's origin for the rail bridge `model` (a file name, with or without
+/// folder and extension), in metres: the model's roadway LOD (`docs/formats/rail-water-objects.md`, section 4). The
+/// `15` family's deck lies at 6.25 to 6.55 m (the track on top of it: 6.55), `Rail_Bridge_40` at 4.015 m. A bridge
+/// object is placed so that this height is at the rail profile. `None` for a model that is no rail bridge.
+#[must_use]
+pub fn bridge_deck_y(model: &str) -> Option<f64> {
+    use crate::catalog::RailPart;
+    match crate::catalog::rail::classify(model)? {
+        RailPart::Bridge | RailPart::BridgeEnd => {
+            if model.to_ascii_lowercase().contains("bridge_40") {
+                Some(4.015)
+            } else {
+                Some(6.55)
+            }
+        }
+        _ => None,
+    }
+}
+
 /// The length of a platform when OpenStreetMap gives none, in real metres (scaled with the map like any length
 /// along a line): 60 m (spec 5.2).
 pub const RAIL_PLATFORM_M: f64 = 60.0;
@@ -374,7 +399,7 @@ fn along_nearest(points: &[(f64, f64)], at: (f64, f64)) -> f64 {
 }
 
 /// The point at the distance `s` along `points` (the last point beyond the end).
-fn point_along(points: &[(f64, f64)], s: f64) -> (f64, f64) {
+pub(crate) fn point_along(points: &[(f64, f64)], s: f64) -> (f64, f64) {
     let mut run = 0.0;
     for pair in points.windows(2) {
         let [a, b] = pair else { continue };

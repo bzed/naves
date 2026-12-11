@@ -2217,3 +2217,306 @@ mod earthwork {
         );
     }
 }
+
+/// Rail bridges: a chain of the bridge models in place of track, ends outward, pose to pose with the track.
+mod bridges {
+    use naves_core::bridgekind::crossing_thickness;
+    use naves_core::catalog::testing::synthetic_catalog;
+    use naves_core::catalog::{Family, PieceCatalog};
+    use naves_core::features::{Feature, FeatureKind, Source};
+    use naves_core::rail::{RAIL_BRIDGE_THICKNESS_M, bridge_deck_y};
+    use naves_core::roadfit::Pose;
+    use naves_core::roadnet::{
+        BridgeOverRoad, BridgeSpan, Rails, Stretch, build_graph, over_crossings,
+        rails_with_bridge_spans, split_rails,
+    };
+    use naves_core::roadplace::{
+        PlacedKind, RailLine, place_rail_bridge, place_rail_lines, rail_chains,
+    };
+
+    const END: &str = "rail_bridge_15_end";
+
+    fn rail_way(id: i64, bridge: bool, nodes: [i64; 2], points: &[(f64, f64)]) -> Feature {
+        Feature {
+            id: format!("osm/way/{id}/0"),
+            way_id: id,
+            source: Source::Osm,
+            kind: FeatureKind::Rail {
+                set: Family::Rail,
+                trackbed_only: false,
+                bridge,
+                tunnel: false,
+                service: None,
+                layer: 0,
+                tracks: 1,
+            },
+            points: points.to_vec(),
+            nodes: nodes.to_vec(),
+        }
+    }
+
+    /// A straight line north along x = 0: track 0 to 100 m, a bridge of `length` m, track for 100 m more.
+    fn line_with_bridge(length: f64) -> Vec<Feature> {
+        let b = 100.0 + length;
+        vec![
+            rail_way(1, false, [1, 2], &[(0.0, 0.0), (0.0, 100.0)]),
+            rail_way(2, true, [2, 3], &[(0.0, 100.0), (0.0, b)]),
+            rail_way(3, false, [3, 4], &[(0.0, b), (0.0, b + 100.0)]),
+        ]
+    }
+
+    fn lines_of(catalog: &PieceCatalog, features: &[Feature]) -> Vec<RailLine> {
+        let graph = build_graph(features);
+        place_rail_lines(catalog, &graph.stretches, &|_| false, &|_| false)
+    }
+
+    /// The model point `p` (x across, z along) of a piece with origin `at`, in the world.
+    fn world(at: Pose, p: (f64, f64)) -> (f64, f64) {
+        let (s, c) = at.heading.sin_cos();
+        (at.x + p.0 * c + p.1 * s, at.y - p.0 * s + p.1 * c)
+    }
+
+    #[test]
+    fn a_rail_bridge_chains_40_and_15_with_ends() {
+        let catalog = synthetic_catalog();
+        let lines = lines_of(&catalog, &line_with_bridge(100.0));
+        let bridge = lines
+            .iter()
+            .find(|l| l.stretch.starts_with("2:"))
+            .unwrap()
+            .outcome
+            .as_ref()
+            .unwrap();
+        let choice = bridge
+            .bridge
+            .expect("a bridge stretch is a chain of bridges");
+        // 100 m: an end at each side (2 x 14.40), one 40 m model (42.09) and two 15 m models (2 x 14.45) are 99.79 m
+        assert_eq!((choice.ends, choice.long, choice.short), (2, 1, 2));
+        assert!((choice.chain_m - 99.79).abs() < 0.01, "{choice:?}");
+        let models: Vec<&str> = bridge
+            .pieces
+            .iter()
+            .map(|p| p.model.rsplit('\\').next().unwrap())
+            .collect();
+        assert_eq!(
+            models,
+            [
+                format!("{END}.p3d"),
+                "rail_bridge_40.p3d".to_string(),
+                "rail_bridge_15.p3d".to_string(),
+                "rail_bridge_15.p3d".to_string(),
+                format!("{END}.p3d")
+            ]
+        );
+        // end to end by each model's own points: no overlap, no gap, no kink
+        for pair in bridge.pieces.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            assert!((a.end.x - b.start.x).hypot(a.end.y - b.start.y) < 1e-9);
+            assert!((a.end.heading - b.start.heading).abs() < 1e-9);
+        }
+        // the ends lie ramp outward: the first end enters at its first point (the lower z), the last the other way round
+        let (first, last) = (&bridge.pieces[0], bridge.pieces.last().unwrap());
+        assert!(first.origin.heading.abs() < 1e-9, "{:?}", first.origin);
+        assert!(
+            (last.origin.heading.abs() - std::f64::consts::PI).abs() < 1e-9,
+            "{:?}",
+            last.origin
+        );
+        // the model's first end point (the ramp) is at the bridge's start and, on the last end, at the bridge's finish
+        let p0 = (0.009, -6.921);
+        let at = world(first.origin, p0);
+        assert!((at.0 - first.start.x).hypot(at.1 - first.start.y) < 1e-6);
+        let at = world(last.origin, p0);
+        assert!((at.0 - last.end.x).hypot(at.1 - last.end.y) < 1e-6);
+        // the bridge starts where the track before it ends, and the track after it starts where the bridge ends
+        let track_before = lines
+            .iter()
+            .find(|l| l.stretch.starts_with("1:"))
+            .unwrap()
+            .outcome
+            .as_ref()
+            .unwrap();
+        let after = lines
+            .iter()
+            .find(|l| l.stretch.starts_with("3:"))
+            .unwrap()
+            .outcome
+            .as_ref()
+            .unwrap();
+        let (before_end, after_start) = (
+            track_before.pieces.last().unwrap().end,
+            after.pieces.first().unwrap().start,
+        );
+        assert!(
+            (before_end.x - first.start.x).hypot(before_end.y - first.start.y) < 1e-9,
+            "{before_end:?} {first:?}"
+        );
+        assert!((last.end.x - after_start.x).hypot(last.end.y - after_start.y) < 1e-9);
+        // for the height solve the bridge's pieces are decks, the track's are pieces
+        let chains = rail_chains(&lines);
+        assert_eq!(chains.len(), 1, "one unbroken track");
+        let kinds: Vec<PlacedKind> = chains[0]
+            .iter()
+            .filter(|p| p.slot.stretch.starts_with("2:"))
+            .map(|p| p.kind)
+            .collect();
+        assert_eq!(kinds, [PlacedKind::Bridge; 5]);
+        assert!(
+            chains[0]
+                .iter()
+                .filter(|p| !p.slot.stretch.starts_with("2:"))
+                .all(|p| p.kind == PlacedKind::Piece)
+        );
+    }
+
+    #[test]
+    fn a_bridge_shorter_than_two_ends_uses_what_fits() {
+        let catalog = synthetic_catalog();
+        let path = [(0.0, 0.0), (0.0, 20.0)];
+        let placed = place_rail_bridge(&catalog, Family::Rail, &path, None).unwrap();
+        let choice = placed.bridge.unwrap();
+        // one piece of 14.4 or 14.45 m: the misses are reported, not hidden
+        assert_eq!(placed.pieces.len(), 1, "{choice:?}");
+        assert!(!placed.closed && placed.gap_m > 5.0, "{}", placed.gap_m);
+        assert!(
+            choice.describe().contains("20.00 m"),
+            "{}",
+            choice.describe()
+        );
+        // a longer one that is short of the grid by a few metres keeps both ends
+        let path = [(0.0, 0.0), (0.0, 36.0)];
+        let placed = place_rail_bridge(&catalog, Family::Rail, &path, None).unwrap();
+        assert_eq!(placed.bridge.unwrap().ends, 2);
+    }
+
+    #[test]
+    fn the_narrow_gauge_set_and_a_line_of_no_length_get_no_bridge() {
+        let catalog = synthetic_catalog();
+        let path = [(0.0, 0.0), (0.0, 100.0)];
+        assert!(place_rail_bridge(&catalog, Family::RailSmall, &path, None).is_none());
+        assert!(
+            place_rail_bridge(&catalog, Family::Rail, &[(0.0, 0.0), (0.0, 0.0)], None).is_none()
+        );
+        assert!(place_rail_bridge(&catalog, Family::Rail, &[], None).is_none());
+    }
+
+    #[test]
+    fn a_bridge_starts_from_the_pose_it_is_given() {
+        let catalog = synthetic_catalog();
+        let path = [(0.0, 0.0), (0.0, 100.0)];
+        let from = Pose {
+            x: 0.3,
+            y: 0.0,
+            heading: 0.01,
+        };
+        let placed = place_rail_bridge(&catalog, Family::Rail, &path, Some(from)).unwrap();
+        let first = &placed.pieces[0];
+        assert!((first.start.x - 0.3).abs() < 1e-9 && (first.start.heading - 0.01).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_rail_over_a_road_has_a_deck_thickness_and_a_road_over_a_rail_is_wide_enough() {
+        let catalog = synthetic_catalog();
+        // a rail bridge over a road: the crossing is found and has the bridge's thickness
+        let road = super::road(9, &[5, 6], &[(-50.0, 50.0), (50.0, 50.0)]);
+        let bridge = rail_way(8, true, [7, 8], &[(0.0, 0.0), (0.0, 100.0)]);
+        let graph = build_graph(&[road, bridge]);
+        let crossings = over_crossings(&graph);
+        assert_eq!(crossings.len(), 1, "{crossings:?}");
+        let c = &crossings[0];
+        let (upper, lower) = (&graph.stretches[c.upper], &graph.stretches[c.lower]);
+        assert_eq!(upper.family, Family::Rail);
+        let t = crossing_thickness(
+            &catalog,
+            &BridgeOverRoad {
+                upper,
+                lower,
+                crossing: c,
+            },
+        );
+        assert_eq!(t, Some(RAIL_BRIDGE_THICKNESS_M));
+        // and the other way: a rail below a road bridge needs the room of its bed under the deck
+        let rail = rail_way(7, false, [9, 10], &[(0.0, 0.0), (0.0, 100.0)]);
+        let mut deck = super::road(6, &[11, 12], &[(-50.0, 50.0), (50.0, 50.0)]);
+        if let FeatureKind::Road { bridge, layer, .. } = &mut deck.kind {
+            *bridge = true;
+            *layer = 1;
+        }
+        let graph = build_graph(&[rail, deck]);
+        let c = &over_crossings(&graph)[0];
+        assert_eq!(graph.stretches[c.lower].family, Family::Rail);
+        assert!(
+            crossing_thickness(
+                &catalog,
+                &BridgeOverRoad {
+                    upper: &graph.stretches[c.upper],
+                    lower: &graph.stretches[c.lower],
+                    crossing: c,
+                },
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn the_deck_of_a_bridge_model_is_known_and_a_track_has_none() {
+        assert_eq!(
+            bridge_deck_y("dz\\structures\\rail\\bridges\\Rail_Bridge_15.p3d"),
+            Some(6.55)
+        );
+        assert_eq!(bridge_deck_y("Rail_Bridge_15_End"), Some(6.55));
+        assert_eq!(bridge_deck_y("rail_bridge_40"), Some(4.015));
+        assert_eq!(bridge_deck_y("Rail_TrackE_25"), None);
+        assert_eq!(bridge_deck_y("Rail_Bridge_15_3tracks"), None);
+    }
+
+    #[test]
+    fn a_rail_is_cut_into_track_and_bridge_with_nodes_of_its_own() {
+        let rails: Rails = split_rails(&build_graph(&[rail_way(
+            1,
+            false,
+            [1, 2],
+            &[(0.0, 0.0), (0.0, 200.0)],
+        )]))
+        .1;
+        let spans = [BridgeSpan {
+            stretch: 0,
+            from_m: 80.0,
+            to_m: 120.0,
+        }];
+        let cut = rails_with_bridge_spans(&rails, &spans);
+        let ids: Vec<&str> = cut.stretches.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        let bridge: Vec<&Stretch> = cut.stretches.iter().filter(|s| s.bridge).collect();
+        assert_eq!(bridge.len(), 1);
+        assert!(bridge[0].id.contains("/bridge"));
+        assert!(
+            (bridge[0]
+                .points
+                .windows(2)
+                .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                .sum::<f64>()
+                - 40.0)
+                .abs()
+                < 1e-6
+        );
+        // the new nodes are far above any road's
+        assert!(
+            cut.stretches
+                .iter()
+                .flat_map(|s| [s.start, s.end])
+                .filter(|n| *n > 1000)
+                .all(|n| n >= naves_core::roadnet::RAIL_CUT_NODE_BASE)
+        );
+        // the pieces form one line again, with the bridge in the middle
+        let catalog = synthetic_catalog();
+        let lines = place_rail_lines(&catalog, &cut.stretches, &|_| false, &|_| false);
+        assert_eq!(rail_chains(&lines).len(), 1);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.outcome.as_ref().is_ok_and(|p| p.bridge.is_some())),
+            "{lines:?}"
+        );
+    }
+}
