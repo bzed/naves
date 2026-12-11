@@ -176,11 +176,13 @@ pub enum Rule {
     OsmSourceChanged,
     /// The extracts listed in `[sources] osm` are not the ones the project's copy was imported from (information).
     OsmSourcesChanged,
+    /// A railway stretch that no track set can follow: it is left out and has no track pieces (warning).
+    RailGap,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 56] = [
+    pub const ALL: [Rule; 57] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -237,13 +239,17 @@ impl Rule {
         Rule::EditOutsideMap,
         Rule::OsmSourceChanged,
         Rule::OsmSourcesChanged,
+        Rule::RailGap,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
     /// GUI findings and the MCP `validation_list` never list it.
     #[must_use]
     pub fn is_build_only(self) -> bool {
-        matches!(self, Rule::OsmSourceChanged | Rule::OsmSourcesChanged)
+        matches!(
+            self,
+            Rule::OsmSourceChanged | Rule::OsmSourcesChanged | Rule::RailGap
+        )
     }
 
     /// The stable id of the rule.
@@ -306,6 +312,7 @@ impl Rule {
             Rule::EditOutsideMap => "edit_outside_map",
             Rule::OsmSourceChanged => "osm_source_changed",
             Rule::OsmSourcesChanged => "osm_sources_changed",
+            Rule::RailGap => "rail_gap",
         }
     }
 }

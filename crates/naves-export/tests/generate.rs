@@ -349,3 +349,61 @@ fn with_rail_on_the_rail_features_reach_the_build() {
             .any(|f| matches!(f.kind, FeatureKind::Road { .. }))
     );
 }
+
+#[test]
+fn with_rail_on_the_track_pieces_are_objects_with_stable_ids() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let rail_objects: Vec<_> = on
+        .objects
+        .iter()
+        .filter(|o| o.id.as_ref().is_some_and(|id| id.preset == "rail"))
+        .collect();
+    assert_ne!(rail_objects.len(), 0);
+    // `rail/<stretch>/<slot>`: the stretch of way 20 (standard gauge) and of way 22 (narrow gauge), nothing for the
+    // abandoned line of way 21 (a trackbed only)
+    let ids: Vec<String> = rail_objects
+        .iter()
+        .map(|o| o.id.as_ref().unwrap().to_string())
+        .collect();
+    assert!(ids.iter().any(|id| id.starts_with("rail/20:")), "{ids:?}");
+    assert!(ids.iter().any(|id| id.starts_with("rail/22:")), "{ids:?}");
+    assert!(!ids.iter().any(|id| id.starts_with("rail/21:")), "{ids:?}");
+    let first_standard = rail_objects
+        .iter()
+        .find(|o| o.id.as_ref().unwrap().to_string().starts_with("rail/20:"))
+        .unwrap();
+    assert!(
+        first_standard.model.contains("rail_tracke_"),
+        "{}",
+        first_standard.model
+    );
+    let first_narrow = rail_objects
+        .iter()
+        .find(|o| o.id.as_ref().unwrap().to_string().starts_with("rail/22:"))
+        .unwrap();
+    assert!(
+        first_narrow.model.contains("rail_tracksmall_"),
+        "{}",
+        first_narrow.model
+    );
+    // the same build twice gives the same objects
+    let again = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let ids_again: Vec<String> = again
+        .objects
+        .iter()
+        .filter(|o| o.id.as_ref().is_some_and(|id| id.preset == "rail"))
+        .map(|o| o.id.as_ref().unwrap().to_string())
+        .collect();
+    assert_eq!(ids, ids_again);
+    // a straight line is no gap
+    assert!(on.violations.iter().all(|v| v.rule.id() != "rail_gap"));
+    // and with the stage off none of this exists
+    let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
+    assert!(
+        off.objects
+            .iter()
+            .all(|o| o.id.as_ref().is_none_or(|id| id.preset != "rail"))
+    );
+}

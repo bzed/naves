@@ -116,6 +116,18 @@ The map still uses the copy. Run `naves osm import --refresh` to bring a new ext
 what a moved or larger map needs, not a new file), or to rebuild the copy from the list as it is now. Only the build
 reports it, not the GUI or the MCP tools.
 
+## Railways
+
+Railways are built only when the rail stage is on (it is off in this release, so none of this appears yet).
+
+**`rail_gap` (warning)**
+A railway stretch that no set of track pieces can follow: a curve tighter than the pieces turn, or a line that the
+pieces cannot follow within 1 m. The stretch gets no track pieces and the build goes on; the message names what each
+set that was tried did (a narrow-gauge line tries the small set and then the standard one, a standard-gauge spur or
+industrial line the standard set and then the small one). The position is the start of the stretch. Change the
+data (OpenStreetMap) so that the curve is wider, or accept the gap. Only the build reports it, not the GUI or the MCP
+tools.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**

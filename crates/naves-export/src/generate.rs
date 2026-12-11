@@ -64,6 +64,7 @@ use naves_core::roadnet::{
 };
 use naves_core::roadplace::{
     PlacedKind, PlacedNetwork, PlacedRoad, Underpass, longest_bridge, place_network,
+    place_rail_stretch,
 };
 use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
@@ -71,8 +72,8 @@ use naves_core::smooth::{
 };
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
 use naves_core::validate::{
-    Violation, check_roads, edit_violations, lot_violations, object_violations, sort_violations,
-    water_test,
+    Rule, Violation, check_roads, edit_violations, lot_violations, object_violations,
+    sort_violations, water_test,
 };
 use naves_formats::osm::OsmData;
 use serde::Serialize;
@@ -264,6 +265,9 @@ struct Read {
     objects: ObjectEdits,
     /// The raw ids of the ways with the edits applied: what a shape attached to a way is checked against.
     way_ids: BTreeSet<i64>,
+    /// The ids of the railway ways tagged `usage=industrial` (only with the rail stage on): a standard-gauge line of
+    /// one may use the small track set where the standard one cannot follow it.
+    rail_industrial: BTreeSet<i64>,
 }
 
 /// The source layer of a project: the OpenStreetMap ways as read, the hand-made edits of `edits/ways.toml` and
@@ -387,6 +391,16 @@ fn read_features(
         terrain: source.terrain,
         objects: source.objects,
         way_ids: source.ways.ways.iter().map(|w| w.id).collect(),
+        rail_industrial: if rail {
+            source
+                .rails
+                .iter()
+                .filter(|w| w.tags.get("usage").map(String::as_str) == Some("industrial"))
+                .map(|w| w.id)
+                .collect()
+        } else {
+            BTreeSet::new()
+        },
     })
 }
 
@@ -1103,6 +1117,76 @@ fn plan_roads_from(
         dips,
         placed_twice,
     })
+}
+
+/// The rail track pieces of the build and what was found placing them.
+struct RailTrack {
+    /// The pieces as generated objects, in the order of the stretches and their slots.
+    objects: Vec<GeneratedObject>,
+    /// The `rail_gap` findings: a stretch that no track set can follow.
+    violations: Vec<Violation>,
+}
+
+/// Places the track pieces of the railways (rail stage on): every rail stretch except a trackbed (an abandoned line
+/// is only shaped and painted) and a tunnel (its omission is reported by a later stage) is fitted with the pieces of
+/// its set ([`place_rail_stretch`]) and becomes the objects `rail/<stretch>/<slot>`. A stretch that no set can follow
+/// is left out with a `rail_gap` finding. The objects stand on the ground as it is (the rail heights are solved by a
+/// later stage).
+fn place_rails(read: &Read, catalog: &PieceCatalog) -> RailTrack {
+    let rails = split_rails(&build_graph(&read.features)).1;
+    let mut track = RailTrack {
+        objects: Vec::new(),
+        violations: Vec::new(),
+    };
+    for stretch in &rails.stretches {
+        let ways = stretch_ways(&stretch.id);
+        let kind = ways.iter().find_map(|way| {
+            read.features.iter().find_map(|f| match &f.kind {
+                FeatureKind::Rail {
+                    trackbed_only,
+                    service,
+                    ..
+                } if f.way_id == *way => Some((*trackbed_only, service.clone())),
+                _ => None,
+            })
+        });
+        let (trackbed_only, service) = kind.unwrap_or((false, None));
+        if trackbed_only || stretch.tunnel {
+            continue;
+        }
+        let small_ok = service.as_deref() == Some("spur")
+            || ways.iter().any(|way| read.rail_industrial.contains(way));
+        match place_rail_stretch(catalog, stretch.family, small_ok, &stretch.points) {
+            Ok(placed) => {
+                for (slot, piece) in placed.pieces.iter().enumerate() {
+                    let Ok(slot) = u32::try_from(slot) else {
+                        break;
+                    };
+                    track.objects.push(GeneratedObject {
+                        id: ObjectId {
+                            feature: stretch.id.clone(),
+                            preset: "rail".to_string(),
+                            slot,
+                        },
+                        model: piece.model.clone(),
+                        x: piece.origin.x,
+                        y: piece.origin.y,
+                        yaw: piece.origin.heading,
+                        scale: 1.0,
+                    });
+                }
+            }
+            Err(left_out) => track.violations.push(Violation {
+                rule: Rule::RailGap,
+                at: left_out.at,
+                message: format!(
+                    "railway stretch {} is left out, no track set follows it: {}",
+                    stretch.id, left_out.reason
+                ),
+            }),
+        }
+    }
+    track
 }
 
 #[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
@@ -2372,6 +2456,30 @@ pub fn generate_from(
         &way_exists,
     );
     terrain.merge(finish);
+    // the railways' track pieces, with the rail stage on (the stretches are the ones of the final graph's rails)
+    let mut rail_track = RailTrack {
+        objects: Vec::new(),
+        violations: Vec::new(),
+    };
+    if stages.rail {
+        let loaded;
+        let catalog = if let Some(catalog) = roads.catalog.as_ref() {
+            Some(catalog)
+        } else if read
+            .features
+            .iter()
+            .any(|f| matches!(f.kind, FeatureKind::Rail { .. }))
+        {
+            progress("Reading the road pieces of the game");
+            loaded = road_catalog(tools, &tools.cache_dir)?;
+            Some(&loaded)
+        } else {
+            None
+        };
+        if let Some(catalog) = catalog {
+            rail_track = place_rails(&read, catalog);
+        }
+    }
     let features = read.features;
     let (edits, edits_outside) = (read.edits, read.outside);
 
@@ -2403,6 +2511,7 @@ pub fn generate_from(
         &way_exists,
     );
     let mut generated = road_objects(&roads.net);
+    generated.extend(rail_track.objects);
     let placed_edits = apply_object_edits(
         &mut generated,
         resolved,
@@ -2507,6 +2616,10 @@ pub fn generate_from(
     // shaping above
     if !roads.grid_findings.is_empty() {
         violations.append(&mut roads.grid_findings);
+        sort_violations(&mut violations);
+    }
+    if !rail_track.violations.is_empty() {
+        violations.append(&mut rail_track.violations);
         sort_violations(&mut violations);
     }
     let found = edit_violations(&edits, &edits_outside, &terrain, &frame);

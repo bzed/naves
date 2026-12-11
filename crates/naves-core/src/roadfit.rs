@@ -18,7 +18,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 
-use crate::catalog::{PieceKind, RoadPiece};
+use crate::catalog::{Family, PieceCatalog, PieceKind, Port, RailPart, RoadPiece};
 
 /// A gap this small between the end of the fit and its goal counts as closed.
 pub const GAP_CLOSED_M: f64 = 0.10;
@@ -45,6 +45,116 @@ const GOAL_PULL_M: f64 = 30.0;
 const MIN_RUN_M: f64 = 6.25;
 /// Straight piece lengths, longest first.
 const STRAIGHTS: [f64; 3] = [25.0, 12.5, 6.25];
+/// Straights shorter than this (or not a number) are not used for rails (the catalog is not filtered).
+const MIN_RAIL_STRAIGHT_M: f64 = 0.5;
+/// The unit of the table of lengths that straights add up to: a millimetre.
+const LATTICE_UNIT_M: f64 = 0.001;
+/// The longest length, in metres, that the table of the straights' sums covers; a longer run starts with longest
+/// straights until it is inside.
+const LATTICE_CAP_M: f64 = 3000.0;
+/// How far, in millimetres, the search for a sum of straights goes from the wanted length before it gives up.
+const LATTICE_REACH_MM: i64 = 20_000;
+
+/// How a line is fitted: which straights, how much they may overlap and what is good enough.
+///
+/// Roads keep what they always had ([`FitRules::road`]): straights of 25, 12.5 and 6.25 m, the last piece of a run
+/// overlapping the one before it by less than 6.25 m. A rail ([`FitRules::for_family`]) uses the straights of its
+/// catalog, closes **exactly without overlap** and judges the result by its own tolerances.
+///
+/// Rail fits use the track pieces `Straight` and `Arc` only. The `Up` and `Down` pieces of the game are constant-grade
+/// ramps; with them a line could not keep the grade change per piece of 0.5 % and they do not join the straights of
+/// the standard set at one height, so the fit never uses them: the grade is carried by the straights and curves, which
+/// the height solve tilts (rail rules, spec 5.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FitRules {
+    /// The straight lengths in metres, longest first. A road takes the pieces of its family nearest to them; a rail
+    /// takes exactly these pieces (those of the catalog; one shorter than 0.5 m or not a number is dropped).
+    pub straights: Vec<f64>,
+    /// The most a straight piece may overlap the one before it, in metres: 6.25 for a road, 0 for a rail (the pieces
+    /// join end to end).
+    pub max_overlap_m: f64,
+    /// The largest distance of a fitted piece from the line that is accepted, in metres. For a road this is the end
+    /// gap that [`GAP_TOLERATED_M`] tolerates (the road fit itself does not judge by it); for a rail it is both the
+    /// largest deviation and the largest miss of the end (start value 1.0 m, to be measured, spec 5.2).
+    pub lateral_tolerance_m: f64,
+    /// The end gap that counts as closed, in metres: [`GAP_CLOSED_M`] for a road; for a rail the sum of the straights
+    /// of a run is looked for within this of the run's length (start value 0.02 m).
+    pub end_closure_m: f64,
+}
+
+impl FitRules {
+    /// The rules roads have always been fitted with.
+    #[must_use]
+    pub fn road() -> FitRules {
+        FitRules {
+            straights: STRAIGHTS.to_vec(),
+            max_overlap_m: 6.25,
+            lateral_tolerance_m: GAP_TOLERATED_M,
+            end_closure_m: GAP_CLOSED_M,
+        }
+    }
+
+    /// The rules of `family`: [`FitRules::road`] for a road family; for a rail family the straights of the catalog
+    /// (longest first, those shorter than 0.5 m or not finite left out), no overlap, a lateral tolerance of 1.0 m and
+    /// a closure of 0.02 m.
+    #[must_use]
+    pub fn for_family(catalog: &PieceCatalog, family: Family) -> FitRules {
+        if !Family::RAILS.contains(&family) {
+            return FitRules::road();
+        }
+        let mut straights: Vec<f64> = catalog
+            .straights(family)
+            .into_iter()
+            .filter(|l| l.is_finite() && *l >= MIN_RAIL_STRAIGHT_M)
+            .collect();
+        straights.sort_by(|a, b| b.total_cmp(a));
+        FitRules {
+            straights,
+            max_overlap_m: 0.0,
+            lateral_tolerance_m: 1.0,
+            end_closure_m: 0.02,
+        }
+    }
+
+    /// Whether runs close exactly: the pieces of a run add up to its length, with no overlap.
+    fn exact(&self) -> bool {
+        self.max_overlap_m <= 0.0
+    }
+}
+
+/// The straights and curves of a rail family as fit pieces (see [`fit_line_with`]): the models of
+/// `catalog.rail(family)` that are [`RailPart::Straight`] or [`RailPart::Arc`] and have two ports. Nothing else is a
+/// piece of a fitted line: a turnout is a switch, a grade is not used (see [`FitRules`]).
+#[must_use]
+pub fn rail_pieces(catalog: &PieceCatalog, family: Family) -> Vec<RoadPiece> {
+    let port = |p: &Pose| Port {
+        x: p.x,
+        z: p.y,
+        heading: p.heading,
+    };
+    catalog
+        .rail(family)
+        .iter()
+        .filter_map(|p| {
+            let kind = match p.part {
+                RailPart::Straight => PieceKind::Straight,
+                RailPart::Arc => PieceKind::Arc,
+                _ => return None,
+            };
+            let [first, last] = p.ports.as_slice() else {
+                return None;
+            };
+            Some(RoadPiece {
+                model: p.model.clone(),
+                family,
+                kind,
+                width: 0.0,
+                start: port(first),
+                end: port(last),
+            })
+        })
+        .collect()
+}
 
 /// A position and a direction.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -64,6 +174,8 @@ pub enum EndGoal {
     Free,
     /// A pose that is already fixed (a junction port, a piece already placed).
     Fixed(Pose),
+    /// A position: the fit ends on it with any heading. [`StretchFit::gap_m`] is the distance to it.
+    Point((f64, f64)),
 }
 
 /// One placed piece.
@@ -131,13 +243,19 @@ struct Variant {
     chord: f64,
 }
 
-fn variants(pieces: &[RoadPiece]) -> Vec<Variant> {
+/// The pieces as variants. With `exact` a straight that is shorter than [`MIN_RAIL_STRAIGHT_M`] or not a number is
+/// ignored.
+fn variants(pieces: &[RoadPiece], exact: bool) -> Vec<Variant> {
     let mut out = Vec::new();
     for piece in pieces {
         if piece.kind == PieceKind::EndCap {
             continue;
         }
         let straight = piece.kind == PieceKind::Straight;
+        if exact && straight && !(piece.chord().is_finite() && piece.chord() >= MIN_RAIL_STRAIGHT_M)
+        {
+            continue;
+        }
         let mut forms = vec![piece.clone()];
         if !straight {
             forms.push(piece.reversed());
@@ -566,7 +684,11 @@ fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec
 /// An arc, or a straight run of a length.
 enum Element {
     Arc(u16),
+    /// A straight run of a length that is still to be covered.
     Run(f64),
+    /// A straight run covered by these straights (indices into the straight set, in order), end to end; the length is
+    /// the sum of theirs.
+    Planned(Vec<usize>, f64),
 }
 
 fn elements(found: &Found, vars: &[Variant]) -> Vec<Element> {
@@ -599,7 +721,7 @@ fn walk(start: Pose, elems: &[Element], vars: &[Variant]) -> (Vec<Pose>, Pose) {
                     at = v.end_from(at);
                 }
             }
-            Element::Run(l) => {
+            Element::Run(l) | Element::Planned(_, l) => {
                 at = Pose {
                     x: at.x + l * at.heading.sin(),
                     y: at.y + l * at.heading.cos(),
@@ -612,8 +734,8 @@ fn walk(start: Pose, elems: &[Element], vars: &[Variant]) -> (Vec<Pose>, Pose) {
 }
 
 /// Changes the lengths of the straight runs as little as possible so that the end lands on `goal`;
-/// a run is either nothing or at least [`MIN_RUN_M`].
-fn close(start: Pose, elems: &mut [Element], vars: &[Variant], goal: (f64, f64)) {
+/// a run is either nothing or at least `min_run` (a run that is `Planned` is not changed).
+fn close(start: Pose, elems: &mut [Element], vars: &[Variant], goal: (f64, f64), min_run: f64) {
     for _ in 0..8 {
         let (starts, end) = walk(start, elems, vars);
         let want = (goal.0 - end.x, goal.1 - end.y);
@@ -634,10 +756,10 @@ fn close(start: Pose, elems: &mut [Element], vars: &[Variant], goal: (f64, f64))
         for ((i, _), d) in free.iter().zip(delta) {
             if let Some(Element::Run(l)) = elems.get_mut(*i) {
                 let wanted = *l + d;
-                let allowed = if wanted < MIN_RUN_M / 2.0 {
+                let allowed = if wanted < min_run / 2.0 {
                     0.0
                 } else {
-                    wanted.max(MIN_RUN_M)
+                    wanted.max(min_run)
                 };
                 clipped |= (allowed - wanted).abs() > 1e-9;
                 *l = allowed;
@@ -776,14 +898,26 @@ fn assemble(
                     };
                 }
             }
+            Element::Planned(plan, _) => {
+                // end to end: each piece starts where the one before ends
+                for i in plan {
+                    if let Some((_, v)) = straights.get(*i) {
+                        let p = v.place(at);
+                        at = p.end;
+                        pieces.push(p);
+                    }
+                }
+            }
         }
     }
     (pieces, at)
 }
 
-/// The three straight pieces, longest first, as variants. Falls back to the nearest lengths available.
-fn straight_set(vars: &[Variant]) -> Vec<(String, Variant)> {
-    STRAIGHTS
+/// The straight pieces of the rules, longest first, as variants: for each length of the rules the piece nearest to
+/// it (a model once, even when two lengths pick it). Falls back to the nearest lengths available.
+fn straight_set(vars: &[Variant], rules: &FitRules) -> Vec<(String, Variant)> {
+    let mut set: Vec<(String, Variant)> = rules
+        .straights
         .iter()
         .filter_map(|want| {
             vars.iter()
@@ -803,7 +937,13 @@ fn straight_set(vars: &[Variant]) -> Vec<(String, Variant)> {
                     )
                 })
         })
-        .collect()
+        .collect();
+    if rules.exact() {
+        // every piece once; two lengths of the rules that pick the same model are one straight
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        set.retain(|(model, _)| seen.insert(model.clone()));
+    }
+    set
 }
 
 fn deviations(pieces: &[FitPiece], line: &Line) -> (f64, f64) {
@@ -826,7 +966,159 @@ fn deviations(pieces: &[FitPiece], line: &Line) -> (f64, f64) {
     (median, max)
 }
 
-/// Fits pieces to `path`, starting at `start`.
+/// The lengths that the straights of a rail add up to, to the millimetre: a table of the fewest pieces for each length.
+struct Lattice {
+    /// The lengths of the straights in millimetres, in the order of the straight set.
+    units: Vec<i64>,
+    /// The fewest pieces that add up to each length in millimetres, `u32::MAX` where none do.
+    fewest: Vec<u32>,
+    /// The index of the longest straight.
+    longest: usize,
+}
+
+impl Lattice {
+    /// The table for `straights` up to a little more than `reach_m`.
+    fn new(straights: &[(String, Variant)], reach_m: f64) -> Option<Lattice> {
+        let to_units = |m: f64| -> Option<i64> {
+            let u = (m / LATTICE_UNIT_M).round();
+            (u.is_finite() && (1.0..1e9).contains(&u)).then_some(
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "a rounded length inside i64"
+                )]
+                {
+                    u as i64
+                },
+            )
+        };
+        let units: Vec<i64> = straights
+            .iter()
+            .map(|(_, v)| to_units(v.chord))
+            .collect::<Option<_>>()?;
+        let longest = units
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, u)| **u)
+            .map(|(i, _)| i)?;
+        let cap = to_units(reach_m.clamp(1.0, LATTICE_CAP_M))?;
+        let size = usize::try_from(cap).ok()?.checked_add(1)?;
+        let mut fewest = vec![u32::MAX; size];
+        if let Some(zero) = fewest.first_mut() {
+            *zero = 0;
+        }
+        for at in 1..size {
+            let mut best = u32::MAX;
+            for u in &units {
+                let Some(from) = usize::try_from(*u).ok().and_then(|u| at.checked_sub(u)) else {
+                    continue;
+                };
+                if let Some(&n) = fewest.get(from)
+                    && n != u32::MAX
+                {
+                    best = best.min(n + 1);
+                }
+            }
+            if let Some(slot) = fewest.get_mut(at) {
+                *slot = best;
+            }
+        }
+        Some(Lattice {
+            units,
+            fewest,
+            longest,
+        })
+    }
+
+    /// The straights (indices) whose lengths add up to the length nearest to `target_m` that any combination
+    /// reaches, in order from the longest, and the exact sum of their lengths in metres (`straights` as the table was
+    /// made from). `None` if nothing is within [`LATTICE_REACH_MM`].
+    fn nearest(&self, target_m: f64, straights: &[(String, Variant)]) -> Option<(Vec<usize>, f64)> {
+        let wanted = (target_m / LATTICE_UNIT_M).round();
+        if !wanted.is_finite() || wanted < 0.0 || wanted > 1e12 {
+            return None;
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "checked above")]
+        let mut wanted = wanted as i64;
+        let top = i64::try_from(self.fewest.len().checked_sub(1)?).ok()?;
+        let long = *self.units.get(self.longest)?;
+        // a run longer than the table starts with the longest straights
+        let mut plan: Vec<usize> = Vec::new();
+        if wanted > top {
+            let extra = (wanted - top + long - 1) / long;
+            for _ in 0..extra {
+                plan.push(self.longest);
+            }
+            wanted -= extra * long;
+        }
+        let reached = |at: i64| {
+            usize::try_from(at)
+                .ok()
+                .and_then(|i| self.fewest.get(i))
+                .is_some_and(|n| *n != u32::MAX)
+        };
+        let mut found = None;
+        for d in 0..=LATTICE_REACH_MM {
+            if reached(wanted - d) {
+                found = Some(wanted - d);
+                break;
+            }
+            if wanted + d <= top && reached(wanted + d) {
+                found = Some(wanted + d);
+                break;
+            }
+        }
+        let mut at = found?;
+        // walk back through the table, taking the longest straight that stays on a shortest way
+        let mut order: Vec<usize> = (0..self.units.len()).collect();
+        order.sort_by_key(|i| std::cmp::Reverse(self.units.get(*i).copied().unwrap_or(0)));
+        while at > 0 {
+            let here = *self.fewest.get(usize::try_from(at).ok()?)?;
+            let next = order.iter().find_map(|&i| {
+                let from = at - self.units.get(i).copied()?;
+                let n = *self.fewest.get(usize::try_from(from).ok()?)?;
+                (n != u32::MAX && n + 1 == here).then_some((i, from))
+            })?;
+            plan.push(next.0);
+            at = next.1;
+        }
+        let sum = plan
+            .iter()
+            .filter_map(|i| straights.get(*i))
+            .map(|(_, v)| v.chord)
+            .sum();
+        Some((plan, sum))
+    }
+}
+
+/// Covers every straight run of `elems` with straights that add up to a length near it, one run after the other,
+/// and after each run closes the free runs after it on `goal` again, so that a run's rest is made up in the next one.
+fn snap_runs(
+    start: Pose,
+    elems: &mut [Element],
+    vars: &[Variant],
+    goal: Option<(f64, f64)>,
+    lattice: &Lattice,
+    straights: &[(String, Variant)],
+    min_run: f64,
+) {
+    for i in 0..elems.len() {
+        let Some(Element::Run(target)) = elems.get(i) else {
+            continue;
+        };
+        let target = *target;
+        let Some((plan, sum)) = lattice.nearest(target, straights) else {
+            continue;
+        };
+        if let Some(e) = elems.get_mut(i) {
+            *e = Element::Planned(plan, sum);
+        }
+        if let Some(g) = goal {
+            close(start, elems, vars, g, min_run);
+        }
+    }
+}
+
+/// Fits pieces to `path`, starting at `start`, with the rules of roads ([`FitRules::road`]).
 ///
 /// A poor fit is a result, not an error: look at [`StretchFit::gap_m`] and the deviations.
 ///
@@ -838,52 +1130,91 @@ pub fn fit_line(
     goal: EndGoal,
     pieces: &[RoadPiece],
 ) -> Result<StretchFit, FitError> {
+    fit_line_with(path, start, goal, pieces, &FitRules::road())
+}
+
+/// Fits pieces to `path`, starting at `start`, as `rules` say.
+///
+/// With the rules of a road the last piece of a straight run may overlap the one before it. With the rules of a rail
+/// ([`FitRules::for_family`]) the pieces of a run are straights of the set that add up to the run's length, end to end:
+/// the runs are solved as for a road, then covered one after the other with the sum of straights nearest to the run
+/// (to the millimetre), and the runs after it are solved again, so that what one run cannot make up the next does. The
+/// end meets `goal` within [`FitRules::end_closure_m`] when the straights' sums allow it; a poor fit is a result (see
+/// [`StretchFit::gap_m`] and the deviations), and the caller judges it against [`FitRules::lateral_tolerance_m`].
+///
+/// # Errors
+/// [`FitError`] only for input that cannot be fitted at all.
+pub fn fit_line_with(
+    path: &[(f64, f64)],
+    start: Pose,
+    goal: EndGoal,
+    pieces: &[RoadPiece],
+    rules: &FitRules,
+) -> Result<StretchFit, FitError> {
     if path.len() < 2 {
         return Err(FitError::TooFewPoints);
     }
+    let exact = rules.exact();
     let goal_pose = match goal {
         EndGoal::Fixed(p) => Some(p),
+        EndGoal::Free | EndGoal::Point(_) => None,
+    };
+    let goal_point = match goal {
+        EndGoal::Fixed(p) => Some((p.x, p.y)),
+        EndGoal::Point(p) => Some(p),
         EndGoal::Free => None,
     };
     let finite = |p: &Pose| p.x.is_finite() && p.y.is_finite() && p.heading.is_finite();
     if path.iter().any(|p| !p.0.is_finite() || !p.1.is_finite())
         || !finite(&start)
         || goal_pose.is_some_and(|g| !finite(&g))
+        || goal_point.is_some_and(|g| !g.0.is_finite() || !g.1.is_finite())
     {
         return Err(FitError::NotFinite);
     }
-    let vars = variants(pieces);
-    let straights = straight_set(&vars);
+    let vars = variants(pieces, exact);
+    let straights = straight_set(&vars, rules);
     if straights.is_empty() || !vars.iter().any(|v| v.straight) {
         return Err(FitError::NoPieces);
     }
     let line = Line::new(path);
+    let lattice = if exact {
+        Some(Lattice::new(&straights, line.length() * 1.2 + 100.0).ok_or(FitError::NoPieces)?)
+    } else {
+        None
+    };
+    let shortest = straights
+        .iter()
+        .map(|(_, v)| v.chord)
+        .fold(f64::INFINITY, f64::min);
+    let min_run = if exact { shortest } else { MIN_RUN_M };
     let mut best: Option<(f64, Vec<Element>, Pose)> = None;
     for found in search(&line, start, goal_pose, &vars) {
         let mut elems = elements(&found, &vars);
-        if let Some(g) = goal_pose {
-            close(start, &mut elems, &vars, (g.x, g.y));
+        if let Some(g) = goal_point {
+            close(start, &mut elems, &vars, g, min_run);
+        }
+        if let Some(lattice) = &lattice {
+            snap_runs(
+                start, &mut elems, &vars, goal_point, lattice, &straights, min_run,
+            );
         }
         let (_, end) = walk(start, &elems, &vars);
-        let (gap_m, heading_error_deg) = goal_pose.map_or((0.0, 0.0), |g| {
-            (
-                (end.x - g.x).hypot(end.y - g.y),
-                wrap(end.heading - g.heading).abs().to_degrees(),
-            )
-        });
+        let (gap_m, heading_error_deg) = miss(end, goal_pose, goal_point);
         let score = gap_m + 0.2 * heading_error_deg + 1e-3 * found.cost / line.length().max(1.0);
+        let closed =
+            exact && gap_m <= rules.end_closure_m && heading_error_deg <= KINK_TOLERATED_DEG;
         if best.as_ref().is_none_or(|(s, _, _)| score < *s) {
             best = Some((score, elems, end));
+        }
+        // the candidates come in the order of their cost: the first that closes is the cheapest that does
+        if closed {
+            break;
         }
     }
     let (_, elems, end) = best.ok_or(FitError::NoPieces)?;
     let (pieces, _) = assemble(start, &elems, &vars, &straights);
-    let (gap_m, heading_error_deg) = goal_pose.map_or((0.0, 0.0), |g| {
-        (
-            (end.x - g.x).hypot(end.y - g.y),
-            wrap(end.heading - g.heading).abs().to_degrees(),
-        )
-    });
+    let (gap_m, heading_error_deg) = miss(end, goal_pose, goal_point);
     let (median_deviation_m, max_deviation_m) = deviations(&pieces, &line);
     Ok(StretchFit {
         pieces,
@@ -892,6 +1223,14 @@ pub fn fit_line(
         median_deviation_m,
         max_deviation_m,
     })
+}
+
+/// The distance of `end` from the goal and the difference of the headings (0 for a goal that is only a position, or
+/// none).
+fn miss(end: Pose, goal_pose: Option<Pose>, goal_point: Option<(f64, f64)>) -> (f64, f64) {
+    let gap = goal_point.map_or(0.0, |g| (end.x - g.0).hypot(end.y - g.1));
+    let heading = goal_pose.map_or(0.0, |g| wrap(end.heading - g.heading).abs().to_degrees());
+    (gap, heading)
 }
 
 #[cfg(test)]

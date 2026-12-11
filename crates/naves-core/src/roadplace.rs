@@ -18,7 +18,8 @@ use std::f64::consts::{PI, TAU};
 use crate::bridgekind::BridgeKind;
 use crate::catalog::{BridgeModel, Family, Junction, PieceCatalog, PieceKind, Port, RoadPiece};
 use crate::roadfit::{
-    EndGoal, FitError, FitPiece, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose, fit_line,
+    EndGoal, FitError, FitPiece, FitRules, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose,
+    fit_line, fit_line_with, rail_pieces,
 };
 use crate::roadnet::{
     Chain, JunctionAngles, Ring, RoadGraph, Stretch, T_BEND_REACH_M, chains_with, junction_angles,
@@ -2728,6 +2729,108 @@ fn place_with_shifts(
         found: placer.found,
         through_gaps: placer.through_gaps,
     })
+}
+
+/// The track pieces of a rail stretch, fitted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailPlaced {
+    /// The set the pieces are from: [`Family::Rail`] or [`Family::RailSmall`]. Task 12 counts these.
+    pub set: Family,
+    /// The pieces, end to end from the start of the stretch.
+    pub pieces: Vec<FitPiece>,
+    /// How far the end of the last piece is from the end of the line, in metres.
+    pub gap_m: f64,
+    /// The largest distance of a piece from the line, in metres.
+    pub max_deviation_m: f64,
+}
+
+/// A rail stretch that no set fits within the tolerance: it is left out (the `rail_gap` finding).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailLeftOut {
+    /// Where the stretch starts.
+    pub at: (f64, f64),
+    /// What was tried and how far it was off, for people: "the narrow set: ... m off the line; the standard set: ...".
+    pub reason: String,
+}
+
+/// The sets a rail stretch is fitted with, in order: its own first; a narrow-gauge line then tries the standard set;
+/// a standard-gauge line that is a spur or industrial (`small_ok`) tries the small set when its own fails.
+fn rail_sets(set: Family, small_ok: bool) -> Vec<Family> {
+    match (set, small_ok) {
+        (Family::RailSmall, _) => vec![Family::RailSmall, Family::Rail],
+        (_, true) => vec![set, Family::RailSmall],
+        _ => vec![set],
+    }
+}
+
+/// Fits the track pieces of a rail stretch along `path` from its start to its end, with the straights and curves of
+/// the catalog (see [`FitRules`]): each set that may be used is tried in turn and the first whose fit stays within
+/// its lateral tolerance, both in distance from the line and at the end, is taken.
+///
+/// A narrow-gauge stretch (`set` [`Family::RailSmall`]) uses the small set and, if that cannot follow the line, the
+/// standard one. `small_ok` lets a standard-gauge `service=spur` or `usage=industrial` stretch use the small set
+/// when the standard one cannot follow the line. A stretch that no set fits is left out with the reason, never
+/// an error.
+///
+/// # Errors
+/// [`RailLeftOut`] when no set fits, when the line has no two different points or when the catalog has no usable
+/// pieces for any set.
+pub fn place_rail_stretch(
+    catalog: &PieceCatalog,
+    set: Family,
+    small_ok: bool,
+    path: &[(f64, f64)],
+) -> Result<RailPlaced, RailLeftOut> {
+    let origin = path.first().copied().unwrap_or((0.0, 0.0));
+    let left_out = |reason: String| RailLeftOut { at: origin, reason };
+    let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
+        return Err(left_out("the line has no points".to_string()));
+    };
+    // the heading of the first segment that has a length
+    let Some(heading) = path.windows(2).find_map(|w| match w {
+        [a, b] if (b.0 - a.0).hypot(b.1 - a.1) > 1e-6 => Some((b.0 - a.0).atan2(b.1 - a.1)),
+        _ => None,
+    }) else {
+        return Err(left_out("the line has no two different points".to_string()));
+    };
+    let start = Pose {
+        x: first.0,
+        y: first.1,
+        heading,
+    };
+    let mut tried: Vec<String> = Vec::new();
+    for family in rail_sets(set, small_ok) {
+        let rules = FitRules::for_family(catalog, family);
+        let pieces = rail_pieces(catalog, family);
+        let name = if family == Family::RailSmall {
+            "small set"
+        } else {
+            "standard set"
+        };
+        if rules.straights.is_empty() {
+            tried.push(format!("the {name} has no usable straight"));
+            continue;
+        }
+        match fit_line_with(path, start, EndGoal::Point(last), &pieces, &rules) {
+            Ok(fit)
+                if fit.gap_m <= rules.lateral_tolerance_m
+                    && fit.max_deviation_m <= rules.lateral_tolerance_m =>
+            {
+                return Ok(RailPlaced {
+                    set: family,
+                    pieces: fit.pieces,
+                    gap_m: fit.gap_m,
+                    max_deviation_m: fit.max_deviation_m,
+                });
+            }
+            Ok(fit) => tried.push(format!(
+                "the {name} ends {:.1} m from the line's end and strays up to {:.1} m (tolerance {:.1} m)",
+                fit.gap_m, fit.max_deviation_m, rules.lateral_tolerance_m
+            )),
+            Err(error) => tried.push(format!("the {name}: {error}")),
+        }
+    }
+    Err(left_out(tried.join("; ")))
 }
 
 #[cfg(test)]
