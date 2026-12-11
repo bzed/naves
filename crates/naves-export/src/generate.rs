@@ -58,8 +58,9 @@ use naves_core::rail::RAIL_ENABLED;
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadnet::{
     BridgeOverRoad, DroppedDuplicate, Levelled, RampDropped, RoadGraph, build_graph,
-    collapse_small_rings, crossings_under, drop_duplicates, drop_levelled_ramps,
-    level_low_crossings, open_underpasses, over_crossings, stretch_ways, with_bridge_spans,
+    collapse_small_rings, crossings_under, drop_duplicates, drop_levelled_ramps, join_rails,
+    level_low_crossings, open_underpasses, over_crossings, split_rails, stretch_ways,
+    with_bridge_spans,
 };
 use naves_core::roadplace::{
     PlacedKind, PlacedNetwork, PlacedRoad, Underpass, longest_bridge, place_network,
@@ -491,6 +492,10 @@ pub struct FittedGraph {
     /// The same with every OpenStreetMap bridge built from the part that fits it, grown along the straight road
     /// as far as the part needs (see [`fit_bridges_with_water`]).
     pub graph: RoadGraph,
+    /// The stretches of the railways (joined between switches and ends, cut at the map's edge, nothing else done to
+    /// them). Empty with the rail stage off. Kept apart from [`FittedGraph::graph`] until the placement is rail-aware
+    /// (rails: Tasks 5 to 10); [`FittedGraph::with_rails`] puts them into one graph.
+    pub rails: Vec<naves_core::roadnet::Stretch>,
     /// The parts of roads that were dropped as drawn twice.
     pub duplicates: Vec<DroppedDuplicate>,
     /// The short tunnels that a bridge crosses and that are plain roads below it now, each with the bridge and
@@ -523,6 +528,15 @@ pub struct FittedGraph {
     pub lots_time: std::time::Duration,
     /// What every OpenStreetMap bridge was built from, and why.
     pub bridges: Vec<BridgeFit>,
+}
+
+impl FittedGraph {
+    /// The final graph with the rails among its stretches (in the order of their ids), their switches, and the
+    /// crossings of roads and rails (see [`join_rails`]).
+    #[must_use]
+    pub fn with_rails(&self) -> RoadGraph {
+        join_rails(&self.graph, &self.rails)
+    }
 }
 
 /// Which of the stages that change the roads run: road planning (`reroute_graph`), the smoothing of the road lines
@@ -703,8 +717,11 @@ pub fn fitted_graph_switched(
     switches: netclean::Switches,
 ) -> FittedGraph {
     // a roundabout smaller than `ROUNDABOUT_KEEP_M` or than the tightest arc of its surface is a plain crossing
+    // The railways are put aside while the road stages run (they get the join step when the graph is built and the cut at
+    // the map's edge when the features are made, nothing else), and come back with the final graph. rails: Task 5.
+    let (road_graph, rails) = split_rails(&build_graph(features));
     let (roundabouts_collapsed, roundabouts) =
-        collapse_small_rings(&build_graph(features), &|f| catalog.tightest_arc(f));
+        collapse_small_rings(&road_graph, &|f| catalog.tightest_arc(f));
     // a short tunnel under a bridge is an underpass: a plain road below the bridge, before anything reads the graph
     let (flat, opened) = open_underpasses(&roundabouts_collapsed);
     let underpasses = underpass_bridges(&flat, &opened);
@@ -800,6 +817,7 @@ pub fn fitted_graph_switched(
     FittedGraph {
         built,
         graph,
+        rails,
         duplicates,
         underpasses,
         levelled,

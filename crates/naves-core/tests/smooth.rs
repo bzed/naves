@@ -1030,6 +1030,10 @@ fn split_hairpin(gap: f64, at: usize, third: bool) -> RoadGraph {
             node: 2,
             point: node,
             stretches: joined,
+            kinds: (
+                naves_core::catalog::LineKind::Road,
+                naves_core::catalog::LineKind::Road,
+            ),
         }],
     }
 }

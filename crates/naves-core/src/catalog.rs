@@ -68,6 +68,15 @@ pub enum Family {
     RailSmall,
 }
 
+/// What a line of the graph is: a road a vehicle drives on, or a railway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LineKind {
+    /// A road (every family of [`Family::ALL`]).
+    Road,
+    /// A railway ([`Family::RAILS`]).
+    Rail,
+}
+
 impl Family {
     /// All families, in the order of the placement rank (widest first).
     pub const ALL: [Family; 6] = [
@@ -81,6 +90,15 @@ impl Family {
 
     /// The two rail families. They are kept apart from [`Family::ALL`], which road placement walks.
     pub const RAILS: [Family; 2] = [Family::Rail, Family::RailSmall];
+
+    /// Whether this family is a road or a railway.
+    #[must_use]
+    pub fn line_kind(self) -> LineKind {
+        match self {
+            Family::Rail | Family::RailSmall => LineKind::Rail,
+            _ => LineKind::Road,
+        }
+    }
 
     /// The prefix of the model names of this family.
     #[must_use]

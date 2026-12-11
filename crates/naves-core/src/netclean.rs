@@ -27,13 +27,13 @@ pub use lot::{
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::catalog::Family;
+use crate::catalog::{Family, LineKind};
 use crate::netclean::carriageway::{KeptCarriageways, MergedCarriageways, merge_carriageways};
 use crate::netclean::island::{CollapsedIsland, KeptIsland, collapse_islands};
 use crate::netclean::square::{NotSquared, SquaredJoin, square_joins};
 use crate::roadnet::{
-    Ring, RoadGraph, Stretch, crossings_of, family_rank, line_crossings, polyline_length,
-    through_arms,
+    Ring, RoadGraph, Stretch, crossings_of, family_rank, join_rails, line_crossings,
+    polyline_length, split_rails, through_arms,
 };
 
 /// The furthest a sidepath runs from its road, in map metres.
@@ -1241,6 +1241,28 @@ fn merge_steps(
 /// [`clean_with`] with the switches of the simplification steps as an argument, for tests and measurement.
 #[must_use]
 pub fn clean_with_switches(
+    graph: &RoadGraph,
+    widths: &dyn Fn(Family) -> f64,
+    cell_m: f64,
+    groups: &[LotGroup],
+    on: Switches,
+) -> (RoadGraph, CleanReport) {
+    // Railways get none of the steps (no sidepath, stub, merged junction, planning or smoothing): they are put aside, and
+    // put back as they were. Their joining into stretches and the cut at the map's edge were made when the graph was built.
+    if graph
+        .stretches
+        .iter()
+        .any(|s| s.family.line_kind() == LineKind::Rail)
+    {
+        let (roads, rails) = split_rails(graph);
+        let (cleaned, report) = clean_roads_with_switches(&roads, widths, cell_m, groups, on);
+        return (join_rails(&cleaned, &rails), report);
+    }
+    clean_roads_with_switches(graph, widths, cell_m, groups, on)
+}
+
+/// [`clean_with_switches`] for a graph of roads only.
+fn clean_roads_with_switches(
     graph: &RoadGraph,
     widths: &dyn Fn(Family) -> f64,
     cell_m: f64,

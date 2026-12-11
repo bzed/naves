@@ -293,6 +293,7 @@ fn main() {
     let FittedGraph {
         graph: widened,
         built,
+        rails: _,
         duplicates,
         underpasses: _,
         levelled,

@@ -1,0 +1,150 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The points of a railway: switches, level crossings, signals, stops and the like, found on the rail stretches of the
+//! road graph (see [`crate::roadnet`]).
+
+use std::collections::BTreeMap;
+
+use crate::catalog::LineKind;
+use crate::roadnet::{RoadGraph, polyline_length};
+
+/// How far from a rail stretch a point may lie and still be on it, in map metres.
+pub const ON_LINE_M: f64 = 0.5;
+
+/// The kind of a point on a railway: the `railway=*` value of an OpenStreetMap node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RailPointKind {
+    /// `railway=switch`.
+    Switch,
+    /// `railway=level_crossing`: a road crosses the line at the node.
+    LevelCrossing,
+    /// `railway=crossing`: a footway crosses the line at the node.
+    Crossing,
+    /// `railway=signal`.
+    Signal,
+    /// `railway=stop`: where a train stops.
+    Stop,
+    /// `railway=station`.
+    Station,
+    /// `railway=halt`.
+    Halt,
+    /// `railway=buffer_stop`: the end of a track.
+    BufferStop,
+}
+
+impl RailPointKind {
+    /// The kind of the `railway` tag value `value`, `None` for any other value.
+    #[must_use]
+    pub fn from_tag(value: &str) -> Option<Self> {
+        Some(match value {
+            "switch" => Self::Switch,
+            "level_crossing" => Self::LevelCrossing,
+            "crossing" => Self::Crossing,
+            "signal" => Self::Signal,
+            "stop" => Self::Stop,
+            "station" => Self::Station,
+            "halt" => Self::Halt,
+            "buffer_stop" => Self::BufferStop,
+            _ => return None,
+        })
+    }
+}
+
+/// An OpenStreetMap node with a `railway` tag, as the build reads it: where it is and what it is tagged with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailNode {
+    /// The OpenStreetMap node id.
+    pub id: i64,
+    /// Its position in map metres.
+    pub point: (f64, f64),
+    /// The tags the later stages read (`railway`, `railway:signal:position`, `name`, `public_transport`, `platform`,
+    /// `local_ref` and the like).
+    pub tags: BTreeMap<String, String>,
+}
+
+/// A railway point on a rail stretch of the graph.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailPointAt {
+    /// The OpenStreetMap node id.
+    pub node: i64,
+    /// What it is.
+    pub kind: RailPointKind,
+    /// The rail stretch it lies on, an index into [`RoadGraph::stretches`].
+    pub stretch: usize,
+    /// The distance from the start of the stretch along its line, in map metres.
+    pub along_m: f64,
+    /// Its position on the line of the stretch, in map metres.
+    pub point: (f64, f64),
+    /// The tags of the node, as they were (`railway:signal:position`, `name`, platform information).
+    pub tags: BTreeMap<String, String>,
+}
+
+/// The railway points among `nodes` that lie on a rail stretch of `graph` (within [`ON_LINE_M`] of its line), each on
+/// the nearest one. A node whose `railway` tag is not a point, or that lies on no rail stretch, is left out. The result
+/// is in the order of the stretch, then the place along it, then the node id.
+///
+/// The stretches do not keep the ids of their inner nodes, so a node is found by its position.
+#[must_use]
+pub fn rail_points(graph: &RoadGraph, nodes: &[RailNode]) -> Vec<RailPointAt> {
+    let mut found = Vec::new();
+    for node in nodes {
+        let Some(kind) = node
+            .tags
+            .get("railway")
+            .and_then(|v| RailPointKind::from_tag(v))
+        else {
+            continue;
+        };
+        let mut best: Option<(f64, usize, f64, (f64, f64))> = None;
+        for (index, stretch) in graph.stretches.iter().enumerate() {
+            if stretch.family.line_kind() != LineKind::Rail {
+                continue;
+            }
+            let mut run = 0.0;
+            for pair in stretch.points.windows(2) {
+                let [a, b] = pair else { continue };
+                let (foot, t) = nearest_on_segment(*a, *b, node.point);
+                let gap = polyline_length(&[foot, node.point]);
+                let length = polyline_length(&[*a, *b]);
+                if gap <= ON_LINE_M && best.is_none_or(|(g, ..)| gap < g) {
+                    best = Some((gap, index, run + t * length, foot));
+                }
+                run += length;
+            }
+        }
+        if let Some((_, stretch, along_m, point)) = best {
+            found.push(RailPointAt {
+                node: node.id,
+                kind,
+                stretch,
+                along_m,
+                point,
+                tags: node.tags.clone(),
+            });
+        }
+    }
+    found.sort_by(|a, b| {
+        a.stretch
+            .cmp(&b.stretch)
+            .then(a.along_m.total_cmp(&b.along_m))
+            .then(a.node.cmp(&b.node))
+    });
+    found
+}
+
+/// The point of the segment `a`-`b` nearest to `p` and its place along the segment from 0 to 1.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the names of the two segments and their intersection, as in the textbook formula"
+)]
+fn nearest_on_segment(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> ((f64, f64), f64) {
+    let d = (b.0 - a.0, b.1 - a.1);
+    let len2 = d.0 * d.0 + d.1 * d.1;
+    let t = if len2 > 0.0 {
+        (((p.0 - a.0) * d.0 + (p.1 - a.1) * d.1) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    ((a.0 + t * d.0, a.1 + t * d.1), t)
+}
