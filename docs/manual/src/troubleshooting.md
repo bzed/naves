@@ -139,6 +139,19 @@ GUI or the MCP tools.
 The grade of a railway changes by more than 0.5 % from one piece to the next where the height solve could not keep it. The
 message gives the change found and the limit. Only the build reports it, not the GUI or the MCP tools.
 
+**`rail_earthwork_large` (warning)**
+The ground under a railway has to be cut or filled by more than 10 m to carry the track at its profile. The profile keeps
+its grade limits and the terrain follows it, so the cut or fill is made; the message names the stretch and the greatest
+depth, and there is one message for each run of the stretch, not for each place. Consider another line, a tunnel or
+a bridge in the data. Only the build reports it, not the GUI or the MCP tools.
+
+**`road_rail_conflict` (warning)**
+A road next to a railway cannot be driven (or misses the terrain, or wants another height than the track) where the
+railway's bed or its cut or fill slopes hold the ground. The railway wins the ground over the road (it keeps its grade
+limits), so the road gives way. The message names the road stretch and the rail stretch. The road's own finding is
+reported as well. Move the road or the railway in the data, or give the road a bridge. Only the build reports it, not the
+GUI or the MCP tools.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**

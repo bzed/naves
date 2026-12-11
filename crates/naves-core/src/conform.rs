@@ -27,7 +27,8 @@ use crate::bridgekind::samples;
 use crate::catalog::{Ceiling, SLICE_M};
 use crate::heightmap::Heightmap;
 use crate::lot::{LOT_MAX_MOVE_M, LotSurface, Polygon, segment_distance};
-use crate::profile::RoadStrip;
+use crate::profile::{RAIL_RANK, RoadStrip};
+use crate::rail::{RAIL_CUT_SLOPE, RAIL_FILL_SLOPE};
 
 /// Rise over run of the gentlest cutting: 45°. A cutting on a steeper hillside may be steeper, up to
 /// [`CUT_SLOPE_MAX`].
@@ -808,7 +809,13 @@ fn candidates(
             {
                 continue;
             }
-            let (cut, fill) = hillside_slopes(base, grid, vertex);
+            let rail = strip.rank >= RAIL_RANK;
+            let (cut, fill) = if rail {
+                // a railway's slopes are fixed (design 5.2), not led by the hillside
+                (narrow(RAIL_CUT_SLOPE), narrow(RAIL_FILL_SLOPE))
+            } else {
+                hillside_slopes(base, grid, vertex)
+            };
             let held = under.get(vertex).copied().flatten();
             let own_road =
                 held.is_some_and(|h| own.get(h.span).is_some_and(|o| o.contains(&index)));
@@ -827,8 +834,8 @@ fn candidates(
                 {
                     continue;
                 }
-                let steep =
-                    strip.side_slope.get(hit.segment).copied().unwrap_or(0.0) > FACE_SIDE_SLOPE;
+                let steep = !rail
+                    && strip.side_slope.get(hit.segment).copied().unwrap_or(0.0) > FACE_SIDE_SLOPE;
                 // the ring of a road inside the deck's width and its end guard takes at most the deck's surface:
                 // the vertex stays the road's (its earthwork continues), but the ground in the deck's footprint is
                 // never above the deck because of a shoulder. The core of the road, within its own width, is as it was.

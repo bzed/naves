@@ -54,7 +54,10 @@ use naves_core::osmcopy::{project_copy, project_data};
 use naves_core::osmkind::{PlaceName, place_names};
 use naves_core::profile::{Profiles, RoadStrip, solve_clearing, split_rail_strips};
 use naves_core::project::{HeightSolve, Project, Scale};
-use naves_core::rail::{PITCH_PIECES, RAIL_ENABLED, pitch_of_grade};
+use naves_core::rail::{
+    PITCH_PIECES, RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, RAIL_ENABLED, pitch_of_grade,
+};
+use naves_core::railbed::{bed_strips, claim_at, large_earthwork};
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadnet::{
     BridgeOverRoad, DroppedDuplicate, Levelled, RampDropped, RoadGraph, build_graph,
@@ -1273,6 +1276,21 @@ pub struct RailTrack {
     pub strips: Vec<RoadStrip>,
     /// The solved height and grade of every piece, by the id of its object.
     pub levels: BTreeMap<ObjectId, RailLevel>,
+    /// The bed of every railway stretch that is not a tunnel: what the terrain is shaped and painted for.
+    pub beds: Vec<RailBed>,
+}
+
+/// The bed of one railway stretch: the line and how wide the terrain is held level across it (design 5.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailBed {
+    /// The stretch's id.
+    pub stretch: String,
+    /// The OpenStreetMap line of the stretch in map metres.
+    pub points: Vec<(f64, f64)>,
+    /// The width of the bed in metres, not scaled: [`RAIL_BED_SINGLE_M`], or [`RAIL_BED_DOUBLE_M`] for two tracks or more.
+    pub width_m: f64,
+    /// Whether the terrain is shaped to it: not under a bridge.
+    pub shaped: bool,
 }
 
 impl RailTrack {
@@ -1295,6 +1313,130 @@ impl RailTrack {
             .collect();
         self.strips = strips;
     }
+
+    /// The stretch of every piece of the chains, flat, in the order the slots of the strips index them.
+    #[must_use]
+    pub fn piece_stretches(&self) -> Vec<String> {
+        self.chains
+            .iter()
+            .flatten()
+            .map(|piece| piece.slot.stretch.clone())
+            .collect()
+    }
+
+    /// The strips of the track cut into runs of one bed width ([`naves_core::railbed::bed_strips`]), the widths of
+    /// [`RailTrack::beds`]; with `shaped_only` a stretch that is not shaped (under a bridge) is left out.
+    #[must_use]
+    pub fn bed_strips(&self, strips: &[RoadStrip], shaped_only: bool) -> Vec<RoadStrip> {
+        let widths: BTreeMap<&str, (f64, bool)> = self
+            .beds
+            .iter()
+            .map(|b| (b.stretch.as_str(), (b.width_m, b.shaped)))
+            .collect();
+        bed_strips(strips, &self.piece_stretches(), &|id| {
+            widths
+                .get(id)
+                .filter(|(_, shaped)| *shaped || !shaped_only)
+                .map(|(width, _)| *width)
+        })
+    }
+}
+
+/// The longest straight of the chain of a trackbed, in metres: about a piece of track.
+const TRACKBED_PIECE_M: f64 = 25.0;
+
+/// The profile pieces of a trackbed (an abandoned line has no track pieces): its line cut into straights of at most
+/// [`TRACKBED_PIECE_M`], as pieces of the stretch with no model. They give the line a rail profile (the same limits as
+/// track) and the terrain its bed; no object is made of them. A point less than a metre from the one before it is
+/// dropped.
+fn trackbed_chain(stretch: &naves_core::roadnet::Stretch) -> Vec<PlacedRoad> {
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    for &p in &stretch.points {
+        if !(p.0.is_finite() && p.1.is_finite()) {
+            continue;
+        }
+        if points
+            .last()
+            .is_none_or(|q| (p.0 - q.0).hypot(p.1 - q.1) >= 1.0)
+        {
+            points.push(p);
+        }
+    }
+    let mut chain = Vec::new();
+    for pair in points.windows(2) {
+        let [a, b] = pair else { continue };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        let heading = (b.0 - a.0).atan2(b.1 - a.1);
+        let parts = (length / TRACKBED_PIECE_M).ceil().clamp(1.0, 10_000.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 1..=10000 above"
+        )]
+        let parts = parts as u32;
+        for i in 0..parts {
+            let at = |k: u32| {
+                let t = f64::from(k) / f64::from(parts);
+                naves_core::roadfit::Pose {
+                    x: a.0 + t * (b.0 - a.0),
+                    y: a.1 + t * (b.1 - a.1),
+                    heading,
+                }
+            };
+            let Ok(index) = u32::try_from(chain.len()) else {
+                return chain;
+            };
+            chain.push(PlacedRoad {
+                slot: naves_core::roadplace::Slot {
+                    stretch: stretch.id.clone(),
+                    index,
+                },
+                kind: PlacedKind::Piece,
+                family: stretch.family,
+                drivable: false,
+                model: String::new(),
+                origin: at(i),
+                start: at(i),
+                end: at(i + 1),
+                width: RAIL_BED_SINGLE_M,
+                scale: 1.0,
+                abreast: 1,
+            });
+        }
+    }
+    chain
+}
+
+/// Adds the bed of every stretch of `rails` that is not a tunnel to `track`, and for a trackbed (an abandoned line has no
+/// pieces) a chain of short straights along its line, so that it has a profile like any other rail and gets its bed.
+/// `tags` tell (trackbed only, spur or industrial, tracks) of a stretch.
+fn add_beds(
+    track: &mut RailTrack,
+    rails: &naves_core::roadnet::Rails,
+    tags: &dyn Fn(&naves_core::roadnet::Stretch) -> (bool, bool, u8),
+) {
+    for stretch in &rails.stretches {
+        if stretch.tunnel {
+            continue;
+        }
+        let (trackbed, _, tracks) = tags(stretch);
+        track.beds.push(RailBed {
+            stretch: stretch.id.clone(),
+            points: stretch.points.clone(),
+            width_m: if tracks >= 2 {
+                RAIL_BED_DOUBLE_M
+            } else {
+                RAIL_BED_SINGLE_M
+            },
+            shaped: !stretch.bridge,
+        });
+        if trackbed {
+            let chain = trackbed_chain(stretch);
+            if !chain.is_empty() {
+                track.chains.push(chain);
+            }
+        }
+    }
 }
 
 /// Places the track pieces of the railways (rail stage on): every rail stretch of `rails` (the stretches of the final
@@ -1313,34 +1455,38 @@ fn place_rails(
     catalog: &PieceCatalog,
 ) -> RailTrack {
     let mut track = RailTrack::default();
-    // (trackbed only, spur) of each way, from the rail features once
-    let mut way_flags: BTreeMap<i64, (bool, bool)> = BTreeMap::new();
+    // (trackbed only, spur, tracks) of each way, from the rail features once
+    let mut way_flags: BTreeMap<i64, (bool, bool, u8)> = BTreeMap::new();
     for f in features {
         if let FeatureKind::Rail {
             trackbed_only,
             service,
+            tracks,
             ..
         } = &f.kind
         {
-            let flags = way_flags.entry(f.way_id).or_default();
+            let flags = way_flags.entry(f.way_id).or_insert((false, false, 1));
             flags.0 |= *trackbed_only;
             flags.1 |= service.as_deref() == Some("spur");
+            flags.2 = flags.2.max(*tracks);
         }
     }
-    // (trackbed only, spur or industrial) of a stretch: any of its ways
-    let tags = |stretch: &naves_core::roadnet::Stretch| -> (bool, bool) {
-        let (mut trackbed, mut spur) = (false, false);
+    // (trackbed only, spur or industrial, tracks) of a stretch: any of its ways
+    let tags = |stretch: &naves_core::roadnet::Stretch| -> (bool, bool, u8) {
+        let (mut trackbed, mut spur, mut tracks) = (false, false, 1);
         for way in stretch_ways(&stretch.id) {
-            let (t, s) = way_flags.get(&way).copied().unwrap_or_default();
+            let (t, s, n) = way_flags.get(&way).copied().unwrap_or((false, false, 1));
             trackbed |= t;
             spur |= s || industrial.contains(&way);
+            tracks = tracks.max(n);
         }
-        (trackbed, spur)
+        (trackbed, spur, tracks)
     };
     let lines = place_rail_lines(catalog, &rails.stretches, &|s| tags(s).1, &|s| {
         s.tunnel || tags(s).0
     });
     track.chains = rail_chains(&lines);
+    add_beds(&mut track, rails, &tags);
     for line in lines {
         match line.outcome {
             Ok(placed) => {
@@ -1441,11 +1587,26 @@ fn place_roads(
         } else {
             empty_roads()
         };
-        return Ok(Roads {
+        let mut roads = Roads {
             profiles,
             rail_track,
             ..roads
-        });
+        };
+        // the rails are the only thing to shape the terrain to (on the lots' ground, where there are lots)
+        let beds = roads
+            .rail_track
+            .as_ref()
+            .map(|track| track.bed_strips(&track.strips, true))
+            .unwrap_or_default();
+        if !beds.is_empty() {
+            let start = roads.conformed.as_ref().map_or(base, |c| &c.heightmap);
+            let mut shaped = conform_held(start, &beds, &[], &[], &[], held)?;
+            if let Some(lots) = roads.conformed.take() {
+                shaped.conflicts.splice(0..0, lots.conflicts);
+            }
+            roads.conformed = Some(shaped);
+        }
+        return Ok(roads);
     }
     progress("Reading the road pieces of the game");
     let catalog = road_catalog(tools, &tools.cache_dir)?;
@@ -1494,7 +1655,15 @@ fn place_roads(
         HeightSolve::Joints => (
             conform_held(
                 base,
-                &earthwork_strips(&profiles.strips, &net, &plan.graph),
+                &{
+                    // the roads' strips, then the rails' beds (which rank above every road); the bridges refer to the
+                    // roads' strips by index, so the beds come last
+                    let mut strips = earthwork_strips(&profiles.strips, &net, &plan.graph);
+                    if let Some(track) = rail_track.as_ref() {
+                        strips.extend(track.bed_strips(&track.strips, true));
+                    }
+                    strips
+                },
                 &patches,
                 &lot_patches,
                 &spans,
@@ -1505,13 +1674,14 @@ fn place_roads(
         ),
         HeightSolve::Grid => {
             // the rails are solved in the same program as the roads
-            let rails = rail_track.as_ref().map(|track| {
-                (
-                    track.chains.as_slice(),
-                    track.strips.as_slice(),
-                    rail_max_grade,
-                )
-            });
+            // the beds are as wide as the stretch's (double track 10.5 m): the strips are cut where the width changes
+            let beds = rail_track
+                .as_ref()
+                .map(|track| track.bed_strips(&track.strips, false));
+            let rails = rail_track
+                .as_ref()
+                .zip(beds.as_deref())
+                .map(|(track, beds)| (track.chains.as_slice(), beds, rail_max_grade));
             let (conformed, profiles, findings, rail_strips) = solved_grid(
                 base,
                 &net,
@@ -2513,6 +2683,102 @@ pub fn paint_roads(
     }
 }
 
+/// Paints the beds of the railways on the ground: every bed that is not under a bridge is painted along its line with
+/// its width and 2 m more, as [`SurfaceClass::Soil`]: the surface of the bed is gravel (design 5.2),
+/// and the ground has no gravel layer yet. The path of an abandoned line (its gravel path) lies on it, painted the same.
+pub fn paint_rails(surfaces: &mut SurfaceGrid, beds: &[RailBed]) {
+    for bed in beds.iter().filter(|bed| bed.shaped) {
+        surfaces.stroke(
+            &bed.points,
+            bed.width_m + ROAD_BED_MARGIN_M,
+            SurfaceClass::Soil,
+        );
+    }
+}
+
+/// The findings about the earthwork of the railways: `rail_earthwork_large` for each run of a stretch whose cut or fill
+/// at the bed exceeds [`naves_core::rail::RAIL_EARTHWORK_REPORT_M`], and `road_rail_conflict` for each road finding in
+/// `found` ([`Rule::RoadNotDrivable`], [`Rule::RoadMissesTerrain`], [`Rule::RoadConflict`]) that lies where a rail's bed
+/// or slopes claim the ground ([`claim_at`]), once for each pair of stretches and 50 m square. The conflict comes in
+/// addition to the road's own finding, so that the count of road findings stays what it was. `beds` are the rails' beds,
+/// `ids` the stretch of each of their pieces, `base` the ground before the shaping.
+fn rail_bed_violations(
+    beds: &[RoadStrip],
+    ids: &[String],
+    net: &PlacedNetwork,
+    base: &Heightmap,
+    found: &[Violation],
+) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for large in large_earthwork(beds, ids, base) {
+        out.push(Violation {
+            rule: Rule::RailEarthworkLarge,
+            at: large.at,
+            message: format!(
+                "railway stretch {} needs a {} of {:.1} m at its bed, more than {:.0} m; the track keeps its limits and \
+                 the ground is shaped to it",
+                large.stretch,
+                if large.fill { "fill" } else { "cut" },
+                large.depth_m,
+                naves_core::rail::RAIL_EARTHWORK_REPORT_M
+            ),
+        });
+    }
+    let mut seen: BTreeSet<(String, String, i64, i64)> = BTreeSet::new();
+    for v in found.iter().filter(|v| {
+        matches!(
+            v.rule,
+            Rule::RoadNotDrivable | Rule::RoadMissesTerrain | Rule::RoadConflict
+        )
+    }) {
+        let Some(claim) = claim_at(beds, base, v.at) else {
+            continue;
+        };
+        let rail = beds
+            .get(claim.strip)
+            .and_then(|strip| strip.slots.get(claim.segment))
+            .and_then(|slot| ids.get(*slot));
+        let road = nearest_road(net, v.at);
+        let (Some(rail), Some(road)) = (rail, road) else {
+            continue;
+        };
+        // a floor of the 50 m square the place lies in
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "map coordinates are far below i64"
+        )]
+        let square = (
+            (v.at.0 / 50.0).floor() as i64,
+            (v.at.1 / 50.0).floor() as i64,
+        );
+        if seen.insert((road.clone(), rail.clone(), square.0, square.1)) {
+            out.push(Violation {
+                rule: Rule::RoadRailConflict,
+                at: v.at,
+                message: format!(
+                    "road stretch {road} cannot be kept where the bed or slopes of railway stretch {rail} hold the \
+                     ground (the railway keeps its profile): {}",
+                    v.message
+                ),
+            });
+        }
+    }
+    out
+}
+
+/// The stretch of the placed road nearest to `at` (by the straight from the start to the end of each piece).
+fn nearest_road(net: &PlacedNetwork, at: (f64, f64)) -> Option<String> {
+    net.roads
+        .iter()
+        .map(|road| {
+            let line = [(road.start.x, road.start.y), (road.end.x, road.end.y)];
+            (polyline_distance(&line, at), &road.slot.stretch)
+        })
+        .filter(|(d, _)| d.is_finite())
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, stretch)| stretch.clone())
+}
+
 fn polyline_distance(points: &[(f64, f64)], at: (f64, f64)) -> f64 {
     points
         .windows(2)
@@ -2785,6 +3051,9 @@ pub fn generate_from(
     terrain.merge(finish);
     // the railways' track pieces were placed and solved with the roads (rail stage on)
     let mut rail_track = roads.rail_track.take().unwrap_or_default();
+    // the rails' beds as the terrain was shaped to them, and the stretch of each piece, for the checks below
+    let rail_beds = rail_track.bed_strips(&rail_track.strips, true);
+    let rail_ids = rail_track.piece_stretches();
     let features = read.features;
     let (edits, edits_outside) = (read.edits, read.outside);
 
@@ -2892,6 +3161,7 @@ pub fn generate_from(
         &roads.net,
         roads.catalog.as_ref(),
     );
+    paint_rails(&mut surfaces, &rail_track.beds);
 
     progress("Checking the roads");
     let pieces = check_roads_on_terrain(
@@ -2938,6 +3208,11 @@ pub fn generate_from(
     }
     if !rail_track.violations.is_empty() {
         violations.append(&mut rail_track.violations);
+        sort_violations(&mut violations);
+    }
+    let found = rail_bed_violations(&rail_beds, &rail_ids, &roads.net, &base, &violations);
+    if !found.is_empty() {
+        violations.extend(found);
         sort_violations(&mut violations);
     }
     let found = edit_violations(&edits, &edits_outside, &terrain, &frame);

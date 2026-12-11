@@ -544,6 +544,10 @@ fn violations_are_sorted() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the list names every rule once, in order"
+)]
 fn the_rule_ids_are_distinct_snake_case_words() {
     let rules = [
         Rule::RoadNotDrivable,
@@ -605,6 +609,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RailGap,
         Rule::RailGrade,
         Rule::RailGradeChange,
+        Rule::RoadRailConflict,
+        Rule::RailEarthworkLarge,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();

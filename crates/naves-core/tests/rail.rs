@@ -1449,3 +1449,210 @@ mod solve {
         );
     }
 }
+
+/// The bed of a railway in the terrain: level across, the rail's slopes, double track, rank, large earthwork.
+mod earthwork {
+    use naves_core::conform::{Conformed, conform, core_reach_m};
+    use naves_core::heightmap::Heightmap;
+    use naves_core::profile::{RAIL_RANK, RoadStrip};
+    use naves_core::rail::{
+        RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, RAIL_CUT_SLOPE, RAIL_EARTHWORK_REPORT_M,
+        RAIL_FILL_SLOPE,
+    };
+    use naves_core::railbed::{bed_strips, claim_at, large_earthwork};
+
+    /// A terrain of `size` vertices `cell` metres apart with the height `f(x, y)`.
+    fn terrain(size: u32, cell: f32, f: impl Fn(f64, f64) -> f64) -> Heightmap {
+        let mut h = Vec::new();
+        for row in 0..size {
+            for col in 0..size {
+                h.push(f(
+                    f64::from(col) * f64::from(cell),
+                    f64::from(row) * f64::from(cell),
+                ) as f32);
+            }
+        }
+        Heightmap {
+            size,
+            cell_m: cell,
+            h,
+        }
+    }
+
+    /// A strip along x = 300 from y = 40 to y = 560 at `height`, with a joint every 20 m, one slot a segment.
+    fn strip(height: f64, half_width: f64, rank: u8) -> RoadStrip {
+        let joints: Vec<(f64, f64, f64)> = (0..=26)
+            .map(|i| (300.0, 40.0 + 20.0 * f64::from(i), height))
+            .collect();
+        RoadStrip {
+            slots: (0..26).collect(),
+            joints,
+            bridge: Vec::new(),
+            junction: Vec::new(),
+            side_slope: Vec::new(),
+            half_width,
+            rank,
+        }
+    }
+
+    fn height_at(out: &Conformed, x: f64, y: f64) -> f64 {
+        f64::from(out.heightmap.sample(x, y).height)
+    }
+
+    #[test]
+    fn the_bed_is_level_across_and_slopes_1_5_and_2() {
+        // a hillside that rises 0.5 m for every metre to the east: a cut on the east side, a fill on the west
+        let base = terrain(100, 6.25, |x, _| 100.0 + 0.5 * (x - 300.0));
+        let rail = strip(100.0, RAIL_BED_SINGLE_M / 2.0, RAIL_RANK);
+        let out = conform(&base, std::slice::from_ref(&rail), &[]).unwrap();
+        let reach = core_reach_m(RAIL_BED_SINGLE_M / 2.0, 6.25);
+        // level across the bed and its ring, whatever the ground does
+        for d in [-reach + 6.25, -3.0, 0.0, 3.0, reach - 6.25] {
+            let h = height_at(&out, 300.0 + d, 300.0);
+            assert!((h - 100.0).abs() < 0.05, "{d} m from the line: {h}");
+        }
+        // the cut rises 1 m for every 1.5 m (1:1.5), the fill falls 1 m for every 2 m (1:2)
+        let rise = |a: f64, b: f64| {
+            (height_at(&out, 300.0 + b, 300.0) - height_at(&out, 300.0 + a, 300.0)) / (b - a)
+        };
+        let cut = rise(reach + 6.0, reach + 14.0);
+        assert!(
+            (cut - RAIL_CUT_SLOPE).abs() < 0.08,
+            "cut slope {cut}, wanted {RAIL_CUT_SLOPE}"
+        );
+        let fill = rise(-reach - 14.0, -reach - 6.0);
+        assert!(
+            (fill - RAIL_FILL_SLOPE).abs() < 0.08,
+            "fill slope {fill}, wanted {RAIL_FILL_SLOPE}"
+        );
+    }
+
+    #[test]
+    fn a_road_is_not_given_the_rail_slopes() {
+        let base = terrain(100, 6.25, |x, _| 100.0 + 0.5 * (x - 300.0));
+        let across = |rank: u8| {
+            let strip = strip(100.0, 3.0, rank);
+            let out = conform(&base, std::slice::from_ref(&strip), &[]).unwrap();
+            (height_at(&out, 313.0, 300.0) - height_at(&out, 309.0, 300.0)) / 4.0
+        };
+        // a road on this hillside cuts at 1:1 at least, a rail at 1:1.5
+        let (road, rail) = (across(3), across(RAIL_RANK));
+        assert!(road > 0.9, "road cut slope {road}");
+        assert!((rail - RAIL_CUT_SLOPE).abs() < 0.1, "rail cut slope {rail}");
+    }
+
+    #[test]
+    fn double_track_bed_is_10_5_m() {
+        let ids: Vec<String> = (0..26)
+            .map(|i| {
+                if (10..16).contains(&i) {
+                    "double"
+                } else {
+                    "single"
+                }
+                .to_string()
+            })
+            .collect();
+        let bed = |id: &str| match id {
+            "double" => Some(RAIL_BED_DOUBLE_M),
+            _ => Some(RAIL_BED_SINGLE_M),
+        };
+        let whole = strip(100.0, RAIL_BED_SINGLE_M / 2.0, RAIL_RANK);
+        let runs = bed_strips(std::slice::from_ref(&whole), &ids, &bed);
+        let halves: Vec<f64> = runs.iter().map(|s| s.half_width).collect();
+        assert_eq!(halves, [3.0, 5.25, 3.0]);
+        // the runs join: each starts where the one before ends, with the same rank
+        assert_eq!(runs[0].joints.last(), runs[1].joints.first());
+        assert_eq!(runs[1].joints.last(), runs[2].joints.first());
+        assert!(runs.iter().all(|s| s.rank == RAIL_RANK));
+        // and the terrain holds the wider bed along the double track: 5 m from the line is bed, at the same height
+        let base = terrain(100, 6.25, |x, _| 100.0 + 0.5 * (x - 300.0));
+        let out = conform(&base, &runs, &[]).unwrap();
+        for d in [-5.0, 5.0] {
+            let h = height_at(&out, 300.0 + d, 40.0 + 20.0 * 13.0);
+            assert!((h - 100.0).abs() < 0.05, "{d} m from the double track: {h}");
+        }
+        // a stretch that is not shaped (a bridge) is left out, and splits the strip
+        let none = |id: &str| (id != "double").then_some(RAIL_BED_SINGLE_M);
+        let split = bed_strips(std::slice::from_ref(&whole), &ids, &none);
+        assert_eq!(split.len(), 2);
+    }
+
+    #[test]
+    fn a_rail_wins_the_ground_over_a_road_of_any_rank() {
+        // a road beside the rail wants another height on the same ground: the rail's height holds there
+        let base = terrain(100, 6.25, |_, _| 100.0);
+        let rail = strip(104.0, RAIL_BED_SINGLE_M / 2.0, RAIL_RANK);
+        let mut road = strip(100.0, 3.5, 6);
+        for j in &mut road.joints {
+            j.0 = 308.0;
+        }
+        let out = conform(&base, &[road, rail], &[]).unwrap();
+        let h = height_at(&out, 300.0, 300.0);
+        assert!((h - 104.0).abs() < 0.05, "the rail's bed: {h}");
+        // the road's own centre line is in the rail's ring
+        let at_road = height_at(&out, 308.0, 300.0);
+        assert!((at_road - 104.0).abs() < 0.05 || (at_road - 100.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn side_by_side_rail_and_road_conflict_is_claimed() {
+        let base = terrain(100, 6.25, |x, _| 100.0 + 0.5 * (x - 300.0));
+        let rail = strip(100.0, RAIL_BED_SINGLE_M / 2.0, RAIL_RANK);
+        let rails = [rail];
+        // on the bed, on the cut's slope (the ground there is far above the bed) and on the fill's slope
+        for x in [300.0, 315.0, 285.0] {
+            let claim = claim_at(&rails, &base, (x, 300.0)).expect("claimed");
+            assert_eq!(claim.strip, 0);
+            assert!((claim.height - 100.0).abs() < 1e-9);
+        }
+        // far from the line, the slope has met the ground long before
+        assert!(claim_at(&rails, &base, (500.0, 300.0)).is_none());
+        assert!(claim_at(&rails, &base, (100.0, 300.0)).is_none());
+        // beside it on level ground at the bed's height only the bed and its ring are claimed
+        let flat = terrain(100, 6.25, |_, _| 100.0);
+        assert!(claim_at(&rails, &flat, (305.0, 300.0)).is_some());
+        assert!(claim_at(&rails, &flat, (330.0, 300.0)).is_none());
+    }
+
+    #[test]
+    fn a_deep_cut_is_reported_large() {
+        // a ridge 15 m high across the line at y = 300, and a bump of 8 m at y = 500
+        let base = terrain(100, 6.25, |_, y| {
+            100.0
+                + 15.0 * (-((y - 300.0) / 20.0).powi(2)).exp()
+                + 8.0 * (-((y - 500.0) / 20.0).powi(2)).exp()
+        });
+        let rail = strip(100.0, RAIL_BED_SINGLE_M / 2.0, RAIL_RANK);
+        let mut ids: Vec<String> = vec!["a:1-2".to_string(); 26];
+        let large = large_earthwork(std::slice::from_ref(&rail), &ids, &base);
+        assert_eq!(large.len(), 1, "{large:?}");
+        assert_eq!(large[0].stretch, "a:1-2");
+        assert!(!large[0].fill);
+        assert!(
+            large[0].depth_m > RAIL_EARTHWORK_REPORT_M && large[0].depth_m < 15.5,
+            "{}",
+            large[0].depth_m
+        );
+        assert!((large[0].at.1 - 300.0).abs() < 25.0, "{:?}", large[0].at);
+        // a run is cut at the stretch's end: two stretches over one ridge make two reports
+        for id in &mut ids[..13] {
+            *id = "b:3-4".to_string();
+        }
+        let two = large_earthwork(std::slice::from_ref(&rail), &ids, &base);
+        assert_eq!(two.len(), 2, "{two:?}");
+        // fill is told from cut
+        let hollow = terrain(100, 6.25, |_, _| 85.0);
+        let fill = large_earthwork(std::slice::from_ref(&rail), &ids, &hollow);
+        assert!(
+            fill.iter()
+                .all(|l| l.fill && (l.depth_m - 15.0).abs() < 1e-3)
+        );
+        // 10 m exactly is not large
+        let edge = terrain(100, 6.25, |_, _| 90.0);
+        assert_eq!(
+            large_earthwork(std::slice::from_ref(&rail), &ids, &edge).len(),
+            0
+        );
+    }
+}

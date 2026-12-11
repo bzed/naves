@@ -187,6 +187,38 @@ fn project(proj: &Path, with_rail: bool) -> Project {
 
 /// [`project`], and with `short` also a line of 100.3 m (way 23): not a sum of the synthetic straights.
 fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
+    project_full(
+        proj,
+        Ways {
+            rail: with_rail,
+            short,
+            beside: false,
+            road: true,
+        },
+    )
+}
+
+/// Which ways [`project_full`] writes.
+#[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one switch for each way the test project may have"
+)]
+struct Ways {
+    rail: bool,
+    short: bool,
+    beside: bool,
+    road: bool,
+}
+
+/// [`project_with`], and with `beside` also a road (way 30) 8 m from the double track (way 20), the length of the map.
+fn project_full(proj: &Path, ways: Ways) -> Project {
+    let Ways {
+        rail: with_rail,
+        short,
+        beside,
+        road,
+    } = ways;
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
     std::fs::write(proj.join("dem/hollow.tif"), dem()).unwrap();
@@ -201,12 +233,20 @@ fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
         (90, lat_of(300.0), lon_of(100.0)),
         (91, lat_of(300.0), lon_of(200.3)),
         (81, lat_of(850.0), lon_of(900.0)),
+        (30, lat_of(208.0), lon_of(100.0)),
+        (31, lat_of(208.0), lon_of(900.0)),
     ];
-    let mut ways = vec![(10, vec![50, 51], vec![("highway", "service")])];
+    let mut ways = Vec::new();
+    if road {
+        ways.push((10, vec![50, 51], vec![("highway", "service")]));
+    }
     if with_rail {
         ways.push((20, vec![60, 61], vec![("railway", "rail"), ("tracks", "2")]));
         ways.push((21, vec![70, 71], vec![("railway", "abandoned")]));
         ways.push((22, vec![80, 81], vec![("railway", "narrow_gauge")]));
+    }
+    if beside {
+        ways.push((30, vec![30, 31], vec![("highway", "tertiary")]));
     }
     if short {
         ways.push((23, vec![90, 91], vec![("railway", "rail")]));
@@ -452,10 +492,10 @@ fn with_rail_on_the_track_stands_on_the_rail_profile() {
         .windows(2)
         .fold(0.0_f64, |m, w| m.max((w[1] - w[0]).abs()));
     assert!(change <= 0.005 + 2e-3, "biggest change of grade {change}");
-    // so the track does not follow the ground into the hollow
+    // so the track does not follow the ground into the hollow (the terrain is shaped to the track, the base is not)
     let off = track
         .iter()
-        .map(|t| (t.3 - f64::from(on.heightmap.sample(t.1, t.2).height)).abs())
+        .map(|t| (t.3 - f64::from(on.base.sample(t.1, t.2).height)).abs())
         .fold(0.0_f64, f64::max);
     assert!(off > 0.3, "the track follows the ground: {off} m");
     // the same build twice stands at the same heights
@@ -511,4 +551,167 @@ fn a_rail_that_does_not_close_keeps_its_track_and_is_reported() {
         o.id.as_ref()
             .is_some_and(|id| id.to_string().starts_with("rail/23:"))
     }));
+}
+
+/// The piece of the track with the most fill or cut under it, among those of a stretch that starts with `prefix`: the
+/// place, the height of the track and the ground there.
+fn deepest(on: &naves_export::generate::Generated, prefix: &str) -> (f64, f64, f64, f64) {
+    let mut best = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    for (o, h) in on.objects.iter().zip(&on.heights) {
+        let Some(id) = o.id.as_ref().filter(|id| id.feature.starts_with(prefix)) else {
+            continue;
+        };
+        let _ = id;
+        let ground = f64::from(on.base.sample(o.x, o.y).height);
+        if (f64::from(*h) - ground).abs() > (best.2 - best.3).abs() {
+            best = (o.x, o.y, f64::from(*h), ground);
+        }
+    }
+    best
+}
+
+fn at(on: &naves_export::generate::Generated, x: f64, y: f64) -> f64 {
+    f64::from(on.heightmap.sample(x, y).height)
+}
+
+#[test]
+fn with_rail_on_the_bed_is_level_across_and_double_track_is_wider() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    // the double track (way 20) is held level to 5.25 m and its ring; the single narrow gauge line (way 22) is not
+    let (x, y, track, ground) = deepest(&on, "20:");
+    assert!((track - ground).abs() > 0.5, "{track} over {ground}");
+    for dy in [0.0, 3.0, -3.0, 6.0, -6.0] {
+        let h = at(&on, x, y + dy);
+        assert!(
+            (h - track).abs() < 0.1,
+            "double track, {dy} m across: {h} not {track}"
+        );
+    }
+    assert!(
+        (at(&on, x, y + 11.0) - ground).abs() < 0.1,
+        "the slope has ended"
+    );
+    let (x, y, track, ground) = deepest(&on, "22:");
+    assert!((track - ground).abs() > 0.5, "{track} over {ground}");
+    for dy in [0.0, 3.0, -3.0] {
+        assert!((at(&on, x, y + dy) - track).abs() < 0.1);
+    }
+    assert!(
+        at(&on, x, y + 6.0) < track - 0.3,
+        "single track: the bed is narrower, the slope starts at 6 m"
+    );
+}
+
+#[test]
+fn with_rail_on_a_trackbed_gets_the_profile_and_the_bed() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    // the abandoned line (way 21) has no pieces, but it is shaped: along it the ground differs from the build without
+    // the stage, and the bed is level across
+    let y = 300.0;
+    let shaped = (400..=600)
+        .step_by(10)
+        .map(|x| (at(&on, f64::from(x), y) - at(&off, f64::from(x), y)).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(shaped > 0.3, "the trackbed is not shaped: {shaped}");
+    let x = (400..=600)
+        .step_by(10)
+        .max_by(|a, b| {
+            let d = |x: &i32| (at(&on, f64::from(*x), y) - at(&off, f64::from(*x), y)).abs();
+            d(a).total_cmp(&d(b))
+        })
+        .map(f64::from)
+        .unwrap();
+    for dy in [-4.0, -2.0, 2.0, 4.0] {
+        assert!((at(&on, x, y + dy) - at(&on, x, y)).abs() < 0.1, "{dy}");
+    }
+    assert!(on.objects.iter().all(|o| {
+        o.id.as_ref()
+            .is_none_or(|id| !id.feature.starts_with("21:"))
+    }));
+}
+
+#[test]
+fn the_grid_solve_gives_the_double_track_its_wider_bed() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, true);
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let (x, y, track, ground) = deepest(&on, "20:");
+    assert!((track - ground).abs() > 0.5, "{track} over {ground}");
+    for dy in [0.0, 4.0, -4.0] {
+        assert!((at(&on, x, y + dy) - track).abs() < 0.2, "{dy}");
+    }
+    // beyond the bed the bank leaves it and meets the ground again
+    assert!(at(&on, x, y + 11.0) - f64::from(on.base.sample(x, y + 11.0).height) < 0.01);
+}
+
+#[test]
+fn side_by_side_rail_and_road_conflict_is_reported() {
+    let (_dir, env, proj) = setup();
+    let p = project_full(
+        &proj,
+        Ways {
+            rail: true,
+            short: false,
+            beside: true,
+            road: true,
+        },
+    );
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let conflicts: Vec<_> = on
+        .violations
+        .iter()
+        .filter(|v| v.rule.id() == "road_rail_conflict")
+        .collect();
+    assert!(!conflicts.is_empty(), "{:?}", on.violations);
+    // both stretches are named
+    assert!(
+        conflicts
+            .iter()
+            .all(|v| v.message.contains("30:") && v.message.contains("20:")),
+        "{conflicts:?}"
+    );
+    // in addition to the road's own finding, at the same place
+    for c in &conflicts {
+        assert!(
+            on.violations.iter().any(|v| v.at == c.at
+                && matches!(
+                    v.rule.id(),
+                    "road_not_drivable" | "road_misses_terrain" | "road_conflict"
+                )),
+            "{c:?}"
+        );
+    }
+    // without the rail stage there is nothing to conflict with
+    let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
+    assert!(
+        off.violations
+            .iter()
+            .all(|v| v.rule.id() != "road_rail_conflict")
+    );
+}
+
+#[test]
+fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
+    let (_dir, env, proj) = setup();
+    let p = project_full(
+        &proj,
+        Ways {
+            rail: true,
+            short: false,
+            beside: false,
+            road: false,
+        },
+    );
+    let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let (x, y, track, ground) = deepest(&on, "20:");
+    assert!((track - ground).abs() > 0.5, "{track} over {ground}");
+    assert!((at(&on, x, y) - track).abs() < 0.1);
+    assert!((at(&off, x, y) - ground).abs() < 0.1);
 }

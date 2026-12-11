@@ -1,0 +1,215 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The bed of a railway in the terrain: the strips the ground is shaped to, where a rail claims the ground of a road,
+//! and where a cut or fill is large (spec 5.2 "Track bed", 5.3 "Rank").
+//!
+//! The terrain is shaped by [`crate::conform`]: a strip of [`crate::profile::RAIL_RANK`] is held level across at the
+//! rail profile's height over the bed (half the bed width and the shoulder ring), with the rail's cut and fill slopes
+//! beyond it. The rail's profile is never bent for the ground (the limits of [`crate::rail`] hold); the earthwork
+//! follows it, and a large one is only reported.
+
+use crate::conform::{MAX_EARTHWORK_M, core_reach_m};
+use crate::heightmap::Heightmap;
+use crate::profile::RoadStrip;
+use crate::rail::{RAIL_CUT_SLOPE, RAIL_EARTHWORK_REPORT_M, RAIL_FILL_SLOPE};
+
+/// The strips of a railway cut into runs of one bed width: each run is a strip of its own, with half the bed width of
+/// its stretches as `half_width`, the joints it covers and its part of the flags. `ids` give the stretch of each piece
+/// (by the slot of the strips, which index the pieces of the rails alone); `bed` gives the width of the bed of a
+/// stretch in metres, or `None` for a stretch that is not shaped (a bridge, a tunnel). Segments of such a stretch,
+/// and segments with no piece, are left out, which splits the strip there.
+#[must_use]
+pub fn bed_strips(
+    strips: &[RoadStrip],
+    ids: &[String],
+    bed: &dyn Fn(&str) -> Option<f64>,
+) -> Vec<RoadStrip> {
+    let mut out = Vec::new();
+    for strip in strips {
+        let segments = strip.joints.len().saturating_sub(1);
+        // (first segment, width) of the run being collected
+        let mut run: Option<(usize, f64)> = None;
+        for k in 0..=segments {
+            let width = (k < segments)
+                .then(|| {
+                    let slot = *strip.slots.get(k)?;
+                    bed(ids.get(slot)?)
+                })
+                .flatten()
+                .filter(|w| w.is_finite() && *w > 0.0);
+            match (run, width) {
+                (Some((_, w)), Some(next)) if (w - next).abs() < 1e-9 => {}
+                _ => {
+                    if let Some((first, w)) = run.take() {
+                        out.push(run_strip(strip, first, k, w));
+                    }
+                    run = width.map(|w| (k, w));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The part of `strip` from segment `first` up to (not including) segment `end`, as a strip of the bed `width`.
+fn run_strip(strip: &RoadStrip, first: usize, end: usize, width: f64) -> RoadStrip {
+    let part = |flags: &[bool]| -> Vec<bool> {
+        (first..end)
+            .map(|k| flags.get(k).copied().unwrap_or(false))
+            .collect()
+    };
+    RoadStrip {
+        slots: strip.slots.get(first..end).unwrap_or_default().to_vec(),
+        joints: strip.joints.get(first..=end).unwrap_or_default().to_vec(),
+        bridge: part(&strip.bridge),
+        junction: part(&strip.junction),
+        side_slope: (first..end)
+            .map(|k| strip.side_slope.get(k).copied().unwrap_or(0.0))
+            .collect(),
+        half_width: width / 2.0,
+        rank: strip.rank,
+    }
+}
+
+/// The rail that claims the ground at a place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Claim {
+    /// The index of the rail strip.
+    pub strip: usize,
+    /// The index of the segment of the strip that is nearest.
+    pub segment: usize,
+    /// The height of the rail's profile there, in metres.
+    pub height: f64,
+}
+
+/// The rail strip whose bed or slopes reach the place `at` over the ground `base`, the nearest one if several do.
+///
+/// A place is claimed when it lies within the bed (half the bed width and the shoulder ring of
+/// [`crate::conform::core_reach_m`]) or on the slope beside it: the slope leaves the bed's edge at the rail's height and
+/// meets the ground after `|rail height - ground| / slope` metres, [`RAIL_FILL_SLOPE`] where the rail is above the
+/// ground and [`RAIL_CUT_SLOPE`] where it is below.
+#[must_use]
+pub fn claim_at(strips: &[RoadStrip], base: &Heightmap, at: (f64, f64)) -> Option<Claim> {
+    let ground = f64::from(base.sample(at.0, at.1).height);
+    let cell = f64::from(base.cell_m);
+    let mut best: Option<(f64, Claim)> = None;
+    for (index, strip) in strips.iter().enumerate() {
+        for (segment, pair) in strip.joints.windows(2).enumerate() {
+            let [a, b] = pair else { continue };
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let length2 = dx * dx + dy * dy;
+            let t = if length2 > 0.0 {
+                (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let distance = (at.0 - a.0 - t * dx).hypot(at.1 - a.1 - t * dy);
+            let height = a.2 + t * (b.2 - a.2);
+            let beyond = distance - core_reach_m(strip.half_width, cell);
+            let depth = height - ground;
+            let slope = if depth > 0.0 {
+                RAIL_FILL_SLOPE
+            } else {
+                RAIL_CUT_SLOPE
+            };
+            // the earthwork of conform stops at MAX_EARTHWORK_M from the bed
+            let claimed =
+                distance.is_finite() && beyond <= (depth.abs() / slope).min(MAX_EARTHWORK_M);
+            if claimed && best.is_none_or(|(d, _)| distance < d) {
+                best = Some((
+                    distance,
+                    Claim {
+                        strip: index,
+                        segment,
+                        height,
+                    },
+                ));
+            }
+        }
+    }
+    best.map(|(_, claim)| claim)
+}
+
+/// A run of a rail's bed where the cut or fill is larger than [`RAIL_EARTHWORK_REPORT_M`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LargeEarthwork {
+    /// The id of the stretch.
+    pub stretch: String,
+    /// The place where it is deepest, in map metres.
+    pub at: (f64, f64),
+    /// The greatest depth of the run, in metres.
+    pub depth_m: f64,
+    /// Whether the bed lies above the ground (a fill) or below it (a cut).
+    pub fill: bool,
+}
+
+/// Where the cut or fill under the rail's centre line, from the profile to the original ground `base`, exceeds
+/// [`RAIL_EARTHWORK_REPORT_M`]: one record for each contiguous run on a stretch (not one for each cell), with the
+/// greatest depth. The line is read every half cell. `ids` give the stretch of each piece, as for [`bed_strips`].
+#[must_use]
+pub fn large_earthwork(
+    strips: &[RoadStrip],
+    ids: &[String],
+    base: &Heightmap,
+) -> Vec<LargeEarthwork> {
+    let step = (f64::from(base.cell_m) / 2.0).max(0.5);
+    let mut out = Vec::new();
+    for strip in strips {
+        let mut run: Option<LargeEarthwork> = None;
+        for (k, pair) in strip.joints.windows(2).enumerate() {
+            let [from, to] = pair else { continue };
+            let stretch = strip
+                .slots
+                .get(k)
+                .and_then(|slot| ids.get(*slot))
+                .map_or("", String::as_str);
+            let length = (to.0 - from.0).hypot(to.1 - from.1);
+            if !length.is_finite() {
+                continue;
+            }
+            // `length / step` is a small positive count, so the round trip through f64 loses nothing
+            let steps = length_steps(length, step);
+            for step_no in 0..=steps {
+                let t = f64::from(step_no) / f64::from(steps);
+                let (px, py) = (from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1));
+                let depth = (from.2 + t * (to.2 - from.2)) - f64::from(base.sample(px, py).height);
+                let large = depth.abs() > RAIL_EARTHWORK_REPORT_M;
+                match run.as_mut() {
+                    Some(r) if large && r.stretch == stretch => {
+                        if depth.abs() > r.depth_m {
+                            r.depth_m = depth.abs();
+                            r.at = (px, py);
+                            r.fill = depth > 0.0;
+                        }
+                    }
+                    _ => {
+                        out.extend(run.take());
+                        if large {
+                            run = Some(LargeEarthwork {
+                                stretch: stretch.to_string(),
+                                at: (px, py),
+                                depth_m: depth.abs(),
+                                fill: depth > 0.0,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        out.extend(run.take());
+    }
+    out
+}
+
+/// The number of steps of `step` metres along `length` metres, at least 1 and at most 10 000.
+fn length_steps(length: f64, step: f64) -> u32 {
+    let n = (length / step).ceil().clamp(1.0, 10_000.0);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 1..=10000 above"
+    )]
+    let steps = n as u32;
+    steps
+}

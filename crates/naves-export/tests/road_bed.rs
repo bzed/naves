@@ -371,3 +371,30 @@ fn an_aisle_across_two_touching_lots_is_not_painted() {
         "in lot one"
     );
 }
+
+// ---- the bed of a railway ----
+
+#[test]
+fn a_rail_bed_is_painted_as_wide_as_the_bed_and_not_under_a_bridge() {
+    use naves_export::generate::{RailBed, paint_rails};
+    let bed = |id: &str, y: f64, width: f64, shaped: bool| RailBed {
+        stretch: id.to_string(),
+        points: vec![(50.0, y), (400.0, y)],
+        width_m: width,
+        shaped,
+    };
+    let mut surfaces = SurfaceGrid::from_fn(500, 1.0, |_, _| SurfaceClass::Grass);
+    paint_rails(
+        &mut surfaces,
+        &[
+            bed("single", 100.0, 6.0, true),
+            bed("double", 200.0, 10.5, true),
+            bed("bridge", 300.0, 6.0, false),
+        ],
+    );
+    let soil = |x: f64, y: f64| surfaces.at(x, y) == SurfaceClass::Soil;
+    assert!(soil(200.0, 100.0) && soil(200.0, 203.0));
+    assert!(!soil(200.0, 105.5), "the single bed is 6 m and a margin");
+    assert!(soil(200.0, 205.5), "the double bed is wider");
+    assert!(!soil(200.0, 300.0), "no bed under a bridge");
+}

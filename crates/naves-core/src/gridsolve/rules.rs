@@ -28,6 +28,7 @@ use crate::heightmap::Heightmap;
 use crate::limits;
 use crate::profile::RoadStrip;
 use crate::qp;
+use crate::rail::{RAIL_CUT_SLOPE, RAIL_FILL_SLOPE};
 use crate::rail::{RAIL_GRADE_CHANGE, RAIL_GRADE_CHANGE_RUN_M, RAIL_MAX_GRADE};
 use crate::roadplace::PlacedNetwork;
 
@@ -639,8 +640,16 @@ impl<'a> Builder<'a> {
         let mut union: BTreeSet<usize> = corridor.vertices.iter().copied().collect();
         union.extend(corridor.fixed.iter().copied());
         let fill = self.fill(segments, &union);
-        let fill_limit = FILL_SLOPE * cell;
-        let cut_limit = CUT_SLOPE * cell;
+        // a bank beside a railway keeps the rail's slopes (1:2 fill, 1:1.5 cut), any other the road's
+        let limits = |rail: bool| {
+            if rail {
+                (RAIL_FILL_SLOPE * cell, RAIL_CUT_SLOPE * cell)
+            } else {
+                (FILL_SLOPE * cell, CUT_SLOPE * cell)
+            }
+        };
+        let rail_of = |vertex: usize| fill.get(&vertex).is_some_and(|f| f.1);
+        let fill_of = |vertex: usize| fill.get(&vertex).is_some_and(|f| f.0);
         for &first in &union {
             let (col, row) = (first % size, first / size);
             for (dcol, drow) in [(1usize, 0usize), (0, 1)] {
@@ -663,14 +672,17 @@ impl<'a> Builder<'a> {
                     // both on a road's own surface: the road's own rows hold them
                     (true, true) => continue,
                     (false, false) => {
-                        let both_fill = fill.get(&first).copied().unwrap_or(false)
-                            && fill.get(&second).copied().unwrap_or(false);
-                        if both_fill { fill_limit } else { cut_limit }
+                        let (fill_limit, cut_limit) = limits(rail_of(first) && rail_of(second));
+                        if fill_of(first) && fill_of(second) {
+                            fill_limit
+                        } else {
+                            cut_limit
+                        }
                     }
                     // the drop or the rise from the shoulder to the first vertex beside the road: the vertex off
                     // the road says whether the bank is a fill or a cutting
-                    (true, false) => slope_of(second, &fill, fill_limit, cut_limit),
-                    (false, true) => slope_of(first, &fill, fill_limit, cut_limit),
+                    (true, false) => slope_of(second, &fill, limits(rail_of(second))),
+                    (false, true) => slope_of(first, &fill, limits(rail_of(first))),
                 };
                 // the ground the solve started from already jumps here, and a cliff or a step it found is no bank
                 // the solve made: the row only stops it from making one steeper than that
@@ -711,10 +723,15 @@ impl<'a> Builder<'a> {
         set
     }
 
-    /// For every vertex of `union`: whether the nearest strip point is above the ground it found there.
-    fn fill(&self, segments: &[Vec<Seg>], union: &BTreeSet<usize>) -> BTreeMap<usize, bool> {
+    /// For every vertex of `union`: whether the nearest strip point is above the ground it found there, and whether
+    /// that strip is a railway's.
+    fn fill(
+        &self,
+        segments: &[Vec<Seg>],
+        union: &BTreeSet<usize>,
+    ) -> BTreeMap<usize, (bool, bool)> {
         let cell = self.cell();
-        let mut nearest: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
+        let mut nearest: BTreeMap<usize, (f64, f64, bool)> = BTreeMap::new();
         for seg in segments.iter().flatten() {
             if seg.bridge {
                 continue;
@@ -733,20 +750,27 @@ impl<'a> Builder<'a> {
                     }
                     if nearest
                         .get(&vertex)
-                        .is_some_and(|&(found, _)| found <= distance)
+                        .is_some_and(|&(found, _, _)| found <= distance)
                     {
                         return;
                     }
-                    nearest.insert(vertex, (distance, seg.za + along * (seg.zb - seg.za)));
+                    nearest.insert(
+                        vertex,
+                        (
+                            distance,
+                            seg.za + along * (seg.zb - seg.za),
+                            is_rail(seg.family),
+                        ),
+                    );
                 },
             );
         }
         union
             .iter()
             .filter_map(|&vertex| {
-                let &(_, strip) = nearest.get(&vertex)?;
+                let &(_, strip, rail) = nearest.get(&vertex)?;
                 let ground = f64::from(self.base.h.get(vertex).copied().unwrap_or(0.0));
-                Some((vertex, strip > ground))
+                Some((vertex, (strip > ground, rail)))
             })
             .collect()
     }
@@ -865,8 +889,12 @@ fn height_of(base: &Heightmap, vertex: usize) -> f64 {
 
 /// The limit a bank takes at `vertex`: the fill slope where the nearest strip point lies above the ground the solve
 /// found there, the cut slope otherwise.
-fn slope_of(vertex: usize, fill: &BTreeMap<usize, bool>, fill_limit: f64, cut_limit: f64) -> f64 {
-    if fill.get(&vertex).copied().unwrap_or(false) {
+fn slope_of(
+    vertex: usize,
+    fill: &BTreeMap<usize, (bool, bool)>,
+    (fill_limit, cut_limit): (f64, f64),
+) -> f64 {
+    if fill.get(&vertex).is_some_and(|f| f.0) {
         fill_limit
     } else {
         cut_limit

@@ -184,11 +184,18 @@ pub enum Rule {
     /// A railway whose grade changes by more than 0.5 % between two neighbouring pieces where the ground does not let
     /// the profile keep it (warning).
     RailGradeChange,
+    /// A road that is not drivable (or misses the terrain, or clashes with another) where a railway's bed or slopes
+    /// claimed the ground: the rail keeps its profile and the road gives way (warning). The message names both
+    /// stretches. Reported in addition to the road's own finding.
+    RoadRailConflict,
+    /// A cut or fill at a railway's bed higher than [`crate::rail::RAIL_EARTHWORK_REPORT_M`], once for each run on a
+    /// stretch (warning): the profile keeps its limits and the ground is shaped to it.
+    RailEarthworkLarge,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 59] = [
+    pub const ALL: [Rule; 61] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -248,6 +255,8 @@ impl Rule {
         Rule::RailGap,
         Rule::RailGrade,
         Rule::RailGradeChange,
+        Rule::RoadRailConflict,
+        Rule::RailEarthworkLarge,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -261,6 +270,8 @@ impl Rule {
                 | Rule::RailGap
                 | Rule::RailGrade
                 | Rule::RailGradeChange
+                | Rule::RoadRailConflict
+                | Rule::RailEarthworkLarge
         )
     }
 
@@ -327,6 +338,8 @@ impl Rule {
             Rule::RailGap => "rail_gap",
             Rule::RailGrade => "rail_grade",
             Rule::RailGradeChange => "rail_grade_change",
+            Rule::RoadRailConflict => "road_rail_conflict",
+            Rule::RailEarthworkLarge => "rail_earthwork_large",
         }
     }
 }

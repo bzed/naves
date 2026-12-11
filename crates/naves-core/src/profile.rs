@@ -49,6 +49,11 @@ pub const MERGE_JOINT_M: f64 = 1.0;
 /// Weight of the second difference against the terrain heights.
 const SMOOTHNESS: f64 = 30.0;
 
+/// The rank of a railway's strip: above every road family. A strip of this rank is shaped into the terrain with the
+/// rail's own cut and fill slopes ([`crate::rail::RAIL_CUT_SLOPE`], [`crate::rail::RAIL_FILL_SLOPE`]) and wins the
+/// ground over a road of a lower rank (design 5.3: water, then rails, then roads).
+pub const RAIL_RANK: u8 = 7;
+
 /// The importance of a road when two want the same ground: higher wins.
 pub(crate) fn rank(family: Family) -> u8 {
     match family {
@@ -58,8 +63,8 @@ pub(crate) fn rank(family: Family) -> u8 {
         Family::Asf3 => 3,
         Family::Grav => 2,
         Family::Mud => 1,
-        // a road wins the ground over a railway
-        Family::Rail | Family::RailSmall => 0,
+        // a railway holds the ground against a road (design 5.3)
+        Family::Rail | Family::RailSmall => RAIL_RANK,
     }
 }
 
