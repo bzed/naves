@@ -36,7 +36,7 @@ vegetation fills still comes from WorldCover (the design's section 5.3), and tha
 
 | Class | Comes from |
 |---|---|
-| water bed | OpenStreetMap `natural=water`, `landuse=reservoir` |
+| water bed | OpenStreetMap `natural=water`, `landuse=reservoir`; WorldCover water |
 | tarmac | a paved lot (car park, camp site, rest area) |
 | snow | OpenStreetMap `natural=glacier`; WorldCover snow and ice; ground above the snow line |
 | sand | OpenStreetMap `natural=sand`, `beach`, `desert`; WorldCover bare ground in a `dry` climate |
@@ -46,7 +46,7 @@ vegetation fills still comes from WorldCover (the design's section 5.3), and tha
 | scrub | OpenStreetMap `natural=scrub`; WorldCover shrubland |
 | farmland | OpenStreetMap `landuse=farmland`; WorldCover cropland |
 | orchard | OpenStreetMap `landuse=orchard`, `vineyard` |
-| forest floor (conifer) | OpenStreetMap `landuse=forest` and `natural=wood` without a broad-leaved `leaf_type`; WorldCover tree cover |
+| forest floor (conifer) | OpenStreetMap `landuse=forest` and `natural=wood` without a broad-leaved `leaf_type`; WorldCover tree cover and mangroves |
 | forest floor (deciduous) | OpenStreetMap forest and wood with `leaf_type=broadleaved` (or the old `wood=deciduous`) |
 | settlement | OpenStreetMap `landuse=residential`, `retail`, `commercial`, `industrial`, `farmyard`, `military`; WorldCover built-up land. It is drawn as soil until buildings come |
 | grass (fallback) | ground below the grass line that no source covers |
