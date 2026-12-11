@@ -311,7 +311,8 @@ building" **(maintainer)**: this is what the game uses for them.
 - The fifth layer is selected by mask alpha 128 (RGB free; the value to write is (0, 0, 0, 128)); slot 5 would be
   alpha 0; slots 0 to 3 stay black, red, green, blue at alpha 255. Evidence: 71 Livonia masks fitted against their
   material variants with no violation in 3840 cells; the game check of 2026-11-27 disproved it (the client ignores the mask alpha on a
-  map's masks; `docs/formats/terrain-layers.md`), so paved lots are painted soil (`TARMAC_PAINTED` off).
+  map's masks; `docs/formats/terrain-layers.md`), so paved lots were painted soil. Since 2026-12-12 a lot keeps
+  tarmac where its own `surface` tag says paved (`docs/manual/src/ground.md`).
 - A tile material names the tarmac textures in slot 4 only if its mask uses slot 4, so a build without lots writes
   every file as today.
 
@@ -631,7 +632,7 @@ judged there.
 - **The look of a large smoothed lot.** A 16 000 m² camp site on one gently curved surface may look artificially
   even in the game; the game check shows it. No terraces are added for it.
 - **The slot-4 mask value.** Resolved 2026-11-27: the game ignores the mask alpha, so the fifth layer does not show;
-  paved lots are painted soil (`TARMAC_PAINTED`).
+  paved lots are painted soil.
 - **Real tarmac.** Give a tile with a paved lot a free slot 0 to 3 for the tarmac texture.
 - **Cell-size dependence.** `LOT_ENTRY_M`, `LOT_RELIEF_LENGTH_M` and `LOT_MIN_VERTICES` follow the 4 m cell at
   2048; at other terrain sizes they should follow the cell.

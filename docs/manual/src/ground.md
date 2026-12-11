@@ -37,7 +37,7 @@ vegetation fills still comes from WorldCover (the design's section 5.3), and tha
 | Class | Comes from |
 |---|---|
 | water bed | OpenStreetMap `natural=water`, `landuse=reservoir`; WorldCover water |
-| tarmac | a paved lot (car park, camp site, rest area) |
+| tarmac | a lot whose own OpenStreetMap `surface` tag says paved (a car park, camp site or rest area) |
 | snow | OpenStreetMap `natural=glacier`; WorldCover snow and ice; ground above the snow line |
 | sand | OpenStreetMap `natural=sand`, `beach`, `desert`; WorldCover bare ground in a `dry` climate |
 | rock | OpenStreetMap `natural=bare_rock`, `scree`, `shingle`, `landuse=quarry`; WorldCover bare ground and moss outside a `dry` climate; a slope above 35° or ground above the grass line |
@@ -50,6 +50,10 @@ vegetation fills still comes from WorldCover (the design's section 5.3), and tha
 | forest floor (deciduous) | OpenStreetMap forest and wood with `leaf_type=broadleaved` (or the old `wood=deciduous`) |
 | settlement | OpenStreetMap `landuse=residential`, `retail`, `commercial`, `industrial`, `farmyard`, `military`; WorldCover built-up land. It is drawn as soil until buildings come |
 | grass (fallback) | ground below the grass line that no source covers |
+
+A lot is painted tarmac only where **its own** `surface` tag says paved. Where only the roads inside it, the access
+road it keeps or a street beside it made the lot paved, it is painted **soil**: those tags describe the road, not the
+lot, and a gravel car park beside an asphalt street is the usual case. A lot that no road serves is grass.
 
 ## Slots on a tile
 
@@ -67,6 +71,10 @@ with soil. A nearest class that is itself not on the tile follows the same table
 nowhere — grass, rock and soil have no nearest class at all — is drawn with the class of slot 0. The affected pixels
 take that class's slot in the mask and keep their own colour on the satellite image. On most tiles four or fewer
 classes occur, so merging is the exception.
+
+Tarmac from a lot competes like every other class: it takes one of the tile's four slots by its share of the tile and
+is drawn with soil where it does not make the four. A car park is usually a small part of a 400 m tile, so a paved lot
+shows as soil; a lot that fills a good share of its tile gets the tarmac material.
 
 The seam between two tiles of different palettes is a hard, straight line; where both name the same surface the seam
 is invisible. Grass tufts and other clutter follow the surface, so they end at the seam where the surfaces differ.

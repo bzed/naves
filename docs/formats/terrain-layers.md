@@ -132,8 +132,10 @@ whose alpha 128 patches show the layer of their colour) in a tile material of th
 (`p_XXX-YYY_L00_L01_L02_L03_L04_N.rvmat`) and with `UsedTerrainMaterials` (the generated config inherits Livonia's
 list anyway). Whether Livonia's own alpha channels work in the game was not checked on Livonia itself; if they do,
 what makes them work is not in the mask, the tile material, the material names or the config. Tarmac is therefore a
-ground class like any other: it fights for a slot in the tile's palette (nearest: soil), and `TARMAC_PAINTED` still
-paints a paved lot soil, so a tile with a lot lists tarmac only if some other ground gave it the class.
+ground class like any other: it fights for a slot in the tile's palette (nearest: soil). A lot is painted tarmac only
+where its own `surface` tag says paved, and a lot that only the roads inside it or a street beside it made paved is
+painted soil (`docs/manual/src/ground.md`), so a tile around a small lot usually lists soil there and only a tile that
+a large paved lot fills lists tarmac.
 
 ## Where grass ends
 

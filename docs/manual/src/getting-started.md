@@ -168,12 +168,13 @@ painted as one area: after the decided ground, before the paths and the road bed
   each metre by its way's `surface` tag and, without one, by its road type (asphalt 1 to 3 and street paved, gravel and
   dirt track grass); a lot with none of its own takes the street beside it within reach of a road's earthwork; a lot
   with nothing is grass.
-- **The paved ground.** A paved lot is painted soil and a grass lot is painted grass, whatever the ground decision
-  gave the place around it; a tile shows the four materials that have the largest shares of it, so a lot appears as
-  soil or as grass beside its neighbours. Tarmac as a fifth layer does not show in the game (the client takes the
-  layer from the mask's colour and ignores its alpha; tested 2026-11-27, also with Livonia's own mask file), so
-  `TARMAC_PAINTED` is the one place where a paved lot is painted soil instead of tarmac. A map keeps four ground
-  layers per tile.
+- **The painted ground.** A lot keeps the class its own `surface` tag gives it: tarmac when it says paved, grass when
+  it says unpaved. A lot that only the roads inside it, its access road or a street beside it made paved is painted
+  soil, because those tags describe the road and not the lot, and a camp site or a lot that no road serves is grass.
+  A tile shows the four materials that have the largest shares of it, so tarmac takes one of the four only where a
+  paved lot is a large enough part of the tile, and a lot that does not make it appears as soil beside its neighbours.
+  Tarmac as a fifth layer does not show in the game (the client takes the layer from the mask's colour and ignores its
+  alpha; tested 2026-11-27, also with Livonia's own mask file). A map keeps four ground layers per tile.
 - **Smooth ground.** The ground of a lot and one and a half cells beyond its edge is one plane, or, where the ground is
   curved, a gentle quadratic whose curvature is at most that of the gentlest road (a 600 m vertical radius). Inside a
   lot the ground does not go up and down by more than about 0.1 m over 24 m (a lot whose change had to be scaled down
@@ -435,10 +436,10 @@ the MCP `build` tool returns) has a line `Planning the tight curves (0.4 s)` wit
 
 **Lots: a car park or a camp site gets one surface and smooth ground .** Car parks,
 camp sites and similar areas are *lots*: an area tagged `amenity=parking`, `amenity=tourist_bus_parking`,
-`highway=rest_area`, `tourism=camp_site` or `tourism=caravan_site`. In short: a lot gets one surface (grass, or paved,
-which is painted as soil because a tarmac layer of its own does not show in the game), the roads inside it are
-removed, and an access road is kept and ends just inside it. The lot step runs before every other step of the
-clean-up:
+`highway=rest_area`, `tourism=camp_site` or `tourism=caravan_site`. In short: a lot gets one surface (grass, soil or
+tarmac, see above: tarmac only where the lot's own tag says paved, because a tarmac layer of its own does not show in
+the game), the roads inside it are removed, and an access road is kept and ends just inside it. The lot step runs
+before every other step of the clean-up:
 - The streets inside a lot are not built, whatever their tags: aisles, driveways and yard roads become neither road
   pieces nor painted paths. A footway or cycleway through a lot stays painted, on top of the lot's surface, and a
   bridge or a tunnel in a lot keeps its stretch.

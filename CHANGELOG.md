@@ -65,6 +65,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- A lot is painted tarmac only where its own OpenStreetMap `surface` tag says paved. A lot that only the roads inside
+  it, its access road or a street beside it made paved stays painted soil, as every paved lot was before: those tags
+  describe the road, not the lot. Painted tarmac competes for one of a tile's four materials like any other class
+  (`SurfaceClass::Tarmac` from a lot now reaches the layer set) and is drawn with soil where it does not make the four.
 - Each terrain tile picks its own four ground materials: the four ground classes with the largest share of the tile,
   the largest in slot 0 (black in the mask), then the rest in descending order, ties by the order of the classes. The
   tile's material lists those four and leaves its spare slots empty. A class the tile has no slot for is drawn with

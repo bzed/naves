@@ -20,7 +20,7 @@ use naves_core::catalog::Family;
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::features::{Feature, FeatureKind, Source};
 use naves_core::heightmap::{Heightmap, MapGeo};
-use naves_core::lot::{LOTS_ENABLED, LotArea, LotKind, Outcome, Placement};
+use naves_core::lot::{LOTS_ENABLED, LotArea, LotKind, Outcome, Paving, Placement, SurfaceSource};
 use naves_core::netclean::{self, CutAccess, lost_entries, surviving_entries};
 use naves_core::project::Project;
 use naves_core::roadnet::{build_graph, collapse_small_rings, drop_duplicates};
@@ -29,7 +29,7 @@ use naves_core::surface::SurfaceClass;
 use naves_core::validate::Rule;
 use naves_export::build::build_with;
 use naves_export::generate::{
-    Stages, fitted_graph, fitted_graph_with, generate_with, plan_roads_with,
+    Stages, fitted_graph, fitted_graph_with, generate_with, lot_classes, plan_roads_with,
 };
 use naves_export::testing::FakeEnv;
 use tiff::encoder::{TiffEncoder, colortype};
@@ -85,6 +85,26 @@ fn camp_site() -> LotArea {
         holes: Vec::new(),
         area_m2: 40_000.0,
         surface_tag: None,
+        holes_dropped: 0,
+    }
+}
+
+/// A car park with its corners at (`x`, `y`) and (`x + side`, `y + side`), and the lot's own `surface` tag.
+fn car_park(id: i64, x: f64, y: f64, side: f64, surface_tag: Option<Paving>) -> LotArea {
+    LotArea {
+        id: format!("osm/way/{id}"),
+        kind: LotKind::CarPark,
+        placement: Placement::Ground,
+        outer: vec![
+            (x, y),
+            (x + side, y),
+            (x + side, y + side),
+            (x, y + side),
+            (x, y),
+        ],
+        holes: Vec::new(),
+        area_m2: side * side,
+        surface_tag,
         holes_dropped: 0,
     }
 }
@@ -196,6 +216,63 @@ fn the_defaults_follow_the_constants() {
     let fitted = fitted_graph(&features, &catalog, &base, &|_| false, &[], &[camp_site()]);
     assert_eq!(fitted.lots.is_some(), LOTS_ENABLED);
     assert_eq!(fitted.smooth.is_some(), SMOOTH_ENABLED);
+}
+
+#[test]
+fn a_lot_is_painted_tarmac_only_where_its_own_surface_tag_says_paved() {
+    // four car parks, one per way a lot's class is decided: its own `surface=asphalt` tag, its own asphalt road, a
+    // street 5 m beside it, and nothing at all
+    let catalog = synthetic_catalog();
+    let base = flat();
+    let features = vec![
+        // fully inside `osm/way/101`
+        way(21, &[1, 2], &[(450.0, 200.0), (550.0, 200.0)]),
+        // 5 m east of `osm/way/102`, within the reach of its earthwork
+        way(22, &[3, 4], &[(305.0, 650.0), (305.0, 750.0)]),
+    ];
+    let lots = [
+        car_park(100, 100.0, 100.0, 200.0, Some(Paving::Paved)),
+        car_park(101, 400.0, 100.0, 200.0, None),
+        car_park(102, 100.0, 600.0, 200.0, None),
+        car_park(103, 600.0, 600.0, 200.0, None),
+    ];
+    let fitted = fitted_graph_with(
+        &features,
+        &catalog,
+        &base,
+        Stages {
+            reroute: false,
+            smooth: false,
+            lots: true,
+        },
+        &|_| false,
+        &[],
+        &lots,
+    );
+    let report = fitted.lots.as_ref().expect("the lot stage ran");
+    assert_eq!(report.source_of("osm/way/100"), Some(SurfaceSource::Tag));
+    assert_eq!(report.source_of("osm/way/101"), Some(SurfaceSource::Roads));
+    assert_eq!(report.source_of("osm/way/102"), Some(SurfaceSource::Street));
+    assert_eq!(
+        report.source_of("osm/way/103"),
+        Some(SurfaceSource::Unserved)
+    );
+    // decided: the tag and the roads pave, the street and nothing do not
+    assert_eq!(report.class_of("osm/way/100"), Some(SurfaceClass::Tarmac));
+    assert_eq!(report.class_of("osm/way/101"), Some(SurfaceClass::Tarmac));
+    assert_eq!(report.class_of("osm/way/102"), Some(SurfaceClass::Tarmac));
+    assert_eq!(report.class_of("osm/way/103"), Some(SurfaceClass::Grass));
+    // painted: tarmac only where the lot's own tag says paved, soil for a lot that only its roads or a street beside
+    // it made paved
+    assert_eq!(
+        lot_classes(report),
+        [
+            ("osm/way/100".to_string(), SurfaceClass::Tarmac),
+            ("osm/way/101".to_string(), SurfaceClass::Soil),
+            ("osm/way/102".to_string(), SurfaceClass::Soil),
+            ("osm/way/103".to_string(), SurfaceClass::Grass),
+        ]
+    );
 }
 
 #[test]
@@ -469,8 +546,11 @@ fn dem() -> Vec<u8> {
 /// A project of 1000 m with a car park around the middle, a service road that ends 100 m inside it (without
 /// `with_road`, no road at all) and, with `with_lot`, the car park's area in the extract.
 fn project(proj: &Path, with_lot: bool, with_road: bool, broken_lot: bool) -> Project {
-    project_with(proj, with_lot, with_road, broken_lot, &[], &[])
+    project_tagged(proj, with_lot, with_road, broken_lot, LOT_TAGS, &[], &[])
 }
+
+/// The tags of the car park [`project`] makes: paved by its own `surface` tag.
+const LOT_TAGS: &[(&str, &str)] = &[("amenity", "parking"), ("surface", "asphalt")];
 
 /// [`project`], with extra nodes and ways in the extract (a test's own roads).
 fn project_with(
@@ -478,6 +558,27 @@ fn project_with(
     with_lot: bool,
     with_road: bool,
     broken_lot: bool,
+    extra_nodes: &[(i64, f64, f64)],
+    extra_ways: &[(i64, Vec<i64>, Vec<(&str, &str)>)],
+) -> Project {
+    project_tagged(
+        proj,
+        with_lot,
+        with_road,
+        broken_lot,
+        LOT_TAGS,
+        extra_nodes,
+        extra_ways,
+    )
+}
+
+/// [`project_with`] with the car park's own tags (it keeps them in the extract, so its surface source changes).
+fn project_tagged(
+    proj: &Path,
+    with_lot: bool,
+    with_road: bool,
+    broken_lot: bool,
+    lot_tags: &[(&str, &str)],
     extra_nodes: &[(i64, f64, f64)],
     extra_ways: &[(i64, Vec<i64>, Vec<(&str, &str)>)],
 ) -> Project {
@@ -502,11 +603,7 @@ fn project_with(
         ways.push((10, vec![50, 51], vec![("highway", "service")]));
     }
     if with_lot {
-        ways.push((
-            100,
-            vec![100, 101, 102, 103, 100],
-            vec![("amenity", "parking"), ("surface", "asphalt")],
-        ));
+        ways.push((100, vec![100, 101, 102, 103, 100], lot_tags.to_vec()));
     }
     if broken_lot {
         // a car park whose ring has two corners: the extract cannot make an area of it
@@ -628,7 +725,7 @@ fn with_the_stage_on_the_ground_is_the_lots_target_and_its_surface_is_painted() 
             {
                 assert_eq!(
                     generated.surfaces.at(at.0, at.1),
-                    SurfaceClass::Soil,
+                    SurfaceClass::Tarmac,
                     "({at:?})"
                 );
             }
@@ -637,14 +734,15 @@ fn with_the_stage_on_the_ground_is_the_lots_target_and_its_surface_is_painted() 
     assert!(inside > 100, "{inside} vertices inside the lot");
     // the lot was shaped: the hollow is filled where the lot's plane lies above it
     assert_ne!(generated.heightmap.h, generated.base.h);
-    // paved by its own `surface=asphalt` tag, decided tarmac and painted soil (`TARMAC_PAINTED` is off) everywhere in
-    // the lot, not only at its middle
+    // paved by its own `surface=asphalt` tag, decided tarmac and painted tarmac everywhere in the lot, not only at
+    // its middle
     assert_eq!(report.class_of("osm/way/100"), Some(SurfaceClass::Tarmac));
+    assert_eq!(report.source_of("osm/way/100"), Some(SurfaceSource::Tag));
     let area = &report.assessed[0].area;
     let middle = naves_core::lot::centre(area);
     assert_eq!(
         generated.surfaces.at(middle.0, middle.1),
-        SurfaceClass::Soil,
+        SurfaceClass::Tarmac,
         "{middle:?}"
     );
     let high = area
@@ -658,7 +756,7 @@ fn with_the_stage_on_the_ground_is_the_lots_target_and_its_surface_is_painted() 
         );
         assert_eq!(
             generated.surfaces.at(at.0, at.1),
-            SurfaceClass::Soil,
+            SurfaceClass::Tarmac,
             "{at:?}"
         );
     }
@@ -794,6 +892,30 @@ fn with_the_stage_off_the_report_says_it_is_off() {
 }
 
 #[test]
+fn a_lot_paved_only_by_its_roads_is_painted_soil() {
+    // the car park has no `surface` tag of its own: its asphalt service road decides it paved, and a lot that only
+    // its roads made paved is painted soil, not tarmac
+    let (_dir, env, proj) = setup();
+    let p = project_tagged(
+        &proj,
+        true,
+        true,
+        false,
+        &[("amenity", "parking")],
+        &[],
+        &[],
+    );
+    let generated = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let report = generated.lots.as_ref().expect("the lot stage ran");
+    assert_eq!(report.source_of("osm/way/100"), Some(SurfaceSource::Roads));
+    assert_eq!(report.class_of("osm/way/100"), Some(SurfaceClass::Tarmac));
+    assert_eq!(generated.surfaces.at(500.0, 500.0), SurfaceClass::Soil);
+    // the report keeps the decided class: the build prints and writes `paved` for what was decided, and `lots` says
+    // what decided it
+    assert_eq!(report.counts().paved, 1);
+}
+
+#[test]
 fn a_lot_in_an_extract_without_any_road_gets_its_surface_and_its_smooth_ground() {
     // a car park with no road in it is the usual case (most car parks have no road of their own): the lot stage
     // runs without a placement, the ground is shaped and the surface painted
@@ -803,9 +925,10 @@ fn a_lot_in_an_extract_without_any_road_gets_its_surface_and_its_smooth_ground()
     let report = generated.lots.as_ref().expect("the lot stage ran");
     assert_eq!(report.counts().smoothed, 1);
     assert_eq!(report.class_of("osm/way/100"), Some(SurfaceClass::Tarmac));
-    // the lot is decided paved, and painted soil: the game ignores the mask alpha that would select the fifth layer
-    // (tarmac), so a paved lot is painted with the soil layer (`TARMAC_PAINTED`)
-    assert_eq!(generated.surfaces.at(500.0, 500.0), SurfaceClass::Soil);
+    // the lot is decided paved by its own `surface=asphalt` tag, and painted tarmac: it competes for one of the
+    // tile's four slots like any other class
+    assert_eq!(report.source_of("osm/way/100"), Some(SurfaceSource::Tag));
+    assert_eq!(generated.surfaces.at(500.0, 500.0), SurfaceClass::Tarmac);
     // the hollow inside the lot is filled: the ground is the lot's plane, not the base
     assert_ne!(generated.heightmap.h, generated.base.h);
     let surface = report.surfaces.first().expect("a surface");

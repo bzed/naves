@@ -38,7 +38,7 @@ Maintainer's decisions (2026-11-28):
 - `SurfaceClass`: grass (slot 0), rock (1), forest (2), soil (3), tarmac (4). Ground materials from `surfaces_bliss`:
   `en_grass1`, `en_stones`, `en_forest_con`, `en_soil`, `en_tarmac_old`. **Only four slots work in game**: the client
   picks the layer from the mask's colour and ignores alpha, so slot 4 (alpha 128) does not show (game check of
-  2026-11-27, `docs/formats/terrain-layers.md`); paved lots are painted soil (`TARMAC_PAINTED = false`). Each tile has
+  2026-11-27, `docs/formats/terrain-layers.md`); paved lots are painted soil. Each tile has
   its own material (rvmat) that names the texture of each slot, so the four slots can hold **different materials on
   different tiles**.
 - Decision per cell (`surface::build_surfaces`), first answer wins: an OSM area (only `natural=water`,
@@ -113,7 +113,7 @@ Maintainer's decisions (2026-11-28):
   from tile to tile in game (Livonia's per-tile rvmats suggest so; the satellite image hides small seams), how the
   seam between two tiles with different palettes looks, and that mixing materials from `surfaces_bliss`,
   `surfaces_sakhal` and `surfaces_nasdara` in one world works (CfgPatches `requiredAddons`, clutter). A fifth slot
-  stays a later finding (`TARMAC_PAINTED`), not something this design needs.
+  stays a later finding, not something this design needs.
 - **DLC content.** The maintainer's statement: the Sakhal (Frostline) and Nasdara content is in the main game, so its
   materials and plants may be used on any map without a fallback. **[verify]** once in game with an account state as
   close to "no DLC" as is available (or from Bohemia's notes), and record the addon names in `requiredAddons`.
