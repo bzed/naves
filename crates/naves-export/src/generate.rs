@@ -1337,7 +1337,7 @@ fn plan_roads_from(
         // the level crossings of the final graph get their block and barriers; the other crossings are told
         if let Some(o) = rail_options {
             let joined = join_rails(&graph, &rails);
-            track.set_points(&joined, o.nodes, o.platforms);
+            track.set_points(&joined, o.nodes, o.platforms, features);
             let crossings = classify_crossings(&joined, base, o.nodes, &placed.junctions.points);
             track.set_crossings(
                 &joined,
@@ -1502,6 +1502,7 @@ impl RailTrack {
         joined: &RoadGraph,
         nodes: &[naves_core::railgraph::RailNode],
         platforms: &[Vec<(f64, f64)>],
+        features: &[Feature],
     ) {
         use naves_core::railgraph::RailPointKind;
         let widths: BTreeMap<&str, f64> = self
@@ -1513,6 +1514,9 @@ impl RailTrack {
             .stretches
             .iter()
             .map(|s| naves_core::rail::RailLine {
+                reversed: runs_against_its_way(s, features),
+                small: s.family == naves_core::catalog::Family::RailSmall,
+                rail: s.family.line_kind() == naves_core::catalog::LineKind::Rail && !s.tunnel,
                 id: s.id.clone(),
                 points: s.points.clone(),
                 bed_m: widths
@@ -1804,6 +1808,26 @@ impl RailTrack {
                 .map(|(width, _)| *width)
         })
     }
+}
+
+/// Whether the line of `stretch` runs against the OpenStreetMap way it was made from: stretches are stored in a canonical
+/// direction (the lower node id first), the way's own direction is the one the tags (`railway:signal:position`, which side a
+/// halt's platform is on) are read in. The first way of the stretch decides; its features' first and last point are placed
+/// along the stretch. A stretch with no feature of its way is not reversed.
+fn runs_against_its_way(stretch: &naves_core::roadnet::Stretch, features: &[Feature]) -> bool {
+    let Some(way) = stretch_ways(&stretch.id).first().copied() else {
+        return false;
+    };
+    let mut parts: Vec<&Feature> = features.iter().filter(|f| f.way_id == way).collect();
+    parts.sort_by(|a, b| a.id.cmp(&b.id));
+    let (Some(first), Some(last)) = (
+        parts.first().and_then(|f| f.points.first()),
+        parts.last().and_then(|f| f.points.last()),
+    ) else {
+        return false;
+    };
+    naves_core::rail::along_line(&stretch.points, *first)
+        > naves_core::rail::along_line(&stretch.points, *last)
 }
 
 /// The sine of the angle between the road and the track at a crossing, 0 for lines along each other.
@@ -4840,7 +4864,7 @@ mod tests {
             point: (550.0, 600.0),
             tags: BTreeMap::from([("railway".to_string(), "signal".to_string())]),
         };
-        track.set_points(&joined, &[signal], &[]);
+        track.set_points(&joined, &[signal], &[], &[]);
         track.set_crossings(&joined, &crossings, &catalog, None);
         // no solved strip, no object
         assert_eq!(track.objects.len(), 0);
@@ -4866,6 +4890,46 @@ mod tests {
         track.solved(vec![strip(110.0)]);
         assert_eq!(track.objects.len(), 4);
         assert!((track.levels[&signal_id].height - 110.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_stretch_that_runs_against_its_way_is_marked_reversed() {
+        let (graph, rails, _) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let rail_way = line_way(
+            1,
+            naves_core::features::FeatureKind::Rail {
+                set: naves_core::catalog::Family::Rail,
+                trackbed_only: false,
+                bridge: false,
+                tunnel: false,
+                service: None,
+                layer: 0,
+                tracks: 1,
+            },
+            [(100.0, 600.0), (1100.0, 600.0)],
+        );
+        let against = Feature {
+            points: vec![(1100.0, 600.0), (100.0, 600.0)],
+            ..rail_way.clone()
+        };
+        let reversed_of = |features: &[Feature]| {
+            let mut track = RailTrack::default();
+            track.set_points(&joined, &[], &[], features);
+            let rail = joined
+                .stretches
+                .iter()
+                .position(|s| s.family == naves_core::catalog::Family::Rail)
+                .unwrap();
+            let line = track.point_lines[rail].clone();
+            assert!(line.rail && !line.small);
+            // the road is no rail line
+            assert_eq!(track.point_lines.iter().filter(|l| l.rail).count(), 1);
+            line.reversed
+        };
+        // the stretch runs one way or the other, the way's direction decides
+        assert_ne!(reversed_of(&[rail_way]), reversed_of(&[against]));
+        assert!(!reversed_of(&[]), "no feature: not reversed");
     }
 
     #[test]

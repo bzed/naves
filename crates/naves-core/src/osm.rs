@@ -557,9 +557,10 @@ pub const RAIL_WAY_TAGS: [&str; 8] = [
 ];
 
 /// The tags a railway node keeps: the ones the stages of the railway read ([`crate::railgraph::RailNode`]).
-pub const RAIL_NODE_TAGS: [&str; 8] = [
+pub const RAIL_NODE_TAGS: [&str; 9] = [
     "railway",
     "railway:signal:position",
+    "railway:signal:direction",
     "name",
     "public_transport",
     "platform",

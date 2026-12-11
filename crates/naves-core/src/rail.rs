@@ -414,6 +414,12 @@ pub(crate) fn point_along(points: &[(f64, f64)], s: f64) -> (f64, f64) {
 pub const SIGNAL_MODEL: &str = "Rail_Signals";
 /// The model of the end of a track (`railway=buffer_stop`).
 pub const LINE_BREAK_MODEL: &str = "Rail_LineBreak_Concrete";
+/// The model of the end of a narrow-gauge track.
+pub const LINE_BREAK_SMALL_MODEL: &str = "Rail_LineBreak_Small";
+/// The length of `Rail_LineBreak_Concrete` along the track, in metres (`docs/formats/rail-water-objects.md`, section 5).
+pub const LINE_BREAK_M: f64 = 7.19;
+/// The length of `Rail_LineBreak_Small` along the track, in metres.
+pub const LINE_BREAK_SMALL_M: f64 = 3.01;
 /// The model of the end of a platform.
 pub const PLATFORM_START_MODEL: &str = "Rail_Platform_Start";
 /// The model of the middle of a platform.
@@ -449,10 +455,18 @@ pub const PLATFORM_MAX_M: f64 = 400.0;
 pub struct RailLine {
     /// The stretch's id (the feature of its objects).
     pub id: String,
-    /// The line in map metres, in the direction of the stretch (the way's direction).
+    /// The line in map metres, in the direction of the stretch: its canonical direction, which runs against the
+    /// OpenStreetMap way where [`RailLine::reversed`] is set.
     pub points: Vec<(f64, f64)>,
     /// The width of its bed in metres at game size ([`RAIL_BED_SINGLE_M`] or [`RAIL_BED_DOUBLE_M`]).
     pub bed_m: f64,
+    /// Whether `points` run against the direction of the OpenStreetMap way (stretches are stored in a canonical
+    /// direction), so that the sides seen along the way are mirrored on the line.
+    pub reversed: bool,
+    /// Whether the line is of the small (narrow-gauge) set: its buffer stops are `Rail_LineBreak_Small`.
+    pub small: bool,
+    /// Whether the line is a railway that is built (a rail stretch that is no tunnel): only such lines carry objects.
+    pub rail: bool,
 }
 
 /// The height of the track at a place: `(stretch id, point)`, `None` where there is none (see [`point_objects`]).
@@ -475,6 +489,13 @@ enum Side {
 }
 
 impl Side {
+    fn opposite(self) -> Self {
+        match self {
+            Self::Right => Self::Left,
+            Self::Left => Self::Right,
+        }
+    }
+
     fn sign(self) -> f64 {
         match self {
             Self::Right => 1.0,
@@ -531,6 +552,9 @@ struct WayPlatform {
     side: Side,
 }
 
+/// The platform a way makes beside `line`: `None` where it lies around the track (its lateral distances have both
+/// signs, a crossing or an area enclosing the line) or too far from it. The side is that of the mean lateral distance of
+/// the way's vertices (its centroid).
 fn way_platform(line: &RailLine, way: &[(f64, f64)]) -> Option<WayPlatform> {
     let projected: Vec<(f64, f64)> = way
         .iter()
@@ -541,16 +565,24 @@ fn way_platform(line: &RailLine, way: &[(f64, f64)]) -> Option<WayPlatform> {
     }
     let mean = projected.iter().map(|p| p.1).sum::<f64>()
         / f64::from(u32::try_from(projected.len()).ok()?);
+    let (lo, hi) = projected
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p.1), hi.max(p.1))
+        });
     let from = projected.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
     let to = projected
         .iter()
         .map(|p| p.0)
         .fold(f64::NEG_INFINITY, f64::max);
-    (mean.abs() <= PLATFORM_REACH_M && from.is_finite() && to.is_finite()).then_some(WayPlatform {
-        from,
-        to,
-        side: if mean < 0.0 { Side::Left } else { Side::Right },
-    })
+    let straddles = lo < 0.0 && hi > 0.0;
+    (mean.abs() <= PLATFORM_REACH_M && !straddles && from.is_finite() && to.is_finite()).then_some(
+        WayPlatform {
+            from,
+            to,
+            side: if mean < 0.0 { Side::Left } else { Side::Right },
+        },
+    )
 }
 
 /// The distance of `p` from the polyline `way`.
@@ -571,25 +603,31 @@ fn distance_to(way: &[(f64, f64)], p: (f64, f64)) -> f64 {
 
 /// The signals, buffer stops and platforms of the railway points `points` on `lines`.
 ///
-/// - **Signal** (`railway=signal`): `Rail_Signals` beside the track at the node, on the side of
-///   `railway:signal:position` (`left` or `right`, relative to the direction of the way, which is taken as the direction of
-///   travel); any other value (`bridge`, `overhead`, nothing) puts it on the right. Its centre stands
-///   [`SIGNAL_CLEAR_M`] beyond the edge of the bed, turned along the track.
-/// - **Buffer stop** (`railway=buffer_stop`): `Rail_LineBreak_Concrete` at the node, its width across the track. A node
-///   that is no end of its track gets one all the same.
-/// - **Platform** (`railway=station`, `halt`, `stop`; a stop is a halt): `Rail_Platform_Start`, `Rail_Platform_Segment`s and
-///   a second, turned `Start` along the track, [`PLATFORM_START_M`] and [`PLATFORM_SEGMENT_PITCH_M`] long, each laid from the
-///   end points of its own stretch of the offset line so that it follows a curve. Where a platform way of `platforms` (map
-///   metres) lies within [`PLATFORM_REACH_M`] of the node (each way belongs to its nearest node) the platform covers the way
-///   along the track, on the side the way is on. Without one a station gets [`RAIL_PLATFORM_M`] (not scaled) on both sides, a
-///   halt or a stop on the right. A platform stands beside the track edge ([`PLATFORM_EDGE_CLEAR_M`]), beside a double
-///   track outside its bed. One that overlaps a platform of an earlier node (stations before halts before stops) is left
-///   out. The models are taken as symmetric across the track.
+/// Sides are seen along the OpenStreetMap way, the direction of travel; a line that runs against its way
+/// ([`RailLine::reversed`]) has them mirrored. "Right" is clockwise from the direction.
 ///
-/// The ids are `rail/<stretch>/<slot>` from [`POINT_SLOT_BASE`], 1024 per point, the points of a stretch counted in the order along it
-/// and then by node id: they do not depend on the order of `points`. `height_at(stretch id, point)` gives the height of the
-/// track there; an object it knows no height for (a stretch with no solved profile) is left out. The result is in id
-/// order. Nothing is random.
+/// - **Signal** (`railway=signal`): `Rail_Signals` beside the track at the node, on the side of
+///   `railway:signal:position` (`left` or `right`); any other value (`bridge`, `overhead`, nothing) puts it on the right.
+///   `railway:signal:direction=backward` makes it a signal for the opposite direction: the side is seen from there and
+///   the model faces against the way. Its centre stands [`SIGNAL_CLEAR_M`] beyond the edge of the bed.
+/// - **Buffer stop** (`railway=buffer_stop`): `Rail_LineBreak_Concrete` (`Rail_LineBreak_Small` on a narrow-gauge line), its
+///   width across the track, set back from the node by half its length towards the nearer part of the line so that its far
+///   face is at the end. A node that is no end of its track gets one all the same.
+/// - **Platform**: `Rail_Platform_Start`, `Rail_Platform_Segment`s and a second, turned `Start`, [`PLATFORM_START_M`] and
+///   [`PLATFORM_SEGMENT_PITCH_M`] long, each laid from the end points of its own stretch of the offset line so that it
+///   follows a curve. Every `railway=platform` way of `platforms` (map metres) within [`PLATFORM_REACH_M`] of a rail line
+///   is a platform by itself: it covers the way along its **nearest** line, on the side of the way's centroid; a way that
+///   encloses the line is none. A `railway=station`, `halt` or `stop` (a stop is a halt) that has no such way within
+///   [`PLATFORM_REACH_M`] gets [`RAIL_PLATFORM_M`] (not scaled) centred on it, moved along the line where it would run
+///   over the end: a station on both sides, a halt or stop on the right. A platform stands beside the track edge
+///   ([`PLATFORM_EDGE_CLEAR_M`]), beside a double track outside its bed. One that overlaps an earlier one on the same
+///   side (ways, then stations, halts, stops) is left out.
+///
+/// The ids are `rail/<stretch>/<slot>` from [`POINT_SLOT_BASE`], 1024 per block: the points of a stretch are counted along
+/// it and then by node id, the platform ways of the stretch after them (along the line, then the side): they do not depend on the
+/// order of the inputs. `height_at(stretch id, point)` gives the height of the track there; an object it knows no height
+/// for (a stretch with no solved profile) is left out. The result is in id order. Nothing is random. The models are taken as
+/// symmetric across the track; `docs/formats/rail-water-objects.md` does not say which way they face.
 #[must_use]
 pub fn point_objects(
     lines: &[RailLine],
@@ -608,34 +646,58 @@ pub fn point_objects(
     let mut counted: std::collections::BTreeMap<usize, u32> = std::collections::BTreeMap::new();
     let mut blocks: Vec<(&RailPointAt, u32)> = Vec::new();
     for p in ordered {
-        let n = counted.entry(p.stretch).or_insert(0);
-        blocks.push((
-            p,
-            POINT_SLOT_BASE.saturating_add(n.saturating_mul(SLOTS_PER_POINT)),
-        ));
-        *n += 1;
+        blocks.push((p, next_block(&mut counted, p.stretch)));
     }
     let mut out = Vec::new();
     for &(p, base) in &blocks {
-        let Some(line) = lines.get(p.stretch) else {
+        let Some(line) = lines.get(p.stretch).filter(|l| l.rail) else {
             continue;
         };
         let total = polyline_length(&line.points);
         let (dx, dy) = tangent_at(&line.points, p.along_m, total);
         let heading = dx.atan2(dy);
-        let (model, at) = match p.kind {
+        let (model, at, yaw) = match p.kind {
             RailPointKind::Signal => {
-                let side = match p.tags.get("railway:signal:position").map(String::as_str) {
-                    Some("left") => Side::Left,
-                    _ => Side::Right,
+                let tag = |key: &str| p.tags.get(key).map(String::as_str);
+                let mut side = if tag("railway:signal:position") == Some("left") {
+                    Side::Left
+                } else {
+                    Side::Right
                 };
+                let backward = tag("railway:signal:direction") == Some("backward");
+                if backward {
+                    side = side.opposite();
+                }
+                if line.reversed {
+                    side = side.opposite();
+                }
                 let offset = side.sign() * (line.bed_m / 2.0 + SIGNAL_CLEAR_M);
+                let yaw = if backward {
+                    heading + std::f64::consts::PI
+                } else {
+                    heading
+                };
                 (
                     SIGNAL_MODEL,
                     (p.point.0 + dy * offset, p.point.1 - dx * offset),
+                    yaw,
                 )
             }
-            RailPointKind::BufferStop => (LINE_BREAK_MODEL, p.point),
+            RailPointKind::BufferStop => {
+                let (model, length) = if line.small {
+                    (LINE_BREAK_SMALL_MODEL, LINE_BREAK_SMALL_M)
+                } else {
+                    (LINE_BREAK_MODEL, LINE_BREAK_M)
+                };
+                // towards the nearer end of the line the track lies the other way
+                let towards = if p.along_m <= total / 2.0 { 1.0 } else { -1.0 };
+                let back = towards * length / 2.0;
+                (
+                    model,
+                    (p.point.0 + dx * back, p.point.1 + dy * back),
+                    heading,
+                )
+            }
             _ => continue,
         };
         if let Some(height) = height_at(&line.id, p.point) {
@@ -645,14 +707,20 @@ pub fn point_objects(
                     model: model.to_string(),
                     x: at.0,
                     y: at.1,
-                    yaw: heading,
+                    yaw,
                     scale: 1.0,
                 },
                 height,
             });
         }
     }
-    out.extend(platform_objects(lines, &blocks, platforms, height_at));
+    out.extend(platform_objects(
+        lines,
+        &blocks,
+        &mut counted,
+        platforms,
+        height_at,
+    ));
     out.sort_by(|a, b| {
         a.object
             .id
@@ -661,6 +729,14 @@ pub fn point_objects(
             .then(a.object.id.slot.cmp(&b.object.id.slot))
     });
     out
+}
+
+/// The first slot of the next free block of `stretch`.
+fn next_block(counted: &mut std::collections::BTreeMap<usize, u32>, stretch: usize) -> u32 {
+    let n = counted.entry(stretch).or_insert(0);
+    let base = POINT_SLOT_BASE.saturating_add(n.saturating_mul(SLOTS_PER_POINT));
+    *n = n.saturating_add(1);
+    base
 }
 
 /// The id of the object in slot `slot` of the stretch `line`.
@@ -680,98 +756,194 @@ fn has_platform(kind: RailPointKind) -> bool {
     )
 }
 
-/// The platforms of the stations, halts and stops among `blocks` (each point with its first slot); see [`point_objects`].
+/// A platform to lay: the line (an index into the lines), the side and the span along it.
+struct Span {
+    line: usize,
+    side: Side,
+    from: f64,
+    to: f64,
+}
+
+/// The platforms of the `platforms` ways and of the stations, halts and stops among `blocks` (each point with its first
+/// slot) that no way serves; see [`point_objects`].
 fn platform_objects(
     lines: &[RailLine],
     blocks: &[(&RailPointAt, u32)],
+    counted: &mut std::collections::BTreeMap<usize, u32>,
     platforms: &[Vec<(f64, f64)>],
     height_at: &HeightAt<'_>,
 ) -> Vec<PointObject> {
-    // the platform ways belong to their nearest stop, station or halt
-    let owner: Vec<Option<i64>> = platforms
-        .iter()
-        .map(|way| {
-            let mut best: Option<(f64, i64)> = None;
-            for (p, _) in blocks.iter().filter(|(p, _)| has_platform(p.kind)) {
-                let gap = distance_to(way, p.point);
-                if gap <= PLATFORM_REACH_M && best.is_none_or(|b| (gap, p.node) < b) {
-                    best = Some((gap, p.node));
-                }
-            }
-            best.map(|b| b.1)
-        })
-        .collect();
+    let mut ways = way_spans(lines, platforms);
+    ways.sort_by(|a, b| {
+        a.0.line
+            .cmp(&b.0.line)
+            .then(a.0.from.total_cmp(&b.0.from))
+            .then((a.0.side == Side::Left).cmp(&(b.0.side == Side::Left)))
+    });
+    let mut jobs: Vec<(Span, u32)> = Vec::new();
+    for (span, _) in &ways {
+        let base = next_block(counted, span.line);
+        jobs.push((
+            Span {
+                line: span.line,
+                side: span.side,
+                from: span.from,
+                to: span.to,
+            },
+            base,
+        ));
+    }
+    // stations before halts before stops, those no way serves
     let mut order: Vec<&(&RailPointAt, u32)> = blocks
         .iter()
         .filter(|(p, _)| has_platform(p.kind))
+        .filter(|(p, _)| {
+            !ways
+                .iter()
+                .any(|(_, way)| distance_to(way, p.point) <= PLATFORM_REACH_M)
+        })
         .collect();
-    // stations before halts before stops
     order.sort_by_key(|(p, _)| match p.kind {
         RailPointKind::Station => 0,
         RailPointKind::Halt => 1,
         _ => 2,
     });
-    let mut out = Vec::new();
-    let mut taken: Vec<(usize, Side, f64, f64)> = Vec::new();
     for &&(p, base) in &order {
-        let Some(line) = lines.get(p.stretch) else {
+        let Some(line) = lines.get(p.stretch).filter(|l| l.rail) else {
             continue;
         };
         let total = polyline_length(&line.points);
-        // the sides and spans of this point's platforms
-        let mut spans: Vec<(Side, f64, f64)> = platforms
-            .iter()
-            .zip(&owner)
-            .filter(|(_, owned)| **owned == Some(p.node))
-            .filter_map(|(way, _)| way_platform(line, way))
-            .map(|w| (w.side, w.from.max(0.0), w.to.min(total)))
-            .collect();
-        if spans.is_empty() {
-            let from = (p.along_m - RAIL_PLATFORM_M / 2.0).max(0.0);
-            let to = (from + RAIL_PLATFORM_M).min(total);
-            spans.push((Side::Right, from, to));
-            if p.kind == RailPointKind::Station {
-                spans.push((Side::Left, from, to));
+        // the window moves along the line where it would run over an end
+        let mut from = p.along_m - RAIL_PLATFORM_M / 2.0;
+        let mut to = from + RAIL_PLATFORM_M;
+        if to > total {
+            to = total;
+            from = (total - RAIL_PLATFORM_M).max(0.0);
+        }
+        if from < 0.0 {
+            from = 0.0;
+            to = RAIL_PLATFORM_M.min(total);
+        }
+        // the halt's side is seen along the way
+        let right = if line.reversed {
+            Side::Left
+        } else {
+            Side::Right
+        };
+        jobs.push((
+            Span {
+                line: p.stretch,
+                side: right,
+                from,
+                to,
+            },
+            base,
+        ));
+        if p.kind == RailPointKind::Station {
+            jobs.push((
+                Span {
+                    line: p.stretch,
+                    side: right.opposite(),
+                    from,
+                    to,
+                },
+                base,
+            ));
+        }
+    }
+    lay_spans(lines, jobs, height_at)
+}
+
+/// Each platform way on its nearest rail line: the platform it makes there and the way.
+fn way_spans<'a>(
+    lines: &[RailLine],
+    platforms: &'a [Vec<(f64, f64)>],
+) -> Vec<(Span, &'a [(f64, f64)])> {
+    let mut ways: Vec<(Span, &[(f64, f64)])> = Vec::new();
+    for way in platforms {
+        let mut nearest: Option<(f64, usize)> = None;
+        for (index, line) in lines.iter().enumerate().filter(|(_, l)| l.rail) {
+            let gap = way
+                .iter()
+                .map(|&v| distance_to(&line.points, v))
+                .fold(f64::INFINITY, f64::min);
+            if gap <= PLATFORM_REACH_M && nearest.is_none_or(|n| (gap, index) < n) {
+                nearest = Some((gap, index));
             }
         }
-        let mut k = 0_u32;
-        for (side, from, to) in spans {
-            let to = to.min(from + PLATFORM_MAX_M);
-            let overlaps = taken.iter().any(|&(stretch, s, a, b)| {
-                let common = to.min(b) - from.max(a);
-                stretch == p.stretch && s == side && common > 0.5 * (to - from).min(b - a)
-            });
-            if to - from < 2.0 * PLATFORM_START_M || overlaps {
-                continue;
+        let Some((_, index)) = nearest else { continue };
+        let Some(line) = lines.get(index) else {
+            continue;
+        };
+        let total = polyline_length(&line.points);
+        if let Some(w) = way_platform(line, way) {
+            ways.push((
+                Span {
+                    line: index,
+                    side: w.side,
+                    from: w.from.max(0.0),
+                    to: w.to.min(total),
+                },
+                way.as_slice(),
+            ));
+        }
+    }
+    ways
+}
+
+/// Lays the platforms of `jobs` (a span and the first slot of its block), leaving out one that is too short or overlaps an
+/// earlier one on the same side.
+fn lay_spans(
+    lines: &[RailLine],
+    jobs: Vec<(Span, u32)>,
+    height_at: &HeightAt<'_>,
+) -> Vec<PointObject> {
+    let mut out = Vec::new();
+    let mut taken: Vec<(usize, Side, f64, f64)> = Vec::new();
+    // the slots of a block are used up by its platforms one after the other
+    let mut used: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
+    for (span, base) in jobs {
+        let Some(line) = lines.get(span.line) else {
+            continue;
+        };
+        let total = polyline_length(&line.points);
+        let (side, from) = (span.side, span.from);
+        let to = span.to.min(total).min(from + PLATFORM_MAX_M);
+        let overlaps = taken.iter().any(|&(stretch, s, a, b)| {
+            let common = to.min(b) - from.max(a);
+            stretch == span.line && s == side && common > 0.5 * (to - from).min(b - a)
+        });
+        if to - from < 2.0 * PLATFORM_START_M || overlaps {
+            continue;
+        }
+        taken.push((span.line, side, from, to));
+        let offset = side.sign()
+            * if line.bed_m > RAIL_BED_SINGLE_M {
+                line.bed_m / 2.0 + PLATFORM_HALF_WIDTH_M
+            } else {
+                PLATFORM_EDGE_CLEAR_M + PLATFORM_HALF_WIDTH_M
+            };
+        let k = used.entry(base).or_insert(0);
+        for (model, s, length, turned) in platform_pieces(from, to) {
+            if *k >= SLOTS_PER_POINT {
+                break;
             }
-            taken.push((p.stretch, side, from, to));
-            let offset = side.sign()
-                * if line.bed_m > RAIL_BED_SINGLE_M {
-                    line.bed_m / 2.0 + PLATFORM_HALF_WIDTH_M
-                } else {
-                    PLATFORM_EDGE_CLEAR_M + PLATFORM_HALF_WIDTH_M
-                };
-            for (model, s, length, turned) in platform_pieces(from, to) {
-                if k >= SLOTS_PER_POINT {
-                    break;
-                }
-                let (at, yaw) = lay_piece(line, s, length, offset, turned);
-                let on = point_along(&line.points, s.clamp(0.0, total));
-                let id = object_id(line, base.saturating_add(k));
-                k += 1;
-                if let Some(height) = height_at(&line.id, on) {
-                    out.push(PointObject {
-                        object: GeneratedObject {
-                            id,
-                            model: model.to_string(),
-                            x: at.0,
-                            y: at.1,
-                            yaw,
-                            scale: 1.0,
-                        },
-                        height,
-                    });
-                }
+            let (at, yaw) = lay_piece(line, s, length, offset, turned);
+            let on = point_along(&line.points, s.clamp(0.0, total));
+            let id = object_id(line, base.saturating_add(*k));
+            *k = k.saturating_add(1);
+            if let Some(height) = height_at(&line.id, on) {
+                out.push(PointObject {
+                    object: GeneratedObject {
+                        id,
+                        model: model.to_string(),
+                        x: at.0,
+                        y: at.1,
+                        yaw,
+                        scale: 1.0,
+                    },
+                    height,
+                });
             }
         }
     }

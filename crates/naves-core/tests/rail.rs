@@ -2739,6 +2739,9 @@ mod points {
             id: "osm/way/1:1-2".to_string(),
             points: vec![(0.0, 0.0), (0.0, 1000.0)],
             bed_m,
+            reversed: false,
+            small: false,
+            rail: true,
         }
     }
 
@@ -2813,13 +2816,189 @@ mod points {
         assert_eq!(out.len(), 1);
         let o = &out[0].object;
         assert_eq!(o.model, LINE_BREAK_MODEL);
-        assert!(o.x.abs() < 1e-9 && (o.y - 1000.0).abs() < 1e-9, "{o:?}");
+        // set back by half its 7.19 m toward the track, so that its far face is at the end
+        assert!(
+            o.x.abs() < 1e-9 && (o.y - (1000.0 - 3.595)).abs() < 1e-9,
+            "{o:?}"
+        );
         // its width lies across the track: the model's z runs along the line
         assert!(o.yaw.abs() < 1e-9);
         // a node that is no end gets one all the same
         let middle = point(10, RailPointKind::BufferStop, 400.0, &[]);
         let out = point_objects(&[north_line(RAIL_BED_SINGLE_M)], &[middle], &[], &flat());
-        assert!((out[0].object.y - 400.0).abs() < 1e-9);
+        // a node nearer the start is set back towards the track, which lies the other way
+        assert!((out[0].object.y - 403.595).abs() < 1e-9, "{:?}", out[0]);
+    }
+
+    #[test]
+    fn a_buffer_stop_at_the_start_is_set_back_along_the_track_and_a_narrow_line_gets_the_small_model()
+     {
+        let start = point(9, RailPointKind::BufferStop, 0.0, &[]);
+        let out = point_objects(
+            &[north_line(RAIL_BED_SINGLE_M)],
+            std::slice::from_ref(&start),
+            &[],
+            &flat(),
+        );
+        assert!((out[0].object.y - 3.595).abs() < 1e-9, "{:?}", out[0]);
+        let mut small = north_line(RAIL_BED_SINGLE_M);
+        small.small = true;
+        let out = point_objects(&[small], &[start], &[], &flat());
+        assert_eq!(out[0].object.model, "Rail_LineBreak_Small");
+        assert!((out[0].object.y - 1.505).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_stretch_that_runs_against_its_way_mirrors_the_sides() {
+        let mut line = north_line(RAIL_BED_SINGLE_M);
+        line.reversed = true;
+        let at = |tags: &[(&str, &str)]| {
+            let p = point(7, RailPointKind::Signal, 500.0, tags);
+            point_objects(&[line.clone()], &[p], &[], &flat())[0].clone()
+        };
+        // right of the way is west of a line that runs north against it
+        assert!(at(&[("railway:signal:position", "right")]).object.x < -4.0);
+        assert!(at(&[("railway:signal:position", "left")]).object.x > 4.0);
+        assert!(at(&[]).object.x < -4.0);
+        let halt = point(5, RailPointKind::Halt, 500.0, &[]);
+        let out = point_objects(&[line], &[halt], &[], &flat());
+        assert!(out.iter().all(|o| o.object.x < 0.0), "{out:?}");
+    }
+
+    #[test]
+    fn a_backward_signal_stands_on_the_side_of_the_opposite_direction_and_faces_back() {
+        let tags = [
+            ("railway:signal:position", "right"),
+            ("railway:signal:direction", "backward"),
+        ];
+        let s = signal_at(&tags);
+        assert!(s.object.x < -4.0, "{s:?}");
+        assert!((s.object.yaw.abs() - std::f64::consts::PI).abs() < 1e-9);
+        // forward and both are as without the tag
+        for d in ["forward", "both", "junk"] {
+            let s = signal_at(&[
+                ("railway:signal:position", "right"),
+                ("railway:signal:direction", d),
+            ]);
+            assert!(s.object.x > 4.0 && s.object.yaw.abs() < 1e-9, "{d}: {s:?}");
+        }
+    }
+
+    fn parallel_lines() -> Vec<RailLine> {
+        let mut second = north_line(RAIL_BED_SINGLE_M);
+        second.id = "second".to_string();
+        second.points = vec![(20.0, 0.0), (20.0, 1000.0)];
+        vec![north_line(RAIL_BED_SINGLE_M), second]
+    }
+
+    #[test]
+    fn a_platform_way_is_laid_beside_its_nearest_stretch() {
+        // the halt is on the first track, the way beside the second (4 m east of it)
+        let halt = point(5, RailPointKind::Halt, 500.0, &[]);
+        let way = vec![(24.0, 470.0), (24.0, 530.0)];
+        let out = point_objects(&parallel_lines(), &[halt], &[way], &flat());
+        assert_ne!(out.len(), 0);
+        assert!(
+            out.iter().all(|o| o.object.id.feature == "second"),
+            "{out:?}"
+        );
+        assert!(
+            out.iter().all(|o| (o.object.x - 23.885).abs() < 1e-6),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_platform_way_alone_builds_a_platform() {
+        let way = vec![(-5.0, 200.0), (-5.0, 260.0)];
+        let out = point_objects(&[north_line(RAIL_BED_SINGLE_M)], &[], &[way], &flat());
+        assert_ne!(out.len(), 0);
+        assert!(out.iter().all(|o| o.object.x < 0.0));
+        assert!(out.iter().all(|o| o.object.id.slot >= POINT_SLOT_BASE));
+        // too far from any track: nothing
+        let far = vec![(-100.0, 200.0), (-100.0, 260.0)];
+        assert_eq!(
+            point_objects(&[north_line(RAIL_BED_SINGLE_M)], &[], &[far], &flat()).len(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_way_around_the_track_is_no_platform() {
+        // a ring that encloses the line: its lateral straddles the bed
+        let ring = vec![
+            (-8.0, 200.0),
+            (8.0, 200.0),
+            (8.0, 260.0),
+            (-8.0, 260.0),
+            (-8.0, 200.0),
+        ];
+        assert_eq!(
+            point_objects(&[north_line(RAIL_BED_SINGLE_M)], &[], &[ring], &flat()).len(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_platform_near_the_end_of_a_stretch_keeps_its_60_m() {
+        for (along, from) in [(10.0, 0.0), (995.0, 940.0)] {
+            let halt = point(5, RailPointKind::Halt, along, &[]);
+            let out = point_objects(&[north_line(RAIL_BED_SINGLE_M)], &[halt], &[], &flat());
+            let refs: Vec<&PointObject> = out.iter().collect();
+            let length = platform_extent(&refs);
+            assert!(
+                (length - 60.0).abs() <= PLATFORM_SEGMENT_PITCH_M,
+                "{along}: {length}"
+            );
+            let lo = out.iter().map(|o| o.object.y).fold(f64::INFINITY, f64::min);
+            assert!((lo - (from + 3.08)).abs() < 1e-6, "{along}: {lo}");
+        }
+    }
+
+    #[test]
+    fn a_station_without_platform_way_gets_two_60_m_platforms_at_scale() {
+        use naves_core::heightmap::MapGeo;
+        use naves_core::project::Project;
+        // a map at 1:2: 1 km of the real line is 500 m of map
+        let mut project = Project::new("Scaled", 47.5, 12.9, 4000.0);
+        project.scale.horizontal = 0.5;
+        let frame = MapGeo::new(&project).unwrap();
+        let a = frame.to_map(47.50, 12.9).unwrap();
+        let b = frame.to_map(47.509, 12.9).unwrap();
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        assert!((length - 500.0).abs() < 25.0, "{length}");
+        let line = RailLine {
+            id: "s".to_string(),
+            points: vec![a, b],
+            bed_m: RAIL_BED_SINGLE_M,
+            reversed: false,
+            small: false,
+            rail: true,
+        };
+        let mid = (f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1));
+        let station = RailPointAt {
+            stretch: 0,
+            along_m: length / 2.0,
+            point: mid,
+            ..point(5, RailPointKind::Station, 0.0, &[])
+        };
+        let out = point_objects(&[line], &[station], &[], &flat());
+        // the two sides, each 60 m of game size
+        let extent = |east: bool| {
+            let side: Vec<&PointObject> = out
+                .iter()
+                .filter(|o| (o.object.x > mid.0) == east)
+                .collect();
+            assert_ne!(side.len(), 0);
+            platform_extent(&side)
+        };
+        for east in [true, false] {
+            assert!(
+                (extent(east) - 60.0).abs() <= PLATFORM_SEGMENT_PITCH_M,
+                "{}",
+                extent(east)
+            );
+        }
     }
 
     fn platform_extent(objects: &[&PointObject]) -> f64 {
@@ -2831,7 +3010,7 @@ mod points {
     }
 
     #[test]
-    fn a_station_without_platform_way_gets_two_60_m_platforms_at_scale() {
+    fn a_station_without_platform_way_gets_two_60_m_platforms() {
         // a map at 1:2: the way's line is 2 km game length long over 1 km of map; the platform is game size anyway
         let station = point(5, RailPointKind::Station, 500.0, &[("name", "Bahnhof")]);
         let out = point_objects(&[north_line(RAIL_BED_SINGLE_M)], &[station], &[], &flat());
@@ -2903,6 +3082,9 @@ mod points {
             id: "c".to_string(),
             points,
             bed_m: RAIL_BED_SINGLE_M,
+            reversed: false,
+            small: false,
+            rail: true,
         };
         let total = std::f64::consts::FRAC_PI_2 * 100.0;
         let p = RailPointAt {
@@ -2920,7 +3102,7 @@ mod points {
     }
 
     #[test]
-    fn point_objects_are_seeded_and_stable() {
+    fn point_objects_are_stable() {
         let points = vec![
             point(1, RailPointKind::Station, 500.0, &[]),
             point(

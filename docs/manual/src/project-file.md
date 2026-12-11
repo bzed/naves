@@ -244,6 +244,18 @@ the single-track bridge (the game has no double-track rail bridge), so the secon
 narrow-gauge line has no bridge models and keeps its track over the bridge. An abandoned railway (a trackbed) that is a
 bridge gets no bridge: its trackbed ends at the gap on both sides, and `rail_bridge_not_built` says so once for the gap.
 
+Beside the track stand the objects of its points. A `railway=signal` node gets a `Rail_Signals` 1.5 m beyond the edge of
+the bed, on the side `railway:signal:position` names (`left` or `right`, seen along the way; anything else, such as
+`bridge` or `overhead`, or nothing, goes to the right); `railway:signal:direction=backward` makes it a signal for the
+opposite direction (the side is seen from there and it faces against the way). A `railway=buffer_stop` gets a
+`Rail_LineBreak_Concrete` (`Rail_LineBreak_Small` on a narrow-gauge line) across the track with its far face at the node.
+A `railway=platform` way is a platform: `Rail_Platform_Start`, `Rail_Platform_Segment`s and a turned `Start`, laid along the
+way on the side of the nearest railway that the way is on, following the curve of the track at the height of its profile (a
+way that encloses the track is no platform). A `railway=station`, `halt` or `stop` node with no platform way within 40 m
+gets a 60 m platform of game size (not scaled with the map) centred on it, on both sides of the track for a station and on
+the right for a halt or stop; beside a double track the platforms stand outside its bed. The objects are laid only where the
+track has a solved profile (not in a tunnel).
+
 These sections (`[[sources.imagery]]`, `[imagery]`, `[roads]` and `[rail]`) are left out of the file while they are empty
 or default.
 
