@@ -117,6 +117,20 @@ A server admin can still override the map's temperatures and its lighting in the
 the game reads that file only with `enableCfgGameplayFile = 1` in `serverDZ.cfg`, and Náves neither writes nor needs
 it.
 
+## What players need
+
+A map that names snow anywhere needs the **Sakhal** surfaces on every player's client: `sakhal_snow` is the only snow
+surface the game has, so a glacier gives a temperate map that requirement just as a cold map meets it everywhere, and
+the world's `requiredAddons` lists `DZ_Surfaces_Sakhal` as soon as one tile names it. A map that names sand needs
+**Nasdara** (`DZ_Surfaces_Nasdara`) the same way. On top of that a cold map inherits the world class `Sakhal` and a dry
+one `Nasdara` (`DZ_Worlds_Sakhal`, `DZ_Worlds_Nasdara`): without that pack the client does not know the class and the
+world does not load at all ([Troubleshooting](troubleshooting.md#ground) has the warning the build gives then).
+
+The DLC data folders come with the game and are installed in every player's install, whether the account owns the DLC
+or not. Whether a player whose account does not own **Frostline** (the DLC that brings Sakhal) or the **Nasdara** DLC
+can join a server of such a map is **not verified**; nothing in Náves changes the answer, and a map for such players is
+one with `climate = "temperate"`, no sand and no glacier.
+
 ## Settings
 
 Two altitudes shape the ground where neither source says anything: `[ground] grass_line_m` (2100 m by default, above
