@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Ground cover edits in `edits/ground.toml`: strokes and areas that paint a ground class (`tarmac`, `sand`, ...) or a
+  soft edge over the decided ground, in latitude and longitude, `radius_m` in real metres and `edge_m` in map metres.
+  They apply in ascending id order after the lots and the paths and before the road beds, `"auto"` puts the class or
+  the width back, the build counts them in `build/report.json` (`edits.ground_applied`, `ground_off_map`,
+  `ground_unprojected`), and the editor and `naves mcp` show them without a build.
 - A cold or a dry build warns `world_pack_missing` when the install has no Sakhal or Nasdara folder: the world class
   the map inherits from it (`Sakhal`, `Nasdara`) is not in the client, so the map does not load there. The warning
   names the climate, the folder (`sakhal/Addons/worlds_sakhal.ebo`, `nasdara/addons/worlds_nasdara.ebo`) and the

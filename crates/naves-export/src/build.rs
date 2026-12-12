@@ -974,13 +974,26 @@ fn terrain_counts(generated: &Generated) -> (usize, usize, usize) {
     (generated.terrain.applied, broken, outside)
 }
 
-/// `edits` of `build/report.json`: what the hand-made edits did. The last five are the models, object edits and
-/// bridges of `edits/objects.toml`: the placed models that are in the world file, the bridges a model replaced, the
-/// object edits the build applied to a generated object, and the entries that lie outside the map or found no bridge
-/// (kept in the file, not built).
+/// The counts of the ground edits: `(applied, off the map, cannot be placed)`.
+fn ground_counts(generated: &Generated) -> (usize, usize, usize) {
+    let ground = &generated.ground;
+    (
+        ground.applied,
+        ground.off_map.len(),
+        ground.unprojected.len(),
+    )
+}
+
+/// `edits` of `build/report.json`: what the hand-made edits did. The counts after the terrain ones are the ground
+/// edits of `edits/ground.toml`: the strokes and areas that changed a cell, the ones that cover no cell of this map
+/// (kept in the file) and the ones a position of which cannot be projected. The last five are the models, object
+/// edits and bridges of `edits/objects.toml`: the placed models that are in the world file, the bridges a model
+/// replaced, the object edits the build applied to a generated object, and the entries that lie outside the map or
+/// found no bridge (kept in the file, not built).
 fn edits_json(generated: &Generated) -> serde_json::Value {
     let (applied, broken, changed, outside) = edit_counts(generated);
     let (terrain_applied, terrain_broken, terrain_outside) = terrain_counts(generated);
+    let (ground_applied, ground_off_map, ground_unprojected) = ground_counts(generated);
     let objects = &generated.objects_report;
     serde_json::json!({
         "applied": applied,
@@ -990,6 +1003,9 @@ fn edits_json(generated: &Generated) -> serde_json::Value {
         "terrain_applied": terrain_applied,
         "terrain_broken": terrain_broken,
         "terrain_outside": terrain_outside,
+        "ground_applied": ground_applied,
+        "ground_off_map": ground_off_map,
+        "ground_unprojected": ground_unprojected,
         "models_placed": objects.placed,
         "bridges_replaced": objects.replaced_bridges,
         "objects_edited": objects.edited,
@@ -1002,6 +1018,7 @@ fn edits_json(generated: &Generated) -> serde_json::Value {
 fn edits_summary(generated: &Generated) -> Option<String> {
     let (applied, broken, changed, outside) = edit_counts(generated);
     let (t_applied, t_broken, t_outside) = terrain_counts(generated);
+    let (g_applied, g_off_map, g_unprojected) = ground_counts(generated);
     let objects = &generated.objects_report;
     let (o_placed, o_replaced) = (objects.placed, objects.replaced_bridges);
     let (o_edited, o_broken) = (objects.edited, objects.broken.len());
@@ -1010,10 +1027,20 @@ fn edits_summary(generated: &Generated) -> Option<String> {
         + o_edited
         + o_broken
         + o_outside
+        + g_applied
+        + g_off_map
+        + g_unprojected
         > 0)
         .then(|| {
             let terrain = if t_applied + t_broken + t_outside > 0 {
                 format!("; {t_applied} terrain edits applied, {t_broken} broken, {t_outside} outside the map")
+            } else {
+                String::new()
+            };
+            let ground = if g_applied + g_off_map + g_unprojected > 0 {
+                format!(
+                    "; {g_applied} ground edits applied, {g_off_map} off the map, {g_unprojected} not placeable"
+                )
             } else {
                 String::new()
             };
@@ -1025,7 +1052,7 @@ fn edits_summary(generated: &Generated) -> Option<String> {
                 String::new()
             };
             format!(
-                "Edits: {applied} applied, {broken} broken, {changed} changed since the edit, {outside} outside the map{terrain}{objects}"
+                "Edits: {applied} applied, {broken} broken, {changed} changed since the edit, {outside} outside the map{terrain}{ground}{objects}"
             )
         })
 }

@@ -9,6 +9,7 @@ use rayon::prelude::*;
 
 use naves_formats::osm::OsmData;
 
+use crate::edits::{EditsError, GroundEdits, apply_ground_edits};
 use crate::heightmap::{Heightmap, MapGeo, Sample};
 use crate::landcover::{LandCover, LandCoverError, snow_line_overrides, surface_of};
 use crate::osm::{LandPolygon, OsmLand, land_from};
@@ -658,6 +659,9 @@ pub enum SurfaceError {
     /// A map position or an OSM point cannot be converted to or from latitude and longitude.
     #[error(transparent)]
     Projection(#[from] ProjectionError),
+    /// The ground edits of `edits/ground.toml` cannot be read or used.
+    #[error(transparent)]
+    Edits(#[from] EditsError),
 }
 
 /// The data that decides the ground; each part is optional.
@@ -1182,18 +1186,41 @@ impl LoadedSources {
 /// Margin around the map in metres in which land cover and OSM data are read.
 const SOURCE_MARGIN_M: f64 = crate::osmcopy::READ_MARGIN_M;
 
-/// Reads the sources of `project` and decides the ground: what the map views need.
+/// Applies the ground edits of `edits/ground.toml` to the decided `grid`: what the user painted on top of the
+/// ground OpenStreetMap and the land cover gave (see [`apply_ground_edits`]).
 ///
 /// # Errors
 ///
-/// As [`LoadedSources::open`] and [`build_surfaces`].
+/// [`SurfaceError::Edits`] when the file exists but cannot be read or holds no usable edit.
+fn apply_ground_file(
+    project: &Project,
+    project_dir: &Path,
+    grid: &mut SurfaceGrid,
+) -> Result<(), SurfaceError> {
+    let edits = GroundEdits::load(project_dir)?;
+    let frame = MapGeo::new(project)?;
+    // the views show the ground, not the counts: what the edits came to is in the build's report
+    let _report = apply_ground_edits(grid, &edits, &frame, &project.scale, project.ground.edge_m);
+    Ok(())
+}
+
+/// Reads the sources of `project` and decides the ground: what the map views need.
+///
+/// The ground edits of `edits/ground.toml` are applied on top of the decided ground, as the build applies them
+/// ([`apply_ground_edits`]).
+///
+/// # Errors
+///
+/// As [`LoadedSources::open`], [`build_surfaces`] and [`SurfaceError::Edits`].
 pub fn project_surfaces(
     project: &Project,
     project_dir: &Path,
     hm: &Heightmap,
 ) -> Result<SurfaceGrid, SurfaceError> {
     let sources = LoadedSources::open(project, project_dir, &|_| {})?;
-    Ok(build_surfaces(project, hm, &sources.as_sources())?.grid)
+    let mut grid = build_surfaces(project, hm, &sources.as_sources())?.grid;
+    apply_ground_file(project, project_dir, &mut grid)?;
+    Ok(grid)
 }
 
 /// [`project_surfaces`] for a view that must not go blank when the project's OpenStreetMap copy is missing, does
@@ -1217,8 +1244,7 @@ pub fn project_surfaces_or_without_osm(
         ),
         Err(other) => return Err(other),
     };
-    Ok((
-        build_surfaces(project, hm, &sources.as_sources())?.grid,
-        copy_error,
-    ))
+    let mut grid = build_surfaces(project, hm, &sources.as_sources())?.grid;
+    apply_ground_file(project, project_dir, &mut grid)?;
+    Ok((grid, copy_error))
 }

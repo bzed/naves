@@ -570,3 +570,73 @@ order of the ids:
 An edit with nothing on the map is kept in the file and reported as `edit_outside_map`; a shape of a way that is gone
 is reported as `edit_broken`. `build/report.json` counts them in `edits` as `terrain_applied`, `terrain_broken` and
 `terrain_outside`.
+
+## `edits/ground.toml`
+
+The ground cover you painted on top of what OpenStreetMap, the land cover and the rules decided: a different class
+(tarmac over a track, soil on a field), a different soft edge, or both. A missing file means no edits. Positions are
+`[lat, lon]` in WGS84 degrees, like in every edit file; `radius_m` is in **real metres** (the map radius is
+`radius_m` × `scale.horizontal`, as a brush stroke of `edits/terrain.toml` is) and `edge_m` is in **map metres**, the
+unit of `[ground] edge_m`.
+
+```toml
+format = 1
+next_id = 3
+
+# a stroke: a 6 m brush of tarmac along a track
+[[stroke]]
+id = 1
+points = [[47.5500, 12.9700], [47.5504, 12.9708]]
+radius_m = 6.0
+class = "tarmac"
+
+# an area: sand ground with a hard edge, the ring not closed
+[[area]]
+id = 2
+ring = [[47.5500, 12.9700], [47.5500, 12.9710], [47.5508, 12.9710], [47.5508, 12.9700]]
+class = "sand"
+edge_m = 0.0
+
+# the eraser: put back the class and the width the map had before the edits
+[[area]]
+id = 3
+ring = [[47.5510, 12.9720], [47.5510, 12.9726], [47.5515, 12.9726]]
+class = "auto"
+edge_m = "auto"
+```
+
+| Field | Valid values |
+|---|---|
+| `format` | `1` |
+| `next_id` | greater than every `id` in the file; strokes and areas share the numbering |
+| `stroke.points` | 1 to 5 000 `[lat, lon]` points |
+| `stroke.radius_m` | 0.5 to 500, real metres |
+| `area.ring` | 3 to 2 000 different points, the last not repeating the first |
+| `class` | a ground class id (`grass`, `rock`, `forest_conifer`, `soil`, `tarmac`, `meadow`, `scrub`, `farmland`, `orchard`, `forest_deciduous`, `settlement`, `water_bed`, `snow`, `sand`) or `"auto"` |
+| `edge_m` | 0 to 32 map metres, or `"auto"` |
+| `by` | `user` (default) or `ai` |
+
+Every stroke and area needs `class`, `edge_m` or both; a field that is left out keeps what the cell has. At most
+10 000 strokes and 10 000 areas. The edits apply in ascending `id` order, so a later one wins over an earlier one.
+
+### What the build does with the edits
+
+The build applies them to the ground it decided, in this order, each in the order of the ids:
+
+1. The ground is decided from OpenStreetMap, the land cover and the rules ([Ground](ground.md)).
+2. The lots are painted (largest first) and then the paths, on top of that ground.
+3. **The ground edits** are applied: after the lots and the paths, so what you painted wins over both, and before the
+   road beds.
+4. The road beds are painted under the placed pieces, which therefore always end up soil with a hard edge.
+
+A class edit marks the cells as edited, which is what the ground palette of a terrain tile weighs (a class with
+enough edited cells in a tile gets a material slot). An edit that only sets `edge_m` changes neither the class nor that
+mark. `"auto"` restores the class, or the width of `[ground] edge_m`, that the cell had before the first edit, and
+clears the mark: overlapping edits are erased in reverse.
+
+The map views of the editor and of `naves mcp` show the edits, so a change to the file is visible without a build.
+
+An edit that covers no cell of the map (also an area too small to contain a cell centre) is kept in the file and the
+build warns `N ground edit(s) in edits/ground.toml cover no cell of this map; they are kept in the file and apply again
+when the map covers them`; an edit a position of which cannot be projected changes nothing and is warned about as
+well. `build/report.json` counts them in `edits` as `ground_applied`, `ground_off_map` and `ground_unprojected`.

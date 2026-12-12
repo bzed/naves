@@ -10,7 +10,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use naves_core::catalog::PieceCatalog;
 use naves_core::dem::Dem;
-use naves_core::edits::{Attached, EditsError, ObjectEdits, TerrainEdits, WayEdits};
+use naves_core::edits::{
+    Attached, EditsError, GROUND_FILE, GroundEdits, ObjectEdits, TerrainEdits, WayEdits,
+};
 use naves_core::heightmap::{Heightmap, build_heightmap};
 use naves_core::imagery::catalog::{catalog, find_source, user_catalog_path};
 use naves_core::imagery::{LoadedImagery, load_imagery};
@@ -412,6 +414,13 @@ pub(super) fn copy_stamp(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join(COPY_MANIFEST)).ok()
 }
 
+/// The text of `edits/ground.toml`; it changes with every ground edit, so it tells whether the ground that was
+/// decided is out of date. `None` when there is no such file.
+pub(super) fn ground_stamp(dir: &Path) -> Option<String> {
+    // a file that cannot be read counts as none: the reading of the edits reports the problem
+    std::fs::read_to_string(dir.join("edits").join(GROUND_FILE)).ok()
+}
+
 /// What a reader says when the project has no copy of the OSM data (the wording of `CopyError::Missing`).
 const NO_COPY: &str = "the project has no copy of the OpenStreetMap data yet; run `naves osm import` once (builds read only the project's own copy, not the extracts)";
 
@@ -463,6 +472,8 @@ struct Cached {
     roads_copy: Option<String>,
     /// The OSM copy the `surfaces` were decided with.
     surfaces_copy: Option<String>,
+    /// The text of `edits/ground.toml` the `surfaces` were made with.
+    surfaces_ground: Option<String>,
 }
 
 type CachedHeightmap = Option<Cached>;
@@ -542,6 +553,11 @@ fn load_terrain(dir: &Path) -> Result<TerrainEdits, String> {
 /// The object edits of the project folder; an error names `edits/objects.toml`.
 fn load_objects(dir: &Path) -> Result<ObjectEdits, String> {
     load_edit_file(dir, "objects.toml", ObjectEdits::load)
+}
+
+/// The ground edits of the project folder; an error names `edits/ground.toml`.
+fn load_ground(dir: &Path) -> Result<GroundEdits, String> {
+    load_edit_file(dir, GROUND_FILE, GroundEdits::load)
 }
 
 /// The text of `edits/{name}` below `dir`; `None` when the file is not there.
@@ -642,6 +658,7 @@ impl StandaloneHost {
                 roads_edits: None,
                 roads_copy: None,
                 surfaces_copy: None,
+                surfaces_ground: None,
             });
         }
         let Some(cached) = cache.as_mut() else {
@@ -651,7 +668,16 @@ impl StandaloneHost {
             let dir = self.dir.clone();
             blocking(move || copy_stamp(&dir)).await?
         };
-        if needs.surfaces && (cached.surfaces.is_none() || cached.surfaces_copy != stamp) {
+        // the ground edits are read with the surfaces, so a changed file is a changed grid
+        let ground = {
+            let dir = self.dir.clone();
+            blocking(move || ground_stamp(&dir)).await?
+        };
+        if needs.surfaces
+            && (cached.surfaces.is_none()
+                || cached.surfaces_copy != stamp
+                || cached.surfaces_ground != ground)
+        {
             let dir = self.dir.clone();
             let hm = Arc::clone(&cached.heightmap);
             let input = project.clone();
@@ -660,6 +686,7 @@ impl StandaloneHost {
                     .await??;
             cached.surfaces = Some(Arc::new(grid));
             cached.surfaces_copy.clone_from(&stamp);
+            cached.surfaces_ground.clone_from(&ground);
         }
         if needs.imagery && !cached.imagery_loaded {
             let dir = self.dir.clone();
@@ -722,14 +749,20 @@ impl StandaloneHost {
                 && cached_project == project
                 && cached_stamp == stamp
             {
-                // the three edit files are read again: an edit made outside this server (by the editor, by hand)
+                // the four edit files are read again: an edit made outside this server (by the editor, by hand)
                 // is otherwise overwritten by the next one saved here. Only the ways need applying again; the
-                // terrain and the objects are read as they are and nothing is derived from them in the source.
+                // terrain, the ground and the objects are read as they are and nothing is derived from them in the
+                // source.
                 let edits = load_edits(&dir)?;
                 let terrain = load_terrain(&dir)?;
+                let ground = load_ground(&dir)?;
                 let objects = load_objects(&dir)?;
                 let ways_changed = edits != source.edits;
-                if !ways_changed && terrain == source.terrain && objects == source.objects {
+                if !ways_changed
+                    && terrain == source.terrain
+                    && ground == source.ground
+                    && objects == source.objects
+                {
                     return Ok((project, stamp, source));
                 }
                 let mut next = (*source).clone();
@@ -738,6 +771,7 @@ impl StandaloneHost {
                     next.reapply();
                 }
                 next.terrain = terrain;
+                next.ground = ground;
                 next.objects = objects;
                 return Ok((project, stamp, Arc::new(next)));
             }

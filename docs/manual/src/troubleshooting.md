@@ -557,6 +557,19 @@ the satellite image stays). `build/report.json` lists one entry per such class u
 the fraction of the map's mask pixels that changed slot. Nothing to do: the entry names the class and says how much of
 the map it costs. Merging is the exception, so a large share means that what draws the class is worth a look.
 
+**`1 ground edit(s) in edits/ground.toml cover no cell of this map; they are kept in the file and apply again when
+the map covers them` (warning)**
+A stroke or area of `edits/ground.toml` has no cell of the map: it lies beyond the edge (after you moved the centre or
+made the map smaller), or it is an area so small that it holds the centre of no ground cell. It is kept in the file and
+changes nothing; move the map back, draw it again inside the map, or make the area wider. The build counts
+them as `edits.ground_off_map` in `build/report.json`. Nothing is wrong with the map.
+
+**`1 ground edit(s) in edits/ground.toml cannot be placed: a position cannot be projected; they are kept in the file
+and are not applied` (warning)**
+A position of a stroke or area of `edits/ground.toml` cannot be turned into a position on the map. The edit changes
+nothing; the build counts it as `edits.ground_unprojected` in `build/report.json`. Draw it again: the editor writes
+only positions that can be projected.
+
 ## Navigation mesh
 
 **`port 36533 is in use; is DayZ already running?`**

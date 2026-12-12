@@ -141,6 +141,7 @@ fn the_ground_lines_are_real_altitudes() {
 
 // ---- build_surfaces ----
 
+use naves_core::edits::{By, ClassSet, EdgeSet, GroundEdits, NewGroundArea};
 use naves_core::heightmap::MapGeo;
 use naves_core::landcover::LandCover;
 use naves_core::osm::{LandPolygon, OsmLand, land_from};
@@ -853,6 +854,69 @@ fn the_osm_layer_is_painted_as_before_the_shared_scanline() {
         }
     }
     assert_eq!(hash, 17_612_173_703_899_406_751);
+}
+
+// ---- the ground edits of edits/ground.toml -------------------------------------------------------------
+
+#[test]
+fn project_surfaces_apply_ground_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = project();
+    let flat = flat_map();
+    assert_eq!(
+        naves_core::surface::project_surfaces(&p, dir.path(), &flat)
+            .unwrap()
+            .at(500.0, 500.0),
+        SurfaceClass::Grass,
+        "no file, no edits"
+    );
+    let geo = MapGeo::new(&p).unwrap();
+    let corner = |dx: f64, dy: f64| geo.to_geo(500.0 + dx, 500.0 + dy).unwrap();
+    let mut edits = GroundEdits::default();
+    edits
+        .add_area(NewGroundArea {
+            ring: vec![
+                corner(-50.0, -50.0),
+                corner(50.0, -50.0),
+                corner(50.0, 50.0),
+                corner(-50.0, 50.0),
+            ],
+            class: Some(ClassSet::Class(SurfaceClass::Tarmac)),
+            edge_m: Some(EdgeSet::Metres(0.0)),
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(dir.path()).unwrap();
+    let grid = naves_core::surface::project_surfaces(&p, dir.path(), &flat).unwrap();
+    assert_eq!(grid.at(500.0, 500.0), SurfaceClass::Tarmac);
+    assert_eq!(
+        grid.at(100.0, 100.0),
+        SurfaceClass::Grass,
+        "outside the area"
+    );
+    let (col, row) = grid.cell_at(500.0, 500.0);
+    let index = grid.cell_index(col, row).unwrap();
+    assert_eq!(grid.edge_of(index), 0, "the edit's edge");
+    // the view that goes on without OpenStreetMap applies them too
+    let (without, error) =
+        naves_core::surface::project_surfaces_or_without_osm(&p, dir.path(), &flat).unwrap();
+    assert!(error.is_none());
+    assert_eq!(without.at(500.0, 500.0), SurfaceClass::Tarmac);
+    // a file that cannot be used is an error, not something to ignore
+    std::fs::write(
+        dir.path().join("edits/ground.toml"),
+        "format = 1\n[[area]\nid = 1\n",
+    )
+    .unwrap();
+    let err = naves_core::surface::project_surfaces(&p, dir.path(), &flat).unwrap_err();
+    assert!(
+        matches!(err, naves_core::surface::SurfaceError::Edits(_)),
+        "{err}"
+    );
+    assert!(
+        naves_core::surface::project_surfaces_or_without_osm(&p, dir.path(), &flat).is_err(),
+        "a broken edit file is not a missing OSM copy"
+    );
 }
 
 #[test]

@@ -13,6 +13,8 @@
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
+use naves_core::edits::{By, ClassSet, GroundEdits, NewGroundArea};
+use naves_core::heightmap::MapGeo;
 use naves_core::surface::SurfaceClass;
 use naves_export::testing::FakeEnv;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
@@ -608,6 +610,61 @@ async fn surfaces_without_sources_follow_the_rules() {
             .all(|c| *c == [0x4a, 0x7a, 0x3a] || *c == [0x8a, 0x87, 0x80]),
         "{seen:?}"
     );
+}
+
+/// Writes `edits/ground.toml` with a tarmac area of `half` metres around the map point `(x, y)`.
+fn ground_area(proj: &Path, x: f64, y: f64, half: f64) {
+    let project = naves_core::project::Project::load(proj).unwrap();
+    let geo = MapGeo::new(&project).unwrap();
+    let corner = |dx: f64, dy: f64| geo.to_geo(x + dx, y + dy).unwrap();
+    let mut edits = GroundEdits::default();
+    edits
+        .add_area(NewGroundArea {
+            ring: vec![
+                corner(-half, -half),
+                corner(half, -half),
+                corner(half, half),
+                corner(-half, half),
+            ],
+            class: Some(ClassSet::Class(SurfaceClass::Tarmac)),
+            edge_m: None,
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(proj).unwrap();
+}
+
+#[tokio::test]
+async fn mcp_surfaces_follow_ground_file() {
+    let f = start_with(true).await;
+    let args = json!({"x0": 0, "y0": 0, "x1": 750, "y1": 750, "px": 200, "overlay": "surface"});
+    let before = colours(&call(&f, "render_topdown", args.clone()).await);
+    assert!(
+        !before.contains_key(&SurfaceClass::Tarmac.rgb()),
+        "nothing painted tarmac yet: {before:?}"
+    );
+    // the roads of the same server: a change to the ground edits is no change to them
+    let roads = call(
+        &f,
+        "roads_list",
+        json!({"x0": 0, "y0": 0, "x1": 1500, "y1": 1500}),
+    )
+    .await;
+    assert_ne!(roads.is_error, Some(true), "{}", text(&roads));
+
+    ground_area(&f.proj, 700.0, 700.0, 60.0);
+    let after = colours(&call(&f, "render_topdown", args).await);
+    assert!(
+        after.contains_key(&SurfaceClass::Tarmac.rgb()),
+        "the ground edit is on the map: {after:?}"
+    );
+    let roads_after = call(
+        &f,
+        "roads_list",
+        json!({"x0": 0, "y0": 0, "x1": 1500, "y1": 1500}),
+    )
+    .await;
+    assert_eq!(text(&roads_after), text(&roads), "the roads are the same");
 }
 
 #[tokio::test]
