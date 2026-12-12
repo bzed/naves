@@ -2018,7 +2018,7 @@ pub fn paint_paths_with(surfaces: &mut SurfaceGrid, features: &[Feature], lots: 
             if street && path_in_lot(&feature.points, lots) {
                 continue;
             }
-            surfaces.stroke(&feature.points, width_m, SurfaceClass::Soil);
+            surfaces.stroke_hard(&feature.points, width_m, SurfaceClass::Soil);
         }
     }
 }
@@ -2040,7 +2040,7 @@ pub fn paint_roads(
         if road.kind == PlacedKind::Bridge {
             continue;
         }
-        surfaces.stroke(
+        surfaces.stroke_hard(
             &[(road.start.x, road.start.y), (road.end.x, road.end.y)],
             road.width + ROAD_BED_MARGIN_M,
             SurfaceClass::Soil,
@@ -2053,7 +2053,7 @@ pub fn paint_roads(
         let width = catalog
             .and_then(|c| c.pieces(stretch.family).first())
             .map_or(stretch.family.width_m(), |p| p.width);
-        surfaces.stroke(
+        surfaces.stroke_hard(
             &stretch.points,
             width + ROAD_BED_MARGIN_M,
             SurfaceClass::Soil,

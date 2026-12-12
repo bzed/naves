@@ -26,6 +26,27 @@ const ROCK_SLOPE_DEG: f32 = 35.0;
 /// Largest side of a [`SurfaceGrid`] in cells.
 const MAX_GRID_SIZE: u32 = 8192;
 
+/// The step an edge width is stored in, in map metres.
+pub const EDGE_STEP_M: f64 = 0.125;
+
+/// The edge width of `metres` in steps of [`EDGE_STEP_M`]: rounded, and clamped to what a `u8` holds. NaN and a
+/// negative width are 0, a hard edge.
+#[must_use]
+pub fn edge_units(metres: f64) -> u8 {
+    if metres.is_nan() || metres <= 0.0 {
+        return 0;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rounded and clamped to the range of a u8"
+    )]
+    let units = (metres / EDGE_STEP_M)
+        .round()
+        .clamp(0.0, f64::from(u8::MAX)) as u8;
+    units
+}
+
 /// The ground surfaces.
 ///
 /// Each class has a ground material of its own (one per climate, design 5.1); a terrain tile has four material
@@ -149,6 +170,9 @@ impl SurfaceClass {
 }
 
 /// A class per map cell, south row first.
+///
+/// Each cell also holds the width of the soft band it fades into its neighbours with (in steps of [`EDGE_STEP_M`],
+/// 0 is a hard edge) and a bit that says whether someone edited it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceGrid {
     /// Cells per side.
@@ -156,10 +180,14 @@ pub struct SurfaceGrid {
     /// Side of a cell in metres.
     pub cell_m: f64,
     cells: Vec<SurfaceClass>,
+    edges: Vec<u8>,
+    /// One bit per cell, in words of 64.
+    edited: Vec<u64>,
 }
 
 impl SurfaceGrid {
-    /// A grid whose cell (`col`, `row`) has the class `f(col, row)`; row 0 is the southern row.
+    /// A grid whose cell (`col`, `row`) has the class `f(col, row)`; row 0 is the southern row. Every cell is hard
+    /// and unedited.
     #[must_use]
     pub fn from_fn(
         size: u32,
@@ -175,10 +203,18 @@ impl SurfaceGrid {
             })
             .collect::<Vec<_>>();
         debug_assert_eq!(cells.len(), expected);
+        SurfaceGrid::from_cells(size, cell_m, cells)
+    }
+
+    /// A grid of the classes `cells`, row by row; every cell is hard and unedited.
+    fn from_cells(size: u32, cell_m: f64, cells: Vec<SurfaceClass>) -> SurfaceGrid {
+        let count = cells.len();
         SurfaceGrid {
             size,
             cell_m,
             cells,
+            edges: vec![0; count],
+            edited: vec![0; count.div_ceil(64)],
         }
     }
 
@@ -186,9 +222,19 @@ impl SurfaceGrid {
     /// clamped to the map.
     #[must_use]
     pub fn at(&self, x: f64, y: f64) -> SurfaceClass {
+        let (col, row) = self.cell_at(x, y);
+        self.cell_index(col, row)
+            .and_then(|index| self.class_of(index))
+            .unwrap_or(SurfaceClass::Grass)
+    }
+
+    /// The cell whose centre is nearest to the map position (`x`, `y`) in metres, as `(column, row)`: the cell
+    /// [`SurfaceGrid::at`] reads, clamped to the map.
+    #[must_use]
+    pub fn cell_at(&self, x: f64, y: f64) -> (u32, u32) {
         let side = usize::try_from(self.size).unwrap_or(0);
+        let last = side.saturating_sub(1);
         let index = |v: f64| {
-            let last = side.saturating_sub(1);
             let cell = (v / self.cell_m).floor();
             if cell.is_nan() || cell <= 0.0 {
                 0
@@ -202,11 +248,105 @@ impl SurfaceGrid {
                 c.min(last)
             }
         };
-        self.cells
-            .get(index(y) * side + index(x))
-            .copied()
-            .unwrap_or(SurfaceClass::Grass)
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "clamped to a grid of at most 8192 cells a side"
+        )]
+        let (col, row) = (index(x) as u32, index(y) as u32);
+        (col, row)
     }
+
+    /// The position of the cell (`col`, `row`) in [`SurfaceGrid`]'s own row-major arrays, or `None` when the cell
+    /// is off the grid.
+    #[must_use]
+    pub fn cell_index(&self, col: u32, row: u32) -> Option<usize> {
+        if col >= self.size || row >= self.size {
+            return None;
+        }
+        let side = usize::try_from(self.size).ok()?;
+        Some(usize::try_from(row).ok()? * side + usize::try_from(col).ok()?)
+    }
+
+    /// The class of the cell at `index`, or `None` when the index is off the grid.
+    #[must_use]
+    pub fn class_of(&self, index: usize) -> Option<SurfaceClass> {
+        self.cells.get(index).copied()
+    }
+
+    /// Gives the cell at `index` the class `class`; an index off the grid does nothing.
+    pub fn set_class(&mut self, index: usize, class: SurfaceClass) {
+        if let Some(cell) = self.cells.get_mut(index) {
+            *cell = class;
+        }
+    }
+
+    /// The edge width of the cell at `index` in steps of [`EDGE_STEP_M`]; 0 (hard) when the index is off the grid.
+    #[must_use]
+    pub fn edge_of(&self, index: usize) -> u8 {
+        self.edges.get(index).copied().unwrap_or(0)
+    }
+
+    /// Gives the cell at `index` the edge width `units`; an index off the grid does nothing.
+    pub fn set_edge(&mut self, index: usize, units: u8) {
+        if let Some(edge) = self.edges.get_mut(index) {
+            *edge = units;
+        }
+    }
+
+    /// Gives every cell the edge width `units`.
+    pub fn fill_edge(&mut self, units: u8) {
+        self.edges.fill(units);
+    }
+
+    /// Whether the cell at `index` was edited; `false` when the index is off the grid.
+    #[must_use]
+    pub fn is_edited(&self, index: usize) -> bool {
+        self.bit(index)
+            .is_some_and(|(word, mask)| (word & mask) != 0)
+    }
+
+    /// Marks the cell at `index` as edited; an index off the grid does nothing.
+    pub fn mark_edited(&mut self, index: usize) {
+        if let Some((word, bit)) = self.bit_mut(index) {
+            *word |= bit;
+        }
+    }
+
+    /// Marks the cell at `index` as unedited; an index off the grid does nothing.
+    pub fn clear_edited(&mut self, index: usize) {
+        if let Some((word, bit)) = self.bit_mut(index) {
+            *word &= !bit;
+        }
+    }
+
+    /// The word and the mask [`SurfaceGrid::edited`] keeps the bit of the cell at `index` in.
+    fn bit(&self, index: usize) -> Option<(u64, u64)> {
+        if index >= self.cells.len() {
+            return None;
+        }
+        let (word, bit) = (index / 64, index % 64);
+        self.edited.get(word).map(|word| (*word, 1_u64 << bit))
+    }
+
+    /// [`SurfaceGrid::bit`] for a write.
+    fn bit_mut(&mut self, index: usize) -> Option<(&mut u64, u64)> {
+        if index >= self.cells.len() {
+            return None;
+        }
+        let (word, bit) = (index / 64, index % 64);
+        self.edited.get_mut(word).map(|word| (word, 1_u64 << bit))
+    }
+}
+
+/// The cells of one row of a [`SurfaceGrid`] that an area covers: the columns `from..to`, the end exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowSpan {
+    /// The row, 0 being the southern one.
+    pub row: u32,
+    /// The first column.
+    pub from: u32,
+    /// The column after the last one.
+    pub to: u32,
 }
 
 impl SurfaceGrid {
@@ -221,20 +361,30 @@ impl SurfaceGrid {
         holes: &[Vec<(f64, f64)>],
         class: SurfaceClass,
     ) {
+        for span in self.polygon_spans(outer, holes) {
+            self.paint_span(span, class);
+        }
+    }
+
+    /// The cells [`SurfaceGrid::fill_polygon`] paints, one span per covered run of a row: the rows come in order and
+    /// the spans of one row neither overlap nor touch.
+    #[must_use]
+    pub fn polygon_spans(&self, outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Vec<RowSpan> {
         if std::iter::once(outer)
             .chain(holes.iter().map(Vec::as_slice))
             .any(|ring| ring.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()))
         {
-            return;
+            return Vec::new();
         }
         let outer_edges = ring_edges(outer);
         let hole_edges: Vec<Vec<Edge>> = holes.iter().map(|h| ring_edges(h)).collect();
         let side = usize::try_from(self.size).unwrap_or(0);
         let cell_m = self.cell_m;
         let Some((first_row, end_row)) = row_range(&outer_edges, cell_m, side) else {
-            return;
+            return Vec::new();
         };
         let mut crossings: Vec<f64> = Vec::new();
+        let mut spans: Vec<RowSpan> = Vec::new();
         for row in first_row..end_row {
             let mut cut: Vec<(usize, usize)> = hole_edges
                 .iter()
@@ -249,26 +399,53 @@ impl SurfaceGrid {
                     _ => merged.push((from, to)),
                 }
             }
+            let mut runs: Vec<(usize, usize)> = Vec::new();
             for (from, to) in row_spans(&outer_edges, row, cell_m, side, &mut crossings) {
                 let mut at = from;
                 for &(hole_from, hole_to) in &merged {
                     if hole_to <= at || hole_from >= to {
                         continue;
                     }
-                    self.paint_span(row, at, hole_from.min(to), class);
+                    push_run(&mut runs, at, hole_from.min(to));
                     at = at.max(hole_to);
                 }
-                self.paint_span(row, at, to, class);
+                push_run(&mut runs, at, to);
+            }
+            push_spans(&mut spans, row, runs);
+        }
+        spans
+    }
+
+    /// Paints the cells `from..to` of the row of `span`.
+    fn paint_span(&mut self, span: RowSpan, class: SurfaceClass) {
+        let side = usize::try_from(self.size).unwrap_or(0);
+        let (Ok(row), Ok(from), Ok(to)) = (
+            usize::try_from(span.row),
+            usize::try_from(span.from),
+            usize::try_from(span.to),
+        ) else {
+            return;
+        };
+        for col in from..to {
+            if let Some(cell) = self.cells.get_mut(row * side + col) {
+                *cell = class;
             }
         }
     }
 
-    /// Paints the cells `from..to` of `row`.
-    fn paint_span(&mut self, row: usize, from: usize, to: usize, class: SurfaceClass) {
+    /// Makes the cells of `span` hard: their edge width is 0.
+    fn harden_span(&mut self, span: RowSpan) {
         let side = usize::try_from(self.size).unwrap_or(0);
+        let (Ok(row), Ok(from), Ok(to)) = (
+            usize::try_from(span.row),
+            usize::try_from(span.from),
+            usize::try_from(span.to),
+        ) else {
+            return;
+        };
         for col in from..to {
-            if let Some(cell) = self.cells.get_mut(row * side + col) {
-                *cell = class;
+            if let Some(edge) = self.edges.get_mut(row * side + col) {
+                *edge = 0;
             }
         }
     }
@@ -277,13 +454,31 @@ impl SurfaceGrid {
     /// (map metres). A line thinner than a cell paints a trace one cell wide. Parts outside the map are
     /// clipped; a line with fewer than two points, or a number that is not finite, paints nothing.
     pub fn stroke(&mut self, line: &[(f64, f64)], width_m: f64, class: SurfaceClass) {
+        for span in self.stroke_spans(line, width_m) {
+            self.paint_span(span, class);
+        }
+    }
+
+    /// [`SurfaceGrid::stroke`], and makes the cells it paints hard: their edge width becomes 0.
+    pub fn stroke_hard(&mut self, line: &[(f64, f64)], width_m: f64, class: SurfaceClass) {
+        for span in self.stroke_spans(line, width_m) {
+            self.paint_span(span, class);
+            self.harden_span(span);
+        }
+    }
+
+    /// The cells [`SurfaceGrid::stroke`] paints, one span per covered run of a row: the rows come in order and the
+    /// spans of one row neither overlap nor touch, also where two segments of the line cover the same cells.
+    #[must_use]
+    pub fn stroke_spans(&self, line: &[(f64, f64)], width_m: f64) -> Vec<RowSpan> {
+        let side = usize::try_from(self.size).unwrap_or(0);
         if line.len() < 2
+            || side == 0
             || !width_m.is_finite()
             || line.iter().any(|p| !p.0.is_finite() || !p.1.is_finite())
         {
-            return;
+            return Vec::new();
         }
-        let side = usize::try_from(self.size).unwrap_or(0);
         let reach = (width_m / 2.0).max(self.cell_m / 2.0);
         let last = side.saturating_sub(1);
         let index = |metres: f64| {
@@ -301,19 +496,38 @@ impl SurfaceGrid {
             let cell = u32::try_from(cell).map_or(f64::MAX, f64::from);
             (cell + 0.5) * self.cell_m
         };
+        let map_end = self.cell_m * f64::from(self.size);
+        // the rows the line can reach
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
         for pair in line.windows(2) {
-            let [from, to] = pair else { continue };
-            let (lo_x, hi_x) = (from.0.min(to.0) - reach, from.0.max(to.0) + reach);
-            let (lo_y, hi_y) = (from.1.min(to.1) - reach, from.1.max(to.1) + reach);
-            let map_end = self.cell_m * f64::from(self.size);
-            if hi_x < 0.0 || hi_y < 0.0 || lo_x > map_end || lo_y > map_end {
-                continue;
+            if let [from, to] = pair {
+                low = low.min(from.1.min(to.1) - reach);
+                high = high.max(from.1.max(to.1) + reach);
             }
-            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-            let length2 = dx * dx + dy * dy;
-            for row in index(lo_y)..=index(hi_y) {
+        }
+        let (first_row, end_row) = (index(low), index(high));
+        let mut mark = vec![false; side];
+        let mut spans: Vec<RowSpan> = Vec::new();
+        for row in first_row..=end_row {
+            mark.fill(false);
+            let py = centre(row);
+            for pair in line.windows(2) {
+                let [from, to] = pair else { continue };
+                let (lo_x, hi_x) = (from.0.min(to.0) - reach, from.0.max(to.0) + reach);
+                let (lo_y, hi_y) = (from.1.min(to.1) - reach, from.1.max(to.1) + reach);
+                if hi_x < 0.0 || hi_y < 0.0 || lo_x > map_end || lo_y > map_end {
+                    continue;
+                }
+                if row < index(lo_y) || row > index(hi_y) {
+                    continue;
+                }
+                let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+                let length2 = dx * dx + dy * dy;
                 for col in index(lo_x)..=index(hi_x) {
-                    let (px, py) = (centre(col), centre(row));
+                    if mark.get(col).copied().unwrap_or(true) {
+                        continue;
+                    }
+                    let px = centre(col);
                     let along = if length2 > 0.0 {
                         (((px - from.0) * dx + (py - from.1) * dy) / length2).clamp(0.0, 1.0)
                     } else {
@@ -321,12 +535,54 @@ impl SurfaceGrid {
                     };
                     let distance = (px - from.0 - along * dx).hypot(py - from.1 - along * dy);
                     if distance <= reach
-                        && let Some(cell) = self.cells.get_mut(row * side + col)
+                        && let Some(flag) = mark.get_mut(col)
                     {
-                        *cell = class;
+                        *flag = true;
                     }
                 }
             }
+            let mut runs: Vec<(usize, usize)> = Vec::new();
+            let mut col = 0;
+            while col < side {
+                if !mark.get(col).copied().unwrap_or(false) {
+                    col += 1;
+                    continue;
+                }
+                let from = col;
+                while mark.get(col).copied().unwrap_or(false) {
+                    col += 1;
+                }
+                push_run(&mut runs, from, col);
+            }
+            push_spans(&mut spans, row, runs);
+        }
+        spans
+    }
+}
+
+/// Appends the run `from..to` of a row to `runs`, unless it is empty.
+fn push_run(runs: &mut Vec<(usize, usize)>, from: usize, to: usize) {
+    if to > from {
+        runs.push((from, to));
+    }
+}
+
+/// Appends the spans of the runs of `row` to `spans`, merged so that they neither overlap nor touch.
+fn push_spans(spans: &mut Vec<RowSpan>, row: usize, mut runs: Vec<(usize, usize)>) {
+    runs.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (from, to) in runs {
+        match merged.last_mut() {
+            Some(last) if from <= last.1 => last.1 = last.1.max(to),
+            _ => merged.push((from, to)),
+        }
+    }
+    let Ok(row) = u32::try_from(row) else {
+        return;
+    };
+    for (from, to) in merged {
+        if let (Ok(from), Ok(to)) = (u32::try_from(from), u32::try_from(to)) {
+            spans.push(RowSpan { row, from, to });
         }
     }
 }
@@ -844,12 +1100,10 @@ pub fn build_surfaces(
     } else {
         0.0
     };
+    let mut grid = SurfaceGrid::from_cells(size, cell_m, cells);
+    grid.fill_edge(edge_units(project.ground.edge_m));
     Ok(SurfaceBuild {
-        grid: SurfaceGrid {
-            size,
-            cell_m,
-            cells,
-        },
+        grid,
         uncovered_share,
     })
 }
