@@ -137,6 +137,45 @@ where its own `surface` tag says paved, and a lot that only the roads inside it 
 painted soil (`docs/manual/src/ground.md`), so a tile around a small lot usually lists soil there and only a tile that
 a large paved lot fills lists tarmac.
 
+## Mixed mask pixels
+
+**The client does not blend layers by the mask's weights: each point shows one layer, the one with the largest
+share.** A gradient in the mask gives a hard edge where the shares cross; a soft edge needs a dither.
+
+Game check of 2026-12-12 (soft-edges Task 0) on the Berchtesgaden example at terrain size 2048 (32 m land cells,
+`px_m` 0.533 m), on a flat meadow at map (4660, 6280) to (4894, 6304), tiles 18/7 and 19/7. Slot 0 of both tiles is
+meadow (`en_flowers1`, tall grass clutter with flowers), slots 1 and 2 soil (`en_soil`), slot 3 grass (`en_grass1`).
+A scratch build hook replaced the mask pixels of eight 24 m patches, 30 m apart, before they became PAAs (DXT5, as
+every Náves mask); `tools/ingame-check` photographed each at eye height from 6, 30 and 60 m and from above, at noon in
+clear weather. The shots are not in the repo (they hold the game's textures); they were in
+`/var/tmp/naves-gc/masklook2/`.
+
+| Pattern | Mask pixels | What the game drew |
+|---|---|---|
+| pure slots | 6 m strips of black, red, green, blue | the four layers, each with its clutter, hard edges |
+| 50/50 | `(128, 0, 0)` everywhere | not seen: a road runs over this patch |
+| ramp | red from 0 to 255 across 20 m | meadow up to the middle, then soil, a **hard line** where red passes 50 %: no fade of the texture, the clutter stops at the same line |
+| a third each | `(85, 85, 0)` | meadow only, the same as the plain surroundings |
+| two-class dither, white noise | each pixel black or red, south half 50 %, north half a 0 to 100 % ramp | a ragged mix: clumps of meadow and of soil of about 1 to 3 m, more soil to the east of the ramp half; reads as a natural transition |
+| two-class dither, 4×4 Bayer | the same shares with a Bayer threshold | at 50 % **blocks of several metres** in a grid, not a fine checker; the ramp half steps in straight-edged blocks |
+| three-class dither, white noise | black, red, green | mostly soil (two of the three slots are soil here) with scattered meadow tufts |
+| three-class dither, Bayer | black, red, green | the same mix, more regular |
+
+The clutter follows the layer the point shows: grass and flowers grow exactly where the meadow layer is drawn, so a
+dither also dithers the clutter (tufts in the soil, bare spots in the meadow). From 30 m the dithered patches still
+show their clumps; from 60 m at eye height nothing of any pattern can be told apart behind the clutter, and from above
+a dithered patch reads as a lighter area with a soft outline, a ramp as a hard-edged rectangle.
+
+What this means for a soft edge between two ground classes:
+
+- a **gradient** (weights summing to 255) gives the same hard edge as no soft edge at all, at the middle of the band;
+- a **dither** gives a band in which both layers and their clutter interleave. White noise (a hash of the global
+  pixel, so the build stays reproducible and neighbouring tiles agree in their overlap) looks natural; a 4×4 Bayer
+  matrix shows a regular block grid.
+
+The engine seems to read the mask coarser than one pixel (the Bayer blocks are larger than its 2.1 m period); the
+grain of a dither is therefore about 1 to 3 m whatever the pixel size. Not measured further.
+
 ## Where grass ends
 
 Where neither land-cover nor OSM data says anything, Náves makes ground rock on slopes above 35° and above a real altitude of 2100 m (map

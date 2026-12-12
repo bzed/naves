@@ -65,11 +65,11 @@ The controller runs this after asking the maintainer. Output: a section *Mixed m
 `docs/formats/terrain-layers.md` and the decision **B (gradient)**, **A (dither)** or **maintainer decides**, written
 into Task 5 below.
 
-- [ ] **Step 1:** on a scratch branch (never merged), a flat synthetic project whose mask PNGs are replaced before
+- [x] **Step 1:** on a scratch branch (never merged), a flat synthetic project whose mask PNGs are replaced before
   `png_to_paa` (`build.rs:460`) by an env-var hook, with patterns: pure slots; 50/50 red/black; 0→100 % red-over-black
   ramp across 20 m; 33/33/33 mix; two- and three-class dither (white noise and 4×4 Bayer).
-- [ ] **Step 2:** photograph each with `tools/ingame-check` up close, at 30 m and at 60 m; note the clutter.
-- [ ] **Step 3:** write the result into `docs/formats/terrain-layers.md`, commit (`docs:`), fill in Task 5's decision.
+- [x] **Step 2:** photograph each with `tools/ingame-check` up close, at 30 m and at 60 m; note the clutter.
+- [x] **Step 3:** write the result into `docs/formats/terrain-layers.md`, commit (`docs:`), fill in Task 5's decision.
 
 ### Task 1: `[ground] edge_m` project setting
 
@@ -189,7 +189,7 @@ sum per class (ALL index); normalise; zero any weight < 1/255; renormalise; one 
 
 ### Task 5: Mask and satellite from the class mix
 
-**Decision from Task 0:** _(controller fills in: A or B)_. Implement only that variant.
+**Decision from Task 0:** **A (dither)**, with **white noise instead of the Bayer matrix**. Implement only A. The game check of 2026-12-12 (`docs/formats/terrain-layers.md`, *Mixed mask pixels*) showed that the client draws one layer per point, the one with the largest share: a gradient (B) gives the same hard edge as no band, at its middle. A dither interleaves both layers and their clutter; white noise looked natural, a 4×4 Bayer matrix showed a regular grid of blocks several metres wide. So in Step 2 **A** the threshold is not `B[..]` but a hash of the global pixel, `(splitmix64(gx as u64 * K1 ^ gy as u64 * K2) >> 11) as f64 / 2^53` (fixed constants, no RNG state), which keeps the build reproducible and the overlap pixels of neighbouring tiles equal.
 
 **Files:**
 - Modify: `crates/naves-export/src/layers.rs` (`TileSlots::slot` `:539`, `render_tile` `:600-690`, `build_layers` `:739`)
