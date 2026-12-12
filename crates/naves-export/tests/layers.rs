@@ -20,7 +20,8 @@ use naves_core::imagery::{ImageryRaster, TileImagery, merge};
 use naves_core::project::Project;
 use naves_core::surface::{GroundLimits, SurfaceClass, SurfaceGrid, procedural_grid};
 use naves_export::layers::{
-    Materials, build_layers, climate_materials, missing_world_pack, tile_grid, tile_palette,
+    Materials, TileGrid, build_layers, climate_materials, missing_world_pack, tile_grid,
+    tile_palette,
 };
 
 const PREFIX: &str = "naves\\worlds\\t";
@@ -885,6 +886,138 @@ fn the_mask_colour_follows_the_tile_slot() {
         at((1, 0), 500.0, 900.0),
         [255, 0, 0, 255],
         "grass in the second tile"
+    );
+}
+
+/// The integer global mask coordinate of image pixel (`px`, `py`) of tile (`tx`, `ty`), `ty` counted from the north:
+/// the column from the west and the row from the north, negative in the overlap west and north of the map.
+fn global_pixel(g: &TileGrid, (tx, ty): (u32, u32), px: u32, py: u32) -> (i64, i64) {
+    let step = i64::from(g.tile_px - 2 * g.overlap_px);
+    let overlap = i64::from(g.overlap_px);
+    (
+        i64::from(tx) * step + i64::from(px) - overlap,
+        i64::from(ty) * step + i64::from(py) - overlap,
+    )
+}
+
+/// The class of the cell under the centre of the mask pixel (`gx`, `gy`) of a map `map_m` metres wide.
+fn class_under(grid: &SurfaceGrid, g: &TileGrid, map_m: f64, (gx, gy): (i64, i64)) -> SurfaceClass {
+    grid.at(
+        (gx as f64 + 0.5) * g.px_m,
+        map_m - (gy as f64 + 0.5) * g.px_m,
+    )
+}
+
+/// The mask colour of a layer slot: black, red, green and blue at full alpha.
+fn mask_colour(slot: usize) -> [u8; 4] {
+    [
+        [0, 0, 0, 255],
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+    ]
+    .get(slot)
+    .copied()
+    .unwrap_or_else(|| panic!("no slot {slot}"))
+}
+
+/// A 1024 m map of 4 x 4 tiles, cells of 16 m: a rock block in the middle with a frame of soil around it, forest west
+/// of the middle and grass east of it, a meadow inside the rock, a tarmac square in the north-west tile and a snow
+/// patch in the south-east one. The rock and soil borders cross the tile seams both ways.
+fn mixed_ground() -> SurfaceGrid {
+    SurfaceGrid::from_fn(64, 16.0, |col, row| {
+        if (2..=6).contains(&col) && (54..=58).contains(&row) {
+            SurfaceClass::Tarmac
+        } else if (56..=59).contains(&col) && (4..=7).contains(&row) {
+            SurfaceClass::Snow
+        } else if (29..=32).contains(&col) && (29..=32).contains(&row) {
+            SurfaceClass::Meadow
+        } else if (20..=40).contains(&col) && (20..=40).contains(&row) {
+            SurfaceClass::Rock
+        } else if (16..=44).contains(&col) && (16..=44).contains(&row) {
+            SurfaceClass::Soil
+        } else if col < 30 {
+            SurfaceClass::ForestConifer
+        } else {
+            SurfaceClass::Grass
+        }
+    })
+}
+
+#[test]
+fn masks_follow_cell_classes() {
+    // The oracle for the mask: every pixel of every tile has the colour of the slot that its tile gives the class of
+    // the cell under the pixel's centre, and the tile's palette comes from the classes of its own pixels.
+    let map_m = 1024.0;
+    let ground = mixed_ground();
+    let set = build_layers(
+        &flat(256, 100.0),
+        32,
+        PREFIX,
+        &ground,
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap();
+    let g = tile_grid(map_m, 32);
+    assert_eq!((g.tiles_x, g.tiles_y), (4, 4));
+    let mut with_merges = 0;
+    for ty in 0..g.tiles_y {
+        for tx in 0..g.tiles_x {
+            let tile = (tx, ty);
+            let classes: Vec<((u32, u32), SurfaceClass)> = (0..g.tile_px)
+                .flat_map(|py| (0..g.tile_px).map(move |px| (px, py)))
+                .map(|(px, py)| {
+                    (
+                        (px, py),
+                        class_under(&ground, &g, map_m, global_pixel(&g, tile, px, py)),
+                    )
+                })
+                .collect();
+            let counts: BTreeMap<SurfaceClass, u32> =
+                classes.iter().fold(BTreeMap::new(), |mut all, (_, class)| {
+                    *all.entry(*class).or_insert(0) += 1;
+                    all
+                });
+            let (palette, merged) = tile_palette(&counts);
+            with_merges += usize::from(!merged.is_empty());
+            // a class the palette has no slot for is drawn with the class it is merged into
+            let slot = |class: SurfaceClass| {
+                let drawn = if palette.slots.contains(&Some(class)) {
+                    class
+                } else {
+                    *merged.get(&class).unwrap_or_else(|| {
+                        panic!(
+                            "{class:?} is in neither the palette nor the merges of tile {tile:?}"
+                        )
+                    })
+                };
+                palette
+                    .slots
+                    .iter()
+                    .position(|slot| *slot == Some(drawn))
+                    .unwrap_or_else(|| panic!("{drawn:?} has no slot in tile {tile:?}"))
+            };
+            let mask = image::load_from_memory(file(
+                &set.files,
+                &format!("data/layers/m_{tx:03}_{ty:03}_lca.png"),
+            ))
+            .unwrap()
+            .to_rgba8();
+            assert_eq!(mask.dimensions(), (g.tile_px, g.tile_px), "tile {tile:?}");
+            for ((px, py), class) in classes {
+                assert_eq!(
+                    mask.get_pixel(px, py).0,
+                    mask_colour(slot(class)),
+                    "tile {tile:?} pixel ({px}, {py}) is {}",
+                    class.id()
+                );
+            }
+        }
+    }
+    assert!(
+        with_merges > 0,
+        "no tile has more than four classes, so the merge map stays untested"
     );
 }
 

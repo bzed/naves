@@ -19,6 +19,7 @@ use naves_core::imagery::{ImageryError, MapRect, TileImagery};
 use naves_core::surface::{SurfaceClass, SurfaceGrid};
 use rayon::prelude::*;
 
+use crate::blend::pixel_centre;
 use crate::rvmat::tile_material;
 
 /// Land cells per tile side, as on Livonia. The game client sizes its land segments from this (the
@@ -95,16 +96,23 @@ impl TileGrid {
         (x, y)
     }
 
-    /// The map position of image pixel (`px`, `py`) of tile (`tx`, `ty`) of a map `map_size_m` metres wide;
-    /// `ty` counts from the north.
-    fn pixel_pos(&self, map_size_m: f64, tx: u32, ty: u32, px: u32, py: u32) -> (f64, f64) {
-        let tile_m = self.tile_m();
-        let west = f64::from(tx) * tile_m;
-        let north = map_size_m - f64::from(ty) * tile_m;
-        let overlap = f64::from(self.overlap_px);
+    /// The integer global mask coordinate of image pixel (`px`, `py`) of tile (`tx`, `ty`): the column from the west
+    /// and the row from the north, negative in the overlap west and north of the map. Both tiles that write a pixel of
+    /// the overlap agree on it, which is what a soft ground edge measures from.
+    fn global_px(&self, (tx, ty): (u32, u32), px: u32, py: u32) -> (i64, i64) {
+        let step = i64::from(self.tile_px - 2 * self.overlap_px);
+        let overlap = i64::from(self.overlap_px);
         (
-            west + (f64::from(px) - overlap + 0.5) * self.px_m,
-            north - (f64::from(py) - overlap + 0.5) * self.px_m,
+            i64::from(tx) * step + i64::from(px) - overlap,
+            i64::from(ty) * step + i64::from(py) - overlap,
+        )
+    }
+
+    /// The map position of the centre of the global mask pixel (`gx`, `gy`) of a map `map_size_m` metres wide.
+    fn pixel_pos(&self, map_size_m: f64, (gx, gy): (i64, i64)) -> (f64, f64) {
+        (
+            pixel_centre(gx, self.px_m),
+            map_size_m - pixel_centre(gy, self.px_m),
         )
     }
 }
@@ -649,7 +657,7 @@ fn render_tile(
     let (mut covered, mut inside) = (0_u64, 0_u64);
     for py in 0..size {
         for px in 0..size {
-            let (x, y) = grid.pixel_pos(map_size_m, tx, ty, px, py);
+            let (x, y) = grid.pixel_pos(map_size_m, grid.global_px((tx, ty), px, py));
             let here = hm.sample(x, y);
             let class = surfaces.at(x, y);
             let seen = painted.as_ref().and_then(|pixels| {
@@ -699,7 +707,7 @@ fn tile_counts(
     let mut counts: BTreeMap<SurfaceClass, u32> = BTreeMap::new();
     for py in 0..grid.tile_px {
         for px in 0..grid.tile_px {
-            let (x, y) = grid.pixel_pos(map_size_m, tx, ty, px, py);
+            let (x, y) = grid.pixel_pos(map_size_m, grid.global_px((tx, ty), px, py));
             *counts.entry(surfaces.at(x, y)).or_insert(0) += 1;
         }
     }

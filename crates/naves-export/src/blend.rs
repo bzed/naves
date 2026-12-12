@@ -267,7 +267,7 @@ fn slot_of(class: SurfaceClass) -> Option<usize> {
     clippy::cast_precision_loss,
     reason = "mask coordinates are far below 2^53, exact in f64"
 )]
-fn pixel_centre(px: i64, px_m: f64) -> f64 {
+pub(crate) fn pixel_centre(px: i64, px_m: f64) -> f64 {
     (px as f64 + 0.5) * px_m
 }
 
