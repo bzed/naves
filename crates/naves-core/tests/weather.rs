@@ -612,8 +612,9 @@ fn aggregate_wind_direction_circular() {
 fn aggregate_wind_direction_never_360() {
     let mut s = series();
     let calendar = s.dates.clone();
-    fill(&mut s.wind_dir_dominant_deg, &calendar, |_, day| {
-        Some(if day % 2 == 0 { 0.0 } else { 359.999_999_9 })
+    fill(&mut s.wind_dir_dominant_deg, &calendar, |_, _| {
+        // a tiny negative angle: `rem_euclid` alone would give exactly 360.0
+        Some(-1e-15)
     });
     fill(&mut s.wind_speed_max_ms, &calendar, |_, _| Some(5.0));
     let real = normals_ok(&s);

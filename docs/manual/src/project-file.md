@@ -234,7 +234,7 @@ absent by default, and writing it is a choice.
 ### `[weather.real]`
 
 The real weather of the project's place: the mean daily maximum and minimum temperature, the probability of a wet day,
-the share of the wet days that snow, the cloud cover, the relative humidity, and the mean wind direction and speed,
+the share of the precipitation that falls as snow, the cloud cover, the relative humidity, and the mean wind direction and speed,
 for every month of the year. `naves weather fetch` asks [Open-Meteo](https://open-meteo.com/) for the area of the
 project (the reference period 1991 to 2020) and writes the table; the build maps the real temperatures between
 `min_temp_c` and `max_temp_c` and gives the game one weather per month.
@@ -270,7 +270,7 @@ wind_speed_ms = [3.4, 3.5, 3.6, 3.4, 3.1, 3.0, 2.9, 2.8, 2.9, 3.0, 3.2, 3.4]
 | `t_max_c` | 12 finite numbers in °C; the mean daily maximum of the month |
 | `t_min_c` | 12 finite numbers in °C; the mean daily minimum of the month, never above `t_max_c` of the same month |
 | `wet_days` | 12 numbers from 0 to 1; the share of the days of the month with at least 1 mm of precipitation |
-| `snow_share` | 12 numbers from 0 to 1; the share of those wet days on which it snows |
+| `snow_share` | 12 numbers from 0 to 1; the share of the precipitation that falls as snow (water equivalent) |
 | `cloud_cover` | 12 numbers from 0 to 1; the mean cloud cover of the month |
 | `rel_humidity` | 12 numbers from 0 to 1; the mean relative humidity of the month |
 | `wind_dir_deg` | 12 numbers from 0 up to 360; the mean direction the wind comes from (0 is north, 90 east) |

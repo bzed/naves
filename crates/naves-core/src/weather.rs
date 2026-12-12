@@ -159,7 +159,7 @@ pub struct RealWeather {
     pub t_min_c: Monthly,
     /// Share of the days of a month with at least 1 mm of precipitation, 0 to 1.
     pub wet_days: Monthly,
-    /// Share of the wet days of a month on which it snows, 0 to 1.
+    /// Share of a month's precipitation that falls as snow (water equivalent), 0 to 1.
     pub snow_share: Monthly,
     /// Mean cloud cover per month, 0 to 1.
     pub cloud_cover: Monthly,
