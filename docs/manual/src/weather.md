@@ -31,7 +31,8 @@ the whole block, so an edit survives until the next fetch. A project can also do
 another source; only the field rules are checked (`12` values per table, the ranges of
 [Project file](project-file.md#weatherreal)).
 
-The free Open-Meteo API is **for non-commercial use only**, and it rate limits. With a paid subscription, put the key
+The free Open-Meteo API is **for non-commercial use only**, and it rate limits: about three fetches an hour. A fetch that is refused waits a minute and tries once more.
+With a paid subscription, put the key
 into `NAVES_OPEN_METEO_API_KEY`: it is read from that variable and nowhere else, and it never reaches the project file,
 a log line or an error message. A map whose table comes from the fetch carries two notices, `Weather data by
 Open-Meteo.com (https://open-meteo.com/), CC BY 4.0` and `Generated using Copernicus Climate Change Service information

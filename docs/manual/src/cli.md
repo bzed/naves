@@ -303,8 +303,8 @@ which `ref_elevation_m` records. The temperature limits of the map (`weather.min
 kept as they are; only a table that validates is written, and a fetch that fails leaves `naves.toml` as it was. A
 second run replaces the table.
 
-The free API is for **non-commercial use only**, and it rate limits: a run that hits the limit says so and asks for a
-minute of patience. With a paid Open-Meteo subscription, put the key into `NAVES_OPEN_METEO_API_KEY`; the paid host
+The free API is for **non-commercial use only**, and it rate limits: one fetch uses about a third of the hourly allowance. A run
+that hits the limit waits a minute and tries once more; if it is refused again, it says so and stops. With a paid Open-Meteo subscription, put the key into `NAVES_OPEN_METEO_API_KEY`; the paid host
 is used then. The key is read from that variable and nowhere else, it may hold letters, digits, `_` and `-` only, and
 it never reaches the project file, a log line or an error message.
 

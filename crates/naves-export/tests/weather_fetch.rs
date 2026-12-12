@@ -12,6 +12,7 @@
 use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use naves_core::project::Project;
 use naves_core::weather::{DEFAULT_MAX_TEMP_C, DEFAULT_MIN_TEMP_C, WeatherSettings};
@@ -31,6 +32,7 @@ type Handler = Box<dyn Fn(&str) -> Result<Vec<u8>, FetchError> + Send + Sync>;
 struct Fake {
     handler: Handler,
     seen: Mutex<Vec<Seen>>,
+    pauses: Mutex<Vec<Duration>>,
 }
 
 impl Fake {
@@ -38,7 +40,13 @@ impl Fake {
         Fake {
             handler: Box::new(handler),
             seen: Mutex::new(Vec::new()),
+            pauses: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The pauses asked for, in order; the fake records them instead of waiting.
+    fn pauses(&self) -> Vec<Duration> {
+        self.pauses.lock().unwrap().clone()
     }
 
     fn requests(&self) -> Vec<Seen> {
@@ -64,6 +72,10 @@ impl Http for Fake {
         Err(FetchError::Other(
             "the weather is asked for with GET".to_string(),
         ))
+    }
+
+    fn pause(&self, how_long: Duration) {
+        self.pauses.lock().unwrap().push(how_long);
     }
 }
 
@@ -531,11 +543,54 @@ fn fetch_weather_rate_limited() {
     .unwrap_err();
     let text = error.to_string();
     assert!(text.contains("rate limit"), "{text}");
+    // one wait of a minute and one more try, no more
+    assert_eq!(fake.pauses(), vec![Duration::from_mins(1)]);
+    assert_eq!(fake.requests().len(), 2);
     // nothing was written
     assert!(
         Project::load(dir.path()).unwrap().weather.is_none(),
         "a failed fetch leaves naves.toml as it was"
     );
+}
+
+#[test]
+fn fetch_weather_waits_a_minute_and_tries_once_more() {
+    let dir = tempfile::tempdir().unwrap();
+    example_project(dir.path());
+    // the free API refuses the second request of a fetch once, then answers
+    let refused = std::sync::atomic::AtomicBool::new(false);
+    let fake = Fake::new(move |url| {
+        if url.contains("models=era5_land") {
+            Ok(open_meteo_land_answer())
+        } else if !refused.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            Err(FetchError::Http {
+                url: url.to_string(),
+                why: "http status: 429".to_string(),
+            })
+        } else {
+            Ok(open_meteo_era5_answer())
+        }
+    });
+    let lines = Mutex::new(Vec::new());
+    fetch_weather(
+        dir.path(),
+        "https://weather.example",
+        None,
+        2026,
+        &fake,
+        &|line| lines.lock().unwrap().push(line.to_string()),
+    )
+    .unwrap();
+    assert_eq!(fake.pauses(), vec![Duration::from_mins(1)]);
+    assert_eq!(fake.requests().len(), 3);
+    let lines = lines.into_inner().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("rate limit") && line.contains("minute")),
+        "{lines:?}"
+    );
+    assert!(Project::load(dir.path()).unwrap().weather.is_some());
 }
 
 #[test]

@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
 use naves_core::project::{Project, ProjectError};
 use naves_core::weather::{
@@ -55,6 +56,9 @@ const REDACTED: &str = "***";
 
 /// What a rate-limited fetch says; the free API asks for a minute of patience instead of a quick retry.
 const RATE_LIMITED: &str = "Open-Meteo rate limit reached, try again in a minute";
+
+/// How long a rate-limited fetch waits before its one more try: the free API counts its limits per minute.
+const RATE_LIMIT_PAUSE: Duration = Duration::from_mins(1);
 
 /// The model whose answer holds the temperatures: one value every day, downscaled to the height of the point.
 const LAND_MODEL: &str = "era5_land";
@@ -357,7 +361,8 @@ struct Fetcher<'a> {
 
 impl Fetcher<'_> {
     /// Asks for the daily `daily` of `model` at `lat`, `lon`, at most [`MAX_ANSWER_BYTES`] of answer, and reads it.
-    /// A rate-limited answer fails at once, as does one that is larger than the limit.
+    /// A rate-limited answer is asked for once more after [`RATE_LIMIT_PAUSE`] and then fails; an answer that is
+    /// larger than the limit fails at once.
     fn ask(
         &self,
         lat: f64,
@@ -375,7 +380,17 @@ impl Fetcher<'_> {
         progress(&format!(
             "{base}: asking for the daily values of {model}, {REFERENCE_YEARS}"
         ));
-        let bytes = get_bytes(http, &url, MAX_ANSWER_BYTES).map_err(|error| {
+        let bytes = match get_bytes(http, &url, MAX_ANSWER_BYTES) {
+            Err(error) if is_rate_limited(&error) => {
+                progress(&format!(
+                    "{base}: Open-Meteo rate limit reached, trying once more in a minute"
+                ));
+                http.pause(RATE_LIMIT_PAUSE);
+                get_bytes(http, &url, MAX_ANSWER_BYTES)
+            }
+            first => first,
+        }
+        .map_err(|error| {
             if is_rate_limited(&error) {
                 FetchError::Other(RATE_LIMITED.to_string())
             } else {

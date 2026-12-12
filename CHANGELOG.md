@@ -16,7 +16,7 @@ All notable changes to this project are documented here. The format follows
 - The project file takes a [weather] section: temperature limits and a table of real monthly weather.
 - Maps with real weather credit Open-Meteo and Copernicus in ATTRIBUTION.txt.
 - `naves weather fetch` fetches real monthly weather from Open-Meteo; `naves fetch` and the GUI's missing-inputs fetch
-  get it too.
+  get it too. A fetch refused by the free API's rate limit waits a minute and tries once more.
 - A map with a [weather] section gets real monthly temperatures, cooling with height by humidity, weather chances, rain
   or snow, wind and temperature limits.
 - A cold or a dry build warns `world_pack_missing` when the install has no Sakhal or Nasdara folder: the world class
