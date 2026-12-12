@@ -285,7 +285,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The rows of the ties of `ties`: the terrain under the nearest points of the two stretches of a tie is at one height,
-    /// within [`EQUAL_TOLERANCE_M`] and a slack that costs [`SLACK_COST`] per metre.
+    /// within [`FLAT_TOLERANCE_M`] and a slack that costs [`SLACK_COST`] per metre.
     pub(crate) fn add_ties(
         &mut self,
         net: &PlacedNetwork,
@@ -331,7 +331,7 @@ impl<'a> Builder<'a> {
                 .sample(road.0, road.1)
                 .sub(&self.sample(rail.0, rail.1));
             let slack = self.new_slack(SlackRule::BranchTie, tie.at, None, SLACK_COST);
-            self.bound(&gap, EQUAL_TOLERANCE_M, slack, 1.0);
+            self.bound(&gap, FLAT_TOLERANCE_M, slack, 1.0);
         }
     }
 

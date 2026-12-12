@@ -3629,6 +3629,8 @@ pub fn place_rail_lines_strict(
     let mut decided: BTreeMap<i64, Option<Pose>> = BTreeMap::new();
     // the stretch that carries the turnout of each switch that got one
     let mut carrier: BTreeMap<i64, String> = BTreeMap::new();
+    // the end pose of the track that arrives at each switch that stays plain: the diverging stretch starts there (R28)
+    let mut plain_ends: BTreeMap<i64, Pose> = BTreeMap::new();
     let mut pending: std::collections::VecDeque<Vec<(usize, bool)>> = chains.into();
     let mut out = Vec::new();
     while !pending.is_empty() {
@@ -3689,7 +3691,6 @@ pub fn place_rail_lines_strict(
                         .get(k + 1)
                         .and_then(|&(next_i, _)| stretches.get(next_i))
                         .is_some_and(|x| !x.bridge && !x.tunnel),
-                    // the diverging stretch of a switch left plain starts at its own node: nothing may be absorbed there
                     strict_nodes.contains(&end_node)
                         || matches!(decided.get(&end_node), Some(None)),
                 )
@@ -3722,6 +3723,24 @@ pub fn place_rail_lines_strict(
                     node,
                     at: *first,
                     kink_deg: None,
+                });
+            }
+            // the diverging stretch of a plain switch starts where the through track ends (position), with the heading of its own
+            // line: no step at the switch, however much of the slack the through stretch used
+            if n == 0
+                && from.is_none()
+                && let Some(end) = head_div.and_then(|node| plain_ends.get(&node))
+                && let Some(heading) = base.windows(2).find_map(|w| match w {
+                    [a, b] if (b.0 - a.0).hypot(b.1 - a.1) > 1e-6 => {
+                        Some((b.0 - a.0).atan2(b.1 - a.1))
+                    }
+                    _ => None,
+                })
+            {
+                from = Some(Pose {
+                    x: end.x,
+                    y: end.y,
+                    heading,
                 });
             }
             // a stretch that follows a turnout begins at its port
@@ -3911,16 +3930,9 @@ pub fn place_rail_lines_strict(
                                 reason,
                             });
                         }
-                        // the diverging stretch starts at its own node, not at the end the track really has: a stretch that
-                        // used the slack is fitted again so that it ends at the node (R28 allows the slack only where the
-                        // stretches after it start from the actual end pose)
-                        if slack > 0.0
-                            && broken_join.is_none()
-                            && let Ok(again) =
-                                place_leg(catalog, small_ok, s, &base, &path, from, 0.0)
-                        {
-                            next_from = Some(again.end);
-                            outcome = Ok(again);
+                        // the diverging stretch of a plain switch starts where the track that arrives really ends
+                        if let Ok(placed) = &outcome {
+                            plain_ends.insert(into, placed.end);
                         }
                         decided.insert(into, None);
                         cut = next_from.is_none();
