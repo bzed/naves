@@ -1656,8 +1656,8 @@ pub struct RailTrack {
     /// The rail bridge objects and how far their track surface lies above the model's origin
     /// ([`naves_core::rail::bridge_deck_y`]): the object stands that much below the profile and is pitched with it.
     pub deck_offsets: BTreeMap<ObjectId, f64>,
-    /// The rail bridge objects that lie turned round (the far end of a bridge: its model's front points against the
-    /// travel), whose tilt is the grade's with the other sign.
+    /// The rail objects that lie turned round (the far end of a bridge, a curve piece laid the other way up the
+    /// line: the model's front points against the travel), whose tilt is the grade's with the other sign.
     pub turned: BTreeSet<ObjectId>,
     /// Every level crossing that was found, before the heights are checked: `sites` are the ones that keep one.
     candidates: Vec<CrossingCandidate>,
@@ -3025,10 +3025,11 @@ fn place_rails(
                         .and_then(naves_core::rail::bridge_deck_y);
                     if let Some(deck) = deck {
                         track.deck_offsets.insert(id.clone(), deck);
-                        // the far end of a bridge lies turned round: its model's front points against the travel
-                        if (piece.origin.heading - piece.start.heading).cos() < 0.0 {
-                            track.turned.insert(id.clone());
-                        }
+                    }
+                    // a piece that lies turned round (the far end of a bridge, a curve piece laid the other way up
+                    // the line): its model's front points against the travel
+                    if (piece.origin.heading - piece.start.heading).cos() < 0.0 {
+                        track.turned.insert(id.clone());
                     }
                     track.objects.push(GeneratedObject {
                         id,
@@ -6478,6 +6479,65 @@ mod tests {
             track.violations
         );
         assert_eq!(track.sets.len(), 1);
+    }
+
+    #[test]
+    fn every_track_piece_that_lies_turned_round_is_marked_so_not_only_bridge_ends() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        // north, a right turn of 90 degrees at 60 m radius (widened to the set's tightest arc), east, then a left turn
+        let mut points = vec![(1000.0, 100.0), (1000.0, 250.0), (1000.0, 400.0)];
+        for i in 1..=30 {
+            let a = std::f64::consts::FRAC_PI_2 * f64::from(i) / 30.0;
+            points.push((1060.0 - 60.0 * a.cos(), 400.0 + 60.0 * a.sin()));
+        }
+        points.push((1210.0, 460.0));
+        points.push((1360.0, 460.0));
+        for i in 1..=30 {
+            let a = std::f64::consts::FRAC_PI_2 * f64::from(i) / 30.0;
+            points.push((1360.0 + 150.0 * a.sin(), 610.0 - 150.0 * a.cos()));
+        }
+        points.push((1510.0, 760.0));
+        let way = Feature {
+            id: "osm/way/9/0".to_string(),
+            way_id: 9,
+            source: naves_core::features::Source::Osm,
+            kind: rail_kind(false),
+            nodes: (0..points.len())
+                .map(|i| 9000 + i64::try_from(i).unwrap())
+                .collect(),
+            points,
+        };
+        let features = vec![way];
+        let rails = split_rails(&build_graph(&features)).1;
+        let track = place_rails(
+            &features,
+            &BTreeSet::new(),
+            &rails,
+            &BTreeSet::new(),
+            &catalog,
+            2000.0,
+        );
+        let mut turned_round = 0;
+        let mut upright = 0;
+        // the travel at a piece is the way from the piece before it to the piece after it
+        let objects = &track.objects;
+        for k in 1..objects.len().saturating_sub(1) {
+            let (before, piece, after) = (&objects[k - 1], &objects[k], &objects[k + 1]);
+            let travel = (after.x - before.x, after.y - before.y);
+            let against = piece.yaw.sin() * travel.0 + piece.yaw.cos() * travel.1 < 0.0;
+            assert_eq!(track.turned.contains(&piece.id), against, "{:?}", piece.id);
+            if against {
+                turned_round += 1;
+            } else {
+                upright += 1;
+            }
+        }
+        assert!(
+            upright > 0 && turned_round > 0,
+            "{upright} {turned_round}: the fixture needs both ({} objects, {:?})",
+            track.objects.len(),
+            track.violations
+        );
     }
 
     #[test]
