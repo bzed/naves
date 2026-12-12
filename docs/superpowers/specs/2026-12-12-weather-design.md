@@ -219,8 +219,8 @@ file read at run time).
 - Game check (ask the maintainer first, as usual): a Berchtesgaden build on a local server, once per
   climate (`temperate`, `cold`, `dry`) with the same table.
   - The temperature at valley and summit matches the table and the lapse.
-  - Snowfall appears on an `Enoch`-based world. This is open: the sky/weather config inherited from `Enoch`
-    may have no snowfall effect. If it does not, the builder reports it and we decide.
+  - Snowfall appears on an `Enoch`-based world. Settled 2026-12-12: the maintainer confirmed that snowfall works
+    on Livonia, so the inherited config has the effect; the check only confirms that our script turns it on.
   - The weather changes as configured.
 
 ## What is left to the builder

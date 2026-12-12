@@ -820,7 +820,8 @@ Not for a subagent. Before any game run, ask the maintainer.
   - with the date set to January, then July, an outdoor thermometer and the player's environment debug show
     the table's values at the reference height. Lower in the valley it is warmer, on the summit colder, by
     about 0.5–1 °C per 100 m of real height;
-  - snowfall appears on the `Enoch`-based world in a cold month. If it doesn't, report it to the maintainer;
+  - snowfall appears on the `Enoch`-based world in a cold month (the maintainer confirmed 2026-12-12 that snowfall
+    works on Livonia, so the effect exists; this checks that our script turns it on). If it doesn't, report it;
   - `GetWind()` points as expected for the month's `wind_dir_deg`. If not, flip the sign in `wind_to_vector`,
     with a test;
   - `RAIN` and `SNOWFALL` events both still arrive while one phenomenon's limits are (0,0) (log them), and a
