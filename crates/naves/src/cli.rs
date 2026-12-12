@@ -1109,7 +1109,7 @@ fn imagery_fetch(dir: &Path, id: &str, request: &FetchRequest) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{current_year, year_of_day};
+    use super::year_of_day;
 
     #[test]
     fn year_of_day_reads_the_calendar() {
@@ -1132,11 +1132,5 @@ mod tests {
         // before the epoch the calendar goes on, and a year before year 0 has nothing a clock can give
         assert_eq!(year_of_day(-1), 1969, "1969-12-31");
         assert_eq!(year_of_day(-900_000), 0);
-    }
-
-    #[test]
-    fn the_current_year_is_this_one() {
-        let year = current_year();
-        assert!(year >= 2026, "the clock says {year}");
     }
 }

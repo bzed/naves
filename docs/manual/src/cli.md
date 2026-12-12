@@ -293,8 +293,9 @@ naves weather fetch [DIR]
 Fetches the real monthly weather of the area of the project in `DIR` (default: the current folder) from
 [Open-Meteo](https://open-meteo.com/) and writes it into `[weather.real]` of `naves.toml`: one value per month for the
 reference period 1991 to 2020 — the mean daily maximum and minimum temperature, the share of the days with at least
-1 mm of precipitation, the share of the precipitation that falls as snow, the cloud cover, the relative humidity, and
-the mean wind direction and speed (see [Project file](project-file.md#weatherreal) for the fields).
+1 mm of precipitation, the share of the precipitation that falls as snow, the cloud cover, the relative humidity, the
+mean wind direction, and the mean of the daily maximum wind speed (see [Project file](project-file.md#weatherreal)
+for the fields).
 
 Two requests are made, one to the `era5_land` reanalysis for the temperatures and one to `era5` for everything
 `era5_land` has no value for. The temperatures are downscaled by Open-Meteo to the height of the centre of the area,

@@ -221,9 +221,10 @@ memory than `"joints"`, and the default may change once the two solves have been
 
 ## `[weather]`
 
-The weather of the map: the temperature limits every temperature is fitted into, and the real monthly weather of the
-project's place. Without the section a map has the weather and the temperatures of its climate; the section is
-absent by default, and writing it is a choice.
+The weather of the map: the temperature limits the base temperature is clamped into, and the real monthly weather of
+the project's place. Without the section a map has the weather and the temperatures of its climate. A new project has
+no section; `naves fetch` writes `[weather.real]` along with the other missing inputs, `naves weather fetch` writes it
+and nothing else, and a table written by hand needs no fetch at all.
 
 | Field | Default | Valid values |
 |---|---|---|
@@ -236,8 +237,10 @@ absent by default, and writing it is a choice.
 The real weather of the project's place: the mean daily maximum and minimum temperature, the probability of a wet day,
 the share of the precipitation that falls as snow, the cloud cover, the relative humidity, and the mean wind direction and speed,
 for every month of the year. `naves weather fetch` asks [Open-Meteo](https://open-meteo.com/) for the area of the
-project (the reference period 1991 to 2020) and writes the table; the build maps the real temperatures between
-`min_temp_c` and `max_temp_c` and gives the game one weather per month.
+project (the reference period 1991 to 2020) and writes the table; the script clamps the month's temperature, height
+term included, into `min_temp_c` to `max_temp_c` and gives the game one weather per month. The table can also be
+written by hand or taken from another source: only the rules below are checked, and its `source` becomes the weather
+credit of the map.
 
 ```toml
 [weather]
@@ -245,7 +248,7 @@ min_temp_c = -20.0
 max_temp_c = 38.0
 
 [weather.real]
-source = "Open-Meteo ERA5-Land, https://open-meteo.com/"
+source = "Open-Meteo ERA5-Land / ERA5, 1991-2020"
 fetched_year = 2026
 lat = 47.585
 lon = 12.965
@@ -274,7 +277,7 @@ wind_speed_ms = [3.4, 3.5, 3.6, 3.4, 3.1, 3.0, 2.9, 2.8, 2.9, 3.0, 3.2, 3.4]
 | `cloud_cover` | 12 numbers from 0 to 1; the mean cloud cover of the month |
 | `rel_humidity` | 12 numbers from 0 to 1; the mean relative humidity of the month |
 | `wind_dir_deg` | 12 numbers from 0 up to 360; the mean direction the wind comes from (0 is north, 90 east) |
-| `wind_speed_ms` | 12 numbers in metres per second from 0 to 100; the mean wind speed of the month |
+| `wind_speed_ms` | 12 numbers in metres per second from 0 to 100; the mean of the daily maximum wind speed of the month, which is what `naves weather fetch` aggregates, not the mean wind of the month |
 
 Every table has exactly 12 values, January first; a table of 11 or 13 values is refused. A month whose minimum is
 above its maximum, a temperature outside -80 to 60 °C, a share outside 0 to 1, a wind direction of 360 degrees or more

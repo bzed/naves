@@ -9,7 +9,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 A map without a `[weather]` section has the weather of its climate: Livonia's year on a temperate map, Sakhal's on a
 cold one and Nasdara's on a dry one. A `[weather]` section replaces those numbers with the year of the real place the
 map comes from: its monthly temperatures, how often it rains or snows, and where the wind comes from. The section is
-absent by default; writing it is a choice, and a map of a made-up place is better off without it.
+absent from a new project. `naves fetch` fetches the weather along with the other missing inputs, `naves weather
+fetch` fetches only the weather, and **Get missing data** in the editor does the same as `naves fetch`; a project whose
+table you edit by hand or take from another source needs no fetch. A map of a made-up place is better off without the
+table: it keeps the vanilla weather of its climate.
 
 The fields of the section are in [Project file](project-file.md#weather) and `naves weather fetch` in
 [Command line](cli.md#naves-weather-fetch). This page says what the game does with the values.
@@ -18,11 +21,11 @@ The fields of the section are in [Project file](project-file.md#weather) and `na
 
 The table is a block of twelve values per month, January first, in `naves.toml` under `[weather.real]`: the mean daily
 maximum and minimum temperature, the share of the days with at least 1 mm of rain, the share of the precipitation
-that falls as snow, the cloud cover, the relative humidity, and the mean wind direction and speed. They are the mean of
-the reference period **1991 to 2020** at the centre of the map.
+that falls as snow, the cloud cover, the relative humidity, the mean wind direction, and the mean of the **daily
+maximum** wind speed. They are the mean of the reference period **1991 to 2020** at the centre of the map.
 
-`naves weather fetch` writes the table from [Open-Meteo](https://open-meteo.com/), and `naves fetch`, the editor's
-**Get missing data** and the GUI fetch it as well when a project has none. Every value stays editable: a fetch writes
+`naves weather fetch` writes the table from [Open-Meteo](https://open-meteo.com/), and so do `naves fetch` and the
+editor's **Get missing data** when a project has none. Every value stays editable: a fetch writes
 the whole block, so an edit survives until the next fetch. A project can also do without a fetch and hold values from
 another source; only the field rules are checked (`12` values per table, the ranges of
 [Project file](project-file.md#weatherreal)).
@@ -36,11 +39,13 @@ Open-Meteo.com (https://open-meteo.com/), CC BY 4.0` and `Generated using Copern
 
 ## The limits
 
-`weather.min_temp_c` (−20 °C by default) and `weather.max_temp_c` (38 °C) are the coldest and the warmest
-temperature the map ever gives, whatever the height, the month or the time of day. Every temperature the script returns
-is kept inside them, and so is every reading a player, an item, a fireplace or a thermometer takes.
+`weather.min_temp_c` (−20 °C by default) and `weather.max_temp_c` (38 °C) bound the **base** temperature of the map:
+the value the table, the month and the height give, whatever the time of day. The script clamps the base temperature
+to them, and that value is what reaches the player, an item, a fireplace and a thermometer.
 
-
+The game then adds its own effects on top of that base: cloud cover, wind and fog change what a player and a
+thermometer read, so a reading can lie a few degrees beyond the limits of the map, especially at night under a clear
+sky or at noon in the sun. The limits say what the map itself gives, not what every instrument shows.
 
 They exist because a real value can be a bad day of play. The game itself scales heat comfort between **−20 °C** and
 **70 °C** (`GameConstants.ENVIRO_LOW_TEMP_LIMIT`, `ENVIRO_HIGH_TEMP_LIMIT`), so a temperature outside that range

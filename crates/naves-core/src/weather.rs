@@ -44,7 +44,8 @@ const SUNRISE_ELEVATION_DEG: f64 = -0.833;
 /// day would divide by zero; the half day is clamped instead.
 const MIN_HALF_DAY_H: f64 = 0.25;
 
-/// See [`MIN_HALF_DAY_H`]: the longest half day is 23.5 hours, so the sun is up at least half an hour.
+/// See [`MIN_HALF_DAY_H`]: the longest half day is 11.75 hours, so the sun is up for at least 23.5 hours of a
+/// polar day, and down for at least half an hour.
 const MAX_HALF_DAY_H: f64 = 11.75;
 
 /// The day of the year the `jul` sun times apply to: the 21st of June.
@@ -148,12 +149,15 @@ impl WeatherSettings {
 ///
 /// Every value is per month, January first. The temperatures are the mean daily maximum and minimum of the
 /// reference period 1991 to 2020 at [`RealWeather::ref_elevation_m`]; the shares and the probabilities are
-/// fractions from 0 to 1. The build scales the temperatures between the project's limits
-/// ([`WeatherSettings::min_temp_c`], [`WeatherSettings::max_temp_c`]).
+/// fractions from 0 to 1. The script keeps the temperature of a month, with its height term, inside the project's
+/// limits ([`WeatherSettings::min_temp_c`], [`WeatherSettings::max_temp_c`]): a value beyond them is clamped, not
+/// scaled, so the months of a mild year keep the distances they have.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RealWeather {
-    /// Where the values come from, for the manual, the attribution and the CLI; never written into the script.
+    /// Where the values come from: one line without control characters, which the manual and the credits of the
+    /// finished map show. The script's comment carries it unless it is the source of `naves weather fetch`, whose
+    /// two notices then stand in its place.
     pub source: String,
     /// The year the data was fetched in, for the Copernicus notice.
     pub fetched_year: u16,
@@ -177,7 +181,7 @@ pub struct RealWeather {
     pub rel_humidity: Monthly,
     /// Mean wind direction per month in degrees, 0 up to 360: the direction the wind comes from.
     pub wind_dir_deg: Monthly,
-    /// Mean wind speed per month, in metres per second.
+    /// Mean of the daily maximum wind speed of a month, in metres per second.
     pub wind_speed_ms: Monthly,
 }
 
@@ -313,8 +317,9 @@ pub struct SunTimes {
 /// horizon at sunrise and sunset. Inside the polar circles the half day is clamped to 0.25 to 11.75 hours,
 /// so the result is never infinite and never NaN.
 ///
-/// The latitude of the map is positive to the south in the game's world config but negative here, as in
-/// any coordinate: `sun_times` takes the geographic latitude, so [`RealWeather::lat`] goes in unchanged.
+/// `lat_deg` is the geographic latitude, north positive: the latitude the table was fetched for, so
+/// [`RealWeather::lat`] goes in unchanged. Only the game's world config carries the other sign, positive to the
+/// south (`naves build` writes `latitude = -lat` there); that line is not what these times are read from.
 #[must_use]
 pub fn sun_times(lat_deg: f64) -> SunTimes {
     let latitude = lat_deg.to_radians();
