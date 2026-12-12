@@ -895,6 +895,7 @@ impl NavesApp {
         if self.form.project.sources.dem.is_empty() {
             self.heightmap = HeightmapState::NoDem;
             self.job = None;
+            self.after_job = AfterJob::Nothing;
         } else {
             self.heightmap = HeightmapState::Loading;
             if self.job.is_some() {
