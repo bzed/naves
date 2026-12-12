@@ -176,6 +176,34 @@ What this means for a soft edge between two ground classes:
 The engine seems to read the mask coarser than one pixel (the Bayer blocks are larger than its 2.1 m period); the
 grain of a dither is therefore about 1 to 3 m whatever the pixel size. Not measured further.
 
+### How Náves writes a soft edge
+
+The soft band between two ground classes (`[ground] edge_m`, 4 m by default) is a dither of the mask, as the checks
+above found. Every pixel of a tile is written in this order:
+
+1. The pixel's integer **global mask coordinate** (column from the west, row from the north; negative in the overlap
+   margin) gives its map position. Everything below derives from that coordinate and never from a tile-local index, so
+   two tiles that overlap write the same pixel the same way.
+2. The cell of the surface grid under the pixel holds an edge width in steps of 0.125 m (`u8`, 0 is hard). With 0,
+   or when the nearest cell of another class is further away than the band can reach (a chamfer distance pre-pass
+   over the grid decides that without sampling), the pixel is its cell's class.
+3. Otherwise the ground is sampled at 24 points of a golden-angle spiral in a disc of half the edge width. The disc's
+   centre wanders by up to a quarter of the edge width with a smooth hashed noise field (a lattice of 8 pixels, linearly
+   interpolated), so the band does not follow the cell staircase. A sample counts `(1 - r)^2` of its radius `r`. The
+   shares per class (in `SurfaceClass::ALL` order; below 1/255 they are dropped) are the pixel's mix.
+4. The mix is **dithered with white noise**: a hash (SplitMix64) of the global column and row gives a threshold in
+   0..1, and the first class in `SurfaceClass::ALL` order whose cumulative share exceeds it is the pixel's class.
+   A white-noise threshold, not a Bayer matrix, because the game check showed blocks of several metres for Bayer.
+5. The class goes through the tile's palette: its own slot, or the slot of the class it is merged into. A class the
+   tile does not know at all (a band pixel at the tile's edge that samples a neighbour tile's class) takes the slot
+   of its nearest class in the palette. So a band never crosses a seam between palettes: both sides of it are written
+   from their own palette.
+
+The satellite image of a band pixel without imagery is the mean of the class colours weighted by their shares. Paths
+and road beds set the edge of their cells to 0 after the ground is painted, so they keep a hard border. A class that
+ground edits painted on at least 16 m² of a tile is ranked before the others for the tile's four slots (most edited
+pixels first, then pixel count), so an edited patch gets a slot instead of being merged into its nearest class.
+
 ## Where grass ends
 
 Where neither land-cover nor OSM data says anything, Náves makes ground rock on slopes above 35° and above a real altitude of 2100 m (map
