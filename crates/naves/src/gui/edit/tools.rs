@@ -110,8 +110,11 @@ pub fn sync(app: &mut NavesApp) {
     if app.tool != ToolId::AREA {
         app.shape_drag = None;
     }
-    if !super::brush::is_brush(app.tool) {
+    if !super::brush::is_brush(app.panel.active, app.tool) {
         app.brush_drag = None;
+    }
+    if !super::ground::is_ground_brush(app.panel.active, app.tool) {
+        app.ground_drag = None;
     }
     if app.tool != ToolId::MOVE {
         app.pending.drag = None;
@@ -132,6 +135,7 @@ pub fn sync(app: &mut NavesApp) {
 pub fn cancel(app: &mut NavesApp) -> bool {
     let held = app.shape_drag.take().is_some()
         || app.brush_drag.take().is_some()
+        || app.ground_drag.take().is_some()
         || app.model_drag.take().is_some()
         || app.built_drag.take().is_some()
         || !app.drawing.points.is_empty()

@@ -364,6 +364,31 @@ lowers. Radius 20 m, 2.0 m (, . and Ctrl+, .)*.
 says when the next stroke or shape applies. *Ground* corrects the ground the roads are fitted on; the roads do not change
 it. *Finish* shapes the finished terrain after the roads. The switch is not saved: Náves starts on Ground.
 
+## Painting the ground
+
+Level 2, **Ground**, has two brushes besides Select. They paint `edits/ground.toml`, and the build applies them the way
+it shows them here: after the lots and the paths, before the road beds. Painted ground is what the client shows, so it
+is how a tarmac yard, a sand strip or a soft edge between two classes is made.
+
+- **Paint** (`B`): drag over the map to paint the class the selector shows, and the edge the settings say. **Shift**
+  while you press the button erases instead: the class and the edge go back to what the map decided, so a wrongly
+  painted patch disappears and follows the sources again.
+- **Edge** (`R`, *Soften an edge*): the same brush with the class left alone. Drag to set how soft the edge between two
+  classes is, from a hard edge to 32 m; **Shift** puts the project's own width back.
+
+One drag is one stroke and one undo step, and a click without a drag is a stroke of one point. A stroke is saved at
+once, and the map's ground is decided again from it. **`,`** and **`.`** (and **Alt** with the wheel) make the brush
+smaller and larger, from 0.5 to 500 m; the size is the ground brush's own, apart from the [terrain brushes'](settings.md#map).
+The status line says what the brush paints, for example *Paint: drag to paint grass, Shift erases. Radius 4 m (, . and
+Alt+wheel)*, and *Edge: drag to set the edge to a hard edge, Shift erases.*
+
+The *Items* section lists **Automatic** and every ground class ([Ground](ground.md) says what gives each class), each
+with the colour the map and the legend give it. Picking one switches to Paint and is the class the brush paints, for
+every project to come; *Automatic* is the eraser, for a drag without Shift.
+
+**Area** (`V`) is on the rail with the brushes: painting whole areas comes later, so **V** still picks an
+[earthwork](#earthwork) area on this level.
+
 ## Placing models
 
 Level 7, **Objects**, puts any model of the game's catalogue on the map: road pieces, junctions, bridges and panels. The

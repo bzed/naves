@@ -29,6 +29,7 @@ mod dock;
 mod e2e;
 mod earthwork;
 mod edit;
+mod ground_edit;
 mod layers;
 mod levels;
 mod objects;

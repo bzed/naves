@@ -415,6 +415,9 @@ pub struct MapPrefs {
     /// The terrain brushes' size and strength.
     #[serde(skip_serializing_if = "BrushPrefs::is_default")]
     pub brush: BrushPrefs,
+    /// The ground brush's size, class and edge.
+    #[serde(skip_serializing_if = "GroundBrushPrefs::is_default")]
+    pub ground_brush: GroundBrushPrefs,
     /// Keys of a newer version.
     #[serde(flatten)]
     pub other: BTreeMap<String, toml::Value>,
@@ -477,6 +480,74 @@ impl BrushPrefs {
     }
 }
 
+/// The defaults of the ground brush: what a new stroke paints, and what the radius keys change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GroundBrushPrefs {
+    /// The radius, real metres (0.5 to 500).
+    pub radius_m: f64,
+    /// The class the paint brush paints: a class id (`grass`, `tarmac`, ...) or `auto`, which puts back the class
+    /// the build decided.
+    pub class: String,
+    /// The paint brush paints the class; off, it leaves the class as it is.
+    pub set_class: bool,
+    /// The paint brush sets the edge; off, it leaves the edge as it is.
+    pub set_edge: bool,
+    /// The edge a stroke sets is the project's `[ground] edge_m` rather than `edge_m` below.
+    pub edge_auto: bool,
+    /// The width of the soft edge a stroke sets, map metres (0 to 32).
+    pub edge_m: f64,
+}
+
+impl Default for GroundBrushPrefs {
+    fn default() -> Self {
+        Self {
+            radius_m: 4.0,
+            class: "grass".to_string(),
+            set_class: true,
+            set_edge: false,
+            edge_auto: false,
+            edge_m: 0.0,
+        }
+    }
+}
+
+impl GroundBrushPrefs {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Replaces every value that is not usable with its default and says so: a radius outside the limits of a
+    /// stroke, a class that is no class id and no `auto`, an edge outside 0 to 32 m.
+    fn repair(&mut self, notes: &mut Vec<String>) {
+        use crate::edits::terrain::RADIUS_M;
+        use crate::project::EDGE_M;
+        use crate::surface::SurfaceClass;
+        let default = Self::default();
+        if !self.radius_m.is_finite() || !RADIUS_M.contains(&self.radius_m) {
+            notes.push(format!(
+                "The ground brush radius in the settings is not usable; {} is used.",
+                default.radius_m
+            ));
+            self.radius_m = default.radius_m;
+        }
+        if self.class != "auto" && SurfaceClass::from_id(&self.class).is_none() {
+            notes.push(format!(
+                "The ground brush class in the settings is no ground class; {} is used.",
+                default.class
+            ));
+            self.class.clone_from(&default.class);
+        }
+        if !self.edge_m.is_finite() || !EDGE_M.contains(&self.edge_m) {
+            notes.push(format!(
+                "The ground brush edge in the settings is outside 0 to 32 m; {} is used.",
+                default.edge_m
+            ));
+            self.edge_m = default.edge_m;
+        }
+    }
+}
+
 impl Default for MapPrefs {
     fn default() -> Self {
         Self {
@@ -491,6 +562,7 @@ impl Default for MapPrefs {
             start_base: "hillshade".to_string(),
             start_layers: default_start_layers(),
             brush: BrushPrefs::default(),
+            ground_brush: GroundBrushPrefs::default(),
             other: BTreeMap::new(),
         }
     }
@@ -662,6 +734,7 @@ impl Preferences {
         prefs.clamp();
         let mut notes = Vec::new();
         prefs.map.brush.repair(&mut notes);
+        prefs.map.ground_brush.repair(&mut notes);
         Ok((prefs, notes))
     }
 
@@ -699,6 +772,7 @@ impl Preferences {
         let mut clamped = self.clone();
         clamped.clamp();
         clamped.map.brush.repair(&mut Vec::new());
+        clamped.map.ground_brush.repair(&mut Vec::new());
         let text =
             toml::to_string_pretty(&clamped).map_err(|e| PrefsError::Write(e.to_string()))?;
         let io = |path: &Path| {

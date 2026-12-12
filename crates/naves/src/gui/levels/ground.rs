@@ -6,11 +6,14 @@
 use eframe::egui::{self, Color32};
 use naves_core::surface::SurfaceClass;
 
-use super::{Level, LevelDef, no_items, number_row, ready_data, waiting};
+use super::{Level, LevelDef, number_row, ready_data, waiting};
+use crate::gui::edit::ground::{AUTO_CLASS, GROUND_TOOLS};
+use crate::gui::palette::{ItemKind, ItemSource, PaletteItem, Thumbnail};
 use crate::gui::section::{files_text, section};
 use crate::gui::selection::Selection;
+use crate::gui::shortcuts::ToolId;
 use crate::gui::stack::ground_shares;
-use crate::gui::theme::problem;
+use crate::gui::theme::{problem, tokens};
 use crate::gui::viewport::WorldPoint;
 use crate::gui::{NavesApp, ground_files_ui};
 
@@ -21,11 +24,22 @@ pub const DEF: LevelDef = LevelDef {
     status: "Select: click to read the ground here.",
     layers: &[],
     pick: Some(pick),
-    tools: &[],
-    items: no_items,
+    tools: GROUND_TOOLS,
+    items,
 };
 
+/// The prefix of the id of a class item.
+const CLASS_PREFIX: &str = "ground.class.";
+/// The group of the items in the list.
+const GROUP: &str = "Ground classes";
+
 fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
+    let edits = app.edit.session().map(|session| {
+        (
+            session.source.ground.areas.len(),
+            session.source.ground.strokes.len(),
+        )
+    });
     section(ui, "ground-cover", "Ground cover", None, true, |ui| {
         if let Some(data) = waiting(app, ui) {
             if data.copy_problem.is_some() {
@@ -52,12 +66,56 @@ fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
                     }
                 });
         }
+        if let Some((areas, strokes)) = edits {
+            ui.add_space(6.0);
+            ui.label(edits_text(areas, strokes));
+        }
     });
     let p = &app.form.project;
     let count = files_text(p.sources.land_cover.len() + p.sources.osm.len());
     section(ui, "ground-sources", "Sources", Some(&count), true, |ui| {
         ground_files_ui(ui, p);
     });
+}
+
+/// What the panel says about the painted edits: how many areas and how many strokes there are.
+fn edits_text(areas: usize, strokes: usize) -> String {
+    let area = if areas == 1 { "area" } else { "areas" };
+    let stroke = if strokes == 1 { "stroke" } else { "strokes" };
+    format!("Edited: {areas} {area}, {strokes} {stroke}")
+}
+
+/// One row of the selector: a class, in the colour the map gives it.
+fn class_item(id: &str, name: &str, rgb: [u8; 3]) -> PaletteItem {
+    PaletteItem {
+        id: format!("{CLASS_PREFIX}{id}"),
+        name: name.to_string(),
+        group: GROUP.to_string(),
+        thumbnail: Thumbnail::Swatch(rgb),
+        kind: ItemKind::Surface,
+        default_tool: ToolId::BRUSH,
+        source: ItemSource::Project,
+        fits: vec![Level::Ground],
+        size_m: None,
+        detail: None,
+        tags: vec![],
+    }
+}
+
+/// The items of the selector: every ground class, and *Automatic*, which puts back the class the map decided.
+/// Picking one sets the class the brushes paint. The classes wear their own colours, as the map and the legend do;
+/// the eraser wears the quiet ink of the chrome, so that it reads as "no paint" beside them.
+#[must_use]
+pub fn items(_: &NavesApp) -> Vec<PaletteItem> {
+    let [r, g, b, _] = tokens::INK_QUIET.to_array();
+    let eraser = class_item(AUTO_CLASS, "Automatic", [r, g, b]);
+    std::iter::once(eraser)
+        .chain(
+            SurfaceClass::ALL
+                .iter()
+                .map(|class| class_item(class.id(), class.name(), class.rgb())),
+        )
+        .collect()
 }
 
 /// Position and ground class at a point.

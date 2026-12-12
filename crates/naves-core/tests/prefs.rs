@@ -298,6 +298,66 @@ fn bad_brush_prefs_fall_back() {
 }
 
 #[test]
+fn ground_brush_prefs_round_trip() {
+    use naves_core::prefs::GroundBrushPrefs;
+    assert_eq!(
+        Preferences::default().map.ground_brush,
+        GroundBrushPrefs::default()
+    );
+    let default = GroundBrushPrefs::default();
+    assert!((default.radius_m - 4.0).abs() < 1e-9);
+    assert_eq!(default.class, "grass");
+    assert!(default.set_class);
+    assert!(!default.set_edge);
+    assert!(!default.edge_auto);
+    assert!(default.edge_m.abs() < 1e-9);
+    let mut prefs = Preferences::default();
+    prefs.map.ground_brush.radius_m = 12.5;
+    prefs.map.ground_brush.class = "tarmac".into();
+    prefs.map.ground_brush.set_edge = true;
+    prefs.map.ground_brush.edge_m = 6.0;
+    let d = dir();
+    let path = default_path(d.path());
+    prefs.save(&path).unwrap();
+    assert_eq!(
+        Preferences::load(&path).unwrap().map.ground_brush,
+        prefs.map.ground_brush
+    );
+    // the default is not written
+    Preferences::default().save(&path).unwrap();
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("ground_brush")
+    );
+}
+
+#[test]
+fn bad_ground_brush_prefs_fall_back() {
+    use naves_core::prefs::GroundBrushPrefs;
+    let text = "[map.ground_brush]\nradius_m = 0.0\nclass = \"unobtainium\"\nedge_m = 99.0\n";
+    let (prefs, notes) = Preferences::parse_with_notes(text).unwrap();
+    let default = GroundBrushPrefs::default();
+    assert!((prefs.map.ground_brush.radius_m - default.radius_m).abs() < 1e-9);
+    assert_eq!(prefs.map.ground_brush.class, default.class);
+    assert!((prefs.map.ground_brush.edge_m - default.edge_m).abs() < 1e-9);
+    assert_eq!(notes.len(), 3, "{notes:?}");
+    assert!(notes[0].contains("ground brush radius"), "{notes:?}");
+    assert!(notes[1].contains("ground brush class"), "{notes:?}");
+    assert!(notes[2].contains("ground brush edge"), "{notes:?}");
+    // a class the file names, and "auto", stay
+    let (prefs, notes) =
+        Preferences::parse_with_notes("[map.ground_brush]\nclass = \"tarmac\"\nradius_m = 30.0\n")
+            .unwrap();
+    assert_eq!(prefs.map.ground_brush.class, "tarmac");
+    assert!((prefs.map.ground_brush.radius_m - 30.0).abs() < 1e-9);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (prefs, _) =
+        Preferences::parse_with_notes("[map.ground_brush]\nclass = \"auto\"\n").unwrap();
+    assert_eq!(prefs.map.ground_brush.class, "auto");
+}
+
+#[test]
 fn agent_prefs_round_trip() {
     let d = dir();
     let path = default_path(d.path());

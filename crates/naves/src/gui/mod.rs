@@ -204,6 +204,8 @@ pub struct NavesApp {
     shape_drag: Option<edit::earthwork::Drag>,
     /// The brush stroke being dragged.
     brush_drag: Option<edit::brush::BrushDrag>,
+    /// The ground brush stroke being dragged.
+    ground_drag: Option<edit::ground::GroundDrag>,
     /// The modifier keys held, as of the last frame of the map.
     held: egui::Modifiers,
     /// The turn Place gives the model it puts down, in degrees clockwise from north. Not saved.
@@ -390,6 +392,7 @@ impl NavesApp {
             agent_fake: None,
             shape_drag: None,
             brush_drag: None,
+            ground_drag: None,
             held: egui::Modifiers::NONE,
             place_yaw: 0.0,
             model_drag: None,
@@ -690,6 +693,17 @@ impl NavesApp {
         self.edit_snapshot(|snapshot, source| op(&mut snapshot.terrain, source))
     }
 
+    /// Makes an edit of the ground cover and saves it; a failure is written to the log.
+    pub(in crate::gui) fn edit_ground(
+        &mut self,
+        op: impl FnOnce(
+            &mut naves_core::edits::GroundEdits,
+            &naves_export::generate::Source,
+        ) -> Result<(), naves_core::edits::EditsError>,
+    ) -> Result<(), String> {
+        self.edit_snapshot(|snapshot, source| op(&mut snapshot.ground, source))
+    }
+
     /// Makes an edit of the placed models, object edits and bridge replacements and saves it; a failure is written
     /// to the log. The first such edit of a project with an `edits/overrides.toml` moves its entries over.
     pub(in crate::gui) fn edit_objects<T>(
@@ -890,6 +904,20 @@ impl NavesApp {
                 ));
             }
             _ => self.reload_heightmap(),
+        }
+    }
+
+    /// Decides the ground surfaces again from `edits/ground.toml` as saved on disk, keeping the heightmap and the
+    /// imagery: what a painted stroke changes. A map that is not there yet needs nothing: the job that reads it
+    /// reads the file as well.
+    pub(in crate::gui) fn reload_ground(&mut self) {
+        if let HeightmapState::Ready(old) = &self.heightmap
+            && self.job.is_none()
+        {
+            self.job = Some(HeightmapJob::start_surfaces(
+                self.form.dir(),
+                Arc::clone(old),
+            ));
         }
     }
 
@@ -1749,13 +1777,18 @@ impl NavesApp {
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(map), |ui| self.map_ui(ui));
         let brush_text = self.notice.is_none().then(|| self.brush_status()).flatten();
+        // the ground brush has no stage, so it is no part of `staged` below
+        let ground_text = (brush_text.is_none() && self.notice.is_none())
+            .then(|| self.ground_status())
+            .flatten();
         // the brush and Place say what they would do now, more than the tool of the level can say in one word
-        let place_text = (brush_text.is_none() && self.notice.is_none())
+        let place_text = (brush_text.is_none() && ground_text.is_none() && self.notice.is_none())
             .then(|| self.place_status())
             .flatten();
         let no_3d = self.no_3d_notice.clone().map(std::borrow::Cow::Owned);
         let text = no_3d
             .or(brush_text.clone())
+            .or(ground_text)
             .or(place_text)
             .unwrap_or(std::borrow::Cow::Borrowed(self.status_text()));
         let staged = brush_text.is_some() || self.active_shape().is_some();
@@ -2113,6 +2146,8 @@ impl NavesApp {
         shapes.extend(self.built_shapes());
         shapes.extend(self.brush_drag_shapes());
         shapes.extend(self.brush_ring());
+        shapes.extend(self.ground_drag_shapes());
+        shapes.extend(self.ground_ring());
         shapes.extend(self.chat_highlight_shape());
         shapes
     }

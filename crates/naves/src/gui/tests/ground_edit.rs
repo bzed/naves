@@ -1,0 +1,466 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The ground brushes of the Ground level: Paint and Edge, their class selector, the stroke they save to
+//! `edits/ground.toml`, the undo step, and the edits another program left in that file.
+
+use egui::{Key, Modifiers};
+use naves_core::edits::{By, ClassSet, EdgeSet, GroundEdits, NewGroundStroke};
+use naves_core::prefs::{Preferences, default_path};
+use naves_core::surface::SurfaceClass;
+
+use super::edit::wait_for_the_session;
+use super::*;
+use crate::gui::agent_chat::Files;
+use crate::gui::edit::ground::AUTO_CLASS;
+use crate::gui::edit::overlay::{Dash, OverlayShape};
+use crate::gui::levels::Level;
+use crate::gui::shortcuts::ToolId;
+use crate::gui::testing::{FakeHandle, FakeViewport};
+use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+use crate::gui::worker::HeightmapState;
+
+fn at(x: f64, y: f64) -> WorldPoint {
+    WorldPoint { x, y }
+}
+
+struct Setup {
+    h: Harness<'static, NavesApp>,
+    fake: FakeHandle,
+    dir: PathBuf,
+    settings: PathBuf,
+    _root: tempfile::TempDir,
+}
+
+impl Setup {
+    fn key(&mut self, key: Key) {
+        self.h.key_press(key);
+        self.h.run_steps(3);
+    }
+
+    fn key_with(&mut self, modifiers: Modifiers, key: Key) {
+        self.h.key_press_modifiers(modifiers, key);
+        self.h.run_steps(3);
+    }
+
+    fn send(&mut self, events: &[ViewEvent]) {
+        self.fake.borrow_mut().queued.extend_from_slice(events);
+        self.h.run_steps(3);
+    }
+
+    fn drag(&mut self, from: (f64, f64), to: (f64, f64), modifiers: Modifiers) {
+        self.send(&[
+            ViewEvent::Press {
+                at: at(from.0, from.1),
+                modifiers,
+            },
+            ViewEvent::Drag {
+                at: at(to.0, to.1),
+                modifiers,
+            },
+            ViewEvent::Release {
+                at: at(to.0, to.1),
+                modifiers,
+            },
+        ]);
+    }
+
+    fn saved(&self) -> GroundEdits {
+        GroundEdits::load(&self.dir).unwrap()
+    }
+
+    fn prefs(&self) -> Preferences {
+        Preferences::load(&self.settings).unwrap()
+    }
+
+    fn app(&self) -> &NavesApp {
+        self.h.state()
+    }
+
+    /// The scale that turns the brush's real metres into map metres.
+    fn scale(&self) -> f64 {
+        self.app().form.project.scale.horizontal
+    }
+
+    fn circles(&self) -> Vec<(WorldPoint, f64, Dash)> {
+        self.app()
+            .overlay_shapes()
+            .into_iter()
+            .filter_map(|s| match s {
+                OverlayShape::Circle {
+                    at, radius_m, dash, ..
+                } => Some((at, radius_m, dash)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn lines(&self) -> usize {
+        self.app()
+            .overlay_shapes()
+            .into_iter()
+            .filter(|s| matches!(s, OverlayShape::Line { .. }))
+            .count()
+    }
+}
+
+/// The Ground level with the session and the map read, and the brush keys ready.
+fn setup() -> Setup {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let settings = default_path(&root.path().join("config/naves"));
+    let mut app = app(root.path(), &dir).with_preferences(settings.clone());
+    wait_for_the_session(&mut app);
+    let (fake, handle) = FakeViewport::new();
+    let views: Vec<Box<dyn Viewport>> = vec![Box::new(fake)];
+    let mut h = state_harness(app.with_views(views));
+    step_until(&mut h, |h| {
+        matches!(h.state().heightmap, HeightmapState::Ready(_))
+    });
+    handle.borrow_mut().focus = Some(ViewFocus {
+        center: at(650.0, 550.0),
+        span_m: 100.0,
+    });
+    h.run_steps(3);
+    let mut s = Setup {
+        h,
+        fake: handle,
+        dir,
+        settings,
+        _root: root,
+    };
+    s.key(Key::Num2);
+    s
+}
+
+/// A ground stroke as another program would leave it in the file.
+fn a_stroke() -> GroundEdits {
+    let mut edits = GroundEdits::default();
+    edits
+        .add_stroke(NewGroundStroke {
+            points: vec![(47.5499, 12.9748)],
+            radius_m: 4.0,
+            class: Some(ClassSet::Class(SurfaceClass::Tarmac)),
+            edge_m: None,
+            by: By::User,
+        })
+        .unwrap();
+    edits
+}
+
+#[test]
+fn drag_adds_one_stroke_and_one_undo_step() {
+    let mut s = setup();
+    assert_eq!(s.app().panel.active, Level::Ground);
+    s.key(Key::B);
+    assert_eq!(s.app().tool, ToolId::BRUSH);
+    s.drag((600.0, 600.0), (620.0, 600.0), Modifiers::NONE);
+    let saved = s.saved();
+    assert_eq!(saved.strokes.len(), 1);
+    let stroke = &saved.strokes[0];
+    assert_eq!(stroke.class, Some(ClassSet::Class(SurfaceClass::Grass)));
+    assert_eq!(
+        stroke.edge_m, None,
+        "the paint brush leaves the edge as it is"
+    );
+    assert!((stroke.radius_m - 4.0).abs() < 1e-9);
+    assert!(stroke.points.len() >= 4, "{}", stroke.points.len());
+    // the points are along the drag, one every quarter of the radius at most
+    let frame = s.app().edit.session().unwrap().source.frame.clone();
+    let xs: Vec<(f64, f64)> = stroke
+        .points
+        .iter()
+        .map(|&(lat, lon)| frame.to_map(lat, lon).unwrap())
+        .collect();
+    assert!((xs[0].0 - 600.0).abs() < 0.01 && (xs[xs.len() - 1].0 - 620.0).abs() < 0.01);
+    let spacing = 4.0 * s.scale() / 4.0;
+    for w in xs.windows(2) {
+        assert!((w[1].0 - w[0].0).hypot(w[1].1 - w[0].1) <= spacing + 0.01);
+    }
+    // the session holds the stroke, and one Ctrl+Z takes it back out of the file
+    assert_eq!(
+        s.app().edit.session().unwrap().source.ground.strokes.len(),
+        1
+    );
+    s.key_with(Modifiers::CTRL, Key::Z);
+    assert_eq!(s.saved().strokes.len(), 0);
+}
+
+#[test]
+fn shift_drag_erases() {
+    let mut s = setup();
+    s.key(Key::B);
+    s.drag((600.0, 600.0), (620.0, 600.0), Modifiers::SHIFT);
+    let saved = s.saved();
+    assert_eq!(saved.strokes.len(), 1);
+    assert_eq!(saved.strokes[0].class, Some(ClassSet::Auto));
+    assert_eq!(saved.strokes[0].edge_m, Some(EdgeSet::Auto));
+}
+
+#[test]
+fn edge_tool_sets_only_edge() {
+    let mut s = setup();
+    s.key(Key::R);
+    assert_eq!(s.app().tool, ToolId::SOFTEN);
+    s.drag((600.0, 600.0), (620.0, 600.0), Modifiers::NONE);
+    let saved = s.saved();
+    assert_eq!(saved.strokes.len(), 1);
+    assert_eq!(saved.strokes[0].class, None, "the class stays as it is");
+    assert_eq!(saved.strokes[0].edge_m, Some(EdgeSet::Metres(0.0)));
+    // the width the edge tool sets comes from the settings
+    s.h.state_mut().prefs.map.ground_brush.edge_m = 6.0;
+    s.drag((600.0, 620.0), (620.0, 620.0), Modifiers::NONE);
+    assert_eq!(s.saved().strokes[1].edge_m, Some(EdgeSet::Metres(6.0)));
+}
+
+#[test]
+fn radius_keys_change_ground_radius_only() {
+    let mut s = setup();
+    s.key(Key::B);
+    s.key(Key::Period);
+    assert!((s.app().prefs.map.ground_brush.radius_m - 5.0).abs() < 1e-9);
+    assert!(
+        (s.app().prefs.map.brush.radius_m - 20.0).abs() < 1e-9,
+        "the terrain brush keeps its size"
+    );
+    assert!((s.prefs().map.ground_brush.radius_m - 5.0).abs() < 1e-9);
+    s.key(Key::Comma);
+    s.drag((600.0, 600.0), (620.0, 600.0), Modifiers::NONE);
+    assert!((s.saved().strokes[0].radius_m - 4.0).abs() < 1e-9);
+    for _ in 0..40 {
+        s.key(Key::Period);
+    }
+    assert!((s.app().prefs.map.ground_brush.radius_m - 500.0).abs() < 1e-9);
+    for _ in 0..60 {
+        s.key(Key::Comma);
+    }
+    assert!((s.app().prefs.map.ground_brush.radius_m - 0.5).abs() < 1e-9);
+    // the wheel with Alt does the same, over the map
+    s.send(&[ViewEvent::Hover(at(640.0, 580.0))]);
+    s.h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    s.h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 10.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::ALT,
+    });
+    s.h.run_steps(3);
+    s.h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    s.h.run_steps(2);
+    assert!((s.app().prefs.map.ground_brush.radius_m - 0.625).abs() < 1e-9);
+    for _ in 0..60 {
+        s.key(Key::Comma);
+    }
+    // and with another level's brush the ground brush keeps its size
+    s.key(Key::Num1);
+    s.key(Key::B);
+    s.key(Key::Period);
+    assert!((s.app().prefs.map.ground_brush.radius_m - 0.5).abs() < 1e-9);
+    assert!((s.app().prefs.map.brush.radius_m - 25.0).abs() < 1e-9);
+}
+
+#[test]
+fn terrain_brush_status_not_on_ground_level() {
+    let mut s = setup();
+    s.key(Key::B);
+    // the terrain brush's words are not here; the ground brush's are
+    assert!(s.h.query_by_label_contains("Raise:").is_none());
+    assert!(
+        s.h.query_by_label_contains("Paint: drag to paint grass")
+            .is_some()
+    );
+    assert!(s.h.query_by_label_contains("Radius 4 m").is_some());
+    s.key(Key::R);
+    assert!(
+        s.h.query_by_label_contains("Edge: drag to set the edge")
+            .is_some()
+    );
+    // on the Terrain level B is the terrain brush again
+    s.key(Key::Num1);
+    s.key(Key::B);
+    assert!(
+        s.h.query_by_label_contains("Raise: drag to raise")
+            .is_some()
+    );
+}
+
+#[test]
+fn the_ring_and_the_swept_line_follow_the_pointer() {
+    let mut s = setup();
+    assert_eq!(s.circles().len(), 0, "no brush is the tool");
+    s.key(Key::B);
+    s.send(&[ViewEvent::Hover(at(640.0, 580.0))]);
+    let circles = s.circles();
+    assert_eq!(circles.len(), 1, "the ground brush has no strength ring");
+    assert!((circles[0].1 - 4.0 * s.scale()).abs() < 1e-9);
+    assert_eq!(circles[0].0, at(640.0, 580.0));
+    assert_eq!(circles[0].2, Dash::Solid);
+    // while the drag goes on, the path so far is drawn and the ring is dashed as an erase would be
+    s.send(&[
+        ViewEvent::Press {
+            at: at(600.0, 600.0),
+            modifiers: Modifiers::SHIFT,
+        },
+        ViewEvent::Drag {
+            at: at(620.0, 600.0),
+            modifiers: Modifiers::SHIFT,
+        },
+    ]);
+    assert!(s.lines() >= 1, "the stroke is drawn while it is dragged");
+    assert_eq!(s.circles()[0].2, Dash::Dashed);
+    s.send(&[ViewEvent::Release {
+        at: at(620.0, 600.0),
+        modifiers: Modifiers::SHIFT,
+    }]);
+    assert_eq!(s.saved().strokes.len(), 1);
+}
+
+#[test]
+fn outside_change_to_ground_file_is_noticed() {
+    let mut s = setup();
+    // what another program left in the file while the editor had the map
+    a_stroke().save(&s.dir).unwrap();
+    let file = s.dir.join("edits/ground.toml");
+    let theirs = std::fs::read_to_string(&file).unwrap();
+    s.key(Key::B);
+    s.drag((600.0, 600.0), (620.0, 600.0), Modifiers::NONE);
+    // the stroke was refused and their file is untouched
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    assert!(
+        s.app().edit_problems.iter().any(|p| p
+            .message
+            .contains("edits/ground.toml was changed outside Náves")),
+        "{:?}",
+        s.app().edit_problems
+    );
+}
+
+#[test]
+fn agent_ground_change_is_adopted() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut app = app(root.path(), &dir);
+    wait_for_the_session(&mut app);
+    // the files as the chat saw them before the turn
+    app.files_seen = Some(Files::read(&dir));
+    a_stroke().save(&dir).unwrap();
+    app.read_files_after_turn();
+    let session = app.edit.session().unwrap();
+    assert_eq!(session.source.ground.strokes.len(), 1);
+    assert_eq!(
+        session.source.ground.strokes[0].class,
+        Some(ClassSet::Class(SurfaceClass::Tarmac))
+    );
+    assert!(!session.dirty, "a ground edit leaves the roads alone");
+    // one undo step: Ctrl+Z takes the agent's stroke out of the file
+    app.undo();
+    assert_eq!(GroundEdits::load(&dir).unwrap().strokes.len(), 0);
+    assert!(app.edit_problems.is_empty(), "{:?}", app.edit_problems);
+}
+
+#[test]
+fn a_damaged_ground_file_the_agent_left_is_a_row() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut app = app(root.path(), &dir);
+    wait_for_the_session(&mut app);
+    app.files_seen = Some(Files::read(&dir));
+    std::fs::create_dir_all(dir.join("edits")).unwrap();
+    std::fs::write(dir.join("edits/ground.toml"), "[[stroke]]\nid = 1\n").unwrap();
+    app.read_files_after_turn();
+    assert!(
+        app.agent_problems
+            .rows()
+            .iter()
+            .any(|row| row.message.contains("edits/ground.toml damaged")),
+        "{:?}",
+        app.agent_problems.rows()
+    );
+    // the editor keeps what it had
+    assert!(
+        app.edit
+            .session()
+            .is_some_and(|s| s.source.ground.strokes.is_empty())
+    );
+}
+
+#[test]
+fn a_brush_that_paints_nothing_says_so() {
+    let mut s = setup();
+    // neither the class nor the edge is on: the drag changes nothing and the reason is a problem row
+    s.h.state_mut().prefs.map.ground_brush.set_class = false;
+    s.key(Key::B);
+    assert!(
+        s.h.query_by_label_contains("nothing to paint").is_some(),
+        "the status line says it before the drag"
+    );
+    s.drag((600.0, 600.0), (620.0, 600.0), Modifiers::NONE);
+    assert_eq!(s.saved().strokes.len(), 0);
+    assert!(
+        s.app()
+            .edit_problems
+            .iter()
+            .any(|p| p.message.contains("neither a class nor the edge")),
+        "{:?}",
+        s.app().edit_problems
+    );
+    // *Automatic* in the settings is the eraser, so a drag paints the class back
+    s.h.state_mut().prefs.map.ground_brush.class = AUTO_CLASS.to_string();
+    s.h.state_mut().prefs.map.ground_brush.set_class = true;
+    s.drag((600.0, 600.0), (620.0, 600.0), Modifiers::NONE);
+    assert_eq!(s.saved().strokes[0].class, Some(ClassSet::Auto));
+    // with the edge on as well, one drag paints both
+    s.h.state_mut().prefs.map.ground_brush.set_edge = true;
+    s.h.state_mut().prefs.map.ground_brush.edge_auto = true;
+    s.drag((600.0, 620.0), (620.0, 620.0), Modifiers::NONE);
+    let saved = s.saved();
+    assert_eq!(saved.strokes[1].class, Some(ClassSet::Auto));
+    assert_eq!(saved.strokes[1].edge_m, Some(EdgeSet::Auto));
+    assert!(
+        s.h.query_by_label_contains("with the project's width")
+            .is_some()
+    );
+}
+
+#[test]
+fn panel_counts_edits() {
+    let mut s = setup();
+    assert!(s.h.query_by_label("Edited: 0 areas, 0 strokes").is_some());
+    s.key(Key::B);
+    s.drag((600.0, 600.0), (620.0, 600.0), Modifiers::NONE);
+    assert!(s.h.query_by_label("Edited: 0 areas, 1 stroke").is_some());
+    s.drag((640.0, 600.0), (660.0, 600.0), Modifiers::NONE);
+    assert!(s.h.query_by_label("Edited: 0 areas, 2 strokes").is_some());
+}
+
+#[test]
+fn picking_a_class_sets_the_class_the_brush_paints() {
+    let mut s = setup();
+    assert_eq!(s.app().prefs.map.ground_brush.class, "grass");
+    // the selector lists every class and the eraser; a group of 15 starts folded
+    s.h.get_by_label("Ground classes").click();
+    s.h.run_steps(3);
+    assert!(
+        s.h.query_all_by_label("Automatic").count() >= 1,
+        "the eraser is in the list"
+    );
+    // the class is in the list and in the shares above; the list's row is the higher one
+    for name in ["Grass", "Tarmac"] {
+        assert!(s.h.query_all_by_label(name).count() >= 2, "{name}");
+    }
+    let tarmac =
+        s.h.query_all_by_label("Tarmac")
+            .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+            .unwrap();
+    tarmac.click();
+    s.h.run_steps(3);
+    assert_eq!(s.app().prefs.map.ground_brush.class, "tarmac");
+    assert_eq!(s.app().tool, ToolId::BRUSH);
+    assert_eq!(s.prefs().map.ground_brush.class, "tarmac");
+    s.drag((600.0, 600.0), (620.0, 600.0), Modifiers::NONE);
+    assert_eq!(
+        s.saved().strokes[0].class,
+        Some(ClassSet::Class(SurfaceClass::Tarmac))
+    );
+}

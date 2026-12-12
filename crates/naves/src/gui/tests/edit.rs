@@ -65,8 +65,7 @@ fn which_file_an_edit_wrote_is_told_once() {
         session.take_written(),
         Written {
             ways: true,
-            terrain: false,
-            objects: false,
+            ..Written::default()
         }
     );
     assert_eq!(
@@ -83,9 +82,8 @@ fn which_file_an_edit_wrote_is_told_once() {
     assert_eq!(
         session.take_written(),
         Written {
-            ways: false,
             terrain: true,
-            objects: false,
+            ..Written::default()
         }
     );
     // one gesture that changes both files writes both
@@ -101,7 +99,7 @@ fn which_file_an_edit_wrote_is_told_once() {
         Written {
             ways: true,
             terrain: true,
-            objects: false,
+            ..Written::default()
         }
     );
     // the objects file is told apart as well: a placed model writes it alone
@@ -123,16 +121,15 @@ fn which_file_an_edit_wrote_is_told_once() {
     assert_eq!(
         session.take_written(),
         Written {
-            ways: false,
-            terrain: false,
             objects: true,
+            ..Written::default()
         }
     );
     // taking the agent's files over writes nothing: they are what they should be already
     let ways = session.source.edits.clone();
     let terrain = session.source.terrain.clone();
     let objects = session.source.objects.clone();
-    session.adopt(&dir, Some(&ways), Some(&terrain), Some(&objects));
+    session.adopt(&dir, Some(&ways), Some(&terrain), None, Some(&objects));
     assert_eq!(session.take_written(), Written::default());
 }
 
@@ -1815,7 +1812,7 @@ fn step_ids_count_up_and_survive_redo() {
 
     // taking in what an agent left counts as a step too
     let taken = s.source.edits.clone();
-    s.adopt(dir, Some(&taken), None, None);
+    s.adopt(dir, Some(&taken), None, None, None);
     let fourth = s.last_step().expect("adopting is a step");
     assert!(
         fourth > third,
