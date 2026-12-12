@@ -271,7 +271,7 @@ impl Write for Limited<'_> {
 }
 
 /// Downloads `url` into memory, at most `limit` bytes.
-fn get_bytes(http: &dyn Http, url: &str, limit: u64) -> Result<Vec<u8>, FetchError> {
+pub(crate) fn get_bytes(http: &dyn Http, url: &str, limit: u64) -> Result<Vec<u8>, FetchError> {
     let mut bytes = Vec::new();
     let mut limited = Limited::new(&mut bytes, limit);
     match http.get(url, limit, &mut limited) {

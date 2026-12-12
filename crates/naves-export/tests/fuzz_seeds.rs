@@ -48,6 +48,35 @@ fn dem_terrarium_seeds() {
 }
 
 #[test]
+fn weather_daily_json_seeds() {
+    let dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/weather_daily_json");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&path).unwrap();
+        let result = naves_export::weather_fetch::parse_daily(bytes.as_slice());
+        if name.starts_with("valid") {
+            let answer = result.unwrap();
+            assert_eq!(answer.dates.first().copied(), Some((1991, 1, 1)));
+            assert_eq!(answer.dates.len(), 3, "the days of the answer");
+            assert_eq!(answer.columns.len(), 2, "its two columns");
+            assert_eq!(
+                answer.columns.get("temperature_2m_max").map(Vec::len),
+                Some(3),
+                "one value per day"
+            );
+        } else {
+            // a cut-off answer
+            assert!(result.is_err(), "seed {name}");
+        }
+        seen += 1;
+    }
+    assert!(seen >= 2, "seeds in {}", dir.display());
+}
+
+#[test]
 fn osm_overpass_json_seeds() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/osm_overpass_json");
     let mut seen = 0;
