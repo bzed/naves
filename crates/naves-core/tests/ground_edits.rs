@@ -153,13 +153,13 @@ fn unknown_class_is_error() {
     assert_eq!(SurfaceClass::from_id("auto"), None);
 
     let text = "format = 1\nnext_id = 2\n[[area]]\nid = 1\nring = [[47.5, 12.9], [47.6, 12.9], [47.6, 12.91]]\nclass = \"swamp\"\n";
-    assert!(matches!(
-        GroundEdits::parse(text),
-        Err(EditsError::Parse(_))
-    ));
+    match GroundEdits::parse(text) {
+        Err(EditsError::Parse(error)) => assert!(error.to_string().contains("swamp"), "{error}"),
+        other => panic!("not a parse error: {other:?}"),
+    }
     let text = "format = 1\nnext_id = 2\n[[area]]\nid = 1\nring = [[47.5, 12.9], [47.6, 12.9], [47.6, 12.91]]\nclass = 3\n";
     assert!(GroundEdits::parse(text).is_err());
-    // "auto" is only an edge value where it is allowed, and never a class id
+    // a word other than "auto" is no edge width
     let text = "format = 1\nnext_id = 2\n[[area]]\nid = 1\nring = [[47.5, 12.9], [47.6, 12.9], [47.6, 12.91]]\nedge_m = \"wide\"\n";
     assert!(GroundEdits::parse(text).is_err());
 }
@@ -250,6 +250,19 @@ fn limits() {
     let text = text.replace("0.4", "0.5");
     assert!(GroundEdits::parse(&text).is_ok());
     assert!(GroundEdits::parse(&text.replace("12.9]]", "nan]]")).is_err());
+}
+
+#[test]
+fn whole_number_edge_is_metres() {
+    let area = |edge: &str| {
+        format!(
+            "format = 1\nnext_id = 2\n[[area]]\nid = 1\nring = [[47.5, 12.9], [47.6, 12.9], [47.6, 12.91]]\nedge_m = {edge}\n"
+        )
+    };
+    let edits = GroundEdits::parse(&area("4")).unwrap();
+    assert_eq!(edits.areas[0].edge_m, Some(EdgeSet::Metres(4.0)));
+    assert!(GroundEdits::parse(&area("33")).is_err());
+    assert!(GroundEdits::parse(&area("-1")).is_err());
 }
 
 #[test]
