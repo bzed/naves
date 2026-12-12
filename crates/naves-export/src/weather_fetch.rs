@@ -225,10 +225,9 @@ pub fn parse_daily(json: &[u8]) -> Result<DailyAnswer, WeatherFetchError> {
     };
     let mut dates = Vec::with_capacity(times.len());
     for time in times {
-        let date = time
-            .as_str()
-            .and_then(date_of)
-            .ok_or_else(|| WeatherFetchError::Parse(format!("{time} is not a date")))?;
+        let date = time.as_str().and_then(date_of).ok_or_else(|| {
+            WeatherFetchError::Parse(format!("{} is not a date", shortened(&time.to_string())))
+        })?;
         dates.push(date);
     }
     let mut columns = BTreeMap::new();
@@ -238,12 +237,14 @@ pub fn parse_daily(json: &[u8]) -> Result<DailyAnswer, WeatherFetchError> {
         }
         let Some(values) = values.as_array() else {
             return Err(WeatherFetchError::Parse(format!(
-                "{name} is not a list of values"
+                "{} is not a list of values",
+                shortened(name)
             )));
         };
         if values.len() != dates.len() {
             return Err(WeatherFetchError::Parse(format!(
-                "{name} has {} values but time has {} days",
+                "{} has {} values but time has {} days",
+                shortened(name),
                 values.len(),
                 dates.len()
             )));
@@ -256,7 +257,9 @@ pub fn parse_daily(json: &[u8]) -> Result<DailyAnswer, WeatherFetchError> {
             }
             let Some(number) = value.as_f64() else {
                 return Err(WeatherFetchError::Parse(format!(
-                    "{name} holds {value}, which is not a number"
+                    "{} holds {}, which is not a number",
+                    shortened(name),
+                    shortened(&value.to_string())
                 )));
             };
             column.push(Some(number));
@@ -319,13 +322,23 @@ fn daily_series(land: &DailyAnswer, era5: &DailyAnswer) -> DailySeries {
     }
 }
 
+/// At most 40 characters of a text taken from an answer, for an error message: the answer is untrusted and may hold
+/// a huge string.
+fn shortened(text: &str) -> String {
+    let mut short: String = text.chars().take(40).collect();
+    if text.chars().nth(40).is_some() {
+        short.push('…');
+    }
+    short
+}
+
 /// Whether a failed answer is the free API saying that the caller asked too often.
 ///
 /// [`FetchError::Http`] carries the status only as text: `RealHttp` builds it from `ureq`'s own message, which is
 /// `http status: 429`, so the number is searched for in it.
 fn is_rate_limited(error: &FetchError) -> bool {
     match error {
-        FetchError::Http { why, .. } => why.contains("429"),
+        FetchError::Http { why, .. } => why.contains("status: 429"),
         _ => false,
     }
 }
