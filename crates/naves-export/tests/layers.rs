@@ -1411,3 +1411,153 @@ fn a_tarmac_cell_shows_the_tarmac_colour_on_the_satellite_image() {
         );
     }
 }
+
+/// A 1024 m map of 64 cells of 16 m, every cell with an edge of `edge_m`.
+fn soft_ground(edge_m: f64, f: impl Fn(u32, u32) -> SurfaceClass + Sync) -> SurfaceGrid {
+    let mut grid = SurfaceGrid::from_fn(64, 16.0, f);
+    grid.fill_edge(naves_core::surface::edge_units(edge_m));
+    grid
+}
+
+fn soft_layers(grid: &SurfaceGrid) -> naves_export::layers::LayerSet {
+    build_layers(
+        &flat(256, 100.0),
+        32,
+        PREFIX,
+        grid,
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap()
+}
+
+fn mask_of(set: &naves_export::layers::LayerSet, (tx, ty): (u32, u32)) -> image::RgbaImage {
+    image::load_from_memory(file(
+        &set.files,
+        &format!("data/layers/m_{tx:03}_{ty:03}_lca.png"),
+    ))
+    .unwrap()
+    .to_rgba8()
+}
+
+#[test]
+fn overlap_pixels_agree_in_neighbouring_tiles() {
+    // A border across the seams between the tile rows and columns, soft by 8 m: every pixel that two tiles write has
+    // the same class in both, read back through each tile's own palette.
+    let map_m = 1024.0;
+    let ground = soft_ground(8.0, |_, row| {
+        if row < 32 {
+            SurfaceClass::Grass
+        } else {
+            SurfaceClass::Meadow
+        }
+    });
+    let set = soft_layers(&ground);
+    let g = tile_grid(map_m, 32);
+    let mut seen: BTreeMap<(i64, i64), (SurfaceClass, (u32, u32))> = BTreeMap::new();
+    let mut shared_mixed = 0;
+    for ty in 0..g.tiles_y {
+        for tx in 0..g.tiles_x {
+            let tile = (tx, ty);
+            let counts = (0..g.tile_px)
+                .flat_map(|py| (0..g.tile_px).map(move |px| (px, py)))
+                .fold(BTreeMap::new(), |mut all, (px, py)| {
+                    let class = class_under(&ground, &g, map_m, global_pixel(&g, tile, px, py));
+                    *all.entry(class).or_insert(0_u32) += 1;
+                    all
+                });
+            let (palette, _) = tile_palette(&counts);
+            let mask = mask_of(&set, tile);
+            for py in 0..g.tile_px {
+                for px in 0..g.tile_px {
+                    let slot = (0..4)
+                        .find(|s| mask_colour(*s) == mask.get_pixel(px, py).0)
+                        .unwrap();
+                    let class = palette.slots[slot].unwrap();
+                    let at = global_pixel(&g, tile, px, py);
+                    if let Some((other, other_tile)) = seen.insert(at, (class, tile)) {
+                        assert_eq!(
+                            class, other,
+                            "pixel {at:?} differs between tiles {tile:?} and {other_tile:?}"
+                        );
+                        shared_mixed += usize::from(class != class_under(&ground, &g, map_m, at));
+                    }
+                }
+            }
+        }
+    }
+    assert!(shared_mixed > 0, "no overlap pixel lies in a band");
+}
+
+#[test]
+fn class_from_beyond_the_tile_uses_nearest_slot() {
+    // Tile (0, 0) is soil with a grass strip at its east edge; meadow starts just outside its overlap. Its band
+    // pixels draw meadow, which the tile has no slot for: they take the slot of grass, the class meadow is nearest to,
+    // never slot 0 (soil).
+    let ground = soft_ground(31.875, |col, _| match col {
+        0..=11 => SurfaceClass::Soil,
+        12..=16 => SurfaceClass::Grass,
+        _ => SurfaceClass::Meadow,
+    });
+    let set = soft_layers(&ground);
+    let mask = mask_of(&set, (0, 0));
+    let mut meadow_seen = false;
+    for py in 100..400 {
+        for px in 496..512 {
+            let colour = mask.get_pixel(px, py).0;
+            assert_eq!(colour, mask_colour(1), "pixel ({px}, {py}) is not grass");
+            meadow_seen = true;
+        }
+    }
+    assert!(meadow_seen);
+}
+
+#[test]
+fn soft_build_is_reproducible() {
+    let ground = soft_ground(8.0, |col, row| {
+        if (col + row) % 7 < 3 {
+            SurfaceClass::Rock
+        } else {
+            SurfaceClass::Grass
+        }
+    });
+    assert_eq!(soft_layers(&ground), soft_layers(&ground));
+}
+
+#[test]
+fn satellite_mixes_class_colours_in_band() {
+    let ground = soft_ground(16.0, |col, _| {
+        if col < 32 {
+            SurfaceClass::Grass
+        } else {
+            SurfaceClass::Rock
+        }
+    });
+    let set = soft_layers(&ground);
+    let sat = |tile: &str| {
+        image::load_from_memory(file(&set.files, &format!("data/layers/s_{tile}_lco.png")))
+            .unwrap()
+            .to_rgb8()
+    };
+    let west = sat("001_001");
+    let east = sat("002_001");
+    // flat ground: far from the border every pixel of a class has the same shaded colour
+    let grass = west.get_pixel(100, 200).0;
+    let rock = east.get_pixel(400, 200).0;
+    assert_ne!(grass, rock);
+    let mut between = 0;
+    for image in [&west, &east] {
+        for pixel in image.pixels() {
+            for c in 0..3 {
+                let (lo, hi) = (grass[c].min(rock[c]), grass[c].max(rock[c]));
+                assert!(
+                    (lo.saturating_sub(1)..=hi.saturating_add(1)).contains(&pixel.0[c]),
+                    "channel {c} of {:?} is outside {grass:?}..{rock:?}",
+                    pixel.0
+                );
+            }
+            between += usize::from(pixel.0 != grass && pixel.0 != rock);
+        }
+    }
+    assert!(between > 0, "no pixel mixes the two colours");
+}

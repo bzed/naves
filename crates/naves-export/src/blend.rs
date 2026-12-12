@@ -31,6 +31,10 @@ const NOISE_LATTICE_PX: i64 = 8;
 /// A share below this does not survive a mask of 255 steps, so it is dropped.
 const SHARE_FLOOR: f64 = 1.0 / 255.0;
 
+/// The odd constants the global column and row are multiplied by before they are hashed into a dither threshold.
+const DITHER_K1: u64 = 0xD6E8_FEB8_6659_FD93;
+const DITHER_K2: u64 = 0xA5A3_5625_8C4B_6F25;
+
 /// The two to the power of 53 that an `f64` holds exactly, to divide a hash by.
 const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
 
@@ -396,6 +400,33 @@ fn lattice(px: i64) -> (i64, f64) {
 )]
 fn unit(hash: u64) -> f64 {
     (hash >> 11) as f64 / TWO_POW_53
+}
+
+/// The class a mask pixel is drawn as: the mix dithered with white noise, so that both classes of a band, and their
+/// clutter, are interleaved (the game draws one layer per point). The threshold is a hash of the integer global mask
+/// coordinate (`gx`, `gy`), so a build is reproducible and the overlap of two tiles agrees. The first class in
+/// [`SurfaceClass::ALL`] order whose cumulative share exceeds the threshold wins.
+#[must_use]
+pub fn dithered(mix: &ClassMix, gx: i64, gy: i64) -> SurfaceClass {
+    let weights = match mix {
+        ClassMix::One(class) => return *class,
+        ClassMix::Mixed(weights) => weights,
+    };
+    let seed =
+        gx.cast_unsigned().wrapping_mul(DITHER_K1) ^ gy.cast_unsigned().wrapping_mul(DITHER_K2);
+    let threshold = unit(splitmix64(seed));
+    let mut sum = 0.0;
+    let mut last = SurfaceClass::Grass;
+    for (class, weight) in SurfaceClass::ALL.iter().zip(weights) {
+        if *weight > 0.0 {
+            last = *class;
+            sum += weight;
+            if sum > threshold {
+                return *class;
+            }
+        }
+    }
+    last
 }
 
 /// The `SplitMix64` finaliser: a small, well-mixing, stateless 64-bit hash.

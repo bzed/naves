@@ -19,7 +19,7 @@ use naves_core::imagery::{ImageryError, MapRect, TileImagery};
 use naves_core::surface::{SurfaceClass, SurfaceGrid};
 use rayon::prelude::*;
 
-use crate::blend::pixel_centre;
+use crate::blend::{BorderDistance, ClassMix, border_distance, class_mix, dithered, pixel_centre};
 use crate::rvmat::tile_material;
 
 /// Land cells per tile side, as on Livonia. The game client sizes its land segments from this (the
@@ -552,6 +552,12 @@ impl TileSlots {
                     .get(&class)
                     .and_then(|target| self.palette.slot_of(*target))
             })
+            .or_else(|| {
+                // a class from beyond the tile (a band pixel at its edge): the slot of the class it merges into
+                self.palette
+                    .merge(class)
+                    .and_then(|target| self.palette.slot_of(target))
+            })
             .unwrap_or(0)
     }
 }
@@ -619,6 +625,37 @@ fn bright(rgb: [u8; 3], brightness: f64) -> [u8; 3] {
     })
 }
 
+/// The ground of a map and its border distances: what a mask pixel's class mix reads.
+struct Ground<'a> {
+    surfaces: &'a SurfaceGrid,
+    border: &'a BorderDistance,
+}
+
+/// The colour of a pixel without imagery: the colour of its class, or the mean of the class colours of a band pixel
+/// weighted by their shares.
+fn mix_rgb(mix: &ClassMix) -> [u8; 3] {
+    match mix {
+        ClassMix::One(class) => class.rgb(),
+        ClassMix::Mixed(weights) => {
+            let mut sum = [0.0_f64; 3];
+            for (class, weight) in SurfaceClass::ALL.iter().zip(weights) {
+                for (total, c) in sum.iter_mut().zip(class.rgb()) {
+                    *total += weight * f64::from(c);
+                }
+            }
+            sum.map(|v| {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "the mean of colours is rounded and clamped to 0..=255"
+                )]
+                let v = v.round().clamp(0.0, 255.0) as u8;
+                v
+            })
+        }
+    }
+}
+
 /// The satellite image and the mask of one tile: the tile's palette decides the slot of every mask pixel, its ground
 /// class the colour of the pixel on the satellite image.
 fn render_tile(
@@ -626,7 +663,7 @@ fn render_tile(
     grid: &TileGrid,
     map_size_m: f64,
     (tx, ty): (u32, u32),
-    surfaces: &SurfaceGrid,
+    ground: &Ground<'_>,
     slots: &TileSlots,
     imagery: Option<&TileImagery<'_>>,
 ) -> Result<TileImages, ImageryError> {
@@ -659,7 +696,16 @@ fn render_tile(
         for px in 0..size {
             let (x, y) = grid.pixel_pos(map_size_m, grid.global_px((tx, ty), px, py));
             let here = hm.sample(x, y);
-            let class = surfaces.at(x, y);
+            let (gx, gy) = grid.global_px((tx, ty), px, py);
+            let mix = class_mix(
+                ground.surfaces,
+                ground.border,
+                gx,
+                gy,
+                grid.px_m,
+                map_size_m,
+            );
+            let class = dithered(&mix, gx, gy);
             let seen = painted.as_ref().and_then(|pixels| {
                 let at = usize::try_from(py * size + px).ok()?;
                 pixels.get(at).copied().flatten()
@@ -686,7 +732,7 @@ fn render_tile(
                 let v = (f32::from(c) * shade).round().clamp(0.0, 255.0) as u8;
                 v
             };
-            sat.put_pixel(px, py, image::Rgb(class.rgb().map(lit)));
+            sat.put_pixel(px, py, image::Rgb(mix_rgb(&mix).map(lit)));
         }
     }
     Ok(TileImages {
@@ -757,6 +803,11 @@ pub fn build_layers(
     let coords: Vec<(u32, u32)> = (0..grid.tiles_y)
         .flat_map(|ty| (0..grid.tiles_x).map(move |tx| (tx, ty)))
         .collect();
+    let border = border_distance(surfaces);
+    let ground = Ground {
+        surfaces,
+        border: &border,
+    };
     // A tile's mask cannot be drawn before its palette is known, so the classes of every tile are counted first.
     let palettes: Vec<(TileSlots, BTreeMap<SurfaceClass, u64>)> = coords
         .par_iter()
@@ -778,7 +829,7 @@ pub fn build_layers(
         .par_iter()
         .zip(palettes.par_iter())
         .map(|(&tile, (slots, _))| {
-            render_tile(hm, &grid, map_size_m, tile, surfaces, slots, imagery)
+            render_tile(hm, &grid, map_size_m, tile, &ground, slots, imagery)
         })
         .collect::<Result<_, _>>()?;
     let (covered, inside) = rendered

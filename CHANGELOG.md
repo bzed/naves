@@ -85,7 +85,8 @@ All notable changes to this project are documented here. The format follows
   `requiredAddons` now also lists the surface packs the tile materials of the map use, sorted and each once.
   `build/report.json` gains `ground`: the climate, and `ground_class_merged`, one entry per class a tile had no slot
   for with its share of the map.
-- Soft edges between ground classes (`[ground] edge_m`).
+- Soft edges between ground classes (`[ground] edge_m`): the terrain mask interleaves the two classes in the band
+  with white-noise dithering (the game draws one layer per point), and the satellite image blends their colours.
 
 ### Changed
 
