@@ -278,6 +278,26 @@ fn script_height_scale_is_never_zero() {
 }
 
 #[test]
+fn the_first_precipitation_choice_takes_the_temperature_anew() {
+    // The constructor computes the base temperature before the server's date is set (the game check of 2026-12-12
+    // saw 8.8 °C on a January morning with -10 °C a minute later), and the first overcast change fixes rain or snow
+    // until the next one, often for most of an hour: so the temperature is taken anew before that first choice.
+    let text = mission_script(&real_project(Climate::Temperate));
+    let first = text
+        .find("if (!m_NavesPrecipDecided)")
+        .expect("the first choice");
+    let rest = &text[first..];
+    let anew = rest
+        .find("UpdateBaseEnvTemperature(0);")
+        .expect("the temperature taken anew");
+    let choice = rest
+        .find("NavesDecidePrecipitation();")
+        .expect("the choice");
+    assert!(anew < choice, "{rest}");
+    assert!(rest[..anew].contains("m_EnTempUpdated = false;"), "{rest}");
+}
+
+#[test]
 fn script_guards_its_divisions() {
     let text = mission_script(&real_project(Climate::Temperate));
     // The lapse rate is asked for whatever temperature the game holds: an admin's cfggameplay.json temperatures

@@ -80,7 +80,13 @@ const WEATHER_MACHINE_BLOCK: &str = r"
 	{
 		int m = m_NavesMonth - 1;
 		if (!m_NavesPrecipDecided)
+		{
+			// the constructor's temperature can be of the engine's start date, not the server's
+			m_EnTempUpdated = false;
+			UpdateBaseEnvTemperature(0);
+			m = m_NavesMonth - 1;
 			NavesDecidePrecipitation();
+		}
 		if (type == EWeatherPhenomenon.RAIN || type == EWeatherPhenomenon.SNOWFALL)
 		{
 			NavesApplyPrecipitationLimits();
