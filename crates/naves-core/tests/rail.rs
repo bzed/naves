@@ -3395,7 +3395,10 @@ mod points {
         let mut small = north_line(RAIL_BED_SINGLE_M);
         small.small = true;
         let out = point_objects(&[small], &[start], &[], &flat());
-        assert_eq!(out[0].object.model, "Rail_LineBreak_Small");
+        assert_eq!(
+            out[0].object.model,
+            naves_core::rail::LINE_BREAK_SMALL_MODEL
+        );
         assert!((out[0].object.y - 1.505).abs() < 1e-9);
     }
 
@@ -4765,4 +4768,38 @@ fn a_bridge_keeps_the_rail_clearance_over_a_railway_but_a_road_clearance_over_an
     line.path = true;
     assert!((clearance_wanted(&road, &line) - BRIDGE_CLEARANCE_M).abs() < 1e-9);
     assert!(!involves_rail(&road, &line));
+}
+
+#[test]
+fn the_models_of_the_trackside_objects_are_paths_into_the_rail_archives() {
+    // binarize opens an object by the path of its model on its P: drive; a bare class name is "Cannot open object"
+    use naves_core::rail::{
+        CROSSING_BARRIER, CROSSING_BLOCK_10, CROSSING_BLOCK_25, CROSSING_BLOCK_SMALL,
+        LINE_BREAK_MODEL, LINE_BREAK_SMALL_MODEL, PLATFORM_SEGMENT_MODEL, PLATFORM_START_MODEL,
+        SIGNAL_MODEL,
+    };
+    for model in [
+        CROSSING_BARRIER,
+        CROSSING_BLOCK_10,
+        CROSSING_BLOCK_25,
+        CROSSING_BLOCK_SMALL,
+        LINE_BREAK_MODEL,
+        LINE_BREAK_SMALL_MODEL,
+        PLATFORM_SEGMENT_MODEL,
+        PLATFORM_START_MODEL,
+        SIGNAL_MODEL,
+    ] {
+        assert!(
+            model.starts_with("dz\\structures\\rail\\misc\\")
+                || model.starts_with("dz\\structures_bliss\\rail\\misc\\"),
+            "{model}"
+        );
+        assert!(
+            std::path::Path::new(model)
+                .extension()
+                .is_some_and(|e| e == "p3d")
+                && model == model.to_lowercase(),
+            "{model}"
+        );
+    }
 }

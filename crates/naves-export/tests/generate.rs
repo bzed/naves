@@ -919,10 +919,10 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
     assert_eq!(
         models,
         [
-            "Rail_Crossing_Block_10",
-            "Rail_Crossing_Barrier",
-            "Rail_Crossing_Barrier",
-            "Rail_Crossing_Block_25"
+            naves_core::rail::CROSSING_BLOCK_10,
+            naves_core::rail::CROSSING_BARRIER,
+            naves_core::rail::CROSSING_BARRIER,
+            naves_core::rail::CROSSING_BLOCK_25
         ],
         "{found:?}"
     );
@@ -973,7 +973,11 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
     // and with the stage off none of this exists
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
     assert_eq!(crossing_objects(&off).len(), 0);
-    assert!(off.objects.iter().all(|o| !o.model.starts_with("Rail_")));
+    assert!(
+        off.objects
+            .iter()
+            .all(|o| !o.model.to_lowercase().contains("\\rail\\"))
+    );
 }
 
 #[test]
@@ -1307,7 +1311,11 @@ fn with_rail_on_a_rail_bridge_is_a_chain_of_bridge_models_at_the_profile() {
     );
     // with the stage off there is none of it
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
-    assert!(off.objects.iter().all(|o| !o.model.starts_with("Rail_")));
+    assert!(
+        off.objects
+            .iter()
+            .all(|o| !o.model.to_lowercase().contains("\\rail\\"))
+    );
 }
 
 #[test]

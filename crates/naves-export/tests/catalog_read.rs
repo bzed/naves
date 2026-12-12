@@ -510,6 +510,64 @@ fn unpack_used_provides_the_archives_of_the_models_a_world_uses() {
     assert!(dest.join("dz/structures_sakhal/roads/bridges").is_dir());
 }
 
+/// The files below `dir`, relative, with `\\`-free lower-case paths (the game's archives are mixed case).
+fn files_below(dir: &Path) -> Vec<String> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = format!(
+                "{prefix}{}",
+                entry.file_name().to_string_lossy().to_lowercase()
+            );
+            if entry.path().is_dir() {
+                walk(&entry.path(), &format!("{name}/"), out);
+            } else {
+                out.push(name);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, "", &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn unpack_used_provides_the_rail_and_pipe_archives_of_the_models_a_world_uses() {
+    let f = fixture();
+    let dest = f.root.join("p");
+    let road = "dz\\structures\\roads\\parts\\asf3_25.p3d";
+    // only road models: no rail, no industrial archive
+    unpack_used(&f.env.server, [road], &dest).unwrap();
+    assert!(!dest.join("dz/structures/rail").exists());
+    assert!(!dest.join("dz/structures/industrial").exists());
+    // the models a rail build uses: the standard set, the small set (Livonia) and the culvert pipe
+    let models = [
+        road,
+        "dz\\structures\\rail\\tracks\\rail_tracke_25.p3d",
+        "dz\\structures_bliss\\rail\\tracks\\rail_tracksmall_10m.p3d",
+        "dz\\structures\\industrial\\misc\\misc_concretepipe.p3d",
+    ];
+    unpack_used(&f.env.server, models, &dest).unwrap();
+    let rail = files_below(&dest.join("dz/structures/rail"));
+    assert!(
+        rail.iter().any(|p| p == "tracks/rail_tracke_25.p3d"),
+        "{rail:?}"
+    );
+    let small = files_below(&dest.join("dz/structures_bliss/rail"));
+    assert!(
+        small.iter().any(|p| p == "tracks/rail_tracksmall_10m.p3d"),
+        "{small:?}"
+    );
+    let industrial = files_below(&dest.join("dz/structures/industrial"));
+    assert!(
+        industrial.iter().any(|p| p == "misc/misc_concretepipe.p3d"),
+        "{industrial:?}"
+    );
+}
+
 #[test]
 fn a_missing_archive_names_the_model_that_needs_it() {
     let f = fixture();

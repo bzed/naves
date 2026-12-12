@@ -119,13 +119,14 @@ pub const GROUND_WINDOW_M: f64 = 20.0;
 const GROUND_STEP_M: f64 = 4.0;
 
 /// The model of the crossing block of a standard-gauge rail for a road up to [`CROSSING_BLOCK_10_M`] wide.
-pub const CROSSING_BLOCK_10: &str = "Rail_Crossing_Block_10";
+pub const CROSSING_BLOCK_10: &str = "dz\\structures\\rail\\misc\\rail_crossing_block_10.p3d";
 /// The model of the crossing block of a standard-gauge rail for a wider road.
-pub const CROSSING_BLOCK_25: &str = "Rail_Crossing_Block_25";
+pub const CROSSING_BLOCK_25: &str = "dz\\structures\\rail\\misc\\rail_crossing_block_25.p3d";
 /// The model of the crossing block of a narrow-gauge rail.
-pub const CROSSING_BLOCK_SMALL: &str = "Rail_Crossing_Block_Small";
+pub const CROSSING_BLOCK_SMALL: &str =
+    "dz\\structures_bliss\\rail\\misc\\rail_crossing_block_small.p3d";
 /// The model of the barrier beside a level crossing.
-pub const CROSSING_BARRIER: &str = "Rail_Crossing_Barrier";
+pub const CROSSING_BARRIER: &str = "dz\\structures\\rail\\misc\\rail_crossing_barrier.p3d";
 
 /// The length of `Rail_Crossing_Block_10` along the track, in metres: the widest road it covers (the model is 9.06 m
 /// long, `docs/formats/rail-water-objects.md` section 5).
@@ -411,19 +412,20 @@ pub(crate) fn point_along(points: &[(f64, f64)], s: f64) -> (f64, f64) {
 }
 
 /// The model of a signal.
-pub const SIGNAL_MODEL: &str = "Rail_Signals";
+pub const SIGNAL_MODEL: &str = "dz\\structures\\rail\\misc\\rail_signals.p3d";
 /// The model of the end of a track (`railway=buffer_stop`).
-pub const LINE_BREAK_MODEL: &str = "Rail_LineBreak_Concrete";
+pub const LINE_BREAK_MODEL: &str = "dz\\structures\\rail\\misc\\rail_linebreak_concrete.p3d";
 /// The model of the end of a narrow-gauge track.
-pub const LINE_BREAK_SMALL_MODEL: &str = "Rail_LineBreak_Small";
+pub const LINE_BREAK_SMALL_MODEL: &str =
+    "dz\\structures_bliss\\rail\\misc\\rail_linebreak_small.p3d";
 /// The length of `Rail_LineBreak_Concrete` along the track, in metres (`docs/formats/rail-water-objects.md`, section 5).
 pub const LINE_BREAK_M: f64 = 7.19;
 /// The length of `Rail_LineBreak_Small` along the track, in metres.
 pub const LINE_BREAK_SMALL_M: f64 = 3.01;
 /// The model of the end of a platform.
-pub const PLATFORM_START_MODEL: &str = "Rail_Platform_Start";
+pub const PLATFORM_START_MODEL: &str = "dz\\structures\\rail\\misc\\rail_platform_start.p3d";
 /// The model of the middle of a platform.
-pub const PLATFORM_SEGMENT_MODEL: &str = "Rail_Platform_Segment";
+pub const PLATFORM_SEGMENT_MODEL: &str = "dz\\structures\\rail\\misc\\rail_platform_segment.p3d";
 
 /// The slot of the first object of the points of a railway (signals, buffer stops, platforms). The track pieces use the
 /// slots below `naves_export::generate::CROSSING_SLOT_BASE` (1 000 000), the crossings the ones from there up to this:

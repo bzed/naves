@@ -6257,8 +6257,8 @@ mod tests {
         // a 7 m road across fits the short block; the same road at 30 degrees covers 14 m of track
         let rail = "r".to_string();
         for (degrees, model) in [
-            (90.0, "Rail_Crossing_Block_10"),
-            (30.0, "Rail_Crossing_Block_25"),
+            (90.0, naves_core::rail::CROSSING_BLOCK_10),
+            (30.0, naves_core::rail::CROSSING_BLOCK_25),
         ] {
             let mut track = RailTrack {
                 chains: vec![vec![rail_piece(&rail)]],
