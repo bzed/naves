@@ -188,7 +188,7 @@ pub fn world_data_class(world: &str) -> String {
 pub fn mission_script(project: &Project) -> String {
     use std::fmt::Write as _;
     let class = world_data_class(&project.world);
-    let mut text = header(project.climate);
+    let mut text = header(project);
     // writing to a String cannot fail
     let _ = write!(
         text,
@@ -221,9 +221,11 @@ modded class MissionBase
     text
 }
 
-/// The comment above the class: what the map does about the world data of its climate.
-fn header(climate: Climate) -> String {
-    format!(
+/// The comment above the class: what the map does about the world data of its climate and, with a fetched table,
+/// where its weather data comes from.
+fn header(project: &Project) -> String {
+    use std::fmt::Write as _;
+    let mut text = format!(
         r"// Made with Naves: the weather and the temperatures of this map's climate ({climate}).
 //
 // The game picks the mission's WorldData by the lowercased world name, and gives every name it does not know
@@ -235,8 +237,22 @@ fn header(climate: Climate) -> String {
 // pra/warheadstorage.json, and the game looks for that file under this world's name, which this map does not have
 // (an error at every mission start). With enableCfgGameplayFile = 1 the areas of cfggameplay.json apply as before.
 ",
-        climate = climate.id(),
-    )
+        climate = project.climate.id(),
+    );
+    if let Some(real) = project
+        .weather
+        .as_ref()
+        .and_then(|weather| weather.real.as_ref())
+    {
+        // writing to a String cannot fail
+        let _ = write!(
+            text,
+            "//\n// Weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0\n\
+             // Generated using Copernicus Climate Change Service information {}\n",
+            real.fetched_year,
+        );
+    }
+    text
 }
 
 /// The body of the world data class: only the player restricted areas without a `[weather]` section, the

@@ -283,8 +283,10 @@ The values come with two notices, which the finished map carries: `Weather data 
 (https://open-meteo.com/), CC BY 4.0` and `Generated using Copernicus Climate Change Service information <year>`, with
 the year of `fetched_year`. The free Open-Meteo API is for non-commercial use only.
 
-These sections (`[[sources.imagery]]`, `[imagery]`, `[roads]`, `[ground]`, `[weather]`) and the `climate` line are left
-out of the file while they are empty or default, so a project of before them loads and saves as it did.
+These sections (`[[sources.imagery]]`, `[imagery]`, `[roads]`, `[ground]`) and the `climate` line are left
+out of the file while they are empty or default, so a project of before them loads and saves as it did. `[weather]`
+is left out only while there is none: a project without the section omits it, but once the section is written, it is
+saved back, also when it only holds the default limits.
 
 ## `edits/overrides.toml`
 

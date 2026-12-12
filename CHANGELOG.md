@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - The project file takes a [weather] section: temperature limits and a table of real monthly weather.
+- Maps with real weather credit Open-Meteo and Copernicus in ATTRIBUTION.txt.
 - `naves weather fetch` fetches real monthly weather from Open-Meteo; `naves fetch` and the GUI's missing-inputs fetch
   get it too.
 - A map with a [weather] section gets real monthly temperatures, cooling with height by humidity, weather chances, rain

@@ -59,3 +59,19 @@ small crop of one.
 
 Sentinel data is free and open under the [Copernicus data licence](https://sentinels.copernicus.eu/documents/247904/690755/Sentinel_Data_Legal_Notice),
 commercial use included. If you publish a map made from it, keep this attribution with the map.
+
+## Weather data: Open-Meteo and ERA5
+
+`naves weather fetch` asks [Open-Meteo](https://open-meteo.com/) for the real monthly weather of the project's place,
+and `naves build` bakes it into the weather of the map (see [Weather](weather.md)).
+
+> Weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0
+>
+> Generated using Copernicus Climate Change Service information `<year>`
+
+The values are ERA5-Land (11 km) where the model has the variable, ERA5 otherwise; the second line names the year of
+the fetch (`fetched_year` in `[weather.real]`). A map with real weather writes both lines to `ATTRIBUTION.txt` in the
+mod folder and into the header comment of its mission script (`scripts/5_Mission/naves_climate.c`); a map without one
+carries neither.
+
+The free Open-Meteo API is for non-commercial use only.

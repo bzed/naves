@@ -256,6 +256,40 @@ fn script_sun_times() {
 }
 
 #[test]
+fn script_attribution_header() {
+    // The map carries the credits of the real weather in the header comment of its script, above the class: the
+    // Open-Meteo credit (CC BY 4.0) and the Copernicus notice with the year of the fetch.
+    let text = mission_script(&real_project(Climate::Temperate));
+    let (header, rest) = text
+        .split_once("class Naves_berchtesgaden_WorldData")
+        .unwrap_or_else(|| panic!("no class in the script: {text}"));
+    assert!(header.starts_with("// Made with Naves"), "{header}");
+    for expected in [
+        "Weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0",
+        "Generated using Copernicus Climate Change Service information 2026",
+    ] {
+        assert!(header.contains(expected), "{expected}:\n{header}");
+    }
+    // the credits stay in the comment: the class itself is the same as without them
+    assert!(
+        rest.contains("const float NAVES_MIN_TEMP = -20.0000;"),
+        "{rest}"
+    );
+
+    // A [weather] section without a table uses no Open-Meteo data, so it carries no such credit.
+    let mut p = project();
+    p.weather = Some(WeatherSettings::default());
+    let text = mission_script(&p);
+    for absent in [
+        "Open-Meteo",
+        "Copernicus Climate Change Service",
+        "CC BY 4.0",
+    ] {
+        assert!(!text.contains(absent), "{absent} without a table: {text}");
+    }
+}
+
+#[test]
 fn script_source_not_printed() {
     // The source line names the API and the reference period; it belongs in the project and the manual, never in
     // the game's script.
