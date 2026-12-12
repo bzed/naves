@@ -49,7 +49,14 @@ pub(crate) fn of_slacks(net: &PlacedNetwork, used: &[UsedSlack]) -> Vec<GridFind
         };
         let slack = used.slack.rule;
         let placed = used.slack.road.and_then(|road| net.roads.get(road));
-        let rail = placed.is_some_and(|road| road.family.is_rail());
+        // the bed of an abandoned line keeps the limits of a road: it is no railway for the rail rules
+        let rail = used.slack.road.is_some_and(|index| {
+            !net.path_roads.contains(&index)
+                && net
+                    .roads
+                    .get(index)
+                    .is_some_and(|road| road.family.is_rail())
+        });
         let rule = rule_of(slack, rail);
         let road = placed.map(|road| road.slot.stretch.clone());
         let finding = GridFinding {

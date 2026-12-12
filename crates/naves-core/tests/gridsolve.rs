@@ -1611,6 +1611,17 @@ fn a_rail_across_a_deep_valley_keeps_its_limits_where_a_road_gives_way() {
         path > 0.05,
         "the path of an abandoned line gives way like a road: {path} steep"
     );
+    // what the grade findings of a path are called: road_grade, not rail_grade
+    let mut net = network(vec![straight("a", Family::Rail, line.0, line.1)]);
+    net.path_roads = (0..net.roads.len()).collect();
+    let found = solve_net(&base, &net).findings;
+    assert!(found.iter().any(|f| f.rule == Rule::RoadGrade), "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|f| f.rule != Rule::RailGrade && f.rule != Rule::RailGradeChange),
+        "{found:?}"
+    );
 }
 
 #[test]

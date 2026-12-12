@@ -197,6 +197,11 @@ impl RailTrack {
         for chain in &self.chains {
             let mut before: Option<f64> = None;
             for piece in chain {
+                // the bed of an abandoned line (no model) keeps the limits of a road, not the track's
+                if piece.model.is_empty() {
+                    before = None;
+                    continue;
+                }
                 let id = ObjectId {
                     feature: piece.slot.stretch.clone(),
                     preset: "rail".to_string(),
