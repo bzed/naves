@@ -7,6 +7,7 @@
 //! id for what came from OpenStreetMap, or `u<n>` for what the user drew.
 
 pub mod apply;
+pub mod ground;
 pub mod ids;
 pub mod lines;
 pub mod objects;
@@ -18,6 +19,10 @@ pub mod ways;
 use std::path::PathBuf;
 
 pub use apply::{EditIssue, EditReport, apply_lot_edits, apply_way_edits};
+pub use ground::{
+    ClassSet, EdgeSet, GROUND_FILE, GroundArea, GroundEdit, GroundEdits, GroundStroke,
+    NewGroundArea, NewGroundStroke,
+};
 pub use ids::{ElementId, ElementIdError, USER_ID_BASE};
 pub use lines::{MAX_LISTED_WAYS, NodeIndex, SNAP_M, check_line};
 pub use objects::{

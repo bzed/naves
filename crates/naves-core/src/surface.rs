@@ -147,6 +147,13 @@ impl SurfaceClass {
         }
     }
 
+    /// The class whose [`SurfaceClass::id`] is `id`, the inverse of that method; `None` for a name that is no
+    /// class id.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<SurfaceClass> {
+        SurfaceClass::ALL.into_iter().find(|class| class.id() == id)
+    }
+
     /// A short name for legends.
     #[must_use]
     pub const fn name(self) -> &'static str {
