@@ -1237,6 +1237,19 @@ mod lines {
         place_rail_lines(&catalog, stretches, &|_| false, &|_| false)
     }
 
+    /// The distance of `p` from the polyline `line`, in metres.
+    fn distance(line: &[(f64, f64)], p: (f64, f64)) -> f64 {
+        line.windows(2)
+            .map(|w| {
+                let (a, b) = (w[0], w[1]);
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let t =
+                    (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                (a.0 + t * dx - p.0).hypot(a.1 + t * dy - p.1)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
     fn assert_joined(lines: &[RailLine]) {
         assert_eq!(lines.len(), 3, "{lines:?}");
         for pair in lines.windows(2) {
@@ -1292,11 +1305,12 @@ mod lines {
         // the bridge models are longer than the 4 m of line: the bridge ends some metres into the next stretch, which starts at
         // that pose (R9), 0.5 m off its line and 3.5 degrees from its heading. The offset along the line is no deviation (the
         // stretch is fitted from the pose's foot on the line) and the offset across it is not held against the stretch: it may
-        // stray from the line by the tolerance and by what the pose lies off it, so there is no broken join
-        let graph = build_graph(&short_bridge(100.0));
+        // stray from the line by the tolerance and by what the pose lies off it at the pose, falling to the tolerance along the
+        // stretch (R34), so there is no broken join (without the allowance, 60 m of line after the bridge is one)
+        let graph = build_graph(&short_bridge(60.0));
         let lines = lines_of(&graph.stretches);
         let bridge = lines[1].outcome.as_ref().unwrap();
-        let line_end = build_graph(&short_bridge(100.0)).stretches[1]
+        let line_end = build_graph(&short_bridge(60.0)).stretches[1]
             .points
             .last()
             .copied()
@@ -1314,6 +1328,104 @@ mod lines {
             .unwrap()
             .start;
         assert!((start.y - bridge.end.y).abs() < 1e-9 && (start.x - bridge.end.x).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_stretch_after_an_off_line_pose_keeps_the_rules_tolerance_beyond_the_lead() {
+        // the bridge ends about 1.1 m off the line after it, which turns 2 degrees again 350 m on: the pose's offset is allowed
+        // at the pose only and decays to the rules' 1 m by the end of the lead (R34), so beyond the lead the track keeps 1 m to
+        // its line or the stretch is told; it never strays more over the whole stretch
+        let straight = |from: f64, to: f64| -> Vec<(f64, f64)> {
+            (0..=10)
+                .map(|i| (0.0, from + (to - from) * f64::from(i) / 10.0))
+                .collect()
+        };
+        let turn = 3.5_f64.to_radians();
+        let mut after: Vec<(f64, f64)> = (0..=20)
+            .map(|i| {
+                let m = 350.0 * f64::from(i) / 20.0;
+                (0.5 + turn.sin() * m, 304.0 + turn.cos() * m)
+            })
+            .collect();
+        let corner = *after.last().unwrap();
+        let turned = turn + 2.0_f64.to_radians();
+        after.extend((1..=10).map(|i| {
+            let m = 15.0 * f64::from(i);
+            (corner.0 + turned.sin() * m, corner.1 + turned.cos() * m)
+        }));
+        let features = vec![
+            way(10, false, &[1, 2], &straight(0.0, 300.0)),
+            way(11, true, &[2, 3], &straight(300.0, 304.0)),
+            way(12, false, &[3, 4], &after),
+        ];
+        let graph = build_graph(&features);
+        let lines = lines_of(&graph.stretches);
+        let line = &graph.stretches[2].points;
+        let Ok(placed) = &lines[2].outcome else {
+            return;
+        };
+        for piece in &placed.pieces {
+            for q in [piece.start, piece.end] {
+                if naves_core::rail::along_line(line, (q.x, q.y)) > 255.0 {
+                    let d = distance(line, (q.x, q.y));
+                    assert!(
+                        d <= 1.0 + 1e-6,
+                        "{d} m off the line at ({}, {}) beyond the lead",
+                        q.x,
+                        q.y
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stretch_that_restarts_after_a_bridge_lays_no_track_under_the_bridge() {
+        // a bridge line of 9.4 m whose models overshoot it by 5 m, and a line after it 0.5 m aside that leaves 10 degrees off the
+        // bridge's heading: the track cannot continue the bridge's end and starts again, at the foot of the bridge's end on its
+        // line with the line's heading, never at the line's first point under the deck
+        let straight = |from: f64, to: f64| -> Vec<(f64, f64)> {
+            (0..=10)
+                .map(|i| (0.0, from + (to - from) * f64::from(i) / 10.0))
+                .collect()
+        };
+        let turn = 10.0_f64.to_radians();
+        let after: Vec<(f64, f64)> = (0..=10)
+            .map(|i| {
+                let m = 12.0 * f64::from(i);
+                (0.5 + turn.sin() * m, 309.4 + turn.cos() * m)
+            })
+            .collect();
+        let features = vec![
+            way(10, false, &[1, 2], &straight(0.0, 300.0)),
+            way(11, true, &[2, 3], &straight(300.0, 309.4)),
+            way(12, false, &[3, 4], &after),
+        ];
+        let lines = lines_of(&build_graph(&features).stretches);
+        let bridge = lines[1].outcome.as_ref().unwrap();
+        assert!(bridge.end.y > 313.0, "the bridge ends at {:?}", bridge.end);
+        let (at, gap) = lines[2].broken_join.expect("the join is broken");
+        // the gap is the bridge end's distance across the line, nothing along it
+        let across = distance(&after, (bridge.end.x, bridge.end.y));
+        assert!(
+            (gap - across).abs() < 0.05,
+            "the track starts again {gap} m from the bridge's end at {at:?}, which lies {across} m off the line"
+        );
+        let placed = lines[2].outcome.as_ref().unwrap();
+        // no piece lies on the line behind the foot of the bridge's end (5 m of the line lie under the bridge's models)
+        let foot = naves_core::rail::along_line(&after, (bridge.end.x, bridge.end.y));
+        assert!(foot > 4.0, "{foot}");
+        for piece in &placed.pieces {
+            for q in [piece.start, piece.end] {
+                let along = naves_core::rail::along_line(&after, (q.x, q.y));
+                assert!(
+                    along >= foot - 1e-6,
+                    "a piece at ({}, {}), {along} m along the line, under the bridge that ends {foot} m along it",
+                    q.x,
+                    q.y
+                );
+            }
+        }
     }
 
     #[test]
@@ -3909,6 +4021,7 @@ mod turnouts {
                     line: &line,
                     tolerance_m: 2.0,
                     lead_m: 100.0,
+                    decays: false,
                 }),
             ),
         )
@@ -3958,6 +4071,7 @@ mod turnouts {
                     line: &line,
                     tolerance_m: 0.0,
                     lead_m: 1.0e6,
+                    decays: false,
                 }),
             ),
         );
@@ -3989,10 +4103,11 @@ mod turnouts {
 
     #[test]
     fn a_leg_whose_line_bends_away_from_the_turnout_still_starts_at_its_port() {
-        // 3 and 4 degrees (more is a leg that no piece set follows within the tolerance, R31): the turnout's through route is straight, the data leaves the node bent; the stretches after the
+        // 2 and 3 degrees (more is a leg that no piece set follows within the tolerance, R31; 4 degrees since the middle of
+        // each arc is judged, not of its chord): the turnout's through route is straight, the data leaves the node bent; the stretches after the
         // turnout start at its ports and find their way back to the line, none starts again inside the turnout (9 degrees
         // is a case where the branch did not fit from the turnout's branch end, 11 where the through stretch did not)
-        for bend in [3.0, 4.0] {
+        for bend in [2.0, 3.0] {
             leg_starts_at_its_port(bend);
         }
     }

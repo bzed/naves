@@ -206,6 +206,7 @@ fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
             tunnel: false,
             edge: None,
             deep: false,
+            kinked: false,
         },
     )
 }
@@ -237,6 +238,9 @@ struct Ways {
     edge: Option<(f64, bool)>,
     /// A hollow of 120 m in 1600 m, so that the lines across it need a cut or fill of more than 10 m.
     deep: bool,
+    /// With `grade`: the line after the bridge (way 78) leaves the bridge's line 8 degrees off its heading, so that the track after
+    /// the bridge, which overshoots its line, cannot follow it from the bridge's end.
+    kinked: bool,
 }
 
 /// [`project_with`], and with `beside` also a road (way 30) 4 m from the double track, inside its bed (way 20), the length of the map.
@@ -257,6 +261,7 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         tunnel,
         edge,
         deep,
+        kinked,
     } = ways;
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
@@ -300,7 +305,15 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         (113, lat_of(930.0), lon_of(900.0)),
         (120, lat_of(300.0), lon_of(500.0)),
         (121, lat_of(300.0), lon_of(620.0)),
-        (123, lat_of(300.0), lon_of(900.0)),
+        (
+            123,
+            lat_of(if kinked {
+                300.0 + 280.0 * 8.0_f64.to_radians().tan()
+            } else {
+                300.0
+            }),
+            lon_of(900.0),
+        ),
         (130, lat_of(140.0), lon_of(440.0)),
         (131, lat_of(140.0), lon_of(560.0)),
         (132, lat_of(260.0), lon_of(560.0)),
@@ -797,6 +810,7 @@ fn side_by_side_rail_and_road_conflict_is_reported() {
             tunnel: false,
             edge: None,
             deep: false,
+            kinked: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -850,6 +864,7 @@ fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
             tunnel: false,
             edge: None,
             deep: false,
+            kinked: false,
         },
     );
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
@@ -893,6 +908,7 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
             tunnel: false,
             edge: None,
             deep: false,
+            kinked: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -977,6 +993,7 @@ fn with_the_grid_solve_the_crossing_objects_are_made_too() {
             tunnel: false,
             edge: None,
             deep: false,
+            kinked: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -999,6 +1016,7 @@ fn bridge_project(proj: &Path) -> Project {
             tunnel: false,
             edge: None,
             deep: false,
+            kinked: false,
         },
     )
 }
@@ -1020,6 +1038,7 @@ fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends()
             tunnel: false,
             edge: None,
             deep: false,
+            kinked: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1078,7 +1097,8 @@ fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends()
 #[test]
 fn a_rail_bridge_on_a_slope_keeps_the_rail_grade_in_the_grid_solve() {
     // the deck of a rail bridge that starts in a ravine stays level in the grid solve, so the pitch of its pieces stays within the
-    // rail grade (R33b: a guard; spans for the decks were tried and made the real example worse)
+    // rail grade. This does NOT guard R33b (grid rows for rail bridge decks): it is green with and without them, the synthetic
+    // bridge does not reproduce the steep pieces of the real example; it only guards the grade of a bridge in the grid solve
     let (_dir, env, proj) = setup();
     let mut p = project_full(
         &proj,
@@ -1094,6 +1114,7 @@ fn a_rail_bridge_on_a_slope_keeps_the_rail_grade_in_the_grid_solve() {
             tunnel: false,
             edge: None,
             deep: true,
+            kinked: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1109,6 +1130,65 @@ fn a_rail_bridge_on_a_slope_keeps_the_rail_grade_in_the_grid_solve() {
     }
     assert!(
         on.violations.iter().all(|v| v.rule.id() != "rail_grade"),
+        "{:?}",
+        on.violations
+    );
+}
+
+#[test]
+fn the_track_after_a_bridge_it_cannot_continue_restarts_where_the_bridge_ends() {
+    // the bridge models overshoot their line by some metres and the line after the bridge leaves 8 degrees off the bridge's heading:
+    // the track cannot continue the bridge's end pose and starts again. It starts at the foot of the bridge's end on its line, not at
+    // the line's first point under the deck, so the join is reported with the small gap across the line, and no piece is held at
+    // the ground under the deck (which made a 293 % piece in the grid solve)
+    let (_dir, env, proj) = setup();
+    let mut p = project_full(
+        &proj,
+        Ways {
+            rail: false,
+            short: false,
+            beside: false,
+            road: false,
+            crossing: false,
+            bridges: false,
+            grade: true,
+            lake: false,
+            tunnel: false,
+            edge: None,
+            deep: true,
+            kinked: true,
+        },
+    );
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let broken: Vec<_> = findings(&on, "rail_gap")
+        .into_iter()
+        .filter(|v| v.message.contains("cannot continue the track before it"))
+        .collect();
+    assert_eq!(broken.len(), 1, "{:?}", on.violations);
+    let gap: f64 = broken[0]
+        .message
+        .split("starts ")
+        .nth(1)
+        .and_then(|m| m.split(" m from").next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    // the bridge's models end about 7 m past their line, which the line after it leaves at 8 degrees: about 1 m across the line
+    // (the line's first point, under the deck, was 7.2 m away)
+    assert!(
+        gap < 1.5,
+        "the track starts again {gap} m from the bridge's end"
+    );
+    for piece in stretch_objects(&on, "78:") {
+        let grade = piece.5.tan().abs();
+        assert!(
+            grade <= naves_core::rail::RAIL_MAX_GRADE + 5e-3,
+            "a rail piece at {grade}: {piece:?}"
+        );
+    }
+    assert!(
+        findings(&on, "rail_grade").is_empty(),
         "{:?}",
         on.violations
     );
@@ -1301,6 +1381,7 @@ fn rails_and(more: impl FnOnce(&mut Ways)) -> Ways {
         tunnel: false,
         edge: None,
         deep: false,
+        kinked: false,
     };
     more(&mut ways);
     ways

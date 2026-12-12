@@ -126,9 +126,10 @@ pieces cannot follow within 1 m. The stretch gets no track pieces and the build 
 set that was tried did (a narrow-gauge line tries the small set and then the standard one, a standard-gauge spur or
 industrial line the standard set and then the small one). The position is the start of the stretch. The same finding says
 that a stretch ends more than 2 cm from its line (the sums of the pieces do not reach it), that a stretch cannot continue
-the track before it (it starts again from its own first point; `rail_kink` tells the heading change), that a bridge falls
+the track before it (it starts again on its own line, at the foot of where that track ends, never under the bridge or inside
+the turnout before it; `rail_kink` tells the heading change), that a bridge falls
 short of its line, that the heading changes by more than 20 degrees where a stretch starts after another (no piece turns
-that sharply within the tolerance, so the second stretch starts again from its own first point; this is one finding, not a
+that sharply within the tolerance, so the second stretch starts again on its own line; this is one finding, not a
 `rail_kink` as well), and that pieces or objects that would stand beyond the edge of the map are not placed. Change the
 data (OpenStreetMap) so that the curve is wider, or accept the gap. Only the build reports it, not the GUI or the MCP
 tools.

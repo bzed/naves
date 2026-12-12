@@ -3169,6 +3169,9 @@ pub struct LeadIn<'a> {
     /// The length of the lead-in curve, in metres. Beyond it, and at the end of the stretch, the track keeps the lateral
     /// tolerance of the rules of the set to `line` (R31).
     pub lead_m: f64,
+    /// Whether the allowance falls off along the lead: `tolerance_m` at its start, falling linearly to the tolerance of the rules
+    /// at its end (the offset of a pose that lies off its line, R34); otherwise it holds over the whole lead (R31).
+    pub decays: bool,
 }
 
 /// [`place_rail_slack`] with `(slack_m, led)`: for a stretch that is fitted along a lead-in curve `path` from a pose, `led` says
@@ -3291,15 +3294,20 @@ fn led_judge(
     let mut worst = 0.0_f64;
     let mut within = true;
     for piece in pieces {
-        let mid = Pose {
-            x: f64::midpoint(piece.start.x, piece.end.x),
-            y: f64::midpoint(piece.start.y, piece.end.y),
-            heading: piece.start.heading,
-        };
-        for p in [piece.start, mid, piece.end] {
-            let d = distance_to_path(led.line, (p.x, p.y));
-            let allowed = if crate::rail::along_line(path, (p.x, p.y)) <= led.lead_m {
-                led.tolerance_m.max(tolerance_m)
+        for p in [
+            (piece.start.x, piece.start.y),
+            piece_middle(piece),
+            (piece.end.x, piece.end.y),
+        ] {
+            let d = distance_to_path(led.line, p);
+            let along = crate::rail::along_line(path, p);
+            let allowed = if along <= led.lead_m {
+                let wide = led.tolerance_m.max(tolerance_m);
+                if led.decays && led.lead_m > 0.0 {
+                    tolerance_m + (wide - tolerance_m) * (1.0 - along / led.lead_m)
+                } else {
+                    wide
+                }
             } else {
                 tolerance_m
             };
@@ -3308,6 +3316,27 @@ fn led_judge(
         }
     }
     (worst, within)
+}
+
+/// The middle of a piece along its own track: of an arc the point halfway round it, which lies off the chord's middle by the
+/// sagitta (L²/8R, 0.3 to 0.7 m on a 25 m rail arc); of a straight the middle of its chord.
+fn piece_middle(piece: &crate::roadfit::FitPiece) -> (f64, f64) {
+    let (sx, sy) = (piece.start.x, piece.start.y);
+    let (dx, dy) = (piece.end.x - sx, piece.end.y - sy);
+    let chord = dx.hypot(dy);
+    let turn = wrap(piece.end.heading - piece.start.heading);
+    let quarter = turn / 4.0;
+    if chord < 1e-9 || turn.abs() < 1e-9 || quarter.cos() <= 0.0 {
+        return (
+            f64::midpoint(sx, piece.end.x),
+            f64::midpoint(sy, piece.end.y),
+        );
+    }
+    // the chord to the middle of an arc that turns by `turn` is turned back by a quarter of it from the whole chord, and is
+    // 2R sin(turn/4) = chord / (2 cos(turn/4)) long
+    let heading = dx.atan2(dy) - quarter;
+    let half = chord / (2.0 * quarter.cos());
+    (sx + half * heading.sin(), sy + half * heading.cos())
 }
 
 /// The distance of `p` from the polyline `path`, in metres.
@@ -3375,14 +3404,15 @@ pub struct RailLine {
     /// end of the data): only there is a miss of the end a miss of the line; in the middle the next stretch starts where
     /// this one ends.
     pub ends_line: bool,
-    /// For a stretch that could not be fitted from the end of the one before it but was from its own first point: the
-    /// place of the join and the gap there, in metres (the join is broken).
+    /// For a stretch that could not be fitted from the end of the one before it but was when started again on its own line,
+    /// from the foot of that end (never from a point of the line behind it, under a bridge or inside a turnout): the place
+    /// where it starts and the gap there, in metres (the join is broken).
     pub broken_join: Option<((f64, f64), f64)>,
     /// Whether the stretch starts at the branch end of a turnout (not at the end of the track before it in the data), so
     /// that the stretch before it in a list of lines is not the one it continues.
     pub branch: bool,
     /// Whether the stretch starts at a port of a turnout (the through port or the branch end), not at the end of the
-    /// track before it: a stretch that cannot continue from there starts at its own first point, which lies inside the
+    /// track before it: a stretch that cannot continue from there starts again at the port's foot on its line, after the
     /// turnout (the finding says so).
     pub after_turnout: bool,
     /// How the stretch is tied to the turnouts of switches where it is the diverging stretch and its far end is not at the
@@ -3469,9 +3499,6 @@ pub fn place_rail_lines(
 /// point and the broken join is a `rail_gap` and a `rail_kink`.
 pub const CONTINUATION_TOLERANCE_M: f64 = 2.0;
 
-/// The lateral tolerance of the rules of a rail fit, in metres ([`FitRules::lateral_tolerance_m`] of the rail sets).
-const RAIL_LATERAL_TOLERANCE_M: f64 = 1.0;
-
 /// A pose that lies less than this from its line is on it: the stretch after it keeps the tolerance of the rules.
 const NEGLIGIBLE_OFFSET_M: f64 = 0.05;
 
@@ -3518,15 +3545,25 @@ fn place_leg_with(
     let (Err(_), Some(pose), false) = (&first, from, bridge) else {
         return first;
     };
-    // a pose that lies off the line (a bridge model that is not exactly where its line is) leaves the stretch after it that much of
-    // its tolerance less: the track may stray from the line by the rules' tolerance and by as much as the pose lies off it, the
-    // offset the bridge brought being no deviation of this stretch (R33a); never over the continuation's 2 m
+    // a pose that lies off the line (a bridge model that is not exactly where its line is, the end of a stretch that used its
+    // slack) leaves the stretch after it that much of its tolerance less at the pose: the track may stray from the line by the
+    // rules' tolerance and by as much as the pose lies off it there, never over the continuation's 2 m, and that allowance falls
+    // linearly to the rules' tolerance by the end of the longest lead (R34), never over the whole stretch. The fit along `path`
+    // is the same whatever the lead; only the judgement differs, and the longest lead is the most lenient of the steps of
+    // `LEAD_IN_M`, so one judgement against it is the same as trying them in turn
     let offset = distance_to_path(base, (pose.x, pose.y));
     if offset > NEGLIGIBLE_OFFSET_M {
+        let rules = FitRules::for_family(catalog, s.family).lateral_tolerance_m;
+        let lead = LEAD_IN_M
+            .last()
+            .copied()
+            .unwrap_or_default()
+            .min(crate::roadnet::polyline_length(path));
         let allowed = LeadIn {
             line: base,
-            tolerance_m: (RAIL_LATERAL_TOLERANCE_M + offset).min(CONTINUATION_TOLERANCE_M),
-            lead_m: f64::from(u32::MAX),
+            tolerance_m: (rules + offset).min(CONTINUATION_TOLERANCE_M),
+            lead_m: lead,
+            decays: true,
         };
         if let tried @ Ok(_) = place(from, path, Some(allowed)) {
             return tried;
@@ -3552,6 +3589,7 @@ fn place_leg_with(
                 line: base,
                 tolerance_m: if wide { CONTINUATION_TOLERANCE_M } else { 0.0 },
                 lead_m: length,
+                decays: false,
             };
             match place(from, &led, Some(judged)) {
                 tried @ Ok(_) => return tried,
@@ -3836,11 +3874,24 @@ pub fn place_rail_lines_strict(
             let slack = slack_in(&chain, n, &decided);
             let mut outcome = place_leg(catalog, small_ok, s, &base, &path, from, slack);
             let mut broken_join = None;
-            // a stretch that does not fit from the end of the one before it gets one more try from its own first
-            // point: if that fits, the join is broken and reported
+            // a stretch that does not fit from the end of the one before it gets one more try, free of that pose, from where
+            // the track before it ends: from the foot of that end on its line with the line's heading there (a turnout's port,
+            // the end of a bridge's models that overshoot their line), never from a point of the line behind it, under a
+            // bridge's deck or inside a turnout. If that fits, the join is broken and reported
             if let (Err(_), Some(prev)) = (&outcome, from) {
-                let retry = place_leg(catalog, small_ok, s, &base, &base, None, slack);
-                if let (Ok(_), Some(first)) = (&retry, base.first()) {
+                let restart = if trim {
+                    path.clone()
+                } else {
+                    let along = crate::rail::along_line(&base, (prev.x, prev.y));
+                    let trimmed = start_at(&base, crate::rail::point_along(&base, along));
+                    if along > NEGLIGIBLE_OFFSET_M && trimmed.len() >= 2 {
+                        trimmed
+                    } else {
+                        base.clone()
+                    }
+                };
+                let retry = place_leg(catalog, small_ok, s, &base, &restart, None, slack);
+                if let (Ok(_), Some(first)) = (&retry, restart.first()) {
                     let gap = (first.0 - prev.x).hypot(first.1 - prev.y);
                     broken_join = Some(((first.0, first.1), gap));
                     outcome = retry;
@@ -4190,6 +4241,88 @@ mod tests {
         assert!(slack_for(false, true, false, false).abs() < 1e-12);
         // at a node of a crossing
         assert!(slack_for(false, false, true, true).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_lead_in_judges_an_arc_at_its_own_middle_not_at_its_chords() {
+        use crate::roadfit::FitPiece;
+        // a 25 m arc turning 5 degrees right: its middle lies L²/8R (0.27 m) off its chord. Against the chord as the line the arc
+        // strays by that much; against the arc itself it does not stray at all
+        let turn = 5.0_f64.to_radians();
+        let r = 25.0 / turn;
+        let at = |a: f64| Pose {
+            x: r * (1.0 - a.cos()),
+            y: r * a.sin(),
+            heading: a,
+        };
+        let piece = FitPiece {
+            model: String::new(),
+            origin: at(0.0),
+            start: at(0.0),
+            end: at(turn),
+        };
+        let sagitta = 25.0 * 25.0 / (8.0 * r);
+        let chord = [(0.0, 0.0), (piece.end.x, piece.end.y)];
+        let led = LeadIn {
+            line: &chord,
+            tolerance_m: 0.0,
+            lead_m: 0.0,
+            decays: false,
+        };
+        let (worst, within) = led_judge(&chord, std::slice::from_ref(&piece), &led, 0.2);
+        assert!((worst - sagitta).abs() < 0.01, "{worst} m, not {sagitta} m");
+        assert!(!within);
+        let arc: Vec<(f64, f64)> = (0..=50)
+            .map(|k| {
+                let p = at(turn * f64::from(k) / 50.0);
+                (p.x, p.y)
+            })
+            .collect();
+        let on_arc = LeadIn { line: &arc, ..led };
+        let (worst, within) = led_judge(&arc, std::slice::from_ref(&piece), &on_arc, 0.2);
+        assert!(worst < 0.01 && within, "{worst} m off its own arc");
+    }
+
+    #[test]
+    fn an_off_line_allowance_decays_to_the_rules_tolerance_by_the_end_of_the_lead() {
+        use crate::roadfit::FitPiece;
+        // a straight track 1.5 m beside a straight line: allowed at its start (1 m + 0.8 m there), not halfway along a lead of
+        // 100 m (1.4 m there), and not beyond it
+        let line = [(1.5, 0.0), (1.5, 200.0)];
+        let piece = |from: f64, to: f64| FitPiece {
+            model: String::new(),
+            origin: Pose {
+                x: 0.0,
+                y: from,
+                heading: 0.0,
+            },
+            start: Pose {
+                x: 0.0,
+                y: from,
+                heading: 0.0,
+            },
+            end: Pose {
+                x: 0.0,
+                y: to,
+                heading: 0.0,
+            },
+        };
+        let path = [(0.0, 0.0), (0.0, 200.0)];
+        let led = LeadIn {
+            line: &line,
+            tolerance_m: 1.8,
+            lead_m: 100.0,
+            decays: true,
+        };
+        assert!(led_judge(&path, &[piece(0.0, 0.0)], &led, 1.0).1);
+        assert!(!led_judge(&path, &[piece(50.0, 50.0)], &led, 1.0).1);
+        assert!(!led_judge(&path, &[piece(150.0, 150.0)], &led, 1.0).1);
+        // the flat allowance of a lead-in (R31) holds over the whole lead
+        let flat = LeadIn {
+            decays: false,
+            ..led
+        };
+        assert!(led_judge(&path, &[piece(50.0, 50.0)], &flat, 1.0).1);
     }
 
     use super::*;

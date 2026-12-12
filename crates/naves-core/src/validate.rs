@@ -206,7 +206,7 @@ pub enum Rule {
     /// tightly for the bridge models: no bridge and no track over the gap.
     RailBridgeNotBuilt,
     /// A railway whose track changes heading by more than [`RAIL_KINK_DEG`] where two pieces or two stretches meet and
-    /// the fit could not join them pose to pose (a stretch that restarts from its own first point): a kink in the
+    /// the fit could not join them pose to pose (a stretch that starts again on its own line): a kink in the
     /// track (warning). The message gives the heading change. A switch with no turnout is no kink.
     RailKink,
     /// A railway (track or trackbed) on ground that lies in water, with no bridge over it (warning). Once for each run
@@ -624,13 +624,13 @@ pub fn rail_join_violations(
                 Some(_) => {}
             }
         }
-        // only a stretch that restarted from its own first point is a join the fit could not make pose to pose; the
+        // only a stretch that started again on its own line is a join the fit could not make pose to pose; the
         // others start at the exact end pose of the track before them
         let Some((at, gap)) = line.broken_join else {
             continue;
         };
         let overlap = if line.after_turnout {
-            " (it starts inside a turnout: the stretch overlaps it)"
+            " (after the turnout's port)"
         } else {
             ""
         };
@@ -657,7 +657,7 @@ pub fn rail_join_violations(
                 Rule::RailGap,
                 at,
                 format!(
-                    "railway stretch {} cannot continue the track before it: the heading changes by {corner:.0} degrees there, more than the pieces of the set turn within the tolerance; it starts again from its own first point{overlap}",
+                    "railway stretch {} cannot continue the track before it: the heading changes by {corner:.0} degrees there, more than the pieces of the set turn within the tolerance; it starts again on its own line where that track ends{overlap}",
                     line.stretch
                 ),
             ));
