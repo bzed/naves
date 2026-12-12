@@ -32,8 +32,8 @@ pub const OPEN_METEO_ARCHIVE_PAID: &str = "https://customer-archive-api.open-met
 /// The environment variable the API key of Open-Meteo comes from, and from nowhere else.
 pub const API_KEY_ENV: &str = "NAVES_OPEN_METEO_API_KEY";
 
-/// Largest answer accepted for one request, in bytes.
-pub const MAX_ANSWER_BYTES: u64 = 32 << 20;
+/// Largest answer accepted for one request, in bytes: a real answer holds 30 years of daily values, about 0.5 MB.
+pub const MAX_ANSWER_BYTES: u64 = 4 << 20;
 
 /// Where the monthly table of a project comes from, as `weather.real.source` records it.
 pub const SOURCE: &str = "Open-Meteo ERA5-Land / ERA5, 1991-2020";

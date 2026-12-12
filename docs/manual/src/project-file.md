@@ -267,17 +267,19 @@ wind_speed_ms = [3.4, 3.5, 3.6, 3.4, 3.1, 3.0, 2.9, 2.8, 2.9, 3.0, 3.2, 3.4]
 | `lat` | the latitude of the point, -90 to 90 degrees |
 | `lon` | the longitude of the point, -180 to 180 degrees |
 | `ref_elevation_m` | a finite number; the real height above sea level the temperatures are downscaled to, which is the height of the point |
-| `t_max_c` | 12 finite numbers in °C; the mean daily maximum of the month |
-| `t_min_c` | 12 finite numbers in °C; the mean daily minimum of the month, never above `t_max_c` of the same month |
+| `t_max_c` | 12 numbers in °C from -80 to 60; the mean daily maximum of the month |
+| `t_min_c` | 12 numbers in °C from -80 to 60; the mean daily minimum of the month, never above `t_max_c` of the same month |
 | `wet_days` | 12 numbers from 0 to 1; the share of the days of the month with at least 1 mm of precipitation |
 | `snow_share` | 12 numbers from 0 to 1; the share of the precipitation that falls as snow (water equivalent) |
 | `cloud_cover` | 12 numbers from 0 to 1; the mean cloud cover of the month |
 | `rel_humidity` | 12 numbers from 0 to 1; the mean relative humidity of the month |
 | `wind_dir_deg` | 12 numbers from 0 up to 360; the mean direction the wind comes from (0 is north, 90 east) |
-| `wind_speed_ms` | 12 numbers in metres per second, zero or positive; the mean wind speed of the month |
+| `wind_speed_ms` | 12 numbers in metres per second from 0 to 100; the mean wind speed of the month |
 
 Every table has exactly 12 values, January first; a table of 11 or 13 values is refused. A month whose minimum is
-above its maximum, a share outside 0 to 1 and a wind direction of 360 degrees or more are refused by the field name.
+above its maximum, a temperature outside -80 to 60 °C, a share outside 0 to 1, a wind direction of 360 degrees or more
+and a wind speed above 100 m/s are refused by the field name. The temperatures stay in that range because the script
+computes the moist lapse rate from them; the game's own weather stays far below the wind limit.
 
 The values come with two notices, which the finished map carries: `Weather data by Open-Meteo.com
 (https://open-meteo.com/), CC BY 4.0` and `Generated using Copernicus Climate Change Service information <year>`, with

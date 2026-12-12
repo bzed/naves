@@ -148,7 +148,7 @@ const WEATHER_MACHINE_BLOCK: &str = r"
 			active.Set(0, Math.RandomIntInclusive(s.m_RainTimeMin, s.m_RainTimeMax), s.m_RainLengthMin);
 			return;
 		}
-		float value = Math.Clamp((o - thr) / (1.0 - thr), 0.1, 1.0) * Math.RandomFloatInclusive(0.6, 1.0);
+		float value = Math.Clamp((o - thr) / Math.Max(1.0 - thr, 0.01), 0.1, 1.0) * Math.RandomFloatInclusive(0.6, 1.0);
 		active.Set(value, Math.RandomIntInclusive(s.m_RainTimeMin, s.m_RainTimeMax), Math.RandomIntInclusive(s.m_RainLengthMin, s.m_RainLengthMax));
 	}
 
@@ -298,7 +298,7 @@ fn limits_block(project: &Project, weather: &WeatherSettings) -> String {
     let _ = write!(
         block,
         r"	const float NAVES_REF_ELEVATION = {ref_elevation_m:.4};
-	const float NAVES_HEIGHT_SCALE = {scale_height:.4};
+	const float NAVES_HEIGHT_SCALE = {scale_height:.8};
 	const float NAVES_WIND_MAX = {wind_max:.4};
 	protected float m_NavesHumidity[12];
 	protected float m_NavesSnowShare[12];
@@ -392,6 +392,8 @@ fn real_init_block(real: &RealWeather) -> String {
 
 	protected float NavesMoistLapse(float t)
 	{{
+		// an admin's cfggameplay.json temperatures bypass the project's validation
+		t = Math.Clamp(t, -80.0, 60.0);
 		float es = 6.112 * Math.Pow(Math.EULER, 17.62 * t / (243.12 + t));
 		float rs = 0.622 * es / (850.0 - es);
 		float tk = t + 273.15;

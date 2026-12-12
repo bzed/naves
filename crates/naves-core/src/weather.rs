@@ -21,6 +21,16 @@ pub const DEFAULT_MAX_TEMP_C: f64 = 38.0;
 /// The longest `source` line of a real weather table.
 const MAX_SOURCE_CHARS: usize = 500;
 
+/// The lowest temperature a real weather table may hold, in °C: below it the saturation vapour pressure and the
+/// 850 hPa term of the script are not meaningful.
+const MIN_TEMP_C: f64 = -80.0;
+
+/// The highest temperature a real weather table may hold, in °C, see [`MIN_TEMP_C`].
+const MAX_TEMP_C: f64 = 60.0;
+
+/// The strongest mean wind speed a real weather table may hold, in m/s: the game's own wind never comes close.
+const MAX_WIND_SPEED_MS: f64 = 100.0;
+
 /// One value per month, January first.
 pub type Monthly = [f64; 12];
 
@@ -187,17 +197,19 @@ impl RealWeather {
                 self.lon
             ));
         }
+        // The range the game's lapse rate and the script's terms hold for; an admin's cfggameplay.json temperatures
+        // bypass the project file and are clamped by the script instead.
         months_where(
             "weather.real.t_max_c",
             &self.t_max_c,
-            f64::is_finite,
-            "finite",
+            |v| (MIN_TEMP_C..=MAX_TEMP_C).contains(&v),
+            "in -80..=60",
         )?;
         months_where(
             "weather.real.t_min_c",
             &self.t_min_c,
-            f64::is_finite,
-            "finite",
+            |v| (MIN_TEMP_C..=MAX_TEMP_C).contains(&v),
+            "in -80..=60",
         )?;
         for (i, (min, max)) in self.t_min_c.iter().zip(&self.t_max_c).enumerate() {
             if min > max {
@@ -223,8 +235,8 @@ impl RealWeather {
         months_where(
             "weather.real.wind_speed_ms",
             &self.wind_speed_ms,
-            |v| v.is_finite() && v >= 0.0,
-            "zero or positive",
+            |v| (0.0..=MAX_WIND_SPEED_MS).contains(&v),
+            "0 to 100",
         )?;
         Ok(())
     }

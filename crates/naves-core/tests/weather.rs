@@ -129,6 +129,9 @@ fn weather_validation_rejects() {
     invalid_real(|r| r.t_max_c[0] = f64::NAN, "t_max_c");
     invalid_real(|r| r.t_min_c[11] = f64::NEG_INFINITY, "t_min_c");
     invalid_real(|r| r.t_min_c[6] = r.t_max_c[6] + 1.0, "t_min_c");
+    // the temperatures stay in the range the script's Magnus term and its 850 hPa term hold for
+    invalid_real(|r| r.t_min_c[0] = -80.5, "t_min_c");
+    invalid_real(|r| r.t_max_c[7] = 60.5, "t_max_c");
     invalid_real(|r| r.snow_share[2] = -0.1, "snow_share");
     invalid_real(|r| r.cloud_cover[5] = 1.2, "cloud_cover");
     invalid_real(|r| r.rel_humidity[0] = -0.1, "rel_humidity");
@@ -138,6 +141,7 @@ fn weather_validation_rejects() {
     invalid_real(|r| r.wind_dir_deg[1] = -1.0, "wind_dir_deg");
     invalid_real(|r| r.wind_speed_ms[0] = -1.0, "wind_speed_ms");
     invalid_real(|r| r.wind_speed_ms[7] = f64::NAN, "wind_speed_ms");
+    invalid_real(|r| r.wind_speed_ms[2] = 100.5, "wind_speed_ms");
 
     // the point the data is for
     invalid_real(|r| r.ref_elevation_m = f64::NAN, "ref_elevation_m");
@@ -154,6 +158,23 @@ fn weather_validation_rejects() {
     long_ok.source = "x".repeat(500);
     let dir = tempfile::tempdir().unwrap();
     assert!(with_real(long_ok).save(dir.path()).is_ok());
+}
+
+/// The edges of the ranges are inside: -80 and 60 °C, a wind of 100 m/s and shares of 0 and 1.
+#[test]
+fn weather_validation_takes_the_edges() {
+    let mut r = real();
+    r.t_min_c = months(|_| -80.0);
+    r.t_max_c = months(|_| 60.0);
+    r.wet_days = months(|m| m / 11.0);
+    r.snow_share = months(|_| 0.0);
+    r.cloud_cover = months(|_| 1.0);
+    r.rel_humidity = months(|_| 0.0);
+    r.wind_speed_ms = months(|_| 100.0);
+    let dir = tempfile::tempdir().unwrap();
+    if let Err(error) = with_real(r).save(dir.path()) {
+        panic!("the edges of the ranges are refused: {error}");
+    }
 }
 
 /// A month table has twelve entries: eleven is a parse error, never a padded or a shifted table.

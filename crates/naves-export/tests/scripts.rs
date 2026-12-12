@@ -7,15 +7,17 @@ use naves_core::climate::Climate;
 use naves_core::project::Project;
 use naves_core::weather::{RealWeather, WeatherSettings, sun_times};
 use naves_export::scripts::{MISSION_SCRIPT_DIR, mission_script, world_data_class};
+use naves_export::weather_fetch::SOURCE;
 
 fn project() -> Project {
     Project::new("Berchtesgaden", 47.585, 12.965, 2000.0)
 }
 
-/// A real weather table with plausible values for Berchtesgaden, January first.
+/// A real weather table with plausible values for Berchtesgaden, January first, from the source `naves weather
+/// fetch` records.
 fn real_weather() -> RealWeather {
     RealWeather {
-        source: "Open-Meteo".to_string(),
+        source: SOURCE.to_string(),
         fetched_year: 2026,
         lat: 47.63,
         lon: 12.97,
@@ -130,6 +132,26 @@ fn script_without_weather_unchanged() {
 }
 
 #[test]
+fn script_with_a_table_matches_the_goldens() {
+    // One golden per climate: the same fixed table, so the copies differ only in the class the climate brings.
+    for (climate, expected) in [
+        (
+            Climate::Temperate,
+            include_str!("data/scripts/real_temperate.c"),
+        ),
+        (Climate::Cold, include_str!("data/scripts/real_cold.c")),
+        (Climate::Dry, include_str!("data/scripts/real_dry.c")),
+    ] {
+        assert_eq!(
+            mission_script(&real_project(climate)),
+            expected,
+            "{}",
+            climate.id()
+        );
+    }
+}
+
+#[test]
 fn the_script_is_the_same_every_time() {
     let p = project();
     assert_eq!(mission_script(&p), mission_script(&p));
@@ -234,7 +256,26 @@ fn script_height_scale() {
     let mut p = real_project(Climate::Temperate);
     p.scale.height = 0.5;
     let text = mission_script(&p);
-    assert!(text.contains("NAVES_HEIGHT_SCALE = 0.5000"), "{text}");
+    assert!(text.contains("NAVES_HEIGHT_SCALE = 0.50000000"), "{text}");
+}
+
+#[test]
+fn script_height_scale_keeps_small_values() {
+    // The script divides the height by the scale, so a small scale must not come out as 0.0000.
+    let mut p = real_project(Climate::Temperate);
+    p.scale.height = 0.05;
+    let text = mission_script(&p);
+    assert!(text.contains("NAVES_HEIGHT_SCALE = 0.05000000"), "{text}");
+}
+
+#[test]
+fn script_guards_its_divisions() {
+    let text = mission_script(&real_project(Climate::Temperate));
+    // The lapse rate is asked for whatever temperature the game holds: an admin's cfggameplay.json temperatures
+    // bypass the project's validation, and the Magnus term and the 850 hPa term only hold for air from -80 to 60 °C.
+    assert!(text.contains("t = Math.Clamp(t, -80.0, 60.0);"), "{text}");
+    // A climate's rain threshold can be 1, which would divide by zero.
+    assert!(text.contains("Math.Max(1.0 - thr, 0.01)"), "{text}");
 }
 
 #[test]
