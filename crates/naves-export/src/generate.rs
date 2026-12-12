@@ -1659,6 +1659,9 @@ pub struct RailTrack {
     /// The rail objects that lie turned round (the far end of a bridge, a curve piece laid the other way up the
     /// line: the model's front points against the travel), whose tilt is the grade's with the other sign.
     pub turned: BTreeSet<ObjectId>,
+    /// The crossing blocks that stand with their top flush with the road ([`naves_core::rail::CROSSING_BLOCK_TOP_Y`]): they do
+    /// not sink into the bed with the track ([`RailTrack::sink_of`]); their level height is already the origin's.
+    flush: BTreeSet<ObjectId>,
     /// Every level crossing that was found, before the heights are checked: `sites` are the ones that keep one.
     candidates: Vec<CrossingCandidate>,
     /// The rail stretches as the objects of their points are placed on them (indexed like the graph the points were found
@@ -1940,6 +1943,10 @@ impl RailTrack {
                     return None;
                 };
                 let (road, rail) = (joined.stretches.get(road)?, joined.stretches.get(rail)?);
+                // an abandoned line has no track: the road crosses a gravel path, there is no block and no barrier (R41)
+                if self.beds.iter().any(|b| b.trackbed && b.stretch == rail.id) {
+                    return None;
+                }
                 Some(CrossingCandidate {
                     road: road.id.clone(),
                     junction,
@@ -2033,6 +2040,7 @@ impl RailTrack {
         };
         self.objects.retain(|o| !is_crossing(&o.id));
         self.levels.retain(|id, _| !is_crossing(id));
+        let mut flush = BTreeSet::new();
         let mut order: Vec<&CrossingSite> = self.sites.iter().collect();
         order.sort_by(|a, b| {
             a.rail
@@ -2097,10 +2105,40 @@ impl RailTrack {
                 self.levels
                     .insert(id.clone(), RailLevel { height, grade: 0.0 });
             }
+            // a block of the standard set is a 2.1 m high box centred on its origin: it stands with its top at the road's
+            // surface (the height the road and the rail were tied at), not with its origin there
+            if !site.small
+                && let Some((_, id)) = added.iter().rev().nth(if site.barrier { 2 } else { 0 })
+            {
+                self.levels.insert(
+                    id.clone(),
+                    RailLevel {
+                        height: height - naves_core::rail::CROSSING_BLOCK_TOP_Y,
+                        grade: 0.0,
+                    },
+                );
+                flush.insert(id.clone());
+            }
         }
+        self.flush = flush;
         self.objects
             .extend(added.into_iter().map(|(object, _)| object));
         self.refresh_points();
+    }
+
+    /// How far the object `id` stands below the height of its level, in metres: [`naves_core::rail::RAIL_SINK_M`] for the
+    /// track and what stands on it (platforms, signals, barriers, line breaks), [`naves_core::rail::RAIL_SINK_SMALL_M`] on a line of
+    /// the small set, none for a bridge (its deck is not sunk) and for a crossing block that stands flush with the road.
+    #[must_use]
+    pub fn sink_of(&self, id: &ObjectId) -> f64 {
+        if self.deck_offsets.contains_key(id) || self.flush.contains(id) {
+            return 0.0;
+        }
+        if self.sets.get(&id.feature).copied().unwrap_or(false) {
+            naves_core::rail::RAIL_SINK_SMALL_M
+        } else {
+            naves_core::rail::RAIL_SINK_M
+        }
     }
 
     /// The stretch of every piece of the chains, flat, in the order the slots of the strips index them.
@@ -4719,7 +4757,7 @@ pub fn generate_from(
     rail_track.violations.extend(found);
     let rail = had_rails.then(|| rail_track.report(&rail_beds, &base));
     let mut generated = road_objects(&roads.net);
-    generated.extend(rail_track.objects);
+    generated.extend(std::mem::take(&mut rail_track.objects));
     let placed_edits = apply_object_edits(
         &mut generated,
         resolved,
@@ -4747,6 +4785,13 @@ pub fn generate_from(
             .and_then(|id| rail_track.deck_offsets.get(id))
         {
             *height -= narrow(*deck);
+        } else if let Some(id) = object
+            .id
+            .as_ref()
+            .filter(|id| rail_track.levels.contains_key(*id))
+        {
+            // the track and what stands on it sink into the bed (ruling R38)
+            *height -= narrow(rail_track.sink_of(id));
         }
     }
     // the placed models come after the generated objects, the replaced bridges after them

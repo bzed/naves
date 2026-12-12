@@ -313,3 +313,26 @@ LOD. The `short_slanted` pair: proxy x offset 0.63.
 6. Exit points and angles of the curved water pieces; whether the streambed proxy looks like water; scaling of
    water planes.
 7. Which small-set curve direction a mirrored placement would give.
+
+## 8. Heights of the track models, and how deep Náves sinks them (ruling R38)
+
+Measured with the same ignored test (visual LOD extents, y up, origin in the middle of the bounding box). The game check of
+2026-12-12 showed the pieces standing on the ground like a model on a table: too wide and not part of the landscape.
+
+| Model | visible y range | what is there |
+|---|---|---|
+| `Rail_TrackE_25`, `_8`, `_2`, `_4`, `_40` | -0.353 .. 0.989 | ballast: flat top and sleepers at 0.806 (|x| < 0.95), flanks falling to -0.353 at x +-4.19 (1.16 m over 3.24 m); rail heads at 0.945 (roadway LOD), 0.989 (visual) |
+| `Rail_TrackE_L25_10` (curves) | -0.343 .. 0.999 | the same profile |
+| `Rail_TrackSmall_3m`, `_10m`, `_20m` | 0.064 .. 0.167 | sleepers and rails only, no ballast; the bounding box (y +-0.167, x +-1.053) is wider than the visible part (x +-0.59) |
+| `Rail_Crossing_Block_10`, `_25` | -1.058 .. 1.058 | a box 3.28 m wide, 2.116 m high, centred on the origin |
+| `Rail_Crossing_Block_Small` | -0.270 .. 0.270 | a crowned slab |
+| `Rail_Platform_Segment` | -0.565 .. 0.565 | top 0.569 |
+
+Náves holds the ground of the bed at the height of the rail's profile and places the models **`RAIL_SINK_M` = 0.50 m** (standard
+set) or **`RAIL_SINK_SMALL_M` = 0.08 m** (small set) below it. With 0.50 m the ground stands at 0.50 m of the model: the sleepers
+and rails (0.445 m) show, 0.31 m of ballast shoulder is left, the lower three quarters of the flank are buried, and the ballast
+is 3.6 m wide at the ground instead of 6.4 m. The small set's sleepers (0.068 .. 0.1 m) sit at the ground; the rail heads stay
+0.087 m above it. Platforms, signals, barriers and line breaks stand on the same profile and sink the same depth, so they keep
+their height against the rails. Bridges are not sunk. `Rail_Crossing_Block_10` and `_25` stand with their origin
+`CROSSING_BLOCK_TOP_Y` = 1.058 m below the road's surface so that their top is flush with it (the rails stand 0.445 m above that
+top, a value to judge in the game). The bed is 4.5 m wide (9 m for two tracks): the 3.6 m of ballast and a shoulder of 0.45 m.

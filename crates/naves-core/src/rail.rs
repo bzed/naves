@@ -34,11 +34,33 @@ pub const RAIL_GRADE_CHANGE_RUN_M: f64 = 25.0;
 /// A cut or fill higher than this, in metres, is reported as `rail_earthwork_large` (spec 5.2).
 pub const RAIL_EARTHWORK_REPORT_M: f64 = 10.0;
 
-/// The width of the bed of a single track, in map metres at game size (not scaled): 6 m (spec 5.2, "Track bed").
-pub const RAIL_BED_SINGLE_M: f64 = 6.0;
+/// The width of the bed of a single track, in map metres at game size (not scaled): 4.5 m. Ruling R38 narrowed it from 6 m
+/// (spec 5.2) when the track sank into the ground: the visible ballast of the standard set is then 3.6 m wide at the ground
+/// (see [`RAIL_SINK_M`]), and the bed adds 0.45 m of level shoulder on each side; at 6 m a flat strip showed beside the ballast.
+pub const RAIL_BED_SINGLE_M: f64 = 4.5;
 
-/// The width of the bed of a double track, in map metres at game size (not scaled): 10.5 m (spec 5.2).
-pub const RAIL_BED_DOUBLE_M: f64 = 10.5;
+/// The width of the bed of a double track, in map metres at game size (not scaled): 9 m, two single beds side by side (the track
+/// centres stand 4.5 m apart, as they did in the 10.5 m of spec 5.2).
+pub const RAIL_BED_DOUBLE_M: f64 = 9.0;
+
+/// How far the models of the standard track set (and every object that stands on the track: platforms, signals, barriers, line
+/// breaks) sink into the bed, in metres, below the height of the rail's profile (ruling R38): the terrain of the bed stays at the
+/// profile, the models stand that much lower. Measured on `Rail_TrackE_25` (`docs/formats/rail-water-objects.md`, section 8):
+/// the flat top of the ballast, the sleepers and the foot of the rails at 0.806 m above the origin, the rail heads at 0.945 m, the
+/// ballast flanks falling to -0.353 m at 4.2 m from the centre. At 0.50 m the ground stands at 0.50 m of the model: 0.31 m of
+/// ballast shoulder, the sleepers and the rails (0.445 m high) show, the lower three quarters of the flank are buried, and the
+/// ballast is 3.6 m wide at the ground instead of 6.4 m. Tuned in the game.
+pub const RAIL_SINK_M: f64 = 0.50;
+
+/// [`RAIL_SINK_M`] for the small (narrow-gauge) set, in metres. `Rail_TrackSmall_*` has no ballast: its visible model is sleepers
+/// and rails from 0.068 to 0.167 m above the origin (the bounding box is wider than the visible part). The sleepers sink to the
+/// ground's level and a little below: 0.08 m leaves the rail heads 0.087 m above the ground.
+pub const RAIL_SINK_SMALL_M: f64 = 0.08;
+
+/// The height of the top of `Rail_Crossing_Block_10` and `_25` above their origin, in metres (the box is 2.116 m high, centred;
+/// `docs/formats/rail-water-objects.md` section 5): a block stands with its origin this far below the road's surface so that its
+/// top is flush with it (ruling R42; it stood a metre above the road with its origin at the profile).
+pub const CROSSING_BLOCK_TOP_Y: f64 = 1.058;
 
 /// The slope of a cut beside a track as vertical over horizontal: 1:1.5, the walls rise one metre per 1.5 m (spec 5.2).
 pub const RAIL_CUT_SLOPE: f64 = 1.0 / 1.5;
@@ -84,13 +106,15 @@ pub const TRACKBED_PATH_M: f64 = 3.0;
 /// The `gauge` in millimetres below which a line uses the small track set: standard gauge is 1435 mm (spec 5.2).
 pub const STANDARD_GAUGE_MM: f64 = 1435.0;
 
-/// Whether the track pieces are pitched to the grade of the rail profile, as rigid models, or left to drape on the
-/// terrain like road pieces: `false`, draping (spec 5.2, "Does track drape?").
+/// Whether the track pieces are pitched to the grade of the rail profile, as rigid models, or left level on the terrain like
+/// road pieces: `true`, pitched (ruling R37; the game check of 2026-12-12 showed that track does not drape: level pieces on a
+/// grade stand in stairs of grade times piece length, 0.3 to 0.8 m at 4 %, with a dark wedge at every joint).
 ///
-/// Whether track drapes in the game is not known until the first build is looked at in the game (Task 12 sets this).
-/// With `false` a piece stands at the profile height at its origin and is not tilted; with `true` it is also tilted by
-/// [`pitch_of_grade`] of the profile's grade along the piece (see `naves_core::objects::piece_transform_pitched`).
-pub const PITCH_PIECES: bool = false;
+/// A piece is tilted by [`pitch_of_grade`] of the profile's grade along it (see
+/// `naves_core::objects::piece_transform_pitched`) about its origin, whose height is the profile's there, so that the rail top
+/// at the end of one piece is the rail top at the start of the next (within a centimetre: the tilted model is shorter by
+/// `1 - cos` of the pitch than its run). A piece the fit laid turned round tilts with the other sign (the build marks it).
+pub const PITCH_PIECES: bool = true;
 
 /// The pitch angle in radians, nose up when the track climbs, of a piece on a profile with `grade` (rise over run).
 #[must_use]

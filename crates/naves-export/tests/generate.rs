@@ -207,6 +207,7 @@ fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
             edge: None,
             deep: false,
             kinked: false,
+            trackbed_crossed: false,
         },
     )
 }
@@ -241,6 +242,8 @@ struct Ways {
     /// With `grade`: the line after the bridge (way 78) leaves the bridge's line 8 degrees off its heading, so that the track after
     /// the bridge, which overshoots its line, cannot follow it from the bridge's end.
     kinked: bool,
+    /// A tertiary road (way 42) across the abandoned line of way 21 at x = 300 (a trackbed: no track there).
+    trackbed_crossed: bool,
 }
 
 /// [`project_with`], and with `beside` also a road (way 30) 4 m from the double track, inside its bed (way 20), the length of the map.
@@ -262,6 +265,7 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         edge,
         deep,
         kinked,
+        trackbed_crossed,
     } = ways;
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
@@ -323,6 +327,8 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         (150, lat_of(400.0), lon_of(700.0)),
         (151, lat_of(400.0), lon_of(edge.map_or(900.0, |e| e.0))),
         (152, lat_of(400.0), lon_of(1100.0)),
+        (160, lat_of(600.0), lon_of(300.0)),
+        (161, lat_of(800.0), lon_of(300.0)),
     ];
     let mut ways = Vec::new();
     if road {
@@ -339,6 +345,9 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
     if crossing {
         ways.push((40, vec![40, 41], vec![("highway", "tertiary")]));
         ways.push((41, vec![42, 43], vec![("highway", "residential")]));
+    }
+    if trackbed_crossed {
+        ways.push((42, vec![160, 161], vec![("highway", "tertiary")]));
     }
     if lake {
         ways.push((
@@ -706,8 +715,15 @@ fn deepest(on: &naves_export::generate::Generated, prefix: &str) -> (f64, f64, f
             continue;
         }
         let ground = f64::from(on.base.sample(o.x, o.y).height);
-        if (f64::from(*h) - ground).abs() > (best.2 - best.3).abs() {
-            best = (o.x, o.y, f64::from(*h), ground);
+        // the track stands below the height of its bed by the sink of its set (R38)
+        let sink = if prefix.starts_with("22:") {
+            naves_core::rail::RAIL_SINK_SMALL_M
+        } else {
+            naves_core::rail::RAIL_SINK_M
+        };
+        let level = f64::from(*h) + sink;
+        if (level - ground).abs() > (best.2 - best.3).abs() {
+            best = (o.x, o.y, level, ground);
         }
     }
     best
@@ -811,6 +827,7 @@ fn side_by_side_rail_and_road_conflict_is_reported() {
             edge: None,
             deep: false,
             kinked: false,
+            trackbed_crossed: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -865,6 +882,7 @@ fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
             edge: None,
             deep: false,
             kinked: false,
+            trackbed_crossed: false,
         },
     );
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
@@ -909,6 +927,7 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
             edge: None,
             deep: false,
             kinked: false,
+            trackbed_crossed: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -944,9 +963,13 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
         (a.3 - block.3) * (b.3 - block.3) < 0.0,
         "one barrier on each side: {a:?} {b:?}"
     );
-    // all of it stands at the height of the rail's profile there, and so does the road
+    // the road's surface and the rail's profile are one height there: the block's top is flush with it (its origin is 1.058 m
+    // below), the barriers stand RAIL_SINK_M below it with the rest of the track
+    let surface = block.4 + naves_core::rail::CROSSING_BLOCK_TOP_Y;
     assert!(
-        found[..3].iter().all(|f| (f.4 - block.4).abs() < 1e-3),
+        found[1..3]
+            .iter()
+            .all(|f| (f.4 + naves_core::rail::RAIL_SINK_M - surface).abs() < 1e-3),
         "{found:?}"
     );
     let road = on
@@ -963,9 +986,8 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
         .collect::<Vec<_>>();
     assert_ne!(road.len(), 0);
     assert!(
-        road.iter().all(|h| (h - block.4).abs() < 0.2),
-        "road {road:?} against the rail {}",
-        block.4
+        road.iter().all(|h| (h - surface).abs() < 0.2),
+        "road {road:?} against the rail {surface}"
     );
     // the same build twice gives the same objects
     let again = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -978,6 +1000,97 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
             .iter()
             .all(|o| !o.model.to_lowercase().contains("\\rail\\"))
     );
+}
+
+/// The ways of the crossing project: the double track of way 20 and the roads across it.
+fn crossing_ways() -> Ways {
+    rails_and(|w| {
+        w.road = false;
+        w.crossing = true;
+    })
+}
+
+#[test]
+fn a_crossing_block_stands_with_its_top_flush_with_the_road_and_the_track_sinks_into_the_bed() {
+    let (_dir, env, proj) = setup();
+    let p = project_full(&proj, crossing_ways());
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let found = crossing_objects(&on);
+    let block = found
+        .iter()
+        .find(|f| f.0 == naves_core::rail::CROSSING_BLOCK_10)
+        .unwrap();
+    let ground = f64::from(on.heightmap.sample(block.2, block.3).height);
+    // the box is 2.116 m high and centred: its top is where the road is, not a metre above it (R42)
+    assert!(
+        (block.4 + naves_core::rail::CROSSING_BLOCK_TOP_Y - ground).abs() < 0.25,
+        "block origin {} + 1.058 against the ground {ground}",
+        block.4
+    );
+    // the barriers sink with the track (R38)
+    let barrier = found
+        .iter()
+        .find(|f| f.0 == naves_core::rail::CROSSING_BARRIER)
+        .unwrap();
+    let barrier_ground = f64::from(on.heightmap.sample(barrier.2, barrier.3).height);
+    assert!(
+        (barrier.4 + naves_core::rail::RAIL_SINK_M - barrier_ground).abs() < 0.35,
+        "barrier {} against the ground {barrier_ground}",
+        barrier.4
+    );
+}
+
+#[test]
+fn track_pieces_sink_into_the_bed_by_the_sink_of_their_set() {
+    let (_dir, env, proj) = setup();
+    let p = project_full(&proj, rails_and(|w| w.road = false));
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    // the double track (way 20) stands RAIL_SINK_M below the bed, the narrow gauge line (way 22) RAIL_SINK_SMALL_M
+    let mut checked = (0, 0);
+    for (way, sink, counter) in [
+        ("20:", naves_core::rail::RAIL_SINK_M, 0),
+        ("22:", naves_core::rail::RAIL_SINK_SMALL_M, 1),
+    ] {
+        let pieces: Vec<_> = stretch_objects(&on, way);
+        assert!(!pieces.is_empty(), "{way}");
+        for piece in &pieces {
+            let ground = f64::from(on.heightmap.sample(piece.2, piece.3).height);
+            assert!(
+                (piece.4 + sink - ground).abs() < 0.3,
+                "{way} {piece:?}: height + sink {} against the bed {ground}",
+                piece.4 + sink
+            );
+            if counter == 0 {
+                checked.0 += 1;
+            } else {
+                checked.1 += 1;
+            }
+        }
+    }
+    assert!(checked.0 > 3 && checked.1 > 3, "{checked:?}");
+}
+
+#[test]
+fn a_road_across_an_abandoned_line_gets_no_crossing_block_and_no_barriers() {
+    // R41: the trackbed is a gravel path, there is no track to block
+    let (_dir, env, proj) = setup();
+    let p = project_full(
+        &proj,
+        rails_and(|w| {
+            w.road = false;
+            w.trackbed_crossed = true;
+        }),
+    );
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let near = |o: &naves_core::objects::PlacedObject| {
+        (o.x - 300.0).abs() < 60.0 && (o.y - 300.0).abs() < 60.0
+    };
+    let built: Vec<_> = on
+        .objects
+        .iter()
+        .filter(|o| near(o) && o.model.to_lowercase().contains("crossing"))
+        .collect();
+    assert!(built.is_empty(), "{built:?}");
 }
 
 #[test]
@@ -998,6 +1111,7 @@ fn with_the_grid_solve_the_crossing_objects_are_made_too() {
             edge: None,
             deep: false,
             kinked: false,
+            trackbed_crossed: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1021,6 +1135,7 @@ fn bridge_project(proj: &Path) -> Project {
             edge: None,
             deep: false,
             kinked: false,
+            trackbed_crossed: false,
         },
     )
 }
@@ -1043,6 +1158,7 @@ fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends()
             edge: None,
             deep: false,
             kinked: false,
+            trackbed_crossed: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1119,6 +1235,7 @@ fn a_rail_bridge_on_a_slope_keeps_the_rail_grade_in_the_grid_solve() {
             edge: None,
             deep: true,
             kinked: false,
+            trackbed_crossed: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1161,6 +1278,7 @@ fn the_track_after_a_bridge_it_cannot_continue_restarts_where_the_bridge_ends() 
             edge: None,
             deep: true,
             kinked: true,
+            trackbed_crossed: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1215,6 +1333,95 @@ fn stretch_objects(
         .collect();
     found.sort_by_key(|f| f.1);
     found
+}
+
+/// The straight pieces of the stretches of way `way` of the standard set, in the order of their slots: x, y, yaw, height of the
+/// origin, pitch and the length of the model along the track.
+fn pitched_pieces(
+    on: &naves_export::generate::Generated,
+    way: &str,
+) -> Vec<(f64, f64, f64, f64, f64, f64)> {
+    let catalog = naves_core::catalog::testing::synthetic_catalog();
+    let mut found: Vec<_> = on
+        .objects
+        .iter()
+        .zip(on.heights.iter().zip(&on.pitches))
+        .filter_map(|(o, (h, pitch))| {
+            let id = o.id.as_ref()?;
+            if id.preset != "rail" || !id.feature.starts_with(way) || id.slot >= 1_000_000 {
+                return None;
+            }
+            let piece = catalog
+                .rail(naves_core::catalog::Family::Rail)
+                .iter()
+                .find(|p| {
+                    p.model.to_lowercase().replace('\\', "/")
+                        == o.model.to_lowercase().replace('\\', "/")
+                })?;
+            (piece.part == naves_core::catalog::RailPart::Straight).then(|| {
+                (
+                    (id.feature.clone(), id.slot),
+                    (o.x, o.y, o.yaw, f64::from(*h), *pitch, piece.length_m),
+                )
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.into_iter().map(|(_, q)| q).collect()
+}
+
+#[test]
+fn track_pieces_on_a_grade_are_pitched_and_their_joints_meet_to_a_centimetre() {
+    // a double track down the slope of a hollow: every piece leans with its own grade, and at each joint the rail top of the piece
+    // before is the one of the piece after (the stairs of the draped track are gone)
+    let (_dir, env, proj) = setup();
+    let p = project_full(
+        &proj,
+        Ways {
+            rail: true,
+            short: false,
+            beside: false,
+            road: false,
+            crossing: false,
+            bridges: false,
+            grade: true,
+            lake: false,
+            tunnel: false,
+            edge: None,
+            deep: false,
+            kinked: false,
+            trackbed_crossed: false,
+        },
+    );
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let pieces = pitched_pieces(&on, "20:");
+    assert!(pieces.len() >= 6, "{pieces:?}");
+    let leaning = pieces.iter().filter(|q| q.4.abs() > 0.004).count();
+    assert!(
+        leaning >= 4,
+        "{leaning} of {} pieces lean: {pieces:?}",
+        pieces.len()
+    );
+    // the height of a piece's rail top at the end that faces `towards`: the origin's height plus the rise along the model's axis
+    let at_end = |q: &(f64, f64, f64, f64, f64, f64), towards: (f64, f64)| {
+        let ahead = (q.2.sin(), q.2.cos());
+        let side = (towards.0 - q.0) * ahead.0 + (towards.1 - q.1) * ahead.1;
+        q.3 + side.signum() * q.5 / 2.0 * q.4.sin()
+    };
+    let mut joints = 0;
+    for pair in pieces.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if (a.0 - b.0).hypot(a.1 - b.1) > (a.5 + b.5) / 2.0 + 1.0 {
+            continue;
+        }
+        joints += 1;
+        let (end_a, start_b) = (at_end(a, (b.0, b.1)), at_end(b, (a.0, a.1)));
+        assert!(
+            (end_a - start_b).abs() < 0.01,
+            "{a:?} -> {b:?}: {end_a} vs {start_b}"
+        );
+    }
+    assert!(joints >= 4, "{joints} joints");
 }
 
 #[test]
@@ -1390,6 +1597,7 @@ fn rails_and(more: impl FnOnce(&mut Ways)) -> Ways {
         edge: None,
         deep: false,
         kinked: false,
+        trackbed_crossed: false,
     };
     more(&mut ways);
     ways
