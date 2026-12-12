@@ -116,12 +116,16 @@ pub fn items(_: &NavesApp) -> Vec<PaletteItem> {
         .collect()
 }
 
-/// Position and ground class at a point.
+/// Position and ground class at a point, or the painted area the point lies in: an area comes first, the topmost
+/// (the highest id) when several hold the point.
 fn pick(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
     let data = ready_data(app)?;
     let map = app.form.project.map_size_m();
     if !(0.0..=map).contains(&at.x) || !(0.0..=map).contains(&at.y) {
         return None;
+    }
+    if let Some(area) = app.ground_area_at(at) {
+        return Some(area);
     }
     Some(Selection {
         level: Level::Ground,

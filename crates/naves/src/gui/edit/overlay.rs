@@ -135,7 +135,11 @@ pub fn overlay(
     let selected = selection.and_then(|target| match target {
         Target::Way(way) | Target::Node { way, .. } => Some(*way),
         // a shape, a model, a built object or a span is selected: no way is
-        Target::Shape(_) | Target::Model(_) | Target::Built(_) | Target::Span(_) => None,
+        Target::Shape(_)
+        | Target::GroundArea(_)
+        | Target::Model(_)
+        | Target::Built(_)
+        | Target::Span(_) => None,
     });
     let (mut source, mut edited, mut chosen) = (Vec::new(), Vec::new(), Vec::new());
     let (mut ticks, mut handles) = (Vec::new(), Vec::new());

@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The ground brushes of the Ground level: Paint and Edge, their class selector, the stroke they save to
-//! `edits/ground.toml`, the undo step, and the edits another program left in that file.
+//! `edits/ground.toml`, the undo step, and the edits another program left in that file. Also the Area tool, the
+//! properties of a selected area and the outline of every edit on the Ground level's map.
 
 use egui::{Key, Modifiers};
-use naves_core::edits::{By, ClassSet, EdgeSet, GroundEdits, NewGroundStroke};
+use naves_core::edits::{
+    By, ClassSet, EdgeSet, GroundArea, GroundEdits, NewGroundArea, NewGroundStroke,
+};
 use naves_core::prefs::{Preferences, default_path};
 use naves_core::surface::SurfaceClass;
 
@@ -13,7 +16,9 @@ use super::edit::wait_for_the_session;
 use super::*;
 use crate::gui::agent_chat::Files;
 use crate::gui::edit::ground::AUTO_CLASS;
+use crate::gui::edit::hit::Target;
 use crate::gui::edit::overlay::{Dash, OverlayShape};
+use crate::gui::edit::properties::{GroundAreaChange, ground_area_properties};
 use crate::gui::levels::Level;
 use crate::gui::shortcuts::{Action, ToolId, action_exists};
 use crate::gui::testing::{FakeHandle, FakeViewport};
@@ -133,6 +138,66 @@ impl Setup {
             .into_iter()
             .filter(|s| matches!(s, OverlayShape::Line { .. }))
             .count()
+    }
+
+    /// Back to Select, as Esc does: the click picks what is on the ground again.
+    fn select(&mut self) {
+        self.key(Key::Escape);
+        assert_eq!(self.app().tool, ToolId::SELECT);
+    }
+
+    /// A click on the map, which picks on the Ground level.
+    fn click(&mut self, x: f64, y: f64) {
+        self.send(&[ViewEvent::Click {
+            at: at(x, y),
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    fn selected(&self) -> Option<Target> {
+        self.app().selection.as_ref().and_then(|s| s.target.clone())
+    }
+
+    /// A tarmac area over `ring` (map metres), as another program would leave it in the file.
+    fn new_area(&self, ring: &[(f64, f64)]) -> NewGroundArea {
+        let frame = &self.app().edit.session().unwrap().source.frame;
+        NewGroundArea {
+            ring: ring
+                .iter()
+                .map(|&(x, y)| frame.to_geo(x, y).unwrap())
+                .collect(),
+            class: Some(ClassSet::Class(SurfaceClass::Tarmac)),
+            edge_m: None,
+            by: By::User,
+        }
+    }
+
+    fn add_area(&mut self, ring: &[(f64, f64)]) -> u64 {
+        let new = self.new_area(ring);
+        let mut id = 0;
+        self.h
+            .state_mut()
+            .edit_ground(|edits, _| {
+                id = edits.add_area(new)?;
+                Ok(())
+            })
+            .unwrap();
+        self.h.run_steps(3);
+        id
+    }
+
+    /// The rings of the overlay as `(closed, selected)`.
+    fn rings(&self) -> Vec<(bool, bool)> {
+        self.app()
+            .overlay_shapes()
+            .into_iter()
+            .filter_map(|s| match s {
+                OverlayShape::Ring {
+                    closed, selected, ..
+                } => Some((closed, selected)),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -559,4 +624,379 @@ fn the_ground_brushes_have_no_strength_keys() {
     assert!(action_exists(Action::BrushLarger, app));
     assert!(!action_exists(Action::BrushStronger, app));
     assert!(!action_exists(Action::BrushWeaker, app));
+}
+
+#[test]
+fn area_tool_adds_area() {
+    let mut s = setup();
+    s.key(Key::V);
+    assert_eq!(s.app().tool, ToolId::AREA);
+    assert_eq!(
+        s.app().item,
+        None,
+        "V on the Ground level paints no earthwork shape"
+    );
+    // a drag makes a rectangle in the class the selector shows
+    s.drag((600.0, 600.0), (640.0, 640.0), Modifiers::NONE);
+    let saved = s.saved();
+    assert_eq!(saved.strokes.len(), 0);
+    assert_eq!(saved.areas.len(), 1);
+    let area = &saved.areas[0];
+    assert_eq!(area.class, Some(ClassSet::Class(SurfaceClass::Grass)));
+    assert_eq!(area.edge_m, None, "the edge is off in the settings");
+    assert_eq!(area.id, 1);
+    let frame = s.app().edit.session().unwrap().source.frame.clone();
+    let ring: Vec<(f64, f64)> = area
+        .ring
+        .iter()
+        .map(|&(lat, lon)| frame.to_map(lat, lon).unwrap())
+        .collect();
+    assert_eq!(ring.len(), 4);
+    assert!((ring[0].0 - 600.0).abs() < 0.01 && (ring[0].1 - 600.0).abs() < 0.01);
+    assert!((ring[2].0 - 640.0).abs() < 0.01 && (ring[2].1 - 640.0).abs() < 0.01);
+    // Alt+drag makes a circle
+    s.drag((600.0, 700.0), (630.0, 700.0), Modifiers::ALT);
+    assert_eq!(s.saved().areas.len(), 2);
+    assert_eq!(s.saved().areas[1].ring.len(), 32);
+    // clicks make a ring which Space finishes; the edge of the settings comes with it
+    s.h.state_mut().prefs.map.ground_brush.set_edge = true;
+    s.h.state_mut().prefs.map.ground_brush.edge_m = 8.0;
+    for (x, y) in [(700.0, 600.0), (760.0, 600.0), (700.0, 660.0)] {
+        s.click(x, y);
+    }
+    assert_eq!(s.app().drawing.points.len(), 3);
+    s.key(Key::Space);
+    let saved = s.saved();
+    assert_eq!(saved.areas.len(), 3);
+    assert_eq!(saved.areas[2].ring.len(), 3);
+    assert_eq!(
+        saved.areas[2].class,
+        Some(ClassSet::Class(SurfaceClass::Grass))
+    );
+    assert_eq!(saved.areas[2].edge_m, Some(EdgeSet::Metres(8.0)));
+    assert!(s.app().drawing.points.is_empty(), "the ring is finished");
+    // one area is one undo step
+    s.key_with(Modifiers::CTRL, Key::Z);
+    assert_eq!(s.saved().areas.len(), 2);
+}
+
+#[test]
+fn a_brush_that_paints_nothing_says_so_for_an_area_too() {
+    let mut s = setup();
+    s.h.state_mut().prefs.map.ground_brush.set_class = false;
+    s.key(Key::V);
+    s.drag((600.0, 600.0), (640.0, 640.0), Modifiers::NONE);
+    assert_eq!(s.saved().areas.len(), 0);
+    assert!(
+        s.app()
+            .edit_problems
+            .iter()
+            .any(|p| p.message.contains("neither a class nor the edge")),
+        "{:?}",
+        s.app().edit_problems
+    );
+}
+
+#[test]
+fn click_selects_area_and_shows_properties() {
+    let mut s = setup();
+    s.key(Key::V);
+    s.drag((600.0, 600.0), (660.0, 660.0), Modifiers::NONE);
+    s.select();
+    s.click(630.0, 630.0);
+    assert_eq!(s.selected(), Some(Target::GroundArea(1)));
+    assert_eq!(s.app().selection.as_ref().unwrap().level, Level::Ground);
+    s.h.get_by_label("Delete area").scroll_to_me();
+    s.h.run_steps(3);
+    for name in ["Ground area", "Class", "Soft edge", "Delete area"] {
+        assert_eq!(s.h.query_all_by_label(name).count(), 1, "{name}");
+    }
+    // the card names the area it shows
+    assert!(s.h.query_by_label("Area 1").is_some());
+}
+
+#[test]
+fn property_change_is_one_undo_step() {
+    let mut s = setup();
+    let id = s.add_area(&[
+        (600.0, 600.0),
+        (640.0, 600.0),
+        (640.0, 640.0),
+        (600.0, 640.0),
+    ]);
+    s.click(610.0, 610.0);
+    assert_eq!(s.selected(), Some(Target::GroundArea(id)));
+    let app = s.h.state_mut();
+    app.change_ground_area(
+        id,
+        &GroundAreaChange::Class(Some(ClassSet::Class(SurfaceClass::Sand))),
+    )
+    .unwrap();
+    app.change_ground_area(id, &GroundAreaChange::Edge(Some(EdgeSet::Metres(12.0))))
+        .unwrap();
+    let saved = s.saved();
+    assert_eq!(
+        saved.areas[0].class,
+        Some(ClassSet::Class(SurfaceClass::Sand))
+    );
+    assert_eq!(saved.areas[0].edge_m, Some(EdgeSet::Metres(12.0)));
+    // one step per property
+    s.h.state_mut().undo();
+    let saved = s.saved();
+    assert_eq!(saved.areas[0].edge_m, None, "the edge step alone");
+    assert_eq!(
+        saved.areas[0].class,
+        Some(ClassSet::Class(SurfaceClass::Sand)),
+        "the class step stays"
+    );
+    s.h.state_mut().undo();
+    assert_eq!(
+        s.saved().areas[0].class,
+        Some(ClassSet::Class(SurfaceClass::Tarmac))
+    );
+    // a change that changes nothing is no step: the next one back takes the area away
+    s.h.state_mut()
+        .change_ground_area(id, &GroundAreaChange::Edge(None))
+        .unwrap();
+    assert_eq!(s.saved().areas.len(), 1);
+    s.h.state_mut().undo();
+    assert!(
+        s.saved().areas.is_empty(),
+        "nothing was saved for a change that changed nothing"
+    );
+}
+
+#[test]
+fn delete_removes_area() {
+    let mut s = setup();
+    let id = s.add_area(&[
+        (600.0, 600.0),
+        (640.0, 600.0),
+        (640.0, 640.0),
+        (600.0, 640.0),
+    ]);
+    s.click(610.0, 610.0);
+    assert_eq!(s.selected(), Some(Target::GroundArea(id)));
+    s.h.get_by_label("Delete area").scroll_to_me();
+    s.h.run_steps(3);
+    s.h.get_by_label("Delete area").click();
+    s.h.run_steps(3);
+    assert_eq!(s.saved().areas.len(), 0);
+    assert!(
+        s.app().selection.is_none(),
+        "the deleted area is no longer selected"
+    );
+    // one undo step brings it back
+    s.key_with(Modifiers::CTRL, Key::Z);
+    assert_eq!(s.saved().areas.len(), 1);
+    // and X takes the selected area away
+    s.click(610.0, 610.0);
+    assert_eq!(s.selected(), Some(Target::GroundArea(id)));
+    s.key(Key::X);
+    assert_eq!(s.saved().areas.len(), 0);
+}
+
+#[test]
+fn edits_outlined_on_ground_level_only() {
+    let mut s = setup();
+    let id = s.add_area(&[
+        (600.0, 600.0),
+        (640.0, 600.0),
+        (640.0, 640.0),
+        (600.0, 640.0),
+    ]);
+    let stroke = s.tarmac(&[(600.0, 700.0), (620.0, 700.0)]);
+    s.h.state_mut()
+        .edit_ground(|edits, _| edits.add_stroke(stroke).map(|_| ()))
+        .unwrap();
+    s.h.run_steps(3);
+    // the area's ring, then the two sides of the stroke's capsule
+    assert_eq!(
+        s.rings(),
+        vec![(true, false), (false, false), (false, false)]
+    );
+    let circles = s.circles();
+    assert_eq!(circles.len(), 2, "the ends of the capsule");
+    assert!((circles[0].1 - 6.0 * s.scale()).abs() < 1e-9);
+    // the selected area is the highlighted one
+    s.click(610.0, 610.0);
+    assert_eq!(s.selected(), Some(Target::GroundArea(id)));
+    assert_eq!(
+        s.rings(),
+        vec![(true, true), (false, false), (false, false)]
+    );
+    // the other levels do not carry the ground edits
+    s.key(Key::Num1);
+    assert_eq!(s.app().panel.active, Level::Terrain);
+    let shapes = s.app().overlay_shapes();
+    assert!(
+        !shapes.iter().any(|shape| matches!(
+            shape,
+            OverlayShape::Ring { .. } | OverlayShape::Circle { .. }
+        )),
+        "{shapes:?}"
+    );
+}
+
+#[test]
+fn click_outside_areas_reads_class() {
+    let mut s = setup();
+    s.add_area(&[
+        (600.0, 600.0),
+        (640.0, 600.0),
+        (640.0, 640.0),
+        (600.0, 640.0),
+    ]);
+    s.click(700.0, 550.0);
+    let selection = s.app().selection.clone().unwrap();
+    assert_eq!(selection.target, None);
+    assert_eq!(selection.title, "Ground");
+    assert!(selection.rows.iter().any(|(name, _)| name == "Ground"));
+    assert!(selection.rows.iter().any(|(name, _)| name == "Position"));
+    // inside the area the click picks the area
+    s.click(610.0, 610.0);
+    assert_eq!(s.selected(), Some(Target::GroundArea(1)));
+}
+
+#[test]
+fn every_area_property_has_a_name() {
+    let mut s = setup();
+    let id = s.add_area(&[
+        (600.0, 600.0),
+        (640.0, 600.0),
+        (640.0, 640.0),
+        (600.0, 640.0),
+    ]);
+    let mut area: GroundArea = s.saved().areas.into_iter().find(|a| a.id == id).unwrap();
+    // a width on, so that the slider of the width is there too
+    area.edge_m = Some(EdgeSet::Metres(6.0));
+    let mut h = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
+        |ui, area: &mut GroundArea| {
+            ground_area_properties(ui, area);
+        },
+        area,
+    );
+    h.run_steps(3);
+    // the slider carries the name of its row as well, so only the presence of each is checked here
+    for name in ["Ground area", "Class", "Soft edge", "Width", "Delete area"] {
+        assert!(
+            h.query_all_by_label(name).count() >= 1,
+            "{name} names a widget"
+        );
+    }
+    assert_eq!(
+        h.get_all_by_role(egui::accesskit::Role::Slider).count(),
+        1,
+        "the width of the soft edge is a slider"
+    );
+}
+
+/// The two combos of the card: a class, and how the area treats the edge under it.
+#[test]
+fn the_card_picks_a_class_and_an_edge() {
+    use egui::accesskit::Role;
+
+    let mut s = setup();
+    let id = s.add_area(&[
+        (600.0, 600.0),
+        (640.0, 600.0),
+        (640.0, 640.0),
+        (600.0, 640.0),
+    ]);
+    let area = s.saved().areas.into_iter().find(|a| a.id == id).unwrap();
+    assert_eq!(area.class, Some(ClassSet::Class(SurfaceClass::Tarmac)));
+    assert_eq!(area.edge_m, None);
+    let state = (area, Vec::<GroundAreaChange>::new());
+    let mut h = Harness::builder().with_size((400.0, 600.0)).build_ui_state(
+        |ui, (area, changes): &mut (GroundArea, Vec<GroundAreaChange>)| {
+            if let Some(change) = ground_area_properties(ui, area) {
+                changes.push(change);
+            }
+        },
+        state,
+    );
+    h.run_steps(3);
+    let pick =
+        |h: &mut Harness<'_, (GroundArea, Vec<GroundAreaChange>)>, which: usize, item: &str| {
+            let combo = h.get_all_by_role(Role::ComboBox).nth(which).unwrap();
+            combo.click();
+            h.run_steps(3);
+            h.get_by_label(item).click();
+            h.run_steps(3);
+        };
+    pick(&mut h, 0, "Rock");
+    pick(&mut h, 0, "Automatic");
+    pick(&mut h, 1, "Set width");
+    pick(&mut h, 1, "Project's width");
+    pick(&mut h, 1, "Keep");
+    let changes = &h.state().1;
+    assert_eq!(
+        changes.as_slice(),
+        [
+            GroundAreaChange::Class(Some(ClassSet::Class(SurfaceClass::Rock))),
+            GroundAreaChange::Class(Some(ClassSet::Auto)),
+            GroundAreaChange::Edge(Some(EdgeSet::Metres(0.0))),
+            GroundAreaChange::Edge(Some(EdgeSet::Auto)),
+            GroundAreaChange::Edge(None),
+        ]
+    );
+}
+
+#[test]
+fn one_drag_of_the_edge_slider_is_one_change() {
+    use egui::accesskit::Role;
+
+    let mut s = setup();
+    let id = s.add_area(&[
+        (600.0, 600.0),
+        (640.0, 600.0),
+        (640.0, 640.0),
+        (600.0, 640.0),
+    ]);
+    let mut area = s.saved().areas.into_iter().find(|a| a.id == id).unwrap();
+    area.edge_m = Some(EdgeSet::Metres(4.0));
+    let state = (area, Vec::<GroundAreaChange>::new());
+    let mut h = Harness::builder()
+        .with_size((320.0, 600.0))
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, (area, changes): &mut (GroundArea, Vec<GroundAreaChange>)| {
+                if let Some(change) = ground_area_properties(ui, area) {
+                    changes.push(change);
+                }
+            },
+            state,
+        );
+    h.run_steps(3);
+    let start = h
+        .get_all_by_role(Role::Slider)
+        .next()
+        .unwrap()
+        .rect()
+        .center();
+    h.hover_at(start);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(1);
+    for dx in [10.0, 20.0, 40.0, 60.0] {
+        h.hover_at(start + egui::vec2(dx, 0.0));
+        h.run_steps(1);
+    }
+    h.event(egui::Event::PointerButton {
+        pos: start + egui::vec2(60.0, 0.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(3);
+    let changes = &h.state().1;
+    assert!(
+        matches!(changes.as_slice(), [GroundAreaChange::Edge(Some(EdgeSet::Metres(v)))] if *v > 4.0),
+        "{changes:?}"
+    );
 }

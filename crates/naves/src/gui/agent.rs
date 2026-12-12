@@ -257,7 +257,13 @@ impl NavesApp {
             let (way, node) = match s.target.as_ref() {
                 Some(Target::Way(way)) => (Some(id(*way)), None),
                 Some(Target::Node { node, way }) => (Some(id(*way)), Some(id(*node))),
-                Some(Target::Shape(_) | Target::Model(_) | Target::Built(_) | Target::Span(_))
+                Some(
+                    Target::Shape(_)
+                    | Target::GroundArea(_)
+                    | Target::Model(_)
+                    | Target::Built(_)
+                    | Target::Span(_),
+                )
                 | None => (None, None),
             };
             ViewSelection {

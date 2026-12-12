@@ -860,6 +860,10 @@ impl NavesApp {
                         .edit
                         .session()
                         .is_some_and(|s| !s.source.terrain.shapes.iter().any(|x| x.id == *id)),
+                    Some(edit::hit::Target::GroundArea(id)) => self
+                        .edit
+                        .session()
+                        .is_some_and(|s| !s.source.ground.areas.iter().any(|a| a.id == *id)),
                     Some(edit::hit::Target::Model(id)) => self
                         .edit
                         .session()
@@ -2172,6 +2176,7 @@ impl NavesApp {
         shapes.extend(self.brush_ring());
         shapes.extend(self.ground_drag_shapes());
         shapes.extend(self.ground_ring());
+        shapes.extend(self.ground_outline_shapes());
         shapes.extend(self.chat_highlight_shape());
         shapes
     }
@@ -2240,6 +2245,7 @@ impl NavesApp {
                 Some(edit::overlay::Hovered { way, ends_only })
             }
             edit::hit::Target::Shape(_)
+            | edit::hit::Target::GroundArea(_)
             | edit::hit::Target::Model(_)
             | edit::hit::Target::Built(_)
             | edit::hit::Target::Span(_) => None,
@@ -2459,8 +2465,31 @@ impl NavesApp {
         });
     }
 
+    /// The properties of the selected ground area, with the changes they offer; `true` when one is selected.
+    fn ground_area_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(id) = self.selected_ground_area() else {
+            return false;
+        };
+        let area = self
+            .edit
+            .session()
+            .and_then(|s| s.source.ground.areas.iter().find(|a| a.id == id))
+            .cloned();
+        let Some(area) = area else {
+            return false;
+        };
+        if let Some(change) = edit::properties::ground_area_properties(ui, &area) {
+            // a failure is a problem and in the log already
+            self.change_ground_area(id, &change).ok();
+        }
+        true
+    }
+
     /// What the selection is, under the stack.
     fn properties_ui(&mut self, ui: &mut egui::Ui) {
+        if self.ground_area_ui(ui) {
+            return;
+        }
         if let Some(id) = self.selected_shape() {
             let shape = self
                 .edit
@@ -2514,6 +2543,7 @@ impl NavesApp {
                 edit::hit::Target::Way(way) => Some((*way, None)),
                 edit::hit::Target::Node { node, way } => Some((*way, Some(*node))),
                 edit::hit::Target::Shape(_)
+                | edit::hit::Target::GroundArea(_)
                 | edit::hit::Target::Model(_)
                 | edit::hit::Target::Built(_)
                 | edit::hit::Target::Span(_) => None,

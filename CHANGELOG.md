@@ -19,6 +19,11 @@ All notable changes to this project are documented here. The format follows
   `edits/ground.toml`, and the map's ground is decided again at once; the selector lists *Automatic* and every ground
   class with its own colour, and the panel counts the painted areas and strokes.
 
+- **Area** (`V`) on the Ground level fills a ring, a rectangle (a drag) or a circle (Alt+drag) with the class and the
+  edge of the settings. A click inside a painted area selects it, so its class, the width of its soft edge or Delete
+  can be changed, each as one undo step; while the level is active every area's ring and every stroke's capsule are
+  drawn on the map, the selected area in the accent colour.
+
 - Ground cover edits in `edits/ground.toml`: strokes and areas that paint a ground class (`tarmac`, `sand`, ...) or a
   soft edge over the decided ground, in latitude and longitude, `radius_m` in real metres and `edge_m` in map metres.
   They apply in ascending id order after the lots and the paths and before the road beds, `"auto"` puts the class or

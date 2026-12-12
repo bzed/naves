@@ -290,6 +290,7 @@ fn shift_v_picks_the_last_shape_again() {
 }
 
 /// V with nothing picked picks the last area shape, or a pad the first time; C the last line shape, or a ditch.
+/// On the Ground level V is that level's own Area tool and picks no shape.
 #[test]
 fn v_and_c_pick_a_shape_when_none_is_picked() {
     let mut s = setup();
@@ -302,6 +303,15 @@ fn v_and_c_pick_a_shape_when_none_is_picked() {
     s.drag((600.0, 600.0), (640.0, 640.0), Modifiers::NONE);
     s.level(Key::Num2);
     assert_eq!(s.h.state().item, None, "a level change picks nothing");
+    s.key(Key::V);
+    assert_eq!(
+        s.h.state().item,
+        None,
+        "the Ground level's V is its own Area tool"
+    );
+    assert_eq!(s.h.state().tool, ToolId::AREA);
+    // a level without an Area of its own draws the mound again
+    s.level(Key::Num4);
     s.key(Key::V);
     assert_eq!(s.h.state().item.as_deref(), Some("earthwork.mound"));
     assert_eq!(s.h.state().tool, ToolId::AREA);

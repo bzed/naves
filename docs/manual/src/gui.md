@@ -152,7 +152,8 @@ A top-down view of the heightmap, north up.
 - The **right or middle mouse button + drag** and **W A S D** move the map. A left drag belongs to the tools of the
   editor; a right click without moving or **Space** finishes a line. **Scroll** zooms in and out around the pointer.
 - **Click** reads a point in the active level: in Terrain its position, latitude and longitude, height and
-  slope, in Ground the ground class. The result is in the section *Selected* under the stack (it is there only while
+  slope, in Ground the ground class, or the painted area the point lies in (see
+  [Painting the ground](#painting-the-ground)). The result is in the section *Selected* under the stack (it is there only while
 something is selected), and a ring marks the point. **Alt+click** picks in
   the highest level that has something there and switches to it. Levels you hid (H) pick nothing. **Esc** clears it.
 - **F** centres the map on the selected point, **Shift+F** shows the whole map.
@@ -366,9 +367,9 @@ it. *Finish* shapes the finished terrain after the roads. The switch is not save
 
 ## Painting the ground
 
-Level 2, **Ground**, has two brushes besides Select. They paint `edits/ground.toml`, and the build applies them the way
-it shows them here: after the lots and the paths, before the road beds. Painted ground is what the client shows, so it
-is how a tarmac yard, a sand strip or a soft edge between two classes is made.
+Level 2, **Ground**, has two brushes and an Area tool besides Select. They paint `edits/ground.toml`, and the build
+applies them the way it shows them here: after the lots and the paths, before the road beds. Painted ground is what the
+client shows, so it is how a tarmac yard, a sand strip or a soft edge between two classes is made.
 
 - **Paint** (`B`): drag over the map to paint the class the selector shows, and the edge the settings say. **Shift**
   while you press the button erases instead: the class and the edge go back to what the map decided, so a wrongly
@@ -387,8 +388,23 @@ The *Items* section lists **Automatic** and every ground class ([Ground](ground.
 with the colour the map and the legend give it. Picking one switches to Paint and is the class the brush paints, for
 every project to come; *Automatic* is the eraser, for a drag without Shift.
 
-**Area** (`V`) is on the rail with the brushes: painting whole areas comes later, so **V** still picks an
-[earthwork](#earthwork) area on this level.
+**Area** (`V`) fills a ring with the class and the edge the settings say: the same class the selector shows, and the
+edge with the same switch the brushes use. A drag makes a rectangle, **Alt+drag** a circle, and clicks make the corners
+of a ring of your own which **Space**, **Enter**, a right click or a double click closes. One area is one undo step and
+is saved at once, as a stroke is; with fewer than three points nothing is saved and the status line says so. Shift does
+not erase here: put the class and the edge back with *Automatic* in the selector and in the area's **Soft edge** below.
+**V** on this level is the ground Area, not an [earthwork](#earthwork) shape, and **Shift+V** still picks the last
+earthwork shape again.
+
+While the Ground level is active, every edit is drawn on the map: each area as the outline of its ring, each stroke
+as the width the brush swept, in the quiet ink the roads' source lines use, and the selected area in the accent colour.
+
+**Selecting an area.** With Select (**Esc** goes back to it) a click inside a painted area selects it; where areas
+overlap the last one painted wins, and a click outside every area reads the ground class as before. The section
+*Selected* under the stack then has the area's **Class** — a class, *Automatic* to put back what the map decided, or
+*Keep as it is* — its **Soft edge** — *Keep*, *Set width* (hard at 0 m, soft at 32 m) or *Project's width* — and
+**Delete area**. Each change is one undo step, and **X** or **Delete** takes the selected area away. Strokes are not
+selectable: take them back with **Ctrl+Z** or paint over them.
 
 ## Placing models
 

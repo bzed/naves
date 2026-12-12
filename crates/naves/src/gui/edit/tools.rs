@@ -173,7 +173,11 @@ fn hovered_first(app: &NavesApp, hits: &mut [(i64, i64)]) {
     let hovered = app.hover.zip(app.edit.session()).and_then(|(at, session)| {
         match hit(session, at, app.hit_tolerance_m())? {
             Target::Way(way) | Target::Node { way, .. } => Some(way),
-            Target::Shape(_) | Target::Model(_) | Target::Built(_) | Target::Span(_) => None,
+            Target::Shape(_)
+            | Target::GroundArea(_)
+            | Target::Model(_)
+            | Target::Built(_)
+            | Target::Span(_) => None,
         }
     });
     hits.sort_by_key(|&(_, way)| Some(way) != hovered);
@@ -332,6 +336,10 @@ fn add_point(app: &mut NavesApp, at: WorldPoint) {
 pub fn finish_drawing(app: &mut NavesApp) {
     if app.active_shape().is_some() {
         super::earthwork::finish(app);
+        return;
+    }
+    if super::ground::is_ground_area(app.panel.active, app.tool) {
+        super::ground::finish_area(app);
         return;
     }
     if app.drawing.points.len() < 2 {
@@ -585,6 +593,9 @@ impl NavesApp {
             }
             Target::Shape(id) => {
                 self.delete_shape(id).ok(); // an error is a problem already
+            }
+            Target::GroundArea(id) => {
+                self.delete_ground_area(id).ok(); // an error is a problem already
             }
             Target::Model(id) => {
                 if self.delete_object(id).is_ok() {

@@ -1,22 +1,29 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The Ground level's brushes: Paint (`B`) paints a ground class and an edge width, Edge (`R`) only the edge. One
-//! drag is one stroke and one undo step, saved to `edits/ground.toml`; the class comes from the selector and the
-//! radius from the settings, where `,` and `.` change it.
+//! The Ground level's tools: Paint (`B`) paints a ground class and an edge width, Edge (`R`) only the edge, Area
+//! (`V`) fills a ring, a rectangle or a circle. One gesture is one stroke or area and one undo step, saved to
+//! `edits/ground.toml`; the class comes from the selector and the radius from the settings, where `,` and `.`
+//! change it. While the level is active the edits are outlined on the map, and a click on one of them selects it.
 
 use std::borrow::Cow;
 
 use naves_core::edits::terrain::{MAX_STROKE_POINTS, RADIUS_M};
-use naves_core::edits::{By, ClassSet, EdgeSet, NewGroundStroke};
+use naves_core::edits::{By, ClassSet, EdgeSet, GroundArea, NewGroundArea, NewGroundStroke};
 use naves_core::prefs::GroundBrushPrefs;
 use naves_core::surface::SurfaceClass;
 
+use super::EditSession;
+use super::earthwork::Drag;
+use super::hit::Target;
+use super::overlay::{Dash, LineStyle, OverlayShape};
+use super::properties::GroundAreaChange;
+use super::shapes::{inside, offset};
 use crate::gui::NavesApp;
 use crate::gui::edit::brush::{LARGER, SMALLER, SPACING};
 use crate::gui::edit::brush::{extend, metres};
-use crate::gui::edit::overlay::{Dash, LineStyle, OverlayShape};
 use crate::gui::levels::{Level, ToolDef};
+use crate::gui::selection::Selection;
 use crate::gui::shortcuts::{Action, ToolId};
 use crate::gui::viewport::{ViewEvent, WorldPoint};
 
@@ -25,8 +32,8 @@ pub const AUTO_CLASS: &str = "auto";
 /// The prefix of the id of a class item.
 pub(in crate::gui) const CLASS_PREFIX: &str = "ground.class.";
 
-/// The brushes of the Ground level's rail. The Area tool paints areas one day; until it does, it keeps the key on the
-/// rail where the level shows it, and V still picks an earthwork area.
+/// The brushes of the Ground level's rail: the two brushes, that one drag is one stroke, and the Area tool, that a
+/// click, a drag or an Alt+drag makes an area.
 pub const GROUND_TOOLS: &[ToolDef] = &[
     ToolDef {
         tool: ToolId::BRUSH,
@@ -43,8 +50,8 @@ pub const GROUND_TOOLS: &[ToolDef] = &[
     ToolDef {
         tool: ToolId::AREA,
         word: "Area",
-        status: "Area: click the corners and press Space to finish.",
-        on_event: None,
+        status: "Area: click the corners and press Space to finish; drag for a rectangle, Alt+drag for a circle.",
+        on_event: Some(area_event),
     },
 ];
 
@@ -52,6 +59,12 @@ pub const GROUND_TOOLS: &[ToolDef] = &[
 #[must_use]
 pub fn is_ground_brush(level: Level, tool: ToolId) -> bool {
     level == Level::Ground && [ToolId::BRUSH, ToolId::SOFTEN].contains(&tool)
+}
+
+/// Whether `tool` paints ground areas on the level that has them.
+#[must_use]
+pub fn is_ground_area(level: Level, tool: ToolId) -> bool {
+    level == Level::Ground && tool == ToolId::AREA
 }
 
 /// A drag in progress: the path so far, in map metres, and whether Shift erases with it.
@@ -313,5 +326,283 @@ fn add_stroke(app: &mut NavesApp, points: &[WorldPoint], erase: bool) {
         .is_ok()
     {
         app.notice = None;
+    }
+}
+
+/// Area: clicks make the corners, Space, Enter, a right click or a double click finish; a drag makes a rectangle,
+/// Alt+drag a circle.
+pub fn area_event(app: &mut NavesApp, event: &ViewEvent) {
+    match *event {
+        ViewEvent::Press { at, modifiers } => {
+            app.shape_drag = Some(Drag::new(at, modifiers.alt));
+        }
+        ViewEvent::Drag { at, modifiers } => {
+            if let Some(drag) = &mut app.shape_drag {
+                drag.reach(at, modifiers.alt);
+            }
+        }
+        ViewEvent::Release { at, modifiers } => {
+            if let Some(mut drag) = app.shape_drag.take() {
+                drag.reach(at, modifiers.alt);
+                let ring = drag.outline();
+                if !ring.is_empty() {
+                    app.drawing.points.clear();
+                    add_area(app, &ring);
+                }
+            }
+        }
+        ViewEvent::Click { at, .. } => {
+            let near = app.drawing.points.last().is_some_and(|&(last, _)| {
+                (last.x - at.x).hypot(last.y - at.y) <= app.hit_tolerance_m()
+            });
+            if !near {
+                app.drawing.points.push((at, None));
+            }
+        }
+        ViewEvent::SecondaryClick { .. } | ViewEvent::DoubleClick { .. } => finish_area(app),
+        _ => {}
+    }
+}
+
+/// Ends the ring being clicked; with fewer than three points nothing is saved and the status line says so.
+pub fn finish_area(app: &mut NavesApp) {
+    if app.drawing.points.len() < 3 {
+        app.notice = Some("Click at least three points.");
+        return;
+    }
+    let ring: Vec<WorldPoint> = app.drawing.points.iter().map(|p| p.0).collect();
+    if add_area(app, &ring) {
+        app.drawing.points.clear();
+    }
+}
+
+/// The area over `ring` with the class and the edge of the settings; an error naming what is missing when the
+/// settings paint neither.
+fn new_area(app: &NavesApp, ring: &[WorldPoint]) -> Result<NewGroundArea, String> {
+    let session = app
+        .edit
+        .session()
+        .ok_or_else(|| "The edit cannot be made: the map is not ready".to_string())?;
+    let mut geo = Vec::with_capacity(ring.len());
+    for p in ring {
+        match session.source.frame.to_geo(p.x, p.y) {
+            Ok(position) => geo.push(position),
+            Err(e) => return Err(format!("The edit cannot be made: {e}")),
+        }
+    }
+    let prefs = &app.prefs.map.ground_brush;
+    let (class, edge) = (
+        prefs.set_class.then(|| class_of(prefs)),
+        prefs.set_edge.then(|| edge_of(prefs)),
+    );
+    if class.is_none() && edge.is_none() {
+        return Err(
+            "The edit cannot be made: neither a class nor the edge is on in the settings"
+                .to_string(),
+        );
+    }
+    Ok(NewGroundArea {
+        ring: geo,
+        class,
+        edge_m: edge,
+        by: By::User,
+    })
+}
+
+/// Saves an area over `ring` with the class and the edge of the settings: one undo step; `edit_result` has the map's
+/// ground decided again. `true` when it was saved.
+fn add_area(app: &mut NavesApp, ring: &[WorldPoint]) -> bool {
+    if app.edit.session().is_none() {
+        return false;
+    }
+    let new = match new_area(app, ring) {
+        Ok(new) => new,
+        Err(text) => {
+            app.set_edit_problem(text);
+            return false;
+        }
+    };
+    // the failure is already in the log and the problem list
+    let saved = app
+        .edit_ground(|edits, _| edits.add_area(new).map(|_| ()))
+        .is_ok();
+    if saved {
+        app.notice = None;
+    }
+    saved
+}
+
+/// The positions of an edit in map metres, without the ones that cannot be projected.
+#[must_use]
+pub fn map_points(session: &EditSession, positions: &[(f64, f64)]) -> Vec<WorldPoint> {
+    positions
+        .iter()
+        .filter_map(|&(lat, lon)| {
+            let (x, y) = session.source.frame.to_map(lat, lon).ok()?;
+            Some(WorldPoint { x, y })
+        })
+        .collect()
+}
+
+/// The points of a ground area's ring in map metres.
+#[must_use]
+pub fn ring_points(session: &EditSession, area: &GroundArea) -> Vec<WorldPoint> {
+    map_points(session, &area.ring)
+}
+
+/// The ground area under `at`: of the rings that hold it, the highest id wins, as the last one painted does.
+#[must_use]
+pub fn area_at(session: &EditSession, at: WorldPoint) -> Option<u64> {
+    session
+        .source
+        .ground
+        .areas
+        .iter()
+        .filter(|area| {
+            let points = ring_points(session, area);
+            points.len() >= 3 && inside(at, &points)
+        })
+        .map(|area| area.id)
+        .max()
+}
+
+/// What a click on ground area `id` selects.
+#[must_use]
+pub fn area_selection(session: &EditSession, id: u64) -> Option<Selection> {
+    let area = session.source.ground.areas.iter().find(|a| a.id == id)?;
+    let points = ring_points(session, area);
+    let count = f64::from(u32::try_from(points.len()).unwrap_or(u32::MAX)).max(1.0);
+    Some(Selection {
+        level: Level::Ground,
+        title: "Ground area".to_string(),
+        rows: Vec::new(),
+        origin: None,
+        at: WorldPoint {
+            x: points.iter().map(|p| p.x).sum::<f64>() / count,
+            y: points.iter().map(|p| p.y).sum::<f64>() / count,
+        },
+        span_m: None,
+        target: Some(Target::GroundArea(id)),
+    })
+}
+
+/// The area as a [`NewGroundArea`], to replace it with a changed copy.
+fn to_new(area: &GroundArea) -> NewGroundArea {
+    NewGroundArea {
+        ring: area.ring.clone(),
+        class: area.class,
+        edge_m: area.edge_m,
+        by: area.by,
+    }
+}
+
+impl NavesApp {
+    /// The ground area selected, when one is.
+    pub(in crate::gui) fn selected_ground_area(&self) -> Option<u64> {
+        match self.selection.as_ref()?.target.as_ref()? {
+            Target::GroundArea(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// The ground area a click at `at` picks, for the level's own pick: the topmost ring that holds it.
+    pub(in crate::gui) fn ground_area_at(&self, at: WorldPoint) -> Option<Selection> {
+        let session = self.edit.session()?;
+        let id = area_at(session, at)?;
+        area_selection(session, id)
+    }
+
+    /// Changes one property of ground area `id`: one edit, one undo step. A change that changes nothing is not an
+    /// edit.
+    pub(in crate::gui) fn change_ground_area(
+        &mut self,
+        id: u64,
+        change: &GroundAreaChange,
+    ) -> Result<(), String> {
+        let Some(session) = self.edit.session() else {
+            return Err("The edit cannot be made: the map is not ready".to_string());
+        };
+        let Some(area) = session.source.ground.areas.iter().find(|a| a.id == id) else {
+            return Err("The edit cannot be made: the area is not there any more".to_string());
+        };
+        if *change == GroundAreaChange::Delete {
+            return self.delete_ground_area(id);
+        }
+        let mut new = to_new(area);
+        match *change {
+            GroundAreaChange::Class(class) => new.class = class,
+            GroundAreaChange::Edge(edge) => new.edge_m = edge,
+            GroundAreaChange::Delete => {}
+        }
+        if GroundArea::from_new(id, new.clone()) == *area {
+            return Ok(());
+        }
+        self.edit_ground(|edits, _| edits.replace_area(id, new))
+    }
+
+    /// Deletes ground area `id` as one undo step.
+    pub(in crate::gui) fn delete_ground_area(&mut self, id: u64) -> Result<(), String> {
+        let result = self.edit_ground(|edits, _| edits.delete(id));
+        if result.is_ok() {
+            self.selection = None;
+        }
+        result
+    }
+
+    /// The outline of every ground edit while the Ground level is active: each area's ring, quiet, the selected one
+    /// in the accent, and each stroke as the capsule the brush swept.
+    pub(in crate::gui) fn ground_outline_shapes(&self) -> Vec<OverlayShape> {
+        if self.panel.active != Level::Ground {
+            return Vec::new();
+        }
+        let Some(session) = self.edit.session() else {
+            return Vec::new();
+        };
+        let ground = &session.source.ground;
+        if ground.areas.is_empty() && ground.strokes.is_empty() {
+            return Vec::new();
+        }
+        let selected = self.selected_ground_area();
+        let scale = self.form.project.scale.horizontal;
+        let mut shapes = Vec::new();
+        for area in &ground.areas {
+            let points = ring_points(session, area);
+            if points.len() < 3 {
+                continue;
+            }
+            shapes.push(OverlayShape::Ring {
+                points,
+                closed: true,
+                dashed: false,
+                selected: selected == Some(area.id),
+            });
+        }
+        for stroke in &ground.strokes {
+            let points = map_points(session, &stroke.points);
+            if points.is_empty() {
+                continue;
+            }
+            let radius = stroke.radius_m * scale;
+            if points.len() >= 2 {
+                for side in [1.0, -1.0] {
+                    shapes.push(OverlayShape::Ring {
+                        points: offset(&points, false, side * radius),
+                        closed: false,
+                        dashed: false,
+                        selected: false,
+                    });
+                }
+            }
+            // the round ends of the capsule
+            for &at in [points.first(), points.last()].into_iter().flatten() {
+                shapes.push(OverlayShape::Circle {
+                    at,
+                    radius_m: radius,
+                    dash: Dash::Solid,
+                    quiet: true,
+                });
+            }
+        }
+        shapes
     }
 }
