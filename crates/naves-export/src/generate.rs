@@ -1414,7 +1414,7 @@ fn plan_roads_from(
                 map_m,
             );
             rails = track.rails.clone();
-            rail_track = Some(track);
+            rail_track = Some(carry_widening(rail_track.take(), track));
         }
     }
     let (first, first_rails) = place_once_rails(
@@ -1510,7 +1510,7 @@ fn plan_roads_from(
                 map_m,
             );
             rails = track.rails.clone();
-            rail_track = Some(track);
+            rail_track = Some(carry_widening(rail_track.take(), track));
         }
     }
     if let Some(track) = rail_track.as_mut() {
@@ -2295,6 +2295,17 @@ const TRACKBED_CROSSING_CUT_M: f64 = 20.0;
 /// How far a trackbed is interrupted beyond a run it cannot keep (a cut or fill over
 /// [`naves_core::rail::RAIL_EARTHWORK_REPORT_M`], ground in water), in metres.
 const TRACKBED_CUT_MARGIN_M: f64 = 10.0;
+
+/// `track` (the rails placed again after a cut) with the count of curves the first placement widened: the lines it was
+/// given are widened already, so it widens none and would report none.
+fn carry_widening(before: Option<RailTrack>, mut track: RailTrack) -> RailTrack {
+    if let Some(before) = before {
+        track.widened_curves += before.widened_curves;
+        track.widen_unreached += before.widen_unreached;
+        track.widen_max_move_m = track.widen_max_move_m.max(before.widen_max_move_m);
+    }
+    track
+}
 
 /// The point at distance `d` along `points` (the end where `d` is past it).
 fn point_along(points: &[(f64, f64)], d: f64) -> (f64, f64) {
@@ -5457,6 +5468,21 @@ mod tests {
         // an active line (not a trackbed) is never interrupted: it keeps its profile and only reports
         let (none, quiet) = trackbed_cuts(&rails, &|_| false, &[strip], &[id], &ground, &dry);
         assert!(none.is_empty() && quiet.is_empty());
+    }
+
+    #[test]
+    fn placing_the_rails_again_keeps_the_count_of_widened_curves() {
+        let first = RailTrack {
+            widened_curves: 4,
+            widen_unreached: 1,
+            widen_max_move_m: 11.1,
+            ..RailTrack::default()
+        };
+        let again = RailTrack::default();
+        let kept = carry_widening(Some(first), again);
+        assert_eq!((kept.widened_curves, kept.widen_unreached), (4, 1));
+        assert!((kept.widen_max_move_m - 11.1).abs() < 1e-12);
+        assert_eq!(carry_widening(None, RailTrack::default()).widened_curves, 0);
     }
 
     #[test]
