@@ -3741,10 +3741,11 @@ mod tests {
         // the end of a line, or a switch (a turnout takes it)
         assert!(slack_for(true, false, false, false).abs() < 1e-12);
         assert!(slack_for(true, false, true, false).abs() < 1e-12);
-        // before a bridge or a tunnel, and at a bridge
+        // before a bridge or a tunnel (the next stretch is not plain track)
         assert!(slack_for(false, false, false, false).abs() < 1e-12);
-        assert!(slack_for(false, false, false, false).abs() < 1e-12);
+        // a bridge itself, whatever follows it
         assert!(slack_for(false, true, true, false).abs() < 1e-12);
+        assert!(slack_for(false, true, false, false).abs() < 1e-12);
         // at a node of a crossing
         assert!(slack_for(false, false, true, true).abs() < 1e-12);
     }
