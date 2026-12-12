@@ -694,9 +694,9 @@ fn render_tile(
     let (mut covered, mut inside) = (0_u64, 0_u64);
     for py in 0..size {
         for px in 0..size {
-            let (x, y) = grid.pixel_pos(map_size_m, grid.global_px((tx, ty), px, py));
-            let here = hm.sample(x, y);
             let (gx, gy) = grid.global_px((tx, ty), px, py);
+            let (x, y) = grid.pixel_pos(map_size_m, (gx, gy));
+            let here = hm.sample(x, y);
             let mix = class_mix(
                 ground.surfaces,
                 ground.border,
