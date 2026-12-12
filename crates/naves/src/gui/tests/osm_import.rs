@@ -4,6 +4,7 @@
 //! The Import OSM data button of the settings and of the build panel.
 
 use egui_kittest::kittest::Queryable;
+use naves_core::weather::{RealWeather, WeatherSettings};
 
 use super::*;
 
@@ -361,8 +362,8 @@ fn an_import_starts_the_roads_again_from_the_new_copy() {
 
 // ---- "Get missing data": every input the project lacks, fetched in the background ----
 
-/// The project with a height model, a land cover file and an OpenStreetMap extract, all of them on disk: only the
-/// imagery is missing.
+/// The project with a height model, a land cover file, an OpenStreetMap extract and a real weather table, all of
+/// them there already: only the imagery is missing.
 fn all_but_imagery(root: &Path) -> PathBuf {
     let dir = project(root);
     std::fs::create_dir_all(dir.join("landcover")).unwrap();
@@ -381,6 +382,29 @@ fn all_but_imagery(root: &Path) -> PathBuf {
     let mut p = Project::load(&dir).unwrap();
     p.sources.land_cover = vec!["landcover/ground.tif".into()];
     p.sources.osm = vec!["osm/roads.osm.pbf".into()];
+    // so that the run does not go to Open-Meteo for a table that is there
+    p.weather = Some(WeatherSettings {
+        real: Some(RealWeather {
+            source: "Open-Meteo ERA5-Land / ERA5, 1991-2020".to_string(),
+            fetched_year: 2026,
+            lat: 47.55,
+            lon: 12.975,
+            ref_elevation_m: 480.0,
+            t_max_c: [
+                2.0, 3.0, 8.0, 13.0, 18.0, 21.0, 23.0, 23.0, 19.0, 13.0, 7.0, 3.0,
+            ],
+            t_min_c: [
+                -4.0, -3.0, 0.0, 3.0, 7.0, 10.0, 12.0, 12.0, 9.0, 5.0, 1.0, -3.0,
+            ],
+            wet_days: [0.3; 12],
+            snow_share: [0.1; 12],
+            cloud_cover: [0.6; 12],
+            rel_humidity: [0.75; 12],
+            wind_dir_deg: [200.0; 12],
+            wind_speed_ms: [3.0; 12],
+        }),
+        ..WeatherSettings::default()
+    });
     p.save(&dir).unwrap();
     dir
 }

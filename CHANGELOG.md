@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - The project file takes a [weather] section: temperature limits and a table of real monthly weather.
+- `naves weather fetch` fetches real monthly weather from Open-Meteo; `naves fetch` and the GUI's missing-inputs fetch
+  get it too.
 - A cold or a dry build warns `world_pack_missing` when the install has no Sakhal or Nasdara folder: the world class
   the map inherits from it (`Sakhal`, `Nasdara`) is not in the client, so the map does not load there. The warning
   names the climate, the folder (`sakhal/Addons/worlds_sakhal.ebo`, `nasdara/addons/worlds_nasdara.ebo`) and the
