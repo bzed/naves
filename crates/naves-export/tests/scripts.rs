@@ -5,10 +5,55 @@
 
 use naves_core::climate::Climate;
 use naves_core::project::Project;
+use naves_core::weather::{RealWeather, WeatherSettings, sun_times};
 use naves_export::scripts::{MISSION_SCRIPT_DIR, mission_script, world_data_class};
 
 fn project() -> Project {
     Project::new("Berchtesgaden", 47.585, 12.965, 2000.0)
+}
+
+/// A real weather table with plausible values for Berchtesgaden, January first.
+fn real_weather() -> RealWeather {
+    RealWeather {
+        source: "Open-Meteo".to_string(),
+        fetched_year: 2026,
+        lat: 47.63,
+        lon: 12.97,
+        ref_elevation_m: 610.0,
+        t_max_c: [
+            2.1, 4.0, 8.5, 13.4, 18.2, 21.6, 23.4, 22.8, 19.1, 14.2, 7.6, 3.2,
+        ],
+        t_min_c: [
+            -4.3, -3.7, -0.6, 3.1, 7.6, 11.0, 12.8, 12.4, 9.3, 5.2, 0.6, -3.1,
+        ],
+        wet_days: [
+            0.44, 0.42, 0.47, 0.45, 0.50, 0.53, 0.55, 0.54, 0.44, 0.40, 0.43, 0.46,
+        ],
+        snow_share: [
+            0.62, 0.55, 0.35, 0.12, 0.02, 0.0, 0.0, 0.0, 0.0, 0.04, 0.28, 0.51,
+        ],
+        cloud_cover: [
+            0.72, 0.68, 0.65, 0.62, 0.61, 0.60, 0.58, 0.58, 0.63, 0.66, 0.74, 0.75,
+        ],
+        rel_humidity: [
+            0.82, 0.79, 0.72, 0.68, 0.67, 0.66, 0.65, 0.67, 0.72, 0.76, 0.81, 0.83,
+        ],
+        wind_dir_deg: [
+            250.0, 245.0, 230.0, 210.0, 195.0, 190.0, 200.0, 210.0, 225.0, 240.0, 250.0, 255.0,
+        ],
+        wind_speed_ms: [4.2, 4.4, 4.8, 4.6, 4.2, 4.0, 3.8, 3.7, 3.9, 4.0, 4.1, 4.3],
+    }
+}
+
+/// The project of `real_weather`, with the given climate.
+fn real_project(climate: Climate) -> Project {
+    let mut p = project();
+    p.climate = climate;
+    p.weather = Some(WeatherSettings {
+        real: Some(real_weather()),
+        ..WeatherSettings::default()
+    });
+    p
 }
 
 #[test]
@@ -111,4 +156,136 @@ fn the_world_data_names_no_player_restricted_areas() {
             && text.contains("return null;"),
         "{text}"
     );
+}
+
+#[test]
+fn script_limits_only() {
+    // A [weather] section without a fetched table only limits the temperatures: the rest of the class body stays
+    // as it is, so a project that sets the limits alone gets no weather engine of its own.
+    let mut p = project();
+    p.weather = Some(WeatherSettings::default());
+    let text = mission_script(&p);
+    assert!(text.contains("NAVES_MIN_TEMP = -20.0000"), "{text}");
+    assert!(text.contains("NAVES_MAX_TEMP = 38.0000"), "{text}");
+    assert!(
+        text.contains("super.GetBaseEnvTemperatureAtPosition(pos)"),
+        "{text}"
+    );
+    for absent in [
+        "WeatherOnBeforeChange",
+        "CalculateWind",
+        "NAVES_REF_ELEVATION",
+        "m_NavesHumidity",
+    ] {
+        assert!(!text.contains(absent), "{absent} without a table: {text}");
+    }
+}
+
+#[test]
+fn script_real_weather_every_climate() {
+    for (climate, data) in [
+        (Climate::Temperate, "EnochData"),
+        (Climate::Cold, "SakhalData"),
+        (Climate::Dry, "NasdaraData"),
+    ] {
+        let text = mission_script(&real_project(climate));
+        assert!(
+            text.contains(&format!("class Naves_berchtesgaden_WorldData : {data}")),
+            "{}: {text}",
+            climate.id()
+        );
+        for expected in [
+            "override bool WeatherOnBeforeChange",
+            "protected override void CalculateWind",
+            "super.CalculateWind(",
+            "if (m_IsSandstorm)",
+            "NavesApplyPrecipitationLimits();",
+            "GetEnvironmentMaxTemps().Count() != 12",
+            "m_TemperaturePerHeightReductionModifier = 0;",
+            "m_Sunrise_Jan = ",
+            "m_NavesHumidity = {",
+            "m_NavesWindX = {",
+            "return null;",
+        ] {
+            assert!(
+                text.contains(expected),
+                "{}: {expected}: {text}",
+                climate.id()
+            );
+        }
+        // July's mean daily maximum, the warmest value of the table.
+        assert!(
+            text.contains("m_MaxTemps = {2.1000,4.0000,8.5000,13.4000,18.2000,21.6000,23.4000"),
+            "{}: {text}",
+            climate.id()
+        );
+        // The sandstorm of Nasdara starts at 18 m/s, so the dry wind stays below it.
+        let wind_max = if climate == Climate::Dry {
+            "NAVES_WIND_MAX = 17.0000"
+        } else {
+            "NAVES_WIND_MAX = 20.0000"
+        };
+        assert!(text.contains(wind_max), "{}: {text}", climate.id());
+    }
+}
+
+#[test]
+fn script_height_scale() {
+    let mut p = real_project(Climate::Temperate);
+    p.scale.height = 0.5;
+    let text = mission_script(&p);
+    assert!(text.contains("NAVES_HEIGHT_SCALE = 0.5000"), "{text}");
+}
+
+#[test]
+fn script_sun_times() {
+    let text = mission_script(&real_project(Climate::Temperate));
+    let sun = sun_times(real_weather().lat);
+    for (field, value) in [
+        ("m_Sunrise_Jan", sun.sunrise_jan),
+        ("m_Sunset_Jan", sun.sunset_jan),
+        ("m_Sunrise_Jul", sun.sunrise_jul),
+        ("m_Sunset_Jul", sun.sunset_jul),
+    ] {
+        assert!(
+            text.contains(&format!("{field} = {value:.4};")),
+            "{field}: {text}"
+        );
+    }
+    assert!(text.contains("m_LongestDayOfYear = 172;"), "{text}");
+}
+
+#[test]
+fn script_source_not_printed() {
+    // The source line names the API and the reference period; it belongs in the project and the manual, never in
+    // the game's script.
+    let mut p = real_project(Climate::Temperate);
+    if let Some(settings) = &mut p.weather
+        && let Some(real) = &mut settings.real
+    {
+        real.source = "XYZZY-SOURCE".to_string();
+    }
+    let text = mission_script(&p);
+    assert!(!text.contains("XYZZY-SOURCE"), "{text}");
+}
+
+#[test]
+fn script_deterministic() {
+    let p = real_project(Climate::Cold);
+    assert_eq!(mission_script(&p), mission_script(&p));
+}
+
+#[test]
+fn script_no_vanilla_copy() {
+    // Clean-room: the script subclasses the vanilla machine and adds its own logic; none of vanilla's own
+    // weather code comes along.
+    let text = mission_script(&real_project(Climate::Dry));
+    for absent in [
+        "WEATHER_DATA_LOGGING",
+        "LIVONIA_ARTY_STRIKE_POS",
+        "m_SameWeatherCnt",
+        "ChernarusPlusData",
+    ] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
 }
