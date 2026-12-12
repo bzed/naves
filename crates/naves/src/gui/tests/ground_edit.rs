@@ -872,7 +872,7 @@ fn every_area_property_has_a_name() {
     area.edge_m = Some(EdgeSet::Metres(6.0));
     let mut h = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
         |ui, area: &mut GroundArea| {
-            ground_area_properties(ui, area);
+            ground_area_properties(ui, area, 4.0);
         },
         area,
     );
@@ -909,7 +909,7 @@ fn the_card_picks_a_class_and_an_edge() {
     let state = (area, Vec::<GroundAreaChange>::new());
     let mut h = Harness::builder().with_size((400.0, 600.0)).build_ui_state(
         |ui, (area, changes): &mut (GroundArea, Vec<GroundAreaChange>)| {
-            if let Some(change) = ground_area_properties(ui, area) {
+            if let Some(change) = ground_area_properties(ui, area, 6.0) {
                 changes.push(change);
             }
         },
@@ -935,7 +935,8 @@ fn the_card_picks_a_class_and_an_edge() {
         [
             GroundAreaChange::Class(Some(ClassSet::Class(SurfaceClass::Rock))),
             GroundAreaChange::Class(Some(ClassSet::Auto)),
-            GroundAreaChange::Edge(Some(EdgeSet::Metres(0.0))),
+            // Set width starts at the project's width
+            GroundAreaChange::Edge(Some(EdgeSet::Metres(6.0))),
             GroundAreaChange::Edge(Some(EdgeSet::Auto)),
             GroundAreaChange::Edge(None),
         ]
@@ -961,7 +962,7 @@ fn one_drag_of_the_edge_slider_is_one_change() {
         .with_accessibility_check(false)
         .build_ui_state(
             |ui, (area, changes): &mut (GroundArea, Vec<GroundAreaChange>)| {
-                if let Some(change) = ground_area_properties(ui, area) {
+                if let Some(change) = ground_area_properties(ui, area, 4.0) {
                     changes.push(change);
                 }
             },
@@ -999,4 +1000,46 @@ fn one_drag_of_the_edge_slider_is_one_change() {
         matches!(changes.as_slice(), [GroundAreaChange::Edge(Some(EdgeSet::Metres(v)))] if *v > 4.0),
         "{changes:?}"
     );
+}
+
+#[test]
+fn shift_area_erases() {
+    let mut s = setup();
+    s.key(Key::V);
+    // a drag that ends with Shift held
+    s.drag((600.0, 600.0), (640.0, 640.0), Modifiers::SHIFT);
+    // a ring whose first click has Shift: the later clicks need not
+    s.send(&[ViewEvent::Click {
+        at: at(700.0, 600.0),
+        modifiers: Modifiers::SHIFT,
+    }]);
+    s.click(760.0, 600.0);
+    s.click(700.0, 660.0);
+    s.key(Key::Space);
+    // and a ring without Shift paints again
+    for (x, y) in [(800.0, 600.0), (860.0, 600.0), (800.0, 660.0)] {
+        s.click(x, y);
+    }
+    s.key(Key::Space);
+    let saved = s.saved();
+    assert_eq!(saved.areas.len(), 3);
+    for area in &saved.areas[..2] {
+        assert_eq!(area.class, Some(ClassSet::Auto));
+        assert_eq!(area.edge_m, Some(EdgeSet::Auto));
+    }
+    assert_eq!(
+        saved.areas[2].class,
+        Some(ClassSet::Class(SurfaceClass::Grass))
+    );
+}
+
+#[test]
+fn finishing_no_ring_says_nothing() {
+    let mut s = setup();
+    s.key(Key::V);
+    s.key(Key::Space);
+    assert_eq!(s.app().notice, None);
+    s.click(700.0, 600.0);
+    s.key(Key::Space);
+    assert!(s.app().notice.is_some(), "one point is too few");
 }

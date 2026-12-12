@@ -391,8 +391,9 @@ every project to come; *Automatic* is the eraser, for a drag without Shift.
 **Area** (`V`) fills a ring with the class and the edge the settings say: the same class the selector shows, and the
 edge with the same switch the brushes use. A drag makes a rectangle, **Alt+drag** a circle, and clicks make the corners
 of a ring of your own which **Space**, **Enter**, a right click or a double click closes. One area is one undo step and
-is saved at once, as a stroke is; with fewer than three points nothing is saved and the status line says so. Shift does
-not erase here: put the class and the edge back with *Automatic* in the selector and in the area's **Soft edge** below.
+is saved at once, as a stroke is; with fewer than three points nothing is saved and the status line says so. **Shift**
+at the first click, or at the end of a drag, erases as with the brushes: the area puts back the class and the edge the
+map decided.
 **V** on this level is the ground Area, not an [earthwork](#earthwork) shape, and **Shift+V** still picks the last
 earthwork shape again.
 

@@ -2478,7 +2478,9 @@ impl NavesApp {
         let Some(area) = area else {
             return false;
         };
-        if let Some(change) = edit::properties::ground_area_properties(ui, &area) {
+        if let Some(change) =
+            edit::properties::ground_area_properties(ui, &area, self.form.project.ground.edge_m)
+        {
             // a failure is a problem and in the log already
             self.change_ground_area(id, &change).ok();
         }

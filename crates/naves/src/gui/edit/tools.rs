@@ -31,6 +31,8 @@ const CLASS_PREFIX: &str = "roads.class.";
 pub struct Drawing {
     /// The points so far.
     pub points: Vec<(WorldPoint, Option<i64>)>,
+    /// Shift was held at the first click of a ground area: it erases (class and edge go back to the map's).
+    pub erase: bool,
 }
 
 /// A node being moved.

@@ -101,17 +101,22 @@ fn edge_text(edge: Option<EdgeSet>) -> String {
     }
 }
 
-/// The width the slider starts at: the one the area sets, else a hard edge.
-fn edge_width(edge: Option<EdgeSet>) -> f64 {
+/// The width the slider starts at: the one the area sets, else the project's own width (`project_edge_m`).
+fn edge_width(edge: Option<EdgeSet>, project_edge_m: f64) -> f64 {
     match edge {
         Some(EdgeSet::Metres(metres)) => metres,
-        Some(EdgeSet::Auto) | None => 0.0,
+        Some(EdgeSet::Auto) | None => project_edge_m,
     }
 }
 
 /// The properties of a painted ground area: the class it paints, the width of its soft edge and Delete. Returns the
-/// change the person made, if any. Every change is one edit, so one undo step.
-pub fn ground_area_properties(ui: &mut egui::Ui, area: &GroundArea) -> Option<GroundAreaChange> {
+/// change the person made, if any. Every change is one edit, so one undo step. `project_edge_m` is the project's
+/// edge width, where *Set width* starts.
+pub fn ground_area_properties(
+    ui: &mut egui::Ui,
+    area: &GroundArea,
+    project_edge_m: f64,
+) -> Option<GroundAreaChange> {
     let mut change = None;
     ui.label(RichText::new("Ground area").strong());
     ui.label(RichText::new(format!("Area {}", area.id)).color(tokens::INK_QUIET));
@@ -167,6 +172,7 @@ pub fn ground_area_properties(ui: &mut egui::Ui, area: &GroundArea) -> Option<Gr
                     {
                         change = Some(GroundAreaChange::Edge(Some(EdgeSet::Metres(edge_width(
                             area.edge_m,
+                            project_edge_m,
                         )))));
                     }
                     if ui

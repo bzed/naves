@@ -330,7 +330,8 @@ fn add_stroke(app: &mut NavesApp, points: &[WorldPoint], erase: bool) {
 }
 
 /// Area: clicks make the corners, Space, Enter, a right click or a double click finish; a drag makes a rectangle,
-/// Alt+drag a circle.
+/// Alt+drag a circle. Shift at the first click or at the end of a drag erases: the class and the edge go back to
+/// what the map decided.
 pub fn area_event(app: &mut NavesApp, event: &ViewEvent) {
     match *event {
         ViewEvent::Press { at, modifiers } => {
@@ -347,11 +348,14 @@ pub fn area_event(app: &mut NavesApp, event: &ViewEvent) {
                 let ring = drag.outline();
                 if !ring.is_empty() {
                     app.drawing.points.clear();
-                    add_area(app, &ring);
+                    add_area(app, &ring, modifiers.shift);
                 }
             }
         }
-        ViewEvent::Click { at, .. } => {
+        ViewEvent::Click { at, modifiers } => {
+            if app.drawing.points.is_empty() {
+                app.drawing.erase = modifiers.shift;
+            }
             let near = app.drawing.points.last().is_some_and(|&(last, _)| {
                 (last.x - at.x).hypot(last.y - at.y) <= app.hit_tolerance_m()
             });
@@ -366,19 +370,23 @@ pub fn area_event(app: &mut NavesApp, event: &ViewEvent) {
 
 /// Ends the ring being clicked; with fewer than three points nothing is saved and the status line says so.
 pub fn finish_area(app: &mut NavesApp) {
+    if app.drawing.points.is_empty() {
+        // nothing is being drawn: a right click or Space on its own is no mistake
+        return;
+    }
     if app.drawing.points.len() < 3 {
         app.notice = Some("Click at least three points.");
         return;
     }
     let ring: Vec<WorldPoint> = app.drawing.points.iter().map(|p| p.0).collect();
-    if add_area(app, &ring) {
+    if add_area(app, &ring, app.drawing.erase) {
         app.drawing.points.clear();
     }
 }
 
 /// The area over `ring` with the class and the edge of the settings; an error naming what is missing when the
 /// settings paint neither.
-fn new_area(app: &NavesApp, ring: &[WorldPoint]) -> Result<NewGroundArea, String> {
+fn new_area(app: &NavesApp, ring: &[WorldPoint], erase: bool) -> Result<NewGroundArea, String> {
     let session = app
         .edit
         .session()
@@ -391,10 +399,14 @@ fn new_area(app: &NavesApp, ring: &[WorldPoint]) -> Result<NewGroundArea, String
         }
     }
     let prefs = &app.prefs.map.ground_brush;
-    let (class, edge) = (
-        prefs.set_class.then(|| class_of(prefs)),
-        prefs.set_edge.then(|| edge_of(prefs)),
-    );
+    let (class, edge) = if erase {
+        (Some(ClassSet::Auto), Some(EdgeSet::Auto))
+    } else {
+        (
+            prefs.set_class.then(|| class_of(prefs)),
+            prefs.set_edge.then(|| edge_of(prefs)),
+        )
+    };
     if class.is_none() && edge.is_none() {
         return Err(
             "The edit cannot be made: neither a class nor the edge is on in the settings"
@@ -411,11 +423,11 @@ fn new_area(app: &NavesApp, ring: &[WorldPoint]) -> Result<NewGroundArea, String
 
 /// Saves an area over `ring` with the class and the edge of the settings: one undo step; `edit_result` has the map's
 /// ground decided again. `true` when it was saved.
-fn add_area(app: &mut NavesApp, ring: &[WorldPoint]) -> bool {
+fn add_area(app: &mut NavesApp, ring: &[WorldPoint], erase: bool) -> bool {
     if app.edit.session().is_none() {
         return false;
     }
-    let new = match new_area(app, ring) {
+    let new = match new_area(app, ring, erase) {
         Ok(new) => new,
         Err(text) => {
             app.set_edit_problem(text);
