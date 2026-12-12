@@ -13,22 +13,17 @@ use naves_core::prefs::GroundBrushPrefs;
 use naves_core::surface::SurfaceClass;
 
 use crate::gui::NavesApp;
+use crate::gui::edit::brush::{LARGER, SMALLER, SPACING};
 use crate::gui::edit::brush::{extend, metres};
 use crate::gui::edit::overlay::{Dash, LineStyle, OverlayShape};
 use crate::gui::levels::{Level, ToolDef};
 use crate::gui::shortcuts::{Action, ToolId};
 use crate::gui::viewport::{ViewEvent, WorldPoint};
 
-/// What `,` and Ctrl+`,` multiply by; `.` and Ctrl+`.` divide.
-const SMALLER: f64 = 0.8;
-/// What `.` and Ctrl+`.` multiply by.
-const LARGER: f64 = 1.25;
-/// A stroke has a point at least this often, as a share of the radius.
-const SPACING: f64 = 0.25;
 /// The class the settings and the selector name for the eraser: the class and the edge the ground had.
 pub const AUTO_CLASS: &str = "auto";
 /// The prefix of the id of a class item.
-const CLASS_PREFIX: &str = "ground.class.";
+pub(in crate::gui) const CLASS_PREFIX: &str = "ground.class.";
 
 /// The brushes of the Ground level's rail. The Area tool paints areas one day; until it does, it keeps the key on the
 /// rail where the level shows it, and V still picks an earthwork area.
@@ -299,8 +294,8 @@ fn new_stroke(
     })
 }
 
-/// Saves a stroke along `points` with the brush of the settings: one undo step, then the map's ground is decided
-/// again. An edit that fails is reported by `edit_ground`.
+/// Saves a stroke along `points` with the brush of the settings: one undo step; `edit_result` has the map's ground
+/// decided again. An edit that fails is reported by `edit_ground`.
 fn add_stroke(app: &mut NavesApp, points: &[WorldPoint], erase: bool) {
     if app.edit.session().is_none() {
         return;
@@ -318,6 +313,5 @@ fn add_stroke(app: &mut NavesApp, points: &[WorldPoint], erase: bool) {
         .is_ok()
     {
         app.notice = None;
-        app.reload_ground();
     }
 }

@@ -15,7 +15,7 @@ use crate::gui::agent_chat::Files;
 use crate::gui::edit::ground::AUTO_CLASS;
 use crate::gui::edit::overlay::{Dash, OverlayShape};
 use crate::gui::levels::Level;
-use crate::gui::shortcuts::ToolId;
+use crate::gui::shortcuts::{Action, ToolId, action_exists};
 use crate::gui::testing::{FakeHandle, FakeViewport};
 use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
 use crate::gui::worker::HeightmapState;
@@ -93,6 +93,38 @@ impl Setup {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Runs the GUI until no job decides the ground any more and none is waiting to.
+    fn settle(&mut self) {
+        step_until(&mut self.h, |h| {
+            h.state().job.is_none()
+                && h.state().after_job == crate::gui::AfterJob::Nothing
+                && matches!(h.state().heightmap, HeightmapState::Ready(_))
+        });
+    }
+
+    /// The class the map shows at a point.
+    fn class_at(&self, x: f64, y: f64) -> SurfaceClass {
+        match &self.app().heightmap {
+            HeightmapState::Ready(data) => data.surfaces.at(x, y),
+            _ => panic!("the map is not read"),
+        }
+    }
+
+    /// A tarmac stroke along `points` (map metres), as the brush would save it.
+    fn tarmac(&self, points: &[(f64, f64)]) -> NewGroundStroke {
+        let frame = &self.app().edit.session().unwrap().source.frame;
+        NewGroundStroke {
+            points: points
+                .iter()
+                .map(|&(x, y)| frame.to_geo(x, y).unwrap())
+                .collect(),
+            radius_m: 6.0,
+            class: Some(ClassSet::Class(SurfaceClass::Tarmac)),
+            edge_m: None,
+            by: By::User,
+        }
     }
 
     fn lines(&self) -> usize {
@@ -463,4 +495,68 @@ fn picking_a_class_sets_the_class_the_brush_paints() {
         s.saved().strokes[0].class,
         Some(ClassSet::Class(SurfaceClass::Tarmac))
     );
+}
+
+#[test]
+fn a_stroke_shows_on_the_map_and_ctrl_z_takes_it_off() {
+    let mut s = setup();
+    s.settle();
+    let before = s.class_at(610.0, 600.0);
+    assert_ne!(
+        before,
+        SurfaceClass::Tarmac,
+        "the test needs other ground there"
+    );
+    s.h.state_mut().prefs.map.ground_brush.class = "tarmac".to_string();
+    s.key(Key::B);
+    s.drag((600.0, 600.0), (620.0, 600.0), Modifiers::NONE);
+    s.settle();
+    assert_eq!(s.class_at(610.0, 600.0), SurfaceClass::Tarmac);
+    s.key_with(Modifiers::CTRL, Key::Z);
+    s.settle();
+    assert_eq!(
+        s.class_at(610.0, 600.0),
+        before,
+        "undo takes the stroke off the map"
+    );
+    s.key_with(Modifiers::CTRL | Modifiers::SHIFT, Key::Z);
+    s.settle();
+    assert_eq!(
+        s.class_at(610.0, 600.0),
+        SurfaceClass::Tarmac,
+        "redo puts it back"
+    );
+}
+
+#[test]
+fn a_stroke_saved_while_the_ground_is_decided_is_shown_after_it() {
+    let mut s = setup();
+    s.settle();
+    let first = s.tarmac(&[(600.0, 600.0), (620.0, 600.0)]);
+    let second = s.tarmac(&[(600.0, 640.0), (620.0, 640.0)]);
+    s.h.state_mut()
+        .edit_ground(|edits, _| edits.add_stroke(first).map(|_| ()))
+        .unwrap();
+    assert!(s.app().job.is_some(), "the first stroke starts a job");
+    // the second stroke comes while that job runs: it may have read the file before this save
+    s.h.state_mut()
+        .edit_ground(|edits, _| edits.add_stroke(second).map(|_| ()))
+        .unwrap();
+    assert!(
+        s.app().after_job == crate::gui::AfterJob::Ground,
+        "the ground is decided again after the job"
+    );
+    s.settle();
+    assert_eq!(s.class_at(610.0, 600.0), SurfaceClass::Tarmac);
+    assert_eq!(s.class_at(610.0, 640.0), SurfaceClass::Tarmac);
+}
+
+#[test]
+fn the_ground_brushes_have_no_strength_keys() {
+    let mut s = setup();
+    s.key(Key::B);
+    let app = s.app();
+    assert!(action_exists(Action::BrushLarger, app));
+    assert!(!action_exists(Action::BrushStronger, app));
+    assert!(!action_exists(Action::BrushWeaker, app));
 }

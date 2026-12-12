@@ -90,6 +90,18 @@ enum Line {
     Result(String),
 }
 
+/// What has to be read again once the running heightmap job ends: it may have read the files before they changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum AfterJob {
+    /// Nothing: its result is up to date.
+    #[default]
+    Nothing,
+    /// `edits/ground.toml` was saved: the ground is decided again.
+    Ground,
+    /// The settings changed: its result is out of date and the heightmap is read again (the ground with it).
+    Heightmap,
+}
+
 /// The application state.
 pub struct NavesApp {
     form: SettingsForm,
@@ -252,8 +264,8 @@ pub struct NavesApp {
     edit_problems: Vec<problems::Problem>,
     /// What is wrong with the roads, with positions.
     road_problems: Vec<problems::Problem>,
-    /// The settings changed while `job` was running, so its result is out of date.
-    reload_wanted: bool,
+    /// What has to be read again when `job` ends, because it changed while the job was running.
+    after_job: AfterJob,
     /// The project values the current heightmap depends on.
     heightmap_inputs: HeightmapInputs,
     /// What the views reported in the last frames (for tests).
@@ -418,7 +430,7 @@ impl NavesApp {
             edit_problems: Vec::new(),
             road_problems: Vec::new(),
             job: None,
-            reload_wanted: false,
+            after_job: AfterJob::Nothing,
             preview_job: None,
             previewed: naves_core::edits::TerrainEdits::default(),
             preview_ready: None,
@@ -832,6 +844,10 @@ impl NavesApp {
                 self.edit_problems.clear();
                 let written = self.edit.session_mut().map(edit::EditSession::take_written);
                 if let Some(written) = written {
+                    // a painted stroke, an undo or a redo of one: the map shows the ground as saved
+                    if written.ground {
+                        self.reload_ground();
+                    }
                     // a file this write made good again has no row any more
                     self.agent_problems.files_written(written);
                 }
@@ -883,7 +899,7 @@ impl NavesApp {
             self.heightmap = HeightmapState::Loading;
             if self.job.is_some() {
                 // One job at a time: the next one starts when this one ends, with what is saved by then.
-                self.reload_wanted = true;
+                self.after_job = AfterJob::Heightmap;
             } else {
                 self.job = Some(HeightmapJob::start(self.form.dir()));
             }
@@ -908,12 +924,14 @@ impl NavesApp {
     }
 
     /// Decides the ground surfaces again from `edits/ground.toml` as saved on disk, keeping the heightmap and the
-    /// imagery: what a painted stroke changes. A map that is not there yet needs nothing: the job that reads it
-    /// reads the file as well.
+    /// imagery: what a painted stroke changes. While a job runs (it may have read the file before this save) the
+    /// ground is decided again when it ends.
     pub(in crate::gui) fn reload_ground(&mut self) {
-        if let HeightmapState::Ready(old) = &self.heightmap
-            && self.job.is_none()
-        {
+        if self.job.is_some() {
+            if self.after_job == AfterJob::Nothing {
+                self.after_job = AfterJob::Ground;
+            }
+        } else if let HeightmapState::Ready(old) = &self.heightmap {
             self.job = Some(HeightmapJob::start_surfaces(
                 self.form.dir(),
                 Arc::clone(old),
@@ -1128,7 +1146,9 @@ impl NavesApp {
         if let Some(result) = self.job.as_ref().and_then(HeightmapJob::poll) {
             let keeps_imagery = self.job.as_ref().is_some_and(HeightmapJob::keeps_imagery);
             self.job = None;
-            if std::mem::take(&mut self.reload_wanted) {
+            let after = std::mem::take(&mut self.after_job);
+            if after == AfterJob::Heightmap {
+                // the new job reads the ground file as it is now as well
                 self.job = Some(HeightmapJob::start(self.form.dir()));
             } else {
                 self.heightmap = match result {
@@ -1148,6 +1168,9 @@ impl NavesApp {
                     }
                     Err(error) => HeightmapState::Failed(error),
                 };
+                if after == AfterJob::Ground {
+                    self.reload_ground();
+                }
             }
         }
         let mut answers: Vec<Result<BuildOutput, String>> = Vec::new();

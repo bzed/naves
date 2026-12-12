@@ -374,7 +374,8 @@ is how a tarmac yard, a sand strip or a soft edge between two classes is made.
   while you press the button erases instead: the class and the edge go back to what the map decided, so a wrongly
   painted patch disappears and follows the sources again.
 - **Edge** (`R`, *Soften an edge*): the same brush with the class left alone. Drag to set how soft the edge between two
-  classes is, from a hard edge to 32 m; **Shift** puts the project's own width back.
+  classes is, from a hard edge to 32 m; **Shift** erases as with Paint: the class and the edge go back to what the
+  map decided.
 
 One drag is one stroke and one undo step, and a click without a drag is a stroke of one point. A stroke is saved at
 once, and the map's ground is decided again from it. **`,`** and **`.`** (and **Alt** with the wheel) make the brush

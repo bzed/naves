@@ -19,11 +19,11 @@ use crate::gui::shortcuts::{Action, ToolId};
 use crate::gui::viewport::{StrokePreview, ViewEvent, WorldPoint};
 
 /// What `,` and Ctrl+`,` multiply by; `.` and Ctrl+`.` divide.
-const SMALLER: f64 = 0.8;
+pub(in crate::gui) const SMALLER: f64 = 0.8;
 /// What `.` and Ctrl+`.` multiply by.
-const LARGER: f64 = 1.25;
+pub(in crate::gui) const LARGER: f64 = 1.25;
 /// A stroke has a point at least this often, as a share of the radius.
-const SPACING: f64 = 0.25;
+pub(in crate::gui) const SPACING: f64 = 0.25;
 /// The points of the ring.
 const RING_POINTS: u8 = 64;
 

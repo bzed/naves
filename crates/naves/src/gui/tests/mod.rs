@@ -286,13 +286,13 @@ fn only_one_heightmap_job_runs_and_the_last_setting_wins() {
         app.settings_changed();
         assert!(app.job.is_some());
         assert_eq!(
-            app.reload_wanted,
+            app.after_job == super::AfterJob::Heightmap,
             i > 0,
             "later changes wait for the running job"
         );
     }
     wait_for_the_job(&mut app);
-    assert!(!app.reload_wanted);
+    assert_eq!(app.after_job, super::AfterJob::Nothing);
     let HeightmapState::Ready(data) = &app.heightmap else {
         panic!("no heightmap");
     };

@@ -887,12 +887,13 @@ pub fn action_exists(action: Action, app: &NavesApp) -> bool {
         | Action::AgentChat
         | Action::AgentMove
         | Action::EarthworkShape => true,
-        Action::BrushSmaller
-        | Action::BrushLarger
-        | Action::BrushWeaker
-        | Action::BrushStronger => {
+        Action::BrushSmaller | Action::BrushLarger => {
             super::edit::brush::is_brush(app.panel.active, app.tool)
                 || super::edit::ground::is_ground_brush(app.panel.active, app.tool)
+        }
+        // the ground brushes have no strength
+        Action::BrushWeaker | Action::BrushStronger => {
+            super::edit::brush::is_brush(app.panel.active, app.tool)
         }
         // built by the tasks and plans that bring the tools, selection, layers, problems and settings
         Action::Tool(ToolId::RAMP) => app.panel.active == Level::Terrain,

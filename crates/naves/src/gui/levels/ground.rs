@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32};
 use naves_core::surface::SurfaceClass;
 
 use super::{Level, LevelDef, number_row, ready_data, waiting};
-use crate::gui::edit::ground::{AUTO_CLASS, GROUND_TOOLS};
+use crate::gui::edit::ground::{AUTO_CLASS, CLASS_PREFIX, GROUND_TOOLS};
 use crate::gui::palette::{ItemKind, ItemSource, PaletteItem, Thumbnail};
 use crate::gui::section::{files_text, section};
 use crate::gui::selection::Selection;
@@ -28,8 +28,6 @@ pub const DEF: LevelDef = LevelDef {
     items,
 };
 
-/// The prefix of the id of a class item.
-const CLASS_PREFIX: &str = "ground.class.";
 /// The group of the items in the list.
 const GROUP: &str = "Ground classes";
 
