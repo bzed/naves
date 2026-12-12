@@ -805,9 +805,13 @@ release does not), the railways of the OpenStreetMap copy are built with the roa
   straight line go through it and the third leaves at its branch end, on the side it lies on. The turnout starts where
   the track arriving at the switch ends, so there is no kink, and the stretches after it start at its ports. The branch
   end's heading is an estimate (the model does not give it). Where the branch leaves at an angle far from the turnout's
-  (less than 0.4 or more than 2 times 8 degrees), a stretch is shorter than the turnout, there are four ways at the node
-  or one of them is a bridge or a tunnel, the switch stays plain track. A passing loop gets two turnouts and ordinary
-  track between them; the game's `Rail_Track_Passing_*` pieces are not used.
+  (less than 0.4 or more than 2 times 8 degrees), a stretch is shorter than the turnout, the stretches after it cannot be
+  fitted from the turnout's ports (the data bends away from the straight turnout by more than the pieces follow), there
+  are four ways at the node or one of them is a bridge or a tunnel, the switch stays plain track, and `rail_switch_plain`
+  says why. A stretch that continues the track before it (after a turnout, a bridge or a join of two ways) keeps the pose it
+  continues, position and heading, and finds its way back onto its line over the next 30 to 240 m, so the join has no gap and
+  no kink; the track may then stay up to 2 m from the line of OpenStreetMap there. A passing loop gets two turnouts and
+  ordinary track between them; the game's `Rail_Track_Passing_*` pieces are not used.
 - **Bridges, crossings, objects.** Railway bridges are chains of the game's rail bridge models, level crossings get a
   crossing block and barriers, and signals, buffer stops and platforms stand beside the track; a tunnel is left out
   (`rail_tunnel_omitted`). An abandoned railway gets its profile, bed and a gravel path (a trackbed), no track.
@@ -816,7 +820,7 @@ release does not), the railways of the OpenStreetMap copy are built with the roa
   crossings, bridges and the objects.
 
 The checks of the rail stage are findings of their own, listed in [Troubleshooting](troubleshooting.md#railways):
-`rail_gap`, `rail_kink`, `rail_in_water`, `rail_tunnel_omitted`, `rail_grade`, `rail_grade_change`,
+`rail_gap`, `rail_kink`, `rail_switch_plain`, `rail_in_water`, `rail_tunnel_omitted`, `rail_grade`, `rail_grade_change`,
 `rail_earthwork_large`, `rail_bridge_not_built`, `rail_clearance`, `rail_level_crossing_step` and `road_rail_conflict`.
 No railway object is placed outside the map: what a chain of bridge models would reach past the map's edge is left out
 and reported as `rail_gap`.

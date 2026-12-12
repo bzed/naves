@@ -1659,4 +1659,37 @@ pub mod testing {
     pub fn synthetic_catalog() -> PieceCatalog {
         PieceCatalog::from_models(&synthetic_models()).expect("the synthetic models are complete")
     }
+
+    /// The lengths of the standard set's straights in the game's models (the tens of a millimetre short of 40, 25, 8, 4
+    /// and 2 m), which do not add up to round lengths.
+    pub const REAL_RAIL_STRAIGHTS: [(&str, f64); 5] = [
+        ("40", 39.686_594_41),
+        ("25", 24.999_980_93),
+        ("8", 7.988_285_485),
+        ("4", 3.988_308_854),
+        ("2", 1.988_348_022),
+    ];
+
+    /// The catalog of [`synthetic_models`] with the straights of the standard rail set at the lengths of the game's models
+    /// ([`REAL_RAIL_STRAIGHTS`]): the sums of the straights then leave gaps, as they do in the game.
+    ///
+    /// # Panics
+    /// Never, for the models of this module.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "test-only constructor over models built here"
+    )]
+    pub fn synthetic_catalog_real_straights() -> PieceCatalog {
+        let mut models = synthetic_models();
+        let tracks = format!("{RAIL_PREFIX}tracks\\");
+        for (name, length) in REAL_RAIL_STRAIGHTS {
+            let h = length / 2.0;
+            models.insert(
+                format!("{tracks}rail_tracke_{name}.p3d"),
+                rail(&[[0.0, 0.205, -h], [0.0, 0.205, h]]),
+            );
+        }
+        PieceCatalog::from_models(&models).expect("the synthetic models are complete")
+    }
 }

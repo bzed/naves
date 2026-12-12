@@ -1023,6 +1023,24 @@ pub fn level_ties(graph: &RoadGraph, crossings: &[crate::rail::RailCrossing]) ->
         .collect()
 }
 
+/// The [`LevelTie`] of every stretch that starts or ends at the branch end of a turnout (`lines` as
+/// [`crate::roadplace::place_rail_lines`] gives them): the stretch and the stretch that carries the turnout are held at one
+/// height there, so that there is no step between the turnout and the branch track.
+#[must_use]
+pub fn turnout_ties(lines: &[crate::roadplace::RailLine]) -> Vec<LevelTie> {
+    lines
+        .iter()
+        .filter(|line| line.outcome.is_ok())
+        .flat_map(|line| {
+            line.turnout_ties.iter().map(|t| LevelTie {
+                at: t.at,
+                road: t.stretch.clone(),
+                rail: line.stretch.clone(),
+            })
+        })
+        .collect()
+}
+
 /// [`solve_clearing`] with the level crossings of roads and rails in `ties`: the road and the rail of a tie are held at
 /// one height where their lines cross. The tie is a row of the same problem as everything else: the rail's grade limits
 /// and the road's own are kept before it, so the rail's limits win and the road gets a hump only within its own

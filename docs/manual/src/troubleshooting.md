@@ -127,16 +127,29 @@ set that was tried did (a narrow-gauge line tries the small set and then the sta
 industrial line the standard set and then the small one). The position is the start of the stretch. The same finding says
 that a stretch ends more than 2 cm from its line (the sums of the pieces do not reach it), that a stretch cannot continue
 the track before it (it starts again from its own first point; `rail_kink` tells the heading change), that a bridge falls
-short of its line, and that pieces or objects that would stand beyond the edge of the map are not placed. Change the
+short of its line, that the data turns by a corner of more than 20 degrees where two stretches meet (no piece turns
+that sharply within the tolerance, so the second stretch starts again from its own first point; this is one finding, not a
+`rail_kink` as well), and that pieces or objects that would stand beyond the edge of the map are not placed. Change the
 data (OpenStreetMap) so that the curve is wider, or accept the gap. Only the build reports it, not the GUI or the MCP
 tools.
 
 **`rail_kink` (warning)**
 The track changes heading by more than 1 degree where two stretches of a line meet. The pieces of a line join pose to
 pose, so this only happens where a stretch could not continue the track before it and started again from its own first
-point (the join is then also a `rail_gap` when the two ends are more than 2 cm apart). The message names the stretch and
-the heading change. A switch (three or more stretches at a node) is no kink; the stretches there start on their own. Smooth the
+point (the join is then also a `rail_gap` when the two ends are more than 2 cm apart). A corner of more than 20 degrees
+in the data is reported once, as a `rail_gap`. The message names the stretch and
+the heading change. A switch (three or more stretches at a node) is no kink; the stretches there start on their own, or at
+the ports of a turnout. Smooth the
 line in the data. Only the build reports it, not the GUI or the MCP tools.
+
+**`rail_switch_plain` (warning)**
+Three railway stretches meet at a node (a switch), but no turnout was laid there, so the three stretches stay plain
+track: the track that arrives goes on through the switch as one line, and the diverging stretch starts at its own first point.
+The message says why: the diverging stretch leaves at an angle far from the turnout's, a stretch is shorter than the
+turnout it would have to give up (25 m), the line after the switch cannot be fitted from the turnout's through port or
+the diverging line from its branch end (the data bends away from a straight turnout by more than the pieces can follow),
+or the track set has no turnout of that hand. Nothing is broken; tidy the switch in the data (a longer stretch, the
+branch at about 8 degrees) if a turnout should stand there. Only the build reports it, not the GUI or the MCP tools.
 
 **`rail_in_water` (warning)**
 A railway (its track, or the trackbed of an abandoned line) lies on ground that is in a lake or other water area of

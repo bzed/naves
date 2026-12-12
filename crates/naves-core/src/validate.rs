@@ -215,11 +215,15 @@ pub enum Rule {
     /// A railway that is a tunnel in OpenStreetMap: no tunnel is built, so the line is left out there (warning). Once for
     /// each run of tunnel stretches, naming them.
     RailTunnelOmitted,
+    /// A railway switch (three stretches that meet) that got no turnout (warning): the branch angle is not the turnout's, a
+    /// stretch is shorter than the turnout, the stretches after it cannot be fitted from the turnout's ports or the set has no
+    /// turnout of that hand. The three stretches stay plain track and join pose to pose where they can. The message says why.
+    RailSwitchPlain,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 67] = [
+    pub const ALL: [Rule; 68] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -287,6 +291,7 @@ impl Rule {
         Rule::RailKink,
         Rule::RailInWater,
         Rule::RailTunnelOmitted,
+        Rule::RailSwitchPlain,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -308,6 +313,7 @@ impl Rule {
                 | Rule::RailKink
                 | Rule::RailInWater
                 | Rule::RailTunnelOmitted
+                | Rule::RailSwitchPlain
         )
     }
 
@@ -382,6 +388,7 @@ impl Rule {
             Rule::RailKink => "rail_kink",
             Rule::RailInWater => "rail_in_water",
             Rule::RailTunnelOmitted => "rail_tunnel_omitted",
+            Rule::RailSwitchPlain => "rail_switch_plain",
         }
     }
 }
@@ -574,6 +581,11 @@ fn meeting_violations(net: &PlacedNetwork) -> Vec<Violation> {
 /// pieces pose to pose, so a change this size only comes from a join that could not be made that way.
 pub const RAIL_KINK_DEG: f64 = 1.0;
 
+/// The heading change, in degrees, above which a broken join is a corner of the data (a `rail_gap` of its own, no `rail_kink`):
+/// no piece set turns that much within the lateral tolerance, so the stretch cannot continue the track before it however it is
+/// led in.
+pub const RAIL_CORNER_DEG: f64 = 20.0;
+
 /// How far apart, in metres, a line is looked at for `rail_in_water`: a lake narrower than this may slip between two
 /// samples, as a road piece (25 m apart) may.
 pub const RAIL_WATER_STEP_M: f64 = 5.0;
@@ -632,6 +644,25 @@ pub fn rail_join_violations(
             .and_then(|p| lines.get(p))
             .and_then(|p| p.outcome.as_ref().ok());
         let after = line.outcome.as_ref().ok().and_then(|p| p.pieces.first());
+        let turn = before.zip(after).map(|(before, after)| {
+            ((after.start.heading - before.end.heading + std::f64::consts::PI)
+                .rem_euclid(std::f64::consts::TAU)
+                - std::f64::consts::PI)
+                .to_degrees()
+                .abs()
+        });
+        // a corner of the data that no piece turns and that the lead-in could not round: one finding, not a gap and a kink
+        if let Some(corner) = turn.filter(|t| *t > RAIL_CORNER_DEG) {
+            out.push(violation(
+                Rule::RailGap,
+                at,
+                format!(
+                    "railway stretch {} cannot continue the track before it: the data turns {corner:.0} degrees there, more than the pieces of the set turn within the tolerance; it starts again from its own first point{overlap}",
+                    line.stretch
+                ),
+            ));
+            continue;
+        }
         if gap > closure {
             out.push(violation(
                 Rule::RailGap,
@@ -642,24 +673,38 @@ pub fn rail_join_violations(
                 ),
             ));
         }
-        if let (Some(before), Some(after)) = (before, after) {
-            let turn = (after.start.heading - before.end.heading + std::f64::consts::PI)
-                .rem_euclid(std::f64::consts::TAU)
-                - std::f64::consts::PI;
-            if turn.to_degrees().abs() > RAIL_KINK_DEG {
-                out.push(violation(
-                    Rule::RailKink,
-                    at,
-                    format!(
-                        "railway stretch {} starts {:.1} degrees off the heading of the track before it",
-                        line.stretch,
-                        turn.to_degrees().abs()
-                    ),
-                ));
-            }
+        if let Some(turn) = turn.filter(|t| *t > RAIL_KINK_DEG) {
+            out.push(violation(
+                Rule::RailKink,
+                at,
+                format!(
+                    "railway stretch {} starts {turn:.1} degrees off the heading of the track before it",
+                    line.stretch
+                ),
+            ));
         }
     }
     out
+}
+
+/// The `rail_switch_plain` findings: one for each switch of `lines` that got no turnout although the line goes on through it,
+/// at the switch, with the reason.
+#[must_use]
+pub fn rail_switch_violations(lines: &[RailLine]) -> Vec<Violation> {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let plain = line.plain_switch.as_ref()?;
+            Some(violation(
+                Rule::RailSwitchPlain,
+                plain.at,
+                format!(
+                    "railway switch at node {} got no turnout: {}; its stretches stay plain track",
+                    plain.node, plain.reason
+                ),
+            ))
+        })
+        .collect()
 }
 
 /// The `rail_in_water` findings: for each of `lines` (an id and the points of the line, in map metres), each run along

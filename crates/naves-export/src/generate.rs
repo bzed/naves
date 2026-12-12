@@ -56,7 +56,8 @@ use naves_core::osm::{
 use naves_core::osmcopy::{project_copy, project_data};
 use naves_core::osmkind::{PlaceName, place_names};
 use naves_core::profile::{
-    Profiles, RoadStrip, level_ties, solve_clearing, solve_clearing_tied, split_rail_strips,
+    LevelTie, Profiles, RoadStrip, level_ties, solve_clearing, solve_clearing_tied,
+    split_rail_strips, turnout_ties,
 };
 use naves_core::project::{HeightSolve, Project, Scale};
 use naves_core::rail::{
@@ -86,8 +87,8 @@ use naves_core::smooth::{
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
 use naves_core::validate::{
     Rule, Violation, check_roads, edit_violations, lot_violations, object_violations,
-    rail_in_water_violations, rail_join_violations, rail_tunnel_violations, sort_violations,
-    water_test,
+    rail_in_water_violations, rail_join_violations, rail_switch_violations, rail_tunnel_violations,
+    sort_violations, water_test,
 };
 use naves_formats::osm::OsmData;
 use serde::Serialize;
@@ -697,6 +698,8 @@ pub struct RailInput<'a> {
     pub chains: &'a [Vec<PlacedRoad>],
     /// The steepest grade of a railway (`[rail] max_grade`).
     pub max_grade: f64,
+    /// The stretches that meet the branch end of a turnout ([`RailTrack::branch_ties`]): held at the turnout's height there.
+    pub branch_ties: &'a [LevelTie],
     /// The railway points of the extract, for the tags of level crossings ([`classify_crossings`]).
     pub nodes: &'a [naves_core::railgraph::RailNode],
 }
@@ -751,10 +754,11 @@ pub fn place_once_rails(
     let joint = joint_network(&net, rails.chains, rails.max_grade);
     let joined = join_rails(graph, rails.rails);
     // a road and a rail that cross level are held at one height
-    let ties = level_ties(
+    let mut ties = level_ties(
         &joined,
         &classify_crossings(&joined, base, rails.nodes, &junctions.points),
     );
+    ties.extend_from_slice(rails.branch_ties);
     let (profiles, junctions) =
         solve_clearing_tied(&joint, base, &junctions, &side, &joined, &thickness, &ties)?;
     let (profiles, rail_strips) = split_rail_strips(profiles, roads);
@@ -1434,6 +1438,7 @@ fn plan_roads_from(
                 rails: &rails,
                 chains: &track.chains,
                 max_grade: o.max_grade,
+                branch_ties: &track.branch_ties,
                 nodes: o.nodes,
             }),
     )?;
@@ -1557,6 +1562,7 @@ fn plan_roads_from(
                         rails: &rails,
                         chains: &track.chains,
                         max_grade: o.max_grade,
+                        branch_ties: &track.branch_ties,
                         nodes: o.nodes,
                     }),
             )?;
@@ -1633,6 +1639,9 @@ pub struct RailTrack {
     /// The pieces as road pieces for the height solve, one chain per unbroken run of track
     /// ([`naves_core::roadplace::rail_chains`]).
     pub chains: Vec<Vec<PlacedRoad>>,
+    /// The stretches that start or end at the branch end of a turnout, with the stretch that carries it
+    /// ([`naves_core::profile::turnout_ties`]): the height solve holds them at one height there.
+    pub branch_ties: Vec<LevelTie>,
     /// The solved profile of every chain: its `slots` index the pieces of `chains`, chain after chain.
     pub strips: Vec<RoadStrip>,
     /// The solved height and grade of every piece, by the id of its object.
@@ -2863,6 +2872,7 @@ fn place_rails(
     let (edge_found, clipped) = clip_to_map(&mut lines, map_m, &rails.stretches);
     track.violations.extend(edge_found);
     track.chains = rail_chains(&lines);
+    track.branch_ties = turnout_ties(&lines);
     add_beds(&mut track, rails, &tags);
     track.violations.extend(trackbed_bridge_gaps(rails, &tags));
     track
@@ -2874,6 +2884,7 @@ fn place_rails(
         .extend(rail_join_violations(&lines, &|family| {
             FitRules::for_family(catalog, family).end_closure_m
         }));
+    track.violations.extend(rail_switch_violations(&lines));
     let lengths: BTreeMap<&str, f64> = rails
         .stretches
         .iter()

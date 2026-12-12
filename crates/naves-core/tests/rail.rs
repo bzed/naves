@@ -1355,20 +1355,41 @@ mod lines {
         assert!(lines.first().unwrap().broken_join.is_none());
     }
 
-    #[test]
-    fn a_broken_join_is_a_kink_by_its_heading_and_a_gap_only_above_the_closure() {
-        use naves_core::validate::{Rule, rail_join_violations};
+    /// The two ways of the 90 degree corner, placed; the second stretch starts again from its own first point.
+    fn corner_lines() -> Vec<RailLine> {
         let features = vec![
             way(10, false, &[1, 2], &[(0.0, 0.0), (0.0, 100.0)]),
             way(11, true, &[2, 3], &[(0.0, 100.0), (100.0, 100.0)]),
         ];
-        let lines = lines_of(&build_graph(&features).stretches);
+        lines_of(&build_graph(&features).stretches)
+    }
+
+    /// `lines` with the heading of the first piece of the second stretch turned `degrees` more: a broken join that turns
+    /// by that much (a corner of 90 degrees is a corner of the data, see the next test).
+    fn bent_by(mut lines: Vec<RailLine>, degrees: f64) -> Vec<RailLine> {
+        let first = lines[1]
+            .outcome
+            .as_mut()
+            .unwrap()
+            .pieces
+            .first_mut()
+            .unwrap();
+        let before = first.start.heading;
+        first.start.heading = before + (degrees - 90.0).to_radians();
+        lines
+    }
+
+    #[test]
+    fn a_broken_join_is_a_kink_by_its_heading_and_a_gap_only_above_the_closure() {
+        use naves_core::validate::{Rule, rail_join_violations};
+        // a broken join that turns 8 degrees
+        let lines = bent_by(corner_lines(), 8.0);
         let found = rail_join_violations(&lines, &|_| 0.02);
         let kinks: Vec<_> = found.iter().filter(|v| v.rule == Rule::RailKink).collect();
         assert_eq!(kinks.len(), 1, "{found:?}");
         assert!((kinks[0].at.0 - 0.0).abs() < 1e-6 && (kinks[0].at.1 - 100.0).abs() < 1e-6);
-        // the corner is 90 degrees, and the message says so and names the stretch
-        assert!(kinks[0].message.contains("90.0"), "{}", kinks[0].message);
+        // the message says the heading change and names the stretch
+        assert!(kinks[0].message.contains("8.0"), "{}", kinks[0].message);
         assert!(kinks[0].message.contains("11:"), "{}", kinks[0].message);
         // the distance of the join is below the closure here: no rail_gap
         let (_, gap) = lines[1].broken_join.unwrap();
@@ -1384,6 +1405,25 @@ mod lines {
     }
 
     #[test]
+    fn a_corner_of_the_data_that_no_piece_turns_is_one_finding_not_a_gap_and_a_kink() {
+        use naves_core::validate::{Rule, rail_join_violations};
+        // 90 degrees at node 2: the stretch after it cannot continue, however it is led in
+        let lines = corner_lines();
+        assert!(lines[1].broken_join.is_some(), "{lines:?}");
+        let found = rail_join_violations(&lines, &|_| 0.02);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].rule, Rule::RailGap);
+        assert!((found[0].at.0 - 0.0).abs() < 1e-6 && (found[0].at.1 - 100.0).abs() < 1e-6);
+        assert!(found[0].message.contains("11:"), "{}", found[0].message);
+        assert!(
+            found[0].message.contains("90 degrees"),
+            "{}",
+            found[0].message
+        );
+        assert!(!found[0].message.contains("kink"), "{}", found[0].message);
+    }
+
+    #[test]
     fn the_closure_of_a_join_is_the_one_of_the_set_the_stretch_was_placed_with() {
         use naves_core::validate::{Rule, rail_join_violations};
         let mut features = vec![
@@ -1395,7 +1435,7 @@ mod lines {
                 *set = Family::RailSmall;
             }
         }
-        let lines = lines_of(&build_graph(&features).stretches);
+        let lines = bent_by(lines_of(&build_graph(&features).stretches), 8.0);
         assert_eq!(lines[1].outcome.as_ref().unwrap().set, Family::RailSmall);
         // the small set's closure is asked for, not the standard one's
         let asked = std::cell::RefCell::new(Vec::new());
@@ -1936,6 +1976,18 @@ mod solve {
         at: (f64, f64),
         bridge: bool,
     ) -> f64 {
+        height_within(profiles, net, id, at, bridge, 1.0)
+    }
+
+    /// As `height_at`, for a point up to `reach` m off the strip (the branch end of a turnout is that far off its through route).
+    fn height_within(
+        profiles: &Profiles,
+        net: &PlacedNetwork,
+        id: &str,
+        at: (f64, f64),
+        bridge: bool,
+        reach: f64,
+    ) -> f64 {
         let mut best = (f64::INFINITY, 0.0);
         for strip in &profiles.strips {
             for (k, pair) in strip.joints.windows(2).enumerate() {
@@ -1960,7 +2012,7 @@ mod solve {
                 }
             }
         }
-        assert!(best.0 < 1.0, "no strip of {id} at {at:?}");
+        assert!(best.0 < reach, "no strip of {id} at {at:?}");
         best.1
     }
 
@@ -1997,6 +2049,54 @@ mod solve {
             25.0,
         );
         (network(vec![road, rail]), graph)
+    }
+
+    #[test]
+    fn the_branch_of_a_turnout_is_held_at_the_height_of_the_turnout() {
+        use naves_core::catalog::testing::synthetic_catalog;
+        use naves_core::profile::turnout_ties;
+        use naves_core::roadnet::build_graph;
+        use naves_core::roadplace::{place_rail_lines, rail_chains};
+        // a switch at (1000, 500): the line comes from the south, goes on north, a branch leaves to the east; the ground rises
+        // steeply towards the east, so that the two lines would stand at their own heights where they meet
+        let features = [
+            super::rail(10, &[1, 2], &[(1000.0, 400.0), (1000.0, 500.0)]),
+            super::rail(11, &[2, 3], &[(1000.0, 500.0), (1000.0, 700.0)]),
+            super::rail(
+                12,
+                &[2, 4],
+                &[(1000.0, 500.0), (1021.1, 650.0), (1042.2, 800.0)],
+            ),
+        ];
+        let lines = place_rail_lines(
+            &synthetic_catalog(),
+            &build_graph(&features).stretches,
+            &|_| false,
+            &|_| false,
+        );
+        let net = network(rail_chains(&lines));
+        let ties = turnout_ties(&lines);
+        // the branch starts at the end of the turnout of the stretch before the switch, and only it
+        assert_eq!(ties.len(), 1, "{ties:?}");
+        assert_eq!(ties[0].road, "10:1-2");
+        assert_eq!(ties[0].rail, "12:2-4");
+        let at = ties[0].at;
+        let hm = terrain(221, 10.0, |x, _| 5.0 * x);
+        let gap = |p: &Profiles| {
+            (height_within(p, &net, "10:1-2", at, false, 5.0)
+                - height_at(p, &net, "12:2-4", at, false))
+            .abs()
+        };
+        let graph = RoadGraph::default();
+        let held = solve_tied(&net, &hm, &graph, &ties, &|_| None);
+        // (the solve already puts a strip that starts on a joint of another at that joint's height here: the tie is the
+        // guarantee for the cases where it does not, and it must not hurt)
+        assert!(gap(&held) < 0.1, "held {}", gap(&held));
+        for strip in &held.strips {
+            for g in grades(strip) {
+                assert!(g.abs() <= RAIL_MAX_GRADE + 1e-6, "rail grade {g}");
+            }
+        }
     }
 
     #[test]
@@ -3627,6 +3727,118 @@ mod turnouts {
         // the toe stretch ends at the toe
         let toe = port(&turnout.model, turnout.origin, 0);
         assert!((toe.x - turnout.start.x).hypot(toe.y - turnout.start.y) < 1e-6);
+    }
+
+    /// A line north from (0, 0) to the switch node 2 at (0, 100), whose through stretch goes on `bend` degrees east of north
+    /// (the data bends there, the turnout's through route does not) and a branch that leaves 10 degrees east of that.
+    fn bent_switch(bend: f64) -> Vec<Feature> {
+        let leg = |degrees: f64, length: f64| {
+            let (s, c) = degrees.to_radians().sin_cos();
+            (s * length, 100.0 + c * length)
+        };
+        let run = |degrees: f64| {
+            let mut points = vec![(0.0, 100.0)];
+            points.extend((1..=6).map(|k| leg(degrees, 50.0 * f64::from(k))));
+            points
+        };
+        vec![
+            way(10, [1, 2], &[(0.0, 0.0), (0.0, 100.0)]),
+            way(11, [2, 3], &run(bend)),
+            way(12, [2, 4], &run(bend + 10.0)),
+        ]
+    }
+
+    #[test]
+    fn a_stretch_that_goes_on_through_a_switch_may_end_half_a_metre_off_to_save_pieces() {
+        use naves_core::catalog::testing::synthetic_catalog_real_straights;
+        // the game's straights do not add up to round lengths: 200 m takes 8 pieces to 2 cm and 6 within 0.5 m
+        let catalog = synthetic_catalog_real_straights();
+        let place = |features: &[Feature]| {
+            place_rail_lines(
+                &catalog,
+                &build_graph(features).stretches,
+                &|_| false,
+                &|_| false,
+            )
+        };
+        let mut features = switch(true);
+        features[0] = way(10, [1, 2], &[(0.0, -100.0), (0.0, 100.0)]);
+        let through = place(&features);
+        let before = line_of(&through, "10:").outcome.as_ref().unwrap();
+        // the turnout is its last piece; the miss of the stretch itself is the slack
+        let n = before.pieces.len() - 1;
+        let alone = place(&features[..1]);
+        let strict = line_of(&alone, "10:").outcome.as_ref().unwrap();
+        assert!(strict.pieces.len() >= 8, "{}", strict.pieces.len());
+        assert!(n <= 6, "{n} pieces in front of the switch");
+        assert_eq!(turnouts_of(&through).len(), 1, "{through:?}");
+    }
+
+    #[test]
+    fn a_leg_whose_line_bends_away_from_the_turnout_still_starts_at_its_port() {
+        // 9 and 11 degrees: the turnout's through route is straight, the data leaves the node bent; the stretches after the
+        // turnout start at its ports and find their way back to the line, none starts again inside the turnout (9 degrees
+        // is a case where the branch did not fit from the turnout's branch end, 11 where the through stretch did not)
+        for bend in [9.0, 11.0] {
+            leg_starts_at_its_port(bend);
+        }
+    }
+
+    fn leg_starts_at_its_port(bend: f64) {
+        let lines = lines(&bent_switch(bend));
+        assert_eq!(turnouts_of(&lines).len(), 1, "{bend}: {lines:?}");
+        assert!(lines.iter().all(|l| l.outcome.is_ok()), "{lines:?}");
+        assert!(
+            lines.iter().all(|l| l.broken_join.is_none()),
+            "{:?}",
+            lines
+                .iter()
+                .map(|l| (&l.stretch, l.broken_join))
+                .collect::<Vec<_>>()
+        );
+        let found = naves_core::validate::rail_join_violations(&lines, &|_| 0.02);
+        assert!(found.is_empty(), "{found:?}");
+        // each leg starts exactly at its port, with its heading
+        let first = line_of(&lines, "10:").outcome.as_ref().unwrap();
+        let turnout = first.pieces.last().unwrap();
+        for (prefix, n) in [("11:", 1), ("12:", 2)] {
+            let start = line_of(&lines, prefix)
+                .outcome
+                .as_ref()
+                .unwrap()
+                .pieces
+                .first()
+                .unwrap()
+                .start;
+            let at = port(&turnout.model, turnout.origin, n);
+            assert!(
+                (start.x - at.x).hypot(start.y - at.y) < 1e-6
+                    && (start.heading - at.heading).abs() < 1e-9,
+                "{bend} {prefix}: {start:?} {at:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_switch_whose_leg_is_shorter_than_the_turnout_stays_plain_and_says_why() {
+        use naves_core::validate::{Rule, rail_switch_violations};
+        // the through stretch after the switch is 20 m, the turnout 25 m
+        let mut features = switch(true);
+        features[1] = way(11, [2, 3], &[(0.0, 100.0), (0.0, 120.0)]);
+        let lines = lines(&features);
+        assert_eq!(turnouts_of(&lines).len(), 0, "{lines:?}");
+        assert!(lines.iter().all(|l| l.outcome.is_ok()), "{lines:?}");
+        let found = rail_switch_violations(&lines);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].rule, Rule::RailSwitchPlain);
+        assert!(
+            found[0].message.contains("shorter than the turnout"),
+            "{}",
+            found[0].message
+        );
+        assert!((found[0].at.0 - 0.0).abs() < 1e-6 && (found[0].at.1 - 100.0).abs() < 1e-6);
+        // a switch that got its turnout says nothing
+        assert_eq!(rail_switch_violations(&self::lines(&switch(true))).len(), 0);
     }
 
     #[test]

@@ -213,7 +213,11 @@ fn classify(ends: [Arm; 3]) -> Option<Switch> {
 /// arriving one does not). `None` when the catalog has no turnout of that hand, when the diverging stretch does not leave
 /// at about the turnout's branch angle (between [`ANGLE_MIN_RATIO`] and [`ANGLE_MAX_RATIO`] of it), when the arriving
 /// track is more than [`HEADING_TOLERANCE_DEG`] off the switch's direction, or when one of the two is shorter than the
-/// part of the turnout it holds and [`MARGIN_M`].
+/// part of the turnout it holds and [`MARGIN_M`]. The error says which of these it is, for people.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the reasons a turnout is refused, then the pose of each port"
+)]
 pub(crate) fn place_turnout(
     catalog: &PieceCatalog,
     set: Family,
@@ -221,7 +225,7 @@ pub(crate) fn place_turnout(
     from_toe: bool,
     arrival: Pose,
     holders: [f64; 2],
-) -> Option<Turnout> {
+) -> Result<Turnout, String> {
     let part = if switch.right {
         RailPart::TurnoutR
     } else {
@@ -230,31 +234,61 @@ pub(crate) fn place_turnout(
     let piece = catalog
         .rail(set)
         .iter()
-        .find(|p| p.part == part && p.ports.len() == 3)?;
-    let [toe, heel, branch] = <[Pose; 3]>::try_from(piece.ports.as_slice()).ok()?;
+        .find(|p| p.part == part && p.ports.len() == 3)
+        .ok_or_else(|| {
+            format!(
+                "the {} set has no {} turnout",
+                if set == Family::RailSmall {
+                    "small"
+                } else {
+                    "standard"
+                },
+                if switch.right {
+                    "right-hand"
+                } else {
+                    "left-hand"
+                }
+            )
+        })?;
+    let [toe, heel, branch] = <[Pose; 3]>::try_from(piece.ports.as_slice())
+        .map_err(|_| "the turnout model has no three ports".to_string())?;
     let through_m = (heel.x - toe.x).hypot(heel.y - toe.y);
     let branch_angle = wrap(branch.heading - toe.heading).abs();
     if !(through_m.is_finite() && through_m > 1.0 && branch_angle > 1e-3) {
-        return None;
+        return Err("the turnout model has no usable through route".to_string());
     }
     if switch.angle < ANGLE_MIN_RATIO * branch_angle
         || switch.angle > ANGLE_MAX_RATIO * branch_angle
     {
-        return None;
+        return Err(format!(
+            "the diverging stretch leaves {:.0} degrees off the through line, the turnout's branch {:.0}",
+            switch.angle.to_degrees(),
+            branch_angle.to_degrees()
+        ));
     }
     // the diverging stretch loses what lies between the arriving port and the branch end along the line, if it is ahead
     let arriving_port = if from_toe { toe } else { heel };
     let branch_ahead = (branch.y - arriving_port.y).abs().max(0.0);
     let [other_through, diverging] = holders;
     let ahead = if from_toe { branch_ahead } else { 0.0 };
-    if other_through < through_m + MARGIN_M || diverging < ahead + MARGIN_M {
-        return None;
+    if other_through < through_m + MARGIN_M {
+        return Err(format!(
+            "the through stretch after the switch is {other_through:.1} m long, shorter than the turnout ({through_m:.1} m)"
+        ));
+    }
+    if diverging < ahead + MARGIN_M {
+        return Err(format!(
+            "the diverging stretch is {diverging:.1} m long, shorter than the part of the turnout it holds ({ahead:.1} m)"
+        ));
     }
     // the heading the line has where the switch geometry says it flows
     let along = switch.direction.0.atan2(switch.direction.1);
     let expected = if from_toe { along } else { wrap(along + PI) };
-    if wrap(arrival.heading - expected).abs().to_degrees() > HEADING_TOLERANCE_DEG {
-        return None;
+    let off = wrap(arrival.heading - expected).abs().to_degrees();
+    if off > HEADING_TOLERANCE_DEG {
+        return Err(format!(
+            "the track that arrives is {off:.0} degrees off the direction of the switch"
+        ));
     }
     // the model's through direction in the world: toe to heel
     let world = if from_toe {
@@ -299,7 +333,7 @@ pub(crate) fn place_turnout(
         heading: arrival.heading,
         ..if from_toe { heel_world } else { toe_world }
     };
-    Some(Turnout {
+    Ok(Turnout {
         piece: FitPiece {
             model: piece.model.clone(),
             origin,
@@ -354,9 +388,137 @@ pub(crate) fn end_at(path: &[(f64, f64)], at: (f64, f64)) -> Vec<(f64, f64)> {
     out
 }
 
+/// How far ahead of a pose the line it continues is looked for when the line does not leave the pose the way the track
+/// does, in metres: tried in turn, the shortest first (a turn of 11 degrees takes two 5 degree arcs, 50 m).
+pub(crate) const LEAD_IN_M: [f64; 4] = [30.0, 60.0, 120.0, 240.0];
+
+/// `path` led in from the pose `from`: a smooth curve (a Hermite spline with the heading of the pose at its start and the
+/// direction of the line at its end) from the pose to the point of `path` `lead_m` metres beyond the one nearest to the pose,
+/// then the rest of `path`. The track that follows it leaves the pose with the pose's heading (no kink) and finds its way
+/// onto the line over those `lead_m` metres, where a straight lead from the pose to the next point of the line cannot be
+/// followed by track that has to keep the pose's heading. `None` where the pose is too near the end of `path` (within 2 m) to
+/// lead in, where the end of the lead is within 1 m of the pose, or where the line leaves the pose more than 90 degrees off
+/// its heading.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the names of a Hermite spline: segment ends a-d, parameter t"
+)]
+pub(crate) fn lead_in(path: &[(f64, f64)], from: Pose, lead_m: f64) -> Option<Vec<(f64, f64)>> {
+    let at = (from.x, from.y);
+    let i = foot(path, at)?;
+    let (a, b) = (*path.get(i)?, *path.get(i + 1)?);
+    let (_, t) = crate::railgraph::nearest_on_segment(a, b, at);
+    // arc length of each point of the path
+    let mut along = Vec::with_capacity(path.len());
+    let mut run = 0.0;
+    for (k, p) in path.iter().enumerate() {
+        if let Some(q) = k.checked_sub(1).and_then(|k| path.get(k)) {
+            run += (p.0 - q.0).hypot(p.1 - q.1);
+        }
+        along.push(run);
+    }
+    let total = *along.last()?;
+    let s_foot = along.get(i)? + t * (b.0 - a.0).hypot(b.1 - a.1);
+    if !(total - s_foot > 2.0 && lead_m.is_finite() && lead_m > 0.0) {
+        return None;
+    }
+    let s_end = (s_foot + lead_m).min(total);
+    // the segment the end of the lead lies on
+    let j = along
+        .iter()
+        .rposition(|&s| s <= s_end)
+        .map(|j| j.min(path.len().saturating_sub(2)))?;
+    let (c, d) = (*path.get(j)?, *path.get(j + 1)?);
+    let seg = (d.0 - c.0).hypot(d.1 - c.1);
+    if seg <= 1e-9 {
+        return None;
+    }
+    let u = (s_end - along.get(j)?) / seg;
+    let end = (c.0 + u * (d.0 - c.0), c.1 + u * (d.1 - c.1));
+    let tangent = ((d.0 - c.0) / seg, (d.1 - c.1) / seg);
+    let chord = (end.0 - at.0).hypot(end.1 - at.1);
+    if chord < 1.0 {
+        return None;
+    }
+    let (sin, cos) = from.heading.sin_cos();
+    if sin * tangent.0 + cos * tangent.1 < 0.0 {
+        return None;
+    }
+    // a Hermite spline with tangents of the length of the chord: gentle curvature at both ends
+    let steps = (chord / 4.0).ceil().max(4.0);
+    let mut out = vec![at];
+    let mut k = 1.0;
+    while k < steps {
+        let t = k / steps;
+        let (t2, t3) = (t * t, t * t * t);
+        let (h00, h10, h01, h11) = (
+            2.0 * t3 - 3.0 * t2 + 1.0,
+            t3 - 2.0 * t2 + t,
+            -2.0 * t3 + 3.0 * t2,
+            t3 - t2,
+        );
+        out.push((
+            h00 * at.0 + h10 * sin * chord + h01 * end.0 + h11 * tangent.0 * chord,
+            h00 * at.1 + h10 * cos * chord + h01 * end.1 + h11 * tangent.1 * chord,
+        ));
+        k += 1.0;
+    }
+    out.push(end);
+    out.extend(
+        path.iter()
+            .zip(&along)
+            .filter(|(_, s)| **s > s_end + 0.5)
+            .map(|(p, _)| *p),
+    );
+    Some(out)
+}
+
 /// The length of the stretch `index` in metres, 0 where there is none.
 pub(crate) fn length_of(stretches: &[Stretch], index: usize) -> f64 {
     stretches
         .get(index)
         .map_or(0.0, |s| polyline_length(&s.points))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pose(x: f64, y: f64, heading: f64) -> Pose {
+        Pose { x, y, heading }
+    }
+
+    #[test]
+    fn a_lead_in_leaves_the_pose_with_its_heading_and_meets_the_line_with_the_lines_direction() {
+        // a line north along x = 5, a pose 5 m west of it heading north
+        let path: Vec<(f64, f64)> = (0..=10).map(|i| (5.0, 10.0 * f64::from(i))).collect();
+        let led = lead_in(&path, pose(0.0, 20.0, 0.0), 60.0).unwrap();
+        assert_eq!(led.first(), Some(&(0.0, 20.0)));
+        // it starts straight on (the heading of the pose) ...
+        let (a, b) = (led[0], led[1]);
+        assert!((b.0 - a.0).abs() < 0.5 * (b.1 - a.1).abs(), "{a:?} {b:?}");
+        // ... reaches the line 60 m beyond the foot of the pose, and the rest of the line follows
+        let join = led.iter().position(|p| (p.1 - 80.0).abs() < 1e-6).unwrap();
+        assert!((led[join].0 - 5.0).abs() < 1e-6, "{:?}", led[join]);
+        assert_eq!(led.last(), Some(&(5.0, 100.0)));
+        // the points of the lead are smooth: no step is longer than a few metres
+        assert!(
+            led.windows(2)
+                .all(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1) < 12.0)
+        );
+    }
+
+    #[test]
+    fn there_is_no_lead_in_at_the_end_of_the_line_or_against_it() {
+        let path = vec![(0.0, 0.0), (0.0, 100.0)];
+        // within 2 m of the end
+        assert!(lead_in(&path, pose(0.0, 99.0, 0.0), 30.0).is_none());
+        // the pose heads against the line
+        assert!(lead_in(&path, pose(1.0, 10.0, std::f64::consts::PI), 30.0).is_none());
+        // not a number
+        assert!(lead_in(&path, pose(0.0, 10.0, 0.0), f64::NAN).is_none());
+        // a lead longer than what is left ends at the end of the line
+        let led = lead_in(&path, pose(1.0, 50.0, 0.0), 240.0).unwrap();
+        assert_eq!(led.last(), Some(&(0.0, 100.0)));
+    }
 }

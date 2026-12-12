@@ -9123,6 +9123,12 @@ fn rail_fit_probe(dir: &Path, project: &Project, tools: &Tools) {
     }
     let (mut pieces, mut km, mut gaps, mut out) = (0usize, 0.0, 0usize, 0usize);
     for line in &lines {
+        if let Some(p) = &line.plain_switch {
+            println!(
+                "PLAIN {} node {} at {:?}: {}",
+                line.stretch, p.node, p.at, p.reason
+            );
+        }
         let len: f64 = stretches
             .iter()
             .find(|s| s.id == line.stretch)
