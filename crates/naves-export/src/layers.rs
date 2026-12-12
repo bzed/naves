@@ -506,21 +506,36 @@ const NEAREST_STEPS: usize = 4;
 
 /// The palette of one tile and the classes its slots have no room for.
 ///
-/// Slot 0 takes the class with the most mask pixels of the tile, then the slots take the rest in descending order;
-/// of two equal counts the class that comes first in [`SurfaceClass::ALL`] wins, so a build is the same every time.
-/// Every other class of the tile comes back in the second map, mapped to the class of the palette it is drawn with
+/// A class that ground edits painted on at least `min_edited` of its pixels (`edited`; no class qualifies with 0 or
+/// with no entry) is a priority class: the priority classes take the slots first, the one with the most edited pixels
+/// first, then the one with the most pixels. The other classes follow by pixel count. Slot 0 is the first of them; of
+/// equal counts the class that comes first in [`SurfaceClass::ALL`] wins, so a build is the same every time.
+/// Every class without a slot comes back in the second map, mapped to the class of the palette it is drawn with
 /// (the fixed nearest table, followed until a class of the palette is reached); its pixels take that class's slot.
 #[must_use]
 pub fn tile_palette(
     counts: &BTreeMap<SurfaceClass, u32>,
+    edited: &BTreeMap<SurfaceClass, u32>,
+    min_edited: u32,
 ) -> (Palette, BTreeMap<SurfaceClass, SurfaceClass>) {
-    // a `BTreeMap` is in the order of the classes, so a stable sort by count keeps the ties in that order
+    let edited_of = |class: &SurfaceClass| edited.get(class).copied().unwrap_or(0);
+    let priority = |class: &SurfaceClass| {
+        let n = edited_of(class);
+        n > 0 && n >= min_edited
+    };
+    // a `BTreeMap` is in the order of the classes, so a stable sort keeps the ties in that order
     let mut ranked: Vec<(SurfaceClass, u32)> = counts
         .iter()
         .filter(|(_, count)| **count > 0)
         .map(|(class, count)| (*class, *count))
         .collect();
-    ranked.sort_by_key(|(_, count)| Reverse(*count));
+    ranked.sort_by_key(|(class, count)| {
+        if priority(class) {
+            (0_u8, Reverse(edited_of(class)), Reverse(*count))
+        } else {
+            (1_u8, Reverse(0), Reverse(*count))
+        }
+    });
     let mut slots = [None; SLOTS];
     for (slot, (class, _)) in slots.iter_mut().zip(&ranked) {
         *slot = Some(*class);
@@ -591,6 +606,9 @@ pub struct LayerSet {
     /// Mask pixels per ground class that a tile draws with the slot of another class, summed over the whole map:
     /// what the `ground_class_merged` report reads.
     pub merged: BTreeMap<SurfaceClass, u64>,
+    /// The tiles where a class that ground edits painted had no slot and is drawn as the nearest class, with those
+    /// classes: what the `ground_edit_merged` warning and report entry read.
+    pub edit_merged: Vec<((u32, u32), Vec<SurfaceClass>)>,
     /// Mask pixels the map writes, the overlaps of the tiles included: the whole that `merged` counts a share of.
     pub pixels: u64,
     /// Share of the map that the imagery covers (0 without imagery).
@@ -743,37 +761,62 @@ fn render_tile(
     })
 }
 
-/// The mask pixels of a tile per ground class, the overlap included: every pixel the mask writes has a slot.
+/// The mask pixels of a tile per ground class, the overlap included: every pixel the mask writes has a slot. The
+/// second map counts the pixels whose cell a ground edit painted, by the class of that cell.
 fn tile_counts(
     grid: &TileGrid,
     map_size_m: f64,
     (tx, ty): (u32, u32),
     surfaces: &SurfaceGrid,
-) -> BTreeMap<SurfaceClass, u32> {
+) -> (BTreeMap<SurfaceClass, u32>, BTreeMap<SurfaceClass, u32>) {
     let mut counts: BTreeMap<SurfaceClass, u32> = BTreeMap::new();
+    let mut edited: BTreeMap<SurfaceClass, u32> = BTreeMap::new();
     for py in 0..grid.tile_px {
         for px in 0..grid.tile_px {
             let (x, y) = grid.pixel_pos(map_size_m, grid.global_px((tx, ty), px, py));
-            *counts.entry(surfaces.at(x, y)).or_insert(0) += 1;
+            let (col, row) = surfaces.cell_at(x, y);
+            let index = surfaces.cell_index(col, row);
+            let class = index
+                .and_then(|index| surfaces.class_of(index))
+                .unwrap_or(SurfaceClass::Grass);
+            *counts.entry(class).or_insert(0) += 1;
+            if index.is_some_and(|index| surfaces.is_edited(index)) {
+                *edited.entry(class).or_insert(0) += 1;
+            }
         }
     }
-    counts
+    (counts, edited)
 }
 
-/// The palette of one tile and how many of its pixels each merged class costs.
+/// The fewest edited pixels that give a class a slot: 16 square metres of them, rounded up.
+fn min_edited_pixels(grid: &TileGrid) -> u32 {
+    let area = grid.px_m * grid.px_m;
+    let most = grid.tile_px.saturating_mul(grid.tile_px);
+    (1..=most)
+        .find(|n| f64::from(*n) * area >= 16.0)
+        .unwrap_or(most)
+}
+
+/// The palette of one tile, how many of its pixels each merged class costs, and the classes among the merged ones
+/// that ground edits painted.
 fn tile_slots(
     grid: &TileGrid,
     map_size_m: f64,
     tile: (u32, u32),
     surfaces: &SurfaceGrid,
-) -> (TileSlots, BTreeMap<SurfaceClass, u64>) {
-    let counts = tile_counts(grid, map_size_m, tile, surfaces);
-    let (palette, merged) = tile_palette(&counts);
+) -> (TileSlots, BTreeMap<SurfaceClass, u64>, Vec<SurfaceClass>) {
+    let (counts, edited) = tile_counts(grid, map_size_m, tile, surfaces);
+    let (palette, merged) = tile_palette(&counts, &edited, min_edited_pixels(grid));
     let pixels = merged
         .keys()
         .map(|class| (*class, u64::from(counts.get(class).copied().unwrap_or(0))))
         .collect();
-    (TileSlots { palette, merged }, pixels)
+    let edit_merged = merged
+        .keys()
+        .filter(|class| edited.get(class).is_some_and(|n| *n > 0))
+        .copied()
+        .collect();
+    (TileSlots { palette, merged }, pixels, edit_merged)
 }
 
 /// Builds satellite images, masks and tile materials for the whole map.
@@ -809,13 +852,13 @@ pub fn build_layers(
         border: &border,
     };
     // A tile's mask cannot be drawn before its palette is known, so the classes of every tile are counted first.
-    let palettes: Vec<(TileSlots, BTreeMap<SurfaceClass, u64>)> = coords
+    let palettes: Vec<(TileSlots, BTreeMap<SurfaceClass, u64>, Vec<SurfaceClass>)> = coords
         .par_iter()
         .map(|&tile| tile_slots(&grid, map_size_m, tile, surfaces))
         .collect();
     let merged = palettes
         .iter()
-        .fold(BTreeMap::new(), |mut all, (_, pixels)| {
+        .fold(BTreeMap::new(), |mut all, (_, pixels, _)| {
             for (class, count) in pixels {
                 *all.entry(*class).or_insert(0) += count;
             }
@@ -828,7 +871,7 @@ pub fn build_layers(
     let rendered: Vec<TileImages> = coords
         .par_iter()
         .zip(palettes.par_iter())
-        .map(|(&tile, (slots, _))| {
+        .map(|(&tile, (slots, _, _))| {
             render_tile(hm, &grid, map_size_m, tile, &ground, slots, imagery)
         })
         .collect::<Result<_, _>>()?;
@@ -840,7 +883,11 @@ pub fn build_layers(
     let mut files = Vec::with_capacity(coords.len() * 3);
     let mut addons = BTreeSet::new();
     let mut classes = BTreeSet::new();
-    for ((&(tx, ty), images), (slots, _)) in coords.iter().zip(rendered).zip(&palettes) {
+    let mut edit_merged = Vec::new();
+    for ((&(tx, ty), images), (slots, _, edit)) in coords.iter().zip(rendered).zip(&palettes) {
+        if !edit.is_empty() {
+            edit_merged.push(((tx, ty), edit.clone()));
+        }
         rvmats.push(format!("{prefix}\\data\\layers\\p_{tx:03}-{ty:03}.rvmat"));
         files.push((
             format!("data/layers/s_{tx:03}_{ty:03}_lco.png"),
@@ -891,6 +938,7 @@ pub fn build_layers(
         addons,
         classes,
         merged,
+        edit_merged,
         pixels,
         imagery_share,
     })

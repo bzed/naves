@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A ground class that your edits painted on at least 16 square metres of a terrain tile gets a material slot of that
+  tile before the other classes. When a tile has more edited classes than slots the build warns `ground edits in
+  tile X,Y use more ground classes than a tile can draw` and `build/report.json` counts those tiles in
+  `ground.ground_edit_merged`.
+
 - The Ground level paints its ground cover: **Paint** (`B`) paints the class the selector shows and the edge the
   settings say, **Edge** (`R`) sets how soft the edge between two classes is, **Shift** erases back to what the map
   decided, and `,`/`.` (and Alt+wheel) change the brush's size. One drag is one stroke and one undo step in

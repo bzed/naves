@@ -668,7 +668,7 @@ fn four_classes_fill_four_slots() {
         (SurfaceClass::Rock, 300),
         (SurfaceClass::ForestConifer, 700),
     ]);
-    let (palette, merged) = tile_palette(&counts);
+    let (palette, merged) = tile_palette(&counts, &BTreeMap::new(), 0);
     assert_eq!(
         palette.slots,
         [
@@ -684,7 +684,7 @@ fn four_classes_fill_four_slots() {
 #[test]
 fn a_tile_with_two_classes_leaves_slots_two_and_three_empty() {
     let counts = BTreeMap::from([(SurfaceClass::Snow, 40), (SurfaceClass::Rock, 5_000)]);
-    let (palette, merged) = tile_palette(&counts);
+    let (palette, merged) = tile_palette(&counts, &BTreeMap::new(), 0);
     assert_eq!(
         palette.slots,
         [
@@ -706,13 +706,17 @@ fn equal(classes: &[SurfaceClass]) -> BTreeMap<SurfaceClass, u32> {
 fn five_equal_classes_merge_the_rarest_by_the_table() {
     // five classes with the same count: the four that come first in `SurfaceClass::ALL` take the slots, and the
     // meadow follows the fixed table to grass, which has slot 0
-    let (palette, merged) = tile_palette(&equal(&[
-        SurfaceClass::Meadow,
-        SurfaceClass::Soil,
-        SurfaceClass::ForestConifer,
-        SurfaceClass::Rock,
-        SurfaceClass::Grass,
-    ]));
+    let (palette, merged) = tile_palette(
+        &equal(&[
+            SurfaceClass::Meadow,
+            SurfaceClass::Soil,
+            SurfaceClass::ForestConifer,
+            SurfaceClass::Rock,
+            SurfaceClass::Grass,
+        ]),
+        &BTreeMap::new(),
+        0,
+    );
     assert_eq!(
         palette.slots,
         [
@@ -730,13 +734,17 @@ fn five_equal_classes_merge_the_rarest_by_the_table() {
 
     // a target that is not in the palette is followed again: sand goes to soil, soil has no table row, so the
     // chain ends in slot 0
-    let (palette, merged) = tile_palette(&equal(&[
-        SurfaceClass::Sand,
-        SurfaceClass::Snow,
-        SurfaceClass::Meadow,
-        SurfaceClass::Rock,
-        SurfaceClass::Grass,
-    ]));
+    let (palette, merged) = tile_palette(
+        &equal(&[
+            SurfaceClass::Sand,
+            SurfaceClass::Snow,
+            SurfaceClass::Meadow,
+            SurfaceClass::Rock,
+            SurfaceClass::Grass,
+        ]),
+        &BTreeMap::new(),
+        0,
+    );
     assert_eq!(
         palette.slots,
         [
@@ -749,13 +757,17 @@ fn five_equal_classes_merge_the_rarest_by_the_table() {
     assert_eq!(merged.get(&SurfaceClass::Sand), Some(&SurfaceClass::Grass));
 
     // the two forest floors point at each other: the cycle ends in slot 0 as well
-    let (palette, merged) = tile_palette(&equal(&[
-        SurfaceClass::ForestDeciduous,
-        SurfaceClass::Meadow,
-        SurfaceClass::Soil,
-        SurfaceClass::Rock,
-        SurfaceClass::Grass,
-    ]));
+    let (palette, merged) = tile_palette(
+        &equal(&[
+            SurfaceClass::ForestDeciduous,
+            SurfaceClass::Meadow,
+            SurfaceClass::Soil,
+            SurfaceClass::Rock,
+            SurfaceClass::Grass,
+        ]),
+        &BTreeMap::new(),
+        0,
+    );
     assert_eq!(
         palette.slots,
         [
@@ -979,7 +991,7 @@ fn masks_follow_cell_classes() {
                     *all.entry(*class).or_insert(0) += 1;
                     all
                 });
-            let (palette, merged) = tile_palette(&counts);
+            let (palette, merged) = tile_palette(&counts, &BTreeMap::new(), 0);
             with_merges += usize::from(!merged.is_empty());
             // a class the palette has no slot for is drawn with the class it is merged into
             let slot = |class: SurfaceClass| {
@@ -1466,7 +1478,7 @@ fn overlap_pixels_agree_in_neighbouring_tiles() {
                     *all.entry(class).or_insert(0_u32) += 1;
                     all
                 });
-            let (palette, _) = tile_palette(&counts);
+            let (palette, _) = tile_palette(&counts, &BTreeMap::new(), 0);
             let mask = mask_of(&set, tile);
             for py in 0..g.tile_px {
                 for px in 0..g.tile_px {
@@ -1560,4 +1572,102 @@ fn satellite_mixes_class_colours_in_band() {
         }
     }
     assert!(between > 0, "no pixel mixes the two colours");
+}
+
+// ---- ground edits and the palette ----
+
+/// Five classes on a tile, the meadow the rarest.
+fn five_counts() -> BTreeMap<SurfaceClass, u32> {
+    BTreeMap::from([
+        (SurfaceClass::Grass, 900),
+        (SurfaceClass::Rock, 800),
+        (SurfaceClass::Soil, 700),
+        (SurfaceClass::ForestConifer, 600),
+        (SurfaceClass::Meadow, 10),
+    ])
+}
+
+#[test]
+fn edited_class_takes_a_slot() {
+    let edited = BTreeMap::from([(SurfaceClass::Meadow, 10)]);
+    let (palette, merged) = tile_palette(&five_counts(), &edited, 5);
+    assert_eq!(palette.slots[0], Some(SurfaceClass::Meadow));
+    assert_eq!(palette.slots[1], Some(SurfaceClass::Grass));
+    // the forest floor is the rarest of the others now and is the one that is merged
+    assert!(!merged.contains_key(&SurfaceClass::Meadow));
+    assert!(
+        merged.contains_key(&SurfaceClass::ForestConifer),
+        "{merged:?}"
+    );
+}
+
+#[test]
+fn small_edit_does_not_take_a_slot() {
+    let edited = BTreeMap::from([(SurfaceClass::Meadow, 1)]);
+    let with = tile_palette(&five_counts(), &edited, 5);
+    let without = tile_palette(&five_counts(), &BTreeMap::new(), 0);
+    assert_eq!(with, without);
+    assert!(with.1.contains_key(&SurfaceClass::Meadow));
+}
+
+#[test]
+fn no_edits_same_palette_as_before() {
+    let counts = BTreeMap::from([
+        (SurfaceClass::Soil, 500),
+        (SurfaceClass::Grass, 900),
+        (SurfaceClass::Rock, 300),
+    ]);
+    let (palette, _) = tile_palette(&counts, &BTreeMap::new(), 7);
+    assert_eq!(
+        palette.slots,
+        [
+            Some(SurfaceClass::Grass),
+            Some(SurfaceClass::Soil),
+            Some(SurfaceClass::Rock),
+            None,
+        ]
+    );
+}
+
+#[test]
+fn five_edited_classes_report() {
+    // five classes in every tile, all of them painted by edits: one of them has no slot and is reported
+    let class = |row: u32| match row % 16 {
+        0..=2 => SurfaceClass::Rock,
+        3..=5 => SurfaceClass::Grass,
+        6..=8 => SurfaceClass::ForestConifer,
+        9..=11 => SurfaceClass::Soil,
+        _ => SurfaceClass::Meadow,
+    };
+    let mut grid = SurfaceGrid::from_fn(64, 16.0, |_, row| class(row));
+    for index in 0..64 * 64 {
+        grid.mark_edited(index);
+    }
+    let set = build_layers(
+        &flat(256, 100.0),
+        32,
+        PREFIX,
+        &grid,
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap();
+    assert_eq!(set.edit_merged.len(), 16, "{:?}", set.edit_merged);
+    assert!(
+        set.edit_merged
+            .iter()
+            .all(|(_, classes)| classes.len() == 1)
+    );
+    // the same ground without edits reports nothing
+    let plain = SurfaceGrid::from_fn(64, 16.0, |_, row| class(row));
+    let set = build_layers(
+        &flat(256, 100.0),
+        32,
+        PREFIX,
+        &plain,
+        &Materials::TEMPERATE,
+        None,
+    )
+    .unwrap();
+    assert_eq!(set.edit_merged.len(), 0);
 }

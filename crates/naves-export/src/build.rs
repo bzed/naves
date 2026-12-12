@@ -753,6 +753,7 @@ fn ground_json(
     climate: naves_core::climate::Climate,
     merged: &BTreeMap<SurfaceClass, u64>,
     pixels: u64,
+    edit_merged: usize,
 ) -> serde_json::Value {
     // a map of any size has pixels, and a merged class has at least one of them
     #[expect(
@@ -773,6 +774,8 @@ fn ground_json(
     serde_json::json!({
         "climate": climate.id(),
         "merged": entries,
+        // tiles where a class that ground edits painted had no slot (the `ground_edit_merged` warning)
+        "ground_edit_merged": edit_merged,
     })
 }
 
@@ -1151,6 +1154,21 @@ fn lots_json(lots: Option<&LotReport>, clean: &CleanReport) -> serde_json::Value
     })
 }
 
+/// The warnings of the terrain layers: a missing surface pack, and one per tile where a class that ground edits
+/// painted had no slot.
+fn layer_warnings(materials: &crate::layers::ClimateMaterials, layers: &LayerSet) -> Vec<String> {
+    let mut warnings = materials.warnings(&layers.classes);
+    for ((tx, ty), classes) in &layers.edit_merged {
+        let ids: Vec<&str> = classes.iter().map(|class| class.id()).collect();
+        warnings.push(format!(
+            "ground edits in tile {tx},{ty} use more ground classes than a tile can draw: {} are drawn as the \
+             nearest class",
+            ids.join(", ")
+        ));
+    }
+    warnings
+}
+
 /// `build/report.json`: the numbers, what every OpenStreetMap bridge was built from, the seed of the navigation
 /// mesh, every violation, and which height solve the terrain was fitted with (`"joints"` or `"grid"`).
 fn write_report(
@@ -1224,7 +1242,12 @@ fn write_report(
     }
     let report = serde_json::json!({
         "height_solve": project.roads.height_solve.as_str(),
-        "ground": ground_json(project.climate, &layers.merged, layers.pixels),
+        "ground": ground_json(
+            project.climate,
+            &layers.merged,
+            layers.pixels,
+            layers.edit_merged.len(),
+        ),
         "roads": roads,
         "bridges": bridges,
         "edits": edits_json(generated),
@@ -1436,7 +1459,7 @@ pub fn build_with(
     )?;
     let used_imagery: &[ImageryFile] = imagery.as_ref().map_or(&[], |i| i.used.as_slice());
     let mut warnings = generated.warnings.clone();
-    warnings.extend(climate_materials.warnings(&layers.classes));
+    warnings.extend(layer_warnings(&climate_materials, &layers));
     warnings.extend(missing_world_pack(project.climate, &tools.binarize.dayz));
     warnings.extend(violation_warnings(&generated));
     warnings.extend(navmesh_warning(&layout, &generated));
@@ -1568,19 +1591,25 @@ mod tests {
             (SurfaceClass::Meadow, 1_000_u64),
             (SurfaceClass::Sand, 250_u64),
         ]);
-        let json = ground_json(naves_core::climate::Climate::Cold, &merged, 10_000);
+        let json = ground_json(naves_core::climate::Climate::Cold, &merged, 10_000, 0);
         assert_eq!(json["climate"], "cold");
         assert_eq!(json["merged"][0]["rule"], "ground_class_merged");
         assert_eq!(json["merged"][0]["class"], "meadow");
         assert_eq!(json["merged"][0]["share"], 0.1);
         assert_eq!(json["merged"][1]["class"], "sand");
         assert_eq!(json["merged"][1]["share"], 0.025);
+        assert_eq!(json["ground_edit_merged"], 0);
+        assert_eq!(
+            ground_json(naves_core::climate::Climate::Cold, &merged, 10_000, 3)["ground_edit_merged"],
+            3
+        );
         // a map whose tiles all fit their classes has nothing to report
         assert_eq!(
             ground_json(
                 naves_core::climate::Climate::Temperate,
                 &BTreeMap::new(),
-                10_000
+                10_000,
+                0
             )["merged"],
             serde_json::json!([])
         );
