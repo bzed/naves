@@ -3,6 +3,7 @@
 
 //! Náves export: terrain layers, world config, mission, binarize bridge and packing.
 
+pub mod blend;
 pub mod bridge;
 pub mod build;
 pub mod catalog_read;
