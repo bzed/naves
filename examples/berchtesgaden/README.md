@@ -21,6 +21,12 @@ west.
 | Ground | ESA WorldCover (one tile) and OpenStreetMap (Oberbayern and Austria: the south and east of the map are Austrian) |
 | Satellite image | Sentinel-2, one clear scene of 2025-09-19 (10 m), which covers the whole map |
 
+The project sets `[ground] snow_line_m = 2450.0`: the temperate default of 2900 m is above the Watzmann (2713 m). The
+line is a real altitude (1225 m map height at `scale.height = 0.5`), and above it snow covers the rock: the
+ridge OpenStreetMap draws as `natural=bare_rock` and `natural=scree`, and what the land cover calls bare ground,
+grassland or moss. The Watzmann glacier is not in OpenStreetMap; the Blaueis is, as `natural=glacier`.
+
+
 ## Fetch the inputs
 
 None of the input files are in the repository: about 340 MB of elevation, 85 MB of land cover, the OpenStreetMap

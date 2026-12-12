@@ -38,7 +38,11 @@ All notable changes to this project are documented here. The format follows
   `build/report.json` and in the GUI's ground shares.
 - Two settings place the ground lines: `[ground] grass_line_m` (2100 m real, replacing the fixed grass line) and
   `[ground] snow_line_m`, which falls back to the snow line of the climate (2900 m temperate, 1200 m cold, 4500 m dry).
-  Above the snow line the ground is snow where no source covers it.
+  Above the snow line the ground is snow where no source covers it, and where the land cover decides a cell and
+  calls it bare ground, grassland or moss (`WorldCover` codes 60, 30 and 100): the land cover is summer data and
+  calls a mountain summit bare ground at every altitude. Every other land cover class keeps its class above the line,
+  and so does an OpenStreetMap ground area, which is decided before the land cover, except rock: a ridge drawn as
+  `natural=bare_rock`, `scree` or `shingle` above the line is snow, a meadow drawn there stays a meadow.
 - The map ships its climate's weather and temperatures: the mod carries a mission script
   (`scripts/5_Mission/naves_climate.c`, a `modded class MissionBase`) that answers the game's world-data lookup for
   the map's own world name with the climate's `WorldData` (`EnochData`, `SakhalData` or `NasdaraData`) and music
@@ -65,6 +69,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- A lot is painted tarmac only where its own OpenStreetMap `surface` tag says paved. A lot that only the roads inside
+  it, its access road or a street beside it made paved stays painted soil, as every paved lot was before: those tags
+  describe the road, not the lot. Painted tarmac competes for one of a tile's four materials like any other class
+  (`SurfaceClass::Tarmac` from a lot now reaches the layer set) and is drawn with soil where it does not make the four.
 - Each terrain tile picks its own four ground materials: the four ground classes with the largest share of the tile,
   the largest in slot 0 (black in the mask), then the rest in descending order, ties by the order of the classes. The
   tile's material lists those four and leaves its spare slots empty. A class the tile has no slot for is drawn with

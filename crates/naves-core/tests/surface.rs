@@ -1269,6 +1269,123 @@ fn the_grass_line_setting_moves_the_rock_line() {
     assert_eq!(above(&p), SurfaceClass::Grass, "below the new grass line");
 }
 
+// ---- above the snow line the land cover is snow ---------------------------------------------------------------
+
+#[test]
+fn bare_ground_of_the_land_cover_is_snow_above_the_line() {
+    // WorldCover is summer data: the bare or sparse vegetation it calls a Watzmann summit (code 60) is snow above the
+    // line, and the same bare ground below it stays rock
+    let mut p = project();
+    p.ground.snow_line_m = Some(800.0);
+    let lc = land_cover(|_, _| 60);
+    let at = |height| {
+        build_surfaces(&p, &heightmap(|_, _| height), &sources(Some(&lc), None))
+            .unwrap()
+            .grid
+            .at(500.0, 500.0)
+    };
+    assert_eq!(at(1200.0), SurfaceClass::Snow, "above the line");
+    assert_eq!(
+        at(600.0),
+        SurfaceClass::Rock,
+        "below it, in a temperate climate"
+    );
+}
+
+#[test]
+fn the_snow_line_takes_grass_and_moss_but_no_other_cover() {
+    let mut p = project();
+    p.ground.snow_line_m = Some(800.0);
+    let high = heightmap(|_, _| 1200.0);
+    let above = |code: u8| {
+        let lc = land_cover(move |_, _| code);
+        build_surfaces(&p, &high, &sources(Some(&lc), None))
+            .unwrap()
+            .grid
+            .at(500.0, 500.0)
+    };
+    assert_eq!(above(30), SurfaceClass::Snow, "WorldCover grassland");
+    assert_eq!(above(100), SurfaceClass::Snow, "WorldCover moss and lichen");
+    assert_eq!(
+        above(10),
+        SurfaceClass::ForestConifer,
+        "WorldCover tree cover keeps its floor"
+    );
+    assert_eq!(
+        above(20),
+        SurfaceClass::Scrub,
+        "WorldCover shrubland stays shrubland"
+    );
+    assert_eq!(
+        above(40),
+        SurfaceClass::Farmland,
+        "WorldCover cropland stays farmland"
+    );
+    assert_eq!(
+        above(70),
+        SurfaceClass::Snow,
+        "WorldCover snow and ice, as it was before"
+    );
+}
+
+#[test]
+fn a_drawn_ground_area_above_the_line_keeps_its_class() {
+    // OpenStreetMap is decided before the land cover, and the snow line does not override it
+    let mut p = project();
+    p.ground.snow_line_m = Some(800.0);
+    let high = heightmap(|_, _| 1200.0);
+    let lc = land_cover(|_, _| 60);
+    let ground = [ground_area(&p, 500.0, 500.0, 100.0, SurfaceClass::Meadow)];
+    let built = build_surfaces(&p, &high, &ground_sources(Some(&lc), &ground)).unwrap();
+    assert_eq!(
+        built.grid.at(500.0, 500.0),
+        SurfaceClass::Meadow,
+        "the drawn meadow"
+    );
+    assert_eq!(
+        built.grid.at(800.0, 500.0),
+        SurfaceClass::Snow,
+        "the land cover outside it"
+    );
+}
+
+#[test]
+fn a_drawn_rock_area_above_the_line_is_snow() {
+    // OpenStreetMap draws alpine summits as `natural=bare_rock` or `scree`: above the line they are snow, below it rock
+    let mut p = project();
+    p.ground.snow_line_m = Some(800.0);
+    let ground = [ground_area(&p, 500.0, 500.0, 100.0, SurfaceClass::Rock)];
+    let at = |height| {
+        build_surfaces(
+            &p,
+            &heightmap(|_, _| height),
+            &ground_sources(None, &ground),
+        )
+        .unwrap()
+        .grid
+        .at(500.0, 500.0)
+    };
+    assert_eq!(at(1200.0), SurfaceClass::Snow, "above the line");
+    assert_eq!(at(600.0), SurfaceClass::Rock, "below it");
+}
+
+#[test]
+fn the_snow_line_above_the_land_cover_is_a_real_altitude() {
+    // scale.height 0.5: a map height of 1300 m is 2600 m real, above a 2450 m line; 1200 m is 2400 m real
+    let mut p = project();
+    p.scale.height = 0.5;
+    p.ground.snow_line_m = Some(2450.0);
+    let lc = land_cover(|_, _| 60);
+    let at = |height| {
+        build_surfaces(&p, &heightmap(|_, _| height), &sources(Some(&lc), None))
+            .unwrap()
+            .grid
+            .at(500.0, 500.0)
+    };
+    assert_eq!(at(1300.0), SurfaceClass::Snow, "2600 m real");
+    assert_eq!(at(1200.0), SurfaceClass::Rock, "2400 m real");
+}
+
 /// [`SurfaceClass::ALL`] index of `class`: the number the golden grid is hashed with.
 fn class_index(class: SurfaceClass) -> u64 {
     u64::try_from(

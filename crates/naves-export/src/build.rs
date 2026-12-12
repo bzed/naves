@@ -1740,20 +1740,41 @@ mod tests {
     }
 
     #[test]
-    fn a_paved_lot_is_painted_tarmac_or_the_soils_of_the_ground() {
-        let classes = [
-            ("osm/way/1".to_string(), SurfaceClass::Tarmac),
-            ("osm/way/2".to_string(), SurfaceClass::Grass),
-        ];
-        // the constant is the single switch of the lot surface: on, the lot keeps tarmac and it competes for a slot
-        // of the tile's palette like any other class; off, soil
-        assert_eq!(lot_classes(&classes, true), classes);
+    fn a_lot_keeps_tarmac_only_where_its_own_tag_says_paved() {
+        let report = LotReport {
+            classes: vec![
+                ("osm/way/1".to_string(), SurfaceClass::Tarmac),
+                ("osm/way/2".to_string(), SurfaceClass::Tarmac),
+                ("osm/way/3".to_string(), SurfaceClass::Tarmac),
+                ("osm/way/4".to_string(), SurfaceClass::Grass),
+            ],
+            sources: vec![
+                SurfaceSource::Tag,
+                SurfaceSource::Roads,
+                SurfaceSource::Street,
+                SurfaceSource::Unserved,
+            ],
+            ..LotReport::default()
+        };
+        // the lot's own tag keeps tarmac, which then competes for a slot of the tile's palette like any other class;
+        // the roads and the street beside make a lot paved without saying that the lot itself is paved, so it is soil
         assert_eq!(
-            lot_classes(&classes, false),
+            lot_classes(&report),
             [
-                ("osm/way/1".to_string(), SurfaceClass::Soil),
-                ("osm/way/2".to_string(), SurfaceClass::Grass),
+                ("osm/way/1".to_string(), SurfaceClass::Tarmac),
+                ("osm/way/2".to_string(), SurfaceClass::Soil),
+                ("osm/way/3".to_string(), SurfaceClass::Soil),
+                ("osm/way/4".to_string(), SurfaceClass::Grass),
             ]
+        );
+        // a report whose sources are missing says nothing about the tag, so its tarmac is soil: no index panic
+        let without_sources = LotReport {
+            classes: vec![("osm/way/1".to_string(), SurfaceClass::Tarmac)],
+            ..LotReport::default()
+        };
+        assert_eq!(
+            lot_classes(&without_sources),
+            [("osm/way/1".to_string(), SurfaceClass::Soil)]
         );
     }
 }
