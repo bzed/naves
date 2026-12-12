@@ -21,7 +21,7 @@ use crate::validate::{Rule, Violation};
 use super::{SlackRule, UsedSlack};
 
 /// The side of one square of the report, in metres: slacks of one rule inside a square are one finding.
-const SQUARE_M: f64 = 50.0;
+pub const SQUARE_M: f64 = 50.0;
 
 /// One finding of the grid height solve: the largest used slack of one rule in one 50 m square.
 #[derive(Debug, Clone, PartialEq)]

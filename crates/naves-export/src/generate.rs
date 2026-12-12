@@ -1576,7 +1576,7 @@ fn plan_roads_from(
     if let Some(track) = rail_track.as_mut() {
         track.solved(rail_strips);
         if let Some(o) = rail_options {
-            track.check_grades(o.max_grade);
+            track.check_grades(o.max_grade, &[]);
         }
         // the level crossings of the final graph get their block and barriers; the other crossings are told
         if let Some(o) = rail_options {
@@ -1777,10 +1777,26 @@ impl RailTrack {
     /// The `rail_grade` findings of the solved pieces: a piece whose own grade (the height at its end less the one at its start,
     /// over its run, the part of a bridge model beyond its line included) is steeper than `max_grade` by more than half a per
     /// cent. This reads what the solve left, not what it gave way on, so it holds for the joint and the grid solve alike.
-    fn check_grades(&mut self, max_grade: f64) {
+    /// `told` are the places of the `rail_grade` findings the solve made already (the grid solve's, one per square of
+    /// [`naves_core::gridsolve::FINDING_SQUARE_M`] metres): a piece whose origin lies in the square of one of them is not told again.
+    fn check_grades(&mut self, max_grade: f64, told: &[(f64, f64)]) {
+        let square = |p: (f64, f64)| {
+            (
+                (p.0 / naves_core::gridsolve::FINDING_SQUARE_M).floor(),
+                (p.1 / naves_core::gridsolve::FINDING_SQUARE_M).floor(),
+            )
+        };
+        let told: Vec<(f64, f64)> = told.iter().copied().map(square).collect();
         let mut found = Vec::new();
         for piece in self.chains.iter().flatten() {
             if piece.model.is_empty() {
+                continue;
+            }
+            let here = square((piece.origin.x, piece.origin.y));
+            if told
+                .iter()
+                .any(|t| (t.0 - here.0).abs() < 0.5 && (t.1 - here.1).abs() < 0.5)
+            {
                 continue;
             }
             let id = ObjectId {
@@ -3218,7 +3234,12 @@ fn place_roads(
             ));
             if let Some(track) = rail_track.as_mut() {
                 track.solved(rail_strips);
-                track.check_grades(rail_max_grade);
+                let told: Vec<(f64, f64)> = findings
+                    .iter()
+                    .filter(|f| f.rule == Rule::RailGrade)
+                    .map(|f| f.at)
+                    .collect();
+                track.check_grades(rail_max_grade, &told);
                 // the heights are the grid's now: the ties are read again, so the findings and the blocks follow them
                 track.check_ties(Some((&net, &profiles.strips)));
             }
@@ -3411,7 +3432,7 @@ fn rails_alone(
     )?;
     let (profiles, strips) = split_rail_strips(profiles, 0);
     track.solved(strips);
-    track.check_grades(max_grade);
+    track.check_grades(max_grade, &[]);
     Ok((Some(track), profiles))
 }
 
@@ -5839,13 +5860,33 @@ mod tests {
                 vec![0],
                 vec![(500.0, 600.0, 100.0), (600.0, 600.0, 100.0 + rise)],
             )]);
-            track.check_grades(0.04);
+            track.check_grades(0.04, &[]);
             track.violations
         };
         let found = steep(27.0);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].rule, Rule::RailGrade);
         assert_eq!(steep(3.0).len(), 0);
+    }
+
+    #[test]
+    fn a_steep_piece_the_grid_solve_told_already_is_told_once() {
+        // the grid solve tells a rail grade once per square of 50 m; a solved piece in a square it told is not told again, one
+        // in another square is
+        let told = |at: (f64, f64)| {
+            let mut track = RailTrack {
+                chains: vec![vec![rail_piece("1:2-3")]],
+                ..RailTrack::default()
+            };
+            track.solved(vec![strip_at(
+                vec![0],
+                vec![(500.0, 600.0, 100.0), (600.0, 600.0, 127.0)],
+            )]);
+            track.check_grades(0.04, &[at]);
+            track.violations
+        };
+        assert_eq!(told((620.0, 630.0)).len(), 0);
+        assert_eq!(told((700.0, 600.0)).len(), 1);
     }
 
     #[test]

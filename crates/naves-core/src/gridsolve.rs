@@ -38,7 +38,7 @@ mod structures;
 
 use corridor::corridor_widths;
 pub use corridor::{Corridor, corridor, corridor_limited};
-pub use findings::{GridFinding, violations};
+pub use findings::{GridFinding, SQUARE_M as FINDING_SQUARE_M, violations};
 pub use structures::GridCrossing;
 
 use std::collections::BTreeMap;
