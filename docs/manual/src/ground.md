@@ -153,6 +153,10 @@ grass, where neither source says anything) and `[ground] snow_line_m` (the clima
 by `scale.height` like every other height; see [Project file](project-file.md). The climate itself is `climate` at the
 top of `naves.toml`.
 
+`[ground] edge_m` (4 m by default, 0 to 32) is the width of the soft band between two ground classes, in metres of the
+map: how far one class fades into its neighbour. 0 is a hard edge; paths and road beds are always hard, whatever the
+setting says.
+
 The snow line also reaches into the land cover: where the land cover calls a cell bare ground, grassland or moss and
 the cell's real altitude is above the line, the cell is snow. That is how snow reaches a summit that no OpenStreetMap
 area covers, whose rock a summer classification calls bare ground. An OpenStreetMap rock area above the line

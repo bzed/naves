@@ -195,11 +195,12 @@ non_commercial = true
 
 ## `[ground]`
 
-How the ground is decided where neither OpenStreetMap nor the land cover says anything ([Ground](ground.md)). Both
-values are real metres and are multiplied by `scale.height` like every other height.
+How the ground is decided where neither OpenStreetMap nor the land cover says anything ([Ground](ground.md)). The
+two lines are real metres and are multiplied by `scale.height` like every other height; `edge_m` is map metres.
 
 | Field | Default | Valid values |
 |---|---|---|
+| `edge_m` | 4 | 0 to 32; width of the soft band between two ground classes, in metres of the map; 0 is a hard edge; paths and road beds are always hard |
 | `grass_line_m` | 2100 | greater than 0; above this real altitude bare ground takes over from grass |
 | `snow_line_m` | the climate's line | greater than 0, or left out; above this real altitude snow covers the ground, also where the land cover calls it bare ground, grassland or moss and where OpenStreetMap draws rock (other drawn OpenStreetMap areas keep their class). Real metres, multiplied by `scale.height`. The climate's line is 2900 m (`temperate`), 1200 m (`cold`) and 4500 m (`dry`) |
 

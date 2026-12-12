@@ -4,6 +4,7 @@
 //! The project file `naves.toml`.
 
 use std::io::Write;
+use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -92,6 +93,13 @@ impl HeightSolve {
 /// Berchtesgaden: 27 % of the ground is bare at 1900 to 2100 m, 58 % at 2100 to 2300 m, 87 % at 2300 to 2500 m.
 pub const DEFAULT_GRASS_LINE_M: f64 = 2100.0;
 
+/// The width of the soft band between two ground classes of a project that does not set one, in map metres.
+pub const DEFAULT_EDGE_M: f64 = 4.0;
+
+/// The widths [`GroundSettings::edge_m`] accepts, in map metres: 0 is a hard edge, 32 the widest band the grid
+/// stores (it clamps to 31.875 m, its finest step).
+pub const EDGE_M: RangeInclusive<f64> = 0.0..=32.0;
+
 /// How the ground is decided where neither OpenStreetMap nor the land cover says anything: from the height, and
 /// from the slope for rock. Both lines are real metres; the map height they are compared with is the real height
 /// times [`Scale::height`].
@@ -105,10 +113,18 @@ pub struct GroundSettings {
     /// Real altitude above which bare ground takes over from grass.
     #[serde(default = "default_grass_line_m")]
     pub grass_line_m: f64,
+    /// Width of the soft band between two ground classes, in map metres: how far a class fades into its
+    /// neighbour. 0 is a hard edge. Paths and road beds are always hard.
+    #[serde(default = "default_edge_m")]
+    pub edge_m: f64,
 }
 
 fn default_grass_line_m() -> f64 {
     DEFAULT_GRASS_LINE_M
+}
+
+fn default_edge_m() -> f64 {
+    DEFAULT_EDGE_M
 }
 
 impl Default for GroundSettings {
@@ -116,6 +132,7 @@ impl Default for GroundSettings {
         GroundSettings {
             snow_line_m: None,
             grass_line_m: DEFAULT_GRASS_LINE_M,
+            edge_m: DEFAULT_EDGE_M,
         }
     }
 }
@@ -465,6 +482,7 @@ impl Project {
                 serde_json::json!({
                     "snow_line_m": serde_json::Value::Null,
                     "grass_line_m": DEFAULT_GRASS_LINE_M,
+                    "edge_m": DEFAULT_EDGE_M,
                 })
             });
             if let Some(sources) = root.get_mut("sources").and_then(|s| s.as_object_mut()) {
@@ -559,6 +577,9 @@ impl Project {
             && !(snow.is_finite() && snow > 0.0)
         {
             return invalid("ground.snow_line_m must be positive and finite");
+        }
+        if !EDGE_M.contains(&ground.edge_m) {
+            return invalid("ground.edge_m must be between 0 and 32");
         }
         let b = self.imagery.brightness;
         if !(b.is_finite() && (0.25..=4.0).contains(&b)) {
