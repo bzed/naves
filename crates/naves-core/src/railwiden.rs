@@ -16,7 +16,7 @@ use crate::roadfit::rail_pieces;
 use crate::roadnet::Stretch;
 use crate::roadplace::{RailLine, place_rail_lines_strict};
 use crate::smooth::{WidenOptions, widen_line};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The radii a curve is widened to, as multiples of the tightest arc of the set, the smallest first (the least move, the fewest
 /// arcs). The first that the widening reaches for every curve of a stretch is tried by the fit; one that the fit cannot follow
@@ -264,6 +264,36 @@ pub fn place_widened_rails(
     strict_nodes: &BTreeSet<i64>,
     roads: &[Vec<(f64, f64)>],
 ) -> (Vec<Stretch>, Vec<RailLine>, RailWidenReport) {
+    place_widened_rails_with(
+        catalog,
+        stretches,
+        &BTreeMap::new(),
+        small_ok,
+        skip_widen,
+        skip,
+        strict_nodes,
+        roads,
+    )
+}
+
+/// [`place_widened_rails`] where a stretch may have an `alternative` line (by its id): the lines it is tried on after every
+/// candidate of its own line has failed in the fit. The build gives the line of OpenStreetMap of a stretch that was moved away
+/// from a road, so that the track is kept (and the clearance reported as short) where no track can follow the moved line.
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments of place_widened_rails and the alternative lines"
+)]
+pub fn place_widened_rails_with(
+    catalog: &PieceCatalog,
+    stretches: &[Stretch],
+    alternatives: &BTreeMap<String, Vec<(f64, f64)>>,
+    small_ok: &dyn Fn(&Stretch) -> bool,
+    skip_widen: &dyn Fn(&Stretch) -> bool,
+    skip: &dyn Fn(&Stretch) -> bool,
+    strict_nodes: &BTreeSet<i64>,
+    roads: &[Vec<(f64, f64)>],
+) -> (Vec<Stretch>, Vec<RailLine>, RailWidenReport) {
     let mut report = RailWidenReport::default();
     let mut options: Vec<Vec<Candidate>> = Vec::new();
     // how many placed stretches meet at each node: the heading is held where it is two (the stretches of a line join pose to
@@ -283,7 +313,20 @@ pub fn place_widened_rails(
                 (joined(s.start), joined(s.end)),
             );
             report.unreached += unreached.unwrap_or(0);
-            options.push(without_new_crossings(list, s, roads));
+            let mut all = without_new_crossings(list, s, roads);
+            // the lines of the alternative, after every candidate of the moved line
+            if let Some(line) = alternatives.get(&s.id) {
+                let mut other = s.clone();
+                other.points.clone_from(line);
+                let (list, _) = candidates(
+                    catalog,
+                    &other,
+                    &RAIL_WIDEN_MARGINS,
+                    (joined(s.start), joined(s.end)),
+                );
+                all.extend(without_new_crossings(list, &other, roads));
+            }
+            options.push(all);
         } else {
             options.push(Vec::new());
         }

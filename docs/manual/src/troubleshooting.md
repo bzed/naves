@@ -197,8 +197,9 @@ a tight railway curve, widened outward, cuts across a road that runs beside the 
 would avoid it (the widening takes a line that crosses each road as often as the OpenStreetMap line does, and the
 OpenStreetMap lines of the two do not cross there), so no level crossing, block, barriers or tie are made and the road and the
 railway overlap; the message says "runs beside". A railway keeps 6 m between its centre line and the edge of a road that runs along
-it (a ditch and a verge, not less than half the bed plus 1.5 m): the line is moved away from the road before the track is laid,
-and the bed's cut or fill makes the room it stands on; the road never moves. Where the line cannot be moved far enough (an end of
+it (a ditch and a verge, not less than half the bed plus 1.5 m): the line is moved away from the road by up to 4 m before the track is laid (a
+bigger move cannot be followed by the track), and the bed's cut or fill makes the room it stands on; the road never moves. If the
+track cannot follow the moved line it is laid on the line of OpenStreetMap again. Where the line cannot be moved far enough (an end of
 the line, a switch or a bridge holds it) the finding says how many metres of the clearance are missing ("clearance"). A platform
 that has no room beside its track (a road, the bed of another track, 2.4 m from its centre line) is not placed there, and the
 finding ("platform at ...") says how short of the room it was. Only the build reports it, not the GUI or the MCP tools.

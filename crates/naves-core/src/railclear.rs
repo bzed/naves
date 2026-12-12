@@ -140,13 +140,15 @@ pub fn shortfalls(rail: &[Pt], roads: &[Neighbour], clearance: f64) -> Vec<Short
 }
 
 /// The push each point of `line` needs: away from the nearest point of the road it is shortest of, by the shortfall.
-fn needed_push(line: &[Pt], roads: &[Neighbour], clearance: f64) -> Vec<Pt> {
+fn needed_push(line: &[Pt], base: &[Pt], roads: &[Neighbour], clearance: f64) -> Vec<Pt> {
     let crossings: Vec<Vec<Pt>> = roads
         .iter()
         .map(|r| lines_cross_at(line, &r.line))
         .collect();
     line.iter()
-        .map(|p| {
+        .zip(base)
+        .map(|(p, origin)| {
+            let used = (p.0 - origin.0).hypot(p.1 - origin.1);
             let mut worst: Option<(f64, Pt)> = None;
             for (i, road) in roads.iter().enumerate() {
                 if at_a_crossing(crossings.get(i), *p) {
@@ -160,50 +162,111 @@ fn needed_push(line: &[Pt], roads: &[Neighbour], clearance: f64) -> Vec<Pt> {
                     worst = Some((short, ((p.0 - q.0) / d, (p.1 - q.1) / d)));
                 }
             }
-            worst.map_or((0.0, 0.0), |(short, dir)| (dir.0 * short, dir.1 * short))
+            worst.map_or((0.0, 0.0), |(short, dir)| {
+                let by = short.min((MAX_PUSH_M - used).max(0.0));
+                (dir.0 * by, dir.1 * by)
+            })
         })
         .collect()
 }
 
+/// The most a line is moved away from a road, in metres: further and the track cannot follow it (the joins to the stretches
+/// before and after, the curves it makes). What is still short after it is reported.
+pub const MAX_PUSH_M: f64 = 4.0;
+
+/// The shortest run of samples (4 m each) that is worth a push: a road that only brushes the line for less than this is left
+/// (moving a line for a few metres makes a kink the fit cannot follow).
+const MIN_RUN_SAMPLES: usize = 4;
+
+/// The least width, in metres, over which a push of a metre is spread: the line bends away over this much on each side, with the
+/// width growing with the push so that the curve it makes is not tighter than a railway curve.
+const TAPER_PER_M: f64 = 25.0;
+
 /// The line `rail` moved sideways away from the roads that it is closer to than `clearance`, the first and the last point held
-/// where they are (a switch, a bridge, a cut at the map's edge). The move is spread over [`TAPER_M`] metres on each side so that
-/// the line bends smoothly. Returns the new line and the furthest any point of `rail` lies from it, `None` when nothing is
-/// short.
+/// where they are (a switch, a bridge, a cut at the map's edge). The move is spread over at least [`TAPER_M`] metres (25 m for each
+/// metre of push) on each side and smoothed so that the line bends gently away. Returns the new line and the furthest any point
+/// of `rail` lies from it, `None` when nothing is short.
 #[must_use]
 pub fn push_from_roads(rail: &[Pt], roads: &[Neighbour], clearance: f64) -> Option<(Vec<Pt>, f64)> {
     if shortfalls(rail, roads, clearance).is_empty() {
         return None;
     }
-    let mut line = densify(rail);
+    let base = densify(rail);
+    let mut line = base.clone();
     let last = line.len().checked_sub(1)?;
-    let reach = usize::try_from(steps(TAPER_M)).unwrap_or(1);
-    for _ in 0..6 {
+    for _ in 0..4 {
         if shortfalls(&line, roads, clearance).is_empty() {
             break;
         }
-        let push = needed_push(&line, roads, clearance);
-        // spread each push over the neighbouring samples (a triangular window of TAPER_M each side), the ends held. A held end
-        // cannot move: what it lacks stays a shortfall, it does not push its neighbours again and again
+        let mut push = needed_push(&line, &base, roads, clearance);
+        // a short brush with a road is not worth a kink: only runs of MIN_RUN_SAMPLES and more, and never at a held end
+        let mut k = 0;
+        while k < push.len() {
+            if push.get(k).is_some_and(|v| v.0.hypot(v.1) > 0.0) {
+                let end = (k..push.len())
+                    .find(|&j| push.get(j).is_none_or(|v| v.0.hypot(v.1) <= 0.0))
+                    .unwrap_or(push.len());
+                if end - k < MIN_RUN_SAMPLES {
+                    for v in push.iter_mut().take(end).skip(k) {
+                        *v = (0.0, 0.0);
+                    }
+                }
+                k = end;
+            } else {
+                k += 1;
+            }
+        }
+        // each push is spread as a tent whose width grows with its height (a held end cannot move: what it lacks stays a
+        // shortfall and pushes nobody)
         let mut spread = vec![(0.0_f64, 0.0_f64); line.len()];
-        for (k, slot) in spread.iter_mut().enumerate() {
-            if k == 0 || k == last {
+        for (j, v) in push.iter().enumerate().take(last).skip(1) {
+            let height = v.0.hypot(v.1);
+            if height <= 0.0 {
                 continue;
             }
-            for (j, v) in push.iter().enumerate().take(last).skip(1) {
-                let d = j.abs_diff(k);
-                if d <= reach {
-                    let w = 1.0
-                        - f64::from(u32::try_from(d).unwrap_or(0))
-                            / f64::from(u32::try_from(reach).unwrap_or(1) + 1);
-                    if v.0.hypot(v.1) * w > slot.0.hypot(slot.1) {
-                        *slot = (v.0 * w, v.1 * w);
-                    }
+            let half = (TAPER_PER_M * height).max(TAPER_M);
+            let reach = usize::try_from(steps(half)).unwrap_or(1);
+            let lo = j.saturating_sub(reach).max(1);
+            let hi = (j + reach).min(last - 1);
+            for (i, slot) in spread.iter_mut().enumerate().take(hi + 1).skip(lo) {
+                let w = 1.0
+                    - f64::from(u32::try_from(i.abs_diff(j)).unwrap_or(0))
+                        / f64::from(u32::try_from(reach).unwrap_or(1) + 1);
+                if height * w > slot.0.hypot(slot.1) {
+                    *slot = (v.0 * w, v.1 * w);
                 }
             }
         }
-        for (p, s) in line.iter_mut().zip(&spread) {
+        // smooth the move (two box passes of 24 m each side) so that the tents' tops are not corners
+        for _ in 0..2 {
+            let before = spread.clone();
+            for (i, slot) in spread.iter_mut().enumerate() {
+                if i == 0 || i == last {
+                    continue;
+                }
+                let lo = i.saturating_sub(6);
+                let hi = (i + 6).min(last);
+                let n = f64::from(u32::try_from(hi - lo + 1).unwrap_or(1));
+                let sum = before
+                    .iter()
+                    .take(hi + 1)
+                    .skip(lo)
+                    .fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+                *slot = (sum.0 / n, sum.1 / n);
+            }
+        }
+        for ((p, s), origin) in line.iter_mut().zip(&spread).zip(&base) {
             p.0 += s.0;
             p.1 += s.1;
+            // never further from the line it was than the cap
+            let off = (p.0 - origin.0).hypot(p.1 - origin.1);
+            if off > MAX_PUSH_M {
+                let k = MAX_PUSH_M / off;
+                *p = (
+                    origin.0 + (p.0 - origin.0) * k,
+                    origin.1 + (p.1 - origin.1) * k,
+                );
+            }
         }
     }
     let moved = rail

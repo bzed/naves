@@ -73,3 +73,48 @@ fn a_platform_needs_room_beside_roads_and_other_tracks() {
     let short = platform_shortfall((0.0, 100.0), &[], &[other.as_slice()]).unwrap();
     assert!((short - 0.635).abs() < 1e-9, "{short}");
 }
+
+#[test]
+fn the_pushed_line_bends_no_tighter_than_a_railway_curve() {
+    // a road that curves towards the line: the move must leave a line the track can follow (radius of 115 m and more: 2 degrees in
+    // a 4 m step)
+    let road = Neighbour {
+        line: (0..=100)
+            .map(|k| {
+                let x = f64::from(k) * 8.0;
+                (x, -4.0 + 7.0 * (-((x - 400.0) / 60.0).powi(2)).exp())
+            })
+            .collect(),
+        half_width: 3.5,
+    };
+    let line: Vec<(f64, f64)> = (0..=200).map(|k| (f64::from(k) * 4.0, 6.0)).collect();
+    let (pushed, moved) = push_from_roads(&line, &[road], RAIL_ROAD_CLEARANCE_M).unwrap();
+    assert!(moved > 3.0, "{moved}");
+    let heading = |a: (f64, f64), b: (f64, f64)| (b.1 - a.1).atan2(b.0 - a.0);
+    let worst = pushed
+        .windows(3)
+        .map(|w| {
+            (heading(w[1], w[2]) - heading(w[0], w[1]))
+                .abs()
+                .to_degrees()
+        })
+        .fold(0.0, f64::max);
+    assert!(worst < 2.0, "{worst} degrees in a step");
+}
+
+#[test]
+fn a_line_is_moved_by_at_most_the_cap_and_the_rest_stays_short() {
+    use naves_core::railclear::MAX_PUSH_M;
+    // the road's edge is 1 m from the line: 5 m short, the move gives 4 m
+    let road = road_at(0.0, 3.5);
+    let line: Vec<(f64, f64)> = (0..=100).map(|k| (4.5, f64::from(k) * 4.0)).collect();
+    let (pushed, moved) =
+        push_from_roads(&line, std::slice::from_ref(&road), RAIL_ROAD_CLEARANCE_M).unwrap();
+    assert!(moved <= MAX_PUSH_M + 0.05, "{moved}");
+    let left = shortfalls(&pushed, &[road], RAIL_ROAD_CLEARANCE_M);
+    assert!(
+        left.iter()
+            .any(|s| s.shortfall_m > 0.9 && s.shortfall_m < 1.2),
+        "{left:?}"
+    );
+}

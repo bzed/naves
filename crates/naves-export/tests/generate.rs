@@ -836,10 +836,11 @@ fn a_rail_beside_a_road_is_moved_away_to_the_clearance_and_what_is_left_short_is
         .map(|q| across(q.2, q.3))
         .collect();
     assert_ne!(middle.len(), 0);
-    // the road is 7 m wide (3.5 m to its edge): the track centre stands at least 3.5 + 6 m from its line, less a metre of fit
+    // the line was 4 m from the road's line and is moved by the cap (4 m) at most: it stands at least 7 m from it (the fit's metre
+    // aside); the clearance of 9.5 m is not reached and the part still short is told
     for d in &middle {
         assert!(
-            *d >= 3.5 + naves_core::railclear::RAIL_ROAD_CLEARANCE_M - 1.0,
+            *d >= 4.0 + naves_core::railclear::MAX_PUSH_M - 1.0,
             "{d} m from the road, {middle:?}"
         );
     }

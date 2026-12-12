@@ -67,7 +67,7 @@ use naves_core::rail::{
 use naves_core::railbed::{
     bed_strips_with_paths, claim_at, earthwork_volumes, large_earthwork, profile_height_at,
 };
-use naves_core::railwiden::place_widened_rails;
+use naves_core::railwiden::place_widened_rails_with;
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadfit::FitRules;
 use naves_core::roadnet::{
@@ -3188,9 +3188,17 @@ fn place_rails(
             track.clearance_moved_m = track.clearance_moved_m.max(moved);
         }
     }
-    let (stretches, mut lines, widening) = place_widened_rails(
+    // a stretch that was moved keeps the line of OpenStreetMap as its last candidate
+    let alternatives: BTreeMap<String, Vec<(f64, f64)>> = pushed_stretches
+        .iter()
+        .zip(&rails.stretches)
+        .filter(|(pushed, original)| pushed.points != original.points)
+        .map(|(_, original)| (original.id.clone(), original.points.clone()))
+        .collect();
+    let (stretches, mut lines, widening) = place_widened_rails_with(
         catalog,
         &pushed_stretches,
+        &alternatives,
         &|s| tags(s).1,
         &|s| tags(s).0,
         &|s| s.tunnel || tags(s).0,
