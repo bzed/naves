@@ -183,11 +183,12 @@ fn same_pixel_same_mix() {
 
 #[test]
 fn fast_path_agrees_with_full_path() {
-    // A 1 m field of soil east of a grass border at x = 100 m, every cell soft at 2 m: a disc of 1 m around a pixel
-    // in the cell at column 130 reaches 1.75 m at most, and the nearest grass is 31 m away, so the shortcut answers.
-    let grid_at = |island: bool| {
+    // Grass west of x = 100 m, soil east of it and a rock cell at (128, 20); 1 m cells, all soft at 2 m and, in a
+    // second run, at 6 m. A checkerboard's border distance is 1 everywhere, which never lets the shortcut fire: the
+    // mix with it is the full computation. Every pixel of a window around both borders must agree.
+    for edge in [16_u8, 48] {
         let mut grid = SurfaceGrid::from_fn(200, 1.0, |col, row| {
-            if island && (col, row) == (128, 20) {
+            if (col, row) == (128, 20) {
                 SurfaceClass::Rock
             } else if col < 100 {
                 SurfaceClass::Grass
@@ -195,37 +196,29 @@ fn fast_path_agrees_with_full_path() {
                 SurfaceClass::Soil
             }
         });
-        grid.fill_edge(16); // 2 m
-        grid
-    };
-    // the pixel at x = 130.75 m, y = 20.25 m: column 130, row 20
-    let (gx, gy) = (261, 359);
-    let plain = grid_at(false);
-    let border = border_distance(&plain);
-    assert!(
-        f64::from(border.cells(plain.cell_index(130, 20).unwrap_or(0))) > 2.5,
-        "the pixel is far enough from the border for the shortcut"
-    );
-    let shortcut = mix(&plain, &border, gx, gy, 200.0);
-
-    // a rock cell two cells west of it: the shortcut no longer fires, the disc is sampled, and the island is 1.75 m
-    // away, out of its reach
-    let with_island = grid_at(true);
-    let border = border_distance(&with_island);
-    assert!(
-        f64::from(border.cells(with_island.cell_index(130, 20).unwrap_or(0))) <= 2.5,
-        "the island is close enough to switch the shortcut off"
-    );
-    let full = mix(&with_island, &border, gx, gy, 200.0);
-    assert_eq!(full, ClassMix::One(SurfaceClass::Soil), "the full path");
-    assert_eq!(shortcut, full, "the shortcut agrees with the full path");
-
-    // and the island is in reach one cell nearer: the control that the full path really mixes
-    let near = mix(&with_island, &border, 259, 359, 200.0); // x = 129.75 m, column 129
-    assert!(
-        matches!(near, ClassMix::Mixed(_)),
-        "the island shows one cell west: {near:?}"
-    );
+        grid.fill_edge(edge);
+        let real = border_distance(&grid);
+        let checker = border_distance(&SurfaceGrid::from_fn(200, 1.0, |col, row| {
+            if (col + row) % 2 == 0 {
+                SurfaceClass::Grass
+            } else {
+                SurfaceClass::Soil
+            }
+        }));
+        let mut mixed = 0;
+        // x 90..140 m, y 10..30 m: rows from the north of a 200 m map
+        for gx in 180..280 {
+            for gy in 340..380 {
+                let fast = mix(&grid, &real, gx, gy, 200.0);
+                let full = mix(&grid, &checker, gx, gy, 200.0);
+                assert_eq!(fast, full, "pixel ({gx}, {gy}) at edge {edge}");
+                if matches!(full, ClassMix::Mixed(_)) {
+                    mixed += 1;
+                }
+            }
+        }
+        assert!(mixed > 0, "the window holds band pixels at edge {edge}");
+    }
 }
 
 #[test]

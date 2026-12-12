@@ -28,9 +28,6 @@ const CLASSES: usize = SurfaceClass::ALL.len();
 /// Mask pixels between two points of the noise lattice.
 const NOISE_LATTICE_PX: i64 = 8;
 
-/// Turn between two samples of the spiral, in radians: the golden angle.
-const GOLDEN_ANGLE: f64 = 2.399_963_23;
-
 /// A share below this does not survive a mask of 255 steps, so it is dropped.
 const SHARE_FLOOR: f64 = 1.0 / 255.0;
 
@@ -112,9 +109,7 @@ pub fn border_distance(grid: &SurfaceGrid) -> BorderDistance {
 /// wanders with a hashed noise field, and the shares are the falloff-weighted class of every sample. A pixel whose
 /// cell is hard, or whose disc cannot reach another class, is one class.
 ///
-/// # Panics
-///
-/// Never: a pixel off the map is clamped to the grid, and a grid without cells is grass.
+/// A pixel off the map is clamped to the grid; a grid without cells is grass.
 #[must_use]
 pub fn class_mix(
     grid: &SurfaceGrid,
@@ -149,12 +144,8 @@ pub fn class_mix(
     );
     let radius = edge_m / 2.0;
     let mut weights = [0.0_f64; CLASSES];
-    for k in 0..SAMPLES {
-        let (drop, angle, weight) = spiral(k);
-        let (sample_x, sample_y) = (
-            centre.0 + radius * drop * angle.cos(),
-            centre.1 + radius * drop * angle.sin(),
-        );
+    for &(dx, dy, weight) in &SPIRAL {
+        let (sample_x, sample_y) = (centre.0 + radius * dx, centre.1 + radius * dy);
         if let Some(slot) = slot_of(grid.at(sample_x, sample_y))
             && let Some(total) = weights.get_mut(slot)
         {
@@ -280,17 +271,87 @@ fn pixel_centre(px: i64, px_m: f64) -> f64 {
     (px as f64 + 0.5) * px_m
 }
 
-/// The `k`th point of the golden-angle spiral in the unit disc: its distance from the centre as a share of the
-/// radius, its turn in radians, and the weight it adds.
+/// The sample points of the disc as offsets in a unit disc, and their weights: a golden-angle spiral (sample `k` at
+/// radius `sqrt((k + 0.5) / SAMPLES)`, angle `k * 2.39996323`), weighted `(1 - radius)^2`. Written out, so the build
+/// does not depend on the platform's `sin` and `cos`.
 #[expect(
-    clippy::cast_precision_loss,
-    reason = "at most SAMPLES = 24, exact in f64"
+    clippy::unreadable_literal,
+    reason = "computed values, copied as printed"
 )]
-fn spiral(k: usize) -> (f64, f64, f64) {
-    let at = (k as f64 + 0.5) / SAMPLES as f64;
-    let drop = at.sqrt();
-    (drop, k as f64 * GOLDEN_ANGLE, (1.0 - drop) * (1.0 - drop))
-}
+const SPIRAL: [(f64, f64, f64); SAMPLES] = [
+    (0.14433756729740643, 0.0, 0.7321581987385205),
+    (-0.18434221956540298, 0.16887257351536025, 0.5625),
+    (
+        0.028216531496058017,
+        -0.32151282092165256,
+        0.45866944229876394,
+    ),
+    (0.23235142776899156, 0.3030612930531454, 0.38207071750736),
+    (
+        -0.42639344678427477,
+        -0.07542299741740444,
+        0.3214745962155614,
+    ),
+    (0.4039170961317631, -0.2569389929908474, 0.2717395589103286),
+    (-0.13510236452534902, 0.5025740586550335, 0.230000333600267),
+    (
+        -0.2576548586992642,
+        -0.4960987540688469,
+        0.19446601125010513,
+    ),
+    (0.5590079836489037, 0.2041488204312083, 0.16392859524285833),
+    (-0.5815546597378074, 0.2400573078882965, 0.13752759412154172),
+    (0.280347775897476, -0.5990869090118216, 0.11462434446770468),
+    (0.20716987221056832, 0.6604902048591814, 0.09472935618032083),
+    (
+        -0.6244124048928613,
+        -0.3618597545310157,
+        0.07745766035926889,
+    ),
+    (0.7325068307892009, -0.16103956919701767, 0.0625),
+    (
+        -0.44703751826330135,
+        0.6358648629478241,
+        0.04960349115186419,
+    ),
+    (
+        -0.10327601437913218,
+        -0.7969739005684531,
+        0.038558206501174155,
+    ),
+    (0.6340134512425708, 0.5343472126281602, 0.029187604822300078),
+    (
+        -0.853183368780704,
+        0.03528180696443799,
+        0.021341539006733613,
+    ),
+    (
+        0.6223317762696802,
+        -0.6193032323332069,
+        0.014891041191210175,
+    ),
+    (
+        -0.0416364113486777,
+        0.9004256822470157,
+        0.009724362268005361,
+    ),
+    (
+        -0.5921506763332565,
+        -0.709594421613314,
+        0.005743915598430484,
+    ),
+    (0.9380320591537684, 0.1262108922917292, 0.00286388473324213),
+    (
+        -0.7947926704672809,
+        0.5529960316055518,
+        0.0010083268962915552,
+    ),
+    (
+        0.2171830777052983,
+        -0.9654005269447086,
+        0.00010965216034712749,
+    ),
+];
 
 /// The offset of the disc's centre at the mask pixel (`gx`, `gy`), one per axis, in -1..=1: a hashed lattice of
 /// [`NOISE_LATTICE_PX`] pixels that is interpolated, so the band wanders smoothly and neighbouring pixels agree.
@@ -301,7 +362,7 @@ fn noise(gx: i64, gy: i64) -> [f64; 2] {
         let hash = splitmix64(
             lattice_x.wrapping_add(dx).cast_unsigned()
                 ^ (lattice_y.wrapping_add(dy).cast_unsigned() << 32)
-                ^ channel,
+                ^ (channel << 63),
         );
         unit(hash) * 2.0 - 1.0
     };
