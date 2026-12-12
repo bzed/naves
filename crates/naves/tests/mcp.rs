@@ -644,26 +644,25 @@ async fn mcp_surfaces_follow_ground_file() {
         "nothing painted tarmac yet: {before:?}"
     );
     // the roads of the same server: a change to the ground edits is no change to them
-    let roads = call(
-        &f,
-        "roads_list",
-        json!({"x0": 0, "y0": 0, "x1": 1500, "y1": 1500}),
-    )
-    .await;
+    let roads = call(&f, "roads_stats", json!({})).await;
     assert_ne!(roads.is_error, Some(true), "{}", text(&roads));
 
+    // Without the game's files a rebuild of the roads fails ("Roads need the game's files"): a roads_list that
+    // still answers after the ground edit comes from the cache.
+    std::fs::remove_dir_all(f.proj.parent().unwrap().join("fake")).unwrap();
     ground_area(&f.proj, 700.0, 700.0, 60.0);
     let after = colours(&call(&f, "render_topdown", args).await);
     assert!(
         after.contains_key(&SurfaceClass::Tarmac.rgb()),
         "the ground edit is on the map: {after:?}"
     );
-    let roads_after = call(
-        &f,
-        "roads_list",
-        json!({"x0": 0, "y0": 0, "x1": 1500, "y1": 1500}),
-    )
-    .await;
+    let roads_after = call(&f, "roads_stats", json!({})).await;
+    assert_ne!(
+        roads_after.is_error,
+        Some(true),
+        "the roads come from the cache: {}",
+        text(&roads_after)
+    );
     assert_eq!(text(&roads_after), text(&roads), "the roads are the same");
 }
 

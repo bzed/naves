@@ -570,6 +570,11 @@ A position of a stroke or area of `edits/ground.toml` cannot be turned into a po
 nothing; the build counts it as `edits.ground_unprojected` in `build/report.json`. Draw it again: the editor writes
 only positions that can be projected.
 
+**`edits/ground.toml cannot be used: ...`**
+The file of the ground edits is damaged (a hand edit, or a file from a newer Náves). The build stops on it; the map
+in the GUI shows the ground without the edits, and the source layer names the problem. Fix the line the message
+names, or remove the file to drop all ground edits.
+
 ## Navigation mesh
 
 **`port 36533 is in use; is DayZ already running?`**

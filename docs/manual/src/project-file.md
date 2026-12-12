@@ -581,7 +581,7 @@ unit of `[ground] edge_m`.
 
 ```toml
 format = 1
-next_id = 3
+next_id = 4
 
 # a stroke: a 6 m brush of tarmac along a track
 [[stroke]]

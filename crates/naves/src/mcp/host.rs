@@ -698,6 +698,8 @@ impl StandaloneHost {
             cached.imagery_loaded = true;
         }
         if needs.roads && !project.sources.osm.is_empty() {
+            // Keyed on the copy and the way edits only: the cached `Generated.surfaces` does not follow
+            // `edits/ground.toml`; the ground of the views is `cached.surfaces`.
             let dir = self.dir.clone();
             let edits = blocking(move || load_edits(&dir)).await??;
             if !cached.roads_loaded

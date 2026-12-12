@@ -913,9 +913,15 @@ fn project_surfaces_apply_ground_edits() {
         matches!(err, naves_core::surface::SurfaceError::Edits(_)),
         "{err}"
     );
-    assert!(
-        naves_core::surface::project_surfaces_or_without_osm(&p, dir.path(), &flat).is_err(),
-        "a broken edit file is not a missing OSM copy"
+    assert!(err.to_string().contains("edits/ground.toml"), "{err}");
+    // the view that must not go blank shows the ground without the edits
+    let (shown, error) =
+        naves_core::surface::project_surfaces_or_without_osm(&p, dir.path(), &flat).unwrap();
+    assert!(error.is_none());
+    assert_ne!(
+        shown.at(500.0, 500.0),
+        SurfaceClass::Tarmac,
+        "no edit shown"
     );
 }
 

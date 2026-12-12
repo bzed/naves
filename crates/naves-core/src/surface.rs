@@ -660,7 +660,7 @@ pub enum SurfaceError {
     #[error(transparent)]
     Projection(#[from] ProjectionError),
     /// The ground edits of `edits/ground.toml` cannot be read or used.
-    #[error(transparent)]
+    #[error("edits/ground.toml cannot be used: {0}")]
     Edits(#[from] EditsError),
 }
 
@@ -1228,9 +1228,11 @@ pub fn project_surfaces(
 /// default ground) and the copy's error comes back beside it, for the caller to show. Nothing is made up: the
 /// ground that OpenStreetMap would have given (water, rock, built-up land) is simply not there.
 ///
+/// A damaged `edits/ground.toml` does not stop it either: the ground is then shown without the edits.
+///
 /// # Errors
 ///
-/// As [`project_surfaces`], except for the copy's own errors.
+/// As [`project_surfaces`], except for the copy's own errors and those of the ground edits.
 pub fn project_surfaces_or_without_osm(
     project: &Project,
     project_dir: &Path,
@@ -1245,6 +1247,13 @@ pub fn project_surfaces_or_without_osm(
         Err(other) => return Err(other),
     };
     let mut grid = build_surfaces(project, hm, &sources.as_sources())?.grid;
-    apply_ground_file(project, project_dir, &mut grid)?;
+    // A ground file that cannot be used leaves the view on the decided ground: the map must not depend on an edit
+    // file. The reason reaches the user through the source layer, which reads the same file, and the build stops
+    // on it.
+    let mut edited = grid.clone();
+    match apply_ground_file(project, project_dir, &mut edited) {
+        Ok(()) => grid = edited,
+        Err(error) => tracing::warn!("the ground edits are not shown: {error}"),
+    }
     Ok((grid, copy_error))
 }
