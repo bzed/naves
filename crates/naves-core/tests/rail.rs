@@ -3748,7 +3748,7 @@ mod turnouts {
         vec![
             way(10, [1, 2], &[(0.0, 0.0), (0.0, 100.0)]),
             way(11, [2, 3], &run(bend)),
-            way(12, [2, 4], &run(bend + 10.0)),
+            way(12, [2, 4], &run(bend + 8.0)),
         ]
     }
 
@@ -3813,38 +3813,88 @@ mod turnouts {
 
     #[test]
     fn a_closer_continuation_tolerance_holds_only_over_the_lead_in() {
-        use naves_core::roadplace::place_rail_tolerant;
-        // a pose heading north at x = 0 and a line 1.5 m east of it: no straight track within 1 m of the line, so the stretch
-        // is led in; the 2 m of the continuation hold over the lead (30 m) only, the rest of the line is kept within 1 m
-        let path: Vec<(f64, f64)> = (0..=10).map(|k| (1.5, 20.0 * f64::from(k))).collect();
+        use naves_core::roadplace::{LeadIn, place_rail_tolerant};
+        // a pose heading north at x = 0 and a line 1.8 m east of it: the track keeps the pose's heading and finds the line over a
+        // lead of 100 m, where it may stray 2 m; beyond the lead it is kept within 1 m of the line of OpenStreetMap
+        let line: Vec<(f64, f64)> = (0..=15).map(|k| (1.8, 20.0 * f64::from(k))).collect();
+        let mut led = vec![
+            (0.0, 0.0),
+            (0.1, 25.0),
+            (0.6, 50.0),
+            (1.4, 75.0),
+            (1.8, 100.0),
+        ];
+        led.extend(line.iter().filter(|p| p.1 > 101.0));
         let pose = Pose {
             x: 0.0,
             y: 0.0,
             heading: 0.0,
         };
-        let catalog = synthetic_catalog();
         let placed = place_rail_tolerant(
-            &catalog,
+            &synthetic_catalog(),
             Family::Rail,
             false,
-            &path,
+            &led,
             Some(pose),
-            (0.0, Some((2.0, 30.0))),
-        );
-        if let Ok(placed) = placed {
-            for piece in &placed.pieces {
-                for p in [piece.start, piece.end] {
-                    if p.y > 60.0 {
-                        assert!(
-                            (p.x - 1.5).abs() <= 1.0 + 1e-6,
-                            "a piece at y = {} is {} m off the line",
-                            p.y,
-                            (p.x - 1.5).abs()
-                        );
-                    }
+            (
+                0.0,
+                Some(LeadIn {
+                    line: &line,
+                    tolerance_m: 2.0,
+                    lead_m: 100.0,
+                }),
+            ),
+        )
+        .unwrap();
+        for piece in &placed.pieces {
+            for p in [piece.start, piece.end] {
+                if p.y > 110.0 {
+                    assert!(
+                        (p.x - 1.8).abs() <= 1.0 + 1e-6,
+                        "{} m off at y = {}",
+                        (p.x - 1.8).abs(),
+                        p.y
+                    );
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_lead_in_that_cuts_the_chord_of_a_curving_line_is_refused() {
+        use naves_core::roadplace::{LeadIn, place_rail_tolerant};
+        // the line is a quarter circle of 400 m radius; a lead over its whole length is the straight chord from the pose to its end,
+        // which is up to 60 m off the line: the track is judged against the line, not against the lead, and is refused
+        let line: Vec<(f64, f64)> = (0..=20)
+            .map(|k| {
+                let a = f64::from(k) * std::f64::consts::FRAC_PI_2 / 20.0;
+                (400.0 * (1.0 - a.cos()), 400.0 * a.sin())
+            })
+            .collect();
+        let end = *line.last().unwrap();
+        let chord = vec![(0.0, 0.0), end];
+        let heading = end.0.atan2(end.1);
+        let pose = Pose {
+            x: 0.0,
+            y: 0.0,
+            heading,
+        };
+        let placed = place_rail_tolerant(
+            &synthetic_catalog(),
+            Family::Rail,
+            false,
+            &chord,
+            Some(pose),
+            (
+                0.0,
+                Some(LeadIn {
+                    line: &line,
+                    tolerance_m: 0.0,
+                    lead_m: 1.0e6,
+                }),
+            ),
+        );
+        assert!(placed.is_err(), "{placed:?}");
     }
 
     #[test]
@@ -3872,10 +3922,10 @@ mod turnouts {
 
     #[test]
     fn a_leg_whose_line_bends_away_from_the_turnout_still_starts_at_its_port() {
-        // 9 and 11 degrees: the turnout's through route is straight, the data leaves the node bent; the stretches after the
+        // 3 and 4 degrees (more is a leg that no piece set follows within the tolerance, R31): the turnout's through route is straight, the data leaves the node bent; the stretches after the
         // turnout start at its ports and find their way back to the line, none starts again inside the turnout (9 degrees
         // is a case where the branch did not fit from the turnout's branch end, 11 where the through stretch did not)
-        for bend in [9.0, 11.0] {
+        for bend in [3.0, 4.0] {
             leg_starts_at_its_port(bend);
         }
     }

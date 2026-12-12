@@ -1575,6 +1575,9 @@ fn plan_roads_from(
         };
     if let Some(track) = rail_track.as_mut() {
         track.solved(rail_strips);
+        if let Some(o) = rail_options {
+            track.check_grades(o.max_grade);
+        }
         // the level crossings of the final graph get their block and barriers; the other crossings are told
         if let Some(o) = rail_options {
             let joined = join_rails(&graph, &rails);
@@ -1745,6 +1748,10 @@ pub struct RailBed {
     pub trackbed: bool,
 }
 
+/// How much steeper than the limit a solved piece may read before `rail_grade` is told, as rise over run (the solve keeps its rows
+/// within a few tenths of a per cent).
+const RAIL_GRADE_READ_TOLERANCE: f64 = 0.005;
+
 impl RailTrack {
     /// Sets the solved `strips` and the levels of the pieces from them.
     fn solved(&mut self, strips: Vec<RoadStrip>) {
@@ -1765,6 +1772,40 @@ impl RailTrack {
             .collect();
         self.strips = strips;
         self.refresh_crossings();
+    }
+
+    /// The `rail_grade` findings of the solved pieces: a piece whose own grade (the height at its end less the one at its start,
+    /// over its run, the part of a bridge model beyond its line included) is steeper than `max_grade` by more than half a per
+    /// cent. This reads what the solve left, not what it gave way on, so it holds for the joint and the grid solve alike.
+    fn check_grades(&mut self, max_grade: f64) {
+        let mut found = Vec::new();
+        for piece in self.chains.iter().flatten() {
+            if piece.model.is_empty() {
+                continue;
+            }
+            let id = ObjectId {
+                feature: piece.slot.stretch.clone(),
+                preset: "rail".to_string(),
+                slot: piece.slot.index,
+            };
+            let Some(level) = self.levels.get(&id).filter(|l| l.grade.is_finite()) else {
+                continue;
+            };
+            if level.grade.abs() > max_grade + RAIL_GRADE_READ_TOLERANCE {
+                found.push(Violation {
+                    rule: Rule::RailGrade,
+                    at: (piece.origin.x, piece.origin.y),
+                    message: format!(
+                        "railway piece {}/{} has a grade of {:.1} %, steeper than the {:.1} % of the railway",
+                        piece.slot.stretch,
+                        piece.slot.index,
+                        level.grade.abs() * 100.0,
+                        max_grade * 100.0
+                    ),
+                });
+            }
+        }
+        self.violations.extend(found);
     }
 
     /// Takes the railway points of `nodes` on the rail stretches of `joined` (the graph with the rails) and the platform
@@ -2780,6 +2821,31 @@ fn strict_nodes(
         .collect()
 }
 
+/// The `rail_gap` of a stretch that ends its line off the end of its line: the pieces of its set do not add up to its length. A
+/// stretch in the middle of a line only ends off its OpenStreetMap node (the next stretch starts where it ends), and one that
+/// ends at a cut of the data at the edge of the map runs off the map there (R30): nothing is told for either.
+fn closure_miss(
+    stretch: &str,
+    (ends_line, map_edge_end): (bool, bool),
+    placed: &naves_core::roadplace::RailPlaced,
+) -> Option<Violation> {
+    (!placed.closed && ends_line && !map_edge_end).then(|| Violation {
+        rule: Rule::RailGap,
+        at: (placed.end.x, placed.end.y),
+        message: format!(
+            "railway stretch {} ends {:.2} m from its line: the pieces of the {} do not add up to \
+             its length; the track is kept",
+            stretch,
+            placed.gap_m,
+            if placed.set == naves_core::catalog::Family::RailSmall {
+                "small set"
+            } else {
+                "standard set"
+            }
+        ),
+    })
+}
+
 /// Places the track pieces of the railways (rail stage on): every rail stretch of `rails` (the stretches of the final
 /// graph) except a trackbed (an abandoned line is only shaped and painted) and a tunnel (its omission is reported by a
 /// later stage) is fitted with the pieces of its set, line by line ([`place_rail_lines`]: the stretches of one line join
@@ -2918,24 +2984,10 @@ fn place_rails(
                             choice.describe()
                         ),
                     });
-                } else if !placed.closed && line.ends_line && !line.map_edge_end {
-                    // a stretch in the middle of a line only ends off its OSM node: the next stretch starts where it ends,
-                    // so nothing is reported there
-                    track.violations.push(Violation {
-                        rule: Rule::RailGap,
-                        at: (placed.end.x, placed.end.y),
-                        message: format!(
-                            "railway stretch {} ends {:.2} m from its line: the pieces of the {} do not add up to \
-                             its length; the track is kept",
-                            line.stretch,
-                            placed.gap_m,
-                            if placed.set == naves_core::catalog::Family::RailSmall {
-                                "small set"
-                            } else {
-                                "standard set"
-                            }
-                        ),
-                    });
+                } else if let Some(found) =
+                    closure_miss(&line.stretch, (line.ends_line, line.map_edge_end), &placed)
+                {
+                    track.violations.push(found);
                 }
                 for (slot, piece) in placed.pieces.iter().enumerate() {
                     let Ok(slot) = u32::try_from(slot) else {
@@ -3166,6 +3218,7 @@ fn place_roads(
             ));
             if let Some(track) = rail_track.as_mut() {
                 track.solved(rail_strips);
+                track.check_grades(rail_max_grade);
                 // the heights are the grid's now: the ties are read again, so the findings and the blocks follow them
                 track.check_ties(Some((&net, &profiles.strips)));
             }
@@ -3358,6 +3411,7 @@ fn rails_alone(
     )?;
     let (profiles, strips) = split_rail_strips(profiles, 0);
     track.solved(strips);
+    track.check_grades(max_grade);
     Ok((Some(track), profiles))
 }
 
@@ -5769,6 +5823,70 @@ mod tests {
                 .levels
                 .values()
                 .all(|l| (l.height - 110.0).abs() < 1e-9)
+        );
+    }
+
+    #[test]
+    fn a_solved_piece_steeper_than_the_limit_is_a_rail_grade_finding_in_every_solve() {
+        // a piece of 100 m that the solve left 27 % steep (a bridge model over a dip read back from the terrain) is told, one that
+        // keeps the limit is not; the finding reads the pieces, so it does not depend on which solve made them
+        let steep = |rise: f64| {
+            let mut track = RailTrack {
+                chains: vec![vec![rail_piece("1:2-3")]],
+                ..RailTrack::default()
+            };
+            track.solved(vec![strip_at(
+                vec![0],
+                vec![(500.0, 600.0, 100.0), (600.0, 600.0, 100.0 + rise)],
+            )]);
+            track.check_grades(0.04);
+            track.violations
+        };
+        let found = steep(27.0);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].rule, Rule::RailGrade);
+        assert_eq!(steep(3.0).len(), 0);
+    }
+
+    #[test]
+    fn a_stretch_that_ends_at_the_edge_of_the_map_is_no_closure_finding() {
+        let cut = naves_core::roadplace::RailLine {
+            stretch: "1:-5-3".to_string(),
+            outcome: Err(naves_core::roadplace::RailLeftOut {
+                at: (0.0, 0.0),
+                reason: String::new(),
+                bridge: false,
+            }),
+            reversed: false,
+            ends_line: true,
+            broken_join: None,
+            branch: false,
+            after_turnout: false,
+            ties: Vec::new(),
+            plain_switch: None,
+            turnout_ties: Vec::new(),
+            map_edge_end: true,
+        };
+        let open = naves_core::roadplace::RailLine {
+            map_edge_end: false,
+            ..cut.clone()
+        };
+        let placed = naves_core::roadplace::RailPlaced {
+            set: naves_core::catalog::Family::Rail,
+            pieces: Vec::new(),
+            gap_m: 0.5,
+            max_deviation_m: 0.0,
+            closed: false,
+            end: naves_core::roadfit::Pose {
+                x: 1.0,
+                y: 2.0,
+                heading: 0.0,
+            },
+            bridge: None,
+        };
+        assert!(closure_miss(&cut.stretch, (cut.ends_line, cut.map_edge_end), &placed).is_none());
+        assert!(
+            closure_miss(&open.stretch, (open.ends_line, open.map_edge_end), &placed).is_some()
         );
     }
 

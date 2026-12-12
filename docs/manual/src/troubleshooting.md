@@ -127,7 +127,7 @@ set that was tried did (a narrow-gauge line tries the small set and then the sta
 industrial line the standard set and then the small one). The position is the start of the stretch. The same finding says
 that a stretch ends more than 2 cm from its line (the sums of the pieces do not reach it), that a stretch cannot continue
 the track before it (it starts again from its own first point; `rail_kink` tells the heading change), that a bridge falls
-short of its line, that a stretch starts more than 20 degrees off the heading of the track before it (no piece turns
+short of its line, that the heading changes by more than 20 degrees where a stretch starts after another (no piece turns
 that sharply within the tolerance, so the second stretch starts again from its own first point; this is one finding, not a
 `rail_kink` as well), and that pieces or objects that would stand beyond the edge of the map are not placed. Change the
 data (OpenStreetMap) so that the curve is wider, or accept the gap. Only the build reports it, not the GUI or the MCP
@@ -167,7 +167,7 @@ MCP tools.
 
 **`rail_grade` (warning)**
 A railway is steeper than its limit (`max_grade` under `[rail]`, 4 % by default) where the height solve could not keep it,
-for example where the track is held at both ends by something else. The message gives the grade found and the limit. Where
+for example where the track is held at both ends by something else. The message gives the grade found and the limit (also for a single piece that the solve left steeper than the limit by more than half a per cent, such as a bridge model that reaches past its line). Where
 the ground alone is steeper than the limit the solve does not report this: it takes the limit and the terrain is cut or
 filled to the track. Raise `max_grade` if the line may be steeper, or change the data. Only the build reports it, not the
 GUI or the MCP tools.
@@ -204,7 +204,8 @@ more room in the data (a longer approach), or move the crossing. Only the build 
 A road and a railway cross level, but after the height solve their surfaces stand more than 10 cm apart at the crossing:
 the rail's grade limit (or a junction that holds the road) did not let the road reach the track's height. The road has a
 step there, and no crossing block is laid. The message gives both heights. Move the crossing to flatter ground, or give
-the road a bridge. Only the build reports it, not the GUI or the MCP tools.
+the road a bridge. The grid height solve reports the same rule where it could not hold the branch of a turnout at the height
+of the turnout (the message says so and gives the difference). Only the build reports it, not the GUI or the MCP tools.
 
 **`rail_bridge_not_built` (warning)**
 An abandoned, disused or razed railway (it has a trackbed, not track) is a bridge in OpenStreetMap. Náves builds no

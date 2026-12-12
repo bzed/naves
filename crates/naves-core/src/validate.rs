@@ -657,7 +657,7 @@ pub fn rail_join_violations(
                 Rule::RailGap,
                 at,
                 format!(
-                    "railway stretch {} cannot continue the track before it: its first point lies {corner:.0} degrees off the heading of the track before it, more than the pieces of the set turn within the tolerance; it starts again from its own first point{overlap}",
+                    "railway stretch {} cannot continue the track before it: the heading changes by {corner:.0} degrees there, more than the pieces of the set turn within the tolerance; it starts again from its own first point{overlap}",
                     line.stretch
                 ),
             ));

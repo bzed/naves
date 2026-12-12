@@ -3159,10 +3159,21 @@ pub fn place_rail_slack(
     place_rail_tolerant(catalog, set, small_ok, path, from, (slack_m, None))
 }
 
-/// [`place_rail_slack`] with `(slack_m, relaxed)`: `relaxed` is `Some((tolerance_m, lead_m))` for a stretch that is led in from
-/// a pose over `lead_m` metres (see [`CONTINUATION_TOLERANCE_M`]): the track may stray up to `tolerance_m` from the line over
-/// those metres, beyond them (and at the end) it keeps the lateral tolerance of the rules of the set. `None` is the plain
-/// tolerance of the rules everywhere.
+/// A stretch fitted along a lead-in (see `place_leg`) instead of along its own line: what the track is judged against.
+#[derive(Debug, Clone, Copy)]
+pub struct LeadIn<'a> {
+    /// The line of OpenStreetMap the stretch follows: the track is measured against it, never against the lead-in curve.
+    pub line: &'a [(f64, f64)],
+    /// How far the track may stray from `line` over the first `lead_m` metres of the fitted path, in metres.
+    pub tolerance_m: f64,
+    /// The length of the lead-in curve, in metres. Beyond it, and at the end of the stretch, the track keeps the lateral
+    /// tolerance of the rules of the set to `line` (R31).
+    pub lead_m: f64,
+}
+
+/// [`place_rail_slack`] with `(slack_m, led)`: for a stretch that is fitted along a lead-in curve `path` from a pose, `led` says
+/// which line the track is judged against and how far it may stray from it over the lead-in (see [`LeadIn`] and
+/// [`CONTINUATION_TOLERANCE_M`]). `None` is the plain tolerance of the rules, against `path`, everywhere.
 ///
 /// # Errors
 /// As [`place_rail_stretch`].
@@ -3172,7 +3183,7 @@ pub fn place_rail_tolerant(
     small_ok: bool,
     path: &[(f64, f64)],
     from: Option<Pose>,
-    (slack_m, relaxed): (f64, Option<(f64, f64)>),
+    (slack_m, led): (f64, Option<LeadIn<'_>>),
 ) -> Result<RailPlaced, RailLeftOut> {
     let origin = path.first().copied().unwrap_or((0.0, 0.0));
     let left_out = |reason: String| RailLeftOut {
@@ -3232,35 +3243,30 @@ pub fn place_rail_tolerant(
         let mut first_miss: Option<String> = None;
         for &start in &starts {
             match fit_line_with(path, start, EndGoal::Point(last), &pieces, &rules) {
-                Ok(fit)
-                    if fit.gap_m <= rules.lateral_tolerance_m
-                        && (fit.max_deviation_m <= rules.lateral_tolerance_m
-                            || relaxed.is_some_and(|(wide, lead)| {
-                                fit.max_deviation_m <= wide
-                                    && fit.pieces.iter().all(|piece| {
-                                        [piece.start, piece.end].iter().all(|p| {
-                                            crate::rail::along_line(path, (p.x, p.y)) <= lead
-                                                || distance_to_path(path, (p.x, p.y))
-                                                    <= rules.lateral_tolerance_m
-                                        })
-                                    })
-                            })) =>
-                {
-                    return Ok(RailPlaced {
-                        set: family,
-                        gap_m: fit.gap_m,
-                        max_deviation_m: fit.max_deviation_m,
-                        closed: fit.gap_m <= rules.end_closure_m,
-                        end: fit.pieces.last().map_or(start, |p| p.end),
-                        pieces: fit.pieces,
-                        bridge: None,
-                    });
-                }
-                Ok(fit) => {
+                Ok(mut fit) => {
+                    let tolerance = rules.lateral_tolerance_m;
+                    let fits = if let Some(led) = led {
+                        let (deviation, within) = led_judge(path, &fit.pieces, &led, tolerance);
+                        fit.max_deviation_m = deviation;
+                        within && fit.gap_m <= tolerance
+                    } else {
+                        fit.gap_m <= tolerance && fit.max_deviation_m <= tolerance
+                    };
+                    if fits {
+                        return Ok(RailPlaced {
+                            set: family,
+                            gap_m: fit.gap_m,
+                            max_deviation_m: fit.max_deviation_m,
+                            closed: fit.gap_m <= rules.end_closure_m,
+                            end: fit.pieces.last().map_or(start, |p| p.end),
+                            pieces: fit.pieces,
+                            bridge: None,
+                        });
+                    }
                     first_miss.get_or_insert_with(|| {
                         format!(
                             "the {name} ends {:.1} m from the line's end and strays up to {:.1} m (tolerance {:.1} m)",
-                            fit.gap_m, fit.max_deviation_m, rules.lateral_tolerance_m
+                            fit.gap_m, fit.max_deviation_m, tolerance
                         )
                     });
                 }
@@ -3272,6 +3278,36 @@ pub fn place_rail_tolerant(
         tried.extend(first_miss);
     }
     Err(left_out(tried.join("; ")))
+}
+
+/// How far the track of `pieces`, laid along the lead-in curve `path`, strays from the line of OpenStreetMap `led.line`, and
+/// whether that is within what [`LeadIn`] allows: `led.tolerance_m` over the length of the lead-in, `tolerance_m` beyond it.
+fn led_judge(
+    path: &[(f64, f64)],
+    pieces: &[crate::roadfit::FitPiece],
+    led: &LeadIn<'_>,
+    tolerance_m: f64,
+) -> (f64, bool) {
+    let mut worst = 0.0_f64;
+    let mut within = true;
+    for piece in pieces {
+        let mid = Pose {
+            x: f64::midpoint(piece.start.x, piece.end.x),
+            y: f64::midpoint(piece.start.y, piece.end.y),
+            heading: piece.start.heading,
+        };
+        for p in [piece.start, mid, piece.end] {
+            let d = distance_to_path(led.line, (p.x, p.y));
+            let allowed = if crate::rail::along_line(path, (p.x, p.y)) <= led.lead_m {
+                led.tolerance_m.max(tolerance_m)
+            } else {
+                tolerance_m
+            };
+            worst = worst.max(d);
+            within &= d <= allowed;
+        }
+    }
+    (worst, within)
 }
 
 /// The distance of `p` from the polyline `path`, in metres.
@@ -3465,12 +3501,12 @@ fn place_leg_with(
     slack: f64,
 ) -> Result<RailPlaced, RailLeftOut> {
     let bridge = s.bridge && !s.tunnel;
-    let place = |from: Option<Pose>, path: &[(f64, f64)], relaxed: Option<(f64, f64)>| match bridge
+    let place = |from: Option<Pose>, path: &[(f64, f64)], led: Option<LeadIn<'_>>| match bridge
         .then(|| place_rail_bridge(catalog, s.family, path, from))
         .flatten()
     {
         Some(result) => result,
-        None => place_rail_tolerant(catalog, s.family, small_ok(s), path, from, (slack, relaxed)),
+        None => place_rail_tolerant(catalog, s.family, small_ok(s), path, from, (slack, led)),
     };
     let first = place(from, path, None);
     let (Err(_), Some(pose), false) = (&first, from, bridge) else {
@@ -3480,20 +3516,34 @@ fn place_leg_with(
     // that the same with the larger lateral tolerance of a continuation, which holds the pose (no kink, no gap) over a track
     // that stays a little farther from the line over the lead only (the pieces of a rail turn by 5 degrees over 25 m at the
     // least, so a line that leaves the pose at an angle that is not a multiple of that cannot be followed closer than that)
+    // R31: the track is judged against the line of OpenStreetMap, over the lead-in only with the larger tolerance; the lead of the
+    // whole length keeps the tolerance of the rules everywhere. The refusal quotes the error of that last, whole-length try.
+    let mut refusal: Option<RailLeftOut> = None;
     for wide in [false, true] {
         for lead in LEAD_IN_M.into_iter().chain([f64::from(u32::MAX)]) {
-            if let Some((led, length)) = lead_in_with_length(base, pose, lead)
-                && let tried @ Ok(_) = place(
-                    from,
-                    &led,
-                    wide.then_some((CONTINUATION_TOLERANCE_M, length)),
-                )
-            {
-                return tried;
+            let whole = lead >= f64::from(u32::MAX);
+            if wide && whole {
+                continue;
+            }
+            let Some((led, length)) = lead_in_with_length(base, pose, lead) else {
+                continue;
+            };
+            let judged = LeadIn {
+                line: base,
+                tolerance_m: if wide { CONTINUATION_TOLERANCE_M } else { 0.0 },
+                lead_m: length,
+            };
+            match place(from, &led, Some(judged)) {
+                tried @ Ok(_) => return tried,
+                Err(error) => {
+                    if whole || refusal.is_none() {
+                        refusal = Some(error);
+                    }
+                }
             }
         }
     }
-    first
+    refusal.map_or(first, Err)
 }
 
 /// The slack ([`FitRules::slack_m`]) of a stretch in a line: [`RAIL_SLACK_M`] where the stretch after it is plain track (also
