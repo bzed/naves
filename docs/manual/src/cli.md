@@ -100,7 +100,8 @@ with an error naming them.
 The last input has no file: the real monthly weather of the area, `[weather.real]`. A project that has the table is
 left alone; one without it gets it after the kinds, from Open-Meteo, exactly as
 [`naves weather fetch`](#naves-weather-fetch) writes it, with the API key from `NAVES_OPEN_METEO_API_KEY` and the
-current year in the Copernicus notice. A project whose four kinds are all there and that has its weather table is not
+current year in the Copernicus notice. A failed weather fetch is reported as `weather: failed: …` and, like a kind,
+ends the command with an error naming it. A project whose four kinds are all there and that has its weather table is not
 touched at all.
 
 The files and their licences are the ones the single commands write; the map credits them when it is built. See

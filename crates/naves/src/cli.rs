@@ -1124,6 +1124,11 @@ mod tests {
         // the reference period of the weather ends with 2020
         assert_eq!(year_of_day(18_627), 2020, "2020-12-31");
         assert_eq!(year_of_day(18_628), 2021, "2021-01-01");
+        // 2100 is not a leap year: the 28th of February is followed by the 1st of March
+        assert_eq!(year_of_day(47_540), 2100, "2100-02-28");
+        assert_eq!(year_of_day(47_541), 2100, "2100-03-01");
+        assert_eq!(year_of_day(47_846), 2100, "2100-12-31");
+        assert_eq!(year_of_day(47_847), 2101, "2101-01-01");
         // before the epoch the calendar goes on, and a year before year 0 has nothing a clock can give
         assert_eq!(year_of_day(-1), 1969, "1969-12-31");
         assert_eq!(year_of_day(-900_000), 0);

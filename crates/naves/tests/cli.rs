@@ -260,6 +260,8 @@ fn a_kind_that_fails_is_reported_and_the_rest_go_on() {
         .next()
         .unwrap()
         .to_string();
+    // the cut above drops the weather table too: put it back, or the run would ask Open-Meteo for it
+    let toml = format!("{toml}{WEATHER_SECTION}");
     std::fs::write(proj.join("naves.toml"), &toml).unwrap();
     let out = naves(home.path())
         .arg("fetch")
@@ -267,6 +269,7 @@ fn a_kind_that_fails_is_reported_and_the_rest_go_on() {
         .assert()
         .failure();
     let err = stderr(&out);
+    assert!(err.contains("weather: left alone"), "{err}");
     assert!(err.contains("imagery: failed:"), "{err}");
     assert!(err.contains("elevation: left alone"), "{err}");
     assert!(err.contains("the fetch failed for: imagery"), "{err}");
