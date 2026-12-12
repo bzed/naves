@@ -992,6 +992,11 @@ impl NavesMcp {
             Ok(source) => source,
             Err(e) => return Ok(failure(e)),
         };
+        // a stroke paints its radius around its line: one that passes outside the rectangle may still paint in it
+        let scale = match self.host.project().await {
+            Ok(project) => project.scale.horizontal,
+            Err(e) => return Ok(failure(e)),
+        };
         let listed = blocking(move || {
             let mut more = false;
             let areas: Vec<serde_json::Value> = capped(
@@ -1009,7 +1014,14 @@ impl NavesMcp {
                     .ground
                     .strokes
                     .iter()
-                    .filter(|stroke| roads::touches(&ground::stroke_points(&source, stroke), rect))
+                    .filter(|stroke| {
+                        let r = stroke.radius_m * scale;
+                        let (x0, y0, x1, y1) = rect;
+                        roads::touches(
+                            &ground::stroke_points(&source, stroke),
+                            (x0 - r, y0 - r, x1 + r, y1 + r),
+                        )
+                    })
                     .map(|stroke| ground::stroke_json(&source, stroke)),
                 limit,
                 &mut more,
@@ -1107,6 +1119,12 @@ impl NavesMcp {
             Err(e) => return Ok(failure(e)),
         };
         let edge_m = ground::edge_of(params.edge_m);
+        if class.is_none() && edge_m.is_none() && params.points.is_none() {
+            return Ok(failure(
+                "nothing to change: give `points`, `class`, `edge_m` or several of them"
+                    .to_string(),
+            ));
+        }
         let result = self
             .host
             .edit_ground(

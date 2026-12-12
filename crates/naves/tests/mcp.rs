@@ -1676,6 +1676,11 @@ async fn an_agent_paints_a_ground_stroke() {
     // a rectangle beside the stroke lists nothing
     let beside = list_ground(&f, json!({"x0": 0, "y0": 0, "x1": 300, "y1": 300})).await;
     assert_eq!(beside["strokes"].as_array().unwrap().len(), 0, "{beside}");
+    // the line passes 2 m beside this one, but the 6 m brush paints in it
+    let near = list_ground(&f, json!({"x0": 690, "y0": 712, "x1": 800, "y1": 800})).await;
+    assert_eq!(near["strokes"].as_array().unwrap().len(), 1, "{near}");
+    let past = list_ground(&f, json!({"x0": 690, "y0": 717, "x1": 800, "y1": 800})).await;
+    assert_eq!(past["strokes"].as_array().unwrap().len(), 0, "{past}");
 
     let edits = ground_edits(&f);
     assert_eq!(edits.strokes.len(), 1);
@@ -1786,6 +1791,20 @@ async fn an_agent_changes_a_ground_area() {
     let edits = ground_edits(&f);
     assert_eq!(edits.areas[0].class, Some(ClassSet::Auto));
     assert_eq!(edits.areas[0].ring.len(), 3);
+
+    // a change of nothing is refused and writes nothing
+    let before = std::fs::read_to_string(f.proj.join("edits/ground.toml")).unwrap();
+    let nothing = call(&f, "ground_area_change", json!({"id": id})).await;
+    assert_eq!(nothing.is_error, Some(true));
+    assert!(
+        text(&nothing).contains("nothing to change"),
+        "{}",
+        text(&nothing)
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.proj.join("edits/ground.toml")).unwrap(),
+        before
+    );
 
     let unknown = call(&f, "ground_area_change", json!({"id": 99, "edge_m": 1.0})).await;
     assert_eq!(unknown.is_error, Some(true));

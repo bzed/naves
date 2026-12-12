@@ -174,6 +174,10 @@ fn ground_stroke_add_through_editor() {
         a.app().edit.session().unwrap().source.ground.strokes.len(),
         0
     );
+    step_until(&mut a.h, |h| {
+        h.state().job.is_none()
+            && matches!(&h.state().heightmap, HeightmapState::Ready(data) if data.surfaces.at(710.0, 700.0) != SurfaceClass::Tarmac)
+    });
 }
 
 #[test]
