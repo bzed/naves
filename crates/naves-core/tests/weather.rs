@@ -153,6 +153,11 @@ fn weather_validation_rejects() {
     invalid_real(|r| r.source = "   ".to_string(), "source");
     invalid_real(|r| r.source = "Open-Meteo\nCC BY 4.0".to_string(), "source");
     invalid_real(|r| r.source = "Open-Meteo\tCC BY 4.0".to_string(), "source");
+    // the source becomes the credit line of the script: it must not be able to end a comment
+    invalid_real(
+        |r| r.source = "Open-Meteo */ CC BY 4.0".to_string(),
+        "source",
+    );
     invalid_real(|r| r.source = "x".repeat(501), "source");
     let mut long_ok = real();
     long_ok.source = "x".repeat(500);

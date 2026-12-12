@@ -30,6 +30,8 @@ use naves_core::weather::{
     RealWeather, WeatherSettings, humidity_baseline, sun_times, weather_chances, wind_to_vector,
 };
 
+use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
+
 /// The folder of the mod's mission scripts, inside the world's PBO (`5_Mission`, so that the override compiles after
 /// the game's own mission module and can see the `WorldData` classes).
 pub const MISSION_SCRIPT_DIR: &str = "scripts/5_Mission";
@@ -221,8 +223,8 @@ modded class MissionBase
     text
 }
 
-/// The comment above the class: what the map does about the world data of its climate and, with a fetched table,
-/// where its weather data comes from.
+/// The comment above the class: what the map does about the world data of its climate and, with a real weather
+/// table, where its data comes from: the two notices of the fetch, or the source the project names.
 fn header(project: &Project) -> String {
     use std::fmt::Write as _;
     let mut text = format!(
@@ -245,12 +247,19 @@ fn header(project: &Project) -> String {
         .and_then(|weather| weather.real.as_ref())
     {
         // writing to a String cannot fail
-        let _ = write!(
-            text,
-            "//\n// Weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0\n\
-             // Generated using Copernicus Climate Change Service information {}\n",
-            real.fetched_year,
-        );
+        if real.source == WEATHER_SOURCE {
+            // the table of the fetch: the credits its licence asks for, one comment line each
+            let _ = write!(
+                text,
+                "//\n// Weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0\n\
+                 // Generated using Copernicus Climate Change Service information {}\n",
+                real.fetched_year,
+            );
+        } else {
+            // a table from anywhere else: one line, naming the source as the project does. The validation keeps
+            // it one line without control characters, so it stays inside this comment.
+            let _ = write!(text, "//\n// Weather data: {}\n", real.source);
+        }
     }
     text
 }

@@ -29,14 +29,18 @@ another source; only the field rules are checked (`12` values per table, the ran
 
 The free Open-Meteo API is **for non-commercial use only**, and it rate limits. With a paid subscription, put the key
 into `NAVES_OPEN_METEO_API_KEY`: it is read from that variable and nowhere else, and it never reaches the project file,
-a log line or an error message. The built map carries two notices, `Weather data by Open-Meteo.com
-(https://open-meteo.com/), CC BY 4.0` and `Generated using Copernicus Climate Change Service information <year>`.
+a log line or an error message. A map whose table comes from the fetch carries two notices, `Weather data by
+Open-Meteo.com (https://open-meteo.com/), CC BY 4.0` and `Generated using Copernicus Climate Change Service information
+<year>`; one with a table from another source carries `Weather data: <source>` instead (see
+[Credits](credits.md#weather-data-open-meteo-and-era5)).
 
 ## The limits
 
 `weather.min_temp_c` (−20 °C by default) and `weather.max_temp_c` (38 °C) are the coldest and the warmest
 temperature the map ever gives, whatever the height, the month or the time of day. Every temperature the script returns
 is kept inside them, and so is every reading a player, an item, a fireplace or a thermometer takes.
+
+
 
 They exist because a real value can be a bad day of play. The game itself scales heat comfort between **−20 °C** and
 **70 °C** (`GameConstants.ENVIRO_LOW_TEMP_LIMIT`, `ENVIRO_HIGH_TEMP_LIMIT`), so a temperature outside that range

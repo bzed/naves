@@ -265,7 +265,8 @@ fn months_where(
     Ok(())
 }
 
-/// Refuses text that is empty, has a control character or is longer than [`MAX_SOURCE_CHARS`].
+/// Refuses text that is empty, has a control character, holds the end of a block comment or is longer than
+/// [`MAX_SOURCE_CHARS`]: the source becomes the credit line of the script, which must not end its comment.
 fn one_line(field: &str, text: &str) -> Result<(), ProjectError> {
     if text.trim().is_empty() {
         return invalid(format!("{field} must not be empty"));
@@ -274,6 +275,9 @@ fn one_line(field: &str, text: &str) -> Result<(), ProjectError> {
         return invalid(format!(
             "{field} must be one line without control characters"
         ));
+    }
+    if text.contains("*/") {
+        return invalid(format!("{field} must not hold `*/`"));
     }
     if text.chars().count() > MAX_SOURCE_CHARS {
         return invalid(format!(

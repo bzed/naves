@@ -262,7 +262,7 @@ wind_speed_ms = [3.4, 3.5, 3.6, 3.4, 3.1, 3.0, 2.9, 2.8, 2.9, 3.0, 3.2, 3.4]
 
 | Field | Valid values |
 |---|---|
-| `source` | one line of at most 500 characters without control characters; where the values come from. It is shown in the manual and by the CLI, never written into the mission script |
+| `source` | one line of at most 500 characters without control characters and without `*/`; where the values come from. The map writes it as the weather credit of `ATTRIBUTION.txt` and of the mission script, unless it is the source of `naves weather fetch`, which keeps that service's two notices |
 | `fetched_year` | the year of the fetch, for the notice the finished map carries |
 | `lat` | the latitude of the point, -90 to 90 degrees |
 | `lon` | the longitude of the point, -180 to 180 degrees |

@@ -70,8 +70,12 @@ and `naves build` bakes it into the weather of the map (see [Weather](weather.md
 > Generated using Copernicus Climate Change Service information `<year>`
 
 The values are ERA5-Land (11 km) where the model has the variable, ERA5 otherwise; the second line names the year of
-the fetch (`fetched_year` in `[weather.real]`). A map with real weather writes both lines to `ATTRIBUTION.txt` in the
-mod folder and into the header comment of its mission script (`scripts/5_Mission/naves_climate.c`); a map without one
-carries neither.
+the fetch (`fetched_year` in `[weather.real]`). A map whose table comes from `naves weather fetch` writes both lines to
+`ATTRIBUTION.txt` in the mod folder and into the header comment of its mission script
+(`scripts/5_Mission/naves_climate.c`); a map without a table carries neither.
+
+A table from anywhere else (hand-made, or from a weather service of your own) is other data, and its credits are
+yours: the map then writes one line, `Weather data: <source>`, with the `source` the table names, to `ATTRIBUTION.txt`
+and to the script's header. Name the source and its licence there, and keep the terms of that source with the map.
 
 The free Open-Meteo API is for non-commercial use only.

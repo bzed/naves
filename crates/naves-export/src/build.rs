@@ -39,6 +39,7 @@ use naves_core::reroute::{Candidate, RerouteReport, ZoneOutcome};
 use naves_core::roadplace::PlaceError;
 use naves_core::smooth::SmoothReport;
 use naves_core::surface::{SurfaceClass, SurfaceError};
+use naves_core::weather::RealWeather;
 use naves_formats::paa::{ColourTags, PaaError, with_colour_tags};
 use naves_formats::wrp8::{EditableWorld, WorldObject};
 use rayon::prelude::*;
@@ -52,6 +53,7 @@ use crate::mission::{MissionError, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
 use crate::scripts::{MISSION_SCRIPT_DIR, MISSION_SCRIPT_FILE, mission_script};
 use crate::tools::{ToolError, Tools};
+use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
 use naves_core::edits::{EditIssue, TerrainIssue};
 use naves_core::osmkind::PlaceName;
 use naves_core::validate::sort_violations;
@@ -595,14 +597,14 @@ fn licence_has(licence: &str, token: &str) -> bool {
         .any(|word| word.eq_ignore_ascii_case(token))
 }
 
-/// The text of `ATTRIBUTION.txt`: only the sources this build used. `weather` is the year the real weather of the
-/// map was fetched in, `None` for a map without one.
+/// The text of `ATTRIBUTION.txt`: only the sources this build used. `weather` is the real weather of the map,
+/// `None` for a map without one.
 fn attribution(
     land_cover: bool,
     osm: bool,
     osm_dates: Option<&(String, String)>,
     imagery: &[ImageryFile],
-    weather: Option<u16>,
+    weather: Option<&RealWeather>,
 ) -> String {
     use std::fmt::Write as _;
     let mut text = String::new();
@@ -668,13 +670,21 @@ fn attribution(
             text.push_str(part);
         }
     }
-    if let Some(year) = weather {
-        // writing to a String cannot fail
-        let _ = write!(
-            text,
-            "\nWeather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0\n\
-             Generated using Copernicus Climate Change Service information {year}\n"
-        );
+    if let Some(real) = weather {
+        if real.source == WEATHER_SOURCE {
+            // the table of the fetch: the credits its licence asks for
+            // writing to a String cannot fail
+            let _ = write!(
+                text,
+                "\nWeather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0\n\
+                 Generated using Copernicus Climate Change Service information {}\n",
+                real.fetched_year,
+            );
+        } else {
+            // a table from anywhere else: one line, naming the source as the project does
+            // writing to a String cannot fail
+            let _ = write!(text, "\nWeather data: {}\n", real.source);
+        }
     }
     text
 }
@@ -710,8 +720,7 @@ fn write_credits(
     let weather = project
         .weather
         .as_ref()
-        .and_then(|settings| settings.real.as_ref())
-        .map(|real| real.fetched_year);
+        .and_then(|settings| settings.real.as_ref());
     let credits = attribution(
         generated.used_land_cover,
         generated.used_osm,

@@ -759,6 +759,34 @@ fn attribution_with_weather() {
 }
 
 #[test]
+fn attribution_follows_a_hand_made_table() {
+    // A table from anywhere else carries the source it names and no Open-Meteo credit: the two notices belong to
+    // the data of the fetch, the CC BY 4.0 licence and the Copernicus service.
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    let mut table = real_weather();
+    table.source = "Weather station of the valley, 2019-2024".to_string();
+    p.weather = Some(WeatherSettings {
+        real: Some(table),
+        ..WeatherSettings::default()
+    });
+    p.save(&proj).unwrap();
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    let text = attribution_of(&out);
+    assert!(
+        text.contains("\nWeather data: Weather station of the valley, 2019-2024\n"),
+        "{text}"
+    );
+    for absent in [
+        "Open-Meteo",
+        "Copernicus Climate Change Service",
+        "CC BY 4.0",
+    ] {
+        assert!(!text.contains(absent), "{absent}:\n{text}");
+    }
+}
+
+#[test]
 fn attribution_without_weather() {
     // A map without a weather table uses no Open-Meteo data, so it carries no such credit.
     let (_dir, env, proj) = setup();
@@ -770,10 +798,11 @@ fn attribution_without_weather() {
     }
 }
 
-/// A real monthly weather table with plausible values for the Königssee, January first.
+/// A real monthly weather table with plausible values for the Königssee, January first, from the source
+/// `naves weather fetch` records.
 fn real_weather() -> RealWeather {
     RealWeather {
-        source: "Open-Meteo ERA5-Land, https://open-meteo.com/".to_string(),
+        source: naves_export::weather_fetch::SOURCE.to_string(),
         fetched_year: 2026,
         lat: INSIDE.0,
         lon: INSIDE.1,

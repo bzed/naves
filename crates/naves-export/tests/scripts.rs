@@ -311,6 +311,8 @@ fn script_attribution_header() {
     ] {
         assert!(header.contains(expected), "{expected}:\n{header}");
     }
+    // the bare source line of the table is no credit of its own
+    assert!(!header.contains(SOURCE), "{header}");
     // the credits stay in the comment: the class itself is the same as without them
     assert!(
         rest.contains("const float NAVES_MIN_TEMP = -20.0000;"),
@@ -331,17 +333,38 @@ fn script_attribution_header() {
 }
 
 #[test]
-fn script_source_not_printed() {
-    // The source line names the API and the reference period; it belongs in the project and the manual, never in
-    // the game's script.
+fn script_credits_follow_the_source() {
+    // The two notices belong to the data of the fetch: the CC BY 4.0 licence of Open-Meteo and the Copernicus
+    // service. A table from anywhere else carries the source it names, in one comment line.
     let mut p = real_project(Climate::Temperate);
     if let Some(settings) = &mut p.weather
         && let Some(real) = &mut settings.real
     {
-        real.source = "XYZZY-SOURCE".to_string();
+        real.source = "Weather station of the valley, 2019-2024".to_string();
     }
     let text = mission_script(&p);
-    assert!(!text.contains("XYZZY-SOURCE"), "{text}");
+    let (header, rest) = text
+        .split_once("class Naves_berchtesgaden_WorldData")
+        .unwrap_or_else(|| panic!("no class in the script: {text}"));
+    assert!(
+        header.contains("// Weather data: Weather station of the valley, 2019-2024\n"),
+        "{header}"
+    );
+    for absent in [
+        "Open-Meteo",
+        "Copernicus Climate Change Service",
+        "CC BY 4.0",
+    ] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
+    // the credit is the only place the source appears
+    assert_eq!(
+        text.matches("Weather station of the valley, 2019-2024")
+            .count(),
+        1,
+        "{text}"
+    );
+    assert!(!rest.contains("Weather station of the valley"), "{rest}");
 }
 
 #[test]
