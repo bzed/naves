@@ -74,10 +74,8 @@ const GUIDE: &str = include_str!("guide.md");
 
 /// The lines of the guide's "## Tools" section that only the editor serves, in its place there.
 const EDITOR_TOOLS: &str = "\
-- `view_get`: what the editor shows: the rectangle, the level, the base map, the layers, the tool, the selection
-  and the pointer. When the user says \"here\" or \"the shown area\", read this first.
-- `view_go`: move the editor's view to a rectangle or to a point, so that the user sees what you are talking
-  about.
+- View (this editor only): `view_get` (what the editor shows; read it first when the user says \"here\" or \"the
+  shown area\"), `view_go` (move the view so the user sees what you talk about).
 ";
 
 /// What only the editor can say about looking and undo.

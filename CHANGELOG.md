@@ -89,6 +89,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The agents' guide (the MCP tool `guide`) lists the tools by what they are for instead of one line each; each
+  tool's details are in its own description, which every MCP client gets with the tool list.
+
 - A lot is painted tarmac only where its own OpenStreetMap `surface` tag says paved. A lot that only the roads inside
   it, its access road or a street beside it made paved stays painted soil, as every paved lot was before: those tags
   describe the road, not the lot. Painted tarmac competes for one of a tile's four materials like any other class

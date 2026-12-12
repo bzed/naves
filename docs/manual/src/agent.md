@@ -211,7 +211,8 @@ access off and on again, and start a new chat.
 
 Every agent gets a guide that Náves wrote for it: what Náves is, the project folder and `naves.toml`, how the
 coordinates work, where the OpenStreetMap, elevation and imagery data comes from, what the levels and the layers
-are, one line per [tool of the MCP server](mcp.md) with what it is for and which to use first, how road ids and
+are, the [tools of the MCP server](mcp.md) by what they are for and in which order to use them (the details of
+each tool are in its own description, which the agent gets with the tool list), how road ids and
 tags work, and what the tools cannot do (so that it asks instead of editing project files by hand). It comes with
 Náves, so it is never stale: an update of Náves brings the guide of that version. It is not a skill you install into
 the agent.

@@ -16,8 +16,9 @@ project, look at the map and run a build.
 
 The server sends short instructions to every client when the client connects: what Náves is, how the coordinates
 work (map metres from the south-west corner) and the sentence that the rest is in the tool `guide`. Call that tool
-to read the guide: what the project is, where its data comes from, what the levels and the layers are, which tool to
-use when, how road ids and tags work, that terrain and object ids are numbers, which edit file each kind of edit is
+to read the guide: what the project is, where its data comes from, what the levels and the layers are, the tools
+grouped by what they are for (the details of each are in its own description, which every client gets with the
+tool list), how road ids and tags work, that terrain and object ids are numbers, which edit file each kind of edit is
 written to and what the tools cannot do. It is the same text for every client, a few pages long, and it is written
 for a model, not for people. The editor's variant of it says what the user sees and how Ctrl+Z takes an edit back;
 `naves mcp <dir>` has no undo and no view, and its variant says so.
@@ -104,7 +105,7 @@ Give the full path of the project folder. The environment variables from [Instal
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `guide` | none | the guide to the editor, its project, its data and its tools (see above): one line per tool with what it is for and when to use it. The editor's variant says what the user sees and that Ctrl+Z undoes an edit; the standalone one that there is no undo and no view |
+| `guide` | none | the guide to the editor, its project, its data and its tools (see above): the tools by what they are for, and where each one's details are (its own description). The editor's variant says what the user sees and that Ctrl+Z undoes an edit; the standalone one that there is no undo and no view |
 | `project_get` | none | the project as JSON (name, area, scale, grid, sources) |
 | `project_set` | `path`, `value` | sets one field, for example `{"path": "scale.height", "value": 0.75}`; returns the new project |
 | `heightmap_stats` | none | `{min, max, size, cell_m, map_size_m}` of the heightmap |

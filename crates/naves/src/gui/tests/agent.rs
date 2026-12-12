@@ -328,8 +328,27 @@ fn guide_tools(guide: &str) -> Vec<String> {
             inside = heading.trim() == "Tools";
             continue;
         }
-        if inside && let Some(rest) = line.strip_prefix("- `") {
-            names.push(rest.split('`').next().unwrap_or_default().to_string());
+        // a bullet names its tools in backticks, after the word that groups them; a continued line goes on
+        if inside && (line.starts_with("- ") || line.starts_with("  ")) {
+            let without_notes: String = line
+                .split('(')
+                .enumerate()
+                .map(|(i, part)| {
+                    if i == 0 {
+                        part
+                    } else {
+                        part.split_once(')').map_or("", |(_, rest)| rest)
+                    }
+                })
+                .collect();
+            names.extend(
+                without_notes
+                    .split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .filter(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+                    .map(str::to_string),
+            );
         }
     }
     names

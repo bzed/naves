@@ -65,56 +65,25 @@ cut and fill the roads and the earthwork did, and `too_steep_to_walk`; on Roads 
 
 ## Tools
 
-Look first, then change, then check, and build last.
+The details of every tool, what it takes, what it returns and its limits, are in its own description, in the tool
+list this server sends your client (MCP `tools/list`); read the description of a tool before you first call it.
+Here they are by what they are for:
 
-- `guide`: this text. Call it again rather than guessing.
-- `project_get`: the project as JSON: where the map is, how big it is and which files it uses.
-- `project_set`: change one field of `naves.toml`; the map is made again when the field changes it.
-- `heightmap_stats`: the lowest and highest height, the vertex spacing and `map_size_m`: whether the map can be
-  made, and how large a rectangle is worth asking for.
+- Start: `guide` (this text; call it again rather than guessing), `project_get`, `project_set`, `heightmap_stats`
+  (whether the map can be made, and `map_size_m`).
 <!-- the tools only the editor serves -->
-- `render_topdown`: a PNG of a rectangle, north up, with an overlay and the layers you ask for: how to look at the
-  map. The road layers generate the roads first.
-- `osm_import`: make or refresh the project's OpenStreetMap copy. Needed before the `osm_` tools and before a
-  build in a new project.
-- `osm_kinds`: how many features of each kind touch the map (road, waterway, woodland, tree, building, …), before
-  you ask for them.
-- `osm_features`: the features of one kind in a rectangle, with their tags and points, 200 to a page.
-- `roads_list`: the roads and paths of a rectangle, with the edits applied: id, origin, tags and points. Read a
-  road before you change it.
-- `road_add`: add a road or path from its points and tags; returns the new way with its id.
-- `road_modify`: replace the points, the tags or both of a road, by its id.
-- `road_delete`: delete a road by its id.
-- `road_reset`: drop the edit of a road, so that OpenStreetMap has it again.
-- `roads_stats`: kilometres per surface, pieces, the steepest grade, the length no vehicle can drive. Generates
-  the roads.
-- `terrain_list`: the earthwork shapes and brush strokes of `edits/terrain.toml` in a rectangle, each with its id.
-  Read them before you add to the ground.
-- `terrain_shape_add`: an earthwork shape from its outline (pad, cut, fill, mound, pit) or its centre line (ramp,
-  ditch, embankment, terrace) and its target height, height or width.
-- `terrain_shape_change`: replace the points, the height, the width or the stage of a shape; the rest stays.
-- `terrain_stroke_add`: a brush stroke, `raise`, `lower`, `smooth` or `flatten`, along points with a radius and a
-  strength.
-- `terrain_delete`: take a shape or a stroke away, so that the ground is as it was.
-- `ground_list`: the classes and soft edges painted in `edits/ground.toml` in a rectangle.
-- `ground_stroke_add`: paint a class, a soft edge (0 to 32 map metres) or both along points, radius in real metres.
-- `ground_area_add`: paint a class, a soft edge or both inside an outline.
-- `ground_area_change`: replace the points, the class or the edge of a painted area; the rest stays.
-- `ground_delete`: take a painted stroke or area away, so the ground is as it was.
-- `catalog_search`: the game's models whose path or group holds every word, with their length and width.
-  `model_place` takes a path from here.
-- `objects_list`: what `edits/objects.toml` places and changes in a rectangle: models, object edits, bridge
-  replacements and the spans of the last build.
-- `model_place`: place a catalogue model at a point, turned, scaled and over the ground.
-- `model_change`: move, turn, scale or remove a model you placed.
-- `object_edit`: move, delete or replace an object the build generated, by the id `objects_list` gives it.
-- `bridge_replace`: replace a whole bridge span of the last build with a model, laid at its own size.
-- `object_delete`: drop a placed model, an object edit or a bridge replacement, and the earthwork made for it.
-- `validation_list`: what is wrong with the generated roads, each with its rule and its position. Use it after you
-  changed a road, with a `render_topdown` that has the road layers on.
-- `imagery_options`: the imagery the area has, with its licences and credits.
-- `imagery_fetch`: download one source of that catalogue into the project.
-- `build`: build the mod and the mission. The last step, when the map is right; it takes minutes.
+- Look: `render_topdown` (a PNG of a rectangle with an overlay and layers), `osm_import` (needed before the `osm_`
+  tools and a first build), `osm_kinds`, `osm_features`.
+- Roads: `roads_list`, `road_add`, `road_modify`, `road_delete`, `road_reset`, `roads_stats`, `validation_list`.
+- Terrain: `terrain_list`, `terrain_shape_add`, `terrain_shape_change`, `terrain_stroke_add`, `terrain_delete`.
+- Ground cover: `ground_list`, `ground_stroke_add`, `ground_area_add`, `ground_area_change`, `ground_delete`.
+- Objects: `catalog_search`, `objects_list`, `model_place`, `model_change`, `object_edit`, `bridge_replace`,
+  `object_delete`.
+- Imagery: `imagery_options`, `imagery_fetch` (the only download).
+- Build: `build`, the last step, when the map is right; it takes minutes.
+
+Look first, then change, then check, and build last: read what a `_list` tool gives before you change it, and after
+a change look again with `render_topdown` (with the road layers on after a road change) and `validation_list`.
 
 ## Roads, ids and tags
 
