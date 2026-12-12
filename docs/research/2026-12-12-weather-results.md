@@ -130,8 +130,9 @@ not rain on the ground: a wet day of ERA5 is a day with at least 1 mm.
 
 ## Open
 
-- The rate limit (above).
+- The rate limit (above). Decided 2026-12-13 by the maintainer: a refused fetch waits a minute and tries once more
+  (882e8c2).
 - Vanilla interpolates a month towards the next one from its first day, so the table's January shows on about the
-  1st of January and the 15th is half way to February. A shift by half a month would centre each month; not done,
-  for the maintainer.
+  1st of January and the 15th is half way to February. Decided 2026-12-13 by the maintainer: the months stay as
+  vanilla has them, no shift.
 - The share of bad weather was simulated, not watched over a month of real time.
