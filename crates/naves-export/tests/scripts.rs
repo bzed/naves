@@ -69,6 +69,22 @@ fn the_script_gives_this_world_its_climates_world_data() {
 }
 
 #[test]
+fn script_without_weather_unchanged() {
+    // The golden copies are today's script, before the weather table was applied: a project without a [weather]
+    // section keeps exactly the script it had.
+    for (climate, expected) in [
+        (Climate::Temperate, include_str!("data/scripts/temperate.c")),
+        (Climate::Cold, include_str!("data/scripts/cold.c")),
+        (Climate::Dry, include_str!("data/scripts/dry.c")),
+    ] {
+        let mut p = project();
+        p.climate = climate;
+        assert!(p.weather.is_none());
+        assert_eq!(mission_script(&p), expected, "{}", climate.id());
+    }
+}
+
+#[test]
 fn the_script_is_the_same_every_time() {
     let p = project();
     assert_eq!(mission_script(&p), mission_script(&p));
