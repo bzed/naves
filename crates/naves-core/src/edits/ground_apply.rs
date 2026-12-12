@@ -26,11 +26,12 @@ pub struct GroundReport {
     pub unprojected: Vec<u64>,
 }
 
-/// The classes of every cell of `grid`, south row first: what the eraser puts back.
+/// The classes of every cell of `grid`, south row first: what the eraser puts back. One entry per cell, so the
+/// indices stay aligned with the grid.
 fn classes_of(grid: &SurfaceGrid) -> Vec<SurfaceClass> {
     let cells = usize::try_from(u64::from(grid.size) * u64::from(grid.size)).unwrap_or(0);
     (0..cells)
-        .filter_map(|index| grid.class_of(index))
+        .map(|index| grid.class_of(index).unwrap_or(SurfaceClass::Grass))
         .collect()
 }
 
