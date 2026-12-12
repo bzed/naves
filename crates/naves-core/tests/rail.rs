@@ -3930,6 +3930,40 @@ mod widening {
     }
 
     #[test]
+    fn a_curve_whose_every_widening_crosses_a_road_is_still_widened() {
+        use naves_core::roadnet::lines_cross_at;
+        let before = stretches(&bend(60.0, 90.0, 300.0));
+        let catalog = synthetic_catalog();
+        // roads beside the rail on the outside, all the way out: no widened line gets round them, and the line of
+        // OpenStreetMap alone cannot be fitted, so the track would be lost
+        let roads: Vec<Vec<(f64, f64)>> = (0..12)
+            .map(|k| {
+                let y = 150.0 + 20.0 * f64::from(k);
+                vec![(-2.0, y), (-300.0, y)]
+            })
+            .collect();
+        assert_eq!(lines_cross_at(&roads[0], &before[0].points).len(), 0);
+        let (kept, lines, _) = place_widened_rails(
+            &catalog,
+            &before,
+            &|_| false,
+            &|_| false,
+            &|_| false,
+            &std::collections::BTreeSet::new(),
+            &roads,
+        );
+        assert_eq!(lines.len(), 1, "the curve is widened all the same");
+        let crossed: usize = roads
+            .iter()
+            .map(|r| lines_cross_at(r, &kept[0].points).len())
+            .sum();
+        assert_ne!(
+            crossed, 0,
+            "the widened line crosses a road (the join reports it)"
+        );
+    }
+
+    #[test]
     fn the_minimum_radius_comes_from_the_arcs_of_the_set() {
         let catalog = synthetic_catalog();
         let r = min_rail_radius(&catalog, Family::Rail).unwrap();

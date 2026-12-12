@@ -223,15 +223,22 @@ fn without_new_crossings(
         .map(|road| crate::roadnet::lines_cross_at(road, &stretch.points).len())
         .collect();
     let final_one = list.len().saturating_sub(1);
-    list.into_iter()
-        .enumerate()
-        .filter(|(i, candidate)| {
-            *i == final_one
-                || near.iter().zip(&osm).all(|(road, &count)| {
-                    crate::roadnet::lines_cross_at(road, &candidate.points).len() == count
-                })
+    let crosses_alike = |candidate: &Candidate| {
+        near.iter().zip(&osm).all(|(road, &count)| {
+            crate::roadnet::lines_cross_at(road, &candidate.points).len() == count
         })
-        .map(|(_, candidate)| candidate)
+    };
+    let alike: Vec<bool> = list.iter().map(crosses_alike).collect();
+    // when no widened candidate passes, the stretch keeps them all (the line of OpenStreetMap alone cannot be fitted on a
+    // tight curve, and the track would be lost): a crossing it makes is then dropped by the join and reported
+    if !alike.iter().take(final_one).any(|&ok| ok) {
+        return list;
+    }
+    list.into_iter()
+        .zip(alike)
+        .enumerate()
+        .filter(|(i, (_, ok))| *i == final_one || *ok)
+        .map(|(_, (candidate, _))| candidate)
         .collect()
 }
 
