@@ -399,11 +399,21 @@ pub(crate) const LEAD_IN_M: [f64; 4] = [30.0, 60.0, 120.0, 240.0];
 /// followed by track that has to keep the pose's heading. `None` where the pose is too near the end of `path` (within 2 m) to
 /// lead in, where the end of the lead is within 1 m of the pose, or where the line leaves the pose more than 90 degrees off
 /// its heading.
+#[cfg(test)]
+pub(crate) fn lead_in(path: &[(f64, f64)], from: Pose, lead_m: f64) -> Option<Vec<(f64, f64)>> {
+    lead_in_with_length(path, from, lead_m).map(|(led, _)| led)
+}
+
+/// [`lead_in`] and the length of the lead along the curve, in metres: where the rest of `path` begins.
 #[expect(
     clippy::many_single_char_names,
     reason = "the names of a Hermite spline: segment ends a-d, parameter t"
 )]
-pub(crate) fn lead_in(path: &[(f64, f64)], from: Pose, lead_m: f64) -> Option<Vec<(f64, f64)>> {
+pub(crate) fn lead_in_with_length(
+    path: &[(f64, f64)],
+    from: Pose,
+    lead_m: f64,
+) -> Option<(Vec<(f64, f64)>, f64)> {
     let at = (from.x, from.y);
     let i = foot(path, at)?;
     let (a, b) = (*path.get(i)?, *path.get(i + 1)?);
@@ -464,13 +474,20 @@ pub(crate) fn lead_in(path: &[(f64, f64)], from: Pose, lead_m: f64) -> Option<Ve
         k += 1.0;
     }
     out.push(end);
+    let lead_length: f64 = out
+        .windows(2)
+        .map(|w| match w {
+            [a, b] => (b.0 - a.0).hypot(b.1 - a.1),
+            _ => 0.0,
+        })
+        .sum();
     out.extend(
         path.iter()
             .zip(&along)
             .filter(|(_, s)| **s > s_end + 0.5)
             .map(|(p, _)| *p),
     );
-    Some(out)
+    Some((out, lead_length))
 }
 
 /// The length of the stretch `index` in metres, 0 where there is none.

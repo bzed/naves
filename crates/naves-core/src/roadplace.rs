@@ -18,7 +18,7 @@ use std::f64::consts::{PI, TAU};
 use crate::bridgekind::BridgeKind;
 use crate::catalog::{BridgeModel, Family, Junction, PieceCatalog, PieceKind, Port, RoadPiece};
 use crate::railswitch::{
-    self, LEAD_IN_M, Turnout, end_at, find_switches, lead_in, place_turnout, start_at,
+    self, LEAD_IN_M, Turnout, end_at, find_switches, lead_in_with_length, place_turnout, start_at,
 };
 use crate::roadfit::{
     EndGoal, FitError, FitPiece, FitRules, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose,
@@ -3159,9 +3159,10 @@ pub fn place_rail_slack(
     place_rail_tolerant(catalog, set, small_ok, path, from, (slack_m, None))
 }
 
-/// [`place_rail_slack`] with `(slack_m, tolerance_m)`: the lateral tolerance of the fit (a distance from the line and a
-/// miss of its end) may be given, `Some(m)` for a stretch that continues the track before it (see [`CONTINUATION_TOLERANCE_M`]);
-/// `None` is the one of the rules of the set.
+/// [`place_rail_slack`] with `(slack_m, relaxed)`: `relaxed` is `Some((tolerance_m, lead_m))` for a stretch that is led in from
+/// a pose over `lead_m` metres (see [`CONTINUATION_TOLERANCE_M`]): the track may stray up to `tolerance_m` from the line over
+/// those metres, beyond them (and at the end) it keeps the lateral tolerance of the rules of the set. `None` is the plain
+/// tolerance of the rules everywhere.
 ///
 /// # Errors
 /// As [`place_rail_stretch`].
@@ -3171,7 +3172,7 @@ pub fn place_rail_tolerant(
     small_ok: bool,
     path: &[(f64, f64)],
     from: Option<Pose>,
-    (slack_m, tolerance_m): (f64, Option<f64>),
+    (slack_m, relaxed): (f64, Option<(f64, f64)>),
 ) -> Result<RailPlaced, RailLeftOut> {
     let origin = path.first().copied().unwrap_or((0.0, 0.0));
     let left_out = |reason: String| RailLeftOut {
@@ -3218,9 +3219,6 @@ pub fn place_rail_tolerant(
     for family in rail_sets(set, small_ok) {
         let mut rules = FitRules::for_family(catalog, family);
         rules.slack_m = slack_m;
-        if let Some(tolerance) = tolerance_m {
-            rules.lateral_tolerance_m = rules.lateral_tolerance_m.max(tolerance);
-        }
         let pieces = rail_pieces(catalog, family);
         let name = if family == Family::RailSmall {
             "small set"
@@ -3236,7 +3234,17 @@ pub fn place_rail_tolerant(
             match fit_line_with(path, start, EndGoal::Point(last), &pieces, &rules) {
                 Ok(fit)
                     if fit.gap_m <= rules.lateral_tolerance_m
-                        && fit.max_deviation_m <= rules.lateral_tolerance_m =>
+                        && (fit.max_deviation_m <= rules.lateral_tolerance_m
+                            || relaxed.is_some_and(|(wide, lead)| {
+                                fit.max_deviation_m <= wide
+                                    && fit.pieces.iter().all(|piece| {
+                                        [piece.start, piece.end].iter().all(|p| {
+                                            crate::rail::along_line(path, (p.x, p.y)) <= lead
+                                                || distance_to_path(path, (p.x, p.y))
+                                                    <= rules.lateral_tolerance_m
+                                        })
+                                    })
+                            })) =>
                 {
                     return Ok(RailPlaced {
                         set: family,
@@ -3264,6 +3272,23 @@ pub fn place_rail_tolerant(
         tried.extend(first_miss);
     }
     Err(left_out(tried.join("; ")))
+}
+
+/// The distance of `p` from the polyline `path`, in metres.
+fn distance_to_path(path: &[(f64, f64)], p: (f64, f64)) -> f64 {
+    path.windows(2)
+        .filter_map(|w| {
+            let [a, b] = w else { return None };
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let length2 = dx * dx + dy * dy;
+            let t = if length2 > 0.0 {
+                (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            Some((a.0 + t * dx - p.0).hypot(a.1 + t * dy - p.1))
+        })
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// How far along the line the heading of a stretch that has no pose to start from is looked at when the heading of its
@@ -3333,6 +3358,9 @@ pub struct RailLine {
     /// The turnouts whose branch end this stretch starts at or ends at: the height solve holds the stretch at the height
     /// of the turnout there (see [`TurnoutTie`]).
     pub turnout_ties: Vec<TurnoutTie>,
+    /// Whether the stretch ends at a cut of the data at the edge of the map (its end node is a synthetic one, negative): the
+    /// track runs off the map there, so a miss of the end is no finding (R30).
+    pub map_edge_end: bool,
 }
 
 /// A stretch that meets the branch end of a turnout: it starts there (the line after the switch) or ends there (the line that
@@ -3400,8 +3428,9 @@ pub fn place_rail_lines(
 }
 
 /// The lateral tolerance a stretch that continues the track before it (from its end pose, or from a turnout's port) is
-/// fitted with when it cannot be fitted within the one of the rules, in metres. A stretch that cannot continue the track at
-/// all starts again from its own first point and the broken join is a `rail_gap` and a `rail_kink`.
+/// fitted with over its lead-in when it cannot be fitted within the one of the rules, in metres; beyond the lead-in (R29) the
+/// stretch keeps the tolerance of the rules. A stretch that cannot continue the track at all starts again from its own first
+/// point and the broken join is a `rail_gap` and a `rail_kink`.
 pub const CONTINUATION_TOLERANCE_M: f64 = 2.0;
 
 /// Fits the stretch `s` (a bridge gets a chain of bridge models in place of track, the narrow-gauge set has none: its
@@ -3436,37 +3465,29 @@ fn place_leg_with(
     slack: f64,
 ) -> Result<RailPlaced, RailLeftOut> {
     let bridge = s.bridge && !s.tunnel;
-    let place = |from: Option<Pose>, path: &[(f64, f64)], tolerance: Option<f64>| match bridge
+    let place = |from: Option<Pose>, path: &[(f64, f64)], relaxed: Option<(f64, f64)>| match bridge
         .then(|| place_rail_bridge(catalog, s.family, path, from))
         .flatten()
     {
         Some(result) => result,
-        None => place_rail_tolerant(
-            catalog,
-            s.family,
-            small_ok(s),
-            path,
-            from,
-            (slack, tolerance),
-        ),
+        None => place_rail_tolerant(catalog, s.family, small_ok(s), path, from, (slack, relaxed)),
     };
     let first = place(from, path, None);
     let (Err(_), Some(pose), false) = (&first, from, bridge) else {
         return first;
     };
-    // the stretch is led in (see above): the first lead that fits is taken; failing that the same with the larger lateral
-    // tolerance of a continuation, which holds the pose (no kink, no gap) over a track that stays a little farther from
-    // the line (the pieces of a rail turn by 5 degrees over 25 m at the least, so a line that leaves the pose at an angle
-    // that is not a multiple of that cannot be followed closer than that)
-    for tolerance in [None, Some(CONTINUATION_TOLERANCE_M)] {
-        if tolerance.is_some()
-            && let tried @ Ok(_) = place(from, path, tolerance)
-        {
-            return tried;
-        }
-        for lead in LEAD_IN_M {
-            if let Some(led) = lead_in(base, pose, lead)
-                && let tried @ Ok(_) = place(from, &led, tolerance)
+    // the stretch is led in (see above): the first lead that fits is taken, the whole length of the stretch the last; failing
+    // that the same with the larger lateral tolerance of a continuation, which holds the pose (no kink, no gap) over a track
+    // that stays a little farther from the line over the lead only (the pieces of a rail turn by 5 degrees over 25 m at the
+    // least, so a line that leaves the pose at an angle that is not a multiple of that cannot be followed closer than that)
+    for wide in [false, true] {
+        for lead in LEAD_IN_M.into_iter().chain([f64::from(u32::MAX)]) {
+            if let Some((led, length)) = lead_in_with_length(base, pose, lead)
+                && let tried @ Ok(_) = place(
+                    from,
+                    &led,
+                    wide.then_some((CONTINUATION_TOLERANCE_M, length)),
+                )
             {
                 return tried;
             }
@@ -3475,9 +3496,11 @@ fn place_leg_with(
     first
 }
 
-/// The slack ([`FitRules::slack_m`]) of a stretch in a line: [`RAIL_SLACK_M`] where the stretch after it is plain track,
-/// 0 (the end closes to the closure of the rules) where it ends its line, where the next stretch or this one is a bridge or a
-/// tunnel, where its end node is a switch (a turnout takes it) or one of `strict_nodes` (a crossing at a shared node).
+/// The slack ([`FitRules::slack_m`]) of a stretch in a line: [`RAIL_SLACK_M`] where the stretch after it is plain track (also
+/// where a switch follows that the line goes on through: the turnout, or the stretch after it, starts from the end the
+/// stretch really has, R28), 0 (the end closes to the closure of the rules) where it ends its line, where the next stretch
+/// or this one is a bridge or a tunnel, or where its end node is strict: one of the `strict_nodes` (a crossing at a shared
+/// node) or a switch that stays plain (its diverging stretch starts at the node).
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "four independent facts of one stretch end, read once"
@@ -3649,24 +3672,28 @@ pub fn place_rail_lines_strict(
         // the slack of the stretch at position `k` of the chain: where it ends a switch that the line goes on through it
         // has the slack as well (the turnout, or the stretch after it, starts from the end it really has, R28), only where
         // the chain ends does the end close to the closure of the rules
-        let slack_of = |k: usize| -> f64 {
-            let (Some(&(ki, krev)), true) = (chain.get(k), k <= last) else {
-                return 0.0;
+        let slack_in =
+            |chain: &Vec<(usize, bool)>, k: usize, decided: &BTreeMap<i64, Option<Pose>>| -> f64 {
+                let last = chain.len().saturating_sub(1);
+                let (Some(&(ki, krev)), true) = (chain.get(k), k <= last) else {
+                    return 0.0;
+                };
+                let Some(ks) = stretches.get(ki) else {
+                    return 0.0;
+                };
+                let end_node = nodes_of(&(ki, krev)).1;
+                slack_for(
+                    k == last,
+                    ks.bridge,
+                    chain
+                        .get(k + 1)
+                        .and_then(|&(next_i, _)| stretches.get(next_i))
+                        .is_some_and(|x| !x.bridge && !x.tunnel),
+                    // the diverging stretch of a switch left plain starts at its own node: nothing may be absorbed there
+                    strict_nodes.contains(&end_node)
+                        || matches!(decided.get(&end_node), Some(None)),
+                )
             };
-            let Some(ks) = stretches.get(ki) else {
-                return 0.0;
-            };
-            let end_node = nodes_of(&(ki, krev)).1;
-            slack_for(
-                k == last,
-                ks.bridge,
-                chain
-                    .get(k + 1)
-                    .and_then(|&(next_i, _)| stretches.get(next_i))
-                    .is_some_and(|x| !x.bridge && !x.tunnel),
-                strict_nodes.contains(&end_node),
-            )
-        };
         let first_out = out.len();
         for (n, &(i, reversed)) in chain.iter().enumerate() {
             let Some(s) = stretches.get(i) else { continue };
@@ -3704,7 +3731,7 @@ pub fn place_rail_lines_strict(
             };
             // a stretch in the middle of a line may end a little off its node when the stretch after it is plain track: that
             // one starts where this one ends, and it takes fewer pieces (see `slack_for` for where it may not)
-            let slack = slack_of(n);
+            let slack = slack_in(&chain, n, &decided);
             let mut outcome = place_leg(catalog, small_ok, s, &base, &path, from, slack);
             let mut broken_join = None;
             // a stretch that does not fit from the end of the one before it gets one more try from its own first
@@ -3778,11 +3805,17 @@ pub fn place_rail_lines_strict(
                         if nrev {
                             b.reverse();
                         }
-                        Some((st, b, slack_of(n + 1)))
+                        // the last stretch of a diverging line ends at the branch end of the turnout it arrives at
+                        if n + 1 == last
+                            && let Some(goal) = tail_goal
+                        {
+                            b = end_at(&b, goal);
+                        }
+                        Some((st, b, slack_in(&chain, n + 1, &decided)))
                     });
                     if let Some((st, b, slack_next)) = next_leg {
                         let path = start_at(&b, exit);
-                        if place_leg(
+                        if let Err(why) = place_leg(
                             catalog,
                             small_ok,
                             st,
@@ -3790,12 +3823,10 @@ pub fn place_rail_lines_strict(
                             &path,
                             Some(turnout.exit),
                             slack_next,
-                        )
-                        .is_err()
-                        {
+                        ) {
                             return Err(format!(
-                                "the line after the switch (stretch {}) cannot be fitted from the turnout's through port",
-                                st.id
+                                "the line after the switch (stretch {}) cannot be fitted from the turnout's through port, even led in over its whole length: {}",
+                                st.id, why.reason
                             ));
                         }
                     }
@@ -3813,12 +3844,35 @@ pub fn place_rail_lines_strict(
                             b.reverse();
                         }
                         let path = start_at(&b, (turnout.branch.x, turnout.branch.y));
-                        if place_leg(catalog, small_ok, st, &b, &path, Some(turnout.branch), 0.0)
-                            .is_err()
-                        {
+                        // as the real fit: a diverging line of one stretch ends at the branch end of the turnout it arrives
+                        // at, and a stretch in the middle of its line has the slack
+                        let leaving_chain = leaving.cloned().unwrap_or_default();
+                        let goal = waits(&leaving_chain)
+                            .1
+                            .filter(|_| leaving_chain.len() == 1)
+                            .and_then(|n| decided.get(&n).copied().flatten())
+                            .map(|b| (b.x, b.y));
+                        if let Some(goal) = goal {
+                            b = end_at(&b, goal);
+                        }
+                        let path = if goal.is_some() {
+                            start_at(&b, (turnout.branch.x, turnout.branch.y))
+                        } else {
+                            path
+                        };
+                        let slack = slack_in(&leaving_chain, 0, &decided);
+                        if let Err(why) = place_leg(
+                            catalog,
+                            small_ok,
+                            st,
+                            &b,
+                            &path,
+                            Some(turnout.branch),
+                            slack,
+                        ) {
                             return Err(format!(
-                                "the diverging line (stretch {}) cannot be fitted from the turnout's branch end",
-                                st.id
+                                "the diverging line (stretch {}) cannot be fitted from the turnout's branch end, even led in over its whole length: {}",
+                                st.id, why.reason
                             ));
                         }
                     }
@@ -3857,6 +3911,17 @@ pub fn place_rail_lines_strict(
                                 reason,
                             });
                         }
+                        // the diverging stretch starts at its own node, not at the end the track really has: a stretch that
+                        // used the slack is fitted again so that it ends at the node (R28 allows the slack only where the
+                        // stretches after it start from the actual end pose)
+                        if slack > 0.0
+                            && broken_join.is_none()
+                            && let Ok(again) =
+                                place_leg(catalog, small_ok, s, &base, &path, from, 0.0)
+                        {
+                            next_from = Some(again.end);
+                            outcome = Ok(again);
+                        }
                         decided.insert(into, None);
                         cut = next_from.is_none();
                     }
@@ -3869,6 +3934,7 @@ pub fn place_rail_lines_strict(
                 outcome,
                 reversed,
                 ends_line: n == last || cut,
+                map_edge_end: into < 0 && into != crate::roadnet::NO_NODE,
                 broken_join,
                 branch: branch_head && n == 0,
                 after_turnout,

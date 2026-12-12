@@ -2918,7 +2918,7 @@ fn place_rails(
                             choice.describe()
                         ),
                     });
-                } else if !placed.closed && line.ends_line {
+                } else if !placed.closed && line.ends_line && !line.map_edge_end {
                     // a stretch in the middle of a line only ends off its OSM node: the next stretch starts where it ends,
                     // so nothing is reported there
                     track.violations.push(Violation {
@@ -3133,7 +3133,14 @@ fn place_roads(
             let rails = rail_track
                 .as_ref()
                 .zip(sized.as_deref())
-                .map(|(track, chains)| (chains, track.strips.as_slice(), rail_max_grade));
+                .map(|(track, chains)| {
+                    (
+                        chains,
+                        track.strips.as_slice(),
+                        rail_max_grade,
+                        track.branch_ties.as_slice(),
+                    )
+                });
             let (conformed, profiles, findings, rail_strips, size) = solved_grid(
                 base,
                 &net,
@@ -3179,7 +3186,7 @@ fn place_roads(
 }
 
 /// The rails of a grid solve: their chains of pieces, the strips of the joint solve and the steepest grade.
-type RailsSolved<'a> = (&'a [Vec<PlacedRoad>], &'a [RoadStrip], f64);
+type RailsSolved<'a> = (&'a [Vec<PlacedRoad>], &'a [RoadStrip], f64, &'a [LevelTie]);
 
 /// What [`solved_grid`] returns: the conformed ground, the profiles, the findings, the rails' strips and the size of the solve.
 type GridSolved = (
@@ -3221,8 +3228,10 @@ fn solved_grid(
     let lot_shaped = conform_held(base, &[], &[], lot_patches, &[], held)?;
     // the rails' track after the roads' pieces, and their strips after the roads' strips: one solve
     let roads = net.roads.len();
+    // the branches of the turnouts are tied to their turnouts' height, as the joint solve ties them
+    let ties: &[LevelTie] = rails.map_or(&[], |(_, _, _, ties)| ties);
     let (joint, strips): (std::borrow::Cow<'_, PlacedNetwork>, Vec<RoadStrip>) = match rails {
-        Some((chains, rail_strips, max_grade)) if !rail_strips.is_empty() => {
+        Some((chains, rail_strips, max_grade, _)) if !rail_strips.is_empty() => {
             let strips = profiles
                 .strips
                 .iter()
@@ -3270,6 +3279,7 @@ fn solved_grid(
         junctions,
         spans,
         crossings: &crossings,
+        ties,
         water_level: &|_, _| None,
     })?;
     let mut max_cut = 0.0_f32;

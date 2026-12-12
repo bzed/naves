@@ -284,6 +284,57 @@ impl<'a> Builder<'a> {
         Some(position_at(vertex % size, vertex / size, self.cell()))
     }
 
+    /// The rows of the ties of `ties`: the terrain under the nearest points of the two stretches of a tie is at one height,
+    /// within [`EQUAL_TOLERANCE_M`] and a slack that costs [`SLACK_COST`] per metre.
+    pub(crate) fn add_ties(
+        &mut self,
+        net: &PlacedNetwork,
+        strips: &[RoadStrip],
+        ties: &[crate::profile::LevelTie],
+    ) {
+        // the point of the stretch `id` nearest to `at`
+        let nearest = |id: &str, at: (f64, f64)| -> Option<(f64, f64)> {
+            let mut best: Option<(f64, (f64, f64))> = None;
+            for strip in strips {
+                for (k, pair) in strip.joints.windows(2).enumerate() {
+                    let on_stretch = strip
+                        .slots
+                        .get(k)
+                        .and_then(|slot| net.roads.get(*slot))
+                        .is_some_and(|road| road.slot.stretch == id);
+                    let [a, b] = pair else { continue };
+                    if !on_stretch {
+                        continue;
+                    }
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let length2 = dx * dx + dy * dy;
+                    let t = if length2 > 0.0 {
+                        (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let foot = (a.0 + t * dx, a.1 + t * dy);
+                    let d = distance(foot, at);
+                    if best.is_none_or(|(least, _)| d < least) {
+                        best = Some((d, foot));
+                    }
+                }
+            }
+            best.map(|(_, foot)| foot)
+        };
+        for tie in ties {
+            let (Some(road), Some(rail)) = (nearest(&tie.road, tie.at), nearest(&tie.rail, tie.at))
+            else {
+                continue;
+            };
+            let gap = self
+                .sample(road.0, road.1)
+                .sub(&self.sample(rail.0, rail.1));
+            let slack = self.new_slack(SlackRule::BranchTie, tie.at, None, SLACK_COST);
+            self.bound(&gap, EQUAL_TOLERANCE_M, slack, 1.0);
+        }
+    }
+
     /// The terrain cell, in metres.
     pub(crate) fn cell(&self) -> f64 {
         f64::from(self.base.cell_m)

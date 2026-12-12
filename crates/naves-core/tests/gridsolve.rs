@@ -390,6 +390,7 @@ fn plain_input<'a>(
         junctions: &EMPTY_JUNCTIONS,
         spans: &[],
         crossings: &[],
+        ties: &[],
         water_level: &dry,
     }
 }
@@ -1636,4 +1637,33 @@ fn the_solve_reports_its_status_and_iterations() {
     let size = solve_net(&base, &net).size;
     assert!(size.iterations > 0, "{size:?}");
     assert!(!size.almost_solved, "{size:?}");
+}
+
+#[test]
+fn the_branch_of_a_turnout_is_held_at_the_height_of_the_turnout_in_the_grid_solve() {
+    use naves_core::profile::LevelTie;
+    let size = 128;
+    // the ground rises 30 % to the east: a rail is level across, so two rails 20 m apart want heights 6 m apart
+    let base = terrain(size, |x, _| 0.3 * x);
+    let net = network(vec![
+        straight("a", Family::Rail, (100.0, 40.0), (100.0, 470.0)),
+        straight("b", Family::Rail, (120.0, 200.0), (120.0, 470.0)),
+    ]);
+    let strips = strips_of(&net, &base);
+    let tie = LevelTie {
+        at: (120.0, 200.0),
+        road: "a".to_string(),
+        rail: "b".to_string(),
+    };
+    let gap = |ties: &[LevelTie]| {
+        let mut input = plain_input(&base, &net, &strips, &[]);
+        input.ties = ties;
+        let solved = solve_grid(&input).unwrap();
+        (solved.heightmap.sample_game(100.0, 200.0) - solved.heightmap.sample_game(120.0, 200.0))
+            .abs()
+    };
+    let loose = gap(&[]);
+    let held = gap(std::slice::from_ref(&tie));
+    assert!(loose > 0.1, "untied {loose}");
+    assert!(held < 0.1, "held {held}");
 }

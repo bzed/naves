@@ -2074,7 +2074,11 @@ mod solve {
             &|_| false,
             &|_| false,
         );
-        let net = network(rail_chains(&lines));
+        // the branch comes before its carrier in the list of chains, so the solve's own meeting rule (a chain end takes the
+        // height of an earlier road it lies on) does not hold it: only the tie does
+        let mut chains = rail_chains(&lines);
+        chains.reverse();
+        let net = network(chains);
         let ties = turnout_ties(&lines);
         // the branch starts at the end of the turnout of the stretch before the switch, and only it
         assert_eq!(ties.len(), 1, "{ties:?}");
@@ -2088,9 +2092,9 @@ mod solve {
             .abs()
         };
         let graph = RoadGraph::default();
+        let loose = solve_tied(&net, &hm, &graph, &[], &|_| None);
         let held = solve_tied(&net, &hm, &graph, &ties, &|_| None);
-        // (the solve already puts a strip that starts on a joint of another at that joint's height here: the tie is the
-        // guarantee for the cases where it does not, and it must not hurt)
+        assert!(gap(&loose) > 0.1, "untied {}", gap(&loose));
         assert!(gap(&held) < 0.1, "held {}", gap(&held));
         for strip in &held.strips {
             for g in grades(strip) {
@@ -3772,6 +3776,98 @@ mod turnouts {
         assert!(strict.pieces.len() >= 8, "{}", strict.pieces.len());
         assert!(n <= 6, "{n} pieces in front of the switch");
         assert_eq!(turnouts_of(&through).len(), 1, "{through:?}");
+    }
+
+    #[test]
+    fn the_stretch_before_a_plain_switch_ends_where_the_diverging_stretch_starts() {
+        use naves_core::catalog::testing::synthetic_catalog_real_straights;
+        // the through stretch after the switch is 20 m, the turnout 25 m: the switch stays plain. The arriving stretch (200 m,
+        // which the game's straights add up to only within 0.5 m with fewer pieces) may not use the slack there: the diverging
+        // stretch starts at its own node, so the end of the arriving track has to be that node (R28 slack only where the
+        // joiners start from the actual end pose)
+        let mut features = switch(true);
+        features[0] = way(10, [1, 2], &[(0.0, -100.0), (0.0, 100.0)]);
+        features[1] = way(11, [2, 3], &[(0.0, 100.0), (0.0, 120.0)]);
+        let lines = place_rail_lines(
+            &synthetic_catalog_real_straights(),
+            &build_graph(&features).stretches,
+            &|_| false,
+            &|_| false,
+        );
+        assert_eq!(turnouts_of(&lines).len(), 0, "{lines:?}");
+        let end = line_of(&lines, "10:").outcome.as_ref().unwrap().end;
+        let start = line_of(&lines, "12:")
+            .outcome
+            .as_ref()
+            .unwrap()
+            .pieces
+            .first()
+            .unwrap()
+            .start;
+        let step = (end.x - start.x).hypot(end.y - start.y);
+        assert!(
+            step < 0.02,
+            "the diverging stretch starts {step} m from the through end"
+        );
+    }
+
+    #[test]
+    fn a_closer_continuation_tolerance_holds_only_over_the_lead_in() {
+        use naves_core::roadplace::place_rail_tolerant;
+        // a pose heading north at x = 0 and a line 1.5 m east of it: no straight track within 1 m of the line, so the stretch
+        // is led in; the 2 m of the continuation hold over the lead (30 m) only, the rest of the line is kept within 1 m
+        let path: Vec<(f64, f64)> = (0..=10).map(|k| (1.5, 20.0 * f64::from(k))).collect();
+        let pose = Pose {
+            x: 0.0,
+            y: 0.0,
+            heading: 0.0,
+        };
+        let catalog = synthetic_catalog();
+        let placed = place_rail_tolerant(
+            &catalog,
+            Family::Rail,
+            false,
+            &path,
+            Some(pose),
+            (0.0, Some((2.0, 30.0))),
+        );
+        if let Ok(placed) = placed {
+            for piece in &placed.pieces {
+                for p in [piece.start, piece.end] {
+                    if p.y > 60.0 {
+                        assert!(
+                            (p.x - 1.5).abs() <= 1.0 + 1e-6,
+                            "a piece at y = {} is {} m off the line",
+                            p.y,
+                            (p.x - 1.5).abs()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stretch_that_ends_at_a_cut_of_the_map_edge_says_so() {
+        // a node with a negative id is the cut of the data at the edge of the map: the track runs off the map there. The
+        // stretch after the first one is entered at its end node, so its line runs the other way round and ends at the cut
+        let mut features = switch(true);
+        features[1] = way(11, [2, -5], &[(0.0, 100.0), (0.0, 300.0)]);
+        let cut = lines(&features);
+        let edge: Vec<_> = cut
+            .iter()
+            .map(|l| (l.stretch.clone(), l.reversed, l.map_edge_end))
+            .collect();
+        // the through stretch after the switch is entered at its end node: its line runs to the cut and ends there
+        assert!(
+            edge.iter().any(|e| e.0.starts_with("11:") && e.1 && e.2),
+            "{edge:?}"
+        );
+        assert!(
+            edge.iter().all(|e| e.0.starts_with("11:") || !e.2),
+            "{edge:?}"
+        );
+        assert!(lines(&switch(true)).iter().all(|l| !l.map_edge_end));
     }
 
     #[test]

@@ -810,7 +810,7 @@ release does not), the railways of the OpenStreetMap copy are built with the roa
   are four ways at the node or one of them is a bridge or a tunnel, the switch stays plain track, and `rail_switch_plain`
   says why. A stretch that continues the track before it (after a turnout, a bridge or a join of two ways) keeps the pose it
   continues, position and heading, and finds its way back onto its line over the next 30 to 240 m, so the join has no gap and
-  no kink; the track may then stay up to 2 m from the line of OpenStreetMap there. A passing loop gets two turnouts and
+  no kink; the track may then stay up to 2 m from the line of OpenStreetMap over the length of the lead-in only, and keeps to 1 m of it beyond. A passing loop gets two turnouts and
   ordinary track between them; the game's `Rail_Track_Passing_*` pieces are not used.
 - **Bridges, crossings, objects.** Railway bridges are chains of the game's rail bridge models, level crossings get a
   crossing block and barriers, and signals, buffer stops and platforms stand beside the track; a tunnel is left out

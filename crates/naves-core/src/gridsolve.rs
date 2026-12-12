@@ -68,6 +68,9 @@ pub struct GridInput<'a> {
     pub spans: &'a [BridgeSpan],
     /// Where a bridge crosses a road, with the thickness of its deck there.
     pub crossings: &'a [GridCrossing],
+    /// The stretches held at one height where two meet: the branch of a turnout and the stretch that carries the turnout
+    /// ([`crate::profile::turnout_ties`]); the height rows of both are tied at the point, within a slack.
+    pub ties: &'a [crate::profile::LevelTie],
     /// The water surface at a map point in metres, `None` where there is no water.
     pub water_level: &'a dyn Fn(f64, f64) -> Option<f64>,
 }
@@ -83,6 +86,7 @@ impl std::fmt::Debug for GridInput<'_> {
             .field("junctions", &self.junctions.points.len())
             .field("spans", &self.spans.len())
             .field("crossings", &self.crossings.len())
+            .field("ties", &self.ties.len())
             .finish_non_exhaustive()
     }
 }
@@ -126,6 +130,8 @@ pub enum SlackRule {
     DeckEnd,
     /// The ground of a road lies below the water surface beside it (metres).
     Water,
+    /// The branch of a turnout does not meet the height of the stretch that carries the turnout (metres).
+    BranchTie,
 }
 
 /// A slack with the amount of it the solution used, in the rule's own unit: rise over run for
@@ -220,6 +226,7 @@ pub fn solve_grid_with(
         constants::MAX_UNKNOWNS,
     )?;
     let mut builder = rules::Builder::new(input.base, input.net, input.strips, &corridor)?;
+    builder.add_ties(input.net, input.strips, input.ties);
     let decks = builder.add_structures(input, &corridor)?;
     let started = Instant::now();
     let x = solver(&builder.problem).map_err(GridSolveError::NotSolved)?;

@@ -4169,6 +4169,7 @@ fn grid_solve(
         junctions,
         spans,
         crossings: &crossings,
+        ties: &[],
         water_level: &|_, _| None,
     })
     .expect("the grid height solve");

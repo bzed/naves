@@ -115,6 +115,7 @@ fn rule_of(slack: SlackRule, rail: bool) -> Rule {
         SlackRule::RailClearance => Rule::RailClearance,
         SlackRule::DeckEnd => Rule::BridgeEndStep,
         SlackRule::Water => Rule::RoadInWater,
+        SlackRule::BranchTie => Rule::RailLevelCrossingStep,
     }
 }
 
@@ -156,6 +157,10 @@ fn message(finding: &GridFinding) -> String {
         ),
         SlackRule::DeckEnd => format!(
             "The grid height solve could not meet the deck at its end here: the terrain is {:.2} m off it",
+            finding.amount
+        ),
+        SlackRule::BranchTie => format!(
+            "The grid height solve could not hold the branch of the turnout here at the turnout's height: it is {:.2} m off",
             finding.amount
         ),
         SlackRule::Water => format!(

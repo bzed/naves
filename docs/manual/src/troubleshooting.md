@@ -127,7 +127,7 @@ set that was tried did (a narrow-gauge line tries the small set and then the sta
 industrial line the standard set and then the small one). The position is the start of the stretch. The same finding says
 that a stretch ends more than 2 cm from its line (the sums of the pieces do not reach it), that a stretch cannot continue
 the track before it (it starts again from its own first point; `rail_kink` tells the heading change), that a bridge falls
-short of its line, that the data turns by a corner of more than 20 degrees where two stretches meet (no piece turns
+short of its line, that a stretch starts more than 20 degrees off the heading of the track before it (no piece turns
 that sharply within the tolerance, so the second stretch starts again from its own first point; this is one finding, not a
 `rail_kink` as well), and that pieces or objects that would stand beyond the edge of the map are not placed. Change the
 data (OpenStreetMap) so that the curve is wider, or accept the gap. Only the build reports it, not the GUI or the MCP
