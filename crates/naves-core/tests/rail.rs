@@ -1264,6 +1264,73 @@ mod lines {
         assert_joined(&lines_of(&graph.stretches));
     }
 
+    /// A line that runs 300 m north, crosses a short bridge of 4 m, and runs on for `after_m` metres on a line that lies 0.5 m to
+    /// the side of the bridge's end and turns 3.5 degrees away from it, in three ways (10, 11 bridge, 12). The bridge models are
+    /// longer than the line they stand on: the track after them starts at the pose the bridge ends in, 10 m along its line.
+    fn short_bridge(after_m: f64) -> Vec<Feature> {
+        let straight = |from: f64, to: f64| -> Vec<(f64, f64)> {
+            (0..=10)
+                .map(|i| (0.0, from + (to - from) * f64::from(i) / 10.0))
+                .collect()
+        };
+        let turn = 3.5_f64.to_radians();
+        let after: Vec<(f64, f64)> = (0..=10)
+            .map(|i| {
+                let m = after_m * f64::from(i) / 10.0;
+                (0.5 + turn.sin() * m, 304.0 + turn.cos() * m)
+            })
+            .collect();
+        vec![
+            way(10, false, &[1, 2], &straight(0.0, 300.0)),
+            way(11, true, &[2, 3], &straight(300.0, 304.0)),
+            way(12, false, &[3, 4], &after),
+        ]
+    }
+
+    #[test]
+    fn the_track_after_a_bridge_that_overshoots_its_line_continues_from_the_bridges_end() {
+        // the bridge models are longer than the 4 m of line: the bridge ends some metres into the next stretch, which starts at
+        // that pose (R9), 0.5 m off its line and 3.5 degrees from its heading. The offset along the line is no deviation (the
+        // stretch is fitted from the pose's foot on the line) and the offset across it is not held against the stretch: it may
+        // stray from the line by the tolerance and by what the pose lies off it, so there is no broken join
+        let graph = build_graph(&short_bridge(100.0));
+        let lines = lines_of(&graph.stretches);
+        let bridge = lines[1].outcome.as_ref().unwrap();
+        let line_end = build_graph(&short_bridge(100.0)).stretches[1]
+            .points
+            .last()
+            .copied()
+            .unwrap();
+        let over = (bridge.end.x - line_end.0).hypot(bridge.end.y - line_end.1);
+        assert!(over > 2.0, "the bridge overshoots by {over} m only");
+        assert!(lines.iter().all(|l| l.outcome.is_ok()), "{lines:?}");
+        assert!(lines.iter().all(|l| l.broken_join.is_none()), "{lines:?}");
+        let start = lines[2]
+            .outcome
+            .as_ref()
+            .unwrap()
+            .pieces
+            .first()
+            .unwrap()
+            .start;
+        assert!((start.y - bridge.end.y).abs() < 1e-9 && (start.x - bridge.end.x).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_bridge_that_overshoots_the_whole_next_stretch_is_told_and_does_not_panic() {
+        let graph = build_graph(&short_bridge(1.5));
+        let lines = lines_of(&graph.stretches);
+        assert_eq!(lines.len(), 3);
+        // the stretch behind the bridge is either placed from the bridge's end or told (a broken join or left out), never silent
+        let last = &lines[2];
+        assert!(
+            last.outcome.is_err()
+                || last.broken_join.is_some()
+                || last.outcome.as_ref().is_ok_and(|p| p.gap_m < 1.0),
+            "{last:?}"
+        );
+    }
+
     #[test]
     fn stretches_whose_nodes_run_against_the_line_are_reversed_and_still_join() {
         // the middle way's lower node id is at its far end, so that stretch's own direction runs against the line

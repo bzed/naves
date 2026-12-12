@@ -149,7 +149,10 @@ The message says why: the diverging stretch leaves at an angle far from the turn
 turnout it would have to give up (25 m), the line after the switch cannot be fitted from the turnout's through port or
 the diverging line from its branch end (the data bends away from a straight turnout by more than the pieces can follow),
 or the track set has no turnout of that hand. Nothing is broken; tidy the switch in the data (a longer stretch, the
-branch at about 8 degrees) if a turnout should stand there. Only the build reports it, not the GUI or the MCP tools.
+branch at about 8 degrees) if a turnout should stand there. A yard on a scaled map may hold no turnout at all: the turnouts of the
+game are full size, but a map scaled down (1:2) halves the spacing of the yard tracks, so the stretches are too short and too close
+together for a turnout, and every switch there stays plain and is reported here. That is accepted: the build does not bend the
+turnout or relax its limits to get one in. Only the build reports it, not the GUI or the MCP tools.
 
 **`rail_in_water` (warning)**
 A railway (its track, or the trackbed of an abandoned line) lies on ground that is in a lake or other water area of

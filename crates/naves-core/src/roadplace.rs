@@ -3469,6 +3469,12 @@ pub fn place_rail_lines(
 /// point and the broken join is a `rail_gap` and a `rail_kink`.
 pub const CONTINUATION_TOLERANCE_M: f64 = 2.0;
 
+/// The lateral tolerance of the rules of a rail fit, in metres ([`FitRules::lateral_tolerance_m`] of the rail sets).
+const RAIL_LATERAL_TOLERANCE_M: f64 = 1.0;
+
+/// A pose that lies less than this from its line is on it: the stretch after it keeps the tolerance of the rules.
+const NEGLIGIBLE_OFFSET_M: f64 = 0.05;
+
 /// Fits the stretch `s` (a bridge gets a chain of bridge models in place of track, the narrow-gauge set has none: its
 /// bridges are track) along `path` from the pose `from` (its own first point where `None`). Where that does not fit
 /// because the line leaves the pose off the pose's heading (a turnout's through route is straight, a bridge ends where its
@@ -3512,6 +3518,20 @@ fn place_leg_with(
     let (Err(_), Some(pose), false) = (&first, from, bridge) else {
         return first;
     };
+    // a pose that lies off the line (a bridge model that is not exactly where its line is) leaves the stretch after it that much of
+    // its tolerance less: the track may stray from the line by the rules' tolerance and by as much as the pose lies off it, the
+    // offset the bridge brought being no deviation of this stretch (R33a); never over the continuation's 2 m
+    let offset = distance_to_path(base, (pose.x, pose.y));
+    if offset > NEGLIGIBLE_OFFSET_M {
+        let allowed = LeadIn {
+            line: base,
+            tolerance_m: (RAIL_LATERAL_TOLERANCE_M + offset).min(CONTINUATION_TOLERANCE_M),
+            lead_m: f64::from(u32::MAX),
+        };
+        if let tried @ Ok(_) = place(from, path, Some(allowed)) {
+            return tried;
+        }
+    }
     // the stretch is led in (see above): the first lead that fits is taken, the whole length of the stretch the last; failing
     // that the same with the larger lateral tolerance of a continuation, which holds the pose (no kink, no gap) over a track
     // that stays a little farther from the line over the lead only (the pieces of a rail turn by 5 degrees over 25 m at the
@@ -3794,9 +3814,22 @@ pub fn place_rail_lines_strict(
                 });
             }
             // a stretch that follows a turnout begins at its port
+            // and one that continues a pose that lies some way along its line (a bridge model longer than its line) measures
+            // its length from the pose's foot on the line: the offset along the line is no deviation, only the offset across it
+            // counts against the tolerance (R33a)
             let path = match from {
                 Some(f) if trim => start_at(&base, (f.x, f.y)),
-                _ => base.clone(),
+                Some(f) => {
+                    let along = crate::rail::along_line(&base, (f.x, f.y));
+                    let foot = crate::rail::point_along(&base, along);
+                    let trimmed = start_at(&base, foot);
+                    if along > 1.0 && trimmed.len() >= 2 {
+                        trimmed
+                    } else {
+                        base.clone()
+                    }
+                }
+                None => base.clone(),
             };
             // a stretch in the middle of a line may end a little off its node when the stretch after it is plain track: that
             // one starts where this one ends, and it takes fewer pieces (see `slack_for` for where it may not)

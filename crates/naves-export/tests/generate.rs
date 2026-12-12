@@ -260,7 +260,10 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
     } = ways;
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
-    let dem = if deep {
+    let dem = if deep && grade {
+        // a ravine that a bridge starts in
+        dem_with(100.0, 60.0)
+    } else if deep {
         dem_with(120.0, 1600.0)
     } else if grade {
         dem_with(120.0, 4000.0)
@@ -1070,6 +1073,45 @@ fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends()
             "{a:?} -> {b:?}: {end_of_a} vs {start_of_b}"
         );
     }
+}
+
+#[test]
+fn a_rail_bridge_on_a_slope_keeps_the_rail_grade_in_the_grid_solve() {
+    // the deck of a rail bridge that starts in a ravine stays level in the grid solve, so the pitch of its pieces stays within the
+    // rail grade (R33b: a guard; spans for the decks were tried and made the real example worse)
+    let (_dir, env, proj) = setup();
+    let mut p = project_full(
+        &proj,
+        Ways {
+            rail: false,
+            short: false,
+            beside: false,
+            road: false,
+            crossing: false,
+            bridges: false,
+            grade: true,
+            lake: false,
+            tunnel: false,
+            edge: None,
+            deep: true,
+        },
+    );
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let bridge = stretch_objects(&on, "68:");
+    assert!(bridge.len() >= 3, "{bridge:?}");
+    for piece in &bridge {
+        let grade = piece.5.tan().abs();
+        assert!(
+            grade <= naves_core::rail::RAIL_MAX_GRADE + 5e-3,
+            "a rail bridge piece at {grade}: {bridge:?}"
+        );
+    }
+    assert!(
+        on.violations.iter().all(|v| v.rule.id() != "rail_grade"),
+        "{:?}",
+        on.violations
+    );
 }
 
 /// The objects of the stretch of way `way` with their heights: model, slot, x, y, height, pitch.
