@@ -9328,7 +9328,7 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
     }
     for (rule, list) in &rail_rules {
         println!("RAIL finding {rule} count {}", list.len());
-        for v in list.iter().take(10) {
+        for v in list.iter().take(40) {
             println!(
                 "RAIL   worst {rule} at ({:.1}, {:.1}) {}",
                 v.at.0, v.at.1, v.message

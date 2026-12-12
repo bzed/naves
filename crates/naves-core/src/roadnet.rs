@@ -463,6 +463,10 @@ pub struct Rails {
     /// build-time [`Crossing`] of kinds `(Road, Rail)` that has one). [`join_rails`] gives a crossing at that vertex its
     /// node again.
     pub shared: Vec<((f64, f64), i64)>,
+    /// The line of a stretch as OpenStreetMap has it, by the id of the stretch, for each stretch whose line the rail
+    /// stage moved (the widening of tight curves). [`join_rails`] drops a crossing that the moved line makes with a road
+    /// the OpenStreetMap line does not cross ([`false_rail_crossings`]).
+    pub osm_lines: BTreeMap<String, Vec<(f64, f64)>>,
 }
 
 /// The roads of `graph` and its railways apart: a graph of the stretches that are roads, with the crossings among
@@ -490,8 +494,103 @@ pub fn split_rails(graph: &RoadGraph) -> (RoadGraph, Rails) {
         Rails {
             stretches: rails,
             shared,
+            osm_lines: BTreeMap::new(),
         },
     )
+}
+
+/// How far from a crossing of a moved rail line the OpenStreetMap lines must cross as well for the crossing to be real,
+/// in metres ([`false_rail_crossings`]).
+pub const FALSE_CROSSING_REACH_M: f64 = 15.0;
+
+/// A place where a rail line that was moved (widened) crosses a road, but the OpenStreetMap lines of the two do not
+/// cross there: the road runs beside the rail, and the moved line cut into it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FalseCrossing {
+    /// Where the moved line crosses the road, in map metres.
+    pub at: (f64, f64),
+    /// The id of the road stretch.
+    pub road: String,
+    /// The id of the rail stretch.
+    pub rail: String,
+}
+
+/// The crossings of `stretches` (road, rail pairs, as [`road_rail_crossings`] makes them) that are false: no shared node,
+/// the rail stretch has an OpenStreetMap line in `osm_lines` and that line crosses the road's line nowhere within
+/// [`FALSE_CROSSING_REACH_M`] of the crossing. `node_of` tells a crossing's node.
+fn false_flags(
+    stretches: &[Stretch],
+    crossings: &[Crossing],
+    osm_lines: &BTreeMap<String, Vec<(f64, f64)>>,
+) -> Vec<bool> {
+    crossings
+        .iter()
+        .map(|c| {
+            if c.node != NO_NODE || c.kinds != (LineKind::Road, LineKind::Rail) {
+                return false;
+            }
+            let [road, rail] = c.stretches[..] else {
+                return false;
+            };
+            let (Some(road), Some(rail)) = (stretches.get(road), stretches.get(rail)) else {
+                return false;
+            };
+            let Some(osm) = osm_lines.get(&rail.id) else {
+                return false;
+            };
+            !segment_touches(&road.points, osm)
+                .iter()
+                .any(|(p, _)| polyline_length(&[*p, c.point]) <= FALSE_CROSSING_REACH_M)
+        })
+        .collect()
+}
+
+/// The false crossings of the road lines of `roads` with the moved lines of `rails` (see [`FalseCrossing`]), in the
+/// order of the crossings of [`join_rails`].
+#[must_use]
+pub fn false_rail_crossings(roads: &RoadGraph, rails: &Rails) -> Vec<FalseCrossing> {
+    let mut stretches: Vec<Stretch> = roads
+        .stretches
+        .iter()
+        .chain(&rails.stretches)
+        .cloned()
+        .collect();
+    stretches.sort_by(|a, b| a.id.cmp(&b.id));
+    let found = shared_nodes(road_rail_crossings(&stretches), rails);
+    let flags = false_flags(&stretches, &found, &rails.osm_lines);
+    found
+        .iter()
+        .zip(flags)
+        .filter(|(_, f)| *f)
+        .filter_map(|(c, _)| {
+            let [road, rail] = c.stretches[..] else {
+                return None;
+            };
+            Some(FalseCrossing {
+                at: c.point,
+                road: stretches.get(road)?.id.clone(),
+                rail: stretches.get(rail)?.id.clone(),
+            })
+        })
+        .collect()
+}
+
+/// `found` with the node of a vertex that a road and a rail shared when the graph was built.
+fn shared_nodes(found: Vec<Crossing>, rails: &Rails) -> Vec<Crossing> {
+    found
+        .into_iter()
+        .map(|mut c| {
+            if c.node == NO_NODE
+                && let Some(&(_, node)) = rails
+                    .shared
+                    .iter()
+                    .find(|(p, _)| polyline_length(&[*p, c.point]) < 0.01)
+            {
+                c.node = node;
+            }
+            c
+        })
+        .collect()
 }
 
 /// The graph of `roads` with the `rails` among its stretches again, in the order of their ids, and its crossings:
@@ -508,17 +607,16 @@ pub fn join_rails(roads: &RoadGraph, rails: &Rails) -> RoadGraph {
         .collect();
     stretches.sort_by(|a, b| a.id.cmp(&b.id));
     let mut crossings = crossings(&stretches);
-    crossings.extend(road_rail_crossings(&stretches).into_iter().map(|mut c| {
-        if c.node == NO_NODE
-            && let Some(&(_, node)) = rails
-                .shared
-                .iter()
-                .find(|(p, _)| polyline_length(&[*p, c.point]) < 0.01)
-        {
-            c.node = node;
-        }
-        c
-    }));
+    let found = shared_nodes(road_rail_crossings(&stretches), rails);
+    let flags = false_flags(&stretches, &found, &rails.osm_lines);
+    // a crossing that only the moved line of the rail makes is no crossing (see `false_rail_crossings`)
+    crossings.extend(
+        found
+            .into_iter()
+            .zip(flags)
+            .filter(|(_, f)| !*f)
+            .map(|(c, _)| c),
+    );
     RoadGraph {
         stretches,
         crossings,
@@ -2341,6 +2439,7 @@ pub fn rails_with_bridge_spans(rails: &Rails, spans: &[BridgeSpan]) -> Rails {
     Rails {
         stretches: with_bridge_spans_from(&graph, spans, RAIL_CUT_NODE_BASE).stretches,
         shared: rails.shared.clone(),
+        osm_lines: rails.osm_lines.clone(),
     }
 }
 

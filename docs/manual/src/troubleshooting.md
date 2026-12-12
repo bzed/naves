@@ -142,7 +142,9 @@ line in the data. Only the build reports it, not the GUI or the MCP tools.
 A railway (its track, or the trackbed of an abandoned line) lies on ground that is in a lake or other water area of
 OpenStreetMap, with no bridge over it. The line is looked at every 5 m and there is one finding for each run in the water,
 at its first point, naming the stretch; a lake narrower than 5 m may slip between two looks. Give the line a bridge in the
-data or move it. Only the build reports it, not the GUI or the MCP tools.
+data or move it. The trackbed of an abandoned line that stands in water is interrupted there (no profile, no bed, no
+path, 10 m more on both sides) and the finding says so; the track of an active line stays and only reports. Only the build
+reports it, not the GUI or the MCP tools.
 
 **`rail_tunnel_omitted` (warning)**
 A railway is a tunnel in OpenStreetMap. Náves builds no tunnels, so the line is left out there: no track, bed or path, and
@@ -165,14 +167,18 @@ message gives the change found and the limit. Only the build reports it, not the
 The ground under a railway has to be cut or filled by more than 10 m to carry the track at its profile. The profile keeps
 its grade limits and the terrain follows it, so the cut or fill is made; the message names the stretch and the greatest
 depth, and there is one message for each run of the stretch, not for each place. Consider another line, a tunnel or
-a bridge in the data. Only the build reports it, not the GUI or the MCP tools.
+a bridge in the data. The exception is the trackbed of an abandoned line (a gravel path on the old line, no track): where
+it would need more than 10 m of cut or fill, it is interrupted there like at a bridge gap (no profile, no bed, no path, 10 m
+more on both sides) and the message says so. Only the build reports it, not the GUI or the MCP tools.
 
 **`road_rail_conflict` (warning)**
 A road next to a railway cannot be driven (or misses the terrain, or wants another height than the track) where the
 railway's bed or its cut or fill slopes hold the ground. The railway wins the ground over the road (it keeps its grade
 limits), so the road gives way. The message names the road stretch and the rail stretch. The road's own finding is
-reported as well. Move the road or the railway in the data, or give the road a bridge. Only the build reports it, not the
-GUI or the MCP tools.
+reported as well. Move the road or the railway in the data, or give the road a bridge. The same finding is made where
+a tight railway curve, widened outward, cuts across a road that runs beside the railway: the OpenStreetMap lines of the two
+do not cross there (none within 15 m of the place), so no level crossing, block, barriers or tie are made and the road and the
+railway overlap; the message says "runs beside". Only the build reports it, not the GUI or the MCP tools.
 
 **`rail_clearance` (warning)**
 A road bridge over a railway clears the track by less than 5.5 m, or a railway bridge over a road clears the road by less
@@ -189,7 +195,9 @@ the road a bridge. Only the build reports it, not the GUI or the MCP tools.
 **`rail_bridge_not_built` (warning)**
 An abandoned, disused or razed railway (it has a trackbed, not track) is a bridge in OpenStreetMap. Náves builds no
 bridge for a trackbed: the trackbed, with its profile, its bed and its gravel path, ends at the gap on both sides. One
-finding for each gap (a run of such stretches that meet end to end), naming the stretch ids. Nothing needs fixing; if the
+finding for each gap (a run of such stretches that meet end to end), naming the stretch ids. The same finding is made
+where a road crosses a trackbed at another height (more than 1.5 m between the two lines' ground): an abandoned line has no
+bridge, so its trackbed is interrupted over 20 m around the crossing (no profile, no bed, no path). Nothing needs fixing; if the
 bridge should stand, tag the line as an active railway. The same finding (with the reason "curve too tight for the bridge
 models") is made for an active railway whose bridge curves so tightly that not even the short bridge models follow it:
 no bridge is built and no track is laid over the gap; straighten the line in the OpenStreetMap data or in the project's

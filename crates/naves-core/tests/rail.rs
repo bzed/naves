@@ -4001,3 +4001,67 @@ mod widening {
         assert!(lines[1].broken_join.is_none(), "{:?}", lines[1].broken_join);
     }
 }
+
+mod moved_rail_lines {
+    use super::*;
+    use naves_core::roadnet::false_rail_crossings;
+
+    /// A rail along y = 0 and a road: with the rail moved to `moved` (and the OpenStreetMap line kept in `osm_lines`).
+    fn graph_with_moved_rail(
+        road_points: &[(f64, f64)],
+        moved: &[(f64, f64)],
+    ) -> (RoadGraph, naves_core::roadnet::Rails) {
+        let graph = build_graph(&[
+            rail(10, &[1, 2], &[(0.0, 0.0), (200.0, 0.0)]),
+            road(20, &[7, 8], road_points),
+        ]);
+        let (roads, mut rails) = split_rails(&graph);
+        for s in &mut rails.stretches {
+            rails.osm_lines.insert(s.id.clone(), s.points.clone());
+            s.points = moved.to_vec();
+        }
+        (roads, rails)
+    }
+
+    #[test]
+    fn a_crossing_that_only_the_moved_line_makes_is_no_crossing() {
+        // the road runs beside the rail, 10 m south of it; the widened rail swings out 20 m south and cuts across it
+        let (roads, rails) = graph_with_moved_rail(
+            &[(0.0, -10.0), (200.0, -10.0)],
+            &[
+                (0.0, 0.0),
+                (60.0, 0.0),
+                (100.0, -20.0),
+                (140.0, 0.0),
+                (200.0, 0.0),
+            ],
+        );
+        let joined = join_rails(&roads, &rails);
+        assert_eq!(of_kind(&joined, (LineKind::Road, LineKind::Rail)).len(), 0);
+        let false_ones = false_rail_crossings(&roads, &rails);
+        assert_ne!(false_ones.len(), 0);
+        assert!(
+            false_ones
+                .iter()
+                .all(|f| f.road == "osm/way/20/0" || f.road.contains("20"))
+        );
+    }
+
+    #[test]
+    fn a_crossing_the_openstreetmap_lines_make_too_stays_a_crossing() {
+        // the road really crosses the rail at x = 100; the widened rail bends 8 m away from the line and still crosses
+        let (roads, rails) = graph_with_moved_rail(
+            &[(100.0, -80.0), (100.0, 80.0)],
+            &[
+                (0.0, 0.0),
+                (60.0, 0.0),
+                (100.0, -8.0),
+                (140.0, 0.0),
+                (200.0, 0.0),
+            ],
+        );
+        let joined = join_rails(&roads, &rails);
+        assert_eq!(of_kind(&joined, (LineKind::Road, LineKind::Rail)).len(), 1);
+        assert_eq!(false_rail_crossings(&roads, &rails).len(), 0);
+    }
+}

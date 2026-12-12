@@ -169,6 +169,8 @@ pub struct LargeEarthwork {
     pub depth_m: f64,
     /// Whether the bed lies above the ground (a fill) or below it (a cut).
     pub fill: bool,
+    /// The first and the last place of the run along the line, in map metres.
+    pub ends: ((f64, f64), (f64, f64)),
 }
 
 /// Where the cut or fill under the rail's centre line, from the profile to the original ground `base`, exceeds
@@ -204,6 +206,7 @@ pub fn large_earthwork(
                 let large = depth.abs() > RAIL_EARTHWORK_REPORT_M;
                 match run.as_mut() {
                     Some(r) if large && r.stretch == stretch => {
+                        r.ends.1 = (px, py);
                         if depth.abs() > r.depth_m {
                             r.depth_m = depth.abs();
                             r.at = (px, py);
@@ -218,6 +221,7 @@ pub fn large_earthwork(
                                 at: (px, py),
                                 depth_m: depth.abs(),
                                 fill: depth > 0.0,
+                                ends: ((px, py), (px, py)),
                             });
                         }
                     }
