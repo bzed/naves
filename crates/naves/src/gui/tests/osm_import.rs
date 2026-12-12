@@ -506,6 +506,168 @@ fn get_missing_data_runs_in_the_background() {
     assert!(text.contains("nothing to fetch"), "{text}");
 }
 
+/// The project of [`all_but_imagery`] with an image on disk instead, and no real weather table: `Get missing data`
+/// then has nothing but the weather to fetch.
+fn all_but_weather(root: &Path) -> PathBuf {
+    let dir = all_but_imagery(root);
+    std::fs::create_dir_all(dir.join("imagery")).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/imagery/sentinel2_crop.tif"),
+        dir.join("imagery/scene.tif"),
+    )
+    .unwrap();
+    let mut p = Project::load(&dir).unwrap();
+    p.weather = None;
+    p.sources.imagery = vec![naves_core::project::ImageryFile {
+        path: "imagery/scene.tif".into(),
+        attribution: "credit".to_string(),
+        licence: "CC BY 4.0".to_string(),
+        non_commercial: false,
+    }];
+    p.save(&dir).unwrap();
+    dir
+}
+
+/// The days of one month of `year`, as the calendar has them.
+fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        _ => 28,
+    }
+}
+
+/// An answer of the Open-Meteo archive for the whole reference period 1991 to 2020, one value per day from `value`
+/// of the month. A month needs 300 valid days (`MIN_VALID_DAYS_PER_MONTH`), so the whole period is needed.
+fn archive_answer(elevation: f64, columns: &[(&str, &dyn Fn(u8) -> f64)]) -> Vec<u8> {
+    let mut time = Vec::new();
+    let mut months = Vec::new();
+    for year in 1991..=2020 {
+        for month in 1..=12 {
+            for day in 1..=days_in_month(year, month) {
+                time.push(format!("{year:04}-{month:02}-{day:02}"));
+                months.push(month);
+            }
+        }
+    }
+    let mut daily = serde_json::Map::new();
+    daily.insert("time".to_string(), serde_json::json!(time));
+    for (name, value) in columns {
+        let values: Vec<f64> = months.iter().map(|month| value(*month)).collect();
+        daily.insert((*name).to_string(), serde_json::json!(values));
+    }
+    serde_json::to_vec(&serde_json::json!({
+        "latitude": 47.55,
+        "longitude": 12.975,
+        "elevation": elevation,
+        "daily_units": {"time": "iso8601"},
+        "daily": daily,
+    }))
+    .unwrap()
+}
+
+/// The answer to one archive query of the weather fetch, the temperatures of one model and the rest of the other.
+fn archive_answer_for(url: &str) -> Result<Vec<u8>, FetchError> {
+    if url.contains("models=era5_land") {
+        Ok(archive_answer(
+            523.0,
+            &[
+                ("temperature_2m_max", &|month: u8| 8.0 + f64::from(month)),
+                ("temperature_2m_min", &|month: u8| f64::from(month) - 2.0),
+            ],
+        ))
+    } else if url.contains("models=era5") {
+        Ok(archive_answer(
+            480.0,
+            &[
+                ("precipitation_sum", &|month: u8| {
+                    if month.is_multiple_of(2) { 5.0 } else { 0.0 }
+                }),
+                ("snowfall_sum", &|_: u8| 0.0),
+                ("cloud_cover_mean", &|_: u8| 50.0),
+                ("relative_humidity_2m_mean", &|_: u8| 70.0),
+                ("wind_speed_10m_max", &|_: u8| 5.0),
+                ("wind_direction_10m_dominant", &|_: u8| 180.0),
+            ],
+        ))
+    } else {
+        Err(FetchError::Other(format!(
+            "not an Open-Meteo archive request: {url}"
+        )))
+    }
+}
+
+/// An archive that answers the weather fetch, whatever host it is asked for: the run has no other input to fetch.
+/// `gate` holds the answer back until the test lets it through.
+struct FakeArchive {
+    gate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl Http for FakeArchive {
+    fn get(&self, url: &str, _max: u64, out: &mut dyn std::io::Write) -> Result<(), FetchError> {
+        if let Some(gate) = &self.gate {
+            let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
+            while !gate.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+        }
+        let answer = archive_answer_for(url)?;
+        out.write_all(&answer).map_err(|why| FetchError::Http {
+            url: url.to_string(),
+            why: why.to_string(),
+        })
+    }
+
+    fn post_json(&self, url: &str, _body: &str, _max: u64) -> Result<Vec<u8>, FetchError> {
+        Err(FetchError::Http {
+            url: url.to_string(),
+            why: "no search in this test".to_string(),
+        })
+    }
+}
+
+#[test]
+fn a_fetched_weather_table_survives_a_settings_change() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = all_but_weather(root.path());
+    // the archive holds its answer back until the test lets it through, so that the run cannot end before the
+    // editor had a frame to draw
+    let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut app = app(root.path(), &dir).with_http(std::sync::Arc::new(FakeArchive {
+        gate: Some(std::sync::Arc::clone(&gate)),
+    }));
+    app.user_catalog = None;
+    let mut h = state_harness(app);
+    step_until(&mut h, |h| ready(h).is_some());
+    h.run_steps(2);
+    // the run writes [weather.real] and nothing else: every other input is on disk
+    press(&mut h, "Get missing data");
+    h.run_steps(2);
+    assert!(h.state().get_missing_running());
+    gate.store(true, std::sync::atomic::Ordering::SeqCst);
+    step_until(&mut h, |h| !h.state().get_missing_running());
+    let (failed, text) = h.state().missing.status.clone().expect("a status line");
+    assert!(!failed, "{text}");
+    assert!(text.contains("the real weather written"), "{text}");
+    let written = Project::load(&dir).unwrap();
+    assert!(
+        written
+            .weather
+            .is_some_and(|weather| weather.real.is_some()),
+        "the run wrote no weather table"
+    );
+    // the next change to the settings saves the project: it holds the table the run wrote, not the one it was
+    // opened with
+    assert!(h.state_mut().form.commit(), "the settings did not save");
+    let saved = Project::load(&dir).unwrap();
+    assert!(
+        saved.weather.is_some_and(|weather| weather.real.is_some()),
+        "the settings dropped the weather table"
+    );
+}
+
 /// A local Overpass API that answers every request with `body`. It reads each whole request (head and body) before
 /// it answers: closing a socket with unread data resets the connection on Windows.
 fn overpass(body: Vec<u8>) -> String {

@@ -224,10 +224,16 @@ impl NavesApp {
                     )),
                 }
                 let status = summary(&report);
+                // a weather table is not a file: no listed source changed, and the map is drawn without it
+                let table_written = report.weather.as_ref().is_some_and(Result::is_ok);
                 if report.added() > 0 || report.replaced() > 0 {
                     // the project file lists other sources now, and the map is made from them
                     self.reload_project_form();
                     self.reload_heightmap();
+                } else if table_written {
+                    // the project file holds [weather.real] now; a form that was read before the run would save the
+                    // project without it at the next change to the settings
+                    self.reload_project_form();
                 }
                 status
             }
