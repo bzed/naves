@@ -1197,11 +1197,19 @@ fn apply_ground_file(
     project_dir: &Path,
     grid: &mut SurfaceGrid,
 ) -> Result<(), SurfaceError> {
-    let edits = GroundEdits::load(project_dir)?;
-    let frame = MapGeo::new(project)?;
+    let (edits, frame) = ground_file(project, project_dir)?;
     // the views show the ground, not the counts: what the edits came to is in the build's report
     let _report = apply_ground_edits(grid, &edits, &frame, &project.scale, project.ground.edge_m);
     Ok(())
+}
+
+/// The ground edits of `edits/ground.toml` and the frame to place them with: everything applying them needs that
+/// can fail, so that applying them cannot.
+fn ground_file(
+    project: &Project,
+    project_dir: &Path,
+) -> Result<(GroundEdits, MapGeo), SurfaceError> {
+    Ok((GroundEdits::load(project_dir)?, MapGeo::new(project)?))
 }
 
 /// Reads the sources of `project` and decides the ground: what the map views need.
@@ -1250,9 +1258,17 @@ pub fn project_surfaces_or_without_osm(
     // A ground file that cannot be used leaves the view on the decided ground: the map must not depend on an edit
     // file. The reason reaches the user through the source layer, which reads the same file, and the build stops
     // on it.
-    let mut edited = grid.clone();
-    match apply_ground_file(project, project_dir, &mut edited) {
-        Ok(()) => grid = edited,
+    match ground_file(project, project_dir) {
+        Ok((edits, frame)) => {
+            // the view shows the ground, not the counts: what the edits came to is in the build's report
+            let _report = apply_ground_edits(
+                &mut grid,
+                &edits,
+                &frame,
+                &project.scale,
+                project.ground.edge_m,
+            );
+        }
         Err(error) => tracing::warn!("the ground edits are not shown: {error}"),
     }
     Ok((grid, copy_error))
