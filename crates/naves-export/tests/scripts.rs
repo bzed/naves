@@ -269,6 +269,15 @@ fn script_height_scale_keeps_small_values() {
 }
 
 #[test]
+fn script_height_scale_is_never_zero() {
+    // Validation allows any positive scale; the printed factor must still not round to zero.
+    let mut p = real_project(Climate::Temperate);
+    p.scale.height = 1e-9;
+    let text = mission_script(&p);
+    assert!(text.contains("NAVES_HEIGHT_SCALE = 0.00000100"), "{text}");
+}
+
+#[test]
 fn script_guards_its_divisions() {
     let text = mission_script(&real_project(Climate::Temperate));
     // The lapse rate is asked for whatever temperature the game holds: an admin's cfggameplay.json temperatures

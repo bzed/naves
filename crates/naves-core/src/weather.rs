@@ -44,7 +44,7 @@ const SUNRISE_ELEVATION_DEG: f64 = -0.833;
 /// day would divide by zero; the half day is clamped instead.
 const MIN_HALF_DAY_H: f64 = 0.25;
 
-/// See [`MIN_HALF_DAY_H`]: the longest half day is 11.75 hours, so the sun is up for at least 23.5 hours of a
+/// See [`MIN_HALF_DAY_H`]: the longest half day is 11.75 hours, so the sun is up for at most 23.5 hours of a
 /// polar day, and down for at least half an hour.
 const MAX_HALF_DAY_H: f64 = 11.75;
 
@@ -155,8 +155,8 @@ impl WeatherSettings {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RealWeather {
-    /// Where the values come from: one line without control characters, which the manual and the credits of the
-    /// finished map show. The script's comment carries it unless it is the source of `naves weather fetch`, whose
+    /// Where the values come from: one line without control characters, which the credits of the finished map
+    /// show. The script's comment carries it unless it is the source of `naves weather fetch`, whose
     /// two notices then stand in its place.
     pub source: String,
     /// The year the data was fetched in, for the Copernicus notice.

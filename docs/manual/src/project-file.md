@@ -235,8 +235,8 @@ and nothing else, and a table written by hand needs no fetch at all.
 ### `[weather.real]`
 
 The real weather of the project's place: the mean daily maximum and minimum temperature, the probability of a wet day,
-the share of the precipitation that falls as snow, the cloud cover, the relative humidity, and the mean wind direction and speed,
-for every month of the year. `naves weather fetch` asks [Open-Meteo](https://open-meteo.com/) for the area of the
+the share of the precipitation that falls as snow, the cloud cover, the relative humidity, the mean wind direction, and the mean
+of the daily maximum wind speed, for every month of the year. `naves weather fetch` asks [Open-Meteo](https://open-meteo.com/) for the area of the
 project (the reference period 1991 to 2020) and writes the table; the script clamps the month's temperature, height
 term included, into `min_temp_c` to `max_temp_c` and gives the game one weather per month. The table can also be
 written by hand or taken from another source: only the rules below are checked, and its `source` becomes the weather
@@ -284,7 +284,7 @@ above its maximum, a temperature outside -80 to 60 °C, a share outside 0 to 1, 
 and a wind speed above 100 m/s are refused by the field name. The temperatures stay in that range because the script
 computes the moist lapse rate from them; the game's own weather stays far below the wind limit.
 
-The values come with two notices, which the finished map carries: `Weather data by Open-Meteo.com
+A table from `naves weather fetch` comes with two notices, which the finished map carries: `Weather data by Open-Meteo.com
 (https://open-meteo.com/), CC BY 4.0` and `Generated using Copernicus Climate Change Service information <year>`, with
 the year of `fetched_year`. The free Open-Meteo API is for non-commercial use only.
 

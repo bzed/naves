@@ -297,7 +297,8 @@ fn limits_block(project: &Project, weather: &WeatherSettings) -> String {
         return block;
     };
     let ref_elevation_m = real.ref_elevation_m;
-    let scale_height = project.scale.height;
+    // validation allows any positive scale; keep the printed factor from rounding to zero
+    let scale_height = project.scale.height.max(1e-6);
     let wind_max = if project.climate == Climate::Dry {
         DRY_WIND_MAX_MS
     } else {

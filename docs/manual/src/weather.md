@@ -12,7 +12,8 @@ map comes from: its monthly temperatures, how often it rains or snows, and where
 absent from a new project. `naves fetch` fetches the weather along with the other missing inputs, `naves weather
 fetch` fetches only the weather, and **Get missing data** in the editor does the same as `naves fetch`; a project whose
 table you edit by hand or take from another source needs no fetch. A map of a made-up place is better off without the
-table: it keeps the vanilla weather of its climate.
+table: it keeps the vanilla weather of its climate. `naves fetch` and Get missing data add the table whenever it is
+missing, so delete `[weather.real]` again after them to keep the vanilla weather.
 
 The fields of the section are in [Project file](project-file.md#weather) and `naves weather fetch` in
 [Command line](cli.md#naves-weather-fetch). This page says what the game does with the values.
