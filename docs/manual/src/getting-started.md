@@ -115,7 +115,8 @@ of the map the first answer wins:
 
 1. an OpenStreetMap water area (a lake, a reservoir) or a paved car park;
 2. an OpenStreetMap ground area: meadow, grass, scrub, farmland, orchard, a forest floor with its leaf type, snow
-   and ice, sand, rock, and the ground of a settlement. Where areas overlap, the smallest one decides;
+   and ice, sand, rock (snow above the snow line), and the ground of a settlement. Where areas overlap, the smallest
+   one decides;
 3. the WorldCover class: tree cover is a forest floor, grassland and wetland are grass, shrubland is scrub,
    cropland is farmland, built-up land is settlement, water is a water bed, and bare ground, snow and moss are
    rock — bare ground is sand on a map whose climate is `dry`. Above the snow line, bare ground, grassland and moss

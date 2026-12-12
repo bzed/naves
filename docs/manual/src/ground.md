@@ -35,7 +35,8 @@ The first source that has an answer decides a cell:
 **OpenStreetMap wins over the land cover.** A drawn meadow is a statement about that field; WorldCover is a classifier
 that guesses from a satellite image. This decides the ground class of a cell only: the outline of a forest that
 vegetation fills still comes from WorldCover (the design's section 5.3), and that stage comes later. OpenStreetMap is
-decided before the land cover, so the snow line does not reach it either: a meadow drawn above the line stays a meadow.
+decided before the land cover, and the snow line reaches only its rock: a ridge drawn as `natural=bare_rock`,
+`natural=scree` or `natural=shingle` above the line is snow, a meadow drawn above the line stays a meadow.
 
 ## The classes
 
@@ -43,7 +44,7 @@ decided before the land cover, so the snow line does not reach it either: a mead
 |---|---|
 | water bed | OpenStreetMap `natural=water`, `landuse=reservoir`; WorldCover water |
 | tarmac | a lot whose own OpenStreetMap `surface` tag says paved (a car park, camp site or rest area) |
-| snow | OpenStreetMap `natural=glacier`; WorldCover snow and ice; WorldCover bare ground, grassland and moss above the snow line; ground above the snow line that no source covers |
+| snow | OpenStreetMap `natural=glacier`; WorldCover snow and ice; OpenStreetMap rock areas and WorldCover bare ground, grassland and moss above the snow line; ground above the snow line that no source covers |
 | sand | OpenStreetMap `natural=sand`, `beach`, `desert`; WorldCover bare ground in a `dry` climate |
 | rock | OpenStreetMap `natural=bare_rock`, `scree`, `shingle`, `landuse=quarry`; WorldCover bare ground and moss outside a `dry` climate; a slope above 35° or ground above the grass line |
 | meadow | OpenStreetMap `landuse=meadow`, `natural=grassland`, `landuse=village_green` |
@@ -154,5 +155,5 @@ top of `naves.toml`.
 
 The snow line also reaches into the land cover: where the land cover calls a cell bare ground, grassland or moss and
 the cell's real altitude is above the line, the cell is snow. That is how snow reaches a summit that no OpenStreetMap
-area covers, whose rock a summer classification calls bare ground. An OpenStreetMap area above the line keeps its
-class, so a ridge drawn as `natural=bare_rock` or `natural=scree` stays rock.
+area covers, whose rock a summer classification calls bare ground. An OpenStreetMap rock area above the line
+(`natural=bare_rock`, `natural=scree`, `natural=shingle`) is snow too; every other OpenStreetMap area keeps its class.

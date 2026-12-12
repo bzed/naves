@@ -756,7 +756,8 @@ fn ring_area(ring: &[(f64, f64)]) -> f64 {
 /// Decides the ground of every map cell, first answer wins:
 ///
 /// 1. an OSM water bed (inside a hole of an area it does not count);
-/// 2. an OSM ground area (design 5.2), the smallest that covers the cell;
+/// 2. an OSM ground area (design 5.2), the smallest that covers the cell — a rock area (`natural=bare_rock`,
+///    `scree`, `shingle`) above the snow line is snow;
 /// 3. the `WorldCover` class at the cell — except for bare ground, grassland and moss above the snow line, which
 ///    are snow ([`snow_line_overrides`]: the land cover is summer data);
 /// 4. the slope and altitude rules ([`procedural_class`]): this counts in [`SurfaceBuild::uncovered_share`]
@@ -794,7 +795,15 @@ pub fn build_surfaces(
                     if let Some(class) = osm.as_ref().and_then(|layer| layer.at(col, row)) {
                         return class;
                     }
+                    let above_snow_line = || {
+                        let x = (f64::from(col) + 0.5) * cell_m;
+                        let y = (f64::from(row) + 0.5) * cell_m;
+                        hm.sample(x, y).height > limits.snow
+                    };
                     if let Some(class) = ground.as_ref().and_then(|layer| layer.at(col, row)) {
+                        if class == SurfaceClass::Rock && above_snow_line() {
+                            return SurfaceClass::Snow;
+                        }
                         return class;
                     }
                     if let (Some(land_cover), Some(lattice)) = (sources.land_cover, &lattice)
@@ -802,12 +811,8 @@ pub fn build_surfaces(
                         && let Some(code) = land_cover.class_code(lat, lon)
                         && let Some(class) = surface_of(code, project.climate)
                     {
-                        if snow_line_overrides(code) {
-                            let x = (f64::from(col) + 0.5) * cell_m;
-                            let y = (f64::from(row) + 0.5) * cell_m;
-                            if hm.sample(x, y).height > limits.snow {
-                                return SurfaceClass::Snow;
-                            }
+                        if snow_line_overrides(code) && above_snow_line() {
+                            return SurfaceClass::Snow;
                         }
                         return class;
                     }

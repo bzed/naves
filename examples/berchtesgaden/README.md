@@ -22,11 +22,9 @@ west.
 | Satellite image | Sentinel-2, one clear scene of 2025-09-19 (10 m), which covers the whole map |
 
 The project sets `[ground] snow_line_m = 2450.0`: the temperate default of 2900 m is above the Watzmann (2713 m). The
-line is a real altitude, and above it the snow covers what the **land cover** calls bare ground, grassland or moss —
-the land cover is summer data and calls the summit rock bare ground at every altitude. On this map it changes
-nothing: the whole ridge above the line is drawn in OpenStreetMap as `natural=bare_rock` and `natural=scree`, an
-OpenStreetMap ground area is decided before the land cover and keeps its class, and the Watzmann glacier is not in
-OpenStreetMap either. The map's snow is the ice of the Blaueis, an OpenStreetMap `natural=glacier`.
+line is a real altitude (1225 m map height at `scale.height = 0.5`), and above it snow covers the rock: the
+ridge OpenStreetMap draws as `natural=bare_rock` and `natural=scree`, and what the land cover calls bare ground,
+grassland or moss. The Watzmann glacier is not in OpenStreetMap; the Blaueis is, as `natural=glacier`.
 
 
 ## Fetch the inputs

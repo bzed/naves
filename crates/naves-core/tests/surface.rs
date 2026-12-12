@@ -1350,6 +1350,26 @@ fn a_drawn_ground_area_above_the_line_keeps_its_class() {
 }
 
 #[test]
+fn a_drawn_rock_area_above_the_line_is_snow() {
+    // OpenStreetMap draws alpine summits as `natural=bare_rock` or `scree`: above the line they are snow, below it rock
+    let mut p = project();
+    p.ground.snow_line_m = Some(800.0);
+    let ground = [ground_area(&p, 500.0, 500.0, 100.0, SurfaceClass::Rock)];
+    let at = |height| {
+        build_surfaces(
+            &p,
+            &heightmap(|_, _| height),
+            &ground_sources(None, &ground),
+        )
+        .unwrap()
+        .grid
+        .at(500.0, 500.0)
+    };
+    assert_eq!(at(1200.0), SurfaceClass::Snow, "above the line");
+    assert_eq!(at(600.0), SurfaceClass::Rock, "below it");
+}
+
+#[test]
 fn the_snow_line_above_the_land_cover_is_a_real_altitude() {
     // scale.height 0.5: a map height of 1300 m is 2600 m real, above a 2450 m line; 1200 m is 2400 m real
     let mut p = project();
