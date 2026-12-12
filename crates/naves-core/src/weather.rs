@@ -408,3 +408,393 @@ pub fn wind_to_vector(from_deg: f64) -> (f64, f64) {
     let from = from_deg.to_radians();
     (-from.sin(), -from.cos())
 }
+
+/// The daily values of the reference period 1991 to 2020, one entry per day.
+///
+/// The columns are parallel: entry `i` of every column is the day [`DailySeries::dates`] names. The aggregation
+/// skips a day whose value is missing, so the columns may come from answers of different models.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DailySeries {
+    /// One entry per day, as (year, month 1 to 12, day).
+    pub dates: Vec<(i32, u8, u8)>,
+    /// The day's maximum temperature, in °C.
+    pub t_max_c: Vec<Option<f64>>,
+    /// The day's minimum temperature, in °C.
+    pub t_min_c: Vec<Option<f64>>,
+    /// The day's precipitation sum, in millimetres.
+    pub precip_mm: Vec<Option<f64>>,
+    /// The day's snowfall sum, in centimetres.
+    pub snowfall_cm: Vec<Option<f64>>,
+    /// The day's mean cloud cover, in per cent.
+    pub cloud_cover_pct: Vec<Option<f64>>,
+    /// The day's mean relative humidity, in per cent.
+    pub rel_humidity_pct: Vec<Option<f64>>,
+    /// The day's maximum wind speed at 10 m, in metres per second.
+    pub wind_speed_max_ms: Vec<Option<f64>>,
+    /// The day's dominant wind direction in degrees from north: the direction the wind comes from.
+    pub wind_dir_dominant_deg: Vec<Option<f64>>,
+}
+
+/// The least valid days a month needs before its normals mean anything.
+///
+/// The reference period is 30 years, about 900 days per month, so this leaves room for the days an answer
+/// leaves out without letting a month rest on a handful of them.
+pub const MIN_VALID_DAYS_PER_MONTH: usize = 300;
+
+/// The water equivalent of a centimetre of snowfall, in millimetres of precipitation.
+///
+/// Open-Meteo gives the snowfall depth of a day, so [`monthly_normals`] divides by this to compare it with the
+/// precipitation of the same day.
+pub const SNOW_CM_PER_MM_WATER: f64 = 0.7;
+
+/// The precipitation from which on a day counts as wet, in millimetres.
+const WET_DAY_MM: f64 = 1.0;
+
+/// The months of a year, the length of [`Monthly`].
+const MONTHS_PER_YEAR: usize = 12;
+
+/// Why the daily values of the reference period do not add up to a monthly table.
+#[derive(Debug, thiserror::Error)]
+pub enum NormalsError {
+    /// A month has fewer valid days than [`MIN_VALID_DAYS_PER_MONTH`], so its mean would mean nothing.
+    #[error("{variable}: only {valid} valid days in month {month} (need {needed})")]
+    TooFew {
+        /// The month, 1 to 12.
+        month: u8,
+        /// The name Open-Meteo gives the variable, `temperature_2m_max` and so on.
+        variable: &'static str,
+        /// How many days of that month had a value.
+        valid: usize,
+        /// How many days it takes, [`MIN_VALID_DAYS_PER_MONTH`].
+        needed: usize,
+    },
+    /// The columns are not one entry per day: they cannot be lined up, so nothing is added up.
+    #[error("the daily series have different lengths")]
+    Lengths,
+}
+
+/// The monthly normals of `days`, which must span the reference period 1991 to 2020.
+///
+/// The days are grouped by their calendar month and each month gets, as [`RealWeather`] holds them:
+/// - the mean of the maximum and of the minimum temperature, of the cloud cover, of the relative humidity and of
+///   the maximum wind speed;
+/// - `wet_days`: the share of the days with at least 1 mm of precipitation;
+/// - `snow_share`: the water equivalent of the snowfall over the precipitation of the days that have both;
+/// - `wind_dir_deg`: the circular mean of the daily directions, each weighted by its speed, in degrees from
+///   north, 0 up to 360.
+///
+/// The percentages become shares from 0 to 1 and the shares are clamped to that range.
+///
+/// `source`, `fetched_year`, `lat`, `lon` and `ref_elevation_m` are copied into the result: they are the
+/// provenance of the answer and the point it is for, which the aggregation does not change.
+///
+/// # Errors
+///
+/// [`NormalsError::Lengths`] if the columns of `days` are not one entry per day, and [`NormalsError::TooFew`] if
+/// a month of one variable has fewer than [`MIN_VALID_DAYS_PER_MONTH`] valid days.
+pub fn monthly_normals(
+    days: &DailySeries,
+    source: &str,
+    fetched_year: u16,
+    lat: f64,
+    lon: f64,
+    ref_elevation_m: f64,
+) -> Result<RealWeather, NormalsError> {
+    one_entry_per_day(days)?;
+
+    // The month of every entry as the index of its accumulator; a month outside 1 to 12 counts as missing.
+    let months: Vec<Option<usize>> = days
+        .dates
+        .iter()
+        .map(|(_, month, _)| {
+            usize::from(*month)
+                .checked_sub(1)
+                .filter(|index| *index < MONTHS_PER_YEAR)
+        })
+        .collect();
+
+    let mut accs = [MonthAcc::default(); MONTHS_PER_YEAR];
+    accumulate(&days.t_max_c, &months, &mut accs, |acc, value| {
+        acc.t_max.add(value);
+    });
+    accumulate(&days.t_min_c, &months, &mut accs, |acc, value| {
+        acc.t_min.add(value);
+    });
+    accumulate(&days.precip_mm, &months, &mut accs, |acc, value| {
+        acc.precip.add(value);
+        if value >= WET_DAY_MM {
+            acc.wet += 1;
+        }
+    });
+    accumulate(&days.snowfall_cm, &months, &mut accs, |acc, value| {
+        acc.snow.add(value);
+    });
+    accumulate(&days.cloud_cover_pct, &months, &mut accs, |acc, value| {
+        acc.cloud.add(value);
+    });
+    accumulate(&days.rel_humidity_pct, &months, &mut accs, |acc, value| {
+        acc.humidity.add(value);
+    });
+    accumulate(&days.wind_speed_max_ms, &months, &mut accs, |acc, value| {
+        acc.speed.add(value);
+    });
+    accumulate_wind(
+        &days.wind_dir_dominant_deg,
+        &days.wind_speed_max_ms,
+        &months,
+        &mut accs,
+    );
+    accumulate_snow(&days.precip_mm, &days.snowfall_cm, &months, &mut accs);
+    check_months(&accs)?;
+
+    let mut wet_days = Monthly::default();
+    for (slot, acc) in wet_days.iter_mut().zip(&accs) {
+        *slot = share(days_as_f64(acc.wet), days_as_f64(acc.precip.count));
+    }
+    let mut snow_share = Monthly::default();
+    for (slot, acc) in snow_share.iter_mut().zip(&accs) {
+        *slot = share(acc.snow_water_mm, acc.precip_with_snow);
+    }
+    let mut wind_dir_deg = Monthly::default();
+    for (slot, acc) in wind_dir_deg.iter_mut().zip(&accs) {
+        *slot = wind_direction(acc.wind_x, acc.wind_z);
+    }
+
+    Ok(RealWeather {
+        source: source.to_string(),
+        fetched_year,
+        lat,
+        lon,
+        ref_elevation_m,
+        t_max_c: means(&accs, |acc| &acc.t_max),
+        t_min_c: means(&accs, |acc| &acc.t_min),
+        wet_days,
+        snow_share,
+        cloud_cover: means(&accs, |acc| &acc.cloud).map(|pct| share(pct, 100.0)),
+        rel_humidity: means(&accs, |acc| &acc.humidity).map(|pct| share(pct, 100.0)),
+        wind_dir_deg,
+        wind_speed_ms: means(&accs, |acc| &acc.speed).map(|speed| speed.max(0.0)),
+    })
+}
+
+/// What the days of one month add up to.
+#[derive(Debug, Clone, Copy, Default)]
+struct MonthAcc {
+    /// The maximum temperatures of the month's valid days.
+    t_max: Column,
+    /// The minimum temperatures of the month's valid days.
+    t_min: Column,
+    /// The precipitation of the month's valid days.
+    precip: Column,
+    /// The snowfall of the month's valid days.
+    snow: Column,
+    /// The cloud cover of the month's valid days.
+    cloud: Column,
+    /// The relative humidity of the month's valid days.
+    humidity: Column,
+    /// The maximum wind speed of the month's valid days.
+    speed: Column,
+    /// How many of the month's days had at least [`WET_DAY_MM`] of precipitation.
+    wet: usize,
+    /// The precipitation of the days that have a snowfall, in millimetres.
+    precip_with_snow: f64,
+    /// The water equivalent of the snowfall of the same days, in millimetres.
+    snow_water_mm: f64,
+    /// The sum of the unit vectors of the days' wind directions, each weighted by its speed, x east.
+    wind_x: f64,
+    /// See [`MonthAcc::wind_x`]: z north.
+    wind_z: f64,
+    /// How many of the month's days had a wind direction.
+    wind_days: usize,
+}
+
+/// The sum and the number of values of one column in one month.
+#[derive(Debug, Clone, Copy, Default)]
+struct Column {
+    /// The sum of the values added.
+    sum: f64,
+    /// How many values were added.
+    count: usize,
+}
+
+impl Column {
+    /// Adds one value.
+    fn add(&mut self, value: f64) {
+        self.sum += value;
+        self.count += 1;
+    }
+
+    /// The mean of the values added, `None` without one.
+    fn mean(&self) -> Option<f64> {
+        if self.count == 0 {
+            return None;
+        }
+        Some(self.sum / days_as_f64(self.count))
+    }
+}
+
+/// A count of days as a number, for the arithmetic of the means.
+fn days_as_f64(count: usize) -> f64 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "30 years have about 11 000 days, far inside the exact range of f64"
+    )]
+    let count = count as f64;
+    count
+}
+
+/// `part` over `whole` as a share from 0 to 1, 0 for an empty `whole`.
+fn share(part: f64, whole: f64) -> f64 {
+    if !part.is_finite() || !whole.is_finite() || whole <= 0.0 {
+        return 0.0;
+    }
+    (part / whole).clamp(0.0, 1.0)
+}
+
+/// The direction the wind comes from, in degrees 0 up to 360, of a speed-weighted vector sum.
+///
+/// `x` points east and `z` north. A sum that does not point anywhere (no day had a direction, or the days
+/// cancelled out) gives 0. The result of `rem_euclid` can be exactly 360 for a tiny negative angle, which the
+/// table must not hold, so that value becomes 0.
+fn wind_direction(x: f64, z: f64) -> f64 {
+    let length = x.hypot(z);
+    if !length.is_finite() || length <= 0.0 {
+        return 0.0;
+    }
+    let degrees = x.atan2(z).to_degrees().rem_euclid(360.0);
+    if degrees >= 360.0 { 0.0 } else { degrees }
+}
+
+/// Refuses columns that are not one entry per day.
+fn one_entry_per_day(days: &DailySeries) -> Result<(), NormalsError> {
+    let dated = days.dates.len();
+    let columns = [
+        days.t_max_c.len(),
+        days.t_min_c.len(),
+        days.precip_mm.len(),
+        days.snowfall_cm.len(),
+        days.cloud_cover_pct.len(),
+        days.rel_humidity_pct.len(),
+        days.wind_speed_max_ms.len(),
+        days.wind_dir_dominant_deg.len(),
+    ];
+    if columns.iter().all(|len| *len == dated) {
+        return Ok(());
+    }
+    Err(NormalsError::Lengths)
+}
+
+/// Adds one column to the month accumulators, skipping days without a value and days without a month.
+fn accumulate(
+    values: &[Option<f64>],
+    months: &[Option<usize>],
+    accs: &mut [MonthAcc],
+    mut add: impl FnMut(&mut MonthAcc, f64),
+) {
+    for (value, month) in values.iter().zip(months) {
+        let (Some(value), Some(month)) = (value, month) else {
+            continue;
+        };
+        if !value.is_finite() {
+            continue;
+        }
+        if let Some(acc) = accs.get_mut(*month) {
+            add(acc, *value);
+        }
+    }
+}
+
+/// Adds the unit vectors of the daily wind directions to the month accumulators, weighted by the day's speed.
+fn accumulate_wind(
+    dirs: &[Option<f64>],
+    speeds: &[Option<f64>],
+    months: &[Option<usize>],
+    accs: &mut [MonthAcc],
+) {
+    for ((dir, speed), month) in dirs.iter().zip(speeds).zip(months) {
+        let (Some(dir), Some(month)) = (dir, month) else {
+            continue;
+        };
+        if !dir.is_finite() {
+            continue;
+        }
+        // A day without a usable speed still has a direction: it then weighs as much as a wind of 1 m/s.
+        let weight = match *speed {
+            Some(speed) if speed.is_finite() => speed.max(0.0),
+            _ => 1.0,
+        };
+        if let Some(acc) = accs.get_mut(*month) {
+            let (sin, cos) = dir.to_radians().sin_cos();
+            acc.wind_x += weight * sin;
+            acc.wind_z += weight * cos;
+            acc.wind_days += 1;
+        }
+    }
+}
+
+/// Adds the snow water equivalent and the precipitation of the days that have both, for [`RealWeather::snow_share`].
+fn accumulate_snow(
+    precip: &[Option<f64>],
+    snow: &[Option<f64>],
+    months: &[Option<usize>],
+    accs: &mut [MonthAcc],
+) {
+    for ((precip, snow), month) in precip.iter().zip(snow).zip(months) {
+        let (Some(precip), Some(snow), Some(month)) = (precip, snow, month) else {
+            continue;
+        };
+        if !precip.is_finite() || !snow.is_finite() {
+            continue;
+        }
+        if let Some(acc) = accs.get_mut(*month) {
+            acc.precip_with_snow += precip;
+            acc.snow_water_mm += snow / SNOW_CM_PER_MM_WATER;
+        }
+    }
+}
+
+/// Refuses a month with fewer valid days of a variable than [`MIN_VALID_DAYS_PER_MONTH`].
+fn check_months(accs: &[MonthAcc]) -> Result<(), NormalsError> {
+    for (index, acc) in accs.iter().enumerate() {
+        let columns = [
+            ("temperature_2m_max", acc.t_max.count),
+            ("temperature_2m_min", acc.t_min.count),
+            ("precipitation_sum", acc.precip.count),
+            ("snowfall_sum", acc.snow.count),
+            ("cloud_cover_mean", acc.cloud.count),
+            ("relative_humidity_2m_mean", acc.humidity.count),
+            ("wind_speed_10m_max", acc.speed.count),
+            ("wind_direction_10m_dominant", acc.wind_days),
+        ];
+        for (variable, valid) in columns {
+            if valid < MIN_VALID_DAYS_PER_MONTH {
+                return Err(NormalsError::TooFew {
+                    month: month_number(index),
+                    variable,
+                    valid,
+                    needed: MIN_VALID_DAYS_PER_MONTH,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The number of the month the accumulator of `index` holds, 1 for January.
+fn month_number(index: usize) -> u8 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the index of a month is below twelve"
+    )]
+    let month = index as u8 + 1;
+    month
+}
+
+/// The mean of one column over the months, January first, 0 for a month without a value.
+fn means(accs: &[MonthAcc], column: impl Fn(&MonthAcc) -> &Column) -> Monthly {
+    let mut values = Monthly::default();
+    for (slot, acc) in values.iter_mut().zip(accs) {
+        *slot = column(acc).mean().unwrap_or(0.0);
+    }
+    values
+}

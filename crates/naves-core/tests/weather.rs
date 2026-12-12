@@ -11,8 +11,9 @@
 
 use naves_core::project::{Project, ProjectError};
 use naves_core::weather::{
-    DEFAULT_MAX_TEMP_C, DEFAULT_MIN_TEMP_C, Monthly, RealWeather, WeatherSettings,
-    humidity_baseline, lapse_per_100m, moist_lapse_per_100m, sun_times, weather_chances,
+    DEFAULT_MAX_TEMP_C, DEFAULT_MIN_TEMP_C, DailySeries, MIN_VALID_DAYS_PER_MONTH, Monthly,
+    NormalsError, RealWeather, SNOW_CM_PER_MM_WATER, WeatherSettings, humidity_baseline,
+    lapse_per_100m, moist_lapse_per_100m, monthly_normals, sun_times, weather_chances,
     wind_to_vector,
 };
 
@@ -382,4 +383,378 @@ fn wind_vector_known() {
         close(x, -1.0) && close(z, 0.0),
         "wind from the east blows to ({x}, {z})"
     );
+}
+
+/// The days of the reference period, 1991-01-01 to 2020-12-31, one entry per day.
+fn reference_dates() -> Vec<(i32, u8, u8)> {
+    fn leap(year: i32) -> bool {
+        (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    }
+    let mut dates = Vec::new();
+    for year in 1991..=2020 {
+        for month in 1..=12_u8 {
+            let last = match month {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                _ if leap(year) => 29,
+                _ => 28,
+            };
+            for day in 1..=last {
+                dates.push((year, month, day));
+            }
+        }
+    }
+    dates
+}
+
+/// A reference-period series with mild values that are constant per month, so that the mean of a month is
+/// that constant whichever of its days are missing.
+fn series() -> DailySeries {
+    let dates = reference_dates();
+    let mut s = DailySeries {
+        dates,
+        ..DailySeries::default()
+    };
+    let calendar = s.dates.clone();
+    fill(&mut s.t_max_c, &calendar, |month, _| {
+        Some(10.0 + f64::from(month))
+    });
+    fill(&mut s.t_min_c, &calendar, |month, _| {
+        Some(-5.0 + f64::from(month))
+    });
+    fill(&mut s.precip_mm, &calendar, |_, _| Some(0.5));
+    fill(&mut s.snowfall_cm, &calendar, |_, _| Some(0.0));
+    fill(&mut s.cloud_cover_pct, &calendar, |_, _| Some(50.0));
+    fill(&mut s.rel_humidity_pct, &calendar, |_, _| Some(75.0));
+    fill(&mut s.wind_speed_max_ms, &calendar, |_, _| Some(5.0));
+    fill(&mut s.wind_dir_dominant_deg, &calendar, |_, _| Some(180.0));
+    s
+}
+
+/// Replaces a column of the series from `value(month, day)`.
+fn fill(
+    column: &mut Vec<Option<f64>>,
+    dates: &[(i32, u8, u8)],
+    value: impl Fn(u8, usize) -> Option<f64>,
+) {
+    *column = dates
+        .iter()
+        .enumerate()
+        .map(|(day, (_, month, _))| value(*month, day))
+        .collect();
+}
+
+/// The normals of `days` for Berchtesgaden, as `naves weather fetch` asks for them.
+fn normals(days: &DailySeries) -> Result<RealWeather, NormalsError> {
+    monthly_normals(
+        days,
+        "Open-Meteo ERA5-Land / ERA5, 1991-2020",
+        2026,
+        47.585,
+        12.965,
+        610.0,
+    )
+}
+
+fn normals_ok(days: &DailySeries) -> RealWeather {
+    match normals(days) {
+        Ok(real) => real,
+        Err(e) => panic!("expected the normals, got {e}"),
+    }
+}
+
+/// The distance between two directions in degrees, 0 to 180.
+fn circular_gap(a: f64, b: f64) -> f64 {
+    let gap = (a - b).rem_euclid(360.0);
+    gap.min(360.0 - gap)
+}
+
+/// A month's mean is the mean of its valid days, and the table is January first.
+#[test]
+fn aggregate_means() {
+    let real = normals_ok(&series());
+    for (index, value) in real.t_max_c.iter().enumerate() {
+        let want = 10.0 + MONTHS[index] + 1.0;
+        assert!(
+            close(*value, want),
+            "t_max_c[{index}] is {value}, not {want}"
+        );
+    }
+    for (index, value) in real.t_min_c.iter().enumerate() {
+        let want = -5.0 + MONTHS[index] + 1.0;
+        assert!(
+            close(*value, want),
+            "t_min_c[{index}] is {value}, not {want}"
+        );
+    }
+    for (name, values, want) in [
+        ("cloud_cover", &real.cloud_cover, 0.5),
+        ("rel_humidity", &real.rel_humidity, 0.75),
+        ("wind_speed_ms", &real.wind_speed_ms, 5.0),
+    ] {
+        for (index, value) in values.iter().enumerate() {
+            assert!(
+                close(*value, want),
+                "{name}[{index}] is {value}, not {want}"
+            );
+        }
+    }
+    // the provenance and the point are copied unchanged
+    assert_eq!(real.fetched_year, 2026);
+    assert_eq!(real.source, "Open-Meteo ERA5-Land / ERA5, 1991-2020");
+    assert!(close(real.lat, 47.585) && close(real.lon, 12.965));
+    assert!(close(real.ref_elevation_m, 610.0));
+}
+
+/// A wet day has at least 1 mm of precipitation: every fourth day 5 mm, the rest 0.5 mm, is a share of 0.25.
+#[test]
+fn aggregate_wet_days() {
+    let mut s = series();
+    let calendar = s.dates.clone();
+    fill(&mut s.precip_mm, &calendar, |_, day| {
+        Some(if day % 4 == 0 { 5.0 } else { 0.5 })
+    });
+    let real = normals_ok(&s);
+    for (index, value) in real.wet_days.iter().enumerate() {
+        assert!(
+            (value - 0.25).abs() < 0.01,
+            "wet_days[{index}] is {value}, not within 0.01 of 0.25"
+        );
+    }
+    // 1 mm itself is a wet day, 0.99 mm is not
+    let mut s = series();
+    let calendar = s.dates.clone();
+    fill(&mut s.precip_mm, &calendar, |_, day| {
+        Some(if day % 2 == 0 { 1.0 } else { 0.99 })
+    });
+    let real = normals_ok(&s);
+    for (index, value) in real.wet_days.iter().enumerate() {
+        assert!(
+            (value - 0.5).abs() < 0.01,
+            "wet_days[{index}] is {value}, not within 0.01 of 0.5"
+        );
+    }
+}
+
+/// The share of the precipitation that fell as snow is its water equivalent: 3.5 cm is 5 mm of water.
+#[test]
+fn aggregate_snow_share() {
+    assert!(close(SNOW_CM_PER_MM_WATER, 0.7));
+    let mut s = series();
+    let calendar = s.dates.clone();
+    fill(&mut s.precip_mm, &calendar, |_, _| Some(10.0));
+    fill(&mut s.snowfall_cm, &calendar, |_, _| Some(3.5));
+    let real = normals_ok(&s);
+    for (index, value) in real.snow_share.iter().enumerate() {
+        assert!(
+            close(*value, 0.5),
+            "snow_share[{index}] is {value}, not 0.5"
+        );
+    }
+}
+
+/// A month without precipitation has no share: there is nothing the snow could be a share of.
+#[test]
+fn aggregate_snow_share_of_a_dry_month() {
+    let mut s = series();
+    let calendar = s.dates.clone();
+    fill(&mut s.precip_mm, &calendar, |month, _| {
+        Some(if month == 2 { 0.0 } else { 10.0 })
+    });
+    fill(&mut s.snowfall_cm, &calendar, |_, _| Some(3.5));
+    let real = normals_ok(&s);
+    assert!(
+        close(real.snow_share[1], 0.0),
+        "February's snow share is {}, not 0",
+        real.snow_share[1]
+    );
+    assert!(
+        close(real.snow_share[0], 0.5),
+        "January's snow share is {}, not 0.5",
+        real.snow_share[0]
+    );
+}
+
+/// 350° and 10° average to north, not to south: the mean is taken on the circle.
+#[test]
+fn aggregate_wind_direction_circular() {
+    let mut s = series();
+    let calendar = s.dates.clone();
+    fill(&mut s.wind_dir_dominant_deg, &calendar, |_, day| {
+        Some(if day % 2 == 0 { 350.0 } else { 10.0 })
+    });
+    fill(&mut s.wind_speed_max_ms, &calendar, |_, _| Some(5.0));
+    let real = normals_ok(&s);
+    for (index, value) in real.wind_dir_deg.iter().enumerate() {
+        assert!(
+            circular_gap(*value, 0.0) < 1.0,
+            "wind_dir_deg[{index}] is {value}, not within 1° of 0°"
+        );
+    }
+
+    // a day with a stronger wind pulls the mean its way
+    fill(&mut s.wind_speed_max_ms, &calendar, |_, day| {
+        Some(if day % 2 == 0 { 10.0 } else { 2.0 })
+    });
+    let real = normals_ok(&s);
+    for (index, value) in real.wind_dir_deg.iter().enumerate() {
+        let to_fast = circular_gap(*value, 350.0);
+        let to_slow = circular_gap(*value, 10.0);
+        assert!(
+            to_fast < to_slow,
+            "wind_dir_deg[{index}] is {value}: {to_fast}° from 350°, {to_slow}° from 10°"
+        );
+    }
+}
+
+/// A mean of directions opposite to north is never 360°: the table holds 0 up to 360.
+#[test]
+fn aggregate_wind_direction_never_360() {
+    let mut s = series();
+    let calendar = s.dates.clone();
+    fill(&mut s.wind_dir_dominant_deg, &calendar, |_, day| {
+        Some(if day % 2 == 0 { 0.0 } else { 359.999_999_9 })
+    });
+    fill(&mut s.wind_speed_max_ms, &calendar, |_, _| Some(5.0));
+    let real = normals_ok(&s);
+    for (index, value) in real.wind_dir_deg.iter().enumerate() {
+        assert!(
+            (0.0..360.0).contains(value),
+            "wind_dir_deg[{index}] is {value}, not in 0 up to 360"
+        );
+        assert!(
+            circular_gap(*value, 0.0) < 1e-6,
+            "wind_dir_deg[{index}] is {value}, not north"
+        );
+    }
+}
+
+/// Percentages become shares from 0 to 1.
+#[test]
+fn aggregate_percent_to_share() {
+    let mut s = series();
+    let calendar = s.dates.clone();
+    fill(&mut s.cloud_cover_pct, &calendar, |_, _| Some(60.0));
+    fill(&mut s.rel_humidity_pct, &calendar, |_, _| Some(80.0));
+    let real = normals_ok(&s);
+    for (index, value) in real.cloud_cover.iter().enumerate() {
+        assert!(
+            close(*value, 0.6),
+            "cloud_cover[{index}] is {value}, not 0.6"
+        );
+    }
+    for (index, value) in real.rel_humidity.iter().enumerate() {
+        assert!(
+            close(*value, 0.8),
+            "rel_humidity[{index}] is {value}, not 0.8"
+        );
+    }
+}
+
+/// Days without a value are skipped: they change neither a mean nor a share.
+#[test]
+fn aggregate_skips_nulls() {
+    let whole = normals_ok(&series());
+
+    let mut s = series();
+    for column in [
+        &mut s.t_max_c,
+        &mut s.t_min_c,
+        &mut s.precip_mm,
+        &mut s.snowfall_cm,
+        &mut s.cloud_cover_pct,
+        &mut s.rel_humidity_pct,
+        &mut s.wind_speed_max_ms,
+        &mut s.wind_dir_dominant_deg,
+    ] {
+        for (day, value) in column.iter_mut().enumerate() {
+            if day % 10 == 0 {
+                *value = None;
+            }
+        }
+    }
+    let nulled = normals_ok(&s);
+
+    for (name, whole, nulled) in [
+        ("t_max_c", &whole.t_max_c, &nulled.t_max_c),
+        ("t_min_c", &whole.t_min_c, &nulled.t_min_c),
+        ("wet_days", &whole.wet_days, &nulled.wet_days),
+        ("snow_share", &whole.snow_share, &nulled.snow_share),
+        ("cloud_cover", &whole.cloud_cover, &nulled.cloud_cover),
+        ("rel_humidity", &whole.rel_humidity, &nulled.rel_humidity),
+        ("wind_dir_deg", &whole.wind_dir_deg, &nulled.wind_dir_deg),
+        ("wind_speed_ms", &whole.wind_speed_ms, &nulled.wind_speed_ms),
+    ] {
+        for (index, (a, b)) in whole.iter().zip(nulled).enumerate() {
+            assert!(
+                close(*a, *b),
+                "{name}[{index}]: {a} without nulls, {b} with them"
+            );
+        }
+    }
+}
+
+/// A month with almost no values is refused, and the error names the month and the variable.
+#[test]
+fn aggregate_too_few_days_errors() {
+    let mut s = series();
+    let calendar = s.dates.clone();
+    fill(&mut s.t_max_c, &calendar, |month, _| {
+        if month == 1 {
+            None
+        } else {
+            Some(10.0 + f64::from(month))
+        }
+    });
+    match normals(&s) {
+        Err(NormalsError::TooFew {
+            month,
+            variable,
+            valid,
+            needed,
+        }) => {
+            assert_eq!(month, 1);
+            assert_eq!(variable, "temperature_2m_max");
+            assert_eq!(valid, 0);
+            assert_eq!(needed, MIN_VALID_DAYS_PER_MONTH);
+        }
+        other => panic!("expected TooFew for January, got {other:?}"),
+    }
+}
+
+/// Columns of different lengths are not one entry per day, and are refused before anything is added up.
+#[test]
+fn aggregate_lengths_error() {
+    let mut s = series();
+    assert!(s.wind_dir_dominant_deg.pop().is_some());
+    assert!(matches!(normals(&s), Err(NormalsError::Lengths)));
+
+    let mut s = series();
+    assert!(s.dates.pop().is_some());
+    assert!(matches!(normals(&s), Err(NormalsError::Lengths)));
+}
+
+/// The table the aggregation produces passes the validation of the project file.
+#[test]
+fn aggregate_result_validates() {
+    let real = normals_ok(&series());
+    let text = format!(
+        "{}\n[weather]\n[weather.real]\n{}",
+        base(),
+        toml::to_string(&real).unwrap()
+    );
+    let project = match Project::parse(&text) {
+        Ok(p) => p,
+        Err(e) => panic!("the normals are not a valid [weather.real]: {e}"),
+    };
+    let weather = project.weather.unwrap();
+    let parsed = weather.real.unwrap();
+    for (index, value) in parsed.t_max_c.iter().enumerate() {
+        let want = 10.0 + MONTHS[index] + 1.0;
+        assert!(
+            close(*value, want),
+            "t_max_c[{index}] is {value}, not {want}"
+        );
+    }
+    assert_eq!(parsed.fetched_year, real.fetched_year);
 }
