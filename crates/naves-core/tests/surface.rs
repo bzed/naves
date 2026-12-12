@@ -1910,7 +1910,7 @@ mod edges {
                     rect(150.0, 150.0, 250.0, 250.0),
                 ],
             ),
-            // no ring at all, and a ring that is not a number
+            // no outer ring at all, only a hole
             (Vec::new(), vec![rect(1.0, 1.0, 2.0, 2.0)]),
         ];
         for (outer, holes) in cases {

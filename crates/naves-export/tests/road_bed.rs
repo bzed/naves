@@ -425,6 +425,35 @@ fn road_bed_cells_are_hard() {
 }
 
 #[test]
+fn unplaced_stretch_bed_is_hard() {
+    let mut surfaces = grass();
+    surfaces.fill_edge(32);
+    paint_roads(
+        &mut surfaces,
+        &graph(vec![stretch(
+            "1:1-2",
+            (50.0, 100.0),
+            (150.0, 100.0),
+            false,
+            false,
+        )]),
+        &network(Vec::new()),
+        None,
+    );
+    assert_eq!(
+        surfaces.at(100.0, 100.0),
+        SurfaceClass::Soil,
+        "the bed along the line"
+    );
+    assert_eq!(
+        edge_at(&surfaces, 100.0, 100.0),
+        0,
+        "an unplaced stretch's bed is hard"
+    );
+    assert_eq!(edge_at(&surfaces, 100.0, 160.0), 32, "the ground beside it");
+}
+
+#[test]
 fn a_lot_keeps_the_edge_it_has() {
     let park = area(
         "osm/way/2",

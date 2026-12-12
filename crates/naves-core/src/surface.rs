@@ -416,37 +416,34 @@ impl SurfaceGrid {
         spans
     }
 
+    /// The cell indices of `span`; empty for a span that does not fit the platform's `usize`.
+    fn span_cells(&self, span: RowSpan) -> std::ops::Range<usize> {
+        let side = usize::try_from(self.size).unwrap_or(0);
+        let start = |col: u32| -> Option<usize> {
+            usize::try_from(span.row)
+                .ok()?
+                .checked_mul(side)?
+                .checked_add(usize::try_from(col).ok()?)
+        };
+        match (start(span.from), start(span.to)) {
+            (Some(from), Some(to)) => from..to,
+            _ => 0..0,
+        }
+    }
+
     /// Paints the cells `from..to` of the row of `span`.
     fn paint_span(&mut self, span: RowSpan, class: SurfaceClass) {
-        let side = usize::try_from(self.size).unwrap_or(0);
-        let (Ok(row), Ok(from), Ok(to)) = (
-            usize::try_from(span.row),
-            usize::try_from(span.from),
-            usize::try_from(span.to),
-        ) else {
-            return;
-        };
-        for col in from..to {
-            if let Some(cell) = self.cells.get_mut(row * side + col) {
-                *cell = class;
-            }
+        let range = self.span_cells(span);
+        if let Some(cells) = self.cells.get_mut(range) {
+            cells.fill(class);
         }
     }
 
     /// Makes the cells of `span` hard: their edge width is 0.
     fn harden_span(&mut self, span: RowSpan) {
-        let side = usize::try_from(self.size).unwrap_or(0);
-        let (Ok(row), Ok(from), Ok(to)) = (
-            usize::try_from(span.row),
-            usize::try_from(span.from),
-            usize::try_from(span.to),
-        ) else {
-            return;
-        };
-        for col in from..to {
-            if let Some(edge) = self.edges.get_mut(row * side + col) {
-                *edge = 0;
-            }
+        let range = self.span_cells(span);
+        if let Some(edges) = self.edges.get_mut(range) {
+            edges.fill(0);
         }
     }
 
@@ -497,64 +494,52 @@ impl SurfaceGrid {
             (cell + 0.5) * self.cell_m
         };
         let map_end = self.cell_m * f64::from(self.size);
-        // the rows the line can reach
-        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        // Each segment covers a convex capsule, so on one row its covered cell centres form one run: find it per
+        // segment and row within the segment's own box, then merge the runs of all segments per row.
+        let mut runs: Vec<(usize, usize, usize)> = Vec::new();
         for pair in line.windows(2) {
-            if let [from, to] = pair {
-                low = low.min(from.1.min(to.1) - reach);
-                high = high.max(from.1.max(to.1) + reach);
+            let [from, to] = pair else { continue };
+            let (lo_x, hi_x) = (from.0.min(to.0) - reach, from.0.max(to.0) + reach);
+            let (lo_y, hi_y) = (from.1.min(to.1) - reach, from.1.max(to.1) + reach);
+            if hi_x < 0.0 || hi_y < 0.0 || lo_x > map_end || lo_y > map_end {
+                continue;
             }
-        }
-        let (first_row, end_row) = (index(low), index(high));
-        let mut mark = vec![false; side];
-        let mut spans: Vec<RowSpan> = Vec::new();
-        for row in first_row..=end_row {
-            mark.fill(false);
-            let py = centre(row);
-            for pair in line.windows(2) {
-                let [from, to] = pair else { continue };
-                let (lo_x, hi_x) = (from.0.min(to.0) - reach, from.0.max(to.0) + reach);
-                let (lo_y, hi_y) = (from.1.min(to.1) - reach, from.1.max(to.1) + reach);
-                if hi_x < 0.0 || hi_y < 0.0 || lo_x > map_end || lo_y > map_end {
-                    continue;
-                }
-                if row < index(lo_y) || row > index(hi_y) {
-                    continue;
-                }
-                let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-                let length2 = dx * dx + dy * dy;
-                for col in index(lo_x)..=index(hi_x) {
-                    if mark.get(col).copied().unwrap_or(true) {
-                        continue;
-                    }
+            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+            let length2 = dx * dx + dy * dy;
+            for row in index(lo_y)..=index(hi_y) {
+                let py = centre(row);
+                let covered = |col: usize| {
                     let px = centre(col);
                     let along = if length2 > 0.0 {
                         (((px - from.0) * dx + (py - from.1) * dy) / length2).clamp(0.0, 1.0)
                     } else {
                         0.0
                     };
-                    let distance = (px - from.0 - along * dx).hypot(py - from.1 - along * dy);
-                    if distance <= reach
-                        && let Some(flag) = mark.get_mut(col)
-                    {
-                        *flag = true;
-                    }
+                    (px - from.0 - along * dx).hypot(py - from.1 - along * dy) <= reach
+                };
+                let cols = index(lo_x)..=index(hi_x);
+                if let Some(first) = cols.clone().find(|&col| covered(col))
+                    && let Some(last) = cols.rev().find(|&col| covered(col))
+                {
+                    runs.push((row, first, last + 1));
                 }
             }
-            let mut runs: Vec<(usize, usize)> = Vec::new();
-            let mut col = 0;
-            while col < side {
-                if !mark.get(col).copied().unwrap_or(false) {
-                    col += 1;
-                    continue;
+        }
+        runs.sort_unstable();
+        let mut spans: Vec<RowSpan> = Vec::new();
+        let mut row_runs: Vec<(usize, usize)> = Vec::new();
+        let mut current: Option<usize> = None;
+        for (row, from, to) in runs {
+            if current != Some(row) {
+                if let Some(done) = current {
+                    push_spans(&mut spans, done, std::mem::take(&mut row_runs));
                 }
-                let from = col;
-                while mark.get(col).copied().unwrap_or(false) {
-                    col += 1;
-                }
-                push_run(&mut runs, from, col);
+                current = Some(row);
             }
-            push_spans(&mut spans, row, runs);
+            row_runs.push((from, to));
+        }
+        if let Some(done) = current {
+            push_spans(&mut spans, done, row_runs);
         }
         spans
     }
