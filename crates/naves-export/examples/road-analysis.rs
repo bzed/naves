@@ -4175,8 +4175,17 @@ fn grid_solve(
     let total = started.elapsed().as_secs_f64();
     let size = solved.size;
     println!(
-        "GRIDSOLVE unknowns {} rows {} nonzeros {} solver {:.2} s total {total:.2} s",
-        size.unknowns, size.rows, size.nonzeros, size.seconds
+        "GRIDSOLVE unknowns {} rows {} nonzeros {} solver {:.2} s total {total:.2} s status {} iterations {}",
+        size.unknowns,
+        size.rows,
+        size.nonzeros,
+        size.seconds,
+        if size.almost_solved {
+            "AlmostSolved"
+        } else {
+            "Solved"
+        },
+        size.iterations
     );
     // what the solve gave way on, per rule of the report (a grade and a grade break are one rule there)
     let mut rules: BTreeMap<&'static str, (usize, f64)> = BTreeMap::new();
@@ -9073,6 +9082,7 @@ fn rail_fit_probe(dir: &Path, project: &Project, tools: &Tools) {
             &skip,
             &skip,
             &BTreeSet::new(),
+            &[],
         )
     };
     println!(

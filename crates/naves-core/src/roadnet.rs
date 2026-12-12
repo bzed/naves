@@ -84,6 +84,9 @@ pub struct Stretch {
     pub link: bool,
     /// Tagged `highway=unclassified` (held as the tertiary family): no barriers at a level crossing.
     pub unclassified: bool,
+    /// An abandoned railway (a trackbed): a path on the old line. It keeps the rail's profile limits but ranks below
+    /// every road and asks no more clearance than a road. Set by the build's rail stage.
+    pub path: bool,
 }
 
 impl Stretch {
@@ -467,6 +470,10 @@ pub struct Rails {
     /// stage moved (the widening of tight curves). [`join_rails`] drops a crossing that the moved line makes with a road
     /// the OpenStreetMap line does not cross ([`false_rail_crossings`]).
     pub osm_lines: BTreeMap<String, Vec<(f64, f64)>>,
+    /// The ids of the stretches that are the interrupted part of an abandoned railway (a trackbed cut out where it stands
+    /// in water or would need a large cut or fill), as opposed to a bridge of OpenStreetMap. Set by the build after
+    /// [`rails_with_bridge_spans`].
+    pub interrupted: BTreeSet<String>,
 }
 
 /// The roads of `graph` and its railways apart: a graph of the stretches that are roads, with the crossings among
@@ -495,13 +502,10 @@ pub fn split_rails(graph: &RoadGraph) -> (RoadGraph, Rails) {
             stretches: rails,
             shared,
             osm_lines: BTreeMap::new(),
+            interrupted: BTreeSet::new(),
         },
     )
 }
-
-/// How far from a crossing of a moved rail line the OpenStreetMap lines must cross as well for the crossing to be real,
-/// in metres ([`false_rail_crossings`]).
-pub const FALSE_CROSSING_REACH_M: f64 = 15.0;
 
 /// A place where a rail line that was moved (widened) crosses a road, but the OpenStreetMap lines of the two do not
 /// cross there: the road runs beside the rail, and the moved line cut into it.
@@ -515,34 +519,93 @@ pub struct FalseCrossing {
     pub rail: String,
 }
 
-/// The crossings of `stretches` (road, rail pairs, as [`road_rail_crossings`] makes them) that are false: no shared node,
-/// the rail stretch has an OpenStreetMap line in `osm_lines` and that line crosses the road's line nowhere within
-/// [`FALSE_CROSSING_REACH_M`] of the crossing. `node_of` tells a crossing's node.
+/// How far from a rail stretch's own line an OpenStreetMap crossing still counts as one of that stretch (a part of the
+/// stretch has the crossings that lie near it), in metres: more than the widening ever moves a line.
+const OSM_CROSSING_NEAR_M: f64 = 30.0;
+
+/// The places where the lines `first` and `second` cross or touch, each once, in the order along `first`.
+#[must_use]
+pub fn lines_cross_at(first: &[(f64, f64)], second: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut places: Vec<((f64, f64), f64)> = Vec::new();
+    for (pt, along) in segment_touches(first, second) {
+        if !places
+            .iter()
+            .any(|(q, _)| polyline_length(&[*q, pt]) < 0.01)
+        {
+            places.push((pt, along));
+        }
+    }
+    places.sort_by(|a, b| a.1.total_cmp(&b.1));
+    places.into_iter().map(|(p, _)| p).collect()
+}
+
+/// The distance from `at` to the line `points`.
+fn distance_to_line(points: &[(f64, f64)], at: (f64, f64)) -> f64 {
+    points
+        .windows(2)
+        .filter_map(|pair| match pair {
+            [a, b] => Some(crate::railgraph::nearest_on_segment(*a, *b, at).0),
+            _ => None,
+        })
+        .map(|foot| (foot.0 - at.0).hypot(foot.1 - at.1))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Which of `crossings` (road, rail pairs, as [`road_rail_crossings`] makes them) are false: crossings of a road with a rail
+/// stretch that has an OpenStreetMap line in `osm_lines` (it was moved), where the moved line crosses the road more often
+/// than the OpenStreetMap line does near the stretch. The crossings that lie nearest to a crossing of the OpenStreetMap
+/// line are the real ones (as many as it has); the rest are false. A crossing at a shared node is never false. No
+/// distance decides: an oblique real crossing that the move shifted along the road stays.
 fn false_flags(
     stretches: &[Stretch],
     crossings: &[Crossing],
     osm_lines: &BTreeMap<String, Vec<(f64, f64)>>,
 ) -> Vec<bool> {
-    crossings
-        .iter()
-        .map(|c| {
-            if c.node != NO_NODE || c.kinds != (LineKind::Road, LineKind::Rail) {
-                return false;
+    let mut flags = vec![false; crossings.len()];
+    // the crossings of each (road, rail) pair, by their place in `crossings`
+    let mut pairs: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (k, c) in crossings.iter().enumerate() {
+        if c.node == NO_NODE
+            && c.kinds == (LineKind::Road, LineKind::Rail)
+            && let [road, rail] = c.stretches[..]
+        {
+            pairs.entry((road, rail)).or_default().push(k);
+        }
+    }
+    for ((road, rail), places) in pairs {
+        let (Some(road), Some(rail)) = (stretches.get(road), stretches.get(rail)) else {
+            continue;
+        };
+        let Some(osm) = osm_lines.get(&rail.id) else {
+            continue;
+        };
+        let real: Vec<(f64, f64)> = lines_cross_at(&road.points, osm)
+            .into_iter()
+            .filter(|p| distance_to_line(&rail.points, *p) <= OSM_CROSSING_NEAR_M)
+            .collect();
+        if places.len() <= real.len() {
+            continue;
+        }
+        // the crossings nearest to a real one are kept, as many as there are real ones
+        let mut by_distance: Vec<(f64, usize)> = places
+            .iter()
+            .filter_map(|&k| {
+                let at = crossings.get(k)?.point;
+                let d = real
+                    .iter()
+                    .map(|p| polyline_length(&[*p, at]))
+                    .fold(f64::INFINITY, f64::min);
+                Some((d, k))
+            })
+            .collect();
+        by_distance.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for &(_, k) in by_distance.iter().skip(real.len()) {
+            if let Some(flag) = flags.get_mut(k) {
+                *flag = true;
             }
-            let [road, rail] = c.stretches[..] else {
-                return false;
-            };
-            let (Some(road), Some(rail)) = (stretches.get(road), stretches.get(rail)) else {
-                return false;
-            };
-            let Some(osm) = osm_lines.get(&rail.id) else {
-                return false;
-            };
-            !segment_touches(&road.points, osm)
-                .iter()
-                .any(|(p, _)| polyline_length(&[*p, c.point]) <= FALSE_CROSSING_REACH_M)
-        })
-        .collect()
+        }
+    }
+    flags
 }
 
 /// The false crossings of the road lines of `roads` with the moved lines of `rails` (see [`FalseCrossing`]), in the
@@ -905,6 +968,7 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
         earthwork: w.attrs.earthwork,
         link: w.attrs.link,
         unclassified: w.attrs.unclassified,
+        path: false,
     })
 }
 
@@ -2436,10 +2500,25 @@ pub fn rails_with_bridge_spans(rails: &Rails, spans: &[BridgeSpan]) -> Rails {
         crossings: crossings(&stretches),
         stretches,
     };
+    let stretches = with_bridge_spans_from(&graph, spans, RAIL_CUT_NODE_BASE).stretches;
+    // a part cut from a stretch (`<id>/bridgeN`, `<id>/afterN`) takes the OpenStreetMap line of the stretch it came from
+    let mut osm_lines = rails.osm_lines.clone();
+    for stretch in &stretches {
+        let mut parent = stretch.id.as_str();
+        while !osm_lines.contains_key(&stretch.id)
+            && let Some((up, _)) = parent.rsplit_once('/')
+        {
+            parent = up;
+            if let Some(line) = rails.osm_lines.get(parent) {
+                osm_lines.insert(stretch.id.clone(), line.clone());
+            }
+        }
+    }
     Rails {
-        stretches: with_bridge_spans_from(&graph, spans, RAIL_CUT_NODE_BASE).stretches,
+        stretches,
         shared: rails.shared.clone(),
-        osm_lines: rails.osm_lines.clone(),
+        osm_lines,
+        interrupted: rails.interrupted.clone(),
     }
 }
 
@@ -3199,6 +3278,7 @@ mod tests {
             earthwork: true,
             link: false,
             unclassified: false,
+            path: false,
         }
     }
 

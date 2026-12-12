@@ -1103,11 +1103,16 @@ fn solve_tied_with(
     Ok((profiles, out))
 }
 
-/// Whether one of the stretches is a railway.
+/// Whether one of the stretches is a railway (not the trackbed of an abandoned one).
 #[must_use]
 pub fn involves_rail(upper: &crate::roadnet::Stretch, lower: &crate::roadnet::Stretch) -> bool {
-    use crate::catalog::LineKind;
-    upper.family.line_kind() == LineKind::Rail || lower.family.line_kind() == LineKind::Rail
+    is_rail_line(upper) || is_rail_line(lower)
+}
+
+/// Whether the stretch is a railway that is built: an abandoned line (`path`) is a path, no railway, for the room a
+/// bridge keeps over it.
+fn is_rail_line(stretch: &crate::roadnet::Stretch) -> bool {
+    stretch.family.line_kind() == crate::catalog::LineKind::Rail && !stretch.path
 }
 
 /// The room a bridge `upper` keeps over the line `lower`: [`crate::rail::RAIL_CLEARANCE_M`] for a road over a rail,
@@ -1115,7 +1120,7 @@ pub fn involves_rail(upper: &crate::roadnet::Stretch, lower: &crate::roadnet::St
 #[must_use]
 pub fn clearance_wanted(upper: &crate::roadnet::Stretch, lower: &crate::roadnet::Stretch) -> f64 {
     use crate::catalog::LineKind;
-    if upper.family.line_kind() == LineKind::Road && lower.family.line_kind() == LineKind::Rail {
+    if upper.family.line_kind() == LineKind::Road && is_rail_line(lower) {
         crate::rail::RAIL_CLEARANCE_M
     } else {
         BRIDGE_CLEARANCE_M

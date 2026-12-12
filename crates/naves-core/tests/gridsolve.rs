@@ -1586,18 +1586,43 @@ fn a_rail_keeps_its_grade_change_over_a_change_of_bed_width() {
 fn a_rail_across_a_deep_valley_keeps_its_limits_where_a_road_gives_way() {
     let size = 128;
     // a valley 30 m deep and 80 m wide across the line: holding the grade means a fill of up to 30 m, earth the solve
-    // would rather not move; a road gives its grade up, a railway holds it (the rail rows weigh more)
+    // would rather not move; a road gives its grade up, a railway holds it (the rail rows weigh more), and so does not
+    // the path of an abandoned railway, which has a rail's limits but a road's weight
     let base = terrain(size, |x, _| {
         -30.0 * (-((x - 256.0) / 40.0).powi(2) / 2.0).exp()
     });
     let line = ((40.0, 256.0), (470.0, 256.0));
-    let steepest = |family| {
-        let net = network(vec![straight("a", family, line.0, line.1)]);
+    let steepest = |family, path: bool| {
+        let mut net = network(vec![straight("a", family, line.0, line.1)]);
+        if path {
+            net.path_roads = (0..net.roads.len()).collect();
+        }
         let solved = solve_net(&base, &net);
         grades_along(&solved.heightmap, line.0, line.1, 5.0)
             .iter()
             .fold(0.0_f64, |m, g| m.max(g.abs()))
     };
-    let rail = steepest(Family::Rail);
+    let rail = steepest(Family::Rail, false);
     assert!(rail <= 0.04 + 5e-3, "the rail is {rail} steep");
+    let road = steepest(Family::Asf3, false);
+    assert!(road > 0.05, "the road gives way: {road} steep");
+    let path = steepest(Family::Rail, true);
+    assert!(
+        path > 0.05,
+        "the path of an abandoned line gives way like a road: {path} steep"
+    );
+}
+
+#[test]
+fn the_solve_reports_its_status_and_iterations() {
+    let base = terrain(128, |x, _| 0.01 * x);
+    let net = network(vec![straight(
+        "a",
+        Family::Asf3,
+        (40.0, 256.0),
+        (470.0, 256.0),
+    )]);
+    let size = solve_net(&base, &net).size;
+    assert!(size.iterations > 0, "{size:?}");
+    assert!(!size.almost_solved, "{size:?}");
 }

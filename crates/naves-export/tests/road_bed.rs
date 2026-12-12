@@ -37,6 +37,7 @@ fn stretch(id: &str, a: (f64, f64), b: (f64, f64), bridge: bool, tunnel: bool) -
         earthwork: true,
         link: false,
         unclassified: false,
+        path: false,
     }
 }
 

@@ -25,26 +25,42 @@ pub fn bed_strips(
     ids: &[String],
     bed: &dyn Fn(&str) -> Option<f64>,
 ) -> Vec<RoadStrip> {
+    bed_strips_with_paths(strips, ids, bed, &|_| false)
+}
+
+/// The rank of the bed of an abandoned railway: below every road family (the road ranks of `profile`). An abandoned line is a
+/// gravel path on the old line; it must not take ground from a road.
+pub const PATH_RANK: u8 = 0;
+
+/// [`bed_strips`] where the stretches that `path` names (abandoned lines) get strips of [`PATH_RANK`] instead of the
+/// rank of their strip, and a run ends where the rank changes.
+#[must_use]
+pub fn bed_strips_with_paths(
+    strips: &[RoadStrip],
+    ids: &[String],
+    bed: &dyn Fn(&str) -> Option<f64>,
+    path: &dyn Fn(&str) -> bool,
+) -> Vec<RoadStrip> {
     let mut out = Vec::new();
     for strip in strips {
         let segments = strip.joints.len().saturating_sub(1);
-        // (first segment, width) of the run being collected
-        let mut run: Option<(usize, f64)> = None;
+        // (first segment, width, path) of the run being collected
+        let mut run: Option<(usize, f64, bool)> = None;
         for k in 0..=segments {
-            let width = (k < segments)
-                .then(|| {
-                    let slot = *strip.slots.get(k)?;
-                    bed(ids.get(slot)?)
-                })
-                .flatten()
+            let slot_id = (k < segments)
+                .then(|| strip.slots.get(k).and_then(|slot| ids.get(*slot)))
+                .flatten();
+            let width = slot_id
+                .and_then(|id| bed(id))
                 .filter(|w| w.is_finite() && *w > 0.0);
+            let is_path = slot_id.is_some_and(|id| path(id));
             match (run, width) {
-                (Some((_, w)), Some(next)) if (w - next).abs() < 1e-9 => {}
+                (Some((_, w, p)), Some(next)) if (w - next).abs() < 1e-9 && p == is_path => {}
                 _ => {
-                    if let Some((first, w)) = run.take() {
-                        out.push(run_strip(strip, first, k, w));
+                    if let Some((first, w, p)) = run.take() {
+                        out.push(run_strip(strip, first, k, w, p));
                     }
-                    run = width.map(|w| (k, w));
+                    run = width.map(|w| (k, w, is_path));
                 }
             }
         }
@@ -53,7 +69,7 @@ pub fn bed_strips(
 }
 
 /// The part of `strip` from segment `first` up to (not including) segment `end`, as a strip of the bed `width`.
-fn run_strip(strip: &RoadStrip, first: usize, end: usize, width: f64) -> RoadStrip {
+fn run_strip(strip: &RoadStrip, first: usize, end: usize, width: f64, path: bool) -> RoadStrip {
     let part = |flags: &[bool]| -> Vec<bool> {
         (first..end)
             .map(|k| flags.get(k).copied().unwrap_or(false))
@@ -68,7 +84,7 @@ fn run_strip(strip: &RoadStrip, first: usize, end: usize, width: f64) -> RoadStr
             .map(|k| strip.side_slope.get(k).copied().unwrap_or(0.0))
             .collect(),
         half_width: width / 2.0,
-        rank: strip.rank,
+        rank: if path { PATH_RANK } else { strip.rank },
     }
 }
 
@@ -94,7 +110,12 @@ pub fn claim_at(strips: &[RoadStrip], base: &Heightmap, at: (f64, f64)) -> Optio
     let ground = f64::from(base.sample(at.0, at.1).height);
     let cell = f64::from(base.cell_m);
     let mut best: Option<(f64, Claim)> = None;
-    for (index, strip) in strips.iter().enumerate() {
+    // the bed of an abandoned line holds no ground against a road: it claims nothing
+    for (index, strip) in strips
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.rank > PATH_RANK)
+    {
         for (segment, pair) in strip.joints.windows(2).enumerate() {
             let [a, b] = pair else { continue };
             let (dx, dy) = (b.0 - a.0, b.1 - a.1);

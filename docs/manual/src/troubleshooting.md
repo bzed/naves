@@ -173,11 +173,12 @@ more on both sides) and the message says so. Only the build reports it, not the 
 
 **`road_rail_conflict` (warning)**
 A road next to a railway cannot be driven (or misses the terrain, or wants another height than the track) where the
-railway's bed or its cut or fill slopes hold the ground. The railway wins the ground over the road (it keeps its grade
-limits), so the road gives way. The message names the road stretch and the rail stretch. The road's own finding is
+railway's bed or its cut or fill slopes hold the ground. An active railway wins the ground over the road (it keeps its grade
+limits), so the road gives way; the bed of an abandoned line (a trackbed) ranks below every road and gives way itself. The message names the road stretch and the rail stretch. The road's own finding is
 reported as well. Move the road or the railway in the data, or give the road a bridge. The same finding is made where
-a tight railway curve, widened outward, cuts across a road that runs beside the railway: the OpenStreetMap lines of the two
-do not cross there (none within 15 m of the place), so no level crossing, block, barriers or tie are made and the road and the
+a tight railway curve, widened outward, cuts across a road that runs beside the railway although no other candidate line
+would avoid it (the widening takes a line that crosses each road as often as the OpenStreetMap line does, and the
+OpenStreetMap lines of the two do not cross there), so no level crossing, block, barriers or tie are made and the road and the
 railway overlap; the message says "runs beside". Only the build reports it, not the GUI or the MCP tools.
 
 **`rail_clearance` (warning)**
@@ -195,9 +196,7 @@ the road a bridge. Only the build reports it, not the GUI or the MCP tools.
 **`rail_bridge_not_built` (warning)**
 An abandoned, disused or razed railway (it has a trackbed, not track) is a bridge in OpenStreetMap. Náves builds no
 bridge for a trackbed: the trackbed, with its profile, its bed and its gravel path, ends at the gap on both sides. One
-finding for each gap (a run of such stretches that meet end to end), naming the stretch ids. The same finding is made
-where a road crosses a trackbed at another height (more than 1.5 m between the two lines' ground): an abandoned line has no
-bridge, so its trackbed is interrupted over 20 m around the crossing (no profile, no bed, no path). Nothing needs fixing; if the
+finding for each gap (a run of such stretches that meet end to end), naming the stretch ids. Nothing needs fixing; if the
 bridge should stand, tag the line as an active railway. The same finding (with the reason "curve too tight for the bridge
 models") is made for an active railway whose bridge curves so tightly that not even the short bridge models follow it:
 no bridge is built and no track is laid over the gap; straighten the line in the OpenStreetMap data or in the project's

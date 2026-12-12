@@ -2399,6 +2399,35 @@ mod earthwork {
     }
 
     #[test]
+    fn the_bed_of_an_abandoned_line_ranks_below_every_road_and_claims_nothing() {
+        use naves_core::railbed::{PATH_RANK, bed_strips_with_paths};
+        let ids = vec!["old".to_string(); 26];
+        let solved = strip(104.0, 0.0, RAIL_RANK);
+        let beds = bed_strips_with_paths(
+            std::slice::from_ref(&solved),
+            &ids,
+            &|_| Some(RAIL_BED_SINGLE_M),
+            &|id| id == "old",
+        );
+        assert_eq!(beds.len(), 1);
+        assert_eq!(beds[0].rank, PATH_RANK);
+        let active =
+            bed_strips_with_paths(&[solved], &ids, &|_| Some(RAIL_BED_SINGLE_M), &|_| false);
+        assert_eq!(active[0].rank, RAIL_RANK);
+        // a path at x = 300 (104 m) and the lowest road (Mud, rank 1) at x = 310 (100 m): the tie goes to the road
+        let base = terrain(100, 5.0, |_, _| 100.0);
+        let mut road = strip(100.0, RAIL_BED_SINGLE_M / 2.0, 1);
+        for j in &mut road.joints {
+            j.0 = 310.0;
+        }
+        let out = conform(&base, &[road, beds[0].clone()], &[]).unwrap();
+        let h = height_at(&out, 305.0, 300.0);
+        assert!((h - 100.0).abs() < 0.05, "the tie goes to the road: {h}");
+        assert!(claim_at(&beds, &base, (300.0, 300.0)).is_none());
+        assert!(claim_at(&active, &base, (300.0, 300.0)).is_some());
+    }
+
+    #[test]
     fn side_by_side_rail_and_road_conflict_is_claimed() {
         let base = terrain(100, 6.25, |x, _| 100.0 + 0.5 * (x - 300.0));
         let rail = strip(100.0, RAIL_BED_SINGLE_M / 2.0, RAIL_RANK);
@@ -3851,6 +3880,7 @@ mod widening {
             &|_| skip,
             &|_| false,
             &std::collections::BTreeSet::new(),
+            &[],
         )
     }
 
@@ -3866,6 +3896,37 @@ mod widening {
         } else {
             ab * bc * ca / (2.0 * cross.abs())
         }
+    }
+
+    #[test]
+    fn a_widened_curve_is_not_cut_across_a_road_beside_the_rail() {
+        use naves_core::roadnet::lines_cross_at;
+        let before = stretches(&bend(60.0, 90.0, 300.0));
+        let catalog = synthetic_catalog();
+        let run = |roads: &[Vec<(f64, f64)>]| {
+            place_widened_rails(
+                &catalog,
+                &before,
+                &|_| false,
+                &|_| false,
+                &|_| false,
+                &std::collections::BTreeSet::new(),
+                roads,
+            )
+        };
+        // a road ends 6 m beside the straight before the bend, short of the rail: the outward widened line (25 m out) runs over
+        // it
+        let road = vec![vec![(-6.0, 230.0), (-60.0, 230.0)]];
+        assert_eq!(lines_cross_at(&road[0], &before[0].points).len(), 0);
+        let (free, _, _) = run(&[]);
+        assert_ne!(
+            lines_cross_at(&road[0], &free[0].points).len(),
+            0,
+            "the widened line should cut across the road for this test"
+        );
+        let (kept, lines, _) = run(&road);
+        assert_eq!(lines_cross_at(&road[0], &kept[0].points).len(), 0);
+        assert_eq!(lines.len(), 1);
     }
 
     #[test]
@@ -3983,6 +4044,7 @@ mod widening {
             &|_| false,
             &|_| false,
             &std::collections::BTreeSet::new(),
+            &[],
         );
         assert_eq!(report.curves, 1, "{report:?}");
         // the heading at the join is the one of the straight before it
@@ -4004,17 +4066,15 @@ mod widening {
 
 mod moved_rail_lines {
     use super::*;
-    use naves_core::roadnet::false_rail_crossings;
+    use naves_core::roadnet::{BridgeSpan, false_rail_crossings, rails_with_bridge_spans};
 
     /// A rail along y = 0 and a road: with the rail moved to `moved` (and the OpenStreetMap line kept in `osm_lines`).
     fn graph_with_moved_rail(
         road_points: &[(f64, f64)],
+        osm: &[(f64, f64)],
         moved: &[(f64, f64)],
     ) -> (RoadGraph, naves_core::roadnet::Rails) {
-        let graph = build_graph(&[
-            rail(10, &[1, 2], &[(0.0, 0.0), (200.0, 0.0)]),
-            road(20, &[7, 8], road_points),
-        ]);
+        let graph = build_graph(&[rail(10, &[1, 2], osm), road(20, &[7, 8], road_points)]);
         let (roads, mut rails) = split_rails(&graph);
         for s in &mut rails.stretches {
             rails.osm_lines.insert(s.id.clone(), s.points.clone());
@@ -4023,35 +4083,31 @@ mod moved_rail_lines {
         (roads, rails)
     }
 
+    const LINE: [(f64, f64); 2] = [(0.0, 0.0), (200.0, 0.0)];
+    const SWING: [(f64, f64); 5] = [
+        (0.0, 0.0),
+        (60.0, 0.0),
+        (100.0, -20.0),
+        (140.0, 0.0),
+        (200.0, 0.0),
+    ];
+
     #[test]
     fn a_crossing_that_only_the_moved_line_makes_is_no_crossing() {
         // the road runs beside the rail, 10 m south of it; the widened rail swings out 20 m south and cuts across it
-        let (roads, rails) = graph_with_moved_rail(
-            &[(0.0, -10.0), (200.0, -10.0)],
-            &[
-                (0.0, 0.0),
-                (60.0, 0.0),
-                (100.0, -20.0),
-                (140.0, 0.0),
-                (200.0, 0.0),
-            ],
-        );
+        let (roads, rails) = graph_with_moved_rail(&[(0.0, -10.0), (200.0, -10.0)], &LINE, &SWING);
         let joined = join_rails(&roads, &rails);
         assert_eq!(of_kind(&joined, (LineKind::Road, LineKind::Rail)).len(), 0);
         let false_ones = false_rail_crossings(&roads, &rails);
         assert_ne!(false_ones.len(), 0);
-        assert!(
-            false_ones
-                .iter()
-                .all(|f| f.road == "osm/way/20/0" || f.road.contains("20"))
-        );
+        assert!(false_ones.iter().all(|f| f.road == roads.stretches[0].id));
     }
 
     #[test]
     fn a_crossing_the_openstreetmap_lines_make_too_stays_a_crossing() {
-        // the road really crosses the rail at x = 100; the widened rail bends 8 m away from the line and still crosses
         let (roads, rails) = graph_with_moved_rail(
             &[(100.0, -80.0), (100.0, 80.0)],
+            &LINE,
             &[
                 (0.0, 0.0),
                 (60.0, 0.0),
@@ -4064,4 +4120,75 @@ mod moved_rail_lines {
         assert_eq!(of_kind(&joined, (LineKind::Road, LineKind::Rail)).len(), 1);
         assert_eq!(false_rail_crossings(&roads, &rails).len(), 0);
     }
+
+    #[test]
+    fn an_oblique_real_crossing_the_moved_line_makes_further_away_stays() {
+        // the road crosses the OpenStreetMap line at 20 degrees; the widened line is 11 m south of it there and meets the
+        // road 30 m further along: still one crossing for one, no 15 m reach decides
+        let slant = (20.0_f64).to_radians();
+        let road = [
+            (100.0 - 80.0 * slant.cos(), 80.0 * slant.sin()),
+            (100.0 + 80.0 * slant.cos(), -80.0 * slant.sin()),
+        ];
+        let (roads, rails) = graph_with_moved_rail(
+            &road,
+            &LINE,
+            &[
+                (0.0, 0.0),
+                (60.0, 0.0),
+                (100.0, -11.0),
+                (140.0, 0.0),
+                (200.0, 0.0),
+            ],
+        );
+        let joined = join_rails(&roads, &rails);
+        assert_eq!(of_kind(&joined, (LineKind::Road, LineKind::Rail)).len(), 1);
+        assert_eq!(false_rail_crossings(&roads, &rails).len(), 0);
+    }
+
+    #[test]
+    fn a_false_crossing_on_a_part_cut_by_a_span_is_still_none() {
+        // the widened rail swings across the road beside it at x = 100; a span cuts the rail at x = 20..40, so that the
+        // swing lies on the part after it ("<id>/after0"), which must still know its OpenStreetMap line
+        let (roads, rails) = graph_with_moved_rail(&[(0.0, -10.0), (200.0, -10.0)], &LINE, &SWING);
+        let cut = rails_with_bridge_spans(
+            &rails,
+            &[BridgeSpan {
+                stretch: 0,
+                from_m: 20.0,
+                to_m: 40.0,
+            }],
+        );
+        assert!(cut.stretches.iter().any(|s| s.id.ends_with("/after0")));
+        let joined = join_rails(&roads, &cut);
+        assert_eq!(of_kind(&joined, (LineKind::Road, LineKind::Rail)).len(), 0);
+        assert_ne!(false_rail_crossings(&roads, &cut).len(), 0);
+    }
+}
+
+#[test]
+fn a_bridge_keeps_the_rail_clearance_over_a_railway_but_a_road_clearance_over_an_abandoned_one() {
+    use naves_core::profile::{BRIDGE_CLEARANCE_M, clearance_wanted, involves_rail};
+    use naves_core::rail::RAIL_CLEARANCE_M;
+    let graph = build_graph(&[
+        rail(10, &[1, 2], &[(0.0, 0.0), (100.0, 0.0)]),
+        road(20, &[7, 8], &[(50.0, -50.0), (50.0, 50.0)]),
+    ]);
+    let road = graph
+        .stretches
+        .iter()
+        .find(|s| s.family == Family::Asf3)
+        .unwrap()
+        .clone();
+    let mut line = graph
+        .stretches
+        .iter()
+        .find(|s| s.family == Family::Rail)
+        .unwrap()
+        .clone();
+    assert!((clearance_wanted(&road, &line) - RAIL_CLEARANCE_M).abs() < 1e-9);
+    assert!(involves_rail(&road, &line));
+    line.path = true;
+    assert!((clearance_wanted(&road, &line) - BRIDGE_CLEARANCE_M).abs() < 1e-9);
+    assert!(!involves_rail(&road, &line));
 }

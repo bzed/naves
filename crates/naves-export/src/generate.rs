@@ -64,7 +64,7 @@ use naves_core::rail::{
     classify_crossings, pitch_of_grade,
 };
 use naves_core::railbed::{
-    bed_strips, claim_at, earthwork_volumes, large_earthwork, profile_height_at,
+    bed_strips_with_paths, claim_at, earthwork_volumes, large_earthwork, profile_height_at,
 };
 use naves_core::railwiden::place_widened_rails;
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
@@ -772,6 +772,14 @@ fn joint_network(net: &PlacedNetwork, chains: &[Vec<PlacedRoad>], max_grade: f64
     for chain in chains.iter().filter(|chain| !chain.is_empty()) {
         let first = joint.roads.len();
         joint.chains.push((first..first + chain.len()).collect());
+        // a piece with no model is a profile piece of a trackbed (see `trackbed_chain`): a path, not track
+        joint.path_roads.extend(
+            chain
+                .iter()
+                .enumerate()
+                .filter(|(_, piece)| piece.model.is_empty())
+                .map(|(k, _)| first + k),
+        );
         joint.roads.extend(chain.iter().cloned());
     }
     joint
@@ -1365,34 +1373,15 @@ fn plan_roads_from(
     if let Some(track) = &rail_track {
         rails = track.rails.clone();
     }
-    // an abandoned line (a path on the old line, no track) is interrupted where it stands in water and where a road
-    // crosses it at another height, before anything is solved: it has no bridge, and its bed would hold the ground of the
-    // river or of the road. Where it would need a large cut or fill is known only after the solve (below).
+    // an abandoned line (a path on the old line, no track) is interrupted where it stands in water, before anything is
+    // solved: it has no bridge, and its bed would hold the ground of the river. Where it would need a large cut or fill is known only after the solve (below).
     let mut trackbed_cut_found: Vec<Violation> = Vec::new();
     if let Some(o) = rail_options {
         let trackbed = trackbed_ways(features);
         let is_trackbed = |s: &naves_core::roadnet::Stretch| {
             stretch_ways(&s.id).iter().any(|w| trackbed.contains(w))
         };
-        let mut cuts: Vec<naves_core::roadnet::BridgeSpan> =
-            rail_separation_spans(&widened, &rails, base, o.nodes, catalog, &[], &is_trackbed)
-                .into_iter()
-                .filter(|span| rails.stretches.get(span.stretch).is_some_and(is_trackbed))
-                .collect();
-        for span in &cuts {
-            if let Some(stretch) = rails.stretches.get(span.stretch) {
-                let middle = f64::midpoint(span.from_m, span.to_m);
-                trackbed_cut_found.push(Violation {
-                    rule: Rule::RailBridgeNotBuilt,
-                    at: point_along(&stretch.points, middle),
-                    message: format!(
-                        "abandoned railway stretch {} crosses a road at another height: no bridge is built and its \
-                         trackbed is interrupted there (no bed, no path)",
-                        stretch.id
-                    ),
-                });
-            }
-        }
+        let mut cuts: Vec<naves_core::roadnet::BridgeSpan> = Vec::new();
         let (in_water, found) = trackbed_cuts(
             &rails,
             &is_trackbed,
@@ -1404,7 +1393,15 @@ fn plan_roads_from(
         cuts.extend(in_water);
         trackbed_cut_found.extend(found);
         if !cuts.is_empty() {
+            let before: BTreeSet<String> = rails.stretches.iter().map(|s| s.id.clone()).collect();
             rails = naves_core::roadnet::rails_with_bridge_spans(&rails, &cuts);
+            let cut: Vec<String> = rails
+                .stretches
+                .iter()
+                .filter(|s| s.bridge && !before.contains(&s.id))
+                .map(|s| s.id.clone())
+                .collect();
+            rails.interrupted.extend(cut);
             let track = place_rails(
                 features,
                 o.industrial,
@@ -1500,7 +1497,16 @@ fn plan_roads_from(
             trackbed_cut_found.extend(found);
         }
         if !rail_spans.is_empty() {
+            let before: BTreeSet<String> = rails.stretches.iter().map(|s| s.id.clone()).collect();
             rails = naves_core::roadnet::rails_with_bridge_spans(&rails, &rail_spans);
+            // the parts cut out of an abandoned line (by the earthwork it would need) are interrupted, no bridge
+            let cut: Vec<String> = rails
+                .stretches
+                .iter()
+                .filter(|s| s.bridge && !before.contains(&s.id) && is_trackbed(s))
+                .map(|s| s.id.clone())
+                .collect();
+            rails.interrupted.extend(cut);
             let track = place_rails(
                 features,
                 o.industrial,
@@ -1562,19 +1568,9 @@ fn plan_roads_from(
         if let Some(o) = rail_options {
             let joined = join_rails(&graph, &rails);
             track.set_points(&joined, o.nodes, o.platforms, features);
-            // a widened rail that cuts into a road beside it, where the OpenStreetMap lines do not cross, is a conflict
-            // (no crossing block, barriers or tie are made there)
-            for false_one in naves_core::roadnet::false_rail_crossings(&graph, &rails) {
-                track.violations.push(Violation {
-                    rule: Rule::RoadRailConflict,
-                    at: false_one.at,
-                    message: format!(
-                        "road stretch {} runs beside railway stretch {}: the railway's widened curve cuts across it where the \
-                         OpenStreetMap lines do not cross (no level crossing is made)",
-                        false_one.road, false_one.rail
-                    ),
-                });
-            }
+            track
+                .violations
+                .extend(false_crossing_violations(&graph, &rails));
             let crossings = classify_crossings(&joined, base, o.nodes, &placed.junctions.points);
             track.set_crossings(
                 &joined,
@@ -2046,6 +2042,16 @@ impl RailTrack {
             .collect()
     }
 
+    /// The ids of the stretches that are an abandoned line (a trackbed): a path on the old line.
+    #[must_use]
+    pub fn path_stretches(&self) -> BTreeSet<&str> {
+        self.beds
+            .iter()
+            .filter(|b| b.trackbed)
+            .map(|b| b.stretch.as_str())
+            .collect()
+    }
+
     /// The chains of the track with the width of each piece set to the bed of its stretch.
     #[must_use]
     pub fn sized_chains(&self) -> Vec<Vec<PlacedRoad>> {
@@ -2080,12 +2086,18 @@ impl RailTrack {
             .iter()
             .map(|b| (b.stretch.as_str(), (b.width_m, b.shaped)))
             .collect();
-        bed_strips(strips, &self.piece_stretches(), &|id| {
-            widths
-                .get(id)
-                .filter(|(_, shaped)| *shaped || !shaped_only)
-                .map(|(width, _)| *width)
-        })
+        let paths = self.path_stretches();
+        bed_strips_with_paths(
+            strips,
+            &self.piece_stretches(),
+            &|id| {
+                widths
+                    .get(id)
+                    .filter(|(_, shaped)| *shaped || !shaped_only)
+                    .map(|(width, _)| *width)
+            },
+            &|id| paths.contains(id),
+        )
     }
 }
 
@@ -2238,8 +2250,7 @@ fn separation_spans(
 
 /// The spans that make a bridge of every rail that passes over a road without being one (see [`classify_crossings`]): a
 /// span of the length of the longest rail bridge model, centred on the crossing, cut from the rail's stretch (`spans`
-/// index `rails.stretches`). An abandoned line (`trackbed`) has no track to carry over: its trackbed is interrupted over
-/// [`TRACKBED_CROSSING_CUT_M`] around the crossing instead.
+/// index `rails.stretches`). An abandoned line (`trackbed`) gets none: it has no track to carry over.
 fn rail_separation_spans(
     widened: &RoadGraph,
     rails: &naves_core::roadnet::Rails,
@@ -2269,14 +2280,13 @@ fn rail_separation_spans(
                 return None;
             };
             let stretch = joined.stretches.get(rail)?;
-            // an abandoned line has no bridge to build: its trackbed is interrupted where the road crosses it
-            let length = if trackbed(stretch) {
-                TRACKBED_CROSSING_CUT_M
-            } else if stretch.family == naves_core::catalog::Family::Rail && long > 0.0 {
-                long
-            } else {
+            if trackbed(stretch)
+                || stretch.family != naves_core::catalog::Family::Rail
+                || long <= 0.0
+            {
                 return None;
-            };
+            }
+            let length = long;
             let index = rails.stretches.iter().position(|s| s.id == stretch.id)?;
             let along = naves_core::rail::along_line(&stretch.points, at);
             Some(naves_core::roadnet::BridgeSpan {
@@ -2288,9 +2298,56 @@ fn rail_separation_spans(
         .collect()
 }
 
-/// How much of a trackbed is left out where a road crosses it at another height, in metres, centred on the crossing:
-/// the bed and its slopes would hold the ground the road needs, and an abandoned line has no bridge.
-const TRACKBED_CROSSING_CUT_M: f64 = 20.0;
+/// The `rail_in_water` findings of `found` that `reported` does not have yet: a trackbed that was interrupted in water has been
+/// reported there, and what is left of the same stretch in the water within [`TRACKBED_CUT_MARGIN_M`] twice over (a
+/// bit of a metre where a cut cannot reach a line's end) is the same site. Another stretch there is not.
+fn water_findings_not_reported(reported: &[Violation], found: Vec<Violation>) -> Vec<Violation> {
+    // the stretch id: the word before " stands in water"
+    let stretch_of = |v: &Violation| {
+        v.message
+            .split(" stands in water")
+            .next()
+            .and_then(|head| head.rsplit(' ').next())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let before: Vec<((f64, f64), String)> = reported
+        .iter()
+        .filter(|v| v.rule == Rule::RailInWater)
+        .map(|v| (v.at, stretch_of(v)))
+        .collect();
+    found
+        .into_iter()
+        .filter(|v| {
+            let stretch = stretch_of(v);
+            !before.iter().any(|(at, id)| {
+                *id == stretch
+                    && (at.0 - v.at.0).hypot(at.1 - v.at.1) <= 2.0 * TRACKBED_CUT_MARGIN_M
+            })
+        })
+        .collect()
+}
+
+/// The `road_rail_conflict` findings for the rail lines that the widening moved across a road beside them: where the
+/// OpenStreetMap lines do not cross there is no level crossing (no block, barriers or tie), and the road and the railway
+/// overlap.
+fn false_crossing_violations(
+    roads: &RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+) -> Vec<Violation> {
+    naves_core::roadnet::false_rail_crossings(roads, rails)
+        .into_iter()
+        .map(|f| Violation {
+            rule: Rule::RoadRailConflict,
+            at: f.at,
+            message: format!(
+                "road stretch {} runs beside railway stretch {}: the railway's widened curve cuts across it where the \
+                 OpenStreetMap lines do not cross (no level crossing is made)",
+                f.road, f.rail
+            ),
+        })
+        .collect()
+}
 
 /// How far a trackbed is interrupted beyond a run it cannot keep (a cut or fill over
 /// [`naves_core::rail::RAIL_EARTHWORK_REPORT_M`], ground in water), in metres.
@@ -2305,27 +2362,6 @@ fn carry_widening(before: Option<RailTrack>, mut track: RailTrack) -> RailTrack 
         track.widen_max_move_m = track.widen_max_move_m.max(before.widen_max_move_m);
     }
     track
-}
-
-/// The point at distance `d` along `points` (the end where `d` is past it).
-fn point_along(points: &[(f64, f64)], d: f64) -> (f64, f64) {
-    let mut run = 0.0;
-    for pair in points.windows(2) {
-        let [a, b] = pair else { continue };
-        let length = (b.0 - a.0).hypot(b.1 - a.1);
-        if length > 0.0 && run + length >= d {
-            let t = ((d - run) / length).clamp(0.0, 1.0);
-            return (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
-        }
-        run += length;
-    }
-    points.last().copied().unwrap_or_default()
-}
-
-/// The ids the pieces of a trackbed that was interrupted get ([`naves_core::roadnet::rails_with_bridge_spans`] names
-/// them `<stretch>/bridge<k>`): they are no bridge of OpenStreetMap.
-fn is_trackbed_cut(stretch: &naves_core::roadnet::Stretch) -> bool {
-    stretch.id.contains("/bridge")
 }
 
 /// Where the trackbeds (abandoned lines, `trackbed` tells) of `rails` cannot be kept: the rail's profile solved over the
@@ -2412,7 +2448,8 @@ fn trackbed_cuts(
                 rule: Rule::RailInWater,
                 at: first,
                 message: format!(
-                    "Railway {} stands in water with no bridge over it: its trackbed is interrupted there (no bed, no path)",
+                    "abandoned railway stretch {} stands in water with no bridge over it: its trackbed is interrupted there \
+                     (no bed, no path)",
                     stretch.id
                 ),
             });
@@ -2516,7 +2553,8 @@ fn add_beds(
             continue;
         }
         let (trackbed, _, tracks) = tags(stretch);
-        if trackbed {
+        // an interrupted part and a bridge of an abandoned line have no trackbed
+        if trackbed && !stretch.bridge {
             track.trackbed_m += polyline_length_m(&stretch.points);
         }
         track.beds.push(RailBed {
@@ -2551,7 +2589,7 @@ fn trackbed_bridge_gaps(
     let gaps: Vec<&naves_core::roadnet::Stretch> = rails
         .stretches
         .iter()
-        .filter(|s| s.bridge && !s.tunnel && tags(s).0 && !is_trackbed_cut(s))
+        .filter(|s| s.bridge && !s.tunnel && tags(s).0 && !rails.interrupted.contains(&s.id))
         .collect();
     // runs: stretches that share an end node (not a cut end) belong to one gap
     let mut group: Vec<usize> = (0..gaps.len()).collect();
@@ -2780,6 +2818,12 @@ fn place_rails(
     // tight curves are widened outward to the radius of the set's tightest arc before the fit (ruling R18); the widened
     // line is the line of the stretch from here on: the fit, the bed and the earthwork follow it
     let mut widened = rails.clone();
+    // the lines of the roads: a widened curve must not cut across one that runs beside the rail
+    let road_lines: Vec<Vec<(f64, f64)>> = features
+        .iter()
+        .filter(|f| matches!(f.kind, FeatureKind::Road { tunnel: false, .. }))
+        .map(|f| f.points.clone())
+        .collect();
     let (stretches, mut lines, widening) = place_widened_rails(
         catalog,
         &rails.stretches,
@@ -2787,8 +2831,12 @@ fn place_rails(
         &|s| tags(s).0,
         &|s| s.tunnel || tags(s).0,
         strict_nodes,
+        &road_lines,
     );
     widened.stretches = stretches;
+    for stretch in &mut widened.stretches {
+        stretch.path = tags(stretch).0;
+    }
     // the lines the widening moved keep their OpenStreetMap line: a crossing only the moved line makes is none
     for stretch in &widened.stretches {
         if let Some(osm) = rails.stretches.iter().find(|s| s.id == stretch.id)
@@ -3070,7 +3118,7 @@ fn place_roads(
                 .as_ref()
                 .zip(sized.as_deref())
                 .map(|(track, chains)| (chains, track.strips.as_slice(), rail_max_grade));
-            let (conformed, profiles, findings, rail_strips) = solved_grid(
+            let (conformed, profiles, findings, rail_strips, size) = solved_grid(
                 base,
                 &net,
                 &grid_graph,
@@ -3082,6 +3130,17 @@ fn place_roads(
                 held,
                 rails,
             )?;
+            progress(&format!(
+                "Grid height solve: {} after {} iterations, {} unknowns, {:.1} s",
+                if size.almost_solved {
+                    "AlmostSolved"
+                } else {
+                    "Solved"
+                },
+                size.iterations,
+                size.unknowns,
+                size.seconds
+            ));
             if let Some(track) = rail_track.as_mut() {
                 track.solved(rail_strips);
                 // the heights are the grid's now: the ties are read again, so the findings and the blocks follow them
@@ -3105,6 +3164,15 @@ fn place_roads(
 
 /// The rails of a grid solve: their chains of pieces, the strips of the joint solve and the steepest grade.
 type RailsSolved<'a> = (&'a [Vec<PlacedRoad>], &'a [RoadStrip], f64);
+
+/// What [`solved_grid`] returns: the conformed ground, the profiles, the findings, the rails' strips and the size of the solve.
+type GridSolved = (
+    Conformed,
+    Profiles,
+    Vec<Violation>,
+    Vec<RoadStrip>,
+    naves_core::gridsolve::SolveSize,
+);
 
 /// The terrain shaped to the roads by the grid height solve (`[roads] height_solve = "grid"`): the lots' ground
 /// shaped first, then the heights of the terrain vertices around the roads solved as one problem, so that the result
@@ -3133,7 +3201,7 @@ fn solved_grid(
     catalog: &PieceCatalog,
     held: &[bool],
     rails: Option<RailsSolved<'_>>,
-) -> Result<(Conformed, Profiles, Vec<Violation>, Vec<RoadStrip>), BuildError> {
+) -> Result<GridSolved, BuildError> {
     let lot_shaped = conform_held(base, &[], &[], lot_patches, &[], held)?;
     // the rails' track after the roads' pieces, and their strips after the roads' strips: one solve
     let roads = net.roads.len();
@@ -3216,6 +3284,7 @@ fn solved_grid(
         solved_profiles,
         grid_violations(&solved.findings),
         solved_rails,
+        solved.size,
     ))
 }
 
@@ -4543,21 +4612,9 @@ pub fn generate_from(
         .collect();
     // a trackbed that was interrupted in water has been reported there; the rest of it that is still in water (a bit
     // of a metre where a cut cannot reach a line's end) is the same site
-    let reported: Vec<(f64, f64)> = rail_track
-        .violations
-        .iter()
-        .filter(|v| v.rule == Rule::RailInWater)
-        .map(|v| v.at)
-        .collect();
-    rail_track.violations.extend(
-        rail_in_water_violations(&on_ground, &rail_water)
-            .into_iter()
-            .filter(|v| {
-                !reported
-                    .iter()
-                    .any(|r| (r.0 - v.at.0).hypot(r.1 - v.at.1) <= 2.0 * TRACKBED_CUT_MARGIN_M)
-            }),
-    );
+    let found = rail_in_water_violations(&on_ground, &rail_water);
+    let found = water_findings_not_reported(&rail_track.violations, found);
+    rail_track.violations.extend(found);
     let rail = had_rails.then(|| rail_track.report(&rail_beds, &base));
     let mut generated = road_objects(&roads.net);
     generated.extend(rail_track.objects);
@@ -5055,6 +5112,7 @@ mod tests {
             earthwork,
             link: false,
             unclassified: false,
+            path: false,
         }
     }
 
@@ -5363,13 +5421,10 @@ mod tests {
                 .iter()
                 .any(|c| matches!(c, RailCrossing::RailOver { bridge: true, .. }))
         );
-        // an abandoned line has no track to carry over: its trackbed is interrupted around the crossing instead
-        let cut = rail_separation_spans(&graph, &rails, &base, &[], &catalog, &[], &|_| true);
-        assert_eq!(cut.len(), 1, "{cut:?}");
-        assert!(
-            (cut[0].to_m - cut[0].from_m - TRACKBED_CROSSING_CUT_M).abs() < 1e-9
-                && (f64::midpoint(cut[0].from_m, cut[0].to_m) - 500.0).abs() < 1.0,
-            "{cut:?}"
+        // an abandoned line has no track to carry over
+        assert_eq!(
+            rail_separation_spans(&graph, &rails, &base, &[], &catalog, &[], &|_| true).len(),
+            0
         );
         // on flat ground the crossing is level and nothing is spanned
         let flat = Heightmap {
@@ -5483,6 +5538,102 @@ mod tests {
         assert_eq!((kept.widened_curves, kept.widen_unreached), (4, 1));
         assert!((kept.widen_max_move_m - 11.1).abs() < 1e-12);
         assert_eq!(carry_widening(None, RailTrack::default()).widened_curves, 0);
+    }
+
+    #[test]
+    fn a_false_crossing_gets_no_block_no_barriers_and_a_conflict() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let road = Feature {
+            points: vec![(100.0, 600.0), (1100.0, 600.0)],
+            ..way(
+                2,
+                naves_core::catalog::Family::Asf3,
+                naves_core::features::Oneway::No,
+                false,
+            )
+        };
+        let rail = line_way(
+            1,
+            naves_core::features::FeatureKind::Rail {
+                set: naves_core::catalog::Family::Rail,
+                trackbed_only: false,
+                bridge: false,
+                tunnel: false,
+                service: None,
+                layer: 0,
+                tracks: 1,
+            },
+            [(100.0, 620.0), (1100.0, 620.0)],
+        );
+        let (graph, mut rails) = split_rails(&build_graph(&[road, rail]));
+        // the rail runs beside the road (OpenStreetMap line); its widened curve swings across the road
+        for stretch in &mut rails.stretches {
+            rails
+                .osm_lines
+                .insert(stretch.id.clone(), stretch.points.clone());
+            stretch.points = vec![
+                (100.0, 620.0),
+                (500.0, 620.0),
+                (600.0, 580.0),
+                (700.0, 620.0),
+                (1100.0, 620.0),
+            ];
+        }
+        let joined = join_rails(&graph, &rails);
+        let crossings = classify_crossings(&joined, &level_ground(), &[], &[]);
+        assert_eq!(crossings.len(), 0, "no crossing is classified");
+        let rail_id = rails.stretches[0].id.clone();
+        let mut track = RailTrack {
+            chains: vec![vec![rail_piece(&rail_id)]],
+            ..RailTrack::default()
+        };
+        track.set_crossings(&joined, &crossings, &catalog, None);
+        assert_eq!(track.sites.len(), 0);
+        assert_eq!(track.objects.len(), 0);
+        let found = false_crossing_violations(&graph, &rails);
+        assert_eq!(found.len(), 2, "one conflict for each false place");
+        assert!(found.iter().all(|v| v.rule == Rule::RoadRailConflict
+            && v.message.contains("runs beside")
+            && v.message.contains(&rail_id)));
+    }
+
+    #[test]
+    fn the_water_finding_of_a_cut_hides_the_rest_of_the_same_stretch_only() {
+        let water = |stretch: &str, at: (f64, f64)| Violation {
+            rule: Rule::RailInWater,
+            at,
+            message: format!("Railway {stretch} stands in water with no bridge over it"),
+        };
+        let cut = Violation {
+            message: "abandoned railway stretch 1:1-2 stands in water with no bridge over it: its trackbed is \
+                      interrupted there (no bed, no path)"
+                .to_string(),
+            ..water("1:1-2", (100.0, 100.0))
+        };
+        let kept = water_findings_not_reported(
+            &[cut],
+            vec![
+                water("1:1-2", (101.0, 100.0)),
+                water("9:3-4", (101.0, 100.0)),
+                water("1:1-2", (400.0, 100.0)),
+            ],
+        );
+        let ids: Vec<(String, f64)> = kept.iter().map(|v| (v.message.clone(), v.at.0)).collect();
+        assert_eq!(kept.len(), 2, "{ids:?}");
+        assert!(kept[0].message.contains("9:3-4") && kept[1].message.contains("1:1-2"));
+    }
+
+    #[test]
+    fn an_interrupted_or_bridge_trackbed_is_not_counted_as_trackbed() {
+        let mut rails = trackbed_line();
+        let tags = |_: &naves_core::roadnet::Stretch| (true, false, 1_u8);
+        let mut track = RailTrack::default();
+        add_beds(&mut track, &rails, &tags);
+        assert!((track.trackbed_m - 500.0).abs() < 1e-6);
+        rails.stretches[0].bridge = true;
+        let mut cut = RailTrack::default();
+        add_beds(&mut cut, &rails, &tags);
+        assert!(cut.trackbed_m.abs() < 1e-9);
     }
 
     #[test]

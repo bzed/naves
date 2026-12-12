@@ -790,6 +790,7 @@ fn thin(s: &Stretch, start: i64, end: i64) -> Stretch {
         earthwork: s.earthwork,
         link: s.link,
         unclassified: s.unclassified,
+        path: s.path,
     }
 }
 

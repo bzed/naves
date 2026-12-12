@@ -171,6 +171,10 @@ pub struct SolveSize {
     pub nonzeros: usize,
     /// The seconds the solver took.
     pub seconds: f64,
+    /// The iterations the solver took.
+    pub iterations: u32,
+    /// Whether the solver stopped at `AlmostSolved` (its tolerance was not quite reached) rather than `Solved`.
+    pub almost_solved: bool,
 }
 
 /// How close a joint of a road has to be to the port of a bridge span to take that span's deck level, in metres.
@@ -183,7 +187,17 @@ const DECK_PORT_M: f64 = 0.5;
 /// [`GridSolveError::Invalid`] for input the solve cannot work on (see [`corridor`]), and
 /// [`GridSolveError::NotSolved`] when the quadratic program has no solution.
 pub fn solve_grid(input: &GridInput<'_>) -> Result<GridSolved, GridSolveError> {
-    solve_grid_with(input, &qp::solve)
+    let report = std::cell::RefCell::new(None);
+    let mut solved = solve_grid_with(input, &|problem| {
+        let (x, reported) = qp::solve_reported(problem)?;
+        *report.borrow_mut() = Some(reported);
+        Ok(x)
+    })?;
+    if let Some(reported) = report.into_inner() {
+        solved.size.iterations = reported.iterations;
+        solved.size.almost_solved = reported.status == "AlmostSolved";
+    }
+    Ok(solved)
 }
 
 /// [`solve_grid`] with the solver given, so that a test can watch what the solve hands to it.
@@ -259,6 +273,8 @@ pub fn solve_grid_with(
         rows: builder.problem.rows.len(),
         nonzeros: builder.problem.nonzeros(),
         seconds,
+        iterations: 0,
+        almost_solved: false,
     };
     Ok(GridSolved {
         heightmap,

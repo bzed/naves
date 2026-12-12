@@ -185,6 +185,56 @@ fn widenable(s: &Stretch, skip: &dyn Fn(&Stretch) -> bool) -> bool {
     !(skip(s) || s.bridge || s.tunnel || !Family::RAILS.contains(&s.family))
 }
 
+/// How far a road may lie from a stretch and still be looked at for the crossings of its candidates, in metres: more
+/// than a widening ever moves a line.
+const ROAD_NEAR_M: f64 = 40.0;
+
+/// `list` without the candidates (all but the last, the line of OpenStreetMap) whose widened line crosses a road a different
+/// number of times than the OpenStreetMap line of `stretch` does: a widened curve must not cut across a road that runs
+/// beside the rail, nor leave one that the rail really crosses. `roads` are the lines of the roads.
+fn without_new_crossings(
+    list: Vec<Candidate>,
+    stretch: &Stretch,
+    roads: &[Vec<(f64, f64)>],
+) -> Vec<Candidate> {
+    let bounds = |points: &[(f64, f64)]| {
+        points
+            .iter()
+            .fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| {
+                (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))
+            })
+    };
+    let own = bounds(&stretch.points);
+    let near: Vec<&Vec<(f64, f64)>> = roads
+        .iter()
+        .filter(|road| {
+            let b = bounds(road);
+            !(b.0 > own.2 + ROAD_NEAR_M
+                || own.0 > b.2 + ROAD_NEAR_M
+                || b.1 > own.3 + ROAD_NEAR_M
+                || own.1 > b.3 + ROAD_NEAR_M)
+        })
+        .collect();
+    if near.is_empty() {
+        return list;
+    }
+    let osm: Vec<usize> = near
+        .iter()
+        .map(|road| crate::roadnet::lines_cross_at(road, &stretch.points).len())
+        .collect();
+    let final_one = list.len().saturating_sub(1);
+    list.into_iter()
+        .enumerate()
+        .filter(|(i, candidate)| {
+            *i == final_one
+                || near.iter().zip(&osm).all(|(road, &count)| {
+                    crate::roadnet::lines_cross_at(road, &candidate.points).len() == count
+                })
+        })
+        .map(|(_, candidate)| candidate)
+        .collect()
+}
+
 /// The most rounds of [`place_widened_rails`] (each moves the stretches that were left out to their next line).
 const ROUNDS: usize = 30;
 
@@ -205,6 +255,7 @@ pub fn place_widened_rails(
     skip_widen: &dyn Fn(&Stretch) -> bool,
     skip: &dyn Fn(&Stretch) -> bool,
     strict_nodes: &BTreeSet<i64>,
+    roads: &[Vec<(f64, f64)>],
 ) -> (Vec<Stretch>, Vec<RailLine>, RailWidenReport) {
     let mut report = RailWidenReport::default();
     let mut options: Vec<Vec<Candidate>> = Vec::new();
@@ -225,7 +276,7 @@ pub fn place_widened_rails(
                 (joined(s.start), joined(s.end)),
             );
             report.unreached += unreached.unwrap_or(0);
-            options.push(list);
+            options.push(without_new_crossings(list, s, roads));
         } else {
             options.push(Vec::new());
         }

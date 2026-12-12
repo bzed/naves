@@ -323,6 +323,10 @@ pub struct PlacedNetwork {
     /// (`[rail] max_grade`); `None` is [`crate::rail::RAIL_MAX_GRADE`]. Read by the height solves; a network without
     /// rails does not look at it.
     pub rail_max_grade: Option<f64>,
+    /// The indices into [`PlacedNetwork::roads`] of the profile pieces of abandoned railways (a trackbed: a path on the old
+    /// line, pieces with no model). They keep a rail's limits but cost a road's weight in the grid solve. Set by the
+    /// build when it adds the rails' pieces.
+    pub path_roads: BTreeSet<usize>,
 }
 
 /// Why the network could not be placed.

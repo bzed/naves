@@ -227,6 +227,8 @@ pub(crate) struct Builder<'a> {
     next: usize,
     /// The steepest grade of a rail piece: the network's (`[rail] max_grade`) or [`RAIL_MAX_GRADE`].
     rail_grade: f64,
+    /// The pieces of the network that are the path of an abandoned railway ([`PlacedNetwork::path_roads`]).
+    paths: BTreeSet<usize>,
 }
 
 impl<'a> Builder<'a> {
@@ -257,6 +259,7 @@ impl<'a> Builder<'a> {
             footprint: BTreeSet::new(),
             next: corridor.vertices.len(),
             rail_grade: net.rail_max_grade.unwrap_or(RAIL_MAX_GRADE),
+            paths: net.path_roads.clone(),
         };
         let segments = builder.add_strips(net, strips)?;
         let footprint = builder.footprints(&segments);
@@ -499,11 +502,7 @@ impl<'a> Builder<'a> {
             let ceiling = self
                 .grade_ceiling(a.family)
                 .min(self.grade_ceiling(b.family));
-            let cost = if a.family.is_rail() || b.family.is_rail() {
-                RAIL_SLACK_COST
-            } else {
-                SLACK_COST
-            };
+            let cost = self.slack_cost(&[a, b]);
             let slack = self.new_slack(SlackRule::Grade, a.at, Some(a.road), cost);
             self.bound(&expression, ceiling * distance, slack, distance);
             let aim = self.grade_aim(a.family).min(self.grade_aim(b.family));
@@ -544,11 +543,7 @@ impl<'a> Builder<'a> {
             } else {
                 run / radius
             };
-            let cost = if [a, b, c].iter().any(|s| s.family.is_rail()) {
-                RAIL_SLACK_COST
-            } else {
-                SLACK_COST
-            };
+            let cost = self.slack_cost(&[a, b, c]);
             let soft = self.new_slack(SlackRule::GradeBreak, b.at, Some(b.road), cost);
             self.bound(&change, allowed, soft, 1.0);
             let hard = self.new_slack(SlackRule::GradeBreak, b.at, Some(b.road), 20.0 * cost);
@@ -592,6 +587,20 @@ impl<'a> Builder<'a> {
             }
             let bend = right.sub(&mid.scale(2.0)).add(left);
             self.square(W_SMOOTH, &bend);
+        }
+    }
+
+    /// What one unit of slack costs on a row over `samples`: [`RAIL_SLACK_COST`] when one of them lies on a railway that
+    /// is built, [`SLACK_COST`] otherwise (a road, or the path of an abandoned railway, which has a rail's limits but no
+    /// more weight than a road).
+    fn slack_cost(&self, samples: &[&Sample]) -> f64 {
+        if samples
+            .iter()
+            .any(|s| s.family.is_rail() && !self.paths.contains(&s.road))
+        {
+            RAIL_SLACK_COST
+        } else {
+            SLACK_COST
         }
     }
 
