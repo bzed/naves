@@ -30,7 +30,7 @@ use crate::bridgeground::BridgeSpan;
 use crate::conform::{BRIDGE_AIR_M, Grid, band, free_ends, guard_length};
 use crate::junctions::Junctions;
 
-use super::constants::{EQUAL_TOLERANCE_M, SLACK_COST, W_GROUND};
+use super::constants::{EQUAL_TOLERANCE_M, RAIL_SLACK_COST, SLACK_COST, W_GROUND};
 use super::corridor::Corridor;
 use super::rules::{Builder, Expr};
 use super::{GridInput, GridSolveError, SlackRule};
@@ -222,7 +222,12 @@ impl Builder<'_> {
         } else {
             SlackRule::Clearance
         };
-        let slack = self.new_slack(rule, crossing.at, None, SLACK_COST);
+        let cost = if crossing.rail {
+            RAIL_SLACK_COST
+        } else {
+            SLACK_COST
+        };
+        let slack = self.new_slack(rule, crossing.at, None, cost);
         self.bound_lower(&clear, crossing.wanted, slack, 1.0);
         Ok(())
     }

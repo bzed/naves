@@ -33,8 +33,8 @@ use crate::rail::{RAIL_GRADE_CHANGE, RAIL_GRADE_CHANGE_RUN_M, RAIL_MAX_GRADE};
 use crate::roadplace::PlacedNetwork;
 
 use super::constants::{
-    EQUAL_TOLERANCE_M, FLAT_TOLERANCE_M, MARGIN_MAX_M, SLACK_COST, W_GRADE_AIM, W_GROUND,
-    W_LEAN_AIM, W_SMOOTH,
+    EQUAL_TOLERANCE_M, FLAT_TOLERANCE_M, MARGIN_MAX_M, RAIL_SLACK_COST, SLACK_COST, W_GRADE_AIM,
+    W_GROUND, W_LEAN_AIM, W_SMOOTH,
 };
 use super::corridor::{Corridor, near_segment};
 use super::{GridSolveError, Slack, SlackRule};
@@ -499,7 +499,12 @@ impl<'a> Builder<'a> {
             let ceiling = self
                 .grade_ceiling(a.family)
                 .min(self.grade_ceiling(b.family));
-            let slack = self.new_slack(SlackRule::Grade, a.at, Some(a.road), SLACK_COST);
+            let cost = if a.family.is_rail() || b.family.is_rail() {
+                RAIL_SLACK_COST
+            } else {
+                SLACK_COST
+            };
+            let slack = self.new_slack(SlackRule::Grade, a.at, Some(a.road), cost);
             self.bound(&expression, ceiling * distance, slack, distance);
             let aim = self.grade_aim(a.family).min(self.grade_aim(b.family));
             let excess = self.new_excess(W_GRADE_AIM);
@@ -539,9 +544,14 @@ impl<'a> Builder<'a> {
             } else {
                 run / radius
             };
-            let soft = self.new_slack(SlackRule::GradeBreak, b.at, Some(b.road), SLACK_COST);
+            let cost = if [a, b, c].iter().any(|s| s.family.is_rail()) {
+                RAIL_SLACK_COST
+            } else {
+                SLACK_COST
+            };
+            let soft = self.new_slack(SlackRule::GradeBreak, b.at, Some(b.road), cost);
             self.bound(&change, allowed, soft, 1.0);
-            let hard = self.new_slack(SlackRule::GradeBreak, b.at, Some(b.road), 20.0 * SLACK_COST);
+            let hard = self.new_slack(SlackRule::GradeBreak, b.at, Some(b.road), 20.0 * cost);
             self.bound(&change, limits::GRADE_BREAK_HARD, hard, 1.0);
             // the smoothness of the surface along the road, as across it in `add_across`
             let bend = c.centre.sub(&b.centre.scale(2.0)).add(&a.centre);

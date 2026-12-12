@@ -1581,3 +1581,23 @@ fn a_rail_keeps_its_grade_change_over_a_change_of_bed_width() {
     assert!(level(400.0, 5.0) < 0.05, "{}", level(400.0, 5.0));
     assert!(level(400.0, -5.0) < 0.05);
 }
+
+#[test]
+fn a_rail_across_a_deep_valley_keeps_its_limits_where_a_road_gives_way() {
+    let size = 128;
+    // a valley 30 m deep and 80 m wide across the line: holding the grade means a fill of up to 30 m, earth the solve
+    // would rather not move; a road gives its grade up, a railway holds it (the rail rows weigh more)
+    let base = terrain(size, |x, _| {
+        -30.0 * (-((x - 256.0) / 40.0).powi(2) / 2.0).exp()
+    });
+    let line = ((40.0, 256.0), (470.0, 256.0));
+    let steepest = |family| {
+        let net = network(vec![straight("a", family, line.0, line.1)]);
+        let solved = solve_net(&base, &net);
+        grades_along(&solved.heightmap, line.0, line.1, 5.0)
+            .iter()
+            .fold(0.0_f64, |m, g| m.max(g.abs()))
+    };
+    let rail = steepest(Family::Rail);
+    assert!(rail <= 0.04 + 5e-3, "the rail is {rail} steep");
+}
