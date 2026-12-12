@@ -56,7 +56,7 @@ Two values make it work:
 
 - **`weather.real.ref_elevation_m`** is the height the table belongs to: the height of the point Open-Meteo was asked
   about, downscaled by it from a 90 m terrain model. It is not the mean height of the map, so a map whose centre is a
-  valley heats its summits from the valley's values, as the real place does.
+  valley starts from the valley's values and cools its summits from them, as the real place does.
 - **`scale.height`** turns the game's heights into real metres: the script divides a position's `y` by it, so a map
   with `scale.height = 0.5` (the default, which keeps a 2 000 m mountain at half its real height) gets the lapse of its
   real height, not of the compressed one.
@@ -78,7 +78,8 @@ stays below the 18 m/s at which Nasdara starts a sandstorm, so a table never sta
   near `wet_days` but not equal to it.
 - **Rain or snow:** below 0 °C it snows, above 2 °C it rains, and in between the month's `snow_share` decides. This is
   needed because each vanilla machine fixes its own limits: a temperate map never snows, a cold one always snows. The
-  script sets the rain and snowfall limits after every step of the machine, so the decision stands.
+  script sets the rain and snowfall limits after every step of the machine, so the decision stands. Rain or snow is
+  decided again at each change of the cloud cover, so it can lag behind a quick change of temperature.
 - **Wind:** the direction comes from the month's `wind_dir_deg` (the direction the wind comes **from**, 0 is north),
   with a little spread, and the speed from `wind_speed_ms`, faster in bad weather and slower in clear weather.
 
@@ -91,6 +92,9 @@ stays below the 18 m/s at which Nasdara starts a sandstorm, so a table never sta
   winter night) needs a weather engine of its own, which the table prepares but does not bring.
 - **No day-to-day and no extremes.** Every day of a month has the same temperature curve, and the mean of a month
   never produces its coldest night.
+- **Some climate quirks give way to the table.** Rain and snowfall follow the table under every climate, so a cold
+  map rains in a warm month, and a dry map is no longer capped at light rain. Sakhal's fog that follows its snowfall
+  does not run.
 - **No weather that differs from the server's.** A client with the mod sees what the server's table says.
 
 ## An admin's cfggameplay.json still wins

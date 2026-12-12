@@ -343,9 +343,13 @@ fn real_init_block(real: &RealWeather) -> String {
 		m_LongestDayOfYear = 172;
 		// an admin's cfggameplay.json arrays win, as in vanilla
 		if (!CfgGameplayHandler.GetEnvironmentMinTemps() || CfgGameplayHandler.GetEnvironmentMinTemps().Count() != 12)
+		{{
 			m_MinTemps = {{{t_min}}};
+		}}
 		if (!CfgGameplayHandler.GetEnvironmentMaxTemps() || CfgGameplayHandler.GetEnvironmentMaxTemps().Count() != 12)
+		{{
 			m_MaxTemps = {{{t_max}}};
+		}}
 		m_TemperaturePerHeightReductionModifier = 0;
 		m_NavesHumidity = {{{humidity}}};
 		m_NavesSnowShare = {{{snow_share}}};
