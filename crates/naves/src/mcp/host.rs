@@ -269,6 +269,23 @@ impl Host {
         }
     }
 
+    /// Changes the ground edits: like [`Host::edit_terrain`], for `edits/ground.toml`. The ground the views show
+    /// is decided again by the next call that asks for it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Host::edit_terrain`].
+    pub async fn edit_ground<T: Send + 'static>(
+        &self,
+        label: String,
+        op: impl FnOnce(&mut GroundEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        match self {
+            Self::Standalone(host) => host.edit_ground(op).await,
+            Self::Editor(host) => host.edit_ground(label, op).await,
+        }
+    }
+
     /// Changes the object edits: like [`Host::edit_terrain`], for `edits/objects.toml`.
     ///
     /// # Errors
@@ -832,6 +849,32 @@ impl StandaloneHost {
         })
         .await??;
         *self.source.lock().await = Some((project, stamp, Arc::clone(&next)));
+        Ok((value, next))
+    }
+
+    async fn edit_ground<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut GroundEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        let writing = Arc::clone(&self.writes).lock_owned().await;
+        let (project, stamp, source) = self.source_of_project().await?;
+        let dir = self.dir.clone();
+        let (value, next) = blocking(move || -> Result<(T, Arc<Source>), String> {
+            let _writing = writing;
+            let mut edits = source.ground.clone();
+            let value =
+                op(&mut edits, &source).map_err(|e| format!("The edit cannot be made: {e}"))?;
+            edits
+                .save(&dir)
+                .map_err(|e| format!("Could not save the edit: {e}"))?;
+            let mut next = (*source).clone();
+            next.ground = edits;
+            Ok((value, Arc::new(next)))
+        })
+        .await??;
+        *self.source.lock().await = Some((project, stamp, Arc::clone(&next)));
+        // the surfaces are keyed by the text of `edits/ground.toml`: the next call that asks for them decides
+        // the ground again from what was just written
         Ok((value, next))
     }
 

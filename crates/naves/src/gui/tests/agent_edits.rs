@@ -4,6 +4,7 @@
 //! The map edit rows of the chat: what an agent changed, where the place is, and the undo step that has it.
 
 use naves_core::edits::By;
+use naves_core::surface::SurfaceClass;
 use serde_json::json;
 
 use super::agent::{Agent, agent, json_of};
@@ -124,6 +125,54 @@ fn an_agent_terrain_edit_adds_a_row_without_a_place() {
     assert!(
         a.app().edit.session().unwrap().last_step().is_some(),
         "the row names the undo step the edit made"
+    );
+}
+
+#[test]
+fn ground_stroke_add_through_editor() {
+    let mut a = agent(true);
+    let args = json!({
+        "points": [[700, 700], [720, 700]],
+        "radius_m": 8.0,
+        "class": "tarmac",
+        "edge_m": 0.0,
+    });
+    let added = json_of(&a.call("ground_stroke_add", &args));
+    assert_eq!(added["by"], "ai");
+    assert_eq!(added["class"], "tarmac");
+
+    // the row of the chat, and the undo step it names
+    let rows = map_edit_rows(&a);
+    assert_eq!(rows.len(), 1, "one row for the agent's stroke: {rows:?}");
+    let (label, at) = rows.first().expect("one row");
+    assert_eq!(label, "Painted a ground stroke");
+    assert_eq!(*at, None, "the roads do not frame a ground edit");
+    let step = a.app().edit.session().unwrap().last_step();
+    assert!(step.is_some(), "the row names the undo step the edit made");
+
+    // the file has the stroke, and the map shows the class where it was painted
+    assert_eq!(
+        a.app().edit.session().unwrap().source.ground.strokes.len(),
+        1
+    );
+    step_until(&mut a.h, |h| {
+        h.state().job.is_none()
+            && matches!(&h.state().heightmap, HeightmapState::Ready(data) if data.surfaces.at(710.0, 700.0) == SurfaceClass::Tarmac)
+    });
+    let HeightmapState::Ready(data) = &a.app().heightmap else {
+        panic!("the map is not read");
+    };
+    assert_eq!(
+        data.surfaces.at(710.0, 700.0),
+        SurfaceClass::Tarmac,
+        "the agent's stroke is on the ground of the editor"
+    );
+
+    // and Ctrl+Z takes it back out of the file and off the map
+    a.app_mut().agent_undo(step.expect("a step"));
+    assert_eq!(
+        a.app().edit.session().unwrap().source.ground.strokes.len(),
+        0
     );
 }
 

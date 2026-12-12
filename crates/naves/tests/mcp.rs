@@ -191,6 +191,11 @@ async fn lists_tools() {
             "bridge_replace",
             "build",
             "catalog_search",
+            "ground_area_add",
+            "ground_area_change",
+            "ground_delete",
+            "ground_list",
+            "ground_stroke_add",
             "guide",
             "heightmap_stats",
             "imagery_fetch",
@@ -1634,6 +1639,244 @@ async fn an_agent_changes_a_shape_and_its_stage() {
         "{}",
         text(&unknown)
     );
+}
+
+// --- ground edits --------------------------------------------------------------------------------------------------
+
+fn ground_edits(f: &Fixture) -> GroundEdits {
+    GroundEdits::load(&f.proj).unwrap()
+}
+
+async fn list_ground(f: &Fixture, rect: Value) -> Value {
+    json_of(&call(f, "ground_list", rect).await)
+}
+
+#[tokio::test]
+async fn an_agent_paints_a_ground_stroke() {
+    use naves_core::edits::{By, ClassSet, EdgeSet};
+
+    let f = start().await;
+    let args = json!({
+        "points": [[700, 700], [720, 710]],
+        "radius_m": 6.0,
+        "class": "tarmac",
+        "edge_m": 0.0,
+    });
+    let added = json_of(&call(&f, "ground_stroke_add", args).await);
+    assert_eq!(added["by"], "ai");
+    assert_eq!(added["class"], "tarmac");
+    assert_eq!(added["edge_m"], 0.0);
+    assert_eq!(added["radius_m"], 6.0);
+    assert_eq!(added["points"], json!([[700.0, 700.0], [720.0, 710.0]]));
+
+    let listed = list_ground(&f, json!({"x0": 690, "y0": 690, "x1": 800, "y1": 800})).await;
+    assert_eq!(listed["strokes"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["strokes"][0], added);
+    assert_eq!(listed["areas"].as_array().unwrap().len(), 0);
+    // a rectangle beside the stroke lists nothing
+    let beside = list_ground(&f, json!({"x0": 0, "y0": 0, "x1": 300, "y1": 300})).await;
+    assert_eq!(beside["strokes"].as_array().unwrap().len(), 0, "{beside}");
+
+    let edits = ground_edits(&f);
+    assert_eq!(edits.strokes.len(), 1);
+    assert_eq!(edits.strokes[0].by, By::Ai);
+    assert_eq!(
+        edits.strokes[0].class,
+        Some(ClassSet::Class(SurfaceClass::Tarmac))
+    );
+    assert_eq!(edits.strokes[0].edge_m, Some(EdgeSet::Metres(0.0)));
+    assert_eq!(edits.areas.len(), 0);
+
+    // the painted class is on the map of the server, without a build
+    let args = json!({"x0": 660, "y0": 660, "x1": 760, "y1": 760, "px": 100, "overlay": "surface"});
+    let seen = colours(&call(&f, "render_topdown", args).await);
+    assert!(
+        seen.contains_key(&SurfaceClass::Tarmac.rgb()),
+        "the stroke is on the ground: {seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_paints_a_ground_area() {
+    use naves_core::edits::{By, ClassSet, EdgeSet};
+
+    let f = start().await;
+    let args = json!({
+        "points": [[700, 700], [760, 700], [760, 760], [700, 760]],
+        "class": "sand",
+        "edge_m": "auto",
+    });
+    let added = json_of(&call(&f, "ground_area_add", args).await);
+    assert_eq!(added["by"], "ai");
+    assert_eq!(added["class"], "sand");
+    assert_eq!(added["edge_m"], "auto");
+    assert_eq!(added["points"].as_array().unwrap().len(), 4);
+
+    let listed = list_ground(&f, json!({"x0": 650, "y0": 650, "x1": 800, "y1": 800})).await;
+    assert_eq!(listed["areas"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["areas"][0], added);
+    assert_eq!(listed["strokes"].as_array().unwrap().len(), 0);
+
+    let edits = ground_edits(&f);
+    assert_eq!(edits.areas.len(), 1);
+    assert_eq!(edits.areas[0].by, By::Ai);
+    assert_eq!(
+        edits.areas[0].class,
+        Some(ClassSet::Class(SurfaceClass::Sand))
+    );
+    assert_eq!(edits.areas[0].edge_m, Some(EdgeSet::Auto));
+
+    // an outline of two points is no area
+    let too_few = call(
+        &f,
+        "ground_area_add",
+        json!({"points": [[700, 700], [760, 700]], "class": "sand"}),
+    )
+    .await;
+    assert_eq!(too_few.is_error, Some(true));
+    assert_eq!(ground_edits(&f).areas.len(), 1, "nothing was added");
+}
+
+#[tokio::test]
+async fn an_agent_changes_a_ground_area() {
+    use naves_core::edits::{ClassSet, EdgeSet};
+
+    let f = start().await;
+    let added = json_of(
+        &call(
+            &f,
+            "ground_area_add",
+            json!({
+                "points": [[700, 700], [760, 700], [760, 760], [700, 760]],
+                "class": "sand",
+            }),
+        )
+        .await,
+    );
+    let id = added["id"].as_u64().unwrap();
+
+    // the edge alone: the class stays
+    let changed = json_of(&call(&f, "ground_area_change", json!({"id": id, "edge_m": 2.5})).await);
+    assert_eq!(changed["id"], added["id"]);
+    assert_eq!(changed["class"], "sand", "what is left out stays");
+    assert_eq!(changed["edge_m"], 2.5);
+    let edits = ground_edits(&f);
+    assert_eq!(edits.areas[0].edge_m, Some(EdgeSet::Metres(2.5)));
+    assert_eq!(
+        edits.areas[0].class,
+        Some(ClassSet::Class(SurfaceClass::Sand))
+    );
+
+    // the points and the class; the edge stays
+    let changed = json_of(
+        &call(
+            &f,
+            "ground_area_change",
+            json!({
+                "id": id,
+                "points": [[700, 700], [740, 700], [740, 740]],
+                "class": "auto",
+            }),
+        )
+        .await,
+    );
+    assert_eq!(changed["points"].as_array().unwrap().len(), 3);
+    assert_eq!(changed["class"], "auto");
+    assert_eq!(changed["edge_m"], 2.5, "what is left out stays");
+    let edits = ground_edits(&f);
+    assert_eq!(edits.areas[0].class, Some(ClassSet::Auto));
+    assert_eq!(edits.areas[0].ring.len(), 3);
+
+    let unknown = call(&f, "ground_area_change", json!({"id": 99, "edge_m": 1.0})).await;
+    assert_eq!(unknown.is_error, Some(true));
+    assert!(
+        text(&unknown).contains("unknown area"),
+        "{}",
+        text(&unknown)
+    );
+}
+
+#[tokio::test]
+async fn ground_delete_removes_one() {
+    let f = start().await;
+    let area = json_of(
+        &call(
+            &f,
+            "ground_area_add",
+            json!({
+                "points": [[700, 700], [760, 700], [760, 760], [700, 760]],
+                "edge_m": 3.0,
+            }),
+        )
+        .await,
+    );
+    let stroke = json_of(
+        &call(
+            &f,
+            "ground_stroke_add",
+            json!({"points": [[300, 300]], "radius_m": 4.0, "class": "soil"}),
+        )
+        .await,
+    );
+    let (area, stroke) = (area["id"].as_u64().unwrap(), stroke["id"].as_u64().unwrap());
+    assert_eq!(
+        ground_edits(&f).areas.len() + ground_edits(&f).strokes.len(),
+        2
+    );
+
+    let deleted = json_of(&call(&f, "ground_delete", json!({"id": area})).await);
+    assert_eq!(deleted, json!({"deleted": area}));
+    let edits = ground_edits(&f);
+    assert_eq!(edits.areas.len(), 0);
+    assert_eq!(edits.strokes.len(), 1);
+    assert_eq!(edits.strokes[0].id, stroke);
+
+    let again = call(&f, "ground_delete", json!({"id": area})).await;
+    assert_eq!(again.is_error, Some(true));
+    let message = text(&again);
+    assert!(message.contains(&area.to_string()), "{message}");
+    assert!(message.contains("unknown stroke or area"), "{message}");
+}
+
+#[tokio::test]
+async fn stroke_without_class_or_edge_is_refused() {
+    let f = start().await;
+    let result = call(
+        &f,
+        "ground_stroke_add",
+        json!({"points": [[700, 700], [720, 710]], "radius_m": 6.0}),
+    )
+    .await;
+    assert_eq!(result.is_error, Some(true));
+    let message = text(&result);
+    assert!(message.contains("class, edge_m or both"), "{message}");
+    let edits = ground_edits(&f);
+    assert_eq!(edits.strokes.len(), 0, "nothing was written");
+    assert_eq!(edits.areas.len(), 0);
+
+    // a class that is no class id names the ids
+    let bad = call(
+        &f,
+        "ground_stroke_add",
+        json!({"points": [[700, 700]], "radius_m": 6.0, "class": "asphalt"}),
+    )
+    .await;
+    assert_eq!(bad.is_error, Some(true));
+    assert!(text(&bad).contains("tarmac"), "{}", text(&bad));
+    assert_eq!(ground_edits(&f).strokes.len(), 0, "nothing was written");
+
+    // an edge beyond the widest soft edge
+    let wide = call(
+        &f,
+        "ground_area_add",
+        json!({
+            "points": [[700, 700], [760, 700], [760, 760]],
+            "edge_m": 40.0,
+        }),
+    )
+    .await;
+    assert_eq!(wide.is_error, Some(true));
+    assert!(text(&wide).contains("edge"), "{}", text(&wide));
 }
 
 #[tokio::test]

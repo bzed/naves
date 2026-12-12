@@ -23,10 +23,10 @@ does not take is an error and the file stays as it was.
 
 Positions are map metres from the south-west corner of the map: x grows east, y grows north, and the map spans 0 to
 `map_size_m` (in `heightmap_stats`). A rectangle is `x0, y0` for its south-west and `x1, y1` for its north-east
-corner, and that is what `render_topdown`, `roads_list`, `terrain_list` and `objects_list` take. The tools turn
-these into latitude and longitude with the project's projection, so a place the user names, a place on the map and
-an OpenStreetMap feature are the same place. Road ids are strings (`"812"`, `"u3"`); terrain ids and object ids are
-numbers.
+corner, and that is what `render_topdown`, `roads_list`, `terrain_list`, `ground_list` and `objects_list` take. The
+tools turn these into latitude and longitude with the project's projection, so a place the user names, a place on
+the map and an OpenStreetMap feature are the same place. Road ids are strings (`"812"`, `"u3"`); terrain, ground and
+object ids are numbers.
 
 ## The data and where it comes from
 
@@ -68,48 +68,50 @@ cut and fill the roads and the earthwork did, and `too_steep_to_walk`; on Roads 
 Look first, then change, then check, and build last.
 
 - `guide`: this text. Call it again rather than guessing.
-- `project_get`: the project as JSON. The first thing to read when you need to know where the map is, how big it
-  is or which files it uses.
-- `project_set`: change one field of `naves.toml`. The editor shows the value at once and the map is made again
-  when the field changes the map.
-- `heightmap_stats`: the lowest and highest height, the vertices per side, the vertex spacing and `map_size_m`. A
-  quick check that the map can be made at all, and how large a rectangle is worth asking for.
+- `project_get`: the project as JSON: where the map is, how big it is and which files it uses.
+- `project_set`: change one field of `naves.toml`; the map is made again when the field changes it.
+- `heightmap_stats`: the lowest and highest height, the vertex spacing and `map_size_m`: whether the map can be
+  made, and how large a rectangle is worth asking for.
 <!-- the tools only the editor serves -->
-- `render_topdown`: a PNG of a rectangle, north up, with an overlay and the layers you ask for. This is how to
-  look at the map. The road layers generate the roads first, which needs the DayZ Server install.
+- `render_topdown`: a PNG of a rectangle, north up, with an overlay and the layers you ask for: how to look at the
+  map. The road layers generate the roads first.
 - `osm_import`: make or refresh the project's OpenStreetMap copy. Needed before the `osm_` tools and before a
   build in a new project.
-- `osm_kinds`: how many features of each kind touch the map (road, path, waterway, woodland, tree, building,
-  settlement, barrier, power, …), so that you know what the data holds before you ask for it.
+- `osm_kinds`: how many features of each kind touch the map (road, waterway, woodland, tree, building, …), before
+  you ask for them.
 - `osm_features`: the features of one kind in a rectangle, with their tags and points, 200 to a page.
-- `roads_list`: the roads and paths that touch a rectangle, with the edits applied: id, origin (`osm`, `edited`,
-  `new`), tags and points. Read a road before you change it.
+- `roads_list`: the roads and paths of a rectangle, with the edits applied: id, origin, tags and points. Read a
+  road before you change it.
 - `road_add`: add a road or path from its points and tags; returns the new way with its id.
 - `road_modify`: replace the points, the tags or both of a road, by its id.
 - `road_delete`: delete a road by its id.
 - `road_reset`: drop the edit of a road, so that OpenStreetMap has it again.
-- `roads_stats`: the numbers of the generated roads: kilometres per surface, pieces and stretches, the steepest
-  grade, the deepest cut and highest fill, the length no vehicle can drive. Generates the roads.
-- `terrain_list`: the earthwork shapes and brush strokes of `edits/terrain.toml` in a rectangle, each with its id
-  and points. Read them before you add to the ground.
+- `roads_stats`: kilometres per surface, pieces, the steepest grade, the length no vehicle can drive. Generates
+  the roads.
+- `terrain_list`: the earthwork shapes and brush strokes of `edits/terrain.toml` in a rectangle, each with its id.
+  Read them before you add to the ground.
 - `terrain_shape_add`: an earthwork shape from its outline (pad, cut, fill, mound, pit) or its centre line (ramp,
   ditch, embankment, terrace) and its target height, height or width.
 - `terrain_shape_change`: replace the points, the height, the width or the stage of a shape; the rest stays.
 - `terrain_stroke_add`: a brush stroke, `raise`, `lower`, `smooth` or `flatten`, along points with a radius and a
   strength.
 - `terrain_delete`: take a shape or a stroke away, so that the ground is as it was.
-- `catalog_search`: the game's models whose path or group holds every word, with their length, width and
-  footprint. `model_place` takes a path from here.
-- `objects_list`: what `edits/objects.toml` places and changes in a rectangle: placed models, edits of generated
-  objects and bridge replacements; with the bridge spans of the last build.
-- `model_place`: place a model of the catalogue at a point, turned, scaled and over the ground.
+- `ground_list`: the classes and soft edges painted in `edits/ground.toml` in a rectangle.
+- `ground_stroke_add`: paint a class, a soft edge (0 to 32 map metres) or both along points, radius in real metres.
+- `ground_area_add`: paint a class, a soft edge or both inside an outline.
+- `ground_area_change`: replace the points, the class or the edge of a painted area; the rest stays.
+- `ground_delete`: take a painted stroke or area away, so the ground is as it was.
+- `catalog_search`: the game's models whose path or group holds every word, with their length and width.
+  `model_place` takes a path from here.
+- `objects_list`: what `edits/objects.toml` places and changes in a rectangle: models, object edits, bridge
+  replacements and the spans of the last build.
+- `model_place`: place a catalogue model at a point, turned, scaled and over the ground.
 - `model_change`: move, turn, scale or remove a model you placed.
-- `object_edit`: move, delete or replace an object the build generated (a building, a tree, a road part) by the
-  id `objects_list` gives it.
-- `bridge_replace`: replace a whole bridge span of the last build with a model, laid at the model's own size.
+- `object_edit`: move, delete or replace an object the build generated, by the id `objects_list` gives it.
+- `bridge_replace`: replace a whole bridge span of the last build with a model, laid at its own size.
 - `object_delete`: drop a placed model, an object edit or a bridge replacement, and the earthwork made for it.
-- `validation_list`: what is wrong with the generated roads, each finding with its rule and its position. Use it
-  after you changed a road, together with a `render_topdown` that has the road layers on.
+- `validation_list`: what is wrong with the generated roads, each with its rule and its position. Use it after you
+  changed a road, with a `render_topdown` that has the road layers on.
 - `imagery_options`: the imagery the area has, with its licences and credits.
 - `imagery_fetch`: download one source of that catalogue into the project.
 - `build`: build the mod and the mission. The last step, when the map is right; it takes minutes.
@@ -133,9 +135,9 @@ joined.
 
 ## What the tools cannot do
 
-The tools change three things: the roads, the ground (the earthwork shapes and the brush strokes of
-`edits/terrain.toml`) and the objects (the models you place from the catalogue, and the objects and bridges the
-build generated, which the entries of `edits/objects.toml` move, delete or replace). Nothing else: the
+The tools change the roads, the terrain (the earthwork shapes and the brush strokes of `edits/terrain.toml`), the
+ground cover (`edits/ground.toml`) and the objects (the models you place, and the objects and bridges the build
+generated, which `edits/objects.toml` moves, deletes or replaces). Nothing else: the
 OpenStreetMap features of every other kind, the land cover, the elevation files and the imagery files cannot be
 added to the project or moved — `project_set` can list another file in `sources`, it cannot fetch one, and
 `imagery_fetch` is the only tool that downloads anything. When the user wants something the tools cannot do, say

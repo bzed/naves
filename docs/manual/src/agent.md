@@ -139,7 +139,8 @@ settings with **New chat** (or **Start again** once the agent has stopped) at th
   **A picture (image/jpeg), not shown**.
 - **Changes to the map** get a row the editor writes as the change happens, in the words of the tool that made it:
   **◆ Changed way 8421**, **Added a way**, **Deleted way 312**, **Reset way 8421 to OpenStreetMap**, and for the other
-  edit files **Added a brush stroke**, **Placed a model**, **Changed object road/123:1-5/4** or **Deleted object 12**.
+  edit files **Added a brush stroke**, **Painted a ground stroke**, **Painted a ground area**, **Placed a model**,
+  **Changed object road/123:1-5/4** or **Deleted object 12**.
   **Go to** frames the place as a Problems row does, and **Undo** takes the change back the way Ctrl+Z does — only
   while the change is still the newest edit, so that a row never undoes what you did after it. Pointing at a row, or
   giving its buttons the keyboard, draws the place of the row on the map as a dashed outline. A change of the ground or
