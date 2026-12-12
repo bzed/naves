@@ -37,6 +37,7 @@ pub mod projection;
 pub mod qp;
 pub mod rail;
 pub mod railbed;
+pub mod railclear;
 pub mod railgraph;
 mod railswitch;
 pub mod railwiden;

@@ -9289,6 +9289,29 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
         "RAIL widened_curves {} unreached {} max_move_m {:.2}",
         report.widened_curves, report.widen_unreached, report.widen_max_move_m
     );
+    println!(
+        "RAIL clearance_moved_m {:.2} runs_before {} runs_after {}",
+        report.clearance_moved_m,
+        report.clearance_before.len(),
+        report.clearance_after.len()
+    );
+    for (label, runs) in [
+        ("before", &report.clearance_before),
+        ("after", &report.clearance_after),
+    ] {
+        for run in runs {
+            println!(
+                "RAIL clearance_{label} {} road {} at ({:.0}, {:.0}) edge distance {:.1} m short {:.1} m over {:.0} m",
+                run.stretch,
+                run.road,
+                run.at.0,
+                run.at.1,
+                run.distance_m,
+                run.shortfall_m,
+                run.length_m
+            );
+        }
+    }
     println!("RAIL max_grade {:.4}", report.max_grade);
     println!("RAIL max_grade_change {:.4}", report.max_grade_change);
     println!("RAIL bed_cut_m3 {:.0}", report.cut_m3);

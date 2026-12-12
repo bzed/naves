@@ -810,6 +810,50 @@ fn the_grid_solve_gives_the_double_track_its_wider_bed() {
 }
 
 #[test]
+fn a_rail_beside_a_road_is_moved_away_to_the_clearance_and_what_is_left_short_is_reported() {
+    // R39: the road (way 30, 4 m from the double track of way 20) never moves; the track is moved away from it, between the ends it
+    // cannot move (the ends of the line are held), so the middle gets the room (road edge + 6 m) and the ends stay short and are told
+    let (_dir, env, proj) = setup();
+    let p = project_full(&proj, rails_and(|w| w.beside = true));
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let roads: Vec<_> = on
+        .objects
+        .iter()
+        .filter(|o| {
+            o.id.as_ref()
+                .is_some_and(|id| id.feature.starts_with("30:"))
+        })
+        .collect();
+    assert!(roads.len() > 4);
+    // the road's line through its first and last piece
+    let (a, b) = (roads[0], roads[roads.len() - 1]);
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let length = dx.hypot(dy);
+    let across = |x: f64, y: f64| ((x - a.x) * dy - (y - a.y) * dx).abs() / length;
+    let middle: Vec<f64> = stretch_objects(&on, "20:")
+        .iter()
+        .filter(|q| q.2 > 400.0 && q.2 < 600.0)
+        .map(|q| across(q.2, q.3))
+        .collect();
+    assert_ne!(middle.len(), 0);
+    // the road is 7 m wide (3.5 m to its edge): the track centre stands at least 3.5 + 6 m from its line, less a metre of fit
+    for d in &middle {
+        assert!(
+            *d >= 3.5 + naves_core::railclear::RAIL_ROAD_CLEARANCE_M - 1.0,
+            "{d} m from the road, {middle:?}"
+        );
+    }
+    // and the part that could not be moved is told with its shortfall
+    assert!(
+        on.violations
+            .iter()
+            .any(|v| v.rule.id() == "road_rail_conflict" && v.message.contains("clearance")),
+        "{:?}",
+        on.violations
+    );
+}
+
+#[test]
 fn side_by_side_rail_and_road_conflict_is_reported() {
     let (_dir, env, proj) = setup();
     let p = project_full(
@@ -839,13 +883,17 @@ fn side_by_side_rail_and_road_conflict_is_reported() {
     assert!(!conflicts.is_empty(), "{:?}", on.violations);
     // both stretches are named
     assert!(
-        conflicts
-            .iter()
-            .all(|v| v.message.contains("30:") && v.message.contains("20:")),
+        conflicts.iter().all(
+            |v| (v.message.contains("30:") || v.message.contains("way/30"))
+                && v.message.contains("20:")
+        ),
         "{conflicts:?}"
     );
     // in addition to the road's own finding, at the same place
-    for c in &conflicts {
+    for c in conflicts
+        .iter()
+        .filter(|c| !c.message.contains("clearance"))
+    {
         assert!(
             on.violations.iter().any(|v| v.at == c.at
                 && matches!(
@@ -1411,7 +1459,7 @@ fn track_pieces_on_a_grade_are_pitched_and_their_joints_meet_to_a_centimetre() {
     let mut joints = 0;
     for pair in pieces.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
-        if (a.0 - b.0).hypot(a.1 - b.1) > (a.5 + b.5) / 2.0 + 1.0 {
+        if (a.0 - b.0).hypot(a.1 - b.1) > f64::midpoint(a.5, b.5) + 1.0 {
             continue;
         }
         joints += 1;

@@ -185,6 +185,13 @@ pub struct RailReport {
     pub widen_unreached: usize,
     /// The furthest a widened line lies from the line of OpenStreetMap, in metres.
     pub widen_max_move_m: f64,
+    /// The furthest a railway line was moved away from a road for its clearance, in metres.
+    pub clearance_moved_m: f64,
+    /// The runs closer to a road than [`naves_core::railclear::RAIL_ROAD_CLEARANCE_M`] on the lines of OpenStreetMap, before
+    /// the move.
+    pub clearance_before: Vec<ClearanceRun>,
+    /// The runs that are still short after the move (each is a `road_rail_conflict` finding).
+    pub clearance_after: Vec<ClearanceRun>,
 }
 
 impl RailTrack {
@@ -267,6 +274,9 @@ impl RailTrack {
             widened_curves: self.widened_curves,
             widen_unreached: self.widen_unreached,
             widen_max_move_m: self.widen_max_move_m,
+            clearance_moved_m: self.clearance_moved_m,
+            clearance_before: self.clearance_before.clone(),
+            clearance_after: self.clearance.clone(),
         }
     }
 }
@@ -1662,6 +1672,8 @@ pub struct RailTrack {
     /// The crossing blocks that stand with their top flush with the road ([`naves_core::rail::CROSSING_BLOCK_TOP_Y`]): they do
     /// not sink into the bed with the track ([`RailTrack::sink_of`]); their level height is already the origin's.
     flush: BTreeSet<ObjectId>,
+    /// The roads that platforms and the railway keep their room from (the roads never move).
+    neighbours: Vec<naves_core::railclear::Neighbour>,
     /// Every level crossing that was found, before the heights are checked: `sites` are the ones that keep one.
     candidates: Vec<CrossingCandidate>,
     /// The rail stretches as the objects of their points are placed on them (indexed like the graph the points were found
@@ -1694,10 +1706,120 @@ pub struct RailTrack {
     pub widen_unreached: usize,
     /// The furthest a widened line lies from the line of OpenStreetMap, in metres.
     pub widen_max_move_m: f64,
+    /// The furthest a railway line was moved away from a road for its clearance ([`naves_core::railclear::RAIL_ROAD_CLEARANCE_M`]),
+    /// in metres.
+    pub clearance_moved_m: f64,
+    /// The runs closer to a road than the clearance on the lines of OpenStreetMap.
+    pub clearance_before: Vec<ClearanceRun>,
+    /// What is still short of the clearance after the move: one entry for each run of a stretch beside a road.
+    pub clearance: Vec<ClearanceRun>,
     /// The railways as they were placed: the rail stretches with the lines that tight curves were widened to. Every later
     /// stage that reads the railways (signals, platforms, crossings, bridge spans, the height solves) takes them from here,
     /// not from the lines of OpenStreetMap.
     pub rails: naves_core::roadnet::Rails,
+}
+
+/// A run of a railway stretch that is closer to a road than the clearance: where it is worst and by how much.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ClearanceRun {
+    /// The railway stretch.
+    pub stretch: String,
+    /// The id of the road.
+    pub road: String,
+    /// Where the run is worst.
+    pub at: (f64, f64),
+    /// The distance from the track centre to the road's edge there, in metres.
+    pub distance_m: f64,
+    /// How much short of the clearance, in metres.
+    pub shortfall_m: f64,
+    /// The length of the run in metres.
+    pub length_m: f64,
+}
+
+/// The runs of the stretches of `rails` that are closer to a road of `neighbours` than the clearance (abandoned lines, bridges and
+/// tunnels are not looked at: a trackbed ranks below the roads).
+fn clearance_table(
+    rails: &naves_core::roadnet::Rails,
+    neighbours: &[(String, naves_core::railclear::Neighbour)],
+    tags: &dyn Fn(&naves_core::roadnet::Stretch) -> (bool, bool, u8),
+) -> Vec<ClearanceRun> {
+    let just: Vec<naves_core::railclear::Neighbour> =
+        neighbours.iter().map(|(_, n)| n.clone()).collect();
+    let mut out = Vec::new();
+    for stretch in &rails.stretches {
+        if stretch.bridge
+            || stretch.tunnel
+            || tags(stretch).0
+            || !naves_core::catalog::Family::RAILS.contains(&stretch.family)
+        {
+            continue;
+        }
+        let found = naves_core::railclear::shortfalls(
+            &stretch.points,
+            &just,
+            naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+        );
+        let mut roads: Vec<usize> = found.iter().map(|f| f.road).collect();
+        roads.sort_unstable();
+        roads.dedup();
+        for road in roads {
+            let mine: Vec<_> = found.iter().filter(|f| f.road == road).collect();
+            // a run is a part of the line whose samples follow each other (the samples are 4 m apart at most)
+            let mut runs: Vec<Vec<&naves_core::railclear::Shortfall>> = Vec::new();
+            for f in mine {
+                match runs.last_mut() {
+                    Some(run)
+                        if run
+                            .last()
+                            .is_some_and(|l| (l.at.0 - f.at.0).hypot(l.at.1 - f.at.1) < 6.0) =>
+                    {
+                        run.push(f);
+                    }
+                    _ => runs.push(vec![f]),
+                }
+            }
+            for run in runs {
+                let Some(worst) = run
+                    .iter()
+                    .max_by(|a, b| a.shortfall_m.total_cmp(&b.shortfall_m))
+                else {
+                    continue;
+                };
+                out.push(ClearanceRun {
+                    stretch: stretch.id.clone(),
+                    road: neighbours
+                        .get(road)
+                        .map(|n| n.0.clone())
+                        .unwrap_or_default(),
+                    at: worst.at,
+                    distance_m: worst.distance_m,
+                    shortfall_m: worst.shortfall_m,
+                    length_m: f64::from(u32::try_from(run.len()).unwrap_or(u32::MAX)) * 4.0,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The `road_rail_conflict` findings of the runs that the move could not give their clearance.
+fn clearance_findings(runs: &[ClearanceRun]) -> Vec<Violation> {
+    runs.iter()
+        .map(|run| Violation {
+            rule: Rule::RoadRailConflict,
+            at: run.at,
+            message: format!(
+                "railway stretch {} is {:.1} m from the edge of road {} over {:.0} m, {:.1} m less than the {:.1} m clearance: the \
+                 line could not be moved far enough (the road never moves)",
+                run.stretch,
+                run.distance_m,
+                run.road,
+                run.length_m,
+                run.shortfall_m,
+                naves_core::railclear::RAIL_ROAD_CLEARANCE_M
+            ),
+        })
+        .collect()
 }
 
 /// The slot of the first object of the crossings of a rail stretch: the pieces of the track use the slots below it (the
@@ -1907,6 +2029,69 @@ impl RailTrack {
                 )
             },
         );
+        // a platform piece with no room beside its track (a road, the bed of another track) is not placed (R43): it would stand
+        // on it. Each run of dropped pieces is a finding with its shortfall
+        let trackbeds: BTreeSet<&str> = self
+            .beds
+            .iter()
+            .filter(|b| b.trackbed)
+            .map(|b| b.stretch.as_str())
+            .collect();
+        let mut dropped: Vec<(ObjectId, (f64, f64), f64)> = Vec::new();
+        let made: Vec<_> = made
+            .into_iter()
+            .filter(|m| {
+                if !m.object.model.to_lowercase().contains("platform") {
+                    return true;
+                }
+                let tracks: Vec<&[(f64, f64)]> = self
+                    .rails
+                    .stretches
+                    .iter()
+                    .filter(|s| {
+                        s.id != m.object.id.feature
+                            && !s.tunnel
+                            && !s.bridge
+                            && naves_core::catalog::Family::RAILS.contains(&s.family)
+                            && !trackbeds.contains(s.id.as_str())
+                    })
+                    .map(|s| s.points.as_slice())
+                    .collect();
+                match naves_core::railclear::platform_shortfall(
+                    (m.object.x, m.object.y),
+                    &self.neighbours,
+                    &tracks,
+                ) {
+                    Some(short) => {
+                        dropped.push((m.object.id.clone(), (m.object.x, m.object.y), short));
+                        false
+                    }
+                    None => true,
+                }
+            })
+            .collect();
+        self.violations
+            .retain(|v| !v.message.starts_with("platform at "));
+        dropped.sort_by(|a, b| (&a.0.feature, a.0.slot).cmp(&(&b.0.feature, b.0.slot)));
+        let mut told: Option<(String, u32)> = None;
+        for (id, at, short) in dropped {
+            let follows = told
+                .as_ref()
+                .is_some_and(|(f, slot)| *f == id.feature && id.slot.saturating_sub(*slot) <= 2);
+            told = Some((id.feature.clone(), id.slot));
+            if follows {
+                continue;
+            }
+            self.violations.push(Violation {
+                rule: Rule::RoadRailConflict,
+                at,
+                message: format!(
+                    "platform at railway stretch {}: no room beside the track, {:.1} m short of the clearance from a road or another \
+                     track (the road never moves): the platform is not placed here",
+                    id.feature, short
+                ),
+            });
+        }
         self.platforms_made = made.iter().filter(|m| m.platform).count();
         for m in made {
             self.levels.insert(
@@ -2469,6 +2654,8 @@ fn carry_widening(before: Option<RailTrack>, mut track: RailTrack) -> RailTrack 
         track.widened_curves += before.widened_curves;
         track.widen_unreached += before.widen_unreached;
         track.widen_max_move_m = track.widen_max_move_m.max(before.widen_max_move_m);
+        track.clearance_moved_m = track.clearance_moved_m.max(before.clearance_moved_m);
+        track.clearance_before = before.clearance_before;
     }
     track
 }
@@ -2958,9 +3145,52 @@ fn place_rails(
         .filter(|f| matches!(f.kind, FeatureKind::Road { tunnel: false, .. }))
         .map(|f| f.points.clone())
         .collect();
+    // the roads a railway keeps its distance from (R39): their half widths; the roads never move
+    let neighbours: Vec<(String, naves_core::railclear::Neighbour)> = features
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FeatureKind::Road {
+                family,
+                bridge: false,
+                tunnel: false,
+                ..
+            } => Some((
+                f.id.clone(),
+                naves_core::railclear::Neighbour {
+                    line: f.points.clone(),
+                    half_width: family.width_m() / 2.0,
+                },
+            )),
+            _ => None,
+        })
+        .collect();
+    let just_neighbours: Vec<naves_core::railclear::Neighbour> =
+        neighbours.iter().map(|(_, n)| n.clone()).collect();
+    // a line that runs closer to a road than the clearance is moved away from it before the track is fitted; the bed's own cut and
+    // fill make the room it stands on
+    track.clearance_before = clearance_table(rails, &neighbours, &tags);
+    track.neighbours.clone_from(&just_neighbours);
+    let mut pushed_stretches = rails.stretches.clone();
+    for stretch in &mut pushed_stretches {
+        let kept = stretch.bridge
+            || stretch.tunnel
+            || tags(stretch).0
+            || !naves_core::catalog::Family::RAILS.contains(&stretch.family);
+        if kept {
+            continue;
+        }
+        if let Some((line, moved)) = naves_core::railclear::push_from_roads(
+            &stretch.points,
+            &just_neighbours,
+            naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+        ) {
+            stretch.points = line;
+            track.clearance_moved_m = track.clearance_moved_m.max(moved);
+        }
+    }
     let (stretches, mut lines, widening) = place_widened_rails(
         catalog,
-        &rails.stretches,
+        &pushed_stretches,
         &|s| tags(s).1,
         &|s| tags(s).0,
         &|s| s.tunnel || tags(s).0,
@@ -2986,6 +3216,10 @@ fn place_rails(
     track.widen_max_move_m = widening.max_move_m;
     // the widened lines are the rails from here on, for every later stage (see `RailTrack::rails`)
     track.rails = widened.clone();
+    track.clearance = clearance_table(&widened, &neighbours, &tags);
+    track
+        .violations
+        .extend(clearance_findings(&track.clearance));
     let rails = &widened;
     // no piece is placed outside the map: a chain of bridge models that covers its line may reach past the cut at the
     // map's edge
@@ -5876,20 +6110,42 @@ mod tests {
         track.solved(vec![strip(120.0)]);
         // a block and, on a road of class tertiary, two barriers
         assert_eq!(track.objects.len(), 3, "{:?}", track.objects);
+        // the block's origin stands 1.058 m below the road's surface (its top is flush), the barriers at the rail's height
+        let flush = naves_core::rail::CROSSING_BLOCK_TOP_Y;
         assert!(
             track
                 .levels
                 .values()
-                .all(|l| (l.height - 120.0).abs() < 1e-9)
+                .all(|l| (l.height - 120.0).abs() < 1e-9
+                    || (l.height - (120.0 - flush)).abs() < 1e-9)
+        );
+        assert_eq!(
+            track
+                .levels
+                .values()
+                .filter(|l| (l.height - (120.0 - flush)).abs() < 1e-9)
+                .count(),
+            1
         );
         // solved again: the objects are replaced, not doubled
         track.solved(vec![strip(110.0)]);
         assert_eq!(track.objects.len(), 3);
+        // the block's origin stands 1.058 m below the road's surface (its top is flush), the barriers at the rail's height
+        let flush = naves_core::rail::CROSSING_BLOCK_TOP_Y;
         assert!(
             track
                 .levels
                 .values()
-                .all(|l| (l.height - 110.0).abs() < 1e-9)
+                .all(|l| (l.height - 110.0).abs() < 1e-9
+                    || (l.height - (110.0 - flush)).abs() < 1e-9)
+        );
+        assert_eq!(
+            track
+                .levels
+                .values()
+                .filter(|l| (l.height - (110.0 - flush)).abs() < 1e-9)
+                .count(),
+            1
         );
     }
 

@@ -1728,7 +1728,7 @@ mod lines {
         assert_eq!(first.kind, PlacedKind::Piece);
         assert_eq!(first.family, Family::Rail);
         assert!(!first.drivable);
-        assert!((first.width - 6.0).abs() < 1e-12);
+        assert!((first.width - naves_core::rail::RAIL_BED_SINGLE_M).abs() < 1e-12);
         // the slot is the object's: the stretch and the index in it
         assert_eq!(first.slot.stretch, lines[0].stretch);
         assert_eq!(first.slot.index, 0);
@@ -2645,7 +2645,14 @@ mod earthwork {
         let whole = strip(100.0, RAIL_BED_SINGLE_M / 2.0, RAIL_RANK);
         let runs = bed_strips(std::slice::from_ref(&whole), &ids, &bed);
         let halves: Vec<f64> = runs.iter().map(|s| s.half_width).collect();
-        assert_eq!(halves, [3.0, 5.25, 3.0]);
+        assert_eq!(
+            halves,
+            [
+                RAIL_BED_SINGLE_M / 2.0,
+                RAIL_BED_DOUBLE_M / 2.0,
+                RAIL_BED_SINGLE_M / 2.0
+            ]
+        );
         // the runs join: each starts where the one before ends, with the same rank
         assert_eq!(runs[0].joints.last(), runs[1].joints.first());
         assert_eq!(runs[1].joints.last(), runs[2].joints.first());
@@ -2773,16 +2780,22 @@ mod earthwork {
 
     #[test]
     fn the_volumes_are_the_depth_over_the_bed_for_cut_and_fill() {
-        // the line is 520 m long, the bed 6 m wide: 10 m over ground at 90 m is a fill of 10 * 6 * 520, and 10 m below
+        // the line is 520 m long, the bed 4.5 m wide: 10 m over ground at 90 m is a fill of 10 * 6 * 520, and 10 m below
         // ground at 110 m a cut of the same
         let rail = strip(100.0, RAIL_BED_SINGLE_M / 2.0, RAIL_RANK);
         let low = terrain(100, 6.25, |_, _| 90.0);
         let (cut, fill) = earthwork_volumes(std::slice::from_ref(&rail), &low);
         assert!(cut.abs() < 1e-9, "{cut}");
-        assert!((fill - 10.0 * 6.0 * 520.0).abs() < 1e-6, "{fill}");
+        assert!(
+            (fill - 10.0 * RAIL_BED_SINGLE_M * 520.0).abs() < 1e-6,
+            "{fill}"
+        );
         let high = terrain(100, 6.25, |_, _| 110.0);
         let (cut, fill) = earthwork_volumes(std::slice::from_ref(&rail), &high);
-        assert!((cut - 10.0 * 6.0 * 520.0).abs() < 1e-6, "{cut}");
+        assert!(
+            (cut - 10.0 * RAIL_BED_SINGLE_M * 520.0).abs() < 1e-6,
+            "{cut}"
+        );
         assert!(fill.abs() < 1e-9, "{fill}");
         // nothing to move on the ground itself, and no strips no volume
         let level = terrain(100, 6.25, |_, _| 100.0);
@@ -3330,9 +3343,9 @@ mod points {
         let right = signal_at(&[("railway:signal:position", "right")]);
         let left = signal_at(&[("railway:signal:position", "left")]);
         assert_eq!(right.object.model, SIGNAL_MODEL);
-        // the line runs north, so right is east; the model stands 1.5 m beyond the 3 m half bed
-        assert!((right.object.x - 4.5).abs() < 1e-9, "{right:?}");
-        assert!((left.object.x + 4.5).abs() < 1e-9, "{left:?}");
+        // the line runs north, so right is east; the model stands 1.5 m beyond the 2.25 m half bed
+        assert!((right.object.x - 3.75).abs() < 1e-9, "{right:?}");
+        assert!((left.object.x + 3.75).abs() < 1e-9, "{left:?}");
         assert!((right.object.y - 500.0).abs() < 1e-9);
         // it faces along the track
         assert!(right.object.yaw.abs() < 1e-9);
@@ -3352,7 +3365,7 @@ mod points {
             vec![],
         ] {
             let s = signal_at(&tags);
-            assert!(s.object.x > 4.0, "{tags:?}: {s:?}");
+            assert!(s.object.x > 3.0, "{tags:?}: {s:?}");
         }
     }
 
@@ -3411,9 +3424,9 @@ mod points {
             point_objects(&[line.clone()], &[p], &[], &flat())[0].clone()
         };
         // right of the way is west of a line that runs north against it
-        assert!(at(&[("railway:signal:position", "right")]).object.x < -4.0);
-        assert!(at(&[("railway:signal:position", "left")]).object.x > 4.0);
-        assert!(at(&[]).object.x < -4.0);
+        assert!(at(&[("railway:signal:position", "right")]).object.x < -3.0);
+        assert!(at(&[("railway:signal:position", "left")]).object.x > 3.0);
+        assert!(at(&[]).object.x < -3.0);
         let halt = point(5, RailPointKind::Halt, 500.0, &[]);
         let out = point_objects(&[line], &[halt], &[], &flat());
         assert!(out.iter().all(|o| o.object.x < 0.0), "{out:?}");
@@ -3426,7 +3439,7 @@ mod points {
             ("railway:signal:direction", "backward"),
         ];
         let s = signal_at(&tags);
-        assert!(s.object.x < -4.0, "{s:?}");
+        assert!(s.object.x < -3.0, "{s:?}");
         assert!((s.object.yaw.abs() - std::f64::consts::PI).abs() < 1e-9);
         // forward and both are as without the tag
         for d in ["forward", "both", "junk"] {
@@ -3434,7 +3447,7 @@ mod points {
                 ("railway:signal:position", "right"),
                 ("railway:signal:direction", d),
             ]);
-            assert!(s.object.x > 4.0 && s.object.yaw.abs() < 1e-9, "{d}: {s:?}");
+            assert!(s.object.x > 3.0 && s.object.yaw.abs() < 1e-9, "{d}: {s:?}");
         }
     }
 
