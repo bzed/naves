@@ -12,6 +12,8 @@
 use naves_core::project::{Project, ProjectError};
 use naves_core::weather::{
     DEFAULT_MAX_TEMP_C, DEFAULT_MIN_TEMP_C, Monthly, RealWeather, WeatherSettings,
+    humidity_baseline, lapse_per_100m, moist_lapse_per_100m, sun_times, weather_chances,
+    wind_to_vector,
 };
 
 fn close(a: f64, b: f64) -> bool {
@@ -191,4 +193,193 @@ fn an_unknown_weather_option_is_refused() {
         }
         other => panic!("expected a parse error, got {other:?}"),
     }
+}
+
+/// On the equator the sun rises and sets at the same solar hour all year.
+#[test]
+fn sun_times_equator() {
+    let t = sun_times(0.0);
+    for (name, value, want) in [
+        ("sunrise_jan", t.sunrise_jan, 5.94),
+        ("sunset_jan", t.sunset_jan, 18.06),
+        ("sunrise_jul", t.sunrise_jul, 5.94),
+        ("sunset_jul", t.sunset_jul, 18.06),
+    ] {
+        assert!(
+            (value - want).abs() < 0.15,
+            "{name} is {value}, not within 0.15 of {want}"
+        );
+    }
+}
+
+/// Berchtesgaden's sun times, and the day the Jul values apply to.
+#[test]
+fn sun_times_berchtesgaden() {
+    let t = sun_times(47.63);
+    for (name, value, want) in [
+        ("sunrise_jan", t.sunrise_jan, 7.79),
+        ("sunset_jan", t.sunset_jan, 16.21),
+        ("sunrise_jul", t.sunrise_jul, 4.01),
+        ("sunset_jul", t.sunset_jul, 19.99),
+    ] {
+        assert!(
+            (value - want).abs() < 0.05,
+            "{name} is {value}, not within 0.05 of {want}"
+        );
+    }
+    assert_eq!(t.longest_day_of_year, 172);
+}
+
+/// South of the equator January is the long day, but the field stays the day the Jul values apply to.
+#[test]
+fn sun_times_south() {
+    let t = sun_times(-34.0);
+    assert!(
+        t.sunrise_jan < t.sunrise_jul,
+        "{} is not before {}",
+        t.sunrise_jan,
+        t.sunrise_jul
+    );
+    assert!(
+        t.sunset_jan > t.sunset_jul,
+        "{} is not after {}",
+        t.sunset_jan,
+        t.sunset_jul
+    );
+    assert_eq!(t.longest_day_of_year, 172);
+}
+
+/// Inside the polar circles the half day is clamped, never a NaN and never a day longer than 23.5 h.
+#[test]
+fn sun_times_polar_clamps() {
+    let t = sun_times(80.0);
+    for (name, value, want) in [
+        ("sunrise_jan", t.sunrise_jan, 11.75),
+        ("sunset_jan", t.sunset_jan, 12.25),
+        ("sunrise_jul", t.sunrise_jul, 0.25),
+        ("sunset_jul", t.sunset_jul, 23.75),
+    ] {
+        assert!(value.is_finite(), "{name} is {value}");
+        assert!((value - want).abs() < 1e-9, "{name} is {value}, not {want}");
+    }
+}
+
+/// The saturated adiabatic lapse rate per 100 m, cold air steeper than warm.
+#[test]
+fn moist_lapse_values() {
+    for (temp_c, low, high) in [
+        (20.0, 0.36, 0.44),
+        (10.0, 0.45, 0.55),
+        (0.0, 0.57, 0.67),
+        (-20.0, 0.80, 0.90),
+    ] {
+        let value = moist_lapse_per_100m(temp_c);
+        assert!(
+            value > low && value < high,
+            "at {temp_c} °C: {value} is not in {low}..{high}"
+        );
+    }
+    let mut last = 0.0;
+    for temp_c in [30.0, 20.0, 10.0, 0.0, -10.0, -20.0, -30.0, -40.0] {
+        let value = moist_lapse_per_100m(temp_c);
+        assert!(value > last, "at {temp_c} °C: {value} is not above {last}");
+        last = value;
+    }
+}
+
+/// Dry air cools dry-adiabatically, saturated air moist-adiabatically, and anything between lies between.
+#[test]
+fn lapse_bounds() {
+    for temp_c in [-30.0, -20.0, 0.0, 10.0, 20.0, 35.0] {
+        let dry = lapse_per_100m(temp_c, 0.0);
+        assert!(close(dry, 0.98), "at {temp_c} °C: {dry} is not 0.98");
+        let moist = moist_lapse_per_100m(temp_c);
+        let saturated = lapse_per_100m(temp_c, 1.0);
+        assert!(
+            close(saturated, moist),
+            "at {temp_c} °C: {saturated} is not the moist rate {moist}"
+        );
+        for humidity in [0.1, 0.25, 0.5, 0.75, 0.9] {
+            let value = lapse_per_100m(temp_c, humidity);
+            assert!(
+                value > moist && value < 0.98,
+                "at {temp_c} °C, humidity {humidity}: {value} is not between {moist} and 0.98"
+            );
+        }
+    }
+}
+
+/// 75 % relative humidity is the spec's typical day: about 0.65 °C per 100 m at 10 °C.
+#[test]
+fn humidity_baseline_typical() {
+    let value = lapse_per_100m(10.0, humidity_baseline(0.75));
+    assert!(
+        (value - 0.65).abs() < 0.05,
+        "the typical lapse is {value}, not within 0.05 of 0.65"
+    );
+}
+
+/// The chances stay inside 0 to 100 and move in the direction the weather does.
+#[test]
+fn chances_bounds() {
+    let steps = 0..=10;
+    let value = |i: i32| f64::from(i) / 10.0;
+
+    for wet in steps.clone() {
+        for cloud in steps.clone() {
+            let chances = weather_chances(value(wet), value(cloud));
+            assert!(
+                chances.clear <= chances.bad,
+                "wet {wet}, cloud {cloud}: {} clear is above {} bad",
+                chances.clear,
+                chances.bad
+            );
+            assert!(
+                chances.bad <= 100,
+                "wet {wet}, cloud {cloud}: {} bad is above 100",
+                chances.bad
+            );
+        }
+    }
+
+    // more wet days never lowers the share of fair draws
+    for cloud in steps.clone() {
+        let mut last = 0_u8;
+        for wet in steps.clone() {
+            let fair = 100 - weather_chances(value(wet), value(cloud)).bad;
+            assert!(
+                fair >= last,
+                "cloud {cloud}: {fair} fair draws at {wet} wet days, down from {last}"
+            );
+            last = fair;
+        }
+    }
+
+    // more cloud never raises the share of clear draws
+    for wet in steps.clone() {
+        let mut last = 100_u8;
+        for cloud in steps.clone() {
+            let clear = weather_chances(value(wet), value(cloud)).clear;
+            assert!(
+                clear <= last,
+                "wet {wet}: {clear} clear draws at {cloud} cloud, up from {last}"
+            );
+            last = clear;
+        }
+    }
+}
+
+/// The wind vector points where the wind blows to, east as x and north as z.
+#[test]
+fn wind_vector_known() {
+    let (x, z) = wind_to_vector(0.0);
+    assert!(
+        close(x, 0.0) && close(z, -1.0),
+        "wind from the north blows to ({x}, {z})"
+    );
+    let (x, z) = wind_to_vector(90.0);
+    assert!(
+        close(x, -1.0) && close(z, 0.0),
+        "wind from the east blows to ({x}, {z})"
+    );
 }
