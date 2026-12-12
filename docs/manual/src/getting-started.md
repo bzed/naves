@@ -118,11 +118,13 @@ of the map the first answer wins:
    and ice, sand, rock, and the ground of a settlement. Where areas overlap, the smallest one decides;
 3. the WorldCover class: tree cover is a forest floor, grassland and wetland are grass, shrubland is scrub,
    cropland is farmland, built-up land is settlement, water is a water bed, and bare ground, snow and moss are
-   rock — bare ground is sand on a map whose climate is `dry`;
+   rock — bare ground is sand on a map whose climate is `dry`. Above the snow line, bare ground, grassland and moss
+   are snow instead, because WorldCover is summer data;
 4. the slope and altitude rules of the first version.
 
 OpenStreetMap wins over the land cover: a drawn meadow is a statement about that field, WorldCover a classifier.
-Real data is never overridden by the rules: grassland on a steep slope stays grass. If the files do not cover
+Real data is never overridden by the rules: grassland on a steep slope stays grass, and a meadow drawn above the snow
+line stays a meadow. If the files do not cover
 the whole map, the build says how much of it the rules decided and does not fail. Náves reads only the part of
 a WorldCover file that the map needs. [Ground](ground.md) lists every class and the tags that give it.
 

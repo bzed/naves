@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use naves_formats::osm::OsmData;
 
 use crate::heightmap::{Heightmap, MapGeo, Sample};
-use crate::landcover::{LandCover, LandCoverError, surface_of};
+use crate::landcover::{LandCover, LandCoverError, snow_line_overrides, surface_of};
 use crate::osm::{LandPolygon, OsmLand, land_from};
 use crate::osmcopy::{CopyError, project_data};
 use crate::project::Project;
@@ -757,11 +757,13 @@ fn ring_area(ring: &[(f64, f64)]) -> f64 {
 ///
 /// 1. an OSM water bed (inside a hole of an area it does not count);
 /// 2. an OSM ground area (design 5.2), the smallest that covers the cell;
-/// 3. the `WorldCover` class at the cell;
+/// 3. the `WorldCover` class at the cell — except for bare ground, grassland and moss above the snow line, which
+///    are snow ([`snow_line_overrides`]: the land cover is summer data);
 /// 4. the slope and altitude rules ([`procedural_class`]): this counts in [`SurfaceBuild::uncovered_share`]
 ///    when a land cover source was given.
 ///
-/// Slope and altitude do not override real data: grassland on a steep slope stays grass.
+/// Slope and altitude do not override real data: grassland on a steep slope stays grass, and a drawn meadow above
+/// the snow line stays a meadow.
 ///
 /// # Errors
 ///
@@ -796,11 +798,17 @@ pub fn build_surfaces(
                         return class;
                     }
                     if let (Some(land_cover), Some(lattice)) = (sources.land_cover, &lattice)
-                        && let Some(class) = lattice
-                            .at(col, row)
-                            .and_then(|(lat, lon)| land_cover.class_code(lat, lon))
-                            .and_then(|code| surface_of(code, project.climate))
+                        && let Some((lat, lon)) = lattice.at(col, row)
+                        && let Some(code) = land_cover.class_code(lat, lon)
+                        && let Some(class) = surface_of(code, project.climate)
                     {
+                        if snow_line_overrides(code) {
+                            let x = (f64::from(col) + 0.5) * cell_m;
+                            let y = (f64::from(row) + 0.5) * cell_m;
+                            if hm.sample(x, y).height > limits.snow {
+                                return SurfaceClass::Snow;
+                            }
+                        }
                         return class;
                     }
                     if sources.land_cover.is_some() {

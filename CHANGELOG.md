@@ -38,7 +38,11 @@ All notable changes to this project are documented here. The format follows
   `build/report.json` and in the GUI's ground shares.
 - Two settings place the ground lines: `[ground] grass_line_m` (2100 m real, replacing the fixed grass line) and
   `[ground] snow_line_m`, which falls back to the snow line of the climate (2900 m temperate, 1200 m cold, 4500 m dry).
-  Above the snow line the ground is snow where no source covers it.
+  Above the snow line the ground is snow where no source covers it, and where the land cover decides a cell and
+  calls it bare ground, grassland or moss (`WorldCover` codes 60, 30 and 100): the land cover is summer data and
+  calls a mountain summit bare ground at every altitude. Every other land cover class keeps its class above the line,
+  and so does an OpenStreetMap ground area, which is decided before the land cover: a ridge drawn as
+  `natural=bare_rock` above the line stays rock.
 - The map ships its climate's weather and temperatures: the mod carries a mission script
   (`scripts/5_Mission/naves_climate.c`, a `modded class MissionBase`) that answers the game's world-data lookup for
   the map's own world name with the climate's `WorldData` (`EnochData`, `SakhalData` or `NasdaraData`) and music

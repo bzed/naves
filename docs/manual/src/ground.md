@@ -24,13 +24,18 @@ The first source that has an answer decides a cell:
    the more specific drawing. Two areas of the same size are decided in the order they were read in (ways, then
    relations, each by number), so a build is the same every time.
 4. **The land cover** ([ESA WorldCover](https://esa-worldcover.org/)): 10 m pixels of tree cover, grassland,
-   cropland and so on, for everything OpenStreetMap does not draw.
+   cropland and so on, for everything OpenStreetMap does not draw. One exception: a cell the land cover calls **bare
+   ground**, **grassland** or **moss and lichen** and that lies **above the snow line** is snow, because the land cover
+   is a summer classification and calls the bare summit of a mountain bare ground at every altitude. Every other land
+   cover class keeps its class above the line: tree cover stays a forest floor, shrubland, cropland, built-up land,
+   water and wetland stay what they are.
 5. **Height and slope**: snow above the snow line, bare rock on slopes above 35° and above the grass line, grass
    everywhere else. This is what a map looks like when neither source has data for a cell.
 
 **OpenStreetMap wins over the land cover.** A drawn meadow is a statement about that field; WorldCover is a classifier
 that guesses from a satellite image. This decides the ground class of a cell only: the outline of a forest that
-vegetation fills still comes from WorldCover (the design's section 5.3), and that stage comes later.
+vegetation fills still comes from WorldCover (the design's section 5.3), and that stage comes later. OpenStreetMap is
+decided before the land cover, so the snow line does not reach it either: a meadow drawn above the line stays a meadow.
 
 ## The classes
 
@@ -38,7 +43,7 @@ vegetation fills still comes from WorldCover (the design's section 5.3), and tha
 |---|---|
 | water bed | OpenStreetMap `natural=water`, `landuse=reservoir`; WorldCover water |
 | tarmac | a lot whose own OpenStreetMap `surface` tag says paved (a car park, camp site or rest area) |
-| snow | OpenStreetMap `natural=glacier`; WorldCover snow and ice; ground above the snow line |
+| snow | OpenStreetMap `natural=glacier`; WorldCover snow and ice; WorldCover bare ground, grassland and moss above the snow line; ground above the snow line that no source covers |
 | sand | OpenStreetMap `natural=sand`, `beach`, `desert`; WorldCover bare ground in a `dry` climate |
 | rock | OpenStreetMap `natural=bare_rock`, `scree`, `shingle`, `landuse=quarry`; WorldCover bare ground and moss outside a `dry` climate; a slope above 35° or ground above the grass line |
 | meadow | OpenStreetMap `landuse=meadow`, `natural=grassland`, `landuse=village_green` |
@@ -141,8 +146,13 @@ one with `climate = "temperate"`, no sand and no glacier.
 
 ## Settings
 
-Two altitudes shape the ground where neither source says anything: `[ground] grass_line_m` (2100 m by default, above
-which bare ground takes over from grass) and `[ground] snow_line_m` (the climate's line unless the project sets one:
+Two altitudes shape the ground: `[ground] grass_line_m` (2100 m by default, above which bare ground takes over from
+grass, where neither source says anything) and `[ground] snow_line_m` (the climate's line unless the project sets one:
 2900 m in a temperate climate, 1200 m in a cold one and 4500 m in a dry one). Both are real metres and are multiplied
 by `scale.height` like every other height; see [Project file](project-file.md). The climate itself is `climate` at the
 top of `naves.toml`.
+
+The snow line also reaches into the land cover: where the land cover calls a cell bare ground, grassland or moss and
+the cell's real altitude is above the line, the cell is snow. That is how snow reaches a summit that no OpenStreetMap
+area covers, whose rock a summer classification calls bare ground. An OpenStreetMap area above the line keeps its
+class, so a ridge drawn as `natural=bare_rock` or `natural=scree` stays rock.

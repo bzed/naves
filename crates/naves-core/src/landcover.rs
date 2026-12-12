@@ -294,3 +294,15 @@ pub fn surface_of(code: u8, climate: Climate) -> Option<SurfaceClass> {
         _ => None,
     }
 }
+
+/// Whether the snow line overrides the class of this `WorldCover` code: bare or sparse vegetation (60), grassland
+/// (30) and moss and lichen (100).
+///
+/// `WorldCover` is summer data, so an alpine summit it calls bare ground, grass or moss is snow above the snow line
+/// ([`crate::surface::build_surfaces`] decides that with the cell's height). Every other code keeps its class: a
+/// forest above the line stays a forest floor, and shrubland, cropland, built-up land, water and wetland are what the
+/// line cannot turn into snow.
+#[must_use]
+pub fn snow_line_overrides(code: u8) -> bool {
+    matches!(code, 30 | 60 | 100)
+}
