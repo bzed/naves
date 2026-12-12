@@ -559,9 +559,9 @@ the map it costs. Merging is the exception, so a large share means that what dra
 
 **`ground edits in tile X,Y use more ground classes than a tile can draw: ... are drawn as the nearest class` (warning)**
 A terrain tile has four material slots. The classes that your ground edits painted on a tile (at least 16 square
-metres of the tile) are served first, so edits keep their own material, but when more than four classes are painted
-or a fifth class is edited on the tile, the one left over is drawn with the material of its nearest class. The
-warning names the tile and the classes; `build/report.json` counts such tiles as `ground.ground_edit_merged`. Paint
+metres of the tile) are served first, so edits keep their own material. When an edited class is still left without
+a slot (a fifth edited class, or an edit smaller than 16 square metres in a tile that already has four classes), it
+is drawn with the material of its nearest class. The warning names the tile and these classes; `build/report.json` counts such tiles as `ground.ground_edit_merged`. Paint
 fewer different classes in that tile, or accept the nearest material.
 
 **`1 ground edit(s) in edits/ground.toml cover no cell of this map; they are kept in the file and apply again when
