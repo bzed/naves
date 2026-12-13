@@ -16,8 +16,20 @@ repository = "https://github.com/bzed/naves"
 [profile.release]
 overflow-checks = true
 
-# The road fitting searches thousands of states per stretch; unoptimised it makes the tests take minutes.
+# The tests run the whole build pipeline on a synthetic map many times; unoptimised that takes minutes per test
+# file (measured 2026-12-13: tests/build.rs 177 s unoptimised, 19 s like this). The road fitting in naves-core
+# searches thousands of states per stretch; naves-export and naves-formats write the terrain layers, PAAs and
+# PBOs; "*" is every crate outside the workspace (image, compression, signing, ...).
 [profile.dev.package.naves-core]
+opt-level = 2
+
+[profile.dev.package.naves-export]
+opt-level = 2
+
+[profile.dev.package.naves-formats]
+opt-level = 2
+
+[profile.dev.package."*"]
 opt-level = 2
 
 [workspace.lints.rust]
