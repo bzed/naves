@@ -375,7 +375,7 @@ fn ctrl_r_rebuilds_after_an_edit() {
     app.edit_way(|edits, _| edits.delete_way(&way, By::User))
         .unwrap();
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     assert!(
         h.query_by_label("● Edited: press Ctrl+R to rebuild.")
             .is_some()
@@ -613,6 +613,7 @@ mod tools {
         step_until(&mut h, |h| {
             matches!(h.state().heightmap, HeightmapState::Ready(_))
         });
+        step_until_settled(&mut h);
         handle.borrow_mut().focus = Some(ViewFocus {
             center: at(650.0, 550.0),
             span_m: 100.0,

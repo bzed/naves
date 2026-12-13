@@ -20,7 +20,7 @@ use crate::gui::viewport::{ViewEvent, Viewport, WorldPoint};
 fn started(root: &Path) -> Harness<'static, NavesApp> {
     let dir = project(root);
     let mut h = state_harness(app(root, &dir).with_extra_level(&FAKE_LEVEL));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     h.key_press(egui::Key::Num6);
     h.run_steps(3);
     h

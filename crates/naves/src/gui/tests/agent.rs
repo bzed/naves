@@ -897,7 +897,7 @@ fn view_go_refuses_what_is_far_outside_the_map() {
     step_until(&mut a.h, |h| {
         matches!(h.state().heightmap, HeightmapState::Ready(_))
     });
-    a.h.run_steps(3);
+    step_until_settled(&mut a.h);
     let size = a.app().form.project.map_size_m();
     let far = size * 11.0;
     let before = a.app().views.active().focus();

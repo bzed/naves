@@ -154,6 +154,20 @@ fn step_until<S>(harness: &mut Harness<'_, S>, done: impl Fn(&Harness<'_, S>) ->
     }
 }
 
+/// Steps until no background job runs any more (heightmap, roads, source, preview, catalogue), then a few frames
+/// more: what those jobs bring changes the panels, and a click found before that may land on something else.
+fn step_until_settled(harness: &mut Harness<'_, NavesApp>) {
+    step_until(harness, |h| {
+        let app = h.state();
+        app.job.is_none()
+            && app.roads_job.is_none()
+            && app.source_job.is_none()
+            && app.preview_job.is_none()
+            && app.catalog_job.is_none()
+    });
+    harness.run_steps(3);
+}
+
 #[test]
 fn the_title_names_the_project() {
     let root = tempfile::tempdir().unwrap();

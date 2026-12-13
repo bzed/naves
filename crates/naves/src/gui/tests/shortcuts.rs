@@ -625,7 +625,7 @@ fn fake_level_scope_is_respected() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir).with_extra_level(&FAKE_LEVEL));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     h.key_press(egui::Key::Num6);
     h.run_steps(2);
     assert_eq!(level(&h), Level::Buildings);
@@ -664,7 +664,7 @@ fn esc_is_select() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir).with_extra_level(&FAKE_LEVEL));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     h.key_press(egui::Key::Num6);
     h.run_steps(3);
     assert!(
@@ -715,7 +715,7 @@ fn enter_in_a_text_field_does_not_finish_a_line() {
         std::thread::yield_now();
     }
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     h.key_press(egui::Key::Num4);
     h.run_steps(3);
     h.state_mut().tool = ToolId::LINE;
