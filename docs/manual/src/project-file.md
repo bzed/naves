@@ -247,7 +247,7 @@ the road a hump only within its own, and a crossing block (`Rail_Crossing_Block_
 `Rail_Crossing_Block_Small` on a narrow-gauge line) lies on the track, with a barrier (`Rail_Crossing_Barrier`) on each
 side on roads of class tertiary and above. A bridge or a junction piece of the road at the crossing means there is no level
 crossing: the bridge passes over (a level-crossing tag on a bridge is ignored); a junction piece covers the crossing, with no
-block, and the road is held at the rail's profile there, not at a block's top. An untagged crossing over more difference
+block, and the road's surface is held at the rail heads there (in both height solves), so the rails do not stand above it. An untagged crossing over more difference
 in height makes a bridge of the road on the higher ground, which keeps 5.5 m over the rail (a railway bridge over a road
 keeps 4.5 m); `rail_clearance` reports a clearance that could not be kept.
 

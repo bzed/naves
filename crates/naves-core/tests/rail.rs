@@ -2405,11 +2405,11 @@ mod solve {
     }
 
     #[test]
-    fn a_level_crossing_inside_a_junction_piece_holds_the_road_at_the_rail_profile() {
-        // a junction piece covers the crossing: no block, so the road is not held at a block's top (as the grid solve, which
-        // humps no such crossing)
+    fn a_level_crossing_inside_a_junction_piece_holds_the_road_at_the_rail_heads() {
+        // a junction piece covers the crossing: no block, the road's surface meets the rail heads (R58), not the rail's profile
+        // (0.445 m below them: a ridge) nor a block's top
         let hm = hill();
-        let (_, graph) = road_across_the_rail();
+        let (net, graph) = road_across_the_rail();
         let mut crossings = naves_core::rail::classify_crossings(&graph, &hm, &[], &[]);
         let plain = level_ties(&graph, &crossings);
         assert!((plain[0].rise - naves_core::rail::crossing_rise_m(false)).abs() < 1e-9);
@@ -2420,7 +2420,17 @@ mod solve {
         }
         let links = level_ties(&graph, &crossings);
         assert_eq!(links.len(), 1);
-        assert!(links[0].rise.abs() < 1e-9, "{links:?}");
+        let heads = naves_core::rail::rail_head_above_profile_m(false);
+        assert!((links[0].rise - heads).abs() < 1e-9, "{links:?}");
+        assert!((heads - naves_core::rail::RAIL_HEAD_ABOVE_PROFILE_M).abs() < 1e-12);
+        // solved on flat ground: the road stands at the rail heads within 2 cm
+        let flat = terrain(221, 10.0, |_, _| 100.0);
+        let at = crossings[0].at();
+        let held = solve_tied(&net, &flat, &graph, &links, &|_| None);
+        let step = height_at(&held, &net, "20:7-8", at, false)
+            - height_at(&held, &net, "10:1-2", at, false)
+            - heads;
+        assert!(step.abs() < 0.02, "road {step:.3} m off the rail heads");
     }
 
     #[test]

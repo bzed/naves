@@ -104,6 +104,21 @@ pub const RAIL_BRIDGE_THICKNESS_M: f64 = 1.0;
 /// rail top is placed there too, so that the track meets it without a step.
 pub const RAIL_HEAD_ABOVE_PROFILE_M: f64 = RAIL_TOP_Y - RAIL_SINK_M;
 
+/// The height of the rail heads above the origin of a small (narrow-gauge) track piece, in metres (the top of the visible rails of
+/// `Rail_TrackSmall_*`, see [`RAIL_SINK_SMALL_M`]).
+pub const RAIL_TOP_SMALL_Y: f64 = 0.167;
+
+/// How far the rail heads stand above the rail's profile, in metres: [`RAIL_HEAD_ABOVE_PROFILE_M`] for standard track, the small
+/// set's [`RAIL_TOP_SMALL_Y`] less its sink. A road across the track inside a junction piece (no crossing block) is held there.
+#[must_use]
+pub fn rail_head_above_profile_m(small: bool) -> f64 {
+    if small {
+        RAIL_TOP_SMALL_Y - RAIL_SINK_SMALL_M
+    } else {
+        RAIL_HEAD_ABOVE_PROFILE_M
+    }
+}
+
 /// How far a rail bridge's structure hangs below the rail's profile for the clearance rows, in metres: [`RAIL_BRIDGE_THICKNESS_M`]
 /// below the rail top, which stands [`RAIL_HEAD_ABOVE_PROFILE_M`] above the profile.
 pub const RAIL_BRIDGE_HANG_M: f64 = RAIL_BRIDGE_THICKNESS_M - RAIL_HEAD_ABOVE_PROFILE_M;

@@ -1805,6 +1805,8 @@ pub struct RailTrack {
     pub beds: Vec<RailBed>,
     /// Where a rail crosses a road level: the crossing block and the barriers are made from these.
     pub sites: Vec<CrossingSite>,
+    /// The level crossings inside a junction piece whose tie was kept: no block, the road at the rail heads (R58).
+    junction_sites: Vec<CrossingSite>,
     /// The rail bridge objects and how far their track surface lies above the model's origin
     /// ([`naves_core::rail::bridge_deck_y`]): the object stands that much below the profile and is pitched with it.
     pub deck_offsets: BTreeMap<ObjectId, f64>,
@@ -2005,6 +2007,18 @@ struct CrossingCandidate {
     /// Whether a junction piece covers the crossing (no block).
     junction: bool,
     site: CrossingSite,
+}
+
+impl CrossingCandidate {
+    /// How far above the rail's profile the road's surface is held at the crossing, in metres: the top of the crossing block
+    /// ([`naves_core::rail::crossing_rise_m`]), or the rail heads where a junction piece covers it and no block lies (R58).
+    fn rise(&self) -> f64 {
+        if self.junction {
+            naves_core::rail::rail_head_above_profile_m(self.site.small)
+        } else {
+            naves_core::rail::crossing_rise_m(self.site.small)
+        }
+    }
 }
 
 /// A level crossing of a road and a rail, as the objects are made from it.
@@ -2347,15 +2361,13 @@ impl RailTrack {
         let stretches = self.piece_stretches();
         let mut steps = Vec::new();
         let mut sites = Vec::new();
+        let mut junction_sites = Vec::new();
         for candidate in &self.candidates {
             let site = &candidate.site;
             let at = site.at;
-            // the road is held at the top of the block, above the rail's profile; inside a junction piece there is no block
-            let rise = if candidate.junction {
-                0.0
-            } else {
-                naves_core::rail::crossing_rise_m(site.small)
-            };
+            // the road is held at the top of the block, above the rail's profile; inside a junction piece (no block) at the rail
+            // heads
+            let rise = candidate.rise();
             if let Some((net, strips)) = roads
                 && let (Some(on_road), Some(on_rail)) = (
                     height_on(
@@ -2389,11 +2401,14 @@ impl RailTrack {
                 continue;
             }
             // a junction piece covers the crossing: no block
-            if !candidate.junction {
+            if candidate.junction {
+                junction_sites.push(site.clone());
+            } else {
                 sites.push(site.clone());
             }
         }
         self.sites = sites;
+        self.junction_sites = junction_sites;
         self.violations
             .retain(|v| v.rule != Rule::RailLevelCrossingStep);
         self.violations.extend(steps);
@@ -2561,8 +2576,19 @@ impl RailTrack {
     #[must_use]
     pub fn bed_strips(&self, strips: &[RoadStrip], shaped_only: bool) -> Vec<RoadStrip> {
         let beds = self.bed_strips_unraised(strips, shaped_only);
-        // the ground under a crossing block reaches the road's surface (the block stands above the rail's profile)
-        let sites: Vec<&CrossingSite> = self.sites.iter().collect();
+        // the ground under a crossing block reaches the road's surface (the block stands above the rail's profile), and inside a
+        // junction piece the road at the rail heads
+        let sites: Vec<(&CrossingSite, f64)> = self
+            .sites
+            .iter()
+            .map(|site| (site, naves_core::rail::crossing_rise_m(site.small)))
+            .chain(self.junction_sites.iter().map(|site| {
+                (
+                    site,
+                    naves_core::rail::rail_head_above_profile_m(site.small),
+                )
+            }))
+            .collect();
         let (raises, on) = self.bed_raises(&sites);
         naves_core::railbed::raise_at_crossings(&beds, &raises, &on)
     }
@@ -2663,25 +2689,22 @@ impl RailTrack {
     /// metre, the ramps at the fill slope), and the test that a slot of the bed strips is on the site's own rail.
     fn bed_raises<'s>(
         &'s self,
-        sites: &[&'s CrossingSite],
+        sites: &[(&'s CrossingSite, f64)],
     ) -> (
         Vec<naves_core::railbed::Raise>,
         impl Fn(usize, usize) -> bool + 's,
     ) {
         let raises = sites
             .iter()
-            .map(|site| {
-                let rise = naves_core::rail::crossing_rise_m(site.small);
-                naves_core::railbed::Raise {
-                    at: site.at,
-                    half_m: crossing_half_m(site),
-                    rise,
-                    ramp_m: rise / naves_core::rail::RAIL_FILL_SLOPE,
-                }
+            .map(|&(site, rise)| naves_core::railbed::Raise {
+                at: site.at,
+                half_m: crossing_half_m(site),
+                rise,
+                ramp_m: rise / naves_core::rail::RAIL_FILL_SLOPE,
             })
             .collect();
         let stretches = self.piece_stretches();
-        let rails: Vec<String> = sites.iter().map(|s| s.rail.clone()).collect();
+        let rails: Vec<String> = sites.iter().map(|(s, _)| s.rail.clone()).collect();
         let on = move |index: usize, slot: usize| {
             rails
                 .get(index)
@@ -2693,7 +2716,8 @@ impl RailTrack {
     /// The grid solve's road `strips` (of `net`) with the hump of every level crossing that gets a block, and the parts of the road
     /// and of the beds around the crossings that the solved ground is shaped to again (ruling R50). The grid has one ground for the
     /// road and the rail, so the solve ties them at one height; the track is rigid and stays as solved, and the road rises to the
-    /// block's top ([`naves_core::rail::crossing_rise_m`] above the rail's profile) over the width of the bed across it, with ramps
+    /// block's top ([`naves_core::rail::crossing_rise_m`] above the rail's profile; inside a junction piece the rail heads, R58) over
+    /// the width of the bed across it, with ramps
     /// at the road's own grade limit, as the joint solve's tie makes it. The bed under the block is raised as in
     /// [`RailTrack::bed_strips`]. The ties are read on the humped strips first (`check_ties`, ruling R57): a crossing
     /// whose tie the solve did not keep gets no block, and then no hump and no ground shaped to one (the rails stay buried there).
@@ -2702,13 +2726,19 @@ impl RailTrack {
         net: &PlacedNetwork,
         strips: &[RoadStrip],
     ) -> (Vec<RoadStrip>, Vec<RoadStrip>) {
-        let all: Vec<&CrossingCandidate> = self.candidates.iter().filter(|c| !c.junction).collect();
+        let all: Vec<&CrossingCandidate> = self.candidates.iter().collect();
         let (humped, _) = self.humps_of(net, strips, &all);
         self.check_ties(Some((net, &humped)));
         let kept: Vec<&CrossingCandidate> = self
             .candidates
             .iter()
-            .filter(|c| !c.junction && self.sites.contains(&c.site))
+            .filter(|c| {
+                if c.junction {
+                    self.junction_sites.contains(&c.site)
+                } else {
+                    self.sites.contains(&c.site)
+                }
+            })
             .collect();
         self.humps_of(net, strips, &kept)
     }
@@ -2720,7 +2750,7 @@ impl RailTrack {
         strips: &[RoadStrip],
         chosen: &[&CrossingCandidate],
     ) -> (Vec<RoadStrip>, Vec<RoadStrip>) {
-        let sites: Vec<&CrossingSite> = chosen.iter().map(|c| &c.site).collect();
+        let sites: Vec<(&CrossingSite, f64)> = chosen.iter().map(|c| (&c.site, c.rise())).collect();
         if sites.is_empty() {
             return (strips.to_vec(), Vec::new());
         }
@@ -2733,8 +2763,7 @@ impl RailTrack {
         let road_raises: Vec<naves_core::railbed::Raise> = sites
             .iter()
             .zip(&roads)
-            .map(|(site, road)| {
-                let rise = naves_core::rail::crossing_rise_m(site.small);
+            .map(|(&(site, rise), road)| {
                 let bed = widths
                     .get(site.rail.as_str())
                     .copied()
@@ -7412,7 +7441,9 @@ mod tests {
         };
         let crossings = classify_crossings(&joined, &valley, &[], &[piece]);
         let (mut track, net) = tie_case(&graph, &rails, 120.0);
-        let apart = [road_strip_at(120.5)];
+        let heads = naves_core::rail::RAIL_HEAD_ABOVE_PROFILE_M;
+        // the road at the rail's profile: 0.445 m below the rail heads, a ridge (R58)
+        let apart = [road_strip_at(120.0)];
         track.set_crossings(&joined, &crossings, &catalog, Some((&net, &apart)));
         let steps = |t: &RailTrack| {
             t.violations
@@ -7422,11 +7453,21 @@ mod tests {
         };
         assert_eq!(steps(&track), 1, "{:?}", track.violations);
         assert_eq!(track.sites.len(), 0);
-        // kept (the road at the rail's profile: no block, no rise inside a junction piece): no finding, and still no block
-        let kept = [road_strip_at(120.0)];
+        // kept (the road at the rail heads: no block inside a junction piece): no finding, and still no block
+        let kept = [road_strip_at(120.0 + heads)];
         track.set_crossings(&joined, &crossings, &catalog, Some((&net, &kept)));
         assert_eq!(steps(&track), 0);
         assert_eq!(track.sites.len(), 0);
+        // the grid ties road and rail at one height: the road is humped to the rail heads at the crossing, within 2 cm
+        let (humped, ground) = track.crossing_humps(&net, &[road_strip_at(120.0)]);
+        let top = humped[0]
+            .joints
+            .iter()
+            .map(|j| j.2)
+            .fold(f64::MIN, f64::max);
+        assert!((top - 120.0 - heads).abs() < 0.02, "{humped:?}");
+        assert_ne!(ground.len(), 0);
+        assert_eq!(steps(&track), 0, "{:?}", track.violations);
     }
 
     #[test]

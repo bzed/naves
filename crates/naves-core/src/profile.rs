@@ -1006,7 +1006,8 @@ pub struct LevelTie {
     /// The id of the rail stretch.
     pub rail: String,
     /// How far above the rail's profile the road's surface is held there, in metres ([`crate::rail::crossing_rise_m`]: the top of
-    /// the crossing block). Zero for the ties of a turnout's branch, an abandoned line and a crossing inside a junction piece.
+    /// the crossing block); the rail heads for a crossing inside a junction piece ([`crate::rail::rail_head_above_profile_m`]). Zero for
+    /// the ties of a turnout's branch and an abandoned line.
     pub rise: f64,
 }
 
@@ -1027,10 +1028,14 @@ pub fn level_ties(graph: &RoadGraph, crossings: &[crate::rail::RailCrossing]) ->
                 Some(LevelTie {
                     at,
                     road: graph.stretches.get(road)?.id.clone(),
-                    // an abandoned line has no block: its crossing is level with the road; nor has one that a junction piece
-                    // covers
-                    rise: if rail.path || junction {
+                    // an abandoned line has no block: its crossing is level with the road; a junction piece covers the crossing
+                    // with no block, the road meets the rail heads there (R58)
+                    rise: if rail.path {
                         0.0
+                    } else if junction {
+                        crate::rail::rail_head_above_profile_m(
+                            rail.family == crate::catalog::Family::RailSmall,
+                        )
                     } else {
                         crate::rail::crossing_rise_m(
                             rail.family == crate::catalog::Family::RailSmall,
