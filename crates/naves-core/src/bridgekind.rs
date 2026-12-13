@@ -2958,6 +2958,9 @@ pub fn fit_bridges_with_water(
 /// The shortest bridge, in metres, that [`clear_of_level_rails`] leaves.
 const CLEAR_KEEP_M: f64 = 1.0;
 
+/// How many times [`clear_of_level_rails`] looks for water on the metres a bridge gives back (after the first place).
+const FREE_SAMPLES: u32 = 20;
+
 /// How a road bridge `i` of `g` ends clear of the railways of `rails` that its road crosses at one height beyond its ends
 /// (R62): where such a track is closer to an end than [`BRIDGE_CLEAR_OF_TRACK_M`] (square to the track, at the road's
 /// line), the bridge gives the metres it needs back to the road beyond, unless that would leave water under it uncovered
@@ -3001,9 +3004,8 @@ fn clear_of_level_rails(
             crate::roadnet::line_crossings(&inward, &line.points)
                 .iter()
                 .any(|c| c.1 <= t + EPS_M)
-        }) || (0..)
-            .map(|k| f64::from(k) * 0.5)
-            .take_while(|d| *d <= t)
+        }) || (0..=FREE_SAMPLES)
+            .map(|k| t * f64::from(k) / f64::from(FREE_SAMPLES))
             .any(|d| point_at(&inward, d).is_some_and(water.in_water));
         if wet || length - t < CLEAR_KEEP_M {
             continue;
@@ -3059,6 +3061,10 @@ fn level_rail_limit(
 /// opening and no pier stands on it. The rails themselves are not changed; with none, the result is that of
 /// [`fit_bridges_with_water`].
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the steps of one bridge's fit, in the order they are taken"
+)]
 pub fn fit_bridges_with_rails(
     graph: &RoadGraph,
     choose: &dyn Fn(&BridgeSite) -> Choice,

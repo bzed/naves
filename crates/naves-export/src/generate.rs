@@ -4070,7 +4070,7 @@ fn place_rails(
     track.widen_max_move_m = widening.max_move_m;
     // the widened lines are the rails from here on, for every later stage (see `RailTrack::rails`)
     track.rails = widened.clone();
-    track.clearance = clearance_after(&widened, &roads, &targets);
+    track.clearance = clearance_after(&widened, roads, &targets);
     track
         .violations
         .extend(clearance_findings(&track.clearance));
