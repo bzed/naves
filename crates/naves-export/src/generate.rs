@@ -2205,7 +2205,6 @@ fn on_road_findings(runs: &[OnRoadRun]) -> Vec<Violation> {
         .collect()
 }
 
-
 /// The `rail_point_lost` findings of the signals, buffer stops, stations, halts and stops of `lost`.
 fn lost_point_findings(lost: &[naves_core::railgraph::LostPoint]) -> Vec<Violation> {
     use naves_core::railgraph::RailPointKind;
@@ -2543,8 +2542,11 @@ impl RailTrack {
                 out,
             ));
         }
-        let moved =
-            naves_core::rail::buffer_stops_at_kept_track(&self.point_lines, &mut self.points, &pieces);
+        let moved = naves_core::rail::buffer_stops_at_kept_track(
+            &self.point_lines,
+            &mut self.points,
+            &pieces,
+        );
         self.point_violations
             .extend(moved.iter().map(|stop| Violation {
                 rule: Rule::RailPieceOnRoad,
@@ -6968,7 +6970,10 @@ mod tests {
 
     /// A strip along x = `x` from y = 100 to y = 200 at `height`.
     /// The roads `roads` as the rail stage sees them, around the rail lines `lines`.
-    fn rail_roads(roads: Vec<naves_core::railclear::Neighbour>, lines: &[Vec<(f64, f64)>]) -> RailRoads<'static> {
+    fn rail_roads(
+        roads: Vec<naves_core::railclear::Neighbour>,
+        lines: &[Vec<(f64, f64)>],
+    ) -> RailRoads<'static> {
         RailRoads {
             road_count: roads.len(),
             ids: (0..roads.len()).map(|i| format!("road{i}")).collect(),
@@ -7008,7 +7013,8 @@ mod tests {
     }
 
     #[test]
-    fn a_piece_is_on_a_road_where_its_centre_line_runs_inside_the_road_for_4_m_or_a_quarter_of_it() {
+    fn a_piece_is_on_a_road_where_its_centre_line_runs_inside_the_road_for_4_m_or_a_quarter_of_it()
+    {
         // R65: the track's centre 4 m from the road's centre (half width 3.5) is beside the road, not on it; 3 m from it, it is
         let line = vec![(-50.0, 4.0), (50.0, 4.0)];
         let roads = rail_roads(vec![road_along_x()], std::slice::from_ref(&line));
@@ -7072,7 +7078,8 @@ mod tests {
             None,
         ];
         let runs = on_road_runs(&pieces, &on, &[(0.0, 0.0)]);
-        let got: Vec<(usize, usize, bool)> = runs.iter().map(|r| (r.first, r.last, r.left_out)).collect();
+        let got: Vec<(usize, usize, bool)> =
+            runs.iter().map(|r| (r.first, r.last, r.left_out)).collect();
         assert_eq!(got, vec![(0, 1, true), (3, 5, true), (7, 10, false)]);
         assert!((runs[2].metres - 40.0).abs() < 1e-9, "{runs:?}");
         assert_eq!(runs[1].road, 1);
@@ -7080,7 +7087,10 @@ mod tests {
         let mut to_end = on;
         to_end[11] = Some(0);
         let at_end = on_road_runs(&pieces, &to_end, &[(120.0, 0.0)]);
-        let got: Vec<(usize, usize, bool)> = at_end.iter().map(|r| (r.first, r.last, r.left_out)).collect();
+        let got: Vec<(usize, usize, bool)> = at_end
+            .iter()
+            .map(|r| (r.first, r.last, r.left_out))
+            .collect();
         assert_eq!(got, vec![(0, 1, true), (3, 5, true), (7, 11, true)]);
     }
 
@@ -7154,7 +7164,11 @@ mod tests {
         assert_eq!(low.objects.len(), 0);
         assert_eq!(low.on_road.len(), 1);
         let found = low.on_road_findings();
-        assert!(found[0].message.contains("left out"), "{}", found[0].message);
+        assert!(
+            found[0].message.contains("left out"),
+            "{}",
+            found[0].message
+        );
     }
 
     #[test]
@@ -7177,7 +7191,10 @@ mod tests {
         track.on_road.insert(("r".to_string(), 1));
         let widths: Vec<f64> = track.sized_chains()[0].iter().map(|p| p.width).collect();
         assert_eq!(widths.len(), 2);
-        assert!((widths[0] - 6.0).abs() < 1e-9 && widths[1].abs() < 1e-9, "{widths:?}");
+        assert!(
+            (widths[0] - 6.0).abs() < 1e-9 && widths[1].abs() < 1e-9,
+            "{widths:?}"
+        );
     }
 
     #[test]

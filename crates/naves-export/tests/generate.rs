@@ -985,7 +985,10 @@ fn a_track_beside_a_road_is_not_on_it() {
         .into_iter()
         .filter(|q| q.2 < 160.0 || q.2 > 840.0)
         .collect();
-    assert!(!ends.is_empty(), "the beside fixture has pieces off the road");
+    assert!(
+        !ends.is_empty(),
+        "the beside fixture has pieces off the road"
+    );
 }
 
 #[test]

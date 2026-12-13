@@ -3688,12 +3688,22 @@ mod points {
         assert_eq!(moved.len(), 1, "{moved:?}");
         assert!((points[0].along_m - 980.0).abs() < 1e-9, "{points:?}");
         assert!((points[0].point.1 - 980.0).abs() < 1e-9, "{points:?}");
-        assert!(moved[0].by_m.is_some_and(|by| (by - 20.0).abs() < 1e-9), "{moved:?}");
+        assert!(
+            moved[0].by_m.is_some_and(|by| (by - 20.0).abs() < 1e-9),
+            "{moved:?}"
+        );
         let out = point_objects(&lines, &points, &[], &flat());
-        assert!((out[0].object.y + 3.595 - 980.0).abs() < 1e-9, "{:?}", out[0]);
+        assert!(
+            (out[0].object.y + 3.595 - 980.0).abs() < 1e-9,
+            "{:?}",
+            out[0]
+        );
         // a line whose end piece is kept keeps its stop
         let mut kept = pieces.clone();
-        kept.insert(id.clone(), vec![piece(990.0, 1000.0, false), piece(980.0, 990.0, true)]);
+        kept.insert(
+            id.clone(),
+            vec![piece(990.0, 1000.0, false), piece(980.0, 990.0, true)],
+        );
         let mut points = vec![stop()];
         assert_eq!(
             naves_core::rail::buffer_stops_at_kept_track(&lines, &mut points, &kept),

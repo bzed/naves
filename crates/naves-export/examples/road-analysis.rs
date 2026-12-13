@@ -9400,7 +9400,10 @@ fn r62_bridge_fit(generated: &naves_export::generate::Generated, way: i64) {
             let length = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
             if s <= length && length > 0.0 {
                 let t = (s / length).max(0.0);
-                return Some((w[0].0 + t * (w[1].0 - w[0].0), w[0].1 + t * (w[1].1 - w[0].1)));
+                return Some((
+                    w[0].0 + t * (w[1].0 - w[0].0),
+                    w[0].1 + t * (w[1].1 - w[0].1),
+                ));
             }
             s -= length;
         }
@@ -9419,15 +9422,11 @@ fn r62_bridge_fit(generated: &naves_export::generate::Generated, way: i64) {
             .min_by(|a, b| a.0.total_cmp(&b.0))
     };
     let mut any = false;
-    for b in generated
-        .bridges
-        .iter()
-        .filter(|b| {
-            b.stretches
-                .iter()
-                .any(|s| naves_core::roadnet::stretch_ways(s).contains(&way))
-        })
-    {
+    for b in generated.bridges.iter().filter(|b| {
+        b.stretches
+            .iter()
+            .any(|s| naves_core::roadnet::stretch_ways(s).contains(&way))
+    }) {
         any = true;
         let fallback: Vec<String> = b.fallback.iter().map(ToString::to_string).collect();
         println!(
@@ -9440,8 +9439,14 @@ fn r62_bridge_fit(generated: &naves_export::generate::Generated, way: i64) {
             .find(|f| f.way_id == way)
             .map(|f| f.points.clone())
             .unwrap_or_default();
-        for (end, along) in [("start", b.part_start), ("end", b.part_start + b.part_length)] {
-            match (point_along(&line, along), point_along(&line, along).and_then(nearest)) {
+        for (end, along) in [
+            ("start", b.part_start),
+            ("end", b.part_start + b.part_length),
+        ] {
+            match (
+                point_along(&line, along),
+                point_along(&line, along).and_then(nearest),
+            ) {
                 (Some(at), Some((d, block))) => println!(
                     "RAIL r62_bridge way {way} part {end} at ({:.1}, {:.1}) nearest crossing block ({:.1}, {:.1}) {d:.1} m",
                     at.0, at.1, block.0, block.1

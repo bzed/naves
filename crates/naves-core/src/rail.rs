@@ -628,7 +628,10 @@ pub fn buffer_stops_at_kept_track(
         let Some(line) = lines.get(p.stretch).filter(|l| l.rail) else {
             return true;
         };
-        let Some(own) = pieces.get(&line.id).filter(|own| own.iter().any(|piece| piece.2)) else {
+        let Some(own) = pieces
+            .get(&line.id)
+            .filter(|own| own.iter().any(|piece| piece.2))
+        else {
             return true;
         };
         let total = polyline_length(&line.points);
