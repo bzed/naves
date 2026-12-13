@@ -235,7 +235,8 @@ more room in the data (a longer approach), or move the crossing. Only the build 
 **`rail_level_crossing_step` (warning)**
 A road and a railway cross level, but after the height solve their surfaces stand more than 10 cm apart at the crossing:
 the rail's grade limit (or a junction that holds the road) did not let the road reach the track's height. The road has a
-step there, and no crossing block is laid. The message gives both heights. Move the crossing to flatter ground, or give
+step there, and no crossing block is laid (in the grid height solve the road also gets no hump to a block's top and the ground
+there is not raised for one). The message gives both heights. Move the crossing to flatter ground, or give
 the road a bridge. The grid height solve reports the same rule where it could not hold the branch of a turnout at the height
 of the turnout (the message says so and gives the difference). Only the build reports it, not the GUI or the MCP tools.
 

@@ -2635,28 +2635,36 @@ impl RailTrack {
     /// road and the rail, so the solve ties them at one height; the track is rigid and stays as solved, and the road rises to the
     /// block's top ([`naves_core::rail::crossing_rise_m`] above the rail's profile) over the width of the bed across it, with ramps
     /// at the road's own grade limit, as the joint solve's tie makes it. The bed under the block is raised as in
-    /// [`RailTrack::bed_strips`].
-    #[must_use]
+    /// [`RailTrack::bed_strips`]. The ties are read on the humped strips first ([`RailTrack::check_ties`], ruling R57): a crossing
+    /// whose tie the solve did not keep gets no block, and then no hump and no ground shaped to one (the rails stay buried there).
     pub fn crossing_humps(
-        &self,
+        &mut self,
         net: &PlacedNetwork,
         strips: &[RoadStrip],
     ) -> (Vec<RoadStrip>, Vec<RoadStrip>) {
-        let sites: Vec<&CrossingSite> = self
+        let all: Vec<&CrossingCandidate> = self.candidates.iter().filter(|c| !c.junction).collect();
+        let (humped, _) = self.humps_of(net, strips, &all);
+        self.check_ties(Some((net, &humped)));
+        let kept: Vec<&CrossingCandidate> = self
             .candidates
             .iter()
-            .filter(|c| !c.junction)
-            .map(|c| &c.site)
+            .filter(|c| !c.junction && self.sites.contains(&c.site))
             .collect();
+        self.humps_of(net, strips, &kept)
+    }
+
+    /// [`RailTrack::crossing_humps`] for the crossings `chosen`.
+    fn humps_of(
+        &self,
+        net: &PlacedNetwork,
+        strips: &[RoadStrip],
+        chosen: &[&CrossingCandidate],
+    ) -> (Vec<RoadStrip>, Vec<RoadStrip>) {
+        let sites: Vec<&CrossingSite> = chosen.iter().map(|c| &c.site).collect();
         if sites.is_empty() {
             return (strips.to_vec(), Vec::new());
         }
-        let roads: Vec<&str> = self
-            .candidates
-            .iter()
-            .filter(|c| !c.junction)
-            .map(|c| c.road.as_str())
-            .collect();
+        let roads: Vec<&str> = chosen.iter().map(|c| c.road.as_str()).collect();
         let widths: BTreeMap<&str, f64> = self
             .beds
             .iter()
@@ -4244,9 +4252,8 @@ fn place_roads(
                         conform_held(&conformed.heightmap, &between, &[], &[], &[], &only)?
                             .heightmap;
                 }
+                // (the ties were read again on the grid's heights there, so the findings and the blocks follow them)
                 profiles.strips = humped;
-                // the heights are the grid's now: the ties are read again, so the findings and the blocks follow them
-                track.check_ties(Some((&net, &profiles.strips)));
             }
             (conformed, profiles, findings)
         }
@@ -7337,6 +7344,39 @@ mod tests {
         track.check_ties(Some((&net, &joint)));
         assert_eq!(track.objects.len(), 3);
         assert_eq!(track.violations.len(), 0);
+    }
+
+    #[test]
+    fn the_grid_humps_only_the_crossings_that_keep_their_block() {
+        // R57: the grid solve left the road 1 m above the rail at the crossing: the tie is broken, so no block, no hump of the road
+        // over the buried rails and no ground shaped to one; a crossing whose tie holds gets its hump
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, _) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let crossings = classify_crossings(&joined, &level_ground(), &[], &[]);
+        let (mut track, net) = tie_case(&graph, &rails, 120.0);
+        let joint = [road_strip_at(
+            120.0 + naves_core::rail::crossing_rise_m(false),
+        )];
+        track.set_crossings(&joined, &crossings, &catalog, Some((&net, &joint)));
+        assert_eq!(track.sites.len(), 1);
+        let broken = [road_strip_at(121.0)];
+        let (humped, ground) = track.crossing_humps(&net, &broken);
+        assert_eq!(humped, broken.to_vec());
+        assert!(ground.is_empty(), "{ground:?}");
+        assert_eq!(track.sites.len(), 0);
+        let steps = track
+            .violations
+            .iter()
+            .filter(|v| v.rule == Rule::RailLevelCrossingStep)
+            .count();
+        assert_eq!(steps, 1, "{:?}", track.violations);
+        // held at one height by the grid: humped, and the block stays
+        let held = [road_strip_at(120.0)];
+        let (humped, ground) = track.crossing_humps(&net, &held);
+        assert_ne!(humped, held.to_vec());
+        assert_ne!(ground.len(), 0);
+        assert_eq!(track.sites.len(), 1);
     }
 
     fn oblique(degrees: f64) -> CrossingSite {
