@@ -235,13 +235,18 @@ and each crate has `lints.workspace = true`.
 
 ## Commits
 
-- One logical change per commit, with `make check` passing.
+- One logical change per commit, with `make fastcheck` passing.
 - Conventional prefixes: `feat:`, `fix:`, `test:`, `docs:`, `build:`, `ci:`, `refactor:`, `chore:`.
 - The commit includes its tests, the documentation update and the changelog line it needs.
 
 ## Before pushing
 
-Run `make check`. It must pass, because CI runs the same steps and a push that fails them is wasted:
+Run **`make fastcheck`** by default, after every change and before every push. It must pass. The full
+`make check` runs in CI on every pull request to `main` (and on every push to `main`); a pull request is merged
+only when that CI run is green. Run `make check` locally only when you need its extra steps (fuzzing, coverage)
+before CI, e.g. after a change to a parser or when coverage is close to the floor.
+
+`make check` runs these steps:
 
 | Step | Target | Notes |
 |---|---|---|
@@ -254,6 +259,13 @@ Run `make check`. It must pass, because CI runs the same steps and a push that f
 | fuzzing | `make fuzz` | `cargo +nightly fuzz`, 10 s per target |
 | coverage | `make coverage-check` | `cargo llvm-cov`; **total coverage must stay at or above 85 %** |
 | user docs | `make docs` | `mdbook build docs/manual`, broken links fail the build |
+
+`make fastcheck` (`tools/fastcheck/`) runs only what the changes since the merge base with `main` can affect
+(`BASE=<ref>` compares with another commit): formatting and licences always; lint, rustdoc and tests for the
+changed crates and every crate that uses them; `deny` after a manifest or lock change; the Python tests after a
+change under `tools/`; the book after a change to the manual. Files outside the crates that the build reads
+(fixtures, fuzz seeds, toolchain, lint settings, `Makefile`) test the whole workspace. It never fuzzes or
+measures coverage; that is left to `make check` in CI.
 
 CI additionally runs **CodeQL** (`.github/workflows/codeql.yml`, languages `rust` and `actions`) on
 every push and pull request to `main` and weekly. New CodeQL alerts block the merge; fix them, or
