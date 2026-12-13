@@ -2695,7 +2695,7 @@ impl RailTrack {
     /// road and the rail, so the solve ties them at one height; the track is rigid and stays as solved, and the road rises to the
     /// block's top ([`naves_core::rail::crossing_rise_m`] above the rail's profile) over the width of the bed across it, with ramps
     /// at the road's own grade limit, as the joint solve's tie makes it. The bed under the block is raised as in
-    /// [`RailTrack::bed_strips`]. The ties are read on the humped strips first ([`RailTrack::check_ties`], ruling R57): a crossing
+    /// [`RailTrack::bed_strips`]. The ties are read on the humped strips first (`check_ties`, ruling R57): a crossing
     /// whose tie the solve did not keep gets no block, and then no hump and no ground shaped to one (the rails stay buried there).
     pub fn crossing_humps(
         &mut self,
