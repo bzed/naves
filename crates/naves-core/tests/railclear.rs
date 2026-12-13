@@ -204,3 +204,46 @@ fn a_push_that_is_not_acceptable_is_dropped_and_the_line_stays() {
     let near = around(vec![road], std::slice::from_ref(&line));
     assert!(push_from_roads(&line, &near, RAIL_ROAD_CLEARANCE_M, &|_| false).is_none());
 }
+
+/// A heightmap of `size` vertices 2 m apart, the height `f(x)` along the x axis.
+fn ground(size: u32, f: impl Fn(f64) -> f64) -> std::sync::Arc<naves_core::heightmap::Heightmap> {
+    let mut h = Vec::new();
+    for _row in 0..size {
+        for col in 0..size {
+            #[expect(clippy::cast_possible_truncation, reason = "a test height")]
+            h.push(f(f64::from(col) * 2.0) as f32);
+        }
+    }
+    std::sync::Arc::new(naves_core::heightmap::Heightmap {
+        size,
+        cell_m: 2.0,
+        h,
+    })
+}
+
+#[test]
+fn a_rail_below_a_road_on_a_slope_needs_the_room_of_the_slope_between_them() {
+    use naves_core::rail::{RAIL_BED_SINGLE_M, RAIL_CUT_SLOPE};
+    // the road's edge is at x = 103.5, the track 6 m from it (the level-ground clearance), the ground 4 m lower at the track
+    let road = road_at(100.0, 3.5);
+    let line: Vec<(f64, f64)> = (0..=100).map(|k| (109.5, f64::from(k) * 4.0)).collect();
+    let step = |x: f64| if x < 106.0 { 100.0 } else { 96.0 };
+    let level =
+        around(vec![road.clone()], std::slice::from_ref(&line)).with_ground(ground(200, |_| 100.0));
+    assert_eq!(shortfalls(&line, &level, RAIL_ROAD_CLEARANCE_M).len(), 0);
+    let hill = around(vec![road], std::slice::from_ref(&line)).with_ground(ground(200, step));
+    let short = shortfalls(&line, &hill, RAIL_ROAD_CLEARANCE_M);
+    assert_ne!(short.len(), 0);
+    // the bed's half width, the slope of 4 m of fall in a cut, and the ditch at its foot
+    let need = RAIL_BED_SINGLE_M / 2.0 + 4.0 / RAIL_CUT_SLOPE + 1.5;
+    assert!(
+        short
+            .iter()
+            .all(|s| (s.shortfall_m - (need - 6.0)).abs() < 0.3),
+        "{short:?}"
+    );
+    // and the push gives the room (the middle of the line, away from the held ends)
+    let (pushed, _) = push_from_roads(&line, &hill, RAIL_ROAD_CLEARANCE_M, &accept).unwrap();
+    let middle = pushed.iter().find(|p| (p.1 - 200.0).abs() < 2.0).unwrap();
+    assert!(middle.0 - 103.5 >= 6.0 + 2.0, "{middle:?}");
+}

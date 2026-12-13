@@ -1387,7 +1387,7 @@ fn plan_roads_from(
     let strict = rail_options.map(|o| strict_nodes(&rails, o.nodes));
     let mut rail_track = rail_options.zip(strict.as_ref()).map(|(o, strict)| {
         let water = water_test(lakes, frame);
-        let roads = RailRoads::from_graph(&widened, &rails, &water);
+        let roads = RailRoads::from_graph(&widened, &rails, &water, base);
         place_rails(
             features,
             o.industrial,
@@ -1432,7 +1432,7 @@ fn plan_roads_from(
                 .collect();
             rails.interrupted.extend(cut);
             let water = water_test(lakes, frame);
-            let roads = RailRoads::from_graph(&widened, &rails, &water);
+            let roads = RailRoads::from_graph(&widened, &rails, &water, base);
             let track = place_rails(
                 features,
                 o.industrial,
@@ -1541,7 +1541,7 @@ fn plan_roads_from(
                 .collect();
             rails.interrupted.extend(cut);
             let water = water_test(lakes, frame);
-            let roads = RailRoads::from_graph(&widened, &rails, &water);
+            let roads = RailRoads::from_graph(&widened, &rails, &water, base);
             let track = place_rails(
                 features,
                 o.industrial,
@@ -3158,6 +3158,7 @@ impl<'a> RailRoads<'a> {
         graph: &RoadGraph,
         rails: &naves_core::roadnet::Rails,
         in_water: &'a dyn Fn((f64, f64)) -> bool,
+        base: &Heightmap,
     ) -> Self {
         let roads: Vec<(String, naves_core::railclear::Neighbour)> = graph
             .stretches
@@ -3182,7 +3183,8 @@ impl<'a> RailRoads<'a> {
                 roads,
                 &lines,
                 naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
-            ),
+            )
+            .with_ground(std::sync::Arc::new(base.clone())),
             in_water,
         }
     }

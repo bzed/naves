@@ -13,9 +13,16 @@ use crate::roadnet::lines_cross_at;
 /// The least distance from the centre line of a track to the edge of a road that runs along it, in metres, at game size (not
 /// scaled): 6.0 m. It is the half of the bed (2.25 m of ballast and shoulder, [`crate::rail::RAIL_BED_SINGLE_M`]) plus a drainage
 /// ditch of 1.5 m, plus the road's shoulder of 1.5 m, plus 0.75 m of clear space; it is never less than the half bed plus 1.5 m
-/// (3.75 m). It is an engineering judgement of the usual layout of a road beside a railway (a ditch and a verge between them),
-/// not a figure of a standard that was looked up.
+/// (4.0 m). It is the value on level ground. It is an engineering judgement of the usual layout of a road beside a railway (a
+/// ditch and a verge between them): German railway practice has about 3.8 m from the track's centre to the edge of the formation
+/// (the figure the reviewers of this change named; no standard text was available to check it here), and a drainage ditch and a
+/// verge come on top of that. On a slope the room grows ([`Surroundings::with_ground`]): the ground between the bed and the road has
+/// to fall from one height to the other within the slope limits of a cut or a fill ([`crate::rail::RAIL_CUT_SLOPE`],
+/// [`crate::rail::RAIL_FILL_SLOPE`]).
 pub const RAIL_ROAD_CLEARANCE_M: f64 = 6.0;
+
+/// The room kept beside the slope between a bed and a road, in metres: the ditch at its foot.
+const SLOPE_VERGE_M: f64 = 1.5;
 
 /// The farthest a crossing's zone reaches from the crossing, in metres: a road that runs along the line for longer than this is a
 /// neighbour beyond it.
@@ -60,6 +67,8 @@ pub struct Surroundings {
     roads: Vec<Neighbour>,
     /// For each road, its crossings with any railway line and how far each one's zone reaches along the rail, in metres.
     zones: Vec<Vec<(Pt, f64)>>,
+    /// The ground, for the room a slope between the railway and a road needs.
+    ground: Option<std::sync::Arc<crate::heightmap::Heightmap>>,
 }
 
 impl Surroundings {
@@ -81,7 +90,44 @@ impl Surroundings {
                 out
             })
             .collect();
-        Surroundings { roads, zones }
+        Surroundings {
+            roads,
+            zones,
+            ground: None,
+        }
+    }
+
+    /// These surroundings with the ground of `base`: the clearance at a place is then at least the half of the bed, the width of the
+    /// slope that the ground between the bed and the road's edge needs to fall from one height to the other (the difference over
+    /// [`crate::rail::RAIL_CUT_SLOPE`] where the rail lies lower, over [`crate::rail::RAIL_FILL_SLOPE`] where it lies higher) and
+    /// [`SLOPE_VERGE_M`], and never less than the level-ground clearance.
+    #[must_use]
+    pub fn with_ground(mut self, base: std::sync::Arc<crate::heightmap::Heightmap>) -> Self {
+        self.ground = Some(base);
+        self
+    }
+
+    /// The distance from a track's centre at `p` to the edge of `road` (whose nearest point to `p` is `q`, `d` away from it) that is
+    /// needed there, in metres: `clearance` on level ground, more where the ground falls between them.
+    fn required(&self, p: Pt, road: &Neighbour, q: Pt, d: f64, clearance: f64) -> f64 {
+        let Some(base) = &self.ground else {
+            return clearance;
+        };
+        if d <= 1e-9 {
+            return clearance;
+        }
+        // the road's edge nearest to the track
+        let edge = (
+            q.0 + (p.0 - q.0) / d * road.half_width,
+            q.1 + (p.1 - q.1) / d * road.half_width,
+        );
+        let rise = base.sample_game(p.0, p.1) - base.sample_game(edge.0, edge.1);
+        let slope = if rise > 0.0 {
+            crate::rail::RAIL_FILL_SLOPE
+        } else {
+            crate::rail::RAIL_CUT_SLOPE
+        };
+        clearance.max(crate::rail::RAIL_BED_SINGLE_M / 2.0 + rise.abs() / slope + SLOPE_VERGE_M)
     }
 
     /// The roads.
@@ -200,13 +246,14 @@ pub fn shortfalls(rail: &[Pt], around: &Surroundings, clearance: f64) -> Vec<Sho
             if around.in_zone(i, p) {
                 continue;
             }
-            if let Some((_, d)) = nearest(p, &road.line) {
+            if let Some((q, d)) = nearest(p, &road.line) {
                 let edge = d - road.half_width;
-                if edge < clearance - 1e-6 {
+                let need = around.required(p, road, q, d, clearance);
+                if edge < need - 1e-6 {
                     out.push(Shortfall {
                         at: p,
                         distance_m: edge,
-                        shortfall_m: clearance - edge,
+                        shortfall_m: need - edge,
                         road: i,
                     });
                 }
@@ -230,7 +277,7 @@ fn needed_push(line: &[Pt], base: &[Pt], around: &Surroundings, clearance: f64) 
                 let Some((q, d)) = nearest(*p, &road.line) else {
                     continue;
                 };
-                let short = clearance - (d - road.half_width);
+                let short = around.required(*p, road, q, d, clearance) - (d - road.half_width);
                 if short > 1e-6 && d > 1e-9 && worst.is_none_or(|w| short > w.0) {
                     worst = Some((short, ((p.0 - q.0) / d, (p.1 - q.1) / d)));
                 }
