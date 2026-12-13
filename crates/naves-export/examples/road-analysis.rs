@@ -9321,6 +9321,8 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
         report.crossings.level, report.crossings.level_blocks, report.crossings.separated
     );
     println!("RAIL bridges {}", report.bridges);
+    // the road bridge of way 788287708 beside crossing A (R62): where its part ends against the nearest crossing block
+    r62_bridge_fit(&generated, 788_287_708);
     println!("RAIL signals {}", report.signals);
     println!("RAIL platforms {}", report.platforms);
     // the ends of the platforms made (two for each), for the table of the stations
@@ -9387,5 +9389,68 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
                 v.at.0, v.at.1, v.message
             );
         }
+    }
+}
+
+/// `RAIL r62_bridge` lines: for each road bridge whose stretches name the way `way`, its part (start along the bridge, length,
+/// growth, fallbacks) and the distance from each end of the part to the nearest level crossing block (R62).
+fn r62_bridge_fit(generated: &naves_export::generate::Generated, way: i64) {
+    let point_along = |points: &[(f64, f64)], mut s: f64| -> Option<(f64, f64)> {
+        for w in points.windows(2) {
+            let length = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+            if s <= length && length > 0.0 {
+                let t = (s / length).max(0.0);
+                return Some((w[0].0 + t * (w[1].0 - w[0].0), w[0].1 + t * (w[1].1 - w[0].1)));
+            }
+            s -= length;
+        }
+        points.last().copied()
+    };
+    let blocks: Vec<(f64, f64)> = generated
+        .objects
+        .iter()
+        .filter(|o| o.model.contains("Crossing_Block"))
+        .map(|o| (o.x, o.y))
+        .collect();
+    let nearest = |p: (f64, f64)| {
+        blocks
+            .iter()
+            .map(|b| ((b.0 - p.0).hypot(b.1 - p.1), *b))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let mut any = false;
+    for b in generated
+        .bridges
+        .iter()
+        .filter(|b| {
+            b.stretches
+                .iter()
+                .any(|s| naves_core::roadnet::stretch_ways(s).contains(&way))
+        })
+    {
+        any = true;
+        let fallback: Vec<String> = b.fallback.iter().map(ToString::to_string).collect();
+        println!(
+            "RAIL r62_bridge way {way} stretch {} part_start {:.2} part_length {:.2} grown ({:.2}, {:.2}) fallback {fallback:?}",
+            b.stretch, b.part_start, b.part_length, b.grown.0, b.grown.1
+        );
+        let line = generated
+            .features
+            .iter()
+            .find(|f| f.way_id == way)
+            .map(|f| f.points.clone())
+            .unwrap_or_default();
+        for (end, along) in [("start", b.part_start), ("end", b.part_start + b.part_length)] {
+            match (point_along(&line, along), point_along(&line, along).and_then(nearest)) {
+                (Some(at), Some((d, block))) => println!(
+                    "RAIL r62_bridge way {way} part {end} at ({:.1}, {:.1}) nearest crossing block ({:.1}, {:.1}) {d:.1} m",
+                    at.0, at.1, block.0, block.1
+                ),
+                _ => println!("RAIL r62_bridge way {way} part {end}: no line or no crossing block"),
+            }
+        }
+    }
+    if !any {
+        println!("RAIL r62_bridge way {way}: no road bridge of it");
     }
 }
