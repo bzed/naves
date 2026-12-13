@@ -1062,56 +1062,18 @@ fn check_curve_joints(grid: bool) {
         project.roads.height_solve = naves_core::project::HeightSolve::Grid;
     }
     let on = generate_with(&proj, &project, &env.tools(), stages(true), &quiet).unwrap();
-    let catalog = naves_core::catalog::testing::synthetic_catalog();
-    let mut ends: Vec<(String, (f64, f64, f64))> = Vec::new();
-    let (mut curves, mut turned) = (0, 0);
-    for ((o, h), pitch) in on.objects.iter().zip(&on.heights).zip(&on.pitches) {
-        let Some(id) = o.id.as_ref() else { continue };
-        if id.preset != "rail" || id.slot >= naves_core::rail::POINT_SLOT_BASE {
-            continue;
-        }
-        let model = o.model.to_lowercase().replace('/', "\\");
-        let Some(piece) = catalog
-            .rail(naves_core::catalog::Family::Rail)
-            .iter()
-            .find(|p| p.model.to_lowercase() == model)
-        else {
-            continue;
-        };
-        if piece.part == naves_core::catalog::RailPart::Arc {
-            curves += 1;
-        }
-        let (sin, cos) = o.yaw.sin_cos();
-        for port in &piece.ports {
-            ends.push((
-                format!("{}/{}", id.feature, id.slot),
-                (
-                    o.x + port.x * cos + port.y * sin,
-                    o.y - port.x * sin + port.y * cos,
-                    f64::from(*h) + naves_core::rail::RAIL_TOP_Y + port.y * pitch.sin(),
-                ),
-            ));
-        }
-        if (piece.ports.first().map_or(0.0, |p| p.heading) - o.yaw).cos() < 0.0 {
-            turned += 1;
-        }
-    }
+    let (ends, curves, turned) = rail_ends(&on, "");
     let mut joints = 0;
-    for (i, (a, pa)) in ends.iter().enumerate() {
-        for (b, pb) in ends.iter().skip(i + 1) {
-            if a == b || (pa.0 - pb.0).hypot(pa.1 - pb.1) > 0.05 {
-                continue;
-            }
-            joints += 1;
-            assert!(
-                (pa.2 - pb.2).abs() < 0.01,
-                "grid {grid}: the joint of {a} and {b} at ({:.1}, {:.1}): rail tops {:.3} and {:.3}",
-                pa.0,
-                pa.1,
-                pa.2,
-                pb.2
-            );
-        }
+    for ((a, pa), (b, pb)) in rail_joints(&ends) {
+        joints += 1;
+        assert!(
+            (pa.2 - pb.2).abs() < 0.01,
+            "grid {grid}: the joint of {a} and {b} at ({:.1}, {:.1}): rail tops {:.3} and {:.3}",
+            pa.0,
+            pa.1,
+            pa.2,
+            pb.2
+        );
     }
     let pitched = on
         .objects
@@ -1142,6 +1104,67 @@ fn check_curve_joints(grid: bool) {
     }
     assert!(curves >= 4, "{curves} curves");
     assert!(joints >= 30, "{joints} joints");
+}
+
+/// An end of a rail piece ([`rail_ends`]): the piece and the place and height of the rail top there.
+type RailEnd = (String, (f64, f64, f64));
+
+/// The ends of the rail pieces of the stretches whose ids start with `prefix` (all with ""), from the end poses of the catalog:
+/// the piece (`<stretch>/<slot>`) and the place and height of the rail top there (a bridge's deck, where the rails lie on it);
+/// and how many of the pieces are curves and how many lie turned.
+fn rail_ends(on: &naves_export::generate::Generated, prefix: &str) -> (Vec<RailEnd>, usize, usize) {
+    let catalog = naves_core::catalog::testing::synthetic_catalog();
+    let mut ends: Vec<RailEnd> = Vec::new();
+    let (mut curves, mut turned) = (0, 0);
+    for ((o, h), pitch) in on.objects.iter().zip(&on.heights).zip(&on.pitches) {
+        let Some(id) = o.id.as_ref() else { continue };
+        if id.preset != "rail"
+            || id.slot >= naves_core::rail::POINT_SLOT_BASE
+            || !id.feature.starts_with(prefix)
+        {
+            continue;
+        }
+        let model = o.model.to_lowercase().replace('/', "\\");
+        let Some(piece) = catalog
+            .rail(naves_core::catalog::Family::Rail)
+            .iter()
+            .find(|p| p.model.to_lowercase() == model)
+        else {
+            continue;
+        };
+        if piece.part == naves_core::catalog::RailPart::Arc {
+            curves += 1;
+        }
+        let top = naves_core::rail::bridge_deck_y(piece).unwrap_or(naves_core::rail::RAIL_TOP_Y);
+        let (sin, cos) = o.yaw.sin_cos();
+        for port in &piece.ports {
+            ends.push((
+                format!("{}/{}", id.feature, id.slot),
+                (
+                    o.x + port.x * cos + port.y * sin,
+                    o.y - port.x * sin + port.y * cos,
+                    f64::from(*h) + top + port.y * pitch.sin(),
+                ),
+            ));
+        }
+        if (piece.ports.first().map_or(0.0, |p| p.heading) - o.yaw).cos() < 0.0 {
+            turned += 1;
+        }
+    }
+    (ends, curves, turned)
+}
+
+/// The joints of `ends` ([`rail_ends`]): the pairs of ends of two pieces within 5 cm of each other.
+fn rail_joints(ends: &[RailEnd]) -> Vec<(&RailEnd, &RailEnd)> {
+    let mut out = Vec::new();
+    for (i, a) in ends.iter().enumerate() {
+        for b in ends.iter().skip(i + 1) {
+            if a.0 != b.0 && (a.1.0 - b.1.0).hypot(a.1.1 - b.1.1) <= 0.05 {
+                out.push((a, b));
+            }
+        }
+    }
+    out
 }
 
 fn station_build(spacing: f64, long: bool) -> naves_export::generate::Generated {
@@ -1633,12 +1656,44 @@ fn track_pieces_sink_into_the_bed_by_the_sink_of_their_set() {
 
 #[test]
 fn the_ground_beside_the_track_stands_at_the_models_ground_line_to_the_edge_of_the_ballast() {
-    // the flank of the model reaches its ground line (the bed's height) about 1.8 m from the centre: the terrain there must be at that
-    // height or above, or the ground would cut into the ballast
+    let _ = check_ballast_ground(rails_and(|w| w.road = false), false);
+}
+
+#[test]
+fn the_ground_beside_the_track_stands_at_the_ground_line_in_deep_cuts_and_fills() {
+    // R55: the same on the hollow whose lines need cuts and fills of more than 10 m, and on the slope with a bridge, both solves
+    for grid in [false, true] {
+        let (cut, fill) = check_ballast_ground(
+            rails_and(|w| {
+                w.road = false;
+                w.deep = true;
+            }),
+            grid,
+        );
+        assert!(cut < -10.0 && fill > 10.0, "{cut} .. {fill}");
+        let (cut, fill) = check_ballast_ground(
+            rails_and(|w| {
+                w.road = false;
+                w.grade = true;
+            }),
+            grid,
+        );
+        assert!(cut < -2.0 && fill > 2.0, "{cut} .. {fill}");
+    }
+}
+
+/// The flank of the model reaches its ground line (the bed's height) about 1.8 m from the centre: the terrain there must be at that
+/// height or above, or the ground would cut into the ballast (R49). Checked on the double track (way 20) of `ways`; the deepest cut
+/// and the highest fill under it (the bed's height less the ground's before the build), in metres.
+fn check_ballast_ground(ways: Ways, grid: bool) -> (f64, f64) {
     let (_dir, env, proj) = setup();
-    let p = project_full(&proj, rails_and(|w| w.road = false));
+    let mut p = project_full(&proj, ways);
+    if grid {
+        p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    }
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
     let mut checked = 0;
+    let (mut lowest, mut highest) = (f64::INFINITY, f64::NEG_INFINITY);
     for piece in stretch_objects(&on, "20:") {
         let level = piece.4 + naves_core::rail::RAIL_SINK_M;
         // the model's front is along its yaw (the pitch tilts it, the yaw stays the line's)
@@ -1652,12 +1707,17 @@ fn the_ground_beside_the_track_stands_at_the_models_ground_line_to_the_edge_of_t
             let ground = f64::from(on.heightmap.sample(x, y).height);
             assert!(
                 ground >= level - 0.03,
-                "{piece:?}: {ground} at {side} m, bed {level}"
+                "grid {grid}: {piece:?}: {ground} at {side} m, bed {level}"
             );
         }
+        // how deep the line lies in the ground it was given (a cut below it, a fill above)
+        let natural = f64::from(on.base.sample(piece.2, piece.3).height);
+        lowest = lowest.min(level - natural);
+        highest = highest.max(level - natural);
         checked += 1;
     }
     assert!(checked > 3, "{checked}");
+    (lowest, highest)
 }
 
 #[test]
@@ -1817,6 +1877,8 @@ fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends()
 /// track, which a bridge does not have. Checked as the height at the bridge's end of both the bridge piece and the track piece
 /// next to it, the track piece's extended along its own pitch to the place.
 fn check_bridge_ends_meet(grid: bool) {
+    // R55: at both ends of the bridge, at the joint of its end model with the track next to it (from the end poses of the catalog),
+    // the rail top of the track and the one on the deck meet within a centimetre, in both solves
     let (_dir, env, proj) = setup();
     let mut p = bridge_project(&proj);
     if grid {
@@ -1825,49 +1887,78 @@ fn check_bridge_ends_meet(grid: bool) {
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
     let bridge = stretch_objects(&on, "38:");
     assert!(bridge.len() >= 3, "{bridge:?}");
-    let catalog = naves_core::catalog::testing::synthetic_catalog();
-    let deck = |b: &(String, u32, f64, f64, f64, f64)| {
-        let piece = catalog
-            .rail(naves_core::catalog::Family::Rail)
-            .iter()
-            .find(|p| {
-                p.model.to_lowercase().replace('\\', "/") == b.0.to_lowercase().replace('\\', "/")
-            })
-            .unwrap();
-        b.4 + naves_core::rail::bridge_deck_y(piece).unwrap()
-    };
-    // the rail top of a track piece at its end that faces `towards`: its origin's height plus the rail head above it and the rise
-    // along its pitch to that end
-    let track_top_towards = |q: &(f64, f64, f64, f64, f64, f64), towards: (f64, f64)| {
-        let side = (towards.0 - q.0) * q.2.sin() + (towards.1 - q.1) * q.2.cos();
-        q.3 + naves_core::rail::RAIL_TOP_Y + side.signum() * q.5 / 2.0 * q.4.sin()
-    };
-    let before = pitched_pieces(&on, "28:");
-    let after = pitched_pieces(&on, "48:");
-    let (last_before, first_after) = (before.last().unwrap(), after.first().unwrap());
-    let (start, end) = (bridge.first().unwrap(), bridge.last().unwrap());
-    // the pieces do not touch the bridge (a few metres of gap): the heights may differ by the rail grade over it, and no more
-    let allowed = |q: &(f64, f64, f64, f64, f64, f64), at: &(String, u32, f64, f64, f64, f64)| {
-        let gap = ((q.0 - at.2).hypot(q.1 - at.3) - q.5 / 2.0).max(0.0);
-        naves_core::rail::RAIL_MAX_GRADE * gap + 0.02
-    };
-    let at_start = track_top_towards(last_before, (start.2, start.3));
-    assert!(
-        (at_start - deck(start)).abs() < allowed(last_before, start),
-        "start of the bridge: track {at_start} bridge {} ({last_before:?} {start:?})",
-        deck(start)
+    let ends: Vec<_> = ["28:", "38:", "48:"]
+        .iter()
+        .flat_map(|prefix| rail_ends(&on, prefix).0)
+        .collect();
+    let at_bridge: Vec<_> = rail_joints(&ends)
+        .into_iter()
+        .filter(|(a, b)| a.0.starts_with("38:") != b.0.starts_with("38:"))
+        .collect();
+    assert_eq!(
+        at_bridge.len(),
+        2,
+        "the two ends of the bridge: {at_bridge:?}"
     );
-    // the grid solve's far end of this bridge is held to the ground with a 6.6 % pitch (the grid regression of the rail bridges,
-    // section C of fix round 1): only the start is checked there
-    if grid {
-        return;
+    for ((a, pa), (b, pb)) in at_bridge {
+        assert!(
+            (pa.2 - pb.2).abs() < 0.01,
+            "grid {grid}: the joint of {a} and {b} at ({:.1}, {:.1}): rail tops {:.3} and {:.3}",
+            pa.0,
+            pa.1,
+            pa.2,
+            pb.2
+        );
     }
-    let at_end = track_top_towards(first_after, (end.2, end.3));
-    assert!(
-        (at_end - deck(end)).abs() < allowed(first_after, end),
-        "end of the bridge: track {at_end} bridge {} ({first_after:?} {end:?})",
-        deck(end)
-    );
+}
+
+#[test]
+fn the_track_next_to_a_bridge_stands_on_its_bed() {
+    // R55, the bridge-end piece without ballast of the game report: the first piece of track beyond each end of the bridge has its
+    // bed under it, the ground at its middle and 1.8 m to each side at the bed's height, in both solves
+    for grid in [false, true] {
+        let (_dir, env, proj) = setup();
+        let mut p = bridge_project(&proj);
+        if grid {
+            p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+        }
+        let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+        // the pieces that meet the bridge's end models
+        let ends: Vec<_> = ["28:", "38:", "48:"]
+            .iter()
+            .flat_map(|prefix| rail_ends(&on, prefix).0)
+            .collect();
+        let next: Vec<String> = rail_joints(&ends)
+            .into_iter()
+            .filter(|(a, b)| a.0.starts_with("38:") != b.0.starts_with("38:"))
+            .map(|(a, b)| {
+                if a.0.starts_with("38:") {
+                    b.0.clone()
+                } else {
+                    a.0.clone()
+                }
+            })
+            .collect();
+        assert_eq!(next.len(), 2, "{next:?}");
+        for (o, h) in on.objects.iter().zip(&on.heights) {
+            let Some(id) = o.id.as_ref() else { continue };
+            if !next.contains(&format!("{}/{}", id.feature, id.slot)) {
+                continue;
+            }
+            let level = f64::from(*h) + naves_core::rail::RAIL_SINK_M;
+            for side in [0.0, 1.8, -1.8] {
+                let (x, y) = (o.x + side * o.yaw.cos(), o.y - side * o.yaw.sin());
+                let ground = f64::from(on.heightmap.sample(x, y).height);
+                assert!(
+                    (ground - level).abs() < 0.1,
+                    "grid {grid}: {} at ({:.1}, {:.1}): the ground {ground} at {side} m, the bed {level}",
+                    o.model,
+                    o.x,
+                    o.y
+                );
+            }
+        }
+    }
 }
 
 #[test]
