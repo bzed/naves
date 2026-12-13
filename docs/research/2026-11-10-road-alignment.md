@@ -2088,7 +2088,12 @@ cleaner. No visible change at site 66 and at the other sites. The maintainer's v
 - **Turning loop at 5832, 5927** (way 28885432, Schneewinklweg): the service road ends in a loop of about 6 m radius
   through its own node 317500236. On the branch the loop is laid out at the family's arc and its closing end lies under
   the road it started from, showing 5.3 m: it looks like an artificial roundabout. The loop is the continuation of the
-  road and has to be merged into it. To fix before the merge.
+  road and has to be merged into it. Fixed (b3cdab1): a turning loop (one stretch that starts and ends at the same
+  node, no roundabout) below `ROUNDABOUT_KEEP_M` or its family's tightest arc goes like a small roundabout, and the
+  road runs on to its centre (`road_loop_collapsed`). On the same project copy, 8 loops of 3.4 to 9.7 m radius are
+  collapsed; the counts that move: `overlay_end_shows` 464 → 454, `road_gap` 70 → 67, `road_island_kept` 12 → 8,
+  `road_join_not_squared` 412 → 406, `road_not_drivable` 149 → 151, `road_misses_terrain` 3709 → 3725,
+  `road_conflict` 1315 → 1319. Not yet seen in the game.
 - **Site 3** (4682, 7341): a knot of three roads, an island and two junctions close together (96032894, 96032915,
   1001451239; `road_island_kept: no_spine`, `road_junctions_not_merged`) that the simplification should have cleaned up
   and did not. A bug of the simplification, not of this branch; open.
