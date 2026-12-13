@@ -25,7 +25,7 @@ fn started(root: &Path) -> (Harness<'static, NavesApp>, PathBuf) {
         .with_extra_level(&FAKE_LEVEL)
         .with_preferences(path.clone());
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     h.key_press(Key::Num6);
     h.run_steps(3);
     (h, path)
@@ -207,7 +207,7 @@ fn thumbnails_share_one_scale() {
 fn on_roads(root: &Path) -> Harness<'static, NavesApp> {
     let dir = project(root);
     let mut h = state_harness(app(root, &dir));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     h.key_press(Key::Num4);
     h.run_steps(3);
     h
@@ -289,7 +289,7 @@ fn on_roads_with_pieces_folding(
 
 fn open_roads(app: NavesApp) -> Harness<'static, NavesApp> {
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     h.key_press(Key::Num4);
     h.run_steps(3);
     h
@@ -763,7 +763,7 @@ fn earthwork_shapes_are_a_section_of_their_own() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     h.key_press(Key::Num1);
     h.run_steps(3);
     let section = h.query_by_role_and_label(egui::accesskit::Role::Button, "Earthwork shapes");

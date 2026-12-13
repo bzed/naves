@@ -229,3 +229,77 @@ Log errors that concern the ground or the climate:
 /var/tmp/naves-ground-game/shots-frostvale/{index.md,sheet1.png,sheet2.png,shots/,probes/}
 /var/tmp/naves-ground-game/shots-drybasin3/{index.md,sheet1.png,sheet2.png,shots/,probes/}
 ```
+
+## Soft edges: snow patches in a meadow (2026-12-13)
+
+A check of the soft edges looked at the Watzmann snow/rock edge, the Blaueis glacier and a forest edge from the
+usual overhead camera and found the branch almost the same as `main`. So this check paints snow patches into a flat
+meadow, where the two classes differ as much as they can, and looks at them from close up.
+
+**Set-up.** Branch `ground-edit-design` at 84691af (debug build), the Berchtesgaden example at terrain size 2048
+(project default `[ground] edge_m = 4`), tile 019_007, a flat meadow east of map 4880,6200. `edits/ground.toml` held
+four snow areas of 30 × 30 map metres, 30 m and more apart, with meadow all around:
+
+| Patch | Centre (map) | `edge_m` of the snow | Meadow around it |
+|---|---|---|---|
+| A | 4905, 6345 | 0 | project default (4) |
+| B | 4905, 6255 | 4 | project default (4) |
+| C | 4965, 6345 | 12 | 12 (an area with `class = "auto"`, `edge_m = 12`, 8 m wider, painted first) |
+| D | 4965, 6255 | 0 | 0 (the same with `edge_m = 0`): hard on both sides |
+
+The build applied all six edits. Snow took slot 0 of the tile, because edited classes come first; the meadow
+kept its slot.
+
+**The mask.** Below is the share of snow pixels across the patch's east and west edges, by distance from the
+painted border in whole metres (negative is inside the snow). It counts pixels with some snow and some meadow:
+
+| Patch | Mixed from | Mixed to | Profile |
+|---|---|---|---|
+| A (0 / 4) | 0 m | +1 m | 1.00 inside, 0.71 at 0, 0.16 at +1, 0 at +2 |
+| B (4 / 4) | −2 m | +1 m | 0.99 at −2, 0.89, 0.50 at 0, 0.05 at +1 |
+| C (12 / 12) | −5 m | +5 m | 0.97 at −4, 0.83, 0.62, 0.53, 0.43 at 0, 0.26, 0.16, 0.05, 0.02 at +4 |
+| D (0 / 0) | 0 m | 0 m | 1.00 inside, 0.33 at 0 (pixels split by the border), 0 outside |
+
+The band is narrower than `edge_m`. Most of the mixing happens within about ±`edge_m`/3 of the border and the
+rest tails off, so 4 m gives a fringe of 2–3 m and 12 m one of about 9 m. Patch A shows the
+"own side only" rule: the meadow around it has a 4 m edge, but its band reaches only 1–2 m out.
+
+**In the game** (July noon, clear weather; eye shots 1.7 m up, 4 m and 12 m before the south edge; overhead shots
+10 m and 30 m up at 45°):
+
+- **D (hard)** is a straight-edged white rectangle with a pixel-straight border on the ground. The grass clutter
+  stops exactly at the snow and stands as a straight wall along it. This is what a hard edge looked like before the
+  branch.
+- **A (0 inside, 4 outside)** looks almost the same as D: a straight border with a few grass tufts a metre into the
+  snow. The meadow's 4 m edge barely shows.
+- **B (4 m)** has a visibly fringed border: tufts of grass and snow interlock over 1–3 m, and the grass at the edge
+  stands in small clumps, not as a wall. From 30 m up the patch is still clearly a rectangle with a frayed outline.
+- **C (12 m)** looks natural: the snow breaks up into islands and the meadow into clumps over several metres. There
+  are snow flecks between the grass at the observer's feet and grass islands in the snow, and from 30 m up the
+  outline is irregular, not a rectangle. Of the four it is the only one that reads like melting snow rather than a
+  painted shape.
+- The grass clutter follows the mask pixel by pixel in all four: where a pixel is snow, no grass grows. The soft
+  edge therefore shows in the clutter as much as in the ground texture, and at eye height the clutter is what you
+  see most.
+- Nothing looked broken: no seams, no wrong colours, no flicker between the shots.
+
+**Why the earlier sites looked the same as on `main`:** snow against rock or a glacier against scree are two pale
+textures without clutter, seen from far away, so a few metres of dither do not show. The difference shows where
+one side has clutter and the other has none, and from close up. On grass the default 4 m makes the border
+visibly frayed, but it only looks natural at about 10 m or more.
+
+**Open points for the maintainer:**
+
+- The default `edge_m = 4` gives only a 2–3 m fringe. A default of 8 to 12 would look more natural on meadow
+  borders (C), at the cost of wider bands everywhere, also at forest edges and field borders. It is a setting,
+  so this is a decision, not a bug.
+- With imagery, the satellite texture is the photograph and does not show the patches
+  (`s_019_007_lco.paa` has no white where the snow is; `ground.md` says so). From 30 m up the ground texture
+  still wins, but far away, where the game draws the satellite texture, a painted patch fades into the
+  photograph's meadow. This was not checked.
+
+**Where the shots are:** `/var/tmp/naves-snowshots.twVPnv/` (`sheet1.png`, `sheet2.png`, `shots/`, `index.md`,
+`probes/`); the mask crops in `/var/tmp/naves-snowpatch.Njm4Mv/mask-crop.png` (mask left, satellite right), and the
+project with its `edits/ground.toml` in the same folder. The run used a copy of `tools/ingame-check` that honours a
+site's `back_m` and `top_m` (`/var/tmp/naves-snowtool.vXCI5S/`, not committed). The game, the server, the sway
+session, the null sink and the `@naves_berchtesgaden`/`@NavesCam` links are gone.

@@ -137,6 +137,75 @@ where its own `surface` tag says paved, and a lot that only the roads inside it 
 painted soil (`docs/manual/src/ground.md`), so a tile around a small lot usually lists soil there and only a tile that
 a large paved lot fills lists tarmac.
 
+## Mixed mask pixels
+
+**The client does not blend layers by the mask's weights: each point shows one layer, the one with the largest
+share.** A gradient in the mask gives a hard edge where the shares cross; a soft edge needs a dither.
+
+Game check of 2026-12-12 (soft-edges Task 0) on the Berchtesgaden example at terrain size 2048 (32 m land cells,
+`px_m` 0.533 m), on a flat meadow at map (4660, 6280) to (4894, 6304), tiles 18/7 and 19/7. Slot 0 of both tiles is
+meadow (`en_flowers1`, tall grass clutter with flowers), slots 1 and 2 soil (`en_soil`), slot 3 grass (`en_grass1`).
+A scratch build hook replaced the mask pixels of eight 24 m patches, 30 m apart, before they became PAAs (DXT5, as
+every Náves mask); `tools/ingame-check` photographed each at eye height from 6, 30 and 60 m and from above, at noon in
+clear weather. The shots are not in the repo (they hold the game's textures); they were in
+`/var/tmp/naves-gc/masklook2/`.
+
+| Pattern | Mask pixels | What the game drew |
+|---|---|---|
+| pure slots | 6 m strips of black, red, green, blue | the four layers, each with its clutter, hard edges |
+| 50/50 | `(128, 0, 0)` everywhere | not seen: a road runs over this patch |
+| ramp | red from 0 to 255 across 20 m | meadow up to the middle, then soil, a **hard line** where red passes 50 %: no fade of the texture, the clutter stops at the same line |
+| a third each | `(85, 85, 0)` | meadow only, the same as the plain surroundings |
+| two-class dither, white noise | each pixel black or red, south half 50 %, north half a 0 to 100 % ramp | a ragged mix: clumps of meadow and of soil of about 1 to 3 m, more soil to the east of the ramp half; reads as a natural transition |
+| two-class dither, 4×4 Bayer | the same shares with a Bayer threshold | at 50 % **blocks of several metres** in a grid, not a fine checker; the ramp half steps in straight-edged blocks |
+| three-class dither, white noise | black, red, green | mostly soil (two of the three slots are soil here) with scattered meadow tufts |
+| three-class dither, Bayer | black, red, green | the same mix, more regular |
+
+The clutter follows the layer the point shows: grass and flowers grow exactly where the meadow layer is drawn, so a
+dither also dithers the clutter (tufts in the soil, bare spots in the meadow). From 30 m the dithered patches still
+show their clumps; from 60 m at eye height nothing of any pattern can be told apart behind the clutter, and from above
+a dithered patch reads as a lighter area with a soft outline, a ramp as a hard-edged rectangle.
+
+What this means for a soft edge between two ground classes:
+
+- a **gradient** (weights summing to 255) gives the same hard edge as no soft edge at all, at the middle of the band;
+- a **dither** gives a band in which both layers and their clutter interleave. White noise (a hash of the global
+  pixel, so the build stays reproducible and neighbouring tiles agree in their overlap) looks natural; a 4×4 Bayer
+  matrix shows a regular block grid.
+
+The engine seems to read the mask coarser than one pixel (the Bayer blocks are larger than its 2.1 m period); the
+grain of a dither is therefore about 1 to 3 m whatever the pixel size. Not measured further.
+
+### How Náves writes a soft edge
+
+The soft band between two ground classes (`[ground] edge_m`, 8 m by default) is a dither of the mask, as the checks
+above found. Every pixel of a tile is written in this order:
+
+1. The pixel's integer **global mask coordinate** (column from the west, row from the north; negative in the overlap
+   margin) gives its map position. Everything below derives from that coordinate and never from a tile-local index, so
+   two tiles that overlap write the same pixel the same way.
+2. The cell of the surface grid under the pixel holds an edge width in steps of 0.125 m (`u8`, 0 is hard). With 0,
+   or when the nearest cell of another class is further away than the band can reach (a chamfer distance pre-pass
+   over the grid decides that without sampling), the pixel is its cell's class. Only the width of **this** cell
+   counts: a cell with 0 is hard on its own side, while a neighbouring cell with a soft width still samples the hard
+   cell's class and dithers toward it (so an area painted with `edge_m = 0` is hard inside and soft outside).
+3. Otherwise the ground is sampled at 24 points of a golden-angle spiral in a disc of half the edge width. The disc's
+   centre wanders by up to a quarter of the edge width with a smooth hashed noise field (a lattice of 8 pixels, linearly
+   interpolated), so the band does not follow the cell staircase. A sample counts `(1 - r)^2` of its radius `r`. The
+   shares per class (in `SurfaceClass::ALL` order; below 1/255 they are dropped) are the pixel's mix.
+4. The mix is **dithered with white noise**: a hash (SplitMix64) of the global column and row gives a threshold in
+   0..1, and the first class in `SurfaceClass::ALL` order whose cumulative share exceeds it is the pixel's class.
+   A white-noise threshold, not a Bayer matrix, because the game check showed blocks of several metres for Bayer.
+5. The class goes through the tile's palette: its own slot, or the slot of the class it is merged into. A class the
+   tile does not know at all (a band pixel at the tile's edge that samples a neighbour tile's class) takes the slot
+   of its nearest class in the palette. So a band never crosses a seam between palettes: both sides of it are written
+   from their own palette.
+
+The satellite image of a band pixel without imagery is the mean of the class colours weighted by their shares. Paths
+and road beds set the edge of their cells to 0 after the ground is painted, so they keep a hard border. A class that
+ground edits painted on at least 16 m² of a tile is ranked before the others for the tile's four slots (most edited
+pixels first, then pixel count), so an edited patch gets a slot instead of being merged into its nearest class.
+
 ## Where grass ends
 
 Where neither land-cover nor OSM data says anything, Náves makes ground rock on slopes above 35° and above a real altitude of 2100 m (map

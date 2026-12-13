@@ -1018,8 +1018,8 @@ fn old_project_builds_the_same() {
     let dir = proj.join("build/staging/P/naves/worlds/test/data/layers");
     let hash = fnv(&std::fs::read(dir.join("s_000_000_lco.paa")).unwrap());
     assert_eq!(
-        hash, 4_858_465_696_385_464_432,
-        "satellite image of tile 0, 0 (as it was before imagery existed; pinned again for the per-tile ground palettes and for the satellite colour that now is each ground class's own even where the tile draws it with another class's material, so a meadow or a scrub patch no longer takes the grass colour; and for dayzmake-core 0.6.1: the LZO encoder is rust-lzo1x, which writes other streams than lzo1x and 0.6.0; two runs give the same bytes)"
+        hash, 8_725_779_646_979_131_072,
+        "satellite image of tile 0, 0 (as it was before imagery existed; pinned again for the per-tile ground palettes and for the satellite colour that now is each ground class's own even where the tile draws it with another class's material, so a meadow or a scrub patch no longer takes the grass colour; and for dayzmake-core 0.6.1: the LZO encoder is rust-lzo1x, which writes other streams than lzo1x and 0.6.0; two runs give the same bytes; and for the soft edges, which blend the colours of two classes in a band, 8 m wide by default)"
     );
 }
 

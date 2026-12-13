@@ -317,7 +317,7 @@ impl Default for TerrainEdits {
     }
 }
 
-fn check_range(
+pub(super) fn check_range(
     what: &str,
     value: f64,
     range: &RangeInclusive<f64>,
@@ -341,7 +341,7 @@ fn check_height(what: &str, height: Option<Height>) -> Result<(), EditsError> {
     }
 }
 
-fn check_points(
+pub(super) fn check_points(
     what: &str,
     points: &[(f64, f64)],
     min: usize,

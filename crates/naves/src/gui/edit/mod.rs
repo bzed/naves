@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The edit session: the ways of the project with the hand-made edits of the ways, the terrain and the objects, saved
-//! at once and undone step by step.
+//! The edit session: the ways of the project with the hand-made edits of the ways, the terrain, the ground cover and
+//! the objects, saved at once and undone step by step.
 
 pub mod brush;
 pub mod built;
@@ -11,6 +11,7 @@ pub(crate) mod e2e;
 pub mod earthwork;
 #[cfg(test)]
 pub mod fixture;
+pub mod ground;
 pub mod hit;
 pub mod overlay;
 pub mod place;
@@ -25,7 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use naves_core::edits::{
-    EditsError, ObjectEdits, TerrainEdits, USER_ID_BASE, WayEdits, fingerprint_text,
+    EditsError, GROUND_FILE, GroundEdits, ObjectEdits, TerrainEdits, USER_ID_BASE, WayEdits,
+    fingerprint_text,
 };
 use naves_core::objects::{ObjectId, Overrides};
 use naves_core::osm::OsmWay;
@@ -101,6 +103,8 @@ pub struct Snapshot {
     pub ways: WayEdits,
     /// `edits/terrain.toml`.
     pub terrain: TerrainEdits,
+    /// `edits/ground.toml`.
+    pub ground: GroundEdits,
     /// `edits/objects.toml`.
     pub objects: ObjectEdits,
 }
@@ -111,6 +115,7 @@ pub struct Snapshot {
 struct Seen {
     ways: Option<String>,
     terrain: Option<String>,
+    ground: Option<String>,
     objects: Option<String>,
 }
 
@@ -124,12 +129,18 @@ const MIGRATED_NAMES: u32 = 1000;
 
 /// The edit files the session wrote since the last question, so that a row about a damaged file that an agent left
 /// goes away with the write that makes it good again.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one flag per edit file of the project, and nothing else"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Written {
     /// `edits/ways.toml` was written.
     pub ways: bool,
     /// `edits/terrain.toml` was written.
     pub terrain: bool,
+    /// `edits/ground.toml` was written.
+    pub ground: bool,
     /// `edits/objects.toml` was written.
     pub objects: bool,
 }
@@ -223,7 +234,7 @@ pub struct EditSession {
     redo: Vec<(StepId, Snapshot)>,
     /// The id of the next step; it only counts up.
     next_step: u64,
-    /// Edits were made since the roads were built.
+    /// Edits the roads are fitted to were made since they were built.
     pub dirty: bool,
     /// The edit files as last read or written; `None` until [`EditSession::watch`] ran.
     seen: Option<Seen>,
@@ -348,6 +359,7 @@ impl EditSession {
         self.seen = Some(Seen {
             ways: file_fingerprint(dir, WAYS_FILE),
             terrain: file_fingerprint(dir, TERRAIN_FILE),
+            ground: file_fingerprint(dir, GROUND_FILE),
             objects: file_fingerprint(dir, OBJECTS_FILE),
         });
     }
@@ -367,13 +379,14 @@ impl EditSession {
         Snapshot {
             ways: self.source.edits.clone(),
             terrain: self.source.terrain.clone(),
+            ground: self.source.ground.clone(),
             objects: self.source.objects.clone(),
         }
     }
 
     /// Makes an edit: `op` runs on a copy of the edit sets, the parts that changed are saved to `dir` (the ways, then
-    /// the terrain, then the objects), and only then do they replace the edits. Any error leaves the session and the
-    /// files as they were. One call is one undo step.
+    /// the terrain, then the ground, then the objects), and only then do they replace the edits. Any error leaves the
+    /// session and the files as they were. One call is one undo step.
     ///
     /// # Errors
     ///
@@ -396,15 +409,16 @@ impl EditSession {
     }
 
     /// Takes `ways` (what the agent left in `edits/ways.toml` of `dir`), `terrain` (what it left in
-    /// `edits/terrain.toml`) and `objects` (what it left in `edits/objects.toml`) as the session's edits: one undo
-    /// step, with every set that is `Some` and the rest as it is. The files are not written; they are what they
-    /// should be already, and they count as seen, so that the next edit is not refused as a change made outside
-    /// Náves.
+    /// `edits/terrain.toml`), `ground` (`edits/ground.toml`) and `objects` (`edits/objects.toml`) as the session's
+    /// edits: one undo step, with every set that is `Some` and the rest as it is. The files are not written; they
+    /// are what they should be already, and they count as seen, so that the next edit is not refused as a change
+    /// made outside Náves.
     pub fn adopt(
         &mut self,
         dir: &Path,
         ways: Option<&WayEdits>,
         terrain: Option<&TerrainEdits>,
+        ground: Option<&GroundEdits>,
         objects: Option<&ObjectEdits>,
     ) {
         let mut next = self.snapshot();
@@ -414,6 +428,9 @@ impl EditSession {
         if let Some(terrain) = terrain {
             next.terrain.clone_from(terrain);
         }
+        if let Some(ground) = ground {
+            next.ground.clone_from(ground);
+        }
         if let Some(objects) = objects {
             next.objects.clone_from(objects);
         }
@@ -422,6 +439,7 @@ impl EditSession {
         let before = Snapshot {
             ways: std::mem::replace(&mut source.edits, next.ways),
             terrain: std::mem::replace(&mut source.terrain, next.terrain),
+            ground: std::mem::replace(&mut source.ground, next.ground),
             objects: std::mem::replace(&mut source.objects, next.objects),
         };
         let step = self.new_step();
@@ -434,11 +452,16 @@ impl EditSession {
             if terrain.is_some() {
                 seen.terrain = file_fingerprint(dir, TERRAIN_FILE);
             }
+            if ground.is_some() {
+                seen.ground = file_fingerprint(dir, GROUND_FILE);
+            }
             if objects.is_some() {
                 seen.objects = file_fingerprint(dir, OBJECTS_FILE);
             }
         }
         self.changed();
+        // the roads are fitted to the terrain, the ways and the placed models, not to the ground cover
+        self.dirty |= ways.is_some() || terrain.is_some() || objects.is_some();
     }
 
     /// [`EditSession::apply`] for an edit of the ways alone (the tests of the session use it).
@@ -456,15 +479,24 @@ impl EditSession {
     }
 
     /// Saves what differs between `next` and the current edits, makes `next` the current edits and returns the
-    /// edits that were. The ways go first, then the terrain, then the objects: a file that cannot be saved leaves
-    /// every file saved before it as it was. The first save of the objects also moves the entries of the old
+    /// edits that were. The ways go first, then the terrain, then the ground, then the objects: a file that cannot
+    /// be saved leaves every file saved before it as it was. The first save of the objects also moves the entries of the old
     /// `edits/overrides.toml` over and renames that file; the edits this returns keep the entries it moved over, so
     /// that undo takes back only the change that triggered the migration.
     fn store(&mut self, dir: &Path, mut next: Snapshot) -> Result<Snapshot, String> {
         let ways_changed = next.ways != self.source.edits;
         let terrain_changed = next.terrain != self.source.terrain;
+        let ground_changed = next.ground != self.source.ground;
         let objects_changed = next.objects != self.source.objects;
-        self.check_outside(dir, ways_changed, terrain_changed, objects_changed)?;
+        self.check_outside(
+            dir,
+            Written {
+                ways: ways_changed,
+                terrain: terrain_changed,
+                ground: ground_changed,
+                objects: objects_changed,
+            },
+        )?;
         let old = if objects_changed {
             old_overrides(dir)?
         } else {
@@ -497,6 +529,7 @@ impl EditSession {
         }
         let ways_text = ways_changed.then(|| read_text(dir, WAYS_FILE));
         let terrain_text = terrain_changed.then(|| read_text(dir, TERRAIN_FILE));
+        let ground_text = ground_changed.then(|| read_text(dir, GROUND_FILE));
         let objects_text = objects_changed.then(|| read_text(dir, OBJECTS_FILE));
         if ways_changed {
             save(next.ways.save(dir))?;
@@ -505,7 +538,13 @@ impl EditSession {
             write_back(dir, WAYS_FILE, ways_changed, ways_text.as_ref());
             return Err(error);
         }
+        if ground_changed && let Err(error) = save(next.ground.save(dir)) {
+            write_back(dir, TERRAIN_FILE, terrain_changed, terrain_text.as_ref());
+            write_back(dir, WAYS_FILE, ways_changed, ways_text.as_ref());
+            return Err(error);
+        }
         if objects_changed && let Err(error) = save(next.objects.save(dir)) {
+            write_back(dir, GROUND_FILE, ground_changed, ground_text.as_ref());
             write_back(dir, TERRAIN_FILE, terrain_changed, terrain_text.as_ref());
             write_back(dir, WAYS_FILE, ways_changed, ways_text.as_ref());
             return Err(error);
@@ -514,6 +553,7 @@ impl EditSession {
             && let Err(error) = rename_migrated(dir)
         {
             write_back(dir, OBJECTS_FILE, objects_changed, objects_text.as_ref());
+            write_back(dir, GROUND_FILE, ground_changed, ground_text.as_ref());
             write_back(dir, TERRAIN_FILE, terrain_changed, terrain_text.as_ref());
             write_back(dir, WAYS_FILE, ways_changed, ways_text.as_ref());
             return Err(error);
@@ -522,6 +562,7 @@ impl EditSession {
         // added to what is not taken yet: two writes before the question must not lose the first
         self.written.ways |= ways_changed;
         self.written.terrain |= terrain_changed;
+        self.written.ground |= ground_changed;
         self.written.objects |= objects_changed;
         if let Some(seen) = &mut self.seen {
             if ways_changed {
@@ -529,6 +570,9 @@ impl EditSession {
             }
             if terrain_changed {
                 seen.terrain = file_fingerprint(dir, TERRAIN_FILE);
+            }
+            if ground_changed {
+                seen.ground = file_fingerprint(dir, GROUND_FILE);
             }
             if objects_changed {
                 seen.objects = file_fingerprint(dir, OBJECTS_FILE);
@@ -539,36 +583,37 @@ impl EditSession {
         let before = Snapshot {
             ways: std::mem::replace(&mut source.edits, next.ways),
             terrain: std::mem::replace(&mut source.terrain, next.terrain),
+            ground: std::mem::replace(&mut source.ground, next.ground),
             objects: restored.unwrap_or(was),
         };
         self.changed();
+        self.dirty |= ways_changed || terrain_changed || objects_changed;
         Ok(before)
     }
 
-    /// Refuses a save of a file that is not what the session last saw.
-    fn check_outside(
-        &mut self,
-        dir: &Path,
-        ways: bool,
-        terrain: bool,
-        objects: bool,
-    ) -> Result<(), String> {
+    /// Refuses a save of a file that is not what the session last saw. `writing` is the set of files the change
+    /// would write.
+    fn check_outside(&mut self, dir: &Path, writing: Written) -> Result<(), String> {
         let Some(seen) = &self.seen else {
             return Ok(());
         };
-        for (name, wanted, seen) in [
-            (WAYS_FILE, ways, &seen.ways),
-            (TERRAIN_FILE, terrain, &seen.terrain),
-            (OBJECTS_FILE, objects, &seen.objects),
-        ] {
-            if wanted && file_fingerprint(dir, name) != *seen {
-                self.outside_change = true;
-                return Err(format!(
-                    "edits/{name} was changed outside Náves; it is read again"
-                ));
-            }
-        }
-        Ok(())
+        let refused = [
+            (WAYS_FILE, writing.ways, &seen.ways),
+            (TERRAIN_FILE, writing.terrain, &seen.terrain),
+            (GROUND_FILE, writing.ground, &seen.ground),
+            (OBJECTS_FILE, writing.objects, &seen.objects),
+        ]
+        .into_iter()
+        .find_map(|(name, writes, was)| {
+            (writes && file_fingerprint(dir, name) != *was).then_some(name)
+        });
+        let Some(name) = refused else {
+            return Ok(());
+        };
+        self.outside_change = true;
+        Err(format!(
+            "edits/{name} was changed outside Náves; it is read again"
+        ))
     }
 
     /// The source layer, shared (cheap to clone, for the editor's MCP host).
@@ -615,6 +660,7 @@ impl EditSession {
         let mut snapshot = snapshot.clone();
         snapshot.ways.next_id = snapshot.ways.next_id.max(self.source.edits.next_id);
         snapshot.terrain.next_id = snapshot.terrain.next_id.max(self.source.terrain.next_id);
+        snapshot.ground.next_id = snapshot.ground.next_id.max(self.source.ground.next_id);
         snapshot.objects.next_id = snapshot.objects.next_id.max(self.source.objects.next_id);
         snapshot
     }
@@ -622,7 +668,6 @@ impl EditSession {
     fn changed(&mut self) {
         Arc::make_mut(&mut self.source).reapply();
         self.project();
-        self.dirty = true;
     }
 
     /// The way with this raw id, with the edits applied.

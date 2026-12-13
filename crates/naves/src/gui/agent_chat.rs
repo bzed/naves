@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use eframe::egui;
-use naves_core::edits::{ObjectEdits, TerrainEdits, WayEdits};
+use naves_core::edits::{GroundEdits, ObjectEdits, TerrainEdits, WayEdits};
 use naves_core::prefs::{ChosenValue, MAX_CHOSEN, MAX_MODELS, ModelChoice};
 use naves_core::project::Project;
 
@@ -64,15 +64,17 @@ pub(super) struct Files {
     project: Seen,
     ways: Seen,
     terrain: Seen,
+    ground: Seen,
     objects: Seen,
 }
 
 impl Files {
-    fn read(dir: &Path) -> Self {
+    pub(super) fn read(dir: &Path) -> Self {
         Self {
             project: Seen::read(&dir.join("naves.toml")),
             ways: Seen::read(&dir.join("edits").join("ways.toml")),
             terrain: Seen::read(&dir.join("edits").join("terrain.toml")),
+            ground: Seen::read(&dir.join("edits").join("ground.toml")),
             objects: Seen::read(&dir.join("edits").join("objects.toml")),
         }
     }
@@ -84,6 +86,7 @@ pub(super) struct AgentProblems {
     project: Option<String>,
     edits: Option<String>,
     terrain: Option<String>,
+    ground: Option<String>,
     objects: Option<String>,
 }
 
@@ -103,6 +106,14 @@ impl AgentProblems {
                 level: Some(Level::Terrain),
                 ..problems::Problem::note(message)
             });
+        let ground = self
+            .ground
+            .iter()
+            .cloned()
+            .map(|message| problems::Problem {
+                level: Some(Level::Ground),
+                ..problems::Problem::note(message)
+            });
         let objects = self
             .objects
             .iter()
@@ -111,7 +122,12 @@ impl AgentProblems {
                 level: Some(Level::Objects),
                 ..problems::Problem::note(message)
             });
-        project.chain(edits).chain(terrain).chain(objects).collect()
+        project
+            .chain(edits)
+            .chain(terrain)
+            .chain(ground)
+            .chain(objects)
+            .collect()
     }
 
     /// The files the session wrote itself: their rows are obsolete.
@@ -121,6 +137,9 @@ impl AgentProblems {
         }
         if written.terrain {
             self.terrain = None;
+        }
+        if written.ground {
+            self.ground = None;
         }
         if written.objects {
             self.objects = None;
@@ -566,16 +585,19 @@ impl NavesApp {
         self.save_prefs();
     }
 
-    /// The agent may have changed `naves.toml`, `edits/ways.toml`, `edits/terrain.toml` and `edits/objects.toml`
-    /// during the turn: the editor follows. Each file is read once, with a cap.
-    fn read_files_after_turn(&mut self) {
+    /// The agent may have changed `naves.toml`, `edits/ways.toml`, `edits/terrain.toml`, `edits/ground.toml` and
+    /// `edits/objects.toml` during the turn: the editor follows. Each file is read once, with a cap.
+    pub(super) fn read_files_after_turn(&mut self) {
         let dir = self.form.dir().to_path_buf();
         let now = Files::read(&dir);
         let before = self.files_seen.replace(now.clone()).unwrap_or_default();
         if now.project != before.project {
             self.adopt_agent_project(&now.project);
         }
-        if now.ways != before.ways || now.terrain != before.terrain || now.objects != before.objects
+        if now.ways != before.ways
+            || now.terrain != before.terrain
+            || now.ground != before.ground
+            || now.objects != before.objects
         {
             self.adopt_agent_edits(&before, &now);
         }
@@ -604,9 +626,9 @@ impl NavesApp {
         }
     }
 
-    /// Takes `edits/ways.toml`, `edits/terrain.toml` and `edits/objects.toml` as the agent left them: the files
-    /// that can be read become one undo step, the ones that cannot become a problem row and the editor keeps what it
-    /// has.
+    /// Takes `edits/ways.toml`, `edits/terrain.toml`, `edits/ground.toml` and `edits/objects.toml` as the agent left
+    /// them: the files that can be read become one undo step, the ones that cannot become a problem row and the
+    /// editor keeps what it has.
     fn adopt_agent_edits(&mut self, before: &Files, now: &Files) {
         let ways = match &now.ways {
             Seen::Text(text) => WayEdits::parse(text).map_err(|e| e.to_string()),
@@ -616,6 +638,11 @@ impl NavesApp {
         let terrain = match &now.terrain {
             Seen::Text(text) => TerrainEdits::parse(text).map_err(|e| e.to_string()),
             Seen::Missing => Ok(TerrainEdits::default()),
+            Seen::Unusable(why) => Err(why.clone()),
+        };
+        let ground = match &now.ground {
+            Seen::Text(text) => GroundEdits::parse(text).map_err(|e| e.to_string()),
+            Seen::Missing => Ok(GroundEdits::default()),
             Seen::Unusable(why) => Err(why.clone()),
         };
         let objects = match &now.objects {
@@ -633,14 +660,19 @@ impl NavesApp {
                 "The agent left edits/terrain.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
             )
         });
+        self.agent_problems.ground = ground.as_ref().err().map(|error| {
+            format!(
+                "The agent left edits/ground.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
+            )
+        });
         self.agent_problems.objects = objects.as_ref().err().map(|error| {
             format!(
                 "The agent left edits/objects.toml damaged: {error}. The editor keeps its edits; Ctrl+Z still works."
             )
         });
         // a damaged file leaves the other problems of the edit session alone: its row is the one that says it
-        let healthy = ways.is_ok() && terrain.is_ok() && objects.is_ok();
-        let (ways, terrain, objects) = (ways.ok(), terrain.ok(), objects.ok());
+        let healthy = ways.is_ok() && terrain.is_ok() && ground.is_ok() && objects.is_ok();
+        let (ways, terrain, ground, objects) = (ways.ok(), terrain.ok(), ground.ok(), objects.ok());
         // while the source is being read, it reads the file itself
         let dir = self.form.dir().to_path_buf();
         let Some(session) = self.edit.session_mut() else {
@@ -650,10 +682,23 @@ impl NavesApp {
         let ways = ways.filter(|edits| now.ways != before.ways && session.source.edits != *edits);
         let terrain = terrain
             .filter(|edits| now.terrain != before.terrain && session.source.terrain != *edits);
+        let ground =
+            ground.filter(|edits| now.ground != before.ground && session.source.ground != *edits);
         let objects = objects
             .filter(|edits| now.objects != before.objects && session.source.objects != *edits);
-        if ways.is_some() || terrain.is_some() || objects.is_some() {
-            session.adopt(&dir, ways.as_ref(), terrain.as_ref(), objects.as_ref());
+        let ground_changed = ground.is_some();
+        if ways.is_some() || terrain.is_some() || ground_changed || objects.is_some() {
+            session.adopt(
+                &dir,
+                ways.as_ref(),
+                terrain.as_ref(),
+                ground.as_ref(),
+                objects.as_ref(),
+            );
+        }
+        if ground_changed {
+            // what the agent painted is on the map once the surfaces are decided again
+            self.reload_ground();
         }
         if healthy {
             self.edit_result(Ok(())).ok(); // no error to report: this drops the selection of a gone road

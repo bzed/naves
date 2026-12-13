@@ -14,6 +14,30 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - The finding `overlay_end_shows` names the end of a road under another one (where they meet without a junction piece) that no place hides wholly, with how far its corner shows beside the other road and the angle at which the two meet. The cause is a flat angle, a road fitted at its other end to a junction piece (its start keeps the default depth), or an arriving end whose last piece cannot be placed to the metre (depths are tried in steps of 0.5 m and the search stops early).
+- A ground class that your edits painted on at least 16 square metres of a terrain tile gets a material slot of that
+  tile before the other classes. When a tile has more edited classes than slots the build warns `ground edits in
+  tile X,Y use more ground classes than a tile can draw` and `build/report.json` counts those tiles in
+  `ground.ground_edit_merged`.
+
+- The Ground level paints its ground cover: **Paint** (`B`) paints the class the selector shows and the edge the
+  settings say, **Edge** (`R`) sets how soft the edge between two classes is, **Shift** erases back to what the map
+  decided, and `,`/`.` (and Alt+wheel) change the brush's size. One drag is one stroke and one undo step in
+  `edits/ground.toml`, and the map's ground is decided again at once; the selector lists *Automatic* and every ground
+  class with its own colour, and the panel counts the painted areas and strokes.
+
+- **Area** (`V`) on the Ground level fills a ring, a rectangle (a drag) or a circle (Alt+drag) with the class and the
+  edge of the settings. A click inside a painted area selects it, so its class, the width of its soft edge or Delete
+  can be changed, each as one undo step; while the level is active every area's ring and every stroke's capsule are
+  drawn on the map, the selected area in the accent colour.
+
+- Ground cover edits in `edits/ground.toml`: strokes and areas that paint a ground class (`tarmac`, `sand`, ...) or a
+  soft edge over the decided ground, in latitude and longitude, `radius_m` in real metres and `edge_m` in map metres.
+  They apply in ascending id order after the lots and the paths and before the road beds, `"auto"` puts the class or
+  the width back, the build counts them in `build/report.json` (`edits.ground_applied`, `ground_off_map`,
+  `ground_unprojected`), and the editor and `naves mcp` show them without a build.
+- MCP tools for the ground edits: `ground_list`, `ground_stroke_add`, `ground_area_add`, `ground_area_change` and
+  `ground_delete` list, paint and take away a ground class, a soft edge or both, marked `by = "ai"` and written to
+  `edits/ground.toml` at once; in the editor each is one undo step, and the map's ground follows the change at once.
 - The project file takes a [weather] section: temperature limits and a table of real monthly weather.
 - Maps with real weather credit Open-Meteo and Copernicus in ATTRIBUTION.txt.
 - `naves weather fetch` fetches real monthly weather from Open-Meteo; `naves fetch` and the GUI's missing-inputs fetch
@@ -73,11 +97,19 @@ All notable changes to this project are documented here. The format follows
   `requiredAddons` now also lists the surface packs the tile materials of the map use, sorted and each once.
   `build/report.json` gains `ground`: the climate, and `ground_class_merged`, one entry per class a tile had no slot
   for with its share of the map.
+- Soft edges between ground classes (`[ground] edge_m`): the terrain mask interleaves the two classes in the band
+  with white-noise dithering (the game draws one layer per point), and the satellite image blends their colours.
 
 ### Changed
 
 - A road that ends in a small turning loop (a loop through its own node, smaller than its surface's tightest arc or 10 m on the map) is no longer laid out as a larger loop whose end lies under the road it started from, which looked like a roundabout: the loop is left out and the road runs on to its centre (new finding `road_loop_collapsed`).
 - Where roads meet without a junction piece, the end of the road that stops lies wholly under the other road: both corners of its square end at least 1 m inside the other road's edge, also where the two meet at an angle or the other road bends there. Before, an end could stop at the edge (its cut face showed) or stick out beside the other road where they met at a flat angle. The road that stops now also lies 5 cm under the other road across its whole width, not only at its end: before, a road coming down a slope onto another could rise through it by a few decimetres before its edge. The depth of the end is searched (the default 2 m inside the edge, then from 1 m inside the edge towards its centre line in steps of 0.5 m) and an end that no depth hides is placed where it shows least and reported as `overlay_end_shows`; a road fitted at its other end to a junction piece keeps the default depth. On a steep bank this hold is made only where the ground lies within a metre of the held height, and not at a levelled crossing, so that it does not cost extra dips and grade breaks.
+- Existing projects now get soft edges of 8 m between ground classes by default, so the mask and the satellite image of
+  every map change on its next build. `[ground] edge_m = 0` keeps the hard edges of before.
+
+- The agents' guide (the MCP tool `guide`) lists the tools by what they are for instead of one line each; each
+  tool's details are in its own description, which every MCP client gets with the tool list.
+
 - A lot is painted tarmac only where its own OpenStreetMap `surface` tag says paved. A lot that only the roads inside
   it, its access road or a street beside it made paved stays painted soil, as every paved lot was before: those tags
   describe the road, not the lot. Painted tarmac competes for one of a tile's four materials like any other class

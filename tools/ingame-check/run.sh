@@ -110,6 +110,17 @@ check_settings() {
   return $changed
 }
 
+# The DayZ clients started in this run's headless session: those whose environment carries our WAYLAND_DISPLAY.
+own_clients() {
+  local display pid
+  display=$(cat "$STATE/wayland-display" 2>/dev/null) || return 0
+  [ -n "$display" ] || return 0
+  for pid in $(pgrep -f '[D]ayZ_x64\.exe'); do
+    tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qxF "WAYLAND_DISPLAY=$display" && echo "$pid"
+  done
+  return 0
+}
+
 # --- clean up: always ----------------------------------------------------------------------------------
 cleanup() {
   local status=$? l pid
@@ -121,8 +132,10 @@ cleanup() {
     for _ in $(seq 1 20); do kill -0 "$SERVER_PID" 2>/dev/null || break; sleep 1; done
     kill -9 -- "-$SERVER_PID" 2>/dev/null || kill -9 "$SERVER_PID" 2>/dev/null
   fi
-  for _ in $(seq 1 30); do pgrep -f '[D]ayZ_x64\.exe' >/dev/null || break; sleep 1; done
-  for pid in $(pgrep -f '[D]ayZ_x64\.exe'); do echo "warning: the client is still running, killing $pid" >&2; kill -9 "$pid"; done
+  # Only the client of this run's own session: the player may be running DayZ at the same time, and a name match
+  # (pgrep DayZ_x64.exe) would kill their game too. Ours is the one whose WAYLAND_DISPLAY is our sway's.
+  for _ in $(seq 1 30); do [ -z "$(own_clients)" ] && break; sleep 1; done
+  for pid in $(own_clients); do echo "warning: the client of this run is still running, killing $pid" >&2; kill -9 "$pid"; done
   # the silent output goes only once the client is gone, so that its sound never moves to the default output
   if [ -n "$SINK" ]; then
     [ -n "$SINK_ID" ] || SINK_ID=$(sink_id "$SINK")

@@ -185,6 +185,22 @@ impl Drag {
     pub fn outline(&self) -> Vec<WorldPoint> {
         outline(self.start, self.now, self.alt)
     }
+
+    /// A drag that starts at `start`; `alt` makes a circle of it instead of a rectangle.
+    #[must_use]
+    pub fn new(start: WorldPoint, alt: bool) -> Drag {
+        Drag {
+            start,
+            now: start,
+            alt,
+        }
+    }
+
+    /// The pointer reached `at`. Alt anywhere in the drag makes a circle of it.
+    pub fn reach(&mut self, at: WorldPoint, alt: bool) {
+        self.now = at;
+        self.alt |= alt;
+    }
 }
 
 fn outline(start: WorldPoint, to: WorldPoint, alt: bool) -> Vec<WorldPoint> {
@@ -262,7 +278,7 @@ impl NavesApp {
     /// of that id of its own, the last one used or the default. `None` for every other tool, and for Area and
     /// Line where the level has its own.
     pub(in crate::gui) fn shape_for_tool(&self, tool: ToolId) -> Option<ShapeKind> {
-        if self.level_has_tool(tool) {
+        if self.level_handles(tool) {
             return None;
         }
         match tool {
@@ -270,6 +286,19 @@ impl NavesApp {
             ToolId::LINE => Some(self.last_line_shape.unwrap_or(DEFAULT_LINE)),
             _ => None,
         }
+    }
+
+    /// Whether the active level's own `tool` does something with the clicks. The Ground level paints its own areas
+    /// with Area, so V draws no earthwork shape there.
+    fn level_handles(&self, tool: ToolId) -> bool {
+        self.levels
+            .iter()
+            .find(|d| d.level == self.panel.active)
+            .is_some_and(|d| {
+                d.tools
+                    .iter()
+                    .any(|t| t.tool == tool && t.on_event.is_some())
+            })
     }
 
     /// Whether the active level has `tool` of its own, apart from what a picked shape brings to the rail.

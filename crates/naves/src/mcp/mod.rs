@@ -22,8 +22,9 @@ use naves_core::render::{
 };
 
 use naves_core::edits::{
-    By, Earthwork, EditsError, ElementId, Height, MAX_LISTED_WAYS, NewBridge, NewModel,
-    NewObjectEdit, NewShape, NewStroke, NodeIndex, ObjectAction, WayAction, WayEdits,
+    By, Earthwork, EditsError, ElementId, Height, MAX_LISTED_WAYS, NewBridge, NewGroundArea,
+    NewGroundStroke, NewModel, NewObjectEdit, NewShape, NewStroke, NodeIndex, ObjectAction,
+    WayAction, WayEdits,
 };
 use naves_core::objects::ObjectId;
 use naves_core::osm::OsmWay;
@@ -43,6 +44,7 @@ use serde_json::json;
 pub mod discovery;
 pub mod editor;
 pub mod endpoint;
+pub mod ground;
 pub mod host;
 pub mod objects;
 pub mod osm;
@@ -411,7 +413,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "The guide to this editor, its project, its data and its tools: what Náves is, the project folder and naves.toml, the coordinates, where the OpenStreetMap, elevation and imagery data comes from, the levels and the layers, and one line per tool with what it is for and which to use when. Call it first. Takes no arguments."
+        description = "The guide to this editor, its project, its data and its tools: what Náves is, the project folder and naves.toml, the coordinates, where the OpenStreetMap, elevation and imagery data comes from, the levels and the layers, and the tools by what they are for (each tool's details are in its own description). Call it first. Takes no arguments."
     )]
     async fn guide(&self) -> Result<CallToolResult, McpError> {
         Ok(success(self.host.guide().to_string()))
@@ -962,6 +964,214 @@ impl NavesMcp {
             .host
             .edit_terrain(
                 format!("Deleted terrain edit {id}"),
+                move |edits, _source| edits.delete(id).map(|()| id),
+            )
+            .await;
+        Ok(match result {
+            Ok((id, _)) => json_text(&json!({ "deleted": id })),
+            Err(e) => failure(e),
+        })
+    }
+
+    #[tool(
+        description = "The ground cover of edits/ground.toml that touches a rectangle of the map in map metres: {areas, strokes, more}, each entry as ground_area_add and ground_stroke_add return it. Areas come first, in the order of their ids. `class` is null when the edit keeps the class of the cells and `edge_m` is null when it keeps their soft edge. A rectangle that touches nothing lists nothing."
+    )]
+    async fn ground_list(
+        &self,
+        Parameters(params): Parameters<roads::RectParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let rect = match rect_of(&params) {
+            Ok(rect) => rect,
+            Err(e) => return Ok(failure(e)),
+        };
+        let limit = match listed(params.limit) {
+            Ok(limit) => limit,
+            Err(e) => return Ok(failure(e)),
+        };
+        let source = match self.host.source().await {
+            Ok(source) => source,
+            Err(e) => return Ok(failure(e)),
+        };
+        // a stroke paints its radius around its line: one that passes outside the rectangle may still paint in it
+        let scale = match self.host.project().await {
+            Ok(project) => project.scale.horizontal,
+            Err(e) => return Ok(failure(e)),
+        };
+        let listed = blocking(move || {
+            let mut more = false;
+            let areas: Vec<serde_json::Value> = capped(
+                source
+                    .ground
+                    .areas
+                    .iter()
+                    .filter(|area| roads::touches(&ground::area_points(&source, area), rect))
+                    .map(|area| ground::area_json(&source, area)),
+                limit,
+                &mut more,
+            );
+            let strokes: Vec<serde_json::Value> = capped(
+                source
+                    .ground
+                    .strokes
+                    .iter()
+                    .filter(|stroke| {
+                        let r = stroke.radius_m * scale;
+                        let (x0, y0, x1, y1) = rect;
+                        roads::touches(
+                            &ground::stroke_points(&source, stroke),
+                            (x0 - r, y0 - r, x1 + r, y1 + r),
+                        )
+                    })
+                    .map(|stroke| ground::stroke_json(&source, stroke)),
+                limit,
+                &mut more,
+            );
+            json!({"areas": areas, "strokes": strokes, "more": more})
+        })
+        .await;
+        Ok(match listed {
+            Ok(value) => json_text(&value),
+            Err(e) => failure(e),
+        })
+    }
+
+    #[tool(
+        description = "Paints a ground stroke: `points` is the path of the brush ([x, y] in map metres, one point or more), `radius_m` its radius in real metres (0.5 to 500), `class` the ground class to paint (grass, rock, forest_conifer, soil, tarmac, meadow, scrub, farmland, orchard, forest_deciduous, settlement, water_bed, snow, sand) or \"auto\" to put back the class the map decided, `edge_m` the width of the soft edge in map metres (0 to 32) or \"auto\" for the project's width. A stroke needs `class`, `edge_m` or both; what is left out keeps what the cells have. Written to edits/ground.toml at once; there is no undo here. Returns the stroke as ground_list shows it."
+    )]
+    async fn ground_stroke_add(
+        &self,
+        Parameters(params): Parameters<ground::StrokeAddParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let class = match ground::class_of(params.class.as_deref()) {
+            Ok(class) => class,
+            Err(e) => return Ok(failure(e)),
+        };
+        let edge_m = ground::edge_of(params.edge_m);
+        let result = self
+            .host
+            .edit_ground(
+                "Painted a ground stroke".to_string(),
+                move |edits, source| {
+                    let what = "new stroke";
+                    let stroke = NewGroundStroke {
+                        points: geo_points(source, what, &params.points)?,
+                        radius_m: params.radius_m,
+                        class,
+                        edge_m,
+                        by: By::Ai,
+                    };
+                    let id = edits.add_stroke(stroke)?;
+                    let added = edits
+                        .strokes
+                        .iter()
+                        .find(|stroke| stroke.id == id)
+                        .ok_or_else(|| invalid(what, "internal error: the stroke is missing"))?;
+                    Ok(ground::stroke_json(source, added))
+                },
+            )
+            .await;
+        Ok(entry_result(result))
+    }
+
+    #[tool(
+        description = "Paints an area of ground: `points` is the outline ([x, y] in map metres, three points or more, not closed), `class` the ground class to paint or \"auto\" to put back the class the map decided, `edge_m` the width of the soft edge in map metres (0 to 32) or \"auto\" for the project's width. An area needs `class`, `edge_m` or both. Written to edits/ground.toml at once; there is no undo here. Returns the area as ground_list shows it."
+    )]
+    async fn ground_area_add(
+        &self,
+        Parameters(params): Parameters<ground::AreaAddParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let class = match ground::class_of(params.class.as_deref()) {
+            Ok(class) => class,
+            Err(e) => return Ok(failure(e)),
+        };
+        let edge_m = ground::edge_of(params.edge_m);
+        let result = self
+            .host
+            .edit_ground("Painted a ground area".to_string(), move |edits, source| {
+                let what = "new area";
+                let area = NewGroundArea {
+                    ring: geo_points(source, what, &params.points)?,
+                    class,
+                    edge_m,
+                    by: By::Ai,
+                };
+                let id = edits.add_area(area)?;
+                let added = edits
+                    .areas
+                    .iter()
+                    .find(|area| area.id == id)
+                    .ok_or_else(|| invalid(what, "internal error: the area is missing"))?;
+                Ok(ground::area_json(source, added))
+            })
+            .await;
+        Ok(entry_result(result))
+    }
+
+    #[tool(
+        description = "Changes a painted area of ground, by the id ground_list gives. What is left out stays as it is: `points` ([x, y] in map metres, the outline), `class` (a ground class id or \"auto\") and `edge_m` (map metres 0 to 32, or \"auto\"). A change that makes the area invalid is refused and edits/ground.toml stays as it was. Returns the area as ground_list shows it."
+    )]
+    async fn ground_area_change(
+        &self,
+        Parameters(params): Parameters<ground::AreaChangeParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let class = match ground::class_of(params.class.as_deref()) {
+            Ok(class) => class,
+            Err(e) => return Ok(failure(e)),
+        };
+        let edge_m = ground::edge_of(params.edge_m);
+        if class.is_none() && edge_m.is_none() && params.points.is_none() {
+            return Ok(failure(
+                "nothing to change: give `points`, `class`, `edge_m` or several of them"
+                    .to_string(),
+            ));
+        }
+        let result = self
+            .host
+            .edit_ground(
+                format!("Changed ground area {}", params.id),
+                move |edits, source| {
+                    let what = format!("area {}", params.id);
+                    let area = edits
+                        .areas
+                        .iter()
+                        .find(|area| area.id == params.id)
+                        .cloned()
+                        .ok_or_else(|| invalid(&what, "unknown area"))?;
+                    let mut changed = ground::new_area_of(&area);
+                    if let Some(class) = class {
+                        changed.class = Some(class);
+                    }
+                    if let Some(edge_m) = edge_m {
+                        changed.edge_m = Some(edge_m);
+                    }
+                    if let Some(points) = &params.points {
+                        changed.ring = geo_points(source, &what, points)?;
+                    }
+                    edits.replace_area(params.id, changed)?;
+                    let changed = edits
+                        .areas
+                        .iter()
+                        .find(|area| area.id == params.id)
+                        .ok_or_else(|| invalid(&what, "internal error: the area is missing"))?;
+                    Ok(ground::area_json(source, changed))
+                },
+            )
+            .await;
+        Ok(entry_result(result))
+    }
+
+    #[tool(
+        description = "Deletes a painted ground stroke or area, by the id ground_list gives. Written to edits/ground.toml at once; no undo here. Returns {\"deleted\": id}."
+    )]
+    async fn ground_delete(
+        &self,
+        Parameters(params): Parameters<ground::IdParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = params.id;
+        let result = self
+            .host
+            .edit_ground(
+                format!("Deleted ground edit {id}"),
                 move |edits, _source| edits.delete(id).map(|()| id),
             )
             .await;

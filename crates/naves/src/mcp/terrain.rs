@@ -177,7 +177,8 @@ fn centimetres(v: f64) -> f64 {
 }
 
 /// Map points in the tools' notation: `[x, y]`, rounded to 0.01 m. A point that cannot be projected is left out.
-fn map_points(source: &Source, points: &[(f64, f64)]) -> Vec<Value> {
+#[must_use]
+pub fn map_points(source: &Source, points: &[(f64, f64)]) -> Vec<Value> {
     metres(source, points)
         .into_iter()
         .map(|(x, y)| json!([centimetres(x), centimetres(y)]))
@@ -185,7 +186,8 @@ fn map_points(source: &Source, points: &[(f64, f64)]) -> Vec<Value> {
 }
 
 /// The map points of `points` (degrees), in metres; a point that cannot be projected is left out.
-fn metres(source: &Source, points: &[(f64, f64)]) -> Vec<(f64, f64)> {
+#[must_use]
+pub fn metres(source: &Source, points: &[(f64, f64)]) -> Vec<(f64, f64)> {
     points
         .iter()
         .filter_map(|&(lat, lon)| {

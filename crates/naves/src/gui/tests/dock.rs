@@ -33,7 +33,7 @@ fn ready(app: &NavesApp) -> bool {
 fn started(root: &Path) -> Harness<'static, NavesApp> {
     let dir = project(root);
     let mut h = state_harness(app(root, &dir));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     h
 }
 
@@ -124,7 +124,7 @@ fn build_warnings_become_problems() {
     p.sources.land_cover = vec!["landcover/koenigssee_west.tif".into()];
     p.save(&dir).unwrap();
     let mut h = state_harness(app(root.path(), &dir));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     h.get_by_role_and_label(Role::Button, "Build").click();
     run_until(&mut h, |a| !a.build_problems.is_empty());
     assert!(
@@ -145,7 +145,7 @@ fn a_failed_build_is_a_problem_that_goes_when_the_next_build_starts() {
     let dir = project(root.path());
     let app = NavesApp::open(&dir, Box::new(|| Err("Steam not found".to_string()))).unwrap();
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     h.get_by_role_and_label(Role::Button, "Build").click();
     run_until(&mut h, |a| !a.build_problems.is_empty());
     assert!(

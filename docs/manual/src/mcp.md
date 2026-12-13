@@ -16,8 +16,9 @@ project, look at the map and run a build.
 
 The server sends short instructions to every client when the client connects: what Náves is, how the coordinates
 work (map metres from the south-west corner) and the sentence that the rest is in the tool `guide`. Call that tool
-to read the guide: what the project is, where its data comes from, what the levels and the layers are, which tool to
-use when, how road ids and tags work, that terrain and object ids are numbers, which edit file each kind of edit is
+to read the guide: what the project is, where its data comes from, what the levels and the layers are, the tools
+grouped by what they are for (the details of each are in its own description, which every client gets with the
+tool list), how road ids and tags work, that terrain and object ids are numbers, which edit file each kind of edit is
 written to and what the tools cannot do. It is the same text for every client, a few pages long, and it is written
 for a model, not for people. The editor's variant of it says what the user sees and how Ctrl+Z takes an edit back;
 `naves mcp <dir>` has no undo and no view, and its variant says so.
@@ -52,7 +53,7 @@ What changes in the editor: an edit by the client is drawn at once, the status l
 rebuild.**, and **Ctrl+Z** undoes it like one of yours, in order with your own edits. The client can move the view
 (`view_go`) and read what the editor shows (`view_get`). Your half-drawn line and a drag you hold stay when the client
 edits. After every turn of an agent that the chat runs, the editor reads `naves.toml` and the edit files
-(`edits/ways.toml`, `edits/terrain.toml` and `edits/objects.toml`) again, so an agent that changes them with its own
+(`edits/ways.toml`, `edits/terrain.toml`, `edits/ground.toml` and `edits/objects.toml`) again, so an agent that changes them with its own
 file tools is followed too.
 
 The entry holds no secret. While **Let agents use the editor** is on, any program that runs as you can start
@@ -104,7 +105,7 @@ Give the full path of the project folder. The environment variables from [Instal
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `guide` | none | the guide to the editor, its project, its data and its tools (see above): one line per tool with what it is for and when to use it. The editor's variant says what the user sees and that Ctrl+Z undoes an edit; the standalone one that there is no undo and no view |
+| `guide` | none | the guide to the editor, its project, its data and its tools (see above): the tools by what they are for, and where each one's details are (its own description). The editor's variant says what the user sees and that Ctrl+Z undoes an edit; the standalone one that there is no undo and no view |
 | `project_get` | none | the project as JSON (name, area, scale, grid, sources) |
 | `project_set` | `path`, `value` | sets one field, for example `{"path": "scale.height", "value": 0.75}`; returns the new project |
 | `heightmap_stats` | none | `{min, max, size, cell_m, map_size_m}` of the heightmap |
@@ -126,6 +127,11 @@ Give the full path of the project folder. The environment variables from [Instal
 | `terrain_shape_change` | `id`, and any of the above | the shape after the change; what is left out stays |
 | `terrain_stroke_add` | `tool`, `points`, `radius_m`, `strength`, `stage`? | the new brush stroke; `tool` is `raise`, `lower`, `smooth` or `flatten`, `strength` metres at the centre of a raise or a lower stroke and the share (0.01 to 1) of a smooth or a flatten stroke |
 | `terrain_delete` | `id` | `{"deleted": id}` |
+| `ground_list` | `x0, y0, x1, y1`, `limit`? | `{areas, strokes, more}`: the ground classes and soft edges painted in `edits/ground.toml` that touch the rectangle, each as the ground tools return it |
+| `ground_stroke_add` | `points`, `radius_m`, `class`?, `edge_m`? | the new painted stroke; `points` are `[x, y]` in map metres, `radius_m` is in real metres (0.5 to 500), `class` is a ground class id or `"auto"`, `edge_m` map metres (0 to 32) or `"auto"` |
+| `ground_area_add` | `points`, `class`?, `edge_m`? | the new painted area; `points` is the outline, three points or more, not closed |
+| `ground_area_change` | `id`, and any of the above | the area after the change; what is left out stays |
+| `ground_delete` | `id` | `{"deleted": id}` |
 | `objects_list` | `x0, y0, x1, y1`, `limit`? | `{models, objects, bridges, spans, more}`: what `edits/objects.toml` places and replaces in the rectangle, and the bridge spans of the last build (`id`, `at`, `ways`, `length`, `width`, `kind`); `spans` is empty with a `note` until the roads are built |
 | `model_place` | `model`, `point`, `yaw_deg`?, `scale`?, `height`? | the placed model; `model` is a path from `catalog_search`, `point` is `[x, y]` in map metres, `height` in metres above the ground (default: on the ground) |
 | `model_change` | `id`, and any of the above | the model after the change; what is left out stays |
@@ -190,9 +196,9 @@ way is no longer in the extract removes the edit and answers `{"removed": id}`. 
 written at once to `edits/ways.toml`, marked `by = "ai"`; when a tool reports an error nothing was written, and a damaged
 `edits/ways.toml` is never overwritten. There is no undo in `naves mcp <dir>` (the editor has one). An edit made
 meanwhile by another program — the editor or you in a text editor — is read from `edits/ways.toml`,
-`edits/terrain.toml` and `edits/objects.toml` before the server's next edit, which is saved together with it instead
-of over it. The edits are in the generated roads of `roads_stats`, `validation_list` and the road layers of
-`render_topdown` at once, but the game changes only with the next `build`.
+`edits/terrain.toml`, `edits/ground.toml` and `edits/objects.toml` before the server's next edit, which is saved
+together with it instead of over it. The edits are in the generated roads of `roads_stats`, `validation_list` and the
+road layers of `render_topdown` at once, but the game changes only with the next `build`.
 
 **`terrain_list`, `terrain_shape_add`, `terrain_shape_change`, `terrain_stroke_add` and `terrain_delete`** work on
 `edits/terrain.toml`: earthwork shapes (a pad, cut, fill, mound, pit, ramp, ditch, embankment or terrace) and brush
@@ -221,6 +227,32 @@ radius of 0.5 to 500 m, a strength of 0.01 to 50 m (raise, lower) or 0.01 to 1 (
 or between -500 and 9000 m above the datum. Every point must be finite and inside the map. Each edit is written to
 `edits/terrain.toml` at once, marked `by = "ai"`; an edit that is refused writes nothing and its error names the
 entry and the problem.
+
+**`ground_list`, `ground_stroke_add`, `ground_area_add`, `ground_area_change` and `ground_delete`** work on
+`edits/ground.toml`: the ground class and the soft edge painted over what OpenStreetMap, the land cover and the
+rules decided (see [Project file](project-file.md#editsgroundtoml)). `ground_list` takes the rectangle like
+`roads_list` and answers `{areas, strokes, more}`: an area as `{id, points, class, edge_m, by}` and a stroke as
+`{id, points, radius_m, class, edge_m, by}`, both with numeric ids, `points` in map metres rounded to 0.01 m, and
+`class` and `edge_m` `null` when the edit keeps what the cells have. `class` is a ground class id (`grass`, `rock`,
+`forest_conifer`, `soil`, `tarmac`, `meadow`, `scrub`, `farmland`, `orchard`, `forest_deciduous`, `settlement`,
+`water_bed`, `snow`, `sand`) or `"auto"`; `edge_m` is 0 to 32 **map** metres (0 is a hard edge) or `"auto"`. A stroke
+paints every cell within `radius_m` of its points, in **real** metres (the map radius is `radius_m` × `scale.horizontal`);
+an area paints every cell whose centre lies inside its ring. `"auto"` is the eraser: it puts back the class, or the
+width of `[ground] edge_m`, that the cell had before the edits.
+
+```json
+{"points": [[700, 700], [720, 700]], "radius_m": 6, "class": "tarmac", "edge_m": 0}
+```
+
+paints a 6 m strip of tarmac with a hard edge, and `ground_area_change {"id": 4, "edge_m": "auto"}` gives an area
+the project's soft edge again and keeps its class. A stroke or an area needs `class`, `edge_m` or both.
+
+The limits are those of the file: 10 000 strokes of at most 5000 points, 10 000 areas of at most 2000 points, a
+radius of 0.5 to 500 real metres, an edge of 0 to 32 map metres. Every point must be finite and inside the map. Each
+edit is written to `edits/ground.toml` at once, marked `by = "ai"`; an edit that is refused writes nothing and its
+error names the entry and the problem. The ground of `render_topdown` (overlay `surface`) is decided again with
+them, and the map views of the editor too; a class with enough edited cells in a terrain tile gets a material slot
+at the next `build`.
 
 **`objects_list`, `model_place`, `model_change`, `object_edit`, `bridge_replace` and `object_delete`** work on
 `edits/objects.toml`. `objects_list` takes the rectangle like `roads_list` and answers `{models, objects, bridges,

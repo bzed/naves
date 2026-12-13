@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The tool rail and the items panel. Production levels have neither yet; a fake level has both.
+//! The tool rail and the items panel: the project has neither, the Ground level has both, and a fake level has both.
 
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton};
@@ -20,7 +20,7 @@ use crate::gui::viewport::{ViewEvent, Viewport, WorldPoint};
 fn started(root: &Path) -> Harness<'static, NavesApp> {
     let dir = project(root);
     let mut h = state_harness(app(root, &dir).with_extra_level(&FAKE_LEVEL));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     h.key_press(egui::Key::Num6);
     h.run_steps(3);
     h
@@ -31,16 +31,14 @@ fn tool(h: &Harness<'_, NavesApp>) -> ToolId {
 }
 
 #[test]
-fn production_levels_show_no_rail_and_no_palette() {
+fn the_project_shows_no_rail_and_no_palette() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir));
-    for key in [egui::Key::Num0, egui::Key::Num2] {
-        h.key_press(key);
-        h.run_steps(3);
-        assert!(h.query_by_label_contains(" Select").is_none(), "{key:?}");
-        assert!(h.query_by_label("Search items").is_none(), "{key:?}");
-    }
+    h.key_press(egui::Key::Num0);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains(" Select").is_none());
+    assert!(h.query_by_label("Search items").is_none());
 }
 
 #[test]

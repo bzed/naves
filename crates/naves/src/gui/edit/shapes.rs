@@ -53,7 +53,11 @@ fn signed_area(points: &[WorldPoint]) -> f64 {
 
 /// `points` moved sideways by `distance` (to the left of the direction of travel when positive), with mitred
 /// corners that never stretch past twice the distance.
-fn offset(points: &[WorldPoint], closed: bool, distance: f64) -> Vec<WorldPoint> {
+pub(in crate::gui) fn offset(
+    points: &[WorldPoint],
+    closed: bool,
+    distance: f64,
+) -> Vec<WorldPoint> {
     let mut clean: Vec<WorldPoint> = Vec::with_capacity(points.len());
     for &p in points {
         if clean
@@ -223,7 +227,7 @@ fn distance_to(at: WorldPoint, points: &[WorldPoint], closed: bool) -> f64 {
 }
 
 /// Whether `at` is inside the ring (even-odd).
-pub(super) fn inside(at: WorldPoint, ring: &[WorldPoint]) -> bool {
+pub(in crate::gui) fn inside(at: WorldPoint, ring: &[WorldPoint]) -> bool {
     let mut odd = false;
     for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
         if (a.y > at.y) != (b.y > at.y) && at.x < (b.x - a.x) * (at.y - a.y) / (b.y - a.y) + a.x {
