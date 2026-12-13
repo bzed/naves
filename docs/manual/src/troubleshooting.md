@@ -215,8 +215,7 @@ there, not a road beside it. Around a crossing the road counts as crossing only 
 50 m, plus 4 m); a road that crosses and then runs along the line is a road beside it from there on. A line is moved only where that lessens what is short in all (a track between two roads is not moved
 from one towards the other), and the line the fit lays is kept only where it lacks less than the line of OpenStreetMap would
 and where the moves do not break the track: a gap, a kink or a stretch left out that the track on the lines of OpenStreetMap
-does not have, or a gap more than 5 cm wider or a kink more than 1 degree sharper than it has there (2 degrees where the gap closes by more
-than 10 cm), drops the move of that
+does not have, or a gap more than 5 cm wider or a kink more than 1 degree sharper than it has there, drops the move of that
 stretch and of the stretches joined to it (where none of those is moved any more, of the stretches further along the line,
 and in the end of the whole line). Where
 the line cannot be moved far enough (an end of the line, a switch or a bridge holds it) the finding says how many metres of the
