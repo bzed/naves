@@ -354,3 +354,19 @@ fn a_road_that_crosses_and_then_runs_along_the_track_is_short_beyond_the_crossin
         "{short:?}"
     );
 }
+
+// --- ruling R61: zones only where a road crosses, at a true road end, and as far as they reach ----------------------------------------
+
+#[test]
+fn a_road_that_wanders_across_the_track_close_beside_it_is_short_over_its_whole_length() {
+    // the road stays within 2 m of the track's centre and crosses it twice at about 1 degree: it runs along the track, its
+    // crossings are no crossings of a road over a railway and have no zone; every sample of the line is short
+    let line: Vec<(f64, f64)> = (0..=100).map(|k| (0.0, f64::from(k) * 4.0)).collect();
+    let road = Neighbour {
+        line: vec![(-1.5, -50.0), (1.5, 150.0), (-1.5, 350.0), (-1.5, 450.0)],
+        half_width: 2.0,
+    };
+    let near = around(vec![road], std::slice::from_ref(&line));
+    let short = shortfalls(&line, &near, RAIL_ROAD_CLEARANCE_M);
+    assert_eq!(short.len(), line.len(), "{short:?}");
+}
