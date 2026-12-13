@@ -26,7 +26,7 @@ use crate::tools::Tools;
 
 /// Bumped when the cached shape changes, or when the model reader reads more or other models (6 to 7: the
 /// models are read with `dayzmake-core`; 7 to 8: the dirt-track T is left out; 8 to 9: the rail archives).
-const CACHE_FORMAT: u32 = 9;
+const CACHE_FORMAT: u32 = 10;
 
 /// Errors from reading the catalog.
 #[derive(Debug, thiserror::Error)]
@@ -168,6 +168,21 @@ fn rail_needs(path: &str) -> Need {
     } else {
         Need::No
     }
+}
+
+/// The archives of the rail models, as their labels (the path in the install) spell them: what a warning about them
+/// starts with (see [`is_rail_warning`]).
+const RAIL_ARCHIVES: [&str; 2] = [
+    "addons/structures_rail.pbo",
+    "addons/structures_rail_bliss.pbo",
+];
+
+/// Whether `warning` of [`PieceCatalog::warnings`] is about a rail archive or one of its models: a rail archive that
+/// is missing or cannot be read, or a rail model that cannot be read. Each such warning starts with the archive's path
+/// in the install. A build with the rail stage off uses no rail model and leaves these out of its warnings.
+#[must_use]
+pub fn is_rail_warning(warning: &str) -> bool {
+    RAIL_ARCHIVES.iter().any(|label| warning.starts_with(label))
 }
 
 /// The archives, in the order they are read.
@@ -326,11 +341,20 @@ pub fn road_catalog(tools: &Tools, cache_dir: &Path) -> Result<PieceCatalog, Cat
             }
             continue;
         };
+        let first = warnings.len();
         match read_archive(&pbo, archive.needs, &mut models, &mut warnings) {
             Err(e) if !archive.required => warnings.push(format!(
                 "{label} cannot be read: the models it holds are not used: {e}"
             )),
             other => other?,
+        }
+        // a rail model's warning names its archive first, so that a build without rails can leave it out
+        if RAIL_ARCHIVES.contains(&label.as_str()) {
+            for warning in warnings.iter_mut().skip(first) {
+                if !warning.starts_with(&label) {
+                    *warning = format!("{label}: {warning}");
+                }
+            }
         }
     }
     let mut catalog = PieceCatalog::from_models(&models)?;

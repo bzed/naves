@@ -641,7 +641,8 @@ are less than 1 m or more than 200 m apart, or that cannot be read is left out; 
 The Sakhal archive (`sakhal/addons/structures_sakhal.pbo`), the industrial archive
 (`addons/structures_industrial.pbo`) or one of the rail archives (`addons/structures_rail.pbo`,
 `addons/structures_rail_bliss.pbo`) is missing, or a model in it; the build goes on without those parts. The rail
-archives are read for the railways of a later release; nothing is built from them yet.
+archives are read for the railways of a later release; nothing is built from them yet, and a build with the rail stage
+off (every build of this release) does not warn about them or their models.
 
 
 **`edit_broken` (warning)**

@@ -2622,3 +2622,28 @@ fn a_cut_or_fill_over_the_limit_at_the_bed_is_a_rail_earthwork_large_finding() {
         large[0].message
     );
 }
+
+#[test]
+fn a_road_only_build_does_not_warn_about_missing_rail_archives() {
+    let (_dir, env, proj) = setup();
+    for pbo in ["structures_rail.pbo", "structures_rail_bliss.pbo"] {
+        std::fs::remove_file(env.server.join("addons").join(pbo)).unwrap();
+    }
+    let p = project(&proj, true);
+    // the rail stage off: the build uses no rail model, so the archives are no concern of it
+    let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
+    assert!(
+        !off.warnings.iter().any(|w| w.contains("structures_rail")),
+        "{:?}",
+        off.warnings
+    );
+    // the rail stage on: the build is told
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    for pbo in ["structures_rail.pbo", "structures_rail_bliss.pbo"] {
+        assert!(
+            on.warnings.iter().any(|w| w.contains(pbo)),
+            "{pbo}: {:?}",
+            on.warnings
+        );
+    }
+}

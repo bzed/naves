@@ -6535,7 +6535,14 @@ pub fn generate_from(
         None => None,
     };
     if let Some(catalog) = roads.catalog.as_ref() {
-        warnings.extend(catalog.warnings().iter().cloned());
+        // with the rail stage off no rail model is used: a missing or damaged rail archive is no concern of the build
+        warnings.extend(
+            catalog
+                .warnings()
+                .iter()
+                .filter(|w| stages.rail || !crate::catalog_read::is_rail_warning(w))
+                .cloned(),
+        );
     }
     warnings.extend(roads.net.warnings.iter().cloned());
     let stats = statistics(&roads, &pieces, &steep_paths);

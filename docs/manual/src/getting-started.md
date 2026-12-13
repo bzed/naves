@@ -203,7 +203,8 @@ DayZ Server install needs its `addons/structures_roads.pbo` (the road pieces, th
 panels); `sakhal/addons/structures_sakhal.pbo` (the bridges `bridge_wood2` and `bridge_concrete3`) and
 `addons/structures_industrial.pbo` (the concrete pipe) are read too, and a build without them says so and goes on
 without those parts. The rail archives (`addons/structures_rail.pbo`, `addons/structures_rail_bliss.pbo`) are read
-for the railways of a later release; a build without them says so, and nothing is built from them yet. Folder names are found in any case (`Addons` on a client install). Náves lists each
+for the railways of a later release; a build with the rail stage on says when they are missing, a build without it
+(every build of this release) does not, and nothing is built from them yet. Folder names are found in any case (`Addons` on a client install). Náves lists each
 archive and takes out only the models it needs, once (the result is cached per user and rebuilt when one of the
 archives changes, appears or goes). No model of the game is ever copied into your mod.
 

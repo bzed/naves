@@ -647,3 +647,41 @@ fn a_missing_rail_archive_is_a_warning_not_an_error() {
         f.env.repack().unwrap();
     }
 }
+
+#[test]
+fn a_damaged_rail_model_is_a_warning_that_names_its_archive_first() {
+    let f = fixture();
+    // the tree is in the game's mixed case
+    let model = walk(&f.trees.join("structures_rail"))
+        .into_iter()
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("rail_tracke_2.p3d"))
+        })
+        .unwrap();
+    std::fs::write(&model, b"ODOL damaged").unwrap();
+    f.env.repack().unwrap();
+    let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
+    let rail: Vec<&String> = catalog
+        .warnings()
+        .iter()
+        .filter(|w| w.contains("rail_tracke_2"))
+        .collect();
+    assert_eq!(rail.len(), 1, "{:?}", catalog.warnings());
+    // a build with the rail stage off knows it by its start and leaves it out
+    assert!(
+        rail[0].starts_with("addons/structures_rail.pbo: "),
+        "{}",
+        rail[0]
+    );
+    assert!(naves_export::catalog_read::is_rail_warning(rail[0]));
+    assert!(
+        catalog
+            .warnings()
+            .iter()
+            .filter(|w| !w.contains("rail_tracke_2"))
+            .all(|w| !naves_export::catalog_read::is_rail_warning(w)),
+        "{:?}",
+        catalog.warnings()
+    );
+}
