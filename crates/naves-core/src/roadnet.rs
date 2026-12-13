@@ -708,6 +708,9 @@ pub fn join_rails(roads: &RoadGraph, rails: &Rails) -> RoadGraph {
     }
 }
 
+/// The bounds of a line: least x, least y, greatest x, greatest y.
+type LineBounds = (f64, f64, f64, f64);
+
 /// Where a road and a railway among `stretches` cross: at a vertex they share (the node is the stretch's end node when
 /// the vertex is the end of one of them, otherwise [`NO_NODE`]) or at the point where their lines intersect. One
 /// [`Crossing`] with `kinds` `(Road, Rail)` for each place, in the order of the road, the rail and the place along the
@@ -721,17 +724,23 @@ pub fn road_rail_crossings(stretches: &[Stretch]) -> Vec<Crossing> {
                 (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))
             })
     };
+    // the rails and their bounds once: a graph without a railway (every road-only build) is done here
+    let rails: Vec<(usize, &Stretch, LineBounds)> = stretches
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.family.line_kind() == LineKind::Rail)
+        .map(|(j, s)| (j, s, bounds(s)))
+        .collect();
     let mut found = Vec::new();
+    if rails.is_empty() {
+        return found;
+    }
     for (i, road) in stretches.iter().enumerate() {
         if road.family.line_kind() != LineKind::Road {
             continue;
         }
         let rb = bounds(road);
-        for (j, rail) in stretches.iter().enumerate() {
-            if rail.family.line_kind() != LineKind::Rail {
-                continue;
-            }
-            let tb = bounds(rail);
+        for &(j, rail, tb) in &rails {
             if rb.0 > tb.2 || tb.0 > rb.2 || rb.1 > tb.3 || tb.1 > rb.3 {
                 continue;
             }
