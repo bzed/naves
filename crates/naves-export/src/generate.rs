@@ -612,25 +612,33 @@ impl Source {
 /// be read ([`BuildError::OsmCopy`], whose message names `naves osm import`), or the edits file is damaged.
 pub fn read_source(project_dir: &Path, project: &Project) -> Result<Source, BuildError> {
     let data = project_data(project_dir, project)?;
-    read_source_with(project_dir, project, data.as_deref())
+    // the editor's source: it may be handed to a build with any stages, so it has the railways too
+    read_source_with(project_dir, project, data.as_deref(), true)
 }
 
-/// As [`read_source`], with the project's OSM data already loaded (`None` for a project without OSM extracts).
+/// As [`read_source`], with the project's OSM data already loaded (`None` for a project without OSM extracts). With
+/// `rail` false the railway ways, points and platforms are not read ([`Source::rails`] and its kin stay empty): the
+/// build's own read with the rail stage off, which never looks at them.
 pub(crate) fn read_source_with(
     project_dir: &Path,
     project: &Project,
     data: Option<&OsmData>,
+    rail: bool,
 ) -> Result<Source, BuildError> {
     let frame = MapGeo::new(project).map_err(HeightmapError::from)?;
     let (extract, rails, rail_nodes, rail_platforms) = match data {
         Some(data) => {
             let window = frame.window(WAY_MARGIN_M).map_err(HeightmapError::from)?;
-            (
-                ways_from(data, window),
-                rail_ways_from(data, window),
-                rail_nodes_from(data, window),
-                rail_platforms_from(data, window),
-            )
+            if rail {
+                (
+                    ways_from(data, window),
+                    rail_ways_from(data, window),
+                    rail_nodes_from(data, window),
+                    rail_platforms_from(data, window),
+                )
+            } else {
+                (ways_from(data, window), Vec::new(), Vec::new(), Vec::new())
+            }
         }
         None => (OsmWays::default(), Vec::new(), Vec::new(), Vec::new()),
     };
@@ -677,7 +685,7 @@ fn read_features(
         if data.is_some() {
             progress("Reading the roads");
         }
-        read_source_with(project_dir, project, data)?
+        read_source_with(project_dir, project, data, rail)?
     };
     let map_size = project.map_size_m();
     let mut features = road_features(&source.ways, frame, map_size);
