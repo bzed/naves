@@ -54,6 +54,10 @@ impl NavesApp {
         self.agent_calls = Some(calls);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per request of the agent, in the order of the tools"
+    )]
     fn answer(&mut self, request: EditorRequest, fetching: &AtomicBool) {
         // a reply whose receiver is gone (the call ran out of time) needs no answer
         match request {
@@ -116,6 +120,15 @@ impl NavesApp {
                 reply,
             } => {
                 let result = self.claimed_edit(&claim, label, |app| app.edit_terrain(op));
+                reply.send(result).ok();
+            }
+            EditorRequest::EditGround {
+                label,
+                op,
+                claim,
+                reply,
+            } => {
+                let result = self.claimed_edit(&claim, label, |app| app.edit_ground(op));
                 reply.send(result).ok();
             }
             EditorRequest::EditObjects {
@@ -257,7 +270,13 @@ impl NavesApp {
             let (way, node) = match s.target.as_ref() {
                 Some(Target::Way(way)) => (Some(id(*way)), None),
                 Some(Target::Node { node, way }) => (Some(id(*way)), Some(id(*node))),
-                Some(Target::Shape(_) | Target::Model(_) | Target::Built(_) | Target::Span(_))
+                Some(
+                    Target::Shape(_)
+                    | Target::GroundArea(_)
+                    | Target::Model(_)
+                    | Target::Built(_)
+                    | Target::Span(_),
+                )
                 | None => (None, None),
             };
             ViewSelection {

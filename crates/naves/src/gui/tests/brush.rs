@@ -40,6 +40,7 @@ fn setup() -> Setup {
     step_until(&mut h, |h| {
         matches!(h.state().heightmap, HeightmapState::Ready(_))
     });
+    step_until_settled(&mut h);
     handle.borrow_mut().focus = Some(ViewFocus {
         center: at(650.0, 550.0),
         span_m: 100.0,
@@ -369,7 +370,7 @@ fn the_map_tab_has_the_brush_defaults() {
     std::fs::write(&settings, "[map.brush]\nradius_m = 0.0\nstrength = 0.25\n").unwrap();
     let app = app(root.path(), &dir).with_preferences(settings);
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     assert!((h.state().prefs.map.brush.radius_m - 20.0).abs() < 1e-9);
     assert!((h.state().prefs.map.brush.strength - 0.25).abs() < 1e-9);
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Settings")

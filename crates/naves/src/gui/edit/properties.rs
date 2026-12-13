@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, RichText};
-use naves_core::edits::{Height, Shape, ShapeKind, Stage};
+use naves_core::edits::{ClassSet, EdgeSet, GroundArea, Height, Shape, ShapeKind, Stage};
+use naves_core::surface::SurfaceClass;
 
 use super::{EditSession, Origin};
 use crate::gui::levels::roads::{ROAD_CLASSES, RoadClass};
@@ -60,6 +61,178 @@ pub enum ShapeChange {
     Stage(Stage),
     /// Takes the shape away.
     Delete,
+}
+
+/// A change of one property of a painted ground area. Each is one edit, so one undo step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GroundAreaChange {
+    /// The class it paints; `None` keeps the class the map decided under the area.
+    Class(Option<ClassSet>),
+    /// The width of its soft edge in map metres; `None` keeps the edge the cell has.
+    Edge(Option<EdgeSet>),
+    /// Takes the area away.
+    Delete,
+}
+
+/// The class the area keeps, as the combo words it.
+const CLASS_KEEP: &str = "Keep as it is";
+/// The class that puts back what the map decided: the eraser.
+const CLASS_AUTO: &str = "Automatic";
+/// The three ways an area can treat the edge under it, as the combo words them.
+const EDGE_KEEP: &str = "Keep";
+const EDGE_WIDTH: &str = "Set width";
+const EDGE_AUTO: &str = "Project's width";
+
+/// The class the area paints, as the combo shows it.
+fn class_text(class: Option<ClassSet>) -> String {
+    match class {
+        None => CLASS_KEEP.to_string(),
+        Some(ClassSet::Auto) => CLASS_AUTO.to_string(),
+        Some(ClassSet::Class(class)) => class.name().to_string(),
+    }
+}
+
+/// How the area treats the edge under it, as the combo shows it.
+fn edge_text(edge: Option<EdgeSet>) -> String {
+    match edge {
+        None => EDGE_KEEP.to_string(),
+        Some(EdgeSet::Auto) => EDGE_AUTO.to_string(),
+        Some(EdgeSet::Metres(_)) => EDGE_WIDTH.to_string(),
+    }
+}
+
+/// The width the slider starts at: the one the area sets, else the project's own width (`project_edge_m`).
+fn edge_width(edge: Option<EdgeSet>, project_edge_m: f64) -> f64 {
+    match edge {
+        Some(EdgeSet::Metres(metres)) => metres,
+        Some(EdgeSet::Auto) | None => project_edge_m,
+    }
+}
+
+/// The properties of a painted ground area: the class it paints, the width of its soft edge and Delete. Returns the
+/// change the person made, if any. Every change is one edit, so one undo step. `project_edge_m` is the project's
+/// edge width, where *Set width* starts.
+pub fn ground_area_properties(
+    ui: &mut egui::Ui,
+    area: &GroundArea,
+    project_edge_m: f64,
+) -> Option<GroundAreaChange> {
+    let mut change = None;
+    ui.label(RichText::new("Ground area").strong());
+    ui.label(RichText::new(format!("Area {}", area.id)).color(tokens::INK_QUIET));
+    ui.add_space(6.0);
+    egui::Grid::new(("ground-area", area.id))
+        .num_columns(2)
+        .spacing([10.0, 6.0])
+        .show(ui, |ui| {
+            let label = ui.label("Class");
+            let class_box = egui::ComboBox::from_id_salt(("ground-area-class", area.id))
+                .selected_text(class_text(area.class))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(area.class.is_none(), CLASS_KEEP)
+                        .clicked()
+                    {
+                        change = Some(GroundAreaChange::Class(None));
+                    }
+                    if ui
+                        .selectable_label(area.class == Some(ClassSet::Auto), CLASS_AUTO)
+                        .on_hover_text("Put back the class the map decided here.")
+                        .clicked()
+                    {
+                        change = Some(GroundAreaChange::Class(Some(ClassSet::Auto)));
+                    }
+                    for class in SurfaceClass::ALL {
+                        let current = area.class == Some(ClassSet::Class(class));
+                        if ui.selectable_label(current, class.name()).clicked() {
+                            change = Some(GroundAreaChange::Class(Some(ClassSet::Class(class))));
+                        }
+                    }
+                });
+            class_box.response.labelled_by(label.id);
+            ui.end_row();
+
+            let label = ui.label("Soft edge");
+            let edge_box = egui::ComboBox::from_id_salt(("ground-area-edge", area.id))
+                .selected_text(edge_text(area.edge_m))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(area.edge_m.is_none(), EDGE_KEEP)
+                        .clicked()
+                    {
+                        change = Some(GroundAreaChange::Edge(None));
+                    }
+                    if ui
+                        .selectable_label(
+                            matches!(area.edge_m, Some(EdgeSet::Metres(_))),
+                            EDGE_WIDTH,
+                        )
+                        .on_hover_text("Hard at 0 m, soft at 32 m: the width in map metres.")
+                        .clicked()
+                    {
+                        change = Some(GroundAreaChange::Edge(Some(EdgeSet::Metres(edge_width(
+                            area.edge_m,
+                            project_edge_m,
+                        )))));
+                    }
+                    if ui
+                        .selectable_label(area.edge_m == Some(EdgeSet::Auto), EDGE_AUTO)
+                        .on_hover_text("The width the project sets for [ground] edge_m.")
+                        .clicked()
+                    {
+                        change = Some(GroundAreaChange::Edge(Some(EdgeSet::Auto)));
+                    }
+                });
+            edge_box.response.labelled_by(label.id);
+            ui.end_row();
+
+            if let Some(EdgeSet::Metres(width)) = area.edge_m {
+                let label = ui.label("Width");
+                if let Some(width) = slider_m(ui, area.id, "edge-width", &label, width, 0.0..=32.0)
+                {
+                    change = Some(GroundAreaChange::Edge(Some(EdgeSet::Metres(width))));
+                }
+                ui.end_row();
+            }
+        });
+    ui.add_space(6.0);
+    if ui.button("Delete area").clicked() {
+        change = Some(GroundAreaChange::Delete);
+    }
+    change
+}
+
+/// A width of a soft edge that is one edit per gesture: the value being dragged is held until the drag ends, so that
+/// one drag of the slider is one undo step.
+fn slider_m(
+    ui: &mut egui::Ui,
+    id: u64,
+    key: &str,
+    label: &egui::Response,
+    value: f64,
+    range: std::ops::RangeInclusive<f64>,
+) -> Option<f64> {
+    let memory = ui.make_persistent_id((key, id));
+    let held: Option<f64> = ui.data(|d| d.get_temp(memory));
+    let mut shown = held.unwrap_or(value);
+    let response = ui
+        .add(
+            egui::Slider::new(&mut shown, range)
+                .max_decimals(2)
+                .suffix(" m"),
+        )
+        .labelled_by(label.id);
+    if response.changed() {
+        ui.data_mut(|d| d.insert_temp(memory, shown));
+    }
+    if response.drag_stopped() || response.lost_focus() {
+        ui.data_mut(|d| d.remove_temp::<f64>(memory));
+        return (held.is_some() || response.changed()).then_some(shown);
+    }
+    if held.is_some() && !response.dragged() && !response.has_focus() {
+        ui.data_mut(|d| d.remove_temp::<f64>(memory)); // the gesture was abandoned
+    }
+    None
 }
 
 /// Where a way comes from, for the last line of the properties.

@@ -41,7 +41,7 @@ fn started(root: &Path, text: Option<&str>) -> (Harness<'static, NavesApp>, Path
     }
     let app = app(root, &dir).with_preferences(path.clone());
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     (h, path)
 }
 
@@ -249,7 +249,7 @@ fn rows_are_grouped_by_level_in_the_stack_s_order_and_only_what_exists() {
         .with_extra_level(&FAKE_LEVEL)
         .with_preferences(path);
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     open_window(&mut h);
     let y = |label: &str| h.get_by_label(label).rect().min.y;
     assert!(y("Everywhere") < y("Buildings"));
@@ -714,7 +714,7 @@ fn tests_never_touch_the_user_s_file() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     assert!(h.state().prefs_path.is_none());
     open_window(&mut h);
     rebind(&mut h, "Build", Key::F9, Modifiers::NONE);
@@ -746,7 +746,7 @@ fn external_tools_show_the_origin() {
         .with_preferences(settings_file(root.path()))
         .with_tool_origins(fake_origins);
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     open_window(&mut h);
     tab(&mut h, "External tools");
     assert!(h.query_by_label_contains("/opt/steam").is_some());
@@ -788,7 +788,7 @@ fn changing_a_path_is_used_by_the_next_build() {
         .with_preferences(path.clone())
         .with_tool_origins(fake_origins);
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     open_window(&mut h);
     tab(&mut h, "External tools");
     // without the Steam folder a build cannot start
@@ -916,7 +916,7 @@ fn agent_tab_with_clis(root: &Path, bin: &Path, on: bool) -> Harness<'static, Na
     let path = settings_file(root);
     let app = app(root, &dir).with_preferences(path).with_search_path(bin);
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     let ctx = h.ctx.clone();
     h.state_mut().set_agent_access(&ctx, on);
     open_window(&mut h);
@@ -1204,7 +1204,7 @@ fn agent_section(
         .with_preferences(path.clone())
         .with_search_path(bin);
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     let ctx = h.ctx.clone();
     h.state_mut().set_agent_access(&ctx, true);
     open_window(&mut h);

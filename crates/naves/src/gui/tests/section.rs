@@ -68,7 +68,7 @@ fn the_level_head_names_the_active_level() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     assert!(h.query_by_label("Level 0 Project").is_some());
     h.get_by_label("4 Roads and paths").click();
     h.run_steps(3);
@@ -92,7 +92,7 @@ fn the_project_panel_has_four_sections() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     let titles = ["Place", "Map size", "Satellite imagery", "Sources"];
     assert_eq!(section_titles(&h, &titles), [true; 4], "{titles:?}");
     let ys: Vec<f32> = titles
@@ -107,7 +107,7 @@ fn level_0_shows_no_items() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     // nothing can be placed on the project: no search, no scope switch, no earthwork shapes
     assert!(h.query_by_label("Everything").is_none());
     assert!(h.query_by_label("Pad").is_none());

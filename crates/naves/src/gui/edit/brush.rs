@@ -3,6 +3,7 @@
 
 //! The terrain brushes: Raise and Lower, Smooth and Flatten. One drag is one stroke and one undo step, saved to
 //! `edits/terrain.toml`; the brush's radius and strength are in the settings and change with the bracket keys.
+//! They belong to the Terrain level: B on the Ground level is the ground brush (`edit::ground`).
 
 use std::borrow::Cow;
 
@@ -13,16 +14,16 @@ use naves_core::edits::{BrushTool, By, NewStroke, Stroke};
 
 use crate::gui::NavesApp;
 use crate::gui::edit::overlay::{Dash, OverlayShape};
-use crate::gui::levels::ToolDef;
+use crate::gui::levels::{Level, ToolDef};
 use crate::gui::shortcuts::{Action, ToolId};
 use crate::gui::viewport::{StrokePreview, ViewEvent, WorldPoint};
 
 /// What `,` and Ctrl+`,` multiply by; `.` and Ctrl+`.` divide.
-const SMALLER: f64 = 0.8;
+pub(in crate::gui) const SMALLER: f64 = 0.8;
 /// What `.` and Ctrl+`.` multiply by.
-const LARGER: f64 = 1.25;
+pub(in crate::gui) const LARGER: f64 = 1.25;
 /// A stroke has a point at least this often, as a share of the radius.
-const SPACING: f64 = 0.25;
+pub(in crate::gui) const SPACING: f64 = 0.25;
 /// The points of the ring.
 const RING_POINTS: u8 = 64;
 
@@ -55,10 +56,11 @@ pub const BRUSH_TOOLS: &[ToolDef] = &[
     },
 ];
 
-/// Whether `tool` is one of the brushes.
+/// Whether `tool` is one of the terrain brushes, on the level that has them: B is a brush on the Ground level too,
+/// where it paints the ground cover instead of raising it.
 #[must_use]
-pub fn is_brush(tool: ToolId) -> bool {
-    [ToolId::BRUSH, ToolId::SMOOTH, ToolId::FLATTEN].contains(&tool)
+pub fn is_brush(level: Level, tool: ToolId) -> bool {
+    level == Level::Terrain && [ToolId::BRUSH, ToolId::SMOOTH, ToolId::FLATTEN].contains(&tool)
 }
 
 /// A drag in progress: the path so far, in map metres.
@@ -84,7 +86,7 @@ fn tool_of(tool: ToolId, lower: bool) -> BrushTool {
 }
 
 /// The text of a length or a height: whole when it is, else with the decimals that it has.
-fn metres(value: f64) -> String {
+pub(super) fn metres(value: f64) -> String {
     if (value - value.round()).abs() < 1e-9 {
         format!("{value:.0}")
     } else if value >= 1.0 {
@@ -102,7 +104,7 @@ impl NavesApp {
 
     /// What the status line says while a brush is the tool; `None` for any other tool.
     pub(in crate::gui) fn brush_status(&self) -> Option<Cow<'static, str>> {
-        if !is_brush(self.tool) {
+        if !is_brush(self.panel.active, self.tool) {
             return None;
         }
         let b = &self.prefs.map.brush;
@@ -137,7 +139,10 @@ impl NavesApp {
     /// The brush ring at the pointer, when a brush is the tool: the radius, and the full-strength radius inside it.
     /// The outer ring is dashed while lowering.
     pub(in crate::gui) fn brush_ring(&self) -> Vec<OverlayShape> {
-        let Some(at) = self.hover.filter(|_| is_brush(self.tool)) else {
+        let Some(at) = self
+            .hover
+            .filter(|_| is_brush(self.panel.active, self.tool))
+        else {
             return Vec::new();
         };
         let radius = self.brush_map_radius();
@@ -185,7 +190,9 @@ impl NavesApp {
     /// `,` `.` and the wheel with Alt: the radius; Ctrl with them: the strength. Does nothing unless a brush is the
     /// tool. The result is kept in the settings.
     pub(in crate::gui) fn brush_change(&mut self, action: Action) {
-        if !is_brush(self.tool) {
+        if !is_brush(self.panel.active, self.tool) {
+            // on the Ground level `,` and `.` are the ground brush's size; it has no strength
+            self.ground_radius_change(action);
             return;
         }
         let b = &mut self.prefs.map.brush;
@@ -215,9 +222,11 @@ impl NavesApp {
     }
 
     /// Alt with the wheel changes the radius, Ctrl with the wheel the strength, while a brush is the tool and the
-    /// pointer is over the map.
+    /// pointer is over the map. The ground brush has no strength, so Ctrl with the wheel changes nothing there.
     pub(in crate::gui) fn brush_wheel(&mut self, ui: &eframe::egui::Ui) {
-        if !is_brush(self.tool) || self.hover.is_none() {
+        let brush = is_brush(self.panel.active, self.tool)
+            || super::ground::is_ground_brush(self.panel.active, self.tool);
+        if !brush || self.hover.is_none() {
             return;
         }
         // the wheel's own events: the smoothed scroll is spread over later frames and Ctrl turns it into a zoom
@@ -283,7 +292,7 @@ pub fn brush_event(app: &mut NavesApp, event: &ViewEvent) {
 }
 
 /// Adds the points from the last one to `to`, none further than `spacing` apart.
-fn extend(points: &mut Vec<WorldPoint>, to: WorldPoint, spacing: f64) {
+pub(super) fn extend(points: &mut Vec<WorldPoint>, to: WorldPoint, spacing: f64) {
     let Some(&from) = points.last() else {
         points.push(to);
         return;
