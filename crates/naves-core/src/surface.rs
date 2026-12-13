@@ -447,9 +447,13 @@ impl SurfaceGrid {
         }
     }
 
-    /// Makes the cells of `span` hard: their edge width is 0.
+    /// Makes the cells of `span` hard (edge width 0) and unedited: what a path or a road bed paints over is no
+    /// edit any more.
     fn harden_span(&mut self, span: RowSpan) {
         let range = self.span_cells(span);
+        for index in range.clone() {
+            self.clear_edited(index);
+        }
         if let Some(edges) = self.edges.get_mut(range) {
             edges.fill(0);
         }
@@ -464,7 +468,7 @@ impl SurfaceGrid {
         }
     }
 
-    /// [`SurfaceGrid::stroke`], and makes the cells it paints hard: their edge width becomes 0.
+    /// [`SurfaceGrid::stroke`], and makes the cells it paints hard: their edge width becomes 0 and their edited mark is cleared.
     pub fn stroke_hard(&mut self, line: &[(f64, f64)], width_m: f64, class: SurfaceClass) {
         for span in self.stroke_spans(line, width_m) {
             self.paint_span(span, class);

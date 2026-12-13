@@ -1948,6 +1948,20 @@ mod edges {
     }
 
     #[test]
+    fn a_hard_stroke_clears_the_edited_mark_of_the_cells_it_paints() {
+        let line = [(500.0, 100.0), (500.0, 900.0)];
+        let mut grid = grass(100, 10.0);
+        let painted = covered(&grid.stroke_spans(&line, 30.0));
+        let inside = grid.cell_index(painted[0].1, painted[0].0).unwrap();
+        let outside = grid.cell_index(0, 0).unwrap();
+        grid.mark_edited(inside);
+        grid.mark_edited(outside);
+        grid.stroke_hard(&line, 30.0, SurfaceClass::Soil);
+        assert!(!grid.is_edited(inside), "a road bed is not an edit");
+        assert!(grid.is_edited(outside), "cells off the stroke keep the mark");
+    }
+
+    #[test]
     fn polygon_spans_match_fill_polygon() {
         let grid = grass(100, 10.0);
         let cases: [Case; 7] = [
