@@ -607,6 +607,79 @@ pub fn buffer_stops_off_roads(
     out
 }
 
+/// A piece of track on a line for [`buffer_stops_at_kept_track`]: its start, its end, and whether it is left out (on a road).
+pub type TrackPiece = ((f64, f64), (f64, f64), bool);
+
+/// Moves each buffer stop of `points` on the lines `lines` whose end of the line has pieces left out (`pieces`, by the id of
+/// the line, in any order) to the end of the last kept piece there, so that it ends the track that is made (R65): the
+/// pieces are ordered along the line from the stop's end inward, and the stop stands where the first kept one begins. A stop
+/// whose line has no kept piece is removed from `points`. Gives each stop that was moved or removed.
+#[must_use]
+pub fn buffer_stops_at_kept_track(
+    lines: &[RailLine],
+    points: &mut Vec<RailPointAt>,
+    pieces: &std::collections::BTreeMap<String, Vec<TrackPiece>>,
+) -> Vec<PulledStop> {
+    let mut out = Vec::new();
+    points.retain_mut(|p| {
+        if p.kind != RailPointKind::BufferStop {
+            return true;
+        }
+        let Some(line) = lines.get(p.stretch).filter(|l| l.rail) else {
+            return true;
+        };
+        let Some(own) = pieces.get(&line.id).filter(|own| own.iter().any(|piece| piece.2)) else {
+            return true;
+        };
+        let total = polyline_length(&line.points);
+        // towards the nearer end of the line the track lies the other way
+        let towards = if p.along_m <= total / 2.0 { 1.0 } else { -1.0 };
+        // each piece as its span along the line, from the stop's end inward
+        let mut spans: Vec<(f64, f64, bool)> = own
+            .iter()
+            .map(|&(a, b, left_out)| {
+                let (a, b) = (along_line(&line.points, a), along_line(&line.points, b));
+                (a.min(b), a.max(b), left_out)
+            })
+            .collect();
+        if towards > 0.0 {
+            spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+        } else {
+            spans.sort_by(|x, y| y.1.total_cmp(&x.1));
+        }
+        // only pieces left out at the stop's own end move it (within a metre of the stop)
+        let at_stop = |s: &(f64, f64, bool)| {
+            s.2 && if towards > 0.0 {
+                s.0 <= p.along_m + 1.0
+            } else {
+                s.1 >= p.along_m - 1.0
+            }
+        };
+        if !spans.first().is_some_and(at_stop) {
+            return true;
+        }
+        let kept = spans
+            .iter()
+            .find(|s| !s.2)
+            .map(|s| if towards > 0.0 { s.0 } else { s.1 });
+        out.push(PulledStop {
+            node: p.node,
+            stretch: line.id.clone(),
+            at: p.point,
+            by_m: kept.map(|along| (along - p.along_m).abs()),
+        });
+        match kept {
+            Some(along) => {
+                p.along_m = along;
+                p.point = point_along(&line.points, along);
+                true
+            }
+            None => false,
+        }
+    });
+    out
+}
+
 /// A rail stretch as the objects of its points are placed on it.
 #[derive(Debug, Clone, PartialEq)]
 #[expect(

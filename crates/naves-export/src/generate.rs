@@ -2524,6 +2524,43 @@ impl RailTrack {
             })
             .collect();
         self.point_violations = lost_point_findings(&lost);
+        self.place_buffer_stops();
+        self.platforms = platforms.to_vec();
+    }
+
+    /// Moves the buffer stops off the pieces left out on a road and off the roads, and tells it (`rail_piece_on_road`).
+    fn place_buffer_stops(&mut self) {
+        // a buffer stop stands at the end of the last piece of track that is made, where pieces at the end of its line are left
+        // out on a road (R65)
+        let mut pieces: BTreeMap<String, Vec<naves_core::rail::TrackPiece>> = BTreeMap::new();
+        for piece in self.chains.iter().flatten() {
+            let out = self
+                .on_road
+                .contains(&(piece.slot.stretch.clone(), piece.slot.index));
+            pieces.entry(piece.slot.stretch.clone()).or_default().push((
+                (piece.start.x, piece.start.y),
+                (piece.end.x, piece.end.y),
+                out,
+            ));
+        }
+        let moved =
+            naves_core::rail::buffer_stops_at_kept_track(&self.point_lines, &mut self.points, &pieces);
+        self.point_violations
+            .extend(moved.iter().map(|stop| Violation {
+                rule: Rule::RailPieceOnRoad,
+                at: stop.at,
+                message: match stop.by_m {
+                    Some(by) => format!(
+                        "buffer stop at node {} of railway stretch {}: the track at its end is left out on a road, the stop \
+                         stands at the end of the last piece made ({by:.1} m back along the track)",
+                        stop.node, stop.stretch
+                    ),
+                    None => format!(
+                        "buffer stop at node {} of railway stretch {}: no piece of its track is made, it is left out",
+                        stop.node, stop.stretch
+                    ),
+                },
+            }));
         // a buffer stop never stands on a road: it is pulled back along its track off it, and told (R64)
         let pulled = naves_core::rail::buffer_stops_off_roads(
             &self.point_lines,
@@ -2546,7 +2583,6 @@ impl RailTrack {
                     ),
                 },
             }));
-        self.platforms = platforms.to_vec();
     }
 
     /// Makes the objects of the railway points again on the solved strips ([`naves_core::rail::point_objects`]), with

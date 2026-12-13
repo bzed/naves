@@ -3662,6 +3662,55 @@ mod points {
     }
 
     #[test]
+    fn a_buffer_stop_stands_at_the_end_of_the_last_kept_piece() {
+        // R65: the line ends at y = 1000; its last two pieces of 10 m (980 to 1000) are left out on a road, so the stop stands at
+        // the end of the last kept piece (y = 980), its far face there; the pieces are given in any order
+        let lines = [north_line(RAIL_BED_SINGLE_M)];
+        let id = lines[0].id.clone();
+        let piece = |from: f64, to: f64, out: bool| ((0.0, from), (0.0, to), out);
+        let mut pieces = std::collections::BTreeMap::new();
+        pieces.insert(
+            id.clone(),
+            vec![
+                piece(990.0, 1000.0, true),
+                piece(960.0, 970.0, false),
+                piece(970.0, 980.0, false),
+                piece(980.0, 990.0, true),
+            ],
+        );
+        let stop = || RailPointAt {
+            along_m: 1000.0,
+            point: (0.0, 1000.0),
+            ..point(9, RailPointKind::BufferStop, 1000.0, &[])
+        };
+        let mut points = vec![stop()];
+        let moved = naves_core::rail::buffer_stops_at_kept_track(&lines, &mut points, &pieces);
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert!((points[0].along_m - 980.0).abs() < 1e-9, "{points:?}");
+        assert!((points[0].point.1 - 980.0).abs() < 1e-9, "{points:?}");
+        assert!(moved[0].by_m.is_some_and(|by| (by - 20.0).abs() < 1e-9), "{moved:?}");
+        let out = point_objects(&lines, &points, &[], &flat());
+        assert!((out[0].object.y + 3.595 - 980.0).abs() < 1e-9, "{:?}", out[0]);
+        // a line whose end piece is kept keeps its stop
+        let mut kept = pieces.clone();
+        kept.insert(id.clone(), vec![piece(990.0, 1000.0, false), piece(980.0, 990.0, true)]);
+        let mut points = vec![stop()];
+        assert_eq!(
+            naves_core::rail::buffer_stops_at_kept_track(&lines, &mut points, &kept),
+            Vec::new()
+        );
+        assert!((points[0].along_m - 1000.0).abs() < 1e-9);
+        // a line with no kept piece loses its stop
+        let mut none = pieces;
+        none.insert(id, vec![piece(990.0, 1000.0, true)]);
+        let mut points = vec![stop()];
+        let moved = naves_core::rail::buffer_stops_at_kept_track(&lines, &mut points, &none);
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].by_m, None);
+        assert_eq!(points.len(), 0);
+    }
+
+    #[test]
     fn a_buffer_stop_at_the_start_is_set_back_along_the_track_and_a_narrow_line_gets_the_small_model()
      {
         let start = point(9, RailPointKind::BufferStop, 0.0, &[]);
