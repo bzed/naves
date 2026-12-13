@@ -3444,8 +3444,9 @@ const WORSE_GAP_M: f64 = 0.05;
 /// How much more, in degrees, a kink that both fits have must turn with the moves to count as broken by them (R53).
 const WORSE_KINK_DEG: f64 = 1.0;
 
-/// The stretches of `lines` with a `rail_gap` or `rail_kink`, each with its worst gap (metres) and kink (degrees): a left-out
-/// stretch, an unclosed bridge or a turnout it is not tied to counts as an endless gap.
+/// The stretches of `lines` with a `rail_gap` or `rail_kink`, each with the worst gap (metres) and kink (degrees) of its joins: a
+/// left-out stretch, an unclosed bridge or a turnout it is not tied to counts as an endless gap, an end that misses its line as
+/// none.
 fn troubled_joins(
     lines: &[naves_core::roadplace::RailLine],
     closure_m: &dyn Fn(Family) -> f64,
@@ -3491,8 +3492,10 @@ fn troubled_joins(
         let miss = match &line.outcome {
             Err(_) => Some(f64::INFINITY),
             Ok(placed) if placed.bridge.is_some() && !placed.closed => Some(f64::INFINITY),
+            // an end that misses its line counts when it is new, not by its size: the next stretch starts where this one ends (a
+            // join it breaks is told there), and a moved line is longer than its line, so any move changes the miss at a dead end
             Ok(placed) => closure_miss(&line.stretch, (line.ends_line, line.map_edge_end), placed)
-                .map(|_| placed.gap_m),
+                .map(|_| 0.0),
         };
         if let Some(miss) = miss {
             let entry = out.entry(line.stretch.clone()).or_insert((0.0, 0.0));

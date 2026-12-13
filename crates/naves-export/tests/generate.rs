@@ -1028,9 +1028,10 @@ fn the_track_after_a_platform_on_the_same_line_does_not_count_against_it() {
 
 #[test]
 fn a_loop_too_close_to_a_platform_is_moved_away_from_it() {
-    // R54: the platform between the track and a loop 7 m from it lacks 0.7 m; the loop is moved away from the platform before
-    // the track is fitted (as from a road), and both platforms are made
-    let on = station_build(7.0, true);
+    // R54: the platform between the track and a loop 7.5 m from it lacks 0.2 m; the loop is moved away from the platform before
+    // the track is fitted (as from a road), and both platforms are made. (At 7 m the move sharpens the kink of the loop's broken
+    // join at its turnout by 1.01 degrees, so it is dropped: a move must not make a broken join worse.)
+    let on = station_build(7.5, true);
     assert!(
         platform_findings(&on).is_empty(),
         "{:?}",
