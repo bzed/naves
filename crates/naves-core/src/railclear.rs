@@ -95,6 +95,19 @@ pub struct Surroundings {
     zones: Vec<Vec<(Pt, f64)>>,
     /// The ground, for the room a slope between the railway and a road needs.
     ground: Option<std::sync::Arc<crate::heightmap::Heightmap>>,
+    /// The neighbours from this index on were added with [`Surroundings::including`]: they have no crossings.
+    extra_from: Option<usize>,
+}
+
+/// The room a line needs from one neighbour of [`Surroundings`] ([`Surroundings::targets_with`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Need {
+    /// As from a road: the clearance, and the slope of the ground to it.
+    Road,
+    /// This distance from the track's centre to the neighbour's edge, in metres.
+    Fixed(f64),
+    /// None: the neighbour is the line's own (its platform).
+    Nothing,
 }
 
 impl Surroundings {
@@ -132,16 +145,37 @@ impl Surroundings {
             roads,
             zones,
             ground: None,
+            extra_from: None,
         }
+    }
+
+    /// These surroundings with the neighbours `extra` too (the platforms), which no line crosses: their room is asked with
+    /// [`Surroundings::targets_with`].
+    #[must_use]
+    pub fn including(mut self, extra: Vec<Neighbour>) -> Self {
+        self.extra_from.get_or_insert(self.roads.len());
+        self.zones.extend(extra.iter().map(|_| Vec::new()));
+        self.roads.extend(extra);
+        self
     }
 
     /// The same roads and ground with the crossings and their zones of the lines `rails` (the lines as they were placed, for the
     /// table of what is still short).
     #[must_use]
     pub fn on_lines(&self, rails: &[Vec<Pt>], clearance: f64) -> Self {
-        Surroundings {
+        let split = self
+            .extra_from
+            .unwrap_or(self.roads.len())
+            .min(self.roads.len());
+        let (roads, extra) = self.roads.split_at(split);
+        let on = Surroundings {
             ground: self.ground.clone(),
-            ..Surroundings::new(self.roads.clone(), rails, clearance)
+            ..Surroundings::new(roads.to_vec(), rails, clearance)
+        };
+        if extra.is_empty() {
+            on
+        } else {
+            on.including(extra.to_vec())
         }
     }
 
@@ -191,6 +225,18 @@ impl Surroundings {
     /// does not raise the room it is measured against (ruling R51). `bed_half` is half the width of the line's bed.
     #[must_use]
     pub fn targets(&self, rail: &[Pt], bed_half: f64, clearance: f64) -> Targets {
+        self.targets_with(rail, bed_half, clearance, &|_| Need::Road)
+    }
+
+    /// [`Surroundings::targets`] with the room `need` gives for each neighbour (by its index).
+    #[must_use]
+    pub fn targets_with(
+        &self,
+        rail: &[Pt],
+        bed_half: f64,
+        clearance: f64,
+        need: &dyn Fn(usize) -> Need,
+    ) -> Targets {
         let samples = densify(rail);
         let needs = samples
             .iter()
@@ -201,8 +247,16 @@ impl Surroundings {
                     .filter_map(|(i, road)| {
                         let (q, d) = nearest(*p, &road.line)?;
                         // a road the line cannot come near even after the furthest move has nothing to say
-                        (d - road.half_width <= CLEARANCE_REACH_M + MAX_PUSH_M)
-                            .then(|| (i, self.required(*p, road, q, d, bed_half, clearance)))
+                        if d - road.half_width > CLEARANCE_REACH_M + MAX_PUSH_M {
+                            return None;
+                        }
+                        match need(i) {
+                            Need::Road => {
+                                Some((i, self.required(*p, road, q, d, bed_half, clearance)))
+                            }
+                            Need::Fixed(room) => Some((i, room)),
+                            Need::Nothing => None,
+                        }
                     })
                     .collect()
             })
@@ -286,6 +340,12 @@ fn nearest(at: Pt, line: &[Pt]) -> Option<(Pt, f64)> {
             _ => None,
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// The distance of `at` from the line `line`; `None` for a line of fewer than two points.
+#[must_use]
+pub fn distance_to(at: Pt, line: &[Pt]) -> Option<f64> {
+    nearest(at, line).map(|(_, d)| d)
 }
 
 /// How many steps of [`STEP_M`] a length of `length` metres takes, at least one.

@@ -213,7 +213,9 @@ clearance are missing ("clearance"). A platform
 that has no room beside its track (a road, the bed of another track, 2.4 m from its centre line) is not placed there, and the
 finding ("platform at ...") says how short of the room it was. A track that shares a node with the platform's own track (its
 continuation, a loop or a branch from a switch) has to stay as far from the platform as the own track: the continuation does, a
-loop too close to the platform does not. Only the build reports it, not the GUI or the MCP tools.
+loop too close to the platform does not. Before the track is laid, another track that runs too close to where a platform
+will stand is moved away from it as from a road (by the same rules, up to 4 m); the platform is left out only where that is
+not enough. Only the build reports it, not the GUI or the MCP tools.
 
 **`rail_clearance` (warning)**
 A road bridge over a railway clears the track by less than 5.5 m, or a railway bridge over a road clears the road by less

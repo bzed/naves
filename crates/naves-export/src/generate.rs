@@ -1387,7 +1387,11 @@ fn plan_roads_from(
     let strict = rail_options.map(|o| strict_nodes(&rails, o.nodes));
     let mut rail_track = rail_options.zip(strict.as_ref()).map(|(o, strict)| {
         let water = water_test(lakes, frame);
-        let roads = RailRoads::from_graph(&widened, &rails, &water, base);
+        let roads = RailRoads::from_graph(&widened, &rails, &water, base).with_platforms(
+            &widened,
+            &rails,
+            (o.nodes, o.platforms, features),
+        );
         place_rails(
             features,
             o.industrial,
@@ -1432,7 +1436,11 @@ fn plan_roads_from(
                 .collect();
             rails.interrupted.extend(cut);
             let water = water_test(lakes, frame);
-            let roads = RailRoads::from_graph(&widened, &rails, &water, base);
+            let roads = RailRoads::from_graph(&widened, &rails, &water, base).with_platforms(
+                &widened,
+                &rails,
+                (o.nodes, o.platforms, features),
+            );
             let track = place_rails(
                 features,
                 o.industrial,
@@ -1541,7 +1549,11 @@ fn plan_roads_from(
                 .collect();
             rails.interrupted.extend(cut);
             let water = water_test(lakes, frame);
-            let roads = RailRoads::from_graph(&widened, &rails, &water, base);
+            let roads = RailRoads::from_graph(&widened, &rails, &water, base).with_platforms(
+                &widened,
+                &rails,
+                (o.nodes, o.platforms, features),
+            );
             let track = place_rails(
                 features,
                 o.industrial,
@@ -1813,7 +1825,9 @@ fn clearance_table(
 
 /// The `road_rail_conflict` findings of the runs that the move could not give their clearance.
 fn clearance_findings(runs: &[ClearanceRun]) -> Vec<Violation> {
+    // a platform without its room is told by the platform itself (it is not made), with the room it lacks
     runs.iter()
+        .filter(|run| !run.road.starts_with(PLATFORM_OF))
         .map(|run| Violation {
             rule: Rule::RoadRailConflict,
             at: run.at,
@@ -3351,6 +3365,9 @@ fn broken_by_pushes(
         .collect()
 }
 
+/// How far the points of a moved line may lie from the simplified line the fit is given, in metres.
+const PUSHED_SIMPLIFY_M: f64 = 0.05;
+
 /// The most rounds in which the moves of the lines that came out worse are dropped and the track is fitted again.
 const PUSH_ROUNDS: usize = 3;
 
@@ -3360,6 +3377,31 @@ struct RailRoads<'a> {
     ids: Vec<String>,
     around: naves_core::railclear::Surroundings,
     in_water: &'a dyn Fn((f64, f64)) -> bool,
+    /// How many of the neighbours of `around` are roads; the platforms follow them, in the order of `platforms`.
+    road_count: usize,
+    platforms: Vec<PlatformRoom>,
+}
+
+/// What the platforms are laid from: the railway points, the platform ways and the features (see [`RailTrack::set_points`]).
+type PointSources<'a> = (
+    &'a [naves_core::railgraph::RailNode],
+    &'a [Vec<(f64, f64)>],
+    &'a [Feature],
+);
+
+/// How much further than the room the platform check asks a track is moved from a platform, in metres: the smoothing of the move
+/// lowers its peak, and the line the fit lays is simplified (within 5 cm) before the fit.
+const PLATFORM_PUSH_MARGIN_M: f64 = 0.25;
+
+/// The name a platform has as a neighbour in the tables of the clearance: `platform of <stretch>`.
+const PLATFORM_OF: &str = "platform of ";
+
+/// A platform as a neighbour of the tracks other than its own (R54): its own stretch, that stretch's end nodes, and the distance
+/// of its middle from the own track.
+struct PlatformRoom {
+    own: String,
+    nodes: [i64; 2],
+    offset: f64,
 }
 
 fn no_water(_: (f64, f64)) -> bool {
@@ -3373,6 +3415,8 @@ impl<'a> RailRoads<'a> {
             ids: Vec::new(),
             around: naves_core::railclear::Surroundings::default(),
             in_water: &no_water,
+            road_count: 0,
+            platforms: Vec::new(),
         }
     }
 
@@ -3402,6 +3446,8 @@ impl<'a> RailRoads<'a> {
             rails.stretches.iter().map(|s| s.points.clone()).collect();
         let (ids, roads): (Vec<_>, Vec<_>) = roads.into_iter().unzip();
         RailRoads {
+            road_count: ids.len(),
+            platforms: Vec::new(),
             ids,
             around: naves_core::railclear::Surroundings::new(
                 roads,
@@ -3410,6 +3456,99 @@ impl<'a> RailRoads<'a> {
             )
             .with_ground(std::sync::Arc::new(base.clone())),
             in_water,
+        }
+    }
+
+    /// These roads with the platforms of the railway points `nodes` and the platform ways `platforms` as neighbours (R54): each
+    /// laid as the build lays it beside the lines of `rails` (in `graph`, the graph of the roads), before any move, its pieces'
+    /// middles its line. The other tracks are moved away from a platform as from a road (see [`place_rails`]).
+    fn with_platforms(
+        mut self,
+        graph: &RoadGraph,
+        rails: &naves_core::roadnet::Rails,
+        (nodes, platforms, features): PointSources<'_>,
+    ) -> Self {
+        let mut layout = RailTrack::default();
+        layout.set_points(&join_rails(graph, rails), nodes, platforms, features);
+        let made = naves_core::rail::point_objects_with(
+            &layout.point_lines,
+            &layout.points,
+            &layout.platforms,
+            &|_, _| Some(0.0),
+            &|_, _| None,
+        );
+        // the pieces of one platform follow each other, its first piece first
+        let mut lines: Vec<(String, Vec<(f64, f64)>)> = Vec::new();
+        for m in made.objects.iter().filter(|m| m.platform_piece) {
+            match lines.last_mut() {
+                Some((own, line)) if !m.platform && *own == m.object.id.feature => {
+                    line.push((m.object.x, m.object.y));
+                }
+                _ => lines.push((m.object.id.feature.clone(), vec![(m.object.x, m.object.y)])),
+            }
+        }
+        let mut extra = Vec::new();
+        for (own, line) in lines {
+            let Some(stretch) = rails.stretches.iter().find(|s| s.id == own) else {
+                continue;
+            };
+            let distances: Vec<f64> = line
+                .iter()
+                .filter_map(|p| naves_core::railclear::distance_to(*p, &stretch.points))
+                .collect();
+            if line.len() < 2 || distances.is_empty() {
+                continue;
+            }
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a count of platform pieces, far below 2^52"
+            )]
+            let offset = distances.iter().sum::<f64>() / distances.len() as f64;
+            self.ids.push(format!("{PLATFORM_OF}{own}"));
+            self.platforms.push(PlatformRoom {
+                own,
+                nodes: [stretch.start, stretch.end],
+                offset,
+            });
+            extra.push(naves_core::railclear::Neighbour {
+                line,
+                half_width: naves_core::rail::PLATFORM_HALF_WIDTH_M,
+            });
+        }
+        if !extra.is_empty() {
+            self.around = std::mem::take(&mut self.around).including(extra);
+        }
+        self
+    }
+
+    /// The room the stretch `stretch`, whose bed is `bed` wide, needs from neighbour `index`: a road's; none from its own platform;
+    /// from a platform of a track it shares a node with, the platform's own offset (less 5 cm, as [`RailTrack::refresh_points`]
+    /// asks), else the half bed and the path beside the platform.
+    fn need(
+        &self,
+        stretch: &naves_core::roadnet::Stretch,
+        bed: f64,
+        index: usize,
+    ) -> naves_core::railclear::Need {
+        use naves_core::railclear::Need;
+        let Some(platform) = index
+            .checked_sub(self.road_count)
+            .and_then(|i| self.platforms.get(i))
+        else {
+            return Need::Road;
+        };
+        if platform.own == stretch.id {
+            Need::Nothing
+        } else if platform.nodes.contains(&stretch.start) || platform.nodes.contains(&stretch.end) {
+            Need::Fixed(
+                platform.offset - naves_core::railclear::PLATFORM_JOINED_SLACK_M
+                    + PLATFORM_PUSH_MARGIN_M
+                    - naves_core::rail::PLATFORM_HALF_WIDTH_M,
+            )
+        } else {
+            Need::Fixed(
+                bed / 2.0 + naves_core::railclear::PLATFORM_CLEAR_M + PLATFORM_PUSH_MARGIN_M,
+            )
         }
     }
 }
@@ -3474,7 +3613,12 @@ fn place_rails(
         .map(|f| f.points.clone())
         .collect();
     // the roads a railway keeps its distance from (R39): the roads as placed, their half widths; the roads never move
-    let just_neighbours: Vec<naves_core::railclear::Neighbour> = roads.around.roads().to_vec();
+    let just_neighbours: Vec<naves_core::railclear::Neighbour> = roads
+        .around
+        .roads()
+        .get(..roads.road_count)
+        .unwrap_or_default()
+        .to_vec();
     track.neighbours.clone_from(&just_neighbours);
     // the room each line needs, fixed on the line as it was (R51): the moves and the lines the fit makes of it are measured
     // against it. A trackbed, a bridge, a tunnel are not moved and not measured
@@ -3496,10 +3640,11 @@ fn place_rails(
             };
             (
                 s.id.clone(),
-                roads.around.targets(
+                roads.around.targets_with(
                     &s.points,
                     bed / 2.0,
                     naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+                    &|i| roads.need(s, bed, i),
                 ),
             )
         })
@@ -3530,6 +3675,9 @@ fn place_rails(
             own,
             &|line| wet(line) <= wet_before,
         ) {
+            // the fit follows a line of few points (as OpenStreetMap draws it), not one with a point every few metres: it strays
+            // from that
+            let line = naves_core::smooth::simplify_line(&line, PUSHED_SIMPLIFY_M);
             pushes.insert(stretch.id.clone(), line);
             track.clearance_moved_m = track.clearance_moved_m.max(moved);
         }
