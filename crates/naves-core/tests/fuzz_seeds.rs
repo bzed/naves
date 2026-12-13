@@ -19,6 +19,7 @@ use naves_core::project::Project;
 
 include!("../../../fuzz/case/reroute_search.rs");
 include!("../../../fuzz/case/road_line.rs");
+include!("../../../fuzz/case/rail_input.rs");
 include!("../../../fuzz/case/osm_copy_roundtrip.rs");
 include!("../../../fuzz/case/osm_select.rs");
 
@@ -380,5 +381,21 @@ fn osm_select_seeds() {
         if let Some(nodes) = found {
             assert!(nodes > 0, "seed {name}: nothing selected");
         }
+    }
+}
+
+#[test]
+fn rail_input_seeds() {
+    for (name, data) in seeds("rail_input") {
+        // the lines of track and how many of them fitted (a fit that leaves gaps still fits: it reports them)
+        let expected = match name.as_str() {
+            "not-json" => None,
+            // a standard-gauge and a narrow-gauge line
+            "valid" => Some((2, 2)),
+            "hairpin" => Some((1, 1)),
+            // a trackbed only, a way without its nodes, a way off the map: no track to fit
+            _ => Some((0, 0)),
+        };
+        assert_eq!(rail_input_case::run(&data), expected, "seed {name}");
     }
 }
