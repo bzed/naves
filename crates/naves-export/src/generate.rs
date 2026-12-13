@@ -3886,6 +3886,29 @@ fn place_rails(
         })
     };
     track.clearance_before = clearance_table(rails, &roads.around, &roads.ids, &targets);
+    // a line that runs closer to a road than the clearance is moved away from it before the track is fitted, if that lessens what
+    // it lacks; the bed's own cut and fill make the room it stands on
+    let mut pushes: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
+    for stretch in rails.stretches.iter().filter(|s| pushable(s)) {
+        let Some(own) = targets.get(&stretch.id) else {
+            continue;
+        };
+        // a push that puts the line into water the line was not in is dropped
+        let wet = |line: &[(f64, f64)]| line.iter().filter(|p| (roads.in_water)(**p)).count();
+        let wet_before = wet(&stretch.points);
+        if let Some((line, moved)) = naves_core::railclear::push_from_roads_with(
+            &stretch.points,
+            &roads.around,
+            own,
+            &|line| wet(line) <= wet_before,
+        ) {
+            // the fit follows a line of few points (as OpenStreetMap draws it), not one with a point every few metres: it strays
+            // from that
+            let line = naves_core::smooth::simplify_line(&line, PUSHED_SIMPLIFY_M);
+            pushes.insert(stretch.id.clone(), line);
+            track.clearance_moved_m = track.clearance_moved_m.max(moved);
+        }
+    }
     // the fit with the moved lines of `kept`; a stretch that was moved keeps the line of OpenStreetMap as its last candidate
     let fit = |kept: &BTreeMap<String, Vec<(f64, f64)>>| {
         let mut pushed_stretches = rails.stretches.clone();
@@ -3907,56 +3930,11 @@ fn place_rails(
             &road_lines,
         )
     };
-    // the track as it is laid on the lines of OpenStreetMap, when a line is short of its room: what a move breaks is told against
-    // it, and a line's end at a plain switch (no turnout) is held over a short lead only (R56)
-    let plain = rails
-        .stretches
-        .iter()
-        .any(|s| short_of(&s.id, &s.points) > 0.0)
-        .then(|| fit(&BTreeMap::new()));
-    let plain_switches: BTreeSet<i64> = plain
-        .iter()
-        .flat_map(|plain| plain.1.iter())
-        .filter_map(|line| line.plain_switch.as_ref().map(|p| p.node))
-        .collect();
-    // a line that runs closer to a road than the clearance is moved away from it before the track is fitted, if that lessens what
-    // it lacks; the bed's own cut and fill make the room it stands on
-    let mut pushes: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
-    for stretch in rails.stretches.iter().filter(|s| pushable(s)) {
-        let Some(own) = targets.get(&stretch.id) else {
-            continue;
-        };
-        // a push that puts the line into water the line was not in is dropped
-        let wet = |line: &[(f64, f64)]| line.iter().filter(|p| (roads.in_water)(**p)).count();
-        let wet_before = wet(&stretch.points);
-        let lead = |node: i64| {
-            if plain_switches.contains(&node) {
-                naves_core::railclear::SWITCH_LEAD_M
-            } else {
-                naves_core::railclear::LEAD_M
-            }
-        };
-        if let Some((line, moved)) = naves_core::railclear::push_from_roads_with(
-            &stretch.points,
-            &roads.around,
-            own,
-            (lead(stretch.start), lead(stretch.end)),
-            &|line| wet(line) <= wet_before,
-        ) {
-            // the fit follows a line of few points (as OpenStreetMap draws it), not one with a point every few metres: it strays
-            // from that
-            let line = naves_core::smooth::simplify_line(&line, PUSHED_SIMPLIFY_M);
-            pushes.insert(stretch.id.clone(), line);
-            track.clearance_moved_m = track.clearance_moved_m.max(moved);
-        }
-    }
     let closure = |family: Family| FitRules::for_family(catalog, family).end_closure_m;
+    // the track as it is laid on the lines of OpenStreetMap: what a move breaks is told against it
+    let plain = (!pushes.is_empty()).then(|| fit(&BTreeMap::new()));
     let mut kept = pushes;
-    // with nothing moved the track is the one on the lines of OpenStreetMap
-    let (plain, mut fitted) = match plain {
-        Some(plain) if kept.is_empty() => (None, plain),
-        plain => (plain, fit(&kept)),
-    };
+    let mut fitted = fit(&kept);
     // a moved line is kept only where the line the fit made of it lacks less than the line of OpenStreetMap does (the total cannot
     // rise), and where the moves do not break the track (a gap, a kink or a left-out stretch the lines of OpenStreetMap do not
     // have, R53: the stretch's move and the moves of the stretches joined to it are dropped); else the track is fitted again

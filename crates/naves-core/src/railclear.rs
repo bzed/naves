@@ -46,10 +46,6 @@ const CROSSING_ZONE_MAX_M: f64 = 150.0;
 /// (a bridge, a switch, a pose-to-pose fit) and their heading must stay what it is. One piece of the standard set is 40 m long.
 pub const LEAD_M: f64 = 40.0;
 
-/// The length at an end of a line at a plain switch (one that got no turnout) that is not moved, in metres (R56): the stretches
-/// there start on their own, so a station loop may move for the room of its platform close to its switch.
-pub const SWITCH_LEAD_M: f64 = 10.0;
-
 /// The distance between the samples of a line, in metres.
 pub const STEP_M: f64 = 4.0;
 
@@ -571,13 +567,13 @@ pub fn push_from_roads(
     acceptable: &dyn Fn(&[Pt]) -> bool,
 ) -> Option<(Vec<Pt>, f64)> {
     let targets = around.targets(rail, crate::rail::RAIL_BED_SINGLE_M / 2.0, clearance);
-    push_from_roads_with(rail, around, &targets, (LEAD_M, LEAD_M), acceptable)
+    push_from_roads_with(rail, around, &targets, acceptable)
 }
 
 /// The line `rail` moved sideways away from the roads of `around` that it is closer to than `targets` asks (the room fixed on
-/// `rail` as it is, [`Surroundings::targets`]). Nothing is moved within `leads` (start, end) of either end: [`LEAD_M`] at a
-/// bridge, a join to the stretch before or after, a cut at the map's edge, [`SWITCH_LEAD_M`] at a plain switch. From there the
-/// move may grow by a metre in 25 m, so the heading at both ends stays the line's own; a sample that needs more than that moves as far as it may. The move is spread over at least
+/// `rail` as it is, [`Surroundings::targets`]). Nothing is moved within [`LEAD_M`] of either end (a switch, a bridge, a join to the
+/// stretch before or after, a cut at the map's edge), and from there the move may grow by a metre in 25 m, so the heading at both
+/// ends stays the line's own; a sample that needs more than that moves as far as it may. The move is spread over at least
 /// `TAPER_M` metres (25 m for each metre of push) on each side and smoothed so that the line bends gently away. The moved line is
 /// kept only when what it lacks in all ([`summed`]) is less than what `rail` lacks, and when `acceptable` takes it (the build asks
 /// whether it stands in water the line did not). Returns the new line and the furthest any point of `rail` lies from it; `None`
@@ -587,7 +583,6 @@ pub fn push_from_roads_with(
     rail: &[Pt],
     around: &Surroundings,
     targets: &Targets,
-    leads: (f64, f64),
     acceptable: &dyn Fn(&[Pt]) -> bool,
 ) -> Option<(Vec<Pt>, f64)> {
     // what is short in all is compared without the tolerance: a move must not trade a shortfall below it for one above it
@@ -613,7 +608,7 @@ pub fn push_from_roads_with(
     let total = along.last().copied().unwrap_or(0.0);
     let allowed: Vec<f64> = along
         .iter()
-        .map(|a| (((a - leads.0).min(total - a - leads.1)) / TAPER_PER_M).max(0.0))
+        .map(|a| ((a.min(total - a) - LEAD_M) / TAPER_PER_M).max(0.0))
         .collect();
     for _ in 0..4 {
         if shortfalls_against(&line, targets, around).is_empty() {
