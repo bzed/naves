@@ -1,0 +1,6 @@
+format = 1
+next_id = 2
+[[area]]
+id = 1
+ring = [[47.5, 12.9], [47.5, 12.91], [47.51, 12.91]]
+class = "swamp"

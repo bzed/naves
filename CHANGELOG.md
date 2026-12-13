@@ -43,6 +43,30 @@ All notable changes to this project are documented here. The format follows
 - Railway fixes: a line cut cleanly at the map's edge no longer loses its last piece to a false `rail_gap` (the map's own size is used, not one terrain cell less); the report counts only stretches that carry pieces and the platforms that were made; no platform is laid beside a railway bridge and an abandoned line gets no signals, buffer stops or platforms; the buffer stop stands at its own height and a standard spur laid with the small set gets the small line break; a stretch before one that was left out reports its miss. The rail stage is off in this release, so a build does not change.
 - Railways keep gentle grades in the height solve: a new project setting `[rail] max_grade` (default 0.04, valid 0.005 to 0.10) limits the grade of the track, the grade changes by at most 0.5 % from one piece to the next, and a railway does not tilt across. Roads and rails are solved together, in the per-joint solve and in the grid solve, and the track pieces stand at the height of the rail's profile; `rail_grade` and `rail_grade_change` report where the limits could not be kept. The rail stage is off in this release, so a build does not change.
 - The catalog of game pieces also reads the rail models (`addons/structures_rail.pbo`, `addons/structures_rail_bliss.pbo`: straights, curves, turnouts, grades, bridges and the objects along a line), with their end points; nothing is built from them yet, and a missing or unreadable rail archive is a warning only of a build with the rail stage on (a road-only build does not mention it; a rail model that cannot be measured is still a warning). The cached catalog is rebuilt once.
+- A ground class that your edits painted on at least 16 square metres of a terrain tile gets a material slot of that
+  tile before the other classes. When a tile has more edited classes than slots the build warns `ground edits in
+  tile X,Y use more ground classes than a tile can draw` and `build/report.json` counts those tiles in
+  `ground.ground_edit_merged`.
+
+- The Ground level paints its ground cover: **Paint** (`B`) paints the class the selector shows and the edge the
+  settings say, **Edge** (`R`) sets how soft the edge between two classes is, **Shift** erases back to what the map
+  decided, and `,`/`.` (and Alt+wheel) change the brush's size. One drag is one stroke and one undo step in
+  `edits/ground.toml`, and the map's ground is decided again at once; the selector lists *Automatic* and every ground
+  class with its own colour, and the panel counts the painted areas and strokes.
+
+- **Area** (`V`) on the Ground level fills a ring, a rectangle (a drag) or a circle (Alt+drag) with the class and the
+  edge of the settings. A click inside a painted area selects it, so its class, the width of its soft edge or Delete
+  can be changed, each as one undo step; while the level is active every area's ring and every stroke's capsule are
+  drawn on the map, the selected area in the accent colour.
+
+- Ground cover edits in `edits/ground.toml`: strokes and areas that paint a ground class (`tarmac`, `sand`, ...) or a
+  soft edge over the decided ground, in latitude and longitude, `radius_m` in real metres and `edge_m` in map metres.
+  They apply in ascending id order after the lots and the paths and before the road beds, `"auto"` puts the class or
+  the width back, the build counts them in `build/report.json` (`edits.ground_applied`, `ground_off_map`,
+  `ground_unprojected`), and the editor and `naves mcp` show them without a build.
+- MCP tools for the ground edits: `ground_list`, `ground_stroke_add`, `ground_area_add`, `ground_area_change` and
+  `ground_delete` list, paint and take away a ground class, a soft edge or both, marked `by = "ai"` and written to
+  `edits/ground.toml` at once; in the editor each is one undo step, and the map's ground follows the change at once.
 - The project file takes a [weather] section: temperature limits and a table of real monthly weather.
 - Maps with real weather credit Open-Meteo and Copernicus in ATTRIBUTION.txt.
 - `naves weather fetch` fetches real monthly weather from Open-Meteo; `naves fetch` and the GUI's missing-inputs fetch
@@ -102,8 +126,16 @@ All notable changes to this project are documented here. The format follows
   `requiredAddons` now also lists the surface packs the tile materials of the map use, sorted and each once.
   `build/report.json` gains `ground`: the climate, and `ground_class_merged`, one entry per class a tile had no slot
   for with its share of the map.
+- Soft edges between ground classes (`[ground] edge_m`): the terrain mask interleaves the two classes in the band
+  with white-noise dithering (the game draws one layer per point), and the satellite image blends their colours.
 
 ### Changed
+
+- Existing projects now get soft edges of 8 m between ground classes by default, so the mask and the satellite image of
+  every map change on its next build. `[ground] edge_m = 0` keeps the hard edges of before.
+
+- The agents' guide (the MCP tool `guide`) lists the tools by what they are for instead of one line each; each
+  tool's details are in its own description, which every MCP client gets with the tool list.
 
 - A lot is painted tarmac only where its own OpenStreetMap `surface` tag says paved. A lot that only the roads inside
   it, its access road or a street beside it made paved stays painted soil, as every paved lot was before: those tags

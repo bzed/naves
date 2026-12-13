@@ -405,3 +405,99 @@ fn a_rail_bed_is_painted_as_wide_as_the_bed_and_not_under_a_bridge() {
     assert!(soil(200.0, 205.5), "the double bed is wider");
     assert!(!soil(200.0, 300.0), "no bed under a bridge");
 }
+
+// ---- the edge width of the cells a path or a bed paints ----
+
+/// The edge width of the cell at the map position (`x`, `y`), in steps of `EDGE_STEP_M`.
+fn edge_at(grid: &SurfaceGrid, x: f64, y: f64) -> u8 {
+    let (col, row) = grid.cell_at(x, y);
+    grid.cell_index(col, row)
+        .map_or(0, |index| grid.edge_of(index))
+}
+
+#[test]
+fn path_cells_stay_hard() {
+    let mut surfaces = grass();
+    surfaces.fill_edge(32);
+    paint_paths_with(
+        &mut surfaces,
+        &[path(10, &[(120.0, 150.0), (280.0, 150.0)], false)],
+        &[],
+    );
+    assert_eq!(surfaces.at(200.0, 150.0), SurfaceClass::Soil, "painted");
+    assert_eq!(edge_at(&surfaces, 200.0, 150.0), 0, "a path is hard");
+    assert_eq!(edge_at(&surfaces, 200.0, 300.0), 32, "the ground beside it");
+}
+
+#[test]
+fn road_bed_cells_are_hard() {
+    let mut surfaces = grass();
+    surfaces.fill_edge(32);
+    paint_roads(
+        &mut surfaces,
+        &graph(vec![stretch(
+            "1:1-2",
+            (50.0, 100.0),
+            (150.0, 100.0),
+            false,
+            false,
+        )]),
+        &network(vec![piece(
+            "1:1-2",
+            PlacedKind::Piece,
+            (50.0, 120.0),
+            (150.0, 120.0),
+        )]),
+        None,
+    );
+    assert_eq!(surfaces.at(100.0, 120.0), SurfaceClass::Soil, "the bed");
+    assert_eq!(edge_at(&surfaces, 100.0, 120.0), 0, "a road bed is hard");
+    assert_eq!(edge_at(&surfaces, 100.0, 160.0), 32, "the ground beside it");
+}
+
+#[test]
+fn unplaced_stretch_bed_is_hard() {
+    let mut surfaces = grass();
+    surfaces.fill_edge(32);
+    paint_roads(
+        &mut surfaces,
+        &graph(vec![stretch(
+            "1:1-2",
+            (50.0, 100.0),
+            (150.0, 100.0),
+            false,
+            false,
+        )]),
+        &network(Vec::new()),
+        None,
+    );
+    assert_eq!(
+        surfaces.at(100.0, 100.0),
+        SurfaceClass::Soil,
+        "the bed along the line"
+    );
+    assert_eq!(
+        edge_at(&surfaces, 100.0, 100.0),
+        0,
+        "an unplaced stretch's bed is hard"
+    );
+    assert_eq!(edge_at(&surfaces, 100.0, 160.0), 32, "the ground beside it");
+}
+
+#[test]
+fn a_lot_keeps_the_edge_it_has() {
+    let park = area(
+        "osm/way/2",
+        LotKind::CarPark,
+        square(100.0, 100.0, 200.0, 200.0),
+    );
+    let mut surfaces = grass();
+    surfaces.fill_edge(32);
+    paint_lots(
+        &mut surfaces,
+        &[park],
+        &[("osm/way/2".to_string(), SurfaceClass::Tarmac)],
+    );
+    assert_eq!(surfaces.at(120.0, 120.0), SurfaceClass::Tarmac);
+    assert_eq!(edge_at(&surfaces, 120.0, 120.0), 32, "a lot keeps its edge");
+}

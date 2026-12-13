@@ -28,9 +28,9 @@ use naves_core::dem::Dem;
 use naves_core::dips::{Dip, DipAction, decide, find_dips};
 use naves_core::edits::objects::{BridgeReplacement, Earthwork, PlacedModel};
 use naves_core::edits::{
-    Attached, By, EditReport, ElementId, Height, HeightMode, ObjectEdits, Shape, ShapeKind, Stage,
-    TerrainEdits, TerrainReport, WayAction, WayEdits, apply_lot_edits, apply_terrain_edits,
-    apply_way_edits,
+    Attached, By, EditReport, ElementId, GroundEdits, GroundReport, Height, HeightMode,
+    ObjectEdits, Shape, ShapeKind, Stage, TerrainEdits, TerrainReport, WayAction, WayEdits,
+    apply_ground_edits, apply_lot_edits, apply_terrain_edits, apply_way_edits,
 };
 use naves_core::features::{
     Feature, FeatureKind, WaterLine, bridge_water_lines, rail_features, road_features, water_lines,
@@ -500,6 +500,8 @@ pub struct Generated {
     pub edits: EditReport,
     /// What the terrain edits of `edits/terrain.toml` did, both stages.
     pub terrain: TerrainReport,
+    /// What the ground edits of `edits/ground.toml` did.
+    pub ground: GroundReport,
     /// The edited ways that lie outside the map, with the `(lat, lon)` of their first node.
     pub edits_outside: Vec<(ElementId, (f64, f64))>,
     /// What the smoothing of the road graph did; `None` when the stage is off or there are no roads.
@@ -550,6 +552,8 @@ struct Read {
     way_edits: WayEdits,
     /// The terrain edits.
     terrain: TerrainEdits,
+    /// The ground edits: the classes and soft edges the user painted on the decided ground.
+    ground: GroundEdits,
     /// The placed models, the edits of generated objects and the bridge replacements of `edits/objects.toml`.
     objects: ObjectEdits,
     /// The raw ids of the ways with the edits applied: what a shape attached to a way is checked against.
@@ -590,6 +594,8 @@ pub struct Source {
     pub report: EditReport,
     /// The terrain strokes and earthwork shapes of `edits/terrain.toml`.
     pub terrain: TerrainEdits,
+    /// The ground classes and soft edges of `edits/ground.toml`.
+    pub ground: GroundEdits,
     /// The placed models, the edits of generated objects and the bridge replacements of `edits/objects.toml`.
     pub objects: ObjectEdits,
 }
@@ -651,6 +657,10 @@ pub(crate) fn read_source_with(
         path: project_dir.join("edits/terrain.toml"),
         source,
     })?;
+    let ground = GroundEdits::load(project_dir).map_err(|source| BuildError::Edits {
+        path: project_dir.join("edits/ground.toml"),
+        source,
+    })?;
     let objects = ObjectEdits::load(project_dir).map_err(|source| BuildError::Edits {
         path: project_dir.join("edits/objects.toml"),
         source,
@@ -666,6 +676,7 @@ pub(crate) fn read_source_with(
         rail_platforms,
         report,
         terrain,
+        ground,
         objects,
     })
 }
@@ -702,6 +713,7 @@ fn read_features(
         extract: source.extract,
         way_edits: source.edits,
         terrain: source.terrain,
+        ground: source.ground,
         objects: source.objects,
         way_ids: source.ways.ways.iter().map(|w| w.id).collect(),
         rail_nodes: if rail {
@@ -5844,7 +5856,7 @@ pub fn paint_paths_with(surfaces: &mut SurfaceGrid, features: &[Feature], lots: 
             if street && path_in_lot(&feature.points, lots) {
                 continue;
             }
-            surfaces.stroke(&feature.points, width_m, SurfaceClass::Soil);
+            surfaces.stroke_hard(&feature.points, width_m, SurfaceClass::Soil);
         }
     }
 }
@@ -5866,7 +5878,7 @@ pub fn paint_roads(
         if road.kind == PlacedKind::Bridge {
             continue;
         }
-        surfaces.stroke(
+        surfaces.stroke_hard(
             &[(road.start.x, road.start.y), (road.end.x, road.end.y)],
             road.width + ROAD_BED_MARGIN_M,
             SurfaceClass::Soil,
@@ -5879,7 +5891,7 @@ pub fn paint_roads(
         let width = catalog
             .and_then(|c| c.pieces(stretch.family).first())
             .map_or(stretch.family.width_m(), |p| p.width);
-        surfaces.stroke(
+        surfaces.stroke_hard(
             &stretch.points,
             width + ROAD_BED_MARGIN_M,
             SurfaceClass::Soil,
@@ -6292,6 +6304,7 @@ pub fn generate_from(
     let rail_ids = rail_track.piece_stretches();
     let features = read.features;
     let (edits, edits_outside) = (read.edits, read.outside);
+    let ground_edits = read.ground;
 
     let decks = deck_levels(&roads);
     let spans = built_spans(&roads.net, &decks, &heightmap, roads.catalog.as_ref());
@@ -6436,6 +6449,29 @@ pub fn generate_from(
         .cloned()
         .collect();
     paint_paths_with(&mut surfaces, &features, &painted);
+    // the user's ground edits, after the lots and the paths (which do not win over what the user decided) and
+    // before the road beds (which the placement decided and which are what the pieces stand on)
+    let ground = apply_ground_edits(
+        &mut surfaces,
+        &ground_edits,
+        &frame,
+        &project.scale,
+        project.ground.edge_m,
+    );
+    if !ground.off_map.is_empty() {
+        warnings.push(format!(
+            "{} ground edit(s) in edits/ground.toml cover no cell of this map; they are kept in the file and \
+             apply again when the map covers them",
+            ground.off_map.len()
+        ));
+    }
+    if !ground.unprojected.is_empty() {
+        warnings.push(format!(
+            "{} ground edit(s) in edits/ground.toml cannot be placed: a position cannot be projected; they are \
+             kept in the file and are not applied",
+            ground.unprojected.len()
+        ));
+    }
     paint_roads(
         &mut surfaces,
         &roads.graph,
@@ -6587,6 +6623,7 @@ pub fn generate_from(
         objects_report,
         edits,
         terrain,
+        ground,
         edits_outside,
         smooth: roads.net.smooth.clone(),
         reroute: roads.net.reroute.clone(),

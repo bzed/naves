@@ -47,7 +47,7 @@ fn without_osm_the_list_says_what_to_add() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     go_to_roads(&mut h);
     assert!(
         h.query_by_label(
@@ -69,7 +69,7 @@ fn missing_tools_are_named_in_the_row() {
     wait_for_the_roads(&mut app);
     assert!(matches!(app.roads, RoadsState::ToolsMissing(_)));
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     go_to_roads(&mut h);
     assert!(
         h.query_by_label("▲ Roads need the game's files: Steam not found; set STEAM_ROOT")
@@ -262,7 +262,7 @@ fn picking_a_class_switches_to_draw() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     go_to_roads(&mut h);
     h.get_by_label("Secondary").click();
     h.run_steps(3);
@@ -361,7 +361,7 @@ fn picking_a_model_shows_its_card() {
         .find(|i| i.group == "Bridges")
         .unwrap();
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     go_to_roads(&mut h);
     // the list has hundreds of rows: narrow it so that the row is in view
     h.state_mut().palette.search = item.name.clone();
@@ -393,7 +393,7 @@ fn drawing_works_without_osm() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     go_to_roads(&mut h);
     assert!(h.query_by_label("Primary").is_some(), "the selector shows");
     assert!(
@@ -416,7 +416,7 @@ fn without_elevation_files_the_roads_say_so() {
     p.sources.dem.clear();
     p.save(&dir).unwrap();
     let mut h = state_harness(app(root.path(), &dir));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     go_to_roads(&mut h);
     assert!(
         h.query_by_label("Add elevation files first: the roads are placed on them.")
@@ -461,7 +461,7 @@ fn the_file_name_is_on_the_second_line() {
         .unwrap();
     let detail = item.detail.clone().unwrap();
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     go_to_roads(&mut h);
     h.state_mut().palette.search = detail.clone();
     h.run_steps(3);

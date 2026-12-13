@@ -19,12 +19,15 @@ use std::path::{Path, PathBuf};
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::catalog::{Family, PieceKind};
 use naves_core::edits::{
-    Attached, By, Earthwork, ElementId, Height, HeightMode, NewBridge, NewModel, NewObjectEdit,
-    NewShape, ObjectAction, ObjectEdits, ShapeKind, Stage, TerrainEdits, USER_ID_BASE, WayEdits,
+    Attached, By, ClassSet, Earthwork, EdgeSet, ElementId, GroundEdits, GroundReport, Height,
+    HeightMode, NewBridge, NewGroundArea, NewModel, NewObjectEdit, NewShape, ObjectAction,
+    ObjectEdits, ShapeKind, Stage, TerrainEdits, USER_ID_BASE, WayEdits,
 };
+use naves_core::heightmap::MapGeo;
 use naves_core::objects::{ObjectId, Override, Overrides, PinnedEdit, PlacedObject};
 use naves_core::osm::OsmWay;
 use naves_core::project::Project;
+use naves_core::surface::SurfaceClass;
 use naves_core::validate::{Rule, Violation};
 use naves_export::build::{BuildError, build_with};
 use naves_export::generate::{Stages, built_spans, generate_from, generate_with, read_source};
@@ -744,6 +747,309 @@ fn the_report_counts_terrain_edits() {
     assert_eq!(report["edits"]["terrain_outside"], 1);
     let line = out.edits.as_deref().expect("an edits line");
     assert!(line.contains("1 terrain edits applied"), "{line}");
+}
+
+// ---- ground edits (edits/ground.toml) ----
+
+/// A ground edit of `class` and `edge` over the square of half side `half` around the map point `(x, y)`, in map
+/// metres (projected with the project's own frame, not the linear latitudes of the other helpers).
+fn ground_area(
+    p: &Project,
+    x: f64,
+    y: f64,
+    half: f64,
+    class: Option<ClassSet>,
+    edge: Option<EdgeSet>,
+) -> NewGroundArea {
+    let geo = MapGeo::new(p).unwrap();
+    let corner = |dx: f64, dy: f64| geo.to_geo(x + dx, y + dy).unwrap();
+    NewGroundArea {
+        ring: vec![
+            corner(-half, -half),
+            corner(half, -half),
+            corner(half, half),
+            corner(-half, half),
+        ],
+        class,
+        edge_m: edge,
+        by: By::User,
+    }
+}
+
+/// Writes `edits/ground.toml` with these areas; returns their ids.
+fn write_ground(proj: &Path, areas: Vec<NewGroundArea>) -> Vec<u64> {
+    let mut edits = GroundEdits::default();
+    let ids = areas
+        .into_iter()
+        .map(|area| edits.add_area(area).unwrap())
+        .collect();
+    edits.save(proj).unwrap();
+    ids
+}
+
+/// The edge width of the cell nearest to the map point `(x, y)`, in steps of 0.125 m.
+fn edge_at(grid: &naves_core::surface::SurfaceGrid, x: f64, y: f64) -> u8 {
+    let (col, row) = grid.cell_at(x, y);
+    grid.cell_index(col, row)
+        .map_or(0, |index| grid.edge_of(index))
+}
+
+#[test]
+fn build_applies_ground_edits() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, false);
+    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(before.surfaces.at(750.0, 750.0), SurfaceClass::Grass);
+    assert_eq!(before.ground, GroundReport::default(), "no file, no edits");
+
+    let ids = write_ground(
+        &proj,
+        vec![ground_area(
+            &p,
+            750.0,
+            750.0,
+            40.0,
+            Some(ClassSet::Class(SurfaceClass::Tarmac)),
+            Some(EdgeSet::Metres(0.0)),
+        )],
+    );
+    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(after.surfaces.at(750.0, 750.0), SurfaceClass::Tarmac);
+    assert_eq!(edge_at(&after.surfaces, 750.0, 750.0), 0, "the edit's edge");
+    assert_eq!(
+        after.surfaces.at(600.0, 600.0),
+        SurfaceClass::Grass,
+        "outside the area"
+    );
+    assert_eq!(
+        edge_at(&after.surfaces, 600.0, 600.0),
+        naves_core::surface::edge_units(p.ground.edge_m),
+        "the project's width outside the area"
+    );
+    assert_eq!(after.ground.applied, 1);
+    assert_eq!(ids, vec![1]);
+    assert_eq!(
+        after.ground,
+        GroundReport {
+            applied: 1,
+            off_map: Vec::new(),
+            unprojected: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn road_bed_wins_over_ground_edit() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let plain = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    // the middle of the built road: the pieces are fitted, so its line is where the feature is
+    let road = plain.features.first().expect("the service road");
+    let (first, last) = (road.points.first(), road.points.last());
+    let [first, last] = [first, last].map(|p| *p.expect("two points"));
+    let mid = (
+        f64::midpoint(first.0, last.0),
+        f64::midpoint(first.1, last.1),
+    );
+    assert_eq!(
+        plain.surfaces.at(mid.0, mid.1),
+        SurfaceClass::Soil,
+        "the bed"
+    );
+
+    write_ground(
+        &proj,
+        vec![ground_area(
+            &p,
+            mid.0,
+            mid.1,
+            60.0,
+            Some(ClassSet::Class(SurfaceClass::Tarmac)),
+            None,
+        )],
+    );
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert!(g.stats.pieces > 0);
+    assert_eq!(
+        g.surfaces.at(mid.0, mid.1),
+        SurfaceClass::Soil,
+        "the bed is painted after the edit"
+    );
+    assert_eq!(
+        edge_at(&g.surfaces, mid.0, mid.1),
+        0,
+        "a bed is a hard edge"
+    );
+    assert_eq!(
+        g.surfaces.at(mid.0, mid.1 + 45.0),
+        SurfaceClass::Tarmac,
+        "the edit beside the bed"
+    );
+}
+
+/// A project of 1000 m with a car park (OSM way 100, 300..700 m, `surface=asphalt`) and a footway straight
+/// through it (way 20, y = 500 from x = 350 to x = 650).
+fn lot_project(proj: &Path) -> Project {
+    std::fs::create_dir_all(proj.join("dem")).unwrap();
+    std::fs::create_dir_all(proj.join("osm")).unwrap();
+    std::fs::write(proj.join("dem/hollow.tif"), dem()).unwrap();
+    let corners = [
+        (300.0, 300.0),
+        (700.0, 300.0),
+        (700.0, 700.0),
+        (300.0, 700.0),
+    ];
+    let mut nodes: Vec<(i64, f64, f64)> = corners
+        .iter()
+        .enumerate()
+        .map(|(i, &(x, y))| (100 + i64::try_from(i).unwrap(), lat_of(y), lon_of(x)))
+        .collect();
+    nodes.push((110, lat_of(500.0), lon_of(350.0)));
+    nodes.push((111, lat_of(500.0), lon_of(650.0)));
+    let ways = [
+        (
+            100,
+            vec![100, 101, 102, 103, 100],
+            vec![("amenity", "parking"), ("surface", "asphalt")],
+        ),
+        (20, vec![110, 111], vec![("highway", "footway")]),
+    ];
+    std::fs::write(proj.join("osm/lot.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+    let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
+    p.scale.horizontal = 1.0;
+    p.scale.height = 1.0;
+    p.grid.terrain_size = 512;
+    p.grid.land_size = 64;
+    p.sources.dem = vec!["dem/hollow.tif".into()];
+    p.sources.osm = vec!["osm/lot.osm.pbf".into()];
+    p.save(proj).unwrap();
+    naves_export::osm_import::import(proj, &p, false).unwrap();
+    p
+}
+
+#[test]
+fn ground_edit_wins_over_lot_and_path() {
+    let (_dir, env, proj) = setup();
+    let p = lot_project(&proj);
+    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let lots = before.lots.as_ref().expect("the lot stage ran");
+    assert_eq!(lots.class_of("osm/way/100"), Some(SurfaceClass::Tarmac));
+    assert_eq!(
+        before.surfaces.at(500.0, 520.0),
+        SurfaceClass::Tarmac,
+        "the lot"
+    );
+    assert_eq!(
+        before.surfaces.at(500.0, 500.0),
+        SurfaceClass::Soil,
+        "the footway"
+    );
+
+    write_ground(
+        &proj,
+        vec![ground_area(
+            &p,
+            500.0,
+            520.0,
+            45.0,
+            Some(ClassSet::Class(SurfaceClass::Sand)),
+            None,
+        )],
+    );
+    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(
+        after.surfaces.at(500.0, 520.0),
+        SurfaceClass::Sand,
+        "the lot"
+    );
+    assert_eq!(
+        after.surfaces.at(500.0, 500.0),
+        SurfaceClass::Sand,
+        "the path"
+    );
+    assert_eq!(
+        after.surfaces.at(650.0, 650.0),
+        SurfaceClass::Tarmac,
+        "the lot outside the area"
+    );
+}
+
+#[test]
+fn report_counts_ground_edits() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, false);
+    write_ground(
+        &proj,
+        vec![
+            ground_area(
+                &p,
+                500.0,
+                500.0,
+                40.0,
+                Some(ClassSet::Class(SurfaceClass::Tarmac)),
+                None,
+            ),
+            ground_area(
+                &p,
+                500.0,
+                5500.0,
+                40.0,
+                Some(ClassSet::Class(SurfaceClass::Tarmac)),
+                None,
+            ),
+        ],
+    );
+    let out = build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["edits"]["ground_applied"], 1);
+    assert_eq!(report["edits"]["ground_off_map"], 1);
+    assert_eq!(report["edits"]["ground_unprojected"], 0);
+    let line = out.edits.as_deref().expect("an edits line");
+    assert!(line.contains("1 ground edits applied"), "{line}");
+    assert!(
+        out.warnings.iter().any(|w| w.contains(
+            "1 ground edit(s) in edits/ground.toml cover no cell of this map; they are kept in the \
+             file and apply again when the map covers them"
+        )),
+        "{:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn damaged_ground_file_stops_the_build() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, false);
+    write_ground(
+        &proj,
+        vec![ground_area(
+            &p,
+            500.0,
+            500.0,
+            40.0,
+            Some(ClassSet::Class(SurfaceClass::Tarmac)),
+            None,
+        )],
+    );
+    let file = proj.join("edits/ground.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let damaged: Vec<String> = text
+        .lines()
+        .map(|l| {
+            if l.starts_with("class =") {
+                "class = \"mud\"".to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    std::fs::write(&file, damaged.join("\n")).unwrap();
+    let err = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap_err();
+    assert!(matches!(err, BuildError::Edits { .. }), "{err}");
+    let text = err.to_string();
+    assert!(text.contains("ground.toml"), "{text}");
 }
 
 /// The edit of a generated object in the old `edits/overrides.toml` for `object`, in map metres.

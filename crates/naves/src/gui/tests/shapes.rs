@@ -55,6 +55,7 @@ fn setup() -> Setup {
     step_until(&mut h, |h| {
         matches!(h.state().heightmap, HeightmapState::Ready(_))
     });
+    step_until_settled(&mut h);
     handle.borrow_mut().focus = Some(ViewFocus {
         center: at(560.0, 500.0),
         span_m: 100.0,

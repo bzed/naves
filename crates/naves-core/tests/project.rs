@@ -401,6 +401,63 @@ fn with_value_sets_the_climate_and_the_ground_lines() {
     assert!(err.to_string().contains("grass_line_m"), "{err}");
 }
 
+/// The project file of [`base`] with a `[ground]` table holding `edge_m = <edge>`.
+fn with_ground_edge(edge: &str) -> String {
+    format!("{}\n[ground]\nedge_m = {edge}\n", base())
+}
+
+#[test]
+fn ground_edge_default_is_8() {
+    let p = Project::parse(&base()).unwrap();
+    assert!(close(p.ground.edge_m, 8.0), "{}", p.ground.edge_m);
+    assert!(close(GroundSettings::default().edge_m, 8.0));
+    assert!(close(p.ground.edge_m, naves_core::project::DEFAULT_EDGE_M));
+    // the default does not appear in the file: a project without `[ground]` saves as before
+    assert!(!toml::to_string(&p).unwrap().contains("edge_m"));
+}
+
+#[test]
+fn ground_edge_reads_value() {
+    // 0 is a hard edge, not the default
+    let p = Project::parse(&with_ground_edge("0.0")).unwrap();
+    assert!(close(p.ground.edge_m, 0.0), "{}", p.ground.edge_m);
+    // a value is kept as it is; the build rounds it to the steps of the grid
+    let p = Project::parse(&with_ground_edge("2.5")).unwrap();
+    assert!(close(p.ground.edge_m, 2.5), "{}", p.ground.edge_m);
+    let text = toml::to_string(&p).unwrap();
+    assert!(text.contains("edge_m = 2.5"), "{text}");
+    assert_eq!(Project::parse(&text).unwrap(), p);
+    // the end of the range is taken
+    let p = Project::parse(&with_ground_edge("32.0")).unwrap();
+    assert!(close(p.ground.edge_m, 32.0), "{}", p.ground.edge_m);
+}
+
+#[test]
+fn ground_edge_out_of_range_is_rejected() {
+    for edge in ["-1.0", "32.5", "nan"] {
+        invalid_field(&with_ground_edge(edge), "ground.edge_m");
+    }
+}
+
+#[test]
+fn project_set_ground_edge_without_ground_table() {
+    // `base` has no `[ground]` table; `project_set` can still set a field of it
+    let p = Project::parse(&base()).unwrap();
+    assert!(!base().contains("[ground]"));
+    let q = p
+        .with_value("ground.edge_m", serde_json::json!(2.0))
+        .unwrap();
+    assert!(close(q.ground.edge_m, 2.0), "{}", q.ground.edge_m);
+    assert!(
+        close(
+            q.ground.grass_line_m,
+            naves_core::project::DEFAULT_GRASS_LINE_M
+        ),
+        "{}",
+        q.ground.grass_line_m
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn saving_keeps_the_file_mode_and_a_new_file_is_readable() {

@@ -145,6 +145,47 @@ or not. Whether a player whose account does not own **Frostline** (the DLC that 
 can join a server of such a map is **not verified**; nothing in Náves changes the answer, and a map for such players is
 one with `climate = "temperate"`, no sand and no glacier.
 
+## Soft edges
+
+Where one ground class ends and the next begins, the game would show a straight line. Náves softens it: the two
+classes mix over a band, so a forest floor fades into the meadow beside it and snow breaks up into the rock below it.
+
+**How wide:** `[ground] edge_m` (8 m by default, 0 to 32) is the width of the band in metres of the map. 0 is a hard
+edge. Widths are kept in steps of 0.125 m, so the largest is 31.875 m and `edge_m = 32` is that.
+
+**What the band looks like:** the game draws one ground layer at each point and does not blend two. Náves therefore
+mixes the classes pixel by pixel: in the band every pixel of the terrain mask is one of the two classes, chosen by a
+fixed noise pattern, with more of the far class the further the pixel is from the edge. In the game that reads as
+clumps of one class in the other, about 1 to 3 m across, and the grass tufts and plants follow the layer, so they
+thin out across the band. The edge itself wanders a little along its length instead of following the cells. The pattern
+depends only on the position on the map, so a build is the same every time and two neighbouring tiles agree. Without
+imagery the satellite image blends the colours of the two classes in the band; with imagery it is the photograph, as
+before.
+
+**Which cell's width counts:** the band of a pixel has the width of the cell under that pixel, not of the cell on the
+other side of the border. Where two classes meet with different widths, each side is dithered with its own width: a
+cell with width 0 is hard and shows only its own class, while a neighbouring cell with a soft width still mixes in the
+class of the hard one.
+
+**What stays hard:**
+
+- **Paths and road beds.** Cells that a path or a road covers have an edge of 0 whatever `edge_m` says, so the ground
+  beside a road fades into the grass but the road keeps its straight edge. Lots keep the edge of the setting.
+- **Seams between tile palettes.** Every tile has its own four slots (see [Slots on a tile](#slots-on-a-tile)), and
+  the seam between two tiles is a straight line where their palettes differ. A soft edge does not cross it.
+- **Classes without a slot.** A class that a tile has no slot for is drawn with its nearest class, in the band as
+  anywhere else. If both classes of a band end up in the same slot, the band is invisible on that tile.
+
+**Ground edits** (`edits/ground.toml`, see [Project file](project-file.md#editsgroundtoml)) set the class and the edge
+width of the cells they paint, each stroke or area with `class`, `edge_m` or both; a field that is left out keeps what
+the cell has. `class = "auto"` puts back the class the map had before the edits. `edge_m = "auto"` puts back the
+project width `[ground] edge_m`, not the width the cell had before: a path cell stays soft after the eraser, and
+a class edit without `edge_m` over a path keeps the path's hard edge. An area painted with `edge_m = 0` is hard on its
+own side only: the cells around it keep their width and still dither toward it (see *Which cell's width counts*). A class that edits painted on at least 16
+square metres of a tile takes a slot of that tile before the other classes, the one with the most edited pixels first,
+so a hand-painted patch is not merged away as a rare class. If more than four classes of a tile qualify, the ones that
+do not fit are drawn with their nearest class.
+
 ## Settings
 
 Two altitudes shape the ground: `[ground] grass_line_m` (2100 m by default, above which bare ground takes over from
@@ -152,6 +193,9 @@ grass, where neither source says anything) and `[ground] snow_line_m` (the clima
 2900 m in a temperate climate, 1200 m in a cold one and 4500 m in a dry one). Both are real metres and are multiplied
 by `scale.height` like every other height; see [Project file](project-file.md). The climate itself is `climate` at the
 top of `naves.toml`.
+
+`[ground] edge_m` (8 m by default, 0 to 32) is the width of the soft band between two ground classes; see
+[Soft edges](#soft-edges).
 
 The snow line also reaches into the land cover: where the land cover calls a cell bare ground, grassland or moss and
 the cell's real altitude is above the line, the cell is snow. That is how snow reaches a summit that no OpenStreetMap

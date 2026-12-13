@@ -1,0 +1,23 @@
+format = 1
+next_id = 4
+
+[[stroke]]
+id = 1
+points = [[47.5, 12.9], [47.5005, 12.9005]]
+radius_m = 8.0
+class = "tarmac"
+edge_m = 0.0
+by = "user"
+
+[[area]]
+id = 2
+ring = [[47.5, 12.9], [47.5, 12.91], [47.51, 12.91]]
+class = "meadow"
+
+[[stroke]]
+id = 3
+points = [[47.5, 12.9]]
+radius_m = 5.0
+edge_m = "auto"
+class = "auto"
+by = "ai"

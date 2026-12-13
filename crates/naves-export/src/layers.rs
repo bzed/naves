@@ -19,6 +19,7 @@ use naves_core::imagery::{ImageryError, MapRect, TileImagery};
 use naves_core::surface::{SurfaceClass, SurfaceGrid};
 use rayon::prelude::*;
 
+use crate::blend::{BorderDistance, ClassMix, border_distance, class_mix, dithered, pixel_centre};
 use crate::rvmat::tile_material;
 
 /// Land cells per tile side, as on Livonia. The game client sizes its land segments from this (the
@@ -95,16 +96,23 @@ impl TileGrid {
         (x, y)
     }
 
-    /// The map position of image pixel (`px`, `py`) of tile (`tx`, `ty`) of a map `map_size_m` metres wide;
-    /// `ty` counts from the north.
-    fn pixel_pos(&self, map_size_m: f64, tx: u32, ty: u32, px: u32, py: u32) -> (f64, f64) {
-        let tile_m = self.tile_m();
-        let west = f64::from(tx) * tile_m;
-        let north = map_size_m - f64::from(ty) * tile_m;
-        let overlap = f64::from(self.overlap_px);
+    /// The integer global mask coordinate of image pixel (`px`, `py`) of tile (`tx`, `ty`): the column from the west
+    /// and the row from the north, negative in the overlap west and north of the map. Both tiles that write a pixel of
+    /// the overlap agree on it, which is what a soft ground edge measures from.
+    fn global_px(&self, (tx, ty): (u32, u32), px: u32, py: u32) -> (i64, i64) {
+        let step = i64::from(self.tile_px - 2 * self.overlap_px);
+        let overlap = i64::from(self.overlap_px);
         (
-            west + (f64::from(px) - overlap + 0.5) * self.px_m,
-            north - (f64::from(py) - overlap + 0.5) * self.px_m,
+            i64::from(tx) * step + i64::from(px) - overlap,
+            i64::from(ty) * step + i64::from(py) - overlap,
+        )
+    }
+
+    /// The map position of the centre of the global mask pixel (`gx`, `gy`) of a map `map_size_m` metres wide.
+    fn pixel_pos(&self, map_size_m: f64, (gx, gy): (i64, i64)) -> (f64, f64) {
+        (
+            pixel_centre(gx, self.px_m),
+            map_size_m - pixel_centre(gy, self.px_m),
         )
     }
 }
@@ -447,6 +455,11 @@ pub fn missing_world_pack(climate: Climate, install: &Path) -> Option<String> {
 pub struct Palette {
     /// The class of every slot; `None` for a slot that a tile with fewer than four classes leaves empty.
     pub slots: [Option<SurfaceClass>; SLOTS],
+    /// The class a class without a slot ends up in when the nearest table leads nowhere: the class of the palette with
+    /// the most pixels on the tile (ties: the first in [`SurfaceClass::ALL`]), which is not slot 0 any more now that
+    /// edited classes take the first slots. With four edited classes the dominant background may have lost its slot;
+    /// it then goes to the most frequent of the edited classes. `None` for a palette without any class.
+    pub fallback: Option<SurfaceClass>,
 }
 
 impl Palette {
@@ -456,7 +469,7 @@ impl Palette {
     }
 
     /// The class of the palette that `class` is drawn with: [`nearest`] and then the table again until a class of
-    /// the palette is reached, slot 0's class as the last resort. `None` only for a palette without any class.
+    /// the palette is reached, the palette's [`fallback`](Self::fallback) as the last resort. `None` only for a palette without any class.
     fn merge(self, class: SurfaceClass) -> Option<SurfaceClass> {
         let mut class = class;
         for _ in 0..NEAREST_STEPS {
@@ -468,7 +481,7 @@ impl Palette {
                 None => break,
             }
         }
-        self.slots.first().copied().flatten()
+        self.fallback
     }
 }
 
@@ -498,26 +511,47 @@ const NEAREST_STEPS: usize = 4;
 
 /// The palette of one tile and the classes its slots have no room for.
 ///
-/// Slot 0 takes the class with the most mask pixels of the tile, then the slots take the rest in descending order;
-/// of two equal counts the class that comes first in [`SurfaceClass::ALL`] wins, so a build is the same every time.
-/// Every other class of the tile comes back in the second map, mapped to the class of the palette it is drawn with
+/// A class that ground edits painted on at least `min_edited` of its pixels (`edited`; no class qualifies with 0 or
+/// with no entry) is a priority class: the priority classes take the slots first, the one with the most edited pixels
+/// first, then the one with the most pixels. The other classes follow by pixel count. Slot 0 is the first of them; of
+/// equal counts the class that comes first in [`SurfaceClass::ALL`] wins, so a build is the same every time.
+/// Every class without a slot comes back in the second map, mapped to the class of the palette it is drawn with
 /// (the fixed nearest table, followed until a class of the palette is reached); its pixels take that class's slot.
 #[must_use]
 pub fn tile_palette(
     counts: &BTreeMap<SurfaceClass, u32>,
+    edited: &BTreeMap<SurfaceClass, u32>,
+    min_edited: u32,
 ) -> (Palette, BTreeMap<SurfaceClass, SurfaceClass>) {
-    // a `BTreeMap` is in the order of the classes, so a stable sort by count keeps the ties in that order
+    let edited_of = |class: &SurfaceClass| edited.get(class).copied().unwrap_or(0);
+    let priority = |class: &SurfaceClass| {
+        let n = edited_of(class);
+        n > 0 && n >= min_edited
+    };
+    // a `BTreeMap` is in the order of the classes, so a stable sort keeps the ties in that order
     let mut ranked: Vec<(SurfaceClass, u32)> = counts
         .iter()
         .filter(|(_, count)| **count > 0)
         .map(|(class, count)| (*class, *count))
         .collect();
-    ranked.sort_by_key(|(_, count)| Reverse(*count));
+    ranked.sort_by_key(|(class, count)| {
+        if priority(class) {
+            (0_u8, Reverse(edited_of(class)), Reverse(*count))
+        } else {
+            (1_u8, Reverse(0), Reverse(*count))
+        }
+    });
     let mut slots = [None; SLOTS];
     for (slot, (class, _)) in slots.iter_mut().zip(&ranked) {
         *slot = Some(*class);
     }
-    let palette = Palette { slots };
+    // the most frequent class of the palette, of equal counts the first in the class order
+    let fallback = ranked
+        .iter()
+        .take(SLOTS)
+        .min_by_key(|(class, count)| (Reverse(*count), *class))
+        .map(|(class, _)| *class);
+    let palette = Palette { slots, fallback };
     let mut merged = BTreeMap::new();
     for (class, _) in ranked.iter().skip(SLOTS) {
         if let Some(target) = palette.merge(*class) {
@@ -543,6 +577,12 @@ impl TileSlots {
                 self.merged
                     .get(&class)
                     .and_then(|target| self.palette.slot_of(*target))
+            })
+            .or_else(|| {
+                // a class from beyond the tile (a band pixel at its edge): the slot of the class it merges into
+                self.palette
+                    .merge(class)
+                    .and_then(|target| self.palette.slot_of(target))
             })
             .unwrap_or(0)
     }
@@ -577,6 +617,9 @@ pub struct LayerSet {
     /// Mask pixels per ground class that a tile draws with the slot of another class, summed over the whole map:
     /// what the `ground_class_merged` report reads.
     pub merged: BTreeMap<SurfaceClass, u64>,
+    /// The tiles where a class that ground edits painted had no slot and is drawn as the nearest class, with those
+    /// classes: what the `ground_edit_merged` warning and report entry read.
+    pub edit_merged: Vec<((u32, u32), Vec<SurfaceClass>)>,
     /// Mask pixels the map writes, the overlaps of the tiles included: the whole that `merged` counts a share of.
     pub pixels: u64,
     /// Share of the map that the imagery covers (0 without imagery).
@@ -611,6 +654,37 @@ fn bright(rgb: [u8; 3], brightness: f64) -> [u8; 3] {
     })
 }
 
+/// The ground of a map and its border distances: what a mask pixel's class mix reads.
+struct Ground<'a> {
+    surfaces: &'a SurfaceGrid,
+    border: &'a BorderDistance,
+}
+
+/// The colour of a pixel without imagery: the colour of its class, or the mean of the class colours of a band pixel
+/// weighted by their shares.
+fn mix_rgb(mix: &ClassMix) -> [u8; 3] {
+    match mix {
+        ClassMix::One(class) => class.rgb(),
+        ClassMix::Mixed(weights) => {
+            let mut sum = [0.0_f64; 3];
+            for (class, weight) in SurfaceClass::ALL.iter().zip(weights) {
+                for (total, c) in sum.iter_mut().zip(class.rgb()) {
+                    *total += weight * f64::from(c);
+                }
+            }
+            sum.map(|v| {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "the mean of colours is rounded and clamped to 0..=255"
+                )]
+                let v = v.round().clamp(0.0, 255.0) as u8;
+                v
+            })
+        }
+    }
+}
+
 /// The satellite image and the mask of one tile: the tile's palette decides the slot of every mask pixel, its ground
 /// class the colour of the pixel on the satellite image.
 fn render_tile(
@@ -618,7 +692,7 @@ fn render_tile(
     grid: &TileGrid,
     map_size_m: f64,
     (tx, ty): (u32, u32),
-    surfaces: &SurfaceGrid,
+    ground: &Ground<'_>,
     slots: &TileSlots,
     imagery: Option<&TileImagery<'_>>,
 ) -> Result<TileImages, ImageryError> {
@@ -649,9 +723,18 @@ fn render_tile(
     let (mut covered, mut inside) = (0_u64, 0_u64);
     for py in 0..size {
         for px in 0..size {
-            let (x, y) = grid.pixel_pos(map_size_m, tx, ty, px, py);
+            let (gx, gy) = grid.global_px((tx, ty), px, py);
+            let (x, y) = grid.pixel_pos(map_size_m, (gx, gy));
             let here = hm.sample(x, y);
-            let class = surfaces.at(x, y);
+            let mix = class_mix(
+                ground.surfaces,
+                ground.border,
+                gx,
+                gy,
+                grid.px_m,
+                map_size_m,
+            );
+            let class = dithered(&mix, gx, gy);
             let seen = painted.as_ref().and_then(|pixels| {
                 let at = usize::try_from(py * size + px).ok()?;
                 pixels.get(at).copied().flatten()
@@ -678,7 +761,7 @@ fn render_tile(
                 let v = (f32::from(c) * shade).round().clamp(0.0, 255.0) as u8;
                 v
             };
-            sat.put_pixel(px, py, image::Rgb(class.rgb().map(lit)));
+            sat.put_pixel(px, py, image::Rgb(mix_rgb(&mix).map(lit)));
         }
     }
     Ok(TileImages {
@@ -689,37 +772,62 @@ fn render_tile(
     })
 }
 
-/// The mask pixels of a tile per ground class, the overlap included: every pixel the mask writes has a slot.
+/// The mask pixels of a tile per ground class, the overlap included: every pixel the mask writes has a slot. The
+/// second map counts the pixels whose cell a ground edit painted, by the class of that cell.
 fn tile_counts(
     grid: &TileGrid,
     map_size_m: f64,
     (tx, ty): (u32, u32),
     surfaces: &SurfaceGrid,
-) -> BTreeMap<SurfaceClass, u32> {
+) -> (BTreeMap<SurfaceClass, u32>, BTreeMap<SurfaceClass, u32>) {
     let mut counts: BTreeMap<SurfaceClass, u32> = BTreeMap::new();
+    let mut edited: BTreeMap<SurfaceClass, u32> = BTreeMap::new();
     for py in 0..grid.tile_px {
         for px in 0..grid.tile_px {
-            let (x, y) = grid.pixel_pos(map_size_m, tx, ty, px, py);
-            *counts.entry(surfaces.at(x, y)).or_insert(0) += 1;
+            let (x, y) = grid.pixel_pos(map_size_m, grid.global_px((tx, ty), px, py));
+            let (col, row) = surfaces.cell_at(x, y);
+            let index = surfaces.cell_index(col, row);
+            let class = index
+                .and_then(|index| surfaces.class_of(index))
+                .unwrap_or(SurfaceClass::Grass);
+            *counts.entry(class).or_insert(0) += 1;
+            if index.is_some_and(|index| surfaces.is_edited(index)) {
+                *edited.entry(class).or_insert(0) += 1;
+            }
         }
     }
-    counts
+    (counts, edited)
 }
 
-/// The palette of one tile and how many of its pixels each merged class costs.
+/// The fewest edited pixels that give a class a slot: 16 square metres of them, rounded up.
+fn min_edited_pixels(grid: &TileGrid) -> u32 {
+    let area = grid.px_m * grid.px_m;
+    let most = grid.tile_px.saturating_mul(grid.tile_px);
+    (1..=most)
+        .find(|n| f64::from(*n) * area >= 16.0)
+        .unwrap_or(most)
+}
+
+/// The palette of one tile, how many of its pixels each merged class costs, and the classes among the merged ones
+/// that ground edits painted.
 fn tile_slots(
     grid: &TileGrid,
     map_size_m: f64,
     tile: (u32, u32),
     surfaces: &SurfaceGrid,
-) -> (TileSlots, BTreeMap<SurfaceClass, u64>) {
-    let counts = tile_counts(grid, map_size_m, tile, surfaces);
-    let (palette, merged) = tile_palette(&counts);
+) -> (TileSlots, BTreeMap<SurfaceClass, u64>, Vec<SurfaceClass>) {
+    let (counts, edited) = tile_counts(grid, map_size_m, tile, surfaces);
+    let (palette, merged) = tile_palette(&counts, &edited, min_edited_pixels(grid));
     let pixels = merged
         .keys()
         .map(|class| (*class, u64::from(counts.get(class).copied().unwrap_or(0))))
         .collect();
-    (TileSlots { palette, merged }, pixels)
+    let edit_merged = merged
+        .keys()
+        .filter(|class| edited.get(class).is_some_and(|n| *n > 0))
+        .copied()
+        .collect();
+    (TileSlots { palette, merged }, pixels, edit_merged)
 }
 
 /// Builds satellite images, masks and tile materials for the whole map.
@@ -749,14 +857,19 @@ pub fn build_layers(
     let coords: Vec<(u32, u32)> = (0..grid.tiles_y)
         .flat_map(|ty| (0..grid.tiles_x).map(move |tx| (tx, ty)))
         .collect();
+    let border = border_distance(surfaces);
+    let ground = Ground {
+        surfaces,
+        border: &border,
+    };
     // A tile's mask cannot be drawn before its palette is known, so the classes of every tile are counted first.
-    let palettes: Vec<(TileSlots, BTreeMap<SurfaceClass, u64>)> = coords
+    let palettes: Vec<(TileSlots, BTreeMap<SurfaceClass, u64>, Vec<SurfaceClass>)> = coords
         .par_iter()
         .map(|&tile| tile_slots(&grid, map_size_m, tile, surfaces))
         .collect();
     let merged = palettes
         .iter()
-        .fold(BTreeMap::new(), |mut all, (_, pixels)| {
+        .fold(BTreeMap::new(), |mut all, (_, pixels, _)| {
             for (class, count) in pixels {
                 *all.entry(*class).or_insert(0) += count;
             }
@@ -769,8 +882,8 @@ pub fn build_layers(
     let rendered: Vec<TileImages> = coords
         .par_iter()
         .zip(palettes.par_iter())
-        .map(|(&tile, (slots, _))| {
-            render_tile(hm, &grid, map_size_m, tile, surfaces, slots, imagery)
+        .map(|(&tile, (slots, _, _))| {
+            render_tile(hm, &grid, map_size_m, tile, &ground, slots, imagery)
         })
         .collect::<Result<_, _>>()?;
     let (covered, inside) = rendered
@@ -781,7 +894,11 @@ pub fn build_layers(
     let mut files = Vec::with_capacity(coords.len() * 3);
     let mut addons = BTreeSet::new();
     let mut classes = BTreeSet::new();
-    for ((&(tx, ty), images), (slots, _)) in coords.iter().zip(rendered).zip(&palettes) {
+    let mut edit_merged = Vec::new();
+    for ((&(tx, ty), images), (slots, _, edit)) in coords.iter().zip(rendered).zip(&palettes) {
+        if !edit.is_empty() {
+            edit_merged.push(((tx, ty), edit.clone()));
+        }
         rvmats.push(format!("{prefix}\\data\\layers\\p_{tx:03}-{ty:03}.rvmat"));
         files.push((
             format!("data/layers/s_{tx:03}_{ty:03}_lco.png"),
@@ -832,6 +949,7 @@ pub fn build_layers(
         addons,
         classes,
         merged,
+        edit_merged,
         pixels,
         imagery_share,
     })

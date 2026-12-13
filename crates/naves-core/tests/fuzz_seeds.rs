@@ -162,6 +162,15 @@ fn terrain_edits_parse_seeds() {
 }
 
 #[test]
+fn ground_edits_parse_seeds() {
+    for (name, data) in seeds("ground_edits_parse") {
+        let text = String::from_utf8(data).unwrap();
+        let result = naves_core::edits::GroundEdits::parse(&text);
+        assert_eq!(result.is_ok(), name == "valid", "seed {name}: {result:?}");
+    }
+}
+
+#[test]
 fn object_edits_parse_seeds() {
     for (name, data) in seeds("object_edits_parse") {
         let text = String::from_utf8(data).unwrap();

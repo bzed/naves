@@ -46,6 +46,8 @@ it, because it needs the game.
 - Starts the client only inside a headless sway (`dayz-client-headless.sh` of the `dayz-dev` skill; set
   `DAYZ_DEV_SCRIPTS` if the skill is somewhere else), with `-mod=@naves_<world>;@NavesCam` and no `-name=` and no
   `-profiles=`. The mod folders are symlinked into the DayZ install for the run.
+- Stops only its own client when it ends: the `DayZ_x64.exe` whose `WAYLAND_DISPLAY` is the run's headless sway.
+  A game the player starts during the run is never touched (no kill by process name).
 - Since the client update of 2026-11-30 the client draws its window at the size in the player's
   `Documents/DayZ/DayZ.cfg` (`WindowWidth`, `WindowHeight`), whatever the headless output is. The run reads that
   size and never changes the file, makes the headless output that size (`RES` for

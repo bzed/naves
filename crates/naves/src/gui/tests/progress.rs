@@ -124,7 +124,7 @@ fn a_level_that_is_done_says_nothing() {
     wait_for_the_roads(&mut app);
     assert!(matches!(app.roads, RoadsState::Ready(_)));
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     assert_eq!(value_of(&h, "4 Roads and paths"), "");
     assert_eq!(value_of(&h, "7 Objects"), "");
 }
@@ -159,7 +159,7 @@ fn a_map_that_cannot_be_read_is_listed_under_problems() {
     app.job = None;
     app.heightmap = HeightmapState::Failed("the DEM is damaged".into());
     let mut h = state_harness(app);
-    h.run_steps(3);
+    step_until_settled(&mut h);
     assert!(
         h.state()
             .problems

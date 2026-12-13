@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use naves_core::climate::Climate;
 use naves_core::heightmap::Heightmap;
 use naves_core::surface::{
-    GroundLimits, SurfaceClass, SurfaceGrid, osm_ground_class, osm_ground_polygons,
+    GroundLimits, SurfaceClass, SurfaceGrid, edge_units, osm_ground_class, osm_ground_polygons,
     procedural_class, procedural_grid, surface_grid_size,
 };
 
@@ -141,6 +141,7 @@ fn the_ground_lines_are_real_altitudes() {
 
 // ---- build_surfaces ----
 
+use naves_core::edits::{By, ClassSet, EdgeSet, GroundEdits, NewGroundArea};
 use naves_core::heightmap::MapGeo;
 use naves_core::landcover::LandCover;
 use naves_core::osm::{LandPolygon, OsmLand, land_from};
@@ -180,6 +181,14 @@ fn heightmap(f: impl Fn(f64, f64) -> f32) -> Heightmap {
 /// Flat ground at 100 m: the rules say grass.
 fn flat_map() -> Heightmap {
     heightmap(|_, _| 100.0)
+}
+
+/// [`procedural_grid`] with the edge width of `p`: the ground [`build_surfaces`] gives where no source decides a
+/// cell, edges included.
+fn procedural_with_edge(p: &Project, hm: &Heightmap) -> SurfaceGrid {
+    let mut grid = procedural_grid(hm, GroundLimits::of(p));
+    grid.fill_edge(edge_units(p.ground.edge_m));
+    grid
 }
 
 /// A square polygon around the map position (`x`, `y`), `half` map metres to each side.
@@ -402,7 +411,7 @@ fn without_any_source_it_is_the_procedural_grid() {
         }
     });
     let built = build_surfaces(&p, &wall, &sources(None, None)).unwrap();
-    assert_eq!(built.grid, procedural_grid(&wall, GroundLimits::of(&p)));
+    assert_eq!(built.grid, procedural_with_edge(&p, &wall));
     assert!(
         built.uncovered_share.abs() < 1e-12,
         "nothing to be uncovered by"
@@ -847,6 +856,75 @@ fn the_osm_layer_is_painted_as_before_the_shared_scanline() {
     assert_eq!(hash, 17_612_173_703_899_406_751);
 }
 
+// ---- the ground edits of edits/ground.toml -------------------------------------------------------------
+
+#[test]
+fn project_surfaces_apply_ground_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = project();
+    let flat = flat_map();
+    assert_eq!(
+        naves_core::surface::project_surfaces(&p, dir.path(), &flat)
+            .unwrap()
+            .at(500.0, 500.0),
+        SurfaceClass::Grass,
+        "no file, no edits"
+    );
+    let geo = MapGeo::new(&p).unwrap();
+    let corner = |dx: f64, dy: f64| geo.to_geo(500.0 + dx, 500.0 + dy).unwrap();
+    let mut edits = GroundEdits::default();
+    edits
+        .add_area(NewGroundArea {
+            ring: vec![
+                corner(-50.0, -50.0),
+                corner(50.0, -50.0),
+                corner(50.0, 50.0),
+                corner(-50.0, 50.0),
+            ],
+            class: Some(ClassSet::Class(SurfaceClass::Tarmac)),
+            edge_m: Some(EdgeSet::Metres(0.0)),
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(dir.path()).unwrap();
+    let grid = naves_core::surface::project_surfaces(&p, dir.path(), &flat).unwrap();
+    assert_eq!(grid.at(500.0, 500.0), SurfaceClass::Tarmac);
+    assert_eq!(
+        grid.at(100.0, 100.0),
+        SurfaceClass::Grass,
+        "outside the area"
+    );
+    let (col, row) = grid.cell_at(500.0, 500.0);
+    let index = grid.cell_index(col, row).unwrap();
+    assert_eq!(grid.edge_of(index), 0, "the edit's edge");
+    // the view that goes on without OpenStreetMap applies them too
+    let (without, error) =
+        naves_core::surface::project_surfaces_or_without_osm(&p, dir.path(), &flat).unwrap();
+    assert!(error.is_none());
+    assert_eq!(without.at(500.0, 500.0), SurfaceClass::Tarmac);
+    // a file that cannot be used is an error, not something to ignore
+    std::fs::write(
+        dir.path().join("edits/ground.toml"),
+        "format = 1\n[[area]\nid = 1\n",
+    )
+    .unwrap();
+    let err = naves_core::surface::project_surfaces(&p, dir.path(), &flat).unwrap_err();
+    assert!(
+        matches!(err, naves_core::surface::SurfaceError::Edits(_)),
+        "{err}"
+    );
+    assert!(err.to_string().contains("edits/ground.toml"), "{err}");
+    // the view that must not go blank shows the ground without the edits
+    let (shown, error) =
+        naves_core::surface::project_surfaces_or_without_osm(&p, dir.path(), &flat).unwrap();
+    assert!(error.is_none());
+    assert_ne!(
+        shown.at(500.0, 500.0),
+        SurfaceClass::Tarmac,
+        "no edit shown"
+    );
+}
+
 #[test]
 fn without_a_copy_the_surfaces_are_made_without_osm_and_the_error_comes_back() {
     let dir = tempfile::tempdir().unwrap();
@@ -860,7 +938,7 @@ fn without_a_copy_the_surfaces_are_made_without_osm_and_the_error_comes_back() {
         "{error:?}"
     );
     // no OSM, no land cover: the default ground, not a failure
-    assert_eq!(grid, procedural_grid(&wall, GroundLimits::of(&p)));
+    assert_eq!(grid, procedural_with_edge(&p, &wall));
     // the strict function still refuses
     assert!(naves_core::surface::project_surfaces(&p, dir.path(), &wall).is_err());
     // a project without OSM files has nothing to complain about
@@ -1592,4 +1670,348 @@ fn a_military_area_alone_is_not_ground() {
         osm_ground_class(&tags(&[("landuse", "military")]), Climate::Temperate),
         Some(SurfaceClass::Settlement)
     );
+}
+
+// --- the edge width and the edited bit per cell ------------------------------------------------------------------
+
+mod edges {
+    use naves_core::surface::{
+        EDGE_STEP_M, RowSpan, SurfaceClass, SurfaceGrid, build_surfaces, edge_units,
+    };
+
+    use super::{flat_map, project, sources};
+
+    /// A ring of map metres.
+    type Ring = Vec<(f64, f64)>;
+
+    /// A polygon: its outer ring and its holes.
+    type Case = (Ring, Vec<Ring>);
+
+    fn grass(size: u32, cell: f64) -> SurfaceGrid {
+        SurfaceGrid::from_fn(size, cell, |_, _| SurfaceClass::Grass)
+    }
+
+    fn cells(grid: &SurfaceGrid) -> usize {
+        usize::try_from(grid.size).unwrap().pow(2)
+    }
+
+    /// The cells the spans cover, as `(row, col)` pairs, and the check that no row says a cell twice.
+    fn covered(spans: &[RowSpan]) -> Vec<(u32, u32)> {
+        let mut last_row = None;
+        let mut covered = Vec::new();
+        for span in spans {
+            assert!(span.from < span.to, "an empty span: {span:?}");
+            if let Some((row, to)) = last_row {
+                if row == span.row {
+                    assert!(span.from >= to, "overlapping spans in row {row}: {span:?}");
+                } else {
+                    assert!(row < span.row, "rows out of order: {row} then {span:?}");
+                }
+            }
+            last_row = Some((span.row, span.to));
+            for col in span.from..span.to {
+                covered.push((span.row, col));
+            }
+        }
+        covered
+    }
+
+    /// The grid with `Soil` on every cell the spans cover.
+    fn planned(grid: &SurfaceGrid, spans: &[RowSpan]) -> SurfaceGrid {
+        let mut painted = grid.clone();
+        for (row, col) in covered(spans) {
+            if let Some(index) = painted.cell_index(col, row) {
+                painted.set_class(index, SurfaceClass::Soil);
+            }
+        }
+        painted
+    }
+
+    fn stroked(grid: &SurfaceGrid, line: &[(f64, f64)], width_m: f64) -> SurfaceGrid {
+        let mut painted = grid.clone();
+        painted.stroke(line, width_m, SurfaceClass::Soil);
+        painted
+    }
+
+    fn filled(grid: &SurfaceGrid, outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> SurfaceGrid {
+        let mut painted = grid.clone();
+        painted.fill_polygon(outer, holes, SurfaceClass::Soil);
+        painted
+    }
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Ring {
+        vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    }
+
+    #[test]
+    fn from_fn_grid_is_hard_and_unedited() {
+        let grid = grass(4, 10.0);
+        for index in 0..cells(&grid) {
+            assert_eq!(grid.edge_of(index), 0, "cell {index}");
+            assert!(!grid.is_edited(index), "cell {index}");
+        }
+        assert_eq!(grid.edge_of(16), 0, "past the last cell");
+        assert!(!grid.is_edited(16), "past the last cell");
+    }
+
+    #[test]
+    fn edge_units_rounds_and_clamps() {
+        assert!((EDGE_STEP_M - 0.125).abs() < 1.0e-12);
+        assert_eq!(edge_units(0.0), 0);
+        assert_eq!(edge_units(0.125), 1);
+        assert_eq!(edge_units(4.0), 32);
+        assert_eq!(edge_units(31.875), 255, "the widest a u8 holds");
+        assert_eq!(edge_units(32.0), 255, "the widest the setting allows");
+        assert_eq!(edge_units(40.0), 255);
+        assert_eq!(edge_units(f64::NAN), 0);
+        assert_eq!(edge_units(-1.0), 0);
+        assert_eq!(edge_units(0.06), 0, "less than half a step");
+        assert_eq!(edge_units(0.0625), 1, "half a step rounds up");
+    }
+
+    #[test]
+    fn build_surfaces_uses_project_edge() {
+        let mut p = project();
+        p.ground.edge_m = 2.5;
+        let built = build_surfaces(&p, &flat_map(), &sources(None, None)).unwrap();
+        let total = cells(&built.grid);
+        assert!(total > 0);
+        for index in 0..total {
+            assert_eq!(built.grid.edge_of(index), 20, "cell {index}");
+            assert!(!built.grid.is_edited(index), "cell {index}");
+        }
+    }
+
+    #[test]
+    fn a_cell_is_addressed_by_its_column_and_row() {
+        // 4 x 4 cells of 10 m, the class encoding the column
+        let mut grid = SurfaceGrid::from_fn(4, 10.0, |col, _| match col {
+            0 => SurfaceClass::Grass,
+            1 => SurfaceClass::Rock,
+            2 => SurfaceClass::ForestConifer,
+            _ => SurfaceClass::Soil,
+        });
+        assert_eq!(grid.cell_at(5.0, 5.0), (0, 0));
+        assert_eq!(grid.cell_at(15.0, 25.0), (1, 2));
+        assert_eq!(grid.cell_at(-100.0, 1.0e6), (0, 3), "clamped to the map");
+        assert_eq!(grid.cell_index(2, 3), Some(14));
+        assert_eq!(grid.cell_index(4, 0), None, "past the last column");
+        assert_eq!(grid.cell_index(0, 4), None, "past the last row");
+        assert_eq!(grid.class_of(14), Some(SurfaceClass::ForestConifer));
+        assert_eq!(grid.class_of(16), None);
+        grid.set_class(14, SurfaceClass::Tarmac);
+        assert_eq!(grid.at(25.0, 35.0), SurfaceClass::Tarmac, "the same cell");
+        grid.set_class(16, SurfaceClass::Tarmac); // past the grid: ignored
+        assert_eq!(grid.class_of(16), None);
+    }
+
+    #[test]
+    fn the_edge_is_set_per_cell_or_by_the_fill() {
+        let mut grid = grass(4, 10.0);
+        grid.fill_edge(32);
+        for index in 0..cells(&grid) {
+            assert_eq!(grid.edge_of(index), 32, "cell {index}");
+        }
+        grid.set_edge(5, 7);
+        assert_eq!(grid.edge_of(5), 7);
+        assert_eq!(grid.edge_of(4), 32, "the cell before it");
+        grid.set_edge(16, 1); // past the grid: ignored
+        assert_eq!(grid.edge_of(16), 0, "past the last cell");
+    }
+
+    #[test]
+    fn edited_bits_set_and_clear_one_cell() {
+        // 65 cells a side: the last word of the bitset is not full
+        let mut grid = grass(65, 1.0);
+        let last = cells(&grid) - 1;
+        assert!(!grid.is_edited(0));
+        grid.mark_edited(0);
+        assert!(grid.is_edited(0));
+        assert!(!grid.is_edited(1), "one cell only");
+        assert!(!grid.is_edited(63), "the word boundary");
+        grid.mark_edited(64);
+        grid.mark_edited(last);
+        assert!(grid.is_edited(64));
+        assert!(grid.is_edited(last));
+        assert!(!grid.is_edited(last - 1));
+        grid.clear_edited(0);
+        assert!(!grid.is_edited(0));
+        assert!(grid.is_edited(64), "clearing one leaves the others");
+        // out of range: ignored
+        grid.mark_edited(last + 1);
+        grid.mark_edited(usize::MAX);
+        assert!(!grid.is_edited(last + 1));
+        grid.clear_edited(last + 1);
+        grid.clear_edited(usize::MAX);
+        let before = grid.clone();
+        grid.clear_edited(1);
+        assert_eq!(
+            grid, before,
+            "clearing a bit that is not set changes nothing"
+        );
+    }
+
+    #[test]
+    fn two_grids_differ_by_their_edges_and_their_bits() {
+        let grid = grass(8, 10.0);
+        let mut wider = grid.clone();
+        wider.set_edge(9, 4);
+        assert_ne!(grid, wider, "the edges are compared");
+        let mut marked = grid.clone();
+        marked.mark_edited(9);
+        assert_ne!(grid, marked, "the bits are compared");
+        let mut same = grid.clone();
+        same.set_edge(9, 0);
+        same.mark_edited(9);
+        same.clear_edited(9);
+        assert_eq!(grid, same, "and nothing else");
+    }
+
+    #[test]
+    fn stroke_spans_match_stroke() {
+        let grid = grass(100, 10.0);
+        let lines: [(&[(f64, f64)], f64); 8] = [
+            // a vertical line
+            (&[(500.0, 100.0), (500.0, 900.0)], 30.0),
+            // a diagonal
+            (&[(100.0, 100.0), (900.0, 900.0)], 30.0),
+            // thinner than a cell
+            (&[(500.0, 100.0), (500.0, 900.0)], 1.6),
+            // two segments that meet at a right angle
+            (&[(100.0, 500.0), (500.0, 500.0), (500.0, 900.0)], 20.0),
+            // a line that crosses itself, so two segments cover the same cells
+            (
+                &[
+                    (100.0, 100.0),
+                    (900.0, 900.0),
+                    (900.0, 100.0),
+                    (100.0, 900.0),
+                ],
+                20.0,
+            ),
+            // off the map at both ends
+            (&[(-300.0, 250.0), (1300.0, 250.0)], 20.0),
+            // wholly off the map
+            (&[(-300.0, -300.0), (-100.0, -100.0)], 20.0),
+            // a repeated vertex: no length, but its cells
+            (&[(505.0, 505.0), (505.0, 505.0), (505.0, 305.0)], 20.0),
+        ];
+        for (line, width_m) in lines {
+            let spans = grid.stroke_spans(line, width_m);
+            assert_eq!(
+                planned(&grid, &spans),
+                stroked(&grid, line, width_m),
+                "{line:?} at {width_m} m"
+            );
+        }
+    }
+
+    #[test]
+    fn stroke_spans_of_an_odd_line_are_empty() {
+        let grid = grass(20, 10.0);
+        let nothing = Vec::<RowSpan>::new();
+        assert_eq!(grid.stroke_spans(&[], 10.0), nothing, "no line");
+        assert_eq!(
+            grid.stroke_spans(&[(50.0, 50.0)], 10.0),
+            nothing,
+            "one point"
+        );
+        assert_eq!(
+            grid.stroke_spans(&[(f64::NAN, 1.0), (5.0, 5.0)], 10.0),
+            nothing,
+            "a point that is not a number"
+        );
+        assert_eq!(
+            grid.stroke_spans(&[(0.0, 0.0), (100.0, 100.0)], f64::NAN),
+            nothing,
+            "a width that is not a number"
+        );
+    }
+
+    #[test]
+    fn a_hard_stroke_paints_and_hardens() {
+        let line = [(500.0, 100.0), (500.0, 900.0)];
+        let mut grid = grass(100, 10.0);
+        grid.fill_edge(32);
+        let spans = grid.stroke_spans(&line, 30.0);
+        let painted = covered(&spans);
+        assert_ne!(painted, Vec::new(), "the stroke covers something");
+        grid.stroke_hard(&line, 30.0, SurfaceClass::Soil);
+        let mut expected = grass(100, 10.0);
+        expected.fill_edge(32);
+        for (row, col) in painted {
+            let index = expected.cell_index(col, row).unwrap();
+            expected.set_class(index, SurfaceClass::Soil);
+            expected.set_edge(index, 0);
+        }
+        assert_eq!(grid, expected);
+    }
+
+    #[test]
+    fn a_hard_stroke_clears_the_edited_mark_of_the_cells_it_paints() {
+        let line = [(500.0, 100.0), (500.0, 900.0)];
+        let mut grid = grass(100, 10.0);
+        let painted = covered(&grid.stroke_spans(&line, 30.0));
+        let inside = grid.cell_index(painted[0].1, painted[0].0).unwrap();
+        let outside = grid.cell_index(0, 0).unwrap();
+        grid.mark_edited(inside);
+        grid.mark_edited(outside);
+        grid.stroke_hard(&line, 30.0, SurfaceClass::Soil);
+        assert!(!grid.is_edited(inside), "a road bed is not an edit");
+        assert!(
+            grid.is_edited(outside),
+            "cells off the stroke keep the mark"
+        );
+    }
+
+    #[test]
+    fn polygon_spans_match_fill_polygon() {
+        let grid = grass(100, 10.0);
+        let cases: [Case; 7] = [
+            (rect(100.0, 100.0, 300.0, 300.0), Vec::new()),
+            // with a hole
+            (
+                rect(100.0, 100.0, 300.0, 300.0),
+                vec![rect(150.0, 150.0, 250.0, 250.0)],
+            ),
+            // a ring that crosses itself
+            (
+                vec![
+                    (100.0, 100.0),
+                    (300.0, 300.0),
+                    (300.0, 100.0),
+                    (100.0, 300.0),
+                    (100.0, 100.0),
+                ],
+                Vec::new(),
+            ),
+            // half off the map
+            (rect(-200.0, 100.0, 200.0, 300.0), Vec::new()),
+            // wholly off the map
+            (rect(-500.0, -500.0, -100.0, -100.0), Vec::new()),
+            // two holes that overlap
+            (
+                rect(50.0, 50.0, 450.0, 450.0),
+                vec![
+                    rect(100.0, 100.0, 200.0, 200.0),
+                    rect(150.0, 150.0, 250.0, 250.0),
+                ],
+            ),
+            // no outer ring at all, only a hole
+            (Vec::new(), vec![rect(1.0, 1.0, 2.0, 2.0)]),
+        ];
+        for (outer, holes) in cases {
+            let spans = grid.polygon_spans(&outer, &holes);
+            assert_eq!(
+                planned(&grid, &spans),
+                filled(&grid, &outer, &holes),
+                "{outer:?} with {holes:?}"
+            );
+        }
+        assert!(
+            grid.polygon_spans(&[(f64::NAN, 1.0), (5.0, 5.0)], &[])
+                .is_empty(),
+            "a ring that is not a number fills nothing"
+        );
+    }
 }

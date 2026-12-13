@@ -64,7 +64,7 @@ fn an_added_level_takes_its_place_without_changing_the_digits() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());
     let mut h = state_harness(app(root.path(), &dir).with_extra_level(&FAKE_LEVEL));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     assert!(y_of(&h, "6 Buildings") < y_of(&h, "2 Ground"));
     assert!(y_of(&h, "2 Ground") < y_of(&h, "1 Terrain"));
     assert!(h.query_by_label("3 Water").is_none());
