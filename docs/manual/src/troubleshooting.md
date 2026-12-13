@@ -642,7 +642,8 @@ The Sakhal archive (`sakhal/addons/structures_sakhal.pbo`), the industrial archi
 (`addons/structures_industrial.pbo`) or one of the rail archives (`addons/structures_rail.pbo`,
 `addons/structures_rail_bliss.pbo`) is missing, or a model in it; the build goes on without those parts. The rail
 archives are read for the railways of a later release; nothing is built from them yet, and a build with the rail stage
-off (every build of this release) does not warn about them or their models.
+off (every build of this release) does not warn about a missing or unreadable rail archive; a rail model that is
+read but cannot be measured is still named in the warnings.
 
 
 **`edit_broken` (warning)**

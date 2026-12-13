@@ -23,7 +23,8 @@ The rail stage must not change a build while it is off (spec 5.9). Checked in tw
 - `crates/naves-export/tests/generate.rs` `with_rail_off_the_build_is_unchanged`: a fixture with and one without a
   railway, both built with the stage off, give the same heightmap, surfaces, features, findings, warnings and every
   file of `build/` byte for byte (`report.json` without its `osm` inventory).
-- A build of the example on `main` (124a764e) and on the branch (with the fix of the final review's C1, see below),
+- A build of the example on `main` (124a764e) and on the branch at 1e38e2cc (with the fix of the final review's C1, see below; the four later fix commits
+  were read as not changing rail-off output, not re-run),
   rail off, joints solve, 2048: byte-identical dumps of every object (id, model, position, yaw, scale, height), every
   feature, finding, warning, piece check, bridge fit and span, and identical heightmap and surface grids (22753 objects,
   7894 findings). Wall time 916 s on main, 806 s on the branch. **The grid solve was not compared** this way (it is
