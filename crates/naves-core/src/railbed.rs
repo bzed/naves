@@ -330,20 +330,35 @@ pub fn raise_at_crossings(
     raises: &[Raise],
     on: &dyn Fn(usize, usize) -> bool,
 ) -> Vec<RoadStrip> {
-    let mut out = strips.to_vec();
-    for (index, raise) in raises.iter().enumerate() {
-        for strip in &mut out {
-            if let Some(foot) = foot_on(strip, raise, &|slot| on(index, slot)) {
-                raise_strip(strip, raise, foot);
-            }
-        }
-    }
-    out
+    strips
+        .iter()
+        .map(|strip| {
+            let mut out = strip.clone();
+            raise_strip(&mut out, &feet(strip, raises, on));
+            out
+        })
+        .collect()
+}
+
+/// The raises of `raises` that lie on `strip` ([`foot_on`]), each with the place along the strip where it lies.
+fn feet(
+    strip: &RoadStrip,
+    raises: &[Raise],
+    on: &dyn Fn(usize, usize) -> bool,
+) -> Vec<(Raise, f64)> {
+    raises
+        .iter()
+        .enumerate()
+        .filter_map(|(index, raise)| {
+            Some((*raise, foot_on(strip, raise, &|slot| on(index, slot))?))
+        })
+        .collect()
 }
 
 /// The parts of `strips` that `raises` lift ([`raise_at_crossings`]), each a strip of its own from the start of its first ramp to
 /// the end of its last, raised: what the ground near the crossings is shaped to again after a solve that had no room for the rise
-/// (the grid solve, which has one ground for the road and the rail). Their ends stand at the strip's own height.
+/// (the grid solve, which has one ground for the road and the rail). The raises whose ramps overlap make one part; its ends stand
+/// at the strip's own height.
 #[must_use]
 pub fn raised_parts(
     strips: &[RoadStrip],
@@ -351,19 +366,35 @@ pub fn raised_parts(
     on: &dyn Fn(usize, usize) -> bool,
 ) -> Vec<RoadStrip> {
     let mut out = Vec::new();
-    for (index, raise) in raises.iter().enumerate() {
-        for strip in strips {
-            let Some(foot) = foot_on(strip, raise, &|slot| on(index, slot)) else {
-                continue;
-            };
-            let mut lifted = strip.clone();
-            raise_strip(&mut lifted, raise, foot);
-            let reach = raise.half_m + raise.ramp_m;
-            let along = arc_lengths(&lifted.joints);
+    for strip in strips {
+        let found = feet(strip, raises, on);
+        if found.is_empty() {
+            continue;
+        }
+        let mut lifted = strip.clone();
+        raise_strip(&mut lifted, &found);
+        // the reaches of the raises along the strip, the overlapping ones merged
+        let mut spans: Vec<(f64, f64)> = found
+            .iter()
+            .map(|(raise, foot)| {
+                let reach = raise.half_m.max(0.0) + raise.ramp_m.max(0.0);
+                (foot - reach, foot + reach)
+            })
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f64, f64)> = Vec::new();
+        for span in spans {
+            match merged.last_mut() {
+                Some(last) if span.0 <= last.1 => last.1 = last.1.max(span.1),
+                _ => merged.push(span),
+            }
+        }
+        let along = arc_lengths(&lifted.joints);
+        for (from, to) in merged {
             let inside: Vec<usize> = along
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| (*s - foot).abs() <= reach + 1e-6)
+                .filter(|(_, s)| **s >= from - 1e-6 && **s <= to + 1e-6)
                 .map(|(i, _)| i)
                 .collect();
             let (Some(&first), Some(&last)) = (inside.first(), inside.last()) else {
@@ -443,29 +474,41 @@ fn foot_on(strip: &RoadStrip, raise: &Raise, on: &dyn Fn(usize) -> bool) -> Opti
     best.map(|(_, foot)| foot)
 }
 
-/// Raises `strip` for `raise`, whose crossing lies `foot` metres along it (see [`raise_at_crossings`]).
-fn raise_strip(strip: &mut RoadStrip, raise: &Raise, foot: f64) {
-    let half = raise.half_m.max(0.0);
-    let ramp = raise.ramp_m.max(0.0);
-    for target in [
-        foot - half - ramp,
-        foot - half,
-        foot + half,
-        foot + half + ramp,
-    ] {
-        insert_joint(strip, target);
+/// Raises `strip` for the raises of `found`, each with the place along the strip where it lies (see [`raise_at_crossings`]): a
+/// joint is lifted by the most any of them lifts it, so that two crossings close together (a double track) make one hump, not
+/// the sum of two.
+fn raise_strip(strip: &mut RoadStrip, found: &[(Raise, f64)]) {
+    for (raise, foot) in found {
+        let half = raise.half_m.max(0.0);
+        let ramp = raise.ramp_m.max(0.0);
+        for target in [
+            foot - half - ramp,
+            foot - half,
+            foot + half,
+            foot + half + ramp,
+        ] {
+            insert_joint(strip, target);
+        }
     }
     let along = arc_lengths(&strip.joints);
     for (joint, s) in strip.joints.iter_mut().zip(along) {
-        let d = (s - foot).abs();
-        let part = if d <= half + 1e-9 {
-            1.0
-        } else if ramp > 0.0 && d < half + ramp {
-            1.0 - (d - half) / ramp
-        } else {
-            0.0
-        };
-        joint.2 += raise.rise * part;
+        let lift = found
+            .iter()
+            .map(|(raise, foot)| {
+                let half = raise.half_m.max(0.0);
+                let ramp = raise.ramp_m.max(0.0);
+                let d = (s - foot).abs();
+                let part = if d <= half + 1e-9 {
+                    1.0
+                } else if ramp > 0.0 && d < half + ramp {
+                    1.0 - (d - half) / ramp
+                } else {
+                    0.0
+                };
+                raise.rise * part
+            })
+            .fold(0.0, f64::max);
+        joint.2 += lift;
     }
 }
 

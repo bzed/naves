@@ -1121,6 +1121,25 @@ fn check_curve_joints(grid: bool) {
         .count();
     assert!(pitched >= 20, "{pitched} pitched pieces");
     assert!(turned >= 4, "{turned} turned pieces");
+    if grid {
+        // the road crosses the track and the loop 6 m apart: each crossing gets its block, the humps of the two do not add up
+        let steps: Vec<&String> = on
+            .violations
+            .iter()
+            .filter(|v| v.rule.id() == "rail_level_crossing_step")
+            .map(|v| &v.message)
+            .collect();
+        assert!(steps.is_empty(), "{steps:?}");
+        let blocks = on
+            .objects
+            .iter()
+            .filter(|o| {
+                o.model == naves_core::rail::CROSSING_BLOCK_10
+                    || o.model == naves_core::rail::CROSSING_BLOCK_25
+            })
+            .count();
+        assert_eq!(blocks, 2);
+    }
     assert!(curves >= 4, "{curves} curves");
     assert!(joints >= 30, "{joints} joints");
 }
