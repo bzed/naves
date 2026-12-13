@@ -22,6 +22,7 @@ use naves_core::project::Project;
 use naves_core::reroute::REROUTE_ENABLED;
 use naves_core::smooth::SMOOTH_ENABLED;
 use naves_core::surface::SurfaceClass;
+use naves_core::weather::{RealWeather, WeatherSettings};
 use naves_export::build::{BuildError, build};
 use naves_export::testing::FakeEnv;
 
@@ -731,6 +732,104 @@ fn attribution_names_the_sources_used() {
         text.contains("© ESA WorldCover project 2021") && text.contains("CC BY 4.0"),
         "{text}"
     );
+}
+
+#[test]
+fn attribution_with_weather() {
+    // A map with real weather carries the credits of the weather data: the Open-Meteo credit and the Copernicus
+    // notice with the year of the fetch.
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    p.weather = Some(WeatherSettings {
+        real: Some(real_weather()),
+        ..WeatherSettings::default()
+    });
+    p.save(&proj).unwrap();
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    let text = attribution_of(&out);
+    for expected in [
+        "Weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0",
+        "Generated using Copernicus Climate Change Service information 2026",
+    ] {
+        assert!(text.contains(expected), "{expected}:\n{text}");
+    }
+    // the mission's copy is the mod's copy
+    let mission = std::fs::read_to_string(out.mission_dir.join("ATTRIBUTION.txt")).unwrap();
+    assert_eq!(mission, text);
+}
+
+#[test]
+fn attribution_follows_a_hand_made_table() {
+    // A table from anywhere else carries the source it names and no Open-Meteo credit: the two notices belong to
+    // the data of the fetch, the CC BY 4.0 licence and the Copernicus service.
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    let mut table = real_weather();
+    table.source = "Weather station of the valley, 2019-2024".to_string();
+    p.weather = Some(WeatherSettings {
+        real: Some(table),
+        ..WeatherSettings::default()
+    });
+    p.save(&proj).unwrap();
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    let text = attribution_of(&out);
+    assert!(
+        text.contains("\nWeather data: Weather station of the valley, 2019-2024\n"),
+        "{text}"
+    );
+    for absent in [
+        "Open-Meteo",
+        "Copernicus Climate Change Service",
+        "CC BY 4.0",
+    ] {
+        assert!(!text.contains(absent), "{absent}:\n{text}");
+    }
+}
+
+#[test]
+fn attribution_without_weather() {
+    // A map without a weather table uses no Open-Meteo data, so it carries no such credit.
+    let (_dir, env, proj) = setup();
+    project(&proj, INSIDE);
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    let text = attribution_of(&out);
+    for absent in ["Open-Meteo", "Copernicus Climate Change Service"] {
+        assert!(!text.contains(absent), "{absent}:\n{text}");
+    }
+}
+
+/// A real monthly weather table with plausible values for the Königssee, January first, from the source
+/// `naves weather fetch` records.
+fn real_weather() -> RealWeather {
+    RealWeather {
+        source: naves_export::weather_fetch::SOURCE.to_string(),
+        fetched_year: 2026,
+        lat: INSIDE.0,
+        lon: INSIDE.1,
+        ref_elevation_m: 610.0,
+        t_max_c: [
+            2.4, 4.1, 8.6, 13.2, 17.6, 20.9, 22.8, 22.3, 18.4, 13.5, 7.3, 3.4,
+        ],
+        t_min_c: [
+            -5.9, -5.1, -1.8, 2.1, 6.3, 9.8, 11.8, 11.3, 8.1, 3.8, -0.6, -4.6,
+        ],
+        wet_days: [
+            0.42, 0.38, 0.42, 0.41, 0.45, 0.48, 0.49, 0.46, 0.41, 0.40, 0.41, 0.44,
+        ],
+        snow_share: [
+            0.55, 0.48, 0.28, 0.06, 0.0, 0.0, 0.0, 0.0, 0.0, 0.03, 0.18, 0.45,
+        ],
+        cloud_cover: [
+            0.70, 0.66, 0.61, 0.59, 0.60, 0.56, 0.52, 0.52, 0.56, 0.62, 0.69, 0.71,
+        ],
+        rel_humidity: [
+            0.82, 0.79, 0.75, 0.72, 0.72, 0.73, 0.73, 0.75, 0.79, 0.81, 0.83, 0.83,
+        ],
+        wind_dir_deg: [
+            255.0, 250.0, 240.0, 230.0, 225.0, 230.0, 240.0, 245.0, 250.0, 250.0, 255.0, 260.0,
+        ],
+        wind_speed_ms: [3.4, 3.5, 3.6, 3.4, 3.1, 3.0, 2.9, 2.8, 2.9, 3.0, 3.2, 3.4],
+    }
 }
 
 #[test]

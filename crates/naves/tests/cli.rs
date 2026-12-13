@@ -99,8 +99,24 @@ fn fetch_without_a_project_names_the_folder() {
     assert!(stderr(&out).contains("nothing-here"), "{}", stderr(&out));
 }
 
+/// A valid `[weather.real]`, so that `naves fetch` finds its weather table already there and never asks
+/// Open-Meteo for one.
+const WEATHER_SECTION: &str = "\n[weather]\n[weather.real]\n\
+     source = \"Open-Meteo ERA5-Land / ERA5, 1991-2020\"\nfetched_year = 2026\nlat = 47.55\nlon = 12.975\n\
+     ref_elevation_m = 480.0\n\
+     t_max_c = [2.0, 3.0, 8.0, 13.0, 18.0, 21.0, 23.0, 23.0, 19.0, 13.0, 7.0, 3.0]\n\
+     t_min_c = [-4.0, -3.0, 0.0, 3.0, 7.0, 10.0, 12.0, 12.0, 9.0, 5.0, 1.0, -3.0]\n\
+     wet_days = [0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3]\n\
+     snow_share = [0.3, 0.2, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 0.2]\n\
+     cloud_cover = [0.7, 0.6, 0.6, 0.6, 0.6, 0.6, 0.5, 0.5, 0.5, 0.6, 0.7, 0.7]\n\
+     rel_humidity = [0.8, 0.75, 0.7, 0.7, 0.7, 0.7, 0.7, 0.7, 0.75, 0.8, 0.8, 0.8]\n\
+     wind_dir_deg = [200.0, 200.0, 220.0, 220.0, 240.0, 240.0, 250.0, 250.0, 230.0, 210.0, 200.0, 200.0]\n\
+     wind_speed_ms = [3.0, 3.0, 3.5, 3.5, 3.5, 3.5, 3.5, 3.5, 3.5, 3.0, 3.0, 3.0]\n";
+
 /// A project of 1.5 km real ground that lists a file of every kind, all of them on disk: elevation, land cover,
 /// OpenStreetMap and imagery. With `extra_dem` it also lists a height model that is not written.
+///
+/// The weather table is there as well, so that a run has nothing to ask Open-Meteo for.
 ///
 /// The user's catalogue makes `sentinel2-scenes` a WMS on a port that refuses every connection, so a test that
 /// fetches the imagery fails at once instead of reaching the network.
@@ -143,7 +159,7 @@ fn project_with_every_input(home: &Path, extra_dem: bool) -> PathBuf {
              licence = \"CC BY 4.0\""
         ),
     );
-    std::fs::write(proj.join("naves.toml"), toml).unwrap();
+    std::fs::write(proj.join("naves.toml"), format!("{toml}{WEATHER_SECTION}")).unwrap();
     let config = home.join(".config/naves");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
@@ -176,6 +192,7 @@ fn fetch_skips_kinds_that_are_there() {
         assert!(err.contains(kind), "{kind} missing from:\n{err}");
     }
     assert!(err.contains("left alone (dem/own.tif on disk)"), "{err}");
+    assert!(err.contains("weather: left alone"), "{err}");
     // a run that fetches nothing does not touch the project file
     assert_eq!(std::fs::read(proj.join("naves.toml")).unwrap(), before);
 }
@@ -243,6 +260,8 @@ fn a_kind_that_fails_is_reported_and_the_rest_go_on() {
         .next()
         .unwrap()
         .to_string();
+    // the cut above drops the weather table too: put it back, or the run would ask Open-Meteo for it
+    let toml = format!("{toml}{WEATHER_SECTION}");
     std::fs::write(proj.join("naves.toml"), &toml).unwrap();
     let out = naves(home.path())
         .arg("fetch")
@@ -250,6 +269,7 @@ fn a_kind_that_fails_is_reported_and_the_rest_go_on() {
         .assert()
         .failure();
     let err = stderr(&out);
+    assert!(err.contains("weather: left alone"), "{err}");
     assert!(err.contains("imagery: failed:"), "{err}");
     assert!(err.contains("elevation: left alone"), "{err}");
     assert!(err.contains("the fetch failed for: imagery"), "{err}");
@@ -340,6 +360,48 @@ fn landcover_fetch_without_a_project_names_the_folder() {
         .assert()
         .failure();
     assert!(stderr(&out).contains("nothing-here"), "{}", stderr(&out));
+}
+
+#[test]
+fn weather_fetch_help() {
+    let home = tempfile::tempdir().unwrap();
+    let out = naves(home.path())
+        .args(["weather", "fetch", "--help"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    assert!(text.contains("Open-Meteo"), "{text}");
+    assert!(text.contains("non-commercial"), "{text}");
+    assert!(text.contains("NAVES_OPEN_METEO_API_KEY"), "{text}");
+    assert!(text.contains("[DIR]"), "{text}");
+}
+
+#[test]
+fn weather_fetch_bad_dir() {
+    let home = tempfile::tempdir().unwrap();
+    let empty = home.path().join("nothing-here");
+    std::fs::create_dir(&empty).unwrap();
+    let out = naves(home.path())
+        .args(["weather", "fetch"])
+        .arg(&empty)
+        .assert()
+        .failure();
+    assert!(stderr(&out).contains("naves.toml"), "{}", stderr(&out));
+}
+
+#[test]
+fn a_malformed_weather_key_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = project_with_every_input(home.path(), false);
+    let out = naves(home.path())
+        .arg("fetch")
+        .arg(&proj)
+        .env("NAVES_OPEN_METEO_API_KEY", "not a key!")
+        .assert()
+        .failure();
+    let err = stderr(&out);
+    assert!(err.contains("NAVES_OPEN_METEO_API_KEY"), "{err}");
+    assert!(!err.contains("not a key!"), "the value is in {err}");
 }
 
 #[test]

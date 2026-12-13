@@ -12,6 +12,7 @@
 use naves_core::climate::Climate;
 use naves_core::ident::world_ident;
 use naves_core::project::{GroundSettings, HeightSolve, Project, ProjectError};
+use naves_core::weather::{DEFAULT_MIN_TEMP_C, RealWeather, WeatherSettings};
 
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
@@ -735,4 +736,132 @@ fn height_solve_can_be_set_over_project_set() {
         }
         other => panic!("expected an invalid-value error, got {other:?}"),
     }
+}
+
+/// A real weather table: a mild year around 600 m, every value in range.
+fn a_weather_table() -> RealWeather {
+    RealWeather {
+        source: "Open-Meteo ERA5-Land, https://open-meteo.com/".to_string(),
+        fetched_year: 2026,
+        lat: 47.585,
+        lon: 12.965,
+        ref_elevation_m: 610.0,
+        t_max_c: [
+            2.0, 3.0, 7.0, 12.0, 17.0, 21.0, 23.0, 22.0, 18.0, 12.0, 6.0, 3.0,
+        ],
+        t_min_c: [
+            -6.0, -5.0, -2.0, 2.0, 6.0, 10.0, 12.0, 11.0, 8.0, 3.0, -1.0, -5.0,
+        ],
+        wet_days: [
+            0.4, 0.35, 0.4, 0.4, 0.45, 0.5, 0.5, 0.45, 0.4, 0.4, 0.4, 0.45,
+        ],
+        snow_share: [0.6, 0.5, 0.3, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.02, 0.2, 0.5],
+        cloud_cover: [
+            0.7, 0.65, 0.6, 0.6, 0.6, 0.55, 0.5, 0.5, 0.55, 0.6, 0.7, 0.7,
+        ],
+        rel_humidity: [
+            0.82, 0.79, 0.75, 0.72, 0.72, 0.73, 0.73, 0.75, 0.79, 0.81, 0.83, 0.83,
+        ],
+        wind_dir_deg: [
+            255.0, 250.0, 240.0, 230.0, 225.0, 230.0, 240.0, 245.0, 250.0, 250.0, 255.0, 260.0,
+        ],
+        wind_speed_ms: [3.4, 3.5, 3.6, 3.4, 3.1, 3.0, 2.9, 2.8, 2.9, 3.0, 3.2, 3.4],
+    }
+}
+
+/// A project file of before the weather has no `[weather]` section, and saving it adds none.
+#[test]
+fn project_without_weather_roundtrips() {
+    let p = Project::parse(&base()).unwrap();
+    assert!(p.weather.is_none());
+    let dir = tempfile::tempdir().unwrap();
+    p.save(dir.path()).unwrap();
+    let text = std::fs::read_to_string(dir.path().join("naves.toml")).unwrap();
+    assert!(!text.contains("[weather"), "{text}");
+    assert_eq!(Project::load(dir.path()).unwrap().weather, None);
+}
+
+/// `project_set` of any other field leaves the weather alone: an inserted default section would turn a map
+/// that has no real weather into one that has, and change what the mission script does.
+#[test]
+fn with_value_keeps_weather_none() {
+    let p = Project::new("x", 47.0, 12.0, 4000.0);
+    let q = p
+        .with_value("scale.height", serde_json::json!(0.75))
+        .unwrap();
+    assert!(
+        q.weather.is_none(),
+        "scale.height added a [weather] section"
+    );
+    let q = p.with_value("name", serde_json::json!("Other")).unwrap();
+    assert!(q.weather.is_none());
+    let q = p
+        .with_value("ground.grass_line_m", serde_json::json!(1700.0))
+        .unwrap();
+    assert!(q.weather.is_none());
+
+    // a weather value can be set all the same, and the other limits get their defaults
+    let q = p
+        .with_value("weather.max_temp_c", serde_json::json!(30))
+        .unwrap();
+    let w = q.weather.unwrap();
+    assert!(
+        (w.min_temp_c - DEFAULT_MIN_TEMP_C).abs() < 1e-9,
+        "{}",
+        w.min_temp_c
+    );
+    assert!((w.max_temp_c - 30.0).abs() < 1e-9, "{}", w.max_temp_c);
+    assert!(w.real.is_none());
+}
+
+#[test]
+fn project_with_weather_roundtrips() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Project::new("Berchtesgaden", 47.585, 12.965, 12800.0);
+    p.weather = Some(WeatherSettings {
+        min_temp_c: -25.0,
+        max_temp_c: 35.0,
+        real: Some(a_weather_table()),
+    });
+    p.save(dir.path()).unwrap();
+    let back = Project::load(dir.path()).unwrap();
+    assert_eq!(back, p);
+    let text = std::fs::read_to_string(dir.path().join("naves.toml")).unwrap();
+    assert!(text.contains("[weather]"), "{text}");
+    assert!(text.contains("[weather.real]"), "{text}");
+    assert!(text.contains("fetched_year = 2026"), "{text}");
+    let table = back.weather.unwrap().real.unwrap();
+    assert_eq!(table.source, a_weather_table().source);
+    for (got, want) in table.t_max_c.iter().zip(a_weather_table().t_max_c) {
+        assert!((got - want).abs() < 1e-9, "t_max_c: {got} != {want}");
+    }
+    for (got, want) in table
+        .wind_dir_deg
+        .iter()
+        .zip(a_weather_table().wind_dir_deg)
+    {
+        assert!((got - want).abs() < 1e-9, "wind_dir_deg: {got} != {want}");
+    }
+}
+
+#[test]
+fn project_invalid_weather_fails_to_load() {
+    let text = format!(
+        "{}\n[weather]\nmin_temp_c = 10.0\nmax_temp_c = 5.0\n",
+        base()
+    );
+    invalid_field(&text, "weather.");
+    let text = format!(
+        "{}\n[weather]\n[weather.real]\nsource = \"Open-Meteo\"\nfetched_year = 2026\nlat = 47.5\n\
+         lon = 12.9\nref_elevation_m = 600.0\nwet_days = [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, \
+         0.5, 1.4]\nt_max_c = [20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0]\n\
+         t_min_c = [5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0]\n\
+         snow_share = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]\n\
+         cloud_cover = [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]\n\
+         rel_humidity = [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]\n\
+         wind_dir_deg = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]\n\
+         wind_speed_ms = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]\n",
+        base()
+    );
+    invalid_field(&text, "wet_days");
 }
