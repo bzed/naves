@@ -455,6 +455,11 @@ pub fn missing_world_pack(climate: Climate, install: &Path) -> Option<String> {
 pub struct Palette {
     /// The class of every slot; `None` for a slot that a tile with fewer than four classes leaves empty.
     pub slots: [Option<SurfaceClass>; SLOTS],
+    /// The class a class without a slot ends up in when the nearest table leads nowhere: the class of the palette with
+    /// the most pixels on the tile (ties: the first in [`SurfaceClass::ALL`]), which is not slot 0 any more now that
+    /// edited classes take the first slots. With four edited classes the dominant background may have lost its slot;
+    /// it then goes to the most frequent of the edited classes. `None` for a palette without any class.
+    pub fallback: Option<SurfaceClass>,
 }
 
 impl Palette {
@@ -464,7 +469,7 @@ impl Palette {
     }
 
     /// The class of the palette that `class` is drawn with: [`nearest`] and then the table again until a class of
-    /// the palette is reached, slot 0's class as the last resort. `None` only for a palette without any class.
+    /// the palette is reached, the palette's [`fallback`](Self::fallback) as the last resort. `None` only for a palette without any class.
     fn merge(self, class: SurfaceClass) -> Option<SurfaceClass> {
         let mut class = class;
         for _ in 0..NEAREST_STEPS {
@@ -476,7 +481,7 @@ impl Palette {
                 None => break,
             }
         }
-        self.slots.first().copied().flatten()
+        self.fallback
     }
 }
 
@@ -540,7 +545,13 @@ pub fn tile_palette(
     for (slot, (class, _)) in slots.iter_mut().zip(&ranked) {
         *slot = Some(*class);
     }
-    let palette = Palette { slots };
+    // the most frequent class of the palette, of equal counts the first in the class order
+    let fallback = ranked
+        .iter()
+        .take(SLOTS)
+        .min_by_key(|(class, count)| (Reverse(*count), *class))
+        .map(|(class, _)| *class);
+    let palette = Palette { slots, fallback };
     let mut merged = BTreeMap::new();
     for (class, _) in ranked.iter().skip(SLOTS) {
         if let Some(target) = palette.merge(*class) {

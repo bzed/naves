@@ -1602,6 +1602,42 @@ fn edited_class_takes_a_slot() {
 }
 
 #[test]
+fn leftover_class_merges_into_the_dominant_class_not_slot_zero() {
+    // slot 0 is the edited meadow (10 pixels); the forest floor has no nearest class in the palette and is drawn
+    // as the most frequent class of the tile, grass, not as the edited meadow
+    let edited = BTreeMap::from([(SurfaceClass::Meadow, 10)]);
+    let (palette, merged) = tile_palette(&five_counts(), &edited, 5);
+    assert_eq!(palette.slots[0], Some(SurfaceClass::Meadow));
+    assert_eq!(
+        merged.get(&SurfaceClass::ForestConifer),
+        Some(&SurfaceClass::Grass)
+    );
+}
+
+#[test]
+fn four_edited_classes_leave_the_background_the_most_frequent_palette_class() {
+    // grass (9000 pixels) loses its slot to four edited classes; it is drawn as the most frequent of them
+    let counts = BTreeMap::from([
+        (SurfaceClass::Grass, 9000),
+        (SurfaceClass::Meadow, 30),
+        (SurfaceClass::Rock, 40),
+        (SurfaceClass::Soil, 700),
+        (SurfaceClass::Sand, 10),
+    ]);
+    let edited = BTreeMap::from([
+        (SurfaceClass::Meadow, 30),
+        (SurfaceClass::Rock, 40),
+        (SurfaceClass::Soil, 20),
+        (SurfaceClass::Sand, 10),
+    ]);
+    let (palette, merged) = tile_palette(&counts, &edited, 5);
+    // slot 0 is the rock (most edited pixels), the fallback is the soil (most pixels)
+    assert_eq!(palette.slots[0], Some(SurfaceClass::Rock));
+    assert!(!palette.slots.contains(&Some(SurfaceClass::Grass)));
+    assert_eq!(merged.get(&SurfaceClass::Grass), Some(&SurfaceClass::Soil));
+}
+
+#[test]
 fn small_edit_does_not_take_a_slot() {
     let edited = BTreeMap::from([(SurfaceClass::Meadow, 1)]);
     let with = tile_palette(&five_counts(), &edited, 5);
