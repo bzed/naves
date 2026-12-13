@@ -1969,11 +1969,10 @@ type NearRoad<'a> = (
     Vec<((f64, f64), f64)>,
 );
 
-/// For each piece of `pieces` (the track of a stretch whose line is `line`), the road of `roads` (by index) whose surface its rails
-/// stand on outside a level crossing, if any (R63): a sample of the piece's centre line (its two ends, its origin and a point
-/// every metre between its ends) closer to the road's centre line than its half width and
-/// [`naves_core::rail::RAIL_ON_ROAD_REACH_M`], and not within the reach of a crossing of the line with that road
-/// ([`naves_core::railclear::crossing_spans`], a metre beyond the rails).
+/// For each piece of `pieces` (the track of a stretch whose line is `line`), the road of `roads` (by index) it stands on outside a
+/// level crossing, if any (R63, R65): its centre line runs inside the road's surface (closer to the road's centre line than its
+/// half width) over [`ON_ROAD_MIN_M`], or over a quarter of a shorter piece, not counting what lies within the reach of a crossing
+/// of the line with that road ([`naves_core::railclear::crossing_spans`]).
 fn pieces_on_road(
     pieces: &[naves_core::roadfit::FitPiece],
     line: &[(f64, f64)],
@@ -2008,34 +2007,50 @@ fn pieces_on_road(
         .map(|piece| {
             let (a, b) = ((piece.start.x, piece.start.y), (piece.end.x, piece.end.y));
             let length = (b.0 - a.0).hypot(b.1 - a.1);
+            // the piece's centre line in samples of half a metre at most, each standing for its share of the length
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
-                reason = "the metres of one piece of track, clamped to a sane count"
+                reason = "the half metres of one piece of track, clamped to a sane count"
             )]
-            let steps = length.ceil().clamp(1.0, 100.0) as u32;
-            let mut samples: Vec<(f64, f64)> = (0..=steps)
+            let steps = (length / ON_ROAD_STEP_M).ceil().clamp(1.0, 400.0) as u32;
+            let share = length / f64::from(steps);
+            let samples: Vec<(f64, f64)> = (0..steps)
                 .map(|k| {
-                    let t = f64::from(k) / f64::from(steps);
+                    let t = (f64::from(k) + 0.5) / f64::from(steps);
                     (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
                 })
                 .collect();
-            samples.push((piece.origin.x, piece.origin.y));
+            // on a road: the centre line inside its surface over 4 m, or over a quarter of a shorter piece (R65)
+            let needed = ON_ROAD_MIN_M.min(length / 4.0);
             near.iter().find_map(|(i, road, spans)| {
-                samples
+                let inside = samples
                     .iter()
-                    .any(|p| {
-                        naves_core::railclear::distance_to(*p, &road.line)
-                            .is_some_and(|d| d < road.half_width + RAIL_ON_ROAD_REACH_M)
+                    .filter(|p| {
+                        naves_core::railclear::distance_to(**p, &road.line)
+                            .is_some_and(|d| d < road.half_width)
                             && !spans
                                 .iter()
                                 .any(|(q, reach)| (q.0 - p.0).hypot(q.1 - p.1) <= *reach)
                     })
-                    .then_some(*i)
+                    .count();
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "a count of half metres of one piece, far below 2^52"
+                )]
+                let inside_m = inside as f64 * share;
+                (inside > 0 && inside_m >= needed - 1e-9).then_some(*i)
             })
         })
         .collect()
 }
+
+/// The step of the samples along a piece of track that [`pieces_on_road`] measures, in metres.
+const ON_ROAD_STEP_M: f64 = 0.5;
+
+/// How long a piece's centre line must run inside a road's surface for the piece to be on the road, in metres (R65); a piece
+/// shorter than four times this needs a quarter of its length.
+const ON_ROAD_MIN_M: f64 = 4.0;
 
 /// The `rail_piece_on_road` findings of stretch `stretch` for the pieces `on_road` marks (see [`pieces_on_road`]): one for each run
 /// of pieces on the same road.
@@ -6675,6 +6690,64 @@ mod tests {
     }
 
     /// A strip along x = `x` from y = 100 to y = 200 at `height`.
+    /// The roads `roads` as the rail stage sees them, around the rail lines `lines`.
+    fn rail_roads(roads: Vec<naves_core::railclear::Neighbour>, lines: &[Vec<(f64, f64)>]) -> RailRoads<'static> {
+        RailRoads {
+            road_count: roads.len(),
+            ids: (0..roads.len()).map(|i| format!("road{i}")).collect(),
+            around: naves_core::railclear::Surroundings::new(
+                roads,
+                lines,
+                naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+            ),
+            in_water: &no_water,
+            platforms: Vec::new(),
+        }
+    }
+
+    /// A straight piece of track from `a` to `b`.
+    fn track_piece(a: (f64, f64), b: (f64, f64)) -> naves_core::roadfit::FitPiece {
+        let heading = (b.0 - a.0).atan2(b.1 - a.1);
+        let pose = |p: (f64, f64)| naves_core::roadfit::Pose {
+            x: p.0,
+            y: p.1,
+            heading,
+        };
+        naves_core::roadfit::FitPiece {
+            model: "rail_tracke_8".to_string(),
+            origin: pose(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)),
+            start: pose(a),
+            end: pose(b),
+        }
+    }
+
+    /// A road along y = 0 from x = -100 to 100, 7 m wide.
+    fn road_along_x() -> naves_core::railclear::Neighbour {
+        naves_core::railclear::Neighbour {
+            line: vec![(-100.0, 0.0), (100.0, 0.0)],
+            half_width: 3.5,
+            ends: [true, true],
+        }
+    }
+
+    #[test]
+    fn a_piece_is_on_a_road_where_its_centre_line_runs_inside_the_road_for_4_m_or_a_quarter_of_it() {
+        // R65: the track's centre 4 m from the road's centre (half width 3.5) is beside the road, not on it; 3 m from it, it is
+        let line = vec![(-50.0, 4.0), (50.0, 4.0)];
+        let roads = rail_roads(vec![road_along_x()], std::slice::from_ref(&line));
+        let beside = pieces_on_road(&[track_piece((-10.0, 4.0), (0.0, 4.0))], &line, &roads);
+        assert_eq!(beside, vec![None]);
+        let line = vec![(-50.0, 3.0), (50.0, 3.0)];
+        let roads = rail_roads(vec![road_along_x()], std::slice::from_ref(&line));
+        let on = pieces_on_road(&[track_piece((-10.0, 3.0), (0.0, 3.0))], &line, &roads);
+        assert_eq!(on, vec![Some(0)]);
+        // a piece of 25 m whose end runs 2 m into the road's surface is not on it
+        let line = vec![(-50.0, 30.0), (0.0, 30.0), (20.0, 1.5)];
+        let roads = rail_roads(vec![road_along_x()], std::slice::from_ref(&line));
+        let corner = pieces_on_road(&[track_piece((0.0, 26.0), (20.0, 1.5))], &line, &roads);
+        assert_eq!(corner, vec![None]);
+    }
+
     #[test]
     fn no_bed_is_shaped_under_a_piece_left_out_on_a_road() {
         // R64: the second of two pieces of track stands on a road and is left out (rail_piece_on_road); the bed under it would cut
