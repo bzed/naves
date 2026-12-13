@@ -3525,9 +3525,9 @@ fn broken_by_pushes(
     let mut out: BTreeSet<String> = troubled_joins(pushed, closure_m)
         .into_iter()
         .filter(|(id, (gap, kink))| {
-            before.get(id).is_none_or(|(was_gap, was_kink)| {
-                *gap > was_gap + WORSE_GAP_M || *kink > was_kink + WORSE_KINK_DEG
-            })
+            before
+                .get(id)
+                .is_none_or(|was| join_worse(*was, (*gap, *kink)))
         })
         .map(|(id, _)| id)
         .filter(|id| stretches.iter().any(|s| &s.id == id))
@@ -3554,6 +3554,24 @@ fn broken_by_pushes(
 /// How many joins away from a stretch the moves broke the moves are dropped at most, step by step, before the moves of its whole
 /// line are (R53): the move that breaks it may lie further along the line than its neighbours.
 const BROKEN_HOPS_MAX: usize = 4;
+
+/// Whether a join that is broken in both fits, `was` (gap in metres, kink in degrees) on the lines of OpenStreetMap and `now` with
+/// the moves, is worse with them: its gap wider by more than [`WORSE_GAP_M`] or its kink sharper by more than [`WORSE_KINK_DEG`];
+/// where the gap closes by more than [`TRADE_GAP_M`] the kink may grow by up to [`TRADE_KINK_DEG`] (R60).
+fn join_worse(was: (f64, f64), now: (f64, f64)) -> bool {
+    let kink_allowed = if now.0 < was.0 - TRADE_GAP_M {
+        TRADE_KINK_DEG
+    } else {
+        WORSE_KINK_DEG
+    };
+    now.0 > was.0 + WORSE_GAP_M || now.1 > was.1 + kink_allowed
+}
+
+/// By how much, in metres, the moves must close the gap of a broken join for its kink to grow by up to [`TRADE_KINK_DEG`] (R60).
+const TRADE_GAP_M: f64 = 0.1;
+
+/// How much sharper, in degrees, the kink of a broken join may get where the moves close its gap by more than [`TRADE_GAP_M`] (R60).
+const TRADE_KINK_DEG: f64 = 2.0;
 
 /// How much wider, in metres, a gap that both fits have must be with the moves to count as broken by them (R53).
 const WORSE_GAP_M: f64 = 0.05;
@@ -7067,6 +7085,20 @@ mod tests {
         assert_eq!(found[0].rule, Rule::RailPointLost);
         assert_eq!(found[0].at, (1.0, 2.0));
         assert!(found[0].message.contains("30.0 m"), "{}", found[0].message);
+    }
+
+    #[test]
+    fn a_kink_may_grow_a_little_where_the_gap_of_the_join_closes() {
+        // R60: the station loop of the fixture: 0.26 m / 6.0 deg on the lines of OpenStreetMap, 0.02 m / 7.0 deg moved
+        assert!(!join_worse((0.26, 6.0), (0.02, 7.0)));
+        // the gap closes by less than 0.1 m: the kink may not grow by more than 1 degree
+        assert!(join_worse((0.26, 6.0), (0.2, 7.5)));
+        // up to 2 degrees only
+        assert!(join_worse((0.26, 6.0), (0.02, 8.5)));
+        assert!(!join_worse((0.26, 6.0), (0.02, 7.9)));
+        // a wider gap is worse whatever the kink does
+        assert!(join_worse((0.26, 6.0), (0.35, 3.0)));
+        assert!(!join_worse((0.26, 6.0), (0.30, 6.9)));
     }
 
     #[test]
