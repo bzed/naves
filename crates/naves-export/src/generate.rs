@@ -2186,7 +2186,8 @@ fn on_road_findings(runs: &[OnRoadRun]) -> Vec<Violation> {
             } else if run.kept > 0 {
                 format!(
                     "{count} piece(s) of track ({metres:.0} m) of railway stretch {stretch} would stand on road {road} outside a \
-                     level crossing: {} are left out, {} kept (they stand more than {ON_ROAD_PROFILE_APART_M} m above or below it)",
+                     level crossing: {} left out, {} kept (the track stands more than {ON_ROAD_PROFILE_APART_M} m above or below \
+                     the road there)",
                     count - run.kept,
                     run.kept
                 )
