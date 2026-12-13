@@ -1823,6 +1823,8 @@ pub struct RailTrack {
     pub turned: BTreeSet<ObjectId>,
     /// The roads that platforms and the railway keep their room from (the roads never move).
     neighbours: Vec<naves_core::railclear::Neighbour>,
+    /// The pieces of track (stretch and index in it) that stand on a road and are left out (R63): no bed is shaped under them.
+    on_road: BTreeSet<(String, u32)>,
     /// Every level crossing that was found, before the heights are checked: `sites` are the ones that keep one.
     candidates: Vec<CrossingCandidate>,
     /// The rail stretches as the objects of their points are placed on them (indexed like the graph the points were found
@@ -2677,6 +2679,24 @@ impl RailTrack {
         }
     }
 
+    /// [`RailTrack::piece_stretches`] with an empty name for each piece left out on a road (R64): its bed is not shaped.
+    fn bed_stretches(&self) -> Vec<String> {
+        self.chains
+            .iter()
+            .flatten()
+            .map(|piece| {
+                if self
+                    .on_road
+                    .contains(&(piece.slot.stretch.clone(), piece.slot.index))
+                {
+                    String::new()
+                } else {
+                    piece.slot.stretch.clone()
+                }
+            })
+            .collect()
+    }
+
     /// The stretch of every piece of the chains, flat, in the order the slots of the strips index them.
     #[must_use]
     pub fn piece_stretches(&self) -> Vec<String> {
@@ -2753,7 +2773,7 @@ impl RailTrack {
         if self.neighbours.is_empty() {
             return Vec::new();
         }
-        let stretches = self.piece_stretches();
+        let stretches = self.bed_stretches();
         let road_height = |i: usize, q: (f64, f64)| -> Option<f64> {
             let reach = self.neighbours.get(i)?.half_width + 1.0;
             let mut best: Option<(f64, f64)> = None;
@@ -2825,7 +2845,7 @@ impl RailTrack {
         let paths = self.path_stretches();
         bed_strips_with_paths(
             strips,
-            &self.piece_stretches(),
+            &self.bed_stretches(),
             &|id| {
                 widths
                     .get(id)
@@ -4279,12 +4299,13 @@ fn place_rails(
                 // what the track has is what is made
                 track.piece_count -= on_road.iter().filter(|r| r.is_some()).count().min(track.piece_count);
                 for (k, piece) in placed.pieces.iter().enumerate() {
-                    if on_road.get(k).copied().flatten().is_some() {
-                        continue;
-                    }
                     let Ok(slot) = u32::try_from(k) else {
                         break;
                     };
+                    if on_road.get(k).copied().flatten().is_some() {
+                        track.on_road.insert((line.stretch.clone(), slot));
+                        continue;
+                    }
                     let id = ObjectId {
                         feature: line.stretch.clone(),
                         preset: "rail".to_string(),
@@ -6645,6 +6666,39 @@ mod tests {
     }
 
     /// A strip along x = `x` from y = 100 to y = 200 at `height`.
+    #[test]
+    fn no_bed_is_shaped_under_a_piece_left_out_on_a_road() {
+        // R64: the second of two pieces of track stands on a road and is left out (rail_piece_on_road); the bed under it would cut
+        // the road (the beds rank above every road), so the bed ends with the first piece
+        let mut second = placed("r");
+        second.slot.index = 1;
+        let mut track = RailTrack {
+            chains: vec![vec![placed("r"), second]],
+            beds: vec![RailBed {
+                stretch: "r".to_string(),
+                points: vec![(0.0, 0.0), (0.0, 20.0)],
+                width_m: 5.0,
+                shaped: true,
+                trackbed: false,
+            }],
+            ..RailTrack::default()
+        };
+        let strips = vec![RoadStrip {
+            slots: vec![0, 1],
+            joints: vec![(0.0, 0.0, 1.0), (0.0, 10.0, 1.0), (0.0, 20.0, 1.0)],
+            bridge: Vec::new(),
+            junction: Vec::new(),
+            side_slope: Vec::new(),
+            half_width: 2.5,
+            rank: naves_core::profile::RAIL_RANK,
+        }];
+        assert_eq!(track.bed_strips(&strips, true)[0].joints.len(), 3);
+        track.on_road.insert(("r".to_string(), 1));
+        let beds = track.bed_strips(&strips, true);
+        assert_eq!(beds.len(), 1, "{beds:?}");
+        assert_eq!(beds[0].joints.len(), 2, "{beds:?}");
+    }
+
     fn line_strip(x: f64, height: f64, half_width: f64, rank: u8) -> RoadStrip {
         RoadStrip {
             slots: vec![0],
