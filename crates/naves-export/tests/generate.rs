@@ -1108,8 +1108,10 @@ fn track_pieces_sink_into_the_bed_by_the_sink_of_their_set() {
         assert!(!pieces.is_empty(), "{way}");
         for piece in &pieces {
             let ground = f64::from(on.heightmap.sample(piece.2, piece.3).height);
+            // the small set stands on level ground within 3 cm, the double track's pieces follow a grade within a piece
+            let tolerance = if counter == 1 { 0.03 } else { 0.3 };
             assert!(
-                (piece.4 + sink - ground).abs() < 0.3,
+                (piece.4 + sink - ground).abs() < tolerance,
                 "{way} {piece:?}: height + sink {} against the bed {ground}",
                 piece.4 + sink
             );
@@ -1121,6 +1123,35 @@ fn track_pieces_sink_into_the_bed_by_the_sink_of_their_set() {
         }
     }
     assert!(checked.0 > 3 && checked.1 > 3, "{checked:?}");
+}
+
+#[test]
+fn the_ground_beside_the_track_stands_at_the_models_ground_line_to_the_edge_of_the_ballast() {
+    // the flank of the model reaches its ground line (the bed's height) about 1.8 m from the centre: the terrain there must be at that
+    // height or above, or the ground would cut into the ballast
+    let (_dir, env, proj) = setup();
+    let p = project_full(&proj, rails_and(|w| w.road = false));
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let mut checked = 0;
+    for piece in stretch_objects(&on, "20:") {
+        let level = piece.4 + naves_core::rail::RAIL_SINK_M;
+        // the model's front is along its yaw (the pitch tilts it, the yaw stays the line's)
+        let yaw = pitched_pieces(&on, "20:")
+            .iter()
+            .find(|q| (q.0 - piece.2).abs() < 1e-6 && (q.1 - piece.3).abs() < 1e-6)
+            .map(|q| q.2);
+        let Some(yaw) = yaw else { continue };
+        for side in [1.8, -1.8] {
+            let (x, y) = (piece.2 + side * yaw.cos(), piece.3 - side * yaw.sin());
+            let ground = f64::from(on.heightmap.sample(x, y).height);
+            assert!(
+                ground >= level - 0.03,
+                "{piece:?}: {ground} at {side} m, bed {level}"
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked > 3, "{checked}");
 }
 
 #[test]
@@ -1492,10 +1523,19 @@ fn pitched_pieces(
 
 #[test]
 fn track_pieces_on_a_grade_are_pitched_and_their_joints_meet_to_a_centimetre() {
+    check_pitched_joints(false);
+}
+
+#[test]
+fn track_pieces_on_a_grade_are_pitched_and_their_joints_meet_in_the_grid_solve_too() {
+    check_pitched_joints(true);
+}
+
+fn check_pitched_joints(grid: bool) {
     // a double track down the slope of a hollow: every piece leans with its own grade, and at each joint the rail top of the piece
     // before is the one of the piece after (the stairs of the draped track are gone)
     let (_dir, env, proj) = setup();
-    let p = project_full(
+    let mut p = project_full(
         &proj,
         Ways {
             rail: true,
@@ -1513,6 +1553,9 @@ fn track_pieces_on_a_grade_are_pitched_and_their_joints_meet_to_a_centimetre() {
             trackbed_crossed: false,
         },
     );
+    if grid {
+        p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    }
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
     let pieces = pitched_pieces(&on, "20:");
     assert!(pieces.len() >= 6, "{pieces:?}");
@@ -1530,7 +1573,7 @@ fn track_pieces_on_a_grade_are_pitched_and_their_joints_meet_to_a_centimetre() {
     };
     let mut joints = 0;
     for pair in pieces.windows(2) {
-        let (a, b) = (&pair[0], &pair[1]);
+        let [a, b] = pair else { continue };
         if (a.0 - b.0).hypot(a.1 - b.1) > f64::midpoint(a.5, b.5) + 1.0 {
             continue;
         }

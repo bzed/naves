@@ -1782,9 +1782,10 @@ fn clearance_table(
             for f in mine {
                 match runs.last_mut() {
                     Some(run)
-                        if run
-                            .last()
-                            .is_some_and(|l| (l.at.0 - f.at.0).hypot(l.at.1 - f.at.1) < 6.0) =>
+                        if run.last().is_some_and(|l| {
+                            (l.at.0 - f.at.0).hypot(l.at.1 - f.at.1)
+                                < naves_core::railclear::STEP_M * 1.5
+                        }) =>
                     {
                         run.push(f);
                     }
@@ -1804,7 +1805,8 @@ fn clearance_table(
                     at: worst.at,
                     distance_m: worst.distance_m,
                     shortfall_m: worst.shortfall_m,
-                    length_m: f64::from(u32::try_from(run.len()).unwrap_or(u32::MAX)) * 4.0,
+                    length_m: f64::from(u32::try_from(run.len()).unwrap_or(u32::MAX))
+                        * naves_core::railclear::STEP_M,
                 });
             }
         }

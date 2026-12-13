@@ -338,4 +338,4 @@ sink of their set, so their top (1.058 m, small 0.27 m) is 0.11 m above the rail
 (`crossing_rise_m`: 0.558 m above the rail's profile, 0.19 m for the small set) so that it is drivable, and the bed is raised the same
 amount over the width of the road. The joint height solve ties the road that far above the rail; the grid height solve has one ground,
 so there the road and the rail meet at one height and the track is let down under the block by the same amount instead.
-The bed is 4.5 m wide (9 m for two tracks): the 3.6 m of ballast and a shoulder of 0.45 m.
+The bed is 5.0 m wide (9.5 m for two tracks): the 3.6 m of ballast and a shoulder of 0.7 m on each side (ruling R49).

@@ -11,7 +11,7 @@
 use crate::roadnet::lines_cross_at;
 
 /// The least distance from the centre line of a track to the edge of a road that runs along it, in metres, at game size (not
-/// scaled): 6.0 m. It is the half of the bed (2.25 m of ballast and shoulder, [`crate::rail::RAIL_BED_SINGLE_M`]) plus a drainage
+/// scaled): 6.0 m. It is the half of the bed (2.5 m of ballast and shoulder, [`crate::rail::RAIL_BED_SINGLE_M`]) plus a drainage
 /// ditch of 1.5 m, plus the road's shoulder of 1.5 m, plus 0.75 m of clear space; it is never less than the half bed plus 1.5 m
 /// (4.0 m). It is the value on level ground. It is an engineering judgement of the usual layout of a road beside a railway (a
 /// ditch and a verge between them): German railway practice has about 3.8 m from the track's centre to the edge of the formation
@@ -33,7 +33,7 @@ const CROSSING_ZONE_MAX_M: f64 = 150.0;
 pub const LEAD_M: f64 = 40.0;
 
 /// The distance between the samples of a line, in metres.
-const STEP_M: f64 = 4.0;
+pub const STEP_M: f64 = 4.0;
 
 /// How far along the line a push is spread, in metres, so that the line bends smoothly away from the road.
 const TAPER_M: f64 = 40.0;

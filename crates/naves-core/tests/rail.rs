@@ -2786,7 +2786,7 @@ mod earthwork {
 
     #[test]
     fn the_volumes_are_the_depth_over_the_bed_for_cut_and_fill() {
-        // the line is 520 m long, the bed 4.5 m wide: 10 m over ground at 90 m is a fill of 10 * 6 * 520, and 10 m below
+        // the line is 520 m long, the bed one bed wide: 10 m over ground at 90 m is a fill of 10 * bed * 520, and 10 m below
         // ground at 110 m a cut of the same
         let rail = strip(100.0, RAIL_BED_SINGLE_M / 2.0, RAIL_RANK);
         let low = terrain(100, 6.25, |_, _| 90.0);
@@ -3349,9 +3349,10 @@ mod points {
         let right = signal_at(&[("railway:signal:position", "right")]);
         let left = signal_at(&[("railway:signal:position", "left")]);
         assert_eq!(right.object.model, SIGNAL_MODEL);
-        // the line runs north, so right is east; the model stands 1.5 m beyond the 2.25 m half bed
-        assert!((right.object.x - 3.75).abs() < 1e-9, "{right:?}");
-        assert!((left.object.x + 3.75).abs() < 1e-9, "{left:?}");
+        // the line runs north, so right is east; the model stands 1.5 m beyond the half bed
+        let beside = RAIL_BED_SINGLE_M / 2.0 + 1.5;
+        assert!((right.object.x - beside).abs() < 1e-9, "{right:?}");
+        assert!((left.object.x + beside).abs() < 1e-9, "{left:?}");
         assert!((right.object.y - 500.0).abs() < 1e-9);
         // it faces along the track
         assert!(right.object.yaw.abs() < 1e-9);

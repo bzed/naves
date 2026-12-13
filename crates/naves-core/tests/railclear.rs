@@ -87,10 +87,10 @@ fn a_platform_needs_room_beside_roads_and_other_tracks() {
     // 1 m from the edge: 1.385 m short
     let short = platform_shortfall((4.5, 100.0), &[road], &[]).unwrap();
     assert!((short - 1.385).abs() < 1e-9, "{short}");
-    // another track 4 m from the centre (its bed reaches 2.25 m): the platform's half width and clear space need 4.635 m
+    // another track 4 m from the centre (its bed reaches 2.5 m): the platform's half width and clear space need 4.885 m
     let other = [(4.0, -50.0), (4.0, 250.0)];
     let short = platform_shortfall((0.0, 100.0), &[], &[other.as_slice()]).unwrap();
-    assert!((short - 0.635).abs() < 1e-9, "{short}");
+    assert!((short - 0.885).abs() < 1e-9, "{short}");
 }
 
 #[test]

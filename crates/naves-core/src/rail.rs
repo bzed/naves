@@ -34,14 +34,15 @@ pub const RAIL_GRADE_CHANGE_RUN_M: f64 = 25.0;
 /// A cut or fill higher than this, in metres, is reported as `rail_earthwork_large` (spec 5.2).
 pub const RAIL_EARTHWORK_REPORT_M: f64 = 10.0;
 
-/// The width of the bed of a single track, in map metres at game size (not scaled): 4.5 m. Ruling R38 narrowed it from 6 m
-/// (spec 5.2) when the track sank into the ground: the visible ballast of the standard set is then 3.6 m wide at the ground
-/// (see [`RAIL_SINK_M`]), and the bed adds 0.45 m of level shoulder on each side; at 6 m a flat strip showed beside the ballast.
-pub const RAIL_BED_SINGLE_M: f64 = 4.5;
+/// The width of the bed of a single track, in map metres at game size (not scaled): 5.0 m. Ruling R38 narrowed it from 6 m
+/// (spec 5.2) when the track sank into the ground, and ruling R49 set it to 5.0 m: the visible ballast of the standard set is then
+/// 3.6 m wide at the ground (see [`RAIL_SINK_M`]) and the flank of the model reaches the ground line at about 1.8 m from the
+/// centre, so the bed holds the ground level over the ballast and 0.7 m of shoulder on each side.
+pub const RAIL_BED_SINGLE_M: f64 = 5.0;
 
-/// The width of the bed of a double track, in map metres at game size (not scaled): 9 m, two single beds side by side (the track
-/// centres stand 4.5 m apart, as they did in the 10.5 m of spec 5.2).
-pub const RAIL_BED_DOUBLE_M: f64 = 9.0;
+/// The width of the bed of a double track, in map metres at game size (not scaled): 9.5 m, the track centres 4.5 m apart and the
+/// shoulder of a single bed on each side.
+pub const RAIL_BED_DOUBLE_M: f64 = 9.5;
 
 /// How far the models of the standard track set (and every object that stands on the track: platforms, signals, barriers, line
 /// breaks) sink into the bed, in metres, below the height of the rail's profile (ruling R38): the terrain of the bed stays at the
