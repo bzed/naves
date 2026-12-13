@@ -1267,6 +1267,73 @@ fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends()
     }
 }
 
+/// The rail top of a bridge and of the track before and after it meet: a step of a few decimetres at each end was the sink of the
+/// track, which a bridge does not have. Checked as the height at the bridge's end of both the bridge piece and the track piece
+/// next to it, the track piece's extended along its own pitch to the place.
+fn check_bridge_ends_meet(grid: bool) {
+    let (_dir, env, proj) = setup();
+    let mut p = bridge_project(&proj);
+    if grid {
+        p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    }
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let bridge = stretch_objects(&on, "38:");
+    assert!(bridge.len() >= 3, "{bridge:?}");
+    let catalog = naves_core::catalog::testing::synthetic_catalog();
+    let deck = |b: &(String, u32, f64, f64, f64, f64)| {
+        let piece = catalog
+            .rail(naves_core::catalog::Family::Rail)
+            .iter()
+            .find(|p| {
+                p.model.to_lowercase().replace('\\', "/") == b.0.to_lowercase().replace('\\', "/")
+            })
+            .unwrap();
+        b.4 + naves_core::rail::bridge_deck_y(piece).unwrap()
+    };
+    // the rail top of a track piece at its end that faces `towards`: its origin's height plus the rail head above it and the rise
+    // along its pitch to that end
+    let track_top_towards = |q: &(f64, f64, f64, f64, f64, f64), towards: (f64, f64)| {
+        let side = (towards.0 - q.0) * q.2.sin() + (towards.1 - q.1) * q.2.cos();
+        q.3 + naves_core::rail::RAIL_TOP_Y + side.signum() * q.5 / 2.0 * q.4.sin()
+    };
+    let before = pitched_pieces(&on, "28:");
+    let after = pitched_pieces(&on, "48:");
+    let (last_before, first_after) = (before.last().unwrap(), after.first().unwrap());
+    let (start, end) = (bridge.first().unwrap(), bridge.last().unwrap());
+    // the pieces do not touch the bridge (a few metres of gap): the heights may differ by the rail grade over it, and no more
+    let allowed = |q: &(f64, f64, f64, f64, f64, f64), at: &(String, u32, f64, f64, f64, f64)| {
+        let gap = ((q.0 - at.2).hypot(q.1 - at.3) - q.5 / 2.0).max(0.0);
+        naves_core::rail::RAIL_MAX_GRADE * gap + 0.02
+    };
+    let at_start = track_top_towards(last_before, (start.2, start.3));
+    assert!(
+        (at_start - deck(start)).abs() < allowed(last_before, start),
+        "start of the bridge: track {at_start} bridge {} ({last_before:?} {start:?})",
+        deck(start)
+    );
+    // the grid solve's far end of this bridge is held to the ground with a 6.6 % pitch (the grid regression of the rail bridges,
+    // section C of fix round 1): only the start is checked there
+    if grid {
+        return;
+    }
+    let at_end = track_top_towards(first_after, (end.2, end.3));
+    assert!(
+        (at_end - deck(end)).abs() < allowed(first_after, end),
+        "end of the bridge: track {at_end} bridge {} ({first_after:?} {end:?})",
+        deck(end)
+    );
+}
+
+#[test]
+fn the_rail_top_is_continuous_between_a_bridge_and_the_track_next_to_it() {
+    check_bridge_ends_meet(false);
+}
+
+#[test]
+fn the_rail_top_is_continuous_between_a_bridge_and_the_track_next_to_it_in_the_grid_solve() {
+    check_bridge_ends_meet(true);
+}
+
 #[test]
 fn a_rail_bridge_on_a_slope_keeps_the_rail_grade_in_the_grid_solve() {
     // the deck of a rail bridge that starts in a ravine stays level in the grid solve, so the pitch of its pieces stays within the

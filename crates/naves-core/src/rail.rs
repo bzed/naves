@@ -52,6 +52,9 @@ pub const RAIL_BED_DOUBLE_M: f64 = 9.0;
 /// ballast is 3.6 m wide at the ground instead of 6.4 m. Tuned in the game.
 pub const RAIL_SINK_M: f64 = 0.50;
 
+/// The height of the rail heads above the origin of a standard track piece, in metres (the roadway LOD of `Rail_TrackE_*`, measured: `docs/formats/rail-water-objects.md`, section 8).
+pub const RAIL_TOP_Y: f64 = 0.945;
+
 /// [`RAIL_SINK_M`] for the small (narrow-gauge) set, in metres. `Rail_TrackSmall_*` has no ballast: its visible model is sleepers
 /// and rails from 0.068 to 0.167 m above the origin (the bounding box is wider than the visible part). The sleepers sink to the
 /// ground's level and a little below: 0.08 m leaves the rail heads 0.087 m above the ground.
@@ -96,10 +99,18 @@ pub const RAIL_CLEARANCE_M: f64 = 5.5;
 /// for the first game check (spec 5.6).
 pub const RAIL_BRIDGE_THICKNESS_M: f64 = 1.0;
 
+/// How far the rail heads of standard track stand above the rail's profile, in metres: [`RAIL_TOP_Y`] less the sink. A bridge's
+/// rail top is placed there too, so that the track meets it without a step.
+pub const RAIL_HEAD_ABOVE_PROFILE_M: f64 = RAIL_TOP_Y - RAIL_SINK_M;
+
+/// How far a rail bridge's structure hangs below the rail's profile for the clearance rows, in metres: [`RAIL_BRIDGE_THICKNESS_M`]
+/// below the rail top, which stands [`RAIL_HEAD_ABOVE_PROFILE_M`] above the profile.
+pub const RAIL_BRIDGE_HANG_M: f64 = RAIL_BRIDGE_THICKNESS_M - RAIL_HEAD_ABOVE_PROFILE_M;
+
 /// The height of the track surface above the origin of the rail bridge model `piece`, in metres: the model's roadway LOD
 /// (`docs/formats/rail-water-objects.md`, section 4). The `15` family (a bridge or an end, 14.4 to 14.5 m long) has its deck
 /// at 6.25 to 6.55 m (the track on top of it: 6.55), the long truss bridge (`Rail_Bridge_40`, 42 m) at 4.015 m. A bridge
-/// object is placed so that this height is at the rail profile. `None` for a piece that is no bridge model.
+/// object is placed so that this height is at the rail top of the track, [`RAIL_HEAD_ABOVE_PROFILE_M`] above the rail profile. `None` for a piece that is no bridge model.
 #[must_use]
 pub fn bridge_deck_y(piece: &crate::catalog::RailPiece) -> Option<f64> {
     use crate::catalog::RailPart;

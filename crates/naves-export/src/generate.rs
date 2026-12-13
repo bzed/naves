@@ -5049,14 +5049,15 @@ pub fn generate_from(
         roads.catalog.as_ref(),
         &generated,
     );
-    // a rail bridge stands with its track surface at the profile: its origin is the deck's height below it
+    // a rail bridge stands with its rail top where the track's rail heads are, `RAIL_HEAD_ABOVE_PROFILE_M` above the profile: its
+    // origin is the deck's height below that
     for (object, height) in objects.iter().zip(heights.iter_mut()) {
         if let Some(deck) = object
             .id
             .as_ref()
             .and_then(|id| rail_track.deck_offsets.get(id))
         {
-            *height -= narrow(*deck);
+            *height -= narrow(*deck - naves_core::rail::RAIL_HEAD_ABOVE_PROFILE_M);
         } else if let Some(id) = object
             .id
             .as_ref()

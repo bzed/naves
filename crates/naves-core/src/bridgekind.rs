@@ -2439,7 +2439,7 @@ fn lead_beyond(
 pub fn deck_thickness(catalog: &PieceCatalog, s: &Stretch) -> Option<f64> {
     // a rail bridge is a chain of rail models, not measured: a fixed thickness
     if s.family.line_kind() == crate::catalog::LineKind::Rail {
-        return Some(crate::rail::RAIL_BRIDGE_THICKNESS_M);
+        return Some(crate::rail::RAIL_BRIDGE_HANG_M);
     }
     match &s.bridge_kind {
         Some(BridgeKind::Panels { scale, .. }) => {

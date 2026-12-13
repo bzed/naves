@@ -2819,7 +2819,7 @@ mod bridges {
     use naves_core::catalog::testing::synthetic_catalog;
     use naves_core::catalog::{Family, PieceCatalog};
     use naves_core::features::{Feature, FeatureKind, Source};
-    use naves_core::rail::RAIL_BRIDGE_THICKNESS_M;
+    use naves_core::rail::RAIL_BRIDGE_HANG_M;
     use naves_core::roadfit::Pose;
     use naves_core::roadnet::{
         BridgeOverRoad, BridgeSpan, Rails, Stretch, build_graph, over_crossings,
@@ -3139,7 +3139,7 @@ mod bridges {
                 crossing: c,
             },
         );
-        assert_eq!(t, Some(RAIL_BRIDGE_THICKNESS_M));
+        assert_eq!(t, Some(RAIL_BRIDGE_HANG_M));
         // and the other way: a rail below a road bridge needs the room of its bed under the deck
         let rail = rail_way(7, false, [9, 10], &[(0.0, 0.0), (0.0, 100.0)]);
         let mut deck = super::road(6, &[11, 12], &[(-50.0, 50.0), (50.0, 50.0)]);
