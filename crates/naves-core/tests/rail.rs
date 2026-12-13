@@ -4898,47 +4898,188 @@ mod crossing_bed {
             joints: vec![(0.0, 0.0, 100.0), (50.0, 0.0, 100.0), (100.0, 0.0, 100.0)],
             bridge: vec![],
             junction: vec![],
-            side_slope: vec![],
+            side_slope: vec![0.1, 0.2],
             half_width: 2.5,
             rank: 5,
         }
     }
 
     #[test]
-    fn the_bed_is_raised_over_the_length_of_the_crossing_block_and_nowhere_else() {
+    fn the_bed_is_raised_over_the_length_of_the_crossing_block_and_ramps_down_at_its_own_height() {
+        // R50: four joints, the ramps start at the segment's own height `half_m + ramp_m` from the crossing and the raised joints
+        // stand `half_m` from it; a ramp is never steeper than the fill slope
         let raised = raise_at_crossings(
             &[strip()],
             &[Raise {
                 at: (70.0, 0.0),
                 half_m: 6.0,
                 rise: 0.558,
+                ramp_m: 0.558 / naves_core::rail::RAIL_FILL_SLOPE,
             }],
+            &|_, _| true,
         );
         let joints = &raised[0].joints;
-        // a joint 6 m each side of the crossing, both lifted; the others are as they were
-        let heights: Vec<(f64, f64)> = joints.iter().map(|j| (j.0, j.2)).collect();
+        let heights: Vec<(f64, f64)> = joints
+            .iter()
+            .map(|j| {
+                (
+                    (j.0 * 1000.0).round() / 1000.0,
+                    (j.2 * 1000.0).round() / 1000.0,
+                )
+            })
+            .collect();
         assert_eq!(
             heights,
             [
                 (0.0, 100.0),
                 (50.0, 100.0),
+                (62.884, 100.0),
                 (64.0, 100.558),
                 (76.0, 100.558),
+                (77.116, 100.0),
                 (100.0, 100.0)
             ]
         );
         // the segments follow the joints, each of the road it was part of
-        assert_eq!(raised[0].slots, [0, 1, 1, 1]);
-        assert_eq!(raised[0].side_slope.len(), 4);
-        // a crossing off the strip changes nothing
+        assert_eq!(raised[0].slots, [0, 1, 1, 1, 1, 1]);
+        assert_eq!(raised[0].side_slope, [0.1, 0.2, 0.2, 0.2, 0.2, 0.2]);
+        for pair in joints.windows(2) {
+            let grade = (pair[1].2 - pair[0].2).abs() / (pair[1].0 - pair[0].0);
+            assert!(
+                grade <= naves_core::rail::RAIL_FILL_SLOPE + 1e-9,
+                "{pair:?}"
+            );
+        }
+        // a crossing off the strip changes nothing, and neither does one on a segment the filter refuses
         let far = raise_at_crossings(
             &[strip()],
             &[Raise {
                 at: (70.0, 30.0),
                 half_m: 6.0,
                 rise: 0.558,
+                ramp_m: 1.2,
             }],
+            &|_, _| true,
         );
         assert_eq!(far[0], strip());
+        let refused = raise_at_crossings(
+            &[strip()],
+            &[Raise {
+                at: (70.0, 0.0),
+                half_m: 6.0,
+                rise: 0.558,
+                ramp_m: 1.2,
+            }],
+            &|_, slot| slot == 0,
+        );
+        assert_eq!(refused[0], strip());
+    }
+
+    #[test]
+    fn a_raise_reaches_over_the_joints_of_the_strip_and_a_crossing_at_a_joint_is_found() {
+        // a crossing 0.2 m from a joint, with a raise longer than the segments: every joint within `half_m` is raised, the ones on the
+        // ramp in part, none beyond it
+        let strip = RoadStrip {
+            slots: vec![0, 1, 2, 3],
+            joints: vec![
+                (0.0, 0.0, 10.0),
+                (10.0, 0.0, 10.0),
+                (20.0, 0.0, 10.0),
+                (30.0, 0.0, 10.0),
+                (40.0, 0.0, 10.0),
+            ],
+            bridge: vec![],
+            junction: vec![],
+            side_slope: vec![],
+            half_width: 3.0,
+            rank: 3,
+        };
+        let raised = raise_at_crossings(
+            &[strip],
+            &[Raise {
+                at: (20.2, 2.5),
+                half_m: 4.0,
+                rise: 0.4,
+                ramp_m: 8.0,
+            }],
+            &|_, _| true,
+        );
+        let heights: Vec<(f64, f64)> = raised[0]
+            .joints
+            .iter()
+            .map(|j| {
+                (
+                    (j.0 * 1000.0).round() / 1000.0,
+                    (j.2 * 1000.0).round() / 1000.0,
+                )
+            })
+            .collect();
+        assert_eq!(
+            heights,
+            [
+                (0.0, 10.0),
+                (8.2, 10.0),
+                (10.0, 10.09),
+                (16.2, 10.4),
+                (20.0, 10.4),
+                (24.2, 10.4),
+                (30.0, 10.11),
+                (32.2, 10.0),
+                (40.0, 10.0)
+            ]
+        );
+        assert_eq!(raised[0].slots, [0, 0, 1, 1, 2, 2, 3, 3]);
+    }
+}
+
+mod chord_levels {
+    use naves_core::profile::RoadStrip;
+    use naves_core::roadfit::Pose;
+    use naves_core::roadplace::{PlacedKind, PlacedRoad, Slot, rail_levels};
+
+    #[test]
+    fn a_piece_takes_its_height_and_grade_from_its_own_two_ends_whatever_joints_lie_between() {
+        // R50: a joint inserted inside a piece (a raise, a junction patch) does not pitch the piece: its grade is the chord from its
+        // start to its end, its height at the origin the chord's there (the mean of the ends at the middle)
+        let pose = |x: f64| Pose {
+            x,
+            y: 0.0,
+            heading: std::f64::consts::FRAC_PI_2,
+        };
+        let piece = PlacedRoad {
+            slot: Slot {
+                stretch: "r".to_string(),
+                index: 0,
+            },
+            kind: PlacedKind::Piece,
+            family: naves_core::catalog::Family::Rail,
+            drivable: false,
+            model: "m".to_string(),
+            origin: pose(12.5),
+            start: pose(0.0),
+            end: pose(25.0),
+            width: 5.0,
+            scale: 1.0,
+            abreast: 1,
+        };
+        // a strip whose piece is split at 12.3 m and 12.7 m, the middle raised by half a metre
+        let strip = RoadStrip {
+            slots: vec![0, 0, 0],
+            joints: vec![
+                (0.0, 0.0, 100.0),
+                (12.3, 0.0, 100.8),
+                (12.7, 0.0, 100.8),
+                (25.0, 0.0, 100.5),
+            ],
+            bridge: vec![],
+            junction: vec![],
+            side_slope: vec![],
+            half_width: 2.5,
+            rank: 5,
+        };
+        let levels = rail_levels(std::slice::from_ref(&piece), &[strip]);
+        let level = levels[0].unwrap();
+        assert!((level.grade - 0.02).abs() < 1e-9, "{level:?}");
+        assert!((level.height - 100.25).abs() < 1e-9, "{level:?}");
     }
 }

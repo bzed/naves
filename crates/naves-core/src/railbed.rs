@@ -299,39 +299,133 @@ fn length_steps(length: f64, step: f64) -> u32 {
     steps
 }
 
-/// A place where a road crosses a railway level: the bed is raised there, so that the ground under the crossing block reaches the
-/// road's surface.
+/// A place where a road crosses a railway level: the ground is raised there along a strip (the rail's bed, so that the ground under
+/// the crossing block reaches the road's surface; or, in the grid solve, the road, which gets the hump of the block).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Raise {
     /// Where the lines cross.
     pub at: (f64, f64),
-    /// Half the length of the raised part along the rail, in metres (half the road's width over the sine of the crossing angle,
-    /// plus a margin).
+    /// Half the length of the raised part along the strip, in metres (for a bed: half the road's width over the sine of the
+    /// crossing angle, plus a margin).
     pub half_m: f64,
-    /// How far the bed is raised above the rail's profile, in metres ([`crate::rail::crossing_rise_m`]).
+    /// How far the strip is raised, in metres ([`crate::rail::crossing_rise_m`]).
     pub rise: f64,
+    /// The length of the ramp at each end of the raised part, in metres: the strip climbs from its own height to the raised one
+    /// over this much (a bed at no more than its fill slope, `rise / RAIL_FILL_SLOPE`; a road at its own grade limit).
+    pub ramp_m: f64,
 }
 
-/// `strips` with the bed raised by each of `raises` over its length: a joint is added on each side of the crossing (`half_m` from
-/// it along the segment, at the segment's own height there) and the two joints, which now bracket the crossing, are lifted by the
-/// `rise`, so the ground under the crossing block and the ramp beside it (one block's margin long) follow the road. A crossing that
-/// is not on a segment of a strip is ignored.
+/// The farthest a crossing may lie from a segment of a strip that is raised for it, in metres.
+const RAISE_REACH_M: f64 = 3.0;
+
+/// `strips` with each of `raises` added: the segment nearest to the crossing (within 3 m, and only one that `on` accepts for the
+/// index of the raise and the segment's slot) gives the place along the strip, and the strip gets four joints there, at the strip's own height:
+/// `half_m + ramp_m` and `half_m` before and after the crossing. Every joint within `half_m` of the crossing (along the strip) is
+/// lifted by the `rise`, those on a ramp by their part of it, none beyond: the ground under the crossing block and the ramps
+/// beside it follow the road, and no ramp runs on to whatever joint happens to be near. A crossing that is not on a segment of a
+/// strip changes nothing.
 #[must_use]
-pub fn raise_at_crossings(strips: &[RoadStrip], raises: &[Raise]) -> Vec<RoadStrip> {
+pub fn raise_at_crossings(
+    strips: &[RoadStrip],
+    raises: &[Raise],
+    on: &dyn Fn(usize, usize) -> bool,
+) -> Vec<RoadStrip> {
     let mut out = strips.to_vec();
-    for raise in raises {
+    for (index, raise) in raises.iter().enumerate() {
         for strip in &mut out {
-            raise_strip(strip, raise);
+            if let Some(foot) = foot_on(strip, raise, &|slot| on(index, slot)) {
+                raise_strip(strip, raise, foot);
+            }
         }
     }
     out
 }
 
-fn raise_strip(strip: &mut RoadStrip, raise: &Raise) {
-    // the segment the crossing lies on: the nearest one within 2 m
-    let mut best: Option<(f64, usize, f64)> = None;
+/// The parts of `strips` that `raises` lift ([`raise_at_crossings`]), each a strip of its own from the start of its first ramp to
+/// the end of its last, raised: what the ground near the crossings is shaped to again after a solve that had no room for the rise
+/// (the grid solve, which has one ground for the road and the rail). Their ends stand at the strip's own height.
+#[must_use]
+pub fn raised_parts(
+    strips: &[RoadStrip],
+    raises: &[Raise],
+    on: &dyn Fn(usize, usize) -> bool,
+) -> Vec<RoadStrip> {
+    let mut out = Vec::new();
+    for (index, raise) in raises.iter().enumerate() {
+        for strip in strips {
+            let Some(foot) = foot_on(strip, raise, &|slot| on(index, slot)) else {
+                continue;
+            };
+            let mut lifted = strip.clone();
+            raise_strip(&mut lifted, raise, foot);
+            let reach = raise.half_m + raise.ramp_m;
+            let along = arc_lengths(&lifted.joints);
+            let inside: Vec<usize> = along
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| (*s - foot).abs() <= reach + 1e-6)
+                .map(|(i, _)| i)
+                .collect();
+            let (Some(&first), Some(&last)) = (inside.first(), inside.last()) else {
+                continue;
+            };
+            if last <= first {
+                continue;
+            }
+            let cut = |v: &[bool]| -> Vec<bool> {
+                v.get(first..last).map(<[bool]>::to_vec).unwrap_or_default()
+            };
+            out.push(RoadStrip {
+                slots: lifted
+                    .slots
+                    .get(first..last)
+                    .map(<[usize]>::to_vec)
+                    .unwrap_or_default(),
+                joints: lifted
+                    .joints
+                    .get(first..=last)
+                    .map(<[(f64, f64, f64)]>::to_vec)
+                    .unwrap_or_default(),
+                bridge: cut(&lifted.bridge),
+                junction: cut(&lifted.junction),
+                side_slope: lifted
+                    .side_slope
+                    .get(first..last)
+                    .map(<[f64]>::to_vec)
+                    .unwrap_or_default(),
+                half_width: lifted.half_width,
+                rank: lifted.rank,
+            });
+        }
+    }
+    out
+}
+
+/// The distance of every joint of `joints` from the first along the strip, in metres (on the map, not along the slope).
+fn arc_lengths(joints: &[(f64, f64, f64)]) -> Vec<f64> {
+    let mut along = Vec::with_capacity(joints.len());
+    let mut sum = 0.0;
+    let mut last: Option<&(f64, f64, f64)> = None;
+    for j in joints {
+        if let Some(l) = last {
+            sum += (j.0 - l.0).hypot(j.1 - l.1);
+        }
+        along.push(sum);
+        last = Some(j);
+    }
+    along
+}
+
+/// Where along `strip` (metres from its first joint) the crossing of `raise` lies: the foot of the crossing on the nearest segment
+/// that `on` accepts, within [`RAISE_REACH_M`]; `None` where there is none.
+fn foot_on(strip: &RoadStrip, raise: &Raise, on: &dyn Fn(usize) -> bool) -> Option<f64> {
+    let along = arc_lengths(&strip.joints);
+    let mut best: Option<(f64, f64)> = None;
     for (k, pair) in strip.joints.windows(2).enumerate() {
         let [a, b] = pair else { continue };
+        if !strip.slots.get(k).is_some_and(|slot| on(*slot)) {
+            continue;
+        }
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let len2 = dx * dx + dy * dy;
         if len2 <= 0.0 {
@@ -339,67 +433,79 @@ fn raise_strip(strip: &mut RoadStrip, raise: &Raise) {
         }
         let t = (((raise.at.0 - a.0) * dx + (raise.at.1 - a.1) * dy) / len2).clamp(0.0, 1.0);
         let d = (raise.at.0 - a.0 - t * dx).hypot(raise.at.1 - a.1 - t * dy);
-        if d < 2.0 && best.is_none_or(|(least, _, _)| d < least) {
-            best = Some((d, k, t));
+        if d < RAISE_REACH_M && best.is_none_or(|(least, _)| d < least) {
+            best = Some((d, along.get(k).copied().unwrap_or(0.0) + t * len2.sqrt()));
         }
     }
-    let Some((_, k, t)) = best else { return };
-    let (Some(&a), Some(&b)) = (strip.joints.get(k), strip.joints.get(k + 1)) else {
+    if best.is_none() && !strip.joints.is_empty() {
+        tracing::trace!(at = ?raise.at, "no segment of the strip within {RAISE_REACH_M} m of the crossing");
+    }
+    best.map(|(_, foot)| foot)
+}
+
+/// Raises `strip` for `raise`, whose crossing lies `foot` metres along it (see [`raise_at_crossings`]).
+fn raise_strip(strip: &mut RoadStrip, raise: &Raise, foot: f64) {
+    let half = raise.half_m.max(0.0);
+    let ramp = raise.ramp_m.max(0.0);
+    for target in [
+        foot - half - ramp,
+        foot - half,
+        foot + half,
+        foot + half + ramp,
+    ] {
+        insert_joint(strip, target);
+    }
+    let along = arc_lengths(&strip.joints);
+    for (joint, s) in strip.joints.iter_mut().zip(along) {
+        let d = (s - foot).abs();
+        let part = if d <= half + 1e-9 {
+            1.0
+        } else if ramp > 0.0 && d < half + ramp {
+            1.0 - (d - half) / ramp
+        } else {
+            0.0
+        };
+        joint.2 += raise.rise * part;
+    }
+}
+
+/// Adds a joint to `strip` `at` metres along it, at the strip's own height there, splitting the segment it lies in (its flags and
+/// its slot go to both parts). Nothing is added at or beyond an end, nor within a millimetre of a joint.
+fn insert_joint(strip: &mut RoadStrip, at: f64) {
+    let along = arc_lengths(&strip.joints);
+    let Some(k) = along.windows(2).position(|w| match w {
+        [a, b] => at > a + 1e-3 && at < b - 1e-3,
+        _ => false,
+    }) else {
         return;
     };
-    let length = (b.0 - a.0).hypot(b.1 - a.1);
-    let span = raise.half_m / length;
-    let (from, to) = ((t - span).max(0.0), (t + span).min(1.0));
-    let at = |u: f64| {
+    let (Some(&a), Some(&b), Some(&sa), Some(&sb)) = (
+        strip.joints.get(k),
+        strip.joints.get(k + 1),
+        along.get(k),
+        along.get(k + 1),
+    ) else {
+        return;
+    };
+    let t = (at - sa) / (sb - sa);
+    strip.joints.insert(
+        k + 1,
         (
-            a.0 + u * (b.0 - a.0),
-            a.1 + u * (b.1 - a.1),
-            a.2 + u * (b.2 - a.2),
-        )
-    };
-    // the new joints: one at each side of the crossing, unless the end of the segment is there
-    let ins_from = from > 1e-6;
-    let ins_to = to < 1.0 - 1e-6;
-    let added = usize::from(ins_from) + usize::from(ins_to);
-    let mut joints: Vec<(f64, f64, f64)> = strip.joints.get(..=k).unwrap_or_default().to_vec();
-    if ins_from {
-        joints.push(at(from));
+            a.0 + t * (b.0 - a.0),
+            a.1 + t * (b.1 - a.1),
+            a.2 + t * (b.2 - a.2),
+        ),
+    );
+    if let Some(&slot) = strip.slots.get(k) {
+        strip.slots.insert(k + 1, slot);
     }
-    if ins_to {
-        joints.push(at(to));
+    if let Some(&flag) = strip.bridge.get(k) {
+        strip.bridge.insert(k + 1, flag);
     }
-    joints.extend(strip.joints.get(k + 1..).unwrap_or_default());
-    let idx_from = if ins_from { k + 1 } else { k };
-    let idx_to = if ins_to {
-        k + 1 + usize::from(ins_from)
-    } else {
-        k + 1 + added
-    };
-    for i in [idx_from, idx_to] {
-        if let Some(j) = joints.get_mut(i) {
-            j.2 += raise.rise;
-        }
+    if let Some(&flag) = strip.junction.get(k) {
+        strip.junction.insert(k + 1, flag);
     }
-    // the per-segment arrays: segment k becomes `added + 1` segments
-    let segments = strip.joints.len().saturating_sub(1);
-    let spread = |i: usize| if i == k { added + 1 } else { 1 };
-    let flags = |v: &[bool]| -> Vec<bool> {
-        (0..segments)
-            .flat_map(|i| std::iter::repeat_n(v.get(i).copied().unwrap_or(false), spread(i)))
-            .collect()
-    };
-    strip.bridge = flags(&strip.bridge);
-    strip.junction = flags(&strip.junction);
-    strip.side_slope = (0..segments)
-        .flat_map(|i| {
-            std::iter::repeat_n(strip.side_slope.get(i).copied().unwrap_or(0.0), spread(i))
-        })
-        .collect();
-    strip.slots = strip
-        .slots
-        .iter()
-        .enumerate()
-        .flat_map(|(i, v)| std::iter::repeat_n(*v, spread(i)))
-        .collect();
-    strip.joints = joints;
+    if let Some(&slope) = strip.side_slope.get(k) {
+        strip.side_slope.insert(k + 1, slope);
+    }
 }

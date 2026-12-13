@@ -1094,6 +1094,99 @@ fn check_crossing(on: &naves_export::generate::Generated) {
 }
 
 #[test]
+fn a_level_crossing_bends_no_track_piece_and_the_road_rises_to_the_block() {
+    check_crossing_track(false);
+}
+
+#[test]
+fn a_level_crossing_bends_no_track_piece_and_the_road_rises_to_the_block_in_the_grid_solve() {
+    check_crossing_track(true);
+}
+
+/// R50: a rigid piece cannot dip under a crossing block. Every piece of the double track within 60 m of the block of the tertiary
+/// road keeps the rail grade, the road's surface meets the block's top, and the bed, raised under the block, is back at the rail's
+/// profile a few metres beyond the raised part and its ramp.
+fn check_crossing_track(grid: bool) {
+    let (_dir, env, proj) = setup();
+    let mut p = project_full(&proj, crossing_ways());
+    if grid {
+        p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    }
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let block = on
+        .objects
+        .iter()
+        .zip(&on.heights)
+        .find(|(o, _)| o.model == naves_core::rail::CROSSING_BLOCK_10)
+        .map(|(o, h)| (o.x, o.y, o.yaw, f64::from(*h)))
+        .unwrap();
+    let pieces = stretch_objects(&on, "20:");
+    let near: Vec<_> = pieces
+        .iter()
+        .filter(|q| (q.2 - block.0).hypot(q.3 - block.1) < 60.0)
+        .collect();
+    assert!(near.len() >= 3, "{pieces:?}");
+    // the nearest joint between two pieces lies this far from the crossing
+    let joint = pieces
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, b] => {
+                Some((f64::midpoint(a.2, b.2) - block.0).hypot(f64::midpoint(a.3, b.3) - block.1))
+            }
+            _ => None,
+        })
+        .fold(f64::INFINITY, f64::min);
+    for q in &near {
+        assert!(
+            q.5.tan().abs() <= naves_core::rail::RAIL_MAX_GRADE + 0.005,
+            "a piece {:.0} m from the crossing (the nearest joint {joint:.2} m from it) pitched {:.3}: {near:?}",
+            (q.2 - block.0).hypot(q.3 - block.1),
+            q.5.tan()
+        );
+    }
+    // the road and the rail meet at the block in both solves, and no piece is steeper than the rail grade
+    assert!(
+        findings(&on, "rail_level_crossing_step").is_empty()
+            && findings(&on, "rail_grade").is_empty(),
+        "{:?}",
+        on.violations
+    );
+    // the road's surface (the ground at the crossing) is the block's top
+    let top = block.3 + naves_core::rail::CROSSING_BLOCK_TOP_Y;
+    let ground = f64::from(on.heightmap.sample(block.0, block.1).height);
+    assert!(
+        (top - ground).abs() < 0.02,
+        "block top {top} against the road {ground}"
+    );
+    // along the rail, beyond the raised part (half the road's width and a metre), its ramp and 4 m more, the ground is the rail's
+    // profile: the height of the piece there plus its sink, along its pitch
+    let sink = naves_core::rail::RAIL_SINK_M;
+    for side in [1.0, -1.0] {
+        let d = 14.0;
+        let at = (
+            block.0 + side * d * block.2.sin(),
+            block.1 + side * d * block.2.cos(),
+        );
+        // the straight piece nearest to it: x, y, yaw, height, pitch (the pitch along its own yaw)
+        let piece = pitched_pieces(&on, "20:")
+            .into_iter()
+            .min_by(|a, b| {
+                (a.0 - at.0)
+                    .hypot(a.1 - at.1)
+                    .total_cmp(&(b.0 - at.0).hypot(b.1 - at.1))
+            })
+            .unwrap();
+        let along = (at.0 - piece.0) * piece.2.sin() + (at.1 - piece.1) * piece.2.cos();
+        let profile = piece.3 + sink + along * piece.4.tan();
+        let ground = f64::from(on.heightmap.sample(at.0, at.1).height);
+        assert!(
+            (ground - profile).abs() < 0.03,
+            "{d} m from the crossing on side {side}: ground {ground} against the profile {profile} (piece {piece:?}, block {block:?})"
+        );
+    }
+}
+
+#[test]
 fn track_pieces_sink_into_the_bed_by_the_sink_of_their_set() {
     let (_dir, env, proj) = setup();
     let p = project_full(&proj, rails_and(|w| w.road = false));

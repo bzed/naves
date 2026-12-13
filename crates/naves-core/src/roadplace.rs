@@ -4190,39 +4190,48 @@ pub struct RailLevel {
 }
 
 /// The level of every rail piece of `pieces` (flat, chain after chain, as [`rail_chains`] gives them) on the solved
-/// `strips` (whose `slots` index `pieces`): the profile's height at the piece's origin and its grade along the
-/// piece. The result has one entry per piece; `None` for a piece no strip holds.
+/// `strips` (whose `slots` index `pieces`): the piece is rigid, so its grade is the chord from the profile at its start (the first
+/// joint of its segments) to the profile at its end (the last one), rise over run in the direction of the strip, and its height is
+/// the chord's at the piece's origin (the mean of the two ends for an origin in the middle). A joint the solve or a raise added
+/// inside the piece does not pitch it (ruling R50). The result has one entry per piece; `None` for a piece no strip holds.
 #[must_use]
 pub fn rail_levels(
     pieces: &[PlacedRoad],
     strips: &[crate::profile::RoadStrip],
 ) -> Vec<Option<RailLevel>> {
-    let mut levels: Vec<Option<RailLevel>> = vec![None; pieces.len()];
+    // the first and the last joint of the segments of each piece
+    type Joint = (f64, f64, f64);
+    let mut ends: Vec<Option<(Joint, Joint)>> = vec![None; pieces.len()];
     for strip in strips {
         for (k, pair) in strip.joints.windows(2).enumerate() {
             let (Some(&slot), [a, b]) = (strip.slots.get(k), pair) else {
                 continue;
             };
-            let (Some(piece), Some(entry)) = (pieces.get(slot), levels.get_mut(slot)) else {
-                continue;
-            };
-            let run = (b.0 - a.0).hypot(b.1 - a.1);
-            if run <= 0.0 {
-                continue;
+            if let Some(entry) = ends.get_mut(slot) {
+                match entry {
+                    Some((_, last)) => *last = *b,
+                    None => *entry = Some((*a, *b)),
+                }
             }
-            // the height at the point of the segment nearest the piece's origin
-            let t = (((piece.origin.x - a.0) * (b.0 - a.0) + (piece.origin.y - a.1) * (b.1 - a.1))
-                / (run * run))
-                .clamp(0.0, 1.0);
-            let level = RailLevel {
-                height: a.2 + t * (b.2 - a.2),
-                grade: (b.2 - a.2) / run,
-            };
-            // the first segment of the piece decides (a piece is one segment unless the solve split it)
-            entry.get_or_insert(level);
         }
     }
-    levels
+    ends.iter()
+        .zip(pieces)
+        .map(|(ends, piece)| {
+            let (a, b) = (*ends)?;
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let run2 = dx * dx + dy * dy;
+            if run2 <= 0.0 {
+                return None;
+            }
+            let t = (((piece.origin.x - a.0) * dx + (piece.origin.y - a.1) * dy) / run2)
+                .clamp(0.0, 1.0);
+            Some(RailLevel {
+                height: a.2 + t * (b.2 - a.2),
+                grade: (b.2 - a.2) / run2.sqrt(),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

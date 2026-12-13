@@ -248,6 +248,13 @@ crossing: the bridge passes over (a level-crossing tag on a bridge is ignored). 
 in height makes a bridge of the road on the higher ground, which keeps 5.5 m over the rail (a railway bridge over a road
 keeps 4.5 m); `rail_clearance` reports a clearance that could not be kept.
 
+A piece of track is rigid: it is pitched along the chord of the rail's profile from its one end to the other, so a crossing
+never bends it. At a level crossing the road, not the track, rises to the top of the crossing block (0.56 m above the
+rail's profile, 0.19 m on a narrow-gauge line) over the width of the bed, with ramps at the road's own grade limit, and
+the bed under the block is raised to the road and falls back to the rail's profile just beyond it. The joint height solve
+ties the road to the block's top; the grid height solve, which has one ground for both, solves them at one height and then
+gives the road its hump and shapes the ground around the crossing again.
+
 A railway that OpenStreetMap marks as a bridge (`bridge=*`), and an untagged railway that passes over a road on higher
 ground, gets a chain of the game's rail bridge models in place of track: a `Rail_Bridge_15_End` at each end (the ramp end
 outward), `Rail_Bridge_40` as many as fit and `Rail_Bridge_15` to fill, end to end by the models' own end points. The
