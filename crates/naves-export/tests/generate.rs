@@ -855,6 +855,32 @@ fn a_rail_beside_a_road_is_moved_away_to_the_clearance_and_what_is_left_short_is
 }
 
 #[test]
+fn the_move_away_from_a_road_leaves_less_short_than_there_was() {
+    // R51: what is short after the fit (on the lines as placed) is measured against the room fixed on the line of OpenStreetMap, and
+    // the move must lessen it in all: the road 4 m from the double track along the whole map, in both solves
+    for grid in [false, true] {
+        let (_dir, env, proj) = setup();
+        let mut p = project_full(&proj, rails_and(|w| w.beside = true));
+        if grid {
+            p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+        }
+        let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+        let rail = on.rail.as_ref().unwrap();
+        let total = |runs: &[naves_export::generate::ClearanceRun]| -> f64 {
+            runs.iter().map(|r| r.shortfall_m * r.length_m).sum()
+        };
+        let (before, after) = (total(&rail.clearance_before), total(&rail.clearance_after));
+        assert!(before > 0.0, "{:?}", rail.clearance_before);
+        assert!(
+            after < before,
+            "grid {grid}: {after} short after the move, {before} before: {:?} -> {:?}",
+            rail.clearance_before,
+            rail.clearance_after
+        );
+    }
+}
+
+#[test]
 fn side_by_side_rail_and_road_conflict_is_reported() {
     let (_dir, env, proj) = setup();
     let p = project_full(

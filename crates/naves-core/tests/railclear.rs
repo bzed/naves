@@ -247,3 +247,83 @@ fn a_rail_below_a_road_on_a_slope_needs_the_room_of_the_slope_between_them() {
     let middle = pushed.iter().find(|p| (p.1 - 200.0).abs() < 2.0).unwrap();
     assert!(middle.0 - 103.5 >= 6.0 + 2.0, "{middle:?}");
 }
+
+// --- ruling R51: the room is measured once, on the line as it was, and a push must reduce what is short ---------------------------
+
+#[test]
+fn a_road_far_up_a_hillside_is_no_neighbour() {
+    // the road's edge is 26.5 m from the track and 20 m higher: the slope between them would need 34 m, but a road whose edge is
+    // beyond the reach of 15 m is held to the level-ground clearance only, which it has
+    let road = road_at(100.0, 3.5);
+    let line: Vec<(f64, f64)> = (0..=100).map(|k| (130.0, f64::from(k) * 4.0)).collect();
+    let hill = around(vec![road], std::slice::from_ref(&line))
+        .with_ground(ground(200, |x| 120.0 - (x - 100.0).max(0.0) * 0.7));
+    let short = shortfalls(&line, &hill, RAIL_ROAD_CLEARANCE_M);
+    assert!(short.is_empty(), "{short:?}");
+}
+
+#[test]
+fn the_push_on_a_hillside_moves_the_line_by_what_the_line_lacked_and_no_further() {
+    // the ground falls away from the road at 1:2; at the track (6 m from the road's edge) it is 3 m lower, so the room needed is the
+    // bed's half, 4.5 m of cut slope and the ditch: 8.5 m, 2.5 m more than there is. Measured on the line as it was, the move is
+    // 2.5 m; measured again on the moved line the fall grows with every metre and the move chases it to the cap
+    let road = road_at(100.0, 3.5);
+    let line: Vec<(f64, f64)> = (0..=100).map(|k| (109.5, f64::from(k) * 4.0)).collect();
+    let hill = around(vec![road], std::slice::from_ref(&line))
+        .with_ground(ground(200, |x| 100.0 - (x - 103.5) * 0.5));
+    let (pushed, _) = push_from_roads(&line, &hill, RAIL_ROAD_CLEARANCE_M, &accept).unwrap();
+    let middle = pushed.iter().find(|p| (p.1 - 200.0).abs() < 2.0).unwrap();
+    let need =
+        naves_core::rail::RAIL_BED_SINGLE_M / 2.0 + 3.0 / naves_core::rail::RAIL_CUT_SLOPE + 1.5;
+    assert!(
+        middle.0 - 103.5 >= need - 0.1 && middle.0 - 103.5 <= need + 0.5,
+        "{middle:?}: {} m from the road's edge, {need} m needed",
+        middle.0 - 103.5
+    );
+}
+
+#[test]
+fn a_push_that_only_moves_the_shortfall_to_another_road_is_dropped() {
+    // the track runs between two roads and is short of both: a move away from one is as much closer to the other, the summed
+    // shortfall does not go down, and the line stays
+    let line: Vec<(f64, f64)> = (0..=100).map(|k| (8.0, f64::from(k) * 4.0)).collect();
+    let near = around(
+        vec![road_at(0.0, 3.5), road_at(16.5, 3.5)],
+        std::slice::from_ref(&line),
+    );
+    assert_ne!(shortfalls(&line, &near, RAIL_ROAD_CLEARANCE_M).len(), 0);
+    assert!(push_from_roads(&line, &near, RAIL_ROAD_CLEARANCE_M, &accept).is_none());
+}
+
+#[test]
+fn a_road_that_ends_at_the_line_is_a_crossing_at_its_foot() {
+    // a road that comes up to the track and ends 2 m short of it (a yard's access, a level crossing whose road the data cut) is
+    // the crossing's zone, not a neighbour
+    let road = Neighbour {
+        line: vec![(-200.0, 200.0), (-2.0, 200.0)],
+        half_width: 3.5,
+    };
+    let short = shortfalls(
+        &rail(0.0),
+        &around(vec![road], &[rail(0.0)]),
+        RAIL_ROAD_CLEARANCE_M,
+    );
+    assert!(short.is_empty(), "{short:?}");
+}
+
+#[test]
+fn a_sample_the_lead_lets_move_less_than_it_needs_moves_as_far_as_it_may() {
+    // a line of 160 m with the road along it 2 m too close: in its middle, 80 m from both ends, the lead allows 1.6 m. Every sample
+    // needs more than it may move; each is pushed as far as it may (the smoothing of the bend takes some of it in the middle), the
+    // line is not left where it was
+    let road = road_at(0.0, 3.5);
+    let line: Vec<(f64, f64)> = (0..=40).map(|k| (7.5, f64::from(k) * 4.0)).collect();
+    let near = around(vec![road], std::slice::from_ref(&line));
+    let (pushed, _) = push_from_roads(&line, &near, RAIL_ROAD_CLEARANCE_M, &accept).unwrap();
+    let middle = pushed.iter().find(|p| (p.1 - 80.0).abs() < 1e-6).unwrap();
+    let allowed = (80.0 - LEAD_M) / 25.0;
+    assert!(
+        middle.0 - 7.5 >= allowed / 2.0,
+        "{middle:?}, {allowed} m allowed"
+    );
+}

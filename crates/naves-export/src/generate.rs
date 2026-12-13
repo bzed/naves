@@ -1749,29 +1749,25 @@ pub struct ClearanceRun {
     pub shortfall_m: f64,
     /// The length of the run in metres.
     pub length_m: f64,
+    /// What the run lacks in all, in square metres: the shortfall times the length of the line, summed over the run.
+    pub summed_m2: f64,
 }
 
-/// The runs of the stretches of `rails` that are closer to a road of `neighbours` than the clearance (abandoned lines, bridges and
-/// tunnels are not looked at: a trackbed ranks below the roads).
+/// The runs of the stretches of `rails` that are closer to a road of `around` (`ids` name the roads) than the room `targets` fixed
+/// for each stretch on its line as it was (ruling R51); a stretch with no targets (an abandoned line, a bridge, a tunnel: a trackbed
+/// ranks below the roads) is not looked at.
 fn clearance_table(
     rails: &naves_core::roadnet::Rails,
-    roads: &RailRoads<'_>,
-    tags: &dyn Fn(&naves_core::roadnet::Stretch) -> (bool, bool, u8),
+    around: &naves_core::railclear::Surroundings,
+    ids: &[String],
+    targets: &BTreeMap<String, naves_core::railclear::Targets>,
 ) -> Vec<ClearanceRun> {
     let mut out = Vec::new();
     for stretch in &rails.stretches {
-        if stretch.bridge
-            || stretch.tunnel
-            || tags(stretch).0
-            || !naves_core::catalog::Family::RAILS.contains(&stretch.family)
-        {
+        let Some(targets) = targets.get(&stretch.id) else {
             continue;
-        }
-        let found = naves_core::railclear::shortfalls(
-            &stretch.points,
-            &roads.around,
-            naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
-        );
+        };
+        let found = naves_core::railclear::shortfalls_against(&stretch.points, targets, around);
         let mut road_ids: Vec<usize> = found.iter().map(|f| f.road).collect();
         road_ids.sort_unstable();
         road_ids.dedup();
@@ -1799,14 +1795,15 @@ fn clearance_table(
                 else {
                     continue;
                 };
+                let all: Vec<naves_core::railclear::Shortfall> = run.iter().map(|f| **f).collect();
                 out.push(ClearanceRun {
                     stretch: stretch.id.clone(),
-                    road: roads.ids.get(road).cloned().unwrap_or_default(),
+                    road: ids.get(road).cloned().unwrap_or_default(),
                     at: worst.at,
                     distance_m: worst.distance_m,
                     shortfall_m: worst.shortfall_m,
-                    length_m: f64::from(u32::try_from(run.len()).unwrap_or(u32::MAX))
-                        * naves_core::railclear::STEP_M,
+                    length_m: run.iter().map(|f| f.length_m).sum(),
+                    summed_m2: naves_core::railclear::summed(&all),
                 });
             }
         }
@@ -3211,6 +3208,9 @@ fn closure_miss(
     })
 }
 
+/// The most rounds in which the moves of the lines that came out worse are dropped and the track is fitted again.
+const PUSH_ROUNDS: usize = 3;
+
 /// What a railway keeps its distance from: the vehicle roads as the build placed them (after the clean-up), by stretch id, and the
 /// test for the water a pushed line must not enter.
 struct RailRoads<'a> {
@@ -3332,49 +3332,109 @@ fn place_rails(
         .collect();
     // the roads a railway keeps its distance from (R39): the roads as placed, their half widths; the roads never move
     let just_neighbours: Vec<naves_core::railclear::Neighbour> = roads.around.roads().to_vec();
-    // a line that runs closer to a road than the clearance is moved away from it before the track is fitted; the bed's own cut and
-    // fill make the room it stands on
-    track.clearance_before = clearance_table(rails, roads, &tags);
     track.neighbours.clone_from(&just_neighbours);
-    let mut pushed_stretches = rails.stretches.clone();
-    for stretch in &mut pushed_stretches {
-        let kept = stretch.bridge
+    // the room each line needs, fixed on the line as it was (R51): the moves and the lines the fit makes of it are measured
+    // against it. A trackbed, a bridge, a tunnel are not moved and not measured
+    let pushable = |stretch: &naves_core::roadnet::Stretch| {
+        !(stretch.bridge
             || stretch.tunnel
             || tags(stretch).0
-            || !naves_core::catalog::Family::RAILS.contains(&stretch.family);
-        if kept {
+            || !naves_core::catalog::Family::RAILS.contains(&stretch.family))
+    };
+    let targets: BTreeMap<String, naves_core::railclear::Targets> = rails
+        .stretches
+        .iter()
+        .filter(|s| pushable(s))
+        .map(|s| {
+            let bed = if tags(s).2 >= 2 {
+                RAIL_BED_DOUBLE_M
+            } else {
+                RAIL_BED_SINGLE_M
+            };
+            (
+                s.id.clone(),
+                roads.around.targets(
+                    &s.points,
+                    bed / 2.0,
+                    naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+                ),
+            )
+        })
+        .collect();
+    let short_of = |id: &str, line: &[(f64, f64)]| {
+        targets.get(id).map_or(0.0, |t| {
+            naves_core::railclear::summed(&naves_core::railclear::shortfalls_against(
+                line,
+                t,
+                &roads.around,
+            ))
+        })
+    };
+    track.clearance_before = clearance_table(rails, &roads.around, &roads.ids, &targets);
+    // a line that runs closer to a road than the clearance is moved away from it before the track is fitted, if that lessens what
+    // it lacks; the bed's own cut and fill make the room it stands on
+    let mut pushes: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
+    for stretch in rails.stretches.iter().filter(|s| pushable(s)) {
+        let Some(own) = targets.get(&stretch.id) else {
             continue;
-        }
+        };
         // a push that puts the line into water the line was not in is dropped
         let wet = |line: &[(f64, f64)]| line.iter().filter(|p| (roads.in_water)(**p)).count();
         let wet_before = wet(&stretch.points);
-        if let Some((line, moved)) = naves_core::railclear::push_from_roads(
+        if let Some((line, moved)) = naves_core::railclear::push_from_roads_with(
             &stretch.points,
             &roads.around,
-            naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+            own,
             &|line| wet(line) <= wet_before,
         ) {
-            stretch.points = line;
+            pushes.insert(stretch.id.clone(), line);
             track.clearance_moved_m = track.clearance_moved_m.max(moved);
         }
     }
-    // a stretch that was moved keeps the line of OpenStreetMap as its last candidate
-    let alternatives: BTreeMap<String, Vec<(f64, f64)>> = pushed_stretches
-        .iter()
-        .zip(&rails.stretches)
-        .filter(|(pushed, original)| pushed.points != original.points)
-        .map(|(_, original)| (original.id.clone(), original.points.clone()))
-        .collect();
-    let (stretches, mut lines, widening) = place_widened_rails_with(
-        catalog,
-        &pushed_stretches,
-        &alternatives,
-        &|s| tags(s).1,
-        &|s| tags(s).0,
-        &|s| s.tunnel || tags(s).0,
-        strict_nodes,
-        &road_lines,
-    );
+    // the fit with the moved lines of `kept`; a stretch that was moved keeps the line of OpenStreetMap as its last candidate
+    let fit = |kept: &BTreeMap<String, Vec<(f64, f64)>>| {
+        let mut pushed_stretches = rails.stretches.clone();
+        let mut alternatives: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
+        for stretch in &mut pushed_stretches {
+            if let Some(line) = kept.get(&stretch.id) {
+                alternatives.insert(stretch.id.clone(), stretch.points.clone());
+                stretch.points.clone_from(line);
+            }
+        }
+        place_widened_rails_with(
+            catalog,
+            &pushed_stretches,
+            &alternatives,
+            &|s| tags(s).1,
+            &|s| tags(s).0,
+            &|s| s.tunnel || tags(s).0,
+            strict_nodes,
+            &road_lines,
+        )
+    };
+    let mut kept = pushes;
+    let mut fitted = fit(&kept);
+    // a moved line is kept only where the line the fit made of it lacks less than the line of OpenStreetMap does (the total cannot
+    // rise); else its move is dropped and the track fitted again
+    for _ in 0..PUSH_ROUNDS {
+        let worse: BTreeSet<String> = kept
+            .keys()
+            .filter(|id| {
+                let osm = rails.stretches.iter().find(|s| &s.id == *id);
+                let chosen = fitted.0.iter().find(|s| &s.id == *id);
+                osm.zip(chosen).is_some_and(|(osm, chosen)| {
+                    short_of(id, &chosen.points) >= short_of(id, &osm.points) - 1e-6
+                })
+            })
+            .cloned()
+            .collect();
+        if worse.is_empty() {
+            break;
+        }
+        kept.retain(|id, _| !worse.contains(id));
+        fitted = fit(&kept);
+    }
+    let (stretches, mut lines, widening) = fitted;
     widened.stretches = stretches;
     for stretch in &mut widened.stretches {
         stretch.path = tags(stretch).0;
@@ -3394,7 +3454,17 @@ fn place_rails(
     track.widen_max_move_m = widening.max_move_m;
     // the widened lines are the rails from here on, for every later stage (see `RailTrack::rails`)
     track.rails = widened.clone();
-    track.clearance = clearance_table(&widened, roads, &tags);
+    // what is still short, on the lines as they were placed and with their own crossings
+    let placed_lines: Vec<Vec<(f64, f64)>> =
+        widened.stretches.iter().map(|s| s.points.clone()).collect();
+    track.clearance = clearance_table(
+        &widened,
+        &roads
+            .around
+            .on_lines(&placed_lines, naves_core::railclear::RAIL_ROAD_CLEARANCE_M),
+        &roads.ids,
+        &targets,
+    );
     track
         .violations
         .extend(clearance_findings(&track.clearance));

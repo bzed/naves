@@ -24,6 +24,16 @@ pub const RAIL_ROAD_CLEARANCE_M: f64 = 6.0;
 /// The room kept beside the slope between a bed and a road, in metres: the ditch at its foot.
 const SLOPE_VERGE_M: f64 = 1.5;
 
+/// How far from a track the edge of a road may be for the ground between them to count, in metres (ruling R51): a road whose edge
+/// is further away is held to the level-ground clearance only, and the room any road needs is never more than this. A road far up
+/// a hillside is the hillside's, not the railway's neighbour.
+pub const CLEARANCE_REACH_M: f64 = 15.0;
+
+/// How far beyond a road's end a railway line may pass and the end still counts as a crossing at its foot, in metres beyond the
+/// road's half width: a road that comes up to the track and ends there (a yard's access, a crossing the data cut) is no road
+/// running along it.
+const END_CROSSING_M: f64 = 5.0;
+
 /// The farthest a crossing's zone reaches from the crossing, in metres: a road that runs along the line for longer than this is a
 /// neighbour beyond it.
 const CROSSING_ZONE_MAX_M: f64 = 150.0;
@@ -58,6 +68,18 @@ pub struct Shortfall {
     pub shortfall_m: f64,
     /// The index of the road.
     pub road: usize,
+    /// The length of the line the sample stands for, in metres: half the way to the sample before it and half the way to the one
+    /// after it.
+    pub length_m: f64,
+}
+
+/// The room a line needs from the roads near it, fixed on the line as it was ([`Surroundings::targets`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Targets {
+    /// The samples of the line, one every [`STEP_M`] metres.
+    samples: Vec<Pt>,
+    /// For each sample, the roads near it and the distance from the track's centre to each one's edge it needs.
+    needs: Vec<Vec<(usize, f64)>>,
 }
 
 /// The roads that a railway keeps its distance from, and where each of them crosses a railway (the crossing itself is no
@@ -74,7 +96,8 @@ pub struct Surroundings {
 impl Surroundings {
     /// The surroundings of `rails` (every railway line of the map, bridges and tunnels included) with the `roads` (vehicle roads as
     /// placed, no bridges or tunnels): at each crossing of a road with any of the lines, the zone is the part of the line, on both
-    /// sides, up to the first place where the road's edge is `clearance` away from it ([`RAIL_ROAD_CLEARANCE_M`]).
+    /// sides, up to the first place where the road's edge is `clearance` away from it ([`RAIL_ROAD_CLEARANCE_M`]). A road that ends
+    /// within its half width and 5 m of a line crosses it at the foot of its end.
     #[must_use]
     pub fn new(roads: Vec<Neighbour>, rails: &[Vec<Pt>], clearance: f64) -> Self {
         let dense: Vec<Vec<Pt>> = rails.iter().map(|l| densify(l)).collect();
@@ -86,6 +109,17 @@ impl Surroundings {
                     for q in lines_cross_at(line, &road.line) {
                         out.push((q, zone_reach(q, samples, road, clearance)));
                     }
+                    // a road that ends at the line: a crossing at the foot of its end
+                    for end in [road.line.first(), road.line.last()].into_iter().flatten() {
+                        if let Some((q, d)) = nearest(*end, line)
+                            && d <= road.half_width + END_CROSSING_M
+                            && !out
+                                .iter()
+                                .any(|(at, _): &(Pt, f64)| (at.0 - q.0).hypot(at.1 - q.1) < 1e-6)
+                        {
+                            out.push((q, zone_reach(q, samples, road, clearance)));
+                        }
+                    }
                 }
                 out
             })
@@ -94,6 +128,16 @@ impl Surroundings {
             roads,
             zones,
             ground: None,
+        }
+    }
+
+    /// The same roads and ground with the crossings and their zones of the lines `rails` (the lines as they were placed, for the
+    /// table of what is still short).
+    #[must_use]
+    pub fn on_lines(&self, rails: &[Vec<Pt>], clearance: f64) -> Self {
+        Surroundings {
+            ground: self.ground.clone(),
+            ..Surroundings::new(self.roads.clone(), rails, clearance)
         }
     }
 
@@ -107,13 +151,23 @@ impl Surroundings {
         self
     }
 
-    /// The distance from a track's centre at `p` to the edge of `road` (whose nearest point to `p` is `q`, `d` away from it) that is
-    /// needed there, in metres: `clearance` on level ground, more where the ground falls between them.
-    fn required(&self, p: Pt, road: &Neighbour, q: Pt, d: f64, clearance: f64) -> f64 {
+    /// The distance from a track's centre at `p` (a sample of the line as it was, before any move) to the edge of `road` (whose
+    /// nearest point to `p` is `q`, `d` away from it) that is needed there, in metres: `clearance` on level ground; where the road's
+    /// edge is within [`CLEARANCE_REACH_M`] of the track, the half bed `bed_half`, the slope the ground needs to fall from the height
+    /// at the track to the one at the road's edge and the ditch, if that is more; never more than the reach.
+    fn required(
+        &self,
+        p: Pt,
+        road: &Neighbour,
+        q: Pt,
+        d: f64,
+        bed_half: f64,
+        clearance: f64,
+    ) -> f64 {
         let Some(base) = &self.ground else {
             return clearance;
         };
-        if d <= 1e-9 {
+        if d <= 1e-9 || d - road.half_width > CLEARANCE_REACH_M {
             return clearance;
         }
         // the road's edge nearest to the track
@@ -127,7 +181,33 @@ impl Surroundings {
         } else {
             crate::rail::RAIL_CUT_SLOPE
         };
-        clearance.max(crate::rail::RAIL_BED_SINGLE_M / 2.0 + rise.abs() / slope + SLOPE_VERGE_M)
+        clearance
+            .max(bed_half + rise.abs() / slope + SLOPE_VERGE_M)
+            .min(CLEARANCE_REACH_M.max(clearance))
+    }
+
+    /// The room the line `rail` (as it was, before any move) needs from the roads, fixed for every sample of it (one every
+    /// [`STEP_M`] metres): the line's later moves and the lines the fit makes of it are measured against these, so that a move
+    /// does not raise the room it is measured against (ruling R51). `bed_half` is half the width of the line's bed.
+    #[must_use]
+    pub fn targets(&self, rail: &[Pt], bed_half: f64, clearance: f64) -> Targets {
+        let samples = densify(rail);
+        let needs = samples
+            .iter()
+            .map(|p| {
+                self.roads
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, road)| {
+                        let (q, d) = nearest(*p, &road.line)?;
+                        // a road the line cannot come near even after the furthest move has nothing to say
+                        (d - road.half_width <= CLEARANCE_REACH_M + MAX_PUSH_M)
+                            .then(|| (i, self.required(*p, road, q, d, bed_half, clearance)))
+                    })
+                    .collect()
+            })
+            .collect();
+        Targets { samples, needs }
     }
 
     /// The roads.
@@ -215,7 +295,8 @@ fn steps(length: f64) -> u32 {
         clippy::cast_sign_loss,
         reason = "a length in metres over the step, clamped to a sane count first"
     )]
-    let n = (length / STEP_M).ceil().clamp(1.0, 1.0e6) as u32;
+    // a step a little longer than STEP_M (a moved line) is still one step
+    let n = (length / STEP_M - 0.01).ceil().clamp(1.0, 1.0e6) as u32;
     n
 }
 
@@ -237,24 +318,44 @@ fn densify(line: &[Pt]) -> Vec<Pt> {
 }
 
 /// The places along `rail` that are closer than `clearance` to the edge of one of the roads of `around`, one for each sample
-/// (every [`STEP_M`] metres). A road is no neighbour in the zone of a crossing with a railway line.
+/// (every [`STEP_M`] metres), the room measured on `rail` itself with a single track's bed. A road is no neighbour in the zone of a
+/// crossing with a railway line.
 #[must_use]
 pub fn shortfalls(rail: &[Pt], around: &Surroundings, clearance: f64) -> Vec<Shortfall> {
+    let targets = around.targets(rail, crate::rail::RAIL_BED_SINGLE_M / 2.0, clearance);
+    shortfalls_against(rail, &targets, around)
+}
+
+/// The places along `line` that are closer to the edge of a road of `around` than `targets` (the room of the line as it was, each
+/// sample of `line` taking the needs of the nearest sample of it) asks, one for each sample of `line` and road. A road is no
+/// neighbour in the zone of a crossing with a railway line.
+#[must_use]
+pub fn shortfalls_against(line: &[Pt], targets: &Targets, around: &Surroundings) -> Vec<Shortfall> {
     let mut out = Vec::new();
-    for p in densify(rail) {
-        for (i, road) in around.roads.iter().enumerate() {
+    let samples = densify(line);
+    for (k, &p) in samples.iter().enumerate() {
+        let Some(needs) = nearest_sample(targets, p).and_then(|i| targets.needs.get(i)) else {
+            continue;
+        };
+        let half = |other: Option<&Pt>| other.map_or(0.0, |o| (o.0 - p.0).hypot(o.1 - p.1) / 2.0);
+        let length_m =
+            half(k.checked_sub(1).and_then(|j| samples.get(j))) + half(samples.get(k + 1));
+        for &(i, need) in needs {
+            let Some(road) = around.roads.get(i) else {
+                continue;
+            };
             if around.in_zone(i, p) {
                 continue;
             }
-            if let Some((q, d)) = nearest(p, &road.line) {
+            if let Some((_, d)) = nearest(p, &road.line) {
                 let edge = d - road.half_width;
-                let need = around.required(p, road, q, d, clearance);
                 if edge < need - 1e-6 {
                     out.push(Shortfall {
                         at: p,
                         distance_m: edge,
                         shortfall_m: need - edge,
                         road: i,
+                        length_m,
                     });
                 }
             }
@@ -263,27 +364,60 @@ pub fn shortfalls(rail: &[Pt], around: &Surroundings, clearance: f64) -> Vec<Sho
     out
 }
 
-/// The push each point of `line` needs: away from the nearest point of the road it is shortest of, by the shortfall.
-fn needed_push(line: &[Pt], base: &[Pt], around: &Surroundings, clearance: f64) -> Vec<Pt> {
+/// What `found` lacks in all, in square metres: the shortfall of each sample times the length of line it stands for.
+#[must_use]
+pub fn summed(found: &[Shortfall]) -> f64 {
+    found.iter().map(|f| f.shortfall_m * f.length_m).sum()
+}
+
+/// The index of the sample of `targets` nearest to `p`.
+fn nearest_sample(targets: &Targets, p: Pt) -> Option<usize> {
+    targets
+        .samples
+        .iter()
+        .enumerate()
+        .min_by(|a, b| {
+            (a.1.0 - p.0)
+                .hypot(a.1.1 - p.1)
+                .total_cmp(&(b.1.0 - p.0).hypot(b.1.1 - p.1))
+        })
+        .map(|(i, _)| i)
+}
+
+/// The push each point of `line` (the samples of `base` moved) needs: away from the nearest point of the road it is shortest of,
+/// by the shortfall against the room `targets` fixed for its sample of `base`, never further than `allowed` from its sample.
+fn needed_push(
+    line: &[Pt],
+    base: &[Pt],
+    targets: &Targets,
+    around: &Surroundings,
+    allowed: &[f64],
+) -> Vec<Pt> {
     line.iter()
         .zip(base)
-        .map(|(p, origin)| {
+        .enumerate()
+        .map(|(k, (p, origin))| {
             let used = (p.0 - origin.0).hypot(p.1 - origin.1);
             let mut worst: Option<(f64, Pt)> = None;
-            for (i, road) in around.roads.iter().enumerate() {
-                if around.in_zone(i, *p) {
+            for &(i, need) in targets.needs.get(k).map_or(&[][..], Vec::as_slice) {
+                let Some(road) = around.roads.get(i) else {
+                    continue;
+                };
+                if around.in_zone(i, *origin) {
                     continue;
                 }
                 let Some((q, d)) = nearest(*p, &road.line) else {
                     continue;
                 };
-                let short = around.required(*p, road, q, d, clearance) - (d - road.half_width);
+                let short = need - (d - road.half_width);
                 if short > 1e-6 && d > 1e-9 && worst.is_none_or(|w| short > w.0) {
                     worst = Some((short, ((p.0 - q.0) / d, (p.1 - q.1) / d)));
                 }
             }
+            let cap = allowed.get(k).copied().unwrap_or(0.0).min(MAX_PUSH_M);
             worst.map_or((0.0, 0.0), |(short, dir)| {
-                let by = short.min((MAX_PUSH_M - used).max(0.0));
+                // clamped to what the sample may still move, never dropped
+                let by = short.min((cap - used).max(0.0));
                 (dir.0 * by, dir.1 * by)
             })
         })
@@ -353,13 +487,8 @@ fn spread_field(line: &[Pt], base: &[Pt], push: &[Pt]) -> Vec<Pt> {
     spread
 }
 
-/// The line `rail` moved sideways away from the roads of `around` that it is closer to than `clearance`. Nothing is moved within
-/// [`LEAD_M`] of either end (a switch, a bridge, a join to the stretch before or after, a cut at the map's edge), and from there the
-/// move may grow by a metre in 25 m, so the heading at both ends stays the line's own. The move is spread over at least `TAPER_M`
-/// metres (25 m for each metre of push) on each side and smoothed so that the line bends gently away. `acceptable` is asked about the
-/// moved line (the build asks whether it stands in water the line did not): a line it refuses stays as it was. Returns the new line
-/// and the furthest any point of `rail` lies from it; `None` when nothing is short, when nothing could be moved (the line is then
-/// the caller's own, not a copy) and when the move is refused.
+/// The line `rail` moved sideways away from the roads of `around` that it is closer to than `clearance` (a single track's bed): see
+/// [`push_from_roads_with`], with the room measured on `rail` itself.
 #[must_use]
 pub fn push_from_roads(
     rail: &[Pt],
@@ -367,12 +496,32 @@ pub fn push_from_roads(
     clearance: f64,
     acceptable: &dyn Fn(&[Pt]) -> bool,
 ) -> Option<(Vec<Pt>, f64)> {
-    if shortfalls(rail, around, clearance).is_empty() {
+    let targets = around.targets(rail, crate::rail::RAIL_BED_SINGLE_M / 2.0, clearance);
+    push_from_roads_with(rail, around, &targets, acceptable)
+}
+
+/// The line `rail` moved sideways away from the roads of `around` that it is closer to than `targets` asks (the room fixed on
+/// `rail` as it is, [`Surroundings::targets`]). Nothing is moved within [`LEAD_M`] of either end (a switch, a bridge, a join to the
+/// stretch before or after, a cut at the map's edge), and from there the move may grow by a metre in 25 m, so the heading at both
+/// ends stays the line's own; a sample that needs more than that moves as far as it may. The move is spread over at least
+/// `TAPER_M` metres (25 m for each metre of push) on each side and smoothed so that the line bends gently away. The moved line is
+/// kept only when what it lacks in all ([`summed`]) is less than what `rail` lacks, and when `acceptable` takes it (the build asks
+/// whether it stands in water the line did not). Returns the new line and the furthest any point of `rail` lies from it; `None`
+/// when nothing is short, when nothing could be moved, and when the move is refused.
+#[must_use]
+pub fn push_from_roads_with(
+    rail: &[Pt],
+    around: &Surroundings,
+    targets: &Targets,
+    acceptable: &dyn Fn(&[Pt]) -> bool,
+) -> Option<(Vec<Pt>, f64)> {
+    let before = summed(&shortfalls_against(rail, targets, around));
+    if before <= 0.0 {
         return None;
     }
     let base = densify(rail);
     let mut line = base.clone();
-    if line.is_empty() {
+    if line.is_empty() || base.len() != targets.samples.len() {
         return None;
     }
     // how far each sample may be moved: nothing within the lead of an end, then the push grows with the distance from it, so
@@ -391,17 +540,10 @@ pub fn push_from_roads(
         .map(|a| ((a.min(total - a) - LEAD_M) / TAPER_PER_M).max(0.0))
         .collect();
     for _ in 0..4 {
-        if shortfalls(&line, around, clearance).is_empty() {
+        if shortfalls_against(&line, targets, around).is_empty() {
             break;
         }
-        let mut push = needed_push(&line, &base, around, clearance);
-        // a sample that the ends' lead does not let move as far as it needs asks for nothing (it stays short and is reported), so
-        // that it does not push its neighbours again and again
-        for (v, cap) in push.iter_mut().zip(&allowed) {
-            if v.0.hypot(v.1) > *cap {
-                *v = (0.0, 0.0);
-            }
-        }
+        let mut push = needed_push(&line, &base, targets, around, &allowed);
         // a short brush with a road is not worth a kink: only runs of MIN_RUN_SAMPLES and more, and never at a held end
         let mut k = 0;
         while k < push.len() {
@@ -440,7 +582,12 @@ pub fn push_from_roads(
         .filter_map(|p| nearest(*p, &line).map(|(_, d)| d))
         .fold(0.0, f64::max);
     // nothing was moved (every run was a brush, or the ends hold it): the line stays what it was, not a densified copy of it
-    if moved < 0.01 || !acceptable(&line) {
+    if moved < 0.01 {
+        return None;
+    }
+    // the move must lessen what is short in all (a move towards another road only shifts it), and the caller must take it
+    let after = summed(&shortfalls_against(&line, targets, around));
+    if after >= before - 1e-6 || !acceptable(&line) {
         return None;
     }
     Some((line, moved))
