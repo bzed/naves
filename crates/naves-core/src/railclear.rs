@@ -273,7 +273,7 @@ impl Surroundings {
     }
 }
 
-/// Where the line `line` crosses the road `road` as a road crosses a railway (at an angle whose sine is [`CROSSING_MIN_SINE`] or
+/// Where the line `line` crosses the road `road` as a road crosses a railway (at an angle whose sine is the floor of the crossing zones (0.2) or
 /// more, R61), and how far along the line from each crossing the road's surface and `margin` reach: (half width + `margin`) /
 /// the sine. A road that crosses at a shallower angle runs along the line and gives nothing.
 #[must_use]
