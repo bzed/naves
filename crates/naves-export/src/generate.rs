@@ -1971,12 +1971,14 @@ type NearRoad<'a> = (
 
 /// For each piece of `pieces` (the track of a stretch whose line is `line`), the road of `roads` (by index) it stands on outside a
 /// level crossing, if any (R63, R65): its centre line runs inside the road's surface (closer to the road's centre line than its
-/// half width) over [`ON_ROAD_MIN_M`], or over a quarter of a shorter piece, not counting what lies within the reach of a crossing
-/// of the line with that road ([`naves_core::railclear::crossing_spans`]).
+/// half width) over [`ON_ROAD_MIN_M`], or over a quarter of a shorter piece. A piece that comes within [`ON_ROAD_CLEAR_OF_M`] of a
+/// level crossing of the line (a crossing with any road, [`naves_core::railclear::crossing_spans`]) or of one of `bridge_ends`
+/// (the ends of the rail bridges) is on none.
 fn pieces_on_road(
     pieces: &[naves_core::roadfit::FitPiece],
     line: &[(f64, f64)],
     roads: &RailRoads<'_>,
+    bridge_ends: &[(f64, f64)],
 ) -> Vec<Option<usize>> {
     use naves_core::rail::RAIL_ON_ROAD_REACH_M;
     let all = roads.around.roads();
@@ -2002,6 +2004,11 @@ fn pieces_on_road(
             )
         })
         .collect();
+    // the level crossings of the line: where it crosses a road as a road crosses a railway
+    let sites: Vec<(f64, f64)> = near
+        .iter()
+        .flat_map(|(_, _, spans)| spans.iter().map(|(q, _)| *q))
+        .collect();
     pieces
         .iter()
         .map(|piece| {
@@ -2021,17 +2028,25 @@ fn pieces_on_road(
                     (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
                 })
                 .collect();
+            // never on a road near a level crossing of the line (with the roads that start at the junction behind it) or next to the
+            // end of a rail bridge (R65)
+            let ends = [a, b];
+            if ends.iter().chain(&samples).any(|p| {
+                sites
+                    .iter()
+                    .chain(bridge_ends)
+                    .any(|q| (q.0 - p.0).hypot(q.1 - p.1) <= ON_ROAD_CLEAR_OF_M)
+            }) {
+                return None;
+            }
             // on a road: the centre line inside its surface over 4 m, or over a quarter of a shorter piece (R65)
             let needed = ON_ROAD_MIN_M.min(length / 4.0);
-            near.iter().find_map(|(i, road, spans)| {
+            near.iter().find_map(|(i, road, _)| {
                 let inside = samples
                     .iter()
                     .filter(|p| {
                         naves_core::railclear::distance_to(**p, &road.line)
                             .is_some_and(|d| d < road.half_width)
-                            && !spans
-                                .iter()
-                                .any(|(q, reach)| (q.0 - p.0).hypot(q.1 - p.1) <= *reach)
                     })
                     .count();
                 #[expect(
@@ -2047,6 +2062,9 @@ fn pieces_on_road(
 
 /// The step of the samples along a piece of track that [`pieces_on_road`] measures, in metres.
 const ON_ROAD_STEP_M: f64 = 0.5;
+
+/// How far from a level crossing of its line or from the end of a rail bridge a piece of track is never on a road, in metres (R65).
+const ON_ROAD_CLEAR_OF_M: f64 = 15.0;
 
 /// How long a piece's centre line must run inside a road's surface for the piece to be on the road, in metres (R65); a piece
 /// shorter than four times this needs a quarter of its length.
@@ -4265,6 +4283,13 @@ fn place_rails(
         .iter()
         .map(|s| (s.id.as_str(), polyline_length_m(&s.points)))
         .collect();
+    // the ends of the rail bridges: a piece next to one is never on a road (R65)
+    let bridge_ends: Vec<(f64, f64)> = rails
+        .stretches
+        .iter()
+        .filter(|s| s.bridge)
+        .flat_map(|s| s.points.first().into_iter().chain(s.points.last()).copied())
+        .collect();
     for line in lines {
         match line.outcome {
             Ok(placed) => {
@@ -4298,7 +4323,7 @@ fn place_rails(
                 {
                     track.violations.push(found);
                 }
-                // no piece of track on a road's surface outside a level crossing (R63): such a piece is left out and told
+                // no piece of track on a road's surface outside a level crossing (R63, R65): such a piece is left out and told
                 let on_road = if placed.bridge.is_some() {
                     Vec::new()
                 } else {
@@ -4307,7 +4332,7 @@ fn place_rails(
                         .iter()
                         .find(|s| s.id == line.stretch)
                         .map_or_else(Vec::new, |s| {
-                            pieces_on_road(&placed.pieces, &s.points, roads)
+                            pieces_on_road(&placed.pieces, &s.points, roads, &bridge_ends)
                         })
                 };
                 track.violations.extend(piece_on_road_findings(
@@ -6735,17 +6760,42 @@ mod tests {
         // R65: the track's centre 4 m from the road's centre (half width 3.5) is beside the road, not on it; 3 m from it, it is
         let line = vec![(-50.0, 4.0), (50.0, 4.0)];
         let roads = rail_roads(vec![road_along_x()], std::slice::from_ref(&line));
-        let beside = pieces_on_road(&[track_piece((-10.0, 4.0), (0.0, 4.0))], &line, &roads);
+        let beside = pieces_on_road(&[track_piece((-10.0, 4.0), (0.0, 4.0))], &line, &roads, &[]);
         assert_eq!(beside, vec![None]);
         let line = vec![(-50.0, 3.0), (50.0, 3.0)];
         let roads = rail_roads(vec![road_along_x()], std::slice::from_ref(&line));
-        let on = pieces_on_road(&[track_piece((-10.0, 3.0), (0.0, 3.0))], &line, &roads);
+        let on = pieces_on_road(&[track_piece((-10.0, 3.0), (0.0, 3.0))], &line, &roads, &[]);
         assert_eq!(on, vec![Some(0)]);
         // a piece of 25 m whose end runs 2 m into the road's surface is not on it
         let line = vec![(-50.0, 30.0), (0.0, 30.0), (20.0, 1.5)];
         let roads = rail_roads(vec![road_along_x()], std::slice::from_ref(&line));
-        let corner = pieces_on_road(&[track_piece((0.0, 26.0), (20.0, 1.5))], &line, &roads);
+        let corner = pieces_on_road(&[track_piece((0.0, 26.0), (20.0, 1.5))], &line, &roads, &[]);
         assert_eq!(corner, vec![None]);
+    }
+
+    #[test]
+    fn a_piece_near_a_level_crossing_or_a_bridge_end_is_never_on_a_road() {
+        // R65: a road on the track (y = 1) the whole way, a road across it at x = 0 and a rail bridge ending at x = 60: the pieces
+        // within 15 m of the crossing or of the bridge's end stay; the one 30 m from both is on the road
+        let line = vec![(-100.0, 0.0), (100.0, 0.0)];
+        let along = naves_core::railclear::Neighbour {
+            line: vec![(-100.0, 1.0), (100.0, 1.0)],
+            half_width: 3.5,
+            ends: [true, true],
+        };
+        let across = naves_core::railclear::Neighbour {
+            line: vec![(0.0, -50.0), (0.0, 50.0)],
+            half_width: 3.5,
+            ends: [true, true],
+        };
+        let roads = rail_roads(vec![along, across], std::slice::from_ref(&line));
+        let pieces = [
+            track_piece((-40.0, 0.0), (-30.0, 0.0)),
+            track_piece((-20.0, 0.0), (-10.0, 0.0)),
+            track_piece((40.0, 0.0), (50.0, 0.0)),
+        ];
+        let found = pieces_on_road(&pieces, &line, &roads, &[(60.0, 0.0)]);
+        assert_eq!(found, vec![Some(0), None, None]);
     }
 
     #[test]

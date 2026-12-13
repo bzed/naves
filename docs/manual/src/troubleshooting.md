@@ -163,7 +163,8 @@ changes. Only the build reports it, not the GUI or the MCP tools.
 
 **`rail_piece_on_road` (warning)**
 A piece of track would stand on a road, outside a level crossing (its centre line runs inside the road's surface over 4 m,
-or over a quarter of a shorter piece; a track whose rails only touch the road's edge stands beside it): the road runs along or over the
+or over a quarter of a shorter piece; a track whose rails only touch the road's edge stands beside it; a piece within 15 m of
+a level crossing of its line or of the end of a rail bridge is never on a road): the road runs along or over the
 track where the line could not be moved away from it (the held ends of a line, a yard between roads, a sharp corner of the
 data on a road). The pieces are not made, so the track has a short gap there; the message names the railway stretch, the road
 and how many pieces; no bed is shaped under them either (the bed would cut into the road). A buffer stop that would stand on a road is pulled back along its track until it is off the road (up to
