@@ -209,8 +209,8 @@ track cannot follow the moved line it is laid on the line of OpenStreetMap again
 OpenStreetMap: where the ground falls between the track and a road whose edge is within 15 m, the slope between them counts (never
 more than 15 m in all; the height of the road counts at its centre line), a road further up a hillside only needs the 6 m;
 the ground between the bed and such a road is one even slope from the edge of the bed to the road's edge, in both height
-solves; a road that ends within 5 m of the line is a crossing
-there, not a road beside it. Around a crossing the road counts as crossing only as far as a road at that angle needs to get
+solves; a road that ends within 5 m of the line (a dead end, not a road that goes on at a junction there) is a crossing
+there at the angle of its last 10 m, not a road beside it. Around a crossing the road counts as crossing only as far as a road at that angle needs to get
 6 m away ((6 m + half the road's width) divided by the sine of the angle, so at most about 50 m, plus 4 m); a road that
 crosses or ends at less than 11.5 degrees runs along the line and is a road beside it there, with no crossing; a road that crosses and then runs along the line is a road beside it from there on. A line is moved only where that lessens what is short in all (a track between two roads is not moved
 from one towards the other), and the line the fit lays is kept only where it lacks less than the line of OpenStreetMap would

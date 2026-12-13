@@ -160,6 +160,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Only a road that really ends (a dead end) within 5 m of a railway is a crossing at its foot, at the angle of its last 10 m; a road stretch that ends at a junction beside the track goes on as the roads there and is a road beside the track. The rail stage is off in this release.
 - A road that crosses or ends at a railway at less than 11.5 degrees runs along it: it is a road beside the track there and has no crossing zone (it was given the zone of a crossing at 11.5 degrees, up to 50 m on each side, so a road wandering across the track close beside it was not short). The rail stage is off in this release.
 - `clearance_after` in `build/report.json` (`rail`) is measured with the crossings of the lines of OpenStreetMap, as `clearance_before`: a laid line that cuts a road it did not cross is no longer excused there by a crossing of its own. The rail stage is off in this release.
 - A build of a world with railways (rail stage on) or with a culvert pipe no longer stops at `binarize`: the archives of the rail models (`structures_rail`, `structures_rail_bliss`) and of the pipe (`structures_industrial`) are unpacked on `binarize`'s `P:` drive like the road archive, and the signals, platforms, crossing blocks, barriers and line breaks are placed by the path of their model, not by a class name `binarize` cannot open. The rail stage is off in this release, so a build without a culvert pipe does not change.

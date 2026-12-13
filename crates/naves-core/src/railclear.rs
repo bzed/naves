@@ -59,6 +59,10 @@ pub struct Neighbour {
     pub line: Vec<(f64, f64)>,
     /// Half the width of the road in metres.
     pub half_width: f64,
+    /// Whether the first and the last point of `line` is an end of the road (a node no other road meets): only there is a road
+    /// that stops beside a railway a crossing at the foot of its end (R61). A stretch that ends at a junction goes on as the
+    /// other roads there.
+    pub ends: [bool; 2],
 }
 
 /// A place where a railway is closer to a road than it should be.
@@ -112,7 +116,7 @@ impl Surroundings {
     /// The surroundings of `rails` (every railway line of the map, bridges and tunnels included) with the `roads` (vehicle roads as
     /// placed, no bridges or tunnels): at each crossing of a road with any of the lines, the zone is the part of the line, on both
     /// sides, up to the first place where the road's edge is `clearance` away from it ([`RAIL_ROAD_CLEARANCE_M`]). A road that ends
-    /// within its half width and 5 m of a line crosses it at the foot of its end.
+    /// (see [`Neighbour::ends`]) within its half width and 5 m of a line crosses it at the foot of its end.
     #[must_use]
     pub fn new(roads: Vec<Neighbour>, rails: &[Vec<Pt>], clearance: f64) -> Self {
         let dense: Vec<Vec<Pt>> = rails.iter().map(|l| densify(l)).collect();
@@ -127,19 +131,14 @@ impl Surroundings {
                             out.push((q, reach));
                         }
                     }
-                    // a road that ends at the line: a crossing at the foot of its end
-                    // (the angle from the road's end segment)
-                    let first = road
-                        .line
-                        .first()
-                        .zip(road.line.get(1))
-                        .map(|(a, b)| (*a, (b.0 - a.0, b.1 - a.1)));
-                    let last = road
-                        .line
-                        .len()
-                        .checked_sub(2)
-                        .and_then(|k| road.line.get(k).zip(road.line.get(k + 1)))
-                        .map(|(a, b)| (*b, (b.0 - a.0, b.1 - a.1)));
+                    // a road that ends at the line (a true end, R61): a crossing at the foot of its end, at the angle of its
+                    // last metres
+                    let first = road.ends[0]
+                        .then(|| end_heading(road.line.iter().copied()))
+                        .flatten();
+                    let last = road.ends[1]
+                        .then(|| end_heading(road.line.iter().rev().copied()))
+                        .flatten();
                     for (end, along) in [first, last].into_iter().flatten() {
                         let end = &end;
                         if let Some((q, d)) = nearest(*end, line)
@@ -271,6 +270,32 @@ impl Surroundings {
                 .any(|(q, reach)| (q.0 - at.0).hypot(q.1 - at.1) <= reach + STEP_M)
         })
     }
+}
+
+/// How far back from a road's end its heading there is taken, in metres (R61): the last segment alone may be a short bend.
+const END_HEADING_M: f64 = 10.0;
+
+/// The end of a line given from its end (`points`, the end first) and the direction from the point [`END_HEADING_M`] back along
+/// the line (or its other end, on a shorter line) to it; `None` for a line of fewer than two points or no length.
+fn end_heading(mut points: impl Iterator<Item = Pt>) -> Option<(Pt, Pt)> {
+    let end = points.next()?;
+    let mut at = end;
+    let mut walked = 0.0;
+    let mut back = None;
+    for p in points {
+        let length = (p.0 - at.0).hypot(p.1 - at.1);
+        if walked + length >= END_HEADING_M && length > 0.0 {
+            let t = (END_HEADING_M - walked) / length;
+            back = Some((at.0 + t * (p.0 - at.0), at.1 + t * (p.1 - at.1)));
+            break;
+        }
+        walked += length;
+        at = p;
+        back = Some(p);
+    }
+    let back = back?;
+    let along = (end.0 - back.0, end.1 - back.1);
+    (along.0.hypot(along.1) > 0.0).then_some((end, along))
 }
 
 /// The direction of the segment of `line` nearest to `p`.

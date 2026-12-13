@@ -20,6 +20,7 @@ fn road_at(x: f64, half_width: f64) -> Neighbour {
     Neighbour {
         line: vec![(x, -200.0), (x, 600.0)],
         half_width,
+        ends: [true, true],
     }
 }
 
@@ -53,6 +54,7 @@ fn a_road_that_crosses_the_rail_is_no_neighbour_at_the_crossing() {
     let across = Neighbour {
         line: vec![(-100.0, 200.0), (100.0, 200.0)],
         half_width: 3.5,
+        ends: [true, true],
     };
     let short = shortfalls(
         &rail(0.0),
@@ -105,6 +107,7 @@ fn the_pushed_line_bends_no_tighter_than_a_railway_curve() {
             })
             .collect(),
         half_width: 3.5,
+        ends: [true, true],
     };
     let line: Vec<(f64, f64)> = (0..=200).map(|k| (f64::from(k) * 4.0, 6.0)).collect();
     let near = around(vec![road], std::slice::from_ref(&line));
@@ -172,6 +175,7 @@ fn a_road_that_crosses_the_next_stretch_is_no_neighbour_of_the_approaches() {
     let road = Neighbour {
         line: vec![(106.0, -300.0), (106.0, 300.0)],
         half_width: 3.5,
+        ends: [true, true],
     };
     // the road runs 6 m beyond this line's end, across the bridge: its edge is 2.5 m from the line's end
     let near = around(vec![road], &[line.clone(), bridge]);
@@ -191,6 +195,7 @@ fn an_oblique_road_is_pushed_against_only_beside_the_line_not_where_it_crosses()
             (200.0 + 400.0 * slope.cos(), 400.0 * slope.sin()),
         ],
         half_width: 3.5,
+        ends: [true, true],
     };
     let near = around(vec![road], std::slice::from_ref(&line));
     assert_eq!(shortfalls(&line, &near, RAIL_ROAD_CLEARANCE_M).len(), 0);
@@ -302,6 +307,7 @@ fn a_road_that_ends_at_the_line_is_a_crossing_at_its_foot() {
     let road = Neighbour {
         line: vec![(-200.0, 200.0), (-2.0, 200.0)],
         half_width: 3.5,
+        ends: [true, true],
     };
     let short = shortfalls(
         &rail(0.0),
@@ -336,6 +342,7 @@ fn a_road_that_crosses_and_then_runs_along_the_track_is_short_beyond_the_crossin
     let road = Neighbour {
         line: vec![(-50.0, 95.0), (5.5, 100.0), (5.5, 200.0), (60.0, 210.0)],
         half_width: 3.5,
+        ends: [true, true],
     };
     let near = around(vec![road], std::slice::from_ref(&line));
     let short = shortfalls(&line, &near, RAIL_ROAD_CLEARANCE_M);
@@ -365,8 +372,46 @@ fn a_road_that_wanders_across_the_track_close_beside_it_is_short_over_its_whole_
     let road = Neighbour {
         line: vec![(-1.5, -50.0), (1.5, 150.0), (-1.5, 350.0), (-1.5, 450.0)],
         half_width: 2.0,
+        ends: [true, true],
     };
     let near = around(vec![road], std::slice::from_ref(&line));
     let short = shortfalls(&line, &near, RAIL_ROAD_CLEARANCE_M);
     assert_eq!(short.len(), line.len(), "{short:?}");
+}
+
+#[test]
+fn a_road_stretch_that_ends_at_a_junction_beside_the_track_has_no_end_zone() {
+    // the stretch comes square up to the track and stops 5 m from it, where other roads go on (a junction, not the road's end):
+    // it is a road beside the track there, not a crossing at its foot
+    let road = Neighbour {
+        line: vec![(60.0, 200.0), (5.0, 200.0)],
+        half_width: 3.5,
+        ends: [true, false],
+    };
+    let short = shortfalls(
+        &rail(0.0),
+        &around(vec![road], &[rail(0.0)]),
+        RAIL_ROAD_CLEARANCE_M,
+    );
+    assert!(
+        short.iter().any(|s| (s.at.1 - 200.0).abs() < 2.1),
+        "{short:?}"
+    );
+}
+
+#[test]
+fn the_angle_of_a_road_end_is_that_of_its_last_ten_metres() {
+    // the road comes square up to the track and bends along it in its last 5 m: it ends across the track (the angle over its
+    // last 10 m), not along it (the angle of its last segment), and the end is a crossing at its foot
+    let road = Neighbour {
+        line: vec![(60.0, 200.0), (6.0, 200.0), (5.0, 205.0)],
+        half_width: 3.5,
+        ends: [true, true],
+    };
+    let short = shortfalls(
+        &rail(0.0),
+        &around(vec![road], &[rail(0.0)]),
+        RAIL_ROAD_CLEARANCE_M,
+    );
+    assert!(short.is_empty(), "{short:?}");
 }

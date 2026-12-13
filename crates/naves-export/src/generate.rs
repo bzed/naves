@@ -3703,6 +3703,17 @@ impl<'a> RailRoads<'a> {
         in_water: &'a dyn Fn((f64, f64)) -> bool,
         base: &Heightmap,
     ) -> Self {
+        // the vehicle roads at each node, bridges and tunnels too: a node only one of them reaches is a road's end
+        let mut degree: BTreeMap<i64, usize> = BTreeMap::new();
+        for s in graph
+            .stretches
+            .iter()
+            .filter(|s| s.drivable && !s.family.is_rail())
+        {
+            *degree.entry(s.start).or_default() += 1;
+            *degree.entry(s.end).or_default() += 1;
+        }
+        let end = |node: i64| degree.get(&node).copied().unwrap_or(0) <= 1;
         let roads: Vec<(String, naves_core::railclear::Neighbour)> = graph
             .stretches
             .iter()
@@ -3713,6 +3724,7 @@ impl<'a> RailRoads<'a> {
                     naves_core::railclear::Neighbour {
                         line: s.points.clone(),
                         half_width: s.family.width_m() / 2.0,
+                        ends: [end(s.start), end(s.end)],
                     },
                 )
             })
@@ -3788,6 +3800,8 @@ impl<'a> RailRoads<'a> {
             extra.push(naves_core::railclear::Neighbour {
                 line,
                 half_width: naves_core::rail::PLATFORM_HALF_WIDTH_M,
+                // a platform crosses nothing (see `Surroundings::including`)
+                ends: [false, false],
             });
         }
         if !extra.is_empty() {
@@ -6338,6 +6352,7 @@ mod tests {
         let road = naves_core::railclear::Neighbour {
             line: vec![(0.0, -100.0), (0.0, 500.0)],
             half_width: 3.0,
+            ends: [true, true],
         };
         let osm = vec![(10.0, 0.0), (10.0, 400.0)];
         let moved = vec![(10.0, 0.0), (10.0, 100.0), (-4.0, 300.0), (-4.0, 400.0)];
@@ -6369,6 +6384,35 @@ mod tests {
         let along: f64 = table.iter().map(|r| r.length_m).sum();
         // from where the line comes within 9 m of the centre (y about 130) to its end
         assert!(along > 250.0, "{table:?}");
+    }
+
+    #[test]
+    fn a_road_stretch_ends_only_where_no_other_vehicle_road_meets_it() {
+        // a dead end (node 3) and a junction with a bridge (node 2): only the dead end is a road's end
+        let road = |id: &str, start: i64, end: i64| naves_core::roadnet::Stretch {
+            points: vec![(0.0, 0.0), (10.0, 0.0)],
+            start,
+            end,
+            ..plain_stretch(id, true)
+        };
+        let graph = RoadGraph {
+            stretches: vec![
+                road("a", 2, 3),
+                naves_core::roadnet::Stretch {
+                    bridge: true,
+                    ..road("b", 1, 2)
+                },
+            ],
+            crossings: Vec::new(),
+        };
+        let roads = RailRoads::from_graph(
+            &graph,
+            &naves_core::roadnet::Rails::default(),
+            &no_water,
+            &flat_ground(0.0),
+        );
+        assert_eq!(roads.around.roads().len(), 1);
+        assert_eq!(roads.around.roads()[0].ends, [false, true]);
     }
 
     fn plain_stretch(id: &str, earthwork: bool) -> naves_core::roadnet::Stretch {
