@@ -328,8 +328,27 @@ fn guide_tools(guide: &str) -> Vec<String> {
             inside = heading.trim() == "Tools";
             continue;
         }
-        if inside && let Some(rest) = line.strip_prefix("- `") {
-            names.push(rest.split('`').next().unwrap_or_default().to_string());
+        // a bullet names its tools in backticks, after the word that groups them; a continued line goes on
+        if inside && (line.starts_with("- ") || line.starts_with("  ")) {
+            let without_notes: String = line
+                .split('(')
+                .enumerate()
+                .map(|(i, part)| {
+                    if i == 0 {
+                        part
+                    } else {
+                        part.split_once(')').map_or("", |(_, rest)| rest)
+                    }
+                })
+                .collect();
+            names.extend(
+                without_notes
+                    .split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .filter(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+                    .map(str::to_string),
+            );
         }
     }
     names
@@ -874,6 +893,11 @@ fn view_go_refuses_a_rectangle_that_overflows() {
 #[test]
 fn view_go_refuses_what_is_far_outside_the_map() {
     let mut a = agent(false);
+    // the view is put on the map when the heightmap is there; the refused calls must leave it where that put it
+    step_until(&mut a.h, |h| {
+        matches!(h.state().heightmap, HeightmapState::Ready(_))
+    });
+    step_until_settled(&mut a.h);
     let size = a.app().form.project.map_size_m();
     let far = size * 11.0;
     let before = a.app().views.active().focus();

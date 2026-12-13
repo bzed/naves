@@ -29,6 +29,7 @@ mod dock;
 mod e2e;
 mod earthwork;
 mod edit;
+mod ground_edit;
 mod layers;
 mod levels;
 mod objects;
@@ -151,6 +152,20 @@ fn step_until<S>(harness: &mut Harness<'_, S>, done: impl Fn(&Harness<'_, S>) ->
         harness.step();
         std::thread::yield_now();
     }
+}
+
+/// Steps until no background job runs any more (heightmap, roads, source, preview, catalogue), then a few frames
+/// more: what those jobs bring changes the panels, and a click found before that may land on something else.
+fn step_until_settled(harness: &mut Harness<'_, NavesApp>) {
+    step_until(harness, |h| {
+        let app = h.state();
+        app.job.is_none()
+            && app.roads_job.is_none()
+            && app.source_job.is_none()
+            && app.preview_job.is_none()
+            && app.catalog_job.is_none()
+    });
+    harness.run_steps(3);
 }
 
 #[test]
@@ -285,13 +300,13 @@ fn only_one_heightmap_job_runs_and_the_last_setting_wins() {
         app.settings_changed();
         assert!(app.job.is_some());
         assert_eq!(
-            app.reload_wanted,
+            app.after_job == super::AfterJob::Heightmap,
             i > 0,
             "later changes wait for the running job"
         );
     }
     wait_for_the_job(&mut app);
-    assert!(!app.reload_wanted);
+    assert_eq!(app.after_job, super::AfterJob::Nothing);
     let HeightmapState::Ready(data) = &app.heightmap else {
         panic!("no heightmap");
     };

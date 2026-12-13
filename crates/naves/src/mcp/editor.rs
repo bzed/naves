@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use eframe::egui;
 use naves_core::catalog::PieceCatalog;
-use naves_core::edits::{EditsError, ObjectEdits, TerrainEdits, WayEdits};
+use naves_core::edits::{EditsError, GroundEdits, ObjectEdits, TerrainEdits, WayEdits};
 use naves_core::project::Project;
 use naves_export::build::BuildOutput;
 use naves_export::generate::{Generated, Source};
@@ -32,6 +32,9 @@ pub type EditOp = Box<dyn FnOnce(&mut WayEdits, &Source) -> Result<(), EditsErro
 
 /// An edit of the terrain edits, run by the GUI through its edit session.
 pub type TerrainOp = Box<dyn FnOnce(&mut TerrainEdits, &Source) -> Result<(), EditsError> + Send>;
+
+/// An edit of the ground edits, run by the GUI through its edit session.
+pub type GroundOp = Box<dyn FnOnce(&mut GroundEdits, &Source) -> Result<(), EditsError> + Send>;
 
 /// An edit of the placed models, object edits and bridge replacements, run by the GUI through its edit session.
 pub type ObjectOp = Box<dyn FnOnce(&mut ObjectEdits, &Source) -> Result<(), EditsError> + Send>;
@@ -217,6 +220,17 @@ pub enum EditorRequest {
         label: String,
         /// The edit.
         op: TerrainOp,
+        /// Run the edit only when [`EditClaim::start`] says so.
+        claim: Arc<EditClaim>,
+        /// The source layer after the edit, or why it was not made.
+        reply: Reply<Result<Arc<Source>, String>>,
+    },
+    /// One ground edit, one undo step.
+    EditGround {
+        /// What the edit changed, in the words of the tool ("Painted a ground stroke"); the chat shows it.
+        label: String,
+        /// The edit.
+        op: GroundOp,
         /// Run the edit only when [`EditClaim::start`] says so.
         claim: Arc<EditClaim>,
         /// The source layer after the edit, or why it was not made.
@@ -548,6 +562,16 @@ impl EditorHost {
         self.terrain_request(label, op).await
     }
 
+    pub(super) async fn edit_ground<T: Send + 'static>(
+        &self,
+        label: String,
+        op: impl FnOnce(&mut GroundEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        // an edit needs the map data; wait for it before taking the turn
+        self.source().await?;
+        self.ground_request(label, op).await
+    }
+
     pub(super) async fn edit_objects<T: Send + 'static>(
         &self,
         label: String,
@@ -614,6 +638,28 @@ impl EditorHost {
             Ok(())
         });
         self.wait_edit(value_rx, |claim, reply| EditorRequest::EditTerrain {
+            label,
+            op,
+            claim,
+            reply,
+        })
+        .await
+    }
+
+    /// Asks the editor for the ground edit `op`. When the wait runs out the edit is given up for good.
+    async fn ground_request<T: Send + 'static>(
+        &self,
+        label: String,
+        op: impl FnOnce(&mut GroundEdits, &Source) -> Result<T, EditsError> + Send + 'static,
+    ) -> Result<(T, Arc<Source>), String> {
+        let _turn = self.writes.lock().await;
+        let (value_tx, value_rx) = oneshot::channel();
+        let op: GroundOp = Box::new(move |edits, source| {
+            let value = op(edits, source)?;
+            value_tx.send(value).ok();
+            Ok(())
+        });
+        self.wait_edit(value_rx, |claim, reply| EditorRequest::EditGround {
             label,
             op,
             claim,

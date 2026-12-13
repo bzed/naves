@@ -294,7 +294,7 @@ fn framing_without_data_does_nothing() {
     std::fs::create_dir_all(&dir).unwrap();
     Project::new("Empty", 1.0, 2.0, 1000.0).save(&dir).unwrap();
     let mut h = state_harness(app(root.path(), &dir));
-    h.run_steps(3);
+    step_until_settled(&mut h);
     h.state_mut().selection = Some(crate::gui::selection::Selection {
         level: Level::Terrain,
         title: "x".into(),

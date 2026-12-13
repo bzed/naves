@@ -41,6 +41,12 @@ built is listed. The box at the top searches the names.
 - **Terrain brushes**: the radius (20 m), the strength of Raise and Lower (2 m) and of Smooth and Flatten (50 %) a
   brush starts with; the bracket keys change them and the new values are kept. A value in `settings.toml` outside the limits
   (radius 0.5 to 500 m, raise 0.01 to 50 m, share 0.01 to 1) is replaced by its default, and this tab says so.
+- **Ground brush** (`[map.ground_brush]`): the size of the [ground brush](gui.md#painting-the-ground) (4 m), the class
+  it paints (`class`, `grass` unless the selector set another one, or `auto` for the eraser), whether Paint sets the
+  class (`set_class`) and the edge (`set_edge`), and the width of the edge it sets: `edge_auto` for the project's
+  `[ground] edge_m`, else `edge_m` itself in map metres (0 is a hard edge, up to 32). The Edge tool always sets the
+  edge, whatever `set_edge` says. A radius outside 0.5 to 500 m, a class that is no class id and no `auto`, and a
+  width outside 0 to 32 m are replaced by their defaults, and this tab says so.
 - **Unfold without animation**: the stack's layers unfold in a tenth of a second; this switches the animation off.
 - **A project opens with**: the base map and the layers that are switched on. Without a choice of yours, the Roads,
   Paths and Objects layers are on, so that the generated roads and objects show as soon as they are placed; switch them

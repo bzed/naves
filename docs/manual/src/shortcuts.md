@@ -29,10 +29,15 @@ Delete, `Enter` for Finish, `F5` for Regenerate.
 wheel do the same), while Brush, Smooth or Flatten is the tool; with another tool they do nothing. See
 [Shaping the terrain](gui.md#shaping-the-terrain).
 
+**The ground brush:** on the Ground level `B` paints the class the selector shows and `R` sets the edge between two
+classes; **Shift** erases. `,` and `.` (and **Alt** with the wheel) change its size, which is the ground brush's own,
+apart from the terrain brushes'. See [Painting the ground](gui.md#painting-the-ground).
+
 **Area and Line:** `V` and `C` draw an [earthwork](gui.md#earthwork) shape. On a level that has no Line of its own
 (every level but Roads and paths) they pick the shape of their kind that you used last, and a *Pad* for `V` or a
 *Ditch* for `C` before you used one; `Shift+V` picks the last shape again. On Roads and paths `C` is the level's own
-Draw, so a road is drawn there unless a shape is picked.
+Draw, so a road is drawn there unless a shape is picked. On the Ground level `V` is that level's own
+[Area](gui.md#painting-the-ground) tool, which paints a ground area and picks no shape.
 
 **The Objects level:** `T` places a model, `R` turns it and `Shift+R` scales it (see
 [Placing models](gui.md#placing-models)). With a placed model selected, `G` moves it, `Ctrl+G` puts a copy 5 m east of
@@ -101,6 +106,7 @@ pan the map, the **wheel** zooms; a right click without moving still finishes a 
 | `Shift+R` | Ramp | Terrain |
 | `Shift+C` | Hole | Terrain |
 | `R` | Soften an edge | Ground |
+| `B` | Paint | Ground |
 | `R` | Cut | Roads |
 | `T` | Join | Roads |
 | `Shift+T` | Mark a bridge | Roads |

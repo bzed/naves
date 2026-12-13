@@ -90,6 +90,18 @@ enum Line {
     Result(String),
 }
 
+/// What has to be read again once the running heightmap job ends: it may have read the files before they changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum AfterJob {
+    /// Nothing: its result is up to date.
+    #[default]
+    Nothing,
+    /// `edits/ground.toml` was saved: the ground is decided again.
+    Ground,
+    /// The settings changed: its result is out of date and the heightmap is read again (the ground with it).
+    Heightmap,
+}
+
 /// The application state.
 pub struct NavesApp {
     form: SettingsForm,
@@ -204,6 +216,8 @@ pub struct NavesApp {
     shape_drag: Option<edit::earthwork::Drag>,
     /// The brush stroke being dragged.
     brush_drag: Option<edit::brush::BrushDrag>,
+    /// The ground brush stroke being dragged.
+    ground_drag: Option<edit::ground::GroundDrag>,
     /// The modifier keys held, as of the last frame of the map.
     held: egui::Modifiers,
     /// The turn Place gives the model it puts down, in degrees clockwise from north. Not saved.
@@ -250,8 +264,8 @@ pub struct NavesApp {
     edit_problems: Vec<problems::Problem>,
     /// What is wrong with the roads, with positions.
     road_problems: Vec<problems::Problem>,
-    /// The settings changed while `job` was running, so its result is out of date.
-    reload_wanted: bool,
+    /// What has to be read again when `job` ends, because it changed while the job was running.
+    after_job: AfterJob,
     /// The project values the current heightmap depends on.
     heightmap_inputs: HeightmapInputs,
     /// What the views reported in the last frames (for tests).
@@ -390,6 +404,7 @@ impl NavesApp {
             agent_fake: None,
             shape_drag: None,
             brush_drag: None,
+            ground_drag: None,
             held: egui::Modifiers::NONE,
             place_yaw: 0.0,
             model_drag: None,
@@ -415,7 +430,7 @@ impl NavesApp {
             edit_problems: Vec::new(),
             road_problems: Vec::new(),
             job: None,
-            reload_wanted: false,
+            after_job: AfterJob::Nothing,
             preview_job: None,
             previewed: naves_core::edits::TerrainEdits::default(),
             preview_ready: None,
@@ -690,6 +705,17 @@ impl NavesApp {
         self.edit_snapshot(|snapshot, source| op(&mut snapshot.terrain, source))
     }
 
+    /// Makes an edit of the ground cover and saves it; a failure is written to the log.
+    pub(in crate::gui) fn edit_ground(
+        &mut self,
+        op: impl FnOnce(
+            &mut naves_core::edits::GroundEdits,
+            &naves_export::generate::Source,
+        ) -> Result<(), naves_core::edits::EditsError>,
+    ) -> Result<(), String> {
+        self.edit_snapshot(|snapshot, source| op(&mut snapshot.ground, source))
+    }
+
     /// Makes an edit of the placed models, object edits and bridge replacements and saves it; a failure is written
     /// to the log. The first such edit of a project with an `edits/overrides.toml` moves its entries over.
     pub(in crate::gui) fn edit_objects<T>(
@@ -818,6 +844,10 @@ impl NavesApp {
                 self.edit_problems.clear();
                 let written = self.edit.session_mut().map(edit::EditSession::take_written);
                 if let Some(written) = written {
+                    // a painted stroke, an undo or a redo of one: the map shows the ground as saved
+                    if written.ground {
+                        self.reload_ground();
+                    }
                     // a file this write made good again has no row any more
                     self.agent_problems.files_written(written);
                 }
@@ -830,6 +860,10 @@ impl NavesApp {
                         .edit
                         .session()
                         .is_some_and(|s| !s.source.terrain.shapes.iter().any(|x| x.id == *id)),
+                    Some(edit::hit::Target::GroundArea(id)) => self
+                        .edit
+                        .session()
+                        .is_some_and(|s| !s.source.ground.areas.iter().any(|a| a.id == *id)),
                     Some(edit::hit::Target::Model(id)) => self
                         .edit
                         .session()
@@ -865,11 +899,12 @@ impl NavesApp {
         if self.form.project.sources.dem.is_empty() {
             self.heightmap = HeightmapState::NoDem;
             self.job = None;
+            self.after_job = AfterJob::Nothing;
         } else {
             self.heightmap = HeightmapState::Loading;
             if self.job.is_some() {
                 // One job at a time: the next one starts when this one ends, with what is saved by then.
-                self.reload_wanted = true;
+                self.after_job = AfterJob::Heightmap;
             } else {
                 self.job = Some(HeightmapJob::start(self.form.dir()));
             }
@@ -890,6 +925,22 @@ impl NavesApp {
                 ));
             }
             _ => self.reload_heightmap(),
+        }
+    }
+
+    /// Decides the ground surfaces again from `edits/ground.toml` as saved on disk, keeping the heightmap and the
+    /// imagery: what a painted stroke changes. While a job runs (it may have read the file before this save) the
+    /// ground is decided again when it ends.
+    pub(in crate::gui) fn reload_ground(&mut self) {
+        if self.job.is_some() {
+            if self.after_job == AfterJob::Nothing {
+                self.after_job = AfterJob::Ground;
+            }
+        } else if let HeightmapState::Ready(old) = &self.heightmap {
+            self.job = Some(HeightmapJob::start_surfaces(
+                self.form.dir(),
+                Arc::clone(old),
+            ));
         }
     }
 
@@ -1100,7 +1151,9 @@ impl NavesApp {
         if let Some(result) = self.job.as_ref().and_then(HeightmapJob::poll) {
             let keeps_imagery = self.job.as_ref().is_some_and(HeightmapJob::keeps_imagery);
             self.job = None;
-            if std::mem::take(&mut self.reload_wanted) {
+            let after = std::mem::take(&mut self.after_job);
+            if after == AfterJob::Heightmap {
+                // the new job reads the ground file as it is now as well
                 self.job = Some(HeightmapJob::start(self.form.dir()));
             } else {
                 self.heightmap = match result {
@@ -1120,6 +1173,9 @@ impl NavesApp {
                     }
                     Err(error) => HeightmapState::Failed(error),
                 };
+                if after == AfterJob::Ground {
+                    self.reload_ground();
+                }
             }
         }
         let mut answers: Vec<Result<BuildOutput, String>> = Vec::new();
@@ -1749,13 +1805,18 @@ impl NavesApp {
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(map), |ui| self.map_ui(ui));
         let brush_text = self.notice.is_none().then(|| self.brush_status()).flatten();
+        // the ground brush has no stage, so it is no part of `staged` below
+        let ground_text = (brush_text.is_none() && self.notice.is_none())
+            .then(|| self.ground_status())
+            .flatten();
         // the brush and Place say what they would do now, more than the tool of the level can say in one word
-        let place_text = (brush_text.is_none() && self.notice.is_none())
+        let place_text = (brush_text.is_none() && ground_text.is_none() && self.notice.is_none())
             .then(|| self.place_status())
             .flatten();
         let no_3d = self.no_3d_notice.clone().map(std::borrow::Cow::Owned);
         let text = no_3d
             .or(brush_text.clone())
+            .or(ground_text)
             .or(place_text)
             .unwrap_or(std::borrow::Cow::Borrowed(self.status_text()));
         let staged = brush_text.is_some() || self.active_shape().is_some();
@@ -2113,6 +2174,9 @@ impl NavesApp {
         shapes.extend(self.built_shapes());
         shapes.extend(self.brush_drag_shapes());
         shapes.extend(self.brush_ring());
+        shapes.extend(self.ground_drag_shapes());
+        shapes.extend(self.ground_ring());
+        shapes.extend(self.ground_outline_shapes());
         shapes.extend(self.chat_highlight_shape());
         shapes
     }
@@ -2181,6 +2245,7 @@ impl NavesApp {
                 Some(edit::overlay::Hovered { way, ends_only })
             }
             edit::hit::Target::Shape(_)
+            | edit::hit::Target::GroundArea(_)
             | edit::hit::Target::Model(_)
             | edit::hit::Target::Built(_)
             | edit::hit::Target::Span(_) => None,
@@ -2400,8 +2465,33 @@ impl NavesApp {
         });
     }
 
+    /// The properties of the selected ground area, with the changes they offer; `true` when one is selected.
+    fn ground_area_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(id) = self.selected_ground_area() else {
+            return false;
+        };
+        let area = self
+            .edit
+            .session()
+            .and_then(|s| s.source.ground.areas.iter().find(|a| a.id == id))
+            .cloned();
+        let Some(area) = area else {
+            return false;
+        };
+        if let Some(change) =
+            edit::properties::ground_area_properties(ui, &area, self.form.project.ground.edge_m)
+        {
+            // a failure is a problem and in the log already
+            self.change_ground_area(id, &change).ok();
+        }
+        true
+    }
+
     /// What the selection is, under the stack.
     fn properties_ui(&mut self, ui: &mut egui::Ui) {
+        if self.ground_area_ui(ui) {
+            return;
+        }
         if let Some(id) = self.selected_shape() {
             let shape = self
                 .edit
@@ -2455,6 +2545,7 @@ impl NavesApp {
                 edit::hit::Target::Way(way) => Some((*way, None)),
                 edit::hit::Target::Node { node, way } => Some((*way, Some(*node))),
                 edit::hit::Target::Shape(_)
+                | edit::hit::Target::GroundArea(_)
                 | edit::hit::Target::Model(_)
                 | edit::hit::Target::Built(_)
                 | edit::hit::Target::Span(_) => None,

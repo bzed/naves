@@ -48,6 +48,7 @@ fn setup() -> Setup {
     step_until(&mut h, |h| {
         matches!(h.state().heightmap, HeightmapState::Ready(_))
     });
+    step_until_settled(&mut h);
     handle.borrow_mut().focus = Some(ViewFocus {
         center: at(650.0, 550.0),
         span_m: 100.0,
@@ -78,14 +79,21 @@ impl Setup {
     }
 
     /// Opens the section of the shapes (it starts folded) and clicks the shape.
+    ///
+    /// Background work (problems, previews) may still change the panel above the section between the scroll and
+    /// the click, so a click that missed the header is made again.
     fn open_shapes(&mut self) {
-        if self.h.query_by_label("Pad").is_some() {
-            return;
+        let deadline = std::time::Instant::now() + crate::gui::testing::HANG_GUARD;
+        while self.h.query_by_label("Pad").is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the shapes section does not open"
+            );
+            self.h.get_by_label("Earthwork shapes").scroll_to_me();
+            self.h.run_steps(3);
+            self.h.get_by_label("Earthwork shapes").click();
+            self.h.run_steps(3);
         }
-        self.h.get_by_label("Earthwork shapes").scroll_to_me();
-        self.h.run_steps(3);
-        self.h.get_by_label("Earthwork shapes").click();
-        self.h.run_steps(3);
     }
 
     fn pick(&mut self, name: &str) {
@@ -290,6 +298,7 @@ fn shift_v_picks_the_last_shape_again() {
 }
 
 /// V with nothing picked picks the last area shape, or a pad the first time; C the last line shape, or a ditch.
+/// On the Ground level V is that level's own Area tool and picks no shape.
 #[test]
 fn v_and_c_pick_a_shape_when_none_is_picked() {
     let mut s = setup();
@@ -302,6 +311,15 @@ fn v_and_c_pick_a_shape_when_none_is_picked() {
     s.drag((600.0, 600.0), (640.0, 640.0), Modifiers::NONE);
     s.level(Key::Num2);
     assert_eq!(s.h.state().item, None, "a level change picks nothing");
+    s.key(Key::V);
+    assert_eq!(
+        s.h.state().item,
+        None,
+        "the Ground level's V is its own Area tool"
+    );
+    assert_eq!(s.h.state().tool, ToolId::AREA);
+    // a level without an Area of its own draws the mound again
+    s.level(Key::Num4);
     s.key(Key::V);
     assert_eq!(s.h.state().item.as_deref(), Some("earthwork.mound"));
     assert_eq!(s.h.state().tool, ToolId::AREA);

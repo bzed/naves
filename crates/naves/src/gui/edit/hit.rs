@@ -28,6 +28,8 @@ pub enum Target {
     },
     /// An earthwork shape, by id.
     Shape(u64),
+    /// A painted ground area, by id.
+    GroundArea(u64),
     /// A placed model, by id.
     Model(u64),
     /// An object the last build of the roads placed.
@@ -112,7 +114,11 @@ pub fn pick_source(session: &EditSession, at: WorldPoint, tol_m: f64) -> Option<
         Target::Way(way) => (way, None),
         Target::Node { node, way } => (way, Some(node)),
         // hit() finds ways and nodes only
-        Target::Shape(_) | Target::Model(_) | Target::Built(_) | Target::Span(_) => return None,
+        Target::Shape(_)
+        | Target::GroundArea(_)
+        | Target::Model(_)
+        | Target::Built(_)
+        | Target::Span(_) => return None,
     };
     let way = session.way(way_id)?;
     let mut rows = Vec::new();

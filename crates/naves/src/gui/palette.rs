@@ -41,10 +41,6 @@ const SIZE_COLUMN_PX: f32 = 44.0;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Thumbnail {
     /// A colour: a surface.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the items of milestone 2 construct these")
-    )]
     Swatch([u8; 3]),
     /// The line itself, at its width on the shared scale: a road class.
     Line {
@@ -80,7 +76,6 @@ pub enum ItemKind {
     /// A placed object that generators never touch.
     Model,
     /// A ground surface.
-    #[expect(dead_code, reason = "the items of milestone 2 construct these")]
     Surface,
     /// A class of line: a road, a fence.
     LineClass,
@@ -1305,6 +1300,8 @@ impl NavesApp {
         if let Some(shape) = edit::earthwork::shape_of(&item.id) {
             self.remember_shape(shape.kind);
         }
+        // a ground class is what the brushes paint, not something to place
+        self.ground_item_picked(&item.id);
         self.item_level = if item.fits.contains(&self.panel.active) {
             None
         } else {
