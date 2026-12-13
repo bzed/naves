@@ -947,13 +947,14 @@ fn a_rail_beside_a_road_is_moved_away_to_the_clearance_and_what_is_left_short_is
         .map(|q| across(q.2, q.3))
         .collect();
     assert_ne!(middle.len(), 0);
-    // the line was 4 m from the road's line and is moved by the cap (4 m) at most: it stands at least 7 m from it (the fit's metre
-    // aside); the clearance of 9.5 m is not reached and the part still short is told
+    // the line was 4 m from the road's line and is moved to the clearance (the road's half width and 6 m), by the cap at most: it
+    // stands that far from it less the fit's metre aside; the ends, held, stay short and are told
+    let wanted = (4.0 + naves_core::railclear::MAX_PUSH_M).min(
+        naves_core::catalog::Family::Asf3.width_m() / 2.0
+            + naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+    );
     for d in &middle {
-        assert!(
-            *d >= 4.0 + naves_core::railclear::MAX_PUSH_M - 1.0,
-            "{d} m from the road, {middle:?}"
-        );
+        assert!(*d >= wanted - 1.0, "{d} m from the road, {middle:?}");
     }
     // and the part that could not be moved is told with its shortfall
     assert!(

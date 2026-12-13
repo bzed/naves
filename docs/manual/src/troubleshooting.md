@@ -197,7 +197,7 @@ a tight railway curve, widened outward, cuts across a road that runs beside the 
 would avoid it (the widening takes a line that crosses each road as often as the OpenStreetMap line does, and the
 OpenStreetMap lines of the two do not cross there), so no level crossing, block, barriers or tie are made and the road and the
 railway overlap; the message says "runs beside". A railway keeps 6 m between its centre line and the edge of a road that runs along
-it (a ditch and a verge, not less than half the bed plus 1.5 m): the line is moved away from the road by up to 4 m before the track is laid (a
+it (a ditch and a verge, not less than half the bed plus 1.5 m): the line is moved away from the road by up to 8 m before the track is laid (a
 bigger move cannot be followed by the track), and the bed's cut or fill makes the room it stands on; the road never moves. If the
 track cannot follow the moved line it is laid on the line of OpenStreetMap again. The room is measured once, on the line of
 OpenStreetMap: where the ground falls between the track and a road whose edge is within 15 m, the slope between them counts (never
@@ -214,7 +214,7 @@ that has no room beside its track (a road, the bed of another track, 2.4 m from 
 finding ("platform at ...") says how short of the room it was. A track that shares a node with the platform's own track (its
 continuation, a loop or a branch from a switch) has to stay as far from the platform as the own track: the continuation does, a
 loop too close to the platform does not. Before the track is laid, another track that runs too close to where a platform
-will stand is moved away from it as from a road (by the same rules, up to 4 m); the platform is left out only where that is
+will stand is moved away from it as from a road (by the same rules, up to 8 m); the platform is left out only where that is
 not enough. Only the build reports it, not the GUI or the MCP tools.
 
 **`rail_clearance` (warning)**

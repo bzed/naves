@@ -496,7 +496,7 @@ fn needed_push(
 
 /// The most a line is moved away from a road, in metres: further and the track cannot follow it (the joins to the stretches
 /// before and after, the curves it makes). What is still short after it is reported.
-pub const MAX_PUSH_M: f64 = 4.0;
+pub const MAX_PUSH_M: f64 = 8.0;
 
 /// The shortest run of samples (4 m each) that is worth a push: a road that only brushes the line for less than this is left
 /// (moving a line for a few metres makes a kink the fit cannot follow).
