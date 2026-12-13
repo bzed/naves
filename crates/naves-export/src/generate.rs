@@ -3809,9 +3809,11 @@ fn place_rails(
         if let Some(osm) = rails.stretches.iter().find(|s| s.id == stretch.id)
             && osm.points != stretch.points
         {
+            // a line placed again (after bridge spans were cut into it) keeps the line it had at first
             widened
                 .osm_lines
-                .insert(stretch.id.clone(), osm.points.clone());
+                .entry(stretch.id.clone())
+                .or_insert_with(|| osm.points.clone());
         }
     }
     track.widened_curves = widening.curves;

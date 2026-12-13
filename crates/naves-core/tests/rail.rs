@@ -320,7 +320,7 @@ fn rail_points_are_found_on_their_stretch_by_position() {
 #[test]
 fn a_rail_point_on_a_moved_line_is_found_by_the_line_of_openstreetmap() {
     // a line moved 3 m away from a road (or widened in a curve) no longer passes through its inner nodes: a station or a signal
-    // on it is found on the line of OpenStreetMap and put at the same share of the length on the moved line
+    // on it is found on the line of OpenStreetMap and put at the nearest place of the moved line
     let mut graph = build_graph(&[rail(
         10,
         &[1, 2, 3],
@@ -349,6 +349,41 @@ fn a_rail_point_on_a_moved_line_is_found_by_the_line_of_openstreetmap() {
     let total = 2.0 * 50.0_f64.hypot(3.0) + 100.0;
     assert!((points[0].along_m - total / 2.0).abs() < 1e-6, "{points:?}");
     assert!((points[0].point.0 - 100.0).abs() < 1e-6 && (points[0].point.1 - 3.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_rail_point_on_a_part_of_a_moved_line_is_found_on_that_part() {
+    // a moved stretch that was cut in two later (a bridge span): both parts keep the line of OpenStreetMap of the whole; the
+    // signal lies on the second part
+    let mut graph = build_graph(&[
+        rail(10, &[1, 2, 3], &[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)]),
+        rail(11, &[3, 4], &[(200.0, 0.0), (300.0, 0.0)]),
+        rail(12, &[3, 5], &[(200.0, 0.0), (200.0, 100.0)]),
+    ]);
+    let whole = vec![(0.0, 0.0), (300.0, 0.0)];
+    let mut osm = BTreeMap::new();
+    for s in graph
+        .stretches
+        .iter_mut()
+        .filter(|s| s.family == Family::Rail)
+    {
+        let (from, to) = (s.points[0].0, s.points[s.points.len() - 1].0);
+        s.points = vec![(from, 2.0), (to, 2.0)];
+        osm.insert(s.id.clone(), whole.clone());
+    }
+    let signal = RailNode {
+        id: 44,
+        point: (250.0, 0.0),
+        tags: BTreeMap::from([("railway".to_string(), "signal".to_string())]),
+    };
+    let points = naves_core::railgraph::rail_points_moved(&graph, &[signal], &osm);
+    assert_eq!(points.len(), 1, "{points:?}");
+    assert!(
+        (points[0].point.0 - 250.0).abs() < 1e-6 && (points[0].point.1 - 2.0).abs() < 1e-6,
+        "{points:?}"
+    );
+    let part = &graph.stretches[points[0].stretch].points;
+    assert!(part.iter().all(|p| p.0 > 199.0), "{part:?}");
 }
 
 #[test]
