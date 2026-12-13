@@ -1958,7 +1958,10 @@ mod edges {
         grid.mark_edited(outside);
         grid.stroke_hard(&line, 30.0, SurfaceClass::Soil);
         assert!(!grid.is_edited(inside), "a road bed is not an edit");
-        assert!(grid.is_edited(outside), "cells off the stroke keep the mark");
+        assert!(
+            grid.is_edited(outside),
+            "cells off the stroke keep the mark"
+        );
     }
 
     #[test]

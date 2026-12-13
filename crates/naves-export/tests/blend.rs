@@ -4,7 +4,7 @@
 //! The class mix of a mask pixel: the soft band at a border between two ground classes.
 
 use naves_core::surface::{SurfaceClass, SurfaceGrid};
-use naves_export::blend::{BorderDistance, ClassMix, border_distance, class_mix};
+use naves_export::blend::{BorderDistance, ClassMix, border_distance, class_mix, dithered};
 
 /// Side of a mask pixel in metres in these tests.
 const PX_M: f64 = 0.5;
@@ -249,5 +249,50 @@ fn border_distance_counts_cells() {
         border_distance(&grid).cells(usize::MAX),
         255,
         "off the grid"
+    );
+}
+
+/// A mix of grass 0.3, rock 0.5 and soil 0.2 (in `SurfaceClass::ALL` order).
+fn golden_mix() -> ClassMix {
+    let weights = SurfaceClass::ALL.map(|class| match class {
+        SurfaceClass::Grass => 0.3,
+        SurfaceClass::Rock => 0.5,
+        SurfaceClass::Soil => 0.2,
+        _ => 0.0,
+    });
+    ClassMix::Mixed(weights)
+}
+
+/// The dither is a fixed function of the global pixel coordinate: these values must never change, or every
+/// existing map's mask and satellite image change with them (platform or refactoring drift).
+#[test]
+fn dithered_golden_values() {
+    let mix = golden_mix();
+    let coordinates = [
+        (0, 0),
+        (1, 0),
+        (0, 1),
+        (7, 3),
+        (-5, 2),
+        (1000, -1000),
+        (123_456, 654_321),
+        (-8, -8),
+    ];
+    let got: Vec<SurfaceClass> = coordinates
+        .iter()
+        .map(|&(gx, gy)| dithered(&mix, gx, gy))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            SurfaceClass::Soil,
+            SurfaceClass::Rock,
+            SurfaceClass::Rock,
+            SurfaceClass::Grass,
+            SurfaceClass::Rock,
+            SurfaceClass::Rock,
+            SurfaceClass::Soil,
+            SurfaceClass::Rock,
+        ]
     );
 }
