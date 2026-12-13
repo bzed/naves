@@ -9412,7 +9412,7 @@ fn r62_bridge_fit(generated: &naves_export::generate::Generated, way: i64) {
     let blocks: Vec<(f64, f64)> = generated
         .objects
         .iter()
-        .filter(|o| o.model.contains("Crossing_Block"))
+        .filter(|o| o.model.to_ascii_lowercase().contains("crossing_block"))
         .map(|o| (o.x, o.y))
         .collect();
     let nearest = |p: (f64, f64)| {
@@ -9451,7 +9451,10 @@ fn r62_bridge_fit(generated: &naves_export::generate::Generated, way: i64) {
                     "RAIL r62_bridge way {way} part {end} at ({:.1}, {:.1}) nearest crossing block ({:.1}, {:.1}) {d:.1} m",
                     at.0, at.1, block.0, block.1
                 ),
-                _ => println!("RAIL r62_bridge way {way} part {end}: no line or no crossing block"),
+                (None, _) => println!("RAIL r62_bridge way {way} part {end}: the way has no line"),
+                (Some(_), None) => {
+                    println!("RAIL r62_bridge way {way} part {end}: no crossing block");
+                }
             }
         }
     }
