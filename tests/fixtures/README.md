@@ -58,8 +58,9 @@ gdal_translate -q -co TILED=YES -co BLOCKXSIZE=64 -co BLOCKYSIZE=64 -co COMPRESS
 
 ## `osm/koenigssee.osm.pbf`: OpenStreetMap crop
 
-A 38 KB extract of OpenStreetMap around the Königssee: water, rock, built-up and (to test that they are ignored)
-forest areas, with the complete ways and multipolygon relations that touch 12.96–12.99 °E, 47.54–47.56 °N.
+A 38 KB extract of OpenStreetMap around the Königssee: water, rock, built-up and forest areas, with the complete
+ways and multipolygon relations that touch 12.96–12.99 °E, 47.54–47.56 °N. The forest and wood areas are read as
+ground areas (the tags they keep are listed in `surface::GROUND_TAGS`).
 
 > © OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright
 

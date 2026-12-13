@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use image::ImageEncoder as _;
 use naves_core::project::{ImageryFile, Project};
+use naves_core::weather::{Monthly, RealWeather, WeatherSettings};
 use naves_export::dem_fetch::{DemFetchRequest, TILE_PX, TileGet};
 use naves_export::fetch_missing::{Endpoints, Kind, fetch_missing, plan};
 use naves_export::imagery_fetch::{FetchError, Http};
@@ -43,6 +44,9 @@ fn notes() -> (Arc<Mutex<Vec<String>>>, impl Fn(&str)) {
     (seen, note)
 }
 
+/// The year a run records in the weather table, so that the tests stay deterministic.
+const FETCHED_YEAR: u16 = 2026;
+
 // ---- a project that lists a file of every kind, all of them on disk ----
 
 /// Writes a file that no test ever reads: the plan only asks whether it is there.
@@ -52,19 +56,53 @@ fn touch(dir: &Path, name: &str) {
     std::fs::write(path, b"x").unwrap();
 }
 
-/// The project of [`small_project`], listing one file of every kind, each of them on disk.
-fn project_with_every_input(project: &Project, dir: &Path) -> Project {
+/// The project of [`small_project`], listing one file of every kind, each of them on disk. With `weather` it also
+/// holds a valid `[weather.real]`, so that a run has nothing to ask Open-Meteo for.
+fn project_with_every_input(project: &Project, dir: &Path, weather: bool) -> Project {
     let mut project = project.clone();
     project.sources.dem = vec!["dem/own.tif".into()];
     project.sources.land_cover = vec!["landcover/own.tif".into()];
     project.sources.osm = vec!["osm/own.osm.pbf".into()];
     project.sources.imagery = vec![own_imagery()];
+    if weather {
+        project.weather = Some(WeatherSettings {
+            real: Some(real_weather()),
+            ..WeatherSettings::default()
+        });
+    }
     touch(dir, "dem/own.tif");
     touch(dir, "landcover/own.tif");
     touch(dir, "osm/own.osm.pbf");
     touch(dir, "imagery/own.tif");
     project.save(dir).unwrap();
     project
+}
+
+/// The months as numbers, so that the table below reads as a year.
+const MONTHS: [f64; 12] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0];
+
+/// One value per month, from a function of the month number, January first.
+fn months(value: impl Fn(f64) -> f64) -> Monthly {
+    MONTHS.map(value)
+}
+
+/// A real weather table with every value in range: a mild year around 480 m.
+fn real_weather() -> RealWeather {
+    RealWeather {
+        source: "Open-Meteo ERA5-Land / ERA5, 1991-2020".to_string(),
+        fetched_year: 2026,
+        lat: 47.5718,
+        lon: 12.9465,
+        ref_elevation_m: 480.0,
+        t_max_c: months(|m| 2.0 + m),
+        t_min_c: months(|m| -6.0 + m),
+        wet_days: months(|m| 0.3 + 0.02 * m),
+        snow_share: months(|m| 0.01 * m),
+        cloud_cover: months(|_m| 0.5),
+        rel_humidity: months(|_m| 0.75),
+        wind_dir_deg: months(|m| 15.0 * m),
+        wind_speed_ms: months(|m| 2.5 + 0.1 * m),
+    }
 }
 
 /// An imagery file of the user's own.
@@ -204,7 +242,8 @@ impl Server {
     }
 }
 
-/// A WMS that answers every `GetMap` with a picture of the size asked for, and records the requests.
+/// A WMS that answers every `GetMap` with a picture of the size asked for, an Open-Meteo archive query with the
+/// synthetic reference period below, and records the requests.
 #[derive(Default)]
 struct Wms {
     urls: Mutex<Vec<String>>,
@@ -213,6 +252,13 @@ struct Wms {
 impl Http for Wms {
     fn get(&self, url: &str, _max: u64, out: &mut dyn std::io::Write) -> Result<(), FetchError> {
         self.urls.lock().unwrap().push(url.to_string());
+        if url.contains("/v1/archive") {
+            let answer = archive_answer_for(url)?;
+            return out.write_all(&answer).map_err(|error| FetchError::Http {
+                url: url.to_string(),
+                why: error.to_string(),
+            });
+        }
         let value = |key: &str| -> u32 {
             url.split(['?', '&'])
                 .find_map(|p| p.strip_prefix(&format!("{key}=")))
@@ -246,6 +292,105 @@ impl Wms {
     }
 }
 
+/// The network of a run whose archive answers fail, and that is like [`Wms`] everywhere else.
+struct DownArchive(Wms);
+
+impl Http for DownArchive {
+    fn get(&self, url: &str, max: u64, out: &mut dyn std::io::Write) -> Result<(), FetchError> {
+        if url.contains("/v1/archive") {
+            return Err(FetchError::Http {
+                url: url.to_string(),
+                why: "the archive is down".to_string(),
+            });
+        }
+        self.0.get(url, max, out)
+    }
+
+    fn post_json(&self, url: &str, body: &str, max: u64) -> Result<Vec<u8>, FetchError> {
+        self.0.post_json(url, body, max)
+    }
+}
+
+/// The days of one month of `year`.
+fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        _ => 28,
+    }
+}
+
+/// Every day of the reference period 1991 to 2020, as (year, month, day).
+fn reference_days() -> Vec<(i32, u8, u8)> {
+    let mut days = Vec::new();
+    for year in 1991..=2020 {
+        for month in 1..=12 {
+            for day in 1..=days_in_month(year, month) {
+                days.push((year, month, day));
+            }
+        }
+    }
+    days
+}
+
+/// An answer of the Open-Meteo archive for the whole reference period, one value per day from `value` of the month.
+/// A month needs 300 valid days (`MIN_VALID_DAYS_PER_MONTH`), so a shorter series is not enough.
+fn archive_answer(elevation: f64, columns: &[(&str, &dyn Fn(u8) -> f64)]) -> Vec<u8> {
+    let days = reference_days();
+    let time: Vec<String> = days
+        .iter()
+        .map(|(year, month, day)| format!("{year:04}-{month:02}-{day:02}"))
+        .collect();
+    let mut daily = serde_json::Map::new();
+    daily.insert("time".to_string(), serde_json::json!(time));
+    for (name, value) in columns {
+        let values: Vec<f64> = days.iter().map(|(_, month, _)| value(*month)).collect();
+        daily.insert((*name).to_string(), serde_json::json!(values));
+    }
+    serde_json::to_vec(&serde_json::json!({
+        "latitude": 47.5718,
+        "longitude": 12.9465,
+        "elevation": elevation,
+        "daily_units": {"time": "iso8601"},
+        "daily": daily,
+    }))
+    .unwrap()
+}
+
+/// The answer of the archive query `url`: the two models the weather fetch asks, one answer each.
+fn archive_answer_for(url: &str) -> Result<Vec<u8>, FetchError> {
+    if url.contains("models=era5_land") {
+        // the temperatures, downscaled to a height of their own
+        Ok(archive_answer(
+            523.0,
+            &[
+                ("temperature_2m_max", &|month: u8| 8.0 + f64::from(month)),
+                ("temperature_2m_min", &|month: u8| f64::from(month) - 2.0),
+            ],
+        ))
+    } else if url.contains("models=era5") {
+        Ok(archive_answer(
+            480.0,
+            &[
+                // every day of an even month is wet, none of an odd one
+                ("precipitation_sum", &|month: u8| {
+                    if month.is_multiple_of(2) { 5.0 } else { 0.0 }
+                }),
+                ("snowfall_sum", &|_: u8| 0.0),
+                ("cloud_cover_mean", &|_: u8| 50.0),
+                ("relative_humidity_2m_mean", &|_: u8| 70.0),
+                ("wind_speed_10m_max", &|_: u8| 5.0),
+                ("wind_direction_10m_dominant", &|_: u8| 180.0),
+            ],
+        ))
+    } else {
+        Err(FetchError::Other(format!(
+            "not an Open-Meteo archive request: {url}"
+        )))
+    }
+}
+
 /// A user catalogue that makes `sentinel2-scenes` a WMS: the fetch then goes through the [`Http`] of the test.
 fn catalog_at(dir: &Path) -> PathBuf {
     let path = dir.join("imagery-sources.toml");
@@ -259,11 +404,13 @@ fn catalog_at(dir: &Path) -> PathBuf {
     path
 }
 
-/// The endpoints that no test may reach: port 1 of this machine refuses every connection at once.
+/// The endpoints that no test may reach: port 1 of this machine refuses every connection at once. The weather host
+/// is a name that only the fake `Http` of the test ever sees.
 fn unreachable() -> Endpoints<'static> {
     Endpoints {
         land_cover_base: "http://127.0.0.1:1",
         overpass: "http://127.0.0.1:1/api/interpreter",
+        weather_base: "https://weather.example",
         ..Endpoints::default()
     }
 }
@@ -273,7 +420,7 @@ fn unreachable() -> Endpoints<'static> {
 #[test]
 fn fetch_skips_kinds_that_are_there() {
     let (dir, base) = small_project();
-    project_with_every_input(&base, dir.path());
+    project_with_every_input(&base, dir.path(), true);
     let land_cover = Server::serve(std::fs::read(fixture("landcover/koenigssee.tif")).unwrap());
     let overpass = Server::serve(b"{}".to_vec());
     let catalog = catalog_at(dir.path());
@@ -286,7 +433,7 @@ fn fetch_skips_kinds_that_are_there() {
     let tiles = no_tiles();
     let wms = Wms::default();
     let (lines, note) = notes();
-    let report = fetch_missing(dir.path(), &endpoints, &tiles, &wms, &note).unwrap();
+    let report = fetch_missing(dir.path(), &endpoints, FETCHED_YEAR, &tiles, &wms, &note).unwrap();
 
     for kind in Kind::ALL {
         let outcome = report
@@ -302,6 +449,8 @@ fn fetch_skips_kinds_that_are_there() {
         assert!(outcome.failed.is_none(), "{kind:?} failed: {outcome:?}");
     }
     assert_eq!(report.kinds.len(), 4);
+    // the weather table is there too, so the run had nothing to ask either
+    assert_eq!(report.weather, None);
     // nothing asked the tiles, the servers or the imagery: a kind with a file that is there is left alone
     assert!(tiles.calls.lock().unwrap().is_empty());
     assert_eq!(wms.requests(), 0);
@@ -318,7 +467,7 @@ fn fetch_skips_kinds_that_are_there() {
 fn fetch_reports_a_listed_file_that_is_missing() {
     // the kind has a file that is there, so it is left alone, and the file that is gone is still named
     let (dir, base) = small_project();
-    project_with_every_input(&base, dir.path());
+    project_with_every_input(&base, dir.path(), true);
     let mut project = Project::load(dir.path()).unwrap();
     project.sources.dem.push("dem/gone.tif".into());
     project.save(dir.path()).unwrap();
@@ -328,7 +477,15 @@ fn fetch_reports_a_listed_file_that_is_missing() {
         ..unreachable()
     };
     let tiles = no_tiles();
-    let report = fetch_missing(dir.path(), &endpoints, &tiles, &Wms::default(), &|_| {}).unwrap();
+    let report = fetch_missing(
+        dir.path(),
+        &endpoints,
+        FETCHED_YEAR,
+        &tiles,
+        &Wms::default(),
+        &|_| {},
+    )
+    .unwrap();
     let elevation = report
         .kinds
         .iter()
@@ -375,7 +532,15 @@ fn a_successful_fetch_replaces_listed_files_that_are_gone() {
         ..unreachable()
     };
     let tiles = tiles(|_, _, _| Ok(Some(flat(500.0))));
-    let report = fetch_missing(dir.path(), &endpoints, &tiles, &Wms::default(), &|_| {}).unwrap();
+    let report = fetch_missing(
+        dir.path(),
+        &endpoints,
+        FETCHED_YEAR,
+        &tiles,
+        &Wms::default(),
+        &|_| {},
+    )
+    .unwrap();
     let elevation = report
         .kinds
         .iter()
@@ -436,7 +601,15 @@ fn a_fetched_file_with_the_name_of_a_listed_one_stays_listed() {
         ..unreachable()
     };
     let tiles = tiles(|_, _, _| Ok(Some(flat(500.0))));
-    let report = fetch_missing(dir.path(), &endpoints, &tiles, &Wms::default(), &|_| {}).unwrap();
+    let report = fetch_missing(
+        dir.path(),
+        &endpoints,
+        FETCHED_YEAR,
+        &tiles,
+        &Wms::default(),
+        &|_| {},
+    )
+    .unwrap();
     let outcome = report
         .kinds
         .iter()
@@ -475,7 +648,15 @@ fn a_failed_fetch_keeps_the_listed_files() {
             why: "the server is down".to_string(),
         })
     });
-    let report = fetch_missing(dir.path(), &endpoints, &broken, &Wms::default(), &|_| {}).unwrap();
+    let report = fetch_missing(
+        dir.path(),
+        &endpoints,
+        FETCHED_YEAR,
+        &broken,
+        &Wms::default(),
+        &|_| {},
+    )
+    .unwrap();
     let elevation = report
         .kinds
         .iter()
@@ -516,7 +697,8 @@ fn one_failing_kind_does_not_stop_the_others() {
         })
     });
     let wms = Wms::default();
-    let report = fetch_missing(dir.path(), &endpoints, &broken, &wms, &|_| {}).unwrap();
+    let report =
+        fetch_missing(dir.path(), &endpoints, FETCHED_YEAR, &broken, &wms, &|_| {}).unwrap();
 
     assert_eq!(report.kinds.len(), 4, "every kind is reported");
     let elevation = report
@@ -589,7 +771,15 @@ fn a_kind_with_no_listed_file_is_fetched() {
             .all(|state| state.kept.is_empty() && state.gone.is_empty()),
         "{before:?}"
     );
-    let report = fetch_missing(dir.path(), &endpoints, &tiles, &Wms::default(), &|_| {}).unwrap();
+    let report = fetch_missing(
+        dir.path(),
+        &endpoints,
+        FETCHED_YEAR,
+        &tiles,
+        &Wms::default(),
+        &|_| {},
+    )
+    .unwrap();
     let elevation = report
         .kinds
         .iter()
@@ -607,4 +797,140 @@ fn a_kind_with_no_listed_file_is_fetched() {
         elevation.kept,
         vec![PathBuf::from("dem/mapterhorn_dtm.tif")]
     );
+}
+
+// ---- the weather: the one input a project has without a file ----
+
+#[test]
+fn fetch_missing_fetches_weather() {
+    // every file is there, the weather table is not: the run asks Open-Meteo for it and writes it
+    let (dir, base) = small_project();
+    project_with_every_input(&base, dir.path(), false);
+    let endpoints = unreachable();
+    let wms = Wms::default();
+    let (lines, note) = notes();
+    let report = fetch_missing(
+        dir.path(),
+        &endpoints,
+        FETCHED_YEAR,
+        &no_tiles(),
+        &wms,
+        &note,
+    )
+    .unwrap();
+
+    let height = report
+        .weather
+        .expect("the weather was fetched")
+        .expect("the fetch worked");
+    assert!((height - 523.0).abs() < 1e-9, "{height}");
+    // both models were asked, one answer each
+    assert_eq!(wms.requests(), 2, "{:?}", wms.urls.lock().unwrap());
+    // the run does not count the table as a file it added
+    assert!(report.kinds.iter().all(|kind| kind.added.is_empty()));
+    assert!(
+        lines.lock().unwrap().iter().any(|l| l.contains("era5")),
+        "{:?}",
+        lines.lock().unwrap()
+    );
+
+    // `naves.toml` holds the table now, for the place and the year of the run
+    let real = Project::load(dir.path())
+        .unwrap()
+        .weather
+        .expect("the [weather] section")
+        .real
+        .expect("the real weather in naves.toml");
+    assert_eq!(real.fetched_year, FETCHED_YEAR);
+    assert!((real.ref_elevation_m - 523.0).abs() < 1e-9);
+    assert!((real.lat - 47.5718).abs() < 1e-9);
+    assert!((real.lon - 12.9465).abs() < 1e-9);
+    // and the next run leaves it alone
+    let again = fetch_missing(
+        dir.path(),
+        &endpoints,
+        FETCHED_YEAR,
+        &no_tiles(),
+        &wms,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(again.weather, None);
+    assert_eq!(
+        wms.requests(),
+        2,
+        "a table that is there is not fetched again"
+    );
+}
+
+#[test]
+fn fetch_missing_keeps_weather() {
+    // the table is there already: no question to Open-Meteo, and nothing to report
+    let (dir, base) = small_project();
+    project_with_every_input(&base, dir.path(), true);
+    let wms = Wms::default();
+    let report = fetch_missing(
+        dir.path(),
+        &unreachable(),
+        FETCHED_YEAR,
+        &no_tiles(),
+        &wms,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(report.weather, None);
+    assert_eq!(wms.requests(), 0, "{:?}", wms.urls.lock().unwrap());
+}
+
+#[test]
+fn fetch_missing_weather_failure_reported() {
+    // the archive answers nothing, and the other kinds are fetched anyway
+    let (dir, base) = small_project();
+    let mut project = project_with_every_input(&base, dir.path(), false);
+    project.sources.dem = Vec::new();
+    project.save(dir.path()).unwrap();
+    let endpoints = Endpoints {
+        dem_request: DemFetchRequest {
+            zoom: Some(14),
+            ..DemFetchRequest::default()
+        },
+        ..unreachable()
+    };
+    let tiles = tiles(|_, _, _| Ok(Some(flat(500.0))));
+    let (lines, note) = notes();
+    let report = fetch_missing(
+        dir.path(),
+        &endpoints,
+        FETCHED_YEAR,
+        &tiles,
+        &DownArchive(Wms::default()),
+        &note,
+    )
+    .unwrap();
+
+    let reason = report
+        .weather
+        .expect("the weather was tried")
+        .expect_err("the archive is down");
+    assert!(reason.contains("the archive is down"), "{reason}");
+    // the elevation was fetched all the same
+    let elevation = report
+        .kinds
+        .iter()
+        .find(|k| k.kind == Kind::Elevation)
+        .unwrap();
+    assert!(elevation.failed.is_none(), "{elevation:?}");
+    assert_eq!(
+        elevation.added,
+        vec![PathBuf::from("dem/mapterhorn_dtm.tif")]
+    );
+    // the run said what it asked for before the archive failed
+    assert!(
+        lines.lock().unwrap().iter().any(|l| l.contains("asking")),
+        "{:?}",
+        lines.lock().unwrap()
+    );
+    // a table that does not arrive is not written
+    let after = Project::load(dir.path()).unwrap();
+    assert!(after.weather.is_none(), "{:?}", after.weather);
 }

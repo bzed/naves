@@ -21,7 +21,9 @@ pub mod osm_fetch;
 pub mod osm_import;
 pub mod osm_report;
 pub mod rvmat;
+pub mod scripts;
 pub mod sites;
 #[cfg(all(feature = "test-util", unix))]
 pub mod testing;
 pub mod tools;
+pub mod weather_fetch;

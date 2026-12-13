@@ -73,6 +73,14 @@ for f in nc_cam.txt nc_cam.txt.tmp nc_ack.txt nc_client.txt; do
   [ ! -e "$CLIENT_PROFILE/$f" ] || die "$CLIENT_PROFILE/$f exists and is not ours; look at it before running"
 done
 
+# A run that was killed hard (`kill -9`, a crash, a dead sway) leaves its links in the install. Only a symlink is
+# removed — the client-start check below stops on anything else at that path, so a folder or a file is never touched.
+for stale in "$INSTALL"/@naves_* "$INSTALL"/@NavesCam; do
+  [ -L "$stale" ] || continue
+  rm -f -- "$stale"
+  echo "removed the stale link $stale"
+done
+
 TREE=$OUT/server
 STATE=$OUT/client-state
 CAM=$OUT/cam

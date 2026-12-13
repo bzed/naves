@@ -11,6 +11,7 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 
+use naves_core::climate::Climate;
 use naves_core::landcover::{GeoWindow, LandCover, LandCoverError, surface_of};
 use naves_core::surface::SurfaceClass;
 use tiff::encoder::{TiffEncoder, colortype};
@@ -221,24 +222,31 @@ fn a_window_that_is_too_big_is_an_error_naming_the_file() {
 #[test]
 fn surface_table() {
     let table = [
-        (10, Some(SurfaceClass::Forest)),
-        (95, Some(SurfaceClass::Forest)),
-        (20, Some(SurfaceClass::Grass)),
-        (30, Some(SurfaceClass::Grass)),
-        (90, Some(SurfaceClass::Grass)),
-        (40, Some(SurfaceClass::Soil)),
-        (50, Some(SurfaceClass::Soil)),
-        (80, Some(SurfaceClass::Soil)),
-        (60, Some(SurfaceClass::Rock)),
-        (70, Some(SurfaceClass::Rock)),
-        (100, Some(SurfaceClass::Rock)),
+        (10, Some(SurfaceClass::ForestConifer)), // tree cover
+        (95, Some(SurfaceClass::ForestConifer)), // mangroves
+        (20, Some(SurfaceClass::Scrub)),         // shrubland
+        (30, Some(SurfaceClass::Grass)),         // grassland
+        (90, Some(SurfaceClass::Grass)),         // wetland
+        (40, Some(SurfaceClass::Farmland)),      // cropland
+        (50, Some(SurfaceClass::Settlement)),    // built-up
+        (80, Some(SurfaceClass::WaterBed)),      // water
+        (60, Some(SurfaceClass::Rock)),          // bare and sparse vegetation
+        (70, Some(SurfaceClass::Snow)),          // snow and ice
+        (100, Some(SurfaceClass::Rock)),         // moss and lichen
         (0, None),
         (11, None),
         (255, None),
     ];
     for (code, class) in table {
-        assert_eq!(surface_of(code), class, "code {code}");
+        assert_eq!(surface_of(code, Climate::Temperate), class, "code {code}");
     }
+    // in a dry climate bare ground is sand (design 5.2)
+    assert_eq!(
+        surface_of(60, Climate::Dry),
+        Some(SurfaceClass::Sand),
+        "bare ground in a dry climate"
+    );
+    assert_eq!(surface_of(70, Climate::Dry), Some(SurfaceClass::Snow));
 }
 
 #[test]

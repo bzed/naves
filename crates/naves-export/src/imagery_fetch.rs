@@ -111,6 +111,12 @@ pub trait Http: Sync {
     ///
     /// [`FetchError::Http`] if the request fails or the answer is larger than `max_bytes`.
     fn post_json(&self, url: &str, body: &str, max_bytes: u64) -> Result<Vec<u8>, FetchError>;
+
+    /// Waits `how_long` before a caller asks again, after a server asked it to slow down. The tests' fakes record
+    /// the pause instead of waiting.
+    fn pause(&self, how_long: Duration) {
+        std::thread::sleep(how_long);
+    }
 }
 
 /// The real network: `https` only, with timeouts, three tries and the user agent `naves/<version>`.
@@ -271,7 +277,7 @@ impl Write for Limited<'_> {
 }
 
 /// Downloads `url` into memory, at most `limit` bytes.
-fn get_bytes(http: &dyn Http, url: &str, limit: u64) -> Result<Vec<u8>, FetchError> {
+pub(crate) fn get_bytes(http: &dyn Http, url: &str, limit: u64) -> Result<Vec<u8>, FetchError> {
     let mut bytes = Vec::new();
     let mut limited = Limited::new(&mut bytes, limit);
     match http.get(url, limit, &mut limited) {

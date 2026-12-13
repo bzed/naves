@@ -3,16 +3,17 @@
 
 COVERAGE_MIN = 85
 
-# Temporary and build folders never go under $HOME.
+# Tests make their temporary folders with random names (tempfile) under TMPDIR. The build stays in the checkout:
+# every worktree has its own target/ (cargo's default), so removing the worktree removes its build.
 export TMPDIR ?= /tmp
-export CARGO_TARGET_DIR ?= /var/tmp/naves-target
+export CARGO_TARGET_DIR ?= $(CURDIR)/target
 
 CARGO = cargo
 LOCKED = --locked
 # cargo-fuzz binaries from prebuilt releases default to a musl target, where sanitizers do not work.
 FUZZ_HOST = $(shell rustc +nightly -vV | sed -n "s/^host: //p")
 
-.PHONY: llvm-cov-examples fmt fmt-check lint doc reuse deny ca-bundle test fuzz cover coverage-check docs miri deb check
+.PHONY: fastcheck llvm-cov-examples fmt fmt-check lint doc reuse deny ca-bundle test fuzz cover coverage-check docs miri deb check
 
 fmt:
 	$(CARGO) fmt --all
@@ -41,12 +42,13 @@ test:
 	@# One test at a time: the lavapipe of the Ubuntu runner crashed (SIGSEGV) with several devices at once (2026-12-04); one at a time it passes.
 	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) test -p naves-render --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) test -p naves --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/ingame-check -p 'test_*.py'
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/fastcheck -p 'test_*.py'
 
 fuzz:
 	@if [ -d fuzz ]; then \
 	  cd fuzz && for t in $$($(CARGO) +nightly fuzz list 2>/dev/null); do \
-	    mkdir -p $(TMPDIR)/naves-fuzz/$$t; \
-	    $(CARGO) +nightly fuzz run --target $(FUZZ_HOST) $$t $(TMPDIR)/naves-fuzz/$$t corpus/$$t -- -max_total_time=10 || exit 1; \
+	    mkdir -p target/corpus-new/$$t; \
+	    $(CARGO) +nightly fuzz run --target $(FUZZ_HOST) $$t target/corpus-new/$$t corpus/$$t -- -max_total_time=10 || exit 1; \
 	  done; \
 	fi
 
@@ -84,5 +86,10 @@ deb:
 	cargo vendor vendor >/dev/null
 	dpkg-buildpackage -us -uc -b
 	lintian --fail-on error,warning ../naves_*.changes
+
+# While working: only the steps and crates that the changes since main can affect, no fuzzing, no coverage.
+# BASE=<ref> compares with another commit. The default check before a push; `make check` runs in CI.
+fastcheck:
+	PYTHONDONTWRITEBYTECODE=1 python3 tools/fastcheck/fastcheck.py $(if $(BASE),--base $(BASE))
 
 check: fmt-check lint doc reuse deny test fuzz coverage-check docs

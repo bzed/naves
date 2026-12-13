@@ -1,0 +1,111 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Tests of the plan that fastcheck.py makes from the changed files."""
+import unittest
+
+import fastcheck
+
+# The workspace as `cargo metadata` describes it: crate directory and the workspace crates it uses.
+CRATES = {
+    "naves-formats": ("crates/naves-formats", set()),
+    "naves-core": ("crates/naves-core", {"naves-formats"}),
+    "naves-export": ("crates/naves-export", {"naves-core", "naves-formats"}),
+    "naves-render": ("crates/naves-render", {"naves-core"}),
+    "naves-ui": ("crates/naves-ui", set()),
+    "naves": ("crates/naves", {"naves-core", "naves-export", "naves-formats", "naves-render", "naves-ui"}),
+}
+
+
+def plan(*files):
+    return fastcheck.plan(list(files), CRATES)
+
+
+class AffectedCrates(unittest.TestCase):
+    def test_a_change_in_the_binary_tests_only_the_binary(self):
+        self.assertEqual(plan("crates/naves/src/gui/mod.rs").crates, ["naves"])
+
+    def test_a_change_in_core_tests_core_and_everything_that_uses_it(self):
+        self.assertEqual(
+            plan("crates/naves-core/src/lot.rs").crates,
+            ["naves", "naves-core", "naves-export", "naves-render"],
+        )
+
+    def test_a_change_in_formats_tests_every_crate_that_uses_it_directly_or_not(self):
+        self.assertEqual(
+            plan("crates/naves-formats/tests/paa.rs").crates,
+            ["naves", "naves-core", "naves-export", "naves-formats", "naves-render"],
+        )
+
+    def test_the_manual_alone_needs_no_rust_tests_but_the_book(self):
+        p = plan("docs/manual/src/cli.md")
+        self.assertEqual(p.crates, [])
+        self.assertTrue(p.docs)
+        self.assertFalse(p.workspace)
+
+    def test_plans_and_research_notes_need_nothing(self):
+        p = plan("docs/superpowers/plans/x.md", "docs/research/y.md")
+        self.assertEqual(p.crates, [])
+        self.assertFalse(p.docs)
+        self.assertFalse(p.python)
+
+    def test_a_manifest_or_lock_change_tests_the_workspace_and_checks_dependencies(self):
+        for f in ("Cargo.lock", "Cargo.toml", "crates/naves-core/Cargo.toml", "deny.toml"):
+            with self.subTest(f=f):
+                p = plan(f)
+                self.assertTrue(p.workspace)
+                self.assertTrue(p.deny)
+
+    def test_files_outside_the_crates_test_the_workspace(self):
+        for f in ("fuzz/corpus/paa/seed", "tests/fixtures/a.osm", "clippy.toml", "rust-toolchain.toml"):
+            with self.subTest(f=f):
+                p = plan(f)
+                self.assertTrue(p.workspace)
+                self.assertFalse(p.deny)
+
+    def test_the_plan_names_the_files_that_test_the_workspace(self):
+        p = plan("crates/naves/src/main.rs", "fuzz/corpus/a/b", "Cargo.lock")
+        self.assertEqual(p.why, ["fuzz/corpus/a/b", "Cargo.lock"])
+        self.assertEqual(plan("crates/naves/src/main.rs").why, [])
+
+    def test_a_tool_change_runs_the_python_tests_only(self):
+        p = plan("tools/ingame-check/drive.py")
+        self.assertTrue(p.python)
+        self.assertEqual(p.crates, [])
+        self.assertFalse(p.workspace)
+
+    def test_nothing_changed_plans_nothing(self):
+        p = plan()
+        self.assertEqual(p.crates, [])
+        self.assertFalse(p.workspace or p.docs or p.deny or p.python)
+
+
+class Commands(unittest.TestCase):
+    def test_the_commands_name_only_the_affected_crates(self):
+        cmds = fastcheck.commands(plan("crates/naves-render/src/lib.rs"))
+        test = [c for c in cmds if c[:2] == ["cargo", "test"]]
+        self.assertTrue(test)
+        for c in test:
+            self.assertIn("-p", c)
+            self.assertIn("naves-render", c)
+            self.assertIn("naves", c)
+            self.assertNotIn("naves-core", c)
+            self.assertNotIn("--workspace", c)
+
+    def test_the_workspace_plan_tests_the_workspace(self):
+        cmds = fastcheck.commands(plan("Cargo.lock"))
+        self.assertIn(["cargo", "test", "--workspace", "--all-targets", "--locked"], cmds)
+        self.assertIn(["cargo", "deny", "check"], cmds)
+
+    def test_formatting_and_licences_are_always_checked(self):
+        cmds = fastcheck.commands(plan())
+        self.assertEqual(cmds, [["cargo", "fmt", "--all", "--check"], ["reuse", "lint"]])
+
+    def test_no_command_fuzzes_or_measures_coverage(self):
+        cmds = fastcheck.commands(plan("Cargo.lock", "docs/manual/src/cli.md", "tools/x.py"))
+        for c in cmds:
+            self.assertNotIn("fuzz", c)
+            self.assertNotIn("llvm-cov", c)
+
+
+if __name__ == "__main__":
+    unittest.main()

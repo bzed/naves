@@ -196,5 +196,35 @@ class GrimArgs(unittest.TestCase):
             self.assertIn("SHOT_CROP", str(caught.exception))
 
 
+class AckTimeout(unittest.TestCase):
+    def test_without_the_variable_the_first_acknowledgement_waits_240_s(self):
+        # a cold or a dry map's world class still loads its sound sets long after 40 s
+        self.assertEqual(drive.ack_timeout({}), 240)
+        self.assertEqual(drive.ack_timeout({"NAVES_ACK_TIMEOUT": ""}), 240)
+        self.assertEqual(drive.ack_timeout({"NAVES_ACK_TIMEOUT": " "}), 240)
+
+    def test_the_variable_sets_the_first_acknowledgements_timeout(self):
+        self.assertEqual(drive.ack_timeout({"NAVES_ACK_TIMEOUT": "600"}), 600)
+        self.assertEqual(drive.ack_timeout({"NAVES_ACK_TIMEOUT": " 30 "}), 30)
+
+    def test_a_timeout_that_is_not_a_positive_whole_number_is_refused(self):
+        for bad in ("soon", "0", "-5", "1.5"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as caught:
+                drive.ack_timeout({"NAVES_ACK_TIMEOUT": bad})
+            self.assertIn("NAVES_ACK_TIMEOUT", str(caught.exception))
+
+    def test_a_later_acknowledgement_keeps_the_short_timeout(self):
+        self.assertEqual(drive.ACK_TIMEOUT_S, 40)
+
+    def test_an_acknowledgement_that_is_there_is_read_at_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "nc_ack.txt")
+            with open(path, "w") as f:
+                f.write("12 1 3.0 4.0 1.7 90.0 -2.0 1.0\n")
+            self.assertTrue(drive.wait_ack(path, 12).startswith("12 "))
+            # a number that is not there yet gives nothing, without waiting when the timeout is zero
+            self.assertIsNone(drive.wait_ack(path, 13, timeout=0))
+
+
 if __name__ == "__main__":
     unittest.main()

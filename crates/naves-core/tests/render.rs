@@ -164,7 +164,7 @@ fn surface_overlay_uses_the_class_colours() {
     let grid = SurfaceGrid::from_fn(10, 10.0, |col, row| match (col >= 5, row >= 5) {
         (false, false) => SurfaceClass::Grass,
         (true, false) => SurfaceClass::Rock,
-        (false, true) => SurfaceClass::Forest,
+        (false, true) => SurfaceClass::ForestConifer,
         (true, true) => SurfaceClass::Soil,
     });
     let img = render_topdown(&hm, &request(&hm, 40, Overlay::Surface), Some(&grid), None).unwrap();
