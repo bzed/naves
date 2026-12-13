@@ -2077,3 +2077,20 @@ that the first branch reported as showing by 6 to 199 m are not under the other 
 so `road_gap` goes 54 → 63 and `overlay_end_shows` 475 → 466. Why a free fit stops short is open, as its own task.
 The wall time of this run was 1105 s against 983 s for the same placement, from other load on the machine: wall times
 on this machine vary by about 12 % between runs.
+
+**In the game** (2026-12-13, 76a7367 with `main` merged, against `main` 124a764; pairs of overhead shots from
+`tools/ingame-check`, 13 sites). Better on the branch: a side road at 5746, 5847 now reaches into the road it ends
+under instead of stopping at its edge; at 4420, 6477 the end reaches deeper; the hairpin junction at 6820, 6717 looks
+cleaner. No visible change at site 66 and at the other sites. The maintainer's verdict on the rest:
+- **Site 68** (621, 7747): the right track is fine, but the road coming from the left (64879954, it meets at 47
+  degrees and was not squared: `through_not_straight`; its end shows 1.7 m) still does not join the middle road
+  properly. Open.
+- **Turning loop at 5832, 5927** (way 28885432, Schneewinklweg): the service road ends in a loop of about 6 m radius
+  through its own node 317500236. On the branch the loop is laid out at the family's arc and its closing end lies under
+  the road it started from, showing 5.3 m: it looks like an artificial roundabout. The loop is the continuation of the
+  road and has to be merged into it. To fix before the merge.
+- **Site 3** (4682, 7341): a knot of three roads, an island and two junctions close together (96032894, 96032915,
+  1001451239; `road_island_kept: no_spine`, `road_junctions_not_merged`) that the simplification should have cleaned up
+  and did not. A bug of the simplification, not of this branch; open.
+- **Site 12** (6274, 6429): roads of different types meet; the upper road should lie under the lower one, the overlay
+  order is the wrong way round there. Open.
