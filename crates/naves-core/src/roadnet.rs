@@ -2656,7 +2656,13 @@ pub(crate) fn grow_into(graph: &mut RoadGraph, i: usize, bridge_at_start: bool, 
 
 /// Moves the last `t` metres of bridge `i` at its `bridge_at_start` side over to stretch `n`, the road beyond that end: the
 /// reverse of [`grow_into`]. The node keeps its id and moves to the new end. The crossings are not updated.
-pub(crate) fn shrink_into(graph: &mut RoadGraph, i: usize, bridge_at_start: bool, n: usize, t: f64) {
+pub(crate) fn shrink_into(
+    graph: &mut RoadGraph,
+    i: usize,
+    bridge_at_start: bool,
+    n: usize,
+    t: f64,
+) {
     let Some(bridge) = graph.stretches.get(i) else {
         return;
     };

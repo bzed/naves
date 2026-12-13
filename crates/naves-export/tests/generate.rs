@@ -985,8 +985,8 @@ fn no_track_piece_stands_on_a_road_outside_a_level_crossing() {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let length = dx.hypot(dy);
     let across = |x: f64, y: f64| ((x - a.x) * dy - (y - a.y) * dx).abs() / length;
-    let reach = naves_core::catalog::Family::Asf3.width_m() / 2.0
-        + naves_core::rail::RAIL_ON_ROAD_REACH_M;
+    let reach =
+        naves_core::catalog::Family::Asf3.width_m() / 2.0 + naves_core::rail::RAIL_ON_ROAD_REACH_M;
     let on_road: Vec<_> = stretch_objects(&on, "20:")
         .into_iter()
         .filter(|q| across(q.2, q.3) < reach)

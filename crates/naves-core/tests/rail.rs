@@ -3640,7 +3640,9 @@ mod points {
         assert!(points[0].along_m > clear - 1.0, "{points:?}");
         assert!((points[0].point.1 - points[0].along_m).abs() < 1e-9);
         assert!(
-            pulled[0].by_m.is_some_and(|by| (by - (1000.0 - points[0].along_m)).abs() < 1e-9),
+            pulled[0]
+                .by_m
+                .is_some_and(|by| (by - (1000.0 - points[0].along_m)).abs() < 1e-9),
             "{pulled:?}"
         );
         let out = point_objects(&lines, &points, &[], &flat());

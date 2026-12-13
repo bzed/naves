@@ -146,7 +146,8 @@ impl Surroundings {
                             && !out
                                 .iter()
                                 .any(|(at, _): &(Pt, f64)| (at.0 - q.0).hypot(at.1 - q.1) < 1e-6)
-                            && let Some(reach) = zone_reach(q, samples, road, clearance, Some(along))
+                            && let Some(reach) =
+                                zone_reach(q, samples, road, clearance, Some(along))
                         {
                             out.push((q, reach));
                         }
@@ -358,16 +359,14 @@ fn zone_reach(
         .get(start.saturating_sub(1))
         .zip(samples.get((start + 1).min(samples.len().saturating_sub(1))))
         .map(|(a, b)| (b.0 - a.0, b.1 - a.1));
-    let sine = rail
-        .zip(along)
-        .map_or(1.0, |(r, a)| {
-            let lengths = r.0.hypot(r.1) * a.0.hypot(a.1);
-            if lengths > 0.0 {
-                ((r.0 * a.1 - r.1 * a.0) / lengths).abs()
-            } else {
-                1.0
-            }
-        });
+    let sine = rail.zip(along).map_or(1.0, |(r, a)| {
+        let lengths = r.0.hypot(r.1) * a.0.hypot(a.1);
+        if lengths > 0.0 {
+            ((r.0 * a.1 - r.1 * a.0) / lengths).abs()
+        } else {
+            1.0
+        }
+    });
     if sine < CROSSING_MIN_SINE {
         return None;
     }

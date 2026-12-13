@@ -4291,13 +4291,22 @@ fn place_rails(
                         .stretches
                         .iter()
                         .find(|s| s.id == line.stretch)
-                        .map_or_else(Vec::new, |s| pieces_on_road(&placed.pieces, &s.points, roads))
+                        .map_or_else(Vec::new, |s| {
+                            pieces_on_road(&placed.pieces, &s.points, roads)
+                        })
                 };
-                track
-                    .violations
-                    .extend(piece_on_road_findings(&line.stretch, &placed.pieces, &on_road, roads));
+                track.violations.extend(piece_on_road_findings(
+                    &line.stretch,
+                    &placed.pieces,
+                    &on_road,
+                    roads,
+                ));
                 // what the track has is what is made
-                track.piece_count -= on_road.iter().filter(|r| r.is_some()).count().min(track.piece_count);
+                track.piece_count -= on_road
+                    .iter()
+                    .filter(|r| r.is_some())
+                    .count()
+                    .min(track.piece_count);
                 for (k, piece) in placed.pieces.iter().enumerate() {
                     let Ok(slot) = u32::try_from(k) else {
                         break;
