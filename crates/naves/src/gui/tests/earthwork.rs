@@ -78,14 +78,21 @@ impl Setup {
     }
 
     /// Opens the section of the shapes (it starts folded) and clicks the shape.
+    ///
+    /// Background work (problems, previews) may still change the panel above the section between the scroll and
+    /// the click, so a click that missed the header is made again.
     fn open_shapes(&mut self) {
-        if self.h.query_by_label("Pad").is_some() {
-            return;
+        let deadline = std::time::Instant::now() + crate::gui::testing::HANG_GUARD;
+        while self.h.query_by_label("Pad").is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the shapes section does not open"
+            );
+            self.h.get_by_label("Earthwork shapes").scroll_to_me();
+            self.h.run_steps(3);
+            self.h.get_by_label("Earthwork shapes").click();
+            self.h.run_steps(3);
         }
-        self.h.get_by_label("Earthwork shapes").scroll_to_me();
-        self.h.run_steps(3);
-        self.h.get_by_label("Earthwork shapes").click();
-        self.h.run_steps(3);
     }
 
     fn pick(&mut self, name: &str) {

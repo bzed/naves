@@ -893,6 +893,11 @@ fn view_go_refuses_a_rectangle_that_overflows() {
 #[test]
 fn view_go_refuses_what_is_far_outside_the_map() {
     let mut a = agent(false);
+    // the view is put on the map when the heightmap is there; the refused calls must leave it where that put it
+    step_until(&mut a.h, |h| {
+        matches!(h.state().heightmap, HeightmapState::Ready(_))
+    });
+    a.h.run_steps(3);
     let size = a.app().form.project.map_size_m();
     let far = size * 11.0;
     let before = a.app().views.active().focus();
