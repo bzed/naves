@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! **Get missing data**: the button at the top of the Sources section that fetches every input the project lacks
-//! — elevation, land cover, OpenStreetMap and imagery — in the background, and leaves the kinds that have a file
-//! on disk alone.
+//! — elevation, land cover, OpenStreetMap, imagery and the real weather — in the background, and leaves the kinds
+//! that have a file on disk alone.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,9 +14,11 @@ use eframe::egui::{self, RichText};
 use naves_export::dem_fetch::RealTiles;
 use naves_export::fetch_missing::{Endpoints, FetchReport, fetch_missing};
 use naves_export::imagery_fetch::Http;
+use naves_export::weather_fetch::archive_base;
 
 use super::theme::{active, on_active, problem};
 use super::{Line, NavesApp};
+use crate::cli::{current_year, weather_written};
 
 /// What a run reports back.
 enum MissingMsg {
@@ -34,7 +36,12 @@ struct MissingJob {
 }
 
 impl MissingJob {
-    fn start(dir: &Path, http: Arc<dyn Http + Send + Sync>, catalog: Option<PathBuf>) -> Self {
+    fn start(
+        dir: &Path,
+        http: Arc<dyn Http + Send + Sync>,
+        catalog: Option<PathBuf>,
+        key: Option<String>,
+    ) -> Self {
         let (tx, rx) = channel();
         let dir = dir.to_path_buf();
         let handle = std::thread::spawn(move || {
@@ -47,11 +54,20 @@ impl MissingJob {
             };
             let endpoints = Endpoints {
                 imagery_catalog: catalog.as_deref(),
+                weather_base: archive_base(key.as_deref()),
+                weather_key: key.as_deref(),
                 ..Endpoints::default()
             };
             let tiles = RealTiles::new(endpoints.dem);
-            let result = fetch_missing(&dir, &endpoints, &tiles, http.as_ref(), &progress)
-                .map_err(|error| error.to_string());
+            let result = fetch_missing(
+                &dir,
+                &endpoints,
+                current_year(),
+                &tiles,
+                http.as_ref(),
+                &progress,
+            )
+            .map_err(|error| error.to_string());
             tx.send(match result {
                 Ok(report) => MissingMsg::Done(Box::new(report)),
                 Err(error) => MissingMsg::Failed(error),
@@ -123,6 +139,8 @@ impl NavesApp {
         if let Some(error) = &self.form.error {
             return Err(error.clone());
         }
+        // the key is read and checked here, where the user gets to see why it is refused
+        let key = crate::cli::api_key().map_err(|error| error.to_string())?;
         self.missing.status = None;
         self.log.push(Line::Info(
             "Fetching the inputs the project is missing".to_string(),
@@ -131,6 +149,7 @@ impl NavesApp {
             self.form.dir(),
             Arc::clone(&self.http),
             self.user_catalog.clone(),
+            key,
         ));
         Ok(())
     }
@@ -197,11 +216,24 @@ impl NavesApp {
                         )));
                     }
                 }
+                match &report.weather {
+                    Some(Ok(height)) => self.log.push(Line::Result(weather_written(*height))),
+                    Some(Err(error)) => self.log.push(Line::Error(format!("weather: {error}"))),
+                    None => self.log.push(Line::Info(
+                        "weather: left alone ([weather.real] is there)".to_string(),
+                    )),
+                }
                 let status = summary(&report);
+                // a weather table is not a file: no listed source changed, and the map is drawn without it
+                let table_written = report.weather.as_ref().is_some_and(Result::is_ok);
                 if report.added() > 0 || report.replaced() > 0 {
                     // the project file lists other sources now, and the map is made from them
                     self.reload_project_form();
                     self.reload_heightmap();
+                } else if table_written {
+                    // the project file holds [weather.real] now; a form that was read before the run would save the
+                    // project without it at the next change to the settings
+                    self.reload_project_form();
                 }
                 status
             }
@@ -244,18 +276,26 @@ impl NavesApp {
 
 /// What the last run said in one line, and whether it failed.
 fn summary(report: &FetchReport) -> (bool, String) {
-    let failed: Vec<&str> = report
+    let mut failed: Vec<&str> = report
         .failures()
         .map(|outcome| outcome.kind.name())
         .collect();
+    if report.weather.as_ref().is_some_and(Result::is_err) {
+        failed.push("weather");
+    }
     let gone: usize = report.kinds.iter().map(|outcome| outcome.gone.len()).sum();
     let mut text = if failed.is_empty() {
-        if report.added() == 0 {
+        if report.nothing_to_fetch() {
             "Every input is there; nothing to fetch.".to_string()
         } else {
             format!(
-                "The project has every input now ({} added).",
-                report.added()
+                "The project has every input now ({} added{}).",
+                report.added(),
+                if report.weather.is_some() {
+                    ", the real weather written"
+                } else {
+                    ""
+                }
             )
         }
     } else {

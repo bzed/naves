@@ -1,0 +1,2 @@
+# Golden files are compared byte for byte with generated text, which uses LF on every platform.
+crates/naves-export/tests/data/scripts/*.c text eol=lf

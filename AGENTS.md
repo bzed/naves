@@ -39,8 +39,14 @@ builds with `--locked`.
   decision 2026-11-28; see *Tests*).
 - **Clean-room:** no code from BI tools. Formats come from public documentation and from observing game
   files and tool output on our own inputs.
-- Temporary and build folders go under `/tmp` or `/var/tmp` (`tempfile` crate or `mktemp -d`), never
-  under `$HOME`.
+- Temporary files and folders are made with random names (`tempfile` crate or `mktemp -d`), never at a fixed
+  path in `/tmp` or `/var/tmp` (symlink attacks). Build output stays in the checkout (`target/`).
+- Worktrees go under the main checkout, `.worktrees/<name>` (git-ignored), each with its own `target/`;
+  `git worktree remove` deletes the build with it. To start without rebuilding every dependency, copy the
+  main checkout's build on a copy-on-write filesystem (btrfs, XFS):
+  `mkdir -p .worktrees/<name>/target && cp -a --reflink=always target/debug .worktrees/<name>/target/`.
+  Never fall back to a plain copy (`--reflink=auto`): the build is hundreds of GB. Cargo rebuilds the
+  workspace crates in the new worktree (its files are newer) and reuses the dependencies.
 - Local DayZ test servers never use the default ports.
 - Linux first; everything except clearly marked platform code must also build on Windows.
 - **Reuse before you write:** check for an existing crate before implementing anything, and review it

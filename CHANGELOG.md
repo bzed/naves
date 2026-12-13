@@ -37,6 +37,12 @@ All notable changes to this project are documented here. The format follows
 - MCP tools for the ground edits: `ground_list`, `ground_stroke_add`, `ground_area_add`, `ground_area_change` and
   `ground_delete` list, paint and take away a ground class, a soft edge or both, marked `by = "ai"` and written to
   `edits/ground.toml` at once; in the editor each is one undo step, and the map's ground follows the change at once.
+- The project file takes a [weather] section: temperature limits and a table of real monthly weather.
+- Maps with real weather credit Open-Meteo and Copernicus in ATTRIBUTION.txt.
+- `naves weather fetch` fetches real monthly weather from Open-Meteo; `naves fetch` and the GUI's missing-inputs fetch
+  get it too. A fetch refused by the free API's rate limit waits a minute and tries once more.
+- A map with a [weather] section gets real monthly temperatures, cooling with height by humidity, weather chances, rain
+  or snow, wind and temperature limits.
 - A cold or a dry build warns `world_pack_missing` when the install has no Sakhal or Nasdara folder: the world class
   the map inherits from it (`Sakhal`, `Nasdara`) is not in the client, so the map does not load there. The warning
   names the climate, the folder (`sakhal/Addons/worlds_sakhal.ebo`, `nasdara/addons/worlds_nasdara.ebo`) and the

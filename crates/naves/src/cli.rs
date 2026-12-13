@@ -31,6 +31,7 @@ use naves_export::navmesh_server::{DATA_PORT, DataServer, ServerOptions, Stopper
 use naves_export::osm_fetch::{OVERPASS_ENDPOINT, fetch_osm};
 use naves_export::osm_import::{ImportOutcome, import_with};
 use naves_export::tools::Tools;
+use naves_export::weather_fetch::{API_KEY_ENV, archive_base, fetch_weather};
 
 use crate::output;
 
@@ -80,7 +81,8 @@ enum Command {
         /// The project folder (the one with `naves.toml`).
         dir: PathBuf,
     },
-    /// Fetch every input a project is missing: elevation, land cover, OpenStreetMap data and imagery.
+    /// Fetch every input a project is missing: elevation, land cover, OpenStreetMap data, imagery and the real
+    /// weather.
     Fetch {
         /// The project folder (default: the current folder).
         dir: Option<PathBuf>,
@@ -150,6 +152,11 @@ enum Command {
         #[command(subcommand)]
         action: OsmAction,
     },
+    /// Fetch real monthly weather (1991–2020) for the area of a project from Open-Meteo.
+    Weather {
+        #[command(subcommand)]
+        action: WeatherAction,
+    },
     /// Print the man page (roff) to standard output; used by the packaging.
     #[command(hide = true)]
     Man,
@@ -194,6 +201,16 @@ enum OsmAction {
     },
     /// Download the OpenStreetMap data of the area of a project from the Overpass API into `osm/overpass.osm.pbf`,
     /// list it in `sources.osm` and import it. For a project without extracts of its own.
+    Fetch {
+        /// The project folder (default: the current folder).
+        dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum WeatherAction {
+    /// Fetch real monthly weather (1991–2020) for the area of a project from Open-Meteo into `[weather.real]`.
+    /// The free API is for non-commercial use only; set `NAVES_OPEN_METEO_API_KEY` for a paid key.
     Fetch {
         /// The project folder (default: the current folder).
         dir: Option<PathBuf>,
@@ -308,6 +325,11 @@ pub fn run(cli: Cli) -> Result<()> {
             }
             OsmAction::Fetch { dir } => osm_fetch(&dir.unwrap_or_else(|| PathBuf::from("."))),
         },
+        Command::Weather { action } => match action {
+            WeatherAction::Fetch { dir } => {
+                weather_fetch(&dir.unwrap_or_else(|| PathBuf::from(".")))
+            }
+        },
         Command::Gui { dir } => crate::gui::run(&dir.unwrap_or_else(|| PathBuf::from("."))),
         Command::Man => {
             let mut buf = Vec::new();
@@ -333,7 +355,7 @@ fn new_project(dir: &Path, name: &str, center: (f64, f64), extent: f64) -> Resul
     }
     output::result(&format!("Created {}", file.display()));
     output::result(
-        "Next: `naves fetch` downloads a height model, the land cover, the OpenStreetMap data and a satellite image of the map; your own files go into `sources.dem` and the other lists in `naves.toml`. Then run `naves build`.",
+        "Next: `naves fetch` downloads a height model, the land cover, the OpenStreetMap data, a satellite image and the real weather of the map; your own files go into `sources.dem` and the other lists in `naves.toml`. Then run `naves build`.",
     );
     Ok(())
 }
@@ -738,12 +760,16 @@ fn run_mcp(dir: Option<&Path>, attach: Option<Option<&str>>, project: Option<&Pa
 ///
 /// A listed file that is gone is named; when its kind is fetched anyway, the file that fetch writes takes its place
 /// and the gone entry comes off the list. A kind whose fetch fails keeps its list as it was. One kind that fails
-/// does not stop the others, and the run ends with an error when a kind failed.
+/// does not stop the others, and the run ends with an error when a kind failed. The real weather of the place is
+/// fetched after the kinds when the project has no `[weather.real]` yet.
 fn fetch_project(dir: &Path) -> Result<()> {
     // the imagery source a run falls back on is looked up in the user's catalogue, as `imagery fetch` does
     let catalog = user_catalog_path();
+    let key = api_key()?;
     let endpoints = Endpoints {
         imagery_catalog: catalog.as_deref(),
+        weather_base: archive_base(key.as_deref()),
+        weather_key: key.as_deref(),
         ..Endpoints::default()
     };
     let tiles = RealTiles::new(endpoints.dem);
@@ -751,11 +777,18 @@ fn fetch_project(dir: &Path) -> Result<()> {
         "Elevation from Mapterhorn (https://mapterhorn.com); land cover from ESA WorldCover \
          (https://esa-worldcover.org/), CC BY 4.0; OpenStreetMap from the Overpass API \
          (https://overpass-api.de/), © OpenStreetMap contributors, ODbL 1.0; imagery from Sentinel-2, \
-         Copernicus Sentinel data",
+         Copernicus Sentinel data; weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0",
     );
-    let report = fetch_missing(dir, &endpoints, &tiles, &RealHttp::new(), &|line| {
-        output::note(line);
-    })?;
+    let report = fetch_missing(
+        dir,
+        &endpoints,
+        current_year(),
+        &tiles,
+        &RealHttp::new(),
+        &|line| {
+            output::note(line);
+        },
+    )?;
     for kind in &report.kinds {
         for file in &kind.added {
             output::result(&format!("{}: added {}", kind.kind.name(), file.display()));
@@ -789,15 +822,99 @@ fn fetch_project(dir: &Path) -> Result<()> {
             ));
         }
     }
-    let failed: Vec<&str> = report.failures().map(|kind| kind.kind.name()).collect();
+    match &report.weather {
+        Some(Ok(height)) => output::result(&weather_written(*height)),
+        Some(Err(error)) => output::note(&format!("weather: failed: {error}")),
+        None => output::note("weather: left alone ([weather.real] is there)"),
+    }
+    let mut failed: Vec<&str> = report.failures().map(|kind| kind.kind.name()).collect();
+    if report.weather.as_ref().is_some_and(Result::is_err) {
+        failed.push("weather");
+    }
     if !failed.is_empty() {
         bail!("the fetch failed for: {}", failed.join(", "));
     }
-    output::result(if report.added() == 0 {
+    output::result(if report.nothing_to_fetch() {
         "Every input of the project is there; nothing to fetch."
     } else {
         "The project has every input now; `naves build` uses them."
     });
+    Ok(())
+}
+
+/// The Open-Meteo API key from [`API_KEY_ENV`], or [`None`] when the variable is unset, empty or blank.
+///
+/// The key is read here and nowhere else, and it is never printed. A value with a character outside letters, digits,
+/// `_` and `-` is refused before it can break the query it would be put into.
+///
+/// # Errors
+///
+/// An error that names the variable when its value holds such a character; the value itself is not in it.
+pub(crate) fn api_key() -> Result<Option<String>> {
+    let Ok(value) = std::env::var(API_KEY_ENV) else {
+        // unset, or not valid Unicode: there is no key a request could carry
+        return Ok(None);
+    };
+    let key = value.trim();
+    if key.is_empty() {
+        return Ok(None);
+    }
+    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-';
+    if !key.bytes().all(allowed) {
+        bail!("{API_KEY_ENV} may hold letters, digits, `_` and `-` only; its value is not used");
+    }
+    Ok(Some(key.to_string()))
+}
+
+/// How many seconds a day has, for [`current_year`].
+const SECONDS_PER_DAY: u64 = 86_400;
+
+/// The current year, in UTC, for the Copernicus notice of a fetched weather table.
+pub(crate) fn current_year() -> u16 {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() / SECONDS_PER_DAY);
+    year_of_day(i64::try_from(days).unwrap_or(0))
+}
+
+/// The civil year `days` days after 1970-01-01: H. Hinnant's `civil_from_days`, the year only. A year before year 0
+/// does not fit a `u16` and gives 0.
+fn year_of_day(days: i64) -> u16 {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    // the months of the shifted year start in March
+    let march_month = (5 * day_of_year + 2) / 153;
+    let january_is_next = i64::from(march_month >= 10);
+    u16::try_from(year_of_era + era * 400 + january_is_next).unwrap_or(0)
+}
+
+/// What a run says about the real weather table it wrote:
+/// `weather: [weather.real] written (reference height 523 m)`.
+pub(crate) fn weather_written(height_m: f64) -> String {
+    format!("weather: [weather.real] written (reference height {height_m:.0} m)")
+}
+
+/// `naves weather fetch`: fetches the real monthly weather of the project's place into `[weather.real]`.
+fn weather_fetch(dir: &Path) -> Result<()> {
+    let key = api_key()?;
+    output::note(
+        "Weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0; the free API is for \
+         non-commercial use only",
+    );
+    let real = fetch_weather(
+        dir,
+        archive_base(key.as_deref()),
+        key.as_deref(),
+        current_year(),
+        &RealHttp::new(),
+        &|line| output::note(line),
+    )?;
+    output::result(&weather_written(real.ref_elevation_m));
+    output::result("naves.toml has the table; `naves build` uses it.");
     Ok(())
 }
 
@@ -988,4 +1105,32 @@ fn imagery_fetch(dir: &Path, id: &str, request: &FetchRequest) -> Result<()> {
     }
     output::result("naves.toml lists the files; `naves build` uses them.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::year_of_day;
+
+    #[test]
+    fn year_of_day_reads_the_calendar() {
+        // the epoch itself, and the last day before the year turns over
+        assert_eq!(year_of_day(0), 1970);
+        assert_eq!(year_of_day(364), 1970);
+        assert_eq!(year_of_day(365), 1971);
+        // a leap year: the day before and the day after the 29th of February
+        assert_eq!(year_of_day(10_957), 2000, "2000-01-01");
+        assert_eq!(year_of_day(11_016), 2000, "2000-02-29");
+        assert_eq!(year_of_day(11_017), 2000, "2000-03-01");
+        // the reference period of the weather ends with 2020
+        assert_eq!(year_of_day(18_627), 2020, "2020-12-31");
+        assert_eq!(year_of_day(18_628), 2021, "2021-01-01");
+        // 2100 is not a leap year: the 28th of February is followed by the 1st of March
+        assert_eq!(year_of_day(47_540), 2100, "2100-02-28");
+        assert_eq!(year_of_day(47_541), 2100, "2100-03-01");
+        assert_eq!(year_of_day(47_846), 2100, "2100-12-31");
+        assert_eq!(year_of_day(47_847), 2101, "2101-01-01");
+        // before the epoch the calendar goes on, and a year before year 0 has nothing a clock can give
+        assert_eq!(year_of_day(-1), 1969, "1969-12-31");
+        assert_eq!(year_of_day(-900_000), 0);
+    }
 }

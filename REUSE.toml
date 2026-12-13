@@ -9,7 +9,7 @@ SPDX-FileCopyrightText = "Rerun contributors; jiang heng"
 SPDX-License-Identifier = "MIT OR Apache-2.0"
 
 [[annotations]]
-path = ["Cargo.lock", "fuzz/Cargo.lock", ".gitignore", "debian/changelog", "debian/source/format", "LICENSE"]
+path = ["Cargo.lock", "fuzz/Cargo.lock", ".gitignore", ".gitattributes", "debian/changelog", "debian/source/format", "LICENSE"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
@@ -143,6 +143,13 @@ path = "tests/fixtures/imagery/*.tif"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Contains modified Copernicus Sentinel data 2025"
 SPDX-License-Identifier = "LicenseRef-Copernicus-Sentinel"
+
+# Golden copies of the generated mission script: a header would change the text the test compares against.
+[[annotations]]
+path = "crates/naves-export/tests/data/scripts/*.c"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
 
 # The prefix file of the helper mod of the in-game check holds only the prefix; a header would change it.
 [[annotations]]

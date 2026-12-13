@@ -238,3 +238,10 @@ path = "fuzz_targets/navmesh_report_seed.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "weather_daily_json"
+path = "fuzz_targets/weather_daily_json.rs"
+test = false
+doc = false
+bench = false

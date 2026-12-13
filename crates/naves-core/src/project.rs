@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::climate::Climate;
 use crate::ident::world_ident;
+use crate::weather::{DEFAULT_MAX_TEMP_C, DEFAULT_MIN_TEMP_C, WeatherSettings};
 
 /// File name of the project file inside a project directory.
 pub const PROJECT_FILE: &str = "naves.toml";
@@ -43,6 +44,10 @@ pub struct Project {
     /// How the ground is decided where no source says anything.
     #[serde(default, skip_serializing_if = "GroundSettings::is_default")]
     pub ground: GroundSettings,
+    /// The weather: the temperature limits of the map and, once fetched, its real monthly weather. A project
+    /// without the section keeps the weather of its climate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<WeatherSettings>,
 }
 
 /// How the terrain is fitted to the roads.
@@ -318,7 +323,7 @@ pub fn finest_game_grid(map_m: f64) -> u32 {
         .unwrap_or(256)
 }
 
-fn invalid<T>(msg: impl Into<String>) -> Result<T, ProjectError> {
+pub(crate) fn invalid<T>(msg: impl Into<String>) -> Result<T, ProjectError> {
     Err(ProjectError::Invalid(msg.into()))
 }
 
@@ -361,6 +366,7 @@ impl Project {
             imagery: ImagerySettings::default(),
             roads: RoadSettings::default(),
             ground: GroundSettings::default(),
+            weather: None,
         }
     }
 
@@ -485,6 +491,16 @@ impl Project {
                     "edge_m": DEFAULT_EDGE_M,
                 })
             });
+            // A map has no weather table until one is set or fetched: an entry here would give a map that never
+            // asked for one a weather of its own, and change what the mission script does.
+            if path == "weather" || path.starts_with("weather.") {
+                root.entry("weather").or_insert_with(|| {
+                    serde_json::json!({
+                        "min_temp_c": DEFAULT_MIN_TEMP_C,
+                        "max_temp_c": DEFAULT_MAX_TEMP_C,
+                    })
+                });
+            }
             if let Some(sources) = root.get_mut("sources").and_then(|s| s.as_object_mut()) {
                 for key in ["land_cover", "osm", "imagery"] {
                     sources.entry(key).or_insert_with(|| serde_json::json!([]));
@@ -584,6 +600,9 @@ impl Project {
         let b = self.imagery.brightness;
         if !(b.is_finite() && (0.25..=4.0).contains(&b)) {
             return invalid("imagery.brightness must be in 0.25..=4");
+        }
+        if let Some(weather) = &self.weather {
+            weather.validate()?;
         }
         Ok(())
     }

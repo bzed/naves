@@ -3,9 +3,10 @@
 
 COVERAGE_MIN = 85
 
-# Temporary and build folders never go under $HOME.
+# Tests make their temporary folders with random names (tempfile) under TMPDIR. The build stays in the checkout:
+# every worktree has its own target/ (cargo's default), so removing the worktree removes its build.
 export TMPDIR ?= /tmp
-export CARGO_TARGET_DIR ?= /var/tmp/naves-target
+export CARGO_TARGET_DIR ?= $(CURDIR)/target
 
 CARGO = cargo
 LOCKED = --locked
@@ -46,8 +47,8 @@ test:
 fuzz:
 	@if [ -d fuzz ]; then \
 	  cd fuzz && for t in $$($(CARGO) +nightly fuzz list 2>/dev/null); do \
-	    mkdir -p $(TMPDIR)/naves-fuzz/$$t; \
-	    $(CARGO) +nightly fuzz run --target $(FUZZ_HOST) $$t $(TMPDIR)/naves-fuzz/$$t corpus/$$t -- -max_total_time=10 || exit 1; \
+	    mkdir -p target/corpus-new/$$t; \
+	    $(CARGO) +nightly fuzz run --target $(FUZZ_HOST) $$t target/corpus-new/$$t corpus/$$t -- -max_total_time=10 || exit 1; \
 	  done; \
 	fi
 
