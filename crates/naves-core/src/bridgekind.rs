@@ -2136,6 +2136,12 @@ fn model_room_of(end: &Result<End, RoomEnd>) -> f64 {
     end.as_ref().map_or(0.0, End::model_room)
 }
 
+/// `room` cut to `limit`: `f64::min`, except that a room that is NaN (from a non-finite line) stays NaN, as it was
+/// before there was a limit, instead of becoming the limit.
+fn capped(room: f64, limit: f64) -> f64 {
+    if room.is_nan() { room } else { room.min(limit) }
+}
+
 /// Why the room of an end ends: the neighbour's end, or why there is none.
 fn why_of(end: &Result<End, RoomEnd>) -> RoomEnd {
     match end {
@@ -3102,12 +3108,12 @@ pub fn fit_bridges_with_rails(
         // how far a panel grid may be lengthened into the road beside the bridge, and how far a model may grow:
         // only a model keeps a junction's area free at its far end
         let reach = (
-            reach_of(&before).min(limit.0),
-            reach_of(&after).min(limit.1),
+            capped(reach_of(&before), limit.0),
+            capped(reach_of(&after), limit.1),
         );
         let room = (
-            model_room_of(&before).min(limit.0),
-            model_room_of(&after).min(limit.1),
+            capped(model_room_of(&before), limit.0),
+            capped(model_room_of(&after), limit.1),
         );
         let room_end = (why_of(&before), why_of(&after));
         let (line, offset) = site_line(&g, i, (&before, &after), room);
@@ -3356,6 +3362,16 @@ fn split_embankment_parts(g: &mut RoadGraph, fits: &mut [BridgeFit]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_limit_caps_a_room_but_keeps_a_nan_one() {
+        // no limit (no level crossing near the end): the room as it was, also a NaN one from a non-finite line
+        assert!((capped(12.5, f64::INFINITY) - 12.5).abs() < 1e-12);
+        assert!(capped(f64::NAN, f64::INFINITY).is_nan());
+        assert!(capped(f64::NAN, 3.0).is_nan());
+        assert!((capped(12.5, 3.0) - 3.0).abs() < 1e-12);
+        assert!((capped(f64::INFINITY, 3.0) - 3.0).abs() < 1e-12);
+    }
 
     #[test]
     fn a_point_is_measured_along_the_deck_and_to_its_left() {
