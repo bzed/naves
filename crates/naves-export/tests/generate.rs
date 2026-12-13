@@ -9,7 +9,6 @@
     clippy::unwrap_used,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::type_complexity,
     reason = "test helper code; failing loudly is the point, and the protobuf helpers are one-off"
 )]
 
@@ -72,12 +71,7 @@ fn block(kind: &str, body: &[u8], file: &mut Vec<u8>) {
     file.extend_from_slice(&blob);
 }
 
-/// A minimal OSM PBF: nodes (id, lat, lon in degrees) and ways (id, node ids, tags).
-fn pbf(nodes: &[(i64, f64, f64)], ways: &[(i64, Vec<i64>, Vec<(&str, &str)>)]) -> Vec<u8> {
-    pbf_tagged(nodes, &[], ways)
-}
-
-/// [`pbf`] with the tags of some nodes.
+/// A minimal OSM PBF: nodes (id, lat, lon in degrees; some with the tags of `node_tags`) and ways (id, node ids, tags).
 #[expect(
     clippy::type_complexity,
     reason = "the node and way tables of a fixture"
