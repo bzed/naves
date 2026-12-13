@@ -250,6 +250,61 @@ fn branch_starts_on_turnouts(strips: &mut [RoadStrip], flat: &[PlacedRoad], ties
     }
 }
 
+/// Puts the end joint of a strip that is no bridge at the height of the end of a bridge in another strip within
+/// [`BRANCH_END_REACH_M`] (R57): the track after a bridge that could not continue its deck pose to pose starts a strip of its own a
+/// few centimetres away, and the grid solve leaves that joint free, so the rail top would step there. The bridge stays.
+fn starts_on_bridge_ends(strips: &mut [RoadStrip]) {
+    // the ends of each strip: its first and its last joint, and whether the segment there is a bridge
+    let ends = |strip: &RoadStrip| -> Vec<(usize, bool)> {
+        let last = strip.joints.len().saturating_sub(1);
+        if last == 0 {
+            return Vec::new();
+        }
+        let segments = strip.slots.len().min(last);
+        vec![
+            (0, strip.bridge.first().copied().unwrap_or(false)),
+            (
+                last,
+                segments
+                    .checked_sub(1)
+                    .and_then(|k| strip.bridge.get(k))
+                    .copied()
+                    .unwrap_or(false),
+            ),
+        ]
+    };
+    let decks: Vec<(f64, f64, f64)> = strips
+        .iter()
+        .flat_map(|strip| {
+            ends(strip)
+                .into_iter()
+                .filter(|(_, bridge)| *bridge)
+                .filter_map(|(j, _)| strip.joints.get(j).copied())
+        })
+        .collect();
+    if decks.is_empty() {
+        return;
+    }
+    for strip in strips.iter_mut() {
+        for (j, bridge) in ends(strip) {
+            if bridge {
+                continue;
+            }
+            let Some(joint) = strip.joints.get_mut(j) else {
+                continue;
+            };
+            let nearest = decks
+                .iter()
+                .map(|d| ((d.0 - joint.0).hypot(d.1 - joint.1), d.2))
+                .filter(|(gap, _)| *gap < BRANCH_END_REACH_M)
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, height)) = nearest {
+                joint.2 = height;
+            }
+        }
+    }
+}
+
 /// How far from the branch end of a turnout the first joint of its branch may lie, in metres ([`branch_starts_on_turnouts`]).
 const BRANCH_END_REACH_M: f64 = 0.5;
 
@@ -1995,6 +2050,7 @@ impl RailTrack {
     fn solved(&mut self, mut strips: Vec<RoadStrip>) {
         let flat: Vec<PlacedRoad> = self.chains.iter().flatten().cloned().collect();
         branch_starts_on_turnouts(&mut strips, &flat, &self.branch_ties);
+        starts_on_bridge_ends(&mut strips);
         self.levels = rail_levels(&flat, &strips)
             .into_iter()
             .zip(&flat)
@@ -6865,6 +6921,29 @@ mod tests {
             half_width: 3.0,
             rank: naves_core::profile::RAIL_RANK,
         }
+    }
+
+    #[test]
+    fn a_track_that_starts_at_the_end_of_a_bridge_starts_at_its_height() {
+        // R57: the bridge ends one strip (its rigid deck), the track after it starts another a few centimetres away (a join the fit
+        // could not make pose to pose); the grid leaves that first joint free, so it is put at the bridge's end
+        let mut bridge = strip_at(vec![0], vec![(0.0, 0.0, 10.0), (20.0, 0.0, 10.6)]);
+        bridge.bridge = vec![true];
+        let after = strip_at(
+            vec![1, 1],
+            vec![(20.2, 0.1, 10.2), (40.0, 0.0, 10.7), (60.0, 0.0, 11.0)],
+        );
+        let far = strip_at(vec![2], vec![(21.0, 0.0, 9.0), (40.0, 5.0, 9.0)]);
+        let mut strips = vec![bridge.clone(), after, far.clone()];
+        starts_on_bridge_ends(&mut strips);
+        assert!(
+            (strips[1].joints[0].2 - 10.6).abs() < 1e-9,
+            "{:?}",
+            strips[1]
+        );
+        assert!((strips[1].joints[1].2 - 10.7).abs() < 1e-9);
+        assert_eq!(strips[0], bridge, "the bridge stays");
+        assert_eq!(strips[2], far, "a start a metre away is no join");
     }
 
     fn level_ground() -> Heightmap {
