@@ -272,6 +272,26 @@ impl Surroundings {
     }
 }
 
+/// Where the line `line` crosses the road `road` as a road crosses a railway (at an angle whose sine is [`CROSSING_MIN_SINE`] or
+/// more, R61), and how far along the line from each crossing the road's surface and `margin` reach: (half width + `margin`) /
+/// the sine. A road that crosses at a shallower angle runs along the line and gives nothing.
+#[must_use]
+pub fn crossing_spans(line: &[Pt], road: &Neighbour, margin: f64) -> Vec<(Pt, f64)> {
+    lines_cross_at(line, &road.line)
+        .into_iter()
+        .filter_map(|q| {
+            let r = nearest_segment(q, line)?;
+            let a = nearest_segment(q, &road.line)?;
+            let lengths = r.0.hypot(r.1) * a.0.hypot(a.1);
+            if lengths <= 0.0 {
+                return None;
+            }
+            let sine = ((r.0 * a.1 - r.1 * a.0) / lengths).abs();
+            (sine >= CROSSING_MIN_SINE).then(|| (q, (road.half_width + margin) / sine))
+        })
+        .collect()
+}
+
 /// How far back from a road's end its heading there is taken, in metres (R61): the last segment alone may be a short bend.
 const END_HEADING_M: f64 = 10.0;
 

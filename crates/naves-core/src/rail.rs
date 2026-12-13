@@ -148,6 +148,10 @@ pub const TRACKBED_PATH_M: f64 = 3.0;
 /// The `gauge` in millimetres below which a line uses the small track set: standard gauge is 1435 mm (spec 5.2).
 pub const STANDARD_GAUGE_MM: f64 = 1435.0;
 
+/// How far beyond a road's half width the centre line of a track may come before its rails stand on the road's surface, in
+/// metres: half the standard gauge (the narrow gauge is narrower, so this errs towards finding it on the road).
+pub const RAIL_ON_ROAD_REACH_M: f64 = STANDARD_GAUGE_MM / 2000.0;
+
 /// Whether the track pieces are pitched to the grade of the rail profile, as rigid models, or left level on the terrain like
 /// road pieces: `true`, pitched (ruling R37; the game check of 2026-12-12 showed that track does not drape: level pieces on a
 /// grade stand in stairs of grade times piece length, 0.3 to 0.8 m at 4 %, with a dark wedge at every joint).

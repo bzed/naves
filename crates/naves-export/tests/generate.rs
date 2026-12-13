@@ -967,6 +967,41 @@ fn a_rail_beside_a_road_is_moved_away_to_the_clearance_and_what_is_left_short_is
 }
 
 #[test]
+fn no_track_piece_stands_on_a_road_outside_a_level_crossing() {
+    // R63: the road (way 30) runs 4 m from the line of way 20 the length of the map; where the line's held ends keep the track
+    // that close, its rails stand on the road's surface (half width 3.5 m and half the gauge): those pieces are left out and told
+    let (_dir, env, proj) = setup();
+    let p = project_full(&proj, rails_and(|w| w.beside = true));
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let roads: Vec<_> = on
+        .objects
+        .iter()
+        .filter(|o| {
+            o.id.as_ref()
+                .is_some_and(|id| id.feature.starts_with("30:"))
+        })
+        .collect();
+    let (a, b) = (roads[0], roads[roads.len() - 1]);
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let length = dx.hypot(dy);
+    let across = |x: f64, y: f64| ((x - a.x) * dy - (y - a.y) * dx).abs() / length;
+    let reach = naves_core::catalog::Family::Asf3.width_m() / 2.0
+        + naves_core::rail::RAIL_ON_ROAD_REACH_M;
+    let on_road: Vec<_> = stretch_objects(&on, "20:")
+        .into_iter()
+        .filter(|q| across(q.2, q.3) < reach)
+        .collect();
+    assert!(on_road.is_empty(), "{on_road:?}");
+    assert!(
+        on.violations
+            .iter()
+            .any(|v| v.rule.id() == "rail_piece_on_road" && v.message.contains("20:")),
+        "{:?}",
+        on.violations
+    );
+}
+
+#[test]
 fn the_move_away_from_a_road_leaves_less_short_than_there_was() {
     // R51: what is short after the fit (on the lines as placed) is measured against the room fixed on the line of OpenStreetMap, and
     // the move must lessen it in all: the road 4 m from the double track along the whole map, in both solves

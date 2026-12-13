@@ -223,11 +223,15 @@ pub enum Rule {
     /// curve further than [`crate::railgraph::MOVED_REACH_M`] from it: no object is made for it (warning). The message gives
     /// how far the moved line lies.
     RailPointLost,
+    /// A piece of track whose rails would stand on the surface of a road outside a level crossing (a road along or over the
+    /// track where the line could not be moved away, R63): the piece is not made (warning). Once for each run of such pieces
+    /// of a railway stretch and a road.
+    RailPieceOnRoad,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 69] = [
+    pub const ALL: [Rule; 70] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -297,6 +301,7 @@ impl Rule {
         Rule::RailTunnelOmitted,
         Rule::RailSwitchPlain,
         Rule::RailPointLost,
+        Rule::RailPieceOnRoad,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -320,6 +325,7 @@ impl Rule {
                 | Rule::RailTunnelOmitted
                 | Rule::RailSwitchPlain
                 | Rule::RailPointLost
+                | Rule::RailPieceOnRoad
         )
     }
 
@@ -396,6 +402,7 @@ impl Rule {
             Rule::RailTunnelOmitted => "rail_tunnel_omitted",
             Rule::RailSwitchPlain => "rail_switch_plain",
             Rule::RailPointLost => "rail_point_lost",
+            Rule::RailPieceOnRoad => "rail_piece_on_road",
         }
     }
 }

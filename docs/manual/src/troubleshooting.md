@@ -161,6 +161,13 @@ widened in a curve) so far that its moved line is more than 16 m from the node (
 for a widened curve). The point is not made; the message gives the node and how far the moved line lies. Nothing else
 changes. Only the build reports it, not the GUI or the MCP tools.
 
+**`rail_piece_on_road` (warning)**
+A piece of track would stand with its rails on the surface of a road, outside a level crossing: the road runs along or over the
+track where the line could not be moved away from it (the held ends of a line, a yard between roads, a sharp corner of the
+data on a road). The pieces are not made, so the track has a short gap there; the message names the railway stretch, the road
+and how many pieces. Moving the road or the railway apart in the data, or tagging the crossing, closes it. Only the build
+reports it, not the GUI or the MCP tools.
+
 **`rail_in_water` (warning)**
 A railway (its track, or the trackbed of an abandoned line) lies on ground that is in a lake or other water area of
 OpenStreetMap, with no bridge over it. The line is looked at every 5 m and there is one finding for each run in the water,

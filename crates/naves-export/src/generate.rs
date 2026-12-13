@@ -1960,6 +1960,116 @@ fn clearance_after(
     clearance_table(widened, &roads.around, &roads.ids, targets)
 }
 
+/// A road near a railway line: its index, the road, and the crossings of the line with it and their reach.
+type NearRoad<'a> = (
+    usize,
+    &'a naves_core::railclear::Neighbour,
+    Vec<((f64, f64), f64)>,
+);
+
+/// For each piece of `pieces` (the track of a stretch whose line is `line`), the road of `roads` (by index) whose surface its rails
+/// stand on outside a level crossing, if any (R63): a sample of the piece's centre line (its two ends, its origin and a point
+/// every metre between its ends) closer to the road's centre line than its half width and
+/// [`naves_core::rail::RAIL_ON_ROAD_REACH_M`], and not within the reach of a crossing of the line with that road
+/// ([`naves_core::railclear::crossing_spans`], a metre beyond the rails).
+fn pieces_on_road(
+    pieces: &[naves_core::roadfit::FitPiece],
+    line: &[(f64, f64)],
+    roads: &RailRoads<'_>,
+) -> Vec<Option<usize>> {
+    use naves_core::rail::RAIL_ON_ROAD_REACH_M;
+    let all = roads.around.roads();
+    let near: Vec<NearRoad<'_>> = all
+        .iter()
+        .enumerate()
+        .take(roads.road_count)
+        .filter(|(_, road)| {
+            // only a road that comes near the line at all
+            road.line.iter().any(|p| {
+                naves_core::railclear::distance_to(*p, line)
+                    .is_some_and(|d| d < road.half_width + RAIL_ON_ROAD_REACH_M + 50.0)
+            }) || line.iter().any(|p| {
+                naves_core::railclear::distance_to(*p, &road.line)
+                    .is_some_and(|d| d < road.half_width + RAIL_ON_ROAD_REACH_M)
+            })
+        })
+        .map(|(i, road)| {
+            (
+                i,
+                road,
+                naves_core::railclear::crossing_spans(line, road, RAIL_ON_ROAD_REACH_M + 1.0),
+            )
+        })
+        .collect();
+    pieces
+        .iter()
+        .map(|piece| {
+            let (a, b) = ((piece.start.x, piece.start.y), (piece.end.x, piece.end.y));
+            let length = (b.0 - a.0).hypot(b.1 - a.1);
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the metres of one piece of track, clamped to a sane count"
+            )]
+            let steps = length.ceil().clamp(1.0, 100.0) as u32;
+            let mut samples: Vec<(f64, f64)> = (0..=steps)
+                .map(|k| {
+                    let t = f64::from(k) / f64::from(steps);
+                    (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+                })
+                .collect();
+            samples.push((piece.origin.x, piece.origin.y));
+            near.iter().find_map(|(i, road, spans)| {
+                samples
+                    .iter()
+                    .any(|p| {
+                        naves_core::railclear::distance_to(*p, &road.line)
+                            .is_some_and(|d| d < road.half_width + RAIL_ON_ROAD_REACH_M)
+                            && !spans
+                                .iter()
+                                .any(|(q, reach)| (q.0 - p.0).hypot(q.1 - p.1) <= *reach)
+                    })
+                    .then_some(*i)
+            })
+        })
+        .collect()
+}
+
+/// The `rail_piece_on_road` findings of stretch `stretch` for the pieces `on_road` marks (see [`pieces_on_road`]): one for each run
+/// of pieces on the same road.
+fn piece_on_road_findings(
+    stretch: &str,
+    pieces: &[naves_core::roadfit::FitPiece],
+    on_road: &[Option<usize>],
+    roads: &RailRoads<'_>,
+) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while let Some(road) = on_road.get(k) {
+        let Some(road) = *road else {
+            k += 1;
+            continue;
+        };
+        let first = k;
+        while on_road.get(k).copied().flatten() == Some(road) {
+            k += 1;
+        }
+        let Some(piece) = pieces.get(first) else {
+            break;
+        };
+        out.push(Violation {
+            rule: Rule::RailPieceOnRoad,
+            at: (piece.origin.x, piece.origin.y),
+            message: format!(
+                "{} piece(s) of track of railway stretch {stretch} would stand on road {} outside a level crossing: they are left out",
+                k - first,
+                roads.ids.get(road).map_or("?", String::as_str)
+            ),
+        });
+    }
+    out
+}
+
 /// The `rail_point_lost` findings of the signals, buffer stops, stations, halts and stops of `lost`.
 fn lost_point_findings(lost: &[naves_core::railgraph::LostPoint]) -> Vec<Violation> {
     use naves_core::railgraph::RailPointKind;
@@ -4131,8 +4241,26 @@ fn place_rails(
                 {
                     track.violations.push(found);
                 }
-                for (slot, piece) in placed.pieces.iter().enumerate() {
-                    let Ok(slot) = u32::try_from(slot) else {
+                // no piece of track on a road's surface outside a level crossing (R63): such a piece is left out and told
+                let on_road = if placed.bridge.is_some() {
+                    Vec::new()
+                } else {
+                    rails
+                        .stretches
+                        .iter()
+                        .find(|s| s.id == line.stretch)
+                        .map_or_else(Vec::new, |s| pieces_on_road(&placed.pieces, &s.points, roads))
+                };
+                track
+                    .violations
+                    .extend(piece_on_road_findings(&line.stretch, &placed.pieces, &on_road, roads));
+                // what the track has is what is made
+                track.piece_count -= on_road.iter().filter(|r| r.is_some()).count().min(track.piece_count);
+                for (k, piece) in placed.pieces.iter().enumerate() {
+                    if on_road.get(k).copied().flatten().is_some() {
+                        continue;
+                    }
+                    let Ok(slot) = u32::try_from(k) else {
                         break;
                     };
                     let id = ObjectId {
