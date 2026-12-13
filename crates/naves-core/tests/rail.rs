@@ -2296,8 +2296,12 @@ mod solve {
         assert_eq!(links.len(), 1);
         // the rail cannot climb the hill, the road follows the ground: apart without the tie
         let loose = solve_tied(&net, &hm, &graph, &[], &|_| None);
+        // the road is held at the top of the crossing block, above the rail's profile
+        let rise = naves_core::rail::crossing_rise_m(false);
         let gap = |p: &Profiles| {
-            (height_at(p, &net, "20:7-8", at, false) - height_at(p, &net, "10:1-2", at, false))
+            (height_at(p, &net, "20:7-8", at, false)
+                - height_at(p, &net, "10:1-2", at, false)
+                - rise)
                 .abs()
         };
         assert!(gap(&loose) > 3.0, "untied {}", gap(&loose));
@@ -2371,9 +2375,11 @@ mod solve {
         let links = level_ties(&graph, &crossings);
         let held = solve_tied(&net, &hm, &graph, &links, &|_| None);
         let at = crossings[0].at();
+        let rise = naves_core::rail::crossing_rise_m(false);
         let gap = (height_at(&held, &net, "20:7-8", at, false)
-            - height_at(&held, &net, "10:1-2", at, false))
-        .abs();
+            - height_at(&held, &net, "10:1-2", at, false)
+            - rise)
+            .abs();
         assert!(gap < 0.1, "{gap}");
     }
 
@@ -4814,5 +4820,60 @@ fn the_models_of_the_trackside_objects_are_paths_into_the_rail_archives() {
                 && model == model.to_lowercase(),
             "{model}"
         );
+    }
+}
+
+mod crossing_bed {
+    use naves_core::profile::RoadStrip;
+    use naves_core::railbed::{Raise, raise_at_crossings};
+
+    fn strip() -> RoadStrip {
+        RoadStrip {
+            slots: vec![0, 1],
+            joints: vec![(0.0, 0.0, 100.0), (50.0, 0.0, 100.0), (100.0, 0.0, 100.0)],
+            bridge: vec![],
+            junction: vec![],
+            side_slope: vec![],
+            half_width: 2.5,
+            rank: 5,
+        }
+    }
+
+    #[test]
+    fn the_bed_is_raised_over_the_length_of_the_crossing_block_and_nowhere_else() {
+        let raised = raise_at_crossings(
+            &[strip()],
+            &[Raise {
+                at: (70.0, 0.0),
+                half_m: 6.0,
+                rise: 0.558,
+            }],
+        );
+        let joints = &raised[0].joints;
+        // a joint 6 m each side of the crossing, both lifted; the others are as they were
+        let heights: Vec<(f64, f64)> = joints.iter().map(|j| (j.0, j.2)).collect();
+        assert_eq!(
+            heights,
+            [
+                (0.0, 100.0),
+                (50.0, 100.0),
+                (64.0, 100.558),
+                (76.0, 100.558),
+                (100.0, 100.0)
+            ]
+        );
+        // the segments follow the joints, each of the road it was part of
+        assert_eq!(raised[0].slots, [0, 1, 1, 1]);
+        assert_eq!(raised[0].side_slope.len(), 4);
+        // a crossing off the strip changes nothing
+        let far = raise_at_crossings(
+            &[strip()],
+            &[Raise {
+                at: (70.0, 30.0),
+                half_m: 6.0,
+                rise: 0.558,
+            }],
+        );
+        assert_eq!(far[0], strip());
     }
 }

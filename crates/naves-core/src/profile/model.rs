@@ -1415,6 +1415,8 @@ pub(crate) struct Tie {
     pub road: Vec<String>,
     /// The ids of the stretches of the rail.
     pub rail: Vec<String>,
+    /// How far above the rail the road is held, in metres.
+    pub rise: f64,
 }
 
 /// A place on a chain: `t` of the way from its variable `from` to its variable `to`.
@@ -1470,10 +1472,12 @@ pub(crate) fn add_level_ties(model: &mut Model, net: &PlacedNetwork, ties: &[Tie
         let Some((road, rail)) = heights else {
             continue;
         };
-        let d = Expr::sum(&[(&road, 1.0), (&rail, -1.0)]);
+        let mut d = Expr::sum(&[(&road, 1.0), (&rail, -1.0)]);
         if d.terms.is_empty() {
             continue;
         }
+        // the road is held `rise` above the rail's profile (the top of the crossing block)
+        d.constant -= tie.rise;
         let e = builder.band(&d, 0.0);
         builder.problem.add_linear(LEVEL_TIE, e);
         builder.problem.add_square(LEVEL_TIE, &[(e, 1.0)], 0.0);

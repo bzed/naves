@@ -333,6 +333,9 @@ set) or **`RAIL_SINK_SMALL_M` = 0.08 m** (small set) below it. With 0.50 m the g
 and rails (0.445 m) show, 0.31 m of ballast shoulder is left, the lower three quarters of the flank are buried, and the ballast
 is 3.6 m wide at the ground instead of 6.4 m. The small set's sleepers (0.068 .. 0.1 m) sit at the ground; the rail heads stay
 0.087 m above it. Platforms, signals, barriers and line breaks stand on the same profile and sink the same depth, so they keep
-their height against the rails. Bridges are not sunk. `Rail_Crossing_Block_10` and `_25` stand with their origin
-`CROSSING_BLOCK_TOP_Y` = 1.058 m below the road's surface so that their top is flush with it (the rails stand 0.445 m above that
-top, a value to judge in the game). The bed is 4.5 m wide (9 m for two tracks): the 3.6 m of ballast and a shoulder of 0.45 m.
+their height against the rails. Bridges are not sunk. `Rail_Crossing_Block_10` and `_25` (and the small block) stand like the track, at the rail's profile less the
+sink of their set, so their top (1.058 m, small 0.27 m) is 0.11 m above the rail heads. The **road** is held at that top
+(`crossing_rise_m`: 0.558 m above the rail's profile, 0.19 m for the small set) so that it is drivable, and the bed is raised the same
+amount over the width of the road. The joint height solve ties the road that far above the rail; the grid height solve has one ground,
+so there the road and the rail meet at one height and the track is let down under the block by the same amount instead.
+The bed is 4.5 m wide (9 m for two tracks): the 3.6 m of ballast and a shoulder of 0.45 m.

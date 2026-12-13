@@ -1654,6 +1654,7 @@ fn the_branch_of_a_turnout_is_held_at_the_height_of_the_turnout_in_the_grid_solv
         at: (120.0, 200.0),
         road: "a".to_string(),
         rail: "b".to_string(),
+        rise: 0.0,
     };
     let gap = |ties: &[LevelTie]| {
         let mut input = plain_input(&base, &net, &strips, &[]);

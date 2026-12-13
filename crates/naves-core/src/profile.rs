@@ -1005,6 +1005,9 @@ pub struct LevelTie {
     pub road: String,
     /// The id of the rail stretch.
     pub rail: String,
+    /// How far above the rail's profile the road's surface is held there, in metres ([`crate::rail::crossing_rise_m`]: the top of
+    /// the crossing block). Zero for the ties of a turnout's branch.
+    pub rise: f64,
 }
 
 /// The [`LevelTie`] of every level crossing among `crossings` (as [`crate::rail::classify_crossings`] found them in `graph`).
@@ -1013,11 +1016,22 @@ pub fn level_ties(graph: &RoadGraph, crossings: &[crate::rail::RailCrossing]) ->
     crossings
         .iter()
         .filter_map(|c| match *c {
-            crate::rail::RailCrossing::Level { road, rail, at, .. } => Some(LevelTie {
-                at,
-                road: graph.stretches.get(road)?.id.clone(),
-                rail: graph.stretches.get(rail)?.id.clone(),
-            }),
+            crate::rail::RailCrossing::Level { road, rail, at, .. } => {
+                let rail = graph.stretches.get(rail)?;
+                Some(LevelTie {
+                    at,
+                    road: graph.stretches.get(road)?.id.clone(),
+                    // an abandoned line has no block: its crossing is level with the road
+                    rise: if rail.path {
+                        0.0
+                    } else {
+                        crate::rail::crossing_rise_m(
+                            rail.family == crate::catalog::Family::RailSmall,
+                        )
+                    },
+                    rail: rail.id.clone(),
+                })
+            }
             _ => None,
         })
         .collect()
@@ -1036,6 +1050,7 @@ pub fn turnout_ties(lines: &[crate::roadplace::RailLine]) -> Vec<LevelTie> {
                 at: t.at,
                 road: t.stretch.clone(),
                 rail: line.stretch.clone(),
+                rise: 0.0,
             })
         })
         .collect()
@@ -1110,6 +1125,7 @@ fn solve_tied_with(
             at: t.at,
             road: roads.through(&t.road),
             rail: roads.through(&t.rail),
+            rise: t.rise,
         })
         .collect();
     let mut model = model::build(net, hm, junctions, &apart_of(graph, &roads))?;

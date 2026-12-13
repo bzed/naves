@@ -1012,13 +1012,11 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
         (a.3 - block.3) * (b.3 - block.3) < 0.0,
         "one barrier on each side: {a:?} {b:?}"
     );
-    // the road's surface and the rail's profile are one height there: the block's top is flush with it (its origin is 1.058 m
-    // below), the barriers stand RAIL_SINK_M below it with the rest of the track
+    // the block stands like the track (R44): the road's surface is held at its top, 0.558 m above the rail's profile, and the
+    // barriers stand at the block's height
     let surface = block.4 + naves_core::rail::CROSSING_BLOCK_TOP_Y;
     assert!(
-        found[1..3]
-            .iter()
-            .all(|f| (f.4 + naves_core::rail::RAIL_SINK_M - surface).abs() < 1e-3),
+        found[1..3].iter().all(|f| (f.4 - block.4).abs() < 1e-3),
         "{found:?}"
     );
     let road = on
@@ -1060,33 +1058,39 @@ fn crossing_ways() -> Ways {
 }
 
 #[test]
-fn a_crossing_block_stands_with_its_top_flush_with_the_road_and_the_track_sinks_into_the_bed() {
+fn a_crossing_block_is_drivable_the_road_is_tied_to_its_top_and_the_rails_are_below_it() {
     let (_dir, env, proj) = setup();
     let p = project_full(&proj, crossing_ways());
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
-    let found = crossing_objects(&on);
+    check_crossing(&on);
+    // the same with the grid solve
+    let mut p = p;
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    check_crossing(&on);
+}
+
+fn check_crossing(on: &naves_export::generate::Generated) {
+    let found = crossing_objects(on);
     let block = found
         .iter()
         .find(|f| f.0 == naves_core::rail::CROSSING_BLOCK_10)
         .unwrap();
+    let top = block.4 + naves_core::rail::CROSSING_BLOCK_TOP_Y;
+    // the ground at the crossing (the road's surface) is the block's top to 2 cm; the rail heads (0.945 m above the origin) are
+    // below it
     let ground = f64::from(on.heightmap.sample(block.2, block.3).height);
-    // the box is 2.116 m high and centred: its top is where the road is, not a metre above it (R42)
     assert!(
-        (block.4 + naves_core::rail::CROSSING_BLOCK_TOP_Y - ground).abs() < 0.25,
-        "block origin {} + 1.058 against the ground {ground}",
-        block.4
+        (top - ground).abs() < 0.02,
+        "block top {top} against the road {ground}"
     );
-    // the barriers sink with the track (R38)
+    assert!(block.4 + 0.945 < top);
+    // the barriers stand with the block
     let barrier = found
         .iter()
         .find(|f| f.0 == naves_core::rail::CROSSING_BARRIER)
         .unwrap();
-    let barrier_ground = f64::from(on.heightmap.sample(barrier.2, barrier.3).height);
-    assert!(
-        (barrier.4 + naves_core::rail::RAIL_SINK_M - barrier_ground).abs() < 0.35,
-        "barrier {} against the ground {barrier_ground}",
-        barrier.4
-    );
+    assert!((barrier.4 - block.4).abs() < 1e-3);
 }
 
 #[test]

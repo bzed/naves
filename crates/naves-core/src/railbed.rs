@@ -298,3 +298,108 @@ fn length_steps(length: f64, step: f64) -> u32 {
     let steps = n as u32;
     steps
 }
+
+/// A place where a road crosses a railway level: the bed is raised there, so that the ground under the crossing block reaches the
+/// road's surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Raise {
+    /// Where the lines cross.
+    pub at: (f64, f64),
+    /// Half the length of the raised part along the rail, in metres (half the road's width over the sine of the crossing angle,
+    /// plus a margin).
+    pub half_m: f64,
+    /// How far the bed is raised above the rail's profile, in metres ([`crate::rail::crossing_rise_m`]).
+    pub rise: f64,
+}
+
+/// `strips` with the bed raised by each of `raises` over its length: a joint is added on each side of the crossing (`half_m` from
+/// it along the segment, at the segment's own height there) and the two joints, which now bracket the crossing, are lifted by the
+/// `rise`, so the ground under the crossing block and the ramp beside it (one block's margin long) follow the road. A crossing that
+/// is not on a segment of a strip is ignored.
+#[must_use]
+pub fn raise_at_crossings(strips: &[RoadStrip], raises: &[Raise]) -> Vec<RoadStrip> {
+    let mut out = strips.to_vec();
+    for raise in raises {
+        for strip in &mut out {
+            raise_strip(strip, raise);
+        }
+    }
+    out
+}
+
+fn raise_strip(strip: &mut RoadStrip, raise: &Raise) {
+    // the segment the crossing lies on: the nearest one within 2 m
+    let mut best: Option<(f64, usize, f64)> = None;
+    for (k, pair) in strip.joints.windows(2).enumerate() {
+        let [a, b] = pair else { continue };
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len2 = dx * dx + dy * dy;
+        if len2 <= 0.0 {
+            continue;
+        }
+        let t = (((raise.at.0 - a.0) * dx + (raise.at.1 - a.1) * dy) / len2).clamp(0.0, 1.0);
+        let d = (raise.at.0 - a.0 - t * dx).hypot(raise.at.1 - a.1 - t * dy);
+        if d < 2.0 && best.is_none_or(|(least, _, _)| d < least) {
+            best = Some((d, k, t));
+        }
+    }
+    let Some((_, k, t)) = best else { return };
+    let (Some(&a), Some(&b)) = (strip.joints.get(k), strip.joints.get(k + 1)) else {
+        return;
+    };
+    let length = (b.0 - a.0).hypot(b.1 - a.1);
+    let span = raise.half_m / length;
+    let (from, to) = ((t - span).max(0.0), (t + span).min(1.0));
+    let at = |u: f64| {
+        (
+            a.0 + u * (b.0 - a.0),
+            a.1 + u * (b.1 - a.1),
+            a.2 + u * (b.2 - a.2),
+        )
+    };
+    // the new joints: one at each side of the crossing, unless the end of the segment is there
+    let ins_from = from > 1e-6;
+    let ins_to = to < 1.0 - 1e-6;
+    let added = usize::from(ins_from) + usize::from(ins_to);
+    let mut joints: Vec<(f64, f64, f64)> = strip.joints.get(..=k).unwrap_or_default().to_vec();
+    if ins_from {
+        joints.push(at(from));
+    }
+    if ins_to {
+        joints.push(at(to));
+    }
+    joints.extend(strip.joints.get(k + 1..).unwrap_or_default());
+    let idx_from = if ins_from { k + 1 } else { k };
+    let idx_to = if ins_to {
+        k + 1 + usize::from(ins_from)
+    } else {
+        k + 1 + added
+    };
+    for i in [idx_from, idx_to] {
+        if let Some(j) = joints.get_mut(i) {
+            j.2 += raise.rise;
+        }
+    }
+    // the per-segment arrays: segment k becomes `added + 1` segments
+    let segments = strip.joints.len().saturating_sub(1);
+    let spread = |i: usize| if i == k { added + 1 } else { 1 };
+    let flags = |v: &[bool]| -> Vec<bool> {
+        (0..segments)
+            .flat_map(|i| std::iter::repeat_n(v.get(i).copied().unwrap_or(false), spread(i)))
+            .collect()
+    };
+    strip.bridge = flags(&strip.bridge);
+    strip.junction = flags(&strip.junction);
+    strip.side_slope = (0..segments)
+        .flat_map(|i| {
+            std::iter::repeat_n(strip.side_slope.get(i).copied().unwrap_or(0.0), spread(i))
+        })
+        .collect();
+    strip.slots = strip
+        .slots
+        .iter()
+        .enumerate()
+        .flat_map(|(i, v)| std::iter::repeat_n(*v, spread(i)))
+        .collect();
+    strip.joints = joints;
+}

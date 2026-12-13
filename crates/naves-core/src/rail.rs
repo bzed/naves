@@ -58,9 +58,24 @@ pub const RAIL_SINK_M: f64 = 0.50;
 pub const RAIL_SINK_SMALL_M: f64 = 0.08;
 
 /// The height of the top of `Rail_Crossing_Block_10` and `_25` above their origin, in metres (the box is 2.116 m high, centred;
-/// `docs/formats/rail-water-objects.md` section 5): a block stands with its origin this far below the road's surface so that its
-/// top is flush with it (ruling R42; it stood a metre above the road with its origin at the profile).
+/// `docs/formats/rail-water-objects.md` section 5): the block stands like the track (its origin at the profile less the sink),
+/// so its top is this far above the origin: 0.11 m above the rail heads (0.945 m). The road is tied to it ([`crossing_rise_m`]).
 pub const CROSSING_BLOCK_TOP_Y: f64 = 1.058;
+
+/// The height of the top of `Rail_Crossing_Block_Small` above its origin, in metres (the visual LOD's top, 0.270 m).
+pub const CROSSING_BLOCK_SMALL_TOP_Y: f64 = 0.270;
+
+/// How far above the rail's profile (the bed's height) the surface of a road is held where it crosses a rail level, in metres: the
+/// top of the crossing block, which stands like the track `RAIL_SINK_M` (small: `RAIL_SINK_SMALL_M`) below the profile with its
+/// origin. 0.558 m for the standard set (its rail heads at 0.445 m, the block 0.11 m above them), 0.19 m for the small one.
+#[must_use]
+pub fn crossing_rise_m(small: bool) -> f64 {
+    if small {
+        CROSSING_BLOCK_SMALL_TOP_Y - RAIL_SINK_SMALL_M
+    } else {
+        CROSSING_BLOCK_TOP_Y - RAIL_SINK_M
+    }
+}
 
 /// The slope of a cut beside a track as vertical over horizontal: 1:1.5, the walls rise one metre per 1.5 m (spec 5.2).
 pub const RAIL_CUT_SLOPE: f64 = 1.0 / 1.5;
