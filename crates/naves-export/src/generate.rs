@@ -3279,6 +3279,66 @@ fn closure_miss(
     })
 }
 
+/// The stretches whose moves away from a road are dropped because the fit of the moved lines broke the track (R53): every stretch
+/// that has a `rail_gap` or `rail_kink` (a left-out stretch, a broken join, a turnout it is not tied to, an end that misses its
+/// line) in the fit of the moved lines `pushed` but not in the fit of the lines of OpenStreetMap `plain`, and the stretches of
+/// `stretches` that share a node with one.
+fn broken_by_pushes(
+    plain: &[naves_core::roadplace::RailLine],
+    pushed: &[naves_core::roadplace::RailLine],
+    stretches: &[naves_core::roadnet::Stretch],
+    closure_m: &dyn Fn(Family) -> f64,
+) -> BTreeSet<String> {
+    let troubled = |lines: &[naves_core::roadplace::RailLine]| {
+        // the findings of the joins carry the place of the join: the start of the stretch that broke it, or its tie
+        let mut at: BTreeMap<(u64, u64), &str> = BTreeMap::new();
+        let key = |p: (f64, f64)| (p.0.to_bits(), p.1.to_bits());
+        for line in lines {
+            if let Some((p, _)) = line.broken_join {
+                at.insert(key(p), &line.stretch);
+            }
+            for tie in &line.ties {
+                at.insert(key(tie.at), &line.stretch);
+            }
+        }
+        let mut out: BTreeSet<String> =
+            naves_core::validate::rail_join_violations(lines, closure_m)
+                .iter()
+                .filter_map(|v| at.get(&key(v.at)).map(|s| (*s).to_string()))
+                .collect();
+        for line in lines {
+            let broken = match &line.outcome {
+                Err(_) => true,
+                Ok(placed) => {
+                    (placed.bridge.is_some() && !placed.closed)
+                        || closure_miss(&line.stretch, (line.ends_line, line.map_edge_end), placed)
+                            .is_some()
+                }
+            };
+            if broken {
+                out.insert(line.stretch.clone());
+            }
+        }
+        out
+    };
+    let before = troubled(plain);
+    let new: Vec<&naves_core::roadnet::Stretch> = troubled(pushed)
+        .difference(&before)
+        .filter_map(|id| stretches.iter().find(|s| &s.id == id))
+        .collect();
+    stretches
+        .iter()
+        .filter(|s| {
+            new.iter().any(|b| {
+                b.id == s.id
+                    || [b.start, b.end].contains(&s.start)
+                    || [b.start, b.end].contains(&s.end)
+            })
+        })
+        .map(|s| s.id.clone())
+        .collect()
+}
+
 /// The most rounds in which the moves of the lines that came out worse are dropped and the track is fitted again.
 const PUSH_ROUNDS: usize = 3;
 
@@ -3483,21 +3543,33 @@ fn place_rails(
             &road_lines,
         )
     };
+    let closure = |family: Family| FitRules::for_family(catalog, family).end_closure_m;
+    // the track as it is laid on the lines of OpenStreetMap: what a move breaks is told against it
+    let plain = (!pushes.is_empty()).then(|| fit(&BTreeMap::new()));
     let mut kept = pushes;
     let mut fitted = fit(&kept);
     // a moved line is kept only where the line the fit made of it lacks less than the line of OpenStreetMap does (the total cannot
-    // rise); else its move is dropped and the track fitted again
+    // rise), and where the moves do not break the track (a gap, a kink or a left-out stretch the lines of OpenStreetMap do not
+    // have, R53: the stretch's move and the moves of the stretches joined to it are dropped); else the track is fitted again
     for _ in 0..PUSH_ROUNDS {
+        let broken = plain.as_ref().map_or_else(BTreeSet::new, |plain| {
+            broken_by_pushes(&plain.1, &fitted.1, &rails.stretches, &closure)
+        });
         let worse: BTreeSet<String> = kept
             .keys()
-            .filter(|id| {
-                let osm = rails.stretches.iter().find(|s| &s.id == *id);
-                let chosen = fitted.0.iter().find(|s| &s.id == *id);
-                osm.zip(chosen).is_some_and(|(osm, chosen)| {
-                    short_of(id, &chosen.points) >= short_of(id, &osm.points) - 1e-6
-                })
-            })
+            .filter(|id| broken.contains(*id))
             .cloned()
+            .chain(
+                kept.keys()
+                    .filter(|id| {
+                        let osm = rails.stretches.iter().find(|s| &s.id == *id);
+                        let chosen = fitted.0.iter().find(|s| &s.id == *id);
+                        osm.zip(chosen).is_some_and(|(osm, chosen)| {
+                            short_of(id, &chosen.points) >= short_of(id, &osm.points) - 1e-6
+                        })
+                    })
+                    .cloned(),
+            )
             .collect();
         if worse.is_empty() {
             break;
@@ -6504,6 +6576,73 @@ mod tests {
         };
         assert_eq!(told((620.0, 630.0)).len(), 0);
         assert_eq!(told((700.0, 600.0)).len(), 1);
+    }
+
+    #[test]
+    fn a_push_that_breaks_the_track_is_dropped_with_the_pushes_of_the_stretches_joined_to_it() {
+        let line = |stretch: &str, broken: Option<f64>| naves_core::roadplace::RailLine {
+            stretch: stretch.to_string(),
+            outcome: Ok(naves_core::roadplace::RailPlaced {
+                set: Family::Rail,
+                pieces: Vec::new(),
+                gap_m: 0.0,
+                max_deviation_m: 0.0,
+                closed: true,
+                end: naves_core::roadfit::Pose {
+                    x: 0.0,
+                    y: 0.0,
+                    heading: 0.0,
+                },
+                bridge: None,
+            }),
+            reversed: false,
+            ends_line: false,
+            broken_join: broken.map(|gap| ((f64::from(stretch.as_bytes()[0]), 0.0), gap)),
+            branch: false,
+            after_turnout: false,
+            ties: Vec::new(),
+            plain_switch: None,
+            turnout_ties: Vec::new(),
+            map_edge_end: false,
+        };
+        let base = road_over_a_rail().1.stretches[0].clone();
+        let stretch = |id: &str, start: i64, end: i64| naves_core::roadnet::Stretch {
+            id: id.to_string(),
+            start,
+            end,
+            ..base.clone()
+        };
+        // a - b - c in a line, d on its own; d is broken with and without the moves, b only with them
+        let stretches = vec![
+            stretch("1:1-2", 1, 2),
+            stretch("2:2-3", 2, 3),
+            stretch("3:3-4", 3, 4),
+            stretch("4:7-8", 7, 8),
+        ];
+        let plain = vec![
+            line("1:1-2", None),
+            line("2:2-3", None),
+            line("3:3-4", None),
+            line("4:7-8", Some(0.6)),
+        ];
+        let mut pushed = plain.clone();
+        pushed[1] = line("2:2-3", Some(0.4));
+        let mut left_out = plain.clone();
+        left_out[2].outcome = Err(naves_core::roadplace::RailLeftOut {
+            at: (0.0, 0.0),
+            reason: String::new(),
+            bridge: false,
+        });
+        let closure = |_: Family| 0.05;
+        assert_eq!(
+            broken_by_pushes(&plain, &pushed, &stretches, &closure),
+            ["1:1-2", "2:2-3", "3:3-4"].map(String::from).into()
+        );
+        assert_eq!(
+            broken_by_pushes(&plain, &left_out, &stretches, &closure),
+            ["2:2-3", "3:3-4"].map(String::from).into()
+        );
+        assert!(broken_by_pushes(&plain, &plain, &stretches, &closure).is_empty());
     }
 
     #[test]
