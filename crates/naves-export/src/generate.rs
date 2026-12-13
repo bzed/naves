@@ -2070,39 +2070,101 @@ const ON_ROAD_CLEAR_OF_M: f64 = 15.0;
 /// shorter than four times this needs a quarter of its length.
 const ON_ROAD_MIN_M: f64 = 4.0;
 
-/// The `rail_piece_on_road` findings of stretch `stretch` for the pieces `on_road` marks (see [`pieces_on_road`]): one for each run
-/// of pieces on the same road.
-fn piece_on_road_findings(
-    stretch: &str,
+/// A run of pieces of one railway stretch on a road (see [`pieces_on_road`]).
+#[derive(Debug, Clone, PartialEq)]
+struct OnRoadRun {
+    /// The railway stretch.
+    stretch: String,
+    /// The road (by index) its first piece stands on.
+    road: usize,
+    /// The first and the last piece of the run, by index in the stretch.
+    first: usize,
+    last: usize,
+    /// The length of the run's pieces, in metres.
+    metres: f64,
+    /// Where its first piece stands.
+    at: (f64, f64),
+    /// Whether its pieces are left out: a run of at most [`ON_ROAD_RUN_MAX`] pieces, or one that reaches a dead end of the line;
+    /// a longer run is kept (and told).
+    left_out: bool,
+}
+
+/// The longest run of pieces on a road that is left out (R65); a longer one is kept, unless it reaches a dead end of the line.
+const ON_ROAD_RUN_MAX: usize = 3;
+
+/// How far from a dead end of the line the outer end of a run's outer piece may lie for the run to reach it, in metres.
+const DEAD_END_REACH_M: f64 = 10.0;
+
+/// The runs of consecutive pieces of `pieces` that `on_road` marks as on a road (see [`pieces_on_road`]), and which of them are
+/// left out (R65): a run of at most [`ON_ROAD_RUN_MAX`] pieces, or one whose outer piece ends within [`DEAD_END_REACH_M`] of one of
+/// `dead_ends` (the ends of the railway lines that no other track goes on from). The stretch of the runs is left empty.
+fn on_road_runs(
     pieces: &[naves_core::roadfit::FitPiece],
     on_road: &[Option<usize>],
-    roads: &RailRoads<'_>,
-) -> Vec<Violation> {
+    dead_ends: &[(f64, f64)],
+) -> Vec<OnRoadRun> {
+    let near_end = |p: &naves_core::roadfit::Pose| {
+        dead_ends
+            .iter()
+            .any(|q| (q.0 - p.x).hypot(q.1 - p.y) <= DEAD_END_REACH_M)
+    };
     let mut out = Vec::new();
     let mut k = 0;
-    while let Some(road) = on_road.get(k) {
-        let Some(road) = *road else {
+    while k < on_road.len() {
+        let Some(road) = on_road.get(k).copied().flatten() else {
             k += 1;
             continue;
         };
         let first = k;
-        while on_road.get(k).copied().flatten() == Some(road) {
+        while on_road.get(k).copied().flatten().is_some() {
             k += 1;
         }
-        let Some(piece) = pieces.get(first) else {
-            break;
-        };
-        out.push(Violation {
-            rule: Rule::RailPieceOnRoad,
-            at: (piece.origin.x, piece.origin.y),
-            message: format!(
-                "{} piece(s) of track of railway stretch {stretch} would stand on road {} outside a level crossing: they are left out",
-                k - first,
-                roads.ids.get(road).map_or("?", String::as_str)
-            ),
+        let last = k - 1;
+        let run = pieces.get(first..=last).unwrap_or_default();
+        let metres = run
+            .iter()
+            .map(|p| (p.end.x - p.start.x).hypot(p.end.y - p.start.y))
+            .sum();
+        let at_dead_end = (first == 0 && pieces.first().is_some_and(|p| near_end(&p.start)))
+            || (last + 1 == pieces.len() && pieces.last().is_some_and(|p| near_end(&p.end)));
+        out.push(OnRoadRun {
+            stretch: String::new(),
+            road,
+            first,
+            last,
+            metres,
+            at: run.first().map_or((0.0, 0.0), |p| (p.origin.x, p.origin.y)),
+            left_out: last + 1 - first <= ON_ROAD_RUN_MAX || at_dead_end,
         });
     }
     out
+}
+
+/// The `rail_piece_on_road` findings of the runs `runs` (`roads` name the roads): one for each run, left out or kept.
+fn on_road_findings(runs: &[OnRoadRun], roads: &[String]) -> Vec<Violation> {
+    runs.iter()
+        .map(|run| {
+            let count = run.last + 1 - run.first;
+            let road = roads.get(run.road).map_or("?", String::as_str);
+            Violation {
+                rule: Rule::RailPieceOnRoad,
+                at: run.at,
+                message: if run.left_out {
+                    format!(
+                        "{count} piece(s) of track ({:.0} m) of railway stretch {} would stand on road {road} outside a level \
+                         crossing: they are left out",
+                        run.metres, run.stretch
+                    )
+                } else {
+                    format!(
+                        "{count} pieces of track ({:.0} m) of railway stretch {} stand on road {road} outside a level crossing: \
+                         too long a run to leave out, they are kept",
+                        run.metres, run.stretch
+                    )
+                },
+            }
+        })
+        .collect()
 }
 
 /// The `rail_point_lost` findings of the signals, buffer stops, stations, halts and stops of `lost`.
@@ -4283,6 +4345,23 @@ fn place_rails(
         .iter()
         .map(|s| (s.id.as_str(), polyline_length_m(&s.points)))
         .collect();
+    // the dead ends of the railway lines (a node that only one rail stretch reaches): a run of pieces on a road there is left out
+    // whatever its length (R65)
+    let mut rail_degree: BTreeMap<i64, usize> = BTreeMap::new();
+    for s in &rails.stretches {
+        *rail_degree.entry(s.start).or_default() += 1;
+        *rail_degree.entry(s.end).or_default() += 1;
+    }
+    let dead_ends: Vec<(f64, f64)> = rails
+        .stretches
+        .iter()
+        .flat_map(|s| {
+            [(s.start, s.points.first()), (s.end, s.points.last())]
+                .into_iter()
+                .filter(|(node, _)| rail_degree.get(node) == Some(&1))
+                .filter_map(|(_, p)| p.copied())
+        })
+        .collect();
     // the ends of the rail bridges: a piece next to one is never on a road (R65)
     let bridge_ends: Vec<(f64, f64)> = rails
         .stretches
@@ -4335,12 +4414,23 @@ fn place_rails(
                             pieces_on_road(&placed.pieces, &s.points, roads, &bridge_ends)
                         })
                 };
-                track.violations.extend(piece_on_road_findings(
-                    &line.stretch,
-                    &placed.pieces,
-                    &on_road,
-                    roads,
-                ));
+                // only short runs and runs at a dead end of the line are left out; a longer run is kept (R65)
+                let runs: Vec<OnRoadRun> = on_road_runs(&placed.pieces, &on_road, &dead_ends)
+                    .into_iter()
+                    .map(|run| OnRoadRun {
+                        stretch: line.stretch.clone(),
+                        ..run
+                    })
+                    .collect();
+                let mut on_road = vec![None; placed.pieces.len()];
+                for run in runs.iter().filter(|r| r.left_out) {
+                    for k in run.first..=run.last {
+                        if let Some(slot) = on_road.get_mut(k) {
+                            *slot = Some(run.road);
+                        }
+                    }
+                }
+                track.violations.extend(on_road_findings(&runs, &roads.ids));
                 // what the track has is what is made
                 track.piece_count -= on_road
                     .iter()
@@ -6740,7 +6830,7 @@ mod tests {
         };
         naves_core::roadfit::FitPiece {
             model: "rail_tracke_8".to_string(),
-            origin: pose(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)),
+            origin: pose((f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1))),
             start: pose(a),
             end: pose(b),
         }
@@ -6796,6 +6886,40 @@ mod tests {
         ];
         let found = pieces_on_road(&pieces, &line, &roads, &[(60.0, 0.0)]);
         assert_eq!(found, vec![Some(0), None, None]);
+    }
+
+    #[test]
+    fn only_short_runs_on_a_road_and_runs_at_a_dead_end_are_left_out() {
+        // R65: eight pieces of 10 m along x from a dead end at x = 0; a run of 2 at the dead end and a run of 3 in the middle are
+        // left out, a run of 4 in the middle is kept and told with its metres
+        let pieces: Vec<_> = (0..12)
+            .map(|k| track_piece((f64::from(k) * 10.0, 0.0), (f64::from(k + 1) * 10.0, 0.0)))
+            .collect();
+        let on = [
+            Some(0),
+            Some(0),
+            None,
+            Some(1),
+            Some(1),
+            Some(1),
+            None,
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(0),
+            None,
+        ];
+        let runs = on_road_runs(&pieces, &on, &[(0.0, 0.0)]);
+        let got: Vec<(usize, usize, bool)> = runs.iter().map(|r| (r.first, r.last, r.left_out)).collect();
+        assert_eq!(got, vec![(0, 1, true), (3, 5, true), (7, 10, false)]);
+        assert!((runs[2].metres - 40.0).abs() < 1e-9, "{runs:?}");
+        assert_eq!(runs[1].road, 1);
+        // a run of 5 that reaches the line's dead end at x = 120 is left out
+        let mut to_end = on;
+        to_end[11] = Some(0);
+        let at_end = on_road_runs(&pieces, &to_end, &[(120.0, 0.0)]);
+        let got: Vec<(usize, usize, bool)> = at_end.iter().map(|r| (r.first, r.last, r.left_out)).collect();
+        assert_eq!(got, vec![(0, 1, true), (3, 5, true), (7, 11, true)]);
     }
 
     #[test]
