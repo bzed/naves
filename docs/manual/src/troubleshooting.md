@@ -164,7 +164,8 @@ changes. Only the build reports it, not the GUI or the MCP tools.
 **`rail_piece_on_road` (warning)**
 A piece of track would stand on a road, outside a level crossing (its centre line runs inside the road's surface over 4 m,
 or over a quarter of a shorter piece; a track whose rails only touch the road's edge stands beside it; a piece within 15 m of
-a level crossing of its line or of the end of a rail bridge is never on a road): the road runs along or over the
+a level crossing of its line or of the end of a rail bridge is never on a road, nor one whose track stands more than 1 m
+above or below the road there after the height solve: it runs beside the road on a bank or in a cut): the road runs along or over the
 track where the line could not be moved away from it (the held ends of a line, a yard between roads, a sharp corner of the
 data on a road). A run of at most 3 such pieces, or a run that reaches a dead end of the line (a siding's or a yard's end), is
 not made, so the track has a short gap there; a longer run is kept and told, so that a main line is not cut. The message

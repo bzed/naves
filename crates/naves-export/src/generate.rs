@@ -1735,6 +1735,8 @@ fn plan_roads_from(
         };
     if let Some(track) = rail_track.as_mut() {
         track.solved(rail_strips);
+        // a piece left out on a road whose track stands well above or below the road there is kept (R65)
+        track.keep_pieces_off_the_road_profile(&placed.net, &placed.profiles.strips);
         if let Some(o) = rail_options {
             track.check_grades(o.max_grade, &[]);
         }
@@ -1825,6 +1827,10 @@ pub struct RailTrack {
     neighbours: Vec<naves_core::railclear::Neighbour>,
     /// The pieces of track (stretch and index in it) that stand on a road and are left out (R63): no bed is shaped under them.
     on_road: BTreeSet<(String, u32)>,
+    /// The pieces of `on_road` as they would have been made, kept for [`RailTrack::keep_pieces_off_the_road_profile`].
+    left_out: BTreeMap<(String, u32), LeftOutPiece>,
+    /// The runs of pieces on a road, left out or kept (R65): what `rail_piece_on_road` tells ([`RailTrack::on_road_findings`]).
+    on_road_runs: Vec<OnRoadRun>,
     /// Every level crossing that was found, before the heights are checked: `sites` are the ones that keep one.
     candidates: Vec<CrossingCandidate>,
     /// The rail stretches as the objects of their points are placed on them (indexed like the graph the points were found
@@ -2077,6 +2083,8 @@ struct OnRoadRun {
     stretch: String,
     /// The road (by index) its first piece stands on.
     road: usize,
+    /// The id of that road.
+    road_name: String,
     /// The first and the last piece of the run, by index in the stretch.
     first: usize,
     last: usize,
@@ -2087,7 +2095,24 @@ struct OnRoadRun {
     /// Whether its pieces are left out: a run of at most [`ON_ROAD_RUN_MAX`] pieces, or one that reaches a dead end of the line;
     /// a longer run is kept (and told).
     left_out: bool,
+    /// How many of the pieces of a run that is left out were kept after the solve: their track stands more than
+    /// [`ON_ROAD_PROFILE_APART_M`] above or below the road ([`RailTrack::keep_pieces_off_the_road_profile`]).
+    kept: usize,
 }
+
+/// A piece of track left out on a road (see [`OnRoadRun`]): its object, whether it lies turned round, the road and where its
+/// height is compared with the road's after the solve (its start, its origin, its end).
+#[derive(Debug, Clone, PartialEq)]
+struct LeftOutPiece {
+    object: GeneratedObject,
+    turned: bool,
+    road: String,
+    samples: Vec<(f64, f64)>,
+}
+
+/// How far the solved track may stand above or below a road's surface for a piece of it to be on the road, in metres (R65): a
+/// piece further apart is kept.
+const ON_ROAD_PROFILE_APART_M: f64 = 1.0;
 
 /// The longest run of pieces on a road that is left out (R65); a longer one is kept, unless it reaches a dead end of the line.
 const ON_ROAD_RUN_MAX: usize = 3;
@@ -2130,42 +2155,56 @@ fn on_road_runs(
         out.push(OnRoadRun {
             stretch: String::new(),
             road,
+            road_name: String::new(),
             first,
             last,
             metres,
             at: run.first().map_or((0.0, 0.0), |p| (p.origin.x, p.origin.y)),
             left_out: last + 1 - first <= ON_ROAD_RUN_MAX || at_dead_end,
+            kept: 0,
         });
     }
     out
 }
 
-/// The `rail_piece_on_road` findings of the runs `runs` (`roads` name the roads): one for each run, left out or kept.
-fn on_road_findings(runs: &[OnRoadRun], roads: &[String]) -> Vec<Violation> {
+/// The `rail_piece_on_road` findings of the runs `runs`: one for each run, left out or kept.
+fn on_road_findings(runs: &[OnRoadRun]) -> Vec<Violation> {
     runs.iter()
         .map(|run| {
             let count = run.last + 1 - run.first;
-            let road = roads.get(run.road).map_or("?", String::as_str);
+            let (road, stretch, metres) = (&run.road_name, &run.stretch, run.metres);
+            let message = if !run.left_out {
+                format!(
+                    "{count} pieces of track ({metres:.0} m) of railway stretch {stretch} stand on road {road} outside a level \
+                     crossing: too long a run to leave out, they are kept"
+                )
+            } else if run.kept >= count {
+                format!(
+                    "{count} piece(s) of track ({metres:.0} m) of railway stretch {stretch} run along road {road} but stand more \
+                     than {ON_ROAD_PROFILE_APART_M} m above or below it: they are kept"
+                )
+            } else if run.kept > 0 {
+                format!(
+                    "{count} piece(s) of track ({metres:.0} m) of railway stretch {stretch} would stand on road {road} outside a \
+                     level crossing: {} are left out, {} kept (they stand more than {ON_ROAD_PROFILE_APART_M} m above or below it)",
+                    count - run.kept,
+                    run.kept
+                )
+            } else {
+                format!(
+                    "{count} piece(s) of track ({metres:.0} m) of railway stretch {stretch} would stand on road {road} outside a \
+                     level crossing: they are left out"
+                )
+            };
             Violation {
                 rule: Rule::RailPieceOnRoad,
                 at: run.at,
-                message: if run.left_out {
-                    format!(
-                        "{count} piece(s) of track ({:.0} m) of railway stretch {} would stand on road {road} outside a level \
-                         crossing: they are left out",
-                        run.metres, run.stretch
-                    )
-                } else {
-                    format!(
-                        "{count} pieces of track ({:.0} m) of railway stretch {} stand on road {road} outside a level crossing: \
-                         too long a run to leave out, they are kept",
-                        run.metres, run.stretch
-                    )
-                },
+                message,
             }
         })
         .collect()
 }
+
 
 /// The `rail_point_lost` findings of the signals, buffer stops, stations, halts and stops of `lost`.
 fn lost_point_findings(lost: &[naves_core::railgraph::LostPoint]) -> Vec<Violation> {
@@ -2307,6 +2346,68 @@ impl RailTrack {
             .collect();
         self.strips = strips;
         self.refresh_crossings();
+    }
+
+    /// Keeps the pieces left out on a road (R63, R65) whose solved track stands more than [`ON_ROAD_PROFILE_APART_M`] above or
+    /// below the solved road (`net` and its `strips`) at the piece's start, origin or end: the track runs beside the road on a
+    /// bank or in a cut there, not on its surface. Their objects are made after all and their bed is shaped again. Call it on the
+    /// solved track ([`RailTrack::solved`]), before the beds are read.
+    fn keep_pieces_off_the_road_profile(&mut self, net: &PlacedNetwork, strips: &[RoadStrip]) {
+        let stretches = self.piece_stretches();
+        let road_of = |slot: usize| net.roads.get(slot).map(|r| r.slot.stretch.as_str());
+        let rail_of = |slot: usize| stretches.get(slot).map(String::as_str);
+        let back: Vec<(String, u32)> = self
+            .left_out
+            .iter()
+            .filter(|((stretch, _), piece)| {
+                piece.samples.iter().any(|&at| {
+                    match (
+                        height_on(strips, &road_of, &piece.road, at),
+                        height_on(&self.strips, &rail_of, stretch, at),
+                    ) {
+                        (Some(road), Some(rail)) => (rail - road).abs() > ON_ROAD_PROFILE_APART_M,
+                        _ => false,
+                    }
+                })
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in back {
+            let Some(piece) = self.left_out.remove(&key) else {
+                continue;
+            };
+            self.on_road.remove(&key);
+            let (stretch, slot) = key;
+            if let Some(run) = self.on_road_runs.iter_mut().find(|r| {
+                r.stretch == stretch
+                    && usize::try_from(slot).is_ok_and(|k| (r.first..=r.last).contains(&k))
+            }) {
+                run.kept += 1;
+            }
+            if piece.turned {
+                self.turned.insert(piece.object.id.clone());
+            }
+            // in the order of the stretches and their slots: after the last piece of the stretch before it
+            let at = self
+                .objects
+                .iter()
+                .position(|o| o.id.feature == stretch && o.id.slot > slot)
+                .or_else(|| {
+                    self.objects
+                        .iter()
+                        .rposition(|o| o.id.feature == stretch)
+                        .map(|k| k + 1)
+                })
+                .unwrap_or(self.objects.len());
+            self.objects.insert(at, piece.object);
+            self.piece_count += 1;
+        }
+    }
+
+    /// The `rail_piece_on_road` findings of the runs of pieces on a road, as they are after
+    /// [`RailTrack::keep_pieces_off_the_road_profile`].
+    fn on_road_findings(&self) -> Vec<Violation> {
+        on_road_findings(&self.on_road_runs)
     }
 
     /// The `rail_grade` findings of the solved pieces: a piece whose own grade (the height at its end less the one at its start,
@@ -4419,6 +4520,7 @@ fn place_rails(
                     .into_iter()
                     .map(|run| OnRoadRun {
                         stretch: line.stretch.clone(),
+                        road_name: roads.ids.get(run.road).cloned().unwrap_or_default(),
                         ..run
                     })
                     .collect();
@@ -4430,7 +4532,7 @@ fn place_rails(
                         }
                     }
                 }
-                track.violations.extend(on_road_findings(&runs, &roads.ids));
+                track.on_road_runs.extend(runs);
                 // what the track has is what is made
                 track.piece_count -= on_road
                     .iter()
@@ -4441,15 +4543,37 @@ fn place_rails(
                     let Ok(slot) = u32::try_from(k) else {
                         break;
                     };
-                    if on_road.get(k).copied().flatten().is_some() {
-                        track.on_road.insert((line.stretch.clone(), slot));
-                        continue;
-                    }
                     let id = ObjectId {
                         feature: line.stretch.clone(),
                         preset: "rail".to_string(),
                         slot,
                     };
+                    let turned = (piece.origin.heading - piece.start.heading).cos() < 0.0;
+                    let object = GeneratedObject {
+                        id: id.clone(),
+                        model: piece.model.clone(),
+                        x: piece.origin.x,
+                        y: piece.origin.y,
+                        yaw: piece.origin.heading,
+                        scale: 1.0,
+                    };
+                    if let Some(road) = on_road.get(k).copied().flatten() {
+                        track.on_road.insert((line.stretch.clone(), slot));
+                        track.left_out.insert(
+                            (line.stretch.clone(), slot),
+                            LeftOutPiece {
+                                object,
+                                turned,
+                                road: roads.ids.get(road).cloned().unwrap_or_default(),
+                                samples: vec![
+                                    (piece.start.x, piece.start.y),
+                                    (piece.origin.x, piece.origin.y),
+                                    (piece.end.x, piece.end.y),
+                                ],
+                            },
+                        );
+                        continue;
+                    }
                     let deck = placed
                         .bridge
                         .and(
@@ -4464,17 +4588,10 @@ fn place_rails(
                     }
                     // a piece that lies turned round (the far end of a bridge, a curve piece laid the other way up
                     // the line): its model's front points against the travel
-                    if (piece.origin.heading - piece.start.heading).cos() < 0.0 {
-                        track.turned.insert(id.clone());
+                    if turned {
+                        track.turned.insert(id);
                     }
-                    track.objects.push(GeneratedObject {
-                        id,
-                        model: piece.model.clone(),
-                        x: piece.origin.x,
-                        y: piece.origin.y,
-                        yaw: piece.origin.heading,
-                        scale: 1.0,
-                    });
+                    track.objects.push(object);
                 }
             }
             Err(left_out) if left_out.bridge => track.violations.push(Violation {
@@ -6314,6 +6431,7 @@ pub fn generate_from(
         violations.append(&mut roads.grid_findings);
         sort_violations(&mut violations);
     }
+    rail_track.violations.extend(rail_track.on_road_findings());
     if !rail_track.violations.is_empty()
         || !rail_track.platform_violations.is_empty()
         || !rail_track.point_violations.is_empty()
@@ -6920,6 +7038,79 @@ mod tests {
         let at_end = on_road_runs(&pieces, &to_end, &[(120.0, 0.0)]);
         let got: Vec<(usize, usize, bool)> = at_end.iter().map(|r| (r.first, r.last, r.left_out)).collect();
         assert_eq!(got, vec![(0, 1, true), (3, 5, true), (7, 11, true)]);
+    }
+
+    #[test]
+    fn a_piece_left_out_on_a_road_is_kept_where_its_track_stands_over_1_m_off_the_road() {
+        // R65: a piece of rail r left out on road "road" (rail_piece_on_road); where the solved track stands more than 1 m above
+        // or below the road's surface there (a rail on a bank beside a road below it) the piece is kept after all
+        let left_out = |road_height: f64| {
+            let piece = rail_piece("r");
+            let mut track = RailTrack {
+                chains: vec![vec![piece.clone()]],
+                ..RailTrack::default()
+            };
+            track.solved(vec![strip_at(
+                vec![0],
+                vec![(600.0, 590.0, 120.0), (600.0, 610.0, 120.0)],
+            )]);
+            track.on_road.insert(("r".to_string(), 0));
+            track.left_out.insert(
+                ("r".to_string(), 0),
+                LeftOutPiece {
+                    object: GeneratedObject {
+                        id: ObjectId {
+                            feature: "r".to_string(),
+                            preset: "rail".to_string(),
+                            slot: 0,
+                        },
+                        model: piece.model.clone(),
+                        x: 600.0,
+                        y: 600.0,
+                        yaw: std::f64::consts::FRAC_PI_2,
+                        scale: 1.0,
+                    },
+                    turned: false,
+                    road: "road".to_string(),
+                    samples: vec![(600.0, 595.0), (600.0, 600.0), (600.0, 605.0)],
+                },
+            );
+            track.on_road_runs.push(OnRoadRun {
+                stretch: "r".to_string(),
+                road: 0,
+                road_name: "road".to_string(),
+                first: 0,
+                last: 0,
+                metres: 10.0,
+                at: (600.0, 600.0),
+                left_out: true,
+                kept: 0,
+            });
+            let mut net = PlacedNetwork::default();
+            let mut road = rail_piece("road");
+            road.family = naves_core::catalog::Family::Asf3;
+            net.roads.push(road);
+            let strips = [strip_at(
+                vec![0],
+                vec![(600.0, 590.0, road_height), (600.0, 610.0, road_height)],
+            )];
+            track.keep_pieces_off_the_road_profile(&net, &strips);
+            track
+        };
+        // 3.2 m above the road: kept
+        let high = left_out(116.8);
+        assert_eq!(high.objects.len(), 1);
+        assert!(high.on_road.is_empty() && high.left_out.is_empty());
+        assert_eq!(high.piece_count, 1);
+        let found = high.on_road_findings();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].message.contains("kept"), "{}", found[0].message);
+        // 0.5 m: left out
+        let low = left_out(119.5);
+        assert_eq!(low.objects.len(), 0);
+        assert_eq!(low.on_road.len(), 1);
+        let found = low.on_road_findings();
+        assert!(found[0].message.contains("left out"), "{}", found[0].message);
     }
 
     #[test]
