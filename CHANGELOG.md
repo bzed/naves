@@ -160,6 +160,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A road bridge whose road crosses a railway at one height just beyond its end ends at least 6 m from the track (half the crossing block and a road joint): the bridge gives the metres it needs back to the road, unless water under it would be left uncovered, and its model no longer grows over the track (the report's bridge says "shortened ... to end clear of a level crossing"). The rail stage is off in this release.
 - The crossing zone of a road over a railway ends at its reach: 4 m were added to it twice. The rail stage is off in this release.
 - Only a road that really ends (a dead end) within 5 m of a railway is a crossing at its foot, at the angle of its last 10 m; a road stretch that ends at a junction beside the track goes on as the roads there and is a road beside the track. The rail stage is off in this release.
 - A road that crosses or ends at a railway at less than 11.5 degrees runs along it: it is a road beside the track there and has no crossing zone (it was given the zone of a crossing at 11.5 degrees, up to 50 m on each side, so a road wandering across the track close beside it was not short). The rail stage is off in this release.

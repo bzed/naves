@@ -821,7 +821,8 @@ release does not), the railways of the OpenStreetMap copy are built with the roa
   no kink; the track may then stay up to 2 m from the line of OpenStreetMap over the length of the lead-in only, and keeps to 1 m of it beyond. A passing loop gets two turnouts and
   ordinary track between them; the game's `Rail_Track_Passing_*` pieces are not used.
 - **Bridges, crossings, objects.** Railway bridges are chains of the game's rail bridge models, level crossings get a
-  crossing block and barriers, and signals, buffer stops and platforms stand beside the track; a tunnel is left out
+  crossing block and barriers (a road bridge just beside a level crossing, over a stream say, ends at least 6 m from the
+  track: it gives the metres it needs back to the road and no bridge model grows towards the track), and signals, buffer stops and platforms stand beside the track; a tunnel is left out
   (`rail_tunnel_omitted`). An abandoned railway gets its profile, bed and a gravel path (a trackbed), no track.
 - **Terrain.** The ground is shaped to a level bed (5 m, 9.5 m for double track) at the height of the rail's profile, the pieces stand 0.5 m (the small set 0.08 m) below it so that the ballast is half buried, and every piece is tilted to the grade of the profile so that the rails meet at the joints without steps,
   and the roads and rails are solved together. See [`[rail]`](project-file.md#rail) for `max_grade` and the rules for

@@ -540,7 +540,7 @@ pub fn lines_cross_at(first: &[(f64, f64)], second: &[(f64, f64)]) -> Vec<(f64, 
 }
 
 /// The distance from `at` to the line `points`.
-fn distance_to_line(points: &[(f64, f64)], at: (f64, f64)) -> f64 {
+pub(crate) fn distance_to_line(points: &[(f64, f64)], at: (f64, f64)) -> f64 {
     points
         .windows(2)
         .filter_map(|pair| match pair {
@@ -2651,6 +2651,58 @@ pub(crate) fn grow_into(graph: &mut RoadGraph, i: usize, bridge_at_start: bool, 
             b.points.pop();
             b.points.extend(head);
         }
+    }
+}
+
+/// Moves the last `t` metres of bridge `i` at its `bridge_at_start` side over to stretch `n`, the road beyond that end: the
+/// reverse of [`grow_into`]. The node keeps its id and moves to the new end. The crossings are not updated.
+pub(crate) fn shrink_into(graph: &mut RoadGraph, i: usize, bridge_at_start: bool, n: usize, t: f64) {
+    let Some(bridge) = graph.stretches.get(i) else {
+        return;
+    };
+    let length = polyline_length(&bridge.points);
+    if t <= EPS_M || t >= length {
+        return;
+    }
+    let node = if bridge_at_start {
+        bridge.start
+    } else {
+        bridge.end
+    };
+    // the bridge's line from this end inwards: the part that moves, and the part that stays
+    let mut inward = bridge.points.clone();
+    if !bridge_at_start {
+        inward.reverse();
+    }
+    let (given, mut kept) = split_points(&inward, t);
+    if !bridge_at_start {
+        kept.reverse();
+    }
+    let Some(neighbour) = graph.stretches.get(n) else {
+        return;
+    };
+    let from_node = neighbour.start == node;
+    let mut away = neighbour.points.clone();
+    if !from_node {
+        away.reverse();
+    }
+    // the road beyond now starts where the bridge ends: the part given, from the new end outwards, then its own line
+    let mut longer: Points = given.iter().rev().copied().collect();
+    longer.extend(away.iter().skip(1).copied());
+    if !from_node {
+        longer.reverse();
+    }
+    let mut moved = (0.0, 0.0);
+    if let Some(b) = graph.stretches.get_mut(i) {
+        let before = (polyline_length(&b.points), b.paved_m, b.unpaved_m);
+        b.points = kept;
+        b.rescale(before.0);
+        moved = (before.1 - b.paved_m, before.2 - b.unpaved_m);
+    }
+    if let Some(s) = graph.stretches.get_mut(n) {
+        s.paved_m += moved.0;
+        s.unpaved_m += moved.1;
+        s.points = longer;
     }
 }
 

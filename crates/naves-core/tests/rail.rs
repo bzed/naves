@@ -3392,6 +3392,68 @@ mod bridges {
     }
 
     #[test]
+    fn a_road_bridge_ends_clear_of_the_crossing_block_of_a_level_crossing_beyond_it() {
+        // R62: an Asf1 bridge of 20 m on x = 400..420 along y = 500 (over a river at x = 405); a railway crosses the road
+        // beyond it square at x = 422, 2 m past the bridge's end. The bridge gives its last metres back to the road, so
+        // that its deck ends the block's half width and a road joint from the track, and no model grows towards it
+        use naves_core::bridgekind::{
+            BRIDGE_CLEAR_OF_TRACK_M, BridgeWater, Fallback, choose, fit_bridges_with_rails,
+        };
+        let catalog = synthetic_catalog();
+        let mut bridge =
+            super::road_of(2, Family::Asf1, &[2, 3], &[(400.0, 500.0), (420.0, 500.0)]);
+        if let FeatureKind::Road {
+            bridge: b, layer, ..
+        } = &mut bridge.kind
+        {
+            *b = true;
+            *layer = 1;
+        }
+        let roads = [
+            super::road_of(1, Family::Asf1, &[1, 2], &[(100.0, 500.0), (400.0, 500.0)]),
+            bridge,
+            super::road_of(3, Family::Asf1, &[3, 4], &[(420.0, 500.0), (720.0, 500.0)]),
+        ];
+        let graph = split_rails(&build_graph(&roads)).0;
+        let rails = split_rails(&build_graph(&[rail_way(
+            9,
+            false,
+            [5, 6],
+            &[(422.0, 200.0), (422.0, 800.0)],
+        )]))
+        .1;
+        let water = BridgeWater {
+            lines: &[],
+            in_water: &|p: (f64, f64)| (p.0 - 405.0).abs() < 3.0,
+        };
+        let flat = |_: (f64, f64)| 0.0;
+        let pick = |site: &naves_core::bridgekind::BridgeSite| choose(&catalog, site);
+        let (fitted, fits) = fit_bridges_with_rails(&graph, &pick, &flat, &water, &[], &rails);
+        let deck = fitted
+            .stretches
+            .iter()
+            .find(|s| s.bridge)
+            .expect("the bridge stays a bridge");
+        let east = deck.points.iter().map(|p| p.0).fold(f64::MIN, f64::max);
+        assert!(
+            422.0 - east >= BRIDGE_CLEAR_OF_TRACK_M - 1e-6,
+            "the deck ends at x = {east}: {deck:?}"
+        );
+        // and the road beyond it starts where the deck ends
+        assert!(fitted.stretches.iter().any(|s| !s.bridge
+            && s.points.iter().any(|p| (p.0 - east).abs() < 1e-6)
+            && s.points.iter().any(|p| p.0 > 700.0)));
+        assert!(
+            fits[0]
+                .fallback
+                .iter()
+                .any(|f| matches!(f, Fallback::ClearOfLevelCrossing { .. })),
+            "{:?}",
+            fits[0]
+        );
+    }
+
+    #[test]
     fn a_rail_is_cut_into_track_and_bridge_with_nodes_of_its_own() {
         let rails: Rails = split_rails(&build_graph(&[rail_way(
             1,

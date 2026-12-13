@@ -81,6 +81,11 @@ pub const SPAN_TURN_MAX_DEG: f64 = 5.0;
 /// [`crate::roadplace::place_network`]), and its ends may lie in the banks, so what a model can cover is a road
 /// that stays near that chord, not one that is straight. The same value as [`crate::dips::BRIDGE_STRAIGHT_M`].
 pub const GROW_SIDEWAYS_M: f64 = 2.0;
+/// How far from the centre line of a railway that the road crosses at one height beyond it a road bridge's deck ends at
+/// least, in metres, measured square to the track (R62): half the crossing block's width (3.28 m, the narrow-gauge block
+/// 4.08 m) and a road joint between the block and the deck.
+pub const BRIDGE_CLEAR_OF_TRACK_M: f64 = 4.08 / 2.0 + crate::limits::RAMP_JOINT_MIN_M;
+
 /// The road a bridge grows into keeps at least this much of its length (so a grown bridge ends this far
 /// before another bridge or a dead end, and a model this far before the area of a junction, which it keeps free as
 /// well: [`crate::junctions::HOLD_M`] plus half the widest road piece there, see `End::model_room`).
@@ -296,6 +301,12 @@ pub enum Fallback {
         /// What ruled the culvert out.
         why: String,
     },
+    /// A railway crosses the road at one height beyond an end of the bridge, closer than [`BRIDGE_CLEAR_OF_TRACK_M`] (R62):
+    /// the bridge gave this much of its line at its start and at its end back to the road, in metres, and grows no closer.
+    ClearOfLevelCrossing {
+        /// How much of its line the bridge gave back at its start and at its end, in metres.
+        by: (f64, f64),
+    },
 }
 
 impl fmt::Display for Fallback {
@@ -346,6 +357,11 @@ impl fmt::Display for Fallback {
                 "the install has no concrete panels and no bridge model that fits"
             ),
             Fallback::NoCulvert { why } => write!(f, "no culvert: {why}"),
+            Fallback::ClearOfLevelCrossing { by } => write!(
+                f,
+                "shortened by {:.1} m at the start and {:.1} m at the end to end clear of a level crossing",
+                by.0, by.1
+            ),
         }
     }
 }
@@ -2939,6 +2955,105 @@ pub fn fit_bridges_with_water(
     )
 }
 
+/// The shortest bridge, in metres, that [`clear_of_level_rails`] leaves.
+const CLEAR_KEEP_M: f64 = 1.0;
+
+/// How a road bridge `i` of `g` ends clear of the railways of `rails` that its road crosses at one height beyond its ends
+/// (R62): where such a track is closer to an end than [`BRIDGE_CLEAR_OF_TRACK_M`] (square to the track, at the road's
+/// line), the bridge gives the metres it needs back to the road beyond, unless that would leave water under it uncovered
+/// or the bridge shorter than [`CLEAR_KEEP_M`]. Gives the metres given at its start and at its end, and how far it may
+/// still grow at each end (infinite where no such track is beyond it).
+fn clear_of_level_rails(
+    g: &mut RoadGraph,
+    i: usize,
+    rails: &crate::roadnet::Rails,
+    water: &BridgeWater<'_>,
+) -> ((f64, f64), (f64, f64)) {
+    let mut given = (0.0, 0.0);
+    let mut limit = (f64::INFINITY, f64::INFINITY);
+    for at_start in [true, false] {
+        let (before, after) = ends_of(g, i);
+        let Ok(end) = (if at_start { before } else { after }) else {
+            continue;
+        };
+        let Some(bridge) = g.stretches.get(i) else {
+            break;
+        };
+        let mut inward = bridge.points.clone();
+        if !at_start {
+            inward.reverse();
+        }
+        let Some(free) = level_rail_limit(&inward, &end.points, rails) else {
+            continue;
+        };
+        if free >= 0.0 {
+            if at_start {
+                limit.0 = free;
+            } else {
+                limit.1 = free;
+            }
+            continue;
+        }
+        let t = -free;
+        let length = polyline_length(&inward);
+        // the water under the bridge stays under it: no crossing of a water line and no wet place within the metres given
+        let wet = water.lines.iter().any(|line| {
+            crate::roadnet::line_crossings(&inward, &line.points)
+                .iter()
+                .any(|c| c.1 <= t + EPS_M)
+        }) || (0..)
+            .map(|k| f64::from(k) * 0.5)
+            .take_while(|d| *d <= t)
+            .any(|d| point_at(&inward, d).is_some_and(water.in_water));
+        if wet || length - t < CLEAR_KEEP_M {
+            continue;
+        }
+        crate::roadnet::shrink_into(g, i, at_start, end.stretch, t);
+        if at_start {
+            (given.0, limit.0) = (t, 0.0);
+        } else {
+            (given.1, limit.1) = (t, 0.0);
+        }
+    }
+    (given, limit)
+}
+
+/// How far from a bridge's end (its line `inward` from that end inwards, the road beyond `outward` from it outwards) the
+/// road may reach before it comes closer than [`BRIDGE_CLEAR_OF_TRACK_M`] to a railway of `rails` (not a bridge, not a
+/// tunnel) that crosses the road beyond; negative where that place lies on the bridge. `None` where no railway crosses
+/// the road beyond.
+fn level_rail_limit(
+    inward: &[(f64, f64)],
+    outward: &[(f64, f64)],
+    rails: &crate::roadnet::Rails,
+) -> Option<f64> {
+    const STEP_M: f64 = 0.1;
+    let on_bridge = polyline_length(inward);
+    let at = |d: f64| {
+        if d >= 0.0 {
+            point_at(outward, d)
+        } else {
+            point_at(inward, -d)
+        }
+    };
+    let mut found: Option<f64> = None;
+    for rail in rails.stretches.iter().filter(|r| !r.bridge && !r.tunnel) {
+        for crossing in crate::roadnet::line_crossings(outward, &rail.points) {
+            // from the crossing back towards the bridge, to the first place clear of the track
+            let mut d = crossing.1;
+            while d > -on_bridge
+                && at(d).is_none_or(|p| {
+                    crate::roadnet::distance_to_line(&rail.points, p) < BRIDGE_CLEAR_OF_TRACK_M
+                })
+            {
+                d -= STEP_M;
+            }
+            found = Some(found.map_or(d, |f: f64| f.min(d)));
+        }
+    }
+    found
+}
+
 /// [`fit_bridges_with_water`] with the railways: a rail of `rails` (not a bridge, not a tunnel) that passes under a bridge
 /// is a line below it like a road, in [`BridgeSite::below`], so that the part is laid where the track passes through its
 /// opening and no pier stands on it. The rails themselves are not changed; with none, the result is that of
@@ -2969,14 +3084,25 @@ pub fn fit_bridges_with_rails(
         if !s.bridge || s.tunnel || s.bridge_kind.is_some() {
             continue;
         }
+        // a railway that the road crosses at one height beyond an end: the bridge ends clear of its block (R62)
+        let (given, limit) = clear_of_level_rails(&mut g, i, rails, water);
+        let Some(s) = g.stretches.get(i) else {
+            continue;
+        };
         let length = polyline_length(&s.points);
         let length = if length.is_finite() { length } else { f64::NAN };
         let own_turn = line_turn(&s.points);
         let (before, after) = ends_of(&g, i);
         // how far a panel grid may be lengthened into the road beside the bridge, and how far a model may grow:
         // only a model keeps a junction's area free at its far end
-        let reach = (reach_of(&before), reach_of(&after));
-        let room = (model_room_of(&before), model_room_of(&after));
+        let reach = (
+            reach_of(&before).min(limit.0),
+            reach_of(&after).min(limit.1),
+        );
+        let room = (
+            model_room_of(&before).min(limit.0),
+            model_room_of(&after).min(limit.1),
+        );
         let room_end = (why_of(&before), why_of(&after));
         let (line, offset) = site_line(&g, i, (&before, &after), room);
         let beside = |along: f64, across: f64| ground_beside(&line, offset, along, across, ground);
@@ -3006,6 +3132,11 @@ pub fn fit_bridges_with_rails(
         // the ends of its deck are held to (see `BridgeLine`)
         let own_points = s.points.clone();
         let mut choice = choose(&site);
+        if given.0 > EPS_M || given.1 > EPS_M {
+            choice
+                .fallback
+                .push(Fallback::ClearOfLevelCrossing { by: given });
+        }
         // a model grows, and so does a panel grid over a road below (see `choose`); a fill and a grid elsewhere
         // have no growth
         // whatever `choose` says, a part never reaches closer than GROW_KEEP_M to the road's end: a model keeps a
