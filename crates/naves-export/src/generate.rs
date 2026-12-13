@@ -1385,9 +1385,19 @@ fn plan_roads_from(
     // the railways' track is placed before the roads' heights are solved, and solved with them
     let map_m = frame.map_size_m();
     let strict = rail_options.map(|o| strict_nodes(&rails, o.nodes));
-    let mut rail_track = rail_options
-        .zip(strict.as_ref())
-        .map(|(o, strict)| place_rails(features, o.industrial, &rails, strict, catalog, map_m));
+    let mut rail_track = rail_options.zip(strict.as_ref()).map(|(o, strict)| {
+        let water = water_test(lakes, frame);
+        let roads = RailRoads::from_graph(&widened, &rails, &water);
+        place_rails(
+            features,
+            o.industrial,
+            &rails,
+            strict,
+            catalog,
+            map_m,
+            &roads,
+        )
+    });
     // the railways are the placed ones (with their curves widened) for every stage after the placement
     if let Some(track) = &rail_track {
         rails = track.rails.clone();
@@ -1421,6 +1431,8 @@ fn plan_roads_from(
                 .map(|s| s.id.clone())
                 .collect();
             rails.interrupted.extend(cut);
+            let water = water_test(lakes, frame);
+            let roads = RailRoads::from_graph(&widened, &rails, &water);
             let track = place_rails(
                 features,
                 o.industrial,
@@ -1428,6 +1440,7 @@ fn plan_roads_from(
                 &strict_nodes(&rails, o.nodes),
                 catalog,
                 map_m,
+                &roads,
             );
             rails = track.rails.clone();
             rail_track = Some(carry_widening(rail_track.take(), track));
@@ -1527,6 +1540,8 @@ fn plan_roads_from(
                 .map(|s| s.id.clone())
                 .collect();
             rails.interrupted.extend(cut);
+            let water = water_test(lakes, frame);
+            let roads = RailRoads::from_graph(&widened, &rails, &water);
             let track = place_rails(
                 features,
                 o.industrial,
@@ -1534,6 +1549,7 @@ fn plan_roads_from(
                 &strict_nodes(&rails, o.nodes),
                 catalog,
                 map_m,
+                &roads,
             );
             rails = track.rails.clone();
             rail_track = Some(carry_widening(rail_track.take(), track));
@@ -1737,11 +1753,9 @@ pub struct ClearanceRun {
 /// tunnels are not looked at: a trackbed ranks below the roads).
 fn clearance_table(
     rails: &naves_core::roadnet::Rails,
-    neighbours: &[(String, naves_core::railclear::Neighbour)],
+    roads: &RailRoads<'_>,
     tags: &dyn Fn(&naves_core::roadnet::Stretch) -> (bool, bool, u8),
 ) -> Vec<ClearanceRun> {
-    let just: Vec<naves_core::railclear::Neighbour> =
-        neighbours.iter().map(|(_, n)| n.clone()).collect();
     let mut out = Vec::new();
     for stretch in &rails.stretches {
         if stretch.bridge
@@ -1753,13 +1767,13 @@ fn clearance_table(
         }
         let found = naves_core::railclear::shortfalls(
             &stretch.points,
-            &just,
+            &roads.around,
             naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
         );
-        let mut roads: Vec<usize> = found.iter().map(|f| f.road).collect();
-        roads.sort_unstable();
-        roads.dedup();
-        for road in roads {
+        let mut road_ids: Vec<usize> = found.iter().map(|f| f.road).collect();
+        road_ids.sort_unstable();
+        road_ids.dedup();
+        for road in road_ids {
             let mine: Vec<_> = found.iter().filter(|f| f.road == road).collect();
             // a run is a part of the line whose samples follow each other (the samples are 4 m apart at most)
             let mut runs: Vec<Vec<&naves_core::railclear::Shortfall>> = Vec::new();
@@ -1784,10 +1798,7 @@ fn clearance_table(
                 };
                 out.push(ClearanceRun {
                     stretch: stretch.id.clone(),
-                    road: neighbours
-                        .get(road)
-                        .map(|n| n.0.clone())
-                        .unwrap_or_default(),
+                    road: roads.ids.get(road).cloned().unwrap_or_default(),
                     at: worst.at,
                     distance_m: worst.distance_m,
                     shortfall_m: worst.shortfall_m,
@@ -3119,6 +3130,64 @@ fn closure_miss(
     })
 }
 
+/// What a railway keeps its distance from: the vehicle roads as the build placed them (after the clean-up), by stretch id, and the
+/// test for the water a pushed line must not enter.
+struct RailRoads<'a> {
+    ids: Vec<String>,
+    around: naves_core::railclear::Surroundings,
+    in_water: &'a dyn Fn((f64, f64)) -> bool,
+}
+
+fn no_water(_: (f64, f64)) -> bool {
+    false
+}
+
+impl<'a> RailRoads<'a> {
+    /// No road at all (a build of the rails alone, and the tests).
+    fn none() -> RailRoads<'static> {
+        RailRoads {
+            ids: Vec::new(),
+            around: naves_core::railclear::Surroundings::default(),
+            in_water: &no_water,
+        }
+    }
+
+    /// The roads of `graph` that carry vehicles, bridges and tunnels left out (a bridge is no neighbour: the railway passes under or
+    /// over it), and where they cross the railway lines of `rails` (every one, bridges and tunnels too).
+    fn from_graph(
+        graph: &RoadGraph,
+        rails: &naves_core::roadnet::Rails,
+        in_water: &'a dyn Fn((f64, f64)) -> bool,
+    ) -> Self {
+        let roads: Vec<(String, naves_core::railclear::Neighbour)> = graph
+            .stretches
+            .iter()
+            .filter(|s| s.drivable && !s.bridge && !s.tunnel && !s.family.is_rail())
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    naves_core::railclear::Neighbour {
+                        line: s.points.clone(),
+                        half_width: s.family.width_m() / 2.0,
+                    },
+                )
+            })
+            .collect();
+        let lines: Vec<Vec<(f64, f64)>> =
+            rails.stretches.iter().map(|s| s.points.clone()).collect();
+        let (ids, roads): (Vec<_>, Vec<_>) = roads.into_iter().unzip();
+        RailRoads {
+            ids,
+            around: naves_core::railclear::Surroundings::new(
+                roads,
+                &lines,
+                naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+            ),
+            in_water,
+        }
+    }
+}
+
 /// Places the track pieces of the railways (rail stage on): every rail stretch of `rails` (the stretches of the final
 /// graph) except a trackbed (an abandoned line is only shaped and painted) and a tunnel (its omission is reported by a
 /// later stage) is fitted with the pieces of its set, line by line ([`place_rail_lines`]: the stretches of one line join
@@ -3139,6 +3208,7 @@ fn place_rails(
     strict_nodes: &BTreeSet<i64>,
     catalog: &PieceCatalog,
     map_m: f64,
+    roads: &RailRoads<'_>,
 ) -> RailTrack {
     let mut track = RailTrack::default();
     // (trackbed only, spur, tracks) of each way, from the rail features once
@@ -3177,30 +3247,11 @@ fn place_rails(
         .filter(|f| matches!(f.kind, FeatureKind::Road { tunnel: false, .. }))
         .map(|f| f.points.clone())
         .collect();
-    // the roads a railway keeps its distance from (R39): their half widths; the roads never move
-    let neighbours: Vec<(String, naves_core::railclear::Neighbour)> = features
-        .iter()
-        .filter_map(|f| match &f.kind {
-            FeatureKind::Road {
-                family,
-                bridge: false,
-                tunnel: false,
-                ..
-            } => Some((
-                f.id.clone(),
-                naves_core::railclear::Neighbour {
-                    line: f.points.clone(),
-                    half_width: family.width_m() / 2.0,
-                },
-            )),
-            _ => None,
-        })
-        .collect();
-    let just_neighbours: Vec<naves_core::railclear::Neighbour> =
-        neighbours.iter().map(|(_, n)| n.clone()).collect();
+    // the roads a railway keeps its distance from (R39): the roads as placed, their half widths; the roads never move
+    let just_neighbours: Vec<naves_core::railclear::Neighbour> = roads.around.roads().to_vec();
     // a line that runs closer to a road than the clearance is moved away from it before the track is fitted; the bed's own cut and
     // fill make the room it stands on
-    track.clearance_before = clearance_table(rails, &neighbours, &tags);
+    track.clearance_before = clearance_table(rails, roads, &tags);
     track.neighbours.clone_from(&just_neighbours);
     let mut pushed_stretches = rails.stretches.clone();
     for stretch in &mut pushed_stretches {
@@ -3211,10 +3262,14 @@ fn place_rails(
         if kept {
             continue;
         }
+        // a push that puts the line into water the line was not in is dropped
+        let wet = |line: &[(f64, f64)]| line.iter().filter(|p| (roads.in_water)(**p)).count();
+        let wet_before = wet(&stretch.points);
         if let Some((line, moved)) = naves_core::railclear::push_from_roads(
             &stretch.points,
-            &just_neighbours,
+            &roads.around,
             naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+            &|line| wet(line) <= wet_before,
         ) {
             stretch.points = line;
             track.clearance_moved_m = track.clearance_moved_m.max(moved);
@@ -3256,7 +3311,7 @@ fn place_rails(
     track.widen_max_move_m = widening.max_move_m;
     // the widened lines are the rails from here on, for every later stage (see `RailTrack::rails`)
     track.rails = widened.clone();
-    track.clearance = clearance_table(&widened, &neighbours, &tags);
+    track.clearance = clearance_table(&widened, roads, &tags);
     track
         .violations
         .extend(clearance_findings(&track.clearance));
@@ -3730,6 +3785,7 @@ fn rails_alone(
         &strict_nodes(rails, &read.rail_nodes),
         &catalog,
         frame.map_size_m(),
+        &RailRoads::none(),
     );
     let rails = &track.rails.clone();
     let joint = joint_network(&PlacedNetwork::default(), &track.chains, max_grade);
@@ -6793,6 +6849,7 @@ mod tests {
             &BTreeSet::new(),
             &catalog,
             2000.0,
+            &RailRoads::none(),
         );
         assert_eq!(track.widened_curves, 1);
         assert!(track.widen_max_move_m > 1.0, "{}", track.widen_max_move_m);
@@ -6842,6 +6899,7 @@ mod tests {
             &BTreeSet::new(),
             &catalog,
             2000.0,
+            &RailRoads::none(),
         );
         let mut turned_round = 0;
         let mut upright = 0;
@@ -6896,6 +6954,7 @@ mod tests {
             &strict,
             &catalog,
             2000.0,
+            &RailRoads::none(),
         );
         let (osm, widened) = (&rails.stretches[0], &track.rails.stretches[0]);
         assert_ne!(osm.points, widened.points, "the rails are the widened ones");
@@ -6936,6 +6995,7 @@ mod tests {
             &strict,
             &catalog,
             2000.0,
+            &RailRoads::none(),
         );
         assert_eq!(again.rails, track.rails);
         assert_eq!(again.widened_curves, 0);
@@ -6952,6 +7012,7 @@ mod tests {
             &BTreeSet::new(),
             &catalog,
             1000.0,
+            &RailRoads::none(),
         );
         // the circle is left out: it is a finding and not in the lengths, the sets or the pieces
         assert!(
@@ -6975,6 +7036,7 @@ mod tests {
             &BTreeSet::new(),
             &catalog,
             50.0,
+            &RailRoads::none(),
         );
         assert_eq!(none.sets.len(), 0, "{:?}", none.sets);
         assert_eq!((none.piece_count, none.bridge_count), (0, 0));

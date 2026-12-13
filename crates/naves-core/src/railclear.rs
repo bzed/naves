@@ -17,8 +17,13 @@ use crate::roadnet::lines_cross_at;
 /// not a figure of a standard that was looked up.
 pub const RAIL_ROAD_CLEARANCE_M: f64 = 6.0;
 
-/// How far from a crossing of a road and a railway the road is not a neighbour but the crossing itself, in metres.
-const CROSSING_ZONE_M: f64 = 40.0;
+/// The farthest a crossing's zone reaches from the crossing, in metres: a road that runs along the line for longer than this is a
+/// neighbour beyond it.
+const CROSSING_ZONE_MAX_M: f64 = 150.0;
+
+/// The length at each end of a line that is not moved, in metres: the line's ends are joins to the stretches before and after
+/// (a bridge, a switch, a pose-to-pose fit) and their heading must stay what it is. One piece of the standard set is 40 m long.
+pub const LEAD_M: f64 = 40.0;
 
 /// The distance between the samples of a line, in metres.
 const STEP_M: f64 = 4.0;
@@ -46,6 +51,90 @@ pub struct Shortfall {
     pub shortfall_m: f64,
     /// The index of the road.
     pub road: usize,
+}
+
+/// The roads that a railway keeps its distance from, and where each of them crosses a railway (the crossing itself is no
+/// neighbour).
+#[derive(Debug, Clone, Default)]
+pub struct Surroundings {
+    roads: Vec<Neighbour>,
+    /// For each road, its crossings with any railway line and how far each one's zone reaches along the rail, in metres.
+    zones: Vec<Vec<(Pt, f64)>>,
+}
+
+impl Surroundings {
+    /// The surroundings of `rails` (every railway line of the map, bridges and tunnels included) with the `roads` (vehicle roads as
+    /// placed, no bridges or tunnels): at each crossing of a road with any of the lines, the zone is the part of the line, on both
+    /// sides, up to the first place where the road's edge is `clearance` away from it ([`RAIL_ROAD_CLEARANCE_M`]).
+    #[must_use]
+    pub fn new(roads: Vec<Neighbour>, rails: &[Vec<Pt>], clearance: f64) -> Self {
+        let dense: Vec<Vec<Pt>> = rails.iter().map(|l| densify(l)).collect();
+        let zones = roads
+            .iter()
+            .map(|road| {
+                let mut out = Vec::new();
+                for (line, samples) in rails.iter().zip(&dense) {
+                    for q in lines_cross_at(line, &road.line) {
+                        out.push((q, zone_reach(q, samples, road, clearance)));
+                    }
+                }
+                out
+            })
+            .collect();
+        Surroundings { roads, zones }
+    }
+
+    /// The roads.
+    #[must_use]
+    pub fn roads(&self) -> &[Neighbour] {
+        &self.roads
+    }
+
+    /// Whether the point `at` lies in the crossing zone of road `index`.
+    fn in_zone(&self, index: usize, at: Pt) -> bool {
+        self.zones.get(index).is_some_and(|zones| {
+            zones
+                .iter()
+                .any(|(q, reach)| (q.0 - at.0).hypot(q.1 - at.1) <= reach + STEP_M)
+        })
+    }
+}
+
+/// How far from the crossing `q` the line `samples` (which passes through it) stays within `clearance` of the edge of `road`, in
+/// metres: the walk outward along the line on both sides until the edge distance first reaches the clearance.
+fn zone_reach(q: Pt, samples: &[Pt], road: &Neighbour, clearance: f64) -> f64 {
+    let Some(start) = samples
+        .iter()
+        .enumerate()
+        .min_by(|a, b| {
+            let da = (a.1.0 - q.0).hypot(a.1.1 - q.1);
+            let db = (b.1.0 - q.0).hypot(b.1.1 - q.1);
+            da.total_cmp(&db)
+        })
+        .map(|(i, _)| i)
+    else {
+        return 0.0;
+    };
+    let reach = |indices: &mut dyn Iterator<Item = usize>| {
+        let mut far = 0.0_f64;
+        for i in indices {
+            let Some(p) = samples.get(i) else { break };
+            let d = (p.0 - q.0).hypot(p.1 - q.1);
+            if d > CROSSING_ZONE_MAX_M {
+                far = CROSSING_ZONE_MAX_M;
+                break;
+            }
+            far = far.max(d);
+            let edge = nearest(*p, &road.line).map_or(f64::INFINITY, |(_, d)| d - road.half_width);
+            if edge >= clearance {
+                break;
+            }
+        }
+        far
+    };
+    let forward = reach(&mut (start..samples.len()));
+    let backward = reach(&mut (0..=start).rev());
+    forward.max(backward)
 }
 
 type Pt = (f64, f64);
@@ -101,26 +190,14 @@ fn densify(line: &[Pt]) -> Vec<Pt> {
     out
 }
 
-/// Whether the road with `crossings` (its crossings with the rail) is too near one of them at `at` to count as a neighbour.
-fn at_a_crossing(crossings: Option<&Vec<Pt>>, at: Pt) -> bool {
-    crossings.is_some_and(|c| {
-        c.iter()
-            .any(|q| (q.0 - at.0).hypot(q.1 - at.1) < CROSSING_ZONE_M)
-    })
-}
-
-/// The places along `rail` that are closer than `clearance` to the edge of one of `roads`, one for each sample (every
-/// [`STEP_M`] metres). A road within [`CROSSING_ZONE_M`] of a place where it crosses the rail is no neighbour there.
+/// The places along `rail` that are closer than `clearance` to the edge of one of the roads of `around`, one for each sample
+/// (every [`STEP_M`] metres). A road is no neighbour in the zone of a crossing with a railway line.
 #[must_use]
-pub fn shortfalls(rail: &[Pt], roads: &[Neighbour], clearance: f64) -> Vec<Shortfall> {
-    let crossings: Vec<Vec<Pt>> = roads
-        .iter()
-        .map(|r| lines_cross_at(rail, &r.line))
-        .collect();
+pub fn shortfalls(rail: &[Pt], around: &Surroundings, clearance: f64) -> Vec<Shortfall> {
     let mut out = Vec::new();
     for p in densify(rail) {
-        for (i, road) in roads.iter().enumerate() {
-            if at_a_crossing(crossings.get(i), p) {
+        for (i, road) in around.roads.iter().enumerate() {
+            if around.in_zone(i, p) {
                 continue;
             }
             if let Some((_, d)) = nearest(p, &road.line) {
@@ -140,18 +217,14 @@ pub fn shortfalls(rail: &[Pt], roads: &[Neighbour], clearance: f64) -> Vec<Short
 }
 
 /// The push each point of `line` needs: away from the nearest point of the road it is shortest of, by the shortfall.
-fn needed_push(line: &[Pt], base: &[Pt], roads: &[Neighbour], clearance: f64) -> Vec<Pt> {
-    let crossings: Vec<Vec<Pt>> = roads
-        .iter()
-        .map(|r| lines_cross_at(line, &r.line))
-        .collect();
+fn needed_push(line: &[Pt], base: &[Pt], around: &Surroundings, clearance: f64) -> Vec<Pt> {
     line.iter()
         .zip(base)
         .map(|(p, origin)| {
             let used = (p.0 - origin.0).hypot(p.1 - origin.1);
             let mut worst: Option<(f64, Pt)> = None;
-            for (i, road) in roads.iter().enumerate() {
-                if at_a_crossing(crossings.get(i), *p) {
+            for (i, road) in around.roads.iter().enumerate() {
+                if around.in_zone(i, *p) {
                     continue;
                 }
                 let Some((q, d)) = nearest(*p, &road.line) else {
@@ -182,23 +255,106 @@ const MIN_RUN_SAMPLES: usize = 4;
 /// width growing with the push so that the curve it makes is not tighter than a railway curve.
 const TAPER_PER_M: f64 = 25.0;
 
-/// The line `rail` moved sideways away from the roads that it is closer to than `clearance`, the first and the last point held
-/// where they are (a switch, a bridge, a cut at the map's edge). The move is spread over at least [`TAPER_M`] metres (25 m for each
-/// metre of push) on each side and smoothed so that the line bends gently away. Returns the new line and the furthest any point
-/// of `rail` lies from it, `None` when nothing is short.
+/// The move of every sample of `line` from its `base` after `push` is added: each push is spread as a tent whose width grows with
+/// its height (the ends, which cannot move, push nobody), a tent raises the move only where it is higher than what is moved
+/// already (so what is moved is not moved again where tents overlap), and two box passes of 24 m each side smooth the tops.
+fn spread_field(line: &[Pt], base: &[Pt], push: &[Pt]) -> Vec<Pt> {
+    let last = line.len().saturating_sub(1);
+    let mut spread: Vec<Pt> = line
+        .iter()
+        .zip(base)
+        .map(|(p, o)| (p.0 - o.0, p.1 - o.1))
+        .collect();
+    let moved_so_far = spread.clone();
+    for (j, v) in push.iter().enumerate().take(last).skip(1) {
+        if v.0.hypot(v.1) <= 0.0 {
+            continue;
+        }
+        let have = moved_so_far.get(j).copied().unwrap_or((0.0, 0.0));
+        let v = &(have.0 + v.0, have.1 + v.1);
+        let height = v.0.hypot(v.1);
+        let half = (TAPER_PER_M * height).max(TAPER_M);
+        let reach = usize::try_from(steps(half)).unwrap_or(1);
+        let lo = j.saturating_sub(reach).max(1);
+        let hi = (j + reach).min(last - 1);
+        for (i, slot) in spread.iter_mut().enumerate().take(hi + 1).skip(lo) {
+            let w = 1.0
+                - f64::from(u32::try_from(i.abs_diff(j)).unwrap_or(0))
+                    / f64::from(u32::try_from(reach).unwrap_or(1) + 1);
+            if height * w > slot.0.hypot(slot.1) {
+                *slot = (v.0 * w, v.1 * w);
+            }
+        }
+    }
+    for _ in 0..2 {
+        let before = spread.clone();
+        for (i, slot) in spread.iter_mut().enumerate() {
+            if i == 0 || i == last {
+                continue;
+            }
+            let lo = i.saturating_sub(6);
+            let hi = (i + 6).min(last);
+            let n = f64::from(u32::try_from(hi - lo + 1).unwrap_or(1));
+            let sum = before
+                .iter()
+                .take(hi + 1)
+                .skip(lo)
+                .fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+            *slot = (sum.0 / n, sum.1 / n);
+        }
+    }
+    spread
+}
+
+/// The line `rail` moved sideways away from the roads of `around` that it is closer to than `clearance`. Nothing is moved within
+/// [`LEAD_M`] of either end (a switch, a bridge, a join to the stretch before or after, a cut at the map's edge), and from there the
+/// move may grow by a metre in 25 m, so the heading at both ends stays the line's own. The move is spread over at least [`TAPER_M`]
+/// metres (25 m for each metre of push) on each side and smoothed so that the line bends gently away. `acceptable` is asked about the
+/// moved line (the build asks whether it stands in water the line did not): a line it refuses stays as it was. Returns the new line
+/// and the furthest any point of `rail` lies from it; `None` when nothing is short, when nothing could be moved (the line is then
+/// the caller's own, not a copy) and when the move is refused.
 #[must_use]
-pub fn push_from_roads(rail: &[Pt], roads: &[Neighbour], clearance: f64) -> Option<(Vec<Pt>, f64)> {
-    if shortfalls(rail, roads, clearance).is_empty() {
+pub fn push_from_roads(
+    rail: &[Pt],
+    around: &Surroundings,
+    clearance: f64,
+    acceptable: &dyn Fn(&[Pt]) -> bool,
+) -> Option<(Vec<Pt>, f64)> {
+    if shortfalls(rail, around, clearance).is_empty() {
         return None;
     }
     let base = densify(rail);
     let mut line = base.clone();
-    let last = line.len().checked_sub(1)?;
+    if line.is_empty() {
+        return None;
+    }
+    // how far each sample may be moved: nothing within the lead of an end, then the push grows with the distance from it, so
+    // the heading at both ends stays the line's own
+    let mut along = vec![0.0_f64; line.len()];
+    for k in 1..line.len() {
+        let (a, b) = (base.get(k - 1).copied()?, base.get(k).copied()?);
+        let before = along.get(k - 1).copied()?;
+        if let Some(slot) = along.get_mut(k) {
+            *slot = before + (b.0 - a.0).hypot(b.1 - a.1);
+        }
+    }
+    let total = along.last().copied().unwrap_or(0.0);
+    let allowed: Vec<f64> = along
+        .iter()
+        .map(|a| ((a.min(total - a) - LEAD_M) / TAPER_PER_M).max(0.0))
+        .collect();
     for _ in 0..4 {
-        if shortfalls(&line, roads, clearance).is_empty() {
+        if shortfalls(&line, around, clearance).is_empty() {
             break;
         }
-        let mut push = needed_push(&line, &base, roads, clearance);
+        let mut push = needed_push(&line, &base, around, clearance);
+        // a sample that the ends' lead does not let move as far as it needs asks for nothing (it stays short and is reported), so
+        // that it does not push its neighbours again and again
+        for (v, cap) in push.iter_mut().zip(&allowed) {
+            if v.0.hypot(v.1) > *cap {
+                *v = (0.0, 0.0);
+            }
+        }
         // a short brush with a road is not worth a kink: only runs of MIN_RUN_SAMPLES and more, and never at a held end
         let mut k = 0;
         while k < push.len() {
@@ -216,52 +372,15 @@ pub fn push_from_roads(rail: &[Pt], roads: &[Neighbour], clearance: f64) -> Opti
                 k += 1;
             }
         }
-        // each push is spread as a tent whose width grows with its height (a held end cannot move: what it lacks stays a
-        // shortfall and pushes nobody)
-        let mut spread = vec![(0.0_f64, 0.0_f64); line.len()];
-        for (j, v) in push.iter().enumerate().take(last).skip(1) {
-            let height = v.0.hypot(v.1);
-            if height <= 0.0 {
-                continue;
-            }
-            let half = (TAPER_PER_M * height).max(TAPER_M);
-            let reach = usize::try_from(steps(half)).unwrap_or(1);
-            let lo = j.saturating_sub(reach).max(1);
-            let hi = (j + reach).min(last - 1);
-            for (i, slot) in spread.iter_mut().enumerate().take(hi + 1).skip(lo) {
-                let w = 1.0
-                    - f64::from(u32::try_from(i.abs_diff(j)).unwrap_or(0))
-                        / f64::from(u32::try_from(reach).unwrap_or(1) + 1);
-                if height * w > slot.0.hypot(slot.1) {
-                    *slot = (v.0 * w, v.1 * w);
-                }
-            }
-        }
-        // smooth the move (two box passes of 24 m each side) so that the tents' tops are not corners
-        for _ in 0..2 {
-            let before = spread.clone();
-            for (i, slot) in spread.iter_mut().enumerate() {
-                if i == 0 || i == last {
-                    continue;
-                }
-                let lo = i.saturating_sub(6);
-                let hi = (i + 6).min(last);
-                let n = f64::from(u32::try_from(hi - lo + 1).unwrap_or(1));
-                let sum = before
-                    .iter()
-                    .take(hi + 1)
-                    .skip(lo)
-                    .fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
-                *slot = (sum.0 / n, sum.1 / n);
-            }
-        }
-        for ((p, s), origin) in line.iter_mut().zip(&spread).zip(&base) {
-            p.0 += s.0;
-            p.1 += s.1;
-            // never further from the line it was than the cap
+        let spread = spread_field(&line, &base, &push);
+        for (((p, s), origin), cap) in line.iter_mut().zip(&spread).zip(&base).zip(&allowed) {
+            p.0 = origin.0 + s.0;
+            p.1 = origin.1 + s.1;
+            // never further from the line it was than the cap, nor than the end's lead allows
             let off = (p.0 - origin.0).hypot(p.1 - origin.1);
-            if off > MAX_PUSH_M {
-                let k = MAX_PUSH_M / off;
+            let limit = MAX_PUSH_M.min(*cap);
+            if off > limit {
+                let k = limit / off;
                 *p = (
                     origin.0 + (p.0 - origin.0) * k,
                     origin.1 + (p.1 - origin.1) * k,
@@ -269,10 +388,14 @@ pub fn push_from_roads(rail: &[Pt], roads: &[Neighbour], clearance: f64) -> Opti
             }
         }
     }
-    let moved = rail
+    let moved = base
         .iter()
         .filter_map(|p| nearest(*p, &line).map(|(_, d)| d))
         .fold(0.0, f64::max);
+    // nothing was moved (every run was a brush, or the ends hold it): the line stays what it was, not a densified copy of it
+    if moved < 0.01 || !acceptable(&line) {
+        return None;
+    }
     Some((line, moved))
 }
 
