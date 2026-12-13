@@ -32,6 +32,9 @@ jobs:
           tool: cargo-deny,cargo-llvm-cov,mdbook,lychee
       - run: pip install --user reuse
       - run: make fmt-check lint doc reuse deny test docs
+      # The coverage build goes to target/llvm-cov-target and does not use the test build; both together fill the
+      # runner's disk (the linker then dies with a bus error).
+      - run: rm -rf target/debug
       - run: make coverage-check
 
   ca-bundle:
