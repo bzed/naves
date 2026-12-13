@@ -251,8 +251,11 @@ fn branch_starts_on_turnouts(strips: &mut [RoadStrip], flat: &[PlacedRoad], ties
 }
 
 /// Puts the end joint of a strip that is no bridge at the height of the end of a bridge in another strip within
-/// [`BRANCH_END_REACH_M`] (R57): the track after a bridge that could not continue its deck pose to pose starts a strip of its own a
+/// [`BRIDGE_END_REACH_M`] (R57): the track after a bridge that could not continue its deck pose to pose starts a strip of its own a
 /// few centimetres away, and the grid solve leaves that joint free, so the rail top would step there. The bridge stays.
+///
+/// This sets a joint after the solve (as [`branch_starts_on_turnouts`] does): the solve did not see it, so the grade of the piece
+/// that ends there is not one the solve checked (open item of R35: the solve should hold the joint itself).
 fn starts_on_bridge_ends(strips: &mut [RoadStrip]) {
     // the ends of each strip: its first and its last joint, and whether the segment there is a bridge
     let ends = |strip: &RoadStrip| -> Vec<(usize, bool)> {
@@ -296,7 +299,7 @@ fn starts_on_bridge_ends(strips: &mut [RoadStrip]) {
             let nearest = decks
                 .iter()
                 .map(|d| ((d.0 - joint.0).hypot(d.1 - joint.1), d.2))
-                .filter(|(gap, _)| *gap < BRANCH_END_REACH_M)
+                .filter(|(gap, _)| *gap < BRIDGE_END_REACH_M)
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((_, height)) = nearest {
                 joint.2 = height;
@@ -304,6 +307,11 @@ fn starts_on_bridge_ends(strips: &mut [RoadStrip]) {
         }
     }
 }
+
+/// How far from the end of a bridge the end of the track before or after it may lie and still be put at the bridge's height, in
+/// metres ([`starts_on_bridge_ends`]): a broken join at a bridge restarts at the foot of the bridge's end on the line, within
+/// centimetres of it.
+const BRIDGE_END_REACH_M: f64 = 0.5;
 
 /// How far from the branch end of a turnout the first joint of its branch may lie, in metres ([`branch_starts_on_turnouts`]).
 const BRANCH_END_REACH_M: f64 = 0.5;
