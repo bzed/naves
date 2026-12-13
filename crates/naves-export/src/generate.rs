@@ -3369,50 +3369,24 @@ fn closure_miss(
 
 /// The stretches whose moves away from a road are dropped because the fit of the moved lines broke the track (R53): every stretch
 /// that has a `rail_gap` or `rail_kink` (a left-out stretch, a broken join, a turnout it is not tied to, an end that misses its
-/// line) in the fit of the moved lines `pushed` but not in the fit of the lines of OpenStreetMap `plain`, and the stretches of
-/// `stretches` that share a node with one.
+/// line) in the fit of the moved lines `pushed` but not in the fit of the lines of OpenStreetMap `plain`, or whose worst gap or
+/// kink is worse there (by more than [`WORSE_GAP_M`] or [`WORSE_KINK_DEG`]), and the stretches of `stretches` that share a node
+/// with one.
 fn broken_by_pushes(
     plain: &[naves_core::roadplace::RailLine],
     pushed: &[naves_core::roadplace::RailLine],
     stretches: &[naves_core::roadnet::Stretch],
     closure_m: &dyn Fn(Family) -> f64,
 ) -> BTreeSet<String> {
-    let troubled = |lines: &[naves_core::roadplace::RailLine]| {
-        // the findings of the joins carry the place of the join: the start of the stretch that broke it, or its tie
-        let mut at: BTreeMap<(u64, u64), &str> = BTreeMap::new();
-        let key = |p: (f64, f64)| (p.0.to_bits(), p.1.to_bits());
-        for line in lines {
-            if let Some((p, _)) = line.broken_join {
-                at.insert(key(p), &line.stretch);
-            }
-            for tie in &line.ties {
-                at.insert(key(tie.at), &line.stretch);
-            }
-        }
-        let mut out: BTreeSet<String> =
-            naves_core::validate::rail_join_violations(lines, closure_m)
-                .iter()
-                .filter_map(|v| at.get(&key(v.at)).map(|s| (*s).to_string()))
-                .collect();
-        for line in lines {
-            let broken = match &line.outcome {
-                Err(_) => true,
-                Ok(placed) => {
-                    (placed.bridge.is_some() && !placed.closed)
-                        || closure_miss(&line.stretch, (line.ends_line, line.map_edge_end), placed)
-                            .is_some()
-                }
-            };
-            if broken {
-                out.insert(line.stretch.clone());
-            }
-        }
-        out
-    };
-    let before = troubled(plain);
-    let new: Vec<&naves_core::roadnet::Stretch> = troubled(pushed)
-        .difference(&before)
-        .filter_map(|id| stretches.iter().find(|s| &s.id == id))
+    let before = troubled_joins(plain, closure_m);
+    let new: Vec<&naves_core::roadnet::Stretch> = troubled_joins(pushed, closure_m)
+        .into_iter()
+        .filter(|(id, (gap, kink))| {
+            before.get(id).is_none_or(|(was_gap, was_kink)| {
+                *gap > was_gap + WORSE_GAP_M || *kink > was_kink + WORSE_KINK_DEG
+            })
+        })
+        .filter_map(|(id, _)| stretches.iter().find(|s| s.id == id))
         .collect();
     stretches
         .iter()
@@ -3425,6 +3399,70 @@ fn broken_by_pushes(
         })
         .map(|s| s.id.clone())
         .collect()
+}
+
+/// How much wider, in metres, a gap that both fits have must be with the moves to count as broken by them (R53).
+const WORSE_GAP_M: f64 = 0.05;
+
+/// How much more, in degrees, a kink that both fits have must turn with the moves to count as broken by them (R53).
+const WORSE_KINK_DEG: f64 = 1.0;
+
+/// The stretches of `lines` with a `rail_gap` or `rail_kink`, each with its worst gap (metres) and kink (degrees): a left-out
+/// stretch, an unclosed bridge or a turnout it is not tied to counts as an endless gap.
+fn troubled_joins(
+    lines: &[naves_core::roadplace::RailLine],
+    closure_m: &dyn Fn(Family) -> f64,
+) -> BTreeMap<String, (f64, f64)> {
+    // the findings of the joins carry the place of the join: the start of the stretch that broke it, or its tie
+    let mut at: BTreeMap<(u64, u64), usize> = BTreeMap::new();
+    let key = |p: (f64, f64)| (p.0.to_bits(), p.1.to_bits());
+    for (i, line) in lines.iter().enumerate() {
+        if let Some((p, _)) = line.broken_join {
+            at.insert(key(p), i);
+        }
+        for tie in &line.ties {
+            at.insert(key(tie.at), i);
+        }
+    }
+    let worst = |i: usize| {
+        let Some(line) = lines.get(i) else {
+            return (f64::INFINITY, f64::INFINITY);
+        };
+        let ties = line.ties.iter().map(|t| t.kink_deg.unwrap_or(0.0));
+        let untied = line.ties.iter().any(|t| t.kink_deg.is_none());
+        let joined = line.broken_join.map_or((0.0, 0.0), |(_, gap)| {
+            (
+                gap,
+                naves_core::validate::rail_join_turn_deg(lines, i).unwrap_or(0.0),
+            )
+        });
+        (
+            if untied { f64::INFINITY } else { joined.0 },
+            ties.fold(joined.1, f64::max),
+        )
+    };
+    let mut out: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    for i in naves_core::validate::rail_join_violations(lines, closure_m)
+        .iter()
+        .filter_map(|v| at.get(&key(v.at)).copied())
+    {
+        if let Some(line) = lines.get(i) {
+            out.insert(line.stretch.clone(), worst(i));
+        }
+    }
+    for line in lines {
+        let miss = match &line.outcome {
+            Err(_) => Some(f64::INFINITY),
+            Ok(placed) if placed.bridge.is_some() && !placed.closed => Some(f64::INFINITY),
+            Ok(placed) => closure_miss(&line.stretch, (line.ends_line, line.map_edge_end), placed)
+                .map(|_| placed.gap_m),
+        };
+        if let Some(miss) = miss {
+            let entry = out.entry(line.stretch.clone()).or_insert((0.0, 0.0));
+            entry.0 = entry.0.max(miss);
+        }
+    }
+    out
 }
 
 /// How far the points of a moved line may lie from the simplified line the fit is given, in metres.
@@ -6867,6 +6905,16 @@ mod tests {
             ["2:2-3", "3:3-4"].map(String::from).into()
         );
         assert!(broken_by_pushes(&plain, &plain, &stretches, &closure).is_empty());
+        // d is broken in both fits, but its gap is wider with the moves (by more than 5 cm): that counts, a few centimetres do not
+        let mut worse = plain.clone();
+        worse[3] = line("4:7-8", Some(0.96));
+        assert_eq!(
+            broken_by_pushes(&plain, &worse, &stretches, &closure),
+            ["4:7-8"].map(String::from).into()
+        );
+        let mut alike = plain.clone();
+        alike[3] = line("4:7-8", Some(0.63));
+        assert!(broken_by_pushes(&plain, &alike, &stretches, &closure).is_empty());
     }
 
     #[test]

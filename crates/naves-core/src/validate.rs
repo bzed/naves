@@ -636,21 +636,7 @@ pub fn rail_join_violations(
         };
         // the closure of the set the stretch was placed with
         let closure = line.outcome.as_ref().map_or(0.0, |p| closure_m(p.set));
-        // the track before it is the stretch before it in the list, except at a branch end of a turnout (the list has the
-        // line it branches from elsewhere)
-        let before = i
-            .checked_sub(1)
-            .filter(|_| !line.branch)
-            .and_then(|p| lines.get(p))
-            .and_then(|p| p.outcome.as_ref().ok());
-        let after = line.outcome.as_ref().ok().and_then(|p| p.pieces.first());
-        let turn = before.zip(after).map(|(before, after)| {
-            ((after.start.heading - before.end.heading + std::f64::consts::PI)
-                .rem_euclid(std::f64::consts::TAU)
-                - std::f64::consts::PI)
-                .to_degrees()
-                .abs()
-        });
+        let turn = rail_join_turn_deg(lines, i);
         // a corner of the data that no piece turns and that the lead-in could not round: one finding, not a gap and a kink
         if let Some(corner) = turn.filter(|t| *t > RAIL_CORNER_DEG) {
             out.push(violation(
@@ -685,6 +671,27 @@ pub fn rail_join_violations(
         }
     }
     out
+}
+
+/// How far, in degrees, the first piece of the stretch `lines[i]` turns from the end of the track before it: the stretch before
+/// it in the list, except at a branch end of a turnout (the list has the line it branches from elsewhere). `None` for the first
+/// stretch, a branch, or where either has no pieces.
+#[must_use]
+pub fn rail_join_turn_deg(lines: &[RailLine], i: usize) -> Option<f64> {
+    let line = lines.get(i)?;
+    let before = i
+        .checked_sub(1)
+        .filter(|_| !line.branch)
+        .and_then(|p| lines.get(p))
+        .and_then(|p| p.outcome.as_ref().ok())?;
+    let after = line.outcome.as_ref().ok().and_then(|p| p.pieces.first())?;
+    Some(
+        ((after.start.heading - before.end.heading + std::f64::consts::PI)
+            .rem_euclid(std::f64::consts::TAU)
+            - std::f64::consts::PI)
+            .to_degrees()
+            .abs(),
+    )
 }
 
 /// The `rail_switch_plain` findings: one for each switch of `lines` that got no turnout although the line goes on through it,
