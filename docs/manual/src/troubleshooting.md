@@ -254,9 +254,10 @@ there. The choice of `bridge_wood_25` looks at the original ground; this finding
 under the deck as it was placed (with the height the road got). The position is the sample furthest from the ground.
 Use a bridge that does not stand on the ground (a panel grid).
 
-**`road_roundabout_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_join_squared`, `road_join_not_squared`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made` (information)**
+**`road_roundabout_collapsed`, `road_loop_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_join_squared`, `road_join_not_squared`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made` (information)**
 The build changed the road graph on purpose and says where: a roundabout smaller than 10 m on the map, or tighter than the
-tightest arc of its surface, became a plain crossing, a part of a road that runs beside a road of higher rank, a short dead end or a junction next to another was
+tightest arc of its surface, became a plain crossing, a turning loop of the same size (a road that returns to its own node)
+was left out and the road runs on to its centre, a part of a road that runs beside a road of higher rank, a short dead end or a junction next to another was
 left out or merged, or a junction was moved off the end of a bridge. Nothing to do; look at the place if the result is
 not what you want and change the data (OpenStreetMap) there. The position is the place of the change. For
 `road_sidepath_dropped` the message names the stretch, the road it runs beside and the length of the part that was left out

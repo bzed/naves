@@ -539,6 +539,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::BridgePostFloats,
         Rule::BridgeEndStep,
         Rule::RoadRoundaboutCollapsed,
+        Rule::RoadLoopCollapsed,
         Rule::RoadSidepathDropped,
         Rule::RoadStubDropped,
         Rule::RoadIslandCollapsed,
@@ -591,6 +592,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RoadRoundaboutCollapsed.id(),
         "road_roundabout_collapsed"
     );
+    assert_eq!(Rule::RoadLoopCollapsed.id(), "road_loop_collapsed");
     assert_eq!(Rule::RoadSidepathDropped.id(), "road_sidepath_dropped");
     assert_eq!(Rule::RoadStubDropped.id(), "road_stub_dropped");
     assert_eq!(Rule::RoadJunctionsMerged.id(), "road_junctions_merged");
@@ -897,6 +899,15 @@ fn every_change_of_the_clean_up_is_a_finding_at_its_place() {
         centre: (1.0, 2.0),
         radius: 6.0,
         family: Family::City,
+        roundabout: true,
+    });
+    // a turning loop of an ordinary road: a finding of its own, not a roundabout
+    n.clean.roundabouts.push(Ring {
+        stretches: vec![1],
+        centre: (15.0, 16.0),
+        radius: 5.0,
+        family: Family::City,
+        roundabout: false,
     });
     n.clean.sidepaths.push(DroppedSidepath {
         stretch: "7:1-2".to_string(),
@@ -938,6 +949,7 @@ fn every_change_of_the_clean_up_is_a_finding_at_its_place() {
     let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
     for (rule, at) in [
         (Rule::RoadRoundaboutCollapsed, (1.0, 2.0)),
+        (Rule::RoadLoopCollapsed, (15.0, 16.0)),
         (Rule::RoadSidepathDropped, (3.0, 4.0)),
         (Rule::RoadStubDropped, (5.0, 6.0)),
         (Rule::RoadJunctionsMerged, (7.0, 8.0)),

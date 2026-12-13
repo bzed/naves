@@ -122,6 +122,9 @@ pub enum Rule {
     /// A roundabout too small to be built (a radius below [`crate::roadnet::ROUNDABOUT_KEEP_M`] or the tightest
     /// arc of its surface) that became a plain junction.
     RoadRoundaboutCollapsed,
+    /// A turning loop of an ordinary road (a road that returns to its own node) too small to be built, on the same
+    /// terms as [`Rule::RoadRoundaboutCollapsed`]: the loop is left out and the road ends at its centre.
+    RoadLoopCollapsed,
     /// A part of a road that runs beside a road of higher rank, and was not placed (the clean-up of the graph).
     RoadSidepathDropped,
     /// A short dead end that was not placed (the clean-up of the graph).
@@ -183,7 +186,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 57] = [
+    pub const ALL: [Rule; 58] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -214,6 +217,7 @@ impl Rule {
         Rule::BridgePostFloats,
         Rule::BridgeEndStep,
         Rule::RoadRoundaboutCollapsed,
+        Rule::RoadLoopCollapsed,
         Rule::RoadSidepathDropped,
         Rule::RoadStubDropped,
         Rule::RoadIslandCollapsed,
@@ -284,6 +288,7 @@ impl Rule {
             Rule::BridgePostFloats => "bridge_post_floats",
             Rule::BridgeEndStep => "bridge_end_step",
             Rule::RoadRoundaboutCollapsed => "road_roundabout_collapsed",
+            Rule::RoadLoopCollapsed => "road_loop_collapsed",
             Rule::RoadSidepathDropped => "road_sidepath_dropped",
             Rule::RoadStubDropped => "road_stub_dropped",
             Rule::RoadIslandCollapsed => "road_island_collapsed",
@@ -1142,14 +1147,9 @@ fn square_violations(clean: &CleanReport) -> Vec<Violation> {
     out
 }
 
-/// One violation for each change the clean-up of the graph made, at the place of the change. Nothing is changed
-/// silently. A junction on the end of a bridge that is plain road is no finding: such a bridge has no part whose
-/// end a junction could sit on, and the junction there is what levelling and filling make on purpose (see
-/// [`plain_road_bridges`]).
-fn clean_violations(clean: &CleanReport, net: &PlacedNetwork) -> Vec<Violation> {
-    let plain = plain_road_bridges(net);
-    let mut out = Vec::new();
-    out.extend(clean.roundabouts.iter().map(|r| {
+/// The finding for a roundabout or a turning loop that [`crate::roadnet::collapse_small_rings`] left out.
+fn collapsed_ring(r: &crate::roadnet::Ring) -> Violation {
+    if r.roundabout {
         violation(
             Rule::RoadRoundaboutCollapsed,
             r.centre,
@@ -1158,7 +1158,26 @@ fn clean_violations(clean: &CleanReport, net: &PlacedNetwork) -> Vec<Violation> 
                 r.radius
             ),
         )
-    }));
+    } else {
+        violation(
+            Rule::RoadLoopCollapsed,
+            r.centre,
+            format!(
+                "A turning loop of {:.1} m radius is too small: the road runs on to its centre and ends there",
+                r.radius
+            ),
+        )
+    }
+}
+
+/// One violation for each change the clean-up of the graph made, at the place of the change. Nothing is changed
+/// silently. A junction on the end of a bridge that is plain road is no finding: such a bridge has no part whose
+/// end a junction could sit on, and the junction there is what levelling and filling make on purpose (see
+/// [`plain_road_bridges`]).
+fn clean_violations(clean: &CleanReport, net: &PlacedNetwork) -> Vec<Violation> {
+    let plain = plain_road_bridges(net);
+    let mut out = Vec::new();
+    out.extend(clean.roundabouts.iter().map(collapsed_ring));
     out.extend(clean.sidepaths.iter().map(|d| {
         violation(
             Rule::RoadSidepathDropped,

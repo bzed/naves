@@ -1770,6 +1770,59 @@ fn a_ring_smaller_than_the_tightest_arc_becomes_a_crossing() {
     assert_eq!(place_network(&big, &c).unwrap().rings.len(), 1);
 }
 
+/// A road that ends in a loop through its own last node (a turning loop), as OSM draws it: one way from the
+/// node where the loop closes, round a circle of `radius` m and back, then on to the far end of the road.
+fn turning_loop(radius: f64, family: Family) -> Vec<Feature> {
+    let n = 24_i64;
+    let centre = (1000.0, 1000.0 + radius);
+    let at = |i: i64| {
+        let a = (i % n) as f64 / n as f64 * std::f64::consts::TAU;
+        (centre.0 - radius * a.sin(), centre.1 - radius * a.cos())
+    };
+    let mut nodes: Vec<i64> = vec![2];
+    let mut points = vec![at(0)];
+    for i in 1..n {
+        nodes.push(100 + i);
+        points.push(at(i));
+    }
+    nodes.extend([2, 1]);
+    points.extend([at(0), (1000.0, 900.0)]);
+    vec![feature(1, family, &nodes, &points)]
+}
+
+#[test]
+fn a_turning_loop_smaller_than_the_tightest_arc_is_merged_into_its_road() {
+    let c = catalog();
+    let tightest = |f| c.tightest_arc(f);
+    let features = turning_loop(6.0, Family::City);
+    assert_eq!(build_graph(&features).stretches.len(), 2);
+    let (graph, collapsed) = collapse_small_rings(&build_graph(&features), &tightest);
+    assert_eq!(collapsed.len(), 1, "{collapsed:?}");
+    assert!(!collapsed[0].roundabout);
+    assert!(dist(collapsed[0].centre, (1000.0, 1006.0)) < 0.5);
+    // the loop goes, the road runs on to its centre and ends there
+    assert_eq!(graph.stretches.len(), 1);
+    let road = &graph.stretches[0];
+    let ends = [*road.points.first().unwrap(), *road.points.last().unwrap()];
+    assert!(
+        ends.iter().any(|p| dist(*p, (1000.0, 1006.0)) < 0.5),
+        "{ends:?}"
+    );
+    assert!(
+        ends.iter().any(|p| dist(*p, (1000.0, 900.0)) < 0.5),
+        "{ends:?}"
+    );
+    // placed, nothing ends under anything: no loop laid out at a larger arc with its end under the road
+    let net = place_network(&graph, &c).unwrap();
+    assert!(net.overlays.is_empty(), "{:?}", net.overlays);
+    assert!(net.ends_showing.is_empty(), "{:?}", net.ends_showing);
+    // a loop that can be laid out stays
+    let (big, none) =
+        collapse_small_rings(&build_graph(&turning_loop(30.0, Family::City)), &tightest);
+    assert!(none.is_empty(), "{none:?}");
+    assert_eq!(big.stretches.len(), 2);
+}
+
 #[test]
 fn a_collapsed_ring_leaves_the_spokes_their_paved_metres() {
     let c = catalog();

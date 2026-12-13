@@ -364,7 +364,10 @@ scale). A ring is also taken as a plain crossing when its radius is below 10 m o
 the usual scale), whatever the pieces allow, so that "small roundabout" is one number: a 9 m ring of a surface whose
 tightest arc is 8 m is a plain crossing, a 12 m ring stays. Each ring that is turned into a crossing is the finding
 `road_roundabout_collapsed`, at its centre. An open arc of roundabout ways, a loop with a way in it that is not tagged as a roundabout, one that a third
-roundabout way leaves, and one with several surfaces are not rings; they stay ordinary roads.
+roundabout way leaves, and one with several surfaces are not rings; they stay ordinary roads. A **turning loop**, a road
+that ends in a loop through its own node (one stretch that starts and ends at the same point, no roundabout), is held to
+the same radius: a smaller one cannot be laid out either, so the loop is left out and the road that led to it runs on to
+the loop's centre and ends there, as its continuation (`road_loop_collapsed`, at the centre). A larger one stays.
 
 **The clean-up of the road graph.** After the roads that are drawn twice have been dropped and before anything is
 built on the graph, the build cleans it in four steps: sidepaths that run beside a road, short dead ends, junctions

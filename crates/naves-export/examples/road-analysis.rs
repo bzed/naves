@@ -600,7 +600,14 @@ fn main() {
     {
         // what the clean-up of the graph did: one count per rule, and the connected components
         for (rule, count) in [
-            ("road_roundabout_collapsed", clean.roundabouts.len()),
+            (
+                "road_roundabout_collapsed",
+                clean.roundabouts.iter().filter(|r| r.roundabout).count(),
+            ),
+            (
+                "road_loop_collapsed",
+                clean.roundabouts.iter().filter(|r| !r.roundabout).count(),
+            ),
             ("road_sidepath_dropped", clean.sidepaths.len()),
             ("road_stub_dropped", clean.stubs.len()),
             ("road_carriageways_merged", clean.carriageways.len()),
