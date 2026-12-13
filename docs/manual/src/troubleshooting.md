@@ -210,7 +210,9 @@ OpenStreetMap: where the ground falls between the track and a road whose edge is
 more than 15 m in all; the height of the road counts at its centre line), a road further up a hillside only needs the 6 m;
 the ground between the bed and such a road is one even slope from the edge of the bed to the road's edge, in both height
 solves; a road that ends within 5 m of the line is a crossing
-there, not a road beside it. A line is moved only where that lessens what is short in all (a track between two roads is not moved
+there, not a road beside it. Around a crossing the road counts as crossing only as far as a road at that angle needs to get
+6 m away ((6 m + half the road's width) divided by the sine of the angle, taken as at least 11.5 degrees, so at most about
+50 m, plus 4 m); a road that crosses and then runs along the line is a road beside it from there on. A line is moved only where that lessens what is short in all (a track between two roads is not moved
 from one towards the other), and the line the fit lays is kept only where it lacks less than the line of OpenStreetMap would
 and where the moves do not break the track: a gap, a kink or a stretch left out that the track on the lines of OpenStreetMap
 does not have, or a gap more than 5 cm wider or a kink more than 1 degree sharper than it has there, drops the move of that

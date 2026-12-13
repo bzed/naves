@@ -38,9 +38,9 @@ const END_CROSSING_M: f64 = 5.0;
 /// lands on its target to the rounding of the move).
 const SHORT_TOLERANCE_M: f64 = 0.01;
 
-/// The farthest a crossing's zone reaches from the crossing, in metres: a road that runs along the line for longer than this is a
-/// neighbour beyond it.
-const CROSSING_ZONE_MAX_M: f64 = 150.0;
+/// The smallest sine of the angle between a road and a railway that the reach of a crossing's zone is measured with (R59): a road
+/// that crosses at less than 11.5 degrees has the zone of one that crosses at that angle.
+const CROSSING_MIN_SINE: f64 = 0.2;
 
 /// The length at each end of a line that is not moved, in metres: the line's ends are joins to the stretches before and after
 /// (a bridge, a switch, a pose-to-pose fit) and their heading must stay what it is. One piece of the standard set is 40 m long.
@@ -124,17 +124,31 @@ impl Surroundings {
                 let mut out = Vec::new();
                 for (line, samples) in rails.iter().zip(&dense) {
                     for q in lines_cross_at(line, &road.line) {
-                        out.push((q, zone_reach(q, samples, road, clearance)));
+                        let along = nearest_segment(q, &road.line);
+                        out.push((q, zone_reach(q, samples, road, clearance, along)));
                     }
                     // a road that ends at the line: a crossing at the foot of its end
-                    for end in [road.line.first(), road.line.last()].into_iter().flatten() {
+                    // (the angle from the road's end segment)
+                    let first = road
+                        .line
+                        .first()
+                        .zip(road.line.get(1))
+                        .map(|(a, b)| (*a, (b.0 - a.0, b.1 - a.1)));
+                    let last = road
+                        .line
+                        .len()
+                        .checked_sub(2)
+                        .and_then(|k| road.line.get(k).zip(road.line.get(k + 1)))
+                        .map(|(a, b)| (*b, (b.0 - a.0, b.1 - a.1)));
+                    for (end, along) in [first, last].into_iter().flatten() {
+                        let end = &end;
                         if let Some((q, d)) = nearest(*end, line)
                             && d <= road.half_width + END_CROSSING_M
                             && !out
                                 .iter()
                                 .any(|(at, _): &(Pt, f64)| (at.0 - q.0).hypot(at.1 - q.1) < 1e-6)
                         {
-                            out.push((q, zone_reach(q, samples, road, clearance)));
+                            out.push((q, zone_reach(q, samples, road, clearance, Some(along))));
                         }
                     }
                 }
@@ -280,9 +294,22 @@ impl Surroundings {
     }
 }
 
+/// The direction of the segment of `line` nearest to `p`.
+fn nearest_segment(p: Pt, line: &[Pt]) -> Option<Pt> {
+    line.windows(2)
+        .filter_map(|w| match w {
+            [a, b] => Some((dist_to_segment(p, *a, *b).1, (b.0 - a.0, b.1 - a.1))),
+            _ => None,
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, d)| d)
+}
+
 /// How far from the crossing `q` the line `samples` (which passes through it) stays within `clearance` of the edge of `road`, in
-/// metres: the walk outward along the line on both sides until the edge distance first reaches the clearance.
-fn zone_reach(q: Pt, samples: &[Pt], road: &Neighbour, clearance: f64) -> f64 {
+/// metres: the walk outward along the line on both sides until the edge distance first reaches the clearance, and never further
+/// than a road crossing at the angle between the line and the road's direction `along` there leaves that room (R59):
+/// (`clearance` + the road's half width) / the sine of the angle (at least [`CROSSING_MIN_SINE`]), and a sample.
+fn zone_reach(q: Pt, samples: &[Pt], road: &Neighbour, clearance: f64, along: Option<Pt>) -> f64 {
     let Some(start) = samples
         .iter()
         .enumerate()
@@ -295,13 +322,30 @@ fn zone_reach(q: Pt, samples: &[Pt], road: &Neighbour, clearance: f64) -> f64 {
     else {
         return 0.0;
     };
+    // the line's direction at the crossing, from the samples either side of it
+    let rail = samples
+        .get(start.saturating_sub(1))
+        .zip(samples.get((start + 1).min(samples.len().saturating_sub(1))))
+        .map(|(a, b)| (b.0 - a.0, b.1 - a.1));
+    let sine = rail
+        .zip(along)
+        .map_or(1.0, |(r, a)| {
+            let lengths = r.0.hypot(r.1) * a.0.hypot(a.1);
+            if lengths > 0.0 {
+                ((r.0 * a.1 - r.1 * a.0) / lengths).abs()
+            } else {
+                1.0
+            }
+        })
+        .max(CROSSING_MIN_SINE);
+    let cap = (clearance + road.half_width) / sine + STEP_M;
     let reach = |indices: &mut dyn Iterator<Item = usize>| {
         let mut far = 0.0_f64;
         for i in indices {
             let Some(p) = samples.get(i) else { break };
             let d = (p.0 - q.0).hypot(p.1 - q.1);
-            if d > CROSSING_ZONE_MAX_M {
-                far = CROSSING_ZONE_MAX_M;
+            if d > cap {
+                far = cap;
                 break;
             }
             far = far.max(d);

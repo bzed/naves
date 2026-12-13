@@ -327,3 +327,30 @@ fn a_sample_the_lead_lets_move_less_than_it_needs_moves_as_far_as_it_may() {
         "{middle:?}, {allowed} m allowed"
     );
 }
+
+#[test]
+fn a_road_that_crosses_and_then_runs_along_the_track_is_short_beyond_the_crossing() {
+    // R59: the road crosses the line almost square at y = 100 and then runs 100 m beside it, its edge 2 m from the track: the
+    // crossing's zone ends (6 m + its half width) / the sine of the crossing angle (+ a sample) from the crossing, not 150 m on
+    let line: Vec<(f64, f64)> = (0..=100).map(|k| (0.0, f64::from(k) * 4.0)).collect();
+    let road = Neighbour {
+        line: vec![(-50.0, 95.0), (5.5, 100.0), (5.5, 200.0), (60.0, 210.0)],
+        half_width: 3.5,
+    };
+    let near = around(vec![road], std::slice::from_ref(&line));
+    let short = shortfalls(&line, &near, RAIL_ROAD_CLEARANCE_M);
+    // beside the road from 20 m past the crossing to its end: short by 4 m
+    for y in [120.0, 160.0, 196.0] {
+        assert!(
+            short
+                .iter()
+                .any(|s| (s.at.1 - y).abs() < 2.1 && (s.shortfall_m - 4.0).abs() < 0.1),
+            "nothing short at y = {y}: {short:?}"
+        );
+    }
+    // at the crossing itself nothing
+    assert!(
+        short.iter().all(|s| (s.at.1 - 100.0).abs() > 8.0),
+        "{short:?}"
+    );
+}
