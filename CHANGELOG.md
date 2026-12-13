@@ -133,6 +133,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Dead-end caps (`*_6konec`) were laid the wrong way round: the road met the cap at its faded end, so a strip of bare ground showed between the last piece and the solid part of the cap. The road now enters a cap at its `le`/`pe` edge, where the game draws the road surface; the cached piece catalog is rebuilt once.
 - An end under another road that stops short of it is reported as `road_gap` ("does not reach the road it ends under") instead of `overlay_end_shows` with a distance (9 to 202 m) that no end under a road can show; the start of a road is reported only if the road gets pieces.
 - The in-game road check waits 240 s for the first acknowledgement of a run and 40 s for the later ones
   (`NAVES_ACK_TIMEOUT` sets the first in whole seconds): a map whose world class is `Sakhal` or `Nasdara` was still

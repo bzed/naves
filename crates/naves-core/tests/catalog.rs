@@ -95,6 +95,23 @@ fn used_backwards_a_piece_turns_the_other_way() {
 }
 
 #[test]
+fn the_road_enters_an_end_cap_at_its_le_pe_end() {
+    // the game's caps (`*_6konec`) draw the road surface at the `le`/`pe` edge and fade out towards `lb`/`pb`:
+    // the road joins at `le`/`pe`, the dead end is `lb`/`pb`
+    let c = synthetic_catalog();
+    let cap = piece(&c, Family::City, "city_6konec");
+    assert!(
+        near(cap.start.z, 3.125, 1e-6),
+        "enters at z {}",
+        cap.start.z
+    );
+    assert!(near(cap.end.z, -3.125, 1e-6), "ends at z {}", cap.end.z);
+    // and runs from there towards lb/pb, south in model coordinates
+    assert!(near(cap.start.heading.abs(), PI, 1e-9));
+    assert!(near(cap.chord(), 6.25, 1e-6));
+}
+
+#[test]
 fn straights_and_end_caps_are_told_apart() {
     let c = synthetic_catalog();
     assert_eq!(piece(&c, Family::Mud, "mud_25").kind, PieceKind::Straight);
