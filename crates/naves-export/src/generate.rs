@@ -5901,10 +5901,10 @@ pub fn paint_roads(
 
 /// Paints the beds of the railways on the ground (before the lots, paths and road beds, which are painted over it): every bed that is not under a bridge is painted along its line with
 /// its width and 2 m more, as [`SurfaceClass::Soil`]: the surface of the bed is gravel (design 5.2),
-/// and the ground has no gravel layer yet. The path of an abandoned line (its gravel path) lies on it, painted the same.
+/// and the ground has no gravel layer yet. The path of an abandoned line (its gravel path) lies on it, painted the same. The cells it paints are hard (edge width 0), like a road bed.
 pub fn paint_rails(surfaces: &mut SurfaceGrid, beds: &[RailBed]) {
     for bed in beds.iter().filter(|bed| bed.shaped) {
-        surfaces.stroke(
+        surfaces.stroke_hard(
             &bed.points,
             bed.width_m + ROAD_BED_MARGIN_M,
             SurfaceClass::Soil,

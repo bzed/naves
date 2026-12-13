@@ -501,3 +501,23 @@ fn a_lot_keeps_the_edge_it_has() {
     assert_eq!(surfaces.at(120.0, 120.0), SurfaceClass::Tarmac);
     assert_eq!(edge_at(&surfaces, 120.0, 120.0), 32, "a lot keeps its edge");
 }
+
+#[test]
+fn rail_bed_cells_are_hard() {
+    use naves_export::generate::{RailBed, paint_rails};
+    let mut surfaces = grass();
+    surfaces.fill_edge(32);
+    paint_rails(
+        &mut surfaces,
+        &[RailBed {
+            stretch: "rail".to_string(),
+            points: vec![(50.0, 100.0), (400.0, 100.0)],
+            width_m: 6.0,
+            shaped: true,
+            trackbed: false,
+        }],
+    );
+    assert_eq!(surfaces.at(200.0, 100.0), SurfaceClass::Soil, "painted");
+    assert_eq!(edge_at(&surfaces, 200.0, 100.0), 0, "a rail bed is hard");
+    assert_eq!(edge_at(&surfaces, 200.0, 300.0), 32, "the ground beside it");
+}
