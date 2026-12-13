@@ -590,7 +590,8 @@ points = [[47.5500, 12.9700], [47.5504, 12.9708]]
 radius_m = 6.0
 class = "tarmac"
 
-# an area: sand ground with a hard edge, the ring not closed
+# an area: sand ground whose own cells have a hard edge (the cells around it keep their width, see below),
+# the ring not closed
 [[area]]
 id = 2
 ring = [[47.5500, 12.9700], [47.5500, 12.9710], [47.5508, 12.9710], [47.5508, 12.9700]]
@@ -616,6 +617,12 @@ edge_m = "auto"
 | `edge_m` | 0 to 32 map metres, or `"auto"` |
 | `by` | `user` (default) or `ai` |
 
+`edge_m` is the width of the band **within the cells it paints**: the band of a pixel is governed by the edge width of
+the cell under that pixel. An area painted with `edge_m = 0` is therefore hard on its own side, but the neighbouring
+cells keep their (soft) width and still dither toward the area's class on their side of the border. To harden the
+whole border, also paint a strip of `edge_m = 0` around the area, or a brush stroke across the border, which hardens
+both sides.
+
 Every stroke and area needs `class`, `edge_m` or both; a field that is left out keeps what the cell has. At most
 10 000 strokes and 10 000 areas. The edits apply in ascending `id` order, so a later one wins over an earlier one.
 
@@ -631,8 +638,8 @@ The build applies them to the ground it decided, in this order, each in the orde
 
 A class edit marks the cells as edited, which is what the ground palette of a terrain tile weighs (a class with
 enough edited cells in a tile gets a material slot). An edit that only sets `edge_m` changes neither the class nor that
-mark. `"auto"` restores the class, or the width of `[ground] edge_m`, that the cell had before the first edit, and
-clears the mark: overlapping edits are erased in reverse.
+mark. `class = "auto"` restores the class that the cell had before the first edit and `edge_m = "auto"` sets the width of
+`[ground] edge_m` (not the width the cell had: a path cell stays soft), and `class = "auto"` also clears the mark: overlapping edits are erased in reverse.
 
 The map views of the editor and of `naves mcp` show the edits, so a change to the file is visible without a build.
 

@@ -186,7 +186,9 @@ above found. Every pixel of a tile is written in this order:
    two tiles that overlap write the same pixel the same way.
 2. The cell of the surface grid under the pixel holds an edge width in steps of 0.125 m (`u8`, 0 is hard). With 0,
    or when the nearest cell of another class is further away than the band can reach (a chamfer distance pre-pass
-   over the grid decides that without sampling), the pixel is its cell's class.
+   over the grid decides that without sampling), the pixel is its cell's class. Only the width of **this** cell
+   counts: a cell with 0 is hard on its own side, while a neighbouring cell with a soft width still samples the hard
+   cell's class and dithers toward it (so an area painted with `edge_m = 0` is hard inside and soft outside).
 3. Otherwise the ground is sampled at 24 points of a golden-angle spiral in a disc of half the edge width. The disc's
    centre wanders by up to a quarter of the edge width with a smooth hashed noise field (a lattice of 8 pixels, linearly
    interpolated), so the band does not follow the cell staircase. A sample counts `(1 - r)^2` of its radius `r`. The

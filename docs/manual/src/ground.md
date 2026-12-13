@@ -162,6 +162,11 @@ depends only on the position on the map, so a build is the same every time and t
 imagery the satellite image blends the colours of the two classes in the band; with imagery it is the photograph, as
 before.
 
+**Which cell's width counts:** the band of a pixel has the width of the cell under that pixel, not of the cell on the
+other side of the border. Where two classes meet with different widths, each side is dithered with its own width: a
+cell with width 0 is hard and shows only its own class, while a neighbouring cell with a soft width still mixes in the
+class of the hard one.
+
 **What stays hard:**
 
 - **Paths and road beds.** Cells that a path or a road covers have an edge of 0 whatever `edge_m` says, so the ground
@@ -173,7 +178,10 @@ before.
 
 **Ground edits** (`edits/ground.toml`, see [Project file](project-file.md#editsgroundtoml)) set the class and the edge
 width of the cells they paint, each stroke or area with `class`, `edge_m` or both; a field that is left out keeps what
-the cell has, and `"auto"` puts back what the map had before the edits. A class that edits painted on at least 16
+the cell has. `class = "auto"` puts back the class the map had before the edits. `edge_m = "auto"` puts back the
+project width `[ground] edge_m`, not the width the cell had before: a path cell stays soft after the eraser, and
+a class edit without `edge_m` over a path keeps the path's hard edge. An area painted with `edge_m = 0` is hard on its
+own side only: the cells around it keep their width and still dither toward it (see *Which cell's width counts*). A class that edits painted on at least 16
 square metres of a tile takes a slot of that tile before the other classes, the one with the most edited pixels first,
 so a hand-painted patch is not merged away as a rare class. If more than four classes of a tile qualify, the ones that
 do not fit are drawn with their nearest class.
