@@ -100,7 +100,7 @@ impl Surroundings {
     /// These surroundings with the ground of `base`: the clearance at a place is then at least the half of the bed, the width of the
     /// slope that the ground between the bed and the road's edge needs to fall from one height to the other (the difference over
     /// [`crate::rail::RAIL_CUT_SLOPE`] where the rail lies lower, over [`crate::rail::RAIL_FILL_SLOPE`] where it lies higher) and
-    /// [`SLOPE_VERGE_M`], and never less than the level-ground clearance.
+    /// `SLOPE_VERGE_M`, and never less than the level-ground clearance.
     #[must_use]
     pub fn with_ground(mut self, base: std::sync::Arc<crate::heightmap::Heightmap>) -> Self {
         self.ground = Some(base);
@@ -355,7 +355,7 @@ fn spread_field(line: &[Pt], base: &[Pt], push: &[Pt]) -> Vec<Pt> {
 
 /// The line `rail` moved sideways away from the roads of `around` that it is closer to than `clearance`. Nothing is moved within
 /// [`LEAD_M`] of either end (a switch, a bridge, a join to the stretch before or after, a cut at the map's edge), and from there the
-/// move may grow by a metre in 25 m, so the heading at both ends stays the line's own. The move is spread over at least [`TAPER_M`]
+/// move may grow by a metre in 25 m, so the heading at both ends stays the line's own. The move is spread over at least `TAPER_M`
 /// metres (25 m for each metre of push) on each side and smoothed so that the line bends gently away. `acceptable` is asked about the
 /// moved line (the build asks whether it stands in water the line did not): a line it refuses stays as it was. Returns the new line
 /// and the furthest any point of `rail` lies from it; `None` when nothing is short, when nothing could be moved (the line is then

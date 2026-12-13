@@ -247,6 +247,7 @@ fn a_lot_is_painted_tarmac_only_where_its_own_surface_tag_says_paved() {
             reroute: false,
             smooth: false,
             lots: true,
+            rail: false,
         },
         &|_| false,
         &[],
