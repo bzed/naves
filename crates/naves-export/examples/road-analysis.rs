@@ -9323,6 +9323,19 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
     println!("RAIL bridges {}", report.bridges);
     println!("RAIL signals {}", report.signals);
     println!("RAIL platforms {}", report.platforms);
+    // the ends of the platforms made (two for each), for the table of the stations
+    for o in generated
+        .objects
+        .iter()
+        .filter(|o| o.model == naves_core::rail::PLATFORM_START_MODEL)
+    {
+        println!(
+            "RAIL platform_end {} at ({:.1}, {:.1})",
+            o.id.as_ref().map_or("", |id| id.feature.as_str()),
+            o.x,
+            o.y
+        );
+    }
     println!("RAIL sets {:?}", report.sets);
     let count = |needle: &str| {
         generated
