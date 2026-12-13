@@ -400,6 +400,11 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
     ];
     let mut nodes = nodes;
     let mut node_tags: Vec<(i64, Vec<(&str, &str)>)> = Vec::new();
+    if hillside.is_some() {
+        // a signal in the middle of the line beside the road
+        nodes.push((174, lat_of(500.0), lon_of(500.0)));
+        node_tags.push((174, vec![("railway", "signal")]));
+    }
     if let Some((spacing, long)) = station {
         let (from, to, lead) = if long {
             (250.0, 750.0, 100.0)
@@ -441,7 +446,7 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         ways.push((42, vec![160, 161], vec![("highway", "tertiary")]));
     }
     if hillside.is_some() {
-        ways.push((26, vec![170, 171], vec![("railway", "rail")]));
+        ways.push((26, vec![170, 174, 171], vec![("railway", "rail")]));
         ways.push((36, vec![172, 173], vec![("highway", "tertiary")]));
     }
     if station.is_some() {
@@ -1195,6 +1200,28 @@ fn platform_starts(on: &naves_export::generate::Generated) -> usize {
         .iter()
         .filter(|o| o.model == naves_core::rail::PLATFORM_START_MODEL)
         .count()
+}
+
+#[test]
+fn a_signal_on_a_line_moved_away_from_a_road_is_made() {
+    // the line beside the road on the hillside is moved away from it (no longer through its nodes): its signal is found on the line
+    // of OpenStreetMap and made on the moved line
+    let (_dir, env, proj) = setup();
+    let project = project_full(
+        &proj,
+        rails_and(|w| {
+            w.rail = false;
+            w.road = false;
+            w.hillside = Some(2.0);
+        }),
+    );
+    let on = generate_with(&proj, &project, &env.tools(), stages(true), &quiet).unwrap();
+    let signals = on
+        .objects
+        .iter()
+        .filter(|o| o.model == naves_core::rail::SIGNAL_MODEL)
+        .count();
+    assert_eq!(signals, 1);
 }
 
 fn check_ground_between(rise: f64, grid: bool) {
