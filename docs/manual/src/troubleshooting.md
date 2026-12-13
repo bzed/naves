@@ -169,7 +169,7 @@ above or below the road there after the height solve: it runs beside the road on
 track where the line could not be moved away from it (the held ends of a line, a yard between roads, a sharp corner of the
 data on a road). A run of at most 3 such pieces, or a run that reaches a dead end of the line (a siding's or a yard's end), is
 not made, so the track has a short gap there; a longer run is kept and told, so that a main line is not cut. The message
-names the railway stretch, the road, how many pieces and their metres, and whether they are left out or kept; no bed is shaped under them either (the bed would cut into the road). Where the pieces at the end of a line are left out, its buffer stop stands at the end of the last piece that is made. A buffer stop that would still stand on a road is pulled back along its track until it is off the road (up to
+names the railway stretch, the road, how many pieces and their metres, and whether they are left out or kept; no bed is shaped under them either, in either height solve (the bed would cut into the road). Where the pieces at the end of a line are left out, its buffer stop stands at the end of the last piece that is made. A buffer stop that would still stand on a road is pulled back along its track until it is off the road (up to
 40 m, else it is left out), and the message says how far. Moving the road or the railway apart in the data, or tagging the
 crossing, closes it. Only the build reports it, not the GUI or the MCP tools.
 

@@ -2949,7 +2949,8 @@ impl RailTrack {
             .collect()
     }
 
-    /// The chains of the track with the width of each piece set to the bed of its stretch.
+    /// The chains of the track with the width of each piece set to the bed of its stretch; a piece left out on a road (R63,
+    /// R65) has width 0: no bed is shaped under it.
     #[must_use]
     pub fn sized_chains(&self) -> Vec<Vec<PlacedRoad>> {
         let widths: BTreeMap<&str, f64> = self
@@ -2963,10 +2964,17 @@ impl RailTrack {
                 chain
                     .iter()
                     .map(|piece| PlacedRoad {
-                        width: widths
-                            .get(piece.slot.stretch.as_str())
-                            .copied()
-                            .unwrap_or(piece.width),
+                        width: if self
+                            .on_road
+                            .contains(&(piece.slot.stretch.clone(), piece.slot.index))
+                        {
+                            0.0
+                        } else {
+                            widths
+                                .get(piece.slot.stretch.as_str())
+                                .copied()
+                                .unwrap_or(piece.width)
+                        },
                         ..piece.clone()
                     })
                     .collect()
@@ -7147,6 +7155,29 @@ mod tests {
         assert_eq!(low.on_road.len(), 1);
         let found = low.on_road_findings();
         assert!(found[0].message.contains("left out"), "{}", found[0].message);
+    }
+
+    #[test]
+    fn the_grid_solve_gets_no_bed_under_a_piece_left_out_on_a_road() {
+        // R65: the grid solve reads the bed of a piece from its width (rules::half_width_of); a piece left out on a road has none,
+        // so no bed rows are laid under it there
+        let mut second = placed("r");
+        second.slot.index = 1;
+        let mut track = RailTrack {
+            chains: vec![vec![placed("r"), second]],
+            beds: vec![RailBed {
+                stretch: "r".to_string(),
+                points: vec![(0.0, 0.0), (0.0, 20.0)],
+                width_m: 6.0,
+                shaped: true,
+                trackbed: false,
+            }],
+            ..RailTrack::default()
+        };
+        track.on_road.insert(("r".to_string(), 1));
+        let widths: Vec<f64> = track.sized_chains()[0].iter().map(|p| p.width).collect();
+        assert_eq!(widths.len(), 2);
+        assert!((widths[0] - 6.0).abs() < 1e-9 && widths[1].abs() < 1e-9, "{widths:?}");
     }
 
     #[test]
