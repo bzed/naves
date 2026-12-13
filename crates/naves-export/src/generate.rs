@@ -194,6 +194,65 @@ pub struct RailReport {
     pub clearance_after: Vec<ClearanceRun>,
 }
 
+/// Puts the joint of each branch stretch at the branch end of its turnout (`ties`, [`naves_core::profile::turnout_ties`]: `road`
+/// the stretch that carries the turnout, `rail` the branch) at the height of the turnout there: the height of the turnout's
+/// strip at the foot of the branch end on it. The turnout is rigid, its pitch is the chord of its own two joints, so its branch
+/// end stands where that chord does; the joint solve ties the two within its tolerance, the grid solve within a slack of the
+/// ground, and a centimetre of either is a step at the rail top (R37). `flat` are the pieces the strips' slots count.
+fn branch_starts_on_turnouts(strips: &mut [RoadStrip], flat: &[PlacedRoad], ties: &[LevelTie]) {
+    let on = |strip: &RoadStrip, k: usize, stretch: &str| {
+        strip
+            .slots
+            .get(k)
+            .and_then(|slot| flat.get(*slot))
+            .is_some_and(|piece| piece.slot.stretch == stretch)
+    };
+    for tie in ties {
+        // the height of the turnout's strip at the foot of the branch end
+        let mut best: Option<(f64, f64)> = None;
+        for strip in strips.iter() {
+            for (k, pair) in strip.joints.windows(2).enumerate() {
+                let [a, b] = pair else { continue };
+                if !on(strip, k, &tie.road) {
+                    continue;
+                }
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let length2 = dx * dx + dy * dy;
+                if length2 <= 1e-12 {
+                    continue;
+                }
+                let t = (((tie.at.0 - a.0) * dx + (tie.at.1 - a.1) * dy) / length2).clamp(0.0, 1.0);
+                let d = (a.0 + t * dx - tie.at.0).hypot(a.1 + t * dy - tie.at.1);
+                if best.is_none_or(|(least, _)| d < least) {
+                    best = Some((d, a.2 + t * (b.2 - a.2)));
+                }
+            }
+        }
+        let Some((_, height)) = best else { continue };
+        // the branch's joint at the branch end
+        let mut nearest: Option<(f64, usize, usize)> = None;
+        for (i, strip) in strips.iter().enumerate() {
+            for (j, joint) in strip.joints.iter().enumerate() {
+                let touches = on(strip, j, &tie.rail)
+                    || j.checked_sub(1).is_some_and(|k| on(strip, k, &tie.rail));
+                let d = (joint.0 - tie.at.0).hypot(joint.1 - tie.at.1);
+                if touches && d < BRANCH_END_REACH_M && nearest.is_none_or(|(least, ..)| d < least)
+                {
+                    nearest = Some((d, i, j));
+                }
+            }
+        }
+        if let Some((_, i, j)) = nearest
+            && let Some(joint) = strips.get_mut(i).and_then(|s| s.joints.get_mut(j))
+        {
+            joint.2 = height;
+        }
+    }
+}
+
+/// How far from the branch end of a turnout the first joint of its branch may lie, in metres ([`branch_starts_on_turnouts`]).
+const BRANCH_END_REACH_M: f64 = 0.5;
+
 impl RailTrack {
     /// The measures of the rail stage: `beds` are the rails' beds as the terrain was shaped to them
     /// ([`RailTrack::bed_strips`]) and `base` the ground before the shaping. Call it on the solved track, with its
@@ -1902,8 +1961,9 @@ const RAIL_GRADE_READ_TOLERANCE: f64 = 0.005;
 
 impl RailTrack {
     /// Sets the solved `strips` and the levels of the pieces from them.
-    fn solved(&mut self, strips: Vec<RoadStrip>) {
+    fn solved(&mut self, mut strips: Vec<RoadStrip>) {
         let flat: Vec<PlacedRoad> = self.chains.iter().flatten().cloned().collect();
+        branch_starts_on_turnouts(&mut strips, &flat, &self.branch_ties);
         self.levels = rail_levels(&flat, &strips)
             .into_iter()
             .zip(&flat)

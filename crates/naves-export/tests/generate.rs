@@ -206,17 +206,25 @@ fn tiff_of(data: &[f32], columns: u32, rows: u32, west: f64, north: f64, pixel: 
 /// A GeoTIFF of 0.00005 degree pixels around the map whose ground rises by `slope` (rise over run) towards the north of y = 500
 /// (the side of smaller y), with no hollow.
 fn dem_tilted(slope: f64) -> Vec<u8> {
-    let (west, north, pixel) = (12.96, 47.56, 0.00005);
+    dem_sloped(slope, 0.0)
+}
+
+/// A GeoTIFF of ground that rises by `north` metres for each metre to the north (y down) and by `east` for each metre to the east,
+/// 500 m high at the middle of the map.
+fn dem_sloped(north: f64, east: f64) -> Vec<u8> {
+    let (west, top, pixel) = (12.96, 47.56, 0.00005);
     let (columns, rows) = (600_u32, 400_u32);
     let mut data = Vec::new();
     for r in 0..rows {
-        let lat = north - (f64::from(r) + 0.5) * pixel;
+        let lat = top - (f64::from(r) + 0.5) * pixel;
         let y = (CENTRE.0 - lat) * 111_000.0 + MAP_M / 2.0;
-        for _ in 0..columns {
-            data.push(FLAT_M + (slope * (500.0 - y)) as f32);
+        for c in 0..columns {
+            let lon = west + (f64::from(c) + 0.5) * pixel;
+            let x = (lon - CENTRE.1) * 75_100.0 + MAP_M / 2.0;
+            data.push(FLAT_M + (north * (500.0 - y) + east * (x - 500.0)) as f32);
         }
     }
-    tiff_of(&data, columns, rows, west, north, pixel)
+    tiff_of(&data, columns, rows, west, top, pixel)
 }
 
 /// A project of 1000 m with a road, and with `with_rail` a standard gauge line, an abandoned line and a narrow gauge
@@ -245,6 +253,7 @@ fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
             trackbed_crossed: false,
             hillside: None,
             station: None,
+            tilt: None,
         },
     )
 }
@@ -289,6 +298,9 @@ struct Ways {
     /// at the given spacing (centre to centre), joined to it at both ends: from x = 250 to 750 when the flag is set, else a short
     /// one from x = 420 to 580 (too short to be moved far).
     station: Option<(f64, bool)>,
+    /// Ground that rises by the given metres for each metre to the east, no hollow; and with `station` a tertiary
+    /// road (way 47) at x = 300 across the station's track and its loop when the flag is set.
+    tilt: Option<(f64, bool)>,
 }
 
 /// [`project_with`], and with `beside` also a road (way 30) 4 m from the double track, inside its bed (way 20), the length of the map.
@@ -313,11 +325,14 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         trackbed_crossed,
         hillside,
         station,
+        tilt,
     } = ways;
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
     let dem = if let Some(rise) = hillside {
         dem_tilted(rise / 9.5)
+    } else if let Some((slope, _)) = tilt {
+        dem_sloped(0.0, slope)
     } else if deep && grade {
         // a ravine that a bridge starts in
         dem_with(100.0, 60.0)
@@ -401,6 +416,10 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
             (185, lat_of(500.0 + spacing), lon_of(to - lead)),
         ]);
         node_tags.push((186, vec![("railway", "station"), ("name", "Test")]));
+        nodes.extend([
+            (187, lat_of(440.0), lon_of(300.0)),
+            (188, lat_of(570.0), lon_of(300.0)),
+        ]);
     }
     let mut ways = Vec::new();
     if road {
@@ -428,6 +447,9 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
     if station.is_some() {
         ways.push((27, vec![180, 181, 186, 182, 183], vec![("railway", "rail")]));
         ways.push((37, vec![181, 184, 185, 182], vec![("railway", "rail")]));
+        if tilt.is_some_and(|t| t.1) {
+            ways.push((47, vec![187, 188], vec![("highway", "tertiary")]));
+        }
     }
     if lake {
         ways.push((
@@ -1011,6 +1033,98 @@ fn a_loop_too_close_to_a_platform_is_moved_away_from_it() {
     assert_eq!(platform_starts(&on), 4);
 }
 
+#[test]
+fn the_joints_of_a_graded_curve_meet_at_the_rail_top() {
+    check_curve_joints(false);
+}
+
+#[test]
+fn the_joints_of_a_graded_curve_meet_at_the_rail_top_in_the_grid_solve_with_a_crossing() {
+    check_curve_joints(true);
+}
+
+/// R37: the loop of a station on ground that rises 2 % to the east leaves the track and comes back to it with curves, turned and
+/// upright; at every joint of two pieces the rail tops of both, from the end poses of the catalog, meet within a centimetre. In the
+/// grid solve a road crosses the track and the loop on the curves.
+fn check_curve_joints(grid: bool) {
+    let (_dir, env, proj) = setup();
+    let mut project = project_full(
+        &proj,
+        rails_and(|w| {
+            w.rail = false;
+            w.road = false;
+            w.crossing = true;
+            w.station = Some((12.0, true));
+            w.tilt = Some((0.02, grid));
+        }),
+    );
+    if grid {
+        project.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    }
+    let on = generate_with(&proj, &project, &env.tools(), stages(true), &quiet).unwrap();
+    let catalog = naves_core::catalog::testing::synthetic_catalog();
+    let mut ends: Vec<(String, (f64, f64, f64))> = Vec::new();
+    let (mut curves, mut turned) = (0, 0);
+    for ((o, h), pitch) in on.objects.iter().zip(&on.heights).zip(&on.pitches) {
+        let Some(id) = o.id.as_ref() else { continue };
+        if id.preset != "rail" || id.slot >= naves_core::rail::POINT_SLOT_BASE {
+            continue;
+        }
+        let model = o.model.to_lowercase().replace('/', "\\");
+        let Some(piece) = catalog
+            .rail(naves_core::catalog::Family::Rail)
+            .iter()
+            .find(|p| p.model.to_lowercase() == model)
+        else {
+            continue;
+        };
+        if piece.part == naves_core::catalog::RailPart::Arc {
+            curves += 1;
+        }
+        let (sin, cos) = o.yaw.sin_cos();
+        for port in &piece.ports {
+            ends.push((
+                format!("{}/{}", id.feature, id.slot),
+                (
+                    o.x + port.x * cos + port.y * sin,
+                    o.y - port.x * sin + port.y * cos,
+                    f64::from(*h) + naves_core::rail::RAIL_TOP_Y + port.y * pitch.sin(),
+                ),
+            ));
+        }
+        if (piece.ports.first().map_or(0.0, |p| p.heading) - o.yaw).cos() < 0.0 {
+            turned += 1;
+        }
+    }
+    let mut joints = 0;
+    for (i, (a, pa)) in ends.iter().enumerate() {
+        for (b, pb) in ends.iter().skip(i + 1) {
+            if a == b || (pa.0 - pb.0).hypot(pa.1 - pb.1) > 0.05 {
+                continue;
+            }
+            joints += 1;
+            assert!(
+                (pa.2 - pb.2).abs() < 0.01,
+                "grid {grid}: the joint of {a} and {b} at ({:.1}, {:.1}): rail tops {:.3} and {:.3}",
+                pa.0,
+                pa.1,
+                pa.2,
+                pb.2
+            );
+        }
+    }
+    let pitched = on
+        .objects
+        .iter()
+        .zip(&on.pitches)
+        .filter(|(o, p)| o.id.as_ref().is_some_and(|id| id.preset == "rail") && p.abs() > 0.004)
+        .count();
+    assert!(pitched >= 20, "{pitched} pitched pieces");
+    assert!(turned >= 4, "{turned} turned pieces");
+    assert!(curves >= 4, "{curves} curves");
+    assert!(joints >= 30, "{joints} joints");
+}
+
 fn station_build(spacing: f64, long: bool) -> naves_export::generate::Generated {
     let (_dir, env, proj) = setup();
     let project = project_full(
@@ -1146,6 +1260,7 @@ fn side_by_side_rail_and_road_conflict_is_reported() {
             trackbed_crossed: false,
             hillside: None,
             station: None,
+            tilt: None,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1207,6 +1322,7 @@ fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
             trackbed_crossed: false,
             hillside: None,
             station: None,
+            tilt: None,
         },
     );
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
@@ -1254,6 +1370,7 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
             trackbed_crossed: false,
             hillside: None,
             station: None,
+            tilt: None,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1568,6 +1685,7 @@ fn with_the_grid_solve_the_crossing_objects_are_made_too() {
             trackbed_crossed: false,
             hillside: None,
             station: None,
+            tilt: None,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1594,6 +1712,7 @@ fn bridge_project(proj: &Path) -> Project {
             trackbed_crossed: false,
             hillside: None,
             station: None,
+            tilt: None,
         },
     )
 }
@@ -1619,6 +1738,7 @@ fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends()
             trackbed_crossed: false,
             hillside: None,
             station: None,
+            tilt: None,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1765,6 +1885,7 @@ fn a_rail_bridge_on_a_slope_keeps_the_rail_grade_in_the_grid_solve() {
             trackbed_crossed: false,
             hillside: None,
             station: None,
+            tilt: None,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1810,6 +1931,7 @@ fn the_track_after_a_bridge_it_cannot_continue_restarts_where_the_bridge_ends() 
             trackbed_crossed: false,
             hillside: None,
             station: None,
+            tilt: None,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1933,6 +2055,7 @@ fn check_pitched_joints(grid: bool) {
             trackbed_crossed: false,
             hillside: None,
             station: None,
+            tilt: None,
         },
     );
     if grid {
@@ -2145,6 +2268,7 @@ fn rails_and(more: impl FnOnce(&mut Ways)) -> Ways {
         trackbed_crossed: false,
         hillside: None,
         station: None,
+        tilt: None,
     };
     more(&mut ways);
     ways
