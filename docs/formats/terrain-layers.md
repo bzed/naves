@@ -178,7 +178,7 @@ grain of a dither is therefore about 1 to 3 m whatever the pixel size. Not measu
 
 ### How Náves writes a soft edge
 
-The soft band between two ground classes (`[ground] edge_m`, 4 m by default) is a dither of the mask, as the checks
+The soft band between two ground classes (`[ground] edge_m`, 8 m by default) is a dither of the mask, as the checks
 above found. Every pixel of a tile is written in this order:
 
 1. The pixel's integer **global mask coordinate** (column from the west, row from the north; negative in the overlap

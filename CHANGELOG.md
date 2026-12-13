@@ -101,7 +101,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- Existing projects now get soft edges of 4 m between ground classes by default, so the mask and the satellite image of
+- Existing projects now get soft edges of 8 m between ground classes by default, so the mask and the satellite image of
   every map change on its next build. `[ground] edge_m = 0` keeps the hard edges of before.
 
 - The agents' guide (the MCP tool `guide`) lists the tools by what they are for instead of one line each; each

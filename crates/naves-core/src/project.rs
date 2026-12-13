@@ -99,7 +99,7 @@ impl HeightSolve {
 pub const DEFAULT_GRASS_LINE_M: f64 = 2100.0;
 
 /// The width of the soft band between two ground classes of a project that does not set one, in map metres.
-pub const DEFAULT_EDGE_M: f64 = 4.0;
+pub const DEFAULT_EDGE_M: f64 = 8.0;
 
 /// The widths [`GroundSettings::edge_m`] accepts, in map metres: 0 is a hard edge, 32 the widest band the grid
 /// stores (it clamps to 31.875 m, its finest step).

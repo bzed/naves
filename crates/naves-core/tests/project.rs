@@ -407,10 +407,10 @@ fn with_ground_edge(edge: &str) -> String {
 }
 
 #[test]
-fn ground_edge_default_is_4() {
+fn ground_edge_default_is_8() {
     let p = Project::parse(&base()).unwrap();
-    assert!(close(p.ground.edge_m, 4.0), "{}", p.ground.edge_m);
-    assert!(close(GroundSettings::default().edge_m, 4.0));
+    assert!(close(p.ground.edge_m, 8.0), "{}", p.ground.edge_m);
+    assert!(close(GroundSettings::default().edge_m, 8.0));
     assert!(close(p.ground.edge_m, naves_core::project::DEFAULT_EDGE_M));
     // the default does not appear in the file: a project without `[ground]` saves as before
     assert!(!toml::to_string(&p).unwrap().contains("edge_m"));

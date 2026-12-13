@@ -150,7 +150,7 @@ one with `climate = "temperate"`, no sand and no glacier.
 Where one ground class ends and the next begins, the game would show a straight line. Náves softens it: the two
 classes mix over a band, so a forest floor fades into the meadow beside it and snow breaks up into the rock below it.
 
-**How wide:** `[ground] edge_m` (4 m by default, 0 to 32) is the width of the band in metres of the map. 0 is a hard
+**How wide:** `[ground] edge_m` (8 m by default, 0 to 32) is the width of the band in metres of the map. 0 is a hard
 edge. Widths are kept in steps of 0.125 m, so the largest is 31.875 m and `edge_m = 32` is that.
 
 **What the band looks like:** the game draws one ground layer at each point and does not blend two. Náves therefore
@@ -194,7 +194,7 @@ grass, where neither source says anything) and `[ground] snow_line_m` (the clima
 by `scale.height` like every other height; see [Project file](project-file.md). The climate itself is `climate` at the
 top of `naves.toml`.
 
-`[ground] edge_m` (4 m by default, 0 to 32) is the width of the soft band between two ground classes; see
+`[ground] edge_m` (8 m by default, 0 to 32) is the width of the soft band between two ground classes; see
 [Soft edges](#soft-edges).
 
 The snow line also reaches into the land cover: where the land cover calls a cell bare ground, grassland or moss and
