@@ -82,7 +82,9 @@ pub struct Stretch {
     /// Tagged `highway=*_link`: the ramp or slip road of the class it is held as (`motorway_link` is a motorway piece,
     /// not a class of its own). The ramp of a levelled crossing may be dropped (see [`drop_levelled_ramps`]).
     pub link: bool,
-    /// Tagged `highway=unclassified` (held as the tertiary family): no barriers at a level crossing.
+    /// Tagged `highway=unclassified` (held as the tertiary family) all along: no barriers at a level crossing. Not one
+    /// of the attributes that cut a stretch: a tertiary road that goes on as an unclassified one is one stretch, and
+    /// that stretch is not unclassified (a level crossing on it keeps its barriers, the higher class wins).
     pub unclassified: bool,
     /// An abandoned railway (a trackbed): a path on the old line. It keeps the rail's profile limits but ranks below
     /// every road and asks no more clearance than a road. Set by the build's rail stage.
@@ -196,7 +198,6 @@ struct Attrs {
     plan: bool,
     earthwork: bool,
     link: bool,
-    unclassified: bool,
     /// An abandoned railway (only its trackbed is made): not a road's attribute, cuts a railway from an active line.
     trackbed_only: bool,
     /// The number of tracks of a railway (1 for a road).
@@ -217,6 +218,9 @@ struct Seg {
     oneway: Oneway,
     /// Not part of `attrs` either: the surface tag counts metres, it does not cut.
     paving: Option<Paving>,
+    /// Tagged `highway=unclassified`. Not part of `attrs`: the tag decides only the barriers at a level crossing and
+    /// must not cut a tertiary road that goes on as an unclassified one (see [`Stretch::unclassified`]).
+    unclassified: bool,
 }
 
 impl Seg {
@@ -273,11 +277,18 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
                 plan: false,
                 earthwork: true,
                 link: false,
-                unclassified: false,
                 trackbed_only,
                 tracks,
             };
-            push_segments(&mut segs, feature, attrs, false, Oneway::default(), None);
+            push_segments(
+                &mut segs,
+                feature,
+                attrs,
+                false,
+                Oneway::default(),
+                None,
+                false,
+            );
             continue;
         }
         let FeatureKind::Road {
@@ -310,11 +321,18 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             plan,
             earthwork,
             link,
-            unclassified,
             trackbed_only: false,
             tracks: 1,
         };
-        push_segments(&mut segs, feature, attrs, use_sidepath, oneway, paving);
+        push_segments(
+            &mut segs,
+            feature,
+            attrs,
+            use_sidepath,
+            oneway,
+            paving,
+            unclassified,
+        );
     }
     segs
 }
@@ -327,6 +345,7 @@ fn push_segments(
     use_sidepath: bool,
     oneway: Oneway,
     paving: Option<Paving>,
+    unclassified: bool,
 ) {
     let pairs = feature.nodes.iter().zip(&feature.points);
     for ((&a, &pa), (&b, &pb)) in pairs.clone().zip(pairs.skip(1)) {
@@ -341,6 +360,7 @@ fn push_segments(
                 use_sidepath,
                 oneway,
                 paving,
+                unclassified,
             });
         }
     }
@@ -358,6 +378,8 @@ struct Walked {
     /// The metres of its segments whose way is tagged paved and unpaved.
     paved_m: f64,
     unpaved_m: f64,
+    /// Every segment is tagged `highway=unclassified`.
+    unclassified: bool,
     /// Every node on it is a plain joint: nothing marks where it starts.
     ring: bool,
 }
@@ -897,7 +919,6 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
             plan: false,
             earthwork: true,
             link: false,
-            unclassified: false,
             trackbed_only: false,
             tracks: 1,
         }),
@@ -908,6 +929,10 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
             .any(|&(i, _)| segs.get(i).is_some_and(|x| x.use_sidepath)),
         paved_m,
         unpaved_m,
+        unclassified: !seq.is_empty()
+            && seq
+                .iter()
+                .all(|&(i, _)| segs.get(i).is_some_and(|x| x.unclassified)),
         ring,
     }
 }
@@ -967,7 +992,7 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
         plan: w.attrs.plan,
         earthwork: w.attrs.earthwork,
         link: w.attrs.link,
-        unclassified: w.attrs.unclassified,
+        unclassified: w.unclassified,
         path: false,
     })
 }

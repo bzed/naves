@@ -246,7 +246,8 @@ Where a road and a railway cross, the crossing is **level** when OpenStreetMap t
 height within 20 m on each side of the crossing); both are then held at one height, the railway keeping its grade limit and
 the road a hump only within its own, and a crossing block (`Rail_Crossing_Block_10` or `_25`, by the width of the road;
 `Rail_Crossing_Block_Small` on a narrow-gauge line) lies on the track, with a barrier (`Rail_Crossing_Barrier`) on each
-side on roads of class tertiary and above. A bridge or a junction piece of the road at the crossing means there is no level
+side on roads of class tertiary and above (not on a road that is `highway=unclassified` all along between two junctions;
+a tertiary road that goes on as an unclassified one keeps them). A bridge or a junction piece of the road at the crossing means there is no level
 crossing: the bridge passes over (a level-crossing tag on a bridge is ignored); a junction piece covers the crossing, with no
 block, and the road's surface is held at the rail heads there (in both height solves), so the rails do not stand above it. An untagged crossing over more difference
 in height makes a bridge of the road on the higher ground, which keeps 5.5 m over the rail (a railway bridge over a road

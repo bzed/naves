@@ -1829,3 +1829,43 @@ fn lines_without_a_direction_give_none() {
         assert!(junction_angles(&ray(180.0, 50.0), &ray(0.0, 50.0), &[bad]).is_none());
     }
 }
+
+/// A road tagged `highway=unclassified` (held as the tertiary family, like the tertiary road before it).
+fn unclassified_road(way: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
+    let mut f = road(way, nodes, points);
+    if let FeatureKind::Road { unclassified, .. } = &mut f.kind {
+        *unclassified = true;
+    }
+    f
+}
+
+#[test]
+fn a_tertiary_road_going_on_as_an_unclassified_one_is_one_stretch() {
+    // the tag decides only the barriers at a level crossing: it must not cut the road into two stretches
+    let g = build_graph(&[
+        road(1, &[1, 2, 3], &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)]),
+        unclassified_road(2, &[3, 4, 5], &[(100.0, 0.0), (150.0, 0.0), (200.0, 0.0)]),
+    ]);
+    assert_eq!(ids(&g), vec!["1:1-5"]);
+    assert!(g.crossings.is_empty(), "{:?}", g.crossings);
+    // partly tertiary: the stretch counts as tertiary, so a level crossing on it keeps its barriers
+    assert!(!g.stretches[0].unclassified);
+    assert!(naves_core::rail::has_barriers(
+        g.stretches[0].family,
+        g.stretches[0].unclassified
+    ));
+}
+
+#[test]
+fn a_stretch_that_is_unclassified_all_along_has_no_barriers() {
+    let g = build_graph(&[
+        unclassified_road(1, &[1, 2, 3], &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)]),
+        unclassified_road(2, &[3, 4, 5], &[(100.0, 0.0), (150.0, 0.0), (200.0, 0.0)]),
+    ]);
+    assert_eq!(ids(&g), vec!["1:1-5"]);
+    assert!(g.stretches[0].unclassified);
+    assert!(!naves_core::rail::has_barriers(
+        g.stretches[0].family,
+        g.stretches[0].unclassified
+    ));
+}
