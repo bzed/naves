@@ -351,6 +351,59 @@ fn a_rail_point_on_a_moved_line_is_found_by_the_line_of_openstreetmap() {
     assert!((points[0].point.0 - 100.0).abs() < 1e-6 && (points[0].point.1 - 3.0).abs() < 1e-6);
 }
 
+/// The lines of OpenStreetMap of moved stretches, by id.
+type OsmLines = BTreeMap<String, Vec<(f64, f64)>>;
+
+/// A rail stretch from (0, 0) to (200, 0) with a signal at (100, 0), its line moved sideways by `by` metres in the middle.
+fn signal_on_a_line_moved_by(by: f64) -> (RoadGraph, RailNode, OsmLines) {
+    let mut graph = build_graph(&[rail(
+        10,
+        &[1, 2, 3],
+        &[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)],
+    )]);
+    let rail_at = graph
+        .stretches
+        .iter()
+        .position(|s| s.family == Family::Rail)
+        .unwrap();
+    let osm = graph.stretches[rail_at].points.clone();
+    let id = graph.stretches[rail_at].id.clone();
+    graph.stretches[rail_at].points = vec![(0.0, 0.0), (50.0, by), (150.0, by), (200.0, 0.0)];
+    let signal = RailNode {
+        id: 44,
+        point: (100.0, 0.0),
+        tags: BTreeMap::from([("railway".to_string(), "signal".to_string())]),
+    };
+    (graph, signal, BTreeMap::from([(id, osm)]))
+}
+
+#[test]
+fn a_signal_on_a_line_moved_7_m_is_found() {
+    // a move away from a road reaches MAX_PUSH_M (8 m), a widened curve moves its line further: the point is still found
+    let (graph, signal, osm) = signal_on_a_line_moved_by(7.0);
+    let points = naves_core::railgraph::rail_points_moved(&graph, &[signal], &osm);
+    assert_eq!(points.len(), 1, "{points:?}");
+    assert!((points[0].point.1 - 7.0).abs() < 1e-6, "{points:?}");
+}
+
+#[test]
+fn a_signal_on_a_line_moved_beyond_the_reach_is_told() {
+    // a point whose moved line lies further than any move from its line of OpenStreetMap is not put on it: it is told, not lost
+    // silently
+    let (graph, signal, osm) = signal_on_a_line_moved_by(30.0);
+    let (points, lost) =
+        naves_core::railgraph::rail_points_moved_with_lost(&graph, &[signal], &osm);
+    assert_eq!(points, Vec::new());
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(lost[0].node, 44);
+    assert_eq!(lost[0].point, (100.0, 0.0));
+    assert!((lost[0].moved_m - 30.0).abs() < 1e-6, "{lost:?}");
+    let (graph, signal, osm) = signal_on_a_line_moved_by(7.0);
+    let (points, lost) =
+        naves_core::railgraph::rail_points_moved_with_lost(&graph, &[signal], &osm);
+    assert_eq!((points.len(), lost.len()), (1, 0));
+}
+
 #[test]
 fn a_rail_point_on_a_part_of_a_moved_line_is_found_on_that_part() {
     // a moved stretch that was cut in two later (a bridge span): both parts keep the line of OpenStreetMap of the whole; the

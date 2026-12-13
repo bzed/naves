@@ -620,6 +620,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RailInWater,
         Rule::RailTunnelOmitted,
         Rule::RailSwitchPlain,
+        Rule::RailPointLost,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -2568,8 +2569,8 @@ fn every_rail_rule_has_its_entry_in_the_manual() {
         .into_iter()
         .filter(|r| r.id().starts_with("rail_") || *r == Rule::RoadRailConflict)
         .collect();
-    // the ten rules of the rail stage, the level crossing step and the plain switch
-    assert_eq!(rail.len(), 12, "{rail:?}");
+    // the ten rules of the rail stage, the level crossing step, the plain switch and the lost point
+    assert_eq!(rail.len(), 13, "{rail:?}");
     for rule in rail {
         assert!(
             page.contains(&format!("**`{}` (warning)**", rule.id())),

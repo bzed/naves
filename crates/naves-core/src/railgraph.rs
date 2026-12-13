@@ -12,9 +12,15 @@ use crate::roadnet::{RoadGraph, polyline_length};
 /// How far from a rail stretch a point may lie and still be on it, in map metres.
 pub const ON_LINE_M: f64 = 0.5;
 
+/// How far a widened curve may move a rail line off its line of OpenStreetMap and still keep the points found on it, in map
+/// metres: the widening has no cap of its own (the 2048 example moves up to 9 m in one run and 12 to 14 m in others, some of that
+/// with a move away from a road on top).
+const WIDEN_REACH_M: f64 = 8.0;
+
 /// How far a moved rail stretch may lie from a point found on its line of OpenStreetMap ([`rail_points_moved`]), in map metres:
-/// more than the furthest move away from a road.
-const MOVED_REACH_M: f64 = 6.0;
+/// the furthest move away from a road ([`crate::railclear::MAX_PUSH_M`]) and a widened curve. A point beyond it is told
+/// ([`rail_points_moved_with_lost`]).
+pub const MOVED_REACH_M: f64 = crate::railclear::MAX_PUSH_M + WIDEN_REACH_M;
 
 /// How much the distance to the moved line counts against the distance to the line of OpenStreetMap when two stretches have a
 /// point on their lines of OpenStreetMap (the parts of one stretch, cut later, share the line of the whole).
@@ -124,7 +130,32 @@ pub fn rail_points_moved(
     nodes: &[RailNode],
     osm_lines: &std::collections::BTreeMap<String, Vec<(f64, f64)>>,
 ) -> Vec<RailPointAt> {
+    rail_points_moved_with_lost(graph, nodes, osm_lines).0
+}
+
+/// A railway point that lies on the line of OpenStreetMap of a moved stretch whose moved line is further than [`MOVED_REACH_M`]
+/// from it: it is put on no stretch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LostPoint {
+    /// The OpenStreetMap node id.
+    pub node: i64,
+    /// What it is.
+    pub kind: RailPointKind,
+    /// Where it is, in map metres.
+    pub point: (f64, f64),
+    /// How far the nearest moved line lies from it, in map metres.
+    pub moved_m: f64,
+}
+
+/// [`rail_points_moved`] and the points it found on a line of OpenStreetMap but could not put on the moved line (too far from it).
+#[must_use]
+pub fn rail_points_moved_with_lost(
+    graph: &RoadGraph,
+    nodes: &[RailNode],
+    osm_lines: &std::collections::BTreeMap<String, Vec<(f64, f64)>>,
+) -> (Vec<RailPointAt>, Vec<LostPoint>) {
     let mut found = Vec::new();
+    let mut lost = Vec::new();
     for node in nodes {
         let Some(kind) = node
             .tags
@@ -165,6 +196,8 @@ pub fn rail_points_moved(
         // (a moved stretch by its line of OpenStreetMap, the place then the nearest of the moved line, within MOVED_REACH_M; of the
         // parts of a stretch cut later, which share the line of the whole, the part whose line is nearest)
         let mut best: Option<(f64, usize, f64, (f64, f64))> = None;
+        // the nearest moved line of the stretches the point lies on by their lines of OpenStreetMap but that are out of reach
+        let mut beyond: Option<f64> = None;
         for (index, stretch) in graph.stretches.iter().enumerate() {
             if stretch.family.line_kind() != LineKind::Rail {
                 continue;
@@ -179,7 +212,11 @@ pub fn rail_points_moved(
                 continue;
             }
             let found = if osm.is_some() {
-                nearest_along(&stretch.points, node.point)
+                let moved = nearest_along(&stretch.points, node.point);
+                if let Some((far, ..)) = moved.filter(|(moved, ..)| *moved > MOVED_REACH_M) {
+                    beyond = Some(beyond.map_or(far, |least: f64| least.min(far)));
+                }
+                moved
                     .filter(|(moved, ..)| *moved <= MOVED_REACH_M)
                     .map(|(moved, along, foot)| (gap + MOVED_WEIGHT * moved, along, foot))
             } else {
@@ -200,6 +237,13 @@ pub fn rail_points_moved(
                 point,
                 tags: node.tags.clone(),
             });
+        } else if let Some(moved_m) = beyond {
+            lost.push(LostPoint {
+                node: node.id,
+                kind,
+                point: node.point,
+                moved_m,
+            });
         }
     }
     found.sort_by(|a, b| {
@@ -208,7 +252,7 @@ pub fn rail_points_moved(
             .then(a.along_m.total_cmp(&b.along_m))
             .then(a.node.cmp(&b.node))
     });
-    found
+    (found, lost)
 }
 
 /// The point of the segment `a`-`b` nearest to `p` and its place along the segment from 0 to 1.

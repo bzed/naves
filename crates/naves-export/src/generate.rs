@@ -1781,6 +1781,8 @@ pub struct RailTrack {
     pub platforms_made: usize,
     /// The platforms that were left out for lack of room, as findings (`road_rail_conflict`).
     platform_violations: Vec<Violation>,
+    /// The railway points on a moved line too far from it to be made, as findings (`rail_point_lost`).
+    point_violations: Vec<Violation>,
     /// The length of the lines of the stretches that carry pieces of track or bridge (not a trackbed, not a tunnel, not one
     /// that was left out or clipped away), in metres.
     pub track_m: f64,
@@ -1880,6 +1882,35 @@ fn clearance_table(
         }
     }
     out
+}
+
+/// The `rail_point_lost` findings of the signals, buffer stops, stations, halts and stops of `lost`.
+fn lost_point_findings(lost: &[naves_core::railgraph::LostPoint]) -> Vec<Violation> {
+    use naves_core::railgraph::RailPointKind;
+    lost.iter()
+        .filter(|p| {
+            matches!(
+                p.kind,
+                RailPointKind::Signal
+                    | RailPointKind::BufferStop
+                    | RailPointKind::Station
+                    | RailPointKind::Halt
+                    | RailPointKind::Stop
+            )
+        })
+        .map(|p| Violation {
+            rule: Rule::RailPointLost,
+            at: p.point,
+            message: format!(
+                "railway {:?} node {} lies {:.1} m from its moved line, more than the {:.0} m a line is moved (away from a road, \
+                 in a widened curve): it is not made",
+                p.kind,
+                p.node,
+                p.moved_m,
+                naves_core::railgraph::MOVED_REACH_M
+            ),
+        })
+        .collect()
 }
 
 /// The `road_rail_conflict` findings of the runs that the move could not give their clearance.
@@ -2078,18 +2109,24 @@ impl RailTrack {
                     .unwrap_or(naves_core::rail::RAIL_BED_SINGLE_M),
             })
             .collect();
-        // a line moved off its line of OpenStreetMap (away from a road, widened in a curve) finds its points by that line
-        self.points =
-            naves_core::railgraph::rail_points_moved(joined, nodes, &self.rails.osm_lines)
-                .into_iter()
-                .filter(|p| match p.kind {
-                    RailPointKind::Signal | RailPointKind::BufferStop => true,
-                    RailPointKind::Station | RailPointKind::Halt | RailPointKind::Stop => {
-                        !joined.stretches.get(p.stretch).is_some_and(|s| s.bridge)
-                    }
-                    _ => false,
-                })
-                .collect();
+        // a line moved off its line of OpenStreetMap (away from a road, widened in a curve) finds its points by that line; a point
+        // too far from the moved line is told
+        let (found, lost) = naves_core::railgraph::rail_points_moved_with_lost(
+            joined,
+            nodes,
+            &self.rails.osm_lines,
+        );
+        self.points = found
+            .into_iter()
+            .filter(|p| match p.kind {
+                RailPointKind::Signal | RailPointKind::BufferStop => true,
+                RailPointKind::Station | RailPointKind::Halt | RailPointKind::Stop => {
+                    !joined.stretches.get(p.stretch).is_some_and(|s| s.bridge)
+                }
+                _ => false,
+            })
+            .collect();
+        self.point_violations = lost_point_findings(&lost);
         self.platforms = platforms.to_vec();
     }
 
@@ -5804,9 +5841,13 @@ pub fn generate_from(
         violations.append(&mut roads.grid_findings);
         sort_violations(&mut violations);
     }
-    if !rail_track.violations.is_empty() || !rail_track.platform_violations.is_empty() {
+    if !rail_track.violations.is_empty()
+        || !rail_track.platform_violations.is_empty()
+        || !rail_track.point_violations.is_empty()
+    {
         violations.append(&mut rail_track.violations);
         violations.append(&mut rail_track.platform_violations);
+        violations.append(&mut rail_track.point_violations);
         sort_violations(&mut violations);
     }
     let found = roads.conformed.as_ref().map_or_else(Vec::new, |conformed| {
@@ -6838,6 +6879,23 @@ mod tests {
         };
         assert_eq!(told((620.0, 630.0)).len(), 0);
         assert_eq!(told((700.0, 600.0)).len(), 1);
+    }
+
+    #[test]
+    fn a_signal_too_far_from_its_moved_line_is_told() {
+        use naves_core::railgraph::{LostPoint, RailPointKind};
+        let lost = |kind| LostPoint {
+            node: 7,
+            kind,
+            point: (1.0, 2.0),
+            moved_m: 30.0,
+        };
+        let found =
+            lost_point_findings(&[lost(RailPointKind::Signal), lost(RailPointKind::Switch)]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].rule, Rule::RailPointLost);
+        assert_eq!(found[0].at, (1.0, 2.0));
+        assert!(found[0].message.contains("30.0 m"), "{}", found[0].message);
     }
 
     #[test]

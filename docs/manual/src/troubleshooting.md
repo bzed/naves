@@ -155,6 +155,12 @@ game are full size, but a map scaled down (1:2) halves the spacing of the yard t
 together for a turnout, and every switch there stays plain and is reported here. That is accepted: the build does not bend the
 turnout or relax its limits to get one in. Only the build reports it, not the GUI or the MCP tools.
 
+**`rail_point_lost` (warning)**
+A signal, buffer stop, station, halt or stop of OpenStreetMap lies on a railway line that was moved (away from a road, or
+widened in a curve) so far that its moved line is more than 16 m from the node (the 8 m a line is moved from a road and 8 m
+for a widened curve). The point is not made; the message gives the node and how far the moved line lies. Nothing else
+changes. Only the build reports it, not the GUI or the MCP tools.
+
 **`rail_in_water` (warning)**
 A railway (its track, or the trackbed of an abandoned line) lies on ground that is in a lake or other water area of
 OpenStreetMap, with no bridge over it. The line is looked at every 5 m and there is one finding for each run in the water,

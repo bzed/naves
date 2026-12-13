@@ -219,11 +219,15 @@ pub enum Rule {
     /// stretch is shorter than the turnout, the stretches after it cannot be fitted from the turnout's ports or the set has no
     /// turnout of that hand. The three stretches stay plain track and join pose to pose where they can. The message says why.
     RailSwitchPlain,
+    /// A signal, buffer stop, station or halt of OpenStreetMap on a railway line that was moved away from a road or widened in a
+    /// curve further than [`crate::railgraph::MOVED_REACH_M`] from it: no object is made for it (warning). The message gives
+    /// how far the moved line lies.
+    RailPointLost,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 68] = [
+    pub const ALL: [Rule; 69] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -292,6 +296,7 @@ impl Rule {
         Rule::RailInWater,
         Rule::RailTunnelOmitted,
         Rule::RailSwitchPlain,
+        Rule::RailPointLost,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -314,6 +319,7 @@ impl Rule {
                 | Rule::RailInWater
                 | Rule::RailTunnelOmitted
                 | Rule::RailSwitchPlain
+                | Rule::RailPointLost
         )
     }
 
@@ -389,6 +395,7 @@ impl Rule {
             Rule::RailInWater => "rail_in_water",
             Rule::RailTunnelOmitted => "rail_tunnel_omitted",
             Rule::RailSwitchPlain => "rail_switch_plain",
+            Rule::RailPointLost => "rail_point_lost",
         }
     }
 }
