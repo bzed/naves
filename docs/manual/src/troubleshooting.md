@@ -201,7 +201,9 @@ it (a ditch and a verge, not less than half the bed plus 1.5 m): the line is mov
 bigger move cannot be followed by the track), and the bed's cut or fill makes the room it stands on; the road never moves. If the
 track cannot follow the moved line it is laid on the line of OpenStreetMap again. The room is measured once, on the line of
 OpenStreetMap: where the ground falls between the track and a road whose edge is within 15 m, the slope between them counts (never
-more than 15 m in all), a road further up a hillside only needs the 6 m; a road that ends within 5 m of the line is a crossing
+more than 15 m in all; the height of the road counts at its centre line), a road further up a hillside only needs the 6 m;
+the ground between the bed and such a road is one even slope from the edge of the bed to the road's edge, in both height
+solves; a road that ends within 5 m of the line is a crossing
 there, not a road beside it. A line is moved only where that lessens what is short in all (a track between two roads is not moved
 from one towards the other), and the line the fit lays is kept only where it lacks less than the line of OpenStreetMap would. Where
 the line cannot be moved far enough (an end of the line, a switch or a bridge holds it) the finding says how many metres of the

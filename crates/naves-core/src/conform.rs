@@ -1500,6 +1500,27 @@ pub fn conform_held(
     })
 }
 
+/// The flags of [`conform_held`] that hold every vertex of `base` except the ones within the width of one of `strips` (and half a
+/// cell), which keep their flag of `held` (empty: not held): a shaping with them changes the ground under the strips and nothing
+/// around it.
+#[must_use]
+pub fn held_but_under(base: &Heightmap, strips: &[RoadStrip], held: &[bool]) -> Vec<bool> {
+    let size = usize::try_from(base.size).unwrap_or(0);
+    let grid = Grid {
+        size,
+        cell: f64::from(base.cell_m),
+    };
+    let mut out = vec![true; size * size];
+    for strip in strips {
+        for vertex in core_vertices(strip, grid, strip.half_width + grid.cell / 2.0).into_keys() {
+            if let Some(flag) = out.get_mut(vertex) {
+                *flag = held.get(vertex).copied().unwrap_or(false);
+            }
+        }
+    }
+    out
+}
+
 /// Shapes `base` to fit `strips` and to the decks of `bridges`; `base` itself is not changed. Lots are not shaped:
 /// see [`conform_areas`].
 ///

@@ -264,13 +264,13 @@ fn a_road_far_up_a_hillside_is_no_neighbour() {
 
 #[test]
 fn the_push_on_a_hillside_moves_the_line_by_what_the_line_lacked_and_no_further() {
-    // the ground falls away from the road at 1:2; at the track (6 m from the road's edge) it is 3 m lower, so the room needed is the
+    // the ground falls away from the road's edge at 1:2; at the track (6 m from it) it is 3 m lower, so the room needed is the
     // bed's half, 4.5 m of cut slope and the ditch: 8.5 m, 2.5 m more than there is. Measured on the line as it was, the move is
     // 2.5 m; measured again on the moved line the fall grows with every metre and the move chases it to the cap
     let road = road_at(100.0, 3.5);
     let line: Vec<(f64, f64)> = (0..=100).map(|k| (109.5, f64::from(k) * 4.0)).collect();
     let hill = around(vec![road], std::slice::from_ref(&line))
-        .with_ground(ground(200, |x| 100.0 - (x - 103.5) * 0.5));
+        .with_ground(ground(200, |x| 100.0 - (x - 103.5).max(0.0) * 0.5));
     let (pushed, _) = push_from_roads(&line, &hill, RAIL_ROAD_CLEARANCE_M, &accept).unwrap();
     let middle = pushed.iter().find(|p| (p.1 - 200.0).abs() < 2.0).unwrap();
     let need =

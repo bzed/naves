@@ -2382,6 +2382,77 @@ impl RailTrack {
         naves_core::railbed::raise_at_crossings(&beds, &raises, &on)
     }
 
+    /// The ground between the beds of the track and the roads beside it, as strips the terrain is shaped to
+    /// ([`naves_core::railclear::earthwork_between`], ruling R52): one slope from the rail's solved height to the road's (`strips`,
+    /// the roads' solved strips) from the bed's edge to the road's edge. Abandoned lines and stretches whose bed is not shaped (a
+    /// bridge) get none.
+    #[must_use]
+    pub fn earthwork_between(&self, strips: &[RoadStrip]) -> Vec<RoadStrip> {
+        if self.neighbours.is_empty() {
+            return Vec::new();
+        }
+        let stretches = self.piece_stretches();
+        let road_height = |i: usize, q: (f64, f64)| -> Option<f64> {
+            let reach = self.neighbours.get(i)?.half_width + 1.0;
+            let mut best: Option<(f64, f64)> = None;
+            for strip in strips {
+                for pair in strip.joints.windows(2) {
+                    let [a, b] = pair else { continue };
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let len2 = dx * dx + dy * dy;
+                    let t = if len2 > 0.0 {
+                        (((q.0 - a.0) * dx + (q.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let gap = (q.0 - a.0 - t * dx).hypot(q.1 - a.1 - t * dy);
+                    if gap <= reach && best.is_none_or(|(g, _)| gap < g) {
+                        best = Some((gap, a.2 + t * (b.2 - a.2)));
+                    }
+                }
+            }
+            best.map(|(_, h)| h)
+        };
+        let mut out = Vec::new();
+        for bed in self.beds.iter().filter(|b| b.shaped && !b.trackbed) {
+            for strip in &self.strips {
+                // the runs of the strip's segments that are this stretch's, as profiles
+                let mut profile: Vec<(f64, f64, f64)> = Vec::new();
+                for (k, pair) in strip.joints.windows(2).enumerate() {
+                    let [a, b] = pair else { continue };
+                    let on = strip
+                        .slots
+                        .get(k)
+                        .and_then(|slot| stretches.get(*slot))
+                        .is_some_and(|s| *s == bed.stretch)
+                        && !strip.bridge.get(k).copied().unwrap_or(false);
+                    if on {
+                        if profile.is_empty() {
+                            profile.push(*a);
+                        }
+                        profile.push(*b);
+                    } else if !profile.is_empty() {
+                        out.extend(naves_core::railclear::earthwork_between(
+                            &std::mem::take(&mut profile),
+                            bed.width_m / 2.0,
+                            &self.neighbours,
+                            &road_height,
+                        ));
+                    }
+                }
+                if !profile.is_empty() {
+                    out.extend(naves_core::railclear::earthwork_between(
+                        &profile,
+                        bed.width_m / 2.0,
+                        &self.neighbours,
+                        &road_height,
+                    ));
+                }
+            }
+        }
+        out
+    }
+
     /// [`RailTrack::bed_strips`] with no raise at the crossings.
     fn bed_strips_unraised(&self, strips: &[RoadStrip], shaped_only: bool) -> Vec<RoadStrip> {
         let widths: BTreeMap<&str, (f64, bool)> = self
@@ -3696,6 +3767,8 @@ fn place_roads(
                     let mut strips = earthwork_strips(&profiles.strips, &net, &plan.graph);
                     if let Some(track) = rail_track.as_ref() {
                         strips.extend(track.bed_strips(&track.strips, true));
+                        // and the ground between a bed and a road beside it: one slope from the one to the other
+                        strips.extend(track.earthwork_between(&profiles.strips));
                     }
                     strips
                 },
@@ -3764,8 +3837,18 @@ fn place_roads(
                 if !ground.is_empty() {
                     conformed.heightmap =
                         conform_held(&conformed.heightmap, &ground, &[], &[], &[], held)?.heightmap;
-                    profiles.strips = humped;
                 }
+                // and the ground between a bed and a road beside it is one slope from the one to the other; nothing else is
+                // shaped again (the solve's road keeps its cross fall)
+                let between = track.earthwork_between(&humped);
+                if !between.is_empty() {
+                    let only =
+                        naves_core::conform::held_but_under(&conformed.heightmap, &between, held);
+                    conformed.heightmap =
+                        conform_held(&conformed.heightmap, &between, &[], &[], &[], &only)?
+                            .heightmap;
+                }
+                profiles.strips = humped;
                 // the heights are the grid's now: the ties are read again, so the findings and the blocks follow them
                 track.check_ties(Some((&net, &profiles.strips)));
             }

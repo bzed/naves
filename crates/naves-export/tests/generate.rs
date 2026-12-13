@@ -160,6 +160,12 @@ fn dem_with(depth: f64, width: f64) -> Vec<u8> {
             data.push(FLAT_M - (depth * (1.0 - across).max(0.0)) as f32);
         }
     }
+    tiff_of(&data, columns, rows, west, north, pixel)
+}
+
+/// A GeoTIFF of `data` (`columns` by `rows`, row after row from the north) with its north-west corner at `west`, `north` and pixels
+/// of `pixel` degrees.
+fn tiff_of(data: &[f32], columns: u32, rows: u32, west: f64, north: f64, pixel: f64) -> Vec<u8> {
     let mut cur = Cursor::new(Vec::new());
     {
         let mut enc = TiffEncoder::new(&mut cur).unwrap();
@@ -179,9 +185,25 @@ fn dem_with(depth: f64, width: f64) -> Vec<u8> {
         img.encoder()
             .write_tag(Tag::GeoKeyDirectoryTag, &keys[..])
             .unwrap();
-        img.write_data(&data).unwrap();
+        img.write_data(data).unwrap();
     }
     cur.into_inner()
+}
+
+/// A GeoTIFF of 0.00005 degree pixels around the map whose ground rises by `slope` (rise over run) towards the north of y = 500
+/// (the side of smaller y), with no hollow.
+fn dem_tilted(slope: f64) -> Vec<u8> {
+    let (west, north, pixel) = (12.96, 47.56, 0.00005);
+    let (columns, rows) = (600_u32, 400_u32);
+    let mut data = Vec::new();
+    for r in 0..rows {
+        let lat = north - (f64::from(r) + 0.5) * pixel;
+        let y = (CENTRE.0 - lat) * 111_000.0 + MAP_M / 2.0;
+        for _ in 0..columns {
+            data.push(FLAT_M + (slope * (500.0 - y)) as f32);
+        }
+    }
+    tiff_of(&data, columns, rows, west, north, pixel)
 }
 
 /// A project of 1000 m with a road, and with `with_rail` a standard gauge line, an abandoned line and a narrow gauge
@@ -208,6 +230,7 @@ fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
             deep: false,
             kinked: false,
             trackbed_crossed: false,
+            hillside: None,
         },
     )
 }
@@ -244,6 +267,10 @@ struct Ways {
     kinked: bool,
     /// A tertiary road (way 42) across the abandoned line of way 21 at x = 300 (a trackbed: no track there).
     trackbed_crossed: bool,
+    /// A single track (way 26) from x = 200 to 800 at y = 500 and a tertiary road (way 36) beside it, its edge 6 m from the
+    /// track's centre (its centre at y = 490.5), on ground that rises across them by the given metres from the track to the road
+    /// (falls where it is negative); no hollow.
+    hillside: Option<f64>,
 }
 
 /// [`project_with`], and with `beside` also a road (way 30) 4 m from the double track, inside its bed (way 20), the length of the map.
@@ -266,10 +293,13 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         deep,
         kinked,
         trackbed_crossed,
+        hillside,
     } = ways;
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
-    let dem = if deep && grade {
+    let dem = if let Some(rise) = hillside {
+        dem_tilted(rise / 9.5)
+    } else if deep && grade {
         // a ravine that a bridge starts in
         dem_with(100.0, 60.0)
     } else if deep {
@@ -329,6 +359,10 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         (152, lat_of(400.0), lon_of(1100.0)),
         (160, lat_of(600.0), lon_of(300.0)),
         (161, lat_of(800.0), lon_of(300.0)),
+        (170, lat_of(500.0), lon_of(200.0)),
+        (171, lat_of(500.0), lon_of(800.0)),
+        (172, lat_of(490.5), lon_of(100.0)),
+        (173, lat_of(490.5), lon_of(900.0)),
     ];
     let mut ways = Vec::new();
     if road {
@@ -348,6 +382,10 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
     }
     if trackbed_crossed {
         ways.push((42, vec![160, 161], vec![("highway", "tertiary")]));
+    }
+    if hillside.is_some() {
+        ways.push((26, vec![170, 171], vec![("railway", "rail")]));
+        ways.push((36, vec![172, 173], vec![("highway", "tertiary")]));
     }
     if lake {
         ways.push((
@@ -881,6 +919,102 @@ fn the_move_away_from_a_road_leaves_less_short_than_there_was() {
 }
 
 #[test]
+fn the_ground_between_a_rail_and_a_road_beside_it_is_one_slope_within_the_limits() {
+    // R52, maintainer finding 2: a single track 6 m from the edge of a road 2 m higher (the rail cuts into the hillside) and one 2 m
+    // lower (the rail stands on a fill): after the build the ground between the bed's edge and the road's edge lies between the two
+    // and is nowhere steeper than the rail's cut (1:1.5) or fill (1:2) slope, in both solves
+    for rise in [2.0, -2.0] {
+        for grid in [false, true] {
+            check_ground_between(rise, grid);
+        }
+    }
+}
+
+fn check_ground_between(rise: f64, grid: bool) {
+    let (_dir, env, proj) = setup();
+    let mut project = project_full(
+        &proj,
+        rails_and(|w| {
+            w.rail = false;
+            w.road = false;
+            w.hillside = Some(rise);
+        }),
+    );
+    if grid {
+        project.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    }
+    let on = generate_with(&proj, &project, &env.tools(), stages(true), &quiet).unwrap();
+    let road: Vec<(f64, f64)> = on
+        .objects
+        .iter()
+        .filter(|o| {
+            o.id.as_ref()
+                .is_some_and(|id| id.feature.starts_with("36:"))
+        })
+        .map(|o| (o.x, o.y))
+        .collect();
+    assert!(road.len() > 4, "{:?}", on.objects.len());
+    let mut checked = 0;
+    for piece in stretch_objects(&on, "26:") {
+        // the middle of the line: the ends are held where they are and may stay short (and are told)
+        if (piece.2 - 500.0).abs() > 120.0 {
+            continue;
+        }
+        let profile = piece.4 + naves_core::rail::RAIL_SINK_M;
+        // the road's centre line through its two pieces nearest to the piece, and the way across to it
+        let mut by_distance = road.clone();
+        by_distance.sort_by(|a, b| {
+            (a.0 - piece.2)
+                .hypot(a.1 - piece.3)
+                .total_cmp(&(b.0 - piece.2).hypot(b.1 - piece.3))
+        });
+        let [first, second, ..] = by_distance[..] else {
+            unreachable!("more than four road pieces")
+        };
+        let t = ((piece.2 - first.0) * (second.0 - first.0)
+            + (piece.3 - first.1) * (second.1 - first.1))
+            / ((second.0 - first.0).powi(2) + (second.1 - first.1).powi(2));
+        let foot = (
+            first.0 + t * (second.0 - first.0),
+            first.1 + t * (second.1 - first.1),
+        );
+        let dy = foot.1 - piece.3;
+        let across = dy.signum();
+        let road_edge =
+            (foot.0 - piece.2).hypot(dy) - naves_core::catalog::Family::Asf3.width_m() / 2.0;
+        let surface = f64::from(on.heightmap.sample(foot.0, foot.1).height);
+        let (low, high) = (profile.min(surface), profile.max(surface));
+        let limit = if surface > profile {
+            naves_core::rail::RAIL_CUT_SLOPE
+        } else {
+            naves_core::rail::RAIL_FILL_SLOPE
+        };
+        let bed_edge = naves_core::rail::RAIL_BED_SINGLE_M / 2.0;
+        assert!(
+            road_edge > bed_edge + 1.0,
+            "rise {rise} grid {grid}: the road's edge {road_edge} m from the track"
+        );
+        let height = |d: f64| f64::from(on.heightmap.sample(piece.2, piece.3 + across * d).height);
+        let mut d = bed_edge;
+        while d < road_edge {
+            let (h, next) = (height(d), height((d + 0.5).min(road_edge)));
+            assert!(
+                h >= low - 0.1 && h <= high + 0.1,
+                "rise {rise} grid {grid} at {piece:?}: {h} at {d} m outside {low}..{high}"
+            );
+            assert!(
+                (next - h).abs() / 0.5 <= limit + 0.05,
+                "rise {rise} grid {grid} at {piece:?}: {:.3} at {d} m, steeper than {limit} (road edge {road_edge} m)",
+                (next - h).abs() / 0.5
+            );
+            d += 0.5;
+        }
+        checked += 1;
+    }
+    assert!(checked >= 3, "rise {rise} grid {grid}: {checked}");
+}
+
+#[test]
 fn side_by_side_rail_and_road_conflict_is_reported() {
     let (_dir, env, proj) = setup();
     let p = project_full(
@@ -899,6 +1033,7 @@ fn side_by_side_rail_and_road_conflict_is_reported() {
             deep: false,
             kinked: false,
             trackbed_crossed: false,
+            hillside: None,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -958,6 +1093,7 @@ fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
             deep: false,
             kinked: false,
             trackbed_crossed: false,
+            hillside: None,
         },
     );
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
@@ -1003,6 +1139,7 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
             deep: false,
             kinked: false,
             trackbed_crossed: false,
+            hillside: None,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1315,6 +1452,7 @@ fn with_the_grid_solve_the_crossing_objects_are_made_too() {
             deep: false,
             kinked: false,
             trackbed_crossed: false,
+            hillside: None,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1339,6 +1477,7 @@ fn bridge_project(proj: &Path) -> Project {
             deep: false,
             kinked: false,
             trackbed_crossed: false,
+            hillside: None,
         },
     )
 }
@@ -1362,6 +1501,7 @@ fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends()
             deep: false,
             kinked: false,
             trackbed_crossed: false,
+            hillside: None,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1506,6 +1646,7 @@ fn a_rail_bridge_on_a_slope_keeps_the_rail_grade_in_the_grid_solve() {
             deep: true,
             kinked: false,
             trackbed_crossed: false,
+            hillside: None,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1549,6 +1690,7 @@ fn the_track_after_a_bridge_it_cannot_continue_restarts_where_the_bridge_ends() 
             deep: true,
             kinked: true,
             trackbed_crossed: false,
+            hillside: None,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1670,6 +1812,7 @@ fn check_pitched_joints(grid: bool) {
             deep: false,
             kinked: false,
             trackbed_crossed: false,
+            hillside: None,
         },
     );
     if grid {
@@ -1880,6 +2023,7 @@ fn rails_and(more: impl FnOnce(&mut Ways)) -> Ways {
         deep: false,
         kinked: false,
         trackbed_crossed: false,
+        hillside: None,
     };
     more(&mut ways);
     ways
