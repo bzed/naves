@@ -8,7 +8,9 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::climate::Climate;
 use crate::ident::world_ident;
+use crate::weather::{DEFAULT_MAX_TEMP_C, DEFAULT_MIN_TEMP_C, WeatherSettings};
 
 /// File name of the project file inside a project directory.
 pub const PROJECT_FILE: &str = "naves.toml";
@@ -21,6 +23,9 @@ pub struct Project {
     pub name: String,
     /// ASCII world identifier (class name, PBO prefix); matches `^[a-z][a-z0-9_]*$`.
     pub world: String,
+    /// The climate of the world: its weather and the default ground material of every ground class.
+    #[serde(default, skip_serializing_if = "Climate::is_temperate")]
+    pub climate: Climate,
     /// The real-world area.
     pub area: Area,
     /// Scale factors from the real world to the map.
@@ -35,6 +40,13 @@ pub struct Project {
     /// How the terrain is fitted to the roads.
     #[serde(default, skip_serializing_if = "RoadSettings::is_default")]
     pub roads: RoadSettings,
+    /// How the ground is decided where no source says anything.
+    #[serde(default, skip_serializing_if = "GroundSettings::is_default")]
+    pub ground: GroundSettings,
+    /// The weather: the temperature limits of the map and, once fetched, its real monthly weather. A project
+    /// without the section keeps the weather of its climate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<WeatherSettings>,
 }
 
 /// How the terrain is fitted to the roads.
@@ -78,6 +90,50 @@ impl HeightSolve {
             HeightSolve::Joints => "joints",
             HeightSolve::Grid => "grid",
         }
+    }
+}
+
+/// The grass line of a project that does not set one, in real metres. Measured with ESA `WorldCover` around
+/// Berchtesgaden: 27 % of the ground is bare at 1900 to 2100 m, 58 % at 2100 to 2300 m, 87 % at 2300 to 2500 m.
+pub const DEFAULT_GRASS_LINE_M: f64 = 2100.0;
+
+/// How the ground is decided where neither OpenStreetMap nor the land cover says anything: from the height, and
+/// from the slope for rock. Both lines are real metres; the map height they are compared with is the real height
+/// times [`Scale::height`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GroundSettings {
+    /// Real altitude above which snow covers the ground; `None` is the snow line of the climate
+    /// ([`Climate::snow_line_m`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snow_line_m: Option<f64>,
+    /// Real altitude above which bare ground takes over from grass.
+    #[serde(default = "default_grass_line_m")]
+    pub grass_line_m: f64,
+}
+
+fn default_grass_line_m() -> f64 {
+    DEFAULT_GRASS_LINE_M
+}
+
+impl Default for GroundSettings {
+    fn default() -> Self {
+        GroundSettings {
+            snow_line_m: None,
+            grass_line_m: DEFAULT_GRASS_LINE_M,
+        }
+    }
+}
+
+impl GroundSettings {
+    /// The snow line in real metres: the project's own, or else the default of `climate`.
+    #[must_use]
+    pub fn snow_line(&self, climate: Climate) -> f64 {
+        self.snow_line_m.unwrap_or_else(|| climate.snow_line_m())
+    }
+
+    fn is_default(&self) -> bool {
+        *self == GroundSettings::default()
     }
 }
 
@@ -250,7 +306,7 @@ pub fn finest_game_grid(map_m: f64) -> u32 {
         .unwrap_or(256)
 }
 
-fn invalid<T>(msg: impl Into<String>) -> Result<T, ProjectError> {
+pub(crate) fn invalid<T>(msg: impl Into<String>) -> Result<T, ProjectError> {
     Err(ProjectError::Invalid(msg.into()))
 }
 
@@ -267,6 +323,7 @@ impl Project {
         Project {
             name: name.to_string(),
             world: world_ident(name),
+            climate: Climate::default(),
             area: Area {
                 center_lat,
                 center_lon,
@@ -291,6 +348,8 @@ impl Project {
             },
             imagery: ImagerySettings::default(),
             roads: RoadSettings::default(),
+            ground: GroundSettings::default(),
+            weather: None,
         }
     }
 
@@ -406,6 +465,24 @@ impl Project {
                 .or_insert_with(|| serde_json::json!({ "brightness": DEFAULT_BRIGHTNESS }));
             root.entry("roads")
                 .or_insert_with(|| serde_json::json!({ "height_solve": HeightSolve::Joints }));
+            root.entry("climate")
+                .or_insert_with(|| serde_json::json!(Climate::Temperate));
+            root.entry("ground").or_insert_with(|| {
+                serde_json::json!({
+                    "snow_line_m": serde_json::Value::Null,
+                    "grass_line_m": DEFAULT_GRASS_LINE_M,
+                })
+            });
+            // A map has no weather table until one is set or fetched: an entry here would give a map that never
+            // asked for one a weather of its own, and change what the mission script does.
+            if path == "weather" || path.starts_with("weather.") {
+                root.entry("weather").or_insert_with(|| {
+                    serde_json::json!({
+                        "min_temp_c": DEFAULT_MIN_TEMP_C,
+                        "max_temp_c": DEFAULT_MAX_TEMP_C,
+                    })
+                });
+            }
             if let Some(sources) = root.get_mut("sources").and_then(|s| s.as_object_mut()) {
                 for key in ["land_cover", "osm", "imagery"] {
                     sources.entry(key).or_insert_with(|| serde_json::json!([]));
@@ -490,9 +567,21 @@ impl Project {
             check_inside_project("imagery", &file.path)?;
             file.validate()?;
         }
+        let ground = &self.ground;
+        if !(ground.grass_line_m.is_finite() && ground.grass_line_m > 0.0) {
+            return invalid("ground.grass_line_m must be positive and finite");
+        }
+        if let Some(snow) = ground.snow_line_m
+            && !(snow.is_finite() && snow > 0.0)
+        {
+            return invalid("ground.snow_line_m must be positive and finite");
+        }
         let b = self.imagery.brightness;
         if !(b.is_finite() && (0.25..=4.0).contains(&b)) {
             return invalid("imagery.brightness must be in 0.25..=4");
+        }
+        if let Some(weather) = &self.weather {
+            weather.validate()?;
         }
         Ok(())
     }

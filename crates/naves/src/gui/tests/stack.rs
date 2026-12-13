@@ -201,18 +201,24 @@ fn switching_levels_does_not_touch_the_project_file() {
 
 #[test]
 fn ground_shares_add_up_to_one() {
+    // every class of the set appears, in the order of `SurfaceClass::ALL`
     let grid = SurfaceGrid::from_fn(64, 10.0, |col, row| {
-        SurfaceClass::ALL[((col / 8 + row / 16) % 5) as usize]
+        let classes = SurfaceClass::ALL.len();
+        SurfaceClass::ALL[(row * 64 + col) as usize % classes]
     });
     let shares = ground_shares(&grid, 640.0);
     assert!(
         (shares.iter().sum::<f64>() - 1.0).abs() < 1e-9,
         "{shares:?}"
     );
-    assert!(shares.iter().all(|s| *s > 0.0));
+    assert!(shares.iter().all(|s| *s > 0.0), "{shares:?}");
     let flat = SurfaceGrid::from_fn(8, 10.0, |_, _| SurfaceClass::Rock);
     let flat = ground_shares(&flat, 80.0);
-    assert!((flat[1] - 1.0).abs() < 1e-12 && flat[0] + flat[2] + flat[3] + flat[4] < 1e-12);
+    assert!((flat[1] - 1.0).abs() < 1e-12);
+    assert!(
+        flat.iter().enumerate().all(|(i, s)| i == 1 || *s < 1e-12),
+        "{flat:?}"
+    );
 }
 
 #[test]

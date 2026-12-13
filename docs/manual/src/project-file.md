@@ -38,6 +38,7 @@ dem = ["dem/Copernicus_DSM_COG_10_N47_00_E012_00_DEM.tif"]
 |---|---|---|
 | `name` | given to `naves new` | any text; shown in the GUI and as the map's name in the game |
 | `world` | derived from `name` | ASCII identifier, `^[a-z][a-z0-9_]*$`; used for the config class, the PBO prefix and file names |
+| `climate` | `"temperate"` | `"temperate"`, `"cold"` or `"dry"`; the world class the map inherits (`Enoch`, `Sakhal`, `Nasdara`), the material of every ground class, and the weather and temperatures the map's own script picks ([Ground](ground.md)) |
 
 The default `world` is the name with accents removed, lowercased, and every run of other characters
 replaced by one `_`: *Königssee Test* becomes `konigssee_test`, *3 Gipfel* becomes `w3_gipfel`.
@@ -192,6 +193,16 @@ non_commercial = true
 |---|---|---|
 | `brightness` | 1.3 | 0.25 to 4; factor on the colours of the imagery (Sentinel-2 images are dark for a terrain) |
 
+## `[ground]`
+
+How the ground is decided where neither OpenStreetMap nor the land cover says anything ([Ground](ground.md)). Both
+values are real metres and are multiplied by `scale.height` like every other height.
+
+| Field | Default | Valid values |
+|---|---|---|
+| `grass_line_m` | 2100 | greater than 0; above this real altitude bare ground takes over from grass |
+| `snow_line_m` | the climate's line | greater than 0, or left out; above this real altitude snow covers the ground, also where the land cover calls it bare ground, grassland or moss and where OpenStreetMap draws rock (other drawn OpenStreetMap areas keep their class). Real metres, multiplied by `scale.height`. The climate's line is 2900 m (`temperate`), 1200 m (`cold`) and 4500 m (`dry`) |
+
 ## `[roads]`
 
 How the terrain is fitted to the roads.
@@ -208,8 +219,79 @@ the roads had to give way in that solve, or what its terrain leaves in a bridge'
 memory than `"joints"`, and the default may change once the two solves have been compared and driven; until then
 `"joints"` stays the default.
 
-These sections (`[[sources.imagery]]`, `[imagery]` and `[roads]`) are left out of the file while they are empty or
-default.
+## `[weather]`
+
+The weather of the map: the temperature limits the base temperature is clamped into, and the real monthly weather of
+the project's place. Without the section a map has the weather and the temperatures of its climate. A new project has
+no section; `naves fetch` writes `[weather.real]` along with the other missing inputs, `naves weather fetch` writes it
+and nothing else, and a table written by hand needs no fetch at all.
+
+| Field | Default | Valid values |
+|---|---|---|
+| `min_temp_c` | -20 | a finite number; the lowest temperature of the map in °C, below `max_temp_c` |
+| `max_temp_c` | 38 | a finite number; the highest temperature of the map in °C, above `min_temp_c` |
+| `real` | absent | the real monthly weather, written by `naves weather fetch` (below) |
+
+### `[weather.real]`
+
+The real weather of the project's place: the mean daily maximum and minimum temperature, the probability of a wet day,
+the share of the precipitation that falls as snow, the cloud cover, the relative humidity, the mean wind direction, and the mean
+of the daily maximum wind speed, for every month of the year. `naves weather fetch` asks [Open-Meteo](https://open-meteo.com/) for the area of the
+project (the reference period 1991 to 2020) and writes the table; the script clamps the month's temperature, height
+term included, into `min_temp_c` to `max_temp_c` and gives the game one weather per month. The table can also be
+written by hand or taken from another source: only the rules below are checked, and its `source` becomes the weather
+credit of the map.
+
+```toml
+[weather]
+min_temp_c = -20.0
+max_temp_c = 38.0
+
+[weather.real]
+source = "Open-Meteo ERA5-Land / ERA5, 1991-2020"
+fetched_year = 2026
+lat = 47.585
+lon = 12.965
+ref_elevation_m = 610.0
+t_max_c = [2.4, 4.1, 8.6, 13.2, 17.6, 20.9, 22.8, 22.3, 18.4, 13.5, 7.3, 3.4]
+t_min_c = [-5.9, -5.1, -1.8, 2.1, 6.3, 9.8, 11.8, 11.3, 8.1, 3.8, -0.6, -4.6]
+wet_days = [0.42, 0.38, 0.42, 0.41, 0.45, 0.48, 0.49, 0.46, 0.41, 0.40, 0.41, 0.44]
+snow_share = [0.55, 0.48, 0.28, 0.06, 0.0, 0.0, 0.0, 0.0, 0.0, 0.03, 0.18, 0.45]
+cloud_cover = [0.70, 0.66, 0.61, 0.59, 0.60, 0.56, 0.52, 0.52, 0.56, 0.62, 0.69, 0.71]
+rel_humidity = [0.82, 0.79, 0.75, 0.72, 0.72, 0.73, 0.73, 0.75, 0.79, 0.81, 0.83, 0.83]
+wind_dir_deg = [255.0, 250.0, 240.0, 230.0, 225.0, 230.0, 240.0, 245.0, 250.0, 250.0, 255.0, 260.0]
+wind_speed_ms = [3.4, 3.5, 3.6, 3.4, 3.1, 3.0, 2.9, 2.8, 2.9, 3.0, 3.2, 3.4]
+```
+
+| Field | Valid values |
+|---|---|
+| `source` | one line of at most 500 characters without control characters and without `*/`; where the values come from. The map writes it as the weather credit of `ATTRIBUTION.txt` and of the mission script, unless it is the source of `naves weather fetch`, which keeps that service's two notices |
+| `fetched_year` | the year of the fetch, for the notice the finished map carries |
+| `lat` | the latitude of the point, -90 to 90 degrees |
+| `lon` | the longitude of the point, -180 to 180 degrees |
+| `ref_elevation_m` | a finite number; the real height above sea level the temperatures are downscaled to, which is the height of the point |
+| `t_max_c` | 12 numbers in °C from -80 to 60; the mean daily maximum of the month |
+| `t_min_c` | 12 numbers in °C from -80 to 60; the mean daily minimum of the month, never above `t_max_c` of the same month |
+| `wet_days` | 12 numbers from 0 to 1; the share of the days of the month with at least 1 mm of precipitation |
+| `snow_share` | 12 numbers from 0 to 1; the share of the precipitation that falls as snow (water equivalent) |
+| `cloud_cover` | 12 numbers from 0 to 1; the mean cloud cover of the month |
+| `rel_humidity` | 12 numbers from 0 to 1; the mean relative humidity of the month |
+| `wind_dir_deg` | 12 numbers from 0 up to 360; the mean direction the wind comes from (0 is north, 90 east) |
+| `wind_speed_ms` | 12 numbers in metres per second from 0 to 100; the mean of the daily maximum wind speed of the month, which is what `naves weather fetch` aggregates, not the mean wind of the month |
+
+Every table has exactly 12 values, January first; a table of 11 or 13 values is refused. A month whose minimum is
+above its maximum, a temperature outside -80 to 60 °C, a share outside 0 to 1, a wind direction of 360 degrees or more
+and a wind speed above 100 m/s are refused by the field name. The temperatures stay in that range because the script
+computes the moist lapse rate from them; the game's own weather stays far below the wind limit.
+
+A table from `naves weather fetch` comes with two notices, which the finished map carries: `Weather data by Open-Meteo.com
+(https://open-meteo.com/), CC BY 4.0` and `Generated using Copernicus Climate Change Service information <year>`, with
+the year of `fetched_year`. The free Open-Meteo API is for non-commercial use only.
+
+These sections (`[[sources.imagery]]`, `[imagery]`, `[roads]`, `[ground]`) and the `climate` line are left
+out of the file while they are empty or default, so a project of before them loads and saves as it did. `[weather]`
+is left out only while the project has none; once it is written, it is saved back, also when it only holds the default
+limits.
 
 ## `edits/overrides.toml`
 

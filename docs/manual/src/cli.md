@@ -45,7 +45,8 @@ Builds the mod and the server mission of the project in `<DIR>`:
 3. reads the land cover and OpenStreetMap files of the project, if any (a missing or unreadable file is an error
    that names it; a map that they only partly cover is a warning), and decides the ground of every map cell;
 4. paints the satellite image, the surface mask and the tile materials;
-5. converts the images, runs `binarize.exe` on the world, packs and signs the PBO;
+5. converts the images, runs `binarize.exe` on the world, packs and signs the PBO together with the map's mission
+   script (`scripts/5_Mission/naves_climate.c`, which gives the map the weather and the temperatures of its climate);
 6. assembles the server mission from the installed `dayzOffline.enoch`, and writes `ATTRIBUTION.txt` into the mod
    folder.
 
@@ -94,11 +95,19 @@ gone file is fetched anyway — it lists nothing that is on disk — the file th
 the gone entry comes off the list, and the report says so per kind (`elevation: replaced dem/Copernicus_E012_00_DEM.tif
 (not on disk)`); that way a later `naves build` does not stop on a line that points at nothing. A kind that fails is
 reported with its reason, keeps its list as it was, and the other kinds are fetched anyway; the command then ends
-with an error naming them. A project whose four kinds are all there is not touched at all.
+with an error naming them.
+
+The last input has no file: the real monthly weather of the area, `[weather.real]`. A project that has the table is
+left alone; one without it gets it after the kinds, from Open-Meteo, exactly as
+[`naves weather fetch`](#naves-weather-fetch) writes it, with the API key from `NAVES_OPEN_METEO_API_KEY` and the
+current year in the Copernicus notice. A failed weather fetch is reported as `weather: failed: …` and, like a kind,
+ends the command with an error naming it. A project whose four kinds are all there and that has its weather table is not
+touched at all.
 
 The files and their licences are the ones the single commands write; the map credits them when it is built. See
 [Getting started](getting-started.md), [`naves dem fetch`](#naves-dem-fetch), [`naves landcover fetch`](#naves-landcover-fetch),
-[`naves osm fetch`](#naves-osm-fetch) and [`naves imagery fetch`](#naves-imagery-fetch).
+[`naves osm fetch`](#naves-osm-fetch), [`naves imagery fetch`](#naves-imagery-fetch) and
+[`naves weather fetch`](#naves-weather-fetch).
 
 ## `naves navmesh`
 
@@ -274,3 +283,31 @@ position, a relation member of an unknown type) are left out and counted in a pr
 
 The data is © OpenStreetMap contributors, ODbL 1.0, which the built map credits. A second fetch replaces the extract
 and reads the project's copy again. See [Getting started](getting-started.md#roads) and [Project file](project-file.md).
+
+## `naves weather fetch`
+
+```sh
+naves weather fetch [DIR]
+```
+
+Fetches the real monthly weather of the area of the project in `DIR` (default: the current folder) from
+[Open-Meteo](https://open-meteo.com/) and writes it into `[weather.real]` of `naves.toml`: one value per month for the
+reference period 1991 to 2020 — the mean daily maximum and minimum temperature, the share of the days with at least
+1 mm of precipitation, the share of the precipitation that falls as snow, the cloud cover, the relative humidity, the
+mean wind direction, and the mean of the daily maximum wind speed (see [Project file](project-file.md#weatherreal)
+for the fields).
+
+Two requests are made, one to the `era5_land` reanalysis for the temperatures and one to `era5` for everything
+`era5_land` has no value for. The temperatures are downscaled by Open-Meteo to the height of the centre of the area,
+which `ref_elevation_m` records. The temperature limits of the map (`weather.min_temp_c`, `weather.max_temp_c`) are
+kept as they are; only a table that validates is written, and a fetch that fails leaves `naves.toml` as it was. A
+second run replaces the table.
+
+The free API is for **non-commercial use only**, and it rate limits: one fetch uses about a third of the hourly allowance. A run
+that hits the limit waits a minute and tries once more; if it is refused again, it says so and stops. With a paid Open-Meteo subscription, put the key into `NAVES_OPEN_METEO_API_KEY`; the paid host
+is used then. The key is read from that variable and nowhere else, it may hold letters, digits, `_` and `-` only, and
+it never reaches the project file, a log line or an error message.
+
+The data is `Weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0`, which the built map credits, and
+the Copernicus notice it carries names the year of the fetch. `naves fetch` and **Get missing data** in the editor
+write the same table when a project has none. See [Getting started](getting-started.md#2-fetch-the-inputs).

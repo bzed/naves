@@ -376,7 +376,7 @@ fn the_surface_overlay_draws_once_the_map_is_ready() {
     harness.get_by_label("Ground").click();
     step_until(&mut harness, |h| h.query_by_label("Soil").is_some());
     assert!(
-        harness.query_by_label("Forest").is_some(),
+        harness.query_by_label("Forest conifer").is_some(),
         "the legend names the classes"
     );
 }

@@ -9,6 +9,10 @@
 //! fetch writes takes its place and the gone entry comes off the list. A kind whose fetch fails loses nothing, and
 //! the gone file of a kind that has another file on disk stays where it is: only the user knows where it went. One
 //! kind that fails does not stop the others; the report says what each kind did.
+//!
+//! The last input has no file: the real monthly weather of the project's place, `[weather.real]`. A project that
+//! has the table is left alone; one without it gets it from Open-Meteo ([`fetch_weather`]) after the kinds, and a
+//! failed weather fetch also leaves the other kinds their work.
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +23,7 @@ use crate::dem_fetch::{DemFetchRequest, MAPTERHORN, TerrariumSource, TileGet, fe
 use crate::imagery_fetch::{FetchError, FetchRequest, Http, fetch};
 use crate::landcover_fetch::{WORLDCOVER_BASE, fetch_landcover};
 use crate::osm_fetch::{OVERPASS_ENDPOINT, fetch_osm};
+use crate::weather_fetch::{OPEN_METEO_ARCHIVE, fetch_weather};
 
 /// The imagery source a run gets when a project lists none: single Sentinel-2 scenes, 10 m, the whole world.
 pub const IMAGERY_ID: &str = "sentinel2-scenes";
@@ -164,6 +169,12 @@ pub struct Endpoints<'a> {
     pub imagery_id: &'a str,
     /// The user's own imagery catalogue; [`None`] is the built-in list.
     pub imagery_catalog: Option<&'a Path>,
+    /// Where the archive API of Open-Meteo answers, [`OPEN_METEO_ARCHIVE`] in production;
+    /// [`archive_base`](crate::weather_fetch::archive_base) picks the paid host when there is a key.
+    pub weather_base: &'a str,
+    /// The Open-Meteo API key, when the user has one: `naves` reads it from
+    /// [`API_KEY_ENV`](crate::weather_fetch::API_KEY_ENV) and nowhere else. It never reaches a file or a message.
+    pub weather_key: Option<&'a str>,
 }
 
 impl Default for Endpoints<'_> {
@@ -175,6 +186,8 @@ impl Default for Endpoints<'_> {
             overpass: OVERPASS_ENDPOINT,
             imagery_id: IMAGERY_ID,
             imagery_catalog: None,
+            weather_base: OPEN_METEO_ARCHIVE,
+            weather_key: None,
         }
     }
 }
@@ -219,11 +232,15 @@ impl KindOutcome {
     }
 }
 
-/// What one run did, one entry per [`Kind`] in the order of [`Kind::ALL`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What one run did, one entry per [`Kind`] in the order of [`Kind::ALL`], and what it did about the weather.
+#[derive(Debug, Clone, PartialEq)]
 pub struct FetchReport {
     /// One entry per kind of input, whatever became of it.
     pub kinds: Vec<KindOutcome>,
+    /// The real weather of the project's place: [`None`] when `[weather.real]` was there already, `Ok` with the
+    /// reference height of the table a run wrote, and `Err` with the reason it could not be fetched. The reason
+    /// never holds the API key.
+    pub weather: Option<Result<f64, String>>,
 }
 
 impl FetchReport {
@@ -246,6 +263,13 @@ impl FetchReport {
             .map(|outcome| outcome.replaced.len())
             .sum()
     }
+
+    /// Whether the run had nothing to fetch at all: every kind had a file on disk and the real weather table was
+    /// there. A weather table a run wrote is not a file, so [`added`](Self::added) does not count it.
+    #[must_use]
+    pub fn nothing_to_fetch(&self) -> bool {
+        self.weather.is_none() && self.added() == 0
+    }
 }
 
 /// Fetches every input of the project in `dir` that is missing, and leaves the kinds that have a file on disk
@@ -257,12 +281,17 @@ impl FetchReport {
 /// come off the list and the report names them in [`KindOutcome::replaced`]. A kind whose fetch failed keeps its
 /// list as it was.
 ///
+/// After the kinds, a project without `[weather.real]` gets the real monthly weather of its place, with
+/// `fetched_year` as the year the table records; one that has the table is left alone. A weather fetch that fails
+/// is reported in [`FetchReport::weather`] and changes nothing else.
+///
 /// # Errors
 ///
 /// [`FetchError`] if the project cannot be read.
 pub fn fetch_missing(
     dir: &Path,
     endpoints: &Endpoints<'_>,
+    fetched_year: u16,
     tiles: &dyn TileGet,
     http: &dyn Http,
     note: &dyn Fn(&str),
@@ -314,7 +343,41 @@ pub fn fetch_missing(
             failed,
         });
     }
-    Ok(FetchReport { kinds })
+    let weather = weather(dir, &project, endpoints, fetched_year, http, note);
+    Ok(FetchReport { kinds, weather })
+}
+
+/// The real weather of the project's place, or [`None`] when `[weather.real]` is there already.
+///
+/// `project` is the project as the run read it: a fetch of a kind may have saved it again, but never with a weather
+/// table, so it is not read a second time.
+fn weather(
+    dir: &Path,
+    project: &Project,
+    endpoints: &Endpoints<'_>,
+    fetched_year: u16,
+    http: &dyn Http,
+    note: &dyn Fn(&str),
+) -> Option<Result<f64, String>> {
+    let there = project
+        .weather
+        .as_ref()
+        .is_some_and(|settings| settings.real.is_some());
+    if there {
+        return None;
+    }
+    Some(
+        fetch_weather(
+            dir,
+            endpoints.weather_base,
+            endpoints.weather_key,
+            fetched_year,
+            http,
+            note,
+        )
+        .map(|real| real.ref_elevation_m)
+        .map_err(|error| error.to_string()),
+    )
 }
 
 /// Takes `files` off the list of `kind` in the project of `dir` and saves it, as the fetchers save it.

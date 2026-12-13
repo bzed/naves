@@ -1923,28 +1923,28 @@ fn narrow(v: f64) -> f32 {
     narrowed
 }
 
-/// Whether a paved lot is painted as [`SurfaceClass::Tarmac`]: the fifth ground layer, layer slot 4 with the mask
-/// value (0, 0, 0, 128). **Off**: the game check of 2026-11-27 showed that the client ignores the alpha of a map's
-/// mask for the layer choice (alpha 0, 64, 128 and 192 all gave the layer of the colour, also with Livonia's own mask
-/// file and a tile material that lists the fifth layer), so slot 4 never shows and a paved lot is painted soil, the
-/// plan's fallback. This constant and [`lot_classes`] are the one place where that happens.
-pub const TARMAC_PAINTED: bool = false;
-
-/// The classes the lots are painted with, from the decided ones: [`SurfaceClass::Tarmac`] becomes
-/// [`SurfaceClass::Soil`] when `tarmac_painted` is off. The single fallback for a slot 4 that does not work (see
-/// [`TARMAC_PAINTED`]); the order and the ids stay as they are.
+/// The classes the lots are painted with, from the decided ones: a lot keeps [`SurfaceClass::Tarmac`] only where its
+/// own OpenStreetMap `surface` tag says paved ([`SurfaceSource::Tag`]). A lot that only the roads that serve it or a
+/// street beside it made paved is painted [`SurfaceClass::Soil`]: those tags say something about the road, not about
+/// the lot, and a car park of gravel or grass beside an asphalt street is the usual case. Every other class stays as
+/// decided, and the order and the ids stay as they are.
+///
+/// Painted tarmac fights for one of the four slots of a tile's palette like any other class
+/// ([`crate::layers::tile_palette`]) and is drawn with its nearest class, soil, where it does not make the four.
+///
+/// # Panics
+/// Never; entries of a report whose `sources` are shorter than its `classes` are painted soil.
 #[must_use]
-pub fn lot_classes(
-    classes: &[(String, SurfaceClass)],
-    tarmac_painted: bool,
-) -> Vec<(String, SurfaceClass)> {
-    classes
+pub fn lot_classes(report: &LotReport) -> Vec<(String, SurfaceClass)> {
+    report
+        .classes
         .iter()
-        .map(|(id, class)| {
-            let painted = if !tarmac_painted && *class == SurfaceClass::Tarmac {
-                SurfaceClass::Soil
-            } else {
-                *class
+        .enumerate()
+        .map(|(index, (id, class))| {
+            let paved_by_its_tag = report.sources.get(index).copied() == Some(SurfaceSource::Tag);
+            let painted = match class {
+                SurfaceClass::Tarmac if !paved_by_its_tag => SurfaceClass::Soil,
+                decided => *decided,
             };
             (id.clone(), painted)
         })
@@ -2406,9 +2406,7 @@ pub fn generate_from(
     }
     // the decided ground, then the lots (largest first), then the paths (a street that lies in painted lots is not
     // painted), then the road beds. The classes are the ones `paint_lots` is given: exactly the lots with a decision.
-    let classes = roads.net.lots.as_ref().map_or_else(Vec::new, |report| {
-        lot_classes(&report.classes, TARMAC_PAINTED)
-    });
+    let classes = roads.net.lots.as_ref().map_or_else(Vec::new, lot_classes);
     paint_lots(&mut surfaces, &lots, &classes);
     let painted: Vec<LotArea> = lots
         .iter()

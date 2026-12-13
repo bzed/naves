@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use geotiff_reader::GeoTiffFile;
 
+use crate::climate::Climate;
 use crate::surface::SurfaceClass;
 
 /// Largest accepted window side in pixels.
@@ -270,16 +271,38 @@ fn read_window(file: &GeoTiffFile, window: GeoWindow) -> Result<Option<Tile>, La
 
 /// The ground class for a `WorldCover` code, `None` for codes that say nothing useful.
 ///
-/// Tree cover and mangroves are forest; shrubland, grassland and wetland are grass; cropland, built-up
-/// and water are soil; bare ground, snow and moss are rock (no snow texture exists among the vanilla
-/// surfaces).
+/// Tree cover and mangroves are the conifer floor (OSM's `leaf_type` decides the deciduous one, see
+/// [`crate::surface::osm_ground_class`]); shrubland is scrub; grassland and wetland are grass; cropland is farmland,
+/// built-up land a settlement and water a water bed; snow is snow, moss and lichen are rock. Bare ground is sand in a
+/// `dry` climate and rock elsewhere.
 #[must_use]
-pub fn surface_of(code: u8) -> Option<SurfaceClass> {
+pub fn surface_of(code: u8, climate: Climate) -> Option<SurfaceClass> {
     match code {
-        10 | 95 => Some(SurfaceClass::Forest),
-        20 | 30 | 90 => Some(SurfaceClass::Grass),
-        40 | 50 | 80 => Some(SurfaceClass::Soil),
-        60 | 70 | 100 => Some(SurfaceClass::Rock),
+        10 | 95 => Some(SurfaceClass::ForestConifer),
+        20 => Some(SurfaceClass::Scrub),
+        30 | 90 => Some(SurfaceClass::Grass),
+        40 => Some(SurfaceClass::Farmland),
+        50 => Some(SurfaceClass::Settlement),
+        60 => Some(if climate == Climate::Dry {
+            SurfaceClass::Sand
+        } else {
+            SurfaceClass::Rock
+        }),
+        70 => Some(SurfaceClass::Snow),
+        80 => Some(SurfaceClass::WaterBed),
+        100 => Some(SurfaceClass::Rock),
         _ => None,
     }
+}
+
+/// Whether the snow line overrides the class of this `WorldCover` code: bare or sparse vegetation (60), grassland
+/// (30) and moss and lichen (100).
+///
+/// `WorldCover` is summer data, so an alpine summit it calls bare ground, grass or moss is snow above the snow line
+/// ([`crate::surface::build_surfaces`] decides that with the cell's height). Every other code keeps its class: a
+/// forest above the line stays a forest floor, and shrubland, cropland, built-up land, water and wetland are what the
+/// line cannot turn into snow.
+#[must_use]
+pub fn snow_line_overrides(code: u8) -> bool {
+    matches!(code, 30 | 60 | 100)
 }
