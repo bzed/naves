@@ -415,3 +415,25 @@ fn the_angle_of_a_road_end_is_that_of_its_last_ten_metres() {
     );
     assert!(short.is_empty(), "{short:?}");
 }
+
+#[test]
+fn a_crossing_zone_ends_at_its_reach() {
+    // the road crosses square at y = 100 and runs on 2 m beside the track: the zone reaches (6 m + 3.5 m) / 1 and a sample, 13.5 m;
+    // the sample at 16 m from the crossing is beyond it and short (the sample is added once, not again where the zone is asked)
+    let line: Vec<(f64, f64)> = (0..=100).map(|k| (0.0, f64::from(k) * 4.0)).collect();
+    let road = Neighbour {
+        line: vec![(-50.0, 100.0), (5.5, 100.0), (5.5, 200.0), (60.0, 200.0)],
+        half_width: 3.5,
+        ends: [true, true],
+    };
+    let near = around(vec![road], std::slice::from_ref(&line));
+    let short = shortfalls(&line, &near, RAIL_ROAD_CLEARANCE_M);
+    assert!(
+        short.iter().any(|s| (s.at.1 - 116.0).abs() < 1e-6),
+        "{short:?}"
+    );
+    assert!(
+        short.iter().all(|s| (s.at.1 - 100.0).abs() > 13.5),
+        "{short:?}"
+    );
+}

@@ -160,6 +160,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The crossing zone of a road over a railway ends at its reach: 4 m were added to it twice. The rail stage is off in this release.
 - Only a road that really ends (a dead end) within 5 m of a railway is a crossing at its foot, at the angle of its last 10 m; a road stretch that ends at a junction beside the track goes on as the roads there and is a road beside the track. The rail stage is off in this release.
 - A road that crosses or ends at a railway at less than 11.5 degrees runs along it: it is a road beside the track there and has no crossing zone (it was given the zone of a crossing at 11.5 degrees, up to 50 m on each side, so a road wandering across the track close beside it was not short). The rail stage is off in this release.
 - `clearance_after` in `build/report.json` (`rail`) is measured with the crossings of the lines of OpenStreetMap, as `clearance_before`: a laid line that cuts a road it did not cross is no longer excused there by a crossing of its own. The rail stage is off in this release.

@@ -262,12 +262,12 @@ impl Surroundings {
         &self.roads
     }
 
-    /// Whether the point `at` lies in the crossing zone of road `index`.
+    /// Whether the point `at` lies in the crossing zone of road `index` (its reach has a sample added already, see `zone_reach`).
     fn in_zone(&self, index: usize, at: Pt) -> bool {
         self.zones.get(index).is_some_and(|zones| {
             zones
                 .iter()
-                .any(|(q, reach)| (q.0 - at.0).hypot(q.1 - at.1) <= reach + STEP_M)
+                .any(|(q, reach)| (q.0 - at.0).hypot(q.1 - at.1) <= *reach)
         })
     }
 }
