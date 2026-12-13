@@ -1,0 +1,174 @@
+<!--
+SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Railways: measured and checked in the game
+
+The rail stage of `docs/superpowers/plans/2026-12-05-naves-railways.md` (spec
+`docs/superpowers/specs/2026-11-28-rail-and-water-design.md`, sections 5.x) is built and ships **off**
+(`naves_core::rail::RAIL_ENABLED = false`). This note records what was measured on the Berchtesgaden example, what the
+game check showed, the design rulings a later reader needs, and what is open before the switch can be turned on. The
+maintainer decides on `RAIL_ENABLED = true`.
+
+All figures are for the example at `terrain_size` 2048 (horizontal and height scale 1:2), rail stage on, measured
+with `cargo run --release -p naves-export --example road-analysis 2048` and `NAVES_RAIL=on`, `NAVES_RAIL_ONLY=1`,
+`NAVES_HEIGHT_SOLVE=joints|grid` (runs `b12d9`, the branch after ruling R65, Task 12d).
+
+## 1. Rail off: road-only builds are unchanged
+
+The rail stage must not change a build while it is off (spec 5.9). Checked in two ways:
+
+- `crates/naves-export/tests/generate.rs` `with_rail_off_the_build_is_unchanged`: a fixture with and one without a
+  railway, both built with the stage off, give the same heightmap, surfaces, features, findings, warnings and every
+  file of `build/` byte for byte (`report.json` without its `osm` inventory).
+- A build of the example on `main` (124a764e) and on the branch (with the fix of the final review's C1, see below),
+  rail off, joints solve, 2048: byte-identical dumps of every object (id, model, position, yaw, scale, height), every
+  feature, finding, warning, piece check, bridge fit and span, and identical heightmap and surface grids (22753 objects,
+  7894 findings). Wall time 916 s on main, 806 s on the branch. **The grid solve was not compared** this way (it is
+  opt-in).
+
+The final review found one difference before that: `highway=unclassified` (needed for the barrier rule) had been made
+an attribute that cuts stretches, so a tertiary road that goes on as an unclassified one became two stretches, also
+with rail off. It is now kept per segment; a stretch is unclassified only when all of it is
+(`a_tertiary_road_going_on_as_an_unclassified_one_is_one_stretch`).
+
+Intended rail-off changes (in the CHANGELOG): the catalog reads the two rail archives (the cache is rebuilt once;
+a missing or damaged rail archive is a warning only of a build with the stage on); `structures_industrial.pbo` is
+unpacked for `binarize` when a culvert pipe is placed (that was a latent bug on main); the grid solve prints one more
+progress line; the project file and MCP accept `[rail] max_grade`; MCP's rule filter knows the rail rule ids.
+
+## 2. Measured (b12d9, rail on)
+
+OpenStreetMap in the window: 2.839 km standard-gauge track (+ 0.017 km on bridges), 0.085 km narrow gauge (0.025 km
+on a bridge), 2.531 km abandoned trackbed.
+
+| | joints | grid |
+|---|---|---|
+| track km / trackbed km | 2.938 / 2.482 | 2.938 / 2.482 |
+| track pieces (per km) | 277 (94.3) | 277 |
+| pieces left out (R63/R65) | 11 | 11 |
+| max grade / max grade change | 0.0400 / 0.0050 | 0.0423 / 0.0334 |
+| bed cut / fill m³ | 16 780 / 16 524 | 9 077 / 33 311 |
+| level crossings (with block) / separated | 3 (3) / 3 | 3 (1) / 3 |
+| rail bridges | 2 | 2 |
+| signals / platforms / buffer stops / turnouts | 30 / 2 / 2 / 0 | same |
+| widened curves (max move) | 6 (9.23 m) | same |
+| moved for clearance to roads | 7.75 m; 41 short runs before, 42 after | same |
+| `rail_gap` / `rail_kink` | 10 / 2 | 10 / 2 |
+| `rail_piece_on_road` / `road_rail_conflict` | 14 / 53 | 14 / 45 |
+| `rail_switch_plain` / `rail_bridge_not_built` / `rail_in_water` | 7 / 2 / 1 | 7 / 2 / 1 |
+| `rail_level_crossing_step` | 0 | 2 |
+| `road_not_drivable` (rail off: joints 179, grid 230) | 185 | 288 |
+| objects | 23 080 | 23 076 |
+| wall time (rail off: about 840 s) | 1225 s | 1263 s |
+
+Fit rules chosen: standard set straights 39.69, 25.00, 7.99, 3.99, 1.99 m (the catalog's measured lengths), narrow set
+20, 10, 3 m; no overlap, lateral tolerance 1.0 m, end closure 0.02 m (0.5 m slack only at mid-line ends whose next
+stretch is plain track, R20/R28). Arcs used: standard L/R 25 m at 5 and 10 degrees, L/R 30_20 (20 m, 10 degrees);
+narrow 7, 15 and 30 degrees on 10 m.
+
+R65 kept 24 pieces (369 m of the main line 1343869452) that lie on a road surface over a longer run, and reports them
+(`rail_piece_on_road`, "kept"); 11 pieces in short runs or at dead ends are left out.
+
+## 3. Checked in the game
+
+Two game checks with `tools/ingame-check` (headless client against a local server, rail stage switched on only in the
+working tree of the build): Task 12 Step 2 (drape against pitch) and the re-check after Task 12d.
+
+- **Grades:** track does not drape: flat pieces on the 4 % grade made 0.3 to 0.8 m stairs. Pieces are now pitched
+  along their own grade (`PITCH_PIECES = true`, R37), including pieces the fit lays turned round; the re-check shows
+  continuous track without steps.
+- **Bed:** pieces sink `RAIL_SINK_M` into a 5.0 m (double 9.5 m) bed (R38, R49): ballast partly buried, sleepers show,
+  still slightly broad on straights.
+- **Distance to roads:** partly met. Where the line could move there is grass or a slope between bed and road; where it
+  could not, the ballast flank touches the asphalt (the reported `road_rail_conflict` runs).
+- **Platforms:** the two placed platforms stand flat beside their track with nothing overlapping; the two reported sites
+  correctly have none.
+- **Level crossings:** crossing A is right (block flush with the road, barriers on both sides, road level over the
+  rails). Crossing B: the block sits at the end of a road bridge (OSM bridge 788287708 ends 2.0 m from the block, R62),
+  with a truss over the track end and an untextured ground wedge. Crossing C (narrow gauge): pieces lay on the road and
+  one slab stood on edge, now left out (R63/R65).
+- **Bridge ends:** no step; ballast and bed continue under the end piece.
+- **Abandoned trackbed:** a gravel path that crosses roads with no block or barrier.
+- **Defects still seen:** the yard end with its buffer stop partly sunk into a road junction (since moved back off the
+  road, R64/R65, not seen in the game again), the two tracks of the station loop overlapping near the plain switch
+  (R32), jagged ballast edges in sunk curves, two 8.2 degree kinks.
+
+## 4. Rulings a later reader needs
+
+Process rulings (order of work, dispatch, review) are left out. Spec numbers refer to the rail and water design.
+
+| Ruling | Decision |
+|---|---|
+| R2 | Rail rows in both height solves, the joint profile and the grid solve. |
+| R3 | With rail off no rail-derived feature (also not the trackbed path) reaches the build. |
+| R4 | The road fit golden was made from main's code before the fit changed. |
+| R6 | The constant-grade Up/Down pieces are not used; grade is carried by pitched straights. |
+| R7 | The rail stage places track itself (no plan task did); heights from the profile since Task 6. |
+| R8 | Straights under 0.5 m or not finite are ignored by the fit. |
+| R9 | Rail stretches chain forward over degree-2 joins (start = previous end pose); drift stays within the tolerance. |
+| R10 | One joint height solve for roads and rails together, rails after the roads in the index space. |
+| R11 | `PITCH_PIECES` switch; heights of pieces from the profile. |
+| R13 | A crossing inside a road junction piece is level and tied, without block or span; only a road bridge separates. |
+| R14 | `rail_level_crossing_step`: a level tie broken by more than 0.1 m; no block there. |
+| R15 | Platform length 60 m when OSM has none, not scaled. |
+| R16 | No Passing pieces; a passing loop is two turnouts and plain track. |
+| R18 | Rail curves tighter than the set allows are widened outward before the fit (earthwork follows). |
+| R20, R28 | 0.5 m end slack only where the next stretch is plain track or a switch port; else 0.02 m. |
+| R21 | Widening aims at 0.97 x the tightest arc radius. |
+| R22 | Inward widening as a fallback when no outward candidate fits. |
+| R23 | A trackbed keeps the rail profile only within 10 m of the ground; beyond, it is interrupted like a missing bridge. |
+| R24 | No extra 20 m trackbed cut at road crossings. |
+| R25 | Trackbeds rank below all roads and ask no rail clearance. |
+| R26, R27 | Widening candidates that add road crossings are rejected, unless all do: then the false crossings are dropped and reported as "runs beside". |
+| R29, R31, R34 | Turnout legs: lead-in up to the capped length with 2 m (1 m + offset after an off-line pose, decaying), the rest 1 m, measured against the OSM line. |
+| R30 | No closure needed at a map-edge cut. |
+| R32 | At 1:2 the halved yard spacing fits no full-size turnout: 0 turnouts, `rail_switch_plain` reported. Open. |
+| R33 | A bridge model overshooting along its line is no deviation; the next stretch starts at the bridge end pose. |
+| R33(b), R35 | Grid rows for rail bridge pieces: measured worse twice, not landed. Open. |
+| R37 | Pieces pitched along their own grade, joints within 1 cm. |
+| R38, R45, R49 | Pieces sunk into the bed; rail top 0.945 m above the profile less the sink; bed 5.0 / 9.5 m. |
+| R39, R47, R52 | Clearance from track centre to road edge at least the bed half width + 1.5 m: move the rail and shape earthwork; a finding only if both together cannot. |
+| R41 | No block or barriers on an abandoned trackbed. |
+| R42, R44, R50, R58 | Crossing blocks placed like the track with their drivable top at the road; the road tied to the block top (or to the rail heads inside a junction piece) in both solves. |
+| R43, R48, R54 | Platforms need room beside their track over their whole length: earthwork, move the neighbouring track, else a finding; never an overlapping platform. |
+| R46, R51, R53, R61 | Push rules for clearance: placed vehicle roads only, zones by crossing angle, push kept only if the summed shortfall drops and the fit gets no new gaps, kinks or earthwork. |
+| R56 | A 10 m lead at plain switches (station loops can move for platforms). |
+| R57 | Grid: ties checked on the humped strips; the joint after a bridge end held. |
+| R59 | Crossing zone length capped by the crossing angle. |
+| R60 | A kink may grow up to 2 degrees if a gap shrinks by more than 0.1 m. |
+| R62 | A road bridge never ends within a block's reach of a track; an OSM level crossing wins over an added bridge, an OSM bridge over a level crossing. |
+| R63, R64, R65 | No rail piece on a road surface outside a level crossing: a piece counts as on the road when its centre line is inside the surface over 4 m (or a quarter of it); never left out near a crossing, a bridge end or where its profile is more than 1 m off the road; short runs (up to 3 pieces) and dead ends are left out, longer runs kept and reported; buffer stops and track ends pulled off roads. |
+
+## 5. Open before `RAIL_ENABLED` is turned on
+
+1. **Road yielding to an active line** (maintainer): 369 m of the main line keep ballast on a road (R65) because the
+   road never moves. Needs a design change.
+2. **Narrow-gauge fallback** (maintainer): spec 5.2 lets a narrow-gauge line the small set cannot follow take the
+   standard pieces; at crossing C that looked wrong and is now left out (R63).
+3. **No turnouts at 1:2** (R32): yard widening or building at 1:1.
+4. **Grid 0.13 m crossing steps** at A and B (`rail_level_crossing_step` 2, grid only); the bisect shows they predate
+   R65.
+5. **R62 at crossing B:** OSM bridge 788287708 ends 2.0 m from the crossing block; the bridge cannot end 6 m clear.
+6. **R33(b)/R35, grid rows for rail bridge pieces:** the attempt (each rail bridge piece as a level grid span of 1 m deck
+   thickness between its joints, its own strip exempt; `rail_bridge_spans` in `generate.rs`, about 35 lines) raised
+   `rail_grade` from 0 to 2 (6.8 % and 273.6 % at a bridge end) and the grid max grade from 0.04 to 2.74; not
+   committed. In the grid solve, bridge decks follow the bridge fit only.
+7. **Grid `road_not_drivable` gap:** 288 grid rail on, 185 joints rail on, 230 grid rail off. The grid figure is not
+   from the final terrain; it needs the sites within 50 m of a bed compared with the rest.
+8. **Two short platforms** (left out, reported by `road_rail_conflict`).
+9. **The more-than-1-m keep-check of R65 runs on the joint profiles only**; a grid build inherits its decision.
+10. **Speed:** the exact fit builds a table of up to 3 000 001 `u32` (12 MB) for each call of `fit_line_with`, and a
+    stretch is fitted many times. Placing takes about 1135 s with rails against about 840 s for a whole build without.
+    Cache the table per set.
+11. **`generate.rs` size:** 8900 lines, about 4500 of them rail build logic (`RailTrack`); `road-analysis.rs` 9400.
+    Move the rail part to its own module.
+12. **Fuzzing:** `fuzz/fuzz_targets/rail_input.rs` covers the OSM rail input (ways, points, platforms, features) and the
+    exact fit with rail rules on the synthetic catalog. It is slow (122 runs in 10 s, the fit table above), so a
+    longer run is needed before the switch; the widening, clearance and placing steps are not fuzzed.
+13. **Flaky GUI test** `view_go_refuses_what_is_far_outside_the_map`: flaky on main too (1 of 6 runs), not caused by
+    the branch.
+14. Also open from the tasks (rail on only): an active track in water is only reported (waits for the water plan,
+    spec 5.7); the "side by side" test is an overlap test; Task 9 notes N1 to N4 and the branch height tie of Task 11.
