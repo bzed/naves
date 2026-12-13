@@ -2294,8 +2294,12 @@ impl RailTrack {
         for candidate in &self.candidates {
             let site = &candidate.site;
             let at = site.at;
-            // the road is held at the top of the block, above the rail's profile
-            let rise = naves_core::rail::crossing_rise_m(site.small);
+            // the road is held at the top of the block, above the rail's profile; inside a junction piece there is no block
+            let rise = if candidate.junction {
+                0.0
+            } else {
+                naves_core::rail::crossing_rise_m(site.small)
+            };
             if let Some((net, strips)) = roads
                 && let (Some(on_road), Some(on_rail)) = (
                     height_on(
@@ -7295,9 +7299,7 @@ mod tests {
         };
         let crossings = classify_crossings(&joined, &valley, &[], &[piece]);
         let (mut track, net) = tie_case(&graph, &rails, 120.0);
-        let apart = [road_strip_at(
-            120.5 + naves_core::rail::crossing_rise_m(false),
-        )];
+        let apart = [road_strip_at(120.5)];
         track.set_crossings(&joined, &crossings, &catalog, Some((&net, &apart)));
         let steps = |t: &RailTrack| {
             t.violations
@@ -7307,10 +7309,8 @@ mod tests {
         };
         assert_eq!(steps(&track), 1, "{:?}", track.violations);
         assert_eq!(track.sites.len(), 0);
-        // kept: no finding, and still no block inside the piece
-        let kept = [road_strip_at(
-            120.0 + naves_core::rail::crossing_rise_m(false),
-        )];
+        // kept (the road at the rail's profile: no block, no rise inside a junction piece): no finding, and still no block
+        let kept = [road_strip_at(120.0)];
         track.set_crossings(&joined, &crossings, &catalog, Some((&net, &kept)));
         assert_eq!(steps(&track), 0);
         assert_eq!(track.sites.len(), 0);

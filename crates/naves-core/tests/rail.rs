@@ -2405,6 +2405,25 @@ mod solve {
     }
 
     #[test]
+    fn a_level_crossing_inside_a_junction_piece_holds_the_road_at_the_rail_profile() {
+        // a junction piece covers the crossing: no block, so the road is not held at a block's top (as the grid solve, which
+        // humps no such crossing)
+        let hm = hill();
+        let (_, graph) = road_across_the_rail();
+        let mut crossings = naves_core::rail::classify_crossings(&graph, &hm, &[], &[]);
+        let plain = level_ties(&graph, &crossings);
+        assert!((plain[0].rise - naves_core::rail::crossing_rise_m(false)).abs() < 1e-9);
+        for c in &mut crossings {
+            if let RailCrossing::Level { junction, .. } = c {
+                *junction = true;
+            }
+        }
+        let links = level_ties(&graph, &crossings);
+        assert_eq!(links.len(), 1);
+        assert!(links[0].rise.abs() < 1e-9, "{links:?}");
+    }
+
+    #[test]
     fn a_tagged_level_crossing_puts_road_and_rail_at_one_height() {
         let hm = hill();
         let (net, graph) = road_across_the_rail();
