@@ -160,6 +160,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A buffer stop that would stand on a road (a yard's end in a road's mouth) is pulled back along its track off the road, up to 40 m, and told (`rail_piece_on_road`); further and it is left out. The rail stage is off in this release.
 - No piece of track stands on a road's surface outside a level crossing: a piece whose rails would lie on a road (a road along or over the track where the line could not be moved away) is left out and told (`rail_piece_on_road`). The rail stage is off in this release.
 - A road bridge whose road crosses a railway at one height just beyond its end ends at least 6 m from the track (half the crossing block and a road joint): the bridge gives the metres it needs back to the road, unless water under it would be left uncovered, and its model no longer grows over the track (the report's bridge says "shortened ... to end clear of a level crossing"). The rail stage is off in this release.
 - The crossing zone of a road over a railway ends at its reach: 4 m were added to it twice. The rail stage is off in this release.

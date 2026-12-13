@@ -2326,6 +2326,28 @@ impl RailTrack {
             })
             .collect();
         self.point_violations = lost_point_findings(&lost);
+        // a buffer stop never stands on a road: it is pulled back along its track off it, and told (R64)
+        let pulled = naves_core::rail::buffer_stops_off_roads(
+            &self.point_lines,
+            &mut self.points,
+            &self.neighbours,
+        );
+        self.point_violations
+            .extend(pulled.iter().map(|stop| Violation {
+                rule: Rule::RailPieceOnRoad,
+                at: stop.at,
+                message: match stop.by_m {
+                    Some(by) => format!(
+                        "buffer stop at node {} of railway stretch {} would stand on a road: pulled back {by:.1} m along the track",
+                        stop.node, stop.stretch
+                    ),
+                    None => format!(
+                        "buffer stop at node {} of railway stretch {} would stand on a road and cannot be pulled back off it: it is \
+                         left out",
+                        stop.node, stop.stretch
+                    ),
+                },
+            }));
         self.platforms = platforms.to_vec();
     }
 

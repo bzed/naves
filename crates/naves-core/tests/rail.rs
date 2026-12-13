@@ -3615,6 +3615,51 @@ mod points {
     }
 
     #[test]
+    fn a_buffer_stop_in_a_road_is_pulled_back_along_the_track_off_it() {
+        // R64: the line ends at y = 1000 in a road across it at y = 995 (half width 3.5): the stop (7.19 m along the track from
+        // the end) would stand on the road; it is pulled back along the track until its rails are off the road's surface
+        let road = naves_core::railclear::Neighbour {
+            line: vec![(-50.0, 995.0), (50.0, 995.0)],
+            half_width: 3.5,
+            ends: [true, true],
+        };
+        let mut points = vec![RailPointAt {
+            along_m: 1000.0,
+            point: (0.0, 1000.0),
+            ..point(9, RailPointKind::BufferStop, 1000.0, &[])
+        }];
+        let lines = [north_line(RAIL_BED_SINGLE_M)];
+        let pulled = naves_core::rail::buffer_stops_off_roads(
+            &lines,
+            &mut points,
+            std::slice::from_ref(&road),
+        );
+        assert_eq!(pulled.len(), 1, "{pulled:?}");
+        let clear = 995.0 - 3.5 - naves_core::rail::RAIL_ON_ROAD_REACH_M;
+        assert!(points[0].along_m <= clear, "{points:?}");
+        assert!(points[0].along_m > clear - 1.0, "{points:?}");
+        assert!((points[0].point.1 - points[0].along_m).abs() < 1e-9);
+        assert!(
+            pulled[0].by_m.is_some_and(|by| (by - (1000.0 - points[0].along_m)).abs() < 1e-9),
+            "{pulled:?}"
+        );
+        let out = point_objects(&lines, &points, &[], &flat());
+        assert!(out[0].object.y + 3.595 <= clear + 1e-9, "{:?}", out[0]);
+        // a stop clear of every road stays where it is
+        let mut far = vec![point(9, RailPointKind::BufferStop, 1000.0, &[])];
+        far[0].point = (0.0, 1000.0);
+        let road_far = naves_core::railclear::Neighbour {
+            line: vec![(-50.0, 900.0), (50.0, 900.0)],
+            ..road
+        };
+        assert_eq!(
+            naves_core::rail::buffer_stops_off_roads(&lines, &mut far, &[road_far]),
+            Vec::new()
+        );
+        assert!((far[0].along_m - 1000.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn a_buffer_stop_at_the_start_is_set_back_along_the_track_and_a_narrow_line_gets_the_small_model()
      {
         let start = point(9, RailPointKind::BufferStop, 0.0, &[]);

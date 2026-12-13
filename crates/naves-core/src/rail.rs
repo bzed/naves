@@ -522,6 +522,91 @@ pub const PLATFORM_REACH_M: f64 = 40.0;
 /// The longest platform made, in map metres (a way longer than this, or a mislabelled line, is cut).
 pub const PLATFORM_MAX_M: f64 = 400.0;
 
+/// How far a buffer stop that would stand on a road may be pulled back along its track, in metres (R64); further and it is not
+/// made.
+pub const BUFFER_STOP_PULL_MAX_M: f64 = 40.0;
+
+/// A buffer stop that [`buffer_stops_off_roads`] pulled back off a road, or left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PulledStop {
+    /// The OpenStreetMap node of the stop.
+    pub node: i64,
+    /// The id of the railway stretch.
+    pub stretch: String,
+    /// Where the stop's node was.
+    pub at: (f64, f64),
+    /// How far it was pulled back along the track, in metres; `None` where it could not be pulled back far enough
+    /// ([`BUFFER_STOP_PULL_MAX_M`], or the track is shorter): it is not made.
+    pub by_m: Option<f64>,
+}
+
+/// Pulls each buffer stop of `points` on the lines `lines` whose rails would stand on the surface of one of `roads` (its centre line
+/// within the road's half width and [`RAIL_ON_ROAD_REACH_M`] of the road's centre line, anywhere along the stop's length from its
+/// node into the track) back along its track until they are off it, in steps of half a metre (R64). A stop that cannot be pulled
+/// back within [`BUFFER_STOP_PULL_MAX_M`] is removed from `points`. Gives each stop that was moved or removed.
+pub fn buffer_stops_off_roads(
+    lines: &[RailLine],
+    points: &mut Vec<RailPointAt>,
+    roads: &[crate::railclear::Neighbour],
+) -> Vec<PulledStop> {
+    const STEP_M: f64 = 0.5;
+    let mut out = Vec::new();
+    points.retain_mut(|p| {
+        if p.kind != RailPointKind::BufferStop {
+            return true;
+        }
+        let Some(line) = lines.get(p.stretch).filter(|l| l.rail) else {
+            return true;
+        };
+        let total = polyline_length(&line.points);
+        let length = if line.small {
+            LINE_BREAK_SMALL_M
+        } else {
+            LINE_BREAK_M
+        };
+        // towards the nearer end of the line the track lies the other way (as `point_objects` sets it back)
+        let towards = if p.along_m <= total / 2.0 { 1.0 } else { -1.0 };
+        let on_road = |along: f64| {
+            (0..=8).any(|k| {
+                let at = point_along(&line.points, along + towards * length * f64::from(k) / 8.0);
+                roads.iter().any(|road| {
+                    crate::railclear::distance_to(at, &road.line)
+                        .is_some_and(|d| d < road.half_width + RAIL_ON_ROAD_REACH_M)
+                })
+            })
+        };
+        if !on_road(p.along_m) {
+            return true;
+        }
+        let mut by = STEP_M;
+        let found = loop {
+            let along = p.along_m + towards * by;
+            if by > BUFFER_STOP_PULL_MAX_M || !(0.0..=total).contains(&(along + towards * length)) {
+                break None;
+            }
+            if !on_road(along) {
+                break Some(along);
+            }
+            by += STEP_M;
+        };
+        out.push(PulledStop {
+            node: p.node,
+            stretch: line.id.clone(),
+            at: p.point,
+            by_m: found.map(|along| (along - p.along_m).abs()),
+        });
+        match found {
+            Some(along) => {
+                p.along_m = along;
+                p.point = point_along(&line.points, along);
+                true
+            }
+            None => false,
+        }
+    });
+    out
+}
+
 /// A rail stretch as the objects of its points are placed on it.
 #[derive(Debug, Clone, PartialEq)]
 #[expect(
