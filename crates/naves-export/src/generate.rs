@@ -1949,6 +1949,17 @@ fn clearance_table(
     out
 }
 
+/// What is still short on the lines `widened` as they were placed (see [`clearance_table`]), measured as the table before.
+fn clearance_after(
+    widened: &naves_core::roadnet::Rails,
+    roads: &RailRoads<'_>,
+    targets: &BTreeMap<String, naves_core::railclear::Targets>,
+) -> Vec<ClearanceRun> {
+    // with the zones of the crossings of the lines as OpenStreetMap has them, as the table before (R61): a placed line that cuts
+    // a road it did not cross is short along it, not excused by a crossing of its own
+    clearance_table(widened, &roads.around, &roads.ids, targets)
+}
+
 /// The `rail_point_lost` findings of the signals, buffer stops, stations, halts and stops of `lost`.
 fn lost_point_findings(lost: &[naves_core::railgraph::LostPoint]) -> Vec<Violation> {
     use naves_core::railgraph::RailPointKind;
@@ -4045,17 +4056,7 @@ fn place_rails(
     track.widen_max_move_m = widening.max_move_m;
     // the widened lines are the rails from here on, for every later stage (see `RailTrack::rails`)
     track.rails = widened.clone();
-    // what is still short, on the lines as they were placed and with their own crossings
-    let placed_lines: Vec<Vec<(f64, f64)>> =
-        widened.stretches.iter().map(|s| s.points.clone()).collect();
-    track.clearance = clearance_table(
-        &widened,
-        &roads
-            .around
-            .on_lines(&placed_lines, naves_core::railclear::RAIL_ROAD_CLEARANCE_M),
-        &roads.ids,
-        &targets,
-    );
+    track.clearance = clearance_after(&widened, &roads, &targets);
     track
         .violations
         .extend(clearance_findings(&track.clearance));
@@ -6328,6 +6329,46 @@ mod tests {
         for corner in expected {
             assert!(deck.iter().any(|c| near(*c, corner)), "{deck:?}");
         }
+    }
+
+    #[test]
+    fn a_line_moved_across_a_road_is_still_short_along_it_in_the_table_after() {
+        // the line as OpenStreetMap has it runs 10 m beside a road and never crosses it; the line as placed cuts the road at a
+        // shallow angle: the crossing of the placed line is no zone, the road is short along it (R61)
+        let road = naves_core::railclear::Neighbour {
+            line: vec![(0.0, -100.0), (0.0, 500.0)],
+            half_width: 3.0,
+        };
+        let osm = vec![(10.0, 0.0), (10.0, 400.0)];
+        let moved = vec![(10.0, 0.0), (10.0, 100.0), (-4.0, 300.0), (-4.0, 400.0)];
+        let around = naves_core::railclear::Surroundings::new(
+            vec![road],
+            std::slice::from_ref(&osm),
+            naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+        );
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            "rail".to_string(),
+            around.targets(&osm, 2.0, naves_core::railclear::RAIL_ROAD_CLEARANCE_M),
+        );
+        let roads = RailRoads {
+            road_count: 1,
+            platforms: Vec::new(),
+            ids: vec!["road".to_string()],
+            around,
+            in_water: &no_water,
+        };
+        let rails = naves_core::roadnet::Rails {
+            stretches: vec![naves_core::roadnet::Stretch {
+                points: moved,
+                ..plain_stretch("rail", true)
+            }],
+            ..naves_core::roadnet::Rails::default()
+        };
+        let table = clearance_after(&rails, &roads, &targets);
+        let along: f64 = table.iter().map(|r| r.length_m).sum();
+        // from where the line comes within 9 m of the centre (y about 130) to its end
+        assert!(along > 250.0, "{table:?}");
     }
 
     fn plain_stretch(id: &str, earthwork: bool) -> naves_core::roadnet::Stretch {

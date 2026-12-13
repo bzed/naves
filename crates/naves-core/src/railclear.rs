@@ -95,8 +95,6 @@ pub struct Surroundings {
     zones: Vec<Vec<(Pt, f64)>>,
     /// The ground, for the room a slope between the railway and a road needs.
     ground: Option<std::sync::Arc<crate::heightmap::Heightmap>>,
-    /// The neighbours from this index on were added with [`Surroundings::including`]: they have no crossings.
-    extra_from: Option<usize>,
 }
 
 /// The room a line needs from one neighbour of [`Surroundings`] ([`Surroundings::targets_with`]).
@@ -159,7 +157,6 @@ impl Surroundings {
             roads,
             zones,
             ground: None,
-            extra_from: None,
         }
     }
 
@@ -167,30 +164,9 @@ impl Surroundings {
     /// [`Surroundings::targets_with`].
     #[must_use]
     pub fn including(mut self, extra: Vec<Neighbour>) -> Self {
-        self.extra_from.get_or_insert(self.roads.len());
         self.zones.extend(extra.iter().map(|_| Vec::new()));
         self.roads.extend(extra);
         self
-    }
-
-    /// The same roads and ground with the crossings and their zones of the lines `rails` (the lines as they were placed, for the
-    /// table of what is still short).
-    #[must_use]
-    pub fn on_lines(&self, rails: &[Vec<Pt>], clearance: f64) -> Self {
-        let split = self
-            .extra_from
-            .unwrap_or(self.roads.len())
-            .min(self.roads.len());
-        let (roads, extra) = self.roads.split_at(split);
-        let on = Surroundings {
-            ground: self.ground.clone(),
-            ..Surroundings::new(roads.to_vec(), rails, clearance)
-        };
-        if extra.is_empty() {
-            on
-        } else {
-            on.including(extra.to_vec())
-        }
     }
 
     /// These surroundings with the ground of `base`: the clearance at a place is then at least the half of the bed, the width of the
