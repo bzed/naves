@@ -1708,6 +1708,8 @@ pub struct RailTrack {
     pub bridge_count: usize,
     /// How many platforms were laid beside the track.
     pub platforms_made: usize,
+    /// The platforms that were left out for lack of room, as findings (`road_rail_conflict`).
+    platform_violations: Vec<Violation>,
     /// The length of the lines of the stretches that carry pieces of track or bridge (not a trackbed, not a tunnel, not one
     /// that was left out or clipped away), in metres.
     pub track_m: f64,
@@ -2024,7 +2026,45 @@ impl RailTrack {
         self.objects.retain(|o| !is_point(&o.id));
         self.levels.retain(|id, _| !is_point(id));
         let stretches = self.piece_stretches();
-        let made = naves_core::rail::point_objects(
+        // a platform with no room beside its track (a road, the bed of another track) is not made, as a whole (R43): it would stand
+        // on it. The own track's continuing stretch (it shares a node) is not another track
+        let trackbeds: BTreeSet<&str> = self
+            .beds
+            .iter()
+            .filter(|b| b.trackbed)
+            .map(|b| b.stretch.as_str())
+            .collect();
+        let room = |stretch: &str, centres: &[(f64, f64)]| {
+            let own: Vec<i64> = self
+                .rails
+                .stretches
+                .iter()
+                .filter(|s| s.id == stretch)
+                .flat_map(|s| [s.start, s.end])
+                .collect();
+            let tracks: Vec<&[(f64, f64)]> = self
+                .rails
+                .stretches
+                .iter()
+                .filter(|s| {
+                    s.id != stretch
+                        && !own.contains(&s.start)
+                        && !own.contains(&s.end)
+                        && !s.tunnel
+                        && !s.bridge
+                        && naves_core::catalog::Family::RAILS.contains(&s.family)
+                        && !trackbeds.contains(s.id.as_str())
+                })
+                .map(|s| s.points.as_slice())
+                .collect();
+            centres
+                .iter()
+                .filter_map(|c| {
+                    naves_core::railclear::platform_shortfall(*c, &self.neighbours, &tracks)
+                })
+                .max_by(f64::total_cmp)
+        };
+        let made = naves_core::rail::point_objects_with(
             &self.point_lines,
             &self.points,
             &self.platforms,
@@ -2036,70 +2076,22 @@ impl RailTrack {
                     at,
                 )
             },
+            &room,
         );
-        // a platform piece with no room beside its track (a road, the bed of another track) is not placed (R43): it would stand
-        // on it. Each run of dropped pieces is a finding with its shortfall
-        let trackbeds: BTreeSet<&str> = self
-            .beds
+        self.platform_violations = made
+            .dropped
             .iter()
-            .filter(|b| b.trackbed)
-            .map(|b| b.stretch.as_str())
-            .collect();
-        let mut dropped: Vec<(ObjectId, (f64, f64), f64)> = Vec::new();
-        let made: Vec<_> = made
-            .into_iter()
-            .filter(|m| {
-                if !m.object.model.to_lowercase().contains("platform") {
-                    return true;
-                }
-                let tracks: Vec<&[(f64, f64)]> = self
-                    .rails
-                    .stretches
-                    .iter()
-                    .filter(|s| {
-                        s.id != m.object.id.feature
-                            && !s.tunnel
-                            && !s.bridge
-                            && naves_core::catalog::Family::RAILS.contains(&s.family)
-                            && !trackbeds.contains(s.id.as_str())
-                    })
-                    .map(|s| s.points.as_slice())
-                    .collect();
-                match naves_core::railclear::platform_shortfall(
-                    (m.object.x, m.object.y),
-                    &self.neighbours,
-                    &tracks,
-                ) {
-                    Some(short) => {
-                        dropped.push((m.object.id.clone(), (m.object.x, m.object.y), short));
-                        false
-                    }
-                    None => true,
-                }
-            })
-            .collect();
-        self.violations
-            .retain(|v| !v.message.starts_with("platform at "));
-        dropped.sort_by(|a, b| (&a.0.feature, a.0.slot).cmp(&(&b.0.feature, b.0.slot)));
-        let mut told: Option<(String, u32)> = None;
-        for (id, at, short) in dropped {
-            let follows = told
-                .as_ref()
-                .is_some_and(|(f, slot)| *f == id.feature && id.slot.saturating_sub(*slot) <= 2);
-            told = Some((id.feature.clone(), id.slot));
-            if follows {
-                continue;
-            }
-            self.violations.push(Violation {
+            .map(|d| Violation {
                 rule: Rule::RoadRailConflict,
-                at,
+                at: d.at,
                 message: format!(
                     "platform at railway stretch {}: no room beside the track, {:.1} m short of the clearance from a road or another \
                      track (the road never moves): the platform is not placed here",
-                    id.feature, short
+                    d.stretch, d.shortfall_m
                 ),
-            });
-        }
+            })
+            .collect();
+        let made = made.objects;
         self.platforms_made = made.iter().filter(|m| m.platform).count();
         for m in made {
             self.levels.insert(
@@ -5231,8 +5223,9 @@ pub fn generate_from(
         violations.append(&mut roads.grid_findings);
         sort_violations(&mut violations);
     }
-    if !rail_track.violations.is_empty() {
+    if !rail_track.violations.is_empty() || !rail_track.platform_violations.is_empty() {
         violations.append(&mut rail_track.violations);
+        violations.append(&mut rail_track.platform_violations);
         sort_violations(&mut violations);
     }
     let found = roads.conformed.as_ref().map_or_else(Vec::new, |conformed| {

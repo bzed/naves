@@ -3299,7 +3299,7 @@ mod points {
     use naves_core::rail::{
         LINE_BREAK_MODEL, PLATFORM_SEGMENT_MODEL, PLATFORM_SEGMENT_PITCH_M, PLATFORM_START_MODEL,
         POINT_SLOT_BASE, PointObject, RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, RailLine, SIGNAL_MODEL,
-        point_objects,
+        point_objects, point_objects_with,
     };
     use naves_core::railgraph::{RailPointAt, RailPointKind};
 
@@ -3455,6 +3455,70 @@ mod points {
             ]);
             assert!(s.object.x > 3.0 && s.object.yaw.abs() < 1e-9, "{d}: {s:?}");
         }
+    }
+
+    #[test]
+    fn a_platform_without_room_is_left_out_as_a_whole_and_told_once() {
+        let halt = point(5, RailPointKind::Halt, 500.0, &[]);
+        // a road along the east side (the halt's side) over the middle of the platform only
+        let east_middle = |_: &str, centres: &[(f64, f64)]| {
+            centres
+                .iter()
+                .any(|c| c.0 > 0.0 && (c.1 - 500.0).abs() < 8.0)
+                .then_some(1.2)
+        };
+        // and the west side is as blocked: nothing is made, not the pieces beside the road either (no hole, no lost ramp)
+        let both = |_: &str, centres: &[(f64, f64)]| {
+            centres
+                .iter()
+                .any(|c| (c.1 - 500.0).abs() < 8.0)
+                .then_some(1.2)
+        };
+        let out = point_objects_with(
+            &[north_line(RAIL_BED_SINGLE_M)],
+            std::slice::from_ref(&halt),
+            &[],
+            &flat(),
+            &both,
+        );
+        assert_eq!(out.objects.len(), 0, "{:?}", out.objects);
+        assert_eq!(out.dropped.len(), 1, "{:?}", out.dropped);
+        assert!((out.dropped[0].shortfall_m - 1.2).abs() < 1e-9);
+        // a halt with no way of its own tries the other side when its own has no room
+        let out = point_objects_with(
+            &[north_line(RAIL_BED_SINGLE_M)],
+            &[halt],
+            &[],
+            &flat(),
+            &east_middle,
+        );
+        assert_eq!(out.dropped.len(), 0);
+        assert_ne!(out.objects.len(), 0);
+        assert!(
+            out.objects.iter().all(|o| o.object.x < 0.0),
+            "{:?}",
+            out.objects
+        );
+        assert!(out.objects.iter().all(|o| o.platform_piece));
+    }
+
+    #[test]
+    fn a_station_decides_each_of_its_two_platforms_for_itself() {
+        let station = point(5, RailPointKind::Station, 500.0, &[]);
+        let east_blocked =
+            |_: &str, centres: &[(f64, f64)]| centres.iter().any(|c| c.0 > 0.0).then_some(0.7);
+        let out = point_objects_with(
+            &[north_line(RAIL_BED_SINGLE_M)],
+            &[station],
+            &[],
+            &flat(),
+            &east_blocked,
+        );
+        // the west platform is made whole, the east one is told
+        assert_ne!(out.objects.len(), 0);
+        assert!(out.objects.iter().all(|o| o.object.x < 0.0));
+        assert_eq!(out.dropped.len(), 1, "{:?}", out.dropped);
+        assert_eq!(out.objects.iter().filter(|o| o.platform).count(), 1);
     }
 
     fn parallel_lines() -> Vec<RailLine> {

@@ -540,7 +540,33 @@ pub struct PointObject {
     pub height: f64,
     /// Whether this is the first piece of a platform: one for each platform that was made.
     pub platform: bool,
+    /// Whether this is a piece of a platform (its first, its segments or its last).
+    pub platform_piece: bool,
 }
+
+/// A platform that was not made for lack of room beside its track (ruling R43).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DroppedPlatform {
+    /// The stretch of the track it would stand at.
+    pub stretch: String,
+    /// The middle of the platform.
+    pub at: (f64, f64),
+    /// How much short of its room the platform is at its worst piece, in metres.
+    pub shortfall_m: f64,
+}
+
+/// The objects of the railway points and what was left out of them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PointObjects {
+    /// The objects.
+    pub objects: Vec<PointObject>,
+    /// The platforms that were left out, one for each.
+    pub dropped: Vec<DroppedPlatform>,
+}
+
+/// The room a platform needs: given the stretch it stands at and the middles of all its pieces, `None` where they all have room, else the worst shortfall in
+/// metres.
+pub type RoomFor<'a> = &'a dyn Fn(&str, &[(f64, f64)]) -> Option<f64>;
 
 /// Which side of the line (in the direction of its points) an object stands: right is clockwise from the direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -696,6 +722,20 @@ pub fn point_objects(
     platforms: &[Vec<(f64, f64)>],
     height_at: &HeightAt<'_>,
 ) -> Vec<PointObject> {
+    point_objects_with(lines, points, platforms, height_at, &|_, _| None).objects
+}
+
+/// [`point_objects`] with the room of the platforms looked at: a platform whose pieces have not all room (`room` returns the
+/// shortfall) is not made as a whole, none of its pieces (no lost ramp, no hole). A halt's or a stop's platform, which has no way
+/// of its own, tries the other side of the track first. What is left out is told in [`PointObjects::dropped`].
+#[must_use]
+pub fn point_objects_with(
+    lines: &[RailLine],
+    points: &[RailPointAt],
+    platforms: &[Vec<(f64, f64)>],
+    height_at: &HeightAt<'_>,
+    room: RoomFor<'_>,
+) -> PointObjects {
     let mut ordered: Vec<&RailPointAt> = points.iter().collect();
     ordered.sort_by(|a, b| {
         a.stretch
@@ -774,15 +814,19 @@ pub fn point_objects(
                 },
                 height,
                 platform: false,
+                platform_piece: false,
             });
         }
     }
+    let mut dropped = Vec::new();
     out.extend(platform_objects(
         lines,
         &blocks,
         &mut counted,
         platforms,
         height_at,
+        room,
+        &mut dropped,
     ));
     out.sort_by(|a, b| {
         a.object
@@ -791,7 +835,10 @@ pub fn point_objects(
             .cmp(&b.object.id.feature)
             .then(a.object.id.slot.cmp(&b.object.id.slot))
     });
-    out
+    PointObjects {
+        objects: out,
+        dropped,
+    }
 }
 
 /// The first slot of the next free block of `stretch`.
@@ -825,6 +872,8 @@ struct Span {
     side: Side,
     from: f64,
     to: f64,
+    /// Whether the other side of the track is tried when this one has no room (a halt's or stop's platform has no way of its own).
+    alternative: bool,
 }
 
 /// The platforms of the `platforms` ways and of the stations, halts and stops among `blocks` (each point with its first
@@ -835,6 +884,8 @@ fn platform_objects(
     counted: &mut std::collections::BTreeMap<usize, u32>,
     platforms: &[Vec<(f64, f64)>],
     height_at: &HeightAt<'_>,
+    room: RoomFor<'_>,
+    dropped: &mut Vec<DroppedPlatform>,
 ) -> Vec<PointObject> {
     let mut ways = way_spans(lines, platforms);
     ways.sort_by(|a, b| {
@@ -852,6 +903,7 @@ fn platform_objects(
                 side: span.side,
                 from: span.from,
                 to: span.to,
+                alternative: false,
             },
             base,
         ));
@@ -899,6 +951,7 @@ fn platform_objects(
                 side: right,
                 from,
                 to,
+                alternative: p.kind != RailPointKind::Station,
             },
             base,
         ));
@@ -909,12 +962,13 @@ fn platform_objects(
                     side: right.opposite(),
                     from,
                     to,
+                    alternative: false,
                 },
                 base,
             ));
         }
     }
-    lay_spans(lines, jobs, height_at)
+    lay_spans(lines, jobs, height_at, room, dropped)
 }
 
 /// Each platform way on its nearest rail line: the platform it makes there and the way.
@@ -950,6 +1004,7 @@ fn way_spans<'a>(
                     side: w.side,
                     from: w.from.max(0.0),
                     to: w.to.min(total),
+                    alternative: false,
                 },
                 way.as_slice(),
             ));
@@ -964,6 +1019,8 @@ fn lay_spans(
     lines: &[RailLine],
     jobs: Vec<(Span, u32)>,
     height_at: &HeightAt<'_>,
+    room: RoomFor<'_>,
+    dropped: &mut Vec<DroppedPlatform>,
 ) -> Vec<PointObject> {
     let mut out = Vec::new();
     let mut taken: Vec<(usize, Side, f64, f64)> = Vec::new();
@@ -974,48 +1031,110 @@ fn lay_spans(
             continue;
         };
         let total = polyline_length(&line.points);
-        let (side, from) = (span.side, span.from);
+        let from = span.from;
         let to = span.to.min(total).min(from + PLATFORM_MAX_M);
-        let overlaps = taken.iter().any(|&(stretch, s, a, b)| {
-            let common = to.min(b) - from.max(a);
-            stretch == span.line && s == side && common > 0.5 * (to - from).min(b - a)
-        });
-        if to - from < 2.0 * PLATFORM_START_M || overlaps {
+        if to - from < 2.0 * PLATFORM_START_M {
             continue;
         }
+        // the side first, then (for a platform with no way of its own) the other one; the first that has room for every piece
+        let mut sides = vec![span.side];
+        if span.alternative {
+            sides.push(span.side.opposite());
+        }
+        let mut worst: Option<(f64, (f64, f64))> = None;
+        let mut chosen: Option<(Side, Vec<PlatformPiece>)> = None;
+        for side in sides {
+            let overlaps = taken.iter().any(|&(stretch, s, a, b)| {
+                let common = to.min(b) - from.max(a);
+                stretch == span.line && s == side && common > 0.5 * (to - from).min(b - a)
+            });
+            if overlaps {
+                continue;
+            }
+            let laid = laid_pieces(line, side, from, to, total);
+            let centres: Vec<(f64, f64)> = laid.iter().map(|q| q.at).collect();
+            match room(&line.id, &centres) {
+                None => {
+                    chosen = Some((side, laid));
+                    break;
+                }
+                Some(short) => {
+                    if worst.is_none_or(|(w, _)| short > w) {
+                        let middle = centres
+                            .get(centres.len() / 2)
+                            .copied()
+                            .unwrap_or((0.0, 0.0));
+                        worst = Some((short, middle));
+                    }
+                }
+            }
+        }
+        let Some((side, laid)) = chosen else {
+            if let Some((shortfall_m, at)) = worst {
+                dropped.push(DroppedPlatform {
+                    stretch: line.id.clone(),
+                    at,
+                    shortfall_m,
+                });
+            }
+            continue;
+        };
         taken.push((span.line, side, from, to));
-        let offset = side.sign()
-            * if line.bed_m > RAIL_BED_SINGLE_M {
-                line.bed_m / 2.0 + PLATFORM_HALF_WIDTH_M
-            } else {
-                PLATFORM_EDGE_CLEAR_M + PLATFORM_HALF_WIDTH_M
-            };
         let k = used.entry(base).or_insert(0);
-        for (n, (model, s, length, turned)) in platform_pieces(from, to).into_iter().enumerate() {
+        for (n, piece) in laid.into_iter().enumerate() {
             if *k >= SLOTS_PER_POINT {
                 break;
             }
-            let (at, yaw) = lay_piece(line, s, length, offset, turned);
-            let on = point_along(&line.points, s.clamp(0.0, total));
             let id = object_id(line, base.saturating_add(*k));
             *k = k.saturating_add(1);
-            if let Some(height) = height_at(&line.id, on) {
+            if let Some(height) = height_at(&line.id, piece.on) {
                 out.push(PointObject {
                     object: GeneratedObject {
                         id,
-                        model: model.to_string(),
-                        x: at.0,
-                        y: at.1,
-                        yaw,
+                        model: piece.model.to_string(),
+                        x: piece.at.0,
+                        y: piece.at.1,
+                        yaw: piece.yaw,
                         scale: 1.0,
                     },
                     height,
                     platform: n == 0,
+                    platform_piece: true,
                 });
             }
         }
     }
     out
+}
+
+/// A piece of a platform laid on a line: its model, its middle, its yaw and the point of the line it stands at.
+struct PlatformPiece {
+    model: &'static str,
+    at: (f64, f64),
+    yaw: f64,
+    on: (f64, f64),
+}
+
+/// The pieces of a platform from `from` to `to` on `side` of `line`, laid.
+fn laid_pieces(line: &RailLine, side: Side, from: f64, to: f64, total: f64) -> Vec<PlatformPiece> {
+    let offset = side.sign()
+        * if line.bed_m > RAIL_BED_SINGLE_M {
+            line.bed_m / 2.0 + PLATFORM_HALF_WIDTH_M
+        } else {
+            PLATFORM_EDGE_CLEAR_M + PLATFORM_HALF_WIDTH_M
+        };
+    platform_pieces(from, to)
+        .into_iter()
+        .map(|(model, s, length, turned)| {
+            let (at, yaw) = lay_piece(line, s, length, offset, turned);
+            PlatformPiece {
+                model,
+                at,
+                yaw,
+                on: point_along(&line.points, s.clamp(0.0, total)),
+            }
+        })
+        .collect()
 }
 
 /// The pieces of a platform from `from` to `to` along the line: model, place of the middle, length and whether it is turned
