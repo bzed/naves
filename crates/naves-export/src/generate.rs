@@ -2078,16 +2078,18 @@ impl RailTrack {
                     .unwrap_or(naves_core::rail::RAIL_BED_SINGLE_M),
             })
             .collect();
-        self.points = naves_core::railgraph::rail_points(joined, nodes)
-            .into_iter()
-            .filter(|p| match p.kind {
-                RailPointKind::Signal | RailPointKind::BufferStop => true,
-                RailPointKind::Station | RailPointKind::Halt | RailPointKind::Stop => {
-                    !joined.stretches.get(p.stretch).is_some_and(|s| s.bridge)
-                }
-                _ => false,
-            })
-            .collect();
+        // a line moved off its line of OpenStreetMap (away from a road, widened in a curve) finds its points by that line
+        self.points =
+            naves_core::railgraph::rail_points_moved(joined, nodes, &self.rails.osm_lines)
+                .into_iter()
+                .filter(|p| match p.kind {
+                    RailPointKind::Signal | RailPointKind::BufferStop => true,
+                    RailPointKind::Station | RailPointKind::Halt | RailPointKind::Stop => {
+                        !joined.stretches.get(p.stretch).is_some_and(|s| s.bridge)
+                    }
+                    _ => false,
+                })
+                .collect();
         self.platforms = platforms.to_vec();
     }
 

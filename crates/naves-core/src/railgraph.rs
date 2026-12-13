@@ -88,6 +88,17 @@ pub struct RailPointAt {
 /// The stretches do not keep the ids of their inner nodes, so a node is found by its position.
 #[must_use]
 pub fn rail_points(graph: &RoadGraph, nodes: &[RailNode]) -> Vec<RailPointAt> {
+    rail_points_moved(graph, nodes, &std::collections::BTreeMap::new())
+}
+
+/// [`rail_points`] where the stretches of `osm_lines` (by id) were moved off the line of OpenStreetMap they had (away from a road,
+/// widened in a curve).
+#[must_use]
+pub fn rail_points_moved(
+    graph: &RoadGraph,
+    nodes: &[RailNode],
+    osm_lines: &std::collections::BTreeMap<String, Vec<(f64, f64)>>,
+) -> Vec<RailPointAt> {
     let mut found = Vec::new();
     for node in nodes {
         let Some(kind) = node
@@ -126,13 +137,15 @@ pub fn rail_points(graph: &RoadGraph, nodes: &[RailNode]) -> Vec<RailPointAt> {
             continue;
         }
         // an inner node: by its position on the nearest rail stretch
+        // (a moved stretch by its line of OpenStreetMap, the place then put at the same share of the length on the moved line)
         let mut best: Option<(f64, usize, f64, (f64, f64))> = None;
         for (index, stretch) in graph.stretches.iter().enumerate() {
             if stretch.family.line_kind() != LineKind::Rail {
                 continue;
             }
+            let line = osm_lines.get(&stretch.id).unwrap_or(&stretch.points);
             let mut run = 0.0;
-            for pair in stretch.points.windows(2) {
+            for pair in line.windows(2) {
                 let [a, b] = pair else { continue };
                 let (foot, t) = nearest_on_segment(*a, *b, node.point);
                 let gap = polyline_length(&[foot, node.point]);
@@ -143,6 +156,28 @@ pub fn rail_points(graph: &RoadGraph, nodes: &[RailNode]) -> Vec<RailPointAt> {
                 run += length;
             }
         }
+        let best = best.map(|(gap, index, along, foot)| {
+            match graph
+                .stretches
+                .get(index)
+                .filter(|s| osm_lines.contains_key(&s.id))
+            {
+                Some(stretch) => {
+                    let osm = osm_lines
+                        .get(&stretch.id)
+                        .map_or(0.0, |l| polyline_length(l));
+                    let moved = polyline_length(&stretch.points);
+                    let along = if osm > 0.0 { along / osm * moved } else { 0.0 };
+                    (
+                        gap,
+                        index,
+                        along,
+                        crate::roadnet::point_along(&stretch.points, along),
+                    )
+                }
+                None => (gap, index, along, foot),
+            }
+        });
         if let Some((_, stretch, along_m, point)) = best {
             found.push(RailPointAt {
                 node: node.id,

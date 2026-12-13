@@ -318,6 +318,40 @@ fn rail_points_are_found_on_their_stretch_by_position() {
 }
 
 #[test]
+fn a_rail_point_on_a_moved_line_is_found_by_the_line_of_openstreetmap() {
+    // a line moved 3 m away from a road (or widened in a curve) no longer passes through its inner nodes: a station or a signal
+    // on it is found on the line of OpenStreetMap and put at the same share of the length on the moved line
+    let mut graph = build_graph(&[rail(
+        10,
+        &[1, 2, 3],
+        &[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)],
+    )]);
+    let rail_at = graph
+        .stretches
+        .iter()
+        .position(|s| s.family == Family::Rail)
+        .unwrap();
+    let osm = graph.stretches[rail_at].points.clone();
+    let id = graph.stretches[rail_at].id.clone();
+    graph.stretches[rail_at].points = vec![(0.0, 0.0), (50.0, 3.0), (150.0, 3.0), (200.0, 0.0)];
+    let station = RailNode {
+        id: 44,
+        point: (100.0, 0.0),
+        tags: BTreeMap::from([("railway".to_string(), "station".to_string())]),
+    };
+    assert_eq!(
+        rail_points(&graph, std::slice::from_ref(&station)),
+        Vec::new()
+    );
+    let points =
+        naves_core::railgraph::rail_points_moved(&graph, &[station], &BTreeMap::from([(id, osm)]));
+    assert_eq!(points.len(), 1, "{points:?}");
+    let total = 2.0 * 50.0_f64.hypot(3.0) + 100.0;
+    assert!((points[0].along_m - total / 2.0).abs() < 1e-6, "{points:?}");
+    assert!((points[0].point.0 - 100.0).abs() < 1e-6 && (points[0].point.1 - 3.0).abs() < 1e-6);
+}
+
+#[test]
 fn a_shared_inner_node_survives_the_round_trip() {
     let graph = build_graph(&[
         rail(10, &[1, 2, 3], &[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)]),
