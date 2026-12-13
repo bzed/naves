@@ -2093,7 +2093,10 @@ cleaner. No visible change at site 66 and at the other sites. The maintainer's v
   road runs on to its centre (`road_loop_collapsed`). On the same project copy, 8 loops of 3.4 to 9.7 m radius are
   collapsed; the counts that move: `overlay_end_shows` 464 → 454, `road_gap` 70 → 67, `road_island_kept` 12 → 8,
   `road_join_not_squared` 412 → 406, `road_not_drivable` 149 → 151, `road_misses_terrain` 3709 → 3725,
-  `road_conflict` 1315 → 1319. Not yet seen in the game.
+  `road_conflict` 1315 → 1319. In the game (2026-12-13) the ring is gone and the road ends at the loop's centre,
+  but the maintainer saw a strip of bare ground between the last piece and the end cap, as at every dead end on
+  `main`. Cause: the catalog laid every cap back to front (the game's caps draw the road at `le`/`pe` and fade out
+  towards `lb`/`pb`). Fixed (4b283e24); in the game the road now runs into the cap and fades out without a gap.
 - **Site 3** (4682, 7341): a knot of three roads, an island and two junctions close together (96032894, 96032915,
   1001451239; `road_island_kept: no_spine`, `road_junctions_not_merged`) that the simplification should have cleaned up
   and did not. A bug of the simplification, not of this branch; open.
