@@ -3419,36 +3419,48 @@ fn closure_miss(
 /// The stretches whose moves away from a road are dropped because the fit of the moved lines broke the track (R53): every stretch
 /// that has a `rail_gap` or `rail_kink` (a left-out stretch, a broken join, a turnout it is not tied to, an end that misses its
 /// line) in the fit of the moved lines `pushed` but not in the fit of the lines of OpenStreetMap `plain`, or whose worst gap or
-/// kink is worse there (by more than [`WORSE_GAP_M`] or [`WORSE_KINK_DEG`]), and the stretches of `stretches` that share a node
-/// with one.
+/// kink is worse there (by more than [`WORSE_GAP_M`] or [`WORSE_KINK_DEG`]), and the stretches of `stretches` joined to one within
+/// `hops` shared nodes.
 fn broken_by_pushes(
     plain: &[naves_core::roadplace::RailLine],
     pushed: &[naves_core::roadplace::RailLine],
     stretches: &[naves_core::roadnet::Stretch],
     closure_m: &dyn Fn(Family) -> f64,
+    hops: usize,
 ) -> BTreeSet<String> {
     let before = troubled_joins(plain, closure_m);
-    let new: Vec<&naves_core::roadnet::Stretch> = troubled_joins(pushed, closure_m)
+    let mut out: BTreeSet<String> = troubled_joins(pushed, closure_m)
         .into_iter()
         .filter(|(id, (gap, kink))| {
             before.get(id).is_none_or(|(was_gap, was_kink)| {
                 *gap > was_gap + WORSE_GAP_M || *kink > was_kink + WORSE_KINK_DEG
             })
         })
-        .filter_map(|(id, _)| stretches.iter().find(|s| s.id == id))
+        .map(|(id, _)| id)
+        .filter(|id| stretches.iter().any(|s| &s.id == id))
         .collect();
-    stretches
-        .iter()
-        .filter(|s| {
-            new.iter().any(|b| {
-                b.id == s.id
-                    || [b.start, b.end].contains(&s.start)
-                    || [b.start, b.end].contains(&s.end)
-            })
-        })
-        .map(|s| s.id.clone())
-        .collect()
+    for _ in 0..hops {
+        let nodes: BTreeSet<i64> = stretches
+            .iter()
+            .filter(|s| out.contains(&s.id))
+            .flat_map(|s| [s.start, s.end])
+            .collect();
+        let grown: BTreeSet<String> = stretches
+            .iter()
+            .filter(|s| out.contains(&s.id) || nodes.contains(&s.start) || nodes.contains(&s.end))
+            .map(|s| s.id.clone())
+            .collect();
+        if grown.len() == out.len() {
+            break;
+        }
+        out = grown;
+    }
+    out
 }
+
+/// How many joins away from a stretch the moves broke the moves are dropped at most, step by step, before the moves of its whole
+/// line are (R53): the move that breaks it may lie further along the line than its neighbours.
+const BROKEN_HOPS_MAX: usize = 4;
 
 /// How much wider, in metres, a gap that both fits have must be with the moves to count as broken by them (R53).
 const WORSE_GAP_M: f64 = 0.05;
@@ -3516,6 +3528,13 @@ fn troubled_joins(
     }
     out
 }
+
+/// What the fit of the rails gives: the stretches with their lines, the placed lines and the report of the widening.
+type FittedRails = (
+    Vec<naves_core::roadnet::Stretch>,
+    Vec<naves_core::roadplace::RailLine>,
+    naves_core::railwiden::RailWidenReport,
+);
 
 /// How far the points of a moved line may lie from the simplified line the fit is given, in metres.
 const PUSHED_SIMPLIFY_M: f64 = 0.05;
@@ -3885,10 +3904,25 @@ fn place_rails(
     // a moved line is kept only where the line the fit made of it lacks less than the line of OpenStreetMap does (the total cannot
     // rise), and where the moves do not break the track (a gap, a kink or a left-out stretch the lines of OpenStreetMap do not
     // have, R53: the stretch's move and the moves of the stretches joined to it are dropped); else the track is fitted again
+    let broken_within = |fitted: &FittedRails, hops: usize| {
+        plain.as_ref().map_or_else(BTreeSet::new, |plain| {
+            broken_by_pushes(&plain.1, &fitted.1, &rails.stretches, &closure, hops)
+        })
+    };
     for _ in 0..PUSH_ROUNDS {
-        let broken = plain.as_ref().map_or_else(BTreeSet::new, |plain| {
-            broken_by_pushes(&plain.1, &fitted.1, &rails.stretches, &closure)
-        });
+        // the moves of the broken stretches and their neighbours; where none of those is moved any more, of the stretches further
+        // along the line
+        let mut hops = 1;
+        let broken = loop {
+            let broken = broken_within(&fitted, hops);
+            if broken.is_empty()
+                || hops >= BROKEN_HOPS_MAX
+                || broken.iter().any(|id| kept.contains_key(id))
+            {
+                break broken;
+            }
+            hops += 1;
+        };
         let worse: BTreeSet<String> = kept
             .keys()
             .filter(|id| broken.contains(*id))
@@ -3909,6 +3943,13 @@ fn place_rails(
             break;
         }
         kept.retain(|id, _| !worse.contains(id));
+        fitted = fit(&kept);
+    }
+    // what the moves still break after the rounds: the moves of its whole line are dropped, so the track there is the one on the
+    // lines of OpenStreetMap
+    let line_broken = broken_within(&fitted, usize::MAX);
+    if line_broken.iter().any(|id| kept.contains_key(id)) {
+        kept.retain(|id, _| !line_broken.contains(id));
         fitted = fit(&kept);
     }
     let (stretches, mut lines, widening) = fitted;
@@ -6991,24 +7032,39 @@ mod tests {
         });
         let closure = |_: Family| 0.05;
         assert_eq!(
-            broken_by_pushes(&plain, &pushed, &stretches, &closure),
+            broken_by_pushes(&plain, &pushed, &stretches, &closure, 1),
             ["1:1-2", "2:2-3", "3:3-4"].map(String::from).into()
         );
         assert_eq!(
-            broken_by_pushes(&plain, &left_out, &stretches, &closure),
+            broken_by_pushes(&plain, &left_out, &stretches, &closure, 1),
             ["2:2-3", "3:3-4"].map(String::from).into()
         );
-        assert!(broken_by_pushes(&plain, &plain, &stretches, &closure).is_empty());
+        assert!(broken_by_pushes(&plain, &plain, &stretches, &closure, 1).is_empty());
         // d is broken in both fits, but its gap is wider with the moves (by more than 5 cm): that counts, a few centimetres do not
         let mut worse = plain.clone();
         worse[3] = line("4:7-8", Some(0.96));
         assert_eq!(
-            broken_by_pushes(&plain, &worse, &stretches, &closure),
+            broken_by_pushes(&plain, &worse, &stretches, &closure, 1),
             ["4:7-8"].map(String::from).into()
         );
         let mut alike = plain.clone();
         alike[3] = line("4:7-8", Some(0.63));
-        assert!(broken_by_pushes(&plain, &alike, &stretches, &closure).is_empty());
+        assert!(broken_by_pushes(&plain, &alike, &stretches, &closure, 1).is_empty());
+        // the moves that break a stretch may lie further along its line: two joins away, and the whole line
+        let mut far = plain.clone();
+        far[0] = line("1:1-2", Some(0.4));
+        assert_eq!(
+            broken_by_pushes(&plain, &far, &stretches, &closure, 1),
+            ["1:1-2", "2:2-3"].map(String::from).into()
+        );
+        assert_eq!(
+            broken_by_pushes(&plain, &far, &stretches, &closure, 2),
+            ["1:1-2", "2:2-3", "3:3-4"].map(String::from).into()
+        );
+        assert_eq!(
+            broken_by_pushes(&plain, &far, &stretches, &closure, usize::MAX),
+            ["1:1-2", "2:2-3", "3:3-4"].map(String::from).into()
+        );
     }
 
     #[test]
