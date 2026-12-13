@@ -744,7 +744,7 @@ const BESIDE_SINE: f64 = 0.42;
 ///
 /// Where a road's edge lies between `bed_half` and [`CLEARANCE_REACH_M`] from the track, square to it, the ground from the bed's
 /// edge to the road's edge becomes one slope from the rail's height to the road's: strips side by side along the run, each at the
-/// height of its place on that slope, no wider than [`EARTHWORK_STRIP_M`] and no more than [`EARTHWORK_STEP_M`] above the next.
+/// height of its place on that slope, no wider than 1 m and no more than 0.25 m above the next.
 /// They lie inside neither the bed nor the road, so neither is cut away (the conform gives a place inside a strip's width to that
 /// strip, before any shoulder ring); their rank is the lowest. The slope is within the rail's cut or fill limit where the track has
 /// its clearance ([`Surroundings::targets`]); where it has not, the shortfall is reported by the build.
