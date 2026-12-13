@@ -2026,7 +2026,8 @@ impl RailTrack {
         self.levels.retain(|id, _| !is_point(id));
         let stretches = self.piece_stretches();
         // a platform with no room beside its track (a road, the bed of another track) is not made, as a whole (R43): it would stand
-        // on it. The own track's continuing stretch (it shares a node) is not another track
+        // on it. A track that shares a node with the own track (its continuation, a loop, a branch) only has to keep the platform's
+        // own offset (R54)
         let trackbeds: BTreeSet<&str> = self
             .beds
             .iter()
@@ -2041,25 +2042,36 @@ impl RailTrack {
                 .filter(|s| s.id == stretch)
                 .flat_map(|s| [s.start, s.end])
                 .collect();
-            let tracks: Vec<&[(f64, f64)]> = self
+            let own_line: &[(f64, f64)] = self
+                .rails
+                .stretches
+                .iter()
+                .find(|s| s.id == stretch)
+                .map_or(&[], |s| s.points.as_slice());
+            let (joined, tracks): (Vec<_>, Vec<_>) = self
                 .rails
                 .stretches
                 .iter()
                 .filter(|s| {
                     s.id != stretch
-                        && !own.contains(&s.start)
-                        && !own.contains(&s.end)
                         && !s.tunnel
                         && !s.bridge
                         && naves_core::catalog::Family::RAILS.contains(&s.family)
                         && !trackbeds.contains(s.id.as_str())
                 })
-                .map(|s| s.points.as_slice())
-                .collect();
+                .partition(|s| own.contains(&s.start) || own.contains(&s.end));
+            let joined: Vec<&[(f64, f64)]> = joined.iter().map(|s| s.points.as_slice()).collect();
+            let tracks: Vec<&[(f64, f64)]> = tracks.iter().map(|s| s.points.as_slice()).collect();
             centres
                 .iter()
                 .filter_map(|c| {
-                    naves_core::railclear::platform_shortfall(*c, &self.neighbours, &tracks)
+                    naves_core::railclear::platform_shortfall_joined(
+                        *c,
+                        &self.neighbours,
+                        &tracks,
+                        own_line,
+                        &joined,
+                    )
                 })
                 .max_by(f64::total_cmp)
         };

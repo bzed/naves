@@ -617,19 +617,53 @@ pub fn platform_shortfall(
     roads: &[Neighbour],
     tracks: &[&[(f64, f64)]],
 ) -> Option<f64> {
+    platform_shortfall_joined(centre, roads, tracks, &[], &[])
+}
+
+/// How far the joined track of a platform may come closer to a platform piece than the platform's own track, in metres: the
+/// collinear continuation of the own track, at the platform's end, is as far from it as the own track.
+pub const PLATFORM_JOINED_SLACK_M: f64 = 0.05;
+
+/// [`platform_shortfall`] with the `joined` tracks too: the tracks that share a node with the platform's own track `own` (its
+/// continuation, a loop or a branch from its switches). They are other tracks, but the continuation runs on into the platform's
+/// line: of them only the platform's own offset is asked (the distance of `centre` from `own`, less
+/// [`PLATFORM_JOINED_SLACK_M`]), so that the continuation passes and a loop or a branch that swings toward the platform does not
+/// (ruling R54).
+#[must_use]
+pub fn platform_shortfall_joined(
+    centre: (f64, f64),
+    roads: &[Neighbour],
+    tracks: &[&[(f64, f64)]],
+    own: &[(f64, f64)],
+    joined: &[&[(f64, f64)]],
+) -> Option<f64> {
+    let offset = nearest(centre, own).map(|(_, d)| d - PLATFORM_JOINED_SLACK_M);
+    let from_joined = joined.iter().filter_map(|t| {
+        let (_, d) = nearest(centre, t)?;
+        Some(offset? - d)
+    });
+    platform_room(centre, roads, tracks)
+        .chain(from_joined)
+        .filter(|s| *s > 1e-6)
+        .max_by(f64::total_cmp)
+}
+
+/// The shortfalls of [`platform_shortfall`], unfiltered: one for each road and other track.
+fn platform_room<'a>(
+    centre: (f64, f64),
+    roads: &'a [Neighbour],
+    tracks: &'a [&'a [(f64, f64)]],
+) -> impl Iterator<Item = f64> + 'a {
     let need = crate::rail::PLATFORM_HALF_WIDTH_M + PLATFORM_CLEAR_M;
-    let from_roads = roads.iter().filter_map(|r| {
+    let from_roads = roads.iter().filter_map(move |r| {
         let (_, d) = nearest(centre, &r.line)?;
         Some(need - (d - r.half_width))
     });
-    let from_tracks = tracks.iter().filter_map(|t| {
+    let from_tracks = tracks.iter().filter_map(move |t| {
         let (_, d) = nearest(centre, t)?;
         Some(need + crate::rail::RAIL_BED_SINGLE_M / 2.0 - d)
     });
-    from_roads
-        .chain(from_tracks)
-        .filter(|s| *s > 1e-6)
-        .max_by(f64::total_cmp)
+    from_roads.chain(from_tracks)
 }
 
 /// The widest a run of the ground between a bed and a road is cut into, in metres: one strip of [`earthwork_between`] for each.

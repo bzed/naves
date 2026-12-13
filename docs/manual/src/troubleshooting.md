@@ -211,7 +211,9 @@ does not have drops the move of that stretch and of the stretches joined to it. 
 the line cannot be moved far enough (an end of the line, a switch or a bridge holds it) the finding says how many metres of the
 clearance are missing ("clearance"). A platform
 that has no room beside its track (a road, the bed of another track, 2.4 m from its centre line) is not placed there, and the
-finding ("platform at ...") says how short of the room it was. Only the build reports it, not the GUI or the MCP tools.
+finding ("platform at ...") says how short of the room it was. A track that shares a node with the platform's own track (its
+continuation, a loop or a branch from a switch) has to stay as far from the platform as the own track: the continuation does, a
+loop too close to the platform does not. Only the build reports it, not the GUI or the MCP tools.
 
 **`rail_clearance` (warning)**
 A road bridge over a railway clears the track by less than 5.5 m, or a railway bridge over a road clears the road by less

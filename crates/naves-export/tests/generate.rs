@@ -74,6 +74,19 @@ fn block(kind: &str, body: &[u8], file: &mut Vec<u8>) {
 
 /// A minimal OSM PBF: nodes (id, lat, lon in degrees) and ways (id, node ids, tags).
 fn pbf(nodes: &[(i64, f64, f64)], ways: &[(i64, Vec<i64>, Vec<(&str, &str)>)]) -> Vec<u8> {
+    pbf_tagged(nodes, &[], ways)
+}
+
+/// [`pbf`] with the tags of some nodes.
+#[expect(
+    clippy::type_complexity,
+    reason = "the node and way tables of a fixture"
+)]
+fn pbf_tagged(
+    nodes: &[(i64, f64, f64)],
+    node_tags: &[(i64, Vec<(&str, &str)>)],
+    ways: &[(i64, Vec<i64>, Vec<(&str, &str)>)],
+) -> Vec<u8> {
     let mut file = Vec::new();
     let mut header = Vec::new();
     bytes_field(4, b"OsmSchema-V0.6", &mut header);
@@ -92,6 +105,12 @@ fn pbf(nodes: &[(i64, f64, f64)], ways: &[(i64, Vec<i64>, Vec<(&str, &str)>)]) -
     for &(id, lat, lon) in nodes {
         let mut node = Vec::new();
         varint_field(1, zigzag(id), &mut node);
+        if let Some((_, tags)) = node_tags.iter().find(|(n, _)| *n == id) {
+            let keys: Vec<u64> = tags.iter().map(|(k, _)| table(k, &mut strings)).collect();
+            let vals: Vec<u64> = tags.iter().map(|(_, v)| table(v, &mut strings)).collect();
+            bytes_field(2, &packed(keys), &mut node);
+            bytes_field(3, &packed(vals), &mut node);
+        }
         varint_field(8, zigzag((lat * 1e7).round() as i64), &mut node);
         varint_field(9, zigzag((lon * 1e7).round() as i64), &mut node);
         bytes_field(1, &node, &mut group);
@@ -231,6 +250,7 @@ fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
             kinked: false,
             trackbed_crossed: false,
             hillside: None,
+            station: None,
         },
     )
 }
@@ -271,6 +291,10 @@ struct Ways {
     /// track's centre (its centre at y = 490.5), on ground that rises across them by the given metres from the track to the road
     /// (falls where it is negative); no hollow.
     hillside: Option<f64>,
+    /// A station (node 186, x = 500) on a single track (way 27) along y = 500 from x = 100 to 900, and a loop (way 37) beside it
+    /// at the given spacing (centre to centre), joined to it at both ends: from x = 250 to 750 when the flag is set, else a short
+    /// one from x = 420 to 580 (too short to be moved far).
+    station: Option<(f64, bool)>,
 }
 
 /// [`project_with`], and with `beside` also a road (way 30) 4 m from the double track, inside its bed (way 20), the length of the map.
@@ -294,6 +318,7 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         kinked,
         trackbed_crossed,
         hillside,
+        station,
     } = ways;
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
@@ -364,6 +389,25 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         (172, lat_of(490.5), lon_of(100.0)),
         (173, lat_of(490.5), lon_of(900.0)),
     ];
+    let mut nodes = nodes;
+    let mut node_tags: Vec<(i64, Vec<(&str, &str)>)> = Vec::new();
+    if let Some((spacing, long)) = station {
+        let (from, to, lead) = if long {
+            (250.0, 750.0, 100.0)
+        } else {
+            (420.0, 580.0, 20.0)
+        };
+        nodes.extend([
+            (180, lat_of(500.0), lon_of(100.0)),
+            (181, lat_of(500.0), lon_of(from)),
+            (186, lat_of(500.0), lon_of(500.0)),
+            (182, lat_of(500.0), lon_of(to)),
+            (183, lat_of(500.0), lon_of(900.0)),
+            (184, lat_of(500.0 + spacing), lon_of(from + lead)),
+            (185, lat_of(500.0 + spacing), lon_of(to - lead)),
+        ]);
+        node_tags.push((186, vec![("railway", "station"), ("name", "Test")]));
+    }
     let mut ways = Vec::new();
     if road {
         ways.push((10, vec![50, 51], vec![("highway", "service")]));
@@ -386,6 +430,10 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
     if hillside.is_some() {
         ways.push((26, vec![170, 171], vec![("railway", "rail")]));
         ways.push((36, vec![172, 173], vec![("highway", "tertiary")]));
+    }
+    if station.is_some() {
+        ways.push((27, vec![180, 181, 186, 182, 183], vec![("railway", "rail")]));
+        ways.push((37, vec![181, 184, 185, 182], vec![("railway", "rail")]));
     }
     if lake {
         ways.push((
@@ -438,7 +486,11 @@ fn project_full(proj: &Path, ways: Ways) -> Project {
         ));
         ways.push((78, vec![121, 123], vec![("railway", "rail")]));
     }
-    std::fs::write(proj.join("osm/rail.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+    std::fs::write(
+        proj.join("osm/rail.osm.pbf"),
+        pbf_tagged(&nodes, &node_tags, &ways),
+    )
+    .unwrap();
     let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
     p.scale.horizontal = 1.0;
     p.scale.height = 1.0;
@@ -930,6 +982,58 @@ fn the_ground_between_a_rail_and_a_road_beside_it_is_one_slope_within_the_limits
     }
 }
 
+#[test]
+fn a_platform_between_its_track_and_a_loop_too_close_to_it_is_told_and_not_placed() {
+    // R54: the loop shares the nodes of its switches with the platform's track, yet it is another track: 4.5 m from the track, on
+    // a loop too short to be moved far, the platform between them stands on it; the platform on the other side is made
+    let on = station_build(4.5, false);
+    let told = platform_findings(&on);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(platform_starts(&on), 2, "one platform of two ends");
+}
+
+#[test]
+fn the_track_after_a_platform_on_the_same_line_does_not_count_against_it() {
+    // the loop far enough (12 m): both platforms of the station are made, the main track goes on through both switches
+    let on = station_build(12.0, true);
+    assert!(
+        platform_findings(&on).is_empty(),
+        "{:?}",
+        platform_findings(&on)
+    );
+    assert_eq!(platform_starts(&on), 4);
+}
+
+fn station_build(spacing: f64, long: bool) -> naves_export::generate::Generated {
+    let (_dir, env, proj) = setup();
+    let project = project_full(
+        &proj,
+        rails_and(|w| {
+            // a road away from the station: a project without roads makes no railway points
+            w.rail = false;
+            w.road = false;
+            w.crossing = true;
+            w.station = Some((spacing, long));
+        }),
+    );
+    generate_with(&proj, &project, &env.tools(), stages(true), &quiet).unwrap()
+}
+
+fn platform_findings(on: &naves_export::generate::Generated) -> Vec<String> {
+    on.violations
+        .iter()
+        .filter(|v| v.message.starts_with("platform at"))
+        .map(|v| v.message.clone())
+        .collect()
+}
+
+fn platform_starts(on: &naves_export::generate::Generated) -> usize {
+    on.objects
+        .iter()
+        .filter(|o| o.model == naves_core::rail::PLATFORM_START_MODEL)
+        .count()
+}
+
 fn check_ground_between(rise: f64, grid: bool) {
     let (_dir, env, proj) = setup();
     let mut project = project_full(
@@ -1034,6 +1138,7 @@ fn side_by_side_rail_and_road_conflict_is_reported() {
             kinked: false,
             trackbed_crossed: false,
             hillside: None,
+            station: None,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1094,6 +1199,7 @@ fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
             kinked: false,
             trackbed_crossed: false,
             hillside: None,
+            station: None,
         },
     );
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
@@ -1140,6 +1246,7 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
             kinked: false,
             trackbed_crossed: false,
             hillside: None,
+            station: None,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1453,6 +1560,7 @@ fn with_the_grid_solve_the_crossing_objects_are_made_too() {
             kinked: false,
             trackbed_crossed: false,
             hillside: None,
+            station: None,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1478,6 +1586,7 @@ fn bridge_project(proj: &Path) -> Project {
             kinked: false,
             trackbed_crossed: false,
             hillside: None,
+            station: None,
         },
     )
 }
@@ -1502,6 +1611,7 @@ fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends()
             kinked: false,
             trackbed_crossed: false,
             hillside: None,
+            station: None,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1647,6 +1757,7 @@ fn a_rail_bridge_on_a_slope_keeps_the_rail_grade_in_the_grid_solve() {
             kinked: false,
             trackbed_crossed: false,
             hillside: None,
+            station: None,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1691,6 +1802,7 @@ fn the_track_after_a_bridge_it_cannot_continue_restarts_where_the_bridge_ends() 
             kinked: true,
             trackbed_crossed: false,
             hillside: None,
+            station: None,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1813,6 +1925,7 @@ fn check_pitched_joints(grid: bool) {
             kinked: false,
             trackbed_crossed: false,
             hillside: None,
+            station: None,
         },
     );
     if grid {
@@ -2024,6 +2137,7 @@ fn rails_and(more: impl FnOnce(&mut Ways)) -> Ways {
         kinked: false,
         trackbed_crossed: false,
         hillside: None,
+        station: None,
     };
     more(&mut ways);
     ways
