@@ -990,6 +990,7 @@ struct Lattice {
 impl Lattice {
     /// The table for `straights` up to a little more than `reach_m`.
     fn new(straights: &[(String, Variant)], reach_m: f64) -> Option<Lattice> {
+        let _span = tracing::debug_span!("fn.roadfit.lattice_new").entered();
         let to_units = |m: f64| -> Option<i64> {
             let u = (m / LATTICE_UNIT_M).round();
             (u.is_finite() && (1.0..1e9).contains(&u)).then_some(
@@ -1185,6 +1186,7 @@ pub fn fit_line_with(
     pieces: &[RoadPiece],
     rules: &FitRules,
 ) -> Result<StretchFit, FitError> {
+    let _span = tracing::debug_span!("fn.roadfit.fit_line_with").entered();
     if path.len() < 2 {
         return Err(FitError::TooFewPoints);
     }

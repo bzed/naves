@@ -217,6 +217,7 @@ pub fn solve_grid_with(
     input: &GridInput<'_>,
     solver: &dyn Fn(&qp::Problem) -> Result<Vec<f64>, qp::QpError>,
 ) -> Result<GridSolved, GridSolveError> {
+    let _span = tracing::debug_span!("fn.gridsolve.solve_grid").entered();
     let corridor = corridor_widths(
         input.base,
         input.strips,
@@ -229,7 +230,10 @@ pub fn solve_grid_with(
     builder.add_ties(input.net, input.strips, input.ties);
     let decks = builder.add_structures(input, &corridor)?;
     let started = Instant::now();
-    let x = solver(&builder.problem).map_err(GridSolveError::NotSolved)?;
+    let x = {
+        let _qp = tracing::debug_span!("fn.gridsolve.qp_solve").entered();
+        solver(&builder.problem).map_err(GridSolveError::NotSolved)?
+    };
     let seconds = started.elapsed().as_secs_f64();
     if x.len() != builder.problem.unknowns {
         return Err(GridSolveError::Invalid {

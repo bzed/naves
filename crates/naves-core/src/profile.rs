@@ -276,6 +276,7 @@ fn chain_of(
     junctions: &Junctions,
     ground: Option<&dyn Fn((f64, f64)) -> f64>,
 ) -> Option<Chain> {
+    let _span = tracing::debug_span!("fn.profile.chain_of").entered();
     let mut own = roads.to_vec();
     own.dedup();
     let whole: Vec<Leg> = own
@@ -1113,6 +1114,7 @@ fn solve_tied_with(
     ties: &[LevelTie],
     solver: &dyn Fn(&Problem) -> Result<Vec<f64>, QpError>,
 ) -> Result<(Profiles, Junctions), ProfileError> {
+    let _span = tracing::debug_span!("fn.profile.solve_clearing_tied").entered();
     let roads = Roads::of(graph);
     let crossings: Vec<model::Crossing> = over_crossings(graph)
         .iter()
@@ -1144,7 +1146,10 @@ fn solve_tied_with(
     let mut model = model::build(net, hm, junctions, &apart_of(graph, &roads))?;
     model::add_clearances(&mut model, net, &crossings);
     model::add_level_ties(&mut model, net, &level);
-    let x = model::solve_x(&model, solver)?;
+    let x = {
+        let _qp = tracing::debug_span!("fn.profile.qp_solve").entered();
+        model::solve_x(&model, solver)?
+    };
     let (mut profiles, out) = model::read(&model, net, junctions, side, &x)?;
     profiles.clearances = measure_clearances(net, &profiles.strips, graph, thickness);
     Ok((profiles, out))

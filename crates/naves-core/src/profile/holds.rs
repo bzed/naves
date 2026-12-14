@@ -90,6 +90,7 @@ pub fn chain_holds(
     junctions: &Junctions,
     ground: &Heightmap,
 ) -> Vec<((f64, f64), Option<Hold>)> {
+    let _span = tracing::debug_span!("fn.profile_holds.chain_holds").entered();
     holds_of(net, roads, cell, junctions, ground, true)
 }
 
@@ -632,6 +633,7 @@ pub(super) fn ramp_joints(
     junctions: &Junctions,
     ground: Option<&dyn Fn((f64, f64)) -> f64>,
 ) -> Vec<RampJoint> {
+    let _span = tracing::debug_span!("fn.profile_holds.ramp_joints").entered();
     if junctions.points.is_empty() || ring_of(net, own, junctions).is_some() {
         return Vec::new();
     }
@@ -766,6 +768,7 @@ fn overlay_joints(
     ids: &BTreeSet<String>,
     ground: Option<&dyn Fn((f64, f64)) -> f64>,
 ) -> Vec<RampJoint> {
+    let _span = tracing::debug_span!("fn.profile_holds.overlay_joints").entered();
     let mut out = Vec::new();
     let last = chain.joints.len().saturating_sub(1);
     if last == 0 {

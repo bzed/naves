@@ -1423,6 +1423,7 @@ pub fn conform_held(
     bridges: &[BridgeSpan],
     held: &[bool],
 ) -> Result<Conformed, ConformError> {
+    let _span = tracing::debug_span!("fn.conform.conform_held").entered();
     let size = usize::try_from(base.size).unwrap_or(0);
     if base.h.len() != size * size || !(held.is_empty() || held.len() == base.h.len()) {
         return Err(ConformError::BadHeightmap {

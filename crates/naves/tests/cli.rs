@@ -1451,3 +1451,27 @@ fn help_for_navmesh_matches_the_manual() {
         );
     }
 }
+
+#[test]
+fn build_with_timings_prints_time_table() {
+    let home = tempfile::tempdir().unwrap();
+    let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
+    let proj = new_project(home.path());
+    let mut cmd = naves(home.path());
+    with_fakes(&mut cmd, &fakes);
+    let out = cmd
+        .args(["build", "--timings"])
+        .arg(&proj)
+        .assert()
+        .success();
+    let err = stderr(&out);
+    assert!(
+        err.lines().any(|l| l.starts_with("TIME stage.")),
+        "expected TIME lines on stderr:\n{err}"
+    );
+    assert!(
+        err.lines().any(|l| l.starts_with("TIME fn.")),
+        "expected TIME fn. lines on stderr:\n{err}"
+    );
+    assert!(stdout(&out).contains("Mod:"), "{}", stdout(&out));
+}

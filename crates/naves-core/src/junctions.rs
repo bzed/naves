@@ -778,6 +778,7 @@ fn find_root(parent: &[usize], mut i: usize) -> usize {
 /// depend on the order of the roads.
 #[must_use]
 pub fn find_junctions(net: &PlacedNetwork, graph: &RoadGraph, base: &Heightmap) -> Junctions {
+    let _span = tracing::debug_span!("fn.junctions.find_junctions").entered();
     let lines = lines_of(net);
     let mut claimed = BTreeSet::new();
     let mut raw = crossing_junctions(graph, &net.overlays, &lines, &mut claimed);
@@ -809,6 +810,7 @@ pub fn hold_levelled_crossings(
     levelled: &[Levelled],
     base: &Heightmap,
 ) {
+    let _span = tracing::debug_span!("fn.junctions.hold_levelled_crossings").entered();
     let mut changed = false;
     for crossing in levelled {
         let Some(line) = &crossing.line else {
@@ -922,6 +924,7 @@ pub fn add_lot_entries(
     entries: &[CutAccess],
     base: &Heightmap,
 ) {
+    let _span = tracing::debug_span!("fn.junctions.add_lot_entries").entered();
     junctions.lots = lots.to_vec();
     let cell = f64::from(base.cell_m);
     // the entries in a fixed order, whatever order the lot step reports them in
@@ -1013,6 +1016,7 @@ fn held_links(
     junctions: &Junctions,
     ground: &Heightmap,
 ) -> Vec<Link> {
+    let _span = tracing::debug_span!("fn.junctions.held_links").entered();
     let mut out = Vec::new();
     for chain in &net.chains {
         let Some(family) = chain

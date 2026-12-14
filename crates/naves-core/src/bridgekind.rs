@@ -3079,6 +3079,7 @@ pub fn fit_bridges_with_rails(
     levelled: &[Levelled],
     rails: &crate::roadnet::Rails,
 ) -> (RoadGraph, Vec<BridgeFit>) {
+    let _span = tracing::debug_span!("fn.bridgekind.fit_bridges_with_rails").entered();
     let (mut g, members) = join_bridges(graph);
     // the line of the whole bridge, for every piece of a levelled crossing that keeps its height
     let mut kept: BTreeMap<&str, &LevelledLine> = BTreeMap::new();

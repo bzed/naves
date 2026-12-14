@@ -173,3 +173,34 @@ Process rulings (order of work, dispatch, review) are left out. Spec numbers ref
     the branch.
 14. Also open from the tasks (rail on only): an active track in water is only reported (waits for the water plan,
     spec 5.7); the "side by side" test is an overlap test; Task 9 notes N1 to N4 and the branch height tie of Task 11.
+
+## After the overlay ends
+
+The corridor plan (`docs/superpowers/plans/2026-12-13-rail-road-corridor.md`) starts from `c00`, measured after PR #59 (overlay ends trimmed under the crossing road, end caps entered at `le`/`pe`, turning loops collapsed, overlay joints dependent on the ground). Runs `c00-joints` and `c00-grid` ran `road-analysis 2048` with `NAVES_RAIL=on` and `NAVES_HEIGHT_SOLVE=joints|grid` (without `NAVES_RAIL_ONLY=1`); road counts changed with PR #59, and with them the rail clearance rows and grid heights that read the roads. Note: the corridor plan's road-rule targets are "not worse than `c00`", while its corridor targets (0 m short of the 6 m rail-road clearance, 0 `road_rail_conflict`, 0 track on a road) stay absolute.
+
+| | `b12d9` joints | `c00` joints | `b12d9` grid | `c00` grid |
+|---|---|---|---|---|
+| road stretches (closed / open) | 2734 (2671 / 63) | 2725 (2658 / 67) | 2734 (2671 / 63) | 2725 (2658 / 67) |
+| road pieces | 22 647 | 22 645 | 22 647 | 22 645 |
+| `road_loop_collapsed` | — | 8 | — | 8 |
+| `overlay_end_shows` | — | 454 | — | 454 |
+| `road_misses_terrain` | 4422 | 3845 | 11 592 | 11 609 |
+| `road_not_drivable` (m) | 185 (4490.0 m) | 158 (3853.0 m) | 288 (2281.9 m) | 281 (2317.7 m) |
+| `road_grade` / `bank_too_steep` | 14 / 0 | 18 / 0 | 300 / 10 | 295 / 11 |
+| track km / trackbed km | 2.938 / 2.482 | 2.938 / 2.482 | 2.938 / 2.482 | 2.938 / 2.482 |
+| track pieces (per km) | 277 (94.3) | 277 (94.3) | 277 (94.3) | 277 (94.3) |
+| pieces left out (R63/R65) | 11 | 11 | 11 | 11 |
+| rail max grade / max grade change | 0.0400 / 0.0050 | 0.0400 / 0.0050 | 0.0423 / 0.0334 | 0.0663 / 0.0480 |
+| bed cut / fill m³ | 16 780 / 16 524 | 17 295 / 16 630 | 9 077 / 33 311 | 7 903 / 40 433 |
+| level crossings (with block) / separated | 3 (3) / 3 | 3 (3) / 3 | 3 (1) / 3 | 3 (2) / 3 |
+| `rail_gap` / `rail_kink` | 10 / 2 | 10 / 2 | 10 / 2 | 10 / 2 |
+| `rail_piece_on_road` / `road_rail_conflict` | 14 / 53 | 14 / 52 | 14 / 45 | 14 / 47 |
+| `rail_level_crossing_step` / `rail_grade` | 0 / 0 | 0 / 0 | 2 / 0 | 1 / 1 |
+| objects | 23 080 | 23 078 | 23 076 | 23 077 |
+| build wall time (`BUILD`, `rail_measure`) | 1225.2 s | 1230.7 s | 1263.0 s | 1341.1 s |
+
+What changed between `b12d9` and `c00`:
+
+- PR #59 collapsed 8 road loops (`2734 -> 2725` stretches), emitted 454 `overlay_end_shows` findings, reduced `road_misses_terrain` on joints (`4422 -> 3845`), and reduced `road_not_drivable` count on both solves (`185 -> 158` on joints, `288 -> 281` on grid).
+- On `c00` joints, rail counts and findings match `b12d9` except one fewer `road_rail_conflict` (`53 -> 52`) and slightly changed bed volumes (`16 780 / 16 524 -> 17 295 / 16 630 m³`).
+- On `c00` grid, the crossing at `(5716.4, 7101.9)` gained its crossing block (`3 (1)` -> `3 (2)`, `rail_level_crossing_step` `2 -> 1`), `road_rail_conflict` rose by 2 (`45 -> 47`), bed fill rose (`33 311 -> 40 433 m³`), and piece `1343869453:6728832182-12434324001/0` at `(5598.8, 7132.9)` hit a `6.6 %` grade (`rail_grade 1`, `max_grade` `0.0423 -> 0.0663`).

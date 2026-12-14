@@ -9198,10 +9198,12 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
         ..Stages::DEFAULT
     };
     let t = Instant::now();
-    let generated = naves_export::generate::generate_with(dir, project, tools, stages, &|step| {
-        eprintln!("  [{:7.1} s] {step}", t.elapsed().as_secs_f64());
-    })
-    .expect("build");
+    let (generated, timings) = naves_export::timing::with_timings(|| {
+        naves_export::generate::generate_with(dir, project, tools, stages, &|step| {
+            eprintln!("  [{:7.1} s] {step}", t.elapsed().as_secs_f64());
+        })
+    });
+    let generated = generated.expect("build");
     println!(
         "BUILD rail={rail} solve={} wall {:.1} s",
         if grid { "grid" } else { "joints" },
@@ -9398,6 +9400,10 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
                 v.at.0, v.at.1, v.message
             );
         }
+    }
+    let table = timings.table();
+    if !table.is_empty() {
+        println!("{table}");
     }
 }
 

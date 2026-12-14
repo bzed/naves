@@ -294,6 +294,7 @@ pub fn place_widened_rails_with(
     strict_nodes: &BTreeSet<i64>,
     roads: &[Vec<(f64, f64)>],
 ) -> (Vec<Stretch>, Vec<RailLine>, RailWidenReport) {
+    let _span = tracing::debug_span!("fn.railwiden.place_widened_rails_with").entered();
     let mut report = RailWidenReport::default();
     let mut options: Vec<Vec<Candidate>> = Vec::new();
     // how many placed stretches meet at each node: the heading is held where it is two (the stretches of a line join pose to
@@ -305,6 +306,8 @@ pub fn place_widened_rails_with(
     }
     let joined = |node: i64| degree.get(&node) == Some(&2);
     for s in stretches {
+        let _stretch =
+            tracing::debug_span!("fn.railwiden.widen_stretch", stretch = %s.id).entered();
         if widenable(s, skip_widen) {
             let (list, unreached) = candidates(
                 catalog,

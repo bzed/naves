@@ -1214,11 +1214,13 @@ pub fn fitted_graph_switched(
     // and the same road features the graph was built from.
     let started_lots = std::time::Instant::now();
     let (assessed, surfaces): (Vec<Assessed>, Vec<LotSurface>) = if stages.lots {
+        let _span = tracing::debug_span!("stage.lots").entered();
         naves_core::lot::assess(lots, base, in_water)
     } else {
         (Vec::new(), Vec::new())
     };
     let groups = if stages.lots {
+        let _span = tracing::debug_span!("stage.lots").entered();
         netclean::lot::groups(&assessed)
     } else {
         Vec::new()
@@ -1226,12 +1228,21 @@ pub fn fitted_graph_switched(
     // the clean-up runs between the lot work and is timed out of it: its lot step is its first, but it is one run
     // with the other four steps and cannot be separated from them
     let started_clean = std::time::Instant::now();
-    let (built, clean) =
-        netclean::clean_with_switches(&deduplicated, &|f| f.width_m(), cell_m, &groups, switches);
-    let (built, mut clean) = squared_if(switches.square, built, clean, catalog);
+    let (built, mut clean) = {
+        let _span = tracing::debug_span!("stage.clean").entered();
+        let (built, clean) = netclean::clean_with_switches(
+            &deduplicated,
+            &|f| f.width_m(),
+            cell_m,
+            &groups,
+            switches,
+        );
+        squared_if(switches.square, built, clean, catalog)
+    };
     let clean_time = started_clean.elapsed();
     clean.roundabouts = roundabouts;
     let decided = if stages.lots {
+        let _span = tracing::debug_span!("stage.lots").entered();
         naves_core::lot::surfaces_with_sources(&assessed, &deduplicated, &clean, cell_m, features)
     } else {
         Vec::new()
@@ -1255,6 +1266,7 @@ pub fn fitted_graph_switched(
     let radius =
         |s: &naves_core::roadnet::Stretch| min_radius(catalog, s.family).unwrap_or(f64::INFINITY);
     let (built, reroute, reroute_time) = if stages.reroute {
+        let _span = tracing::debug_span!("stage.reroute").entered();
         let started = std::time::Instant::now();
         let (planned, report) = reroute_graph(
             &built,
@@ -1269,6 +1281,7 @@ pub fn fitted_graph_switched(
         (built, None, std::time::Duration::ZERO)
     };
     let (built, smooth, smooth_time) = if stages.smooth {
+        let _span = tracing::debug_span!("stage.smooth").entered();
         let started = std::time::Instant::now();
         let (smoothed, report) =
             smooth_graph_in_water(&built, &radius, in_water, &SmoothParams::default());
@@ -1276,14 +1289,17 @@ pub fn fitted_graph_switched(
     } else {
         (built, None, std::time::Duration::ZERO)
     };
-    let (graph, bridges) = fit_bridges_with_rails(
-        &built,
-        &|site| choose(catalog, site),
-        &ground,
-        &water,
-        &levelled,
-        &rails,
-    );
+    let (graph, bridges) = {
+        let _span = tracing::debug_span!("stage.bridges").entered();
+        fit_bridges_with_rails(
+            &built,
+            &|site| choose(catalog, site),
+            &ground,
+            &water,
+            &levelled,
+            &rails,
+        )
+    };
     FittedGraph {
         built,
         graph,
@@ -1486,16 +1502,19 @@ fn plan_roads_from(
         bridges,
         mut rails,
         ..
-    } = fitted_graph_from(
-        features,
-        catalog,
-        base,
-        stages,
-        &water_test(lakes, frame),
-        water,
-        lots,
-        bridge_water,
-    );
+    } = {
+        let _span = tracing::debug_span!("stage.fitted_graph").entered();
+        fitted_graph_from(
+            features,
+            catalog,
+            base,
+            stages,
+            &water_test(lakes, frame),
+            water,
+            lots,
+            bridge_water,
+        )
+    };
     if reroute.is_some() {
         progress(&format!(
             "Planning the tight curves ({:.1} s)",
@@ -1528,6 +1547,7 @@ fn plan_roads_from(
     let map_m = frame.map_size_m();
     let strict = rail_options.map(|o| strict_nodes(&rails, o.nodes));
     let mut rail_track = rail_options.zip(strict.as_ref()).map(|(o, strict)| {
+        let _span = tracing::debug_span!("stage.place_rails").entered();
         let water = water_test(lakes, frame);
         let roads = RailRoads::from_graph(&widened, &rails, &water, base).with_platforms(
             &widened,
@@ -1596,25 +1616,28 @@ fn plan_roads_from(
             rail_track = Some(carry_widening(rail_track.take(), track));
         }
     }
-    let (first, first_rails) = place_once_rails(
-        &widened,
-        catalog,
-        base,
-        surfaces,
-        &entries,
-        &lines,
-        &levelled,
-        rail_track
-            .as_ref()
-            .zip(rail_options)
-            .map(|(track, o)| RailInput {
-                rails: &rails,
-                chains: &track.chains,
-                max_grade: o.max_grade,
-                branch_ties: &track.branch_ties,
-                nodes: o.nodes,
-            }),
-    )?;
+    let (first, first_rails) = {
+        let _span = tracing::debug_span!("stage.place_once").entered();
+        place_once_rails(
+            &widened,
+            catalog,
+            base,
+            surfaces,
+            &entries,
+            &lines,
+            &levelled,
+            rail_track
+                .as_ref()
+                .zip(rail_options)
+                .map(|(track, o)| RailInput {
+                    rails: &rails,
+                    chains: &track.chains,
+                    max_grade: o.max_grade,
+                    branch_ties: &track.branch_ties,
+                    nodes: o.nodes,
+                }),
+        )?
+    };
     let dips = |graph: &RoadGraph, placed: &Placed, bridges: bool| {
         find_dips(
             graph,
@@ -1636,79 +1659,82 @@ fn plan_roads_from(
         })
         .collect::<Vec<_>>()
     };
-    let decided = dips(&widened, &first, true);
-    let mut spans: Vec<_> = decided.iter().filter_map(|d| d.2.clone()).collect();
-    // a road that passes over a rail it is no bridge over becomes one there, as over a dip
-    if let Some(o) = rail_options {
-        spans.extend(separation_spans(
-            &widened,
-            &rails,
-            base,
-            o.nodes,
-            catalog,
-            &first.junctions.points,
-        ));
-    }
-    // a rail that passes over a road it is no bridge over becomes one there: the rail's stretch is cut and the rails are
-    // placed again, with a chain of bridge models over the road
-    let mut rail_spans = Vec::new();
-    if let Some(o) = rail_options {
-        let trackbed = trackbed_ways(features);
-        let is_trackbed = |s: &naves_core::roadnet::Stretch| {
-            stretch_ways(&s.id).iter().any(|w| trackbed.contains(w))
+    let (decided, spans, rail_spans) =
+        {
+            let _span = tracing::debug_span!("stage.dips").entered();
+            let decided = dips(&widened, &first, true);
+            let mut spans: Vec<_> = decided.iter().filter_map(|d| d.2.clone()).collect();
+            // a road that passes over a rail it is no bridge over becomes one there, as over a dip
+            if let Some(o) = rail_options {
+                spans.extend(separation_spans(
+                    &widened,
+                    &rails,
+                    base,
+                    o.nodes,
+                    catalog,
+                    &first.junctions.points,
+                ));
+            }
+            // a rail that passes over a road it is no bridge over becomes one there: the rail's stretch is cut and the rails are
+            // placed again, with a chain of bridge models over the road
+            let mut rail_spans = Vec::new();
+            if let Some(o) = rail_options {
+                let trackbed = trackbed_ways(features);
+                let is_trackbed = |s: &naves_core::roadnet::Stretch| {
+                    stretch_ways(&s.id).iter().any(|w| trackbed.contains(w))
+                };
+                rail_spans = rail_separation_spans(
+                    &widened,
+                    &rails,
+                    base,
+                    o.nodes,
+                    catalog,
+                    &first.junctions.points,
+                    &is_trackbed,
+                );
+                // and where it would need a large cut or fill over the solved ground
+                if let Some(track) = rail_track.as_ref() {
+                    let (more, found) = trackbed_cuts(
+                        &rails,
+                        &is_trackbed,
+                        &first_rails,
+                        &track.piece_stretches(),
+                        base,
+                        &|_| false,
+                    );
+                    rail_spans.extend(more);
+                    trackbed_cut_found.extend(found);
+                }
+                if !rail_spans.is_empty() {
+                    let before: BTreeSet<String> =
+                        rails.stretches.iter().map(|s| s.id.clone()).collect();
+                    rails = naves_core::roadnet::rails_with_bridge_spans(&rails, &rail_spans);
+                    // the parts cut out of an abandoned line (by the earthwork it would need) are interrupted, no bridge
+                    let cut: Vec<String> = rails
+                        .stretches
+                        .iter()
+                        .filter(|s| s.bridge && !before.contains(&s.id) && is_trackbed(s))
+                        .map(|s| s.id.clone())
+                        .collect();
+                    rails.interrupted.extend(cut);
+                    let water = water_test(lakes, frame);
+                    let roads = RailRoads::from_graph(&widened, &rails, &water, base)
+                        .with_platforms(&widened, &rails, (o.nodes, o.platforms, features));
+                    let track = place_rails(
+                        features,
+                        o.industrial,
+                        &rails,
+                        &strict_nodes(&rails, o.nodes),
+                        catalog,
+                        map_m,
+                        &roads,
+                    );
+                    rails = track.rails.clone();
+                    rail_track = Some(carry_widening(rail_track.take(), track));
+                }
+            }
+            (decided, spans, rail_spans)
         };
-        rail_spans = rail_separation_spans(
-            &widened,
-            &rails,
-            base,
-            o.nodes,
-            catalog,
-            &first.junctions.points,
-            &is_trackbed,
-        );
-        // and where it would need a large cut or fill over the solved ground
-        if let Some(track) = rail_track.as_ref() {
-            let (more, found) = trackbed_cuts(
-                &rails,
-                &is_trackbed,
-                &first_rails,
-                &track.piece_stretches(),
-                base,
-                &|_| false,
-            );
-            rail_spans.extend(more);
-            trackbed_cut_found.extend(found);
-        }
-        if !rail_spans.is_empty() {
-            let before: BTreeSet<String> = rails.stretches.iter().map(|s| s.id.clone()).collect();
-            rails = naves_core::roadnet::rails_with_bridge_spans(&rails, &rail_spans);
-            // the parts cut out of an abandoned line (by the earthwork it would need) are interrupted, no bridge
-            let cut: Vec<String> = rails
-                .stretches
-                .iter()
-                .filter(|s| s.bridge && !before.contains(&s.id) && is_trackbed(s))
-                .map(|s| s.id.clone())
-                .collect();
-            rails.interrupted.extend(cut);
-            let water = water_test(lakes, frame);
-            let roads = RailRoads::from_graph(&widened, &rails, &water, base).with_platforms(
-                &widened,
-                &rails,
-                (o.nodes, o.platforms, features),
-            );
-            let track = place_rails(
-                features,
-                o.industrial,
-                &rails,
-                &strict_nodes(&rails, o.nodes),
-                catalog,
-                map_m,
-                &roads,
-            );
-            rails = track.rails.clone();
-            rail_track = Some(carry_widening(rail_track.take(), track));
-        }
-    }
     if let Some(track) = rail_track.as_mut() {
         track.violations.append(&mut trackbed_cut_found);
     }
@@ -1723,6 +1749,7 @@ fn plan_roads_from(
                 false,
             )
         } else {
+            let _span = tracing::debug_span!("stage.place_twice").entered();
             progress("Placing the roads again with bridges over the dips");
             let graph = with_bridge_spans(&widened, &spans);
             // a span splits a stretch and adds nodes; an entry's node stays as it is, and a bridge line's stretches keep
@@ -3818,6 +3845,7 @@ fn clip_to_map(
 ) -> (Vec<Violation>, BTreeSet<String>) {
     let mut out = Vec::new();
     let mut clipped = BTreeSet::new();
+    let _collect_span = tracing::debug_span!("fn.generate.rail_collect").entered();
     for line in lines {
         let Ok(placed) = line.outcome.as_mut() else {
             continue;
@@ -4031,6 +4059,7 @@ fn troubled_joins(
             out.insert(line.stretch.clone(), worst(i));
         }
     }
+    let _collect_span = tracing::debug_span!("fn.generate.rail_collect").entered();
     for line in lines {
         let miss = match &line.outcome {
             Err(_) => Some(f64::INFINITY),
@@ -4279,6 +4308,7 @@ fn place_rails(
     map_m: f64,
     roads: &RailRoads<'_>,
 ) -> RailTrack {
+    let _span = tracing::debug_span!("fn.generate.place_rails").entered();
     let mut track = RailTrack::default();
     // (trackbed only, spur, tracks) of each way, from the rail features once
     let mut way_flags: BTreeMap<i64, (bool, bool, u8)> = BTreeMap::new();
@@ -4366,28 +4396,32 @@ fn place_rails(
     // a line that runs closer to a road than the clearance is moved away from it before the track is fitted, if that lessens what
     // it lacks; the bed's own cut and fill make the room it stands on
     let mut pushes: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
-    for stretch in rails.stretches.iter().filter(|s| pushable(s)) {
-        let Some(own) = targets.get(&stretch.id) else {
-            continue;
-        };
-        // a push that puts the line into water the line was not in is dropped
-        let wet = |line: &[(f64, f64)]| line.iter().filter(|p| (roads.in_water)(**p)).count();
-        let wet_before = wet(&stretch.points);
-        if let Some((line, moved)) = naves_core::railclear::push_from_roads_with(
-            &stretch.points,
-            &roads.around,
-            own,
-            &|line| wet(line) <= wet_before,
-        ) {
-            // the fit follows a line of few points (as OpenStreetMap draws it), not one with a point every few metres: it strays
-            // from that
-            let line = naves_core::smooth::simplify_line(&line, PUSHED_SIMPLIFY_M);
-            pushes.insert(stretch.id.clone(), line);
-            track.clearance_moved_m = track.clearance_moved_m.max(moved);
+    {
+        let _push_span = tracing::debug_span!("fn.generate.rail_push_from_roads").entered();
+        for stretch in rails.stretches.iter().filter(|s| pushable(s)) {
+            let Some(own) = targets.get(&stretch.id) else {
+                continue;
+            };
+            // a push that puts the line into water the line was not in is dropped
+            let wet = |line: &[(f64, f64)]| line.iter().filter(|p| (roads.in_water)(**p)).count();
+            let wet_before = wet(&stretch.points);
+            if let Some((line, moved)) = naves_core::railclear::push_from_roads_with(
+                &stretch.points,
+                &roads.around,
+                own,
+                &|line| wet(line) <= wet_before,
+            ) {
+                // the fit follows a line of few points (as OpenStreetMap draws it), not one with a point every few metres: it strays
+                // from that
+                let line = naves_core::smooth::simplify_line(&line, PUSHED_SIMPLIFY_M);
+                pushes.insert(stretch.id.clone(), line);
+                track.clearance_moved_m = track.clearance_moved_m.max(moved);
+            }
         }
     }
     // the fit with the moved lines of `kept`; a stretch that was moved keeps the line of OpenStreetMap as its last candidate
     let fit = |kept: &BTreeMap<String, Vec<(f64, f64)>>| {
+        let _fit_span = tracing::debug_span!("fn.generate.rail_fit_round").entered();
         let mut pushed_stretches = rails.stretches.clone();
         let mut alternatives: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
         for stretch in &mut pushed_stretches {
@@ -4537,6 +4571,7 @@ fn place_rails(
         .filter(|s| s.bridge)
         .flat_map(|s| s.points.first().into_iter().chain(s.points.last()).copied())
         .collect();
+    let _collect_span = tracing::debug_span!("fn.generate.rail_collect").entered();
     for line in lines {
         match line.outcome {
             Ok(placed) => {
@@ -4742,7 +4777,10 @@ fn place_roads(
         return Ok(roads);
     }
     progress("Reading the road pieces of the game");
-    let catalog = road_catalog(tools, &tools.cache_dir)?;
+    let catalog = {
+        let _span = tracing::debug_span!("stage.road_catalog").entered();
+        road_catalog(tools, &tools.cache_dir)?
+    };
     progress("Placing the roads");
     // a dip over a ditch or a drain is reported rather than filled, so the dips read the wider set of water lines
     // while road planning keeps the streams, rivers and canals
@@ -4751,25 +4789,28 @@ fn place_roads(
         .iter()
         .map(|line| line.points.clone())
         .collect();
-    let plan = plan_roads_from(
-        features,
-        &catalog,
-        base,
-        &read.water,
-        &bridge_water,
-        &read.bridge_water,
-        lakes,
-        frame,
-        stages,
-        lots,
-        stages.rail.then_some(RailOptions {
-            industrial: &read.rail_industrial,
-            max_grade: rail_max_grade,
-            nodes: &read.rail_nodes,
-            platforms: &read.rail_platforms,
-        }),
-        progress,
-    )?;
+    let plan = {
+        let _span = tracing::debug_span!("stage.place_roads").entered();
+        plan_roads_from(
+            features,
+            &catalog,
+            base,
+            &read.water,
+            &bridge_water,
+            &read.bridge_water,
+            lakes,
+            frame,
+            stages,
+            lots,
+            stages.rail.then_some(RailOptions {
+                industrial: &read.rail_industrial,
+                max_grade: rail_max_grade,
+                nodes: &read.rail_nodes,
+                platforms: &read.rail_platforms,
+            }),
+            progress,
+        )?
+    };
     progress("Shaping the terrain to the roads");
     let Placed {
         net,
@@ -4787,29 +4828,33 @@ fn place_roads(
     // the ground under every placed deck is shaped for it, from the deck as placed
     let spans = bridge_spans(&net, &profiles.strips, &catalog, &plan.graph);
     let (conformed, profiles, grid_findings) = match height_solve {
-        HeightSolve::Joints => (
-            conform_held(
-                base,
-                &{
-                    // the roads' strips, then the rails' beds (which rank above every road); the bridges refer to the
-                    // roads' strips by index, so the beds come last
-                    let mut strips = earthwork_strips(&profiles.strips, &net, &plan.graph);
-                    if let Some(track) = rail_track.as_ref() {
-                        strips.extend(track.bed_strips(&track.strips, true));
-                        // and the ground between a bed and a road beside it: one slope from the one to the other
-                        strips.extend(track.earthwork_between(&profiles.strips));
-                    }
-                    strips
-                },
-                &patches,
-                &lot_patches,
-                &spans,
-                held,
-            )?,
-            profiles,
-            Vec::new(),
-        ),
+        HeightSolve::Joints => {
+            let _span = tracing::debug_span!("stage.conform").entered();
+            (
+                conform_held(
+                    base,
+                    &{
+                        // the roads' strips, then the rails' beds (which rank above every road); the bridges refer to the
+                        // roads' strips by index, so the beds come last
+                        let mut strips = earthwork_strips(&profiles.strips, &net, &plan.graph);
+                        if let Some(track) = rail_track.as_ref() {
+                            strips.extend(track.bed_strips(&track.strips, true));
+                            // and the ground between a bed and a road beside it: one slope from the one to the other
+                            strips.extend(track.earthwork_between(&profiles.strips));
+                        }
+                        strips
+                    },
+                    &patches,
+                    &lot_patches,
+                    &spans,
+                    held,
+                )?,
+                profiles,
+                Vec::new(),
+            )
+        }
         HeightSolve::Grid => {
+            let _span = tracing::debug_span!("stage.conform").entered();
             // the rails are solved in the same program as the roads
             // the solve is given the rails' whole strips (grade and grade-change rows run along the line, over a change of
             // width) and chains whose pieces carry their bed width (double track 10.5 m), which the footprint, the
@@ -4936,6 +4981,7 @@ fn solved_grid(
     held: &[bool],
     rails: Option<RailsSolved<'_>>,
 ) -> Result<GridSolved, BuildError> {
+    let _span = tracing::debug_span!("stage.grid_solve").entered();
     let lot_shaped = conform_held(base, &[], &[], lot_patches, &[], held)?;
     // the rails' track after the roads' pieces, and their strips after the roads' strips: one solve
     let roads = net.roads.len();
@@ -5795,6 +5841,7 @@ pub fn paint_lots(
     areas: &[LotArea],
     decided: &[(String, SurfaceClass)],
 ) {
+    let _span = tracing::debug_span!("fn.generate.paint_lots").entered();
     let mut lots: Vec<(&LotArea, SurfaceClass)> = areas
         .iter()
         .filter_map(|area| {
@@ -5848,6 +5895,7 @@ fn path_in_lot(points: &[(f64, f64)], lots: &[LotArea]) -> bool {
 /// lots and one that runs between two lots with a gap, is painted as before. `lots` are the lots that are painted (those
 /// with a decision): pass no lot that is excluded. Paint the lots first.
 pub fn paint_paths_with(surfaces: &mut SurfaceGrid, features: &[Feature], lots: &[LotArea]) {
+    let _span = tracing::debug_span!("fn.generate.paint_paths").entered();
     for feature in features {
         if let FeatureKind::Path {
             width_m, street, ..
@@ -5873,6 +5921,7 @@ pub fn paint_roads(
     net: &PlacedNetwork,
     catalog: Option<&PieceCatalog>,
 ) {
+    let _span = tracing::debug_span!("fn.generate.paint_roads").entered();
     let placed: BTreeSet<&str> = net.roads.iter().map(|r| r.slot.stretch.as_str()).collect();
     for road in &net.roads {
         if road.kind == PlacedKind::Bridge {
@@ -5903,6 +5952,7 @@ pub fn paint_roads(
 /// its width and 2 m more, as [`SurfaceClass::Soil`]: the surface of the bed is gravel (design 5.2),
 /// and the ground has no gravel layer yet. The path of an abandoned line (its gravel path) lies on it, painted the same. The cells it paints are hard (edge width 0), like a road bed.
 pub fn paint_rails(surfaces: &mut SurfaceGrid, beds: &[RailBed]) {
+    let _span = tracing::debug_span!("fn.generate.paint_rails").entered();
     for bed in beds.iter().filter(|bed| bed.shaped) {
         surfaces.stroke_hard(
             &bed.points,
@@ -6114,6 +6164,7 @@ fn decide_ground(
     progress: &dyn Fn(&str),
 ) -> Result<(SurfaceGrid, Vec<String>), BuildError> {
     progress("Deciding the ground");
+    let _span = tracing::debug_span!("stage.decide_ground").entered();
     let decided = build_surfaces(project, heightmap, &sources.as_sources())?;
     let mut warnings = Vec::new();
     if sources.land_cover.is_some() && decided.uncovered_share > UNCOVERED_WARN_SHARE {
@@ -6185,16 +6236,23 @@ pub fn generate_from(
         return Err(BuildError::NoDem);
     }
     progress("Reading the elevation data");
-    let dem_files: Vec<PathBuf> = project
-        .sources
-        .dem
-        .iter()
-        .map(|p| project_dir.join(p))
-        .collect();
-    let dem = Dem::open(&dem_files)?;
+    let dem = {
+        let _span = tracing::debug_span!("stage.dem_open").entered();
+        let dem_files: Vec<PathBuf> = project
+            .sources
+            .dem
+            .iter()
+            .map(|p| project_dir.join(p))
+            .collect();
+        Dem::open(&dem_files)?
+    };
     progress("Sampling the heightmap");
-    let dem_map = build_heightmap(project, &dem)?;
+    let dem_map = {
+        let _span = tracing::debug_span!("stage.heightmap").entered();
+        build_heightmap(project, &dem)?
+    };
     // the project's OSM copy is loaded once for the surfaces, the place names and the roads
+    let osm_span = tracing::debug_span!("stage.osm_read").entered();
     if !project.sources.osm.is_empty() {
         progress("Reading the OpenStreetMap data");
     }
@@ -6246,6 +6304,7 @@ pub fn generate_from(
     } else {
         (Vec::new(), 0)
     };
+    drop(osm_span);
     // rings the reader of the extract could not close or that have no three corners, beside those `lot::areas`
     // skips for a point that cannot be projected
     let skipped_lot_rings = if stages.lots {
@@ -6438,132 +6497,140 @@ pub fn generate_from(
     }
     // the decided ground, then the lots (largest first), then the paths (a street that lies in painted lots is not
     // painted), then the road beds. The classes are the ones `paint_lots` is given: exactly the lots with a decision.
-    let classes = roads.net.lots.as_ref().map_or_else(Vec::new, lot_classes);
-    // the railways' beds first: a lot's own surface (a car park a line crosses) and the road beds are painted over
-    // them, so a lot wins over a road and a road over a bed
-    paint_rails(&mut surfaces, &rail_track.beds);
-    paint_lots(&mut surfaces, &lots, &classes);
-    let painted: Vec<LotArea> = lots
-        .iter()
-        .filter(|area| classes.iter().any(|(id, _)| *id == area.id))
-        .cloned()
-        .collect();
-    paint_paths_with(&mut surfaces, &features, &painted);
-    // the user's ground edits, after the lots and the paths (which do not win over what the user decided) and
-    // before the road beds (which the placement decided and which are what the pieces stand on)
-    let ground = apply_ground_edits(
-        &mut surfaces,
-        &ground_edits,
-        &frame,
-        &project.scale,
-        project.ground.edge_m,
-    );
-    if !ground.off_map.is_empty() {
-        warnings.push(format!(
-            "{} ground edit(s) in edits/ground.toml cover no cell of this map; they are kept in the file and \
-             apply again when the map covers them",
-            ground.off_map.len()
-        ));
-    }
-    if !ground.unprojected.is_empty() {
-        warnings.push(format!(
-            "{} ground edit(s) in edits/ground.toml cannot be placed: a position cannot be projected; they are \
-             kept in the file and are not applied",
-            ground.unprojected.len()
-        ));
-    }
-    paint_roads(
-        &mut surfaces,
-        &roads.graph,
-        &roads.net,
-        roads.catalog.as_ref(),
-    );
+    let ground = {
+        let _span = tracing::debug_span!("stage.paint_surfaces").entered();
+        let classes = roads.net.lots.as_ref().map_or_else(Vec::new, lot_classes);
+        // the railways' beds first: a lot's own surface (a car park a line crosses) and the road beds are painted over
+        // them, so a lot wins over a road and a road over a bed
+        paint_rails(&mut surfaces, &rail_track.beds);
+        paint_lots(&mut surfaces, &lots, &classes);
+        let painted: Vec<LotArea> = lots
+            .iter()
+            .filter(|area| classes.iter().any(|(id, _)| *id == area.id))
+            .cloned()
+            .collect();
+        paint_paths_with(&mut surfaces, &features, &painted);
+        // the user's ground edits, after the lots and the paths (which do not win over what the user decided) and
+        // before the road beds (which the placement decided and which are what the pieces stand on)
+        let ground = apply_ground_edits(
+            &mut surfaces,
+            &ground_edits,
+            &frame,
+            &project.scale,
+            project.ground.edge_m,
+        );
+        if !ground.off_map.is_empty() {
+            warnings.push(format!(
+                "{} ground edit(s) in edits/ground.toml cover no cell of this map; they are kept in the file and \
+                 apply again when the map covers them",
+                ground.off_map.len()
+            ));
+        }
+        if !ground.unprojected.is_empty() {
+            warnings.push(format!(
+                "{} ground edit(s) in edits/ground.toml cannot be placed: a position cannot be projected; they are \
+                 kept in the file and are not applied",
+                ground.unprojected.len()
+            ));
+        }
+        paint_roads(
+            &mut surfaces,
+            &roads.graph,
+            &roads.net,
+            roads.catalog.as_ref(),
+        );
+        ground
+    };
 
     progress("Checking the roads");
-    let pieces = check_roads_on_terrain(
-        &roads.net,
-        &heightmap,
-        &base,
-        &side_slopes(&roads.net, &base),
-    );
-    let steep_paths = check_walkable(&features, &heightmap);
-    let empty = Conformed {
-        heightmap: heightmap.clone(),
-        max_cut_m: 0.0,
-        max_fill_m: 0.0,
-        conflicts: Vec::new(),
-        capped: Vec::new(),
-        buried: Vec::new(),
-        floating: Vec::new(),
+    let (pieces, steep_paths, violations) = {
+        let _span = tracing::debug_span!("stage.check_roads").entered();
+        let pieces = check_roads_on_terrain(
+            &roads.net,
+            &heightmap,
+            &base,
+            &side_slopes(&roads.net, &base),
+        );
+        let steep_paths = check_walkable(&features, &heightmap);
+        let empty = Conformed {
+            heightmap: heightmap.clone(),
+            max_cut_m: 0.0,
+            max_fill_m: 0.0,
+            conflicts: Vec::new(),
+            capped: Vec::new(),
+            buried: Vec::new(),
+            floating: Vec::new(),
+        };
+        let water = sources
+            .osm
+            .as_ref()
+            .map_or(&[][..], |o| o.polygons.as_slice());
+        let mut violations = check_roads(
+            &roads.net,
+            &roads.profiles,
+            &roads.junctions,
+            roads.conformed.as_ref().unwrap_or(&empty),
+            &pieces,
+            &steep_paths,
+            &orphans,
+            water,
+            &frame,
+            &roads.dips,
+        );
+        if let Some(report) = roads.net.lots.as_ref() {
+            violations.extend(lot_violations(report, &roads.net.clean));
+            sort_violations(&mut violations);
+        }
+        // the grid height solve reports what its rules had to give way on itself; the per-joint solve reports through the
+        // shaping above
+        if !roads.grid_findings.is_empty() {
+            violations.append(&mut roads.grid_findings);
+            sort_violations(&mut violations);
+        }
+        rail_track.violations.extend(rail_track.on_road_findings());
+        if !rail_track.violations.is_empty()
+            || !rail_track.platform_violations.is_empty()
+            || !rail_track.point_violations.is_empty()
+        {
+            violations.append(&mut rail_track.violations);
+            violations.append(&mut rail_track.platform_violations);
+            violations.append(&mut rail_track.point_violations);
+            sort_violations(&mut violations);
+        }
+        let found = roads.conformed.as_ref().map_or_else(Vec::new, |conformed| {
+            rail_bed_violations(
+                &RailCheck {
+                    beds: &rail_beds,
+                    ids: &rail_ids,
+                    net: &roads.net,
+                    road_strips: &roads.profiles.strips,
+                    base: &base,
+                    shaped: &conformed.heightmap,
+                },
+                &violations,
+            )
+        });
+        if !found.is_empty() {
+            violations.extend(found);
+            sort_violations(&mut violations);
+        }
+        let found = edit_violations(&edits, &edits_outside, &terrain, &frame);
+        if !found.is_empty() {
+            violations.extend(found);
+            sort_violations(&mut violations);
+        }
+        let objects_found = object_violations(
+            &placed_edits.models_outside,
+            &placed_edits.bridges_outside,
+            &placed_edits.broken,
+            &frame,
+        );
+        if !objects_found.is_empty() {
+            violations.extend(objects_found);
+            sort_violations(&mut violations);
+        }
+        (pieces, steep_paths, violations)
     };
-    let water = sources
-        .osm
-        .as_ref()
-        .map_or(&[][..], |o| o.polygons.as_slice());
-    let mut violations = check_roads(
-        &roads.net,
-        &roads.profiles,
-        &roads.junctions,
-        roads.conformed.as_ref().unwrap_or(&empty),
-        &pieces,
-        &steep_paths,
-        &orphans,
-        water,
-        &frame,
-        &roads.dips,
-    );
-    if let Some(report) = roads.net.lots.as_ref() {
-        violations.extend(lot_violations(report, &roads.net.clean));
-        sort_violations(&mut violations);
-    }
-    // the grid height solve reports what its rules had to give way on itself; the per-joint solve reports through the
-    // shaping above
-    if !roads.grid_findings.is_empty() {
-        violations.append(&mut roads.grid_findings);
-        sort_violations(&mut violations);
-    }
-    rail_track.violations.extend(rail_track.on_road_findings());
-    if !rail_track.violations.is_empty()
-        || !rail_track.platform_violations.is_empty()
-        || !rail_track.point_violations.is_empty()
-    {
-        violations.append(&mut rail_track.violations);
-        violations.append(&mut rail_track.platform_violations);
-        violations.append(&mut rail_track.point_violations);
-        sort_violations(&mut violations);
-    }
-    let found = roads.conformed.as_ref().map_or_else(Vec::new, |conformed| {
-        rail_bed_violations(
-            &RailCheck {
-                beds: &rail_beds,
-                ids: &rail_ids,
-                net: &roads.net,
-                road_strips: &roads.profiles.strips,
-                base: &base,
-                shaped: &conformed.heightmap,
-            },
-            &violations,
-        )
-    });
-    if !found.is_empty() {
-        violations.extend(found);
-        sort_violations(&mut violations);
-    }
-    let found = edit_violations(&edits, &edits_outside, &terrain, &frame);
-    if !found.is_empty() {
-        violations.extend(found);
-        sort_violations(&mut violations);
-    }
-    let objects_found = object_violations(
-        &placed_edits.models_outside,
-        &placed_edits.bridges_outside,
-        &placed_edits.broken,
-        &frame,
-    );
-    if !objects_found.is_empty() {
-        violations.extend(objects_found);
-        sort_violations(&mut violations);
-    }
     let osm = match copy.as_ref() {
         Some((data, manifest)) => {
             Some(summarize(data, manifest, &frame).map_err(HeightmapError::from)?)

@@ -1493,17 +1493,21 @@ pub fn build_with(
 ) -> Result<BuildOutput, BuildError> {
     progress("Loading the project");
     // External tools run in other working directories, so every path they get must be absolute.
+    let load_span = tracing::debug_span!("stage.load_project").entered();
     let project_dir = &std::path::absolute(project_dir).map_err(io_err(project_dir))?;
     let project = Project::load(project_dir)?;
+    drop(load_span);
     // All sources are read before anything is cleaned or any tool runs, so a bad file costs nothing.
     let mut generated = generate_with(project_dir, &project, tools, stages, progress)?;
     add_source_notices(project_dir, &project, &mut generated);
     let heightmap = &generated.heightmap;
 
-    let imagery = load_imagery(&project, project_dir, progress)?;
+    let imagery = tracing::debug_span!("stage.load_imagery")
+        .in_scope(|| load_imagery(&project, project_dir, progress))?;
 
     progress("Painting the surface layers");
     let layout = Layout::new(project_dir, &project.world);
+    let layers_span = tracing::debug_span!("stage.build_layers").entered();
     let tile_imagery = imagery.as_ref().map(|i| TileImagery {
         composite: &i.composite,
         project: &project,
@@ -1520,6 +1524,7 @@ pub fn build_with(
         &climate_materials.materials,
         tile_imagery.as_ref(),
     )?;
+    drop(layers_span);
     let used_imagery: &[ImageryFile] = imagery.as_ref().map_or(&[], |i| i.used.as_slice());
     let mut warnings = generated.warnings.clone();
     warnings.extend(layer_warnings(&climate_materials, &layers));
@@ -1550,30 +1555,37 @@ pub fn build_with(
     layout.clean()?;
 
     progress("Writing the world and converting the images");
+    let stage_span = tracing::debug_span!("stage.stage_world").entered();
     let objects = world_objects(&generated);
     let has_roads = !objects.is_empty();
     let models: BTreeSet<String> = objects.iter().map(|o| o.model.clone()).collect();
     let names = &generated.place_names;
     stage_world(&layout, &project, heightmap, &layers, objects, names)?;
+    drop(stage_span);
 
     progress("Binarizing the world (this takes a while)");
     let binarized = layout.staging.join("binarize");
-    let oprw = binarize(&layout, tools, has_roads, &models, &binarized)?;
+    let oprw = tracing::debug_span!("stage.binarize")
+        .in_scope(|| binarize(&layout, tools, has_roads, &models, &binarized))?;
 
     progress("Assembling the server mission");
     let half = narrow(project.map_size_m() / 2.0);
-    let new_mission = write_mission(
-        &tools.dayz_server.join("mpmissions"),
-        &layout.new_missions,
-        &layout.world,
-        (half, half),
-    )?;
+    let new_mission = tracing::debug_span!("stage.write_mission").in_scope(|| {
+        write_mission(
+            &tools.dayz_server.join("mpmissions"),
+            &layout.new_missions,
+            &layout.world,
+            (half, half),
+        )
+    })?;
 
     progress("Packing and signing the mod");
+    let pack_span = tracing::debug_span!("stage.pack_mod").entered();
     pack_mod(&layout, &project, &oprw, &new_mission)?;
     write_credits(&layout, &project, &generated, used_imagery, &new_mission)?;
     layout.install()?;
     write_report(&layout, &generated, &project, &layers)?;
+    drop(pack_span);
     let mission_dir = layout
         .missions
         .join(format!("dayzOffline.{}", layout.world));

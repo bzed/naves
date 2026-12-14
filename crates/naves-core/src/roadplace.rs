@@ -1339,6 +1339,7 @@ impl<'a> Placer<'a> {
         for d in self.needs.get(c).cloned().unwrap_or_default() {
             self.place_chain(d, state)?;
         }
+        let _span = tracing::debug_span!("fn.roadplace.place_chain", chain = c).entered();
         let links = self.chains.get(c).map_or(0, |ch| ch.links.len());
         let mut first = 0;
         while first < links {
@@ -1777,9 +1778,13 @@ impl<'a> Placer<'a> {
         {
             // the road arrives under another one: the pieces cannot be steered to a metre, so the cut is
             // moved until the end of the last piece lies wholly under the road above (see `overlay_end`)
+            let span =
+                tracing::debug_span!("fn.roadplace.end_depth", depths = tracing::field::Empty);
+            let _entered = span.enter();
             let whole = path.clone();
             let mut best: Option<(f64, Vec<FitPiece>, Pose)> = None;
             let mut stalled = 0_usize;
+            let mut tried = 0_usize;
             for depth in candidate_depths(under.top_half) {
                 let s_end = (total - depth).max(s_cur);
                 let mut trial = line.slice(s_cur, s_end);
@@ -1787,6 +1792,7 @@ impl<'a> Placer<'a> {
                 if trial.len() < 2 {
                     continue;
                 }
+                tried += 1;
                 let (pieces, end) =
                     self.fit_part(&trial, pose, EndGoal::Free, family, &stretch_id)?;
                 let violation = exposure(end, width / 2.0, &under);
@@ -1801,6 +1807,7 @@ impl<'a> Placer<'a> {
                     break;
                 }
             }
+            span.record("depths", tried);
             if let Some((shows, pieces, end)) = best {
                 if !pieces.is_empty() {
                     self.end_shows(tail.stretch, end, shows, width / 2.0, &under);
@@ -2749,6 +2756,7 @@ pub fn place_network(
     graph: &RoadGraph,
     catalog: &PieceCatalog,
 ) -> Result<PlacedNetwork, PlaceError> {
+    let _span = tracing::debug_span!("fn.roadplace.place_network").entered();
     let mut base = place_with_shifts(graph, catalog, BTreeMap::new())?;
     let mut shifts = base.found.clone();
     // the shifts found while placing the side roads are placed for real; if a through road's gap before
@@ -2872,6 +2880,7 @@ fn place_with_shifts(
     catalog: &PieceCatalog,
     shifts: Shifts,
 ) -> Result<Run, PlaceError> {
+    let _span = tracing::debug_span!("fn.roadplace.place_with_shifts").entered();
     let mut placer = Placer::new(graph, catalog, shifts);
     placer.analyse();
     let mut state = vec![0u8; placer.chains.len()];
@@ -3791,6 +3800,7 @@ pub fn place_rail_lines_strict(
     skip: &dyn Fn(&Stretch) -> bool,
     strict_nodes: &BTreeSet<i64>,
 ) -> Vec<RailLine> {
+    let _span = tracing::debug_span!("fn.roadplace.place_rail_lines_strict").entered();
     let mut order: Vec<usize> = (0..stretches.len()).collect();
     order.sort_by(|a, b| {
         let key = |i: &usize| stretches.get(*i).map(|s| s.id.as_str());
@@ -3957,6 +3967,8 @@ pub fn place_rail_lines_strict(
         let first_out = out.len();
         for (n, &(i, reversed)) in chain.iter().enumerate() {
             let Some(s) = stretches.get(i) else { continue };
+            let _stretch =
+                tracing::debug_span!("fn.roadplace.rail_stretch", stretch = %s.id).entered();
             let mut base = s.points.clone();
             if reversed {
                 base.reverse();

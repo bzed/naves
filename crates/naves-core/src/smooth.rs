@@ -1397,6 +1397,7 @@ fn smooth_graph_with(
     params: &SmoothParams,
     widen_on: bool,
 ) -> (RoadGraph, SmoothReport) {
+    let _span = tracing::debug_span!("fn.smooth.smooth_graph").entered();
     let mut tally = Tally::new(graph);
     let plans = unheld_chains(graph, &mut tally.kept);
     let family_minimum: Vec<f64> = graph.stretches.iter().map(min_radius).collect();

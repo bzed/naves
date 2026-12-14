@@ -26,5 +26,6 @@ pub mod scripts;
 pub mod sites;
 #[cfg(all(feature = "test-util", unix))]
 pub mod testing;
+pub mod timing;
 pub mod tools;
 pub mod weather_fetch;

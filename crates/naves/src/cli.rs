@@ -80,6 +80,9 @@ enum Command {
     Build {
         /// The project folder (the one with `naves.toml`).
         dir: PathBuf,
+        /// Print a `TIME` table of where the build spent its time to standard error.
+        #[arg(long)]
+        timings: bool,
     },
     /// Fetch every input a project is missing: elevation, land cover, OpenStreetMap data, imagery and the real
     /// weather.
@@ -265,7 +268,7 @@ pub fn run(cli: Cli) -> Result<()> {
             center,
             extent,
         } => new_project(&dir, &name, center, extent),
-        Command::Build { dir } => build_project(&dir),
+        Command::Build { dir, timings } => build_project(&dir, timings),
         Command::Fetch { dir } => fetch_project(&dir.unwrap_or_else(|| PathBuf::from("."))),
         Command::Navmesh {
             dir,
@@ -360,10 +363,17 @@ fn new_project(dir: &Path, name: &str, center: (f64, f64), extent: f64) -> Resul
     Ok(())
 }
 
-fn build_project(dir: &Path) -> Result<()> {
+fn build_project(dir: &Path, timings: bool) -> Result<()> {
     // Tools first: a missing tool must be reported before any long work starts.
     let tools = crate::user_prefs::locate_tools()?;
-    let out = build_world(dir, &tools, &|line| output::note(line))?;
+    let (out, table) = if timings {
+        let (res, span_times) = naves_export::timing::with_timings(|| {
+            build_world(dir, &tools, &|line| output::note(line))
+        });
+        (res?, Some(span_times.table()))
+    } else {
+        (build_world(dir, &tools, &|line| output::note(line))?, None)
+    };
     for warning in &out.warnings {
         output::note(&format!("warning: {warning}"));
     }
@@ -381,6 +391,11 @@ fn build_project(dir: &Path) -> Result<()> {
     }
     if let Some(line) = &out.edits {
         output::note(line);
+    }
+    if let Some(table) = table.as_deref().filter(|t| !t.is_empty()) {
+        for line in table.lines() {
+            output::note(line);
+        }
     }
     output::result(&format!("Mod:     {}", out.mod_dir.display()));
     output::result(&format!("Mission: {}", out.mission_dir.display()));
