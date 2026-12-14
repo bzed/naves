@@ -259,8 +259,11 @@ in `c07b-joints` (2 111 runs); it now follows the arms outwards (`c07c-joints`, 
 pairs of two railway stretches (none now at all: the rail stage owns the spacing of track), 80 road–road and 40 water–water
 pairs whose arms stay within their room further out than the room at the node itself.
 
-The 61 runs left between members that share a node are road–road. 11 of them are pieces of one way that `level_low_crossings`
-cut (`<id>/level0`) or that the graph split (`<id>/side0`, `<id>/island1`, `<id>/rest0`): those pieces really do run beside each
-other past their zone. The other 50 are two different ways that leave one node and stay closer than their room after their arms
-had it — bends that come back together, mostly a service road beside a road, and one 48 m and one 72 m run
-(`23631338:256004144-3729788377/rest1` beside `263005052:256004144-2377846086/rest3`, 72 m at (5497, 4976)).
+The 61 runs left between members that share a node are road–road. By the Task 7 review's count, about 27 of them (and
+up to 229 short road–road runs of 16 m or less in all) are a **second contact** of the two lines, not side-by-side room:
+an end of one member lies on the other line away from its ends, or two ends at different nodes a few metres apart in a
+junction cluster (e.g. `158289375:21623837-21623839` against its `/island2` piece at (5001, 6637), gap −8.3 m). The meet
+rule needs an end of both members and does not see them; they are the same class as a tributary joining a river
+mid-reach, and are left for the solve (Task 8) to treat. The two long runs look like real geometry:
+`23631338:256004144-3729788377/rest1` beside `263005052:256004144-2377846086/rest3`, 72 m at (5497, 4976), and one of
+48 m.
