@@ -2004,7 +2004,8 @@ impl FitMemo {
         }
     }
 
-    /// `(asked, made)`: total requests and fits actually computed.
+    /// `(asked, made)`: total requests, and distinct fits that [`FitMemo::fit`] handed out (a prefetched fit counts once
+    /// it is asked).
     #[must_use]
     pub fn counts(&self) -> (u64, u64) {
         (
