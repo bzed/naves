@@ -329,6 +329,8 @@ old prune kept as a test oracle)
   7 315. In `expand`, the second `nearest` (`mid`) is made after the progress check, not before it (a candidate that
   makes no progress is skipped without it). The candidate order (cost, parent, variant) is total, so
   `sort_unstable_by` with the same comparison gives the same order.
+**Profile (perf, after Task 2, `/var/tmp/naves-railways-runs/perf/c01-top.txt`):** of all samples, `Line::nearest` 24 %, the `BTreeSet<(i64, i64, i64, i64)>` insert of `seen` 14 %, the candidate sort 10 %, `search` itself 9 %, `hypot` 6 %, `BTreeSet<String>::is_disjoint` (junctions, not the fit) 6.6 %. Pruning before the sort also shrinks `seen` to the kept candidates, so this task should remove most of the 14 % and the 10 %. Step 5 adds this table and one after the task (`perf record -F 99 -g` on a release build with `-C force-frame-pointers=yes` and `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` in its own target folder under `/var/tmp`, started from the worktree; `perf_event_paranoid` is 1) to the performance note.
+
 - [ ] **Step 1: failing tests**: `the_pruned_step_keeps_what_the_old_one_kept` (a unit test next to `search`: the
   old prune moved into `#[cfg(test)] fn prune_reference`, the new one `fn prune`; 2 000 random candidate lists, fixed
   seed, costs with ties, equal keys, one bucket and many, a few `NaN` and `-0.0` costs: the kept states and the arena
@@ -341,6 +343,35 @@ old prune kept as a test oracle)
   Expected: `fn.roadfit.beam_prune` from 35 % of the beam time to under 5 %, `fit_line_with` about 400 s → about
   280 s, build about 430 s → about 310 s.
 - [ ] **Step 6:** `make fastcheck`; commit `perf: the fit's beam step prunes before it sorts` with a `CHANGELOG.md` line.
+
+### Task 2c: The nearest point on a line and the ring of a junction are found without scanning
+
+**Files:** Modify `crates/naves-core/src/roadfit.rs` (`Line::nearest`, `expand`), `crates/naves-core/src/junctions.rs`
+(the ring of a junction, the overlay line of a junction), `docs/research/2026-12-14-build-performance.md`,
+`CHANGELOG.md`; Test `crates/naves-core/tests/roadfit.rs`, `crates/naves-core/tests/junctions.rs`
+
+**Interfaces:**
+- Produces: no public change, no change of output (bit for bit).
+- `Line::nearest` is the largest item of the profile after Task 2b (24 % of all samples after Task 2). First find out
+  with `perf annotate` and counts where its time goes (the window `lo..hi` per call, the segments probed, the block
+  boxes). Then make it cheaper without changing a result: e.g. a narrower window from the parent candidate's station
+  (a child is within the piece's chord of its parent), the seed block taken from the parent's segment, `hypot`
+  replaced by a squared distance where only the order is compared (the returned distance is still `hypot` of the
+  same numbers). Every shortcut must return the same `Near` (distance, `s`, tangent, ties broken as today).
+- The rings of `junctions.rs` are looked up from a map of stretch id to ring (built once per call of the function that
+  has the rings), not by `is_disjoint` over every ring (6.6 % of all samples); the first ring in the old order wins,
+  as `find` does today. The same for the overlay line of a junction where it scans lines with `is_disjoint`.
+- [ ] **Step 1: failing tests**: `nearest_is_the_scan` (`tests/roadfit.rs` through the public fit, or a unit test
+  next to `Line`: 5 000 random points and windows on random lines of 2 to 2 000 points, fixed seed, `-0.0`, a window of
+  one segment, a point on a joint, equal distances to two segments: the new `nearest` equals the plain scan of every
+  segment (kept as `#[cfg(test)] fn nearest_reference`), bit for bit); `the_ring_of_a_junction_is_the_first_that_shares_a_stretch`
+  (`tests/junctions.rs`: two rings that share a stretch with one junction; the one first in the old order is taken).
+  `fits_are_bitwise_unchanged` of Task 2b must still pass.
+- [ ] **Step 2–4:** FAIL → implement → PASS.
+- [ ] **Step 5: measure.** Run as in Task 2, output `c02c-joints.out`; the same empty `diff` against `c00-joints.out`; a
+  `perf` profile as in Task 2b, before and after, into the performance note.
+- [ ] **Step 6:** `make fastcheck`; commit `perf: nearest points and junction rings without scanning` with a
+  `CHANGELOG.md` line (together with Task 2b's if the two land in one release).
 
 ### Task 3: Independent work runs on several cores, under a cap
 
