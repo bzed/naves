@@ -46,9 +46,12 @@ fn the_cap_comes_from_the_option_then_the_variable_then_half_the_cores() {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     assert_eq!(threads(None, &no_env).unwrap(), (cores / 2).max(1));
 
-    // Zero or non-numeric values are rejected.
+    // Values outside 1..=1024 or non-numeric strings are rejected.
+    assert_eq!(threads(Some(1024), &no_env).unwrap(), 1024);
     assert!(threads(Some(0), &no_env).is_err());
+    assert!(threads(Some(1025), &no_env).is_err());
     assert!(threads(None, &with_env("0")).is_err());
+    assert!(threads(None, &with_env("1025")).is_err());
     assert!(threads(None, &with_env("abc")).is_err());
     assert!(threads(None, &with_env("")).is_err());
     assert!(threads(None, &with_env("-2")).is_err());
@@ -88,6 +91,7 @@ fn spans_from_pool_threads_are_counted() {
 #[test]
 fn the_build_uses_no_more_threads_than_asked() {
     assert!(in_pool(0, || ()).is_err());
+    assert!(in_pool(1025, || ()).is_err());
 
     for asked in [1_usize, 3] {
         let seen_ids = Arc::new(Mutex::new(HashSet::<ThreadId>::new()));
@@ -135,86 +139,180 @@ fn setup_road_fixture(proj: &Path) -> Project {
     p
 }
 
-#[test]
-fn a_build_is_the_same_bytes_with_one_and_with_four_threads() {
+fn setup_imagery_fixture(proj: &Path) -> Project {
+    let mut p = project(proj, false);
+    p.area.center_lat = 47.5570;
+    p.area.center_lon = 12.9743;
+    p.area.real_extent_m = 500.0;
+    p.imagery.brightness = 1.0;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    std::fs::create_dir_all(proj.join("imagery")).unwrap();
+    std::fs::copy(
+        fixtures.join("imagery/sentinel2_crop.tif"),
+        proj.join("imagery/s2.tif"),
+    )
+    .unwrap();
+    p.sources.imagery.push(naves_core::project::ImageryFile {
+        path: "imagery/s2.tif".into(),
+        attribution: "Sentinel-2".to_string(),
+        licence: "open".to_string(),
+        non_commercial: false,
+    });
+    p.save(proj).unwrap();
+    p
+}
+
+fn assert_same_build_across_thread_counts(
+    label: &str,
+    prepare: impl Fn(&Path) -> Project,
+    rail: bool,
+) {
+    let (_d1, env1, proj1) = setup();
+    let (_d4, env4, proj4) = setup();
+    let p1 = prepare(&proj1);
+    let p4 = prepare(&proj4);
+    let s1 = Stages {
+        rail,
+        threads: Some(1),
+        ..Stages::DEFAULT
+    };
+    let s4 = Stages {
+        rail,
+        threads: Some(4),
+        ..Stages::DEFAULT
+    };
+
+    let g1 = generate_with(&proj1, &p1, &env1.tools(), s1, &quiet).unwrap();
+    let g4 = generate_with(&proj4, &p4, &env4.tools(), s4, &quiet).unwrap();
+    assert_eq!(g1.objects, g4.objects);
+    assert_eq!(g1.violations, g4.violations);
+    assert_eq!(g1.warnings, g4.warnings);
+    assert_eq!(g1.heightmap.h, g4.heightmap.h);
+    assert_eq!(g1.surfaces, g4.surfaces);
+
+    build_with(&proj1, &env1.tools(), s1, &quiet).unwrap();
+    copy_dir(&proj1.join("secrets"), &proj4.join("secrets"));
+    build_with(&proj4, &env4.tools(), s4, &quiet).unwrap();
+
     let built_files = |dir: &Path| -> Vec<(String, Vec<u8>)> {
         tree(&dir.join("build"))
             .into_iter()
             .filter(|(name, _)| !name.starts_with("logs/"))
             .collect()
     };
+    let (b1, b4) = (built_files(&proj1), built_files(&proj4));
+    assert_eq!(b1.len(), b4.len());
+    for ((n1, f1), (n4, f4)) in b1.iter().zip(&b4) {
+        assert_eq!(n1, n4);
+        assert!(f1 == f4, "{label} fixture file {n1} differs");
+    }
+}
 
-    // 1. Rail-and-road synthetic fixture.
-    {
-        let (_d1, env1, proj1) = setup();
-        let (_d4, env4, proj4) = setup();
-        let p1 = project(&proj1, true);
-        let p4 = project(&proj4, true);
+#[test]
+fn a_build_is_the_same_bytes_with_one_and_with_four_threads() {
+    assert_same_build_across_thread_counts("rail", |p| project(p, true), true);
+    assert_same_build_across_thread_counts("road", setup_road_fixture, false);
+    assert_same_build_across_thread_counts("imagery", setup_imagery_fixture, false);
+}
 
-        let s1 = Stages {
-            rail: true,
-            threads: Some(1),
-            ..Stages::DEFAULT
-        };
-        let s4 = Stages {
-            rail: true,
-            threads: Some(4),
-            ..Stages::DEFAULT
-        };
+#[derive(Debug)]
+struct SpanThreadInfo {
+    stage: &'static str,
+    pool_threads: usize,
+    in_pool: bool,
+    thread_name: Option<String>,
+}
 
-        let g1 = generate_with(&proj1, &p1, &env1.tools(), s1, &quiet).unwrap();
-        let g4 = generate_with(&proj4, &p4, &env4.tools(), s4, &quiet).unwrap();
-        assert_eq!(g1.objects, g4.objects);
-        assert_eq!(g1.violations, g4.violations);
-        assert_eq!(g1.warnings, g4.warnings);
-        assert_eq!(g1.heightmap.h, g4.heightmap.h);
-        assert_eq!(g1.surfaces, g4.surfaces);
+#[derive(Clone, Default)]
+struct PoolProbe(Arc<Mutex<Vec<SpanThreadInfo>>>);
 
-        build_with(&proj1, &env1.tools(), s1, &quiet).unwrap();
-        copy_dir(&proj1.join("secrets"), &proj4.join("secrets"));
-        build_with(&proj4, &env4.tools(), s4, &quiet).unwrap();
-
-        let (b1, b4) = (built_files(&proj1), built_files(&proj4));
-        assert_eq!(b1.len(), b4.len());
-        for ((n1, f1), (n4, f4)) in b1.iter().zip(&b4) {
-            assert_eq!(n1, n4);
-            assert!(f1 == f4, "rail fixture file {n1} differs");
+impl<S: tracing::Subscriber + for<'lookup> tracing_subscriber::registry::LookupSpan<'lookup>>
+    tracing_subscriber::Layer<S> for PoolProbe
+{
+    fn on_enter(&self, id: &tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        if let Some(span) = ctx.span(id) {
+            let stage = span.name();
+            if matches!(
+                stage,
+                "stage.heightmap" | "stage.load_imagery" | "stage.build_layers"
+            ) {
+                self.0.lock().unwrap().push(SpanThreadInfo {
+                    stage,
+                    pool_threads: rayon::current_num_threads(),
+                    in_pool: rayon::current_thread_index().is_some(),
+                    thread_name: std::thread::current().name().map(str::to_owned),
+                });
+            }
         }
     }
+}
 
-    // 2. Road fixture (real OSM highways around Königssee).
-    {
-        let (_d1, env1, proj1) = setup();
-        let (_d4, env4, proj4) = setup();
-        let p1 = setup_road_fixture(&proj1);
-        let p4 = setup_road_fixture(&proj4);
+fn assert_stage_in_pool(seen: &[SpanThreadInfo], stage: &str, asked: usize) {
+    let entry = seen.iter().find(|info| info.stage == stage);
+    assert!(entry.is_some(), "missing span {stage} in {seen:?}");
+    let entry = entry.unwrap();
+    assert_eq!(entry.pool_threads, asked, "{stage} pool size: {seen:?}");
+    assert!(
+        entry.in_pool,
+        "{stage} must run inside rayon pool: {seen:?}"
+    );
+    assert!(
+        entry
+            .thread_name
+            .as_deref()
+            .is_some_and(|n| n.starts_with("naves-")),
+        "{stage} must run on naves-* worker: {seen:?}"
+    );
+}
 
-        let s1 = Stages {
-            threads: Some(1),
-            ..Stages::DEFAULT
-        };
-        let s4 = Stages {
-            threads: Some(4),
-            ..Stages::DEFAULT
-        };
+#[test]
+fn the_build_runs_inside_the_capped_pool() {
+    let (_dir, env, proj) = setup();
+    let p = setup_imagery_fixture(&proj);
 
-        let g1 = generate_with(&proj1, &p1, &env1.tools(), s1, &quiet).unwrap();
-        let g4 = generate_with(&proj4, &p4, &env4.tools(), s4, &quiet).unwrap();
-        assert_eq!(g1.objects, g4.objects);
-        assert_eq!(g1.violations, g4.violations);
-        assert_eq!(g1.warnings, g4.warnings);
-        assert_eq!(g1.heightmap.h, g4.heightmap.h);
-        assert_eq!(g1.surfaces, g4.surfaces);
+    for asked in [1_usize, 2] {
+        let gen_probe = PoolProbe::default();
+        let gen_subscriber = Registry::default().with(gen_probe.clone());
+        tracing::subscriber::with_default(gen_subscriber, || {
+            generate_with(
+                &proj,
+                &p,
+                &env.tools(),
+                Stages {
+                    threads: Some(asked),
+                    ..Stages::DEFAULT
+                },
+                &quiet,
+            )
+            .unwrap();
+        });
+        assert_stage_in_pool(&gen_probe.0.lock().unwrap(), "stage.heightmap", asked);
 
-        build_with(&proj1, &env1.tools(), s1, &quiet).unwrap();
-        copy_dir(&proj1.join("secrets"), &proj4.join("secrets"));
-        build_with(&proj4, &env4.tools(), s4, &quiet).unwrap();
+        let probe = PoolProbe::default();
+        let times = SpanTimes::new();
+        let subscriber = Registry::default().with(probe.clone()).with(times.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            build_with(
+                &proj,
+                &env.tools(),
+                Stages {
+                    threads: Some(asked),
+                    ..Stages::DEFAULT
+                },
+                &quiet,
+            )
+            .unwrap();
+        });
 
-        let (b1, b4) = (built_files(&proj1), built_files(&proj4));
-        assert_eq!(b1.len(), b4.len());
-        for ((n1, f1), (n4, f4)) in b1.iter().zip(&b4) {
-            assert_eq!(n1, n4);
-            assert!(f1 == f4, "road fixture file {n1} differs");
+        let seen = probe.0.lock().unwrap();
+        let stats = times.stats();
+        for stage in [
+            "stage.heightmap",
+            "stage.load_imagery",
+            "stage.build_layers",
+        ] {
+            assert_stage_in_pool(&seen, stage, asked);
+            assert!(stats.contains_key(stage), "{stage} missing from SpanTimes");
         }
     }
 }

@@ -84,8 +84,8 @@ enum Command {
         /// Print a `TIME` table of where the build spent its time to standard error.
         #[arg(long)]
         timings: bool,
-        /// How many threads the build may use (default: `NAVES_THREADS`, else half the cores; the result is the same for any number).
-        #[arg(long, value_name = "N")]
+        /// How many threads the build may use (1–1024; default: `NAVES_THREADS`, else half the cores; the result is the same for any number).
+        #[arg(long, value_name = "N", value_parser = parse_build_threads)]
         threads: Option<usize>,
     },
     /// Fetch every input a project is missing: elevation, land cover, OpenStreetMap data, imagery and the real
@@ -257,6 +257,20 @@ fn parse_center(text: &str) -> Result<(f64, f64), String> {
             .map_err(|_| format!("{what} {s:?} is not a number"))
     };
     Ok((number(lat, "latitude")?, number(lon, "longitude")?))
+}
+
+/// Parses a build `--threads` count (`1..=MAX_THREADS`) so invalid values fail before opening the project or tools.
+fn parse_build_threads(raw: &str) -> Result<usize, String> {
+    let max = naves_export::threads::MAX_THREADS;
+    let count: usize = raw
+        .parse()
+        .map_err(|_| format!("{raw:?} is not a thread count between 1 and {max}"))?;
+    if count == 0 || count > max {
+        return Err(format!(
+            "thread count must be between 1 and {max} (got {count})"
+        ));
+    }
+    Ok(count)
 }
 
 /// Runs the command line.

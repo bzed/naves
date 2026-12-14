@@ -1844,9 +1844,14 @@ pub fn fit_key(
 /// One fit request for [`FitMemo::prefetch`]: `(path, start, goal)`.
 pub type FitAsk = (Vec<(f64, f64)>, Pose, EndGoal);
 
+struct MemoEntry {
+    result: Result<StretchFit, FitError>,
+    claimed: bool,
+}
+
 /// The fits of one build, by key. Thread-safe; the lock is not held while a fit is made.
 pub struct FitMemo {
-    entries: Mutex<BTreeMap<FitKey, Result<StretchFit, FitError>>>,
+    entries: Mutex<BTreeMap<FitKey, MemoEntry>>,
     asked: AtomicU64,
     made: AtomicU64,
 }
@@ -1893,31 +1898,49 @@ impl FitMemo {
         let _span = tracing::debug_span!("fn.roadfit.fit_memo").entered();
         self.asked.fetch_add(1, AtomicOrdering::Relaxed);
         let key = fit_key(path, start, goal, pieces, rules);
-        if let Some(cached) = self
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-            .cloned()
         {
-            return cached;
+            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = entries.get_mut(&key) {
+                let newly_claimed = !entry.claimed;
+                entry.claimed = true;
+                let cached = entry.result.clone();
+                drop(entries);
+                if newly_claimed {
+                    self.made.fetch_add(1, AtomicOrdering::Relaxed);
+                }
+                return cached;
+            }
         }
         let result = fit_line_with(path, start, goal, pieces, rules);
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         match entries.entry(key) {
             Entry::Vacant(slot) => {
-                slot.insert(result.clone());
+                slot.insert(MemoEntry {
+                    result: result.clone(),
+                    claimed: true,
+                });
                 drop(entries);
                 self.made.fetch_add(1, AtomicOrdering::Relaxed);
                 result
             }
-            Entry::Occupied(slot) => slot.get().clone(),
+            Entry::Occupied(mut slot) => {
+                let entry = slot.get_mut();
+                let newly_claimed = !entry.claimed;
+                entry.claimed = true;
+                let out = entry.result.clone();
+                drop(entries);
+                if newly_claimed {
+                    self.made.fetch_add(1, AtomicOrdering::Relaxed);
+                }
+                out
+            }
         }
     }
 
     /// Fits every uncached entry in `asks` in parallel and remembers the results.
     ///
-    /// Does not change `asked`; `made` is incremented once per newly added distinct key.
+    /// Does not change `asked` or `made`; a prefetched fit is counted in `made` when [`FitMemo::fit`] first returns
+    /// it.
     pub fn prefetch(&self, asks: &[FitAsk], pieces: &[RoadPiece], rules: &FitRules) {
         struct Pending<'a> {
             key: FitKey,
@@ -1972,18 +1995,12 @@ impl FitMemo {
                 })
                 .collect()
         };
-        let mut added = 0_u64;
-        {
-            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-            for (key, result) in fitted {
-                if let Entry::Vacant(slot) = entries.entry(key) {
-                    slot.insert(result);
-                    added += 1;
-                }
-            }
-        }
-        if added > 0 {
-            self.made.fetch_add(added, AtomicOrdering::Relaxed);
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        for (key, result) in fitted {
+            entries.entry(key).or_insert(MemoEntry {
+                result,
+                claimed: false,
+            });
         }
     }
 

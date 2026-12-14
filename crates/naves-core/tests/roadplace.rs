@@ -2927,19 +2927,22 @@ fn the_depth_search_takes_the_same_depth_with_prefetch() {
 
     let run = |threads: usize| {
         let cat = catalog();
-        rayon::ThreadPoolBuilder::new()
+        let net = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
             .unwrap()
-            .install(|| place_network(&graph, &cat).unwrap())
+            .install(|| place_network(&graph, &cat).unwrap());
+        (net, cat.fits().counts())
     };
 
-    let net_1 = run(1);
-    let net_2 = run(2);
-    let net_3 = run(3);
+    let (net_1, counts_1) = run(1);
+    let (net_2, counts_2) = run(2);
+    let (net_3, counts_3) = run(3);
     assert_eq!(net_1, net_2);
     assert_eq!(net_1, net_3);
     assert_ne!(net_1.ends_showing, []);
     assert_eq!(net_1.ends_showing, net_2.ends_showing);
     assert_eq!(net_1.ends_showing, net_3.ends_showing);
+    assert_eq!(counts_1, counts_2);
+    assert_eq!(counts_1, counts_3);
 }

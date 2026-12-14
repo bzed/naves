@@ -668,7 +668,6 @@ fn a_fit_is_the_same_on_one_and_on_four_threads() {
 
 #[test]
 fn a_fit_is_counted_once_when_asked_from_four_threads_at_once() {
-    use rayon::prelude::*;
     use std::sync::Barrier;
 
     let memo = FitMemo::new();
@@ -686,18 +685,16 @@ fn a_fit_is_counted_once_when_asked_from_four_threads_at_once() {
     let expected = fit_line_with(&path, start, goal, &pcs, &rules);
 
     let barrier = Barrier::new(4);
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
-        .build()
-        .unwrap();
-    let results: Vec<_> = pool.install(|| {
-        (0..4)
-            .into_par_iter()
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
             .map(|_| {
-                barrier.wait();
-                memo.fit(&path, start, goal, &pcs, &rules)
+                scope.spawn(|| {
+                    barrier.wait();
+                    memo.fit(&path, start, goal, &pcs, &rules)
+                })
             })
-            .collect()
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     assert_eq!(memo.counts(), (4, 1));
     for res in results {
@@ -727,17 +724,23 @@ fn prefetch_fits_missing_keys_in_parallel_without_changing_asked() {
             EndGoal::Free,
         ),
     ];
+    let never_asked = [(
+        vec![(0.0, 0.0), (0.0, 120.0)],
+        at(0.0, 0.0, 0.0),
+        EndGoal::Free,
+    )];
 
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(4)
         .build()
         .unwrap();
     pool.install(|| memo.prefetch(&asks, &pcs, &rules));
-    assert_eq!(memo.counts(), (0, 2));
+    assert_eq!(memo.counts(), (0, 0));
 
-    // A second prefetch with the same asks computes nothing new.
+    // A second prefetch and a prefetch of a key never asked leave both counters at zero.
     pool.install(|| memo.prefetch(&asks, &pcs, &rules));
-    assert_eq!(memo.counts(), (0, 2));
+    pool.install(|| memo.prefetch(&never_asked, &pcs, &rules));
+    assert_eq!(memo.counts(), (0, 0));
 
     for (path, start, goal) in &asks {
         assert_eq!(

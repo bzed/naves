@@ -1537,4 +1537,31 @@ fn build_threads_flag_matches_and_rejects_zero() {
         .arg(&proj1)
         .assert()
         .failure();
+
+    let mut cmd_over = naves(home.path());
+    with_fakes(&mut cmd_over, &fakes);
+    let over = cmd_over
+        .args(["build", "--threads", "1025"])
+        .arg(&proj1)
+        .assert()
+        .failure();
+    assert!(
+        stderr(&over).contains("1024"),
+        "expected cap mention in stderr: {}",
+        stderr(&over)
+    );
+
+    let mut cmd_env_over = naves(home.path());
+    with_fakes(&mut cmd_env_over, &fakes);
+    let env_over = cmd_env_over
+        .env("NAVES_THREADS", "1025")
+        .args(["build"])
+        .arg(&proj1)
+        .assert()
+        .failure();
+    assert!(
+        stderr(&env_over).contains("1024"),
+        "expected cap mention in stderr: {}",
+        stderr(&env_over)
+    );
 }

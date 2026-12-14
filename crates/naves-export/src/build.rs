@@ -47,7 +47,7 @@ use rayon::prelude::*;
 use crate::bridge::copy_tree;
 use crate::catalog_read::{CatalogReadError, unpack_roads, unpack_used};
 use crate::config::{navmesh_seed, prefix, world_config_with};
-use crate::generate::{Generated, Stages, generate_with};
+use crate::generate::{Generated, Stages};
 use crate::layers::{LayerSet, build_layers, climate_materials, missing_world_pack};
 use crate::mission::{MissionError, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
@@ -1537,50 +1537,61 @@ pub fn build_with(
     stages: Stages,
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput, BuildError> {
+    let thread_count = crate::threads::threads(stages.threads, &|key| std::env::var_os(key))?;
     progress("Loading the project");
     // External tools run in other working directories, so every path they get must be absolute.
     let load_span = tracing::debug_span!("stage.load_project").entered();
     let project_dir = &std::path::absolute(project_dir).map_err(io_err(project_dir))?;
     let project = Project::load(project_dir)?;
     drop(load_span);
-    let thread_count = crate::threads::threads(stages.threads, &|key| std::env::var_os(key))?;
     let stages = Stages {
         threads: Some(thread_count),
         ..stages
     };
+    crate::threads::in_pool_with_progress(thread_count, progress, |report| {
+        build_with_in_pool(project_dir, &project, tools, stages, report)
+    })?
+}
+
+fn build_with_in_pool(
+    project_dir: &Path,
+    project: &Project,
+    tools: &Tools,
+    stages: Stages,
+    progress: &dyn Fn(&str),
+) -> Result<BuildOutput, BuildError> {
     // All sources are read before anything is cleaned or any tool runs, so a bad file costs nothing.
-    let mut generated = generate_with(project_dir, &project, tools, stages, progress)?;
-    add_source_notices(project_dir, &project, &mut generated);
+    let mut generated =
+        crate::generate::generate_in_pool(project_dir, project, tools, stages, None, progress)?;
+    add_source_notices(project_dir, project, &mut generated);
     let heightmap = &generated.heightmap;
 
     let imagery = tracing::debug_span!("stage.load_imagery")
-        .in_scope(|| load_imagery(&project, project_dir, progress))?;
+        .in_scope(|| load_imagery(project, project_dir, progress))?;
 
     progress("Painting the surface layers");
     let layout = Layout::new(project_dir, &project.world);
     let layers_span = tracing::debug_span!("stage.build_layers").entered();
     let tile_imagery = imagery.as_ref().map(|i| TileImagery {
         composite: &i.composite,
-        project: &project,
+        project,
     });
     // The surfaces of the climate, unless the install lacks the pack of one: that class is drawn with a material
     // the install has (see `layers::climate_materials`) and the user hears about it, because a missing DLC folder is
     // the usual cause.
     let climate_materials = climate_materials(project.climate, Some(&tools.binarize.dayz));
-    let layers = crate::threads::in_pool(thread_count, || {
-        build_layers(
-            heightmap,
-            project.grid.land_size,
-            &layout.prefix,
-            &generated.surfaces,
-            &climate_materials.materials,
-            tile_imagery.as_ref(),
-        )
-    })??;
+    let layers = build_layers(
+        heightmap,
+        project.grid.land_size,
+        &layout.prefix,
+        &generated.surfaces,
+        &climate_materials.materials,
+        tile_imagery.as_ref(),
+    )?;
     drop(layers_span);
     let used_imagery: &[ImageryFile] = imagery.as_ref().map_or(&[], |i| i.used.as_slice());
     let warnings = collect_build_warnings(
-        &project,
+        project,
         tools,
         &layout,
         &generated,
@@ -1596,9 +1607,7 @@ pub fn build_with(
     let has_roads = !objects.is_empty();
     let models: BTreeSet<String> = objects.iter().map(|o| o.model.clone()).collect();
     let names = &generated.place_names;
-    crate::threads::in_pool(thread_count, || {
-        stage_world(&layout, &project, heightmap, &layers, objects, names)
-    })??;
+    stage_world(&layout, project, heightmap, &layers, objects, names)?;
     drop(stage_span);
 
     progress("Binarizing the world (this takes a while)");
@@ -1619,10 +1628,10 @@ pub fn build_with(
 
     progress("Packing and signing the mod");
     let pack_span = tracing::debug_span!("stage.pack_mod").entered();
-    pack_mod(&layout, &project, &oprw, &new_mission)?;
-    write_credits(&layout, &project, &generated, used_imagery, &new_mission)?;
+    pack_mod(&layout, project, &oprw, &new_mission)?;
+    write_credits(&layout, project, &generated, used_imagery, &new_mission)?;
     layout.install()?;
-    write_report(&layout, &generated, &project, &layers)?;
+    write_report(&layout, &generated, project, &layers)?;
     drop(pack_span);
     let mission_dir = layout
         .missions
