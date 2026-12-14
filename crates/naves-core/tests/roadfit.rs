@@ -9,6 +9,7 @@
 )]
 
 use std::f64::consts::PI;
+use std::fmt::Write as _;
 
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::catalog::{Family, PieceKind, RoadPiece};
@@ -509,4 +510,122 @@ fn errors_are_remembered() {
     assert_eq!(n1, Err(FitError::NotFinite));
     assert_eq!(n2, Err(FitError::NotFinite));
     assert_eq!(memo_nan.counts(), (2, 1));
+}
+
+struct TestLcg(u64);
+
+impl TestLcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 11
+    }
+
+    fn unit(&mut self) -> f64 {
+        #[expect(clippy::cast_precision_loss, reason = "53 bits of a generator")]
+        let v = self.next() as f64 / (1u64 << 53) as f64;
+        v
+    }
+}
+
+fn golden_fits_text() -> String {
+    let catalog = synthetic_catalog();
+    let road_p = catalog.pieces(Family::Asf3).to_vec();
+    let road_r = FitRules::road();
+    let rail_p = rail_pieces(&catalog, Family::Rail);
+    let rail_r = FitRules::for_family(&catalog, Family::Rail);
+
+    let mut rng = TestLcg(20_261_214);
+    let mut out = String::new();
+
+    for case in 0..200_u32 {
+        let is_rail = case % 2 == 1;
+        let target_len = if case == 199 {
+            3000.0
+        } else if case == 0 {
+            50.0
+        } else {
+            50.0 * 60.0_f64.powf(rng.unit().powi(7))
+        };
+        let mut heading = rng.unit() * 2.0 * PI - PI;
+        let start_heading = heading + (rng.unit() - 0.5) * 0.05;
+        let start = at(0.0, 0.0, start_heading);
+
+        let max_kappa = if is_rail { 0.007 } else { 0.018 };
+        let mut kappa = (rng.unit() - 0.5) * max_kappa;
+        let mut path = vec![(0.0_f64, 0.0_f64)];
+        let mut acc = 0.0_f64;
+        let mut cur = (0.0_f64, 0.0_f64);
+        let mut last_heading = heading;
+        while acc < target_len {
+            let step = (20.0 + rng.unit() * 20.0).min(target_len - acc).max(5.0);
+            if rng.unit() < 0.2 {
+                kappa = (rng.unit() - 0.5) * 2.0 * max_kappa;
+            }
+            heading += kappa * step;
+            cur = (cur.0 + step * heading.sin(), cur.1 + step * heading.cos());
+            path.push(cur);
+            acc += step;
+            last_heading = heading;
+        }
+
+        let goal = match case % 3 {
+            0 => EndGoal::Free,
+            1 => EndGoal::Point(cur),
+            _ => EndGoal::Fixed(at(cur.0, cur.1, last_heading + (rng.unit() - 0.5) * 0.05)),
+        };
+
+        let (pcs, rules) = if is_rail {
+            (rail_p.as_slice(), &rail_r)
+        } else {
+            (road_p.as_slice(), &road_r)
+        };
+        let fit = fit_line_with(&path, start, goal, pcs, rules).unwrap();
+
+        writeln!(
+            out,
+            "case {case} {} len={:.3} pieces={} gap={:016x} hdg={:016x} med={:016x} max={:016x}",
+            if is_rail { "rail" } else { "road" },
+            target_len,
+            fit.pieces.len(),
+            fit.gap_m.to_bits(),
+            fit.heading_error_deg.to_bits(),
+            fit.median_deviation_m.to_bits(),
+            fit.max_deviation_m.to_bits(),
+        )
+        .unwrap();
+        for p in &fit.pieces {
+            writeln!(
+                out,
+                "  {} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x}",
+                p.model,
+                p.origin.x.to_bits(),
+                p.origin.y.to_bits(),
+                p.origin.heading.to_bits(),
+                p.start.x.to_bits(),
+                p.start.y.to_bits(),
+                p.start.heading.to_bits(),
+                p.end.x.to_bits(),
+                p.end.y.to_bits(),
+                p.end.heading.to_bits(),
+            )
+            .unwrap();
+        }
+    }
+    out
+}
+
+const FIT_GOLDEN: &str = include_str!("data/fit_golden.txt");
+
+/// The pieces of 200 random road and rail fits stay bitwise unchanged (`NAVES_BLESS_GOLDEN=<path>` rewrites it).
+#[test]
+fn fits_are_bitwise_unchanged() {
+    let text = golden_fits_text();
+    if let Ok(path) = std::env::var("NAVES_BLESS_GOLDEN") {
+        std::fs::write(path, &text).unwrap();
+        return;
+    }
+    assert_eq!(text, FIT_GOLDEN);
 }
