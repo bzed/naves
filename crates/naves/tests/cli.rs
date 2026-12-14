@@ -1475,3 +1475,66 @@ fn build_with_timings_prints_time_table() {
     );
     assert!(stdout(&out).contains("Mod:"), "{}", stdout(&out));
 }
+
+#[test]
+fn help_for_build_matches_the_manual() {
+    let home = tempfile::tempdir().unwrap();
+    let out = naves(home.path())
+        .args(["build", "--help"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    let manual = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/manual/src/cli.md"),
+    )
+    .unwrap();
+    let options: Vec<&str> = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|word| word.len() > 2 && word.starts_with("--"))
+        .collect();
+    for option in ["--timings", "--threads"] {
+        assert!(options.contains(&option), "{option} missing from: {text}");
+    }
+    for option in options {
+        assert!(
+            manual.contains(option),
+            "{option} is in `naves build --help` but not in the manual's cli.md"
+        );
+    }
+}
+
+#[test]
+fn build_threads_flag_matches_and_rejects_zero() {
+    let home = tempfile::tempdir().unwrap();
+    let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
+    let proj1 = new_project(home.path());
+    let mut cmd1 = naves(home.path());
+    with_fakes(&mut cmd1, &fakes);
+    cmd1.args(["build", "--threads", "1"])
+        .arg(&proj1)
+        .assert()
+        .success();
+
+    let mut cmd2 = naves(home.path());
+    with_fakes(&mut cmd2, &fakes);
+    cmd2.args(["build", "--threads", "2"])
+        .arg(&proj1)
+        .assert()
+        .success();
+
+    let mut cmd0 = naves(home.path());
+    with_fakes(&mut cmd0, &fakes);
+    cmd0.args(["build", "--threads", "0"])
+        .arg(&proj1)
+        .assert()
+        .failure();
+
+    let mut cmd_env0 = naves(home.path());
+    with_fakes(&mut cmd_env0, &fakes);
+    cmd_env0
+        .env("NAVES_THREADS", "0")
+        .args(["build"])
+        .arg(&proj1)
+        .assert()
+        .failure();
+}

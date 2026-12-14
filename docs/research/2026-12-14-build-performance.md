@@ -297,3 +297,93 @@ Measured on Berchtesgaden at `terrain_size = 2048` (`NAVES_RAIL=on`, `NAVES_HEIG
 | 0.44 % | `fmod` |
 | 0.35 % | `core::slice::sort::shared::smallsort::insertion_sort_shift_left::<Candidate>` |
 | 0.30 % | `0x000000000008e720` |
+
+## 8. Task 3: parallel fits and depth prefetch under a thread cap (`c03-joints-t1`, `c03-joints`)
+
+Measured on Berchtesgaden at `terrain_size = 2048` (`NAVES_RAIL=on`, `NAVES_HEIGHT_SOLVE=joints`, without `NAVES_RAIL_ONLY`) with `NAVES_THREADS=1` (`c03-joints-t1`) and `NAVES_THREADS=4` (`c03-joints`) against `c02c2-joints`:
+
+- What runs in parallel under `in_pool(threads, ..)` (`crates/naves-export/src/threads.rs`):
+  1. **Inside a fit (`roadfit::search`):** whenever a beam step's frontier has at least `PAR_MIN_STATES` (8) states, `frontier.par_iter()` expands each state into its own `Vec<Candidate>`, then concatenates them in frontier order before the sequential `prune`. Every road and rail fit benefits (~2.8× faster solo fits; `max` `fn.roadfit.fit_line_with` drops from `7.995 s` on 1 thread to `2.839 s` on 4 threads).
+  2. **Depth search of covered road ends (`roadplace::end_depth`):** when `min(STALL_TRIES + 1, rayon::current_num_threads()) > 1`, the first `min(STALL_TRIES + 1, threads)` trial lines (sharing the same start pose) are passed to `FitMemo::prefetch` in parallel before the sequential `for depth` loop. `fn.roadplace.end_depth` drops from `67.284 s` (`c03-joints-t1`) to `19.717 s` (`c03-joints`, `3.41×` faster). Because `end_depth` skips prefetch on 1 thread, `c03-joints-t1` reports `FITMEMO asked 10922 made 3323`, whereas `c03-joints` (`NAVES_THREADS=4`) reports `FITMEMO asked 10922 made 3524` (`+201` unused depths prefetched on idle cores for ends that stop earlier, counted once per distinct inserted key in `FitMemo`; `asked` stays `10922`).
+  3. **Existing pool-capped `par_iter` stages:** `heightmap` (`0.592 s` → `0.154 s`), `decide_ground` / `build_surfaces` (`0.483 s` → `0.250 s`), smoothing, rendering, rerouting, and the post-build check (`TIMING placement with dips`: `122.9 s` → `42.2 s`) run inside the same pool, never exceeding the `--threads` / `NAVES_THREADS` cap.
+- What stays sequential and why:
+  - **Road chains (`place_network` / `place_chain`):** the placer threads mutable network state (`fixed`, `found`, `through_gaps`, `gaps`, `ends_showing`) across chains in order, and `overlay_at` trims neighbouring chains as each chain lands. Parallelizing across chains would alter trim inputs or tie-breaking order and break bit-identical geometry; with `FitMemo`, rounds 2 and 3 add little wall time anyway while round 1 gets intra-fit parallelism across all cores.
+  - **Rail lines (`place_rail_lines_strict`):** each rail line determines switch/turnout placements read by subsequent lines. Its fits already parallelize internally inside `search` (`12.565 s` vs `36.949 s`, `2.94×` faster).
+- Where the remaining wall time goes on 4 threads (`80.8 s` `BUILD`, `130.0 s` `COST`, `345.0 s` user / `130.1 s` wall = `2.65×` average CPU utilization):
+  - **`fn.railwiden.widen_stretch`:** `22.619 s` across 310 calls (`22.718 s` on 1 thread) is completely unparallelized and accounts for **86.7 %** of `stage.place_rails` (`26.091 s`), **62.4 %** of `fn.generate.place_rails` (`36.241 s`), and **28.0 %** of total `BUILD` wall time (`80.8 s`).
+  - **Sequential beam prune and small frontiers:** `fn.roadfit.beam_prune` (`14.079 s` across 148,706 steps) runs sequentially after each parallel expansion, and steps with `< 8` states stay sequential.
+  - **Sequential chain/solver/post-build stages:** chain orchestration outside `fit_memo`/`end_depth`, `fn.profile.solve_clearing_tied` (`1.413 s`), `stage.fitted_graph` (`1.386 s`), `stage.clean` (`1.120 s`), `stage.conform` (`0.660 s`), and sequential steps of the post-build `COST` check (`conform 3.9 s`, `HEIGHTSOLVE 1.2 s`, `lots 0.1 s`).
+- Summary metrics:
+  - `BUILD rail=true solve=joints wall`: `187.2 s` (`c03-joints-t1`, `183.5 s` in `c02c2-joints`) → `80.8 s` (`c03-joints`, `2.32×` faster than 1 thread; `15.23×` faster than `c00-joints` `1230.7 s`).
+  - End-to-end `road-analysis 2048` wall (`timed.py`): `317.9 s` (`user 317.3 s`, `sys 0.4 s`, `maxrss 869 MiB`) on 1 thread → `130.1 s` (`user 345.0 s`, `sys 2.2 s`, `maxrss 908 MiB`) on 4 threads (`2.44×` faster; `16.95×` faster than `c00-joints` `2205.7 s`).
+  - Equivalence proof: excluding `^TIM(E|ING) `, `^BUILD .* wall `, `^FITMEMO `, `^HEIGHTSOLVE `, and `^COST `, both `c03-joints-t1.out` and `c03-joints.out` produce an empty `diff` against `c00-joints.out` (identical `RoadStats`, all 44 `BUILD finding` lines, and `BUILD objects 23078`).
+
+### `TIME` tables (`c03-joints-t1` vs `c03-joints`)
+
+Span durations are wall time summed over calls from that span's caller (`fit_line_with` in parallel `prefetch` and `beam_search` across worker threads sums across concurrent fits; compare `BUILD` wall `80.8 s` and `stage.place_roads` `79.050 s` for wall-clock progress).
+
+| Span | `c03-joints-t1` calls | `c03-joints-t1` total (s) | `c03-joints-t1` max (s) | `c03-joints` calls | `c03-joints` total (s) | `c03-joints` max (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| `stage.place_roads` | 1 | 184.613 | 184.613 | 1 | 79.050 | 79.050 |
+| `fn.roadfit.fit_memo` | 10922 | 156.991 | 7.995 | 10922 | 34.787 | 2.839 |
+| `fn.roadfit.fit_line_with` | 3323 | 156.966 | 7.995 | 3524 | 101.373 | 2.839 |
+| `fn.roadfit.beam_search` | 3323 | 155.901 | 7.993 | 3524 | 100.217 | 2.837 |
+| `fn.roadfit.beam_step` | 142836 | 155.765 | 0.025 | 148706 | 100.078 | 0.018 |
+| `fn.roadfit.candidates` | 142836 | 142.332 | 0.023 | 148706 | 85.893 | 0.016 |
+| `fn.roadfit.beam_prune` | 142836 | 13.337 | 0.003 | 148706 | 14.079 | 0.004 |
+| `stage.place_once` | 1 | 122.290 | 122.290 | 1 | 41.209 | 41.209 |
+| `fn.roadplace.place_network` | 1 | 120.401 | 120.401 | 1 | 39.323 | 39.323 |
+| `fn.roadplace.place_with_shifts` | 3 | 120.398 | 116.272 | 3 | 39.320 | 37.858 |
+| `fn.roadplace.place_chain` | 3831 | 120.377 | 7.996 | 3831 | 39.299 | 2.840 |
+| `fn.roadplace.end_depth` | 1314 | 67.284 | 5.367 | 1314 | 19.717 | 1.518 |
+| `fn.roadplace.end_depth_try` | 5104 | 67.271 | 1.345 | 5104 | 2.960 | 0.127 |
+| `fn.generate.place_rails` | 2 | 60.721 | 39.327 | 2 | 36.241 | 26.047 |
+| `fn.generate.rail_fit_round` | 10 | 59.667 | 19.788 | 10 | 35.185 | 10.597 |
+| `fn.railwiden.place_widened_rails_with` | 10 | 59.667 | 19.788 | 10 | 35.185 | 10.597 |
+| `stage.place_rails` | 1 | 39.372 | 39.372 | 1 | 26.091 | 26.091 |
+| `fn.roadplace.place_rail_lines_strict` | 14 | 36.949 | 16.792 | 14 | 12.565 | 5.651 |
+| `fn.roadplace.rail_stretch` | 280 | 36.949 | 13.709 | 280 | 12.565 | 4.596 |
+| `fn.railwiden.widen_stretch` | 310 | 22.718 | 4.156 | 310 | 22.619 | 4.143 |
+| `stage.place_rails_water` | 1 | 21.488 | 21.488 | 1 | 10.289 | 10.289 |
+| `fn.profile.solve_clearing_tied` | 1 | 1.415 | 1.415 | 1 | 1.413 | 1.413 |
+| `stage.fitted_graph` | 1 | 1.386 | 1.386 | 1 | 1.386 | 1.386 |
+| `stage.clean` | 1 | 1.118 | 1.118 | 1 | 1.120 | 1.120 |
+| `fn.profile.qp_solve` | 1 | 0.938 | 0.938 | 1 | 0.936 | 0.936 |
+| `fn.roadfit.closure_loop` | 3323 | 0.766 | 0.019 | 3524 | 0.845 | 0.019 |
+| `stage.conform` | 1 | 0.651 | 0.651 | 1 | 0.660 | 0.660 |
+| `fn.generate.rail_collect` | 2 | 0.650 | 0.325 | 2 | 0.650 | 0.326 |
+| `stage.heightmap` | 1 | 0.592 | 0.592 | 1 | 0.154 | 0.154 |
+| `stage.decide_ground` | 1 | 0.483 | 0.483 | 1 | 0.250 | 0.250 |
+| `fn.surface.build_surfaces` | 1 | 0.483 | 0.483 | 1 | 0.250 | 0.250 |
+| `fn.junctions.held_links` | 3 | 0.434 | 0.145 | 3 | 0.435 | 0.145 |
+| `fn.profile_holds.chain_holds` | 3918 | 0.432 | 0.001 | 3918 | 0.433 | 0.001 |
+| `fn.roadfit.closure` | 333563 | 0.429 | 0.000 | 346298 | 0.443 | 0.000 |
+| `fn.profile.chain_of` | 5244 | 0.346 | 0.001 | 5244 | 0.345 | 0.001 |
+| `fn.conform.conform_held` | 1 | 0.341 | 0.341 | 1 | 0.348 | 0.348 |
+| `stage.dem_open` | 1 | 0.328 | 0.328 | 1 | 0.136 | 0.136 |
+| `fn.profile_holds.ramp_joints` | 5244 | 0.270 | 0.001 | 5244 | 0.270 | 0.001 |
+| `fn.roadfit.lattice_new` | 172 | 0.242 | 0.005 | 172 | 0.250 | 0.005 |
+| `fn.profile_holds.overlay_joints` | 5220 | 0.188 | 0.000 | 5220 | 0.189 | 0.000 |
+| `fn.junctions.find_junctions` | 1 | 0.172 | 0.172 | 1 | 0.173 | 0.173 |
+| `fn.roadfit.score` | 333563 | 0.168 | 0.000 | 346298 | 0.183 | 0.000 |
+| `fn.junctions.add_lot_entries` | 1 | 0.147 | 0.147 | 1 | 0.146 | 0.146 |
+| `fn.junctions.hold_levelled_crossings` | 1 | 0.144 | 0.144 | 1 | 0.145 | 0.145 |
+| `stage.osm_read` | 1 | 0.134 | 0.134 | 1 | 0.140 | 0.140 |
+| `stage.check_roads` | 1 | 0.132 | 0.132 | 1 | 0.132 | 0.132 |
+| `stage.paint_surfaces` | 1 | 0.130 | 0.130 | 1 | 0.132 | 0.132 |
+| `fn.generate.paint_paths` | 1 | 0.070 | 0.070 | 1 | 0.070 | 0.070 |
+| `stage.bridges` | 1 | 0.070 | 0.070 | 1 | 0.070 | 0.070 |
+| `fn.bridgekind.fit_bridges_with_rails` | 1 | 0.070 | 0.070 | 1 | 0.070 | 0.070 |
+| `stage.lots_surfaces` | 1 | 0.066 | 0.066 | 1 | 0.067 | 0.067 |
+| `fn.generate.paint_roads` | 1 | 0.058 | 0.058 | 1 | 0.059 | 0.059 |
+| `fn.roadfit.assemble` | 3323 | 0.042 | 0.000 | 3524 | 0.045 | 0.000 |
+| `stage.lots_assess` | 1 | 0.043 | 0.043 | 1 | 0.039 | 0.039 |
+| `fn.generate.rail_push_from_roads` | 2 | 0.032 | 0.022 | 2 | 0.031 | 0.022 |
+| `stage.dips` | 1 | 0.027 | 0.027 | 1 | 0.027 | 0.027 |
+| `fn.generate.paint_rails` | 1 | 0.002 | 0.002 | 1 | 0.002 | 0.002 |
+| `stage.lots_groups` | 1 | 0.001 | 0.001 | 1 | 0.001 | 0.001 |
+| `fn.generate.paint_lots` | 1 | 0.001 | 0.001 | 1 | 0.001 | 0.001 |
+| `stage.road_catalog` | 1 | 0.006 | 0.006 | 1 | 0.000 | 0.000 |
+| `fn.generate.troubled_joins` | 28 | 0.000 | 0.000 | 28 | 0.000 | 0.000 |
+| `fn.generate.clip_to_map` | 2 | 0.000 | 0.000 | 2 | 0.000 | 0.000 |
+

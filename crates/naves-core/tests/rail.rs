@@ -5458,3 +5458,53 @@ mod chord_levels {
         assert!((level.height - 100.25).abs() < 1e-9, "{level:?}");
     }
 }
+
+#[test]
+fn rail_fits_are_unchanged_by_the_thread_count() {
+    use naves_core::catalog::testing::synthetic_catalog;
+    use naves_core::railwiden::place_widened_rails;
+    use std::collections::BTreeSet;
+
+    // A synthetic rail network with a switch, a branch, and a wide curve.
+    let mut features = vec![
+        rail(10, &[1, 2], &[(0.0, 0.0), (300.0, 0.0)]),
+        rail(11, &[2, 3], &[(300.0, 0.0), (600.0, 0.0), (900.0, 120.0)]),
+        rail(12, &[2, 4], &[(300.0, 0.0), (450.0, 21.1), (650.0, 140.0)]),
+    ];
+    let mut curve_pts = Vec::new();
+    let mut curve_nodes = Vec::new();
+    for step in 0..=30 {
+        let a = f64::from(step) * 2.0_f64.to_radians();
+        curve_pts.push((900.0 + 180.0 * a.sin(), 120.0 + 180.0 * (1.0 - a.cos())));
+        curve_nodes.push(if step == 0 { 3 } else { 100 + i64::from(step) });
+    }
+    features.push(rail(13, &curve_nodes, &curve_pts));
+
+    let stretches = build_graph(&features).stretches;
+    let strict = BTreeSet::new();
+
+    let run = |threads: usize| {
+        let catalog = synthetic_catalog();
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                place_widened_rails(
+                    &catalog,
+                    &stretches,
+                    &|_| false,
+                    &|_| false,
+                    &|_| false,
+                    &strict,
+                    &[],
+                )
+            })
+    };
+
+    let one = run(1);
+    let two = run(2);
+    let three = run(3);
+    assert_eq!(one, two);
+    assert_eq!(one, three);
+}

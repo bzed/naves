@@ -98,6 +98,7 @@ fn smoothing_runs_before_the_bridges_are_fitted() {
             reroute: false,
             smooth: false,
             lots: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -113,6 +114,7 @@ fn smoothing_runs_before_the_bridges_are_fitted() {
             reroute: false,
             smooth: true,
             lots: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -157,6 +159,7 @@ fn a_corner_in_the_approach_of_a_bridge_is_held_and_needs_its_lead() {
             reroute: false,
             smooth: true,
             lots: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -186,6 +189,7 @@ fn the_switch_off_leaves_the_graph_as_it_was_and_says_so() {
             reroute: false,
             smooth: false,
             lots: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -209,6 +213,7 @@ fn the_switch_off_leaves_the_graph_as_it_was_and_says_so() {
             reroute: false,
             smooth: true,
             lots: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],

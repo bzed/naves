@@ -2904,3 +2904,42 @@ fn a_shared_memo_never_changes_a_placement() {
     let third_top = place_network(&build_graph(&top_moved), &catalog()).unwrap();
     assert_eq!(second_top, third_top);
 }
+
+#[test]
+fn the_depth_search_takes_the_same_depth_with_prefetch() {
+    let bend = (900.0, 500.0 + 400.0 * 20_f64.to_radians().tan());
+    let street = [(100.0, 500.0), (500.0, 500.0), bend];
+    let mut features = vec![
+        feature(1, Family::City, &[1, 2, 3], &street),
+        feature(2, Family::Mud, &[2, 4], &[(500.0, 500.0), (500.0, 800.0)]),
+    ];
+    // Include a 20-degree overlay meeting that exhausts STALL_TRIES and records `ends_showing`.
+    let angled = meeting(Family::Mud, 10, Family::Mud, 11, 20.0, true);
+    let offset = |(x, y): (f64, f64)| (x, y + 1000.0);
+    for mut f in angled {
+        f.way_id += 100;
+        f.id = format!("osm/way/{}/0", f.way_id);
+        f.nodes = f.nodes.into_iter().map(|n| n + 100).collect();
+        f.points = f.points.into_iter().map(offset).collect();
+        features.push(f);
+    }
+    let graph = build_graph(&features);
+
+    let run = |threads: usize| {
+        let cat = catalog();
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| place_network(&graph, &cat).unwrap())
+    };
+
+    let net_1 = run(1);
+    let net_2 = run(2);
+    let net_3 = run(3);
+    assert_eq!(net_1, net_2);
+    assert_eq!(net_1, net_3);
+    assert_ne!(net_1.ends_showing, []);
+    assert_eq!(net_1.ends_showing, net_2.ends_showing);
+    assert_eq!(net_1.ends_showing, net_3.ends_showing);
+}

@@ -25,8 +25,8 @@ use crate::railswitch::{
     self, LEAD_IN_M, Turnout, end_at, find_switches, lead_in_with_length, place_turnout, start_at,
 };
 use crate::roadfit::{
-    EndGoal, FitError, FitPiece, FitRules, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose,
-    RAIL_SLACK_M, rail_pieces,
+    EndGoal, FitAsk, FitError, FitPiece, FitRules, GAP_CLOSED_M, GAP_TOLERATED_M,
+    KINK_TOLERATED_DEG, Pose, RAIL_SLACK_M, rail_pieces,
 };
 use crate::roadnet::{
     Chain, JunctionAngles, Ring, RoadGraph, Stretch, T_BEND_REACH_M, chains_with, junction_angles,
@@ -1785,10 +1785,27 @@ impl<'a> Placer<'a> {
                 tracing::debug_span!("fn.roadplace.end_depth", depths = tracing::field::Empty);
             let _entered = span.enter();
             let whole = path.clone();
+            let depths = candidate_depths(under.top_half);
+            let prefetch_count = (STALL_TRIES + 1).min(rayon::current_num_threads());
+            if prefetch_count > 1 {
+                let asks: Vec<FitAsk> = depths
+                    .iter()
+                    .take(prefetch_count)
+                    .filter_map(|&depth| {
+                        let s_end = (total - depth).max(s_cur);
+                        let mut trial = line.slice(s_cur, s_end);
+                        trial.dedup();
+                        (trial.len() >= 2).then_some((trial, pose, EndGoal::Free))
+                    })
+                    .collect();
+                self.catalog
+                    .fits()
+                    .prefetch(&asks, self.pieces(family), &FitRules::road());
+            }
             let mut best: Option<(f64, Vec<FitPiece>, Pose)> = None;
             let mut stalled = 0_usize;
             let mut tried = 0_usize;
-            for depth in candidate_depths(under.top_half) {
+            for depth in depths {
                 let s_end = (total - depth).max(s_cur);
                 let mut trial = line.slice(s_cur, s_end);
                 trial.dedup();

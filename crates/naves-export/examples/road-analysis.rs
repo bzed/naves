@@ -193,24 +193,28 @@ fn stages_from_env() -> Stages {
             reroute: false,
             smooth: false,
             lots,
+            ..Stages::DEFAULT
         },
         "plan" => Stages {
             rail: false,
             reroute: true,
             smooth: false,
             lots,
+            ..Stages::DEFAULT
         },
         "smooth" => Stages {
             rail: false,
             reroute: false,
             smooth: true,
             lots,
+            ..Stages::DEFAULT
         },
         "plan+smooth" => Stages {
             rail: false,
             reroute: true,
             smooth: true,
             lots,
+            ..Stages::DEFAULT
         },
         other => {
             eprintln!("STAGES must be off, plan, smooth or plan+smooth, not {other:?}");
@@ -230,8 +234,11 @@ fn main() {
         project.grid.land_size = size / 8;
     }
     let tools = Tools::locate().expect("tools");
+    let thread_count =
+        naves_export::threads::threads(None, &|key| std::env::var_os(key)).expect("threads");
     if std::env::var("NAVES_RAIL_FIT").is_ok() {
-        rail_fit_probe(dir, &project, &tools);
+        naves_export::threads::in_pool(thread_count, || rail_fit_probe(dir, &project, &tools))
+            .expect("pool");
         return;
     }
     if let Ok(switch) = std::env::var("NAVES_RAIL") {
@@ -240,10 +247,17 @@ fn main() {
             return;
         }
     }
+    naves_export::threads::in_pool(thread_count, move || {
+        road_analysis_rest(dir, &project, &tools, solve, t0);
+    })
+    .expect("pool");
+}
+
+fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve, t0: Instant) {
     let dem_files: Vec<_> = project.sources.dem.iter().map(|p| dir.join(p)).collect();
     let dem = Dem::open(&dem_files).expect("dem");
     let t_dem = t0.elapsed();
-    let base = build_heightmap(&project, &dem).expect("heightmap");
+    let base = build_heightmap(project, &dem).expect("heightmap");
     let t_base = t0.elapsed();
     // shift study from a dump of the strips: skips the placing
     if let Ok(path) = std::env::var("SHIFT_LOAD") {
@@ -259,9 +273,9 @@ fn main() {
         }
         return;
     }
-    let frame = MapGeo::new(&project).expect("frame");
+    let frame = MapGeo::new(project).expect("frame");
     let window = frame.window(100.0).expect("window");
-    let data = project_data(dir, &project).expect("osm data");
+    let data = project_data(dir, project).expect("osm data");
     let ways = data
         .as_deref()
         .map(|d| ways_from(d, window))
@@ -275,10 +289,10 @@ fn main() {
             }
         }
     }
-    let catalog = road_catalog(&tools, &tools.cache_dir).expect("catalog");
+    let catalog = road_catalog(tools, &tools.cache_dir).expect("catalog");
     let t_read = t0.elapsed();
     let sources =
-        LoadedSources::open_with(&project, dir, &|_| {}, data.as_deref()).expect("sources");
+        LoadedSources::open_with(project, dir, &|_| {}, data.as_deref()).expect("sources");
     let lakes = sources
         .osm
         .as_ref()
@@ -429,6 +443,7 @@ fn main() {
                 reroute: false,
                 smooth: false,
                 lots: stages.lots,
+                ..Stages::DEFAULT
             },
             &in_water,
             &streams,

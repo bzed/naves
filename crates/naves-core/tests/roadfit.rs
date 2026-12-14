@@ -648,3 +648,102 @@ fn fits_are_bitwise_unchanged() {
         "golden line count"
     );
 }
+
+#[test]
+fn a_fit_is_the_same_on_one_and_on_four_threads() {
+    let run = |threads: usize| -> String {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(golden_fits_text)
+    };
+    let one = run(1);
+    let four = run(4);
+    assert_eq!(one, four);
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert_eq!(one, FIT_GOLDEN);
+    }
+}
+
+#[test]
+fn a_fit_is_counted_once_when_asked_from_four_threads_at_once() {
+    use rayon::prelude::*;
+    use std::sync::Barrier;
+
+    let memo = FitMemo::new();
+    let pcs = pieces();
+    let rules = FitRules::road();
+    let path: Vec<(f64, f64)> = (0..=150)
+        .map(|y| {
+            let t = f64::from(y) / 150.0;
+            let smooth = t * t * (3.0 - 2.0 * t);
+            (60.0 * smooth, f64::from(y))
+        })
+        .collect();
+    let start = at(0.0, 0.0, 0.0);
+    let goal = EndGoal::Fixed(at(60.0, 150.0, 0.0));
+    let expected = fit_line_with(&path, start, goal, &pcs, &rules);
+
+    let barrier = Barrier::new(4);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let results: Vec<_> = pool.install(|| {
+        (0..4)
+            .into_par_iter()
+            .map(|_| {
+                barrier.wait();
+                memo.fit(&path, start, goal, &pcs, &rules)
+            })
+            .collect()
+    });
+    assert_eq!(memo.counts(), (4, 1));
+    for res in results {
+        assert_eq!(res, expected);
+    }
+}
+
+#[test]
+fn prefetch_fits_missing_keys_in_parallel_without_changing_asked() {
+    let memo = FitMemo::new();
+    let pcs = pieces();
+    let rules = FitRules::road();
+    let asks = vec![
+        (
+            vec![(0.0, 0.0), (0.0, 100.0)],
+            at(0.0, 0.0, 0.0),
+            EndGoal::Free,
+        ),
+        (
+            vec![(0.0, 0.0), (0.0, 150.0)],
+            at(0.0, 0.0, 0.0),
+            EndGoal::Fixed(at(0.0, 150.0, 0.0)),
+        ),
+        (
+            vec![(0.0, 0.0), (0.0, 100.0)],
+            at(0.0, 0.0, 0.0),
+            EndGoal::Free,
+        ),
+    ];
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    pool.install(|| memo.prefetch(&asks, &pcs, &rules));
+    assert_eq!(memo.counts(), (0, 2));
+
+    // A second prefetch with the same asks computes nothing new.
+    pool.install(|| memo.prefetch(&asks, &pcs, &rules));
+    assert_eq!(memo.counts(), (0, 2));
+
+    for (path, start, goal) in &asks {
+        assert_eq!(
+            memo.fit(path, *start, *goal, &pcs, &rules),
+            fit_line_with(path, *start, *goal, &pcs, &rules)
+        );
+    }
+    assert_eq!(memo.counts(), (3, 2));
+}

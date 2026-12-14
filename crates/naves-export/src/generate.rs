@@ -1045,6 +1045,8 @@ pub struct Stages {
     pub smooth: bool,
     /// The lot stage: car parks, camp sites and similar areas (`LOTS_ENABLED`).
     pub lots: bool,
+    /// Maximum worker threads for the build (`None`: `NAVES_THREADS`, else half the available cores, at least 1).
+    pub threads: Option<usize>,
 }
 
 impl Stages {
@@ -1055,6 +1057,7 @@ impl Stages {
         reroute: REROUTE_ENABLED,
         smooth: SMOOTH_ENABLED,
         lots: LOTS_ENABLED,
+        threads: None,
     };
 }
 
@@ -6251,11 +6254,50 @@ pub fn generate_with(
 ///
 /// # Errors
 /// As [`generate`].
+pub fn generate_from(
+    project_dir: &Path,
+    project: &Project,
+    tools: &Tools,
+    stages: Stages,
+    source: Option<Source>,
+    progress: &dyn Fn(&str),
+) -> Result<Generated, BuildError> {
+    let thread_count = crate::threads::threads(stages.threads, &|key| std::env::var_os(key))?;
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let tx = std::sync::Mutex::new(tx);
+    std::thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            let _guard = tracing::dispatcher::set_default(&dispatch);
+            let res = {
+                let report = |line: &str| {
+                    if let Ok(sender) = tx.lock() {
+                        // The calling thread drains `rx` until this thread drops `tx` and returns.
+                        sender.send(line.to_owned()).ok();
+                    }
+                };
+                crate::threads::in_pool(thread_count, || {
+                    generate_from_in_pool(project_dir, project, tools, stages, source, &report)
+                })
+            };
+            drop(tx);
+            res
+        });
+        for line in rx {
+            progress(&line);
+        }
+        match handle.join() {
+            Ok(res) => res?,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    })
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the pipeline is one list of steps, in the order they run, and each is a few lines"
 )]
-pub fn generate_from(
+fn generate_from_in_pool(
     project_dir: &Path,
     project: &Project,
     tools: &Tools,

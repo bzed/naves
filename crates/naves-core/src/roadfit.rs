@@ -15,12 +15,14 @@
 //! Coordinates are map metres, headings radians clockwise from north.
 
 use std::cmp::Ordering;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Mutex, PoisonError};
 
+use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
 use crate::catalog::{Family, PieceCatalog, PieceKind, Port, RailPart, RoadPiece};
@@ -44,6 +46,8 @@ const BUCKET_M: f64 = 5.0;
 const WINDOW_M: f64 = 60.0;
 /// A state is finished when its progress is this close to the end of the line.
 const FINISH_M: f64 = 3.0;
+/// Minimum frontier size before `search` expands states across `rayon` threads.
+const PAR_MIN_STATES: usize = 8;
 /// Over the last metres of a line with a fixed end, the heading is pulled towards the goal's.
 const GOAL_PULL_M: f64 = 30.0;
 /// The shortest straight run that is not nothing.
@@ -941,8 +945,24 @@ fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec
         let mut candidates: Vec<Candidate> = Vec::new();
         {
             let _cand_span = tracing::debug_span!("fn.roadfit.candidates").entered();
-            for state in &frontier {
-                expand(state, line, goal, vars, &mut candidates);
+            if frontier.len() >= PAR_MIN_STATES {
+                let batches: Vec<Vec<Candidate>> = frontier
+                    .par_iter()
+                    .map(|state| {
+                        let mut out = Vec::with_capacity(vars.len());
+                        expand(state, line, goal, vars, &mut out);
+                        out
+                    })
+                    .collect();
+                let total_len: usize = batches.iter().map(Vec::len).sum();
+                candidates.reserve(total_len);
+                for mut batch in batches {
+                    candidates.append(&mut batch);
+                }
+            } else {
+                for state in &frontier {
+                    expand(state, line, goal, vars, &mut candidates);
+                }
             }
         }
         let _prune_span = tracing::debug_span!("fn.roadfit.beam_prune").entered();
@@ -1821,6 +1841,9 @@ pub fn fit_key(
     FitKey(h.finalize().into())
 }
 
+/// One fit request for [`FitMemo::prefetch`]: `(path, start, goal)`.
+pub type FitAsk = (Vec<(f64, f64)>, Pose, EndGoal);
+
 /// The fits of one build, by key. Thread-safe; the lock is not held while a fit is made.
 pub struct FitMemo {
     entries: Mutex<BTreeMap<FitKey, Result<StretchFit, FitError>>>,
@@ -1880,13 +1903,88 @@ impl FitMemo {
             return cached;
         }
         let result = fit_line_with(path, start, goal, pieces, rules);
-        self.made.fetch_add(1, AtomicOrdering::Relaxed);
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(key)
-            .or_insert_with(|| result.clone());
-        result
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        match entries.entry(key) {
+            Entry::Vacant(slot) => {
+                slot.insert(result.clone());
+                drop(entries);
+                self.made.fetch_add(1, AtomicOrdering::Relaxed);
+                result
+            }
+            Entry::Occupied(slot) => slot.get().clone(),
+        }
+    }
+
+    /// Fits every uncached entry in `asks` in parallel and remembers the results.
+    ///
+    /// Does not change `asked`; `made` is incremented once per newly added distinct key.
+    pub fn prefetch(&self, asks: &[FitAsk], pieces: &[RoadPiece], rules: &FitRules) {
+        struct Pending<'a> {
+            key: FitKey,
+            path: &'a [(f64, f64)],
+            start: Pose,
+            goal: EndGoal,
+        }
+
+        if asks.is_empty() {
+            return;
+        }
+        let keyed: Vec<Pending<'_>> = asks
+            .iter()
+            .map(|(path, start, goal)| Pending {
+                key: fit_key(path.as_slice(), *start, *goal, pieces, rules),
+                path: path.as_slice(),
+                start: *start,
+                goal: *goal,
+            })
+            .collect();
+        let mut missing: Vec<Pending<'_>> = Vec::new();
+        {
+            let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut seen = BTreeSet::new();
+            for item in keyed {
+                if !entries.contains_key(&item.key) && seen.insert(item.key) {
+                    missing.push(item);
+                }
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let fitted: Vec<(FitKey, Result<StretchFit, FitError>)> = if missing.len() == 1 {
+            missing
+                .into_iter()
+                .map(|item| {
+                    (
+                        item.key,
+                        fit_line_with(item.path, item.start, item.goal, pieces, rules),
+                    )
+                })
+                .collect()
+        } else {
+            missing
+                .into_par_iter()
+                .map(|item| {
+                    (
+                        item.key,
+                        fit_line_with(item.path, item.start, item.goal, pieces, rules),
+                    )
+                })
+                .collect()
+        };
+        let mut added = 0_u64;
+        {
+            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            for (key, result) in fitted {
+                if let Entry::Vacant(slot) = entries.entry(key) {
+                    slot.insert(result);
+                    added += 1;
+                }
+            }
+        }
+        if added > 0 {
+            self.made.fetch_add(added, AtomicOrdering::Relaxed);
+        }
     }
 
     /// `(asked, made)`: total requests and fits actually computed.

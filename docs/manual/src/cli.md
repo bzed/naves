@@ -35,13 +35,14 @@ to `sources.dem` before you build.
 ## `naves build`
 
 ```text
-naves build <DIR> [--timings]
+naves build <DIR> [--timings] [--threads <N>]
 ```
 
 | Option | Meaning |
 |---|---|
 | `<DIR>` | the project folder (the one with `naves.toml`) |
 | `--timings` | print a `TIME` table (`TIME <name> calls <n> total <s> max <s>`) of where the build spent its time to standard error, sorted by total time; writes nothing into `build/` |
+| `--threads <N>` | how many threads the build may use (default: `NAVES_THREADS`, else half the cores, at least 1); the output is byte-for-byte the same for any number |
 
 Builds the mod and the server mission of the project in `<DIR>`:
 
@@ -76,6 +77,7 @@ control and do not share it**. The tools the build needs, and the variables that
 | Variable | Meaning |
 |---|---|
 | `DAYZ_SERVER` | the DayZ Server install that provides `dayzOffline.enoch` (default: `<Steam>/steamapps/common/DayZServer`) |
+| `NAVES_THREADS` | maximum threads `naves build` may use when `--threads` is not given (default: half the available cores, at least 1) |
 
 ## `naves fetch`
 
