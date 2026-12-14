@@ -694,6 +694,31 @@ fn expected_parts() -> Vec<&'static str> {
     names
 }
 
+/// A road piece of `family` and `kind` from its model's memory points. The game's end caps draw the road at
+/// `le`/`pe` and fade out towards `lb`/`pb`: the road enters a cap at `le`/`pe`, so a cap is turned round.
+fn road_piece(
+    m: &OdolModel,
+    path: &str,
+    family: Family,
+    kind: PieceKind,
+) -> Result<RoadPiece, CatalogError> {
+    let (start, width) = gate(m, path, "lb", "pb")?;
+    let (end, _) = gate(m, path, "le", "pe")?;
+    let piece = RoadPiece {
+        model: path.to_string(),
+        family,
+        kind,
+        width,
+        start,
+        end,
+    };
+    Ok(if kind == PieceKind::EndCap {
+        piece.reversed()
+    } else {
+        piece
+    })
+}
+
 impl PieceCatalog {
     /// Builds the catalog from the models of the road PBO, keyed by model path. Models that are not
     /// road pieces (crosswalks, runways, taxiways, centre lines, paths, other sets) are ignored. A bridge part
@@ -719,23 +744,7 @@ impl PieceCatalog {
             };
             match class {
                 Class::Piece(family, kind) => {
-                    let (start, width) = gate(m, path, "lb", "pb")?;
-                    let (end, _) = gate(m, path, "le", "pe")?;
-                    let piece = RoadPiece {
-                        model: path.clone(),
-                        family,
-                        kind,
-                        width,
-                        start,
-                        end,
-                    };
-                    // the game's end caps draw the road at `le`/`pe` and fade out towards `lb`/`pb`: the road
-                    // enters a cap at `le`/`pe`
-                    let piece = if kind == PieceKind::EndCap {
-                        piece.reversed()
-                    } else {
-                        piece
-                    };
+                    let piece = road_piece(m, path, family, kind)?;
                     catalog.pieces.entry(family).or_default().push(piece);
                 }
                 Class::T(through, side) => {
