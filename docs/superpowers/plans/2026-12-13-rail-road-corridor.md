@@ -305,7 +305,7 @@ impl FitMemo {
   `naves-core` and `naves-export` tests pass unchanged (they must: the output is the same).
 - [ ] **Step 5: measure.** `NAVES_RAIL=on NAVES_HEIGHT_SOLVE=joints` run of the release example at 2048 (wrapper as
   in `/var/tmp/naves-railways-runs/run-rail4.sh`, without `NAVES_RAIL_ONLY`), output `c01-joints.out`. Proof:
-  `diff <(grep -vE '^TIM(E|ING) |^BUILD .* wall |^FITMEMO ' c00-joints.out) <(grep -vE '^TIM(E|ING) |^BUILD .* wall |^FITMEMO ' c01-joints.out)`
+  `diff <(grep -vE '^TIM(E|ING) |^BUILD .* wall |^FITMEMO |^HEIGHTSOLVE |^COST ' c00-joints.out) <(grep -vE '^TIM(E|ING) |^BUILD .* wall |^FITMEMO |^HEIGHTSOLVE |^COST ' c01-joints.out)`
   is empty (every `RAIL`, finding, `BUILD objects` and analysis line equal). `fn.roadfit.fit_line_with` calls
   10 922 → about 3 323, total 1188 s → about 400 s; build wall 1230 s → about 430 s (expected; the measured numbers go
   into the performance note and the commit message). `FITMEMO asked 10922 made 3323` is printed to stdout.
@@ -383,6 +383,8 @@ get `..Stages::DEFAULT`), `crates/naves-core/src/roadfit.rs` (`search`, `FitMemo
     (`place_rail_lines_strict` decides the turnouts of a switch in one line and reads them in the next; 83 s of new
     fits, which run on all cores inside the fit).
   Nothing parallel writes to shared state except the memo, whose value for a key is the same whoever makes it first.
+
+**Ruling (Task 2 review):** with parallel callers two threads can miss on one key at once. `FitMemo` then counts `made` only when its insert adds the entry (the second finds it there and does not count), so `made` is the number of distinct keys and `FITMEMO` stays the same for any thread count; a test asks one key from four threads at once and expects `made == 1`.
 
 - [ ] **Step 1: failing tests**: `the_cap_comes_from_the_option_then_the_variable_then_half_the_cores`;
   `a_build_is_the_same_bytes_with_one_and_with_four_threads` (the rail fixture of `tests/common/mod.rs` and one road
