@@ -1492,7 +1492,7 @@ fn help_for_build_matches_the_manual() {
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
         .filter(|word| word.len() > 2 && word.starts_with("--"))
         .collect();
-    for option in ["--timings", "--threads"] {
+    for option in ["--timings", "--threads", "--no-cache"] {
         assert!(options.contains(&option), "{option} missing from: {text}");
     }
     for option in options {
@@ -1501,6 +1501,37 @@ fn help_for_build_matches_the_manual() {
             "{option} is in `naves build --help` but not in the manual's cli.md"
         );
     }
+}
+
+/// `naves build --no-cache` builds without the fits of an earlier build and keeps none: no fit folder appears in the
+/// cache folder, and the build after it, without the flag, keeps the fits there.
+#[test]
+fn build_no_cache_keeps_no_fits() {
+    let home = tempfile::tempdir().unwrap();
+    let fakes = FakeEnv::new(&home.path().join("fake")).unwrap();
+    let proj = new_project(home.path());
+    let fit = home.path().join(".cache/naves/fit");
+
+    let mut cmd = naves(home.path());
+    with_fakes(&mut cmd, &fakes);
+    cmd.args(["build", "--no-cache"])
+        .arg(&proj)
+        .assert()
+        .success();
+    assert!(
+        !fit.exists(),
+        "a build with --no-cache kept fits in {}",
+        fit.display()
+    );
+
+    let mut cmd = naves(home.path());
+    with_fakes(&mut cmd, &fakes);
+    cmd.args(["build"]).arg(&proj).assert().success();
+    assert!(
+        fit.is_dir(),
+        "a build without --no-cache kept no fits in {}",
+        fit.display()
+    );
 }
 
 #[test]

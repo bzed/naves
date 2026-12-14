@@ -291,7 +291,9 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
     }
     let catalog = road_catalog(tools, &tools.cache_dir).expect("catalog");
     // the fits this run makes after the build are kept for the next run, in the same folder the build uses
-    let catalog = match naves_export::fitcache::store(tools, true, &|key| std::env::var_os(key)) {
+    let catalog = match naves_export::fitcache::store(tools.durable_cache_dir(), true, &|key| {
+        std::env::var_os(key)
+    }) {
         Some(fits) => catalog.with_fit_store(fits),
         None => catalog,
     };

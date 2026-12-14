@@ -30,10 +30,16 @@ use crate::catalog::{Family, PieceCatalog, PieceKind, Port, RailPart, RoadPiece}
 /// Bumped by every change to `fit_line_with` (and what it calls) that changes a result: a [`FitStore`] is only read
 /// for the epoch it was written in.
 pub const FIT_EPOCH: u32 = 1;
-/// SHA-256 over the golden fits of `crates/naves-core/tests/data/fit_golden.txt`: it changes exactly when a fit
-/// changes, so it is bumped together with [`FIT_EPOCH`] (see `the_fit_epoch_is_bumped_when_fits_change`).
-pub const FIT_GOLDEN_SHA256: &str =
-    "4fb776877d58e851d1e8db496581f7301ecb845a14ec4e5e015df475e9d24371";
+/// Every epoch so far, with the SHA-256 over the golden fits of `crates/naves-core/tests/data/fit_golden.txt` it was
+/// made with, oldest first: the last row is [`FIT_EPOCH`] and the hash of the golden file as it is now, so a change to
+/// a fit appends a row (`the_fit_epoch_is_bumped_when_fits_change`).
+///
+/// The table is what tells a store of an older epoch from one of this epoch when the epoch is bumped more than once,
+/// and it keeps the hashes of the fits a user's cache folder may still hold.
+pub const FIT_HISTORY: [(u32, &str); 1] = [(
+    1,
+    "4fb776877d58e851d1e8db496581f7301ecb845a14ec4e5e015df475e9d24371",
+)];
 /// Most pieces a fit read from a [`FitStore`] may have: anything longer is not the fit of a map's road or rail.
 pub const MAX_STORED_PIECES: usize = 100_000;
 

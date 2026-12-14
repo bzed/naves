@@ -414,6 +414,10 @@ What the numbers say:
 - **Keeping the fits costs 1.2 s on a cold build** (`87.7 s` against `86.5 s` with `NAVES_CACHE=off`, `+1.4 %`): ~3600 files of ~7 kB (25 MB) are written while the fits are made (each worker writes its own file); serialising them on the calling thread after the fits cost another 0.8 s before that change. The whole run is *faster* than `c04-off` (`99.7 s` against `141.3 s`) because the example's own placement after the build reads the same store and reuses what the build fitted — in `c00` that placement took 980 s of the 2205 s.
 - **Equivalence** (`diff` excluding `^TIM(E|ING) `, `^BUILD .* wall `, `^FITMEMO `, `^HEIGHTSOLVE `, `^COST `): `c04-cold`, `c04-warm` and `c04-off` are empty `diff`s against `c00-joints.out`; `c04-moved` and `c04-moved-warm` are empty `diff`s against `c04-moved-cold.out`. The warm build, the uncached build and the build that reads another map's cache write the same objects, findings and heightmap.
 
+### What the trim costs
+
+Whatever a build does, it walks the cache once at its end (`FitCache::trim`) and removes the oldest files until the folder holds 2 GB again. The walk reads the names of the 256 two-hex folders and the entries in them, `symlink_metadata` for each one it may remove, so on the 3323 fits of a full Berchtesgaden build (~25 MB) it is a few thousand calls and does not show in the `BUILD` wall. The limit is what costs: at ~7 kB a fit, 2 GB is about 300 000 files, and a build that has to remove from that many entries pays a full walk and a sort of them, a few seconds on this machine. Every build pays the walk; only a build at the limit pays the removals. Two builds at once are harmless: a build's temp files (`.tmp*`, next to the fits) are its own, so the other build may remove one of them while the first is writing it, which makes that one `persist` fail and log that the fit is not kept — one fit made again by the next build, and no wrong byte anywhere.
+
 ### `TIME` tables (`c04-cold` vs `c04-warm` vs `c04-moved`)
 
 | Span | `c04-cold` calls | `c04-cold` total (s) | `c04-warm` calls | `c04-warm` total (s) | `c04-moved` calls | `c04-moved` total (s) |

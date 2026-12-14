@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::catalog::{Family, PieceKind, RoadPiece};
 use naves_core::roadfit::{
-    EndGoal, FIT_GOLDEN_SHA256, FitError, FitKey, FitMemo, FitPiece, FitRules, FitStore,
+    EndGoal, FIT_EPOCH, FIT_HISTORY, FitError, FitKey, FitMemo, FitPiece, FitRules, FitStore,
     GAP_CLOSED_M, MAX_STORED_PIECES, Pose, StretchFit, check_fit, fit_key, fit_line, fit_line_with,
     rail_pieces,
 };
@@ -650,8 +650,8 @@ fn fits_are_bitwise_unchanged() {
     );
 }
 
-/// The fits of the golden file are the fits of this code: a change to one is a change that [`FIT_EPOCH`] and
-/// [`FIT_GOLDEN_SHA256`] name, so a store written by the old code is not read by the new one.
+/// The fits of the golden file are the fits of this code: a change to one appends a row to [`FIT_HISTORY`] with a new
+/// [`FIT_EPOCH`] and the hash of the new golden, so a store written by the old code is not read by the new one.
 ///
 /// Only on Linux `x86_64`, like the golden itself (see `fits_are_bitwise_unchanged`).
 #[test]
@@ -663,9 +663,29 @@ fn the_fit_epoch_is_bumped_when_fits_change() {
     use sha2::{Digest, Sha256};
 
     let hash = hex(&Sha256::digest(golden_fits_text().as_bytes()));
+    let (epoch, sha) = FIT_HISTORY.last().copied().unwrap_or_else(|| {
+        panic!("the fits changed: bump FIT_EPOCH and append a row to FIT_HISTORY")
+    });
     assert_eq!(
-        hash, FIT_GOLDEN_SHA256,
-        "the fits changed: bump FIT_EPOCH and FIT_GOLDEN_SHA256 together"
+        epoch, FIT_EPOCH,
+        "the fits changed: bump FIT_EPOCH and append a row to FIT_HISTORY"
+    );
+    assert_eq!(
+        sha, hash,
+        "the fits changed: bump FIT_EPOCH and append a row to FIT_HISTORY"
+    );
+    // a row per epoch and per fit, so the history is the history and not a list of repeats
+    let epochs: std::collections::BTreeSet<u32> = FIT_HISTORY.iter().map(|row| row.0).collect();
+    assert_eq!(
+        epochs.len(),
+        FIT_HISTORY.len(),
+        "an epoch appears twice in FIT_HISTORY"
+    );
+    let shas: std::collections::BTreeSet<&str> = FIT_HISTORY.iter().map(|row| row.1).collect();
+    assert_eq!(
+        shas.len(),
+        FIT_HISTORY.len(),
+        "a hash appears twice in FIT_HISTORY"
     );
 }
 

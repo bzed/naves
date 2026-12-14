@@ -13,6 +13,7 @@
 
 mod common;
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
@@ -26,7 +27,7 @@ use naves_core::roadfit::{
     EndGoal, FIT_EPOCH, FitKey, FitStore, Pose, StretchFit, check_fit, fit_line,
 };
 use naves_export::build::build_with;
-use naves_export::fitcache::{FitCache, MAX_ENTRY_BYTES};
+use naves_export::fitcache::{CACHE_ENV, FitCache, MAX_ENTRY_BYTES, store};
 use naves_export::generate::{Stages, generate_with};
 use naves_export::timing::{SpanTimes, with_timings};
 use naves_export::tools::Tools;
@@ -183,6 +184,18 @@ fn a_second_build_fits_nothing_again() {
         0,
         "the warm build made fits again (the cold one made {})",
         fit_calls(&cold_times)
+    );
+    // and the spans of the warm build did reach this subscriber: the memo counted every request there, so "no fit"
+    // is not the same as "no span recorded"
+    let memo_calls = |timings: &SpanTimes| {
+        timings
+            .stats()
+            .get("fn.roadfit.fit_memo")
+            .map_or(0, |stat| stat.calls)
+    };
+    assert!(
+        memo_calls(&warm_times) > 0,
+        "the warm build recorded no span at all, so its zero fits say nothing"
     );
 }
 
@@ -441,4 +454,158 @@ fn two_builds_at_once_do_not_break_each_other() {
             handle.join().unwrap();
         }
     });
+}
+
+/// A folder of another epoch that is a symlink to somewhere else, and a folder whose name is not an epoch, are left
+/// alone: the cache removes only its own epoch folders.
+#[test]
+fn a_symlinked_folder_of_another_epoch_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join("keep.json"), b"{}").unwrap();
+    let fit = dir.path().join("fit");
+    std::fs::create_dir_all(&fit).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), fit.join("2")).unwrap();
+    let other = fit.join("somebody-elses");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("keep.json"), b"{}").unwrap();
+    let linked_file = fit.join("3");
+    std::fs::write(dir.path().join("a-file"), b"{}").unwrap();
+    std::os::unix::fs::symlink(dir.path().join("a-file"), &linked_file).unwrap();
+
+    let _cache = FitCache::open(dir.path());
+
+    assert!(
+        elsewhere.path().join("keep.json").is_file(),
+        "the folder a symlink names was emptied"
+    );
+    assert!(
+        fit.join("2").is_symlink(),
+        "the symlink of another epoch was removed"
+    );
+    assert!(other.join("keep.json").is_file(), "another folder went");
+    assert!(linked_file.is_symlink(), "a symlinked file was removed");
+    assert!(
+        fit_folder(dir.path()).is_dir(),
+        "the cache made no folder of its own epoch"
+    );
+}
+
+/// `trim` removes only the files it writes: `<64 hex>.json` in a `<2 hex>` folder, and a temp file of its own put.
+#[test]
+fn trim_removes_only_its_own_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = FitCache::open(dir.path());
+    let key = FitKey([7; 32]);
+    write_file(&cache, &key, entry_text(&key, &a_fit()).as_bytes());
+    let own = cache.path(&key);
+    let epoch = own.parent().unwrap().parent().unwrap().to_path_buf();
+
+    // what belongs to somebody else: a note in the epoch folder, a folder whose name is no hex pair, a file whose name
+    // is no key, a symlinked folder with a file, and a symlinked file in a two-hex folder
+    let note = epoch.join("notes.txt");
+    std::fs::write(&note, b"mine").unwrap();
+    let no_hex = epoch.join("zz");
+    std::fs::create_dir_all(&no_hex).unwrap();
+    std::fs::write(no_hex.join("keep.json"), b"{}").unwrap();
+    let short_name = epoch.join("deadbeef.json");
+    std::fs::write(&short_name, b"{}").unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join("keep.json"), b"{}").unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), epoch.join("ab")).unwrap();
+    std::os::unix::fs::symlink(
+        elsewhere.path().join("keep.json"),
+        epoch.join("cd").join("x"),
+    )
+    .ok();
+
+    cache.trim_to(0);
+
+    assert!(!own.exists(), "the cache kept its own file");
+    assert!(note.is_file(), "a note in the epoch folder was removed");
+    assert!(no_hex.join("keep.json").is_file(), "a folder went");
+    assert!(short_name.is_file(), "a file of another name went");
+    assert!(
+        elsewhere.path().join("keep.json").is_file(),
+        "a symlinked folder was emptied"
+    );
+}
+
+/// A cache root that is itself a symlink: nothing is removed at all, and nothing is trimmed.
+#[test]
+fn a_symlinked_cache_root_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    // the folder of an older epoch with a fit in it, in the folder the symlink names
+    let old = elsewhere.path().join("9").join("07");
+    std::fs::create_dir_all(&old).unwrap();
+    let kept = old.join(format!("{}.json", "07".repeat(32)));
+    std::fs::write(&kept, b"{}").unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("fit")).unwrap();
+
+    let cache = FitCache::open(dir.path());
+    cache.trim_to(0);
+
+    assert!(
+        kept.is_file(),
+        "a cache behind a symlinked root was trimmed"
+    );
+    assert!(
+        elsewhere.path().join("9").is_dir(),
+        "a folder behind a symlinked root was removed"
+    );
+}
+
+/// `NAVES_CACHE=off` turns the fits of an earlier build off, a build that keeps none keeps none whatever the
+/// environment says, and so does a build that cannot name a folder of its own.
+#[test]
+fn the_fits_are_off_when_the_build_or_the_environment_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let nothing = |_: &str| -> Option<OsString> { None };
+    let setting =
+        |value: &'static str| move |key: &str| (key == CACHE_ENV).then(|| OsString::from(value));
+
+    assert!(
+        store(Some(dir.path()), true, &setting("off")).is_none(),
+        "NAVES_CACHE=off kept the fits of an earlier build"
+    );
+    assert!(
+        store(Some(dir.path()), true, &setting("OFF")).is_none(),
+        "NAVES_CACHE=OFF kept the fits of an earlier build"
+    );
+    assert!(
+        store(Some(dir.path()), true, &setting("on")).is_some(),
+        "NAVES_CACHE=on kept no fits"
+    );
+    assert!(
+        store(Some(dir.path()), false, &nothing).is_none(),
+        "a build without the fits kept them"
+    );
+    assert!(
+        store(None, true, &nothing).is_none(),
+        "a build without a folder of its own kept fits"
+    );
+}
+
+/// The folder a build falls back to when neither `XDG_CACHE_HOME` nor `HOME` is set is a fixed path in the system's
+/// temporary folder, one another local user may have prepared: a build keeps no fits there, so it deletes none there
+/// either.
+#[test]
+fn the_temporary_fallback_is_no_folder_to_keep_fits_in() {
+    let (_dir, env, _proj) = setup();
+    let mut tools = env.tools();
+    assert_eq!(
+        tools.durable_cache_dir(),
+        Some(tools.cache_dir.as_path()),
+        "a cache folder of the build's own is not one to keep fits in"
+    );
+    tools.cache_dir = std::env::temp_dir().join("naves");
+    assert!(
+        tools.durable_cache_dir().is_none(),
+        "the fallback in the temporary folder is kept in"
+    );
+    assert!(
+        store(tools.durable_cache_dir(), true, &|_: &str| None).is_none(),
+        "a build kept fits in the fallback in the temporary folder"
+    );
 }

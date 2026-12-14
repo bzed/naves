@@ -11,16 +11,20 @@
 //! A file is `serde_json` with `float_roundtrip`, so a fit read back is bit for bit the fit that was written, and a
 //! damaged file, a file of another key or a fit that does not fit its pieces ([`naves_core::roadfit::check_fit`]) is a
 //! miss: the fit is made again.
+//!
+//! Everything in the folder is untrusted, and cleanup is the one thing here that deletes: [`FitCache::open`] removes
+//! only sibling folders whose name is all digits, [`FitCache::trim`] only the files a [`FitStore::put`] wrote
+//! (`<64 hex>.json` and its temp files, in a two-hex folder), and neither does anything at all when the cache root or
+//! the epoch's folder is a symlink (it may name a folder that is not ours).
 
 use std::ffi::OsString;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use naves_core::roadfit::{FIT_EPOCH, FitKey, FitStore, StretchFit};
 
-use crate::tools::Tools;
-
-/// A cache file larger than this is a miss; [`FitCache::get`] checks the size before it reads.
+/// A cache file larger than this is a miss; [`FitStore::get`] checks the size before it reads.
 pub const MAX_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
 /// The folder is trimmed to this size after a build, oldest files first ([`FitCache::trim`]).
 pub const MAX_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -29,6 +33,14 @@ pub const CACHE_ENV: &str = "NAVES_CACHE";
 
 /// The folder of the fits inside the cache folder; the epoch is a folder in it.
 const FIT_DIR: &str = "fit";
+/// What the name of a fit's file ends with.
+const ENTRY_SUFFIX: &str = ".json";
+/// What the name of a temp file of [`FitStore::put`] starts with (`tempfile`'s prefix).
+const TEMP_PREFIX: &str = ".tmp";
+/// How many hex digits an epoch folder's name has.
+const ENTRY_HEX: usize = 64;
+/// How many hex digits the name of the folder a fit is in has.
+const FOLDER_HEX: usize = 2;
 
 /// What one cache file holds: the key it is for, so that the file of another key is a miss, and the fit.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -41,6 +53,8 @@ struct Entry {
 #[derive(Debug)]
 pub struct FitCache {
     dir: PathBuf,
+    /// Whether cleanup may run: not when the cache root or this epoch's folder is a symlink.
+    cleanup: bool,
 }
 
 /// `key` as 64 lower-case hex digits, the name of its file.
@@ -53,12 +67,50 @@ fn hex(key: &FitKey) -> String {
     })
 }
 
+/// Whether `path` is a symbolic link (also for a path that does not exist).
+fn symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// Whether `name` is the name of a folder of an epoch: ASCII digits only, and not empty.
+fn is_epoch_folder(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Whether `name` is the name of the folder a fit is in: two lower-case hex digits.
+fn is_fit_folder(name: &str) -> bool {
+    name.len() == FOLDER_HEX
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+/// Whether `name` is the name of a fit's file: 64 lower-case hex digits and `.json`.
+fn is_fit_file(name: &str) -> bool {
+    name.strip_suffix(ENTRY_SUFFIX).is_some_and(|stem| {
+        stem.len() == ENTRY_HEX
+            && stem
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    })
+}
+
 impl FitCache {
     /// Opens the folder of this epoch under `cache_dir` (creating it) and removes the folders of other epochs: a fit
     /// of another epoch is not the fit this code makes.
+    ///
+    /// Nothing is removed when `cache_dir/fit` or the epoch's folder is a symlink: such a folder may name one that is
+    /// not ours, and this is the only code that deletes.
     pub fn open(cache_dir: &Path) -> FitCache {
         let root = cache_dir.join(FIT_DIR);
         let dir = root.join(FIT_EPOCH.to_string());
+        let cleanup = !symlink(&root) && !symlink(&dir);
+        if !cleanup {
+            tracing::debug!(
+                folder = %root.display(),
+                "a folder of the fit cache is a symlink; nothing in it is removed"
+            );
+        }
         if let Err(e) = std::fs::create_dir_all(&dir) {
             tracing::warn!(
                 folder = %dir.display(),
@@ -66,30 +118,18 @@ impl FitCache {
                 "the folder of the fits cannot be made; no fit is kept or read"
             );
         }
-        if let Ok(entries) = std::fs::read_dir(&root) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path != dir
-                    && path.is_dir()
-                    && let Err(e) = std::fs::remove_dir_all(&path)
-                {
-                    tracing::warn!(
-                        folder = %path.display(),
-                        error = %e,
-                        "the folder of another fit epoch cannot be removed"
-                    );
-                }
-            }
+        if cleanup {
+            remove_other_epochs(&root, &dir);
         }
-        FitCache { dir }
+        FitCache { dir, cleanup }
     }
 
     /// The file the fit for `key` is kept in.
     #[must_use]
     pub fn path(&self, key: &FitKey) -> PathBuf {
         let name = hex(key);
-        let folder = name.get(..2).unwrap_or("00");
-        self.dir.join(folder).join(format!("{name}.json"))
+        let folder = name.get(..FOLDER_HEX).unwrap_or("00");
+        self.dir.join(folder).join(format!("{name}{ENTRY_SUFFIX}"))
     }
 
     /// Removes the least recently used files until the folder holds at most [`MAX_CACHE_BYTES`].
@@ -97,24 +137,56 @@ impl FitCache {
         self.trim_to(MAX_CACHE_BYTES);
     }
 
-    /// [`FitCache::trim`] with the limit given, by modification time (oldest first, by path among equals). A file
-    /// that cannot be removed is logged and stays.
+    /// [`FitCache::trim`] with the limit given, by modification time (oldest first, by path among equals). Only the
+    /// files a [`FitStore::put`] wrote are counted and removed, and a file that cannot be removed is logged and stays.
     pub fn trim_to(&self, max_bytes: u64) {
+        if !self.cleanup {
+            tracing::debug!(
+                folder = %self.dir.display(),
+                "a folder of the fit cache is a symlink; it is not trimmed"
+            );
+            return;
+        }
         let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
         let mut total = 0_u64;
-        for entry in walkdir::WalkDir::new(&self.dir)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else {
+        // the layout is our own, so it is walked by name: nothing else in the folder is counted or looked at
+        let Ok(folders) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for folder in folders.flatten() {
+            let Some(folder_name) = folder.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            total = total.saturating_add(meta.len());
-            let used = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-            files.push((used, meta.len(), entry.into_path()));
+            if !is_fit_folder(&folder_name) {
+                continue;
+            }
+            let folder_path = folder.path();
+            // a two-hex folder that is a symlink may name one that is not ours: not followed, so not trimmed
+            if symlink(&folder_path) || !folder_path.is_dir() {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&folder_path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if !is_fit_file(&name) && !name.starts_with(TEMP_PREFIX) {
+                    continue;
+                }
+                let path = entry.path();
+                // the entry itself, never what a symlink of that name points at
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !meta.is_file() {
+                    continue;
+                }
+                total = total.saturating_add(meta.len());
+                let used = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                files.push((used, meta.len(), path));
+            }
         }
         if total <= max_bytes {
             return;
@@ -136,8 +208,11 @@ impl FitCache {
     }
 
     /// Marks the file at `path` as used now, so that [`FitCache::trim`] removes it last.
+    ///
+    /// Opened for writing: setting the times of a read-only handle needs write access on Windows, and a cache file is
+    /// ours to touch.
     fn touch(path: &Path) {
-        let Ok(file) = std::fs::File::open(path) else {
+        let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) else {
             return;
         };
         let now = std::fs::FileTimes::new().set_modified(std::time::SystemTime::now());
@@ -151,14 +226,50 @@ impl FitCache {
     }
 }
 
+/// Removes the folders of other epochs: a sibling whose name is all digits, that is a real directory (not a symlink,
+/// which may name a folder that is not ours) and is not `keep`.
+fn remove_other_epochs(root: &Path, keep: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let path = entry.path();
+        if path == keep || !is_epoch_folder(&name) || symlink(&path) {
+            continue;
+        }
+        if !path.is_dir() {
+            continue;
+        }
+        if let Err(e) = std::fs::remove_dir_all(&path) {
+            tracing::warn!(
+                folder = %path.display(),
+                error = %e,
+                "the folder of another fit epoch cannot be removed"
+            );
+        }
+    }
+}
+
 impl FitStore for FitCache {
     fn get(&self, key: &FitKey) -> Option<StretchFit> {
         let path = self.path(key);
-        let meta = std::fs::metadata(&path).ok()?;
+        // one handle: the size that is checked is the size of what is read, and what is read is bounded
+        let file = std::fs::File::open(&path).ok()?;
+        let meta = file.metadata().ok()?;
         if !meta.is_file() || meta.len() > MAX_ENTRY_BYTES {
             return None;
         }
-        let bytes = std::fs::read(&path).ok()?;
+        let mut bytes = Vec::new();
+        let limit = MAX_ENTRY_BYTES.checked_add(1)?;
+        if file.take(limit).read_to_end(&mut bytes).is_err() {
+            return None;
+        }
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_ENTRY_BYTES {
+            return None;
+        }
         let entry: Entry = serde_json::from_slice(&bytes).ok()?;
         if entry.key != hex(key) {
             return None;
@@ -192,11 +303,12 @@ impl FitStore for FitCache {
     }
 }
 
-/// The fits of the builds of `tools`' cache folder, unless this build keeps none: `on` is the build's own switch and
-/// [`CACHE_ENV`]`=off` turns them off as well.
+/// The fits of the builds of `cache_dir`, unless this build keeps none: `on` is the build's own switch,
+/// [`CACHE_ENV`]`=off` turns them off as well, and no folder at all means none is kept there
+/// (`Tools::durable_cache_dir`: a folder in the system's temporary folder is not one to delete in).
 #[must_use]
 pub fn store(
-    tools: &Tools,
+    cache_dir: Option<&Path>,
     on: bool,
     env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Option<Arc<FitCache>> {
@@ -206,5 +318,6 @@ pub fn store(
     if !on || off {
         return None;
     }
-    Some(Arc::new(FitCache::open(&tools.cache_dir)))
+    let cache_dir = cache_dir?;
+    Some(Arc::new(FitCache::open(cache_dir)))
 }

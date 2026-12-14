@@ -1386,7 +1386,6 @@ fn underpass_bridges(graph: &RoadGraph, opened: &[String]) -> Vec<Underpass> {
         .collect()
 }
 
-/// The length of the bridge model a bridge over a dip on a road of `family` gets.
 /// The catalog of the build with the fits kept between builds, where the build keeps them
 /// ([`crate::fitcache::store`]).
 fn catalog_with_fits(catalog: PieceCatalog, fits: Option<&Arc<FitCache>>) -> PieceCatalog {
@@ -1403,6 +1402,7 @@ fn trim_fits(fits: Option<&Arc<FitCache>>) {
     }
 }
 
+/// The length of the bridge model a bridge over a dip on a road of `family` gets.
 fn model_length(catalog: &PieceCatalog, family: naves_core::catalog::Family) -> Option<f64> {
     longest_bridge(catalog, family).map(|model| model.length)
 }
@@ -4787,7 +4787,9 @@ fn place_roads(
 ) -> Result<Roads, BuildError> {
     let features = &read.features;
     // the fits of this build are kept for the next one, in the user's cache folder
-    let fits = crate::fitcache::store(tools, stages.cache, &|key| std::env::var_os(key));
+    let fits = crate::fitcache::store(tools.durable_cache_dir(), stages.cache, &|key| {
+        std::env::var_os(key)
+    });
     let has_roads = features
         .iter()
         .any(|f| matches!(f.kind, FeatureKind::Road { .. }));
