@@ -17,10 +17,14 @@ pub mod shape;
 
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::fmt;
+use std::sync::Arc;
 
 use naves_formats::odol::OdolModel;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::roadfit::FitMemo;
 
 pub use rail::{RailPart, RailPiece};
 pub use shape::{
@@ -350,6 +354,28 @@ pub enum CatalogError {
     },
 }
 
+/// Shared handle to a [`FitMemo`] that travels with a [`PieceCatalog`].
+#[derive(Clone)]
+struct FitMemoHandle(Arc<FitMemo>);
+
+impl Default for FitMemoHandle {
+    fn default() -> Self {
+        Self(Arc::new(FitMemo::new()))
+    }
+}
+
+impl PartialEq for FitMemoHandle {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl fmt::Debug for FitMemoHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FitMemo")
+    }
+}
+
 /// All the pieces a fit can use.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PieceCatalog {
@@ -365,6 +391,8 @@ pub struct PieceCatalog {
     rail: BTreeMap<Family, Vec<RailPiece>>,
     #[serde(default)]
     warnings: Vec<String>,
+    #[serde(skip)]
+    fits: FitMemoHandle,
 }
 
 /// What a model name says.
@@ -737,6 +765,7 @@ impl PieceCatalog {
             pipe: None,
             rail: Family::RAILS.into_iter().map(|f| (f, Vec::new())).collect(),
             warnings: Vec::new(),
+            fits: FitMemoHandle::default(),
         };
         for (path, m) in models {
             let Some(class) = classify(stem(path)) else {
@@ -908,6 +937,21 @@ impl PieceCatalog {
     #[must_use]
     pub fn bridges(&self) -> &[BridgeModel] {
         &self.bridges
+    }
+
+    /// The fit memo carried by this catalog.
+    #[must_use]
+    pub fn fits(&self) -> &FitMemo {
+        &self.fits.0
+    }
+
+    /// Returns a clone of this catalog with a fresh [`FitMemo`], so a new build starts empty.
+    #[must_use]
+    pub fn with_fresh_fits(&self) -> PieceCatalog {
+        PieceCatalog {
+            fits: FitMemoHandle::default(),
+            ..self.clone()
+        }
     }
 
     /// The plan outline of `model`: the rectangle of its width between its ports, centred on the model's origin

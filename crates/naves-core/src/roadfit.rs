@@ -17,6 +17,11 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Mutex, PoisonError};
+
+use sha2::{Digest, Sha256};
 
 use crate::catalog::{Family, PieceCatalog, PieceKind, Port, RailPart, RoadPiece};
 
@@ -218,7 +223,7 @@ pub struct StretchFit {
 }
 
 /// Input that cannot be fitted at all.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FitError {
     /// Fewer than two points.
     #[error("a line needs at least two points")]
@@ -1286,6 +1291,166 @@ pub fn fit_line_with(
         median_deviation_m,
         max_deviation_m,
     })
+}
+
+/// The key of one fit: SHA-256 over every input of [`fit_line_with`] in a fixed byte form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FitKey(pub [u8; 32]);
+
+/// Hashes every input of [`fit_line_with`] into a [`FitKey`].
+///
+/// Every list and string is length-prefixed; all numbers use their little-endian IEEE 754 bit pattern.
+#[must_use]
+pub fn fit_key(
+    path: &[(f64, f64)],
+    start: Pose,
+    goal: EndGoal,
+    pieces: &[RoadPiece],
+    rules: &FitRules,
+) -> FitKey {
+    let mut h = Sha256::new();
+    let put_len = |h: &mut Sha256, n: usize| {
+        h.update(u64::try_from(n).unwrap_or(u64::MAX).to_le_bytes());
+    };
+    let put_num = |h: &mut Sha256, v: f64| {
+        h.update(v.to_bits().to_le_bytes());
+    };
+    let put_str = |h: &mut Sha256, s: &str| {
+        put_len(h, s.len());
+        h.update(s.as_bytes());
+    };
+    let put_pose = |h: &mut Sha256, p: Pose| {
+        put_num(h, p.x);
+        put_num(h, p.y);
+        put_num(h, p.heading);
+    };
+    let put_port = |h: &mut Sha256, p: Port| {
+        put_num(h, p.x);
+        put_num(h, p.z);
+        put_num(h, p.heading);
+    };
+
+    h.update(b"naves-fit-1");
+    put_len(&mut h, path.len());
+    for &(x, y) in path {
+        put_num(&mut h, x);
+        put_num(&mut h, y);
+    }
+    put_pose(&mut h, start);
+    match goal {
+        EndGoal::Free => h.update([0u8]),
+        EndGoal::Fixed(p) => {
+            h.update([1u8]);
+            put_pose(&mut h, p);
+        }
+        EndGoal::Point((x, y)) => {
+            h.update([2u8]);
+            put_num(&mut h, x);
+            put_num(&mut h, y);
+        }
+    }
+    put_len(&mut h, pieces.len());
+    for piece in pieces {
+        put_str(&mut h, &piece.model);
+        put_str(&mut h, piece.family.prefix());
+        let kind = match piece.kind {
+            PieceKind::Straight => "Straight",
+            PieceKind::Arc => "Arc",
+            PieceKind::EndCap => "EndCap",
+        };
+        put_str(&mut h, kind);
+        put_num(&mut h, piece.width);
+        put_port(&mut h, piece.start);
+        put_port(&mut h, piece.end);
+    }
+    put_len(&mut h, rules.straights.len());
+    for &straight in &rules.straights {
+        put_num(&mut h, straight);
+    }
+    put_num(&mut h, rules.max_overlap_m);
+    put_num(&mut h, rules.lateral_tolerance_m);
+    put_num(&mut h, rules.end_closure_m);
+    put_num(&mut h, rules.slack_m);
+
+    FitKey(h.finalize().into())
+}
+
+/// The fits of one build, by key. Thread-safe; the lock is not held while a fit is made.
+pub struct FitMemo {
+    entries: Mutex<BTreeMap<FitKey, Result<StretchFit, FitError>>>,
+    asked: AtomicU64,
+    made: AtomicU64,
+}
+
+impl Default for FitMemo {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for FitMemo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (asked, made) = self.counts();
+        f.debug_struct("FitMemo")
+            .field("asked", &asked)
+            .field("made", &made)
+            .finish()
+    }
+}
+
+impl FitMemo {
+    /// Creates an empty memo.
+    #[must_use]
+    pub fn new() -> FitMemo {
+        FitMemo {
+            entries: Mutex::new(BTreeMap::new()),
+            asked: AtomicU64::new(0),
+            made: AtomicU64::new(0),
+        }
+    }
+
+    /// [`fit_line_with`]'s result: the remembered one, or made, remembered and returned.
+    ///
+    /// # Errors
+    /// [`FitError`] when [`fit_line_with`] returns an error for these inputs.
+    pub fn fit(
+        &self,
+        path: &[(f64, f64)],
+        start: Pose,
+        goal: EndGoal,
+        pieces: &[RoadPiece],
+        rules: &FitRules,
+    ) -> Result<StretchFit, FitError> {
+        let _span = tracing::debug_span!("fn.roadfit.fit_memo").entered();
+        self.asked.fetch_add(1, AtomicOrdering::Relaxed);
+        let key = fit_key(path, start, goal, pieces, rules);
+        if let Some(cached) = self
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .cloned()
+        {
+            return cached;
+        }
+        let result = fit_line_with(path, start, goal, pieces, rules);
+        self.made.fetch_add(1, AtomicOrdering::Relaxed);
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(key)
+            .or_insert_with(|| result.clone());
+        result
+    }
+
+    /// `(asked, made)`: total requests and fits actually computed.
+    #[must_use]
+    pub fn counts(&self) -> (u64, u64) {
+        (
+            self.asked.load(AtomicOrdering::Relaxed),
+            self.made.load(AtomicOrdering::Relaxed),
+        )
+    }
 }
 
 /// The distance of `end` from the goal and the difference of the headings (0 for a goal that is only a position, or

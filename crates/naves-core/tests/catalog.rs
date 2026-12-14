@@ -682,3 +682,37 @@ fn the_rail_pieces_do_not_change_the_roads() {
         );
     }
 }
+
+#[test]
+fn catalog_memo_is_shared_on_clone_and_skipped_in_eq_and_serde() {
+    use naves_core::roadfit::{EndGoal, FitRules, Pose};
+
+    let c = synthetic_catalog();
+    let shared = c.clone();
+    c.fits()
+        .fit(
+            &[(0.0, 0.0), (0.0, 100.0)],
+            Pose {
+                x: 0.0,
+                y: 0.0,
+                heading: 0.0,
+            },
+            EndGoal::Free,
+            c.pieces(Family::Asf3),
+            &FitRules::road(),
+        )
+        .unwrap();
+    assert_eq!(shared.fits().counts(), (1, 1));
+
+    let fresh = c.with_fresh_fits();
+    assert_eq!(fresh.fits().counts(), (0, 0));
+    assert_eq!(c, fresh);
+
+    let debug = format!("{c:?}");
+    assert!(debug.contains("FitMemo"), "{debug}");
+
+    let roundtrip: PieceCatalog =
+        serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(roundtrip.fits().counts(), (0, 0));
+    assert_eq!(c, roundtrip);
+}

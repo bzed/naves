@@ -124,3 +124,26 @@ On the unoptimized debug fixture build, nearly all of `fit_line_with` (`99.1 %`)
 3. **`fn.roadplace.end_depth` (`500.0 s` joints / `498.9 s` grid, `1 314` calls, `max 13.90 s`):** measured — for each free road end stopping under another road (`438` ends per pass across `3` passes), tries `overlay_end::candidate_depths` in `0.5 m` steps until exposure `<= 0` or `STALL_TRIES = 3` (`roadplace.rs:1788-1809`), invoking one `fit_part` beam search per depth tried.
 4. **`fn.generate.place_rails` -> `fn.roadplace.rail_stretch` (`314.4 s` joints / `314.3 s` grid, `2` `place_rails` calls, `10` `rail_fit_round` / `place_widened_rails_with` rounds, `14` `place_rail_lines_strict` calls, `280` `rail_stretch` calls):** measured — `place_rails` runs a second time (`123.8 s`) when `trackbed_cuts` cuts an abandoned trackbed in water (`plan_roads_from`), and each round refits all `20` active rail stretches across baseline + push rounds + `LEAD_IN_M` / `START_PROBES_M` / `slack` fallbacks, issuing `2 055` `fit_line_with` calls (`~7.3` fits per `rail_stretch`).
 5. **`fn.gridsolve.solve_grid` / `qp_solve` (`112.2 s` / `108.3 s` QP solve on `c00-grid`, `1` call) and `fn.railwiden.widen_stretch` (`23.0 s`, `310` calls):** measured — on grid builds the height-field QP over `2 724 477` unknowns takes `42` iterations (`108.3 s`), and `widen_stretch` runs `310` times across the `10` `place_widened_rails_with` rounds (`23.0 s`). Inference: reusing widened stretch candidates across push rounds instead of recomputing them per round would save most of the `23.0 s`.
+
+## 5. Task 2: per-build fit memo (`c01-joints`)
+
+Measured on Berchtesgaden at `terrain_size = 2048` (`NAVES_RAIL=on`, `NAVES_HEIGHT_SOLVE=joints`, without `NAVES_RAIL_ONLY`) against the `c00-joints` Task 1 rerun (`1240.2 s` build wall, `1197.289 s` in `fn.roadfit.fit_line_with`, `2205.6 s` to end of analysis):
+
+- `FITMEMO asked 10922 made 3323` (`7 599` repeated fits avoided, `69.6 %` hit rate).
+- `fn.roadfit.fit_line_with`: `10 922` → `3 323` calls, `1197.289 s` → `391.705 s` (`max 22.030 s`).
+- `BUILD rail=true solve=joints wall`: `1240.2 s` → `434.4 s` (`2.85×` faster).
+- End-to-end `road-analysis 2048` wall (`timed.py`): `2205.7 s` → `811.4 s` (`2.72×` faster), `maxrss 845 MiB` (vs `837 MiB`).
+- Equivalence proof: excluding `^TIM(E|ING) `, `^BUILD .* wall `, `^FITMEMO `, and the two post-build timing lines (`HEIGHTSOLVE` wall seconds and `COST` wall/VmHWM), `c01-joints.out` is byte-identical to `c00-joints.out`.
+
+| Span | `c00-joints` (rerun) calls | `c00-joints` (rerun) total (s) | `c01-joints` calls | `c01-joints` total (s) | `c01-joints` max (s) |
+|---|---:|---:|---:|---:|---:|
+| `stage.place_roads` | 1 | 1238.414 | 1 | 432.545 | 432.545 |
+| `fn.roadfit.fit_memo` | — | — | 10922 | 391.732 | 22.030 |
+| `fn.roadfit.fit_line_with` | 10922 | 1197.289 | 3323 | 391.705 | 22.030 |
+| `stage.place_once` | 1 | 920.324 | 1 | 324.288 | 324.288 |
+| `fn.roadplace.place_network` | 1 | 905.529 | 1 | 309.655 | 309.655 |
+| `fn.roadplace.place_with_shifts` | 3 | 905.525 | 3 | 309.652 | 299.536 |
+| `fn.roadplace.end_depth` | 1314 | 503.470 | 1314 | 171.808 | 13.872 |
+| `fn.generate.place_rails` | 2 | 316.488 | 2 | 106.661 | 64.021 |
+| `stage.place_rails` | 1 | 191.838 | 1 | 64.067 | 64.067 |
+| `stage.place_rails_water` | 1 | 124.791 | 1 | 42.736 | 42.736 |

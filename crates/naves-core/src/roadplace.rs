@@ -26,7 +26,7 @@ use crate::railswitch::{
 };
 use crate::roadfit::{
     EndGoal, FitError, FitPiece, FitRules, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose,
-    RAIL_SLACK_M, fit_line, fit_line_with, rail_pieces,
+    RAIL_SLACK_M, rail_pieces,
 };
 use crate::roadnet::{
     Chain, JunctionAngles, Ring, RoadGraph, Stretch, T_BEND_REACH_M, chains_with, junction_angles,
@@ -1441,8 +1441,11 @@ impl<'a> Placer<'a> {
         family: Family,
         stretch: &str,
     ) -> Result<(Vec<FitPiece>, Pose), PlaceError> {
-        let fit =
-            fit_line(path, pose, goal, self.pieces(family)).map_err(|source| PlaceError::Fit {
+        let fit = self
+            .catalog
+            .fits()
+            .fit(path, pose, goal, self.pieces(family), &FitRules::road())
+            .map_err(|source| PlaceError::Fit {
                 stretch: stretch.to_string(),
                 source,
             })?;
@@ -2384,7 +2387,16 @@ impl<'a> Placer<'a> {
                 }
                 let goal = at(slide);
                 let path = line.slice(s_cur, start_s);
-                let fit = fit_line(&path, pose, EndGoal::Fixed(goal), self.pieces(family))
+                let fit = self
+                    .catalog
+                    .fits()
+                    .fit(
+                        &path,
+                        pose,
+                        EndGoal::Fixed(goal),
+                        self.pieces(family),
+                        &FitRules::road(),
+                    )
                     .map_err(|source| PlaceError::Fit {
                         stretch: stretch.to_string(),
                         source,
@@ -2516,8 +2528,13 @@ impl<'a> Placer<'a> {
                 let mut trial = rest.to_vec();
                 trial.push((port.x, port.y));
                 // a fit that fails is no candidate
-                let Ok(fit) = fit_line(&trial, pose, EndGoal::Fixed(arrive), self.pieces(family))
-                else {
+                let Ok(fit) = self.catalog.fits().fit(
+                    &trial,
+                    pose,
+                    EndGoal::Fixed(arrive),
+                    self.pieces(family),
+                    &FitRules::road(),
+                ) else {
                     continue;
                 };
                 let end = fit.pieces.last().map_or(pose, |p| p.end);
@@ -3406,7 +3423,10 @@ pub fn place_rail_tolerant(
         }
         let mut first_miss: Option<String> = None;
         for &start in &starts {
-            match fit_line_with(path, start, EndGoal::Point(last), &pieces, &rules) {
+            match catalog
+                .fits()
+                .fit(path, start, EndGoal::Point(last), &pieces, &rules)
+            {
                 Ok(mut fit) => {
                     let tolerance = rules.lateral_tolerance_m;
                     let fits = if let Some(led) = led {

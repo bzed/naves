@@ -2094,3 +2094,96 @@ fn a_road_only_build_does_not_warn_about_missing_rail_archives() {
         );
     }
 }
+
+#[test]
+fn two_builds_with_one_catalog_each_start_with_a_fresh_memo() {
+    use naves_core::catalog::testing::synthetic_catalog;
+    use naves_core::dem::Dem;
+    use naves_core::features::{Feature, FeatureKind, Oneway, Source};
+    use naves_core::heightmap::{MapGeo, build_heightmap};
+    use naves_core::project::Project;
+    use naves_export::generate::{place_once, plan_roads_with};
+    use naves_export::timing::with_timings;
+
+    let project = Project::new("FreshMemo", 47.601, 12.985, 1000.0);
+    let frame = MapGeo::new(&project).unwrap();
+    let window = frame.window(200.0).unwrap();
+    let dem = Dem::from_fn(
+        window.west,
+        window.south,
+        window.east,
+        window.north,
+        0.0005,
+        |_, _| 500.0,
+    );
+    let base = build_heightmap(&project, &dem).unwrap();
+    let features = vec![Feature {
+        id: "osm/way/1/0".to_string(),
+        way_id: 1,
+        source: Source::Osm,
+        kind: FeatureKind::Road {
+            family: naves_core::catalog::Family::Asf3,
+            drivable: true,
+            bridge: false,
+            tunnel: false,
+            roundabout: false,
+            layer: 0,
+            use_sidepath: false,
+            oneway: Oneway::No,
+            paving: None,
+            held: false,
+            plan: false,
+            earthwork: true,
+            link: false,
+            unclassified: false,
+        },
+        points: vec![(100.0, 200.0), (500.0, 200.0), (800.0, 400.0)],
+        nodes: vec![1, 2, 3],
+    }];
+    let graph = naves_core::roadnet::build_graph(&features);
+    let catalog = synthetic_catalog();
+
+    let (first_once, t1) = with_timings(|| place_once(&graph, &catalog, &base));
+    first_once.unwrap();
+    let (second_once, t2) = with_timings(|| place_once(&graph, &catalog, &base));
+    second_once.unwrap();
+    let c1 = t1.stats()["fn.roadfit.fit_line_with"].calls;
+    let c2 = t2.stats()["fn.roadfit.fit_line_with"].calls;
+    assert!(c1 > 0);
+    assert_eq!(c1, c2);
+    assert_eq!(catalog.fits().counts(), (0, 0));
+
+    let (first_plan, p1) = with_timings(|| {
+        plan_roads_with(
+            &features,
+            &catalog,
+            &base,
+            &[],
+            &[],
+            &frame,
+            stages(false),
+            &[],
+            &quiet,
+        )
+    });
+    first_plan.unwrap();
+    let (second_plan, p2) = with_timings(|| {
+        plan_roads_with(
+            &features,
+            &catalog,
+            &base,
+            &[],
+            &[],
+            &frame,
+            stages(false),
+            &[],
+            &quiet,
+        )
+    });
+    second_plan.unwrap();
+    let pc1 = p1.stats()["fn.roadfit.fit_line_with"].calls;
+    let pc2 = p2.stats()["fn.roadfit.fit_line_with"].calls;
+    assert!(pc1 > 0);
+    assert_eq!(pc1, pc2);
+    assert_eq!(catalog.fits().counts(), (0, 0));
+}

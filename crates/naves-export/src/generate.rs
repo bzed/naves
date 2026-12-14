@@ -514,6 +514,8 @@ pub struct Generated {
     pub clean: CleanReport,
     /// What the rail stage came to; `None` when the stage is off or there is no railway to place.
     pub rail: Option<RailReport>,
+    /// Counts of line fits `(asked, made)` from the build's [`naves_core::roadfit::FitMemo`].
+    pub fit_memo: (u64, u64),
 }
 
 /// The roads of a project: nothing when it has none.
@@ -524,6 +526,8 @@ struct Roads {
     junctions: Junctions,
     conformed: Option<Conformed>,
     catalog: Option<PieceCatalog>,
+    /// Counts `(asked, made)` from the build's fit memo.
+    fit_memo: (u64, u64),
     /// The dips of the final placement and what is done about each.
     dips: Vec<(Dip, DipAction)>,
     /// What the grid height solve could not keep; empty for the per-joint solve, which reports through
@@ -870,6 +874,24 @@ pub struct RailInput<'a> {
     reason = "one input per source of the placement, and the rails"
 )]
 pub fn place_once_rails(
+    graph: &RoadGraph,
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    lots: &[LotSurface],
+    entries: &[CutAccess],
+    lines: &[BridgeLine],
+    levelled: &[Levelled],
+    rails: Option<RailInput<'_>>,
+) -> Result<(Placed, Vec<RoadStrip>), BuildError> {
+    let catalog = catalog.with_fresh_fits();
+    place_once_rails_shared(graph, &catalog, base, lots, entries, lines, levelled, rails)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per source of the placement, and the rails"
+)]
+fn place_once_rails_shared(
     graph: &RoadGraph,
     catalog: &PieceCatalog,
     base: &Heightmap,
@@ -1436,9 +1458,10 @@ pub fn plan_roads_with(
     lots: &[LotArea],
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
+    let catalog = catalog.with_fresh_fits();
     plan_roads_from(
         features,
-        catalog,
+        &catalog,
         base,
         water,
         water,
@@ -1619,7 +1642,7 @@ fn plan_roads_from(
     }
     let (first, first_rails) = {
         let _span = tracing::debug_span!("stage.place_once").entered();
-        place_once_rails(
+        place_once_rails_shared(
             &widened,
             catalog,
             base,
@@ -1755,7 +1778,7 @@ fn plan_roads_from(
             let graph = with_bridge_spans(&widened, &spans);
             // a span splits a stretch and adds nodes; an entry's node stays as it is, and a bridge line's stretches keep
             // their ids (the part before a span keeps the id of the stretch it was cut from)
-            let (placed, rail_strips) = place_once_rails(
+            let (placed, rail_strips) = place_once_rails_shared(
                 &graph,
                 catalog,
                 base,
@@ -4743,11 +4766,11 @@ fn place_roads(
     if !has_roads {
         // a project with railways and no road: there is no road stage to run, the rails are the ones the graph holds;
         // they are solved alone
-        let (rail_track, profiles) = if stages.rail {
+        let (rail_track, profiles, fit_memo) = if stages.rail {
             let rails = split_rails(&build_graph(features)).1;
             rails_alone(read, &rails, base, frame, rail_max_grade, tools, progress)?
         } else {
-            (None, Profiles::default())
+            (None, Profiles::default(), (0, 0))
         };
         // the stage is on: the lots (or their absence) are reported like any other build, never as "off"
         let roads = if stages.lots {
@@ -4757,6 +4780,7 @@ fn place_roads(
         };
         let mut roads = Roads {
             profiles,
+            fit_memo,
             rail_track,
             ..roads
         };
@@ -4929,6 +4953,7 @@ fn place_roads(
             (conformed, profiles, findings)
         }
     };
+    let fit_memo = catalog.fits().counts();
     Ok(Roads {
         rail_track,
         net,
@@ -4937,6 +4962,7 @@ fn place_roads(
         junctions,
         conformed: Some(conformed),
         catalog: Some(catalog),
+        fit_memo,
         dips: plan.dips,
         grid_findings,
     })
@@ -5072,6 +5098,9 @@ fn solved_grid(
     ))
 }
 
+/// Result of [`rails_alone`]: placed track, profiles, and `(asked, made)` fit memo counts.
+type RailsAlone = (Option<RailTrack>, Profiles, (u64, u64));
+
 /// The railways of a project that has no road: their track placed and its heights solved alone (there is no road to
 /// solve it with). The profiles carry the findings of the solve (their `excesses`), for the build's checks. `None` and
 /// no findings where the project has no rail to place.
@@ -5086,13 +5115,13 @@ fn rails_alone(
     max_grade: f64,
     tools: &Tools,
     progress: &dyn Fn(&str),
-) -> Result<(Option<RailTrack>, Profiles), BuildError> {
+) -> Result<RailsAlone, BuildError> {
     if !read
         .features
         .iter()
         .any(|f| matches!(f.kind, FeatureKind::Rail { .. }))
     {
-        return Ok((None, Profiles::default()));
+        return Ok((None, Profiles::default(), (0, 0)));
     }
     progress("Reading the road pieces of the game");
     let catalog = road_catalog(tools, &tools.cache_dir)?;
@@ -5118,7 +5147,7 @@ fn rails_alone(
     let (profiles, strips) = split_rail_strips(profiles, 0);
     track.solved(strips);
     track.check_grades(max_grade, &[]);
-    Ok((Some(track), profiles))
+    Ok((Some(track), profiles, catalog.fits().counts()))
 }
 
 /// The roads of a project that has none: nothing placed, nothing shaped.
@@ -5130,6 +5159,7 @@ fn empty_roads() -> Roads {
         junctions: Junctions::default(),
         conformed: None,
         catalog: None,
+        fit_memo: (0, 0),
         dips: Vec::new(),
         grid_findings: Vec::new(),
         rail_track: None,
@@ -6698,6 +6728,7 @@ pub fn generate_from(
         lots: roads.net.lots.clone(),
         clean: roads.net.clean.clone(),
         rail,
+        fit_memo: roads.fit_memo,
     })
 }
 

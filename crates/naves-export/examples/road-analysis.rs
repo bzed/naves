@@ -9405,6 +9405,8 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
     if !table.is_empty() {
         println!("{table}");
     }
+    let (asked, made) = generated.fit_memo;
+    println!("FITMEMO asked {asked} made {made}");
 }
 
 /// `RAIL r62_bridge` lines: for each road bridge whose stretches name the way `way`, its part (start along the bridge, length,

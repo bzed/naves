@@ -290,8 +290,9 @@ impl FitMemo {
   `errors_are_remembered` (one point: `Err(TooFewPoints)` twice, `counts() == (2, 1)`; a NaN point: `NotFinite`).
   In `tests/roadplace.rs`:
   `the_shift_rounds_fit_only_what_the_shifts_touch` (`offset_ladder(40.0, 6.0)`, whose junctions move: the network
-  equals the one placed with a catalog whose memo is new (`PlacedNetwork: PartialEq`), and `made` is less than half
-  of `asked`);
+  equals the one placed with a catalog whose memo is new (`PlacedNetwork: PartialEq`), `made < asked`, and
+  `asked - made >= 3` — road 1's two fits and side road 3's fit are reused in round 2; `made < asked / 2` cannot
+  hold on this fixture because round 1 alone makes 7 of the 12);
   `a_shared_memo_never_changes_a_placement` (`ladder_with_an_angled_side()` placed with a catalog, then the same
   features with the angled road moved 1 m with **the same** catalog, then again with a fresh catalog: the second and
   third placements are equal; this is also the case of a side road whose top road moved, Review Focus 6).
@@ -304,10 +305,10 @@ impl FitMemo {
   `naves-core` and `naves-export` tests pass unchanged (they must: the output is the same).
 - [ ] **Step 5: measure.** `NAVES_RAIL=on NAVES_HEIGHT_SOLVE=joints` run of the release example at 2048 (wrapper as
   in `/var/tmp/naves-railways-runs/run-rail4.sh`, without `NAVES_RAIL_ONLY`), output `c01-joints.out`. Proof:
-  `diff <(grep -vE '^TIM(E|ING) |^BUILD .* wall ' c00-joints.out) <(grep -vE '^TIM(E|ING) |^BUILD .* wall ' c01-joints.out)`
+  `diff <(grep -vE '^TIM(E|ING) |^BUILD .* wall |^FITMEMO ' c00-joints.out) <(grep -vE '^TIM(E|ING) |^BUILD .* wall |^FITMEMO ' c01-joints.out)`
   is empty (every `RAIL`, finding, `BUILD objects` and analysis line equal). `fn.roadfit.fit_line_with` calls
   10 922 → about 3 323, total 1188 s → about 400 s; build wall 1230 s → about 430 s (expected; the measured numbers go
-  into the performance note and the commit message). `FITMEMO asked 10922 made 3323` is printed.
+  into the performance note and the commit message). `FITMEMO asked 10922 made 3323` is printed to stdout.
 - [ ] **Step 6:** `make fastcheck`; commit `perf: a fit with the same inputs is made once per build` with a
   `CHANGELOG.md` line (builds with roads or railways are about three times faster).
 

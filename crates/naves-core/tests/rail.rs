@@ -1297,6 +1297,62 @@ mod rail_fit {
         let b = place_rail_stretch(&catalog, Family::Rail, false, &path);
         assert_eq!(a, b);
     }
+
+    #[test]
+    fn the_rail_rounds_fit_each_line_once() {
+        use naves_core::features::{Feature, FeatureKind, Source};
+        use naves_core::railwiden::place_widened_rails;
+        use naves_core::roadnet::build_graph;
+        use std::collections::BTreeSet;
+
+        let catalog = synthetic_catalog();
+        let path = circle(150.0, 60);
+        let nodes: Vec<i64> = (0..path.len())
+            .map(|i| i64::try_from(i + 1).unwrap())
+            .collect();
+        let feature = Feature {
+            id: "osm/way/10/0".to_string(),
+            way_id: 10,
+            source: Source::Osm,
+            kind: FeatureKind::Rail {
+                set: Family::Rail,
+                trackbed_only: false,
+                bridge: false,
+                tunnel: false,
+                service: None,
+                layer: 0,
+                tracks: 1,
+            },
+            points: path,
+            nodes,
+        };
+        let stretches = build_graph(&[feature]).stretches;
+        let strict = BTreeSet::new();
+        let first = place_widened_rails(
+            &catalog,
+            &stretches,
+            &|_| false,
+            &|_| false,
+            &|_| false,
+            &strict,
+            &[],
+        );
+        let (asked_1, made_1) = catalog.fits().counts();
+        assert!(made_1 > 0);
+        let second = place_widened_rails(
+            &catalog,
+            &stretches,
+            &|_| false,
+            &|_| false,
+            &|_| false,
+            &strict,
+            &[],
+        );
+        let (asked_2, made_2) = catalog.fits().counts();
+        assert_eq!(first, second);
+        assert_eq!(asked_2, asked_1 * 2);
+        assert_eq!(made_2, made_1);
+    }
 }
 
 mod lines {

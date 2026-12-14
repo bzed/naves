@@ -2863,3 +2863,44 @@ fn a_part_that_starts_under_a_road_and_ends_at_a_junction_port_keeps_the_default
     );
     assert!(net.gaps.is_empty(), "{:?}", net.gaps);
 }
+
+#[test]
+fn the_shift_rounds_fit_only_what_the_shifts_touch() {
+    let graph = build_graph(&offset_ladder(40.0, 6.0));
+    let memo_cat = catalog();
+    let placed = place_network(&graph, &memo_cat).unwrap();
+    let fresh_cat = catalog();
+    let baseline = place_network(&graph, &fresh_cat).unwrap();
+    assert_eq!(placed, baseline);
+    let (asked, made) = memo_cat.fits().counts();
+    // Round 1 makes 7 distinct fits (the two through roads, the side road, and 2 repair_port trials) and round 2
+    // asks 5 (reusing road 1's 2 fits and side road 3's repair_port fit), so `made < asked / 2` cannot hold on
+    // this fixture; round 2 reuses what the shifts do not touch.
+    assert!(made < asked, "asked {asked} made {made}");
+    assert!(asked - made >= 3, "asked {asked} made {made}");
+}
+
+#[test]
+fn a_shared_memo_never_changes_a_placement() {
+    let first_features = ladder_with_an_angled_side();
+    let mut moved_features = ladder_with_an_angled_side();
+    let angled = moved_features.last_mut().unwrap();
+    angled.points[1].0 += 1.0;
+
+    let shared_cat = catalog();
+    let _first = place_network(&build_graph(&first_features), &shared_cat).unwrap();
+    let second = place_network(&build_graph(&moved_features), &shared_cat).unwrap();
+
+    let fresh_cat = catalog();
+    let third = place_network(&build_graph(&moved_features), &fresh_cat).unwrap();
+    assert_eq!(second, third);
+
+    // also the case of a side road whose top road moved (junction node 11 moved 1 m along the through road)
+    let mut top_moved = ladder_with_an_angled_side();
+    top_moved[0].points[2].0 += 1.0;
+    let top_angled = top_moved.last_mut().unwrap();
+    top_angled.points[0].0 += 1.0;
+    let second_top = place_network(&build_graph(&top_moved), &shared_cat).unwrap();
+    let third_top = place_network(&build_graph(&top_moved), &catalog()).unwrap();
+    assert_eq!(second_top, third_top);
+}

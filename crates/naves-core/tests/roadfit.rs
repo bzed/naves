@@ -12,7 +12,10 @@ use std::f64::consts::PI;
 
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::catalog::{Family, RoadPiece};
-use naves_core::roadfit::{EndGoal, FitError, FitPiece, GAP_CLOSED_M, Pose, StretchFit, fit_line};
+use naves_core::roadfit::{
+    EndGoal, FitError, FitKey, FitMemo, FitPiece, FitRules, GAP_CLOSED_M, Pose, StretchFit,
+    fit_key, fit_line, fit_line_with, rail_pieces,
+};
 use proptest::prelude::*;
 
 fn pieces() -> Vec<RoadPiece> {
@@ -291,4 +294,180 @@ fn closure_rate_on_the_stretches_of_the_fixture() {
         );
         assert!(median < 6.0, "scale {scale}: median deviation {median}");
     }
+}
+
+#[test]
+fn a_memo_fit_is_the_fit() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<FitMemo>();
+
+    let catalog = synthetic_catalog();
+    let road_pieces = catalog.pieces(Family::Asf3).to_vec();
+    let road_rules = FitRules::road();
+    let rail_p = rail_pieces(&catalog, Family::Rail);
+    let rail_rules = FitRules::for_family(&catalog, Family::Rail);
+
+    let straight = vec![(0.0, 0.0), (0.0, 300.0)];
+    let smooth = |t: f64| t * t * (3.0 - 2.0 * t);
+    let s_curve: Vec<(f64, f64)> = (0..=150)
+        .map(|y| (60.0 * smooth(f64::from(y) / 150.0), f64::from(y)))
+        .collect();
+    let circle: Vec<(f64, f64)> = (0..=60)
+        .map(|d| {
+            let a = f64::from(d).to_radians();
+            (150.0 - 150.0 * a.cos(), 150.0 * a.sin())
+        })
+        .collect();
+
+    for (path, start, goal, pcs, rules) in [
+        (
+            straight.as_slice(),
+            at(0.0, 0.0, 0.0),
+            EndGoal::Free,
+            road_pieces.as_slice(),
+            &road_rules,
+        ),
+        (
+            straight.as_slice(),
+            at(0.0, 0.0, 0.0),
+            EndGoal::Fixed(at(0.0, 300.0, 0.0)),
+            road_pieces.as_slice(),
+            &road_rules,
+        ),
+        (
+            straight.as_slice(),
+            at(0.0, 0.0, 0.0),
+            EndGoal::Point((0.0, 300.0)),
+            road_pieces.as_slice(),
+            &road_rules,
+        ),
+        (
+            s_curve.as_slice(),
+            at(0.0, 0.0, 0.0),
+            EndGoal::Fixed(at(60.0, 150.0, 0.0)),
+            road_pieces.as_slice(),
+            &road_rules,
+        ),
+        (
+            circle.as_slice(),
+            at(0.0, 0.0, 0.0),
+            EndGoal::Point(*circle.last().unwrap()),
+            rail_p.as_slice(),
+            &rail_rules,
+        ),
+        (
+            straight.as_slice(),
+            at(0.0, 0.0, 0.0),
+            EndGoal::Free,
+            rail_p.as_slice(),
+            &rail_rules,
+        ),
+    ] {
+        let memo = FitMemo::new();
+        let expected = fit_line_with(path, start, goal, pcs, rules);
+        let first = memo.fit(path, start, goal, pcs, rules);
+        let second = memo.fit(path, start, goal, pcs, rules);
+        assert_eq!(first, expected);
+        assert_eq!(second, expected);
+        assert_eq!(memo.counts(), (2, 1));
+    }
+}
+
+#[test]
+fn the_key_changes_with_every_input() {
+    let catalog = synthetic_catalog();
+    let pcs = catalog.pieces(Family::Asf3).to_vec();
+    let rules = FitRules::for_family(&catalog, Family::Rail);
+    let path = vec![(1.0, 2.0), (3.0, 4.0)];
+    let start = at(0.0, 0.0, 0.5);
+    let goal = EndGoal::Point((3.0, 4.0));
+
+    let base = fit_key(&path, start, goal, &pcs, &rules);
+    assert_eq!(base, fit_key(&path, start, goal, &pcs, &rules));
+
+    // point moved by 1 ulp
+    let ulp = vec![(f64::from_bits(1.0_f64.to_bits() + 1), 2.0), (3.0, 4.0)];
+    assert_ne!(base, fit_key(&ulp, start, goal, &pcs, &rules));
+
+    // start heading
+    assert_ne!(
+        base,
+        fit_key(&path, at(0.0, 0.0, 0.5 + 1e-12), goal, &pcs, &rules)
+    );
+
+    // Free vs Point at the same place
+    assert_ne!(base, fit_key(&path, start, EndGoal::Free, &pcs, &rules));
+    assert_ne!(
+        fit_key(
+            &path,
+            start,
+            EndGoal::Fixed(at(3.0, 4.0, 0.0)),
+            &pcs,
+            &rules
+        ),
+        goal_point_key(&path, start, &pcs, &rules)
+    );
+
+    // piece model name
+    let mut renamed = pcs.clone();
+    renamed[0].model.push('x');
+    assert_ne!(base, fit_key(&path, start, goal, &renamed, &rules));
+
+    // rules.slack_m
+    let mut slacked = rules.clone();
+    slacked.slack_m += 0.1;
+    assert_ne!(base, fit_key(&path, start, goal, &pcs, &slacked));
+
+    // two points [(1,2)] + [(3,4)] against one list split the other way
+    let one_point_to_point = fit_key(
+        &[(1.0, 2.0)],
+        start,
+        EndGoal::Point((3.0, 4.0)),
+        &pcs,
+        &rules,
+    );
+    let two_points_free = fit_key(
+        &[(1.0, 2.0), (3.0, 4.0)],
+        start,
+        EndGoal::Free,
+        &pcs,
+        &rules,
+    );
+    assert_ne!(one_point_to_point, two_points_free);
+
+    // and two piece model strings split differently across adjacent entries
+    let mut split_a = pcs[..2].to_vec();
+    split_a[0].model = "ab".to_string();
+    split_a[1].model = "cd".to_string();
+    let mut split_b = pcs[..2].to_vec();
+    split_b[0].model = "a".to_string();
+    split_b[1].model = "bcd".to_string();
+    let ka: FitKey = fit_key(&path, start, goal, &split_a, &rules);
+    let kb: FitKey = fit_key(&path, start, goal, &split_b, &rules);
+    assert_ne!(ka, kb);
+}
+
+fn goal_point_key(path: &[(f64, f64)], start: Pose, pcs: &[RoadPiece], rules: &FitRules) -> FitKey {
+    fit_key(path, start, EndGoal::Point((3.0, 4.0)), pcs, rules)
+}
+
+#[test]
+fn errors_are_remembered() {
+    let p = pieces();
+    let rules = FitRules::road();
+
+    let memo_few = FitMemo::new();
+    let e1 = memo_few.fit(&[(0.0, 0.0)], at(0.0, 0.0, 0.0), EndGoal::Free, &p, &rules);
+    let e2 = memo_few.fit(&[(0.0, 0.0)], at(0.0, 0.0, 0.0), EndGoal::Free, &p, &rules);
+    assert_eq!(e1, Err(FitError::TooFewPoints));
+    assert_eq!(e2, Err(FitError::TooFewPoints));
+    assert_eq!(memo_few.counts(), (2, 1));
+
+    let memo_nan = FitMemo::new();
+    let nan_path = &[(0.0, 0.0), (f64::NAN, 1.0)];
+    let n1 = memo_nan.fit(nan_path, at(0.0, 0.0, 0.0), EndGoal::Free, &p, &rules);
+    let n2 = memo_nan.fit(nan_path, at(0.0, 0.0, 0.0), EndGoal::Free, &p, &rules);
+    assert_eq!(n1, Err(FitError::NotFinite));
+    assert_eq!(n2, Err(FitError::NotFinite));
+    assert_eq!(memo_nan.counts(), (2, 1));
 }
