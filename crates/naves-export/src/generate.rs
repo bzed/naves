@@ -70,6 +70,7 @@ use naves_core::railbed::{
 use naves_core::railwiden::place_widened_rails_with;
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadfit::FitRules;
+use naves_core::roadfit::FitStore;
 use naves_core::roadnet::{
     BridgeOverRoad, DroppedDuplicate, Levelled, RampDropped, RoadGraph, build_graph,
     collapse_small_rings, crossings_under, drop_duplicates, drop_levelled_ramps, join_rails,
@@ -95,6 +96,7 @@ use serde::Serialize;
 
 use crate::build::BuildError;
 use crate::catalog_read::road_catalog;
+use crate::fitcache::FitCache;
 use crate::osm_report::{OsmSummary, summarize};
 use crate::tools::Tools;
 
@@ -514,8 +516,9 @@ pub struct Generated {
     pub clean: CleanReport,
     /// What the rail stage came to; `None` when the stage is off or there is no railway to place.
     pub rail: Option<RailReport>,
-    /// Counts of line fits `(asked, made)` from the build's [`naves_core::roadfit::FitMemo`].
-    pub fit_memo: (u64, u64),
+    /// Counts of line fits `(asked, made, stored)` from the build's [`naves_core::roadfit::FitMemo`]: how many were
+    /// asked for, how many of those were made, and how many the fits kept from earlier builds held.
+    pub fit_memo: (u64, u64, u64),
 }
 
 /// The roads of a project: nothing when it has none.
@@ -526,8 +529,8 @@ struct Roads {
     junctions: Junctions,
     conformed: Option<Conformed>,
     catalog: Option<PieceCatalog>,
-    /// Counts `(asked, made)` from the build's fit memo.
-    fit_memo: (u64, u64),
+    /// Counts `(asked, made, stored)` from the build's fit memo.
+    fit_memo: (u64, u64, u64),
     /// The dips of the final placement and what is done about each.
     dips: Vec<(Dip, DipAction)>,
     /// What the grid height solve could not keep; empty for the per-joint solve, which reports through
@@ -1047,6 +1050,9 @@ pub struct Stages {
     pub lots: bool,
     /// Maximum worker threads for the build (`None`: `NAVES_THREADS`, else half the available cores, at least 1).
     pub threads: Option<usize>,
+    /// Keep the fits of this build for the next one (`naves build --no-cache`, `NAVES_CACHE=off`): the memo of the
+    /// build stays either way, only the folder is not used.
+    pub cache: bool,
 }
 
 impl Stages {
@@ -1058,6 +1064,7 @@ impl Stages {
         smooth: SMOOTH_ENABLED,
         lots: LOTS_ENABLED,
         threads: None,
+        cache: true,
     };
 }
 
@@ -1380,6 +1387,22 @@ fn underpass_bridges(graph: &RoadGraph, opened: &[String]) -> Vec<Underpass> {
 }
 
 /// The length of the bridge model a bridge over a dip on a road of `family` gets.
+/// The catalog of the build with the fits kept between builds, where the build keeps them
+/// ([`crate::fitcache::store`]).
+fn catalog_with_fits(catalog: PieceCatalog, fits: Option<&Arc<FitCache>>) -> PieceCatalog {
+    match fits {
+        Some(fits) => catalog.with_fit_store(Arc::clone(fits) as Arc<dyn FitStore>),
+        None => catalog,
+    }
+}
+
+/// Trims the fits kept between builds to their size limit, if the build keeps them.
+fn trim_fits(fits: Option<&Arc<FitCache>>) {
+    if let Some(fits) = fits {
+        fits.trim();
+    }
+}
+
 fn model_length(catalog: &PieceCatalog, family: naves_core::catalog::Family) -> Option<f64> {
     longest_bridge(catalog, family).map(|model| model.length)
 }
@@ -4763,6 +4786,8 @@ fn place_roads(
     progress: &dyn Fn(&str),
 ) -> Result<Roads, BuildError> {
     let features = &read.features;
+    // the fits of this build are kept for the next one, in the user's cache folder
+    let fits = crate::fitcache::store(tools, stages.cache, &|key| std::env::var_os(key));
     let has_roads = features
         .iter()
         .any(|f| matches!(f.kind, FeatureKind::Road { .. }));
@@ -4771,10 +4796,20 @@ fn place_roads(
         // they are solved alone
         let (rail_track, profiles, fit_memo) = if stages.rail {
             let rails = split_rails(&build_graph(features)).1;
-            rails_alone(read, &rails, base, frame, rail_max_grade, tools, progress)?
+            rails_alone(
+                read,
+                &rails,
+                base,
+                frame,
+                rail_max_grade,
+                tools,
+                fits.as_ref(),
+                progress,
+            )?
         } else {
-            (None, Profiles::default(), (0, 0))
+            (None, Profiles::default(), (0, 0, 0))
         };
+        trim_fits(fits.as_ref());
         // the stage is on: the lots (or their absence) are reported like any other build, never as "off"
         let roads = if stages.lots {
             lots_only(lots, features, lakes, base, held, frame, progress)?
@@ -4807,7 +4842,7 @@ fn place_roads(
     progress("Reading the road pieces of the game");
     let catalog = {
         let _span = tracing::debug_span!("stage.road_catalog").entered();
-        road_catalog(tools, &tools.cache_dir)?
+        catalog_with_fits(road_catalog(tools, &tools.cache_dir)?, fits.as_ref())
     };
     progress("Placing the roads");
     // a dip over a ditch or a drain is reported rather than filled, so the dips read the wider set of water lines
@@ -4957,6 +4992,7 @@ fn place_roads(
         }
     };
     let fit_memo = catalog.fits().counts();
+    trim_fits(fits.as_ref());
     Ok(Roads {
         rail_track,
         net,
@@ -5102,7 +5138,7 @@ fn solved_grid(
 }
 
 /// Result of [`rails_alone`]: placed track, profiles, and `(asked, made)` fit memo counts.
-type RailsAlone = (Option<RailTrack>, Profiles, (u64, u64));
+type RailsAlone = (Option<RailTrack>, Profiles, (u64, u64, u64));
 
 /// The railways of a project that has no road: their track placed and its heights solved alone (there is no road to
 /// solve it with). The profiles carry the findings of the solve (their `excesses`), for the build's checks. `None` and
@@ -5110,6 +5146,10 @@ type RailsAlone = (Option<RailTrack>, Profiles, (u64, u64));
 ///
 /// # Errors
 /// [`BuildError`] when the pieces of the game cannot be read or the heights cannot be solved.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per source, and the fits kept between builds"
+)]
 fn rails_alone(
     read: &Read,
     rails: &naves_core::roadnet::Rails,
@@ -5117,6 +5157,7 @@ fn rails_alone(
     frame: &MapGeo,
     max_grade: f64,
     tools: &Tools,
+    fits: Option<&Arc<FitCache>>,
     progress: &dyn Fn(&str),
 ) -> Result<RailsAlone, BuildError> {
     if !read
@@ -5124,10 +5165,10 @@ fn rails_alone(
         .iter()
         .any(|f| matches!(f.kind, FeatureKind::Rail { .. }))
     {
-        return Ok((None, Profiles::default(), (0, 0)));
+        return Ok((None, Profiles::default(), (0, 0, 0)));
     }
     progress("Reading the road pieces of the game");
-    let catalog = road_catalog(tools, &tools.cache_dir)?;
+    let catalog = catalog_with_fits(road_catalog(tools, &tools.cache_dir)?, fits);
     let mut track = place_rails(
         &read.features,
         &read.rail_industrial,
@@ -5162,7 +5203,7 @@ fn empty_roads() -> Roads {
         junctions: Junctions::default(),
         conformed: None,
         catalog: None,
-        fit_memo: (0, 0),
+        fit_memo: (0, 0, 0),
         dips: Vec::new(),
         grid_findings: Vec::new(),
         rail_track: None,

@@ -290,6 +290,11 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         }
     }
     let catalog = road_catalog(tools, &tools.cache_dir).expect("catalog");
+    // the fits this run makes after the build are kept for the next run, in the same folder the build uses
+    let catalog = match naves_export::fitcache::store(tools, true, &|key| std::env::var_os(key)) {
+        Some(fits) => catalog.with_fit_store(fits),
+        None => catalog,
+    };
     let t_read = t0.elapsed();
     let sources =
         LoadedSources::open_with(project, dir, &|_| {}, data.as_deref()).expect("sources");
@@ -9420,8 +9425,8 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
     if !table.is_empty() {
         println!("{table}");
     }
-    let (asked, made) = generated.fit_memo;
-    println!("FITMEMO asked {asked} made {made}");
+    let (asked, made, stored) = generated.fit_memo;
+    println!("FITMEMO asked {asked} made {made} stored {stored}");
 }
 
 /// `RAIL r62_bridge` lines: for each road bridge whose stretches name the way `way`, its part (start along the bridge, length,

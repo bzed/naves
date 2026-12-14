@@ -177,6 +177,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "fit_cache_read"
+path = "fuzz_targets/fit_cache_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "osm_copy_roundtrip"
 path = "fuzz_targets/osm_copy_roundtrip.rs"
 test = false

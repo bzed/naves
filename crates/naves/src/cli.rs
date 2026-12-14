@@ -87,6 +87,10 @@ enum Command {
         /// How many threads the build may use (1–1024; default: `NAVES_THREADS`, else half the cores; the result is the same for any number).
         #[arg(long, value_name = "N", value_parser = parse_build_threads)]
         threads: Option<usize>,
+        /// Make every fit again instead of reusing the fits of earlier builds (also `NAVES_CACHE=off`); the
+        /// result is the same either way.
+        #[arg(long)]
+        no_cache: bool,
     },
     /// Fetch every input a project is missing: elevation, land cover, OpenStreetMap data, imagery and the real
     /// weather.
@@ -290,7 +294,8 @@ pub fn run(cli: Cli) -> Result<()> {
             dir,
             timings,
             threads,
-        } => build_project(&dir, timings, threads),
+            no_cache,
+        } => build_project(&dir, timings, threads, no_cache),
         Command::Fetch { dir } => fetch_project(&dir.unwrap_or_else(|| PathBuf::from("."))),
         Command::Navmesh {
             dir,
@@ -385,17 +390,17 @@ fn new_project(dir: &Path, name: &str, center: (f64, f64), extent: f64) -> Resul
     Ok(())
 }
 
-fn build_project(dir: &Path, timings: bool, threads: Option<usize>) -> Result<()> {
+fn build_project(dir: &Path, timings: bool, threads: Option<usize>, no_cache: bool) -> Result<()> {
     // Tools first: a missing tool must be reported before any long work starts.
     let tools = crate::user_prefs::locate_tools()?;
     let (out, table) = if timings {
         let (res, span_times) = naves_export::timing::with_timings(|| {
-            build_world_with(dir, &tools, threads, &|line| output::note(line))
+            build_world_with(dir, &tools, threads, no_cache, &|line| output::note(line))
         });
         (res?, Some(span_times.table()))
     } else {
         (
-            build_world_with(dir, &tools, threads, &|line| output::note(line))?,
+            build_world_with(dir, &tools, threads, no_cache, &|line| output::note(line))?,
             None,
         )
     };
@@ -435,18 +440,20 @@ pub(crate) fn build_world(
     tools: &Tools,
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput> {
-    build_world_with(dir, tools, None, progress)
+    build_world_with(dir, tools, None, false, progress)
 }
 
 fn build_world_with(
     dir: &Path,
     tools: &Tools,
     threads: Option<usize>,
+    no_cache: bool,
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput> {
     Project::load(dir)?.check_game_grid()?;
     let stages = Stages {
         threads,
+        cache: !no_cache,
         ..Stages::DEFAULT
     };
     Ok(build_with(dir, tools, stages, progress)?)

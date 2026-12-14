@@ -78,6 +78,7 @@ mod unix_build {
 
     use super::common::{project, quiet, setup, stages, tree};
     use naves_export::build::build_with;
+    use naves_export::generate::Stages;
     use naves_export::timing::with_timings;
 
     #[test]
@@ -91,10 +92,16 @@ mod unix_build {
                 .collect()
         };
 
-        build_with(&proj, &env.tools(), stages(true), &quiet).unwrap();
+        // both builds make their fits (the fits kept between builds are off): the second one has the fit spans the
+        // table is read for, and the two write the same files
+        let cold = Stages {
+            cache: false,
+            ..stages(true)
+        };
+        build_with(&proj, &env.tools(), cold, &quiet).unwrap();
         let without = built(&proj);
 
-        let (res, timings) = with_timings(|| build_with(&proj, &env.tools(), stages(true), &quiet));
+        let (res, timings) = with_timings(|| build_with(&proj, &env.tools(), cold, &quiet));
         res.unwrap();
         let with = built(&proj);
 

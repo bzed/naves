@@ -2151,7 +2151,7 @@ fn two_builds_with_one_catalog_each_start_with_a_fresh_memo() {
     let c2 = t2.stats()["fn.roadfit.fit_line_with"].calls;
     assert!(c1 > 0);
     assert_eq!(c1, c2);
-    assert_eq!(catalog.fits().counts(), (0, 0));
+    assert_eq!(catalog.fits().counts(), (0, 0, 0));
 
     let (first_plan, p1) = with_timings(|| {
         plan_roads_with(
@@ -2185,5 +2185,5 @@ fn two_builds_with_one_catalog_each_start_with_a_fresh_memo() {
     let pc2 = p2.stats()["fn.roadfit.fit_line_with"].calls;
     assert!(pc1 > 0);
     assert_eq!(pc1, pc2);
-    assert_eq!(catalog.fits().counts(), (0, 0));
+    assert_eq!(catalog.fits().counts(), (0, 0, 0));
 }

@@ -40,4 +40,5 @@ test-util = []
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 naves-core = { path = ".", features = ["test-util"] }
 proptest = "1.12.0"
+sha2 = "0.11.1"
 tiff = { version = "0.11.3", default-features = false, features = ["deflate"] }

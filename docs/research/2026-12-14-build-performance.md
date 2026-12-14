@@ -388,3 +388,59 @@ Span durations are wall time summed over calls from that span's caller (`fit_lin
 | `fn.generate.troubled_joins` | 28 | 0.000 | 0.000 | 28 | 0.000 | 0.000 |
 | `fn.generate.clip_to_map` | 2 | 0.000 | 0.000 | 2 | 0.000 | 0.000 |
 
+
+## 9. Task 4: fits kept between builds (`c04-cold`, `c04-warm`, `c04-off`, `c04-moved*`)
+
+Measured on Berchtesgaden at `terrain_size = 2048` (`NAVES_RAIL=on`, `NAVES_HEIGHT_SOLVE=joints`, `NAVES_THREADS=4`, without `NAVES_RAIL_ONLY`), the cache in a fresh `mktemp -d` folder per series (`XDG_CACHE_HOME`), one run after the other on a machine at load average 6–8.
+
+### Build times (`c00` to `c04`)
+
+| Run | What it is | `road-analysis` wall (s) | `BUILD … wall` (s) | `FITMEMO` asked / made / stored |
+|---|---|---:|---:|---|
+| `c00-joints` | before phase 0 (Task 1) | 2205.7 | 1240.2 | – (every call made its fit: 10922 calls) |
+| `c03b-joints` | Task 3, fits parallel, no cache | 130.7 | 80.9 | 10922 / 3323 / – |
+| `c04-cold` | empty cache folder | 99.7 | 87.7 | 10922 / 3323 / 0 |
+| `c04-off` | `NAVES_CACHE=off`, empty folder | 141.3 | 86.5 | 10922 / 3323 / 0 |
+| `c04-warm` | the same input again, after `c04-cold` | 43.7 | 32.0 | 10922 / 0 / 3323 |
+| `c04-moved-cold` | the moved copy, empty cache folder | 104.8 | 91.4 | 10913 / 3320 / 0 |
+| `c04-moved` | the moved copy, cache of the unmoved map (`c04-cold`) | 44.3 | 32.6 | 10913 / 5 / 3315 |
+| `c04-moved-warm` | the moved copy again, its own folder | 44.2 | 32.4 | 10913 / 0 / 3320 |
+
+What the numbers say:
+
+- **A build that follows one with the same input makes no fit at all**: `fn.roadfit.fit_line_with` does not appear in `c04-warm`'s table (0 calls), `made 0`, `stored 3323`. `BUILD` wall `87.7 s` → `32.0 s` (`2.74×`), the whole run `99.7 s` → `43.7 s` (`2.28×`; `50.5×` faster than `c00`).
+- **What is left in a warm build is what did not fit**: `stage.place_roads` `85.8 s` → `30.1 s`. `fn.generate.place_rails` `39.0 s` → `26.0 s` keeps its widen loop (`fn.railwiden.widen_stretch` `24.1 s` → `24.5 s`, which does not fit pieces) and loses its fits; the road placement (`stage.place_once` `45.2 s` → `2.4 s`, `fn.roadplace.end_depth` `21.6 s` → `0.05 s`) is the part that lives on the fits.
+- **One road moved by 3 m costs 5 fits**: the moved copy on the unmoved map's folder makes `5` of `3320` fits (`0.15 %`) — `fn.roadfit.fit_line_with calls 5 total 1.823`, `BUILD` wall `32.6 s` against `91.4 s` for a cold build of the same moved map. The node edit (`edits/ways.toml`, node `253894670` of way `4078655` moved 3 m north) changes the number of asks (`10922` → `10913`), so the store is not the only thing that differs: the *fits* differ.
+- **Keeping the fits costs 1.2 s on a cold build** (`87.7 s` against `86.5 s` with `NAVES_CACHE=off`, `+1.4 %`): ~3600 files of ~7 kB (25 MB) are written while the fits are made (each worker writes its own file); serialising them on the calling thread after the fits cost another 0.8 s before that change. The whole run is *faster* than `c04-off` (`99.7 s` against `141.3 s`) because the example's own placement after the build reads the same store and reuses what the build fitted — in `c00` that placement took 980 s of the 2205 s.
+- **Equivalence** (`diff` excluding `^TIM(E|ING) `, `^BUILD .* wall `, `^FITMEMO `, `^HEIGHTSOLVE `, `^COST `): `c04-cold`, `c04-warm` and `c04-off` are empty `diff`s against `c00-joints.out`; `c04-moved` and `c04-moved-warm` are empty `diff`s against `c04-moved-cold.out`. The warm build, the uncached build and the build that reads another map's cache write the same objects, findings and heightmap.
+
+### `TIME` tables (`c04-cold` vs `c04-warm` vs `c04-moved`)
+
+| Span | `c04-cold` calls | `c04-cold` total (s) | `c04-warm` calls | `c04-warm` total (s) | `c04-moved` calls | `c04-moved` total (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| `fn.roadfit.fit_line_with` | 3524 | 106.562 | 0 | – | 5 | 1.823 |
+| `fn.roadfit.beam_search` | 3524 | 105.364 | 0 | – | 5 | 1.820 |
+| `fn.roadfit.beam_step` | 148706 | 105.172 | 0 | – | 726 | 1.819 |
+| `fn.roadfit.candidates` | 148706 | 90.336 | 0 | – | 726 | 1.623 |
+| `fn.roadfit.fit_memo` | 10922 | 38.303 | 10922 | 0.050 | 10913 | 0.055 |
+| `stage.place_roads` | 1 | 85.834 | 1 | 30.098 | 1 | 30.649 |
+| `stage.place_once` | 1 | 45.153 | 1 | 2.372 | 1 | 2.862 |
+| `fn.roadplace.place_network` | 1 | 43.105 | 1 | 0.159 | 1 | 0.634 |
+| `fn.roadplace.place_with_shifts` | 3 | 43.102 | 3 | 0.155 | 3 | 0.629 |
+| `fn.roadplace.place_chain` | 3831 | 43.078 | 3831 | 0.130 | 3831 | 0.600 |
+| `fn.roadplace.end_depth` | 1314 | 21.558 | 1314 | 0.054 | 1311 | 0.516 |
+| `fn.generate.place_rails` | 2 | 38.970 | 2 | 25.963 | 2 | 26.004 |
+| `fn.generate.rail_fit_round` | 10 | 37.845 | 10 | 24.827 | 10 | 24.847 |
+| `fn.railwiden.place_widened_rails_with` | 10 | 37.845 | 10 | 24.827 | 10 | 24.847 |
+| `fn.railwiden.widen_stretch` | 310 | 24.092 | 310 | 24.533 | 310 | 24.554 |
+| `stage.place_rails` | 1 | 28.115 | 1 | 21.063 | 1 | 21.143 |
+| `stage.place_rails_water` | 1 | 11.003 | 1 | 5.048 | 1 | 5.013 |
+| `stage.fitted_graph` | 1 | 1.481 | 1 | 1.525 | 1 | 1.540 |
+| `fn.profile.solve_clearing_tied` | 1 | 1.530 | 1 | 1.652 | 1 | 1.648 |
+| `stage.clean` | 1 | 1.191 | 1 | 1.231 | 1 | 1.239 |
+
+What the table says about a warm build:
+
+- The fit spans are gone (`0` calls), and with them the whole fitting cost: `fn.roadfit.fit_memo` falls from `38.303 s` to `0.050 s` — 10 922 memo requests answered from memory and from the folder in 50 ms, ~4.6 µs each (a file read, the JSON reader and the check of every model against the pieces).
+- What stays is what does not fit pieces: `fn.railwiden.widen_stretch` (`24.092 s` → `24.533 s`, the widen loop of the rail stage, 310 calls) and `stage.place_rails_water` (`11.003 s` → `5.048 s`, the water lines for the rails; that is not a fit cost, the whole run's memo is `0.050 s`). So a warm build is `stage.place_roads 30.098 s` of which `25.963 s` is the rail stage, and the rest is the layers, the mission, the packing and the ground.
+- The moved map on another map's folder pays only for the five fits that read the moved node (`fn.roadfit.fit_line_with 5 total 1.823`); its `place_once`/`end_depth` totals (`2.862 s` / `0.516 s`) are above the warm run's (`2.372 s` / `0.054 s`) by exactly those fits.

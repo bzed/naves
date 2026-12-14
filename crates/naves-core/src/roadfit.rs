@@ -20,12 +20,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
 use crate::catalog::{Family, PieceCatalog, PieceKind, Port, RailPart, RoadPiece};
+
+/// Bumped by every change to `fit_line_with` (and what it calls) that changes a result: a [`FitStore`] is only read
+/// for the epoch it was written in.
+pub const FIT_EPOCH: u32 = 1;
+/// SHA-256 over the golden fits of `crates/naves-core/tests/data/fit_golden.txt`: it changes exactly when a fit
+/// changes, so it is bumped together with [`FIT_EPOCH`] (see `the_fit_epoch_is_bumped_when_fits_change`).
+pub const FIT_GOLDEN_SHA256: &str =
+    "4fb776877d58e851d1e8db496581f7301ecb845a14ec4e5e015df475e9d24371";
+/// Most pieces a fit read from a [`FitStore`] may have: anything longer is not the fit of a map's road or rail.
+pub const MAX_STORED_PIECES: usize = 100_000;
 
 /// A gap this small between the end of the fit and its goal counts as closed.
 pub const GAP_CLOSED_M: f64 = 0.10;
@@ -199,7 +209,7 @@ pub enum EndGoal {
 }
 
 /// One placed piece.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FitPiece {
     /// Model path.
     pub model: String,
@@ -212,7 +222,7 @@ pub struct FitPiece {
 }
 
 /// The result of a fit.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StretchFit {
     /// The pieces in order; a straight may overlap the one before it.
     pub pieces: Vec<FitPiece>,
@@ -1759,7 +1769,8 @@ pub fn fit_line_with(
     })
 }
 
-/// The key of one fit: SHA-256 over every input of [`fit_line_with`] in a fixed byte form.
+/// The key of one fit: SHA-256 over every input of [`fit_line_with`] in a fixed byte form, after [`FIT_EPOCH`] and
+/// the version of this crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FitKey(pub [u8; 32]);
 
@@ -1797,6 +1808,8 @@ pub fn fit_key(
     };
 
     h.update(b"naves-fit-1");
+    h.update(FIT_EPOCH.to_le_bytes());
+    put_str(&mut h, env!("CARGO_PKG_VERSION"));
     put_len(&mut h, path.len());
     for &(x, y) in path {
         put_num(&mut h, x);
@@ -1844,16 +1857,54 @@ pub fn fit_key(
 /// One fit request for [`FitMemo::prefetch`]: `(path, start, goal)`.
 pub type FitAsk = (Vec<(f64, f64)>, Pose, EndGoal);
 
+/// Where fits are kept beyond one build ([`FitMemo::with_store`]).
+///
+/// The store is behind the memo: a fit that is in memory is used from there, then the store is asked, and only then is
+/// a fit made. What a store returns is untrusted input, so [`FitMemo`] checks it with [`check_fit`] before it uses it.
+pub trait FitStore: Send + Sync {
+    /// The fit this store keeps for `key`, if any.
+    fn get(&self, key: &FitKey) -> Option<StretchFit>;
+    /// Keeps `fit` for `key`. `put` never fails: a store that cannot write says so in its log.
+    fn put(&self, key: &FitKey, fit: &StretchFit);
+}
+
+/// Whether `fit` may be used for `pieces`: every piece's model is one of them, every number is finite, and the fit has
+/// at most [`MAX_STORED_PIECES`] pieces. A fit read from a [`FitStore`] is untrusted input.
+#[must_use]
+pub fn check_fit(fit: &StretchFit, pieces: &[RoadPiece]) -> bool {
+    let finite = |p: &Pose| p.x.is_finite() && p.y.is_finite() && p.heading.is_finite();
+    fit.pieces.len() <= MAX_STORED_PIECES
+        && [
+            fit.gap_m,
+            fit.heading_error_deg,
+            fit.median_deviation_m,
+            fit.max_deviation_m,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+        && fit.pieces.iter().all(|piece| {
+            finite(&piece.origin)
+                && finite(&piece.start)
+                && finite(&piece.end)
+                && pieces.iter().any(|p| p.model == piece.model)
+        })
+}
+
 struct MemoEntry {
     result: Result<StretchFit, FitError>,
+    /// Whether [`FitMemo::fit`] handed this entry out already (so that it is counted once).
     claimed: bool,
+    /// Whether the fit was read from the memo's store rather than made.
+    from_store: bool,
 }
 
 /// The fits of one build, by key. Thread-safe; the lock is not held while a fit is made.
 pub struct FitMemo {
     entries: Mutex<BTreeMap<FitKey, MemoEntry>>,
+    store: Option<Arc<dyn FitStore>>,
     asked: AtomicU64,
     made: AtomicU64,
+    stored: AtomicU64,
 }
 
 impl Default for FitMemo {
@@ -1864,26 +1915,47 @@ impl Default for FitMemo {
 
 impl fmt::Debug for FitMemo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (asked, made) = self.counts();
+        let (asked, made, stored) = self.counts();
         f.debug_struct("FitMemo")
             .field("asked", &asked)
             .field("made", &made)
+            .field("stored", &stored)
             .finish()
     }
 }
 
 impl FitMemo {
-    /// Creates an empty memo.
+    /// Creates an empty memo: nothing remembered, and no store.
     #[must_use]
     pub fn new() -> FitMemo {
         FitMemo {
             entries: Mutex::new(BTreeMap::new()),
+            store: None,
             asked: AtomicU64::new(0),
             made: AtomicU64::new(0),
+            stored: AtomicU64::new(0),
         }
     }
 
-    /// [`fit_line_with`]'s result: the remembered one, or made, remembered and returned.
+    /// Creates an empty memo that keeps the fits of this build in `store` and asks it before it makes one.
+    #[must_use]
+    pub fn with_store(store: Arc<dyn FitStore>) -> FitMemo {
+        FitMemo {
+            store: Some(store),
+            ..FitMemo::new()
+        }
+    }
+
+    /// An empty memo with the same store, for the next build.
+    #[must_use]
+    pub fn fresh(&self) -> FitMemo {
+        FitMemo {
+            store: self.store.clone(),
+            ..FitMemo::new()
+        }
+    }
+
+    /// [`fit_line_with`]'s result: the remembered one, the stored one, or made, remembered and kept.
     ///
     /// # Errors
     /// [`FitError`] when [`fit_line_with`] returns an error for these inputs.
@@ -1898,48 +1970,93 @@ impl FitMemo {
         let _span = tracing::debug_span!("fn.roadfit.fit_memo").entered();
         self.asked.fetch_add(1, AtomicOrdering::Relaxed);
         let key = fit_key(path, start, goal, pieces, rules);
-        {
-            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(entry) = entries.get_mut(&key) {
-                let newly_claimed = !entry.claimed;
-                entry.claimed = true;
-                let cached = entry.result.clone();
-                drop(entries);
-                if newly_claimed {
-                    self.made.fetch_add(1, AtomicOrdering::Relaxed);
-                }
-                return cached;
-            }
+        if let Some(result) = self.claim(&key) {
+            return result;
+        }
+        if let Some(fit) = self.stored_fit(&key, pieces) {
+            return self.remember(key, Ok(fit), true);
         }
         let result = fit_line_with(path, start, goal, pieces, rules);
+        if let (Ok(fit), Some(store)) = (&result, self.store.as_ref()) {
+            store.put(&key, fit);
+        }
+        self.remember(key, result, false)
+    }
+
+    /// The store's fit for `key`, if it holds one that [`check_fit`] accepts (`None` without a store).
+    fn stored_fit(&self, key: &FitKey, pieces: &[RoadPiece]) -> Option<StretchFit> {
+        let fit = self.store.as_ref()?.get(key)?;
+        if check_fit(&fit, pieces) {
+            return Some(fit);
+        }
+        tracing::debug!(
+            pieces = pieces.len(),
+            "a stored fit does not fit the pieces of this line; it is made again"
+        );
+        None
+    }
+
+    /// Hands out the remembered fit for `key`, counting it the first time it is handed out.
+    fn claim(&self, key: &FitKey) -> Option<Result<StretchFit, FitError>> {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = entries.get_mut(key)?;
+        let first = !entry.claimed;
+        entry.claimed = true;
+        let out = entry.result.clone();
+        let from_store = entry.from_store;
+        drop(entries);
+        if first {
+            self.count(from_store);
+        }
+        Some(out)
+    }
+
+    /// Remembers `result` for `key` and hands it out, counting it the first time it is handed out.
+    fn remember(
+        &self,
+        key: FitKey,
+        result: Result<StretchFit, FitError>,
+        from_store: bool,
+    ) -> Result<StretchFit, FitError> {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         match entries.entry(key) {
             Entry::Vacant(slot) => {
                 slot.insert(MemoEntry {
                     result: result.clone(),
                     claimed: true,
+                    from_store,
                 });
                 drop(entries);
-                self.made.fetch_add(1, AtomicOrdering::Relaxed);
+                self.count(from_store);
                 result
             }
             Entry::Occupied(mut slot) => {
                 let entry = slot.get_mut();
-                let newly_claimed = !entry.claimed;
+                let first = !entry.claimed;
                 entry.claimed = true;
                 let out = entry.result.clone();
+                let from_store = entry.from_store;
                 drop(entries);
-                if newly_claimed {
-                    self.made.fetch_add(1, AtomicOrdering::Relaxed);
+                if first {
+                    self.count(from_store);
                 }
                 out
             }
         }
     }
 
-    /// Fits every uncached entry in `asks` in parallel and remembers the results.
+    /// Counts one fit that [`FitMemo::fit`] hands out: `stored` for one the store held, `made` for one that was made.
+    fn count(&self, from_store: bool) {
+        if from_store {
+            self.stored.fetch_add(1, AtomicOrdering::Relaxed);
+        } else {
+            self.made.fetch_add(1, AtomicOrdering::Relaxed);
+        }
+    }
+
+    /// Fits every uncached entry in `asks` in parallel (from the store where it holds one) and remembers the results.
     ///
-    /// Does not change `asked` or `made`; a prefetched fit is counted in `made` when [`FitMemo::fit`] first returns
+    /// Does not change `asked`, `made` or `stored`; a prefetched fit is counted when [`FitMemo::fit`] first returns
     /// it.
     pub fn prefetch(&self, asks: &[FitAsk], pieces: &[RoadPiece], rules: &FitRules) {
         struct Pending<'a> {
@@ -1974,43 +2091,42 @@ impl FitMemo {
         if missing.is_empty() {
             return;
         }
-        let fitted: Vec<(FitKey, Result<StretchFit, FitError>)> = if missing.len() == 1 {
-            missing
-                .into_iter()
-                .map(|item| {
-                    (
-                        item.key,
-                        fit_line_with(item.path, item.start, item.goal, pieces, rules),
-                    )
-                })
-                .collect()
+        // a fit is kept where it is made: a worker thread writes its own file, which is most of what a cold build
+        // would otherwise do one file after the other when the fits are done
+        let one = |item: Pending<'_>| -> (FitKey, Result<StretchFit, FitError>, bool) {
+            if let Some(fit) = self.stored_fit(&item.key, pieces) {
+                return (item.key, Ok(fit), true);
+            }
+            let result = fit_line_with(item.path, item.start, item.goal, pieces, rules);
+            if let (Ok(fit), Some(store)) = (&result, self.store.as_ref()) {
+                store.put(&item.key, fit);
+            }
+            (item.key, result, false)
+        };
+        let fitted: Vec<(FitKey, Result<StretchFit, FitError>, bool)> = if missing.len() == 1 {
+            missing.into_iter().map(one).collect()
         } else {
-            missing
-                .into_par_iter()
-                .map(|item| {
-                    (
-                        item.key,
-                        fit_line_with(item.path, item.start, item.goal, pieces, rules),
-                    )
-                })
-                .collect()
+            missing.into_par_iter().map(one).collect()
         };
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        for (key, result) in fitted {
+        for (key, result, from_store) in fitted {
             entries.entry(key).or_insert(MemoEntry {
                 result,
                 claimed: false,
+                from_store,
             });
         }
     }
 
-    /// `(asked, made)`: total requests, and distinct fits that [`FitMemo::fit`] handed out (a prefetched fit counts once
-    /// it is asked).
+    /// `(asked, made, stored)`: total requests, distinct fits that [`FitMemo::fit`] handed out that were made, and
+    /// distinct fits it handed out that the store held. A prefetched fit counts once it is asked, and a fit from the
+    /// store is never `made`, so the counts do not depend on how many threads made them.
     #[must_use]
-    pub fn counts(&self) -> (u64, u64) {
+    pub fn counts(&self) -> (u64, u64, u64) {
         (
             self.asked.load(AtomicOrdering::Relaxed),
             self.made.load(AtomicOrdering::Relaxed),
+            self.stored.load(AtomicOrdering::Relaxed),
         )
     }
 }

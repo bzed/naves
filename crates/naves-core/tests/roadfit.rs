@@ -14,8 +14,9 @@ use std::fmt::Write as _;
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::catalog::{Family, PieceKind, RoadPiece};
 use naves_core::roadfit::{
-    EndGoal, FitError, FitKey, FitMemo, FitPiece, FitRules, GAP_CLOSED_M, Pose, StretchFit,
-    fit_key, fit_line, fit_line_with, rail_pieces,
+    EndGoal, FIT_GOLDEN_SHA256, FitError, FitKey, FitMemo, FitPiece, FitRules, FitStore,
+    GAP_CLOSED_M, MAX_STORED_PIECES, Pose, StretchFit, check_fit, fit_key, fit_line, fit_line_with,
+    rail_pieces,
 };
 use proptest::prelude::*;
 
@@ -370,7 +371,7 @@ fn a_memo_fit_is_the_fit() {
         let second = memo.fit(path, start, goal, pcs, rules);
         assert_eq!(first, expected);
         assert_eq!(second, expected);
-        assert_eq!(memo.counts(), (2, 1));
+        assert_eq!(memo.counts(), (2, 1, 0));
     }
 }
 
@@ -501,7 +502,7 @@ fn errors_are_remembered() {
     let e2 = memo_few.fit(&[(0.0, 0.0)], at(0.0, 0.0, 0.0), EndGoal::Free, &p, &rules);
     assert_eq!(e1, Err(FitError::TooFewPoints));
     assert_eq!(e2, Err(FitError::TooFewPoints));
-    assert_eq!(memo_few.counts(), (2, 1));
+    assert_eq!(memo_few.counts(), (2, 1, 0));
 
     let memo_nan = FitMemo::new();
     let nan_path = &[(0.0, 0.0), (f64::NAN, 1.0)];
@@ -509,7 +510,7 @@ fn errors_are_remembered() {
     let n2 = memo_nan.fit(nan_path, at(0.0, 0.0, 0.0), EndGoal::Free, &p, &rules);
     assert_eq!(n1, Err(FitError::NotFinite));
     assert_eq!(n2, Err(FitError::NotFinite));
-    assert_eq!(memo_nan.counts(), (2, 1));
+    assert_eq!(memo_nan.counts(), (2, 1, 0));
 }
 
 struct TestLcg(u64);
@@ -649,6 +650,34 @@ fn fits_are_bitwise_unchanged() {
     );
 }
 
+/// The fits of the golden file are the fits of this code: a change to one is a change that [`FIT_EPOCH`] and
+/// [`FIT_GOLDEN_SHA256`] name, so a store written by the old code is not read by the new one.
+///
+/// Only on Linux `x86_64`, like the golden itself (see `fits_are_bitwise_unchanged`).
+#[test]
+#[cfg_attr(
+    not(all(target_os = "linux", target_arch = "x86_64")),
+    ignore = "the golden holds Linux x86_64 libm results bit for bit"
+)]
+fn the_fit_epoch_is_bumped_when_fits_change() {
+    use sha2::{Digest, Sha256};
+
+    let hash = hex(&Sha256::digest(golden_fits_text().as_bytes()));
+    assert_eq!(
+        hash, FIT_GOLDEN_SHA256,
+        "the fits changed: bump FIT_EPOCH and FIT_GOLDEN_SHA256 together"
+    );
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    bytes.iter().fold(String::new(), |mut out, b| {
+        write!(out, "{b:02x}").unwrap();
+        out
+    })
+}
+
 #[test]
 fn a_fit_is_the_same_on_one_and_on_four_threads() {
     let run = |threads: usize| -> String {
@@ -696,7 +725,7 @@ fn a_fit_is_counted_once_when_asked_from_four_threads_at_once() {
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    assert_eq!(memo.counts(), (4, 1));
+    assert_eq!(memo.counts(), (4, 1, 0));
     for res in results {
         assert_eq!(res, expected);
     }
@@ -735,12 +764,12 @@ fn prefetch_fits_missing_keys_in_parallel_without_changing_asked() {
         .build()
         .unwrap();
     pool.install(|| memo.prefetch(&asks, &pcs, &rules));
-    assert_eq!(memo.counts(), (0, 0));
+    assert_eq!(memo.counts(), (0, 0, 0));
 
     // A second prefetch and a prefetch of a key never asked leave both counters at zero.
     pool.install(|| memo.prefetch(&asks, &pcs, &rules));
     pool.install(|| memo.prefetch(&never_asked, &pcs, &rules));
-    assert_eq!(memo.counts(), (0, 0));
+    assert_eq!(memo.counts(), (0, 0, 0));
 
     for (path, start, goal) in &asks {
         assert_eq!(
@@ -748,5 +777,107 @@ fn prefetch_fits_missing_keys_in_parallel_without_changing_asked() {
             fit_line_with(path, *start, *goal, &pcs, &rules)
         );
     }
-    assert_eq!(memo.counts(), (3, 2));
+    assert_eq!(memo.counts(), (3, 2, 0));
+}
+
+/// A store in memory: what [`FitStore`] keeps between two builds, without a folder.
+#[derive(Default)]
+struct MemoryStore(std::sync::Mutex<std::collections::BTreeMap<FitKey, StretchFit>>);
+
+impl FitStore for MemoryStore {
+    fn get(&self, key: &FitKey) -> Option<StretchFit> {
+        self.0.lock().unwrap().get(key).cloned()
+    }
+
+    fn put(&self, key: &FitKey, fit: &StretchFit) {
+        self.0.lock().unwrap().insert(*key, fit.clone());
+    }
+}
+
+/// The line, the start and the goal of the store test.
+fn a_line() -> (Vec<(f64, f64)>, Pose) {
+    let path: Vec<(f64, f64)> = (0..=40)
+        .map(|y| {
+            let t = f64::from(y) / 40.0;
+            let smooth = t * t * (3.0 - 2.0 * t);
+            (30.0 * smooth, f64::from(y) * 10.0)
+        })
+        .collect();
+    (path, at(0.0, 0.0, 0.0))
+}
+
+#[test]
+fn a_fit_that_the_store_holds_is_not_made_again() {
+    use std::sync::Arc;
+
+    let store = Arc::new(MemoryStore::default());
+    let pcs = pieces();
+    let rules = FitRules::road();
+    let (path, start) = a_line();
+
+    // the first build makes the fit and keeps it
+    let first = FitMemo::with_store(Arc::clone(&store) as Arc<dyn FitStore>);
+    let made = first
+        .fit(&path, start, EndGoal::Free, &pcs, &rules)
+        .unwrap();
+    assert_eq!(first.counts(), (1, 1, 0));
+    assert_eq!(
+        store.get(&fit_key(&path, start, EndGoal::Free, &pcs, &rules)),
+        Some(made.clone())
+    );
+
+    // a memo of the next build reads it: the fit is not made and it counts as stored
+    let second = FitMemo::with_store(Arc::clone(&store) as Arc<dyn FitStore>);
+    assert_eq!(
+        second.fit(&path, start, EndGoal::Free, &pcs, &rules),
+        Ok(made)
+    );
+    assert_eq!(second.counts(), (1, 0, 1));
+
+    // a fresh memo keeps the store of the one it comes from
+    let third = first.fresh();
+    assert_eq!(third.counts(), (0, 0, 0));
+    third
+        .fit(&path, start, EndGoal::Free, &pcs, &rules)
+        .unwrap();
+    assert_eq!(third.counts(), (1, 0, 1));
+
+    // what the store holds is checked: a fit of another model is no fit of this line, so it is made again
+    let mut foreign = made_of(&pcs, &rules, &path, start);
+    if let Some(piece) = foreign.pieces.first_mut() {
+        piece.model = "dz\\\\structures\\\\roads\\\\parts\\\\nope.p3d".to_string();
+    }
+    assert!(!check_fit(&foreign, &pcs), "a foreign model is a fit");
+    store.put(
+        &fit_key(&path, start, EndGoal::Free, &pcs, &rules),
+        &foreign,
+    );
+    let fourth = FitMemo::with_store(Arc::clone(&store) as Arc<dyn FitStore>);
+    fourth
+        .fit(&path, start, EndGoal::Free, &pcs, &rules)
+        .unwrap();
+    assert_eq!(fourth.counts(), (1, 1, 0), "the foreign fit was used");
+
+    // a fit with more pieces than a road of a map has is no fit either
+    let mut many = made_of(&pcs, &rules, &path, start);
+    if let Some(piece) = many.pieces.first().cloned() {
+        many.pieces = vec![piece; MAX_STORED_PIECES + 1];
+        assert!(!check_fit(&many, &pcs), "a fit of 100 001 pieces is a fit");
+        many.pieces.truncate(MAX_STORED_PIECES);
+        assert!(check_fit(&many, &pcs), "a fit of 100 000 pieces is no fit");
+    }
+
+    // a prefetch reads the store too
+    let fifth = FitMemo::with_store(Arc::clone(&store) as Arc<dyn FitStore>);
+    fifth.prefetch(&[(path.clone(), start, EndGoal::Free)], &pcs, &rules);
+    assert_eq!(fifth.counts(), (0, 0, 0), "a prefetch counts nothing");
+    fifth
+        .fit(&path, start, EndGoal::Free, &pcs, &rules)
+        .unwrap();
+    assert_eq!(fifth.counts(), (1, 0, 1));
+}
+
+/// [`fit_line_with`] of the store test's line.
+fn made_of(pieces: &[RoadPiece], rules: &FitRules, path: &[(f64, f64)], start: Pose) -> StretchFit {
+    fit_line_with(path, start, EndGoal::Free, pieces, rules).unwrap()
 }

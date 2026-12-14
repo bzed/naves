@@ -702,10 +702,10 @@ fn catalog_memo_is_shared_on_clone_and_skipped_in_eq_and_serde() {
             &FitRules::road(),
         )
         .unwrap();
-    assert_eq!(shared.fits().counts(), (1, 1));
+    assert_eq!(shared.fits().counts(), (1, 1, 0));
 
     let fresh = c.with_fresh_fits();
-    assert_eq!(fresh.fits().counts(), (0, 0));
+    assert_eq!(fresh.fits().counts(), (0, 0, 0));
     assert_eq!(c, fresh);
 
     let debug = format!("{c:?}");
@@ -713,6 +713,6 @@ fn catalog_memo_is_shared_on_clone_and_skipped_in_eq_and_serde() {
 
     let roundtrip: PieceCatalog =
         serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
-    assert_eq!(roundtrip.fits().counts(), (0, 0));
+    assert_eq!(roundtrip.fits().counts(), (0, 0, 0));
     assert_eq!(c, roundtrip);
 }

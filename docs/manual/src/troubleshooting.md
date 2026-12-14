@@ -282,6 +282,16 @@ Every `Road N dirs` line of the binarize log is 0, so the world file has no road
 Náves could not read the PBO (damaged, truncated, not a PBO); the message names the file and what is wrong with it. The result of a successful read is cached in
 `$XDG_CACHE_HOME/naves/catalog` (else `~/.cache/naves/catalog`); delete the folder to read the game again.
 
+**A build is fast the second time and slow the first, or a build got slow again**
+The fits of road and rail pieces are kept between builds in `$XDG_CACHE_HOME/naves/fit` (else
+`~/.cache/naves/fit`, else the temporary folder), so the second build of a project makes none of
+them. Deleting that folder is always safe: it only makes the next build slow again. A build that
+should be fast and is not usually changed its input (a moved or re-tagged line, an edited piece, a
+new Náves or a newer game): those fits are misses by design, because a fit of other input could put
+a wrong piece of road into the map. `naves build --no-cache` and `NAVES_CACHE=off` make every fit
+again; both give the same map. The folder is kept at 2 GiB (least recently used fits go first) and a
+damaged file in it is a miss, never an error.
+
 **`the model ... cannot be read`**
 A model of the game is not in the layout Náves expects (ODOL version 56, as of DayZ 1.30). The game was probably
 updated; the message names the model.

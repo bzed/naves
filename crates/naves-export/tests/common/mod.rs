@@ -149,11 +149,11 @@ const CENTRE: (f64, f64) = (47.55, 12.975);
 pub const MAP_M: f64 = 1000.0;
 
 /// Degrees of longitude and latitude per map metre around [`CENTRE`].
-fn lon_of(x: f64) -> f64 {
+pub fn lon_of(x: f64) -> f64 {
     CENTRE.1 + (x - MAP_M / 2.0) / 75_100.0
 }
 
-fn lat_of(y: f64) -> f64 {
+pub fn lat_of(y: f64) -> f64 {
     CENTRE.0 - (y - MAP_M / 2.0) / 111_000.0
 }
 

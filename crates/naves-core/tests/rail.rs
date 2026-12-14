@@ -1337,7 +1337,7 @@ mod rail_fit {
             &strict,
             &[],
         );
-        let (asked_1, made_1) = catalog.fits().counts();
+        let (asked_1, made_1, _) = catalog.fits().counts();
         assert!(made_1 > 0);
         let second = place_widened_rails(
             &catalog,
@@ -1348,7 +1348,7 @@ mod rail_fit {
             &strict,
             &[],
         );
-        let (asked_2, made_2) = catalog.fits().counts();
+        let (asked_2, made_2, _) = catalog.fits().counts();
         assert_eq!(first, second);
         assert_eq!(asked_2, asked_1 * 2);
         assert_eq!(made_2, made_1);

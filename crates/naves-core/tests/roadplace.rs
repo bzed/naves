@@ -2872,7 +2872,7 @@ fn the_shift_rounds_fit_only_what_the_shifts_touch() {
     let fresh_cat = catalog();
     let baseline = place_network(&graph, &fresh_cat).unwrap();
     assert_eq!(placed, baseline);
-    let (asked, made) = memo_cat.fits().counts();
+    let (asked, made, _) = memo_cat.fits().counts();
     // Round 1 makes 7 distinct fits (the two through roads, the side road, and 2 repair_port trials) and round 2
     // asks 5 (reusing road 1's 2 fits and side road 3's repair_port fit), so `made < asked / 2` cannot hold on
     // this fixture; round 2 reuses what the shifts do not touch.

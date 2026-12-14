@@ -24,7 +24,7 @@ use naves_formats::odol::OdolModel;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::roadfit::FitMemo;
+use crate::roadfit::{FitMemo, FitStore};
 
 pub use rail::{RailPart, RailPiece};
 pub use shape::{
@@ -945,11 +945,22 @@ impl PieceCatalog {
         &self.fits.0
     }
 
-    /// Returns a clone of this catalog with a fresh [`FitMemo`], so a new build starts empty.
+    /// Returns a clone of this catalog whose fit memo keeps its fits in `store` and asks it before it makes one
+    /// (the fits of a build survive to the next build, see [`crate::roadfit::FitStore`]).
+    #[must_use]
+    pub fn with_fit_store(&self, store: Arc<dyn FitStore>) -> PieceCatalog {
+        PieceCatalog {
+            fits: FitMemoHandle(Arc::new(FitMemo::with_store(store))),
+            ..self.clone()
+        }
+    }
+
+    /// Returns a clone of this catalog with a fresh [`FitMemo`], so a new build starts empty (with the store of this
+    /// catalog's memo, if it has one).
     #[must_use]
     pub fn with_fresh_fits(&self) -> PieceCatalog {
         PieceCatalog {
-            fits: FitMemoHandle::default(),
+            fits: FitMemoHandle(Arc::new(self.fits.0.fresh())),
             ..self.clone()
         }
     }
