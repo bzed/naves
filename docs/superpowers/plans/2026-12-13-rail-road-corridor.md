@@ -66,9 +66,12 @@ under `.worktrees/` (AGENTS.md).
     stretches), runs of `netclean::SIDEPATH_MIN_RUN_M` 30 m; asphalt is moved, never dropped; the road limit is 20 m;
   - lakes and rivers drawn as areas never move; only line waterways do **(maintainer)**;
   - `corridor_earthwork_large` above 6.0 m.
-- New rule ids, each added to `validate::Rule`, the MCP rule filter and `docs/manual/src/troubleshooting.md` by the
-  task that first emits it: `corridor_road_dropped`, `corridor_earthwork_large`, `corridor_exception`,
-  `road_water_conflict`, `rail_water_conflict`.
+- New rule ids, each added by the task that first emits it to `validate::Rule` (the enum, `Rule::ALL`, which has 72
+  entries since PR #59, and `Rule::id`), to `Rule::is_build_only` and to `docs/manual/src/troubleshooting.md`:
+  `corridor_road_dropped`, `corridor_earthwork_large`, `corridor_exception`, `road_water_conflict`,
+  `rail_water_conflict`. They come from the build's rail and corridor stages, like `road_rail_conflict`, so they are
+  build-only: the MCP tool `validation_list` rejects them and its description and `mcp.md` do not list them
+  (`crates/naves/tests/mcp.rs` `every_rule_is_documented_where_rules_are_listed` checks this).
 - **Acceptance (maintainer):** on Berchtesgaden 2048, 0 m of track short of the 6 m to a road, 0
   `road_rail_conflict`, 0 track on a road, road findings not worse. A place that cannot meet it is a
   `corridor_exception` finding with its cause from a fixed list (Task 15); nothing is missed silently.
@@ -78,6 +81,10 @@ under `.worktrees/` (AGENTS.md).
 - **Caches** never change output: the same bytes with the cache cold, warm or off (`NAVES_CACHE=off`). A cache file
   is untrusted input: a file that does not parse is a miss.
 - There is no wall-time limit. Times are measured and recorded (Tasks 1 and 4), not enforced.
+- **Baseline.** The runs `b12d9` were made before PR #59 (overlay ends, end caps entered at `le`/`pe`, turning loops
+  collapsed, overlay joints that depend on the ground). Road counts and road pieces changed with it, and with them the
+  rail lines that read the roads. Task 1's run `c00` (joints) and `c00-grid` are the baseline of this plan; every
+  later comparison is against them. The maintainer's absolute targets (spec section 9) stay as they are.
 - A build with no two members side by side is byte-for-byte what it was before the corridor step.
 - New dependencies only after the review AGENTS.md asks for, with the result in the commit message; `make deny` after.
 - Commit trailer: `Co-Authored-By:` as the session's attribution says. One logical change per commit.
@@ -97,6 +104,10 @@ under `.worktrees/` (AGENTS.md).
    the second pass or the run is reported. Task 12 test `a_kept_road_on_the_track_moves_the_rail_or_is_reported`.
 5. **Object overrides on a stretch that was moved:** expected the build does not fail and warns once for the
    stretch. Task 11 test `overrides_on_a_moved_stretch_warn_once`.
+6. **A side road that ends overlaid under a road the step moves:** expected its end is placed anew under the moved
+   road and stays hidden (no new `overlay_end_shows`, no `road_gap`), and a cached fit of it is not reused. Task 11
+   test `a_road_ending_under_a_moved_road_stays_hidden`, Task 4 test
+   `a_moved_top_road_misses_the_chain_that_ends_under_it`.
 
 ---
 
@@ -130,15 +141,22 @@ runs of the later tasks are not that slow.
 
 **Files:** Create `crates/naves-export/src/timing.rs`, `docs/research/2026-12-14-build-performance.md`; Modify
 `crates/naves-export/src/lib.rs`, `crates/naves-export/src/generate.rs` and `crates/naves-core/src/{roadfit,railwiden,
-reroute,smooth,profile,gridsolve,conform,surface,bridgekind}.rs` (spans only), `crates/naves-export/examples/road-analysis.rs`,
-`crates/naves/src/cli.rs` (`naves build --timings`), `docs/manual/src/cli.md`, `CHANGELOG.md`; Test
-`crates/naves-export/tests/timing.rs`
+reroute,smooth,roadplace,junctions,profile,gridsolve,conform,surface,bridgekind}.rs` (spans only),
+`crates/naves-export/examples/road-analysis.rs`,
+`crates/naves/src/cli.rs` (`naves build --timings`), `docs/manual/src/cli.md`, `CHANGELOG.md`,
+`docs/research/2026-12-12-railways-results.md` (the baseline after PR #59); Test `crates/naves-export/tests/timing.rs`
 
 **Interfaces:**
 - Produces: `tracing` spans at level `DEBUG` named `stage.<name>` around each stage the build already times and
   `fn.<module>.<function>` around: `fit_line_with`, `Lattice::new`, `place_widened_rails_with` and one span per
-  stretch in it, the road fit per chain, `reroute_graph`, `smooth_graph`, `fit_bridges_with_rails`,
-  `solve_clearing_tied`, the grid solve, `conform_held`, the surface painting, the rail placing loop.
+  stretch in it, the road placement (`place_network`; `place_with_shifts`, which runs up to three times; one span per
+  chain in `Placer::place_chain`), the depth search of an end under another road (one span `fn.roadplace.end_depth`
+  per end, with the number of depths tried: `overlay_end::candidate_depths`, a `fit_part` per depth at a free end,
+  stopped after `STALL_TRIES` without gain), `find_junctions` and `held_links` (made again by
+  `hold_levelled_crossings` and `add_lot_entries`; each calls `chain_holds` per chain), `profile::chain_of` (its
+  overlay joints are found by bisection against the ground), `reroute_graph`, `smooth_graph`,
+  `fit_bridges_with_rails`, `solve_clearing_tied`, the grid solve, `conform_held`, the surface painting, the rail
+  placing loop.
   `pub struct SpanTimes` (a `tracing_subscriber::Layer`): per span name the calls, the summed busy time and the
   longest call, in a `BTreeMap`; `SpanTimes::table(&self) -> String`, one line `TIME <name> calls <n> total <s> max <s>`
   sorted by total. Times never reach `build/` or `report.json`.
@@ -151,7 +169,10 @@ reroute,smooth,profile,gridsolve,conform,surface,bridgekind}.rs` (spans only), `
   `a_build_with_timings_writes_the_same_files` (the rail fixture with and without the layer: equal `build/`).
 - [ ] **Step 3–4:** FAIL → implement → PASS.
 - [ ] **Step 5: measure.** One joints run of the example at 2048 with the `TIME` table (rails on through
-  `NAVES_RAIL=on`), and one profiler run of the same (`samply record` or `perf record -g` on the release example
+  `NAVES_RAIL=on`), output `c00-joints.out`, and one grid run, `c00-grid.out`: the baseline of this plan (see Global
+  Constraints). The spans change no output, so these are also the counts after PR #59; put their rows beside `b12d9`
+  in `docs/research/2026-12-12-railways-results.md` (new section "After the overlay ends"). And one profiler run of
+  the same (`samply record` or `perf record -g` on the release example
   with `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`). Into the research note: the stage table, the 20 spans with
   the largest total, the 20 hottest functions of the profile, and for each of the top five one sentence on why (how
   often it runs, on what).
@@ -199,7 +220,8 @@ fn a_table_of_another_straight_set_is_not_used() {
 - [ ] **Step 5:** time it: `NAVES_RAIL=on NAVES_RAIL_ONLY=1 NAVES_HEIGHT_SOLVE=joints` run of
   `cargo run --release -p naves-export --example road-analysis 2048` (wrapper as in
   `/var/tmp/naves-railways-runs/run-rail4.sh`), output to a new `c01-joints.out`. Expected: every `RAIL` line equal
-  to `b12d9-joints.out` (`diff` of the `RAIL` and finding lines is empty); the `TIME` rows of `Lattice::new` and
+  to Task 1's `c00-joints.out` (`diff` of the `RAIL` and finding lines is empty; not `b12d9`, which is from before
+  PR #59); the `TIME` rows of `Lattice::new` and
   `fit_line_with` before and after go into the performance note and the commit message.
 - [ ] **Step 6:** `make fastcheck`; commit `perf: the exact fit's table of straight lengths is built once per set`
   with a `CHANGELOG.md` line.
@@ -222,7 +244,12 @@ table shows it), `crates/naves/src/cli.rs` (`naves build --threads N`),
   - the rail fit: chains of stretches joined forward (R9) are independent of each other; within a stretch, the
     widening candidates (`RAIL_WIDEN_MARGINS`) are fitted in parallel and the first that passes **in the list's
     order** is taken, as today;
-  - the road fit per chain;
+  - the road fit per chain. The chains of `roadplace` are not independent: `Placer::place_chain` places the chains a
+    chain `needs` first (their junction ports fix its start), and the placer collects `fixed` poses, `found` shifts,
+    `through_gaps`, `gaps` and `ends_showing` as it goes. Parallel only in waves (a chain runs when all it needs are
+    placed), each chain's output gathered on its own and merged in chain order; `ends_showing` is sorted and
+    deduplicated afterwards as today. The depth search of an end under another road stays sequential (it takes the
+    first depth that hides the end, or stops after `STALL_TRIES` without gain);
   - the three largest remaining independent loops of Task 1's table (named in the commit message with their share).
   Nothing parallel writes to shared state; findings and reports are gathered per item and concatenated in order.
 
@@ -264,10 +291,16 @@ pub fn bytes_of_window(hm: &Heightmap, around: &[(f64, f64)], reach_m: f64) -> V
 ```
   Cached, each keyed by **everything** its function reads: the fit of one rail stretch (line, start pose, goal,
   rules, the piece set's hash, the alternatives, the road lines within the widening's reach); the fit of one road
-  chain (lines, junction poses, piece set, rules); and the next most expensive per-item result of Task 1's table
+  chain (lines, junction poses, the junction shifts of the placement it is part of, whether a far end is fitted to a
+  fixed port, piece set, rules, and for every end under another road its `overlay_end::EndUnder`: that road's centre
+  line within `roadplace`'s private `TOP_REACH_M` (20 m) of the node and its half width, because the depth search
+  reads them); and the next most expensive per-item result of Task 1's table
   that is a pure function of a line and a DEM window (planning zones if on, else the bridge fit per bridge).
   `NAVES_CACHE=off` and `--no-cache` switch it off. Values are `serde_json` with exact floats (the feature the
-  crate already has). Tests and CI build with the cache in a `TempDir`.
+  crate already has). Tests and CI build with the cache in a `TempDir`. The piece set's hash is over the pieces as
+  read (`RoadPiece` with its gates), not over the archive list: a change in how the catalog reads a piece (as the end
+  caps turned to `le`/`pe` in PR #59, the catalog's own `CACHE_FORMAT` in `catalog_read.rs`) misses without a bump
+  here. A change to `overlay_end` (its constants or the search) bumps `CACHE_EPOCH`.
 
 - [ ] **Step 1: crate check** against AGENTS.md "Dependencies": `cacache` (content-addressed folder), `cached`,
   `moka` (memory only) for the store; `postcard` and `bincode` for the encoding. Expected outcome: the store is
@@ -276,8 +309,11 @@ pub fn bytes_of_window(hm: &Heightmap, around: &[(f64, f64)], reach_m: f64) -> V
 - [ ] **Step 2: failing tests**: `a_warm_build_is_the_same_bytes_as_a_cold_one_and_as_one_without` (the rail
   fixture three ways: equal objects, findings, heightmap, `build/`); `a_second_build_fits_nothing_again` (the
   `TIME` calls of `fit_line_with` are 0 in the warm build); `moving_one_road_fits_only_what_reads_it` (one way
-  moved by 3 m: the fits counted are those of its chain and of the rail stretches within reach, fewer than a tenth
-  of the cold build's); `a_changed_rule_or_piece_set_misses` (`key` differs when any part differs, also when two
+  moved by 3 m: the fits counted are those of its chain, of the chains that end under it within 20 m of their node,
+  and of the rail stretches within reach, fewer than a tenth of the cold build's);
+  `a_moved_top_road_misses_the_chain_that_ends_under_it` (a side road ending overlaid under a road that moves 1 m:
+  the side road's chain is fitted again, its end still hidden); `a_changed_rule_or_piece_set_misses` (`key` differs
+  when any part differs, also when two
   parts are joined differently: `["ab","c"]` and `["a","bc"]`); `a_damaged_cache_file_is_a_miss` (truncated,
   empty, other JSON; a file over 16 MB is not read); `another_epoch_s_folder_is_removed`;
   `two_builds_at_once_do_not_break_each_other` (two threads `put` and `get` the same key).
@@ -293,7 +329,7 @@ pub fn bytes_of_window(hm: &Heightmap, around: &[(f64, f64)], reach_m: f64) -> V
 
 **Files:** Modify `crates/naves-core/src/rail.rs:23`, `crates/naves-export/tests/generate.rs:575-640`,
 `crates/naves-export/examples/road-analysis.rs` (rails on unless `NAVES_RAIL=off`),
-`docs/manual/src/getting-started.md` (lines 206, 804, 832), `docs/manual/src/troubleshooting.md` (lines 121, 644),
+`docs/manual/src/getting-started.md` (lines 206, 814, 842), `docs/manual/src/troubleshooting.md` (lines 121, 668),
 `CHANGELOG.md`, `docs/research/2026-12-12-railways-results.md` (a line at the top: on since this commit),
 `docs/superpowers/specs/2026-11-28-rail-and-water-design.md` (5.9: rails on by the maintainer's decision of
 2026-12-13); Create `crates/naves-export/tests/data/rail_on_golden.txt`
@@ -301,8 +337,9 @@ pub fn bytes_of_window(hm: &Heightmap, around: &[(f64, f64)], reach_m: f64) -> V
 **Interfaces:**
 - Produces: `RAIL_ENABLED = true`; test helper `golden_text(out: &Generated) -> String` in
   `crates/naves-export/tests/generate.rs`: one line per object (`id model x y z yaw pitch scale`, positions to the
-  millimetre, angles to 0.001 degree), then one per finding (`rule id message`), then the warnings, sorted by id.
-  `NAVES_BLESS=1` rewrites the file.
+  millimetre, angles to 0.001 degree), then one per finding (`rule id message`), then the warnings, sorted by id;
+  and `assert_golden(file: &str, text: &str)`, new as well (it compares with `tests/data/<file>`; `NAVES_BLESS=1`
+  rewrites the file). `naves-core/tests/rail.rs` has a `golden_text` of its own; it is not this one.
 
 - [ ] **Step 1: failing tests**: change `the_default_follows_the_constant` to expect `"true"`; keep
   `with_rail_off_the_build_is_unchanged` as it is (it passes `stages(false)`); add
@@ -474,8 +511,9 @@ pub fn crossings(members: &[Member]) -> BTreeMap<(usize, usize), usize>;
   gap <m> short <m> over <m>` per run and `CORRIDOR short_m road_rail <m> road_water <m> rail_water <m>` and
   `CORRIDOR crossings road_rail <n> road_water <n> rail_water <n>`. The existing `RAIL clearance_*` lines stay.
 - [ ] **Step 6: baseline run** (`c04-joints.out`): record the three `CORRIDOR short_m` sums and crossing counts in
-  `docs/research/2026-12-12-railways-results.md` (new section "Corridor: before"), with the 1606 m of
-  `RAIL clearance_after` beside the `road_rail` sum and one sentence on why they differ (the slope term's cap).
+  `docs/research/2026-12-12-railways-results.md` (new section "Corridor: before"), with the metres of
+  `RAIL clearance_after` of the same run (1606 m in `b12d9`, before PR #59) beside the `road_rail` sum and one
+  sentence on why they differ (the slope term's cap).
 - [ ] **Step 7:** `make fastcheck`; commit `feat: road-analysis measures the room between roads, rails and water`.
 
 ---
@@ -554,7 +592,11 @@ proptest! { fn members_never_swap_sides_and_stay_finite(..) }   // fixed seed; c
   track: all four lines end at `nodes[&id]`, which is ≥ 9 m from the track; arm angles change by less than 5
   degrees); `a_t_junction_s_side_road_just_gets_shorter_or_longer`;
   `a_node_with_a_held_arm_does_not_move`; `two_stretches_joined_at_a_degree_two_node_move_as_one_line` (no kink at
-  the node: heading change there equals the one before the move within 1 degree).
+  the node: heading change there equals the one before the move within 1 degree);
+  `a_turning_loop_keeps_its_node_and_its_radius` (one stretch that starts and ends at one node, radius 15 m, 4 m from
+  a track: both its ends at the node's new position, its radius not below `roadnet::ROUNDABOUT_KEEP_M` nor the
+  tightest arc of its family, the terms on which it was kept; `collapse_small_rings` runs before the step, so a
+  loop made tighter here would not be collapsed).
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** `make fastcheck`; commit `feat: junctions move with the roads the corridor step moves`.
 
@@ -577,7 +619,7 @@ proptest! { fn members_never_swap_sides_and_stay_finite(..) }   // fixed seed; c
 ### Task 11: The step in the build (roads give way, rails held)
 
 **Files:** Modify `crates/naves-export/src/corridor_stage.rs`, `crates/naves-export/src/generate.rs`
-(`Stages`, `FittedGraph`, `fitted_graph_switched:1160-1290`, the consumers of road feature lines after the graph is
+(`Stages`, `FittedGraph`, `fitted_graph_switched:1177-1304`, the consumers of road feature lines after the graph is
 made), `crates/naves-export/src/lib.rs`, `docs/manual/src/getting-started.md`, `CHANGELOG.md`; Test
 `crates/naves-export/tests/corridor.rs`
 
@@ -586,14 +628,21 @@ made), `crates/naves-export/src/lib.rs`, `docs/manual/src/getting-started.md`, `
 - Produces: `naves_core::corridor::CORRIDOR_ENABLED: bool = true`; `Stages::corridor` (default: the constant;
   without `rail` it has nothing to do);
   `corridor_stage::run(built: &RoadGraph, rails: &Rails, water: &[WaterLine], catalog, base: &Heightmap, held: &Holds<'_>) -> (RoadGraph, Rails, CorridorReport)`
-  called in `fitted_graph_switched` after the smoothing and before `fit_bridges_with_rails`;
+  (`Holds` is new, in `corridor_stage`: what the holds below need that the graph does not carry, the lots' groups
+  and the map's extent; no type of that name exists yet) called in `fitted_graph_switched` after the smoothing and
+  before `fit_bridges_with_rails`;
   `pub struct CorridorReport { pub before: Vec<Run>, pub after: Vec<Run>, pub moved: Vec<Moved>, pub dropped: Vec<Dropped>, pub ids: Vec<(Kind, String)> }`,
   `pub struct Moved { pub kind: Kind, pub id: String, pub furthest_m: f64, pub length_m: f64 }`; `Dropped` is Task 15's
   struct, declared here in `naves_core::corridor` and empty until then;
   `FittedGraph::corridor: Option<CorridorReport>`; `report.json` gets the section `corridor`.
   Holds (spec 5.2) are set on the members here: bridge and tunnel stretches ± 25 m, crossings of members ± 10 m,
-  roundabouts, `Stretch::held` without `plan`, stretches inside a lot's group, ends at the map's edge.
+  roundabouts (`roadnet::rings`; a turning loop of an ordinary road is no ring and may move, Task 9), `Stretch::held`
+  without `plan`, stretches inside a lot's group, ends at the map's edge.
   The moved positions go into `Stretch::points` (ids unchanged) and, for nodes, into every stretch that ends there.
+  The road placement (`place_network`) runs after the step on the moved graph: the overlay rule, the depth of each
+  end under another road (`overlay_end`), end caps and the junction-angle rule are worked out anew there, from the
+  moved lines (spec 5.3). Nothing of a placement is carried over from before the move, so no step re-runs them; the
+  tests below check that a move does not make them worse.
 
 - [ ] **Step 1: list the readers.** `rg -n 'FeatureKind::Road' crates/naves-export/src crates/naves-core/src` after
   the call site: for each reader of a road's `points` that runs after the graph is made (known: `road_lines` in
@@ -606,6 +655,9 @@ made), `crates/naves-export/src/lib.rs`, `docs/manual/src/getting-started.md`, `
   `the_level_crossing_keeps_its_block_and_barriers` (the same object ids as without the step);
   `a_build_without_neighbours_is_unchanged` (the road fixtures of `tests/generate.rs` with
   `Stages { corridor: false, .. }` and with it on: equal `golden_text`);
+  `a_road_ending_under_a_moved_road_stays_hidden` (a track road that ends overlaid, with no junction piece for the
+  pair, on the road beside the track: after the move its end lies under the moved road, no `overlay_end_shows` and
+  no `road_gap` on it that the build with `Stages { corridor: false, .. }` does not have);
   `overrides_on_a_moved_stretch_warn_once`; `the_report_lists_the_moved_road`.
 - [ ] **Step 3–4:** FAIL → implement → PASS. Bless `rail_on_golden.txt` if the fixture has a road beside its track,
   and say in the commit message what changed in it.
@@ -616,8 +668,9 @@ made), `crates/naves-export/src/lib.rs`, `docs/manual/src/getting-started.md`, `
 
 ### Task 12: Rails move as a whole where roads cannot; the push is removed
 
-**Files:** Modify `crates/naves-export/src/corridor_stage.rs`, `crates/naves-export/src/generate.rs:4040-4460`
-(`RailRoads`, `place_rails`, `broken_by_pushes`), `crates/naves-core/src/railclear.rs` (delete `push_from_roads`,
+**Files:** Modify `crates/naves-export/src/corridor_stage.rs`, `crates/naves-export/src/generate.rs:3943-4683`
+(`broken_by_pushes` at 3943, `RailRoads`, `place_rails`), `crates/naves-core/src/railclear.rs` (delete
+`push_from_roads`,
 `push_from_roads_with`, `needed_push`, `spread_field` and their tests; keep `Surroundings`, `Targets`, `shortfalls*`,
 `platform_shortfall*`, `earthwork_between`), `crates/naves-core/tests/railclear.rs`, `CHANGELOG.md`,
 `docs/manual/src/getting-started.md`; Test `crates/naves-export/tests/corridor.rs`
@@ -669,7 +722,7 @@ made), `crates/naves-export/src/lib.rs`, `docs/manual/src/getting-started.md`, `
 **Files:** Create `crates/naves-core/src/corridor/bank.rs`; Modify `crates/naves-core/src/profile.rs`
 (`solve_tied_with` and the public wrappers), `crates/naves-core/src/gridsolve/rules.rs`,
 `crates/naves-core/src/railclear.rs` (`earthwork_between` moves to `bank.rs` as `slope_strips`, a thin wrapper stays),
-`crates/naves-export/src/generate.rs` (the two solve calls, the strips at 3019-3080), `CHANGELOG.md`; Test
+`crates/naves-export/src/generate.rs` (the two solve calls, the strips at 3029-3099), `CHANGELOG.md`; Test
 `crates/naves-core/tests/corridor.rs`, `crates/naves-core/tests/heightsolve.rs`, `crates/naves-core/tests/gridsolve.rs`
 
 **Interfaces:**
@@ -686,7 +739,11 @@ pub fn slope_strips(a: &[(f64, f64, f64)], a_half: f64, b_lines: &[Neighbour], b
 ```
   `profile::solve_clearing_tied` and the grid solve take `banks: &[BankTie]`: two inequality rows per tie
   (`z_a − z_b ≤ max` and `≥ −max`), each with a slack of cost equal to the level ties', after every line's own grade
-  rows. A tie whose slack is above `rail::LEVEL_STEP_TOLERANCE_M` (0.1 m) makes the `road_rail_conflict` of that run
+  rows. A tie's two ends sit on joints the strips already have (the nearest joint of each, as the solve's chains
+  list them); a tie adds no joint. Since PR #59 the joints of a chain depend on the ground the solve is given
+  (`profile::chain_of` adds an overlaid road's band-exit joint only where it costs at most a metre), so the ties are
+  made from the same strips and the same ground as the rows they join, in both solves. A tie whose slack is above
+  `rail::LEVEL_STEP_TOLERANCE_M` (0.1 m) makes the `road_rail_conflict` of that run
   say "the road cannot come to the track's height".
 
 - [ ] **Step 1: failing tests**: `a_tie_allows_three_metres_over_six_of_fill` (rail and road edges 9.5 m apart:
@@ -703,7 +760,8 @@ pub fn slope_strips(a: &[(f64, f64, f64)], a_half: f64, b_lines: &[Neighbour], b
 
 **Files:** Create `crates/naves-core/src/corridor/drop.rs`; Modify `crates/naves-core/src/validate.rs`,
 `crates/naves-export/src/corridor_stage.rs`, `crates/naves-export/src/generate.rs` (the findings of
-`road_rail_conflict`), `crates/naves/src` (MCP rule filter), `docs/manual/src/troubleshooting.md`, `CHANGELOG.md`;
+`road_rail_conflict`), `docs/manual/src/troubleshooting.md`, `CHANGELOG.md` (the three rules are build-only, see
+Global Constraints: `crates/naves/src` and `mcp.md` do not change);
 Test `crates/naves-core/tests/corridor.rs`, `crates/naves-export/tests/corridor.rs`
 
 **Interfaces:**
@@ -717,7 +775,10 @@ pub struct KeptInBed { pub id: String, pub beside: String, pub at: Pt, pub why: 
 /// Cuts every droppable stretch out where its surface lies in another member's half width over 30 m or more.
 pub fn drop_in_beds(graph: &RoadGraph, members: &[Member], left: &[Run]) -> (RoadGraph, Vec<Dropped>, Vec<KeptInBed>);
 ```
-  The pieces left of a cut stretch get ids with the suffix the clean-up uses for cut stretches. Not dropped when
+  The pieces left of a cut stretch get ids with the suffix the clean-up uses for cut stretches. Each cut end is a
+  dead end and gets an end cap, which reaches beyond the end of the line by the cap's length (the road enters it at
+  `le`/`pe` since PR #59, and it fades out towards the track): the cut is made so far back that the cap, too, keeps
+  the room. Not dropped when
   `netclean::components` grows or the stretch is the only one at a node that only it and a building entry reach.
   `Rule::CorridorRoadDropped` (`corridor_road_dropped`), `Rule::CorridorEarthworkLarge`
   (`corridor_earthwork_large`: a moved road stretch whose profile is more than 6.0 m from the original ground).
@@ -735,7 +796,8 @@ pub fn exceptions(members: &[Member], left: &[Run], kept: &[KeptInBed]) -> (Vec<
 
 - [ ] **Step 1: failing tests**: `a_track_road_lying_in_the_bed_is_cut_out` (a `Mud` stretch on the rail for 80 m
   with a way round: `Dropped.length_m` within 8 m of 80, both remaining parts end as dead ends 6 m and more from the
-  track); `an_asphalt_road_is_never_dropped`; `a_road_whose_loss_splits_the_network_stays` (`KeptInBed`, finding
+  track, measured to the far end of each part's end cap); `an_asphalt_road_is_never_dropped`;
+  `a_road_whose_loss_splits_the_network_stays` (`KeptInBed`, finding
   `road_rail_conflict`); `a_run_under_thirty_metres_stays`; export: `the_dropped_road_is_a_finding_and_in_the_report`;
   `a_moved_road_with_a_deep_cut_is_reported` (ground rising 50 % beside the track);
   `every_cause_has_its_exception` (one synthetic run per `Cause`: the right cause and `held_by`);
@@ -749,8 +811,10 @@ pub fn exceptions(members: &[Member], left: &[Run], kept: &[KeptInBed]) -> (Vec<
 **Files:** Modify `crates/naves-core/src/corridor.rs` (constants only), `docs/research/2026-12-12-railways-results.md`,
 `fuzz/fuzz_targets/rail_input.rs` (run `corridor::solve` on the fuzzed lines), `fuzz/corpus/rail_input/`
 
-- [ ] **Step 1:** joints run of the example at 2048 (`c13a-joints.out`). Table against `b12d9`: every row of spec
-  section 9.
+- [ ] **Step 1:** joints run of the example at 2048 (`c13a-joints.out`). Table against Task 1's `c00-joints.out`
+  (the baseline after PR #59; spec section 9 names `b12d9`, which is from before it): every row of spec section 9.
+  If `c00` itself already misses one of the maintainer's absolute numbers (`road_not_drivable` ≤ 185, track ≥
+  2.938 km, `rail_gap` ≤ 10, `rail_kink` ≤ 2), stop for the maintainer before tuning.
 - [ ] **Step 2: tune**, one constant at a time, at most these runs: road limit 12 / 20 / 28 m; rail weight 8 / 16 /
   32; second-pass threshold 10 / 20 / 40 m². The road limit stays 20 m (maintainer) unless a run shows that the
   zero needs more; then that is a question for the maintainer, not a change. Keep the value with the lowest
@@ -758,14 +822,17 @@ pub fn exceptions(members: &[Member], left: &[Run], kept: &[KeptInBed]) -> (Vec<
   `NAVES_THREADS=4`; each run's total time goes into the performance note. Each run's row goes into the results note.
 - [ ] **Step 3: accept (maintainer's targets).** Required: **0 m** of track short of its room to a road in
   `RAIL clearance_after`; **0** `road_rail_conflict`; **0** `rail_piece_on_road` and 0 m of track on a road;
-  `rail_gap` ≤ 10, `rail_kink` ≤ 2; track ≥ 2.938 km; `road_not_drivable` ≤ 185; every other road rule ≤ `b12d9` +
-  max(2, 2 %); member crossings equal. The only thing that may stand against a zero is a `corridor_exception`: the
+  `rail_gap` ≤ 10, `rail_kink` ≤ 2; track ≥ 2.938 km; `road_not_drivable` ≤ 185; every other road rule ≤ `c00` +
+  max(2, 2 %), among them `road_gap` (also the ends that stop short of the road they end under), `overlay_end_shows`
+  and `road_loop_collapsed` of PR #59; member crossings equal. The only thing that may stand against a zero is a
+  `corridor_exception`: the
   shortfall table and the two counts are printed twice, in all and without the runs that are exceptions, and the
   second must be zero. Every exception goes into the results note with its id, place, length, cause and a sentence on
   whether the cause is right. A run that is short and has no exception is a defect of this plan: fix it (a missing
   hold, a limit, a cause that is not detected), do not report it away. If a zero cannot be reached, stop for the
   maintainer with the list.
-- [ ] **Step 4:** grid run once (`c13-grid.out`): the same table; grid-only regressions are listed, not fixed here.
+- [ ] **Step 4:** grid run once (`c13-grid.out`): the same table, against `c00-grid.out`; grid-only regressions are
+  listed, not fixed here.
 - [ ] **Step 5:** fuzz the extended target for 10 minutes
   (`nice -n 19 cargo +nightly fuzz run rail_input -- -max_total_time=600 -jobs=1`); new crashes become tests.
 - [ ] **Step 6:** results note: section "Corridor: after" with the tables, every dropped road with a sentence, the

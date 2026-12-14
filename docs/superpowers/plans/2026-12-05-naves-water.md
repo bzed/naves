@@ -234,7 +234,7 @@ solve has landed, its `water` rule takes the same levels); Test `crates/naves-co
 Test `crates/naves-core/tests/water.rs`
 
 **Interfaces:**
-- Consumes: `roadfit::fit_line` with `FitRules::water(catalog, class)` (overlap allowed as for roads, design call 5),
+- Consumes: `roadfit::fit_line_with` with `FitRules::water(catalog, class)` (`fit_line` takes no rules) (overlap allowed as for roads, design call 5),
   on the reaches' points as the network has them (moved lines included). The fit per reach runs in the build's pool
   and its result is cached per reach (key: the points, the surface profile, the class, the width, the piece set).
 - Produces: `pub fn surface_objects(net, levels, carved, catalog, seed) -> (Vec<PlacedObject>, Vec<Violation>)`:
