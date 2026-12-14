@@ -1440,7 +1440,7 @@ fn the_ring_of_a_junction_is_the_first_that_shares_a_stretch() {
     assert!((j_at.height - 100.0).abs() < 1e-6, "got {}", j_at.height);
 
     // Reversing the ring order must switch to `high_ring` (150 m).
-    net.rings = vec![high_ring, low_ring];
+    net.rings = vec![high_ring.clone(), low_ring];
     let j_high_first = find_junctions(&net, &graph, &base);
     let j_at = j_high_first
         .points
@@ -1448,4 +1448,38 @@ fn the_ring_of_a_junction_is_the_first_that_shares_a_stretch() {
         .find(|j| j.stretches.contains(&first_id) && j.stretches.contains(&second_id))
         .unwrap();
     assert!((j_at.height - 150.0).abs() < 1e-6, "got {}", j_at.height);
+
+    // Both rings share the exact same stretch: the first ring in `net.rings` must still win.
+    let same_low = Ring {
+        stretches: vec![idx_first],
+        centre: (100.0, 400.0),
+        radius: 25.0,
+        family: Family::City,
+        roundabout: true,
+    };
+    net.rings = vec![same_low.clone(), high_ring.clone()];
+    let j_same_low_first = find_junctions(&net, &graph, &base);
+    let j_at = j_same_low_first
+        .points
+        .iter()
+        .find(|j| j.stretches.contains(&first_id))
+        .unwrap();
+    assert!(
+        (j_at.height - 100.0).abs() < 1e-6,
+        "expected first ring (100 m), got {}",
+        j_at.height
+    );
+
+    net.rings = vec![high_ring, same_low];
+    let j_same_high_first = find_junctions(&net, &graph, &base);
+    let j_at = j_same_high_first
+        .points
+        .iter()
+        .find(|j| j.stretches.contains(&first_id))
+        .unwrap();
+    assert!(
+        (j_at.height - 150.0).abs() < 1e-6,
+        "expected first ring (150 m), got {}",
+        j_at.height
+    );
 }

@@ -409,9 +409,11 @@ impl Line {
         if dx > bound || dy > bound {
             return true;
         }
+        // `bound^2 <= 1e300 < f64::MAX`, preventing overflow when squaring.
         if bound <= 1e150 {
             let d2 = dx * dx + dy * dy;
             let b2 = bound * bound;
+            // `dx*dx + dy*dy` and `bound*bound` round to < 2e-15 relative; `1e-9` leaves a 1e6-ULP margin.
             if d2 > b2 * (1.0 + 1e-9) {
                 return true;
             }
@@ -468,8 +470,6 @@ impl Line {
         window: (f64, f64),
         first: usize,
         last: usize,
-        along: &[f64],
-        points: &[(f64, f64)],
     ) -> f64 {
         if last.saturating_sub(first) < SEED_BLOCKS * BLOCK {
             return f64::INFINITY;
@@ -482,9 +482,10 @@ impl Line {
         };
         let s_start = (b * BLOCK).max(first);
         let s_end = ((b + 1) * BLOCK).min(last);
-        let (Some(s_along), Some(s_points)) =
-            (along.get(s_start..=s_end), points.get(s_start..=s_end))
-        else {
+        let (Some(s_along), Some(s_points)) = (
+            self.along.get(s_start..=s_end),
+            self.points.get(s_start..=s_end),
+        ) else {
             return f64::INFINITY;
         };
         let mut seed_d2 = f64::INFINITY;
@@ -497,6 +498,7 @@ impl Line {
             if let Some((_, ex, ey, d2)) =
                 segment_nearest(point, window, [*s0, *s1], [*from, *to], f64::INFINITY)
             {
+                // Keep squared distances inside `[1e-200, 1e200]` to stay clear of subnormal underflow and `f64::MAX`.
                 if (1e-200..=1e200).contains(&d2) {
                     if d2 < seed_d2 {
                         seed_d2 = d2;
@@ -524,7 +526,9 @@ impl Line {
     /// The nearest point of the line among those whose arc length lies in `[lo, hi]`; of equal ones, the first.
     ///
     /// Looks only at the segments of the window (the arc lengths never decrease along the line) and passes
-    /// over blocks of segments whose box is farther than a distance already found.
+    /// over blocks of segments whose box is farther than a distance already found. Block pruning relies on
+    /// [`PRUNE_MARGIN_M`] (`1e-6 m`) absorbing segment-projection rounding, which holds bit-for-bit across
+    /// map-scale coordinates (`|x|, |y| <= ~1e8 m`; above `~1e9 m`, ULP rounding exceeds `1e-6 m`).
     ///
     /// Crate considered for the pruning: `rstar` (an R*-tree, 0.14.0, MIT or Apache-2.0, maintained by the georust
     /// group, many users). Not used: the query here is the nearest point of one polyline within a window of arc
@@ -557,9 +561,10 @@ impl Line {
         else {
             return best.finish(self);
         };
-        let seed = self.seed_distance(point, (lo, hi), first, last, along, points);
-        // Only apply the pre-division segment box reject when `point` is in normal map range so
-        // `1e-6` easily absorbs the 1-2 ULP rounding of `from + along * (to - from)`.
+        let seed = self.seed_distance(point, (lo, hi), first, last);
+        // For `|point| <= 1e7`, `from + along * (to - from)` (`0 <= along <= 1`) lies at most ~2 ULPs
+        // (`~2e-9 m`) outside `[min(from, to), max(from, to)]`, so `bx^2 + by^2` exceeds `ex^2 + ey^2`
+        // by at most `4e-9 * d + 4e-18`, which `1e-8 * d2 + 1e-6` (`box_cutoff_d2`) absorbs for every `d`.
         let use_box_reject = point.0.abs() <= 1e7 && point.1.abs() <= 1e7;
 
         let mut i = first;
@@ -715,6 +720,8 @@ impl NearestBest {
         }
         let best_upper = match self.dist {
             Some(d) => d,
+            // `d2` is in `[1e-200, 1e200]` (`<= 1e200` avoids overflow), and `sqrt` rounds by at most
+            // 0.5 ULP (~`1e-16`), so `*(1 + 1e-12)` is a strict upper bound on `ex.hypot(ey)`.
             None if self.d2 <= 1e200 => self.d2.sqrt() * (1.0 + 1e-12),
             _ => f64::INFINITY,
         };
@@ -724,6 +731,8 @@ impl NearestBest {
     /// Updates `self` if `(ex, ey)` is strictly closer; returns `true` when distance reaches zero.
     #[inline]
     fn consider(&mut self, j: usize, s: f64, ex: f64, ey: f64, d2: f64) -> bool {
+        // Keep `d2` inside `[1e-200, 1e200]`: safely above subnormal underflow (~`1e-308`) where `d2`
+        // can flush to zero for non-zero `(ex, ey)`, and safely below `f64::MAX` overflow (~`1.8e308`).
         if (1e-200..=1e200).contains(&d2)
             && (self.j.is_none() || (1e-200..=1e200).contains(&self.d2))
         {
@@ -756,6 +765,8 @@ impl NearestBest {
         self.d2 = d2;
         self.ex_ey = (ex, ey);
         self.dist = dist;
+        // `ex*ex + ey*ey` and `hypot` differ by at most ~`2e-15` relative, so outside the `1e-8` band
+        // the order of `d2` strictly matches `hypot`. `+ 1e-6` gives `>= 1 mm^2` absolute slack for small `d`.
         self.cutoff_upper = d2 * (1.0 + 1e-8);
         self.cutoff_lower = d2 * (1.0 - 1e-8);
         self.box_cutoff_d2 = self.cutoff_upper + 1e-6;
@@ -797,6 +808,7 @@ fn segment_nearest(
         return None;
     }
     let [from, to] = pts;
+    // `f64::INFINITY` disables pre-reject; finite values are `<= 1e200 * (1 + 1e-8) + 1e-6 < f64::MAX`.
     if box_cutoff_d2 <= 1e200 {
         let bx = (from.0.min(to.0) - point.0)
             .max(point.0 - from.0.max(to.0))
@@ -1923,43 +1935,6 @@ mod tests {
         }
     }
 
-    /// The scan over every segment that [`Line::nearest`] replaces.
-    fn scan(line: &Line, point: (f64, f64), lo: f64, hi: f64) -> Near {
-        let mut best = Near {
-            distance: f64::INFINITY,
-            s: lo,
-            tangent: 0.0,
-        };
-        for (i, pair) in line.points.windows(2).enumerate() {
-            let (Some(&s0), Some(&s1)) = (line.along.get(i), line.along.get(i + 1)) else {
-                continue;
-            };
-            if s1 < lo || s0 > hi {
-                continue;
-            }
-            let [from, to] = pair else { continue };
-            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-            let len2 = dx * dx + dy * dy;
-            let along = if len2 > 0.0 {
-                (((point.0 - from.0) * dx + (point.1 - from.1) * dy) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let s = (s0 + along * (s1 - s0)).clamp(lo, hi);
-            let along = if s1 > s0 { (s - s0) / (s1 - s0) } else { 0.0 };
-            let q = (from.0 + along * dx, from.1 + along * dy);
-            let distance = (point.0 - q.0).hypot(point.1 - q.1);
-            if distance < best.distance {
-                best = Near {
-                    distance,
-                    s,
-                    tangent: dx.atan2(dy),
-                };
-            }
-        }
-        best
-    }
-
     fn same(a: &Near, b: &Near) -> bool {
         a.distance.to_bits() == b.distance.to_bits()
             && a.s.to_bits() == b.s.to_bits()
@@ -2023,7 +1998,10 @@ mod tests {
                 for (lo, hi) in windows {
                     // `clamp` (also in the scan) panics for `lo > hi`; no caller passes one
                     let (lo, hi) = if lo > hi { (hi, lo) } else { (lo, hi) };
-                    let (new, old) = (line.nearest(point, lo, hi), scan(&line, point, lo, hi));
+                    let (new, old) = (
+                        line.nearest(point, lo, hi),
+                        line.nearest_reference(point, lo, hi),
+                    );
                     assert!(same(&new, &old), "round {round} window {lo} {hi}");
                 }
             }
@@ -2064,7 +2042,7 @@ mod tests {
         let line = Line::new(&points);
         let (new, old) = (
             line.nearest((5.0, 5.0), 0.0, line.length()),
-            scan(&line, (5.0, 5.0), 0.0, line.length()),
+            line.nearest_reference((5.0, 5.0), 0.0, line.length()),
         );
         assert!(same(&new, &old));
         assert!((new.s - 5.0).abs() < 1e-12);
@@ -2141,7 +2119,10 @@ mod tests {
             }
         }
         assert_eq!(queries, 5000);
+        nearest_edge_and_large_offset_cases();
+    }
 
+    fn nearest_edge_and_large_offset_cases() {
         // Equal distances to two segments, `-0.0` coordinates, and single-segment windows.
         let symmetric = Line::new(&[(0.0, 0.0), (0.0, 10.0), (10.0, 10.0), (10.0, 0.0)]);
         for (point, lo, hi) in [
@@ -2154,6 +2135,36 @@ mod tests {
             let want = symmetric.nearest_reference(point, lo, hi);
             assert!(same(&got, &want), "symmetric point {point:?} ({lo}, {hi})");
         }
+
+        // Large-coordinate shifts (`1e4`, `1e6`, `2e7`) exercise both the map-scale box-reject path
+        // and the `!use_box_reject` fallback path, plus a relative near-tie within `1e-8` that hits
+        // `NearestBest::consider`'s `hypot` fallback.
+        for shift in [(1e4, 1e4), (1e6, -1e6), (2e7, 2e7)] {
+            let shifted_pts: Vec<(f64, f64)> = (0..40)
+                .map(|i| {
+                    (
+                        shift.0 + f64::from(i) * 12.0,
+                        shift.1 + f64::from(i % 5) * 4.0,
+                    )
+                })
+                .collect();
+            let shifted = Line::new(&shifted_pts);
+            let query = (shift.0 + 185.0, shift.1 + 7.5);
+            let got = shifted.nearest(query, 0.0, shifted.length());
+            let want = shifted.nearest_reference(query, 0.0, shifted.length());
+            assert!(same(&got, &want), "shifted {shift:?}");
+        }
+        let near_tie = Line::new(&[
+            (0.0, 2.0 + 1e-10),
+            (10.0, 2.0 + 1e-10),
+            (10.0, 0.0),
+            (0.0, 0.0),
+        ]);
+        let tie_pt = (5.0, 1.0);
+        assert!(same(
+            &near_tie.nearest(tie_pt, 0.0, near_tie.length()),
+            &near_tie.nearest_reference(tie_pt, 0.0, near_tie.length())
+        ));
     }
 
     fn same_state(a: &State, b: &State) -> bool {

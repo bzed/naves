@@ -235,59 +235,65 @@ Recorded on `road-analysis 2048` (`RUSTFLAGS="-C force-frame-pointers=yes"`, `CA
 | 0.39 % | `0x000000000008eab1` |
 | 0.38 % | `0x000000000008ec20` |
 
-## 7. Task 2c: nearest points and junction rings without scanning (`c02c-joints`)
+## 7. Task 2c: nearest points, junction rings and junction height membership (`c02c2-joints`)
 
 Measured on Berchtesgaden at `terrain_size = 2048` (`NAVES_RAIL=on`, `NAVES_HEIGHT_SOLVE=joints`, without `NAVES_RAIL_ONLY`) against `c02-joints`:
 
-- Profiling `c02` (`perf annotate` and `-g` callgraphs on `c02.perf.data`, `55 268` samples) showed where the two targets actually spent their time:
+- Profiling `c02` (`perf annotate` and `-g` callgraphs on `c02.perf.data`, `55 268` samples) showed where the two targets spent their time:
   1. Inside `Line::nearest`, `40.12 %` of its samples were the two `partition_point` binary searches (`24.57 %` for `first`, `15.55 %` for `last`), while `hypot` (`8.52 %` of all samples) and `atan2` (`2.14 %` of all samples) ran on every improving segment and block box rather than only on the final winner. Hoisting `first` out of `expand`'s variant loop, reusing `(first, last)` for `mid` and consecutive equal-`reach` variants, galloping forward from `first` in `last_from`, comparing squared distances (`1e-200..=1e200`, `1e-8` tie band fallback to `hypot`), rejecting segments outside their bounding box before dividing, and deferring `hypot` and `atan2` to the winning segment leaves every `Near` bit-for-bit identical.
-  2. The `6.67 %` `BTreeSet<String>::is_disjoint` (+ `2.59 %` `BTreeMap<String, SetValZST>::Iter::next`) hotspot in `c02` sits in `naves_core::profile::holds::junction_heights` (re-evaluating `member(*i)` per joint across all junctions), whereas `junctions.rs` (`one_junction` ring lookup and `through_road` overlay arms) is `< 0.02 s` of `fn.junctions.find_junctions` (`3.296 s` in `c02`, `3.280 s` in `c02c`, nearly all in `held_links`). `junctions::merged` now builds a `BTreeMap<&str, usize>` of each stretch to its first ring index while preserving the first-in-`rings`-order winner; `profile::holds::junction_heights` was outside Task 2c's file scope and remains a clear follow-up.
-- `fn.roadfit.candidates`: `247.901 s` → `139.026 s` (`1.78×` faster).
-- `fn.roadfit.fit_line_with`: `262.258 s` → `153.609 s` (`1.71×` faster, `max 7.689 s`).
-- `BUILD rail=true solve=joints wall`: `304.8 s` → `195.8 s` (`1.56×` faster; `6.28×` faster than `c00-joints` `1230.7 s`).
-- End-to-end `road-analysis 2048` wall (`timed.py`): `553.7 s` → `370.1 s` (`1.50×` faster; `5.96×` faster than `c00-joints` `2205.7 s`), `maxrss 845 MiB`.
-- Equivalence proof: excluding `^TIM(E|ING) `, `^BUILD .* wall `, `^FITMEMO `, `^HEIGHTSOLVE `, and `^COST `, `c02c-joints.out` is byte-identical to both `c00-joints.out` and `c02-joints.out`.
+  2. The `BTreeSet<String>::is_disjoint` + `BTreeMap<String, SetValZST>::Iter::next` hotspot (`9.26 %` combined in `c02`, `13.71 %` in `c02c`) sat in `naves_core::profile::holds::junction_heights`, re-evaluating `member(*i)` per joint across all junctions; `junctions.rs` (`one_junction` ring lookup and `through_road` overlay arms) was `< 0.02 s`. `junctions::merged` builds a `BTreeMap<&str, usize>` of each stretch to its first ring index while preserving the first-in-`rings`-order winner. Precomputing junction membership (`is_member` + `members`) once per `junction_heights` call and guarding `overlay_joints`'s `is_disjoint` check behind cheap scalar checks cut `is_disjoint` to `0.46 %` in `c02c2`, dropping `fn.profile_holds.chain_holds` from `9.807 s` to `0.440 s`, `fn.junctions.held_links` from `9.810 s` to `0.442 s`, `fn.profile.chain_of` from `7.146 s` to `0.355 s`, and `fn.profile.solve_clearing_tied` from `4.609 s` to `1.468 s`.
+- `fn.roadfit.candidates`: `247.901 s` → `139.262 s` (`1.78×` faster; `139.026 s` in `c02c`).
+- `fn.roadfit.fit_line_with`: `262.258 s` → `153.725 s` (`1.71×` faster, `max 7.664 s`; `153.609 s` in `c02c`).
+- `fn.profile_holds.chain_holds`: `9.807 s` (`c02c`) → `0.440 s` (`22.3×` faster).
+- `BUILD rail=true solve=joints wall`: `304.8 s` → `195.8 s` (`c02c`) → `183.5 s` (`c02c2`, `1.66×` faster than `c02`; `6.71×` faster than `c00-joints` `1230.7 s`).
+- End-to-end `road-analysis 2048` wall (`timed.py`): `553.7 s` → `370.1 s` (`c02c`) → `311.3 s` (`c02c2`, `1.78×` faster than `c02`; `7.09×` faster than `c00-joints` `2205.7 s`), `maxrss 851 MiB`.
+- Equivalence proof: excluding `^TIM(E|ING) `, `^BUILD .* wall `, `^FITMEMO `, `^HEIGHTSOLVE `, and `^COST `, `c02c2-joints.out` is byte-identical to `c00-joints.out` and `c02c-joints.out`.
 
-| Span | `c02-joints` calls | `c02-joints` total (s) | `c02c-joints` calls | `c02c-joints` total (s) | `c02c-joints` max (s) |
+| Span | `c02-joints` total (s) | `c02c-joints` total (s) | `c02c2-joints` calls | `c02c2-joints` total (s) | `c02c2-joints` max (s) |
 |---|---:|---:|---:|---:|---:|
-| `stage.place_roads` | 1 | 302.969 | 1 | 193.976 | 193.976 |
-| `fn.roadfit.fit_memo` | 10922 | 262.283 | 10922 | 153.634 | 7.689 |
-| `fn.roadfit.fit_line_with` | 3323 | 262.258 | 3323 | 153.609 | 7.689 |
-| `fn.roadfit.beam_search` | 3323 | 261.172 | 3323 | 152.549 | 7.687 |
-| `fn.roadfit.beam_step` | 142836 | 261.029 | 142836 | 152.409 | 0.023 |
-| `fn.roadfit.candidates` | 142836 | 247.901 | 142836 | 139.026 | 0.021 |
-| `fn.roadfit.beam_prune` | 142836 | 13.033 | 142836 | 13.290 | 0.004 |
-| `stage.place_once` | 1 | 206.189 | 1 | 132.077 | 132.077 |
-| `fn.roadplace.place_network` | 1 | 191.658 | 1 | 117.616 | 117.616 |
-| `fn.roadplace.place_with_shifts` | 3 | 191.655 | 3 | 117.613 | 113.570 |
-| `fn.roadplace.end_depth` | 1314 | 106.695 | 1314 | 65.971 | 5.210 |
-| `fn.generate.place_rails` | 2 | 95.186 | 2 | 60.298 | 39.142 |
-| `stage.place_rails` | 1 | 57.782 | 1 | 39.189 | 39.189 |
-| `stage.place_rails_water` | 1 | 37.543 | 1 | 21.251 | 21.251 |
-| `fn.junctions.find_junctions` | 1 | 3.296 | 1 | 3.280 | 3.280 |
+| `stage.place_roads` | 302.969 | 193.976 | 1 | 181.780 | 181.780 |
+| `fn.roadfit.fit_memo` | 262.283 | 153.634 | 10922 | 153.750 | 7.664 |
+| `fn.roadfit.fit_line_with` | 262.258 | 153.609 | 3323 | 153.725 | 7.664 |
+| `fn.roadfit.beam_search` | 261.172 | 152.549 | 3323 | 152.685 | 7.662 |
+| `fn.roadfit.beam_step` | 261.029 | 152.409 | 142836 | 152.548 | 0.023 |
+| `fn.roadfit.candidates` | 247.901 | 139.026 | 142836 | 139.262 | 0.021 |
+| `fn.roadfit.beam_prune` | 13.033 | 13.290 | 142836 | 13.191 | 0.003 |
+| `stage.place_once` | 206.189 | 132.077 | 1 | 119.511 | 119.511 |
+| `fn.roadplace.place_network` | 191.658 | 117.616 | 1 | 117.561 | 117.561 |
+| `fn.roadplace.place_with_shifts` | 191.655 | 117.613 | 3 | 117.558 | 113.492 |
+| `fn.roadplace.end_depth` | 106.695 | 65.971 | 1314 | 65.929 | 5.185 |
+| `fn.generate.place_rails` | 95.186 | 60.298 | 2 | 60.677 | 39.416 |
+| `stage.place_rails` | 57.782 | 39.189 | 1 | 39.461 | 39.461 |
+| `stage.place_rails_water` | 37.543 | 21.251 | 1 | 21.355 | 21.355 |
+| `fn.profile.solve_clearing_tied` | — | 4.609 | 1 | 1.468 | 1.468 |
+| `fn.junctions.held_links` | — | 9.810 | 3 | 0.442 | 0.149 |
+| `fn.profile_holds.chain_holds` | — | 9.807 | 3918 | 0.440 | 0.001 |
+| `fn.profile.chain_of` | — | 7.146 | 5244 | 0.355 | 0.001 |
+| `fn.profile_holds.ramp_joints` | — | 3.561 | 5244 | 0.277 | 0.001 |
+| `fn.profile_holds.overlay_joints` | — | 0.264 | 5220 | 0.193 | 0.000 |
+| `fn.junctions.find_junctions` | 3.296 | 3.280 | 1 | 0.174 | 0.174 |
 
-### Sampling profile after Task 2c (`perf record -F 99 -g`, `c02c`, `36 957` samples, `>= 0.3 %`)
+### Sampling profile after Task 2c (`perf record -F 99 -g`, `c02c2`, `31 142` samples, `>= 0.3 %`)
 
 | Overhead | Symbol |
 |---:|---|
-| 37.49 % | `<naves_core::roadfit::Line>::nearest_in` |
-| 14.69 % | `naves_core::roadfit::search` |
-| 9.87 % | `BTreeSet<String>::is_disjoint` |
-| 3.84 % | `BTreeMap<String, SetValZST>::Iter::next` |
-| 2.17 % | `hypot` |
-| 2.03 % | `clarabel::...::QDLDLFactorisation::solve` |
-| 1.63 % | `hypot` |
-| 1.54 % | `round` |
-| 1.52 % | `BTreeMap<(i64, i64, i64, i64), SetValZST>::insert` (`seen`) |
-| 1.17 % | `clarabel::algebra::csc::matrix_math::_csc_symv_unsafe` |
-| 1.12 % | `compiler_builtins::math::libm_math::fmod::fmod` |
-| 0.95 % | `core::slice::sort::unstable::quicksort::quicksort::<Candidate>` (`prune`) |
-| 0.93 % | `clarabel::qdldl::qdldl::_factor` |
-| 0.79 % | `clarabel::...::DirectLDLKKTSolver::solve` |
-| 0.58 % | `atan2f32x` |
-| 0.57 % | `atan2f32x` |
-| 0.36 % | `floor` |
-| 0.36 % | `fmod` |
-| 0.34 % | `0x000000000008e7b3` |
-| 0.33 % | `junction_heights` iterator `try_fold` |
-| 0.32 % | `core::slice::sort::shared::smallsort::insertion_sort_shift_left::<Candidate>` |
+| 43.93 % | `<naves_core::roadfit::Line>::nearest_in` |
+| 17.28 % | `naves_core::roadfit::search` |
+| 2.64 % | `hypot` |
+| 2.27 % | `clarabel::...::QDLDLFactorisation::solve` |
+| 1.96 % | `hypot` |
+| 1.85 % | `BTreeMap<(i64, i64, i64, i64), SetValZST>::insert` (`seen`) |
+| 1.75 % | `round` |
+| 1.41 % | `compiler_builtins::math::libm_math::fmod::fmod` |
+| 1.34 % | `clarabel::algebra::csc::matrix_math::_csc_symv_unsafe` |
+| 1.11 % | `clarabel::qdldl::qdldl::_factor` |
+| 1.10 % | `core::slice::sort::unstable::quicksort::quicksort::<Candidate>` (`prune`) |
+| 0.93 % | `clarabel::...::DirectLDLKKTSolver::solve` |
+| 0.70 % | `atan2f32x` |
+| 0.63 % | `atan2f32x` |
+| 0.49 % | `0x000000000008e7b3` |
+| 0.48 % | `floor` |
+| 0.46 % | `BTreeSet<String>::is_disjoint` |
+| 0.44 % | `fmod` |
+| 0.35 % | `core::slice::sort::shared::smallsort::insertion_sort_shift_left::<Candidate>` |
+| 0.30 % | `0x000000000008e720` |

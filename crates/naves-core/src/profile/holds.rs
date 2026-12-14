@@ -240,20 +240,29 @@ pub(super) fn junction_heights(
     let count = chain.at.len();
     let roads = chain.legs.as_slice();
     let ids = stretch_ids(net, roads);
-    let member = |index: usize| {
-        !check
-            || junctions
-                .points
-                .get(index)
-                .is_some_and(|j| j.stretches.is_empty() || !j.stretches.is_disjoint(&ids))
+    let (is_member, members): (Vec<bool>, Vec<usize>) = if check {
+        let mut flags = Vec::with_capacity(junctions.points.len());
+        let mut indices = Vec::new();
+        for (i, j) in junctions.points.iter().enumerate() {
+            let m = j.stretches.is_empty() || !j.stretches.is_disjoint(&ids);
+            flags.push(m);
+            if m {
+                indices.push(i);
+            }
+        }
+        (flags, indices)
+    } else {
+        (
+            vec![true; junctions.points.len()],
+            (0..junctions.points.len()).collect(),
+        )
     };
+    let member = |index: usize| is_member.get(index).copied().unwrap_or(false);
     // the nearest junction to a point that this chain belongs to, within the reach beyond its patch
     let nearest = |point: (f64, f64), reach: f64| {
-        junctions
-            .points
+        members
             .iter()
-            .enumerate()
-            .filter(|(i, _)| member(*i))
+            .filter_map(|&i| junctions.points.get(i).map(|j| (i, j)))
             .map(|(i, j)| (i, (j.at.0 - point.0).hypot(j.at.1 - point.1), j.patch_m))
             .filter(|(_, d, patch)| *d <= patch + reach)
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -384,7 +393,6 @@ pub(super) fn junction_heights(
             }
         }
     }
-    let members: Vec<usize> = (0..junctions.points.len()).filter(|i| member(*i)).collect();
     hold_beside(chain, junctions, &members, &ids, &mut held);
     held
 }
@@ -783,9 +791,12 @@ fn overlay_joints(
             .is_some_and(|r| r.kind == PlacedKind::Piece)
     };
     for (index, junction) in junctions.points.iter().enumerate() {
-        let member = junction.stretches.is_empty() || !junction.stretches.is_disjoint(ids);
         let radius = junction.patch_m - PATCH_INSET_M;
-        if junction.kind != JunctionKind::Overlay || junction.fixed || !member || radius <= 0.0 {
+        if junction.kind != JunctionKind::Overlay
+            || junction.fixed
+            || radius <= 0.0
+            || (!junction.stretches.is_empty() && junction.stretches.is_disjoint(ids))
+        {
             continue;
         }
         let (cx, cy) = junction.at;
@@ -1026,4 +1037,146 @@ struct Pass {
     from: (f64, f64),
     /// From the first joint to the last.
     direction: (f64, f64),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::Family;
+    use crate::junctions::Junction;
+    use crate::roadfit::Pose;
+    use crate::roadplace::{PlacedRoad, Slot};
+
+    fn test_road(stretch: &str, index: u32, kind: PlacedKind, x0: f64, x1: f64) -> PlacedRoad {
+        let pose = |x: f64| Pose {
+            x,
+            y: 100.0,
+            heading: 0.0,
+        };
+        PlacedRoad {
+            slot: Slot {
+                stretch: stretch.to_string(),
+                index,
+            },
+            kind,
+            family: Family::Asf3,
+            drivable: true,
+            model: "m".to_string(),
+            origin: pose(x0),
+            start: pose(x0),
+            end: pose(x1),
+            width: 6.0,
+            scale: 1.0,
+            abreast: 1,
+        }
+    }
+
+    fn test_junction(x: f64, y: f64, height: f64, patch_m: f64, stretches: &[&str]) -> Junction {
+        Junction {
+            at: (x, y),
+            kind: JunctionKind::Join,
+            ground: height,
+            height,
+            rank: 3,
+            patch_m,
+            stretches: stretches.iter().map(|s| (*s).to_string()).collect(),
+            lower: BTreeSet::new(),
+            gradient: (0.0, 0.0),
+            tilt_axis: None,
+            tilt_cap: 0.0,
+            fixed: false,
+        }
+    }
+
+    fn test_hold(rule: HoldRule, junction: usize, height: f64, x: f64) -> Hold {
+        Hold {
+            rule,
+            junction,
+            height,
+            at: (x, 100.0),
+        }
+    }
+
+    #[test]
+    fn junction_heights_matches_per_joint_membership() {
+        let net = PlacedNetwork {
+            roads: vec![
+                test_road("a", 0, PlacedKind::Junction, 0.0, 10.0),
+                test_road("a", 1, PlacedKind::Piece, 10.0, 30.0),
+                test_road("a", 2, PlacedKind::Piece, 30.0, 50.0),
+                test_road("b", 0, PlacedKind::Piece, 50.0, 70.0),
+                test_road("b", 1, PlacedKind::Piece, 70.0, 90.0),
+                test_road("b", 2, PlacedKind::Piece, 90.0, 110.0),
+            ],
+            ..PlacedNetwork::default()
+        };
+        let chain = Chain {
+            legs: vec![0, 1, 2, 3, 4, 5],
+            joints: vec![
+                (0.0, 100.0, 0),
+                (10.0, 100.0, 1),
+                (30.0, 100.0, 2),
+                (50.0, 100.0, 3),
+                (70.0, 100.0, 4),
+                (90.0, 100.0, 5),
+                (110.0, 100.0, 6),
+            ],
+            at: vec![
+                (0.0, 100.0),
+                (10.0, 100.0),
+                (30.0, 100.0),
+                (50.0, 100.0),
+                (70.0, 100.0),
+                (90.0, 100.0),
+                (110.0, 100.0),
+            ],
+            spacing: vec![10.0, 20.0, 20.0, 20.0, 20.0, 20.0],
+            deck: vec![None; 7],
+            // var 2 has a pre-tagged patch hold to junction 1 (non-member when check=true)
+            patch: vec![None, None, Some(1), None, None, None, None],
+        };
+        let junctions = Junctions {
+            points: vec![
+                // 0: member for junction piece at centre (5, 100)
+                test_junction(5.0, 100.0, 101.0, 5.0, &["a"]),
+                // 1: non-member right on top of var 2 (ignored when check=true)
+                test_junction(30.0, 100.0, 202.0, 5.0, &["other"]),
+                // 2: empty stretches (wildcard member) in patch of var 3
+                test_junction(50.0, 100.0, 103.0, 4.0, &[]),
+                // 3: member beside segment (70,100)-(90,100), triggers HoldRule::Arm on var 4
+                test_junction(74.0, 108.0, 104.0, 3.0, &["b"]),
+                // 4: member at chain end (110, 100), beyond patch_m (4) but within patch_m + HOLD_M (8)
+                test_junction(115.0, 100.0, 105.0, 4.0, &["b"]),
+            ],
+            ..Junctions::default()
+        };
+
+        let checked = junction_heights(&net, &chain, 3.0, 3.125, &junctions, true);
+        assert_eq!(
+            checked,
+            vec![
+                Some(test_hold(HoldRule::Piece, 0, 101.0, 0.0)),
+                Some(test_hold(HoldRule::Piece, 0, 101.0, 10.0)),
+                None,
+                Some(test_hold(HoldRule::Patch, 2, 103.0, 50.0)),
+                Some(test_hold(HoldRule::Arm, 3, 104.0, 70.0)),
+                None,
+                Some(test_hold(HoldRule::End, 4, 105.0, 110.0)),
+            ]
+        );
+
+        let unchecked = junction_heights(&net, &chain, 3.0, 3.125, &junctions, false);
+        assert_eq!(
+            unchecked,
+            vec![
+                Some(test_hold(HoldRule::Piece, 0, 101.0, 0.0)),
+                Some(test_hold(HoldRule::Piece, 0, 101.0, 10.0)),
+                Some(test_hold(HoldRule::Patch, 1, 202.0, 30.0)),
+                Some(test_hold(HoldRule::Patch, 2, 103.0, 50.0)),
+                Some(test_hold(HoldRule::Arm, 3, 104.0, 70.0)),
+                None,
+                Some(test_hold(HoldRule::End, 4, 105.0, 110.0)),
+            ]
+        );
+    }
 }
