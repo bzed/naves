@@ -203,10 +203,10 @@ DayZ Server install needs its `addons/structures_roads.pbo` (the road pieces, th
 panels); `sakhal/addons/structures_sakhal.pbo` (the bridges `bridge_wood2` and `bridge_concrete3`) and
 `addons/structures_industrial.pbo` (the concrete pipe) are read too, and a build without them says so and goes on
 without those parts. The rail archives (`addons/structures_rail.pbo`, `addons/structures_rail_bliss.pbo`) are read
-for the railways of a later release; a build with the rail stage on says when they are missing, a build without it
-(every build of this release) does not, and nothing is built from them yet. Folder names are found in any case (`Addons` on a client install). Náves lists each
-archive and takes out only the models it needs, once (the result is cached per user and rebuilt when one of the
-archives changes, appears or goes). No model of the game is ever copied into your mod.
+for the railways of the map; a build says when they are missing, unless its rail stage is off. Folder names are found
+in any case (`Addons` on a client install). Náves lists each archive and takes out only the models it needs, once (the
+result is cached per user and rebuilt when one of the archives changes, appears or goes). No model of the game is ever
+copied into your mod.
 
 What is built, from the `highway` tag:
 
@@ -811,9 +811,10 @@ and `naves build` once more to pack the new mesh.
 
 ## Railways
 
-**The rail stage is off in this release**, so a build leaves railways out and its output does not change; nothing in
-this section appears in the files of a build yet. With the stage on (the tests and the in-game checks turn it on, the
-release does not), the railways of the OpenStreetMap copy are built with the roads:
+**Railways are built**: the `railway` ways of the OpenStreetMap copy become the game's own track pieces, laid along the
+line, beside the roads and solved with them, with the terrain shaped to their bed. The stage is on
+(`RAIL_ENABLED`, switched on by the maintainer, spec 5.9) and there is no option that turns it off for a build — a
+project without rail ways simply gets none. What is built:
 
 - **Track.** Every railway stretch (between switches, bridge changes and the map's edge) is laid with the game's rail
   pieces, the standard set or, for a narrow-gauge line and for a spur or industrial line the standard set cannot follow,
@@ -839,13 +840,14 @@ release does not), the railways of the OpenStreetMap copy are built with the roa
   and the roads and rails are solved together. See [`[rail]`](project-file.md#rail) for `max_grade` and the rules for
   crossings, bridges and the objects.
 
-The checks of the rail stage are findings of their own, listed in [Troubleshooting](troubleshooting.md#railways):
+The checks of the rail stage are findings of their own, listed in [Troubleshooting](troubleshooting.md#railways), whose
+[Known limits](troubleshooting.md#known-limits) name what is still open:
 `rail_gap`, `rail_kink`, `rail_switch_plain`, `rail_point_lost`, `rail_piece_on_road`, `rail_in_water`, `rail_tunnel_omitted`, `rail_grade`, `rail_grade_change`,
 `rail_earthwork_large`, `rail_bridge_not_built`, `rail_clearance`, `rail_level_crossing_step` and `road_rail_conflict`.
 No railway object is placed outside the map: what a chain of bridge models would reach past the map's edge is left out
 and reported as `rail_gap`.
 
-A build with the stage on adds a `rail` section to `build/report.json` (a build without it has none): `track_km` and
+A build with a railway adds a `rail` section to `build/report.json` (a build without one has none): `track_km` and
 `trackbed_km`, `pieces` and `pieces_per_km`, `max_grade` and `max_grade_change` of the solved track, `cut_m3` and
 `fill_m3` (the earth moved under the beds, the slopes beside them not counted), the `crossings` (`level`, the
 `level_blocks` among them that got a block, and `separated`), the numbers of `bridges`, `signals` and `platforms`, and the

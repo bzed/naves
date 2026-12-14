@@ -16,11 +16,12 @@ use crate::roadnet::{NO_NODE, RoadGraph, polyline_length};
 /// `grade_ceiling` of both rail families (see [`crate::limits::grade_ceiling`]).
 pub const RAIL_MAX_GRADE: f64 = 0.04;
 
-/// Whether railways are built: off until the rail stages were checked in the game (spec 5.9).
+/// Whether railways are built: on, the maintainer's decision of 2026-12-13, after the rail stages were checked in the
+/// game (spec 5.9).
 ///
-/// Read through `naves_export::generate::Stages::rail`. With it off no rail feature reaches the build and the output
-/// is the same as without the railway in the OpenStreetMap data.
-pub const RAIL_ENABLED: bool = false;
+/// Read through `naves_export::generate::Stages::rail`. With it off (`Stages { rail: false, .. }`) no rail feature
+/// reaches the build and the output is the same as without the railway in the OpenStreetMap data.
+pub const RAIL_ENABLED: bool = true;
 
 /// The largest change of grade (rise over run) between two neighbouring rail pieces: 0.5 % (spec 5.2).
 pub const RAIL_GRADE_CHANGE: f64 = 0.005;

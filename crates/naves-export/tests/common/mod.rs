@@ -20,7 +20,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use naves_core::project::Project;
-use naves_export::generate::Stages;
+use naves_export::generate::{Generated, Stages};
 use naves_export::testing::FakeEnv;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
@@ -540,6 +540,92 @@ pub fn stages(rail: bool) -> Stages {
         rail,
         ..Stages::default()
     }
+}
+
+/// The golden text of a generation: one line per object (`id model x y z yaw pitch scale`, the position and the height in
+/// map metres to the millimetre, the yaw and the pitch as degrees to 0.001 with the pitch nose up), then one line per
+/// finding (`rule id message`: the rule's variant, its id and the message), then the warnings, sorted, so that a change
+/// to what a build makes, where it stands or what it finds shows line by line.
+pub fn golden_text(out: &Generated) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for ((object, height), pitch) in out.objects.iter().zip(&out.heights).zip(&out.pitches) {
+        let id = object
+            .id
+            .as_ref()
+            .map_or_else(|| "-".to_string(), ToString::to_string);
+        writeln!(
+            text,
+            "{id} {} {:.3} {:.3} {:.3} {:.3} {:.3} {:.3}",
+            object.model,
+            object.x,
+            object.y,
+            height,
+            object.yaw.to_degrees(),
+            pitch.to_degrees(),
+            object.scale
+        )
+        .unwrap();
+    }
+    for violation in &out.violations {
+        writeln!(
+            text,
+            "{:?} {} {}",
+            violation.rule,
+            violation.rule.id(),
+            violation.message
+        )
+        .unwrap();
+    }
+    let mut warnings: Vec<&str> = out.warnings.iter().map(String::as_str).collect();
+    warnings.sort_unstable();
+    for warning in warnings {
+        writeln!(text, "{warning}").unwrap();
+    }
+    text
+}
+
+/// Asserts that `text` is what the golden `tests/data/<file>` holds. `NAVES_BLESS=1` writes it instead; the diff that
+/// leaves is the build's output, so read it.
+pub fn assert_golden(file: &str, text: &str) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(file);
+    if std::env::var_os("NAVES_BLESS").is_some() {
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        !want.is_empty(),
+        "{}: no golden there; NAVES_BLESS=1 writes it from this build",
+        path.display()
+    );
+    if want == text {
+        return;
+    }
+    let line = want
+        .lines()
+        .zip(text.lines())
+        .position(|(golden, build)| golden != build);
+    let difference = match line {
+        Some(line) => format!(
+            "line {} differs\n  golden: {:?}\n  build:  {:?}",
+            line + 1,
+            want.lines().nth(line).unwrap_or(""),
+            text.lines().nth(line).unwrap_or("")
+        ),
+        None => format!(
+            "the golden has {} lines, the build {}",
+            want.lines().count(),
+            text.lines().count()
+        ),
+    };
+    assert!(
+        want == text,
+        "{}: {difference} (NAVES_BLESS=1 rewrites the golden)",
+        path.display()
+    );
 }
 
 /// Every file under `root`, relative path and bytes, sorted by path.

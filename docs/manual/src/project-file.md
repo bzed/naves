@@ -222,7 +222,7 @@ memory than `"joints"`, and the default may change once the two solves have been
 
 ## `[rail]`
 
-How railways are built. The railway stage is off in this release, so these settings have no effect on a build yet.
+How railways are built (they are built: the rail stage is on, and a project without rail ways gets none).
 
 | Field | Default | Valid values |
 |---|---|---|

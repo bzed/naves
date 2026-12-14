@@ -7,10 +7,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 # Railways: measured and checked in the game
 
 The rail stage of `docs/superpowers/plans/2026-12-05-naves-railways.md` (spec
-`docs/superpowers/specs/2026-11-28-rail-and-water-design.md`, sections 5.x) is built and ships **off**
-(`naves_core::rail::RAIL_ENABLED = false`). This note records what was measured on the Berchtesgaden example, what the
-game check showed, the design rulings a later reader needs, and what is open before the switch can be turned on. The
-maintainer decides on `RAIL_ENABLED = true`.
+`docs/superpowers/specs/2026-11-28-rail-and-water-design.md`, sections 5.x) is built. **It is on since this commit**
+(`naves_core::rail::RAIL_ENABLED = true`, the maintainer's decision of 2026-12-13, spec 5.9), so a build lays railways;
+this note was written while the stage was off, and its figures stand as measured. It records what was measured on the
+Berchtesgaden example, what the game check showed, the design rulings a later reader needs, and what was open before the
+switch was turned on; the manual names the items of section 5 that stayed open as known limits
+(`docs/manual/src/troubleshooting.md`, "Railways").
 
 All figures are for the example at `terrain_size` 2048 (horizontal and height scale 1:2), rail stage on, measured
 with `cargo run --release -p naves-export --example road-analysis 2048` and `NAVES_RAIL=on`, `NAVES_RAIL_ONLY=1`,

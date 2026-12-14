@@ -118,7 +118,30 @@ reports it, not the GUI or the MCP tools.
 
 ## Railways
 
-Railways are built only when the rail stage is on (it is off in this release, so none of this appears yet).
+The railways of the OpenStreetMap copy are built with the roads ([getting-started](getting-started.md#railways) says
+what is built and what stands beside the track); these are the findings they report.
+
+### Known limits
+
+These are open while the corridor work runs
+(`docs/superpowers/specs/2026-12-13-rail-road-corridor-design.md`, section 10), and a build tells each where it hits:
+
+- **No turnouts on a map scaled 1:2** (ruling R32): at a horizontal scale of 1:2 a station yard's track spacing is
+  halved while the turnout pieces keep their size, so no turnout fits and a switch stays plain track
+  (`rail_switch_plain`). A yard widened by hand or a map at 1:1 gives the turnouts room.
+- **The narrow-gauge fallback** (spec 5.2): a narrow-gauge line the small set cannot follow falls back to the standard
+  pieces. Over a level crossing that looked wrong in the game check (the two sets stand at different heights), so there
+  the pieces that would stand on the road are left out instead (`rail_piece_on_road`).
+- **The grid height solve can leave a step at a level crossing:** up to 0.13 m at the two crossings of the
+  Berchtesgaden example, reported as `rail_level_crossing_step` (the joint solve holds them).
+- **Rail bridges are not laid in the grid height solve:** their decks follow the bridge fit only. Rows for them raised
+  the grid's max grade from 0.04 to 2.74 and added two `rail_grade` findings at a bridge end, so they stay out until
+  that is fixed (results note, open item 6).
+- **Track stands on a road where the road does not give way:** the road is not moved yet (the corridor step moves it),
+  so a main line can keep its ballast on a road over long runs; a piece whose centre line runs inside a road's surface
+  is left out and told (`rail_piece_on_road`), and a run longer than three pieces is kept and reported with its metres.
+
+### The findings
 
 **`rail_gap` (warning)**
 A railway stretch that no set of track pieces can follow: a curve tighter than the pieces turn, or a line that the
@@ -675,9 +698,8 @@ are less than 1 m or more than 200 m apart, or that cannot be read is left out; 
 The Sakhal archive (`sakhal/addons/structures_sakhal.pbo`), the industrial archive
 (`addons/structures_industrial.pbo`) or one of the rail archives (`addons/structures_rail.pbo`,
 `addons/structures_rail_bliss.pbo`) is missing, or a model in it; the build goes on without those parts. The rail
-archives are read for the railways of a later release; nothing is built from them yet, and a build with the rail stage
-off (every build of this release) does not warn about a missing or unreadable rail archive; a rail model that is
-read but cannot be measured is still named in the warnings.
+archives are read for the railways, and a build whose rail stage is off does not warn about a missing or unreadable rail
+archive; a rail model that is read but cannot be measured is still named in the warnings.
 
 
 **`edit_broken` (warning)**

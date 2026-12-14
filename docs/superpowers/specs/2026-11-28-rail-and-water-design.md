@@ -395,6 +395,10 @@ steps, **railways and water each ship behind a switch** (`RAIL_ENABLED`, `WATER_
 `..._ENABLED`) **[my call]**, off until a game check of the example; a test pins that the build is unchanged with both
 off. The maintainer turns them on.
 
+**Update 2026-12-13:** railways are **on** (`RAIL_ENABLED = true`, the maintainer's decision of 2026-12-13, after the
+game check of the example). A build without them is `Stages { rail: false, .. }`, which the tests use; the rail-off
+identity test stays. Water keeps its switch (`WATER_ENABLED`).
+
 ### 5.10 Randomness and identity
 
 Streambed variants, stone groups and platform sides that are chosen at random use the project's seed with the

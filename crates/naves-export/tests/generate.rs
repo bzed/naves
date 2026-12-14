@@ -12,7 +12,8 @@ mod common;
 use std::path::Path;
 
 use common::{
-    MAP_M, Ways, copy_dir, project, project_full, project_with, quiet, setup, stages, tree,
+    MAP_M, Ways, assert_golden, copy_dir, golden_text, project, project_full, project_with, quiet,
+    setup, stages, tree,
 };
 use naves_core::features::FeatureKind;
 use naves_core::project::Project;
@@ -23,8 +24,8 @@ use naves_export::generate::{Stages, generate_with};
 #[test]
 fn the_default_follows_the_constant() {
     assert_eq!(Stages::DEFAULT.rail, RAIL_ENABLED);
-    // the switch ships off until the rails were checked in the game (spec 5.9)
-    assert_eq!(format!("{RAIL_ENABLED}"), "false");
+    // railways are built: the maintainer switched the stage on (spec 5.9, 2026-12-13)
+    assert_eq!(format!("{RAIL_ENABLED}"), "true");
 }
 
 #[test]
@@ -80,6 +81,19 @@ fn with_rail_off_the_build_is_unchanged() {
     for ((name, left), (_, right)) in a.iter().zip(&b) {
         assert!(left == right, "{name} differs");
     }
+}
+
+#[test]
+fn the_rail_fixture_builds_the_golden() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let out = generate_with(&proj, &p, &env.tools(), Stages::DEFAULT, &quiet).unwrap();
+    assert!(
+        out.features
+            .iter()
+            .any(|f| matches!(f.kind, FeatureKind::Rail { .. }))
+    );
+    assert_golden("rail_on_golden.txt", &golden_text(&out));
 }
 
 #[test]

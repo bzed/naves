@@ -20,6 +20,8 @@
 //! grouped by rule with the ten worst). Without the variable nothing of it runs. `NAVES_RAIL_ONLY=1` ends the run after
 //! the block. The height solve of that build is the one `NAVES_HEIGHT_SOLVE` names.
 //!
+//! The road measurement below carries the railways as a build does; `NAVES_RAIL=off` measures the roads alone.
+//!
 //! `NAVES_HEIGHT_SOLVE=joints|grid` chooses the height solve the run measures. `joints` (the default) is the
 //! build's per-joint solve and the terrain shaped to it; `grid` is the build's grid height solve (`[roads]
 //! height_solve = "grid"`), which prints `GRIDSOLVE unknowns U rows R nonzeros N solver S s total T s`, one
@@ -171,8 +173,9 @@ struct Seg {
     bridge: bool,
 }
 
-/// The stages of the road graph from `STAGES` (`off`, `plan`, `smooth` or `plan+smooth`): the build's own
-/// switches when the variable is not set.
+/// The stages of the road graph from `STAGES` (`off`, `plan`, `smooth` or `plan+smooth`) and the rail stage from
+/// `NAVES_RAIL` (`off` measures the roads without the railways, on is what a build does): the build's own switches when
+/// the variables are not set.
 fn stages_from_env() -> Stages {
     // the lot stage: `LOTS=on` or `LOTS=off` overrides the constant
     let lots = match std::env::var("LOTS").ok().as_deref() {
@@ -180,41 +183,35 @@ fn stages_from_env() -> Stages {
         Some("off") => false,
         _ => LOTS_ENABLED,
     };
+    // the railways are on as in a build, unless `NAVES_RAIL=off` asks for the road-only graph
+    let base = Stages {
+        rail: std::env::var("NAVES_RAIL").ok().as_deref() != Some("off"),
+        lots,
+        ..Stages::DEFAULT
+    };
     let Ok(value) = std::env::var("STAGES") else {
-        return Stages {
-            rail: false,
-            lots,
-            ..Stages::DEFAULT
-        };
+        return base;
     };
     match value.as_str() {
         "off" => Stages {
-            rail: false,
             reroute: false,
             smooth: false,
-            lots,
-            ..Stages::DEFAULT
+            ..base
         },
         "plan" => Stages {
-            rail: false,
             reroute: true,
             smooth: false,
-            lots,
-            ..Stages::DEFAULT
+            ..base
         },
         "smooth" => Stages {
-            rail: false,
             reroute: false,
             smooth: true,
-            lots,
-            ..Stages::DEFAULT
+            ..base
         },
         "plan+smooth" => Stages {
-            rail: false,
             reroute: true,
             smooth: true,
-            lots,
-            ..Stages::DEFAULT
+            ..base
         },
         other => {
             eprintln!("STAGES must be off, plan, smooth or plan+smooth, not {other:?}");
@@ -446,7 +443,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
             &catalog,
             &base,
             Stages {
-                rail: false,
+                rail: stages.rail,
                 reroute: false,
                 smooth: false,
                 lots: stages.lots,
