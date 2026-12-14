@@ -13,12 +13,11 @@ First baseline measurement for the corridor plan (`docs/superpowers/plans/2026-1
 - Command: `cargo run --release -p naves-export --example road-analysis 2048` under `systemd-run --user --scope -p CPUQuota=400% -p MemoryMax=16G -p MemorySwapMax=1G nice -n 19 ionice -c3`.
 - Environment: `NAVES_RAIL=on` (without `NAVES_RAIL_ONLY=1`, so roads and rails both run), `NAVES_HEIGHT_SOLVE=joints` (`c00-joints`) and `NAVES_HEIGHT_SOLVE=grid` (`c00-grid`), `RUST_BACKTRACE=1`.
 - Instrumentation: `naves_export::timing::SpanTimes` (`tracing_subscriber::Layer`) collecting `DEBUG` spans `stage.*` and `fn.*` inside `rail_measure` (`with_timings` around `generate_with`), formatted as `TIME <name> calls <n> total <s> max <s>`.
-- Profiler check: `command -v perf` and `command -v samply` both found neither binary installed on this host, and nothing was installed; the full `SpanTimes` tables from `c00-joints` and `c00-grid` are reported below instead of CPU sampling profile frames.
 - Wall times: `c00-joints` finished `rail_measure` in `1230.7 s`; `c00-grid` finished `rail_measure` in `1341.1 s` (grid QP: `42` iterations on `2 724 477` unknowns).
 
 ## 2. Stage table
 
-Stages below are nested inside `stage.place_roads` where noted (`place_roads` wraps `fitted_graph`, `place_rails`, the second trackbed-in-water `place_rails`, `place_once`, `dips`; `conform` wraps `grid_solve` on grid builds; `fitted_graph` wraps `lots`, `clean`, `bridges`, etc.). Percentages are share of `BUILD` wall time (`1230.7 s` joints, `1341.1 s` grid). `stage.dem_open`, `stage.heightmap`, `stage.osm_read` and `stage.road_catalog` are populated in `naves build` (`build_layers` / `road_catalog` / `load_project`) rather than all top-level CLI steps; `stage.reroute` and `stage.smooth` did not run (`off`), and `stage.place_twice` had no dip triggers.
+Stages below are nested inside `stage.place_roads` where noted (`place_roads` wraps `fitted_graph`, `place_rails`, the second trackbed-in-water `place_rails`, `place_once`, `dips`; `conform` wraps `grid_solve` on grid builds; `fitted_graph` wraps `lots`, `clean`, `bridges`, etc.). Percentages are share of `BUILD` wall time (`1230.7 s` joints, `1341.1 s` grid). All 18 stages in the table come from `generate_from` and appear in the `road-analysis` example runs; the CLI-only build stages (`stage.load_project`, `stage.load_imagery`, `stage.build_layers`, `stage.stage_world`, `stage.binarize`, `stage.write_mission`, `stage.pack_mod`) run in `naves build` and do not run inside `road-analysis`. `stage.reroute` and `stage.smooth` did not run (`off`), and `stage.place_twice` had no dip triggers. (Fix round 1 later split the `stage.lots` span into `stage.lots_assess`, `stage.lots_groups` and `stage.lots_surfaces`, labelled the second trackbed-in-water `place_rails` call `stage.place_rails_water`, and split `fn.generate.rail_collect` into `clip_to_map`, `troubled_joins` and `rail_collect`, plus `fn.roadplace.end_depth_try` per `fit_part` trial.)
 
 | Stage span | `c00-joints` calls | `c00-joints` total (s) | `c00-joints` max (s) | `c00-joints` wall % | `c00-grid` calls | `c00-grid` total (s) | `c00-grid` max (s) | `c00-grid` wall % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -41,13 +40,13 @@ Stages below are nested inside `stage.place_roads` where noted (`place_roads` wr
 | `stage.dips` (in `place_roads`) | 1 | 0.028 | 0.028 | 0.00 % | 1 | 0.028 | 0.028 | 0.00 % |
 | `stage.road_catalog` | 1 | 0.021 | 0.021 | 0.00 % | 1 | 0.000 | 0.000 | 0.00 % |
 
-\* `fn.generate.place_rails` minus `stage.place_rails` (the second `place_rails` call triggered in `plan_roads_from` when `trackbed_cuts` finds an abandoned trackbed standing in water).
+\* `fn.generate.place_rails` minus `stage.place_rails` in `c00` (the second `place_rails` call triggered in `plan_roads_from` when `trackbed_cuts` finds an abandoned trackbed standing in water; now spans as `stage.place_rails_water`).
 
-## 3. Top 20 spans by total time
+## 3. No profiler
 
-No `perf`/`samply` profile is available (neither tool is installed), so these are the top 20 `SpanTimes` rows sorted descending by total time.
+Neither `perf` nor `samply` is installed on the host (`command -v perf` and `command -v samply` both returned empty), and by controller ruling no profiler will be installed. Instead of hardware sampling profiles, below are the top 20 `SpanTimes` spans from the 2048 runs (`c00-joints` and `c00-grid`) and a sub-span breakdown inside `roadfit::fit_line_with` measured on a short fixture build.
 
-### `c00-joints` (wall `1230.7 s`, 47 spans recorded)
+### Top 20 spans in `c00-joints` (wall `1230.7 s`, 47 spans recorded)
 
 | Rank | Span | Calls | Total (s) | Max (s) | Wall % |
 |---:|---|---:|---:|---:|---:|
@@ -72,7 +71,7 @@ No `perf`/`samply` profile is available (neither tool is installed), so these ar
 | 19 | `fn.profile_holds.ramp_joints` | 5244 | 3.692 | 0.052 | 0.30 % |
 | 20 | `fn.junctions.add_lot_entries` | 1 | 3.423 | 3.423 | 0.28 % |
 
-### `c00-grid` (wall `1341.1 s`, 50 spans recorded)
+### Top 20 spans in `c00-grid` (wall `1341.1 s`, 50 spans recorded)
 
 | Rank | Span | Calls | Total (s) | Max (s) | Wall % |
 |---:|---|---:|---:|---:|---:|
@@ -97,12 +96,31 @@ No `perf`/`samply` profile is available (neither tool is installed), so these ar
 | 19 | `fn.junctions.held_links` | 3 | 9.985 | 3.341 | 0.74 % |
 | 20 | `fn.profile_holds.chain_holds` | 3918 | 9.982 | 0.214 | 0.74 % |
 
-Other notable spans: `fn.roadfit.lattice_new` ran `2055` times for `1.531 s` total (`max 0.005 s`) on `c00-joints` (`1.535 s` on `c00-grid`), `fn.profile.qp_solve` took `1.002 s` (`0.993 s` on `c00-grid`), and `fn.profile_holds.overlay_joints` took `0.270 s` across `5220` calls (`0.267 s` on `c00-grid`).
+Other notable spans in `c00`: `fn.roadfit.lattice_new` ran `2055` times for `1.531 s` total (`max 0.005 s`) on `c00-joints` (`1.535 s` on `c00-grid`), `fn.profile.qp_solve` took `1.002 s` (`0.993 s` on `c00-grid`), and `fn.profile_holds.overlay_joints` took `0.270 s` across `5220` calls (`0.267 s` on `c00-grid`).
+
+### Breakdown inside `roadfit::fit_line_with` (rail fixture)
+
+`road-analysis 1024` only halves `grid.terrain_size` and leaves `map_size_m()` (`project.rs:464`) and all 2725 Berchtesgaden road stretches unchanged, so it still takes ~20 min in `fit_line_with`. To break down `fit_line_with` quickly, we measured the rail fixture build in `crates/naves-export/tests/timing.rs` (one-off printed run of `unix_build::a_build_with_timings_writes_the_same_files`, debug build, `stages(true)`):
+
+| Sub-span | Calls | Total (s) | Max (s) | Share of `fit_line_with` | What it covers |
+|---|---:|---:|---:|---:|---|
+| `fn.roadfit.fit_line_with` | 3 | 0.676 | 0.444 | 100.0 % | whole fit call |
+| `fn.roadfit.beam_search` | 3 | 0.670 | 0.441 | 99.1 % | `search` across all beam steps |
+| `fn.roadfit.beam_step` (per step) | 727 | 0.670 | 0.005 | 99.1 % | one step of `for _ in 0..guard` |
+| `fn.roadfit.beam_prune` (in `beam_step`) | 727 | 0.346 | 0.003 | 51.2 % | `candidates.sort_by`, `seen: BTreeSet`, `per_bucket: BTreeMap` |
+| `fn.roadfit.candidates` (in `beam_step`) | 727 | 0.323 | 0.002 | 47.8 % | `expand` across `frontier` (`line.nearest` + candidate cost) |
+| `fn.roadfit.lattice_new` | 2 | 0.004 | 0.003 | 0.6 % | `Lattice::new` millimetre straight-sum table |
+| `fn.roadfit.closure_loop` | 3 | 0.001 | 0.000 | 0.1 % | loop over `CLOSURE_CANDIDATES` |
+| `fn.roadfit.closure` (in `closure_loop`) | 900 | 0.001 | 0.000 | 0.1 % | `elements`, `close`, `snap_runs` |
+| `fn.roadfit.score` (in `closure_loop`) | 900 | 0.000 | 0.000 | 0.0 % | `walk`, `miss`, final `score` |
+| `fn.roadfit.assemble` | 3 | 0.000 | 0.000 | 0.0 % | `assemble` + `deviations` |
+
+On the unoptimized debug fixture build, nearly all of `fit_line_with` (`99.1 %`) sits inside `beam_search`, split roughly evenly between `beam_prune` (`51.2 %`: sorting candidates, deduplicating `seen`, and bucket selection) and `candidates` (`47.8 %`: `expand` calling `line.nearest` and computing piece cost), while `closure_loop`, `lattice_new`, and `assemble` together take `0.7 %` (`5 ms`). Caveat: debug optimization omits inlining (`BTreeSet`/`BTreeMap` in `beam_prune` vs float/search math in `candidates`), so the release-build split on 2048 can shift slightly.
 
 ## 4. Why the top five spend their time
 
-1. **`fn.roadfit.fit_line_with` (`1187.9 s` joints / `1186.1 s` grid, `10 922` calls, `max 22.07 s`):** runs the piece-fit beam search (`BEAM_WIDTH = 24`, `CLOSURE_CANDIDATES = 300`, `COST_MARGIN = 12.0`, `BUCKET_M = 5.0`) single-threaded on every road unit, overlay-end depth trial, and rail stretch or lead-in retry (`8 867` road fits plus `2 055` rail fits). Note that `fn.roadfit.lattice_new` (`1.531 s` across `2 055` calls) disproves the hypothesis in `docs/research/2026-12-12-railways-results.md` §5 item 10: building the lattice is negligible compared to the beam search itself.
-2. **`fn.roadplace.place_with_shifts` / `place_chain` (`897.9 s` joints / `896.1 s` grid, `3` network passes, `3 831` chains):** `place_network` calls `place_with_shifts` three times in succession (unshifted baseline plus two passes with junction shifts, ~`1 277` chains per pass), re-fitting unaffected chains instead of caching or only re-placing chains near changed shifts.
-3. **`fn.roadplace.end_depth` (`500.0 s` joints / `498.9 s` grid, `1 314` calls, `max 13.90 s`):** for each free road end that terminates under another road (`438` ends per pass across `3` passes), tries `overlay_end::candidate_depths` in `0.5 m` steps until exposure reaches `<= 0` or stalls `STALL_TRIES = 3` times, invoking a full `fit_part` beam search per tried depth.
-4. **`fn.generate.place_rails` -> `fn.roadplace.rail_stretch` (`314.4 s` joints / `314.3 s` grid, `2` `place_rails` calls, `10` `rail_fit_round` / `place_widened_rails_with` rounds, `14` `place_rail_lines_strict` calls, `280` `rail_stretch` calls):** runs `place_rails` twice (the second time after cutting an abandoned trackbed standing in water in `plan_roads_from`) and refits all `20` active rail stretches across baseline + push rounds + `LEAD_IN_M` / `START_PROBES_M` / `slack` fallbacks, producing `2 055` `fit_line_with` calls (`~7.3` fits per `rail_stretch`).
-5. **`fn.gridsolve.solve_grid` / `qp_solve` (`112.2 s` total / `108.3 s` QP solve on `c00-grid`, `1` call) and `fn.railwiden.widen_stretch` (`23.0 s`, `310` calls):** on grid builds the single height-field QP over `2 724 477` unknowns takes `42` solver iterations (`108.3 s`); meanwhile in rail placement `widen_stretch` re-widens candidate curves on every `place_widened_rails_with` round (`310` stretch calls across `10` rounds) instead of reusing widened candidates per stretch.
+1. **`fn.roadfit.fit_line_with` (`1187.9 s` joints / `1186.1 s` grid, `10 922` calls, `max 22.07 s`):** measured — runs single-threaded on every road unit, overlay-end depth trial, and rail stretch or lead-in retry (`8 867` road fits plus `2 055` rail fits), with `fn.roadfit.lattice_new` taking only `1.531 s` across `2 055` calls (`docs/research/2026-12-12-railways-results.md` §5 item 10's lattice hypothesis is disproved). Inference on release 2048: by the debug fixture sub-span split (`beam_prune` `51.2 %`, `candidates` `47.8 %`, `closure` + `lattice_new` `< 1 %`), the time sits in `beam_step`'s candidate generation and sorting/pruning (`BEAM_WIDTH = 24`, `CLOSURE_CANDIDATES = 300`, `COST_MARGIN = 12.0`, `BUCKET_M = 5.0`), not in lattice construction or closure scoring.
+2. **`fn.roadplace.place_with_shifts` / `place_chain` (`897.9 s` joints / `896.1 s` grid, `3` network passes, `3 831` chains):** measured — `place_network` calls `place_with_shifts` three times in succession (unshifted baseline plus two passes with junction shifts, ~`1 277` chains per pass). Inference: caching fits per stretch or re-placing only chains affected by changed shifts would avoid re-fitting the unaffected chains.
+3. **`fn.roadplace.end_depth` (`500.0 s` joints / `498.9 s` grid, `1 314` calls, `max 13.90 s`):** measured — for each free road end stopping under another road (`438` ends per pass across `3` passes), tries `overlay_end::candidate_depths` in `0.5 m` steps until exposure `<= 0` or `STALL_TRIES = 3` (`roadplace.rs:1788-1809`), invoking one `fit_part` beam search per depth tried.
+4. **`fn.generate.place_rails` -> `fn.roadplace.rail_stretch` (`314.4 s` joints / `314.3 s` grid, `2` `place_rails` calls, `10` `rail_fit_round` / `place_widened_rails_with` rounds, `14` `place_rail_lines_strict` calls, `280` `rail_stretch` calls):** measured — `place_rails` runs a second time (`123.8 s`) when `trackbed_cuts` cuts an abandoned trackbed in water (`plan_roads_from`), and each round refits all `20` active rail stretches across baseline + push rounds + `LEAD_IN_M` / `START_PROBES_M` / `slack` fallbacks, issuing `2 055` `fit_line_with` calls (`~7.3` fits per `rail_stretch`).
+5. **`fn.gridsolve.solve_grid` / `qp_solve` (`112.2 s` / `108.3 s` QP solve on `c00-grid`, `1` call) and `fn.railwiden.widen_stretch` (`23.0 s`, `310` calls):** measured — on grid builds the height-field QP over `2 724 477` unknowns takes `42` iterations (`108.3 s`), and `widen_stretch` runs `310` times across the `10` `place_widened_rails_with` rounds (`23.0 s`). Inference: reusing widened stretch candidates across push rounds instead of recomputing them per round would save most of the `23.0 s`.

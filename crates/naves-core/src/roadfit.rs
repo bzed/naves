@@ -603,6 +603,7 @@ fn expand(
 }
 
 fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec<Found> {
+    let _search_span = tracing::debug_span!("fn.roadfit.beam_search").entered();
     let total = line.length();
     #[expect(
         clippy::cast_possible_truncation,
@@ -625,10 +626,15 @@ fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec
         if frontier.is_empty() {
             break;
         }
+        let _step_span = tracing::debug_span!("fn.roadfit.beam_step").entered();
         let mut candidates: Vec<Candidate> = Vec::new();
-        for state in &frontier {
-            expand(state, line, goal, vars, &mut candidates);
+        {
+            let _cand_span = tracing::debug_span!("fn.roadfit.candidates").entered();
+            for state in &frontier {
+                expand(state, line, goal, vars, &mut candidates);
+            }
         }
+        let _prune_span = tracing::debug_span!("fn.roadfit.beam_prune").entered();
         candidates.sort_by(|x, y| {
             x.state
                 .cost
@@ -1224,41 +1230,52 @@ pub fn fit_line_with(
         .map(|(_, v)| v.chord)
         .fold(f64::INFINITY, f64::min);
     let min_run = if exact { shortest } else { MIN_RUN_M };
+    let found_list = search(&line, start, goal_pose, &vars);
     let mut best: Option<(f64, Vec<Element>, Pose)> = None;
-    for found in search(&line, start, goal_pose, &vars) {
-        let mut elems = elements(&found, &vars);
-        if let Some(g) = goal_point {
-            close(start, &mut elems, &vars, g, min_run);
-        }
-        if let Some(lattice) = &lattice
-            && !snap_runs(
-                start,
-                &mut elems,
-                &vars,
-                goal_point,
-                lattice,
-                &straights,
-                (min_run, rules.slack_m),
-            )
-        {
-            continue;
-        }
-        let (_, end) = walk(start, &elems, &vars);
-        let (gap_m, heading_error_deg) = miss(end, goal_pose, goal_point);
-        let score = gap_m + 0.2 * heading_error_deg + 1e-3 * found.cost / line.length().max(1.0);
-        let closed =
-            exact && gap_m <= rules.end_closure_m && heading_error_deg <= KINK_TOLERATED_DEG;
-        // the candidates come in the order of their cost: the first that closes is the cheapest that does, and it is
-        // taken over a cheaper one that does not
-        if closed {
-            best = Some((score, elems, end));
-            break;
-        }
-        if best.as_ref().is_none_or(|(s, _, _)| score < *s) {
-            best = Some((score, elems, end));
+    {
+        let _closure_loop_span = tracing::debug_span!("fn.roadfit.closure_loop").entered();
+        for found in found_list {
+            let elems = {
+                let _closure_span = tracing::debug_span!("fn.roadfit.closure").entered();
+                let mut elems = elements(&found, &vars);
+                if let Some(g) = goal_point {
+                    close(start, &mut elems, &vars, g, min_run);
+                }
+                if let Some(lattice) = &lattice
+                    && !snap_runs(
+                        start,
+                        &mut elems,
+                        &vars,
+                        goal_point,
+                        lattice,
+                        &straights,
+                        (min_run, rules.slack_m),
+                    )
+                {
+                    continue;
+                }
+                elems
+            };
+            let _score_span = tracing::debug_span!("fn.roadfit.score").entered();
+            let (_, end) = walk(start, &elems, &vars);
+            let (gap_m, heading_error_deg) = miss(end, goal_pose, goal_point);
+            let score =
+                gap_m + 0.2 * heading_error_deg + 1e-3 * found.cost / line.length().max(1.0);
+            let closed =
+                exact && gap_m <= rules.end_closure_m && heading_error_deg <= KINK_TOLERATED_DEG;
+            // the candidates come in the order of their cost: the first that closes is the cheapest that does, and it is
+            // taken over a cheaper one that does not
+            if closed {
+                best = Some((score, elems, end));
+                break;
+            }
+            if best.as_ref().is_none_or(|(s, _, _)| score < *s) {
+                best = Some((score, elems, end));
+            }
         }
     }
     let (_, elems, end) = best.ok_or(FitError::NoPieces)?;
+    let _assemble_span = tracing::debug_span!("fn.roadfit.assemble").entered();
     let (pieces, _) = assemble(start, &elems, &vars, &straights);
     let (gap_m, heading_error_deg) = miss(end, goal_pose, goal_point);
     let (median_deviation_m, max_deviation_m) = deviations(&pieces, &line);

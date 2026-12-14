@@ -1793,6 +1793,7 @@ impl<'a> Placer<'a> {
                     continue;
                 }
                 tried += 1;
+                let _try_span = tracing::debug_span!("fn.roadplace.end_depth_try").entered();
                 let (pieces, end) =
                     self.fit_part(&trial, pose, EndGoal::Free, family, &stretch_id)?;
                 let violation = exposure(end, width / 2.0, &under);

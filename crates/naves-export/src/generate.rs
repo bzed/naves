@@ -1214,13 +1214,13 @@ pub fn fitted_graph_switched(
     // and the same road features the graph was built from.
     let started_lots = std::time::Instant::now();
     let (assessed, surfaces): (Vec<Assessed>, Vec<LotSurface>) = if stages.lots {
-        let _span = tracing::debug_span!("stage.lots").entered();
+        let _span = tracing::debug_span!("stage.lots_assess").entered();
         naves_core::lot::assess(lots, base, in_water)
     } else {
         (Vec::new(), Vec::new())
     };
     let groups = if stages.lots {
-        let _span = tracing::debug_span!("stage.lots").entered();
+        let _span = tracing::debug_span!("stage.lots_groups").entered();
         netclean::lot::groups(&assessed)
     } else {
         Vec::new()
@@ -1242,7 +1242,7 @@ pub fn fitted_graph_switched(
     let clean_time = started_clean.elapsed();
     clean.roundabouts = roundabouts;
     let decided = if stages.lots {
-        let _span = tracing::debug_span!("stage.lots").entered();
+        let _span = tracing::debug_span!("stage.lots_surfaces").entered();
         naves_core::lot::surfaces_with_sources(&assessed, &deduplicated, &clean, cell_m, features)
     } else {
         Vec::new()
@@ -1588,6 +1588,7 @@ fn plan_roads_from(
         cuts.extend(in_water);
         trackbed_cut_found.extend(found);
         if !cuts.is_empty() {
+            let _span = tracing::debug_span!("stage.place_rails_water").entered();
             let before: BTreeSet<String> = rails.stretches.iter().map(|s| s.id.clone()).collect();
             rails = naves_core::roadnet::rails_with_bridge_spans(&rails, &cuts);
             let cut: Vec<String> = rails
@@ -3845,7 +3846,7 @@ fn clip_to_map(
 ) -> (Vec<Violation>, BTreeSet<String>) {
     let mut out = Vec::new();
     let mut clipped = BTreeSet::new();
-    let _collect_span = tracing::debug_span!("fn.generate.rail_collect").entered();
+    let _collect_span = tracing::debug_span!("fn.generate.clip_to_map").entered();
     for line in lines {
         let Ok(placed) = line.outcome.as_mut() else {
             continue;
@@ -4059,7 +4060,7 @@ fn troubled_joins(
             out.insert(line.stretch.clone(), worst(i));
         }
     }
-    let _collect_span = tracing::debug_span!("fn.generate.rail_collect").entered();
+    let _joins_span = tracing::debug_span!("fn.generate.troubled_joins").entered();
     for line in lines {
         let miss = match &line.outcome {
             Err(_) => Some(f64::INFINITY),

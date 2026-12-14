@@ -203,7 +203,7 @@ reroute,smooth,roadplace,junctions,profile,gridsolve,conform,surface,bridgekind}
   the same (`samply record` or `perf record -g` on the release example
   with `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`). Into the research note: the stage table, the 20 spans with
   the largest total, the 20 hottest functions of the profile, and for each of the top five one sentence on why (how
-  often it runs, on what).
+  often it runs, on what). **Deviation (controller ruling):** neither `perf` nor `samply` is installed on the host and no profiler will be installed, so `fn.roadfit.<part>` sub-spans measured on the `tests/timing.rs` rail fixture replace the profiler's 20 hottest functions.
 - [ ] **Step 6:** `make fastcheck`; commit `feat: naves build --timings shows where a build spends its time`.
 
 

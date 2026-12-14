@@ -4,6 +4,7 @@
 //! Shared synthetic rail-and-road test fixture and build helpers for `naves-export` integration tests.
 
 #![cfg(unix)]
+// `#[allow]` rather than `#[expect]` because binaries that call every helper would fail clippy on an unfulfilled `#[expect]`.
 #![allow(
     dead_code,
     reason = "shared test helpers; each integration test binary uses a subset"
