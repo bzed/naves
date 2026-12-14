@@ -12,7 +12,7 @@ road/10:50-51/10 dz\structures\roads\parts\city_25.p3d 361.679 503.611 499.983 9
 road/10:50-51/11 dz\structures\roads\parts\city_25.p3d 386.671 502.958 499.949 91.497 0.000 1.000
 road/10:50-51/4294967294 dz\structures\roads\parts\city_6konec.p3d 96.145 510.550 500.000 91.497 0.000 1.000
 road/10:50-51/4294967295 dz\structures\roads\parts\city_6konec.p3d 402.290 502.550 499.920 -88.503 0.000 1.000
-rail/20:60-61/0 dz\structures\rail\tracks\rail_tracke_40.p3d 127.119 810.301 499.499 91.495 -0.000 1.000
+rail/20:60-61/0 dz\structures\rail\tracks\rail_tracke_40.p3d 127.119 810.301 499.499 91.495 0.000 1.000
 rail/20:60-61/1 dz\structures\rail\tracks\rail_tracke_40.p3d 167.105 809.257 499.500 91.495 0.003 1.000
 rail/20:60-61/2 dz\structures\rail\tracks\rail_tracke_40.p3d 207.091 808.214 499.507 91.495 0.016 1.000
 rail/20:60-61/3 dz\structures\rail\tracks\rail_tracke_40.p3d 247.078 807.171 499.523 91.495 0.032 1.000

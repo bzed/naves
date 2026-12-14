@@ -556,14 +556,14 @@ pub fn golden_text(out: &Generated) -> String {
             .map_or_else(|| "-".to_string(), ToString::to_string);
         writeln!(
             text,
-            "{id} {} {:.3} {:.3} {:.3} {:.3} {:.3} {:.3}",
+            "{id} {} {} {} {} {} {} {}",
             object.model,
-            object.x,
-            object.y,
-            height,
-            object.yaw.to_degrees(),
-            pitch.to_degrees(),
-            object.scale
+            fixed3(object.x),
+            fixed3(object.y),
+            fixed3(f64::from(*height)),
+            fixed3(object.yaw.to_degrees()),
+            fixed3(pitch.to_degrees()),
+            fixed3(object.scale)
         )
         .unwrap();
     }
@@ -585,13 +585,23 @@ pub fn golden_text(out: &Generated) -> String {
     text
 }
 
+/// `value` to three decimals, with a value that rounds to zero written `0.000` whatever its sign.
+fn fixed3(value: f64) -> String {
+    let text = format!("{value:.3}");
+    if text == "-0.000" {
+        "0.000".to_owned()
+    } else {
+        text
+    }
+}
+
 /// Asserts that `text` is what the golden `tests/data/<file>` holds. `NAVES_BLESS=1` writes it instead; the diff that
 /// leaves is the build's output, so read it.
 pub fn assert_golden(file: &str, text: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data")
         .join(file);
-    if std::env::var_os("NAVES_BLESS").is_some() {
+    if std::env::var_os("NAVES_BLESS").is_some_and(|v| v == "1") {
         std::fs::write(&path, text).unwrap();
         return;
     }
