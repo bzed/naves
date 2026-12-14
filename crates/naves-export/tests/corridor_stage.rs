@@ -127,7 +127,7 @@ fn the_members_are_the_roads_the_rails_and_the_waterways_in_the_order_of_the_bui
         assert!(!member.free);
         assert_eq!(member.nodes, NONE);
     }
-    assert_eq!(got[3].id, "10");
+    assert_eq!(got[3].id, "10#0");
     // the river's channel is 20 m of bed and 2.0 m deep at 1:1.5: 26 m at the top
     assert!((got[3].half_m - 13.0).abs() < 1e-12, "{}", got[3].half_m);
 }
@@ -196,10 +196,14 @@ fn the_channel_takes_the_raw_width_tag_and_not_the_lines_default() {
         water_line(2, WaterKind::Ditch, Some(2.0), false),
         // a width that is no width is not believed either
         water_line(3, WaterKind::Stream, Some(0.0), false),
+        // a way whose line leaves the map and comes back is two pieces, and each has an id of its own
+        water_line(1, WaterKind::Stream, None, false),
     ];
     let got = members(&graph, &rails, &water, &synthetic_catalog(), &|_| 1, true);
+    let ids: Vec<&str> = got.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["1#0", "2#0", "3#0", "1#1"]);
     let halves: Vec<f64> = got.iter().map(|m| m.half_m).collect();
-    for (got, want) in halves.iter().zip([2.1, 1.4, 2.1]) {
+    for (got, want) in halves.iter().zip([2.1, 1.4, 2.1, 2.1]) {
         assert!((got - want).abs() < 1e-9, "{halves:?}");
     }
     // the water stage is off: nothing of it moves

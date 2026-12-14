@@ -9218,7 +9218,12 @@ fn rail_fit_probe(dir: &Path, project: &Project, tools: &Tools) {
 }
 
 /// The members of the corridor (spec 4.1) and where they are closer to each other than their room (spec 5.2, 5.5): a
-/// `CORRIDOR before` line per run, the room still short of by the pair of kinds and how often their lines cross.
+/// `CORRIDOR before` line per run, the metres of line and the room still short of by the pair of kinds, and how often their
+/// lines cross.
+///
+/// A run is measured along one of its two members (the one with the lower index); to give the metres spec 9 counts, the
+/// members are put in the order `rail`, `road`, `water` before the measurement, so a pair with a track gives metres of
+/// track and a road beside a waterway metres of road.
 ///
 /// The members are the roads of the graph the run fits, the railways in the lines of OpenStreetMap (`rail_features`
 /// of the copy, not the widened lines a build fits: the `RAIL` block's clearance is measured on the lines of OpenStreetMap
@@ -9238,8 +9243,16 @@ fn corridor_runs(
     let t = Instant::now();
     let water = naves_core::features::bridge_water_lines(ways, frame, map_size_m);
     // no stretch of the graph carries the number of tracks of its way: the fixture's single track is what the graph says
-    let members =
+    let mut members =
         naves_export::corridor_stage::members(graph, rails, &water, catalog, &|_| 1, false);
+    // spec 9 measures metres of track and of road: a run is measured along its lower-indexed member, so the railways go
+    // first (stable: the build's order inside a kind stays), then the roads, then the water
+    let rank = |kind: Kind| match kind {
+        Kind::Rail => 0,
+        Kind::Road => 1,
+        Kind::Water => 2,
+    };
+    members.sort_by_key(|m| rank(m.kind));
     let ground = Ground(&|p: (f64, f64)| base.sample_game(p.0, p.1));
     let runs = conflicts(&members, &[], Some(&ground));
     let name = |i: usize| -> (String, &'static str) {
@@ -9265,7 +9278,8 @@ fn corridor_runs(
             _ => None,
         }
     };
-    let mut short = [0.0_f64; 3];
+    // the metres of line short and the room short of it, by the pair of kinds: a lake counts as water
+    let (mut metres, mut squared) = ([0.0_f64; 3], [0.0_f64; 3]);
     for run in &runs {
         let (ida, kinda) = name(run.a);
         let (idb, kindb) = name(run.b);
@@ -9274,12 +9288,17 @@ fn corridor_runs(
             run.at.0, run.at.1, run.gap_m, run.short_m, run.length_m
         );
         if let Some(k) = bucket(kind_of(run.a), kind_of(run.b)) {
-            short[k] += run.summed_m2;
+            metres[k] += run.length_m;
+            squared[k] += run.summed_m2;
         }
     }
     println!(
-        "CORRIDOR short_m road_rail {:.1} road_water {:.1} rail_water {:.1}",
-        short[0], short[1], short[2]
+        "CORRIDOR short_m road_rail {:.0} road_water {:.0} rail_water {:.0}",
+        metres[0], metres[1], metres[2]
+    );
+    println!(
+        "CORRIDOR short_m2 road_rail {:.1} road_water {:.1} rail_water {:.1}",
+        squared[0], squared[1], squared[2]
     );
     let mut counted = [0_usize; 3];
     for ((a, b), n) in crossings(&members) {

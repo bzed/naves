@@ -209,33 +209,45 @@ What changed between `b12d9` and `c00`:
 
 ## Corridor: before
 
-Task 7 of the corridor plan adds the measurement of the room between members (spec 4.2, 5.2, 5.5) to `road-analysis`; it changes
-nothing of the build. Run `c07-joints` (`road-analysis 2048`, `NAVES_RAIL=on`, `NAVES_HEIGHT_SOLVE=joints`, `NAVES_THREADS=4`,
-its own fit cache): with the `TIME`/`TIMING`, `BUILD … wall`, `FITMEMO`, `HEIGHTSOLVE`, `COST` and `CORRIDOR` lines filtered
-out, a `diff` against `c00-joints` prints nothing — a build without the corridor step is byte-for-byte what it was.
+Task 7 of the corridor plan adds the measurement of the room between members (spec 4.2, 5.2, 5.5) to `road-analysis`; it
+changes nothing of the build. Run `c07b-joints` (`road-analysis 2048`, `NAVES_RAIL=on`, `NAVES_HEIGHT_SOLVE=joints`,
+`NAVES_THREADS=4`, its own fit cache; the first measure, `c07-joints`, was before fix round 1): with the `TIME`/`TIMING`,
+`BUILD … wall`, `FITMEMO`, `HEIGHTSOLVE`, `COST` and `CORRIDOR` lines filtered out, a `diff` against `c00-joints` prints nothing
+— a build without the corridor step is byte-for-byte what it was.
 
 The measurement walks every member in samples every 4 m and reports a **run** where one line is closer to another than the
 room the two need: both half widths, both margins and the width of the ground between them (the larger of the two figures the
-pair gives, the slope capped at `SLOPE_ROOM_MAX_M` 6 m), a crossing zone excluded (R59/R61). A run against an obstacle is
-named `members.len() + its index`; waterways drawn as areas are no members and are not measured here yet (only the build can
-name them). The railways are measured on the **lines of OpenStreetMap** the `RAIL` block's `clearance_before` is measured on
-too, not on the widened lines the build fits, and before the rail stage's push away from the roads.
+pair gives, the slope capped at `SLOPE_ROOM_MAX_M` 6 m). Two places are no neighbourhood and are skipped: a **crossing** (the
+R59/R61 zone, as long as its angle needs) and a **meet**, an end two members share (the same node id, or the same place to the
+centimetre) — the arms of a junction are held by their node (spec 5.4), so a junction is no run. A run against an obstacle is
+named `members.len() + its index`; waterways drawn as areas are no members and are not measured yet (only the build can name
+them). The railways are measured on the **lines of OpenStreetMap** that `RAIL clearance_before` is measured on too, not on the
+widened lines a build fits, and before the rail stage's push away from the roads.
 
-| `c07-joints` | |
+A run is measured along one of its two members, so the example puts the railways first, then the roads, then the water: a pair
+with a track gives **metres of track** and a road beside a waterway metres of road, which is what spec 9 counts. The `at`,
+`gap` and `short` of a `CORRIDOR before` line are on the member named first.
+
+| `c07b-joints` | |
 |---|---|
 | members | 2 725 road stretches, the railways of the copy (30 stretches appear in the runs), and the water under bridges and dips |
-| runs (`CORRIDOR before` lines) | 3 334: 2 276 road–road, 134 road–rail, 659 road–water, 164 water–water, 57 rail–rail, 44 rail–water |
-| `CORRIDOR short_m` road_rail / road_water / rail_water | 21 265.1 / 127 012.1 / 17 522.6 m² |
+| runs (`CORRIDOR before` lines) | 2 111: 1 081 road–road, 136 road–rail, 659 road–water, 152 water–water, 39 rail–rail, 44 rail–water |
+| `CORRIDOR short_m`, metres of line short: road_rail / road_water / rail_water | 4 273 / 19 046 / 2 666 m |
+| `CORRIDOR short_m2`, shortfall × length: road_rail / road_water / rail_water | 24 231.0 / 127 012.1 / 17 522.6 m² |
 | `CORRIDOR crossings` road_rail / road_water / rail_water | 27 / 78 / 6 |
 | `RAIL clearance_after`, same run | 42 runs, 1 843 m of track, 196.7 m of shortfall, 12 970 m² of shortfall × length |
 | `RAIL clearance_before`, same run | 41 runs, 1 879 m, 192.8 m, 12 694 m² |
 
-The worst road–rail run is road `46911144:253896900-12434324043` beside track `1343869452:1494536537-12434324001`: 13.0 m
-short at (6040, 7036) over 425 m, the track's edge 3.5 m inside the road's (a negative `gap`). The 134 road–rail runs lie along
-28 railway stretches (a stretch has several roads beside it) and cover 3 563 m of run length.
+The worst road–rail run is track `1343869452:1494536537-12434324001` beside road `46911144:253896900-12434324043`: 12.9 m
+of its room short at (6038, 7041) over 417 m of track, the track's edge 3.4 m inside the road's (`gap` −3.4). The 136
+road–rail runs lie along 28 railway stretches and 84 road stretches.
 
-**Why 21 265 m² and 12 970 m² are not the same figure.** The corridor measures the room between the **centre lines** and caps
-the slope between two members at 6 m, where `railclear` measures the track's centre to the **edge of the road** with its 1.5 m
-ditch and lets its clearance grow to 15 m (`CLEARANCE_REACH_M`) before it stops asking; the corridor also measures where the
-line of OpenStreetMap is, while `clearance_after` is measured on the line the rail stage already moved up to 7.75 m away from
-the roads. The road–rail room on level ground is the same 6.0 m in both (`RAIL_ROAD_CLEARANCE_M`).
+**Metres against metres.** The corridor's `road_rail` is 4 273 m of **track** short of its room, `RAIL clearance_after` 1 843 m
+of track short of its 6 m edge clearance in 42 runs (1 879 m before the rail stage's push, on the same lines). The corridor's
+figure is the larger one, and the reason is the slope term: the corridor adds the ground's rise between the two on top of the
+full room and caps it at 6 m, where `railclear` folds the bed's half and its 1.5 m ditch into the same clearance, so a rise
+there adds only `|dz| / slope − 1 m` and the clearance may grow to 15 m (`CLEARANCE_REACH_M`). At its worst sample, 130 of
+the 136 runs (4 053 m of track) carry a slope term, 1.61 m on average, and five of them reach the 6 m cap (502 m of track).
+The push of the rail stage, which `clearance_after` includes and the corridor does not, works the other way. `c07-joints`,
+before fix round 1, had 3 334 runs: 1 223 of them were the arms of junctions and switches, and the meet rule now leaves them
+out (2 111 runs).

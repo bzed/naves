@@ -218,10 +218,108 @@ fn a_road_that_crosses_and_then_runs_along_is_a_run_after_the_zone() {
     let runs = conflicts(&members, &[], None);
     assert_eq!(runs.len(), 1, "{runs:?}");
     let run = &runs[0];
-    // the run starts where the crossing zone ends and holds to the end of the parallel part
-    assert!(run.at.0 > 110.0, "the worst sample is at {}", run.at.0);
+    // the zone ends where the rail's centre is the room (9.0 m, the clearance 6.0 plus the road's half) from the road's
+    // centre: 9.0 / sin 60 = 10.4 m along the rail from the crossing at (100, 0), plus the zone's own step of margin, and
+    // the worst sample is the first one outside it, within a step
+    let zone_end = 100.0 + (6.0 + 3.0) / 0.866 + 4.0;
+    assert!(
+        (run.at.0 - zone_end).abs() <= 4.0,
+        "the worst sample is at {}, the zone ends at {zone_end:.1}",
+        run.at.0
+    );
     assert!(run.length_m > 250.0, "the run is {} m long", run.length_m);
     assert!(run.short_m > 2.0, "the run is {} m short", run.short_m);
+}
+
+#[test]
+fn two_stretches_that_meet_end_to_end_are_no_run_and_no_neighbour_pair() {
+    // two stretches of one road that continue each other at node 2: a meet, not two lines side by side (spec 5.4)
+    let members = vec![
+        Member::road("a", across(0.0, 100.0, 0.0), [1, 2], 6.0, 12.0),
+        Member::road("b", across(100.0, 200.0, 0.0), [2, 3], 6.0, 12.0),
+    ];
+    assert_eq!(conflicts(&members, &[], None), Vec::new());
+    assert_eq!(neighbours(&members), Vec::new());
+    // and the same where the two only meet in the same place, without a node id (1 cm counts as the same place)
+    let members = vec![
+        Member::road("a", across(0.0, 100.0, 0.0), [1, 2], 6.0, 12.0),
+        Member::road("b", vec![(100.005, 0.0), (200.0, 0.0)], [7, 8], 6.0, 12.0),
+    ];
+    assert_eq!(conflicts(&members, &[], None), Vec::new());
+    assert_eq!(neighbours(&members), Vec::new());
+}
+
+#[test]
+fn a_kink_at_a_node_is_no_run_within_the_room_there() {
+    // two stretches that meet at 5 degrees, neither longer than the room: still a meet, and no run
+    let members = vec![
+        Member::road("a", across(0.0, 8.0, 0.0), [1, 2], 6.0, 12.0),
+        Member::road("b", vec![(8.0, 0.0), (16.0, 0.7)], [2, 3], 6.0, 12.0),
+    ];
+    assert_eq!(conflicts(&members, &[], None), Vec::new());
+    assert_eq!(neighbours(&members), Vec::new());
+}
+
+#[test]
+fn a_road_that_leaves_a_junction_and_runs_along_is_a_run_after_the_meet_zone() {
+    // a side road leaves the junction at (100, 0), bends and comes back to run 7 m beside the through road
+    let members = vec![
+        Member::road(
+            "side",
+            vec![(100.0, 0.0), (160.0, 52.0), (200.0, 7.0), (400.0, 7.0)],
+            [2, 4],
+            6.0,
+            12.0,
+        ),
+        Member::road("through", across(100.0, 400.0, 0.0), [2, 3], 6.0, 12.0),
+    ];
+    let runs = conflicts(&members, &[], None);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = &runs[0];
+    assert_close(run.short_m, 2.0);
+    assert!(run.length_m > 150.0, "the run is {} m long", run.length_m);
+    let from_the_node = (run.at.0 - 100.0).hypot(run.at.1);
+    assert!(
+        from_the_node > 9.0 + 4.0,
+        "the worst sample is {from_the_node:.1} m from the junction"
+    );
+    assert_ne!(neighbours(&members), Vec::new());
+}
+
+#[test]
+fn rail_stretches_at_a_switch_are_no_run() {
+    // the through track and the branch of a switch at 3 degrees: one node, no room to keep
+    let members = vec![
+        Member::rail("through", across(0.0, 100.0, 0.0), [1, 2], 5.0, 115.0),
+        Member::rail(
+            "branch",
+            vec![(100.0, 0.0), (108.0, 0.42)],
+            [2, 3],
+            5.0,
+            115.0,
+        ),
+    ];
+    assert_eq!(conflicts(&members, &[], None), Vec::new());
+    assert_eq!(neighbours(&members), Vec::new());
+}
+
+#[test]
+fn two_waterways_at_a_confluence_are_no_run() {
+    let stream = |id: &str, line: Vec<(f64, f64)>, nodes: [i64; 2]| {
+        Member::water(
+            id,
+            line,
+            nodes,
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        )
+    };
+    let members = vec![
+        stream("up", across(0.0, 100.0, 0.0), [1, 2]),
+        stream("down", across(100.0, 200.0, 0.0), [2, 3]),
+    ];
+    assert_eq!(conflicts(&members, &[], None), Vec::new());
+    assert_eq!(neighbours(&members), Vec::new());
 }
 
 #[test]

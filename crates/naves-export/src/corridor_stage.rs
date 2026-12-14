@@ -10,6 +10,8 @@
 //! ruling R25) and a railway tunnel ask for no room and bend with nothing. A road tunnel is a member — the corridor holds it
 //! whole, as the bridge and tunnel holds do. Waterways drawn as areas are obstacles, not members, and never move.
 
+use std::collections::BTreeMap;
+
 use naves_core::catalog::PieceCatalog;
 use naves_core::corridor::{Channel, Kind, Member, WaterClass};
 use naves_core::features::{WaterKind, WaterLine};
@@ -18,10 +20,13 @@ use naves_core::roadnet::{Rails, RoadGraph, Stretch};
 
 /// The members of a build: its roads, then its railways, then its waterways, each in the order of the build.
 ///
-/// A road is as wide as its family ([`naves_core::catalog::Family::width_m`]) and as tight in its bends as the catalog's tightest arc for it; a
-/// railway's bed is [`RAIL_BED_SINGLE_M`] wide, or [`RAIL_BED_DOUBLE_M`] where `tracks` says the stretch carries two, and it
-/// bends as tight as its own set's arc. A waterway's channel is [`Channel::of`] with its class and the raw `width` tag of
-/// the way — never [`WaterLine::width`], whose 2, 6 and 10 m defaults are not the channel's (spec 4.3).
+/// A road is as wide as its family ([`naves_core::catalog::Family::width_m`]) and as tight in its bends as the catalog's
+/// tightest arc for it; a railway's bed is [`RAIL_BED_SINGLE_M`] wide, or [`RAIL_BED_DOUBLE_M`] where `tracks` says the
+/// stretch carries two, and it bends as tight as its own set's arc. A waterway's channel is [`Channel::of`] with its class and
+/// the raw `width` tag of the way — never [`WaterLine::width`], whose 2, 6 and 10 m defaults are not the channel's (spec 4.3).
+///
+/// A way whose line leaves the map and comes back is several water lines, and they are named `<way>#<n>` for the n-th of them
+/// in order: one id each, so that a report can tell them apart.
 ///
 /// `water_free` says whether the water may be moved at all: it is `false` until the water stage exists (spec 8), and then a
 /// water member is measured but never moved.
@@ -69,10 +74,14 @@ pub fn members(
             min_radius_m,
         ));
     }
+    let mut pieces: BTreeMap<i64, usize> = BTreeMap::new();
     for line in water {
         let class = class_of(line);
+        let n = pieces.entry(line.way).or_insert(0);
+        let id = format!("{}#{n}", line.way);
+        *n += 1;
         let mut member = Member::water(
-            &line.way.to_string(),
+            &id,
             line.points.clone(),
             [naves_core::roadnet::NO_NODE; 2],
             Channel::of(class, line.width_m),

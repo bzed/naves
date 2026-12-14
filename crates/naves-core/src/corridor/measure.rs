@@ -8,9 +8,11 @@
 //! found in an R*-tree over their segments, so that a line is compared with the lines around it and not with every other line
 //! of the map. Where two members are neighbours, the room they need is [`room`] — the larger of the two figures the pair gives,
 //! because [`room`] sets the slope of its first member (spec 4.2, the plan's ruling) — and what is short of it is a
-//! [`Run`]. A place where two lines meet at an angle is a crossing, not a neighbourhood: the crossing zone of
-//! rulings R59 and R61 (as long as the crossing angle needs) is skipped, so a road that crosses a track is not measured as if
-//! it ran along it, and a road that crosses and then runs along is measured from where the zone ends.
+//! [`Run`]. Two places are no neighbourhood: a **crossing**, where two lines meet at an angle — the crossing zone of rulings
+//! R59 and R61 (as long as the crossing angle needs) is skipped, so a road that crosses a track is not measured as if it ran
+//! along it, and a road that crosses and then runs along is measured from where the zone ends — and a **meet**, an end that two
+//! members share (the same node id, or the same place), where the two lines only touch: the arms of a junction are held by its
+//! node and are not measured against each other (spec 5.4).
 //!
 //! An obstacle (a lake, a pond, a river drawn as an area) has no line that bends and no surface of its own: the room to its
 //! outline is the member's half width, its margin and the obstacle's margin, and a run against it is named
@@ -27,7 +29,7 @@ use super::{Member, Obstacle, Pt, SLOPE_ROOM_MAX_M, STEP_M, Side, room};
 use crate::railclear::{
     Neighbour, SHORT_TOLERANCE_M, densify, nearest, nearest_segment, zone_reach,
 };
-use crate::roadnet::lines_cross_at;
+use crate::roadnet::{NO_NODE, lines_cross_at};
 
 /// How far beyond its room the line of another member still counts as a neighbour of a sample, in metres (spec 5.2).
 const NEIGHBOUR_REACH_M: f64 = 20.0;
@@ -38,6 +40,10 @@ const CROSSING_FIND_M: f64 = 2.0 * STEP_M;
 
 /// How close two points must be to be the same one, in metres.
 const SAME_PLACE_M: f64 = 1e-6;
+
+/// How close the ends of two members must be to meet in the same place, in metres: a centimetre, so that an end that was
+/// snapped onto another (and an OpenStreetMap node that is off by a bit) is still a meet and no measurement.
+const MEET_M: f64 = 0.01;
 
 /// A run where two members are closer than their room: a part of `a` along which the room to `b` is short.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,7 +99,7 @@ pub fn conflicts(
                         let (Some(other), Some(other_walk)) = (members.get(j), walks.get(j)) else {
                             continue;
                         };
-                        // a crossing is no neighbourhood (spec 5.2): the zone around it is skipped
+                        // a crossing and a meet are no neighbourhoods (spec 5.2, 5.4): their zones are skipped
                         let zone = zones
                             .entry((i, j))
                             .or_insert_with(|| zones_between(member, walk, other, other_walk));
@@ -186,9 +192,13 @@ pub fn neighbours(members: &[Member]) -> Vec<(usize, usize, usize, usize)> {
                 if in_zone(zone, sample.at) {
                     continue;
                 }
-                let Some((m, _)) = nearest_sample(other_walk, foot) else {
+                let Some((m, there)) = nearest_sample(other_walk, foot) else {
                     continue;
                 };
+                // the other member's sample at a meet or a crossing is no neighbour either
+                if in_zone(zone, there.at) {
+                    continue;
+                }
                 out.push((i, k, j, m));
             }
         }
@@ -400,21 +410,32 @@ fn length(value: f64) -> f64 {
     }
 }
 
-/// The crossing zones between the members `a` and `b` (spec 5.2): each place where their lines meet, with how far along `a`
-/// the zone reaches, in metres.
+/// The places where `a` and `b` are no neighbours at all (spec 5.2, 5.4), each with how far it reaches along `a` in metres:
+/// the **meets** (an end the two share, as far as the room they need there) and the **crossing zones** (as long as the
+/// crossing angle needs).
 ///
-/// A zone ends where `a`'s centre line is its room away from `b`'s edge ([`zone_reach`]), and is as long as the crossing
-/// angle needs; where the lines meet at less than the angle of a crossing they run along each other and there is no zone
-/// (rulings R59 and R61). The room is the one on level ground: a crossing zone is the block, the culvert or the bridge, and
-/// does not grow with the slope of the ground around it.
+/// A crossing zone ends where `a`'s centre line is its room away from `b`'s edge ([`zone_reach`]); where the lines meet at
+/// less than the angle of a crossing they run along each other and there is no zone (rulings R59 and R61). The room is the one
+/// on level ground: a crossing zone is the block, the culvert or the bridge, and a meet zone is the node, and neither grows
+/// with the slope of the ground around it. A meet zone takes the largest room the pair can want there (both sides, both
+/// slopes): a zone that is too small would report a junction.
 fn zones_between(a: &Member, walk_a: &Walk, b: &Member, walk_b: &Walk) -> Vec<(Pt, f64)> {
+    let mut out: Vec<(Pt, f64)> = meets(a, b)
+        .into_iter()
+        .map(|place| {
+            let need = match (nearest_sample(walk_a, place), nearest_sample(walk_b, place)) {
+                (Some((_, here)), Some((_, there))) => room_there(a, here, b, there),
+                _ => 0.0,
+            };
+            (place, need)
+        })
+        .collect();
     let neighbour = Neighbour {
         line: b.line.clone(),
         half_width: length(b.half_m),
         ends: [false, false],
     };
     let samples: Vec<Pt> = walk_a.samples.iter().map(|s| s.at).collect();
-    let mut out: Vec<(Pt, f64)> = Vec::new();
     for q in lines_cross_at(&a.line, &b.line) {
         let Some(along_b) = nearest_sample(walk_b, q).map(|(_, s)| s.along_m) else {
             continue;
@@ -439,7 +460,51 @@ fn zones_between(a: &Member, walk_a: &Walk, b: &Member, walk_b: &Walk) -> Vec<(P
     out
 }
 
-/// Whether `at` lies inside one of the crossing `zones` of a pair (each with the reach of [`zones_between`]).
+/// The two ends of a member: its end points and the node ids there ([`NO_NODE`] where it has none).
+fn ends(member: &Member) -> [(Option<Pt>, i64); 2] {
+    let [first, last] = member.nodes;
+    [
+        (member.line.first().copied(), first),
+        (member.line.last().copied(), last),
+    ]
+}
+
+/// The places where two members meet: an end of both, at the same node id (neither [`NO_NODE`]) or at the same place
+/// (within [`MEET_M`]). Two arms of a junction are no neighbours: the node holds them and their room to each other is not
+/// theirs to make (spec 5.4).
+fn meets(a: &Member, b: &Member) -> Vec<Pt> {
+    let mut out: Vec<Pt> = Vec::new();
+    for (pa, na) in ends(a) {
+        for (pb, nb) in ends(b) {
+            let (Some(pa), Some(pb)) = (pa, pb) else {
+                continue;
+            };
+            let shared = (na != NO_NODE && na == nb) || dist(pa, pb) <= MEET_M;
+            if shared && !out.iter().any(|q| dist(*q, pa) <= MEET_M) {
+                out.push(pa);
+            }
+        }
+    }
+    out
+}
+
+/// The largest room the pair can want at the samples `here` and `there`, on level ground: the larger figure of the two
+/// orders and of the two sides.
+fn room_there(a: &Member, here: &Sample, b: &Member, there: &Sample) -> f64 {
+    let one = |left: bool| {
+        room(a, here.along_m, b, there.along_m, left, 0.0).max(room(
+            b,
+            there.along_m,
+            a,
+            here.along_m,
+            !left,
+            0.0,
+        ))
+    };
+    one(true).max(one(false))
+}
+
+/// Whether `at` lies inside one of the `zones` of a pair (each with the reach of [`zones_between`]).
 fn in_zone(zones: &[(Pt, f64)], at: Pt) -> bool {
     zones.iter().any(|(q, reach)| dist(*q, at) <= *reach)
 }
