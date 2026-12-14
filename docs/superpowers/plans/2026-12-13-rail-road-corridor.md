@@ -127,9 +127,10 @@ its). Background: `docs/research/2026-12-12-railways-results.md`,
 5. **Object overrides on a stretch that was moved:** expected the build does not fail and warns once for the
    stretch. Task 11 test `overrides_on_a_moved_stretch_warn_once`.
 6. **A side road that ends overlaid under a road the step moves:** expected its end is placed anew under the moved
-   road and stays hidden (no new `overlay_end_shows`, no `road_gap`), and a cached fit of it is not reused. Task 11
-   test `a_road_ending_under_a_moved_road_stays_hidden`, Task 4 test
-   `a_moved_top_road_misses_the_chain_that_ends_under_it`.
+   road and stays hidden (no new `overlay_end_shows`, no `road_gap`); the depth is decided again against the moved road
+   (a fit is reused only for the same line, start, goal, pieces and rules: the fit does not read the road above).
+   Task 11 test `a_road_ending_under_a_moved_road_stays_hidden`, Task 2 test
+   `a_shared_memo_never_changes_a_placement`.
 
 ---
 
@@ -138,9 +139,9 @@ its). Background: `docs/research/2026-12-12-railways-results.md`,
 | File | Responsibility |
 |---|---|
 | `crates/naves-export/src/timing.rs` | span times per stage and function (Task 1) |
-| `crates/naves-core/src/roadfit.rs` | the straight-length table shared between fits (Task 2) |
+| `crates/naves-core/src/roadfit.rs` | the memo of fits within a build and its key (Task 2), the pruning (Task 2b), the store interface (Task 4) |
 | `crates/naves-export/src/threads.rs` | the build's thread pool and its cap (Task 3) |
-| `crates/naves-export/src/fitcache.rs` | results per stretch on disk, keyed by a hash of their inputs (Task 4) |
+| `crates/naves-export/src/fitcache.rs` | fits on disk between builds, keyed by a hash of their inputs (Task 4) |
 | `docs/research/2026-12-14-build-performance.md` | the measured times, before and after each performance task |
 | `crates/naves-core/src/corridor.rs` | members, channels, room, public API, constants |
 | `crates/naves-core/src/corridor/measure.rs` | neighbours, crossing zones, conflict runs |
@@ -156,8 +157,9 @@ its). Background: `docs/research/2026-12-12-railways-results.md`,
 
 ## Phase 0: speed, then railways on
 
-A build of the example with rails takes about 1225 s (840 s without). Tasks 1 to 4 come first so that the many map
-runs of the later tasks are not that slow.
+A build of the example with rails takes about 1230 s (840 s without). Tasks 1 to 4 come first so that the many map
+runs of the later tasks are not that slow. Tasks 2 to 4 were planned again from Task 1's measurements (see
+"Measured before Tasks 2 to 4" below); expected: a cold build about 150 s, a second build of the same map about 45 s.
 
 ### Task 1: Measure what is slow
 
@@ -207,83 +209,148 @@ reroute,smooth,roadplace,junctions,profile,gridsolve,conform,surface,bridgekind}
 - [ ] **Step 6:** `make fastcheck`; commit `feat: naves build --timings shows where a build spends its time`.
 
 
-### Task 2: The fit's table of straight lengths is built once
+### Measured before Tasks 2 to 4 (re-plan of 2026-12-14)
 
-**Files:** Modify `crates/naves-core/src/roadfit.rs:69-140,985-1130,1181-1260`, `crates/naves-core/src/railwiden.rs`,
-`crates/naves-export/src/generate.rs` (callers of `FitRules::for_family`), `docs/research/2026-12-14-build-performance.md`,
-`CHANGELOG.md`; Test `crates/naves-core/tests/roadfit.rs`
+Task 1's run `c00-joints` and one run with a temporary counter (a key over every input of `fit_line_with`, not
+committed; `.superpowers/sdd/2026-12-13-rail-road-corridor/phase0-replan.md`) give:
+
+- The build takes 1230 s; `fit_line_with` takes 1188 s of it in 10 922 calls. `Lattice::new` takes 1.5 s: the old
+  Task 2 (a shared table of straight lengths) would save 0.1 % and is dropped.
+- **7 599 of the 10 922 fits (70 %, 806 s of 1203 s) are repeats** of a fit with the same inputs earlier in the same
+  build. Only 3 323 fits are new.
+  - Roads: `place_network` places the network three times (no shifts, 27 shifts, 26 shifts). The second round has new
+    inputs in 56 of 1 264 chains (169 of 2 940 fits), the third in none. Rounds two and three are 96 % and 100 %
+    repeats (596 s).
+  - Rails: 2 055 fits, of which 173 are new (83 s of 293 s). Every round of `place_widened_rails_with`, every
+    `place_rail_lines_strict` inside it and the second `place_rails` (trackbed in water) fit every stretch again.
+  - The depth search of an end under another road: 1 314 ends, 5 104 fits (3.9 per end; 881 ends take 4: the first
+    depth and three without gain). Its fits are 56 % of a road round.
+- Inside `fit_line_with` (sub-spans, release): the beam steps are 99.6 %; making the candidates (`expand`, two
+  `Line::nearest` per candidate) 65 %, pruning them (sort, `seen`, `per_bucket`) 35 %. A step makes 7 315 candidates;
+  434 of them (6 %) are within `COST_MARGIN` of the best of their bucket, 317 are kept. The 94 % that cannot be kept
+  are still sorted and put into `seen`.
+- The rounds of `place_network` do not need an incremental placement: `Placer::analyse` does not read the shifts, so
+  the chains, their order and every fit before a shifted junction are the same; a memo of the fit gives the same
+  saving with no change to the placer's logic. A chain that reads a moved junction misses by itself.
+
+Order by gain and risk: Task 2 (memo: 67 % of the fit time, no change to any algorithm), Task 2b (pruning: about a
+third of what is left), Task 3 (four cores), Task 4 (the memo on disk: a second build of the same map fits nothing).
+
+### Task 2: A fit with the same inputs is made once per build
+
+**Files:** Modify `crates/naves-core/src/roadfit.rs` (`FitKey`, `fit_key`, `FitMemo`; `FitError` gets `Clone` and
+`PartialEq`), `crates/naves-core/src/catalog.rs` (the memo travels with the catalog), `crates/naves-core/src/roadplace.rs`
+(every `fit_line` / `fit_line_with` call goes through the catalog's memo), `crates/naves-export/src/generate.rs`
+(nothing but the counts in the timing table, see Step 5), `crates/naves-export/examples/road-analysis.rs` (prints
+`FITMEMO asked <n> made <n>`), `docs/research/2026-12-14-build-performance.md`, `CHANGELOG.md`; Test
+`crates/naves-core/tests/roadfit.rs`, `crates/naves-core/tests/roadplace.rs`, `crates/naves-core/tests/rail.rs`
 
 **Interfaces:**
-- Produces: `pub struct FitTable` (opaque; holds the lengths in millimetres and the fewest-pieces table up to
-  `LATTICE_CAP_M`), `FitTable::new(catalog: &PieceCatalog, family: Family) -> Option<Arc<FitTable>>`,
-  `FitRules::with_table(self, table: Arc<FitTable>) -> FitRules`. `fit_line_with` uses `rules`' table when it has one
-  and its straight set is the table's, reading it only up to the reach it would have built
-  (`line.length() * 1.2 + 100.0`); else it builds its own as today. `FitRules::key_bytes(&self) -> Vec<u8>` gives the
-  stable bytes of everything the fit reads **except** `table`: the table is a function of the piece set and the family,
-  which Task 4's key holds already, and hashing a table of 3 M entries per key is slow (an `Arc` has no byte form
-  either). Task 4 keys a fit with these bytes.
-
-- [ ] **Step 1: failing tests** in `tests/roadfit.rs`:
+- Produces:
 
 ```rust
-#[test]
-fn a_fit_with_a_shared_table_is_the_fit_without() {
-    // the synthetic rail catalog of tests/common; three lines: 73.5 m straight, a 300 m S curve, a 2 km line
-    for line in rail_lines() {
-        let rules = FitRules::for_family(&catalog(), Family::Rail);
-        let shared = rules.clone().with_table(FitTable::new(&catalog(), Family::Rail).unwrap());
-        assert_eq!(
-            fit_line_with(&line, start(&line), EndGoal::Free, &pieces(), &rules).unwrap(),
-            fit_line_with(&line, start(&line), EndGoal::Free, &pieces(), &shared).unwrap(),
-        );
-    }
-}
+/// The key of one fit: SHA-256 (`sha2`, already a dependency) over every input of `fit_line_with` in a fixed byte
+/// form: a tag `naves-fit-1`; the path (count, then each point's `f64::to_bits`, little endian); the start pose; the
+/// goal (a byte for `Free`, `Fixed`, `Point`, then its numbers); every field of every piece (model as length and
+/// UTF-8 bytes, family and kind by name, width, both ports); every field of the rules. Every list and string is
+/// length-prefixed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FitKey(pub [u8; 32]);
+pub fn fit_key(path: &[(f64, f64)], start: Pose, goal: EndGoal, pieces: &[RoadPiece], rules: &FitRules) -> FitKey;
 
-#[test]
-fn a_table_of_another_straight_set_is_not_used() {
-    // rules of the small set with the standard set's table: the result equals the small set's own fit
-    for line in rail_lines() {
-        let own = FitRules::for_family(&catalog(), Family::RailSmall);
-        let foreign = own.clone().with_table(FitTable::new(&catalog(), Family::Rail).unwrap());
-        assert_eq!(
-            fit_line_with(&line, start(&line), EndGoal::Free, &pieces(), &own).unwrap(),
-            fit_line_with(&line, start(&line), EndGoal::Free, &pieces(), &foreign).unwrap(),
-        );
-    }
-}
-
-#[test]
-fn the_key_bytes_ignore_the_table() {
-    let rules = FitRules::for_family(&catalog(), Family::Rail);
-    let shared = rules.clone().with_table(FitTable::new(&catalog(), Family::Rail).unwrap());
-    assert_eq!(rules.key_bytes(), shared.key_bytes());
-    assert_ne!(rules.key_bytes(), FitRules::for_family(&catalog(), Family::RailSmall).key_bytes());
+/// The fits of one build, by key. Thread-safe; the lock is not held while a fit is made (Task 3).
+pub struct FitMemo { /* Mutex<BTreeMap<FitKey, Result<StretchFit, FitError>>>, two AtomicU64 counts */ }
+impl FitMemo {
+    pub fn new() -> FitMemo;
+    /// `fit_line_with`'s result: the remembered one, or made, remembered and returned.
+    pub fn fit(&self, path: &[(f64, f64)], start: Pose, goal: EndGoal, pieces: &[RoadPiece], rules: &FitRules)
+        -> Result<StretchFit, FitError>;
+    /// (asked, made).
+    pub fn counts(&self) -> (u64, u64);
 }
 ```
 
-- [ ] **Step 2:** `nice -n 19 ionice -c3 cargo test -p naves-core --test roadfit table --locked` (the filter `table` selects all three
-  tests; run inside the scope of Global Constraints) → FAIL (`FitTable` not found).
-- [ ] **Step 3:** implement; the build makes one table per rail family where it makes the rules and passes it on.
-- [ ] **Step 4:** the three tests and `cargo test -p naves-core --test rail road_fits_are_unchanged` → PASS.
-- [ ] **Step 5:** time it: `NAVES_RAIL=on NAVES_RAIL_ONLY=1 NAVES_HEIGHT_SOLVE=joints` run of
-  `cargo run --release -p naves-export --example road-analysis 2048` (wrapper as in
-  `/var/tmp/naves-railways-runs/run-rail4.sh`), output to a new `c01-joints.out`. Expected: every `RAIL` line equal
-  to Task 1's `c00-joints.out` (`diff` of the `RAIL` and finding lines is empty; not `b12d9`, which is from before
-  PR #59); the `TIME` rows of `Lattice::new` and
-  `fit_line_with` before and after go into the performance note and the commit message.
-- [ ] **Step 6:** `make fastcheck`; commit `perf: the exact fit's table of straight lengths is built once per set`
-  with a `CHANGELOG.md` line.
+  `PieceCatalog` gets a field `fits: FitMemoHandle` (`#[serde(skip)]`, a new memo after reading or building a
+  catalog; `Clone` shares it, `PartialEq` ignores it, `Debug` prints `FitMemo`) and `pub fn fits(&self) -> &FitMemo`.
+  The placer (`Placer::fit_part`, `place_bridge`, `repair_port`) and the rail fit (`rail_stretch`) call
+  `catalog.fits().fit(..)` instead of `fit_line` / `fit_line_with`. `fit_line` and `fit_line_with` stay as they are
+  (the memo calls `fit_line_with`). Considered and not taken: a `&FitMemo` argument on `place_network`,
+  `place_rail_lines_strict`, `place_widened_rails_with`, `place_rails`, `place_once`, `place_once_with`,
+  `place_once_rails` and their callers (14 public signatures and about 60 test calls for one value that already
+  travels with every one of them as the catalog). A build reads the catalog once, so the memo lives for one build; the
+  GUI and the MCP server read it per build as well. Errors are remembered too (they are the same for the same input).
+
+- [ ] **Step 1: failing tests** in `tests/roadfit.rs`:
+  `a_memo_fit_is_the_fit` (a straight of 300 m, an S curve, a circle; goals `Free`, `Fixed`, `Point`; road rules and
+  the rail rules of `synthetic_catalog()`: `memo.fit(..) == fit_line_with(..)`, asked twice: `counts() == (2, 1)` per
+  input);
+  `the_key_changes_with_every_input` (one point moved by one ulp (`f64::from_bits(bits + 1)`), the start heading, `Free`
+  against `Point` at the same place, one piece's model name, `rules.slack_m`, two points `[(1,2)]+[(3,4)]` against
+  one list split the other way: every key differs from the first; the same inputs give the same key);
+  `errors_are_remembered` (one point: `Err(TooFewPoints)` twice, `counts() == (2, 1)`; a NaN point: `NotFinite`).
+  In `tests/roadplace.rs`:
+  `the_shift_rounds_fit_only_what_the_shifts_touch` (`offset_ladder(40.0, 6.0)`, whose junctions move: the network
+  equals the one placed with a catalog whose memo is new (`PlacedNetwork: PartialEq`), and `made` is less than half
+  of `asked`);
+  `a_shared_memo_never_changes_a_placement` (`ladder_with_an_angled_side()` placed with a catalog, then the same
+  features with the angled road moved 1 m with **the same** catalog, then again with a fresh catalog: the second and
+  third placements are equal; this is also the case of a side road whose top road moved, Review Focus 6).
+  In `tests/rail.rs` (`mod rail_fit`): `the_rail_rounds_fit_each_line_once` (`place_widened_rails` twice on the same
+  stretches with one catalog: equal results, the second call makes no fit).
+- [ ] **Step 2:** `cargo test -p naves-core --test roadfit memo --locked` and the two others (in the scope of Global
+  Constraints) → FAIL (`FitMemo` not found).
+- [ ] **Step 3:** implement. No algorithm changes: `fit_line_with` is untouched.
+- [ ] **Step 4:** the new tests and `cargo test -p naves-core --test rail road_fits_are_unchanged` → PASS; the whole
+  `naves-core` and `naves-export` tests pass unchanged (they must: the output is the same).
+- [ ] **Step 5: measure.** `NAVES_RAIL=on NAVES_HEIGHT_SOLVE=joints` run of the release example at 2048 (wrapper as
+  in `/var/tmp/naves-railways-runs/run-rail4.sh`, without `NAVES_RAIL_ONLY`), output `c01-joints.out`. Proof:
+  `diff <(grep -vE '^TIM(E|ING) |^BUILD .* wall ' c00-joints.out) <(grep -vE '^TIM(E|ING) |^BUILD .* wall ' c01-joints.out)`
+  is empty (every `RAIL`, finding, `BUILD objects` and analysis line equal). `fn.roadfit.fit_line_with` calls
+  10 922 → about 3 323, total 1188 s → about 400 s; build wall 1230 s → about 430 s (expected; the measured numbers go
+  into the performance note and the commit message). `FITMEMO asked 10922 made 3323` is printed.
+- [ ] **Step 6:** `make fastcheck`; commit `perf: a fit with the same inputs is made once per build` with a
+  `CHANGELOG.md` line (builds with roads or railways are about three times faster).
+
+### Task 2b: The beam step does not sort what it cannot keep
+
+**Files:** Modify `crates/naves-core/src/roadfit.rs` (`search`, `expand`), `docs/research/2026-12-14-build-performance.md`,
+`CHANGELOG.md`; Test `crates/naves-core/tests/roadfit.rs`, `crates/naves-core/src/roadfit.rs` (`#[cfg(test)]`: the
+old prune kept as a test oracle)
+
+**Interfaces:**
+- Produces: no public change. In `search`, before the sort, one pass finds the cheapest cost of each bucket (by
+  `total_cmp`, as the sort orders them) and drops every candidate whose cost is above that plus `COST_MARGIN`
+  (the same comparison the loop makes: `cost > best + COST_MARGIN`). Such a candidate is never kept today: it is
+  rejected by the bucket check, and a later candidate with its key has the same bucket and a cost at least as high,
+  so it is rejected too; dropping it from `seen` changes nothing. A step with a `NaN` cost (none on the example) keeps
+  the old path: `NaN > x` is false, so such a candidate is not rejected by the margin and could be blocked in `seen` by
+  a dropped one with its key. The sort then orders about 434 candidates instead of
+  7 315. In `expand`, the second `nearest` (`mid`) is made after the progress check, not before it (a candidate that
+  makes no progress is skipped without it). The candidate order (cost, parent, variant) is total, so
+  `sort_unstable_by` with the same comparison gives the same order.
+- [ ] **Step 1: failing tests**: `the_pruned_step_keeps_what_the_old_one_kept` (a unit test next to `search`: the
+  old prune moved into `#[cfg(test)] fn prune_reference`, the new one `fn prune`; 2 000 random candidate lists, fixed
+  seed, costs with ties, equal keys, one bucket and many, a few `NaN` and `-0.0` costs: the kept states and the arena
+  are equal; `-0.0` and `NaN` lists included on purpose); `fits_are_bitwise_unchanged` (`tests/roadfit.rs`: 200 random lines (fixed seed, 50 m to 3 km, road and
+  rail rules, all three goals): the pieces of today's fit, written to `tests/data/fit_golden.txt` with `f64::to_bits`
+  before this task, are equal after it). The golden file is written in Step 1 from the code before the change, so the
+  test passes before and must still pass after; the reference test fails first (`prune` not found).
+- [ ] **Step 2–4:** FAIL → implement → PASS; `cargo test -p naves-core --test rail road_fits_are_unchanged` passes.
+- [ ] **Step 5: measure.** Run as in Task 2, output `c02-joints.out`; the same empty `diff` against `c00-joints.out`.
+  Expected: `fn.roadfit.beam_prune` from 35 % of the beam time to under 5 %, `fit_line_with` about 400 s → about
+  280 s, build about 430 s → about 310 s.
+- [ ] **Step 6:** `make fastcheck`; commit `perf: the fit's beam step prunes before it sorts` with a `CHANGELOG.md` line.
 
 ### Task 3: Independent work runs on several cores, under a cap
 
 **Files:** Create `crates/naves-export/src/threads.rs`; Modify `crates/naves-export/src/generate.rs` (`Stages::threads`;
 `generate_from` makes the pool and runs the build in it), `crates/naves-export/src/lib.rs` (`mod threads`),
 `crates/naves/src/gui/worker.rs` and `crates/naves/src/gui/edit/e2e.rs` (only where they build `Stages` by literal: they
-get `..Stages::DEFAULT`), `crates/naves-core/src/railwiden.rs`, the per-chain road fit (where Task 1's
-table shows it), `crates/naves/src/cli.rs` (`naves build --threads N`),
+get `..Stages::DEFAULT`), `crates/naves-core/src/roadfit.rs` (`search`, `FitMemo::prefetch`),
+`crates/naves-core/src/roadplace.rs` (the depth search of an end), `crates/naves/src/cli.rs` (`naves build --threads N`),
 `crates/naves-export/examples/road-analysis.rs`, `docs/manual/src/cli.md`, `CHANGELOG.md`,
 `docs/research/2026-12-14-build-performance.md`; Test `crates/naves-export/tests/threads.rs`,
-`crates/naves-core/tests/rail.rs`
+`crates/naves-core/tests/roadfit.rs`, `crates/naves-core/tests/roadplace.rs`, `crates/naves-core/tests/rail.rs`
 
 **Interfaces:**
 - Produces: `pub fn threads(asked: Option<usize>, env: &dyn Fn(&str) -> Option<OsString>) -> Result<usize, BuildError>`
@@ -295,101 +362,123 @@ table shows it), `crates/naves/src/cli.rs` (`naves build --threads N`),
   a subscriber set with `with_default` (thread-local, as tests and `--timings` set it) then sees the spans of pool
   work. `Stages` gets `threads: Option<usize>` (default `None`); `generate_from` resolves it with `threads()` and
   runs the whole build in `in_pool`, so every caller of `generate_from` (CLI, GUI worker, MCP) is capped, not only
-  the CLI and the example. Tests pass the count in `Stages::threads` instead of wrapping the call in `in_pool`. No
-  parallel float reduction anywhere (collect, then sum sequentially). Parallel, each with `par_iter` over an
-  ordered `Vec` and `collect` in that order:
-  - the rail fit: chains of stretches joined forward (R9) are independent of each other; within a stretch, the
-    widening candidates (`RAIL_WIDEN_MARGINS`) are fitted in parallel and the first that passes **in the list's
-    order** is taken, as today;
-  - the road fit per chain. The chains of `roadplace` are not independent: `Placer::place_chain` places the chains a
-    chain `needs` first (their junction ports fix its start), and the placer collects `fixed` poses, `found` shifts,
-    `through_gaps`, `gaps` and `ends_showing` as it goes. Parallel only in waves (a chain runs when all it needs are
-    placed), each chain's output gathered on its own and merged in chain order; `ends_showing` is sorted and
-    deduplicated afterwards as today. The depth search of an end under another road stays sequential (it takes the
-    first depth that hides the end, or stops after `STALL_TRIES` without gain);
-  - the three largest remaining independent loops of Task 1's table (named in the commit message with their share).
-  Nothing parallel writes to shared state; findings and reports are gathered per item and concatenated in order.
+  the CLI and the example. The `par_iter`s the build already has (`heightmap`, `smooth`, `render`, `reroute`,
+  `surface`) ran in rayon's global pool on every core; in the build's pool they are capped too. Tests pass the count in
+  `Stages::threads` instead of wrapping the call in `in_pool`. No parallel float reduction anywhere (collect, then sum
+  sequentially). Parallel, each collected in input order:
+  - **inside a fit** (all 3 323 fits, roads and rails): in `search`, the frontier's states are expanded with
+    `par_iter` when the step has at least `PAR_MIN_STATES` (8) states, each into its own `Vec`, concatenated in
+    frontier order: the candidate list is the one `expand` makes today. This is the 65 % of the beam time that
+    `candidates` takes; the prune (Task 2b) stays sequential.
+  - **the depth search of an end under another road:** `pub fn FitMemo::prefetch(&self, asks: &[(Vec<(f64, f64)>,
+    Pose, EndGoal)], pieces: &[RoadPiece], rules: &FitRules)` fits the asks that are not remembered yet, in parallel,
+    and remembers them. Before its loop, the depth search prefetches the trial lines of the first
+    `min(STALL_TRIES + 1, threads)` depths (all depths of `candidate_depths` start at the same pose); the loop itself is
+    unchanged and takes its fits from the memo, so it stops where it stops today. 881 of 1 314 ends take exactly four
+    depths; a fit made for an end that stops at the first depth (199 ends) is wasted work on an idle core, not a change.
+  - Not parallel, with the reason in the performance note: the road chains (the placer collects `fixed`, `found`,
+    `through_gaps`, `gaps` and `ends_showing` as it goes and `overlay_at` changes the trims of other chains; with the memo
+    the rounds two and three cost about 20 s, round one runs its fits on all cores already); the rail lines
+    (`place_rail_lines_strict` decides the turnouts of a switch in one line and reads them in the next; 83 s of new
+    fits, which run on all cores inside the fit).
+  Nothing parallel writes to shared state except the memo, whose value for a key is the same whoever makes it first.
 
 - [ ] **Step 1: failing tests**: `the_cap_comes_from_the_option_then_the_variable_then_half_the_cores`;
   `a_build_is_the_same_bytes_with_one_and_with_four_threads` (the rail fixture of `tests/common/mod.rs` and one road
-  fixture, built with `Stages { threads: Some(1), .. }` and `Some(4)`: equal objects, findings and warnings, equal heightmap and surface bytes,
-  equal `build/` files); `rail_fits_are_unchanged_by_the_thread_count` (core: 1, 2 and 3 threads on the synthetic
-  rail network);
-  `spans_from_pool_threads_are_counted` (a `SpanTimes` set with `with_default`; 30 spans opened inside
-  `in_pool(3, ..)` from a `par_iter`: the table says 30 calls); `the_build_uses_no_more_threads_than_asked` (`rayon::current_num_threads()` read inside the pool).
+  fixture, built with `Stages { threads: Some(1), .. }` and `Some(4)`: equal objects, findings and warnings, equal
+  heightmap and surface bytes, equal `build/` files); `a_fit_is_the_same_on_one_and_on_four_threads` (core,
+  `tests/roadfit.rs`: the 200 lines of Task 2b's golden fitted inside `rayon::ThreadPoolBuilder` pools of 1 and 4
+  threads: equal to the golden); `the_depth_search_takes_the_same_depth_with_prefetch` (core, `tests/roadplace.rs`:
+  the features of `a_track_ends_covered_under_a_bending_street` placed in pools of 1,
+  2 and 3 threads: equal networks, same `ends_showing`); `rail_fits_are_unchanged_by_the_thread_count` (core: 1, 2
+  and 3 threads on the synthetic rail network); `spans_from_pool_threads_are_counted` (a `SpanTimes` set with
+  `with_default`; 30 spans opened inside `in_pool(3, ..)` from a `par_iter`: the table says 30 calls);
+  `the_build_uses_no_more_threads_than_asked` (`rayon::current_num_threads()` read inside the pool).
 - [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5:** run the example with `NAVES_THREADS=1` and `=4`: `diff` of the whole output without the lines
-  that match `^TIM(E|ING) ` is empty (the example already prints `TIMING lots/reroute/smooth … s`, which differs from
-  run to run); both `TIME` tables into the performance note.
-- [ ] **Step 6:** `make fastcheck`; commit `perf: fits of independent lines run in parallel, capped by --threads`.
+- [ ] **Step 5: measure.** Run as in Task 2 with `NAVES_THREADS=1` (`c03-joints-t1.out`) and `NAVES_THREADS=4`
+  (`c03-joints.out`): both give the same empty `diff` against `c00-joints.out`. Expected with four threads:
+  `fit_line_with` (summed over threads, so read the build wall) about 280 s of work in about 110 s of wall time; build
+  about 310 s → about 150 s. The `TIME` tables of both runs into the performance note.
+- [ ] **Step 6:** `make fastcheck`; commit `perf: fits use several cores, capped by --threads` with a `CHANGELOG.md`
+  line.
 
-### Task 4: Results per stretch are kept between builds
+### Task 4: Fits are kept between builds
 
 **Files:** Create `crates/naves-export/src/fitcache.rs`, `fuzz/fuzz_targets/fit_cache_read.rs`,
-`fuzz/corpus/fit_cache_read/`; Modify `crates/naves-export/src/generate.rs`, `crates/naves-export/src/lib.rs`
-(`mod fitcache`), `crates/naves-core/src/roadfit.rs`
-(`serde` on the fit's result types), `crates/naves/src/cli.rs` (`naves build --no-cache`),
-`docs/manual/src/cli.md`, `docs/manual/src/troubleshooting.md`, `CHANGELOG.md`,
-`docs/research/2026-12-14-build-performance.md`; Test `crates/naves-export/tests/fitcache.rs`
+`fuzz/corpus/fit_cache_read/`; Modify `crates/naves-core/src/roadfit.rs` (`serde` on `StretchFit` and `FitPiece`;
+`FitStore`; `FitMemo::with_store`), `crates/naves-core/src/catalog.rs` (`PieceCatalog::with_fit_store`),
+`crates/naves-export/src/generate.rs` (the build's catalog gets the store), `crates/naves-export/src/lib.rs`
+(`mod fitcache`), `crates/naves/src/cli.rs` (`naves build --no-cache`), `crates/naves-export/examples/road-analysis.rs`
+(its own placement after the build reads the same store), `docs/manual/src/cli.md`,
+`docs/manual/src/troubleshooting.md`, `CHANGELOG.md`, `docs/research/2026-12-14-build-performance.md`; Test
+`crates/naves-export/tests/fitcache.rs`, `crates/naves-core/tests/roadfit.rs`
 
 **Interfaces:**
 - Produces:
 
 ```rust
-/// Bumped by every change to an algorithm whose result is cached.
-pub const CACHE_EPOCH: u32 = 1;
+// naves-core, roadfit.rs
+/// Bumped by every change to `fit_line_with` (and what it calls) that changes a result.
+pub const FIT_EPOCH: u32 = 1;
+/// Where fits are kept beyond one build. `get` returns only a fit that `check_fit` accepts.
+pub trait FitStore: Send + Sync {
+    fn get(&self, key: &FitKey) -> Option<StretchFit>;
+    fn put(&self, key: &FitKey, fit: &StretchFit);
+}
+impl FitMemo { pub fn with_store(store: Arc<dyn FitStore>) -> FitMemo; }  // memo first, then the store, then the fit
+/// A fit read from a store is untrusted: every model must be one of `pieces`, every number finite, at most
+/// `MAX_STORED_PIECES` (100 000) pieces.
+pub fn check_fit(fit: &StretchFit, pieces: &[RoadPiece]) -> bool;
+
+// naves-export, fitcache.rs
 /// A cache file larger than this is a miss; `get` checks the size before it reads.
 pub const MAX_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
-pub struct Key([u8; 32]);
-/// The key of one result: SHA-256 over the epoch, the crate version, `what`, and each part in order (length-prefixed).
-pub fn key(what: &str, parts: &[&[u8]]) -> Key;
-pub struct FitCache { /* the folder <cache_dir>/fit/<epoch>/, or off */ }
+/// The folder is trimmed to this size after a build, oldest files first.
+pub const MAX_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub struct FitCache { /* the folder <cache_dir>/fit/<FIT_EPOCH>/ */ }
 impl FitCache {
-    pub fn open(cache_dir: &Path, on: bool) -> FitCache;      // removes folders of other epochs
-    pub fn get<T: DeserializeOwned>(&self, key: &Key) -> Option<T>;   // a missing, unreadable, oversized (MAX_ENTRY_BYTES) or unparsable file is None
-    pub fn put<T: Serialize>(&self, key: &Key, value: &T);    // temp file in the same folder, then rename; an error is logged, never fatal
+    pub fn open(cache_dir: &Path) -> FitCache;                 // removes folders of other epochs
+    pub fn trim(&self);                                        // to MAX_CACHE_BYTES, by modification time
 }
-pub fn bytes_of_line(line: &[(f64, f64)]) -> Vec<u8>;       // f64::to_bits, little endian
-pub fn bytes_of_window(hm: &Heightmap, around: &[(f64, f64)], reach_m: f64) -> Vec<u8>;   // the cells a result can read
+impl FitStore for FitCache { /* one file per key, <hex[0..2]>/<hex>.json, holding the key's hex and the fit */ }
 ```
-  Cached, each keyed by **everything** its function reads: the fit of one rail stretch (line, start pose, goal,
-  rules as `FitRules::key_bytes` (without the straight-length table, Task 2: it follows from the piece set's hash and
-  the family, which are in the key), the piece set's hash, the alternatives, the road lines within the widening's
-  reach; Task 12's second-pass refit reads the **moved** road lines and is keyed with them); the fit of one road
-  chain (lines, junction poses, the junction shifts of the placement it is part of, whether a far end is fitted to a
-  fixed port, piece set, rules (`key_bytes`), and for every end under another road its `overlay_end::EndUnder`: that road's centre
-  line within `roadplace`'s private `TOP_REACH_M` (20 m) of the node and its half width, because the depth search
-  reads them); and the next most expensive per-item result of Task 1's table
-  that is a pure function of a line and a DEM window (planning zones if on, else the bridge fit per bridge).
-  `NAVES_CACHE=off` and `--no-cache` switch it off. Values are `serde_json` with exact floats (the feature the
-  crate already has). Tests and CI build with the cache in a `TempDir`. The piece set's hash is over the pieces as
-  read (`RoadPiece` with its gates), not over the archive list: a change in how the catalog reads a piece (as the end
-  caps turned to `le`/`pe` in PR #59, the catalog's own `CACHE_FORMAT` in `catalog_read.rs`) misses without a bump
-  here. A change to `overlay_end` (its constants or the search) bumps `CACHE_EPOCH`.
+
+  The key is Task 2's `FitKey` with `FIT_EPOCH` and the crate version put in front of the hashed bytes. It holds every
+  input of the fit, so a change of the line, a start, a goal, the pieces as read (a change in how the catalog reads a
+  piece, as the end caps of PR #59) or the rules misses by itself; only a change of the fit's code needs the epoch.
+  A hit sets the file's modification time (so `trim` removes the least used). `put` writes a temp file in the same
+  folder and renames it; an error is logged, never fatal. Values are `serde_json` with `float_roundtrip` (the feature
+  the crates already have), so a fit read back is bit for bit the fit written. `NAVES_CACHE=off` and `--no-cache`
+  build without the store (the memo of Task 2 stays). Tests and CI build with the cache in a `TempDir`. Considered and
+  not taken: a key per chain or per stretch with the DEM window and the road lines near it (the old Task 4): the fit
+  reads neither, and a key per fit reuses everything a chain key would and more (the parts before a moved junction).
 
 - [ ] **Step 1: crate check** against AGENTS.md "Dependencies": `cacache` (content-addressed folder), `cached`,
   `moka` (memory only) for the store; `postcard` and `bincode` for the encoding. Expected outcome: the store is
-  about 60 lines over `sha2`, `serde_json` and `tempfile`, all in the tree; a crate is taken only if its review
+  about 80 lines over `sha2`, `serde_json` and `tempfile`, all in the tree; a crate is taken only if its review
   passes and it does more than that. The commit message has the result per crate.
 - [ ] **Step 2: failing tests**: `a_warm_build_is_the_same_bytes_as_a_cold_one_and_as_one_without` (the rail
-  fixture three ways: equal objects, findings, heightmap, `build/`); `a_second_build_fits_nothing_again` (in one test: the
-  cold build's `TIME` calls of `fit_line_with` are above 0 and the warm build's are 0; the spans reach the test's
-  subscriber from the build's pool, Task 3, so the count means something); `moving_one_road_fits_only_what_reads_it` (one way
-  moved by 3 m: the fits counted are those of its chain, of the chains that end under it within 20 m of their node,
-  and of the rail stretches within reach, fewer than a tenth of the cold build's);
-  `a_moved_top_road_misses_the_chain_that_ends_under_it` (a side road ending overlaid under a road that moves 1 m:
-  the side road's chain is fitted again, its end still hidden); `a_changed_rule_or_piece_set_misses` (`key` differs
-  when any part differs, also when two
-  parts are joined differently: `["ab","c"]` and `["a","bc"]`); `a_damaged_cache_file_is_a_miss` (truncated,
-  empty, other JSON; a file over `MAX_ENTRY_BYTES` is not read); `another_epoch_s_folder_is_removed`;
+  fixture three ways: equal objects, findings, heightmap, `build/`); `a_second_build_fits_nothing_again` (the cold
+  build's `TIME` calls of `fn.roadfit.fit_line_with` are above 0 and the warm build's are 0; the spans reach the
+  test's subscriber from the build's pool, Task 3); `moving_one_road_fits_only_what_reads_it` (one way of the road
+  fixture moved by 3 m: the warm build's fits are fewer than a tenth of the cold build's, and the build equals a cold
+  build of the moved fixture); `the_fit_epoch_is_bumped_when_fits_change` (core, `tests/roadfit.rs`: the SHA-256 over
+  Task 2b's golden fits equals a constant written next to `FIT_EPOCH`; the failure message says to bump `FIT_EPOCH`
+  and the constant together); `a_stored_fit_with_a_foreign_model_is_a_miss` (a cache file whose fit names a model
+  that is not in the pieces, or holds a NaN: the fit is made, the build is unchanged); `a_damaged_cache_file_is_a_miss`
+  (truncated, empty, other JSON, another key's hex inside; a file over `MAX_ENTRY_BYTES` is not read);
+  `another_epoch_s_folder_is_removed`; `the_cache_is_trimmed_oldest_first`;
   `two_builds_at_once_do_not_break_each_other` (two threads `put` and `get` the same key).
-- [ ] **Step 3–4:** FAIL → implement → PASS. The fuzz target feeds bytes to `get` for each cached type; its seeds
-  run in `make test`.
-- [ ] **Step 5: measure.** Cold, warm, and warm after moving one road in a copy of the example
-  (`NAVES_THREADS=4`): three `TIME` tables into the performance note, with the total times of Tasks 1 to 4 in one
-  table. The outputs of the three runs are equal where the input is.
-- [ ] **Step 6:** manual: where the cache is, `--no-cache`, that deleting it is safe. `make fastcheck`; commit
-  `perf: fits are kept between builds and reused where their input did not change`.
+- [ ] **Step 3–4:** FAIL → implement → PASS. The fuzz target feeds bytes to `get` for a fixed key; its seeds run in
+  `make test`.
+- [ ] **Step 5: measure.** With `NAVES_THREADS=4` and an empty cache folder: a cold run (`c04-cold.out`), a warm run
+  (`c04-warm.out`), and a warm run after moving one road in a copy of the example (`c04-moved.out`). `c04-cold` and
+  `c04-warm` give the same empty `diff` against `c00-joints.out`; `c04-moved` against a cold run of the moved copy.
+  Expected: warm, `fit_line_with` 0 calls and the build about 150 s → about 45 s (what is not fitting: 42 s in `c00`);
+  the example's own placement after the build (about 980 s of its 2205 s wall in `c00`) hits as well. Three `TIME`
+  tables and one table of the build times of `c00` to `c04` into the performance note.
+- [ ] **Step 6:** manual: where the cache is, `--no-cache`, `NAVES_CACHE=off`, that deleting it is safe, its size
+  limit. `make fastcheck`; commit `perf: fits are kept between builds and reused where their input did not change`.
 
 ### Task 5: Railways are on
 
@@ -793,7 +882,9 @@ name), `crates/naves-core/src/corridor.rs` (`CORRIDOR_ENABLED`, `Dropped`), `cra
   lower; else `Params::RETRY` once; else pass 1 stands.
   `pub struct RailFit` (the stretches, lines and widening report of the last fit) is returned in
   `CorridorCarry::rail_fit` (Task 11; not in `CorridorReport`, which is serialised) and `place_rails` takes it instead of
-  fitting again. The second pass's refit reads the moved road lines (they are in its cache key, Task 4). `run` collects
+  fitting again. The second pass's refit goes through the build's fit memo (Task 2): a stretch whose line did not move is not
+  fitted again; the moved road lines change the candidate lines (`without_new_crossings`), and each fit is keyed by
+  its own line (Task 4). `run` collects
   `refused: Vec<(usize /* run index */, Cause, String /* id */)>`: a move not used because `broken_by_pushes` found a
   break gives `Cause::RailFitBreaks`, a platform that needs the loop track's room `Cause::Platform`; Task 15's
   `exceptions` takes them. From here the rail members are the plain fit's lines; Task 11's tests are run again. `RailTrack::clearance_before/after` are measured as today
