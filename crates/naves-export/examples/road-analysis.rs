@@ -9243,16 +9243,9 @@ fn corridor_runs(
     let t = Instant::now();
     let water = naves_core::features::bridge_water_lines(ways, frame, map_size_m);
     // no stretch of the graph carries the number of tracks of its way: the fixture's single track is what the graph says
-    let mut members =
+    // the railways come first (spec 9 measures metres of track along a run's lower-indexed member), then roads, water
+    let members =
         naves_export::corridor_stage::members(graph, rails, &water, catalog, &|_| 1, false);
-    // spec 9 measures metres of track and of road: a run is measured along its lower-indexed member, so the railways go
-    // first (stable: the build's order inside a kind stays), then the roads, then the water
-    let rank = |kind: Kind| match kind {
-        Kind::Rail => 0,
-        Kind::Road => 1,
-        Kind::Water => 2,
-    };
-    members.sort_by_key(|m| rank(m.kind));
     let ground = Ground(&|p: (f64, f64)| base.sample_game(p.0, p.1));
     let runs = conflicts(&members, &[], Some(&ground));
     let name = |i: usize| -> (String, &'static str) {

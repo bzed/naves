@@ -78,7 +78,7 @@ fn graph_of(features: &[Feature]) -> (RoadGraph, Rails) {
 }
 
 #[test]
-fn the_members_are_the_roads_the_rails_and_the_waterways_in_the_order_of_the_build() {
+fn the_members_are_the_rails_the_roads_and_the_waterways_in_the_order_of_the_build() {
     let features = vec![
         road_way(1, &[1, 2], Family::City, 100.0),
         rail_way(2, &[3, 4], 300.0, false, 1),
@@ -103,24 +103,24 @@ fn the_members_are_the_roads_the_rails_and_the_waterways_in_the_order_of_the_bui
     let kinds: Vec<Kind> = got.iter().map(|m| m.kind).collect();
     assert_eq!(
         kinds,
-        vec![Kind::Road, Kind::Rail, Kind::Rail, Kind::Water, Kind::Water]
+        vec![Kind::Rail, Kind::Rail, Kind::Road, Kind::Water, Kind::Water]
     );
     let names: Vec<&str> = got.iter().map(kind_name).collect();
-    assert_eq!(names, vec!["road", "rail", "rail", "water", "water"]);
+    assert_eq!(names, vec!["rail", "rail", "road", "water", "water"]);
     // the road: half of the city family's 10 m, the verge
-    let road = &got[0];
+    let road = &got[2];
     assert_eq!(road.id, "1:1-2");
     assert!((road.half_m - 5.0).abs() < 1e-12, "{}", road.half_m);
     assert!((road.margin_m - 1.5).abs() < 1e-12);
     assert!(road.free);
     assert!(road.cut_slope.is_none() && road.fill_slope.is_none());
     // the single track, the double one 9.5 m wide, both free; the tunnel is no member
-    let single = &got[1];
+    let single = &got[0];
     assert!((single.half_m - RAIL_BED_SINGLE_M / 2.0).abs() < 1e-12);
     assert!((single.margin_m - 2.0).abs() < 1e-12);
     assert!((single.weight - 16.0).abs() < 1e-12);
     assert!(single.free && single.max_move_m > 0.0);
-    let double = &got[2];
+    let double = &got[1];
     assert!((double.half_m - RAIL_BED_DOUBLE_M / 2.0).abs() < 1e-12);
     // the water: measured only until the water stage exists (spec 8)
     for member in &got[3..] {

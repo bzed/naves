@@ -18,7 +18,8 @@ use naves_core::features::{WaterKind, WaterLine};
 use naves_core::rail::{RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M};
 use naves_core::roadnet::{Rails, RoadGraph, Stretch};
 
-/// The members of a build: its roads, then its railways, then its waterways, each in the order of the build.
+/// The members of a build: its railways, then its roads, then its waterways, each in the order of the build. A run is
+/// measured along its lower-indexed member, and spec 9 counts metres of track: so the railways come first.
 ///
 /// A road is as wide as its family ([`naves_core::catalog::Family::width_m`]) and as tight in its bends as the catalog's
 /// tightest arc for it; a railway's bed is [`RAIL_BED_SINGLE_M`] wide, or [`RAIL_BED_DOUBLE_M`] where `tracks` says the
@@ -41,11 +42,12 @@ pub fn members(
 ) -> Vec<Member> {
     let mut out: Vec<Member> =
         Vec::with_capacity(graph.stretches.len() + rails.stretches.len() + water.len());
+    let mut roads: Vec<Member> = Vec::with_capacity(graph.stretches.len());
     for stretch in &graph.stretches {
         let min_radius_m = catalog
             .tightest_arc(stretch.family)
             .unwrap_or(f64::INFINITY);
-        out.push(Member::road(
+        roads.push(Member::road(
             &stretch.id,
             stretch.points.clone(),
             [stretch.start, stretch.end],
@@ -75,6 +77,7 @@ pub fn members(
         ));
     }
     let mut pieces: BTreeMap<i64, usize> = BTreeMap::new();
+    out.extend(roads);
     for line in water {
         let class = class_of(line);
         let n = pieces.entry(line.way).or_insert(0);
