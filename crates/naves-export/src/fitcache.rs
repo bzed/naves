@@ -256,7 +256,11 @@ fn remove_other_epochs(root: &Path, keep: &Path) {
 impl FitStore for FitCache {
     fn get(&self, key: &FitKey) -> Option<StretchFit> {
         let path = self.path(key);
-        // one handle: the size that is checked is the size of what is read, and what is read is bounded
+        // only a plain file is opened (a FIFO or device named like a fit would block or never end); then one handle:
+        // the size that is checked is the size of what is read, and what is read is bounded
+        if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+            return None;
+        }
         let file = std::fs::File::open(&path).ok()?;
         let meta = file.metadata().ok()?;
         if !meta.is_file() || meta.len() > MAX_ENTRY_BYTES {

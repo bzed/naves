@@ -513,11 +513,15 @@ fn trim_removes_only_its_own_files() {
     let elsewhere = tempfile::tempdir().unwrap();
     std::fs::write(elsewhere.path().join("keep.json"), b"{}").unwrap();
     std::os::unix::fs::symlink(elsewhere.path(), epoch.join("ab")).unwrap();
+    // a link named like a fit, in a real two-hex folder: the file it points to stays
+    let linked = epoch.join("cd");
+    std::fs::create_dir_all(&linked).unwrap();
+    std::fs::write(elsewhere.path().join("target.json"), b"{}").unwrap();
     std::os::unix::fs::symlink(
-        elsewhere.path().join("keep.json"),
-        epoch.join("cd").join("x"),
+        elsewhere.path().join("target.json"),
+        linked.join(format!("cd{}.json", "0".repeat(62))),
     )
-    .ok();
+    .unwrap();
 
     cache.trim_to(0);
 
@@ -528,6 +532,10 @@ fn trim_removes_only_its_own_files() {
     assert!(
         elsewhere.path().join("keep.json").is_file(),
         "a symlinked folder was emptied"
+    );
+    assert!(
+        elsewhere.path().join("target.json").is_file(),
+        "a file behind a link named like a fit was removed"
     );
 }
 
