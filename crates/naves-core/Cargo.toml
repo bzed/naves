@@ -31,6 +31,7 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 sha2 = "0.11.1"
 getrandom = "0.4"
 subtle = "2.6"
+rstar = "0.14.0"
 
 [features]
 # Test-only constructors (Dem::from_fn); used by the tests of the other crates too.

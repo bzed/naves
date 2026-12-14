@@ -1,0 +1,207 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The members of the corridor: what a build's roads, railways and waterways give it (spec 4.1).
+
+use naves_core::catalog::Family;
+use naves_core::catalog::testing::synthetic_catalog;
+use naves_core::corridor::{Kind, WaterClass};
+use naves_core::features::{Feature, FeatureKind, Oneway, Source, WaterKind, WaterLine};
+use naves_core::rail::{RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M};
+use naves_core::roadnet::{NO_NODE, Rails, RoadGraph, build_graph, split_rails};
+use naves_export::corridor_stage::{class_of, kind_name, members};
+
+/// The ends of a line that shares no node with another member.
+const NONE: [i64; 2] = [NO_NODE, NO_NODE];
+
+/// A road of `family` from `nodes[0]` to `nodes[1]`, at `y`.
+fn road_way(id: i64, nodes: &[i64], family: Family, y: f64) -> Feature {
+    Feature {
+        id: format!("osm/way/{id}/0"),
+        way_id: id,
+        source: Source::Osm,
+        kind: FeatureKind::Road {
+            family,
+            drivable: true,
+            bridge: false,
+            tunnel: false,
+            roundabout: false,
+            layer: 0,
+            use_sidepath: false,
+            oneway: Oneway::No,
+            paving: None,
+            held: false,
+            plan: false,
+            earthwork: true,
+            link: false,
+            unclassified: false,
+        },
+        points: vec![(100.0, y), (400.0, y)],
+        nodes: nodes.to_vec(),
+    }
+}
+
+/// A line of rails of `tracks` tracks at `y`, in a tunnel or not.
+fn rail_way(id: i64, nodes: &[i64], y: f64, tunnel: bool, tracks: u8) -> Feature {
+    Feature {
+        id: format!("osm/way/{id}/0"),
+        way_id: id,
+        source: Source::Osm,
+        kind: FeatureKind::Rail {
+            set: Family::Rail,
+            trackbed_only: false,
+            bridge: false,
+            tunnel,
+            service: None,
+            layer: 0,
+            tracks,
+        },
+        points: vec![(100.0, y), (400.0, y)],
+        nodes: nodes.to_vec(),
+    }
+}
+
+/// A water line of way `way`.
+fn water_line(way: i64, kind: WaterKind, width_m: Option<f64>, intermittent: bool) -> WaterLine {
+    WaterLine {
+        way,
+        points: vec![(100.0, 900.0), (400.0, 900.0)],
+        kind,
+        width_m,
+        intermittent,
+    }
+}
+
+/// The graph and the railways of `features`.
+fn graph_of(features: &[Feature]) -> (RoadGraph, Rails) {
+    split_rails(&build_graph(features))
+}
+
+#[test]
+fn the_members_are_the_roads_the_rails_and_the_waterways_in_the_order_of_the_build() {
+    let features = vec![
+        road_way(1, &[1, 2], Family::City, 100.0),
+        rail_way(2, &[3, 4], 300.0, false, 1),
+        rail_way(3, &[5, 6], 500.0, true, 1),
+        rail_way(4, &[7, 8], 700.0, false, 2),
+    ];
+    let (graph, rails) = graph_of(&features);
+    let water = vec![
+        water_line(10, WaterKind::River, Some(20.0), false),
+        water_line(11, WaterKind::Stream, Some(3.0), false),
+    ];
+    let catalogue = synthetic_catalog();
+    // the fixture's way 4 carries two tracks
+    let got = members(
+        &graph,
+        &rails,
+        &water,
+        &catalogue,
+        &|s| if s.id.starts_with("4:") { 2 } else { 1 },
+        false,
+    );
+    let kinds: Vec<Kind> = got.iter().map(|m| m.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![Kind::Road, Kind::Rail, Kind::Rail, Kind::Water, Kind::Water]
+    );
+    let names: Vec<&str> = got.iter().map(kind_name).collect();
+    assert_eq!(names, vec!["road", "rail", "rail", "water", "water"]);
+    // the road: half of the city family's 10 m, the verge
+    let road = &got[0];
+    assert_eq!(road.id, "1:1-2");
+    assert!((road.half_m - 5.0).abs() < 1e-12, "{}", road.half_m);
+    assert!((road.margin_m - 1.5).abs() < 1e-12);
+    assert!(road.free);
+    assert!(road.cut_slope.is_none() && road.fill_slope.is_none());
+    // the single track, the double one 9.5 m wide, both free; the tunnel is no member
+    let single = &got[1];
+    assert!((single.half_m - RAIL_BED_SINGLE_M / 2.0).abs() < 1e-12);
+    assert!((single.margin_m - 2.0).abs() < 1e-12);
+    assert!((single.weight - 16.0).abs() < 1e-12);
+    assert!(single.free && single.max_move_m > 0.0);
+    let double = &got[2];
+    assert!((double.half_m - RAIL_BED_DOUBLE_M / 2.0).abs() < 1e-12);
+    // the water: measured only until the water stage exists (spec 8)
+    for member in &got[3..] {
+        assert!(!member.free);
+        assert_eq!(member.nodes, NONE);
+    }
+    assert_eq!(got[3].id, "10");
+    // the river's channel is 20 m of bed and 2.0 m deep at 1:1.5: 26 m at the top
+    assert!((got[3].half_m - 13.0).abs() < 1e-12, "{}", got[3].half_m);
+}
+
+#[test]
+fn an_abandoned_trackbed_is_no_member() {
+    let features = vec![rail_way(2, &[3, 4], 300.0, false, 1)];
+    let (graph, mut rails) = graph_of(&features);
+    assert_eq!(
+        members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false).len(),
+        1
+    );
+    // the build marks an abandoned line's stretches after the stage: a trackbed asks for no room (ruling R25)
+    rails.stretches[0].path = true;
+    assert_eq!(
+        members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false),
+        Vec::new()
+    );
+    // a bridge is a member: the corridor holds it whole
+    let mut bridged = features;
+    if let FeatureKind::Rail { bridge, .. } = &mut bridged[0].kind {
+        *bridge = true;
+    }
+    let (graph, rails) = graph_of(&bridged);
+    assert_eq!(
+        members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false).len(),
+        1
+    );
+}
+
+#[test]
+fn a_waterway_is_a_river_a_stream_or_a_creek() {
+    assert_eq!(
+        class_of(&water_line(1, WaterKind::River, None, false)),
+        WaterClass::River
+    );
+    assert_eq!(
+        class_of(&water_line(1, WaterKind::Canal, None, false)),
+        WaterClass::River
+    );
+    assert_eq!(
+        class_of(&water_line(1, WaterKind::Stream, None, false)),
+        WaterClass::Stream
+    );
+    assert_eq!(
+        class_of(&water_line(1, WaterKind::Stream, None, true)),
+        WaterClass::Creek
+    );
+    assert_eq!(
+        class_of(&water_line(1, WaterKind::Ditch, None, false)),
+        WaterClass::Creek
+    );
+    assert_eq!(
+        class_of(&water_line(1, WaterKind::Drain, None, true)),
+        WaterClass::Creek
+    );
+}
+
+#[test]
+fn the_channel_takes_the_raw_width_tag_and_not_the_lines_default() {
+    let (graph, rails) = graph_of(&[]);
+    let water = vec![
+        // a stream without a width: the class's 3 m of bed, 4.2 m at the top
+        water_line(1, WaterKind::Stream, None, false),
+        // a ditch is a creek (1.5 m of bed, 2.3 m at the top), its `width` tag the bed
+        water_line(2, WaterKind::Ditch, Some(2.0), false),
+        // a width that is no width is not believed either
+        water_line(3, WaterKind::Stream, Some(0.0), false),
+    ];
+    let got = members(&graph, &rails, &water, &synthetic_catalog(), &|_| 1, true);
+    let halves: Vec<f64> = got.iter().map(|m| m.half_m).collect();
+    for (got, want) in halves.iter().zip([2.1, 1.4, 2.1]) {
+        assert!((got - want).abs() < 1e-9, "{halves:?}");
+    }
+    // the water stage is off: nothing of it moves
+    assert!(got.iter().all(|m| m.free));
+}

@@ -275,9 +275,11 @@ fn fitted(base: &Heightmap, water: &[WaterLine]) -> FittedGraph {
 /// A stream 2 m wide running north to south through the crossing at x = 500.
 fn stream() -> WaterLine {
     WaterLine {
+        way: 0,
         points: vec![(500.0, 405.0), (500.0, 435.0)],
         kind: WaterKind::Stream,
         width_m: None,
+        intermittent: false,
     }
 }
 

@@ -3538,9 +3538,11 @@ mod tests {
     /// A water line from `(x, -10)` to `(x, 10)`: square across the line `(0, 0)..(40, 0)` at `x`.
     fn across(x: f64, kind: crate::features::WaterKind) -> crate::features::WaterLine {
         crate::features::WaterLine {
+            way: 0,
             points: vec![(x, -10.0), (x, 10.0)],
             kind,
             width_m: None,
+            intermittent: false,
         }
     }
 
@@ -3576,9 +3578,11 @@ mod tests {
         );
         // a water line along the bridge is no crossing, and neither is one beside it
         let along = [crate::features::WaterLine {
+            way: 0,
             points: vec![(0.0, 0.0), (40.0, 0.0)],
             kind: crate::features::WaterKind::River,
             width_m: None,
+            intermittent: false,
         }];
         assert_eq!(water_crossings(&line, 40.0, &water_of(&along)), Vec::new());
         assert_eq!(water_crossings(&line, 40.0, &water_of(&[])), Vec::new());

@@ -65,6 +65,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use naves_core::bridgeground::{BridgeSpan, bridge_spans};
+use naves_core::catalog::PieceCatalog;
 use naves_core::checks::{
     DriveState, MAX_MISS_M, PieceCheck, check_roads_on_terrain, check_walkable,
 };
@@ -343,6 +344,26 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
     } = fitted_graph_with(
         &features, &catalog, &base, stages, &in_water, &streams, &lot_areas,
     );
+    if stages.rail {
+        // the railways as a build reads them, for the corridor's members: no part of the road graph this run fits
+        let rail_ways = data
+            .as_deref()
+            .map(|d| naves_core::osm::rail_ways_from(d, window))
+            .unwrap_or_default();
+        let rails = naves_core::roadnet::split_rails(&naves_core::roadnet::build_graph(
+            &naves_core::features::rail_features(&rail_ways, &frame, project.map_size_m()),
+        ))
+        .1;
+        corridor_runs(
+            &widened,
+            &rails,
+            &ways,
+            &frame,
+            &catalog,
+            &base,
+            project.map_size_m(),
+        );
+    }
     if lots_on {
         // the lot stage's own work (the assessment, the groups and the surface decision), not the clean-up, the
         // shaping or the painting: see `FittedGraph::lots_time`
@@ -9194,6 +9215,83 @@ fn rail_fit_probe(dir: &Path, project: &Project, tools: &Tools) {
         "FIT total track_km {km:.3} pieces {pieces} per_km {:.1} line_end_misses {gaps} left_out {out}",
         pieces as f64 / km.max(1e-9)
     );
+}
+
+/// The members of the corridor (spec 4.1) and where they are closer to each other than their room (spec 5.2, 5.5): a
+/// `CORRIDOR before` line per run, the room still short of by the pair of kinds and how often their lines cross.
+///
+/// The members are the roads of the graph the run fits, the railways in the lines of OpenStreetMap (`rail_features`
+/// of the copy, not the widened lines a build fits: the `RAIL` block's clearance is measured on the lines of OpenStreetMap
+/// too, so both can be read together), and the water under bridges and dips. The waterways drawn as areas (a lake, a pond, a river
+/// with an area) never move and are no members; they are not obstacles of this measurement either, which only the build can
+/// name (they are added with the corridor step itself).
+fn corridor_runs(
+    graph: &naves_core::roadnet::RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+    ways: &naves_core::osm::OsmWays,
+    frame: &MapGeo,
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    map_size_m: f64,
+) {
+    use naves_core::corridor::{Ground, Kind, conflicts, crossings};
+    let t = Instant::now();
+    let water = naves_core::features::bridge_water_lines(ways, frame, map_size_m);
+    // no stretch of the graph carries the number of tracks of its way: the fixture's single track is what the graph says
+    let members =
+        naves_export::corridor_stage::members(graph, rails, &water, catalog, &|_| 1, false);
+    let ground = Ground(&|p: (f64, f64)| base.sample_game(p.0, p.1));
+    let runs = conflicts(&members, &[], Some(&ground));
+    let name = |i: usize| -> (String, &'static str) {
+        members.get(i).map_or_else(
+            || (format!("{i}"), "obstacle"),
+            |m| {
+                let kind = match m.kind {
+                    Kind::Road => "road",
+                    Kind::Rail => "rail",
+                    Kind::Water => "water",
+                };
+                (m.id.clone(), kind)
+            },
+        )
+    };
+    let kind_of = |i: usize| -> Kind { members.get(i).map_or(Kind::Water, |m| m.kind) };
+    // the room short of by the pair of kinds, in square metres: a lake counts as water
+    let bucket = |a: Kind, b: Kind| -> Option<usize> {
+        match (a, b) {
+            (Kind::Road, Kind::Rail) | (Kind::Rail, Kind::Road) => Some(0),
+            (Kind::Road, Kind::Water) | (Kind::Water, Kind::Road) => Some(1),
+            (Kind::Rail, Kind::Water) | (Kind::Water, Kind::Rail) => Some(2),
+            _ => None,
+        }
+    };
+    let mut short = [0.0_f64; 3];
+    for run in &runs {
+        let (ida, kinda) = name(run.a);
+        let (idb, kindb) = name(run.b);
+        println!(
+            "CORRIDOR before {kinda} {ida} {kindb} {idb} at ({:.0}, {:.0}) gap {:.1} short {:.1} over {:.0}",
+            run.at.0, run.at.1, run.gap_m, run.short_m, run.length_m
+        );
+        if let Some(k) = bucket(kind_of(run.a), kind_of(run.b)) {
+            short[k] += run.summed_m2;
+        }
+    }
+    println!(
+        "CORRIDOR short_m road_rail {:.1} road_water {:.1} rail_water {:.1}",
+        short[0], short[1], short[2]
+    );
+    let mut counted = [0_usize; 3];
+    for ((a, b), n) in crossings(&members) {
+        if let Some(k) = bucket(kind_of(a), kind_of(b)) {
+            counted[k] += n;
+        }
+    }
+    println!(
+        "CORRIDOR crossings road_rail {} road_water {} rail_water {}",
+        counted[0], counted[1], counted[2]
+    );
+    println!("TIMING corridor {:.1} s", t.elapsed().as_secs_f64());
 }
 
 /// `NAVES_RAIL`: the build's pipeline with the rail stage `on` or `off`, and its `BUILD` and `RAIL` blocks.

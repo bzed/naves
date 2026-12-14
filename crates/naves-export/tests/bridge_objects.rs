@@ -533,9 +533,11 @@ fn track_over_the_valley() -> Vec<Feature> {
 /// it is a fill with a culvert, which is not what these tests are about: the valley is 5 m deep.)
 fn stream() -> WaterLine {
     WaterLine {
+        way: 0,
         points: vec![(500.0, 400.0), (500.0, 600.0)],
         kind: WaterKind::River,
         width_m: None,
+        intermittent: false,
     }
 }
 

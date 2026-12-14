@@ -6,6 +6,8 @@
 use naves_core::corridor::{Channel, Extra, Member, Side, WaterClass, room};
 use naves_core::railclear::RAIL_ROAD_CLEARANCE_M;
 use naves_core::roadnet::NO_NODE;
+use proptest::prelude::*;
+use proptest::test_runner::{FileFailurePersistence, RngSeed};
 
 /// The ends of a line that shares no node with another member.
 const NONE: [i64; 2] = [NO_NODE, NO_NODE];
@@ -147,4 +149,268 @@ fn a_platform_widens_its_side_only_over_its_length() {
     // and the room to a road on the platform's side is what the platform needs
     let road = Member::road("a", line(), NONE, 6.0, 12.0);
     assert!(room(&rail, 50.0, &road, 50.0, true, 0.0) > room(&rail, 50.0, &road, 50.0, false, 0.0));
+}
+
+// --- measuring where the room is short (spec 5.2, 5.5) -----------------------------------------------------------------
+
+use naves_core::corridor::{Ground, Obstacle, Run, conflicts, crossings, neighbours};
+
+/// A straight line from `(x0, y)` to `(x1, y)`, sampled by the measurement.
+fn across(x0: f64, x1: f64, y: f64) -> Vec<(f64, f64)> {
+    vec![(x0, y), (x1, y)]
+}
+
+/// `members` with a road of `width` m at `y` and a rail beside it at `rail_y`: the pair of the tests that only need it.
+fn road_and_rail(width: f64, y: f64, rail_y: f64, x1: f64) -> Vec<Member> {
+    vec![
+        Member::rail("track", across(0.0, x1, rail_y), NONE, 5.0, 115.0),
+        Member::road("road", across(0.0, x1, y), NONE, width, 12.0),
+    ]
+}
+
+#[test]
+fn a_road_four_metres_from_a_track_is_one_run_two_metres_short() {
+    // the road's edge 4 m from the track's centre: 7 m between the centre lines, the room is 9 m
+    let members = road_and_rail(6.0, 7.0, 0.0, 200.0);
+    let runs = conflicts(&members, &[], None);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = &runs[0];
+    assert_eq!((run.a, run.b), (0, 1));
+    assert_close(run.short_m, 2.0);
+    // the run covers the whole pair, up to the half sample at each end
+    assert!(
+        (run.length_m - 200.0).abs() <= 8.0,
+        "the run is {} m long",
+        run.length_m
+    );
+    // edge to edge at the worst sample: 7 m between the centres less both halves
+    assert_close(run.gap_m, 7.0 - 2.5 - 3.0);
+    assert_close(run.summed_m2, 2.0 * run.length_m);
+    assert_close(run.at.1, 0.0);
+}
+
+#[test]
+fn a_crossing_is_not_a_run() {
+    // a road crossing the track at 60 degrees: the crossing zone of R59 and R61 is no neighbourhood
+    let members = vec![
+        Member::rail("track", across(0.0, 200.0, 0.0), NONE, 5.0, 115.0),
+        Member::road("road", vec![(50.0, -86.6), (150.0, 86.6)], NONE, 6.0, 12.0),
+    ];
+    assert_eq!(conflicts(&members, &[], None), Vec::<Run>::new());
+    // and the crossing is counted as one
+    let mut want = std::collections::BTreeMap::new();
+    want.insert((0, 1), 1);
+    assert_eq!(crossings(&members), want);
+}
+
+#[test]
+fn a_road_that_crosses_and_then_runs_along_is_a_run_after_the_zone() {
+    let members = vec![
+        Member::rail("track", across(0.0, 500.0, 0.0), NONE, 5.0, 115.0),
+        Member::road(
+            "road",
+            vec![(50.0, -86.6), (100.0, 0.0), (250.0, 7.0), (450.0, 7.0)],
+            NONE,
+            6.0,
+            12.0,
+        ),
+    ];
+    let runs = conflicts(&members, &[], None);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = &runs[0];
+    // the run starts where the crossing zone ends and holds to the end of the parallel part
+    assert!(run.at.0 > 110.0, "the worst sample is at {}", run.at.0);
+    assert!(run.length_m > 250.0, "the run is {} m long", run.length_m);
+    assert!(run.short_m > 2.0, "the run is {} m short", run.short_m);
+}
+
+#[test]
+fn a_stream_beside_a_road_is_measured() {
+    // the stream's centre 2 m from the edge of a 6 m road: its room is 4.6 m from the edge
+    let members = vec![
+        Member::road("road", across(0.0, 200.0, 0.0), NONE, 6.0, 12.0),
+        Member::water(
+            "stream",
+            across(0.0, 200.0, 5.0),
+            NONE,
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        ),
+    ];
+    let runs = conflicts(&members, &[], None);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_close(runs[0].short_m, 2.6);
+    assert_eq!((runs[0].a, runs[0].b), (0, 1));
+}
+
+#[test]
+fn a_lake_behind_the_berm_is_measured_and_named_past_the_members() {
+    // a road beside a lake's outline: the road's half, its verge and the lake's berm are the room
+    let members = vec![Member::road(
+        "road",
+        across(0.0, 200.0, 0.0),
+        NONE,
+        6.0,
+        12.0,
+    )];
+    let obstacle = Obstacle {
+        id: "lake".to_owned(),
+        outline: vec![
+            (0.0, 4.0),
+            (200.0, 4.0),
+            (200.0, 40.0),
+            (0.0, 40.0),
+            (0.0, 4.0),
+        ],
+        margin_m: 1.0,
+    };
+    let runs = conflicts(&members, std::slice::from_ref(&obstacle), None);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = &runs[0];
+    assert_eq!(
+        run.b,
+        members.len(),
+        "an obstacle is `members.len() + its index`"
+    );
+    assert_close(run.short_m, 3.0 + 1.5 + 1.0 - 4.0);
+    assert_close(run.gap_m, 4.0 - 3.0);
+}
+
+#[test]
+fn lines_far_apart_have_no_run() {
+    let members = road_and_rail(6.0, 100.0, 0.0, 200.0);
+    assert_eq!(conflicts(&members, &[], None), Vec::new());
+    assert_eq!(neighbours(&members), Vec::new());
+    assert_eq!(crossings(&members), std::collections::BTreeMap::new());
+}
+
+#[test]
+fn a_pair_gives_the_same_run_whichever_member_comes_first() {
+    // a stream (banks 1:1) and a river (1:1.5) 6 m apart, their surfaces 2 m apart: the room takes the larger slope
+    let ground = |p: (f64, f64)| if p.1 > 0.0 { 102.0 } else { 100.0 };
+    let stream = || {
+        Member::water(
+            "stream",
+            across(0.0, 120.0, 0.0),
+            NONE,
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        )
+    };
+    let river = || {
+        Member::water(
+            "river",
+            across(0.0, 120.0, 6.0),
+            NONE,
+            Channel::of(WaterClass::River, None),
+            WaterClass::River,
+        )
+    };
+    let first = conflicts(&[stream(), river()], &[], Some(&Ground(&ground)));
+    let second = conflicts(&[river(), stream()], &[], Some(&Ground(&ground)));
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(second.len(), 1, "{second:?}");
+    let (a, b) = (&first[0], &second[0]);
+    assert_close(a.short_m, b.short_m);
+    assert_close(a.length_m, b.length_m);
+    assert_close(a.gap_m, b.gap_m);
+    // 10.5 + 1.0 + 1.0 + 2.1 = 14.6 of level ground, + 2.0 / (1 / 1.5) = 3.0 of slope (the river's fill), less 6.0
+    assert_close(a.short_m, 14.6 + 3.0 - 6.0);
+    assert_eq!((a.a, a.b), (0, 1));
+    assert_eq!((b.a, b.b), (0, 1));
+}
+
+#[test]
+fn crossings_counts_each_pair() {
+    // a track crossing a road twice, and a road stretch that only meets the track's line at a shared node
+    let members = vec![
+        Member::rail("track", across(0.0, 300.0, 0.0), NONE, 5.0, 115.0),
+        Member::road(
+            "twice",
+            vec![(60.0, -40.0), (60.0, 40.0), (100.0, 40.0), (100.0, -40.0)],
+            NONE,
+            6.0,
+            12.0,
+        ),
+        Member::road("end", vec![(300.0, 0.0), (400.0, 0.0)], NONE, 6.0, 12.0),
+    ];
+    let mut want = std::collections::BTreeMap::new();
+    want.insert((0, 1), 2);
+    assert_eq!(crossings(&members), want);
+}
+
+#[test]
+fn neighbours_names_the_samples_of_both_members() {
+    let members = road_and_rail(6.0, 10.0, 0.0, 100.0);
+    let pairs = neighbours(&members);
+    // 26 samples every 4 m each side, and the road's sample opposite each of them
+    assert_eq!(pairs.len(), 26, "{pairs:?}");
+    assert_eq!(pairs[0], (0, 0, 1, 0));
+    assert!(pairs.iter().all(|&(a, k, b, m)| a == 0 && b == 1 && k == m));
+    assert_eq!(pairs[25], (0, 25, 1, 25));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 40,
+        rng_seed: RngSeed::Fixed(0x6e61_7665_735f_3063),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
+            "tests/proptest-regressions/corridor.txt",
+        ))),
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn conflicts_never_panics_and_is_finite(lines in proptest::collection::vec(line_of_points(), 0..3)) {
+        let surface = |p: (f64, f64)| 100.0 + (p.0 * 0.5).sin() * 3.0;
+        let members: Vec<Member> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, points)| {
+                if i % 2 == 0 {
+                    Member::road(&format!("road{i}"), points.clone(), NONE, 6.0, 12.0)
+                } else {
+                    Member::rail(&format!("rail{i}"), points.clone(), NONE, 5.0, 115.0)
+                }
+            })
+            .collect();
+        let obstacles = [Obstacle {
+            id: "lake".to_owned(),
+            outline: vec![(10.0, 10.0), (60.0, 10.0), (60.0, 60.0)],
+            margin_m: 1.0,
+        }];
+        for ground in [None, Some(&Ground(&surface))] {
+            for run in conflicts(&members, &obstacles, ground) {
+                prop_assert!(run.length_m.is_finite() && run.length_m >= 0.0);
+                prop_assert!(run.short_m.is_finite() && run.short_m > 0.0);
+                prop_assert!(run.summed_m2.is_finite() && run.summed_m2 >= 0.0);
+                prop_assert!(run.at.0.is_finite() && run.at.1.is_finite());
+                prop_assert!(run.a < members.len());
+                prop_assert!(run.b > run.a && run.b < members.len() + obstacles.len());
+            }
+            prop_assert!(neighbours(&members).len() < 100_000);
+            prop_assert!(crossings(&members).len() < 100_000);
+        }
+    }
+}
+
+/// A line of up to six points within 200 m: two-point lines, points twice at the same place and lines shorter than the step
+/// are all in it.
+fn line_of_points() -> impl Strategy<Value = Vec<(f64, f64)>> {
+    proptest::collection::vec((-100.0_f64..100.0, -100.0_f64..100.0), 0..6).prop_map(
+        |points: Vec<(f64, f64)>| {
+            let mut out: Vec<(f64, f64)> = Vec::with_capacity(points.len() + 2);
+            for (k, p) in points.into_iter().enumerate() {
+                if k == 1 {
+                    // a doubled point: no length between them
+                    out.push(p);
+                }
+                out.push(p);
+            }
+            if out.is_empty() {
+                out.push((0.0, 0.0));
+            }
+            out
+        },
+    )
 }

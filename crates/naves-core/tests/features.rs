@@ -920,6 +920,28 @@ fn a_water_line_reads_its_width() {
 }
 
 #[test]
+fn a_water_line_names_its_way_and_whether_it_is_intermittent() {
+    let at = [(500.0, 500.0), (900.0, 900.0)];
+    let lines = bridge_water_of(vec![
+        water_way(
+            7,
+            &[1, 2],
+            &at,
+            &[("waterway", "stream"), ("intermittent", "yes")],
+        ),
+        water_way(
+            8,
+            &[1, 2],
+            &at,
+            &[("waterway", "stream"), ("intermittent", "no")],
+        ),
+        water_way(9, &[1, 2], &at, &[("waterway", "river")]),
+    ]);
+    let seen: Vec<(i64, bool)> = lines.iter().map(|l| (l.way, l.intermittent)).collect();
+    assert_eq!(seen, vec![(7, true), (8, false), (9, false)]);
+}
+
+#[test]
 fn a_culvert_is_no_bridge_water_line() {
     let at = [(500.0, 500.0), (900.0, 900.0)];
     let count =

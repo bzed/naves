@@ -36,7 +36,7 @@ const END_CROSSING_M: f64 = 5.0;
 
 /// How much closer than its room a track may be to a road before it is short, in metres: a centimetre is no shortfall (a moved line
 /// lands on its target to the rounding of the move).
-const SHORT_TOLERANCE_M: f64 = 0.01;
+pub(crate) const SHORT_TOLERANCE_M: f64 = 0.01;
 
 /// The smallest sine of the angle between a road and a railway at which the road crosses the railway (R59, R61): a road that
 /// crosses or ends at less than 11.5 degrees runs along the track and has no crossing zone there.
@@ -320,7 +320,7 @@ fn end_heading(mut points: impl Iterator<Item = Pt>) -> Option<(Pt, Pt)> {
 }
 
 /// The direction of the segment of `line` nearest to `p`.
-fn nearest_segment(p: Pt, line: &[Pt]) -> Option<Pt> {
+pub(crate) fn nearest_segment(p: Pt, line: &[Pt]) -> Option<Pt> {
     line.windows(2)
         .filter_map(|w| match w {
             [a, b] => Some((dist_to_segment(p, *a, *b).1, (b.0 - a.0, b.1 - a.1))),
@@ -335,7 +335,7 @@ fn nearest_segment(p: Pt, line: &[Pt]) -> Option<Pt> {
 /// than a road crossing at the angle between the line and the road's direction `along` there leaves that room (R59):
 /// (`clearance` + the road's half width) / the sine of the angle, and a sample. `None`, no zone, where the sine is less than
 /// [`CROSSING_MIN_SINE`]: the road runs along the line (R61).
-fn zone_reach(
+pub(crate) fn zone_reach(
     q: Pt,
     samples: &[Pt],
     road: &Neighbour,
@@ -409,7 +409,7 @@ fn dist_to_segment(at: Pt, from: Pt, to: Pt) -> (Pt, f64) {
 }
 
 /// The nearest point of the line `line` to `at` and its distance.
-fn nearest(at: Pt, line: &[Pt]) -> Option<(Pt, f64)> {
+pub(crate) fn nearest(at: Pt, line: &[Pt]) -> Option<(Pt, f64)> {
     line.windows(2)
         .filter_map(|w| match w {
             [a, b] => Some(dist_to_segment(at, *a, *b)),
@@ -437,7 +437,7 @@ fn steps(length: f64) -> u32 {
 }
 
 /// The line `line` with a point every [`STEP_M`] metres at most (the given points kept).
-fn densify(line: &[Pt]) -> Vec<Pt> {
+pub(crate) fn densify(line: &[Pt]) -> Vec<Pt> {
     let mut out: Vec<Pt> = Vec::new();
     for w in line.windows(2) {
         let [a, b] = w else { continue };

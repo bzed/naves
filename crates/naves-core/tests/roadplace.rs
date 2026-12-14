@@ -473,9 +473,11 @@ fn place_fitted(features: &[Feature]) -> PlacedNetwork {
         &|_| 0.0,
         &BridgeWater {
             lines: &[WaterLine {
+                way: 0,
                 points: vec![(403.0, 450.0), (403.0, 550.0)],
                 kind: WaterKind::Stream,
                 width_m: Some(2.6),
+                intermittent: false,
             }],
             in_water: &|_| false,
         },

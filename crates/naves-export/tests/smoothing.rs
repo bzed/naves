@@ -71,9 +71,11 @@ fn corner_at(d: f64) -> Vec<Feature> {
 /// part with a lead.
 fn stream() -> WaterLine {
     WaterLine {
+        way: 0,
         points: vec![(515.0, 450.0), (515.0, 550.0)],
         kind: WaterKind::Stream,
         width_m: Some(2.6),
+        intermittent: false,
     }
 }
 

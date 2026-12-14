@@ -617,12 +617,17 @@ impl WaterKind {
 /// A water line under a bridge or a dip: where it runs, what it is and how wide.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WaterLine {
+    /// The OpenStreetMap way it comes from.
+    pub way: i64,
     /// The line in map metres, in order along the way it comes from.
     pub points: Vec<(f64, f64)>,
     /// What the `waterway` tag says.
     pub kind: WaterKind,
     /// The `width` tag read as metres, if it reads as metres: a number, with or without a trailing `m`.
     pub width_m: Option<f64>,
+    /// A stream tagged `intermittent`, which carries water only part of the year: a creek in the corridor
+    /// ([`crate::corridor::WaterClass::Creek`]), with a creek's narrower and shallower bank.
+    pub intermittent: bool,
 }
 
 impl WaterLine {
@@ -677,9 +682,11 @@ fn water_lines_of(
         };
         for (points, _) in runs {
             lines.push(WaterLine {
+                way: way.id,
                 points,
                 kind,
                 width_m,
+                intermittent: flagged(&way.tags, "intermittent"),
             });
         }
     }

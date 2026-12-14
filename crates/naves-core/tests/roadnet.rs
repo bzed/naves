@@ -1531,9 +1531,11 @@ fn water_under_the_bridge_keeps_the_crossing_its_overpass() {
     // the same flat ground, but a stream runs under the bridge: water keeps the bridge, whatever its height
     let g = build_graph(&bridge_over_roads(&[0.0]));
     let stream = WaterLine {
+        way: 0,
         points: vec![(-10.0, 5.0), (10.0, 5.0)],
         kind: WaterKind::Stream,
         width_m: None,
+        intermittent: false,
     };
     let water = BridgeWater {
         lines: std::slice::from_ref(&stream),

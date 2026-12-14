@@ -98,9 +98,11 @@ fn fitted_over_a_stream(
         ground,
         &BridgeWater {
             lines: &[WaterLine {
+                way: 0,
                 points: vec![(403.0, 450.0), (403.0, 550.0)],
                 kind: WaterKind::Stream,
                 width_m: Some(2.6),
+                intermittent: false,
             }],
             in_water: &|_| false,
         },
@@ -483,9 +485,11 @@ fn a_model_lies_from_the_start_of_its_stretch_whichever_way_it_is_walked() {
             &flat,
             &BridgeWater {
                 lines: &[WaterLine {
+                    way: 0,
                     points: vec![(403.0, 450.0), (403.0, 550.0)],
                     kind: WaterKind::Stream,
                     width_m: Some(2.6),
+                    intermittent: false,
                 }],
                 in_water: &|_| false,
             },

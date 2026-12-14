@@ -12,13 +12,19 @@
 //! [`room`] is the least distance between the centre lines of two members that run side by side, [`Channel::of`] is a waterway's
 //! cross-section and [`Obstacle`] is something with an outline that never moves (a lake, a pond, a river drawn as an area).
 //!
+//! [`conflicts`] is where and how much the room between them is short (spec 5.2 and 5.5), [`neighbours`] the sample pairs the
+//! solve builds its room rows from, and [`crossings`] how often two lines cross.
+//!
 //! The values are the spec's, section 4.1 to 4.3, at map metres at game size (never scaled). They are the design's and are tuned
 //! on the example map (plan Task 16); [`crate::railclear::RAIL_ROAD_CLEARANCE_M`] is the one that existed before and is unchanged,
 //! so that the numbers of the rail work stay comparable.
 
+mod measure;
+
 use serde::{Deserialize, Serialize};
 
 pub use crate::railclear::STEP_M;
+pub use measure::{Ground, Run, conflicts, crossings, neighbours};
 
 /// A point of a line, in map metres.
 pub type Pt = (f64, f64);

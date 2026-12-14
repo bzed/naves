@@ -206,3 +206,36 @@ What changed between `b12d9` and `c00`:
 - PR #59 collapsed 8 road loops (`2734 -> 2725` stretches), emitted 454 `overlay_end_shows` findings, reduced `road_misses_terrain` on joints (`4422 -> 3845`), and reduced `road_not_drivable` count on both solves (`185 -> 158` on joints, `288 -> 281` on grid).
 - On `c00` joints, rail counts and findings match `b12d9` except one fewer `road_rail_conflict` (`53 -> 52`) and slightly changed bed volumes (`16 780 / 16 524 -> 17 295 / 16 630 m³`).
 - On `c00` grid, the crossing at `(5716.4, 7101.9)` gained its crossing block (`3 (1)` -> `3 (2)`, `rail_level_crossing_step` `2 -> 1`), `road_rail_conflict` rose by 2 (`45 -> 47`), bed fill rose (`33 311 -> 40 433 m³`), and piece `1343869453:6728832182-12434324001/0` at `(5598.8, 7132.9)` hit a `6.6 %` grade (`rail_grade 1`, `max_grade` `0.0423 -> 0.0663`).
+
+## Corridor: before
+
+Task 7 of the corridor plan adds the measurement of the room between members (spec 4.2, 5.2, 5.5) to `road-analysis`; it changes
+nothing of the build. Run `c07-joints` (`road-analysis 2048`, `NAVES_RAIL=on`, `NAVES_HEIGHT_SOLVE=joints`, `NAVES_THREADS=4`,
+its own fit cache): with the `TIME`/`TIMING`, `BUILD … wall`, `FITMEMO`, `HEIGHTSOLVE`, `COST` and `CORRIDOR` lines filtered
+out, a `diff` against `c00-joints` prints nothing — a build without the corridor step is byte-for-byte what it was.
+
+The measurement walks every member in samples every 4 m and reports a **run** where one line is closer to another than the
+room the two need: both half widths, both margins and the width of the ground between them (the larger of the two figures the
+pair gives, the slope capped at `SLOPE_ROOM_MAX_M` 6 m), a crossing zone excluded (R59/R61). A run against an obstacle is
+named `members.len() + its index`; waterways drawn as areas are no members and are not measured here yet (only the build can
+name them). The railways are measured on the **lines of OpenStreetMap** the `RAIL` block's `clearance_before` is measured on
+too, not on the widened lines the build fits, and before the rail stage's push away from the roads.
+
+| `c07-joints` | |
+|---|---|
+| members | 2 725 road stretches, the railways of the copy (30 stretches appear in the runs), and the water under bridges and dips |
+| runs (`CORRIDOR before` lines) | 3 334: 2 276 road–road, 134 road–rail, 659 road–water, 164 water–water, 57 rail–rail, 44 rail–water |
+| `CORRIDOR short_m` road_rail / road_water / rail_water | 21 265.1 / 127 012.1 / 17 522.6 m² |
+| `CORRIDOR crossings` road_rail / road_water / rail_water | 27 / 78 / 6 |
+| `RAIL clearance_after`, same run | 42 runs, 1 843 m of track, 196.7 m of shortfall, 12 970 m² of shortfall × length |
+| `RAIL clearance_before`, same run | 41 runs, 1 879 m, 192.8 m, 12 694 m² |
+
+The worst road–rail run is road `46911144:253896900-12434324043` beside track `1343869452:1494536537-12434324001`: 13.0 m
+short at (6040, 7036) over 425 m, the track's edge 3.5 m inside the road's (a negative `gap`). The 134 road–rail runs lie along
+28 railway stretches (a stretch has several roads beside it) and cover 3 563 m of run length.
+
+**Why 21 265 m² and 12 970 m² are not the same figure.** The corridor measures the room between the **centre lines** and caps
+the slope between two members at 6 m, where `railclear` measures the track's centre to the **edge of the road** with its 1.5 m
+ditch and lets its clearance grow to 15 m (`CLEARANCE_REACH_M`) before it stops asking; the corridor also measures where the
+line of OpenStreetMap is, while `clearance_after` is measured on the line the rail stage already moved up to 7.75 m away from
+the roads. The road–rail room on level ground is the same 6.0 m in both (`RAIL_ROAD_CLEARANCE_M`).

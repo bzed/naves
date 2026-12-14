@@ -8,6 +8,7 @@ pub mod bridge;
 pub mod build;
 pub mod catalog_read;
 pub mod config;
+pub mod corridor_stage;
 pub mod dem_fetch;
 pub mod fetch_missing;
 pub mod fitcache;

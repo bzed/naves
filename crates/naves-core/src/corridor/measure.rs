@@ -1,0 +1,607 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Measuring where members are closer to each other than the room they need (spec 5.2 and 5.5), which is what the corridor
+//! step turns into moves and, where the room cannot be made, into findings.
+//!
+//! A member is walked in samples every [`STEP_M`] metres ([`Walk`]). At each sample the members and obstacles near it are
+//! found in an R*-tree over their segments, so that a line is compared with the lines around it and not with every other line
+//! of the map. Where two members are neighbours, the room they need is [`room`] — the larger of the two figures the pair gives,
+//! because [`room`] sets the slope of its first member (spec 4.2, the plan's ruling) — and what is short of it is a
+//! [`Run`]. A place where two lines meet at an angle is a crossing, not a neighbourhood: the crossing zone of
+//! rulings R59 and R61 (as long as the crossing angle needs) is skipped, so a road that crosses a track is not measured as if
+//! it ran along it, and a road that crosses and then runs along is measured from where the zone ends.
+//!
+//! An obstacle (a lake, a pond, a river drawn as an area) has no line that bends and no surface of its own: the room to its
+//! outline is the member's half width, its margin and the obstacle's margin, and a run against it is named
+//! `members.len() + its index`.
+//!
+//! The measurement never panics on odd geometry: a line with one point, two points at the same place, a member shorter than
+//! the step and a ground that is not a number all come out as no run or as a finite one.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rstar::{AABB, PointDistance, RTree, RTreeObject};
+
+use super::{Member, Obstacle, Pt, SLOPE_ROOM_MAX_M, STEP_M, Side, room};
+use crate::railclear::{
+    Neighbour, SHORT_TOLERANCE_M, densify, nearest, nearest_segment, zone_reach,
+};
+use crate::roadnet::lines_cross_at;
+
+/// How far beyond its room the line of another member still counts as a neighbour of a sample, in metres (spec 5.2).
+const NEIGHBOUR_REACH_M: f64 = 20.0;
+
+/// How close two lines must come for the pair to be looked at for crossings, in metres: two lines cross only where they
+/// meet, and the samples of a member are [`STEP_M`] apart.
+const CROSSING_FIND_M: f64 = 2.0 * STEP_M;
+
+/// How close two points must be to be the same one, in metres.
+const SAME_PLACE_M: f64 = 1e-6;
+
+/// A run where two members are closer than their room: a part of `a` along which the room to `b` is short.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    /// The index of the member the run is measured along, into the members `conflicts` was given.
+    pub a: usize,
+    /// The index of the member or obstacle `a` is short of, into the members `conflicts` was given or, for an obstacle,
+    /// `members.len() + its index`. `a < b`.
+    pub b: usize,
+    /// The worst sample of the run, on `a`, in map metres.
+    pub at: Pt,
+    /// The length of the run along `a`, in metres: the samples it holds, each with half the way to the one before it and
+    /// half to the one after it.
+    pub length_m: f64,
+    /// The distance from the edge of `a` to the edge of `b` at the worst sample, in metres; below 0: they overlap.
+    pub gap_m: f64,
+    /// How far the room is short at the worst sample, in metres.
+    pub short_m: f64,
+    /// How much room the run lacks in all, in square metres: the shortfall of each sample times the length of line it
+    /// stands for, summed in the order of the samples.
+    pub summed_m2: f64,
+}
+
+/// The surface height of the map at a point, in metres: what the slope between two members is measured with (spec 4.2).
+///
+/// `Sync` because the members of a group are solved in parallel (plan Task 11).
+pub struct Ground<'a>(pub &'a (dyn Fn(Pt) -> f64 + Sync));
+
+/// Where the members and the obstacles are short of each other, in the order of `a` and then `b`.
+///
+/// `ground` is the surface of the map, without which the room between two members is the room on level ground (spec 4.2);
+/// it is asked for the height at the sample and at the nearest point of the other member. A member that has no neighbour
+/// and no obstacle near it gives no run.
+#[must_use]
+pub fn conflicts(
+    members: &[Member],
+    obstacles: &[Obstacle],
+    ground: Option<&Ground<'_>>,
+) -> Vec<Run> {
+    let walks: Vec<Walk> = members.iter().map(|m| Walk::of(&m.line)).collect();
+    let index = Index::of(members, obstacles);
+    let reach = reach_m(members, obstacles);
+    let mut zones: BTreeMap<(usize, usize), Vec<(Pt, f64)>> = BTreeMap::new();
+    let mut per_pair: BTreeMap<(usize, usize), Vec<Run>> = BTreeMap::new();
+    for (i, (member, walk)) in members.iter().zip(&walks).enumerate() {
+        // the pairs that are short at the sample being walked, and the run each of them grows
+        let mut open: BTreeMap<usize, Running> = BTreeMap::new();
+        for sample in &walk.samples {
+            let mut short_here: Vec<usize> = Vec::new();
+            for (owner, foot, d, along) in index.nearest_each(sample.at, reach) {
+                let found = match owner {
+                    Owner::Member(j) if j > i => {
+                        let (Some(other), Some(other_walk)) = (members.get(j), walks.get(j)) else {
+                            continue;
+                        };
+                        // a crossing is no neighbourhood (spec 5.2): the zone around it is skipped
+                        let zone = zones
+                            .entry((i, j))
+                            .or_insert_with(|| zones_between(member, walk, other, other_walk));
+                        if in_zone(zone, sample.at) {
+                            continue;
+                        }
+                        between(member, sample, other, along, foot, d, ground)
+                            .map(|(short_m, gap_m)| (j, short_m, gap_m))
+                    }
+                    Owner::Member(_) => continue,
+                    Owner::Obstacle(o) => obstacles.get(o).and_then(|obstacle| {
+                        behind(member, sample, obstacle, foot, d)
+                            .map(|(short_m, gap_m)| (members.len() + o, short_m, gap_m))
+                    }),
+                };
+                let Some((b, short_m, gap_m)) = found else {
+                    continue;
+                };
+                short_here.push(b);
+                open.entry(b)
+                    .or_default()
+                    .add(short_m, sample.at, gap_m, sample.length_m);
+            }
+            // a sample that is not short ends the run of its pair
+            let ended: Vec<usize> = open
+                .keys()
+                .copied()
+                .filter(|b| !short_here.contains(b))
+                .collect();
+            for b in ended {
+                if let Some(running) = open.remove(&b) {
+                    per_pair
+                        .entry((i, b))
+                        .or_default()
+                        .push(running.finish(i, b));
+                }
+            }
+        }
+        for (b, running) in std::mem::take(&mut open) {
+            per_pair
+                .entry((i, b))
+                .or_default()
+                .push(running.finish(i, b));
+        }
+    }
+    per_pair.into_values().flatten().collect()
+}
+
+/// The pairs of samples that are neighbours (spec 5.2), for the solve: the index of a member, the sample along it, the
+/// index of the member that is its neighbour there and the nearest sample of that one, so `(a, k, b, m)` is the sample `k`
+/// of member `a` and the sample `m` of member `b`.
+///
+/// The two samples are neighbours where the other's centre line is within its room and twenty metres, and not inside a
+/// crossing zone. The room is the one on level ground: a neighbourhood is decided on the lines, before the solve knows
+/// where the two will stand.
+#[must_use]
+pub fn neighbours(members: &[Member]) -> Vec<(usize, usize, usize, usize)> {
+    let walks: Vec<Walk> = members.iter().map(|m| Walk::of(&m.line)).collect();
+    let index = Index::of(members, &[]);
+    let reach = reach_m(members, &[]) + NEIGHBOUR_REACH_M;
+    let mut zones: BTreeMap<(usize, usize), Vec<(Pt, f64)>> = BTreeMap::new();
+    let mut out: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for (i, (member, walk)) in members.iter().zip(&walks).enumerate() {
+        for (k, sample) in walk.samples.iter().enumerate() {
+            for (owner, foot, d, along) in index.nearest_each(sample.at, reach) {
+                let Owner::Member(j) = owner else {
+                    continue;
+                };
+                if j <= i {
+                    continue;
+                }
+                let (Some(other), Some(other_walk)) = (members.get(j), walks.get(j)) else {
+                    continue;
+                };
+                let left = left_of(sample.dir, sample.at, foot);
+                let need = room(member, sample.along_m, other, along, left, 0.0).max(room(
+                    other,
+                    along,
+                    member,
+                    sample.along_m,
+                    !left,
+                    0.0,
+                ));
+                if d > need + NEIGHBOUR_REACH_M {
+                    continue;
+                }
+                let zone = zones
+                    .entry((i, j))
+                    .or_insert_with(|| zones_between(member, walk, other, other_walk));
+                if in_zone(zone, sample.at) {
+                    continue;
+                }
+                let Some((m, _)) = nearest_sample(other_walk, foot) else {
+                    continue;
+                };
+                out.push((i, k, j, m));
+            }
+        }
+    }
+    out
+}
+
+/// How often the lines of two members cross, for every pair of them that does: a junction where two stretches meet is no
+/// crossing (a place where a stretch only ends is a meet and not a pass-through), so a road network does not count its own
+/// junctions.
+#[must_use]
+pub fn crossings(members: &[Member]) -> BTreeMap<(usize, usize), usize> {
+    let walks: Vec<Walk> = members.iter().map(|m| Walk::of(&m.line)).collect();
+    let index = Index::of(members, &[]);
+    let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (i, walk) in walks.iter().enumerate() {
+        for sample in &walk.samples {
+            for (owner, _, _, _) in index.nearest_each(sample.at, CROSSING_FIND_M) {
+                if let Owner::Member(j) = owner
+                    && j > i
+                {
+                    pairs.insert((i, j));
+                }
+            }
+        }
+    }
+    let mut out: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for (i, j) in pairs {
+        let (Some(a), Some(b)) = (members.get(i), members.get(j)) else {
+            continue;
+        };
+        let count = crossings_of(&a.line, &b.line);
+        if count > 0 {
+            out.insert((i, j), count);
+        }
+    }
+    out
+}
+
+/// How often the lines `a` and `b` cross: the places where they meet that are not the end of both of them.
+fn crossings_of(a: &[Pt], b: &[Pt]) -> usize {
+    lines_cross_at(a, b)
+        .into_iter()
+        .filter(|q| !(at_an_end(a, *q) && at_an_end(b, *q)))
+        .count()
+}
+
+/// Whether `q` is the first or the last point of `line`.
+fn at_an_end(line: &[Pt], q: Pt) -> bool {
+    line.first().zip(line.last()).is_some_and(|(first, last)| {
+        dist(*first, q) <= SAME_PLACE_M || dist(*last, q) <= SAME_PLACE_M
+    })
+}
+
+/// The distance between two points, in metres.
+fn dist(a: Pt, b: Pt) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// One sample of a member's line (spec 5.2): where it is, how far along the line that is, which way the line runs there and
+/// how much of the line the sample stands for.
+#[derive(Debug, Clone, Copy)]
+struct Sample {
+    /// The place of the sample, in map metres.
+    at: Pt,
+    /// The length along the member's line at the sample, in metres: what an [`super::Extra`] is found by.
+    along_m: f64,
+    /// The direction the line runs at the sample, as a unit vector; `(0, 0)` where the line has no length there.
+    dir: Pt,
+    /// The length of line the sample stands for, in metres: half the way to the sample before it and half to the one after.
+    length_m: f64,
+}
+
+/// A member's line as the measurement walks it: a sample every [`STEP_M`] metres.
+#[derive(Debug, Default)]
+struct Walk {
+    samples: Vec<Sample>,
+}
+
+impl Walk {
+    /// The samples of `line`, one every [`STEP_M`] metres (`line` densified, the given points kept).
+    fn of(line: &[Pt]) -> Walk {
+        let points = densify(line);
+        let steps: Vec<f64> = points
+            .windows(2)
+            .map(|w| match w {
+                [a, b] => dist(*a, *b),
+                _ => 0.0,
+            })
+            .collect();
+        let mut samples: Vec<Sample> = Vec::with_capacity(points.len());
+        let mut along = 0.0;
+        for (k, at) in points.iter().enumerate() {
+            let before = k
+                .checked_sub(1)
+                .and_then(|j| steps.get(j))
+                .copied()
+                .unwrap_or(0.0);
+            let after = steps.get(k).copied().unwrap_or(0.0);
+            along += before;
+            samples.push(Sample {
+                at: *at,
+                along_m: along,
+                dir: direction_at(&points, k),
+                length_m: f64::midpoint(before, after),
+            });
+        }
+        Walk { samples }
+    }
+}
+
+/// The direction of `points` at sample `k` as a unit vector: towards the sample after it, or towards the one before it where
+/// the line ends or does not move.
+fn direction_at(points: &[Pt], k: usize) -> Pt {
+    let forward = points
+        .get(k)
+        .zip(points.get(k + 1))
+        .map(|(a, b)| (b.0 - a.0, b.1 - a.1));
+    let backward = k
+        .checked_sub(1)
+        .and_then(|j| points.get(j))
+        .zip(points.get(k))
+        .map(|(a, b)| (b.0 - a.0, b.1 - a.1));
+    let dir = forward
+        .filter(|d| d.0.hypot(d.1) > 0.0)
+        .or(backward.filter(|d| d.0.hypot(d.1) > 0.0))
+        .unwrap_or((0.0, 0.0));
+    let length = dir.0.hypot(dir.1);
+    if length > 0.0 {
+        (dir.0 / length, dir.1 / length)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+/// Which side of a line `to` lies on, seen from a sample at `from` along the direction `dir`; `true` for its left.
+fn left_of(dir: Pt, from: Pt, to: Pt) -> bool {
+    dir.0 * (to.1 - from.1) - dir.1 * (to.0 - from.0) > 0.0
+}
+
+/// The side of each member that faces the other: `(a's, b's)`, with `b_is_left_of_a` as [`left_of`] gives it.
+fn sides(b_is_left_of_a: bool) -> (Side, Side) {
+    if b_is_left_of_a {
+        (Side::Left, Side::Right)
+    } else {
+        (Side::Right, Side::Left)
+    }
+}
+
+/// The shortfall of a sample of `member` against `other`, whose nearest point to it is `foot`, `d` metres away, and the gap
+/// from edge to edge at that sample; `None` where the sample has its room.
+fn between(
+    member: &Member,
+    sample: &Sample,
+    other: &Member,
+    along_other: f64,
+    foot: Pt,
+    d: f64,
+    ground: Option<&Ground<'_>>,
+) -> Option<(f64, f64)> {
+    let left = left_of(sample.dir, sample.at, foot);
+    let (side_a, side_b) = sides(left);
+    let dz = match ground {
+        Some(g) => (g.0)(sample.at) - (g.0)(foot),
+        None => 0.0,
+    };
+    // the room sets the slope of its first member, so a pair is held to the larger of the two figures (the plan's ruling)
+    let need = room(member, sample.along_m, other, along_other, left, dz).max(room(
+        other,
+        along_other,
+        member,
+        sample.along_m,
+        !left,
+        -dz,
+    ));
+    let short_m = need - d;
+    (short_m > SHORT_TOLERANCE_M).then(|| {
+        let gap_m = d - member.half_at(sample.along_m, side_a) - other.half_at(along_other, side_b);
+        (short_m, gap_m)
+    })
+}
+
+/// [`between`] for an obstacle, whose outline is its footprint: the member's half width, its margin and the obstacle's
+/// margin are the room, and there is no surface between them to take a slope.
+fn behind(
+    member: &Member,
+    sample: &Sample,
+    obstacle: &Obstacle,
+    foot: Pt,
+    d: f64,
+) -> Option<(f64, f64)> {
+    let side = if left_of(sample.dir, sample.at, foot) {
+        Side::Left
+    } else {
+        Side::Right
+    };
+    let half = member.half_at(sample.along_m, side);
+    let need = half + length(member.margin_m) + length(obstacle.margin_m);
+    let short_m = need - d;
+    (short_m > SHORT_TOLERANCE_M).then_some((short_m, d - half))
+}
+
+/// `value` as a length of the model: a finite, non-negative number, and 0.0 for anything else.
+fn length(value: f64) -> f64 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+/// The crossing zones between the members `a` and `b` (spec 5.2): each place where their lines meet, with how far along `a`
+/// the zone reaches, in metres.
+///
+/// A zone ends where `a`'s centre line is its room away from `b`'s edge ([`zone_reach`]), and is as long as the crossing
+/// angle needs; where the lines meet at less than the angle of a crossing they run along each other and there is no zone
+/// (rulings R59 and R61). The room is the one on level ground: a crossing zone is the block, the culvert or the bridge, and
+/// does not grow with the slope of the ground around it.
+fn zones_between(a: &Member, walk_a: &Walk, b: &Member, walk_b: &Walk) -> Vec<(Pt, f64)> {
+    let neighbour = Neighbour {
+        line: b.line.clone(),
+        half_width: length(b.half_m),
+        ends: [false, false],
+    };
+    let samples: Vec<Pt> = walk_a.samples.iter().map(|s| s.at).collect();
+    let mut out: Vec<(Pt, f64)> = Vec::new();
+    for q in lines_cross_at(&a.line, &b.line) {
+        let Some(along_b) = nearest_sample(walk_b, q).map(|(_, s)| s.along_m) else {
+            continue;
+        };
+        let Some((_, here)) = nearest_sample(walk_a, q) else {
+            continue;
+        };
+        let left = left_of(here.dir, here.at, q);
+        let (side_b, _) = sides(left);
+        let clearance =
+            (room(a, here.along_m, b, along_b, left, 0.0) - b.half_at(along_b, side_b)).max(0.0);
+        if let Some(reach) = zone_reach(
+            q,
+            &samples,
+            &neighbour,
+            clearance,
+            nearest_segment(q, &b.line),
+        ) {
+            out.push((q, reach));
+        }
+    }
+    out
+}
+
+/// Whether `at` lies inside one of the crossing `zones` of a pair (each with the reach of [`zones_between`]).
+fn in_zone(zones: &[(Pt, f64)], at: Pt) -> bool {
+    zones.iter().any(|(q, reach)| dist(*q, at) <= *reach)
+}
+
+/// The sample of `walk` nearest to `at` and its index, if the walk has any.
+fn nearest_sample(walk: &Walk, at: Pt) -> Option<(usize, &Sample)> {
+    walk.samples
+        .iter()
+        .enumerate()
+        .min_by(|a, b| dist(a.1.at, at).total_cmp(&dist(b.1.at, at)))
+}
+
+/// The furthest the room of a member reaches, in metres: the widest member's half width and margin twice over plus the most a
+/// slope between two of them adds, or as much plus the deepest obstacle margin. No sample is measured against anything
+/// further away than this.
+fn reach_m(members: &[Member], obstacles: &[Obstacle]) -> f64 {
+    let widest = members
+        .iter()
+        .map(|m| {
+            let extras: f64 = m.extras.iter().map(|extra| length(extra.half_m)).sum();
+            length(m.half_m) + extras + length(m.margin_m)
+        })
+        .fold(0.0, f64::max);
+    let berm = obstacles
+        .iter()
+        .map(|o| length(o.margin_m))
+        .fold(0.0, f64::max);
+    (2.0 * widest + SLOPE_ROOM_MAX_M)
+        .max(widest + berm)
+        .max(STEP_M)
+}
+
+/// A run being grown sample by sample: the worst sample so far and what the run holds in all.
+#[derive(Debug, Default)]
+struct Running {
+    short_m: f64,
+    at: Pt,
+    gap_m: f64,
+    length_m: f64,
+    summed_m2: f64,
+}
+
+impl Running {
+    /// Adds a short sample: `short_m` short, at `at`, with a gap of `gap_m` from edge to edge, over `length_m` of line.
+    fn add(&mut self, short_m: f64, at: Pt, gap_m: f64, length_m: f64) {
+        if short_m > self.short_m {
+            self.short_m = short_m;
+            self.at = at;
+            self.gap_m = gap_m;
+        }
+        self.length_m += length_m;
+        self.summed_m2 += short_m * length_m;
+    }
+
+    /// The run of `a` against `b` this grew.
+    fn finish(self, a: usize, b: usize) -> Run {
+        Run {
+            a,
+            b,
+            at: self.at,
+            length_m: self.length_m,
+            gap_m: self.gap_m,
+            short_m: self.short_m,
+            summed_m2: self.summed_m2,
+        }
+    }
+}
+
+/// What a segment in the [`Index`] belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Owner {
+    /// A member, by its index.
+    Member(usize),
+    /// An obstacle, by its index.
+    Obstacle(usize),
+}
+
+/// One segment of a member's line or of an obstacle's outline, in the spatial index.
+#[derive(Debug, Clone, Copy)]
+struct Seg {
+    owner: Owner,
+    from: Pt,
+    to: Pt,
+    /// The length along the owner's line at `from`, in metres: what the length along the line at a point found on the
+    /// segment is counted from.
+    along_from: f64,
+}
+
+impl RTreeObject for Seg {
+    type Envelope = AABB<[f64; 2]>;
+
+    fn envelope(&self) -> AABB<[f64; 2]> {
+        AABB::from_corners(
+            [self.from.0.min(self.to.0), self.from.1.min(self.to.1)],
+            [self.from.0.max(self.to.0), self.from.1.max(self.to.1)],
+        )
+    }
+}
+
+impl PointDistance for Seg {
+    fn distance_2(&self, point: &[f64; 2]) -> f64 {
+        let [x, y] = *point;
+        nearest((x, y), &[self.from, self.to]).map_or(f64::INFINITY, |(_, d)| d * d)
+    }
+}
+
+/// The segments of every member's line and every obstacle's outline, in an R*-tree: what a sample finds the lines near it
+/// with, so that no line is compared with every other line of the map.
+#[derive(Debug)]
+struct Index {
+    tree: RTree<Seg>,
+}
+
+impl Index {
+    /// The index of `members` and `obstacles`: every segment of every line, in one tree.
+    fn of(members: &[Member], obstacles: &[Obstacle]) -> Index {
+        let segments_of = |line: &[Pt], owner: Owner, out: &mut Vec<Seg>| {
+            let mut along = 0.0;
+            for w in line.windows(2) {
+                let [from, to] = w else { continue };
+                out.push(Seg {
+                    owner,
+                    from: *from,
+                    to: *to,
+                    along_from: along,
+                });
+                along += dist(*from, *to);
+            }
+        };
+        let mut segs: Vec<Seg> = Vec::new();
+        for (i, member) in members.iter().enumerate() {
+            segments_of(&member.line, Owner::Member(i), &mut segs);
+        }
+        for (o, obstacle) in obstacles.iter().enumerate() {
+            segments_of(&obstacle.outline, Owner::Obstacle(o), &mut segs);
+        }
+        Index {
+            tree: RTree::bulk_load(segs),
+        }
+    }
+
+    /// The nearest point of every member and of every obstacle within `radius` metres of `at`, in the order of the members
+    /// and then the obstacles: what the point is, how far away it is and how far along its owner's line it lies.
+    ///
+    /// A line that comes within the radius is found, because the nearest point of it is then on a segment the tree holds.
+    fn nearest_each(&self, at: Pt, radius: f64) -> Vec<(Owner, Pt, f64, f64)> {
+        let mut best: BTreeMap<Owner, (Pt, f64, f64)> = BTreeMap::new();
+        for seg in self
+            .tree
+            .locate_within_distance([at.0, at.1], radius * radius)
+        {
+            let Some((foot, d)) = nearest(at, &[seg.from, seg.to]) else {
+                continue;
+            };
+            let along = seg.along_from + dist(seg.from, foot);
+            let entry = best.entry(seg.owner).or_insert((foot, d, along));
+            if d < entry.1 {
+                *entry = (foot, d, along);
+            }
+        }
+        best.into_iter()
+            .map(|(owner, (foot, d, along))| (owner, foot, d, along))
+            .collect()
+    }
+}
