@@ -789,7 +789,7 @@ pub fn find_junctions(net: &PlacedNetwork, graph: &RoadGraph, base: &Heightmap) 
         .map(|ring| ring_plane(base, ring, graph))
         .collect();
     let mut junctions = merged(&lines, &raw, &raw_links(&lines, &raw), base, &rings);
-    junctions.links = held_links(net, f64::from(base.cell_m), &junctions);
+    junctions.links = held_links(net, f64::from(base.cell_m), &junctions, base);
     junctions
 }
 
@@ -802,8 +802,14 @@ const LEVELLED_MATCH_M: f64 = 2.0;
 /// around the two is shaped for it. The plane's `gradient` is the line's slope, not the ground's along the through road.
 ///
 /// A crossing whose junction is not in `junctions` (a place the placement dropped) and one whose line has no height
-/// there is left as it is.
-pub fn hold_levelled_crossings(junctions: &mut Junctions, levelled: &[Levelled]) {
+/// there is left as it is. The links are made again where a plane was given, with the holds the junctions have then.
+pub fn hold_levelled_crossings(
+    junctions: &mut Junctions,
+    net: &PlacedNetwork,
+    levelled: &[Levelled],
+    base: &Heightmap,
+) {
+    let mut changed = false;
     for crossing in levelled {
         let Some(line) = &crossing.line else {
             continue;
@@ -826,7 +832,12 @@ pub fn hold_levelled_crossings(junctions: &mut Junctions, levelled: &[Levelled])
             junction.height = height;
             junction.gradient = gradient;
             junction.fixed = true;
+            changed = true;
         }
+    }
+    if changed {
+        // a junction whose plane is given is held at fewer joints (see `profile`), so the links are made again
+        junctions.links = held_links(net, f64::from(base.cell_m), junctions, base);
     }
 }
 
@@ -987,7 +998,7 @@ pub fn add_lot_entries(
     // the junctions stay sorted by position
     junctions.points.sort_by(|a, b| by_position(&a.at, &b.at));
     // the links are made again with the entries among the junctions, so that a link over its ceiling is reported
-    junctions.links = held_links(net, cell, junctions);
+    junctions.links = held_links(net, cell, junctions, base);
     junctions.unresolved.clear();
 }
 
@@ -996,7 +1007,12 @@ pub fn add_lot_entries(
 /// length is the length along the chain between the two joints, at least 1 m, so that the grade of a link
 /// is the grade between the places where the heights are actually held. Sorted by ends and
 /// length, which does not depend on the order of the roads.
-fn held_links(net: &PlacedNetwork, cell: f64, junctions: &Junctions) -> Vec<Link> {
+fn held_links(
+    net: &PlacedNetwork,
+    cell: f64,
+    junctions: &Junctions,
+    ground: &Heightmap,
+) -> Vec<Link> {
     let mut out = Vec::new();
     for chain in &net.chains {
         let Some(family) = chain
@@ -1006,7 +1022,7 @@ fn held_links(net: &PlacedNetwork, cell: f64, junctions: &Junctions) -> Vec<Link
         else {
             continue;
         };
-        let holds = chain_holds(net, chain, cell, junctions);
+        let holds = chain_holds(net, chain, cell, junctions, ground);
         let mut along = 0.0;
         let mut previous: Option<((f64, f64), usize, f64)> = None;
         let mut last: Option<(f64, f64)> = None;

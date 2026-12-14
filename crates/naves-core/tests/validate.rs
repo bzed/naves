@@ -24,7 +24,8 @@ use naves_core::project::Project;
 use naves_core::roadfit::Pose;
 use naves_core::roadnet::{JunctionAngles, Levelled};
 use naves_core::roadplace::{
-    JunctionRefused, PlacedKind, PlacedNetwork, PlacedRoad, RoadGap, RoadKink, Slot, Underpass,
+    EndShowing, JunctionRefused, PlacedKind, PlacedNetwork, PlacedRoad, RoadGap, RoadKink, Slot,
+    Underpass,
 };
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::{Rule, Violation, check_roads, water_test};
@@ -273,6 +274,7 @@ fn the_other_rules_each_give_a_violation() {
         gap_m: 1.5,
         heading_error_deg: 3.0,
         nothing_placed: false,
+        short_of_road: false,
     });
     n.kinks.push(RoadKink {
         stretch: "7:1-2".to_string(),
@@ -321,6 +323,7 @@ fn the_other_rules_each_give_a_violation() {
         gap_m: 40.0,
         heading_error_deg: 0.0,
         nothing_placed: true,
+        short_of_road: false,
     });
     let v2 = run(
         &unplaced,
@@ -519,6 +522,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::OrphanedEdit,
         Rule::JoinWithoutJunction,
         Rule::JunctionAngleOverlaid,
+        Rule::OverlayEndShows,
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
         Rule::BridgeLevelled,
@@ -535,6 +539,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::BridgePostFloats,
         Rule::BridgeEndStep,
         Rule::RoadRoundaboutCollapsed,
+        Rule::RoadLoopCollapsed,
         Rule::RoadSidepathDropped,
         Rule::RoadStubDropped,
         Rule::RoadIslandCollapsed,
@@ -587,6 +592,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RoadRoundaboutCollapsed.id(),
         "road_roundabout_collapsed"
     );
+    assert_eq!(Rule::RoadLoopCollapsed.id(), "road_loop_collapsed");
     assert_eq!(Rule::RoadSidepathDropped.id(), "road_sidepath_dropped");
     assert_eq!(Rule::RoadStubDropped.id(), "road_stub_dropped");
     assert_eq!(Rule::RoadJunctionsMerged.id(), "road_junctions_merged");
@@ -893,6 +899,15 @@ fn every_change_of_the_clean_up_is_a_finding_at_its_place() {
         centre: (1.0, 2.0),
         radius: 6.0,
         family: Family::City,
+        roundabout: true,
+    });
+    // a turning loop of an ordinary road: a finding of its own, not a roundabout
+    n.clean.roundabouts.push(Ring {
+        stretches: vec![1],
+        centre: (15.0, 16.0),
+        radius: 5.0,
+        family: Family::City,
+        roundabout: false,
     });
     n.clean.sidepaths.push(DroppedSidepath {
         stretch: "7:1-2".to_string(),
@@ -934,6 +949,7 @@ fn every_change_of_the_clean_up_is_a_finding_at_its_place() {
     let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
     for (rule, at) in [
         (Rule::RoadRoundaboutCollapsed, (1.0, 2.0)),
+        (Rule::RoadLoopCollapsed, (15.0, 16.0)),
         (Rule::RoadSidepathDropped, (3.0, 4.0)),
         (Rule::RoadStubDropped, (5.0, 6.0)),
         (Rule::RoadJunctionsMerged, (7.0, 8.0)),
@@ -1655,6 +1671,46 @@ fn roads_that_all_end_at_a_crossing_are_still_a_join_without_junction() {
     let n = place_network(&graph, &synthetic_catalog()).unwrap();
     assert_eq!(n.joins_without_junction.len(), 1);
     assert_eq!(n.overlays.len(), 0);
+}
+
+#[test]
+fn an_end_short_of_its_road_is_a_road_gap() {
+    let mut net = PlacedNetwork::default();
+    net.gaps.push(RoadGap {
+        stretch: "2:2-4".to_string(),
+        at: (500.0, 400.0),
+        gap_m: 17.54,
+        heading_error_deg: 0.0,
+        nothing_placed: false,
+        short_of_road: true,
+    });
+    let found = run(&net, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let ours: Vec<&Violation> = only(Rule::RoadGap, &found);
+    assert_eq!(ours.len(), 1, "{found:?}");
+    assert_eq!(
+        ours[0].message,
+        "The end of road 2:2-4 does not reach the road it ends under: 17.5 m short"
+    );
+    assert_eq!(only(Rule::OverlayEndShows, &found).len(), 0);
+}
+
+#[test]
+fn an_end_that_shows_is_reported() {
+    let mut net = PlacedNetwork::default();
+    net.ends_showing.push(EndShowing {
+        stretch: "2:2-4".to_string(),
+        at: (500.0, 400.0),
+        shows_m: 0.84,
+        angle_deg: 20.4,
+    });
+    let found = run(&net, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let ours: Vec<&Violation> = only(Rule::OverlayEndShows, &found);
+    assert_eq!(ours.len(), 1, "{found:?}");
+    assert_eq!(ours[0].at, (500.0, 400.0));
+    assert_eq!(
+        ours[0].message,
+        "The end of road 2:2-4 shows 0.8 m beyond the edge of the road it ends under: they meet at 20 degrees"
+    );
 }
 
 #[test]

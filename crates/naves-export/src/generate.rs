@@ -468,7 +468,7 @@ pub fn place_once_with(
     let net = place_network(graph, catalog)?;
     let mut junctions = find_junctions(&net, graph, base);
     junctions.bridge_lines = lines.to_vec();
-    hold_levelled_crossings(&mut junctions, levelled);
+    hold_levelled_crossings(&mut junctions, &net, levelled, base);
     add_lot_entries(&mut junctions, &net, lots, entries, base);
     let side = side_slopes(&net, base);
     // the heights of all roads and junctions are one problem; a bridge over a road keeps its clearance in it

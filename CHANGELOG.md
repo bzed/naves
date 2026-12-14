@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The finding `overlay_end_shows` names the end of a road under another one (where they meet without a junction piece) that no place hides wholly, with how far its corner shows beside the other road and the angle at which the two meet. The cause is a flat angle, a road fitted at its other end to a junction piece (its start keeps the default depth), or an arriving end whose last piece cannot be placed to the metre (depths are tried in steps of 0.5 m and the search stops early).
 - A ground class that your edits painted on at least 16 square metres of a terrain tile gets a material slot of that
   tile before the other classes. When a tile has more edited classes than slots the build warns `ground edits in
   tile X,Y use more ground classes than a tile can draw` and `build/report.json` counts those tiles in
@@ -101,6 +102,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- A road that ends in a small turning loop (a loop through its own node, smaller than its surface's tightest arc or 10 m on the map) is no longer laid out as a larger loop whose end lies under the road it started from, which looked like a roundabout: the loop is left out and the road runs on to its centre (new finding `road_loop_collapsed`).
+- Where roads meet without a junction piece, the end of the road that stops lies wholly under the other road: both corners of its square end at least 1 m inside the other road's edge, also where the two meet at an angle or the other road bends there. Before, an end could stop at the edge (its cut face showed) or stick out beside the other road where they met at a flat angle. The road that stops now also lies 5 cm under the other road across its whole width, not only at its end: before, a road coming down a slope onto another could rise through it by a few decimetres before its edge. The depth of the end is searched (the default 2 m inside the edge, then from 1 m inside the edge towards its centre line in steps of 0.5 m) and an end that no depth hides is placed where it shows least and reported as `overlay_end_shows`; a road fitted at its other end to a junction piece keeps the default depth. On a steep bank this hold is made only where the ground lies within a metre of the held height, and not at a levelled crossing, so that it does not cost extra dips and grade breaks.
 - Existing projects now get soft edges of 8 m between ground classes by default, so the mask and the satellite image of
   every map change on its next build. `[ground] edge_m = 0` keeps the hard edges of before.
 
@@ -162,6 +165,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Dead-end caps (`*_6konec`) were laid the wrong way round: the road met the cap at its faded end, so a strip of bare ground showed between the last piece and the solid part of the cap. The road now enters a cap at its `le`/`pe` edge, where the game draws the road surface; the cached piece catalog is rebuilt once.
+- An end under another road that stops short of it is reported as `road_gap` ("does not reach the road it ends under") instead of `overlay_end_shows` with a distance (9 to 202 m) that no end under a road can show; the start of a road is reported only if the road gets pieces.
 - The in-game road check waits 240 s for the first acknowledgement of a run and 40 s for the later ones
   (`NAVES_ACK_TIMEOUT` sets the first in whole seconds): a map whose world class is `Sakhal` or `Nasdara` was still
   loading its sound sets after 40 s, and the run gave up before the mission polled. It also removes the

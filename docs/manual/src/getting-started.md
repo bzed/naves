@@ -313,10 +313,17 @@ both angles. A crossing whose angles cannot be measured, because one of its road
 **Where the game has no junction piece for a pair of road types** (most pairs of different surfaces, and gravel with
 gravel), one road lies on top of the other. The higher road is the one of the better surface (asphalt 1, asphalt 2,
 street, asphalt 3, gravel, dirt track); of two of the same surface the longer one. It runs on unchanged. A lower road
-that ends on it stops just under its edge (it reaches under the edge by up to 2 m, but never past the centre line)
-and has no end cap there. A lower road that crosses it (two higher roads that leave it on opposite sides) is interrupted: it ends under one edge and starts again under
-the other; two higher roads that leave it on the same side (a fork) do not interrupt it, they end on it. A higher road that ends on a lower one lies on top of it, again without an end cap. At the cut the lower
-road is 5 cm below the surface of the higher one, so the two surfaces do not flicker; the ground there lies on the
+that ends on it stops under it with its whole end hidden: both corners of its square end lie at least 1 m inside the
+higher road's edge, also where the two meet at an angle or the higher road bends there (the end may reach past the
+centre line for that). It has no end cap there. The end is hidden by choosing its depth: the build tries the default
+depth (2 m inside the edge, half way to the centre line on a road narrower than 8 m) and then depths from 1 m inside the edge towards the other road's centre line in steps of 0.5 m, and keeps the first
+at which both corners are hidden. The search gives up after three tries in a row that did not improve on the best, so
+an end that a finer search could still hide may be left showing. Where no place hides the end, or the road is fitted at
+its other end to a junction piece (that part keeps the default depth, because another start would move its pieces off
+the piece's port), the end is placed where it shows least and the build reports `overlay_end_shows`. A lower road that crosses it (two higher roads that leave it on opposite sides) is interrupted: it ends under one edge and starts again under
+the other; two higher roads that leave it on the same side (a fork) do not interrupt it, they end on it. A higher road that ends on a lower one lies on top of it, again without an end cap and with its end wholly on the lower road. Under the higher road the lower
+road is 5 cm below its surface, across the higher road's whole width and not only at the end, so the two surfaces do
+not flicker and the lower road does not rise through the higher one where it comes down a slope onto it (on a steep bank it is held there only where that costs at most a metre of earthwork, and never at a crossing whose height is given by a levelled bridge); the ground there lies on the
 junction's plane like under any junction. A piece of road between two such cuts that is shorter than half its width is left out, and the
 build says so. These overlaps are intended; they are not `road_conflict` findings and not `join_without_junction`.
 `join_without_junction` is left for crossings where no road runs through (several roads of different surfaces that all
@@ -357,7 +364,10 @@ scale). A ring is also taken as a plain crossing when its radius is below 10 m o
 the usual scale), whatever the pieces allow, so that "small roundabout" is one number: a 9 m ring of a surface whose
 tightest arc is 8 m is a plain crossing, a 12 m ring stays. Each ring that is turned into a crossing is the finding
 `road_roundabout_collapsed`, at its centre. An open arc of roundabout ways, a loop with a way in it that is not tagged as a roundabout, one that a third
-roundabout way leaves, and one with several surfaces are not rings; they stay ordinary roads.
+roundabout way leaves, and one with several surfaces are not rings; they stay ordinary roads. A **turning loop**, a road
+that ends in a loop through its own node (one stretch that starts and ends at the same point, no roundabout), is held to
+the same radius: a smaller one cannot be laid out either, so the loop is left out and the road that led to it runs on to
+the loop's centre and ends there, as its continuation (`road_loop_collapsed`, at the centre). A larger one stays.
 
 **The clean-up of the road graph.** After the roads that are drawn twice have been dropped and before anything is
 built on the graph, the build cleans it in four steps: sidepaths that run beside a road, short dead ends, junctions

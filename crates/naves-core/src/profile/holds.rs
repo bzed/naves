@@ -5,11 +5,12 @@
 
 use std::collections::BTreeSet;
 
+use crate::heightmap::Heightmap;
 use crate::junctions::{ARM_REACH_M, HOLD_M, Junction, JunctionKind, Junctions};
 use crate::limits::RAMP_JOINT_MIN_M;
 use crate::roadplace::{OVERLAY_DROP_M, PlacedKind, PlacedNetwork};
 
-use super::{Chain, chain_of, point_segment_distance, ring_of};
+use super::{Chain, MERGE_JOINT_M, chain_of, point_segment_distance, ring_of};
 
 /// Which rule holds a variable of a chain to a junction (for measuring, see [`chain_holds`]).
 #[doc(hidden)]
@@ -76,6 +77,9 @@ pub(super) fn overlay_drop(junction: &Junction, ids: &BTreeSet<String>) -> f64 {
 /// The holds of the joints of the chain `roads`, one per joint of the strip as the height solve builds it (the
 /// joints of a bridge deck share one variable), with the position of each joint.
 ///
+/// `ground` is the heightmap the height solve uses: the joints added at an overlay depend on it (see `overlay_joints`),
+/// so that the joints listed here are those of the solved strip.
+///
 /// For measuring (the `road-analysis` tool and the tests); not part of the library's interface.
 #[doc(hidden)]
 #[must_use]
@@ -84,8 +88,9 @@ pub fn chain_holds(
     roads: &[usize],
     cell: f64,
     junctions: &Junctions,
+    ground: &Heightmap,
 ) -> Vec<((f64, f64), Option<Hold>)> {
-    holds_of(net, roads, cell, junctions, true)
+    holds_of(net, roads, cell, junctions, ground, true)
 }
 
 /// [`chain_holds`] without the check that the chain belongs to the junction, to count what the check removes.
@@ -96,8 +101,9 @@ pub fn chain_holds_unchecked(
     roads: &[usize],
     cell: f64,
     junctions: &Junctions,
+    ground: &Heightmap,
 ) -> Vec<((f64, f64), Option<Hold>)> {
-    holds_of(net, roads, cell, junctions, false)
+    holds_of(net, roads, cell, junctions, ground, false)
 }
 
 fn holds_of(
@@ -105,9 +111,11 @@ fn holds_of(
     roads: &[usize],
     cell: f64,
     junctions: &Junctions,
+    ground: &Heightmap,
     check: bool,
 ) -> Vec<((f64, f64), Option<Hold>)> {
-    let Some(chain) = chain_of(net, roads, cell, junctions) else {
+    let ground_at = |p: (f64, f64)| f64::from(ground.sample(p.0, p.1).height);
+    let Some(chain) = chain_of(net, roads, cell, junctions, Some(&ground_at)) else {
         return Vec::new();
     };
     let half_width = chain
@@ -581,6 +589,10 @@ fn patch_entry_at_deck(
 /// variables in a patch finds it whatever the rounding.
 const PATCH_INSET_M: f64 = 0.05;
 
+/// How far the ground may lie from the height an overlay's joint is held to for the joint to be added, in metres:
+/// beyond that, holding the road to the plane there costs more earthwork than the hold is worth.
+const HOLD_COST_M: f64 = 1.0;
+
 /// A joint to add inside a piece of a chain: where the road enters or leaves the patch of a junction (see
 /// [`ramp_joints`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -618,6 +630,7 @@ pub(super) fn ramp_joints(
     chain: &Chain,
     cell: f64,
     junctions: &Junctions,
+    ground: Option<&dyn Fn((f64, f64)) -> f64>,
 ) -> Vec<RampJoint> {
     if junctions.points.is_empty() || ring_of(net, own, junctions).is_some() {
         return Vec::new();
@@ -631,6 +644,7 @@ pub(super) fn ramp_joints(
         low = (low.0.min(joint.0), low.1.min(joint.1));
         high = (high.0.max(joint.0), high.1.max(joint.1));
     }
+    let ends = overlay_joints(net, chain, junctions, &ids, ground);
     let mut found: Vec<RampJoint> = Vec::new();
     for (index, junction) in junctions.points.iter().enumerate() {
         let (cx, cy) = junction.at;
@@ -651,7 +665,7 @@ pub(super) fn ramp_joints(
         found.extend(ramp_joints_at(net, chain, junction, index, &found));
     }
     if found.is_empty() {
-        return found;
+        return ends;
     }
     // a junction that another rule than `Arm` holds a variable of this chain to is left to that rule
     let half_width = chain
@@ -674,7 +688,185 @@ pub(super) fn ramp_joints(
             .and_then(|j| held.get(j.2).copied().flatten())
             .is_none_or(|h| h.rule == HoldRule::Arm && h.junction == f.junction)
     });
+    found.extend(ends);
     found
+}
+
+/// Where the segment from `a` to `b` crosses the edge at which `off` reaches `radius`, as the parameter from 0 at `a`
+/// to 1 at `b`: by bisection from the inner end (`a` if `from_a`) to the outer one.
+fn edge_crossing(
+    a: (f64, f64),
+    b: (f64, f64),
+    from_a: bool,
+    off: &dyn Fn((f64, f64)) -> f64,
+    radius: f64,
+) -> f64 {
+    let at = |t: f64| (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+    let (mut inside, mut outside) = if from_a { (0.0, 1.0) } else { (1.0, 0.0) };
+    for _ in 0..40 {
+        let mid = f64::midpoint(inside, outside);
+        if off(at(mid)) < radius {
+            inside = mid;
+        } else {
+            outside = mid;
+        }
+    }
+    inside
+}
+
+/// From the end joint `end` of `chain` inward (the next joint is `next`), the first segment whose outer joint lies
+/// outside the band where `across` reaches `radius`: its inner and outer joint.
+fn band_exit(
+    chain: &Chain,
+    end: usize,
+    next: usize,
+    across: &dyn Fn((f64, f64)) -> f64,
+    radius: f64,
+) -> Option<(usize, usize)> {
+    let step = |k: usize| {
+        if next > end {
+            k.checked_add(1)
+        } else {
+            k.checked_sub(1)
+        }
+    };
+    let (mut inner, mut outer) = (end, next);
+    loop {
+        let joint = chain.joints.get(outer)?;
+        if across((joint.0, joint.1)) >= radius {
+            return Some((inner, outer));
+        }
+        inner = outer;
+        outer = step(outer)?;
+    }
+}
+
+/// The joints to add to a road at a junction where roads meet overlaid (`JunctionKind::Overlay`), so that the
+/// roads lie on the junction's plane across the whole band of the top road, not only at one joint each:
+/// - a road that ends there gets a joint where it leaves the band: the patch's half width across the junction's
+///   through road (its `tilt_axis`; a circle of the patch's radius where it has none);
+/// - a road that passes through the patch with a joint of its own inside gets a joint where it enters and where it
+///   leaves the patch's circle (one that passes without a joint inside gets them from [`ramp_joints_at`]).
+///
+/// Each lies [`PATCH_INSET_M`] inside and is held by the plane (`Patch`; a road under the top road
+/// [`OVERLAY_DROP_M`] lower). Held at one joint only, the plane's tilt along the through road is free, and a road
+/// that ends on it at an angle follows that tilt up through the top road (or a road that comes down a bank onto
+/// it rises through it). A place within [`MERGE_JOINT_M`] of a joint of the road holds that joint instead
+/// (`RampJoint::existing`), except at the road's end, which needs nothing more.
+///
+/// A joint is added only where holding it is cheap: where `ground` (the original ground, `None` when it is not
+/// known: every joint is added) lies within [`HOLD_COST_M`] of the height it would be held to (the junction's `ground`, less the drop, so
+/// that it is the same before and after the solve), and never at a
+/// junction whose plane is given (`Junction::fixed`, a levelled crossing). Where one is left out the road keeps
+/// the hold at its end only.
+fn overlay_joints(
+    net: &PlacedNetwork,
+    chain: &Chain,
+    junctions: &Junctions,
+    ids: &BTreeSet<String>,
+    ground: Option<&dyn Fn((f64, f64)) -> f64>,
+) -> Vec<RampJoint> {
+    let mut out = Vec::new();
+    let last = chain.joints.len().saturating_sub(1);
+    if last == 0 {
+        return out;
+    }
+    let joint_at = |k: usize| chain.joints.get(k).map(|j| (j.0, j.1));
+    let plain = |segment: usize| {
+        chain
+            .legs
+            .get(segment)
+            .and_then(|i| net.roads.get(*i))
+            .is_some_and(|r| r.kind == PlacedKind::Piece)
+    };
+    for (index, junction) in junctions.points.iter().enumerate() {
+        let member = junction.stretches.is_empty() || !junction.stretches.is_disjoint(ids);
+        let radius = junction.patch_m - PATCH_INSET_M;
+        if junction.kind != JunctionKind::Overlay || junction.fixed || !member || radius <= 0.0 {
+            continue;
+        }
+        let (cx, cy) = junction.at;
+        let radial = |p: (f64, f64)| (p.0 - cx).hypot(p.1 - cy);
+        let across = |p: (f64, f64)| match junction.tilt_axis {
+            Some((ux, uy)) => ((p.0 - cx) * uy - (p.1 - cy) * ux).abs(),
+            None => radial(p),
+        };
+        let ends_here = |k: usize| {
+            joint_at(k)
+                .is_some_and(|p| across(p) < radius && radial(p) <= junction.patch_m + HOLD_M)
+        };
+        // (inner joint, outer joint, measure): the segments that leave the band or the patch
+        let mut crossings: Vec<(usize, usize, bool)> = Vec::new();
+        let mut ending = false;
+        for (end, next) in [(0, 1), (last, last - 1)] {
+            if !ends_here(end) {
+                continue;
+            }
+            ending = true;
+            if let Some(pair) = band_exit(chain, end, next, &across, radius) {
+                crossings.push((pair.0, pair.1, true));
+            }
+        }
+        if !ending {
+            for k in 0..last {
+                let (Some(a), Some(b)) = (joint_at(k), joint_at(k + 1)) else {
+                    continue;
+                };
+                match (radial(a) < radius, radial(b) < radius) {
+                    (true, false) => crossings.push((k, k + 1, false)),
+                    (false, true) => crossings.push((k + 1, k, false)),
+                    _ => {}
+                }
+            }
+        }
+        for (inner, outer, band) in crossings {
+            let segment = inner.min(outer);
+            let (Some(a), Some(b)) = (joint_at(segment), joint_at(segment + 1)) else {
+                continue;
+            };
+            if !plain(segment) {
+                continue;
+            }
+            let off = |p: (f64, f64)| if band { across(p) } else { radial(p) };
+            let lo = edge_crossing(a, b, inner < outer, &off, radius);
+            let point = (a.0 + lo * (b.0 - a.0), a.1 + lo * (b.1 - a.1));
+            let dear = ground.is_some_and(|ground| {
+                // the junction's ground, not its height: that is solved (`Junction::height`) and the holds must be the
+                // same before and after the solve; the plane's tilt is along the through road, which the point of
+                // a band exit lies across
+                let held = junction.ground - overlay_drop(junction, ids);
+                (held - ground(point)).abs() > HOLD_COST_M
+            });
+            if dear {
+                continue;
+            }
+            let near = |k: usize| {
+                joint_at(k).map_or(f64::INFINITY, |p| (p.0 - point.0).hypot(p.1 - point.1))
+            };
+            if band
+                && (near(0) < MERGE_JOINT_M && inner == 0
+                    || near(last) < MERGE_JOINT_M && inner == last)
+            {
+                continue;
+            }
+            let existing = [inner, outer]
+                .into_iter()
+                .filter(|k| *k != 0 && *k != last && near(*k) < MERGE_JOINT_M)
+                .min_by(|x, y| near(*x).total_cmp(&near(*y)));
+            if existing.is_none() && [inner, outer].iter().any(|k| near(*k) < MERGE_JOINT_M) {
+                // an end of the chain lies there: its own rule holds it
+                continue;
+            }
+            out.push(RampJoint {
+                segment,
+                t: if existing.is_some() { 0.0 } else { lo },
+                at: existing.and_then(joint_at).unwrap_or(point),
+                junction: index,
+                existing,
+            });
+        }
+    }
+    out
 }
 
 /// The joints [`ramp_joints`] wants for the junction `index` (`found` are those of the junctions before it): where its

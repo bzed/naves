@@ -1999,3 +1999,106 @@ shots). A car gets through at every site checked. Merged with these points still
 - **Loops tighter than a piece can turn** (§11.4) still get more pieces than their length.
 - Angles are measured at the crossing before any junction shift; a shifted piece can sit up to 25 m away where the
   roads meet at a different angle.
+
+### 11.6 Overlay ends (2026-12)
+
+Where roads meet without a junction piece, the end of the road that stops now lies wholly under the other road: both
+corners of its square end at least `END_REACH_M` = 1 m inside the other road's edge, measured to its centre line as it
+runs (`overlay_end`; before, the end's centre had to lie between 0.1 m and the half width short of the crossing along
+its own line, so an end at the edge showed its cut (site 68) and an end at a flat angle stuck out beside the road
+(site 66)). The depth is searched (the old default first, then from 1 m inside the edge down to 0.1 m in steps of
+0.25 m); an end that no depth hides is placed where it shows least and reported (`overlay_end_shows`). In the height
+solve the road that ends gets a joint where it leaves the other road's band, and a road that passes the overlay with
+a joint inside gets joints where it enters and leaves the patch, all on the junction's plane (the lower road 5 cm
+below): held at its end alone, a road coming down a bank onto another rose through it by up to 0.29 m.
+
+Berchtesgaden, `terrain_size = 2048`, `road-analysis` on `main` (6754860) and on the branch (32762fb), the same
+project copy:
+
+| | Before | After |
+|---|---|---|
+| `road_not_drivable` | 145 | 68 |
+| `road_misses_terrain` | 3888 | 3134 |
+| `road_conflict` | 799 | 631 |
+| `earthworks_capped` | 79 | 69 |
+| `road_gap` | 56 | 72 |
+| `road_grade` | 13 | 33 |
+| `path_too_steep` | 169 | 173 |
+| `road_kink` | 6 | 7 |
+| `road_in_water` / `road_over_water` | 7 / 1 | 6 / 2 |
+| `overlay_end_shows` | – | 345 |
+| `bridge_clearance` / `bridge_blocks_road` | 0 / 0 | 0 / 0 |
+| placement (rounds of the dip decisions) | 838 s (1) | 2214 s (2) |
+| wall time | 880 s | 2245 s |
+
+Not accepted as it stands: the plan allowed at most 2 % more `road_gap` and 10 % more wall time. The wall time grew
+by a second round of the dip decisions (the placement is redone when a dip decision changes) and by about a third per
+round (the arriving end is fitted at up to about 20 depths instead of 6). Open: where the 16 new gaps and 20 new grade
+excesses are, how the 345 showing ends are distributed (the first ones listed show 0.1 and 0.2 m at 43 to 51
+degrees), and whether the search can stop earlier.
+
+**After the follow-up** (diagnosis in the plan's Tasks 6–10). Three causes, three changes:
+- The holds made the second round, the grade excesses and the joints off the ground: they added 90 dips, one of them a
+  152 m bridge dip at (4978, 7850). A road's band exit is now held only where that costs at most `HOLD_COST_M` = 1 m
+  against the ground (the junction's ground less the drop, which the solve does not change), and never at a levelled
+  crossing. `chain_holds` and the junction links see the same joints as the solve.
+- All new gaps came from the start-depth search: a part whose far end is fitted to a junction port missed the port from
+  a moved start. Such a part now starts at the default depth.
+- The arriving end was fitted 5x as often as on `main`, because half the searches never hid the end. The step is now
+  0.5 m, and the search stops after three candidates in a row that do not improve.
+
+Same project copy; `main` was run again at the same time for the wall time (895 s, same findings as the first run):
+
+| | `main` | first branch | after the follow-up (79eb233) |
+|---|---|---|---|
+| `road_not_drivable` | 145 | 68 | 107 |
+| `road_misses_terrain` | 3888 | 3134 | 3292 |
+| `road_conflict` | 799 | 631 | 696 |
+| `earthworks_capped` | 79 | 69 | 70 |
+| `road_gap` | 56 | 72 | 54 |
+| `road_grade` | 13 | 33 | 16 |
+| `path_too_steep` | 169 | 173 | 170 |
+| `road_kink` | 6 | 7 | 6 |
+| `road_in_water` / `road_over_water` | 7 / 1 | 6 / 2 | 6 / 1 |
+| `overlay_end_shows` | – | 345 | 475 |
+| `bridge_clearance` / `bridge_blocks_road` | 0 / 0 | 0 / 0 | 0 / 0 |
+| joints more than 5 m off the ground | 268 | 447 | 321 |
+| placement (rounds) | 854 s (1) | 2214 s (2) | 953 s (1) |
+| wall time | 895 s | 2245 s | 983 s (+9.8 %) |
+
+Within the plan's limits: `road_gap` and the wall time. The follow-up set two limits of its own, and both are missed:
+joints off the ground (321 against at most 273) and `road_not_drivable` (107 against at most 75). Both are still
+better than `main` on drivability, but they give back part of the first branch's gain. More ends show (475), because
+starts at junction ports keep the default depth and the coarser search stops earlier.
+
+**Before the merge** (99c587b). The placement is the same as 79eb233: every count is unchanged except two. Nine ends
+that the first branch reported as showing by 6 to 199 m are not under the other road at all. Their fit stops short
+(the worst: 2 pieces, about 9 m, of a 242 m road). They are now `road_gap` "does not reach the road it ends under",
+so `road_gap` goes 54 → 63 and `overlay_end_shows` 475 → 466. Why a free fit stops short is open, as its own task.
+The wall time of this run was 1105 s against 983 s for the same placement, from other load on the machine: wall times
+on this machine vary by about 12 % between runs.
+
+**In the game** (2026-12-13, 76a7367 with `main` merged, against `main` 124a764; pairs of overhead shots from
+`tools/ingame-check`, 13 sites). Better on the branch: a side road at 5746, 5847 now reaches into the road it ends
+under instead of stopping at its edge; at 4420, 6477 the end reaches deeper; the hairpin junction at 6820, 6717 looks
+cleaner. No visible change at site 66 and at the other sites. The maintainer's verdict on the rest:
+- **Site 68** (621, 7747): the right track is fine, but the road coming from the left (64879954, it meets at 47
+  degrees and was not squared: `through_not_straight`; its end shows 1.7 m) still does not join the middle road
+  properly. Open.
+- **Turning loop at 5832, 5927** (way 28885432, Schneewinklweg): the service road ends in a loop of about 6 m radius
+  through its own node 317500236. On the branch the loop is laid out at the family's arc and its closing end lies under
+  the road it started from, showing 5.3 m: it looks like an artificial roundabout. The loop is the continuation of the
+  road and has to be merged into it. Fixed (b3cdab1): a turning loop (one stretch that starts and ends at the same
+  node, no roundabout) below `ROUNDABOUT_KEEP_M` or its family's tightest arc goes like a small roundabout, and the
+  road runs on to its centre (`road_loop_collapsed`). On the same project copy, 8 loops of 3.4 to 9.7 m radius are
+  collapsed; the counts that move: `overlay_end_shows` 464 → 454, `road_gap` 70 → 67, `road_island_kept` 12 → 8,
+  `road_join_not_squared` 412 → 406, `road_not_drivable` 149 → 151, `road_misses_terrain` 3709 → 3725,
+  `road_conflict` 1315 → 1319. In the game (2026-12-13) the ring is gone and the road ends at the loop's centre,
+  but the maintainer saw a strip of bare ground between the last piece and the end cap, as at every dead end on
+  `main`. Cause: the catalog laid every cap back to front (the game's caps draw the road at `le`/`pe` and fade out
+  towards `lb`/`pb`). Fixed (4b283e24); in the game the road now runs into the cap and fades out without a gap.
+- **Site 3** (4682, 7341): a knot of three roads, an island and two junctions close together (96032894, 96032915,
+  1001451239; `road_island_kept: no_spine`, `road_junctions_not_merged`) that the simplification should have cleaned up
+  and did not. A bug of the simplification, not of this branch; open.
+- **Site 12** (6274, 6429): roads of different types meet; the upper road should lie under the lower one, the overlay
+  order is the wrong way round there. Open.
