@@ -2027,7 +2027,9 @@ pub(crate) fn through_arms(graph: &RoadGraph) -> BTreeMap<(usize, bool), (usize,
     through_pairs(graph, &rings(graph))
 }
 
-/// A roundabout: stretches tagged `junction=roundabout` (or `circular`) that form one closed loop.
+/// A roundabout: stretches tagged `junction=roundabout` (or `circular`) that form one closed loop. Also, from
+/// [`collapse_small_rings`] only, a turning loop: one stretch of an ordinary road that starts and ends at the same
+/// node (`roundabout` is false).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ring {
     /// The stretches of the loop, by index into [`RoadGraph::stretches`], in ascending order.
@@ -2039,6 +2041,8 @@ pub struct Ring {
     pub radius: f64,
     /// The surface of the loop.
     pub family: Family,
+    /// A roundabout; false for a turning loop of an ordinary road.
+    pub roundabout: bool,
 }
 
 /// The roundabouts of the graph: the closed loops of `roundabout` stretches. A loop is a set of stretches that
@@ -2109,9 +2113,31 @@ pub fn rings(graph: &RoadGraph) -> Vec<Ring> {
             centre,
             radius,
             family,
+            roundabout: true,
         });
     }
     found
+}
+
+/// The turning loops of the graph: stretches that are no roundabout, no bridge and no tunnel and that start and end
+/// at the same node, so that the road returns to where the loop began.
+fn turning_loops(graph: &RoadGraph) -> Vec<Ring> {
+    graph
+        .stretches
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.start == s.end && !s.roundabout && !s.bridge && !s.tunnel)
+        .map(|(i, s)| {
+            let (centre, radius) = circle_of(&[s]);
+            Ring {
+                stretches: vec![i],
+                centre,
+                radius,
+                family: s.family,
+                roundabout: false,
+            }
+        })
+        .collect()
 }
 
 /// A roundabout whose radius is below this stays no roundabout, whatever the pieces allow, in map metres (about
@@ -2122,8 +2148,10 @@ pub const ROUNDABOUT_KEEP_M: f64 = 10.0;
 /// tightest arc; no arc: any ring) replaced by a plain crossing: the ring's stretches go, and the roads that joined it end at one node at the
 /// ring's centre, where the usual rules for roads that meet (a junction piece or the overlay rule) apply. A road
 /// that joined the ring at two of its nodes is a chord of nothing and goes with it. A stretch whose end is
-/// moved keeps its id; it is turned round if its ends are no longer in the order of their node ids. The collapsed
-/// rings are returned with the graph, for the report.
+/// moved keeps its id; it is turned round if its ends are no longer in the order of their node ids. A turning loop
+/// (an ordinary road that returns to its own node, see [`Ring::roundabout`]) below the same radius goes the same way:
+/// the road that led to it runs on to the loop's centre and ends there, as its continuation. The collapsed rings and
+/// loops are returned with the graph, for the report.
 #[must_use]
 pub fn collapse_small_rings(
     graph: &RoadGraph,
@@ -2131,6 +2159,7 @@ pub fn collapse_small_rings(
 ) -> (RoadGraph, Vec<Ring>) {
     let small: Vec<Ring> = rings(graph)
         .into_iter()
+        .chain(turning_loops(graph))
         .filter(|r| r.radius < ROUNDABOUT_KEEP_M || tightest(r.family).is_none_or(|t| r.radius < t))
         .collect();
     if small.is_empty() {

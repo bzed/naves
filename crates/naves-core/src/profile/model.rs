@@ -568,6 +568,7 @@ fn drafts(
     let mut bounds: Vec<[f64; 4]> = Vec::new();
     let mut drafts: Vec<Draft> = Vec::new();
     let no_junctions = Junctions::default();
+    let ground_at = |p: (f64, f64)| f64::from(hm.sample(p.0, p.1).height);
     // the first rail chain's index among the strips and drafts: rails see only rails
     let mut first_rail: Option<usize> = None;
     for roads in &net.chains {
@@ -577,7 +578,7 @@ fn drafts(
         let family = road.family;
         let rail = family.is_rail();
         let junctions = if rail { &no_junctions } else { junctions };
-        let Some(chain) = chain_of(net, roads, cell, junctions) else {
+        let Some(chain) = chain_of(net, roads, cell, junctions, Some(&ground_at)) else {
             continue;
         };
         if rail && first_rail.is_none() {

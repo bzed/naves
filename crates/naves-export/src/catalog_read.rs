@@ -25,7 +25,8 @@ use serde::{Deserialize, Serialize};
 use crate::tools::Tools;
 
 /// Bumped when the cached shape changes, or when the model reader reads more or other models (6 to 7: the
-/// models are read with `dayzmake-core`; 7 to 8: the dirt-track T is left out; 8 to 9: the rail archives).
+/// models are read with `dayzmake-core`; 7 to 8: the dirt-track T is left out; 8 to 9: the road enters an end cap
+/// at `le`/`pe`; 9 to 10: the rail archives).
 const CACHE_FORMAT: u32 = 10;
 
 /// Errors from reading the catalog.

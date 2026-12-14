@@ -70,6 +70,10 @@ both directions: a piece used the other way round turns the other way.
 | `_30 25` | 30° | 12.941 m | 25 m |
 | `_60 10` | 60° | 10 m | 10 m |
 
+An end cap (`_6konec`) is a flat quad whose texture shows the road only over the 2 to 3 m at its `le`/`pe` edge and fades
+out towards `lb`/`pb` (checked 2026-12-13 for all twelve caps of `structures_roads` and `structures_roads_bliss`,
+from their UVs and the alpha of their textures). The road therefore joins a cap at `le`/`pe`; `lb`/`pb` is the dead end.
+
 The first note's guess of 0.75° for `0 2000` was wrong. Two readings failed the sanity check and are unexplained:
 `asf1_10 25` and `city_10 25` (the first valid-looking block of floats is not the memory LOD there), and `city_10 100`
 (no `pe` found). All three were scan failures, not odd models: the same names read fine in the other families.

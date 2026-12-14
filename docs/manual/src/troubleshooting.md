@@ -400,9 +400,10 @@ there. The choice of `bridge_wood_25` looks at the original ground; this finding
 under the deck as it was placed (with the height the road got). The position is the sample furthest from the ground.
 Use a bridge that does not stand on the ground (a panel grid).
 
-**`road_roundabout_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_join_squared`, `road_join_not_squared`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made` (information)**
+**`road_roundabout_collapsed`, `road_loop_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_join_squared`, `road_join_not_squared`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made` (information)**
 The build changed the road graph on purpose and says where: a roundabout smaller than 10 m on the map, or tighter than the
-tightest arc of its surface, became a plain crossing, a part of a road that runs beside a road of higher rank, a short dead end or a junction next to another was
+tightest arc of its surface, became a plain crossing, a turning loop of the same size (a road that returns to its own node)
+was left out and the road runs on to its centre, a part of a road that runs beside a road of higher rank, a short dead end or a junction next to another was
 left out or merged, or a junction was moved off the end of a bridge. Nothing to do; look at the place if the result is
 not what you want and change the data (OpenStreetMap) there. The position is the place of the change. For
 `road_sidepath_dropped` the message names the stretch, the road it runs beside and the length of the part that was left out
@@ -542,6 +543,24 @@ The message names the piece, the roads and both angles. Nothing to do; if the cr
 change the data (OpenStreetMap) so that the side road arrives square and the main road is straight for 6 m
 either side.
 
+**`overlay_end_shows`: "The end of road ... shows 0.8 m beyond the edge of the road it ends under: they meet at 20 degrees"**
+Where two roads meet without a junction piece, the road that stops ends under the other one, with both corners of its
+square end at least 1 m inside the other road's edge. The build tries several depths for the end and places it where
+it shows least; when that is not zero, one corner shows beside the other road by the distance in the message, and
+the message gives the angle at which the two roads meet. The road is placed anyway and can be driven. There are three
+causes, and the angle is only the first:
+- The roads meet at a flat angle and the other road is not much wider, so that no place hides both corners.
+- The road is fitted at its other end to a junction piece. A start of such a part is not moved to another depth,
+  because that would move its pieces off the piece's port, so it keeps the default depth and can show at any angle.
+- The road arrives at the crossing: its last piece cannot be placed to the metre. The depths are tried in steps of
+  0.5 m and the search stops after three tries in a row without improvement, so some ends that a finer search
+  could hide are reported instead.
+
+To fix it, make the side road arrive more nearly square where the angle is flat: the clean-up's square joins do that
+where the main road is straight there; otherwise move the node in the data (OpenStreetMap). Or accept it. The
+distance is never more than the half widths of the two roads added: an end that lies farther from the other road
+does not lie under it and is reported as a `road_gap` instead ("does not reach the road it ends under", below).
+
 **`ramp_dropped`: "The ramp 1234567 between 8901234 and 5678901 is not needed at the level crossing: dropped"**
 A road tagged `highway=*_link` (a ramp or slip road) runs between the two roads of a level crossing — from a node on the
 bridge's road to a node on the road it crossed, both within 300 m of the crossing — and the ramp's ends lie on those two
@@ -591,6 +610,11 @@ right behind a junction, so that no piece gets forward. A part shorter than the 
 that cannot be fitted no longer takes the rest of its road with it: the next part starts where the line is, so only the
 part itself is reported. Look at the place; change the data (OpenStreetMap) so that the road does not turn away
 within a few metres of a junction.
+
+A road that ends under another road but stops **short of it** is reported as well: "The end of road ... does not
+reach the road it ends under: 17.5 m short", at the end that was placed; the distance is that of the end from the edge
+of the other road. A driver meets the end of the road before the other road. Look at the place; this is not the flat
+angle of `overlay_end_shows`.
 
 **`bridge_end_at_junction` (warning)**
 A junction lies on the end of a bridge and the build could not move it off the deck (the bridge is too short, a road

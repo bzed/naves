@@ -721,14 +721,22 @@ impl PieceCatalog {
                 Class::Piece(family, kind) => {
                     let (start, width) = gate(m, path, "lb", "pb")?;
                     let (end, _) = gate(m, path, "le", "pe")?;
-                    catalog.pieces.entry(family).or_default().push(RoadPiece {
+                    let piece = RoadPiece {
                         model: path.clone(),
                         family,
                         kind,
                         width,
                         start,
                         end,
-                    });
+                    };
+                    // the game's end caps draw the road at `le`/`pe` and fade out towards `lb`/`pb`: the road
+                    // enters a cap at `le`/`pe`
+                    let piece = if kind == PieceKind::EndCap {
+                        piece.reversed()
+                    } else {
+                        piece
+                    };
+                    catalog.pieces.entry(family).or_default().push(piece);
                 }
                 Class::T(through, side) => {
                     let j = junction(m, path, through, side, &[("ld", "lh")])?;

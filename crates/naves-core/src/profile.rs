@@ -274,6 +274,7 @@ fn chain_of(
     roads: &[usize],
     cell: f64,
     junctions: &Junctions,
+    ground: Option<&dyn Fn((f64, f64)) -> f64>,
 ) -> Option<Chain> {
     let mut own = roads.to_vec();
     own.dedup();
@@ -288,7 +289,7 @@ fn chain_of(
         })
         .collect::<Option<_>>()?;
     let chain = merged_chain(net, &whole, cell, junctions)?;
-    let splits = holds::ramp_joints(net, &own, &chain, cell, junctions);
+    let splits = holds::ramp_joints(net, &own, &chain, cell, junctions, ground);
     if splits.is_empty() {
         return Some(chain);
     }

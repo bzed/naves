@@ -623,7 +623,14 @@ fn main() {
     {
         // what the clean-up of the graph did: one count per rule, and the connected components
         for (rule, count) in [
-            ("road_roundabout_collapsed", clean.roundabouts.len()),
+            (
+                "road_roundabout_collapsed",
+                clean.roundabouts.iter().filter(|r| r.roundabout).count(),
+            ),
+            (
+                "road_loop_collapsed",
+                clean.roundabouts.iter().filter(|r| !r.roundabout).count(),
+            ),
             ("road_sidepath_dropped", clean.sidepaths.len()),
             ("road_stub_dropped", clean.stubs.len()),
             ("road_carriageways_merged", clean.carriageways.len()),
@@ -999,7 +1006,7 @@ fn main() {
                     continue;
                 }
                 println!("XDEBUG {role} chain {ci} of {} pieces", roads.len());
-                let holds = chain_holds(&net, roads, f64::from(base.cell_m), &junctions);
+                let holds = chain_holds(&net, roads, f64::from(base.cell_m), &junctions, &base);
                 let strip = profiles.strips.iter().find(|s| {
                     // a strip repeats a road for each joint the solve added inside one of its pieces
                     let mut own = s.slots.clone();
@@ -3556,7 +3563,7 @@ fn main() {
         let (mut old_n, mut old_len, mut new_n, mut new_len) = (0, 0.0, 0, 0.0);
         let mut spans = 0;
         for st in strips {
-            let holds = chain_holds(&net, &st.slots, f64::from(base.cell_m), &junctions);
+            let holds = chain_holds(&net, &st.slots, f64::from(base.cell_m), &junctions, &base);
             let held: Vec<usize> = holds
                 .iter()
                 .enumerate()
@@ -3664,7 +3671,7 @@ fn main() {
                 st.rank,
                 st.joints.len()
             );
-            let holds = chain_holds(&net, &st.slots, f64::from(base.cell_m), &junctions);
+            let holds = chain_holds(&net, &st.slots, f64::from(base.cell_m), &junctions, &base);
             for (i, (at, hold)) in holds.iter().enumerate() {
                 if let Some(h) = hold {
                     println!(
@@ -3977,7 +3984,7 @@ fn main() {
     if let Ok(v) = std::env::var("DBG_STRIP") {
         let si: usize = v.parse().unwrap();
         let st = &profiles.strips[si];
-        let holds = chain_holds(&net, &st.slots, f64::from(base.cell_m), &junctions);
+        let holds = chain_holds(&net, &st.slots, f64::from(base.cell_m), &junctions, &base);
         for (i, ((x, y), h)) in holds.iter().enumerate() {
             println!(
                 "STRIP {si} joint {i} ({x:.1},{y:.1}) h {:.2} ground {:.2} {}",
@@ -3990,8 +3997,8 @@ fn main() {
             );
         }
     }
-    held_pairs(&net, &profiles, &junctions, f64::from(base.cell_m));
-    hold_report(&net, &profiles, &junctions, f64::from(base.cell_m));
+    held_pairs(&net, &profiles, &junctions, f64::from(base.cell_m), &base);
+    hold_report(&net, &profiles, &junctions, f64::from(base.cell_m), &base);
     bend_report(&net, &profiles, &junctions, &base);
     println!(
         "DONE 2 pieces above the hard limit (drive_grade): {over_hard}, of them without a road_grade or road_not_drivable violation within 30 m: {over_hard_unreported}"
@@ -4554,7 +4561,7 @@ fn explain_piece(
     cell: f64,
     ground: &Heightmap,
 ) -> String {
-    let holds = chain_holds(net, &strip.slots, cell, junctions);
+    let holds = chain_holds(net, &strip.slots, cell, junctions, ground);
     let mut along = vec![0.0];
     for w in strip.joints.windows(2) {
         let last = along.last().copied().unwrap_or(0.0);
@@ -4652,10 +4659,11 @@ fn held_pairs(
     profiles: &naves_core::profile::Profiles,
     junctions: &naves_core::junctions::Junctions,
     cell: f64,
+    ground: &Heightmap,
 ) {
     let (mut pairs, mut no_link, mut over) = (0, 0, 0);
     for (si, strip) in profiles.strips.iter().enumerate() {
-        let holds = chain_holds(net, &strip.slots, cell, junctions);
+        let holds = chain_holds(net, &strip.slots, cell, junctions, ground);
         let mut along = vec![0.0];
         for w in strip.joints.windows(2) {
             let last = along.last().copied().unwrap_or(0.0);
@@ -4728,12 +4736,13 @@ fn hold_report(
     profiles: &naves_core::profile::Profiles,
     junctions: &naves_core::junctions::Junctions,
     cell: f64,
+    ground: &Heightmap,
 ) {
     let (mut level_m, mut runs, mut held, mut unchecked) = (0.0, 0, 0, 0);
     for strip in &profiles.strips {
-        let holds = chain_holds(net, &strip.slots, cell, junctions);
+        let holds = chain_holds(net, &strip.slots, cell, junctions, ground);
         held += holds.iter().filter(|(_, h)| h.is_some()).count();
-        unchecked += chain_holds_unchecked(net, &strip.slots, cell, junctions)
+        unchecked += chain_holds_unchecked(net, &strip.slots, cell, junctions, ground)
             .iter()
             .filter(|(_, h)| h.is_some())
             .count();
@@ -4785,7 +4794,7 @@ fn bend_report(
     let cell = f64::from(base.cell_m);
     let mut all_holds = Vec::new();
     for strip in &profiles.strips {
-        all_holds.push(chain_holds(net, &strip.slots, cell, junctions));
+        all_holds.push(chain_holds(net, &strip.slots, cell, junctions, base));
     }
     // the bends by where they lie
     let (mut at_held, mut near_held, mut elsewhere, mut unmatched) = (0, 0, 0, 0);
@@ -8456,7 +8465,7 @@ fn entry_step(
         .iter()
         .filter(|chain| chain.iter().any(|&road| owns(road)))
         .find_map(|chain| {
-            chain_holds(net, chain, f64::from(base.cell_m), junctions)
+            chain_holds(net, chain, f64::from(base.cell_m), junctions, base)
                 .into_iter()
                 .find_map(|(_, hold)| {
                     hold.filter(|hold| hold.rule == HoldRule::End && hold.junction == index)

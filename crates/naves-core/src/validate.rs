@@ -81,6 +81,9 @@ pub enum Rule {
     /// [`crate::roadnet::T_THROUGH_BEND_MAX_DEG`] degrees or more at the crossing. The roads are overlaid
     /// instead (see `roadplace::JunctionRefused`).
     JunctionAngleOverlaid,
+    /// The end of a road under another one that no depth hides wholly: a corner of it shows beside the other road
+    /// (see `roadplace::EndShowing`).
+    OverlayEndShows,
     /// A tunnel that got no pieces.
     TunnelOmitted,
     /// A short tunnel that a bridge crosses, built as a plain road below it (information).
@@ -121,6 +124,9 @@ pub enum Rule {
     /// A roundabout too small to be built (a radius below [`crate::roadnet::ROUNDABOUT_KEEP_M`] or the tightest
     /// arc of its surface) that became a plain junction.
     RoadRoundaboutCollapsed,
+    /// A turning loop of an ordinary road (a road that returns to its own node) too small to be built, on the same
+    /// terms as [`Rule::RoadRoundaboutCollapsed`]: the loop is left out and the road ends at its centre.
+    RoadLoopCollapsed,
     /// A part of a road that runs beside a road of higher rank, and was not placed (the clean-up of the graph).
     RoadSidepathDropped,
     /// A short dead end that was not placed (the clean-up of the graph).
@@ -231,7 +237,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 70] = [
+    pub const ALL: [Rule; 72] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -245,6 +251,7 @@ impl Rule {
         Rule::OrphanedEdit,
         Rule::JoinWithoutJunction,
         Rule::JunctionAngleOverlaid,
+        Rule::OverlayEndShows,
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
         Rule::BridgeLevelled,
@@ -261,6 +268,7 @@ impl Rule {
         Rule::BridgePostFloats,
         Rule::BridgeEndStep,
         Rule::RoadRoundaboutCollapsed,
+        Rule::RoadLoopCollapsed,
         Rule::RoadSidepathDropped,
         Rule::RoadStubDropped,
         Rule::RoadIslandCollapsed,
@@ -346,6 +354,7 @@ impl Rule {
             Rule::OrphanedEdit => "orphaned_edit",
             Rule::JoinWithoutJunction => "join_without_junction",
             Rule::JunctionAngleOverlaid => "junction_angle_overlaid",
+            Rule::OverlayEndShows => "overlay_end_shows",
             Rule::TunnelOmitted => "tunnel_omitted",
             Rule::TunnelMadeUnderpass => "tunnel_made_underpass",
             Rule::BridgeLevelled => "bridge_levelled",
@@ -362,6 +371,7 @@ impl Rule {
             Rule::BridgePostFloats => "bridge_post_floats",
             Rule::BridgeEndStep => "bridge_end_step",
             Rule::RoadRoundaboutCollapsed => "road_roundabout_collapsed",
+            Rule::RoadLoopCollapsed => "road_loop_collapsed",
             Rule::RoadSidepathDropped => "road_sidepath_dropped",
             Rule::RoadStubDropped => "road_stub_dropped",
             Rule::RoadIslandCollapsed => "road_island_collapsed",
@@ -558,14 +568,20 @@ pub fn object_violations(
     out
 }
 
-/// The roads that miss what they have to meet (`road_gap`) and the ones that meet a bridge turned (`road_kink`).
+/// The roads that miss what they have to meet (`road_gap`), the ones that meet a bridge turned (`road_kink`) and the
+/// ends under other roads that show (`overlay_end_shows`).
 fn meeting_violations(net: &PlacedNetwork) -> Vec<Violation> {
     let mut out = Vec::new();
     out.extend(net.gaps.iter().map(|g| {
         violation(
             Rule::RoadGap,
             g.at,
-            if g.nothing_placed {
+            if g.short_of_road {
+                format!(
+                    "The end of road {} does not reach the road it ends under: {:.1} m short",
+                    g.stretch, g.gap_m
+                )
+            } else if g.nothing_placed {
                 format!(
                     "Road {} has no pieces: nothing could be placed on its {:.1} m",
                     g.stretch, g.gap_m
@@ -585,6 +601,16 @@ fn meeting_violations(net: &PlacedNetwork) -> Vec<Violation> {
             format!(
                 "Road {} meets its bridge {:.1} degrees off the deck's heading",
                 k.stretch, k.heading_error_deg
+            ),
+        )
+    }));
+    out.extend(net.ends_showing.iter().map(|e| {
+        violation(
+            Rule::OverlayEndShows,
+            e.at,
+            format!(
+                "The end of road {} shows {:.1} m beyond the edge of the road it ends under: they meet at {:.0} degrees",
+                e.stretch, e.shows_m, e.angle_deg
             ),
         )
     }));
@@ -1457,14 +1483,9 @@ fn square_violations(clean: &CleanReport) -> Vec<Violation> {
     out
 }
 
-/// One violation for each change the clean-up of the graph made, at the place of the change. Nothing is changed
-/// silently. A junction on the end of a bridge that is plain road is no finding: such a bridge has no part whose
-/// end a junction could sit on, and the junction there is what levelling and filling make on purpose (see
-/// [`plain_road_bridges`]).
-fn clean_violations(clean: &CleanReport, net: &PlacedNetwork) -> Vec<Violation> {
-    let plain = plain_road_bridges(net);
-    let mut out = Vec::new();
-    out.extend(clean.roundabouts.iter().map(|r| {
+/// The finding for a roundabout or a turning loop that [`crate::roadnet::collapse_small_rings`] left out.
+fn collapsed_ring(r: &crate::roadnet::Ring) -> Violation {
+    if r.roundabout {
         violation(
             Rule::RoadRoundaboutCollapsed,
             r.centre,
@@ -1473,7 +1494,26 @@ fn clean_violations(clean: &CleanReport, net: &PlacedNetwork) -> Vec<Violation> 
                 r.radius
             ),
         )
-    }));
+    } else {
+        violation(
+            Rule::RoadLoopCollapsed,
+            r.centre,
+            format!(
+                "A turning loop of {:.1} m radius is too small: the road runs on to its centre and ends there",
+                r.radius
+            ),
+        )
+    }
+}
+
+/// One violation for each change the clean-up of the graph made, at the place of the change. Nothing is changed
+/// silently. A junction on the end of a bridge that is plain road is no finding: such a bridge has no part whose
+/// end a junction could sit on, and the junction there is what levelling and filling make on purpose (see
+/// [`plain_road_bridges`]).
+fn clean_violations(clean: &CleanReport, net: &PlacedNetwork) -> Vec<Violation> {
+    let plain = plain_road_bridges(net);
+    let mut out = Vec::new();
+    out.extend(clean.roundabouts.iter().map(collapsed_ring));
     out.extend(clean.sidepaths.iter().map(|d| {
         violation(
             Rule::RoadSidepathDropped,
