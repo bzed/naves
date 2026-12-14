@@ -48,7 +48,9 @@ and a road or a track.
 ## Global Constraints
 
 - AGENTS.md in full; synthetic water pieces only; real catalogs in `#[ignore = "needs DayZ"]` tests. `make fastcheck`
-  before every commit, never `make check` locally. Builds and map runs with `NAVES_THREADS=4`; parallel work only in
+  before every commit, never `make check` locally. Builds and map runs with `NAVES_THREADS=4`; every cargo, make and map
+  command under the scope of the corridor plan's Global Constraints (`CARGO_BUILD_JOBS=4`, `nice -n 19 ionice -c3`,
+  `systemd-run --user --scope -p CPUQuota=400% …`); parallel work only in
   the build's pool, with the same bytes for any thread count; results that are cached per reach are keyed by
   everything they read (corridor plan Tasks 3 and 4).
 - **One model, not two.** `WaterClass` is `corridor::WaterClass` and a reach's cross-section is `corridor::Channel`
@@ -63,7 +65,8 @@ and a road or a track.
   below, the channel is cut. No reach is left as pieces laid on unshaped ground.
 - Units: map metres at game size for widths, depths, clearances; real metres only where marked.
 - `WATER_ENABLED: bool = false` in `naves-core/src/water.rs`, through `Stages::water`; a build with the switch off is
-  byte-identical to `main` (test).
+  byte-identical to the build before this plan's code, on this branch where rails and the corridor step are on (test
+  `with_water_off_the_build_is_unchanged`), not to `main`.
 - Classes exactly as design 5.4; the figures are `corridor::Channel`'s (above; the river's depth 2.0 is
   `SWIM_DEPTH_M` 1.5 + 0.5; a river with an area takes its width from the area and does not move). Max pitch per piece: `river_24` 1.5°, `stream_14` 2.2°. Creek `_water`
   pieces only where bed grade < 2 % over > 20 m. Lake level = median DEM along the outline; shores 1:5 for the first
@@ -72,7 +75,10 @@ and a road or a track.
 - Livonia's per-map water models (`enoch_river_*`, `enoch_<lake>_*`) are not used; every generic water model of the
   install is (`DZ\water` and the DLC water PBOs).
 - Stable ids `water/<feature>/<slot>`; seeded choices (streambed variants, stones).
-- Each task adds to `validate::Rule` the ids it emits (with their manual entry); Task 8 adds the rest.
+- Each task adds to `validate::Rule` the ids it emits (with their manual entry in `troubleshooting.md`) **and to
+  `Rule::is_build_only`**: the water rules come from a build stage, and `crates/naves/tests/mcp.rs` rejects a rule
+  that is neither listed for the MCP tool nor marked build-only. The number of `Rule::ALL` entries is read from the
+  code, not from a text. Task 8 adds the rest.
 - New rules: `waterway_uphill`, `waterway_reversed`, `waterway_tunnel_omitted`, `river_wider_than_pieces`,
   `water_leak`, `lake_too_shallow`, `water_clearance`; `road_over_water` and `road_in_water` now judged against the
   carved beds and lakes.
@@ -131,7 +137,10 @@ and a road or a track.
 - Test: `crates/naves-core/tests/water.rs`, `crates/naves-export/tests/catalog_read.rs`
 
 **Interfaces:**
-- Consumes: `corridor::{WaterClass, Channel, Obstacle}` (corridor plan Task 6).
+- Consumes: `corridor::{WaterClass, Channel, Obstacle}` (corridor plan Task 6). `WaterClass` derives `Ord` and `Hash`
+  there (and serde if `FeatureKind` has it): `FeatureKind::Waterway` keeps it and Task 5's `narrow` map is keyed by it.
+  `features::WaterLine` carries the way id and `intermittent` (corridor plan Task 7); its `width_m` stays the raw
+  `Option<f64>`, never `width()`'s defaults.
 - Produces: `enum WaterPart { River, Stream, Streambed { ground: BedGround, shape: BedShape, water: bool }, Stones,
   Plane { size_m: f64 } }`, `pub struct WaterPiece { pub model: String, pub part: WaterPart, pub length_m: f64,
   pub angle_deg: f64, pub width_m: f64, pub ports: Vec<Pose> }`, `PieceCatalog::water(&self) -> &[WaterPiece]`.
@@ -163,8 +172,9 @@ and a road or a track.
   **For the corridor step:** `impl FlowNetwork { pub fn with_lines(self, lines: &BTreeMap<String, Vec<(f64, f64)>>,
   nodes: &BTreeMap<i64, (f64, f64)>) -> FlowNetwork }` replaces the points of the named reaches (and the position of
   moved confluences); `steps` and `culverts` are stored as a share of the reach's length, so they stay on a moved
-  line; `pub fn obstacles(&self) -> Vec<corridor::Obstacle>` gives the lakes and river areas (margin 1.0 m). The
-  build makes the network before the corridor step and calls `with_lines` after it; with the corridor step off or
+  line; `pub fn obstacles(&self) -> Vec<corridor::Obstacle>` gives the lakes and river areas (margin 1.0 m); it is the only
+  function that makes them (the corridor plan's Task 17 calls it; there is no `corridor_stage::obstacles`). The
+  build makes the network before the corridor step and calls `with_lines` after it (wired in Task 5); with the corridor step off or
   nothing moved, `with_lines` is given nothing and the network is unchanged.
 
 - [ ] **Step 1: failing tests**: `ways_join_at_confluences_in_flow_direction`, `a_reversed_way_is_turned_and_reported`,
@@ -178,7 +188,7 @@ and a road or a track.
 
 ### Task 4: Water levels
 
-**Files:** Create `crates/naves-core/src/water/levels.rs`; Test `crates/naves-core/tests/water.rs` (+ proptest regressions file)
+**Files:** Create `crates/naves-core/src/water/levels.rs`; Modify `crates/naves-core/src/water.rs` (`BANK_FREEBOARD_M`); Test `crates/naves-core/tests/water.rs` (+ proptest regressions file)
 
 **Interfaces:**
 - Produces: `pub struct Levels { pub reach_surface: BTreeMap<String, Vec<(f64 /* along */, f64 /* z */)>>,
@@ -192,7 +202,8 @@ and a road or a track.
   **Solved after the corridor step**, on the network `with_lines` returned: the terrain is sampled along the moved
   line, so a reach moved up a slope gets a deeper cut, not a higher level than its upstream end.
   `impl Levels { pub fn bank_top(&self, reach: &str, along_m: f64) -> Option<f64> }` (the surface there + 0.3 m; for a
-  creek the bed + its depth + 0.3 m) is what the corridor plan's bank ties hold roads and tracks to.
+  creek the bed + its depth + 0.3 m) is what the corridor plan's bank ties hold roads and tracks to. `pub const BANK_FREEBOARD_M: f64 = 0.3` is defined once,
+  in `water.rs`, and used by `bank_top`, by `carve` (Task 5) and by the corridor plan's Task 19.
 
 - [ ] **Step 1: failing tests**: proptest `the_surface_never_rises_downstream` (random seeded terrains and trees,
   fixed seed, regressions file committed), `a_waterfall_is_the_only_big_drop`, `a_tributary_meets_the_main_level`,
@@ -204,10 +215,13 @@ and a road or a track.
 
 ### Task 5: Channels dug along every reach, lake beds — and levels as fixed constraints
 
-**Files:** Create `crates/naves-core/src/water/beds.rs`; Modify `crates/naves-core/src/conform.rs` (order: water beds
+**Files:** Create `crates/naves-core/src/water/beds.rs`; Modify `crates/naves-export/src/generate.rs` (the wiring below),
+`crates/naves-core/src/conform.rs` (order: water beds
 first, then rails, then roads, each holding what earlier ones set except under a bridge span),
 `crates/naves-core/src/profile.rs` (roads/rails near water: fixed water levels as lower bounds, design 5.1; if the grid
-solve has landed, its `water` rule takes the same levels); Test `crates/naves-core/tests/water.rs`
+solve has landed, its `water` rule takes the same levels). The corridor plan's Task 19 replaces these bounds by bank
+ties for every road or track that has a neighbour pair with a water member; these rows stay only where no neighbour
+pair exists; Test `crates/naves-core/tests/water.rs`
 
 **Interfaces:**
 - Produces: `pub fn carve(base: &Heightmap, net: &FlowNetwork, levels: &Levels) -> Carved` with `Carved { heightmap,
@@ -216,7 +230,11 @@ solve has landed, its `water` rule takes the same levels); Test `crates/naves-co
   **Every reach is dug over its whole length** (the moved line where it was moved): bed, banks and bank top from the
   reach's `corridor::Channel`; banks built up where the level stands above the ground. A bed
   narrower than two cells is a one-cell V at bed depth (design 5.4); lake bed lowered to `lake_level − depth` (project
-  setting `[water] lake_depth_m`, default 3.0), shore 1:5 for 5 m.
+  setting `[water] lake_depth_m`, default 3.0), shore 1:5 for 5 m. **Wiring (first task that needs it in a build):**
+  `generate.rs` makes `flow_network` before the corridor step, passes the step's lines and nodes to `with_lines` (it
+  gets nothing until the corridor plan's Task 17), then solves the levels and calls `carve`; `WaterClass` as a
+  `BTreeMap` key needs the `Ord` the corridor plan's Task 6 derives. The bank top uses `BANK_FREEBOARD_M` of
+  `water.rs`.
 
 - [ ] **Step 1: failing tests**: `a_river_bed_is_surface_minus_depth_with_1_5_banks`, `a_narrow_stream_is_a_one_cell_v`,
   `no_reach_is_left_undug` (every sample of every reach: the ground at the centre is at or below `surface − depth`
@@ -280,7 +298,8 @@ the surface), `crates/naves-core/src/dips.rs` (a crossing the table decided is n
 surface pieces, share of streams with water / streambed / culvert, cut volume per kind), `docs/manual/src/` (water
 section, off by default; `[water] lake_depth_m`), `CHANGELOG.md`; Test `crates/naves-core/tests/validate.rs`
 
-- [ ] **Step 1: failing tests**: one per new rule id, plus `road_in_water_uses_the_carved_beds`.
+- [ ] **Step 1: failing tests**: one per new rule id (each is also in `Rule::is_build_only` and has its
+  `troubleshooting.md` entry; `mcp.rs`'s rule test passes), plus `road_in_water_uses_the_carved_beds`.
 - [ ] **Step 2–4:** FAIL → implement → PASS; `make fastcheck`.
 - [ ] **Step 5:** Commit `feat: water checks and measures`.
 
