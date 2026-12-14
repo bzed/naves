@@ -162,6 +162,24 @@ fn setup_imagery_fixture(proj: &Path) -> Project {
     p
 }
 
+/// Sets the modification time of every file under `dir` to one fixed time.
+fn same_times(dir: &Path) {
+    let fixed = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_hours(500_000);
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            same_times(&path);
+        } else {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(fixed))
+                .unwrap();
+        }
+    }
+}
+
 fn assert_same_build_across_thread_counts(
     label: &str,
     prepare: impl Fn(&Path) -> Project,
@@ -171,6 +189,10 @@ fn assert_same_build_across_thread_counts(
     let (_d4, env4, proj4) = setup();
     let p1 = prepare(&proj1);
     let p4 = prepare(&proj4);
+    // `report.json` tells the newest modification time of the sources: both copies must have the same, or a second
+    // boundary between writing them makes the reports differ
+    same_times(&proj1);
+    same_times(&proj4);
     let s1 = Stages {
         rail,
         threads: Some(1),
@@ -204,7 +226,24 @@ fn assert_same_build_across_thread_counts(
     assert_eq!(b1.len(), b4.len());
     for ((n1, f1), (n4, f4)) in b1.iter().zip(&b4) {
         assert_eq!(n1, n4);
-        assert!(f1 == f4, "{label} fixture file {n1} differs");
+        let first_difference = || {
+            let (t1, t4) = (String::from_utf8_lossy(f1), String::from_utf8_lossy(f4));
+            t1.lines()
+                .zip(t4.lines())
+                .enumerate()
+                .find(|(_, (a, b))| a != b)
+                .map_or_else(
+                    || "none in the common lines".to_owned(),
+                    |(i, (a, b))| format!("line {}: 1 thread {a:?}, 4 threads {b:?}", i + 1),
+                )
+        };
+        assert!(
+            f1 == f4,
+            "{label} fixture file {n1} differs ({} and {} bytes); first difference: {}",
+            f1.len(),
+            f4.len(),
+            first_difference()
+        );
     }
 }
 
