@@ -413,9 +413,13 @@ pub struct Obstacle {
 /// different heights.
 ///
 /// `b_is_left_of_a` says which side of `a` the neighbour `b` lies on, and so which side of each member faces the other.
-/// `dz` is `z(a) − z(b)`, the height difference of their surfaces, 0 on level ground and capped at [`SLOPE_ROOM_MAX_M`].
-/// Where `a` is higher the ground between them is `a`'s fill ([`Member::fill_slope`]), where it is lower `a`'s cut
-/// ([`Member::cut_slope`]); a `None` takes the other member's (`b`'s cut when `a` is higher, `b`'s fill when lower).
+/// `dz` is `z(a) − z(b)`, the height difference of their surfaces, 0 on level ground. Where `a` is higher the ground
+/// between them is `a`'s fill ([`Member::fill_slope`]), where it is lower `a`'s cut ([`Member::cut_slope`]); a `None`
+/// takes the other member's (`b`'s cut when `a` is higher, `b`'s fill when lower). The width that slope takes is capped
+/// at [`SLOPE_ROOM_MAX_M`].
+///
+/// The slope is `a`'s first, so the result depends on the order of the two members where their slopes differ: a caller
+/// that needs one figure for a pair takes the larger of `room(a, …, b, …)` and `room(b, …, a, …)`.
 ///
 /// No input makes it panic or return a number that is not finite: a `dz` that is not a number is level ground, a slope that
 /// is none adds nothing.
