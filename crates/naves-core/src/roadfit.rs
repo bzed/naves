@@ -752,7 +752,8 @@ fn drop_above_margin(candidates: &mut Vec<Candidate>) {
 /// Keeps up to [`BEAM_WIDTH`] deduplicated candidates per bucket within [`COST_MARGIN`] of the bucket's best.
 ///
 /// Drops candidates above `best + COST_MARGIN` before sorting (unless a cost is `NaN`, in which case `NaN > x` is
-/// false and a dropped candidate could still block a `NaN` candidate with the same key in `seen`).
+/// false and a dropped candidate could still block a `NaN` candidate with the same key in `seen`, which the old
+/// sort-then-dedup step would have kept).
 fn prune(
     mut candidates: Vec<Candidate>,
     total: f64,
@@ -798,7 +799,7 @@ fn prune(
     }
 }
 
-/// The pre-Task-2b beam prune kept as a test oracle for [`prune`].
+/// The beam prune as it was before the pre-sort drop, kept as a test oracle for [`prune`].
 #[cfg(test)]
 fn prune_reference(
     mut candidates: Vec<Candidate>,
@@ -1795,6 +1796,7 @@ mod tests {
         };
         let one_bucket = round.is_multiple_of(4);
         let wide_span = round.is_multiple_of(97);
+        let middle_span = round.is_multiple_of(13);
         let include_nan = round.is_multiple_of(17);
         let include_neg_zero = round.is_multiple_of(7);
 
@@ -1804,6 +1806,8 @@ mod tests {
                 5
             } else if wide_span {
                 i64::try_from(rng.below(10_000)).unwrap_or(0)
+            } else if middle_span {
+                i64::try_from(rng.below(500)).unwrap_or(0)
             } else {
                 i64::try_from(rng.below(6)).unwrap_or(0)
             };

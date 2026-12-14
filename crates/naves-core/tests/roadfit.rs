@@ -620,12 +620,31 @@ fn golden_fits_text() -> String {
 const FIT_GOLDEN: &str = include_str!("data/fit_golden.txt");
 
 /// The pieces of 200 random road and rail fits stay bitwise unchanged (`NAVES_BLESS_GOLDEN=<path>` rewrites it).
+///
+/// Only on Linux `x86_64`: the golden was written there, and `sin`, `cos`, `atan2` and `hypot` of another C library
+/// may differ in the last bit.
 #[test]
+#[cfg_attr(
+    not(all(target_os = "linux", target_arch = "x86_64")),
+    ignore = "the golden holds Linux x86_64 libm results bit for bit"
+)]
 fn fits_are_bitwise_unchanged() {
     let text = golden_fits_text();
     if let Ok(path) = std::env::var("NAVES_BLESS_GOLDEN") {
         std::fs::write(path, &text).unwrap();
         return;
     }
-    assert_eq!(text, FIT_GOLDEN);
+    let first_difference = text
+        .lines()
+        .zip(FIT_GOLDEN.lines())
+        .enumerate()
+        .find(|(_, (got, want))| got != want);
+    if let Some((line, (got, want))) = first_difference {
+        panic!("golden line {}: got {got:?}, want {want:?}", line + 1);
+    }
+    assert_eq!(
+        text.lines().count(),
+        FIT_GOLDEN.lines().count(),
+        "golden line count"
+    );
 }
