@@ -12,7 +12,15 @@
 //! R59 and R61 (as long as the crossing angle needs) is skipped, so a road that crosses a track is not measured as if it ran
 //! along it, and a road that crosses and then runs along is measured from where the zone ends — and a **meet**, an end that two
 //! members share (the same node id, or the same place), where the two lines only touch: the arms of a junction are held by its
-//! node and are not measured against each other (spec 5.4).
+//! node and are not measured against each other (spec 5.4). A meet zone follows the arms outwards from the node instead of
+//! being a circle around it, and ends where each arm has the room it needs there; where the arms are still closer than their
+//! room that far out it stops at [`MEET_REACH_MAX_M`], and past that the arms are measured as lines that run beside each
+//! other.
+//!
+//! Two stretches of **track** are no corridor pair at all, neither a run nor a neighbourhood: the rail stage owns the spacing
+//! of track (its turnouts, and a double track is one member, spec 4.1), so a station's tracks drawn as separate ways — or a
+//! passing loop beside a line — would otherwise ask for a full bed and its ditch between them, which no one can build and
+//! which is not this measurement's to ask (spec 5.4).
 //!
 //! An obstacle (a lake, a pond, a river drawn as an area) has no line that bends and no surface of its own: the room to its
 //! outline is the member's half width, its margin and the obstacle's margin, and a run against it is named
@@ -25,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rstar::{AABB, PointDistance, RTree, RTreeObject};
 
-use super::{Member, Obstacle, Pt, SLOPE_ROOM_MAX_M, STEP_M, Side, room};
+use super::{Kind, Member, Obstacle, Pt, SLOPE_ROOM_MAX_M, STEP_M, Side, room};
 use crate::railclear::{
     Neighbour, SHORT_TOLERANCE_M, densify, nearest, nearest_segment, zone_reach,
 };
@@ -44,6 +52,11 @@ const SAME_PLACE_M: f64 = 1e-6;
 /// How close the ends of two members must be to meet in the same place, in metres: a centimetre, so that an end that was
 /// snapped onto another (and an OpenStreetMap node that is off by a bit) is still a meet and no measurement.
 const MEET_M: f64 = 0.01;
+
+/// How far from the node a meet zone may reach along the arms of a junction, in metres: a 5° fork reaches a 9 m room after
+/// about 103 m, so 120 m holds every fork whose arms are held by their node and leaves the ones that go their own way to the
+/// measurement.
+const MEET_REACH_MAX_M: f64 = 120.0;
 
 /// A run where two members are closer than their room: a part of `a` along which the room to `b` is short.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,7 +99,7 @@ pub fn conflicts(
     let walks: Vec<Walk> = members.iter().map(|m| Walk::of(&m.line)).collect();
     let index = Index::of(members, obstacles);
     let reach = reach_m(members, obstacles);
-    let mut zones: BTreeMap<(usize, usize), Vec<(Pt, f64)>> = BTreeMap::new();
+    let mut zones: BTreeMap<(usize, usize), Vec<Zone>> = BTreeMap::new();
     let mut per_pair: BTreeMap<(usize, usize), Vec<Run>> = BTreeMap::new();
     for (i, (member, walk)) in members.iter().zip(&walks).enumerate() {
         // the pairs that are short at the sample being walked, and the run each of them grows
@@ -99,11 +112,15 @@ pub fn conflicts(
                         let (Some(other), Some(other_walk)) = (members.get(j), walks.get(j)) else {
                             continue;
                         };
+                        // two stretches of track are no corridor pair (spec 4.1): see the module doc
+                        if member.kind == Kind::Rail && other.kind == Kind::Rail {
+                            continue;
+                        }
                         // a crossing and a meet are no neighbourhoods (spec 5.2, 5.4): their zones are skipped
-                        let zone = zones
-                            .entry((i, j))
-                            .or_insert_with(|| zones_between(member, walk, other, other_walk));
-                        if in_zone(zone, sample.at) {
+                        let zone = zones.entry((i, j)).or_insert_with(|| {
+                            zones_between(member, walk, other, other_walk, ground)
+                        });
+                        if zone.iter().any(|z| z.holds_a(sample.at)) {
                             continue;
                         }
                         between(member, sample, other, along, foot, d, ground)
@@ -153,14 +170,14 @@ pub fn conflicts(
 /// of member `a` and the sample `m` of member `b`.
 ///
 /// The two samples are neighbours where the other's centre line is within its room and twenty metres, and not inside a
-/// crossing zone. The room is the one on level ground: a neighbourhood is decided on the lines, before the solve knows
-/// where the two will stand.
+/// crossing zone or a meet zone. The room is the one on level ground: a neighbourhood is decided on the lines, before the
+/// solve knows where the two will stand. Two stretches of track are no neighbourhood either (see the module doc).
 #[must_use]
 pub fn neighbours(members: &[Member]) -> Vec<(usize, usize, usize, usize)> {
     let walks: Vec<Walk> = members.iter().map(|m| Walk::of(&m.line)).collect();
     let index = Index::of(members, &[]);
     let reach = reach_m(members, &[]) + NEIGHBOUR_REACH_M;
-    let mut zones: BTreeMap<(usize, usize), Vec<(Pt, f64)>> = BTreeMap::new();
+    let mut zones: BTreeMap<(usize, usize), Vec<Zone>> = BTreeMap::new();
     let mut out: Vec<(usize, usize, usize, usize)> = Vec::new();
     for (i, (member, walk)) in members.iter().zip(&walks).enumerate() {
         for (k, sample) in walk.samples.iter().enumerate() {
@@ -174,6 +191,10 @@ pub fn neighbours(members: &[Member]) -> Vec<(usize, usize, usize, usize)> {
                 let (Some(other), Some(other_walk)) = (members.get(j), walks.get(j)) else {
                     continue;
                 };
+                // two stretches of track are no corridor pair (spec 4.1): see the module doc
+                if member.kind == Kind::Rail && other.kind == Kind::Rail {
+                    continue;
+                }
                 let left = left_of(sample.dir, sample.at, foot);
                 let need = room(member, sample.along_m, other, along, left, 0.0).max(room(
                     other,
@@ -188,15 +209,15 @@ pub fn neighbours(members: &[Member]) -> Vec<(usize, usize, usize, usize)> {
                 }
                 let zone = zones
                     .entry((i, j))
-                    .or_insert_with(|| zones_between(member, walk, other, other_walk));
-                if in_zone(zone, sample.at) {
+                    .or_insert_with(|| zones_between(member, walk, other, other_walk, None));
+                if zone.iter().any(|z| z.holds_a(sample.at)) {
                     continue;
                 }
                 let Some((m, there)) = nearest_sample(other_walk, foot) else {
                     continue;
                 };
                 // the other member's sample at a meet or a crossing is no neighbour either
-                if in_zone(zone, there.at) {
+                if zone.iter().any(|z| z.holds_b(there.at)) {
                     continue;
                 }
                 out.push((i, k, j, m));
@@ -410,24 +431,55 @@ fn length(value: f64) -> f64 {
     }
 }
 
-/// The places where `a` and `b` are no neighbours at all (spec 5.2, 5.4), each with how far it reaches along `a` in metres:
-/// the **meets** (an end the two share, as far as the room they need there) and the **crossing zones** (as long as the
-/// crossing angle needs).
+/// A place where two members are no neighbours (spec 5.2, 5.4): the place itself and how far the zone reaches along each of
+/// the two members from it, in metres.
+#[derive(Debug, Clone, Copy)]
+struct Zone {
+    /// The place of the zone, in map metres: the shared end of a meet, or the point of a crossing.
+    at: Pt,
+    /// How far the zone reaches along `a`, the member the pair was given first, in metres.
+    along_a: f64,
+    /// How far it reaches along `b`, in metres.
+    along_b: f64,
+}
+
+impl Zone {
+    /// Whether `at`, on the member the pair was given first, lies inside this zone.
+    fn holds_a(&self, at: Pt) -> bool {
+        dist(self.at, at) <= self.along_a
+    }
+
+    /// Whether `at`, on the member the pair was given second, lies inside this zone.
+    fn holds_b(&self, at: Pt) -> bool {
+        dist(self.at, at) <= self.along_b
+    }
+}
+
+/// The places where `a` and `b` are no neighbours at all (spec 5.2, 5.4), each with how far it reaches along `a` and along
+/// `b` in metres: the **meets** (an end the two share, as far as the room they need there) and the **crossing zones** (as long
+/// as the crossing angle needs).
 ///
 /// A crossing zone ends where `a`'s centre line is its room away from `b`'s edge ([`zone_reach`]); where the lines meet at
-/// less than the angle of a crossing they run along each other and there is no zone (rulings R59 and R61). The room is the one
-/// on level ground: a crossing zone is the block, the culvert or the bridge, and a meet zone is the node, and neither grows
-/// with the slope of the ground around it. A meet zone takes the largest room the pair can want there (both sides, both
-/// slopes): a zone that is too small would report a junction.
-fn zones_between(a: &Member, walk_a: &Walk, b: &Member, walk_b: &Walk) -> Vec<(Pt, f64)> {
-    let mut out: Vec<(Pt, f64)> = meets(a, b)
+/// less than the angle of a crossing they run along each other and there is no zone (rulings R59 and R61). The room it takes
+/// is the one on level ground: a crossing zone is the block, the culvert or the bridge, and it does not grow with the slope of
+/// the ground around it.
+///
+/// A meet zone follows the arms of the junction outwards from the node ([`meet_reach`]) and its room takes the slope of
+/// `ground` where it is known: the arms of a junction that climbs keep their room for longer than the ones of a junction on
+/// level ground.
+fn zones_between(
+    a: &Member,
+    walk_a: &Walk,
+    b: &Member,
+    walk_b: &Walk,
+    ground: Option<&Ground<'_>>,
+) -> Vec<Zone> {
+    let mut out: Vec<Zone> = meets(a, b)
         .into_iter()
-        .map(|place| {
-            let need = match (nearest_sample(walk_a, place), nearest_sample(walk_b, place)) {
-                (Some((_, here)), Some((_, there))) => room_there(a, here, b, there),
-                _ => 0.0,
-            };
-            (place, need)
+        .map(|place| Zone {
+            at: place,
+            along_a: meet_reach(a, walk_a, place, b, walk_b, ground),
+            along_b: meet_reach(b, walk_b, place, a, walk_a, ground),
         })
         .collect();
     let neighbour = Neighbour {
@@ -454,10 +506,60 @@ fn zones_between(a: &Member, walk_a: &Walk, b: &Member, walk_b: &Walk) -> Vec<(P
             clearance,
             nearest_segment(q, &b.line),
         ) {
-            out.push((q, reach));
+            out.push(Zone {
+                at: q,
+                along_a: reach,
+                along_b: reach,
+            });
         }
     }
     out
+}
+
+/// How far from `place` the meet zone reaches along `walk`, in metres: the arm is walked outwards from the meet and the zone
+/// ends at the first sample that has the room the pair needs there — the room [`between`] takes, with the slope of `ground`
+/// and the larger of the two orders — or at [`MEET_REACH_MAX_M`] where the arms are still closer than their room that far out.
+fn meet_reach(
+    member: &Member,
+    walk: &Walk,
+    place: Pt,
+    other: &Member,
+    other_walk: &Walk,
+    ground: Option<&Ground<'_>>,
+) -> f64 {
+    let Some((first, last)) = walk.samples.first().zip(walk.samples.last()) else {
+        return 0.0;
+    };
+    // the place is an end of both members, so the arm runs from the end it is at inwards
+    let from_start = dist(first.at, place) <= dist(last.at, place);
+    let mut reach = 0.0;
+    for k in 0..walk.samples.len() {
+        let index = if from_start {
+            k
+        } else {
+            walk.samples.len() - 1 - k
+        };
+        let Some(sample) = walk.samples.get(index) else {
+            break;
+        };
+        let away = dist(sample.at, place);
+        if away <= MEET_M {
+            continue;
+        }
+        if away > MEET_REACH_MAX_M {
+            return MEET_REACH_MAX_M;
+        }
+        let Some((foot, d)) = nearest(sample.at, &other.line) else {
+            break;
+        };
+        let along_other = nearest_sample(other_walk, foot).map_or(0.0, |(_, s)| s.along_m);
+        // the first sample that has its room ends the zone: past it the two are lines that run beside each other
+        if between(member, sample, other, along_other, foot, d, ground).is_none() {
+            break;
+        }
+        reach = away;
+    }
+    reach
 }
 
 /// The two ends of a member: its end points and the node ids there ([`NO_NODE`] where it has none).
@@ -486,27 +588,6 @@ fn meets(a: &Member, b: &Member) -> Vec<Pt> {
         }
     }
     out
-}
-
-/// The largest room the pair can want at the samples `here` and `there`, on level ground: the larger figure of the two
-/// orders and of the two sides.
-fn room_there(a: &Member, here: &Sample, b: &Member, there: &Sample) -> f64 {
-    let one = |left: bool| {
-        room(a, here.along_m, b, there.along_m, left, 0.0).max(room(
-            b,
-            there.along_m,
-            a,
-            here.along_m,
-            !left,
-            0.0,
-        ))
-    };
-    one(true).max(one(false))
-}
-
-/// Whether `at` lies inside one of the `zones` of a pair (each with the reach of [`zones_between`]).
-fn in_zone(zones: &[(Pt, f64)], at: Pt) -> bool {
-    zones.iter().any(|(q, reach)| dist(*q, at) <= *reach)
 }
 
 /// The sample of `walk` nearest to `at` and its index, if the walk has any.

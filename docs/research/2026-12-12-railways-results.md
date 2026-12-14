@@ -210,28 +210,33 @@ What changed between `b12d9` and `c00`:
 ## Corridor: before
 
 Task 7 of the corridor plan adds the measurement of the room between members (spec 4.2, 5.2, 5.5) to `road-analysis`; it
-changes nothing of the build. Run `c07b-joints` (`road-analysis 2048`, `NAVES_RAIL=on`, `NAVES_HEIGHT_SOLVE=joints`,
-`NAVES_THREADS=4`, its own fit cache; the first measure, `c07-joints`, was before fix round 1): with the `TIME`/`TIMING`,
-`BUILD … wall`, `FITMEMO`, `HEIGHTSOLVE`, `COST` and `CORRIDOR` lines filtered out, a `diff` against `c00-joints` prints nothing
-— a build without the corridor step is byte-for-byte what it was.
+changes nothing of the build. The baseline is run `c07c-joints` (`road-analysis 2048`, `NAVES_RAIL=on`,
+`NAVES_HEIGHT_SOLVE=joints`, `NAVES_THREADS=4`, its own fit cache; `c07-joints` was before fix round 1 and `c07b-joints`
+before fix round 2): with the `TIME`/`TIMING`, `BUILD … wall`, `FITMEMO`, `HEIGHTSOLVE`, `COST` and `CORRIDOR` lines filtered
+out, a `diff` against `c00-joints` prints nothing — a build without the corridor step is byte-for-byte what it was.
 
 The measurement walks every member in samples every 4 m and reports a **run** where one line is closer to another than the
 room the two need: both half widths, both margins and the width of the ground between them (the larger of the two figures the
 pair gives, the slope capped at `SLOPE_ROOM_MAX_M` 6 m). Two places are no neighbourhood and are skipped: a **crossing** (the
 R59/R61 zone, as long as its angle needs) and a **meet**, an end two members share (the same node id, or the same place to the
-centimetre) — the arms of a junction are held by their node (spec 5.4), so a junction is no run. A run against an obstacle is
-named `members.len() + its index`; waterways drawn as areas are no members and are not measured yet (only the build can name
-them). The railways are measured on the **lines of OpenStreetMap** that `RAIL clearance_before` is measured on too, not on the
-widened lines a build fits, and before the rail stage's push away from the roads.
+centimetre) — the arms of a junction are held by their node (spec 5.4), so a junction is no run. A meet zone follows the arms
+of the junction outwards from the node and ends where each arm has the room the pair needs there, slope included; where the
+arms are still closer than their room that far out it stops at 120 m (`MEET_REACH_MAX_M`: a fork at 5° reaches a 9 m room after
+about 103 m), and an arm that runs beside the other past that point is a run. Two stretches of **track** are no corridor pair
+at all, neither a run nor a neighbourhood: the rail stage owns the spacing of track (its turnouts; a double track is one
+member, spec 4.1), so station tracks drawn as separate ways would not ask for a full bed and its ditch between them. A run
+against an obstacle is named `members.len() + its index`; waterways drawn as areas are no members and are not measured yet
+(only the build can name them). The railways are measured on the **lines of OpenStreetMap** that `RAIL clearance_before` is
+measured on too, not on the widened lines a build fits, and before the rail stage's push away from the roads.
 
 A run is measured along one of its two members, so the example puts the railways first, then the roads, then the water: a pair
 with a track gives **metres of track** and a road beside a waterway metres of road, which is what spec 9 counts. The `at`,
 `gap` and `short` of a `CORRIDOR before` line are on the member named first.
 
-| `c07b-joints` | |
+| `c07c-joints` | |
 |---|---|
 | members | 2 725 road stretches, the railways of the copy (30 stretches appear in the runs), and the water under bridges and dips |
-| runs (`CORRIDOR before` lines) | 2 111: 1 081 road–road, 136 road–rail, 659 road–water, 152 water–water, 39 rail–rail, 44 rail–water |
+| runs (`CORRIDOR before` lines) | 1 952: 1 001 road–road, 136 road–rail, 659 road–water, 112 water–water, 0 rail–rail, 44 rail–water |
 | `CORRIDOR short_m`, metres of line short: road_rail / road_water / rail_water | 4 273 / 19 046 / 2 666 m |
 | `CORRIDOR short_m2`, shortfall × length: road_rail / road_water / rail_water | 24 231.0 / 127 012.1 / 17 522.6 m² |
 | `CORRIDOR crossings` road_rail / road_water / rail_water | 27 / 78 / 6 |
@@ -249,5 +254,13 @@ full room and caps it at 6 m, where `railclear` folds the bed's half and its 1.5
 there adds only `|dz| / slope − 1 m` and the clearance may grow to 15 m (`CLEARANCE_REACH_M`). At its worst sample, 130 of
 the 136 runs (4 053 m of track) carry a slope term, 1.61 m on average, and five of them reach the 6 m cap (502 m of track).
 The push of the rail stage, which `clearance_after` includes and the corridor does not, works the other way. `c07-joints`,
-before fix round 1, had 3 334 runs: 1 223 of them were the arms of junctions and switches, and the meet rule now leaves them
-out (2 111 runs).
+before fix round 1, had 3 334 runs: 1 223 of them were the arms of junctions and switches. A meet was a circle around the node
+in `c07b-joints` (2 111 runs); it now follows the arms outwards (`c07c-joints`, 1 952 runs), which leaves out 159 more: 39
+pairs of two railway stretches (none now at all: the rail stage owns the spacing of track), 80 road–road and 40 water–water
+pairs whose arms stay within their room further out than the room at the node itself.
+
+The 61 runs left between members that share a node are road–road. 11 of them are pieces of one way that `level_low_crossings`
+cut (`<id>/level0`) or that the graph split (`<id>/side0`, `<id>/island1`, `<id>/rest0`): those pieces really do run beside each
+other past their zone. The other 50 are two different ways that leave one node and stay closer than their room after their arms
+had it — bends that come back together, mostly a service road beside a road, and one 48 m and one 72 m run
+(`23631338:256004144-3729788377/rest1` beside `263005052:256004144-2377846086/rest3`, 72 m at (5497, 4976)).

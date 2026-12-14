@@ -323,6 +323,85 @@ fn two_waterways_at_a_confluence_are_no_run() {
 }
 
 #[test]
+fn two_tracks_side_by_side_are_no_corridor_pair() {
+    // two stretches of track 7 m apart would ask for a bed and its ditch between them, which is the rail stage's question
+    // (spec 4.1: a double track is one member), so the corridor does not measure them — but the same two as roads it does
+    let tracks = vec![
+        Member::rail("a", across(0.0, 200.0, 0.0), NONE, 5.0, 115.0),
+        Member::rail("b", across(0.0, 200.0, 7.0), NONE, 5.0, 115.0),
+    ];
+    assert_eq!(conflicts(&tracks, &[], None), Vec::new());
+    assert_eq!(neighbours(&tracks), Vec::new());
+    let roads = vec![
+        Member::road("a", across(0.0, 200.0, 0.0), NONE, 6.0, 12.0),
+        Member::road("b", across(0.0, 200.0, 7.0), NONE, 6.0, 12.0),
+    ];
+    let runs = conflicts(&roads, &[], None);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_close(runs[0].short_m, 2.0);
+}
+
+#[test]
+fn a_fork_at_five_degrees_is_no_run_within_the_zone_but_past_its_cap() {
+    // the through road runs east from the node; the bough leaves it at 5 degrees, straightens 8.7 m beside it and holds
+    // that line: the arms never reach their 9 m, so the meet zone stops at its 120 m cap and the bough is measured past it
+    let members = vec![
+        Member::road("through", across(0.0, 500.0, 0.0), [1, 2], 6.0, 12.0),
+        Member::road(
+            "bough",
+            vec![(0.0, 0.0), (100.0, 8.7), (500.0, 8.7)],
+            [1, 3],
+            6.0,
+            12.0,
+        ),
+    ];
+    let runs = conflicts(&members, &[], None);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = &runs[0];
+    assert_close(run.short_m, 0.3);
+    let from_the_node = run.at.0.hypot(run.at.1);
+    assert!(
+        from_the_node > 120.0,
+        "the worst sample is {from_the_node:.1} m from the junction"
+    );
+    assert!(run.length_m > 300.0, "the run is {} m long", run.length_m);
+}
+
+#[test]
+fn a_fork_on_a_slope_is_held_longer_than_the_same_fork_on_level_ground() {
+    // a track running east from the node and a road that leaves it at 5 degrees and straightens 9.5 m beside it: a road
+    // has no cut or fill of its own, so the fork is a track and a road, whose 1:1.5 cut sets the slope room
+    //
+    // on level ground the arms have their 9 m at about 95 m from the node and nothing is asked of them; with the ground
+    // rising to the north the room grows with the height between the two, so the arms are still short of it at the 120 m
+    // cap, and the road is measured past it
+    let members = vec![
+        Member::rail("track", across(0.0, 400.0, 0.0), [1, 2], 5.0, 115.0),
+        Member::road(
+            "road",
+            vec![(0.0, 0.0), (100.0, 9.5), (400.0, 9.5)],
+            [1, 3],
+            6.0,
+            12.0,
+        ),
+    ];
+    assert_eq!(conflicts(&members, &[], None), Vec::new());
+    let ground = |p: (f64, f64)| 100.0 + 0.25 * p.1;
+    let runs = conflicts(&members, &[], Some(&Ground(&ground)));
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let from_the_node = runs[0].at.0.hypot(runs[0].at.1);
+    assert!(
+        from_the_node > 120.0,
+        "the worst sample is {from_the_node:.1} m from the junction"
+    );
+    assert!(
+        runs[0].short_m > 3.0,
+        "the run is {} m short",
+        runs[0].short_m
+    );
+}
+
+#[test]
 fn a_stream_beside_a_road_is_measured() {
     // the stream's centre 2 m from the edge of a 6 m road: its room is 4.6 m from the edge
     let members = vec![
