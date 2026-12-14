@@ -384,49 +384,133 @@ impl Line {
         self.along.last().copied().unwrap_or(0.0)
     }
 
-    /// The distance from `point` to the box of block `block`: a lower bound of the distance to its segments.
-    fn box_distance(&self, block: usize, point: (f64, f64)) -> f64 {
+    /// Squared distance from `point` to the box of `block`: a lower bound of the squared distance to its segments.
+    fn box_distance_sq(&self, block: usize, point: (f64, f64)) -> f64 {
         let Some(b) = self.boxes.get(block) else {
             return f64::INFINITY;
         };
         let dx = (b[0] - point.0).max(point.0 - b[2]).max(0.0);
         let dy = (b[1] - point.1).max(point.1 - b[3]).max(0.0);
-        dx.hypot(dy)
+        dx * dx + dy * dy
     }
 
-    /// The distance and arc length of the nearest point of segment `i`, if the segment lies in the window
-    /// `[lo, hi]` of arc length and the point is not clearly farther than `cutoff` (then `None` as well: it
-    /// cannot beat it).
-    fn probe(
-        &self,
-        i: usize,
-        point: (f64, f64),
-        lo: f64,
-        hi: f64,
-        cutoff: f64,
-    ) -> Option<(f64, f64)> {
-        let (&s0, &s1) = (self.along.get(i)?, self.along.get(i + 1)?);
-        if s1 < lo || s0 > hi {
-            return None;
+    /// Whether the box of `block` is strictly farther than `limit + PRUNE_MARGIN_M` from `point`, avoiding
+    /// `hypot` except in the razor-thin `1e-9` boundary band or near float overflow.
+    fn block_beyond(&self, block: usize, point: (f64, f64), limit: f64) -> bool {
+        if !limit.is_finite() {
+            return false;
         }
-        let (from, to) = (self.points.get(i)?, self.points.get(i + 1)?);
-        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-        let len2 = dx * dx + dy * dy;
-        let along = if len2 > 0.0 {
-            (((point.0 - from.0) * dx + (point.1 - from.1) * dy) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
+        let Some(b) = self.boxes.get(block) else {
+            return false;
         };
-        // keep to the window
-        let s = (s0 + along * (s1 - s0)).clamp(lo, hi);
-        let along = if s1 > s0 { (s - s0) / (s1 - s0) } else { 0.0 };
-        let q = (from.0 + along * dx, from.1 + along * dy);
-        let (ex, ey) = (point.0 - q.0, point.1 - q.1);
-        // the square root is the costly part: leave it out when the point is clearly no nearer
-        if ex * ex + ey * ey > cutoff * cutoff * (1.0 + 1e-9) {
-            return None;
+        let dx = (b[0] - point.0).max(point.0 - b[2]).max(0.0);
+        let dy = (b[1] - point.1).max(point.1 - b[3]).max(0.0);
+        let bound = limit + PRUNE_MARGIN_M;
+        if dx > bound || dy > bound {
+            return true;
         }
-        Some((ex.hypot(ey), s))
+        if bound <= 1e150 {
+            let d2 = dx * dx + dy * dy;
+            let b2 = bound * bound;
+            if d2 > b2 * (1.0 + 1e-9) {
+                return true;
+            }
+            if d2 <= b2 * (1.0 - 1e-9) {
+                return false;
+            }
+        }
+        dx.hypot(dy) - PRUNE_MARGIN_M > limit
+    }
+
+    /// First segment index whose end arc length is at least `lo`.
+    fn first_for(&self, lo: f64) -> usize {
+        self.along
+            .get(1..)
+            .map_or(0, |ends| ends.partition_point(|&s1| s1 < lo))
+    }
+
+    /// One past the last segment index whose start arc length is at most `hi`, galloping forward from `first`.
+    fn last_from(&self, first: usize, hi: f64) -> usize {
+        let segments = self.points.len().saturating_sub(1);
+        let Some(starts) = self.along.get(..segments) else {
+            return 0;
+        };
+        let in_window = |&s0: &f64| s0.partial_cmp(&hi) != Some(Ordering::Greater);
+        if first >= segments || !starts.get(first).is_some_and(in_window) {
+            return starts.partition_point(in_window);
+        }
+        // Gallop forward from `first`: `expand`'s window is usually only a few segments past `first`.
+        let mut step = 1_usize;
+        let mut lo = first;
+        while let Some(&s0) = lo.checked_add(step).and_then(|idx| starts.get(idx)) {
+            if !in_window(&s0) {
+                let start = lo + 1;
+                let end = lo + step;
+                return start
+                    + starts
+                        .get(start..end)
+                        .map_or(0, |s| s.partition_point(in_window));
+            }
+            lo += step;
+            step = step.saturating_mul(2);
+        }
+        let start = lo + 1;
+        start
+            + starts
+                .get(start..)
+                .map_or(0, |s| s.partition_point(in_window))
+    }
+
+    /// Upper-bound distance from one nearby block when the window covers many blocks.
+    fn seed_distance(
+        &self,
+        point: (f64, f64),
+        window: (f64, f64),
+        first: usize,
+        last: usize,
+        along: &[f64],
+        points: &[(f64, f64)],
+    ) -> f64 {
+        if last.saturating_sub(first) < SEED_BLOCKS * BLOCK {
+            return f64::INFINITY;
+        }
+        let nearest_block = (first / BLOCK..last.div_ceil(BLOCK))
+            .map(|b| (self.box_distance_sq(b, point), b))
+            .min_by(|x, y| x.0.total_cmp(&y.0));
+        let Some((_, b)) = nearest_block else {
+            return f64::INFINITY;
+        };
+        let s_start = (b * BLOCK).max(first);
+        let s_end = ((b + 1) * BLOCK).min(last);
+        let (Some(s_along), Some(s_points)) =
+            (along.get(s_start..=s_end), points.get(s_start..=s_end))
+        else {
+            return f64::INFINITY;
+        };
+        let mut seed_d2 = f64::INFINITY;
+        let mut seed_ex_ey = (0.0_f64, 0.0_f64);
+        let mut seed = f64::INFINITY;
+        for (s_pair, p_pair) in s_along.windows(2).zip(s_points.windows(2)) {
+            let ([s0, s1], [from, to]) = (s_pair, p_pair) else {
+                continue;
+            };
+            if let Some((_, ex, ey, d2)) =
+                segment_nearest(point, window, [*s0, *s1], [*from, *to], f64::INFINITY)
+            {
+                if (1e-200..=1e200).contains(&d2) {
+                    if d2 < seed_d2 {
+                        seed_d2 = d2;
+                        seed_ex_ey = (ex, ey);
+                    }
+                } else {
+                    seed = seed.min(ex.hypot(ey));
+                }
+            }
+        }
+        if seed_d2 <= 1e200 {
+            seed = seed.min(seed_ex_ey.0.hypot(seed_ex_ey.1));
+        }
+        seed
     }
 
     /// The direction of segment `i`, as a heading.
@@ -450,57 +534,105 @@ impl Line {
     /// segment), which a tree's traversal order does not promise. 16 segments per box and a seed block are
     /// enough for the speed that is needed.
     fn nearest(&self, point: (f64, f64), lo: f64, hi: f64) -> Near {
+        if lo.is_nan() || hi.is_nan() || lo > hi {
+            return Near {
+                distance: f64::INFINITY,
+                s: lo,
+                tangent: 0.0,
+            };
+        }
+        let first = self.first_for(lo);
+        let last = self.last_from(first, hi);
+        self.nearest_in(point, lo, hi, first, last)
+    }
+
+    /// [`Line::nearest`] when the caller already knows the segment window `first..last` for `[lo, hi]`.
+    fn nearest_in(&self, point: (f64, f64), lo: f64, hi: f64, first: usize, last: usize) -> Near {
+        let mut best = NearestBest::new(lo);
+        // a window that is empty or has a NaN end holds nothing (and `clamp` below panics on it)
+        if lo.is_nan() || hi.is_nan() || lo > hi || first >= last {
+            return best.finish(self);
+        }
+        let (Some(along), Some(points)) = (self.along.get(..=last), self.points.get(..=last))
+        else {
+            return best.finish(self);
+        };
+        let seed = self.seed_distance(point, (lo, hi), first, last, along, points);
+        // Only apply the pre-division segment box reject when `point` is in normal map range so
+        // `1e-6` easily absorbs the 1-2 ULP rounding of `from + along * (to - from)`.
+        let use_box_reject = point.0.abs() <= 1e7 && point.1.abs() <= 1e7;
+
+        let mut i = first;
+        'blocks: while i < last {
+            let block = i / BLOCK;
+            let end = ((block + 1) * BLOCK).min(last);
+            if let Some(limit) = best.block_limit(seed)
+                && self.block_beyond(block, point, limit)
+            {
+                i = end;
+                continue;
+            }
+            let (Some(b_along), Some(b_points)) = (along.get(i..=end), points.get(i..=end)) else {
+                break;
+            };
+            let seg_box_cutoff = if use_box_reject {
+                best.box_cutoff_d2
+            } else {
+                f64::INFINITY
+            };
+            for (k, (s_pair, p_pair)) in b_along.windows(2).zip(b_points.windows(2)).enumerate() {
+                let ([s0, s1], [from, to]) = (s_pair, p_pair) else {
+                    continue;
+                };
+                if let Some((s, ex, ey, d2)) =
+                    segment_nearest(point, (lo, hi), [*s0, *s1], [*from, *to], seg_box_cutoff)
+                    && best.consider(i + k, s, ex, ey, d2)
+                {
+                    break 'blocks;
+                }
+            }
+            i = end;
+        }
+        best.finish(self)
+    }
+
+    /// Plain scan of every segment in `[lo, hi]`, kept as a test oracle for [`Line::nearest`].
+    #[cfg(test)]
+    fn nearest_reference(&self, point: (f64, f64), lo: f64, hi: f64) -> Near {
         let mut best = Near {
             distance: f64::INFINITY,
             s: lo,
             tangent: 0.0,
         };
-        // a window that is empty or has a NaN end holds nothing (and `clamp` below panics on it)
         if lo.is_nan() || hi.is_nan() || lo > hi {
             return best;
         }
-        let segments = self.points.len().saturating_sub(1);
-        let first = self
-            .along
-            .get(1..)
-            .map_or(0, |ends| ends.partition_point(|&s1| s1 < lo));
-        let last = self.along.get(..segments).map_or(0, |starts| {
-            starts.partition_point(|&s0| s0.partial_cmp(&hi) != Some(Ordering::Greater))
-        });
-        // a distance that some segment of the window has: blocks farther than it cannot hold the nearest point
-        let mut seed = f64::INFINITY;
-        if last.saturating_sub(first) >= SEED_BLOCKS * BLOCK {
-            let nearest_block = (first / BLOCK..last.div_ceil(BLOCK))
-                .map(|b| (self.box_distance(b, point), b))
-                .min_by(|x, y| x.0.total_cmp(&y.0));
-            if let Some((_, b)) = nearest_block {
-                for i in (b * BLOCK).max(first)..((b + 1) * BLOCK).min(last) {
-                    if let Some((d, _)) = self.probe(i, point, lo, hi, seed) {
-                        seed = seed.min(d);
-                    }
-                }
-            }
-        }
-        let mut i = first;
-        while i < last {
-            let block = i / BLOCK;
-            let end = ((block + 1) * BLOCK).min(last);
-            if self.box_distance(block, point) - PRUNE_MARGIN_M > best.distance.min(seed) {
-                i = end;
+        for (i, pair) in self.points.windows(2).enumerate() {
+            let (Some(&s0), Some(&s1)) = (self.along.get(i), self.along.get(i + 1)) else {
+                continue;
+            };
+            if s1 < lo || s0 > hi {
                 continue;
             }
-            for j in i..end {
-                if let Some((distance, s)) = self.probe(j, point, lo, hi, best.distance)
-                    && distance < best.distance
-                {
-                    best = Near {
-                        distance,
-                        s,
-                        tangent: self.tangent(j),
-                    };
-                }
+            let [from, to] = pair else { continue };
+            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+            let len2 = dx * dx + dy * dy;
+            let along = if len2 > 0.0 {
+                (((point.0 - from.0) * dx + (point.1 - from.1) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let s = (s0 + along * (s1 - s0)).clamp(lo, hi);
+            let along = if s1 > s0 { (s - s0) / (s1 - s0) } else { 0.0 };
+            let q = (from.0 + along * dx, from.1 + along * dy);
+            let distance = (point.0 - q.0).hypot(point.1 - q.1);
+            if distance < best.distance {
+                best = Near {
+                    distance,
+                    s,
+                    tangent: dx.atan2(dy),
+                };
             }
-            i = end;
         }
         best
     }
@@ -550,6 +682,147 @@ struct Found {
     cost: f64,
 }
 
+/// Tracks the running best segment in [`Line::nearest_in`] while deferring `hypot` and `atan2`.
+struct NearestBest {
+    j: Option<usize>,
+    s: f64,
+    d2: f64,
+    ex_ey: (f64, f64),
+    dist: Option<f64>,
+    cutoff_upper: f64,
+    cutoff_lower: f64,
+    box_cutoff_d2: f64,
+}
+
+impl NearestBest {
+    fn new(lo: f64) -> Self {
+        Self {
+            j: None,
+            s: lo,
+            d2: f64::INFINITY,
+            ex_ey: (0.0, 0.0),
+            dist: None,
+            cutoff_upper: f64::INFINITY,
+            cutoff_lower: f64::INFINITY,
+            box_cutoff_d2: f64::INFINITY,
+        }
+    }
+
+    #[inline]
+    fn block_limit(&self, seed: f64) -> Option<f64> {
+        if self.j.is_none() && !seed.is_finite() {
+            return None;
+        }
+        let best_upper = match self.dist {
+            Some(d) => d,
+            None if self.d2 <= 1e200 => self.d2.sqrt() * (1.0 + 1e-12),
+            _ => f64::INFINITY,
+        };
+        Some(best_upper.min(seed))
+    }
+
+    /// Updates `self` if `(ex, ey)` is strictly closer; returns `true` when distance reaches zero.
+    #[inline]
+    fn consider(&mut self, j: usize, s: f64, ex: f64, ey: f64, d2: f64) -> bool {
+        if (1e-200..=1e200).contains(&d2)
+            && (self.j.is_none() || (1e-200..=1e200).contains(&self.d2))
+        {
+            if d2 > self.cutoff_upper {
+                return false;
+            }
+            if d2 < self.cutoff_lower {
+                self.set(j, s, ex, ey, d2, None);
+                return false;
+            }
+        }
+        let cur_best = match self.j {
+            None => f64::INFINITY,
+            Some(_) => *self
+                .dist
+                .get_or_insert_with(|| self.ex_ey.0.hypot(self.ex_ey.1)),
+        };
+        let distance = ex.hypot(ey);
+        if distance < cur_best {
+            self.set(j, s, ex, ey, d2, Some(distance));
+            return distance <= 0.0;
+        }
+        false
+    }
+
+    #[inline]
+    fn set(&mut self, j: usize, s: f64, ex: f64, ey: f64, d2: f64, dist: Option<f64>) {
+        self.j = Some(j);
+        self.s = s;
+        self.d2 = d2;
+        self.ex_ey = (ex, ey);
+        self.dist = dist;
+        self.cutoff_upper = d2 * (1.0 + 1e-8);
+        self.cutoff_lower = d2 * (1.0 - 1e-8);
+        self.box_cutoff_d2 = self.cutoff_upper + 1e-6;
+    }
+
+    fn finish(&self, line: &Line) -> Near {
+        if let Some(j) = self.j {
+            let distance = self
+                .dist
+                .unwrap_or_else(|| self.ex_ey.0.hypot(self.ex_ey.1));
+            Near {
+                distance,
+                s: self.s,
+                tangent: line.tangent(j),
+            }
+        } else {
+            Near {
+                distance: f64::INFINITY,
+                s: self.s,
+                tangent: 0.0,
+            }
+        }
+    }
+}
+
+/// Projects `point` onto segment `pts` clamped to `window`, returning `(s, ex, ey, d2)` unless
+/// outside `window` or its bounding box exceeds `box_cutoff_d2`.
+#[inline]
+fn segment_nearest(
+    point: (f64, f64),
+    window: (f64, f64),
+    stations: [f64; 2],
+    pts: [(f64, f64); 2],
+    box_cutoff_d2: f64,
+) -> Option<(f64, f64, f64, f64)> {
+    let [s0, s1] = stations;
+    let (lo, hi) = window;
+    if s1 < lo || s0 > hi {
+        return None;
+    }
+    let [from, to] = pts;
+    if box_cutoff_d2 <= 1e200 {
+        let bx = (from.0.min(to.0) - point.0)
+            .max(point.0 - from.0.max(to.0))
+            .max(0.0);
+        let by = (from.1.min(to.1) - point.1)
+            .max(point.1 - from.1.max(to.1))
+            .max(0.0);
+        if bx * bx + by * by > box_cutoff_d2 {
+            return None;
+        }
+    }
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let len2 = dx * dx + dy * dy;
+    let along = if len2 > 0.0 {
+        (((point.0 - from.0) * dx + (point.1 - from.1) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    // keep to the window
+    let s = (s0 + along * (s1 - s0)).clamp(lo, hi);
+    let along = if s1 > s0 { (s - s0) / (s1 - s0) } else { 0.0 };
+    let q = (from.0 + along * dx, from.1 + along * dy);
+    let (ex, ey) = (point.0 - q.0, point.1 - q.1);
+    Some((s, ex, ey, ex * ex + ey * ey))
+}
+
 /// The states one piece further from `state`, for every variant.
 fn expand(
     state: &State,
@@ -559,23 +832,42 @@ fn expand(
     out: &mut Vec<Candidate>,
 ) {
     let total = line.length();
+    let from = (state.s - 1.0).max(0.0);
+    let first = if from.is_nan() {
+        0
+    } else {
+        line.first_for(from)
+    };
+    let mut prev_reach = f64::NAN;
+    let mut prev_last = 0_usize;
     for (index, v) in vars.iter().enumerate() {
         let end = v.end_from(state.pose);
         // a piece cannot get further along the line than its own length (and some slack)
         let reach = (state.s + v.chord * 1.5 + 5.0).min(total);
-        let from = (state.s - 1.0).max(0.0);
-        let near = line.nearest((end.x, end.y), from, reach);
+        let last = if reach.to_bits() == prev_reach.to_bits() {
+            prev_last
+        } else if from.is_nan() || reach.is_nan() || from > reach {
+            0
+        } else {
+            let l = line.last_from(first, reach);
+            prev_reach = reach;
+            prev_last = l;
+            l
+        };
+        let near = line.nearest_in((end.x, end.y), from, reach, first, last);
         let s = state.s.max(near.s);
         if s < state.s + 0.05 && s < total - FINISH_M {
             continue;
         }
-        let mid = line.nearest(
+        let mid = line.nearest_in(
             (
                 f64::midpoint(state.pose.x, end.x),
                 f64::midpoint(state.pose.y, end.y),
             ),
             from,
             reach,
+            first,
+            last,
         );
         let dh = wrap(end.heading - near.tangent);
         // towards the end of a line that has to meet a pose, the heading is pulled to the pose's
@@ -1776,6 +2068,92 @@ mod tests {
         );
         assert!(same(&new, &old));
         assert!((new.s - 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn nearest_is_the_scan() {
+        let mut rng = Lcg(202_612_142);
+        // 100 lines of 2..=2000 points × 50 queries each = 5 000 random points and windows,
+        // plus `-0.0`, single-segment windows, joint hits, and equal distances to two segments.
+        let mut queries = 0_usize;
+        for round in 0..100_usize {
+            let count = match round {
+                0 => 2,
+                1 => 2000,
+                _ => 2 + rng.below(1999),
+            };
+            let points = walk_line(&mut rng, count, round % 2 == 0);
+            let line = Line::new(&points);
+            let total = line.length();
+            let segments = points.len().saturating_sub(1);
+            for q in 0..50_usize {
+                let point = match q % 6 {
+                    0 => points
+                        .get(rng.below(points.len()))
+                        .copied()
+                        .unwrap_or((0.0, 0.0)),
+                    1 => (-0.0, -0.0),
+                    2 => {
+                        let a = points[0];
+                        (-a.0 - 0.0, -a.1 - 0.0)
+                    }
+                    _ => (rng.unit() * 400.0 - 100.0, rng.unit() * 400.0 - 100.0),
+                };
+                let seg = rng.below(segments.max(1));
+                let seg_lo = line.along.get(seg).copied().unwrap_or(0.0);
+                let seg_hi = line.along.get(seg + 1).copied().unwrap_or(total);
+                let (lo, hi) = match q % 8 {
+                    0 => (-0.0, -0.0),
+                    1 => (-0.0, total),
+                    2 => (seg_lo, seg_hi),
+                    3 => (seg_lo, seg_lo),
+                    4 => (0.0, total),
+                    5 => (total + 1.0, total + 5.0),
+                    6 => (-5.0, -1.0),
+                    _ => {
+                        let a = rng.unit() * total;
+                        let b = (a + rng.unit() * 60.0).min(total + 5.0);
+                        (a, b)
+                    }
+                };
+                let got = line.nearest(point, lo, hi);
+                let want = line.nearest_reference(point, lo, hi);
+                assert!(
+                    same(&got, &want),
+                    "round {round} query {q} point {point:?} window ({lo:?}, {hi:?}): got ({}, {}, {}), want ({}, {}, {})",
+                    got.distance,
+                    got.s,
+                    got.tangent,
+                    want.distance,
+                    want.s,
+                    want.tangent,
+                );
+                if !lo.is_nan() && !hi.is_nan() && lo <= hi {
+                    let first = line.first_for(lo);
+                    let last = line.last_from(first, hi);
+                    let got_window = line.nearest_in(point, lo, hi, first, last);
+                    assert!(
+                        same(&got_window, &want),
+                        "round {round} query {q} window-in ({lo:?}, {hi:?}) first {first} last {last}"
+                    );
+                }
+                queries += 1;
+            }
+        }
+        assert_eq!(queries, 5000);
+
+        // Equal distances to two segments, `-0.0` coordinates, and single-segment windows.
+        let symmetric = Line::new(&[(0.0, 0.0), (0.0, 10.0), (10.0, 10.0), (10.0, 0.0)]);
+        for (point, lo, hi) in [
+            ((5.0, 5.0), 0.0, symmetric.length()),
+            ((5.0, 5.0), 10.0, 20.0),
+            ((-0.0, 0.0), -0.0, 10.0),
+            ((0.0, 10.0), 0.0, symmetric.length()),
+        ] {
+            let got = symmetric.nearest(point, lo, hi);
+            let want = symmetric.nearest_reference(point, lo, hi);
+            assert!(same(&got, &want), "symmetric point {point:?} ({lo}, {hi})");
+        }
     }
 
     fn same_state(a: &State, b: &State) -> bool {

@@ -133,6 +133,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Fitting road and railway pieces is about a third faster again without changing the output: each step of the beam search reuses the segment window across piece variants and midpoints, compares squared distances and defers the square root and heading to the winning segment, and junction merging indexes roundabout stretches once.
 - Fitting road and railway pieces is about a third faster without changing the output: each step of the beam search drops candidates outside the cost margin before sorting and deduplicating, and skips the midpoint check when a piece makes no progress.
 - Builds are about three times faster: a road or railway stretch whose fit inputs are the same as an earlier one in the same build (a later round of the road placement, the depth search of an end under a road, the rounds of the rail fit) reuses that fit. The output does not change.
 - A road that ends in a small turning loop (a loop through its own node, smaller than its surface's tightest arc or 10 m on the map) is no longer laid out as a larger loop whose end lies under the road it started from, which looked like a roundabout: the loop is left out and the road runs on to its centre (new finding `road_loop_collapsed`).
