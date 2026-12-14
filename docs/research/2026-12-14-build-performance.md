@@ -147,3 +147,90 @@ Measured on Berchtesgaden at `terrain_size = 2048` (`NAVES_RAIL=on`, `NAVES_HEIG
 | `fn.generate.place_rails` | 2 | 316.488 | 2 | 106.661 | 64.021 |
 | `stage.place_rails` | 1 | 191.838 | 1 | 64.067 | 64.067 |
 | `stage.place_rails_water` | 1 | 124.791 | 1 | 42.736 | 42.736 |
+
+## 6. Task 2b: beam pruning before sort (`c02-joints`)
+
+Measured on Berchtesgaden at `terrain_size = 2048` (`NAVES_RAIL=on`, `NAVES_HEIGHT_SOLVE=joints`, without `NAVES_RAIL_ONLY`) against `c01-joints`:
+
+- `fn.roadfit.beam_prune`: `141.111 s` (`36.12 %` of `beam_search`) → `13.033 s` (`4.99 %` of `beam_search`, `10.8×` faster).
+- `fn.roadfit.fit_line_with`: `391.705 s` → `262.258 s` (`1.49×` faster, `max 13.988 s`).
+- `BUILD rail=true solve=joints wall`: `434.4 s` → `304.8 s` (`1.43×` faster; `4.07×` faster than `c00-joints`).
+- End-to-end `road-analysis 2048` wall (`timed.py`): `811.4 s` → `553.7 s` (`1.47×` faster; `3.98×` faster than `c00-joints`), `maxrss 845 MiB`.
+- Equivalence proof: excluding `^TIM(E|ING) `, `^BUILD .* wall `, `^FITMEMO `, `^HEIGHTSOLVE `, and `^COST `, `c02-joints.out` is byte-identical to both `c00-joints.out` and `c01-joints.out`.
+
+| Span | `c01-joints` calls | `c01-joints` total (s) | `c02-joints` calls | `c02-joints` total (s) | `c02-joints` max (s) |
+|---|---:|---:|---:|---:|---:|
+| `stage.place_roads` | 1 | 432.545 | 1 | 302.969 | 302.969 |
+| `fn.roadfit.fit_memo` | 10922 | 391.732 | 10922 | 262.283 | 13.988 |
+| `fn.roadfit.fit_line_with` | 3323 | 391.705 | 3323 | 262.258 | 13.988 |
+| `fn.roadfit.beam_search` | 3323 | 390.628 | 3323 | 261.172 | 13.986 |
+| `fn.roadfit.beam_step` | 142836 | 390.471 | 142836 | 261.029 | 0.042 |
+| `fn.roadfit.candidates` | 142836 | 249.250 | 142836 | 247.901 | 0.040 |
+| `fn.roadfit.beam_prune` | 142836 | 141.111 | 142836 | 13.033 | 0.004 |
+| `stage.place_once` | 1 | 324.288 | 1 | 206.189 | 206.189 |
+| `fn.roadplace.place_network` | 1 | 309.655 | 1 | 191.658 | 191.658 |
+| `fn.roadplace.place_with_shifts` | 3 | 309.652 | 3 | 191.655 | 185.140 |
+| `fn.roadplace.end_depth` | 1314 | 171.808 | 1314 | 106.695 | 8.598 |
+| `fn.generate.place_rails` | 2 | 106.661 | 2 | 95.186 | 57.737 |
+| `stage.place_rails` | 1 | 64.067 | 1 | 57.782 | 57.782 |
+| `stage.place_rails_water` | 1 | 42.736 | 1 | 37.543 | 37.543 |
+
+### Sampling profile (`perf record -F 99 -g`, `c01` vs `c02`, `>= 0.3 %`)
+
+Recorded on `road-analysis 2048` (`RUSTFLAGS="-C force-frame-pointers=yes"`, `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`, `perf report --no-children --stdio --sort symbol --percent-limit 0.3 -g none`).
+
+#### Before Task 2b (`c01`)
+
+| Overhead | Symbol |
+|---:|---|
+| 24.39 % | `<naves_core::roadfit::Line>::nearest` |
+| 12.47 % | `BTreeMap<(i64, i64, i64, i64), SetValZST>::insert` (`seen`) |
+| 8.83 % | `naves_core::roadfit::search` |
+| 7.71 % | `core::slice::sort::stable::quicksort::quicksort::<Candidate>` |
+| 5.96 % | `hypot` |
+| 4.48 % | `BTreeSet<String>::is_disjoint` |
+| 2.23 % | `core::slice::sort::shared::smallsort::small_sort_general_with_scratch::<Candidate>` |
+| 2.10 % | `BTreeMap<String, SetValZST>::Iter::next` |
+| 1.78 % | `BTreeMap<(i64, i64, i64, i64), SetValZST>` node `Handle` |
+| 1.49 % | `atan2f32x` |
+| 1.32 % | `round` |
+| 0.89 % | `clarabel::...::QDLDLDirectLDLSolver::solve` |
+| 0.77 % | `compiler_builtins::math::libm_math::fmod::fmod` |
+| 0.53 % | `clarabel::algebra::csc::matrix_math::_csc_symv_unsafe` |
+| 0.45 % | `clarabel::qdldl::qdldl::_factor` |
+| 0.40 % | `0x000000000008e7b3` |
+| 0.39 % | `0x0000000000180a92` |
+| 0.38 % | `clarabel::...::DirectLDLKKTSolver::solve` |
+| 0.34 % | `0x000000000008e8bf` |
+| 0.34 % | `0x000000000008e720` |
+| 0.31 % | `BTreeMap<(i64, i64, i64, i64), SetValZST>::drop` |
+| 0.31 % | `0x000000000008eab1` |
+| 0.30 % | `0x000000000008ec20` |
+
+#### After Task 2b (`c02`)
+
+| Overhead | Symbol |
+|---:|---|
+| 33.48 % | `<naves_core::roadfit::Line>::nearest` |
+| 9.68 % | `naves_core::roadfit::search` |
+| 6.67 % | `BTreeSet<String>::is_disjoint` |
+| 5.57 % | `hypot` |
+| 2.95 % | `hypot` |
+| 2.59 % | `BTreeMap<String, SetValZST>::Iter::next` |
+| 1.40 % | `round` |
+| 1.39 % | `atan2f32x` |
+| 1.23 % | `clarabel::...::QDLDLFactorisation::solve` |
+| 1.14 % | `BTreeMap<(i64, i64, i64, i64), SetValZST>::insert` (`seen`) |
+| 1.11 % | `compiler_builtins::math::libm_math::fmod::fmod` |
+| 0.80 % | `clarabel::algebra::csc::matrix_math::_csc_symv_unsafe` |
+| 0.75 % | `atan2f32x` |
+| 0.69 % | `core::slice::sort::unstable::quicksort::quicksort::<Candidate>` (`prune`) |
+| 0.64 % | `clarabel::qdldl::qdldl::_factor` |
+| 0.60 % | `0x000000000008e7b3` |
+| 0.53 % | `clarabel::...::DirectLDLKKTSolver::solve` |
+| 0.43 % | `floor` |
+| 0.42 % | `0x000000000008ea82` |
+| 0.40 % | `0x000000000008e720` |
+| 0.39 % | `0x000000000008e8bf` |
+| 0.39 % | `0x000000000008eab1` |
+| 0.38 % | `0x000000000008ec20` |

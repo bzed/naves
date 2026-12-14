@@ -507,6 +507,7 @@ impl Line {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug))]
 struct State {
     /// The last move in the arena, or `u32::MAX` for the start.
     node: u32,
@@ -515,6 +516,7 @@ struct State {
     cost: f64,
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct Candidate {
     state: State,
     parent: u32,
@@ -563,6 +565,10 @@ fn expand(
         let reach = (state.s + v.chord * 1.5 + 5.0).min(total);
         let from = (state.s - 1.0).max(0.0);
         let near = line.nearest((end.x, end.y), from, reach);
+        let s = state.s.max(near.s);
+        if s < state.s + 0.05 && s < total - FINISH_M {
+            continue;
+        }
         let mid = line.nearest(
             (
                 f64::midpoint(state.pose.x, end.x),
@@ -571,10 +577,6 @@ fn expand(
             from,
             reach,
         );
-        let s = state.s.max(near.s);
-        if s < state.s + 0.05 && s < total - FINISH_M {
-            continue;
-        }
         let dh = wrap(end.heading - near.tangent);
         // towards the end of a line that has to meet a pose, the heading is pulled to the pose's
         let pull = goal.map_or(0.0, |g| {
@@ -640,41 +642,14 @@ fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec
             }
         }
         let _prune_span = tracing::debug_span!("fn.roadfit.beam_prune").entered();
-        candidates.sort_by(|x, y| {
-            x.state
-                .cost
-                .total_cmp(&y.state.cost)
-                .then(x.parent.cmp(&y.parent))
-                .then(x.variant.cmp(&y.variant))
-        });
-        let mut seen: BTreeSet<(i64, i64, i64, i64)> = BTreeSet::new();
-        let mut per_bucket: BTreeMap<i64, (usize, f64)> = BTreeMap::new();
-        frontier.clear();
-        for c in candidates {
-            if !seen.insert(c.key) {
-                continue;
-            }
-            let (kept, best) = per_bucket.entry(c.bucket).or_insert((0, c.state.cost));
-            if *kept >= BEAM_WIDTH || c.state.cost > *best + COST_MARGIN {
-                continue;
-            }
-            *kept += 1;
-            let Ok(node) = u32::try_from(arena.len()) else {
-                continue;
-            };
-            arena.push((c.parent, c.variant));
-            let state = State { node, ..c.state };
-            if state.s > best_partial.s
-                || (state.s >= best_partial.s && state.cost < best_partial.cost)
-            {
-                best_partial = state;
-            }
-            if state.s >= total - FINISH_M {
-                done.push((state, state.cost));
-            } else {
-                frontier.push(state);
-            }
-        }
+        prune(
+            candidates,
+            total,
+            &mut arena,
+            &mut frontier,
+            &mut done,
+            &mut best_partial,
+        );
     }
     let rebuild = |state: &State| {
         let mut moves = Vec::new();
@@ -701,6 +676,172 @@ fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec
             cost: *cost,
         })
         .collect()
+}
+
+/// Drops candidates above their bucket's best cost plus [`COST_MARGIN`] before sorting, unless any cost is `NaN`.
+fn drop_above_margin(candidates: &mut Vec<Candidate>) {
+    if candidates.is_empty() {
+        return;
+    }
+    let mut min_b = i64::MAX;
+    let mut max_b = i64::MIN;
+    for c in candidates.iter() {
+        if c.state.cost.is_nan() {
+            return;
+        }
+        min_b = min_b.min(c.bucket);
+        max_b = max_b.max(c.bucket);
+    }
+    let span = max_b
+        .checked_sub(min_b)
+        .and_then(|d| usize::try_from(d).ok())
+        .and_then(|d| d.checked_add(1));
+    let mut stack = [f64::INFINITY; 128];
+    let mut heap = Vec::new();
+    if let Some(span) = span
+        && span <= 4096
+        && let Some(mins) = if span <= stack.len() {
+            stack.get_mut(..span)
+        } else {
+            heap.resize(span, f64::INFINITY);
+            Some(heap.as_mut_slice())
+        }
+    {
+        for c in candidates.iter() {
+            let Some(idx) = c
+                .bucket
+                .checked_sub(min_b)
+                .and_then(|d| usize::try_from(d).ok())
+            else {
+                continue;
+            };
+            if let Some(slot) = mins.get_mut(idx)
+                && c.state.cost.total_cmp(slot).is_lt()
+            {
+                *slot = c.state.cost;
+            }
+        }
+        candidates.retain(|c| {
+            c.bucket
+                .checked_sub(min_b)
+                .and_then(|d| usize::try_from(d).ok())
+                .and_then(|idx| mins.get(idx))
+                .is_none_or(|best| c.state.cost <= *best + COST_MARGIN)
+        });
+        return;
+    }
+
+    let mut min_cost: BTreeMap<i64, f64> = BTreeMap::new();
+    for c in candidates.iter() {
+        min_cost
+            .entry(c.bucket)
+            .and_modify(|m| {
+                if c.state.cost.total_cmp(m).is_lt() {
+                    *m = c.state.cost;
+                }
+            })
+            .or_insert(c.state.cost);
+    }
+    candidates.retain(|c| {
+        min_cost
+            .get(&c.bucket)
+            .is_none_or(|best| c.state.cost <= *best + COST_MARGIN)
+    });
+}
+
+/// Keeps up to [`BEAM_WIDTH`] deduplicated candidates per bucket within [`COST_MARGIN`] of the bucket's best.
+///
+/// Drops candidates above `best + COST_MARGIN` before sorting (unless a cost is `NaN`, in which case `NaN > x` is
+/// false and a dropped candidate could still block a `NaN` candidate with the same key in `seen`).
+fn prune(
+    mut candidates: Vec<Candidate>,
+    total: f64,
+    arena: &mut Vec<(u32, u16)>,
+    frontier: &mut Vec<State>,
+    done: &mut Vec<(State, f64)>,
+    best_partial: &mut State,
+) {
+    drop_above_margin(&mut candidates);
+    candidates.sort_unstable_by(|x, y| {
+        x.state
+            .cost
+            .total_cmp(&y.state.cost)
+            .then(x.parent.cmp(&y.parent))
+            .then(x.variant.cmp(&y.variant))
+    });
+    let mut seen: BTreeSet<(i64, i64, i64, i64)> = BTreeSet::new();
+    let mut per_bucket: BTreeMap<i64, (usize, f64)> = BTreeMap::new();
+    frontier.clear();
+    for c in candidates {
+        if !seen.insert(c.key) {
+            continue;
+        }
+        let (kept, best) = per_bucket.entry(c.bucket).or_insert((0, c.state.cost));
+        if *kept >= BEAM_WIDTH || c.state.cost > *best + COST_MARGIN {
+            continue;
+        }
+        *kept += 1;
+        let Ok(node) = u32::try_from(arena.len()) else {
+            continue;
+        };
+        arena.push((c.parent, c.variant));
+        let state = State { node, ..c.state };
+        if state.s > best_partial.s || (state.s >= best_partial.s && state.cost < best_partial.cost)
+        {
+            *best_partial = state;
+        }
+        if state.s >= total - FINISH_M {
+            done.push((state, state.cost));
+        } else {
+            frontier.push(state);
+        }
+    }
+}
+
+/// The pre-Task-2b beam prune kept as a test oracle for [`prune`].
+#[cfg(test)]
+fn prune_reference(
+    mut candidates: Vec<Candidate>,
+    total: f64,
+    arena: &mut Vec<(u32, u16)>,
+    frontier: &mut Vec<State>,
+    done: &mut Vec<(State, f64)>,
+    best_partial: &mut State,
+) {
+    candidates.sort_by(|x, y| {
+        x.state
+            .cost
+            .total_cmp(&y.state.cost)
+            .then(x.parent.cmp(&y.parent))
+            .then(x.variant.cmp(&y.variant))
+    });
+    let mut seen: BTreeSet<(i64, i64, i64, i64)> = BTreeSet::new();
+    let mut per_bucket: BTreeMap<i64, (usize, f64)> = BTreeMap::new();
+    frontier.clear();
+    for c in candidates {
+        if !seen.insert(c.key) {
+            continue;
+        }
+        let (kept, best) = per_bucket.entry(c.bucket).or_insert((0, c.state.cost));
+        if *kept >= BEAM_WIDTH || c.state.cost > *best + COST_MARGIN {
+            continue;
+        }
+        *kept += 1;
+        let Ok(node) = u32::try_from(arena.len()) else {
+            continue;
+        };
+        arena.push((c.parent, c.variant));
+        let state = State { node, ..c.state };
+        if state.s > best_partial.s || (state.s >= best_partial.s && state.cost < best_partial.cost)
+        {
+            *best_partial = state;
+        }
+        if state.s >= total - FINISH_M {
+            done.push((state, state.cost));
+        } else {
+            frontier.push(state);
+        }
+    }
 }
 
 /// An arc, or a straight run of a length.
@@ -1634,5 +1775,166 @@ mod tests {
         );
         assert!(same(&new, &old));
         assert!((new.s - 5.0).abs() < 1e-12);
+    }
+
+    fn same_state(a: &State, b: &State) -> bool {
+        a.node == b.node
+            && a.pose.x.to_bits() == b.pose.x.to_bits()
+            && a.pose.y.to_bits() == b.pose.y.to_bits()
+            && a.pose.heading.to_bits() == b.pose.heading.to_bits()
+            && a.s.to_bits() == b.s.to_bits()
+            && a.cost.to_bits() == b.cost.to_bits()
+    }
+
+    fn random_candidates(rng: &mut Lcg, round: usize, total: f64) -> Vec<Candidate> {
+        let count = match round {
+            0 => 0,
+            1 => 1,
+            _ if round.is_multiple_of(50) => 200 + rng.below(200),
+            _ => rng.below(120),
+        };
+        let one_bucket = round.is_multiple_of(4);
+        let wide_span = round.is_multiple_of(97);
+        let include_nan = round.is_multiple_of(17);
+        let include_neg_zero = round.is_multiple_of(7);
+
+        let mut candidates = Vec::with_capacity(count);
+        for idx in 0..count {
+            let bucket = if one_bucket {
+                5
+            } else if wide_span {
+                i64::try_from(rng.below(10_000)).unwrap_or(0)
+            } else {
+                i64::try_from(rng.below(6)).unwrap_or(0)
+            };
+            let s = if rng.below(10) == 0 {
+                total - FINISH_M + rng.unit() * 5.0
+            } else {
+                f64::from(i32::try_from(bucket).unwrap_or(0)) * BUCKET_M + rng.unit() * 4.9
+            };
+            let cost = if include_nan && rng.below(8) == 0 {
+                if rng.below(2) == 0 {
+                    f64::NAN
+                } else {
+                    -f64::NAN
+                }
+            } else if include_neg_zero && rng.below(6) == 0 {
+                -0.0
+            } else {
+                match rng.below(6) {
+                    0 => 0.0,
+                    1 => 10.0,
+                    2 => 10.0 + COST_MARGIN,
+                    3 => 10.0 + COST_MARGIN + 1e-9,
+                    _ => rng.unit() * 40.0,
+                }
+            };
+            let qx = i64::try_from(rng.below(4)).unwrap_or(0);
+            let qy = i64::try_from(rng.below(4)).unwrap_or(0);
+            let qh = i64::try_from(rng.below(3)).unwrap_or(0);
+            let parent = u32::try_from(idx / 16).unwrap_or(0);
+            let variant = u16::try_from(idx % 16).unwrap_or(0);
+            candidates.push(Candidate {
+                state: State {
+                    node: 0,
+                    pose: Pose {
+                        x: rng.unit() * 100.0,
+                        y: rng.unit() * 100.0,
+                        heading: rng.unit() * TAU - PI,
+                    },
+                    s,
+                    cost,
+                },
+                parent,
+                variant,
+                bucket,
+                key: (bucket, qx, qy, qh),
+            });
+        }
+        // Shuffle input order so the sort is always exercised.
+        for i in (1..candidates.len()).rev() {
+            let j = rng.below(i + 1);
+            candidates.swap(i, j);
+        }
+        candidates
+    }
+
+    #[test]
+    fn the_pruned_step_keeps_what_the_old_one_kept() {
+        let mut rng = Lcg(20_261_214);
+        let total = 200.0;
+        for round in 0..2000_usize {
+            let candidates = random_candidates(&mut rng, round, total);
+
+            let init_arena = vec![(u32::MAX, 0), (0, 1)];
+            let init_frontier = vec![State {
+                node: 1,
+                pose: Pose {
+                    x: 1.0,
+                    y: 2.0,
+                    heading: 0.3,
+                },
+                s: 12.0,
+                cost: 5.0,
+            }];
+            let init_done = Vec::new();
+            let init_best = State {
+                node: 0,
+                pose: Pose {
+                    x: 0.0,
+                    y: 0.0,
+                    heading: 0.0,
+                },
+                s: 5.0,
+                cost: 2.0,
+            };
+
+            let mut arena_ref = init_arena.clone();
+            let mut frontier_ref = init_frontier.clone();
+            let mut done_ref = init_done.clone();
+            let mut best_ref = init_best;
+            prune_reference(
+                candidates.clone(),
+                total,
+                &mut arena_ref,
+                &mut frontier_ref,
+                &mut done_ref,
+                &mut best_ref,
+            );
+
+            let mut arena_new = init_arena;
+            let mut frontier_new = init_frontier;
+            let mut done_new = init_done;
+            let mut best_new = init_best;
+            prune(
+                candidates,
+                total,
+                &mut arena_new,
+                &mut frontier_new,
+                &mut done_new,
+                &mut best_new,
+            );
+
+            assert_eq!(arena_new, arena_ref, "round {round}: arena mismatch");
+            assert_eq!(
+                frontier_new.len(),
+                frontier_ref.len(),
+                "round {round}: frontier len"
+            );
+            for (i, (a, b)) in frontier_new.iter().zip(&frontier_ref).enumerate() {
+                assert!(same_state(a, b), "round {round}: frontier[{i}]");
+            }
+            assert_eq!(done_new.len(), done_ref.len(), "round {round}: done len");
+            for (i, ((sa, ca), (sb, cb))) in done_new.iter().zip(&done_ref).enumerate() {
+                assert!(
+                    same_state(sa, sb) && ca.to_bits() == cb.to_bits(),
+                    "round {round}: done[{i}]"
+                );
+            }
+            assert!(
+                same_state(&best_new, &best_ref),
+                "round {round}: best_partial"
+            );
+        }
     }
 }
