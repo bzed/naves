@@ -11,7 +11,7 @@
 use std::f64::consts::PI;
 
 use naves_core::catalog::testing::synthetic_catalog;
-use naves_core::catalog::{Family, RoadPiece};
+use naves_core::catalog::{Family, PieceKind, RoadPiece};
 use naves_core::roadfit::{
     EndGoal, FitError, FitKey, FitMemo, FitPiece, FitRules, GAP_CLOSED_M, Pose, StretchFit,
     fit_key, fit_line, fit_line_with, rail_pieces,
@@ -417,6 +417,45 @@ fn the_key_changes_with_every_input() {
     let mut slacked = rules.clone();
     slacked.slack_m += 0.1;
     assert_ne!(base, fit_key(&path, start, goal, &pcs, &slacked));
+
+    // every other field of a piece and of the rules
+    let piece_changes: [fn(&mut RoadPiece); 9] = [
+        |p| p.family = Family::Asf2,
+        |p| p.kind = PieceKind::EndCap,
+        |p| p.width += 0.01,
+        |p| p.start.x += 0.01,
+        |p| p.start.z += 0.01,
+        |p| p.start.heading += 0.01,
+        |p| p.end.x += 0.01,
+        |p| p.end.z += 0.01,
+        |p| p.end.heading += 0.01,
+    ];
+    for (k, change) in piece_changes.iter().enumerate() {
+        let mut changed = pcs.clone();
+        change(&mut changed[0]);
+        assert_ne!(
+            base,
+            fit_key(&path, start, goal, &changed, &rules),
+            "piece change {k}"
+        );
+    }
+    let rule_changes: [fn(&mut FitRules); 4] = [
+        |r| r.straights.push(1.0),
+        |r| r.max_overlap_m += 0.1,
+        |r| r.lateral_tolerance_m += 0.1,
+        |r| r.end_closure_m += 0.1,
+    ];
+    for (k, change) in rule_changes.iter().enumerate() {
+        let mut changed = rules.clone();
+        change(&mut changed);
+        assert_ne!(
+            base,
+            fit_key(&path, start, goal, &pcs, &changed),
+            "rule change {k}"
+        );
+    }
+    // one piece more or less
+    assert_ne!(base, fit_key(&path, start, goal, &pcs[1..], &rules));
 
     // two points [(1,2)] + [(3,4)] against one list split the other way
     let one_point_to_point = fit_key(
