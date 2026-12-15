@@ -342,6 +342,35 @@ fn two_tracks_side_by_side_are_no_corridor_pair() {
 }
 
 #[test]
+fn a_t_without_a_node_id_is_a_second_contact_and_no_run() {
+    // a side road ends on the middle of a through road, its end at no node: the pair meets there without a shared node, so
+    // the room within the pair's room of that end is not measured (the plan's second-contacts ruling)
+    let members = vec![
+        Member::road("through", across(0.0, 400.0, 0.0), NONE, 6.0, 12.0),
+        Member::road("side", vec![(200.0, 0.0), (200.0, -150.0)], NONE, 6.0, 12.0),
+    ];
+    assert_eq!(conflicts(&members, &[], None), Vec::new());
+    // and outside the zone the two are a plain pair, so the solve has something to ask where the room is really short
+    let pairs = neighbours(&members);
+    assert!(
+        pairs.len() < 100,
+        "the two have {} sample pairs, which is not a handful past the zone",
+        pairs.len()
+    );
+}
+
+#[test]
+fn two_ends_a_few_metres_apart_are_a_second_contact_and_no_run() {
+    // two ways of one road that should share a node and do not: their ends 3 m apart, no crossing and no shared node, so
+    // the pair meets in a junction cluster and the room within the pair's room of those ends is not measured
+    let members = vec![
+        Member::road("west", across(0.0, 200.0, 0.0), NONE, 6.0, 12.0),
+        Member::road("east", across(203.0, 400.0, -3.0), NONE, 6.0, 12.0),
+    ];
+    assert_eq!(conflicts(&members, &[], None), Vec::new());
+}
+
+#[test]
 fn a_fork_at_five_degrees_is_no_run_within_the_zone_but_past_its_cap() {
     // the through road runs east from the node; the bough leaves it at 5 degrees, straightens 8.7 m beside it and holds
     // that line: the arms never reach their 9 m, so the meet zone stops at its 120 m cap and the bough is measured past it
@@ -590,4 +619,304 @@ fn line_of_points() -> impl Strategy<Value = Vec<(f64, f64)>> {
             out
         },
     )
+}
+
+// --- the solve for one group (spec 5.3) ------------------------------------------------------------------------------
+
+use naves_core::corridor::{Cause, Hold, Params, ROOM_SLACK_M, Solution, solve};
+
+/// A straight track along x, 400 m.
+fn rail() -> Member {
+    Member::rail("track", across(0.0, 400.0, 0.0), NONE, 5.0, 115.0)
+}
+
+/// A 6 m road along the track, 2 m to its north, 300 m, both its ends 50 m inside the track's.
+fn road() -> Member {
+    Member::road("road", across(50.0, 350.0, 2.0), NONE, 6.0, 12.0)
+}
+
+/// The least distance between a point of `line` and `other`, in metres.
+fn min_distance(line: &[(f64, f64)], other: &[(f64, f64)]) -> f64 {
+    line.iter()
+        .filter_map(|p| naves_core::railclear::distance_to(*p, other))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The tightest bend of `line`, in metres: the smallest radius of the circles through three consecutive points.
+fn tightest_radius(line: &[(f64, f64)]) -> f64 {
+    line.windows(3)
+        .map(|w| match w {
+            [a, b, c] => naves_core::smooth::radius_at(*a, *b, *c),
+            _ => f64::INFINITY,
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The numbers of a solution as their bit patterns: two runs agree bit for bit or they do not.
+fn bits(s: &Solution) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for line in &s.lines {
+        for p in line {
+            out.push(p.0.to_bits());
+            out.push(p.1.to_bits());
+        }
+    }
+    for node in s.nodes.keys() {
+        out.push(u64::from_ne_bytes(node.to_ne_bytes()));
+    }
+    for moved in &s.moved_m {
+        out.push(moved.to_bits());
+    }
+    out
+}
+
+#[test]
+fn a_road_on_a_track_moves_until_the_track_has_its_room() {
+    // rail straight along x, 400 m; 6 m road along it 2 m to the north, 300 m, both ends 50 m inside;
+    // the road's ends are `NONE` nodes: free samples (Task 9 keeps that)
+    let s = solve(&[rail(), road()], &[], None, Params::FIRST).unwrap();
+    assert_eq!(s.lines[0], rail().line);
+    assert!(s.left.is_empty(), "{:?}", s.left);
+    // 6.0 to the edge + half the road (the rows ask for 9.0 + ROOM_SLACK_M)
+    assert!(min_distance(&s.lines[1][..], &rail().line) >= 9.0);
+    assert!(s.moved_m[1] >= 7.0, "it moved {}", s.moved_m[1]);
+    assert!(s.lines[1].iter().all(|p| p.1 > 0.0)); // still north of the track
+    assert!(tightest_radius(&s.lines[1]) >= 12.0);
+}
+
+#[test]
+fn the_ends_of_a_moved_line_stay_where_they_were_when_held() {
+    // the road's first 20 m lie on a bridge: held, and the move tapers out of them
+    let mut road = road();
+    road.holds.push(Hold {
+        from_m: 0.0,
+        to_m: 20.0,
+        cause: Cause::Bridge,
+        by: "bridge".to_owned(),
+    });
+    let s = solve(&[rail(), road], &[], None, Params::FIRST).unwrap();
+    let (first, last) = (s.lines[1][0], s.lines[1][s.lines[1].len() - 1]);
+    assert_close(first.0, 50.0);
+    assert_close(first.1, 2.0);
+    // the far end is free and goes with the move, and the middle has its room
+    assert!(last.1 > 9.0, "the far end is at {}", last.1);
+    let furthest = s.lines[1].iter().map(|p| p.1).fold(0.0, f64::max);
+    assert!(
+        furthest > 9.0,
+        "the road's furthest point is at y = {furthest}"
+    );
+    // and it grows out of the held end gently enough for the road's tightest bend
+    assert!(tightest_radius(&s.lines[1]) >= 12.0 - 1e-6);
+}
+
+#[test]
+fn a_member_far_from_any_neighbour_is_the_same_vec() {
+    let members = vec![
+        rail(),
+        Member::road("far", across(0.0, 300.0, 100.0), NONE, 6.0, 12.0),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert_eq!(s.lines[0], members[0].line);
+    assert_eq!(s.lines[1], members[1].line);
+    assert_eq!(s.moved_m, vec![0.0, 0.0]);
+    assert_eq!(s.left, Vec::new());
+    assert!(s.nodes.is_empty());
+}
+
+#[test]
+fn a_road_squeezed_from_both_sides_stays_between_and_is_reported() {
+    // tracks 10 m apart with a 6 m road between them: the 9 m of room each side cannot be made in 10 m
+    let members = vec![
+        Member::rail("south", across(0.0, 300.0, 0.0), NONE, 5.0, 115.0),
+        Member::rail("north", across(0.0, 300.0, 10.0), NONE, 5.0, 115.0),
+        Member::road("road", across(0.0, 300.0, 5.0), NONE, 6.0, 12.0),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    let ys: Vec<f64> = s.lines[2].iter().map(|p| p.1).collect();
+    assert!(
+        ys.iter().all(|y| *y > 0.0 && *y < 10.0),
+        "the road is at {ys:?}"
+    );
+    assert!(s.moved_m[2] < 0.5, "the road moved {} m", s.moved_m[2]);
+    // the two runs are the road against each of the tracks
+    assert_eq!(s.left.len(), 2, "{:?}", s.left);
+    assert!(s.left.iter().all(|run| run.b == 2), "{:?}", s.left);
+    assert!(s.left.iter().all(|run| run.short_m > 3.0), "{:?}", s.left);
+}
+
+#[test]
+fn a_road_crossing_twice_keeps_both_crossings() {
+    let members = vec![
+        Member::rail("track", across(0.0, 300.0, 0.0), NONE, 5.0, 115.0),
+        Member::road(
+            "twice",
+            vec![(60.0, -40.0), (60.0, 40.0), (100.0, 40.0), (100.0, -40.0)],
+            NONE,
+            6.0,
+            12.0,
+        ),
+    ];
+    let before = crossings(&members);
+    assert_eq!(before.values().copied().collect::<Vec<_>>(), vec![2]);
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    let moved: Vec<Member> = members
+        .iter()
+        .zip(&s.lines)
+        .map(|(member, line)| Member {
+            line: line.clone(),
+            ..member.clone()
+        })
+        .collect();
+    assert_eq!(crossings(&moved), before);
+}
+
+#[test]
+fn a_road_beside_an_obstacle_moves_and_the_obstacle_s_room_is_kept() {
+    // a square lake 1 m from the road: half the road (3.0), its verge (1.5) and the lake's berm (1.0) are 5.5 m
+    let lake = Obstacle {
+        id: "lake".to_owned(),
+        outline: vec![
+            (0.0, 5.0),
+            (300.0, 5.0),
+            (300.0, 200.0),
+            (0.0, 200.0),
+            (0.0, 5.0),
+        ],
+        margin_m: 1.0,
+    };
+    let members = vec![Member::road(
+        "road",
+        across(0.0, 300.0, 4.0),
+        NONE,
+        6.0,
+        12.0,
+    )];
+    let s = solve(&members, std::slice::from_ref(&lake), None, Params::FIRST).unwrap();
+    assert!(s.moved_m[0] > 4.0, "the road moved {}", s.moved_m[0]);
+    assert!(s.left.is_empty(), "{:?}", s.left);
+    // the row asks for the room plus ROOM_SLACK_M, and the slack's own cost gives a fraction of a millimetre of it back
+    let distance = min_distance(&s.lines[0], &lake.outline);
+    assert!(
+        distance >= 5.5 + ROOM_SLACK_M - 0.01,
+        "the road is {distance} m from the lake"
+    );
+    // and it moved away from the lake, not into it
+    assert!(s.lines[0].iter().all(|p| p.1 < 4.0));
+}
+
+#[test]
+fn a_move_stops_at_the_member_s_limit() {
+    // a bed 50 m wide needs 31.5 m of room from the road's centre: more than the 20 m a road may move
+    let members = vec![
+        Member::rail("wide", across(0.0, 400.0, 0.0), NONE, 50.0, 115.0),
+        road(),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert!(
+        s.moved_m[1] <= 20.0 + 1e-6,
+        "the road moved {}",
+        s.moved_m[1]
+    );
+    assert!(s.moved_m[1] > 19.5, "the road moved {}", s.moved_m[1]);
+    assert_ne!(s.left, Vec::new());
+}
+
+#[test]
+fn with_rails_free_the_rail_takes_a_sixteenth_of_a_six_metre_road_s_move() {
+    // level ground, both free: the moves split as the weights do, 1 (the road's width / 6) to 16 (the track's)
+    let s = solve(&[rail(), road()], &[], None, Params::SECOND).unwrap();
+    let ratio = s.moved_m[0] / s.moved_m[1];
+    assert!(
+        (ratio - 1.0 / 16.0).abs() <= 0.2 / 16.0,
+        "the track took {ratio} of the road's move"
+    );
+}
+
+#[test]
+fn a_road_whose_end_lies_on_another_road_does_not_move() {
+    // a side road ends on the middle of a through road, neither end at a node: a second contact, no room rows there, so
+    // the solve leaves both lines as they are
+    let members = vec![
+        Member::road("through", across(0.0, 400.0, 0.0), NONE, 6.0, 12.0),
+        Member::road("side", vec![(200.0, 0.0), (200.0, -150.0)], NONE, 6.0, 12.0),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert_eq!(s.lines[0], members[0].line);
+    assert_eq!(s.lines[1], members[1].line);
+    assert_eq!(s.moved_m, vec![0.0, 0.0]);
+}
+
+#[test]
+fn two_ends_a_few_metres_apart_do_not_move() {
+    // the same junction cluster through the solve: the two ways keep their lines, and nothing is left short
+    let members = vec![
+        Member::road("west", across(0.0, 200.0, 0.0), NONE, 6.0, 12.0),
+        Member::road("east", across(203.0, 400.0, -3.0), NONE, 6.0, 12.0),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert_eq!(s.lines[0], members[0].line);
+    assert_eq!(s.lines[1], members[1].line);
+    assert_eq!(s.moved_m, vec![0.0, 0.0]);
+}
+
+#[test]
+fn the_same_input_gives_the_same_bits() {
+    let members = vec![rail(), road()];
+    let first = solve(&members, &[], None, Params::SECOND).unwrap();
+    let second = solve(&members, &[], None, Params::SECOND).unwrap();
+    assert_eq!(bits(&first), bits(&second));
+    // the solve reads no map and starts no thread of its own, so the same group is the same group however often it runs
+    assert_eq!(
+        bits(&first),
+        bits(&solve(&members, &[], None, Params::SECOND).unwrap())
+    );
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 24,
+        rng_seed: RngSeed::Fixed(0x6e61_7665_735f_3064),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
+            "tests/proptest-regressions/corridor-solve.txt",
+        ))),
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn members_never_swap_sides_and_stay_finite(lines in proptest::collection::vec(line_of_points(), 0..3)) {
+        let surface = |p: (f64, f64)| 100.0 + (p.0 * 0.5).sin() * 3.0;
+        let members: Vec<Member> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, points)| {
+                if i % 2 == 0 {
+                    Member::road(&format!("road{i}"), points.clone(), NONE, 6.0, 12.0)
+                } else {
+                    Member::rail(&format!("rail{i}"), points.clone(), NONE, 5.0, 115.0)
+                }
+            })
+            .collect();
+        let before = crossings(&members);
+        let solution = solve(&members, &[], Some(&Ground(&surface)), Params::SECOND).unwrap();
+        prop_assert_eq!(solution.lines.len(), members.len());
+        for (moved, member) in solution.moved_m.iter().zip(&members) {
+            prop_assert!(moved.is_finite(), "a member moved {moved} m");
+            prop_assert!(*moved <= member.max_move_m + 1e-6, "a member moved {moved} m");
+        }
+        for line in &solution.lines {
+            for p in line {
+                prop_assert!(p.0.is_finite() && p.1.is_finite(), "a point is {p:?}");
+            }
+        }
+        // no crossing appeared or disappeared: the room rows and the slack's bound keep the two sides apart
+        let moved: Vec<Member> = members
+            .iter()
+            .zip(&solution.lines)
+            .map(|(member, line)| Member {
+                line: line.clone(),
+                ..member.clone()
+            })
+            .collect();
+        prop_assert_eq!(crossings(&moved), before);
+    }
 }

@@ -11,8 +11,9 @@
 //! [`Run`]. Two places are no neighbourhood: a **crossing**, where two lines meet at an angle — the crossing zone of rulings
 //! R59 and R61 (as long as the crossing angle needs) is skipped, so a road that crosses a track is not measured as if it ran
 //! along it, and a road that crosses and then runs along is measured from where the zone ends — and a **meet**, an end that two
-//! members share (the same node id, or the same place), where the two lines only touch: the arms of a junction are held by its
-//! node and are not measured against each other (spec 5.4). A meet zone follows the arms outwards from the node instead of
+//! members share (the same node id, the same place, or — a second contact — an end that stands within the pair's room of the
+//! other's line), where the two lines only touch: the arms of a junction are held by its node and are not measured against
+//! each other (spec 5.4). A meet zone follows the arms outwards from the node instead of
 //! being a circle around it, and ends where each arm has the room it needs there; where the arms are still closer than their
 //! room that far out it stops at [`MEET_REACH_MAX_M`], and past that the arms are measured as lines that run beside each
 //! other.
@@ -167,11 +168,16 @@ pub fn conflicts(
 
 /// The pairs of samples that are neighbours (spec 5.2), for the solve: the index of a member, the sample along it, the
 /// index of the member that is its neighbour there and the nearest sample of that one, so `(a, k, b, m)` is the sample `k`
-/// of member `a` and the sample `m` of member `b`.
+/// of member `a` and the sample `m` of member `b`, with `a < b`.
 ///
 /// The two samples are neighbours where the other's centre line is within its room and twenty metres, and not inside a
 /// crossing zone or a meet zone. The room is the one on level ground: a neighbourhood is decided on the lines, before the
 /// solve knows where the two will stand. Two stretches of track are no neighbourhood either (see the module doc).
+///
+/// Every sample of both members is walked, so that a sample the pair of its neighbour's nearest one misses — two members
+/// whose samples fall between each other's — is a pair of its own: the solve asks the room at every free sample, and a
+/// sample without a pair would be one it pulls home while its neighbours stay out. The list is sorted and without
+/// duplicates, so that the same group gives the same rows in the same order.
 #[must_use]
 pub fn neighbours(members: &[Member]) -> Vec<(usize, usize, usize, usize)> {
     let walks: Vec<Walk> = members.iter().map(|m| Walk::of(&m.line)).collect();
@@ -185,7 +191,7 @@ pub fn neighbours(members: &[Member]) -> Vec<(usize, usize, usize, usize)> {
                 let Owner::Member(j) = owner else {
                     continue;
                 };
-                if j <= i {
+                if j == i {
                     continue;
                 }
                 let (Some(other), Some(other_walk)) = (members.get(j), walks.get(j)) else {
@@ -207,9 +213,16 @@ pub fn neighbours(members: &[Member]) -> Vec<(usize, usize, usize, usize)> {
                 if d > need + NEIGHBOUR_REACH_M {
                     continue;
                 }
+                // a zone reaches along the member the pair was given first, so it is always built for the lower index
+                let (first, first_walk, second, second_walk) = if i < j {
+                    (member, walk, other, other_walk)
+                } else {
+                    (other, other_walk, member, walk)
+                };
+                let key = (i.min(j), i.max(j));
                 let zone = zones
-                    .entry((i, j))
-                    .or_insert_with(|| zones_between(member, walk, other, other_walk, None));
+                    .entry(key)
+                    .or_insert_with(|| zones_between(first, first_walk, second, second_walk, None));
                 if zone.iter().any(|z| z.holds_a(sample.at)) {
                     continue;
                 }
@@ -220,10 +233,12 @@ pub fn neighbours(members: &[Member]) -> Vec<(usize, usize, usize, usize)> {
                 if zone.iter().any(|z| z.holds_b(there.at)) {
                     continue;
                 }
-                out.push((i, k, j, m));
+                out.push(if i < j { (i, k, j, m) } else { (j, m, i, k) });
             }
         }
     }
+    out.sort_unstable();
+    out.dedup();
     out
 }
 
@@ -482,6 +497,18 @@ fn zones_between(
             along_b: meet_reach(b, walk_b, place, a, walk_a, ground),
         })
         .collect();
+    // a second contact: an end that stands within the room of the other's line without a shared node
+    for (place, room_m) in second_contacts(a, walk_a, b, walk_b) {
+        if out.iter().any(|zone| dist(zone.at, place) <= MEET_M) {
+            continue;
+        }
+        let reach = room_m.min(MEET_REACH_MAX_M);
+        out.push(Zone {
+            at: place,
+            along_a: reach,
+            along_b: reach,
+        });
+    }
     let neighbour = Neighbour {
         line: b.line.clone(),
         half_width: length(b.half_m),
@@ -569,6 +596,54 @@ fn ends(member: &Member) -> [(Option<Pt>, i64); 2] {
         (member.line.first().copied(), first),
         (member.line.last().copied(), last),
     ]
+}
+
+/// The ends of two members of the same kind that stand within the room of each other's line without a shared node (the
+/// plan's second-contacts ruling), each with the room it needs there: an end that lies on the other's line — a T whose arms
+/// carry no node id — and two ends a few metres apart in a junction cluster, which OpenStreetMap left without the node they
+/// should share. The room is the larger of the two figures the pair gives, on level ground.
+///
+/// Two stretches of track are no corridor pair at all (see the module doc), and an end of a road at a track is a crossing,
+/// a culvert or a bridge (spec 5.4) and not the arm of a junction: the zone of the crossing is the one it has. So only two
+/// members of the same kind, road and road or water and water, have a second contact.
+///
+/// The zone is as wide as the room the pair needs there and no wider than [`MEET_REACH_MAX_M`]: an end within that of its
+/// neighbour has no room to make, while the lines beside it that really run along each other are measured as they are.
+fn second_contacts(a: &Member, walk_a: &Walk, b: &Member, walk_b: &Walk) -> Vec<(Pt, f64)> {
+    if a.kind != b.kind || a.kind == Kind::Rail {
+        return Vec::new();
+    }
+    let mut out: Vec<(Pt, f64)> = Vec::new();
+    for (member, walk, other, other_walk) in [(a, walk_a, b, walk_b), (b, walk_b, a, walk_a)] {
+        for end in [walk.samples.first(), walk.samples.last()]
+            .into_iter()
+            .flatten()
+        {
+            let Some((foot, d)) = nearest(end.at, &other.line) else {
+                continue;
+            };
+            let Some((_, there)) = nearest_sample(other_walk, foot) else {
+                continue;
+            };
+            let left = left_of(end.dir, end.at, foot);
+            let need = room(member, end.along_m, other, there.along_m, left, 0.0).max(room(
+                other,
+                there.along_m,
+                member,
+                end.along_m,
+                !left,
+                0.0,
+            ));
+            if d > need + SHORT_TOLERANCE_M {
+                continue;
+            }
+            if out.iter().any(|(place, _)| dist(*place, end.at) <= MEET_M) {
+                continue;
+            }
+            out.push((end.at, need));
+        }
+    }
+    out
 }
 
 /// The places where two members meet: an end of both, at the same node id (neither [`NO_NODE`]) or at the same place
