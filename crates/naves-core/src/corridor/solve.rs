@@ -8,7 +8,9 @@
 //!
 //! **Unknowns:** the sideways offset of every free sample, along its own left normal, and one slack for every room row. A
 //! sample is free in the part of its member that has a neighbour plus [`TAPER_M`] on each side, and nowhere a [`super::Hold`]
-//! covers it; every other sample is an unknown that may not move, so that a row can name it like any other.
+//! covers it; only the samples of that window and the one on each side of them are unknowns, so a kilometre of line beyond
+//! it costs nothing — a row that names such a sample names one that does not move. A sample that may not move is a variable
+//! bounded to zero, so that a row can name it like any other.
 //!
 //! **Cost:** the move cost of spec 4.4, `weight × o²`, which is what splits a shortfall between two members by their weights;
 //! [`SHIFT_COST`] on the change of the offset between two neighbouring samples, so that a move is a long, even shift and not
@@ -16,17 +18,18 @@
 //!
 //! **Rows:** the **room rows** from [`super::neighbours`], `distance + n · (move(b) − move(a)) + slack ≥ room` with `n` the
 //! unit vector from `a`'s sample to `b`'s, and `0 ≤ slack ≤ room` — the last bound is what keeps a member on its side, so
-//! that two members never swap; the **bend rows**, the second difference of the offset plus the line's own, within the
-//! member's tightest bend wherever the line was within it before; the **bounds**, `±max_move_m`; and `0 ≤ o` at every sample
-//! that does not move. With [`Params::rails_free`] the railway additionally moves no more than
-//! [`Params::rail_slope_per_m`] per metre along its line, and no tighter than [`Params::rail_radius_factor`] times its
-//! tightest arc.
+//! that two members never swap; the **bend rows**, the discrete curvature of the moved line against the member's tightest
+//! bend wherever the line was within it before; the **bounds**, `±max_move_m`; and `0 ≤ o` at every sample that does not
+//! move. With [`Params::rails_free`] the railway additionally moves no more than [`Params::rail_slope_per_m`] per metre along
+//! its line, and no tighter than [`Params::rail_radius_factor`] times its tightest arc.
 //!
 //! Two things are added on top of the spec's rows. A lake, a pond or a river drawn as an area is an [`super::Obstacle`]
 //! that never moves (spec 4.3), so it has a room row of its own with its move fixed at zero: its room is made by the member
-//! that runs beside it. And where the room depends on the height between two members (spec 4.2), a row asks for the room
-//! with the slope of the ground only where a pair would be short with it — the neighbourhood itself is decided on level
-//! ground (the plan's ruling), so a row does not ask for slope room the measurement would not report.
+//! that runs beside it, and a member that is clear of it before the solve gets the row as well, so that no move of it can
+//! take it into the room it does not need to give up. And where the room depends on the height between two members (spec
+//! 4.2), a row asks for the room with the slope of the ground only where a pair would be short with it — the neighbourhood
+//! itself is decided on level ground (the plan's ruling), so a row does not ask for slope room the measurement would not
+//! report.
 //!
 //! A group whose program has no solution keeps its lines, and its shortfalls are returned in [`Solution::left`]: the room is
 //! then reported, not made. [`CorridorError`] is for input that cannot be posed at all (a coordinate that is not a number, a
@@ -40,7 +43,7 @@ use crate::qp::{self, Problem, Row};
 use crate::railclear::{SHORT_TOLERANCE_M, densify, nearest};
 use crate::smooth::{radius_at, simplify_line};
 
-use super::{Ground, Kind, Member, Obstacle, Pt, Run, conflicts, neighbours, room};
+use super::{Ground, Kind, Member, Obstacle, Pt, Run, Side, conflicts, neighbours, room};
 
 /// How far beyond the part of a member that has a neighbour the member is still free, in metres (spec 5.2): the move tapers
 /// out over this much of the line on each side, and the rest of it is not a variable.
@@ -63,6 +66,11 @@ const NO_MOVE_M: f64 = 0.01;
 
 /// The tolerance a moved line is simplified to, in metres (spec 5.3): a densified line comes back as the line it is.
 const SIMPLIFY_M: f64 = 0.05;
+
+/// How close two members may lie and still leave no direction from one to the other worth reading, in metres: nearer than
+/// this the room row takes the side the moving sample's own normal gives, so that a track lying on a road is moved off it the
+/// same way on every run. A centimetre, the tolerance the measurement works to.
+const NO_DIRECTION_M: f64 = SHORT_TOLERANCE_M;
 
 /// How the solve is posed: spec 5.3's two passes and the retry of the second.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -141,33 +149,33 @@ pub fn solve(
     posed(members)?;
     let walks: Vec<Walked> = members.iter().map(Walked::of).collect();
     let pairs = neighbours(members);
-    // what is short of an obstacle, whoever may move: a member held at a lake has no room to make and no window either
-    let mut against = against(members, &walks, obstacles);
-    let windowed = windows(&walks, &pairs, &against);
+    // what is short of an obstacle already: it is what the free window is grown from, and nothing else
+    let short_of_an_obstacle = against(members, &walks, obstacles);
+    let windowed = windows(&walks, &pairs, &short_of_an_obstacle);
     let free: Vec<Vec<bool>> = members
         .iter()
         .zip(&walks)
         .zip(&windowed)
         .map(|((member, walk), window)| walk.free(member, *window, params))
         .collect();
-    against.retain(|short| {
-        free.get(short.member)
-            .and_then(|may| may.get(short.sample))
-            .copied()
-            .unwrap_or(false)
-    });
-    let unknowns: usize = walks.iter().map(|walk| walk.at.len()).sum();
-    let mut offsets: Vec<Vec<usize>> = Vec::with_capacity(members.len());
+    let unknown = unknown_of(&walks, &free);
     let mut cursor = 0;
-    for walk in &walks {
-        offsets.push((cursor..cursor + walk.at.len()).collect());
-        cursor += walk.at.len();
+    for ids in &unknown {
+        cursor += ids.iter().filter(|id| id.is_some()).count();
     }
-    // every room the solve asks for is an unknown of its own: one that cannot be posed at all is none
-    let rooms = rooms(members, &walks, &pairs, &against, &offsets, ground);
-    let mut problem = Problem::new(unknowns + rooms.len());
-    for ((member, may), ids) in members.iter().zip(&free).zip(&offsets) {
-        for (k, &id) in ids.iter().enumerate() {
+    let mut rooms: Vec<Requirement> = Vec::new();
+    for &pair in &pairs {
+        if let Some(room) = neighbour_room(pair, members, &walks, &unknown, ground) {
+            rooms.push(room);
+        }
+    }
+    rooms.extend(obstacle_rooms(members, &walks, &free, &unknown, obstacles));
+    let mut problem = Problem::new(cursor + rooms.len());
+    for ((member, may), ids) in members.iter().zip(&free).zip(&unknown) {
+        for (k, id) in ids.iter().enumerate() {
+            let Some(&id) = id.as_ref() else {
+                continue;
+            };
             let here = may.get(k).copied().unwrap_or(false);
             // a sample that does not move is an unknown that is zero: a row names it like any other
             let bound = if here {
@@ -188,21 +196,24 @@ pub fn solve(
         for k in 1..ids.len() {
             let both_free =
                 may.get(k - 1).copied().unwrap_or(false) && may.get(k).copied().unwrap_or(false);
-            if let (true, Some(&before), Some(&here)) = (both_free, ids.get(k - 1), ids.get(k)) {
-                problem.add_square(SHIFT_COST, &[(before, 1.0), (here, -1.0)], 0.0);
+            if let (Some(Some(before)), Some(Some(here))) = (ids.get(k - 1), ids.get(k))
+                && both_free
+            {
+                problem.add_square(SHIFT_COST, &[(*before, 1.0), (*here, -1.0)], 0.0);
             }
         }
     }
-    bend_rows(&mut problem, members, &walks, &offsets, params);
+    bend_rows(&mut problem, members, &walks, &unknown, params);
+    slope_rows(&mut problem, members, &walks, &unknown, params);
     for (k, room) in rooms.iter().enumerate() {
-        push_room_row(&mut problem, unknowns + k, room);
+        push_room_row(&mut problem, cursor + k, room);
     }
     // a group whose program does not solve keeps its lines and reports what it lacks: that is no input error
     let Ok(x) = qp::solve(&problem) else {
         return Ok(left_as_they_are(members, obstacles, ground));
     };
     Ok(finish(
-        members, &walks, &offsets, &free, &x, obstacles, ground,
+        members, &walks, &unknown, &free, &x, obstacles, ground,
     ))
 }
 
@@ -265,7 +276,7 @@ struct Walked {
 }
 
 impl Walked {
-    /// The samples of `member`'s line, one every [`STEP_M`] metres at most.
+    /// The samples of `member`'s line, one every [`super::STEP_M`] metres at most.
     fn of(member: &Member) -> Walked {
         let points = densify(&member.line);
         let mut at: Vec<Pt> = Vec::with_capacity(points.len());
@@ -386,19 +397,37 @@ fn windows(
         .collect()
 }
 
-/// A free sample that stands closer than its room to an obstacle's outline (spec 4.2, an obstacle has no line that bends).
+/// The unknown of each sample's offset: one for every sample of a member's window and for the sample on each side of it, and
+/// none for the rest of the line, which keeps its own place without a variable of its own.
+fn unknown_of(walks: &[Walked], free: &[Vec<bool>]) -> Vec<Vec<Option<usize>>> {
+    let mut out: Vec<Vec<Option<usize>>> = Vec::with_capacity(walks.len());
+    let mut cursor = 0;
+    for (walk, may) in walks.iter().zip(free) {
+        let mut ids: Vec<Option<usize>> = vec![None; walk.at.len()];
+        if let Some(first) = may.iter().position(|here| *here) {
+            let last = may.iter().rposition(|here| *here).unwrap_or(first);
+            let lo = first.saturating_sub(1);
+            let hi = (last + 1).min(walk.at.len().saturating_sub(1));
+            for k in lo..=hi {
+                if let Some(slot) = ids.get_mut(k) {
+                    *slot = Some(cursor);
+                    cursor += 1;
+                }
+            }
+        }
+        out.push(ids);
+    }
+    out
+}
+
+/// A free sample that stands closer than its room to an obstacle's outline (spec 4.2, an obstacle has no line that bends):
+/// what the free window is grown from, no more.
 #[derive(Debug)]
 struct Against {
     /// The index of the member, into the members the solve was given.
     member: usize,
     /// The index of the sample along it.
     sample: usize,
-    /// The nearest point of the obstacle's outline, in map metres.
-    foot: Pt,
-    /// How far the sample is from it, in metres.
-    distance: f64,
-    /// The room the member needs to it there, in metres.
-    need: f64,
 }
 
 /// The samples that are closer than their room to an obstacle: the member's half width, its own margin and the obstacle's
@@ -409,53 +438,49 @@ fn against(members: &[Member], walks: &[Walked], obstacles: &[Obstacle]) -> Vec<
     let boxes: Vec<Option<(Pt, Pt)>> = obstacles.iter().map(|o| bounds(&o.outline)).collect();
     let mut out: Vec<Against> = Vec::new();
     for (index, (member, walk)) in members.iter().zip(walks).enumerate() {
-        let reach = walk
-            .along_m
-            .iter()
-            .map(|&along| {
-                length_m(member.half_at(along, super::Side::Left))
-                    .max(length_m(member.half_at(along, super::Side::Right)))
-            })
-            .fold(0.0, f64::max)
-            + length_m(member.margin_m);
         for (k, &at) in walk.at.iter().enumerate() {
+            let room = widest(member, walk, k);
             for (obstacle, bounds) in obstacles.iter().zip(&boxes) {
-                let room = reach + length_m(obstacle.margin_m);
-                if bounds.is_some_and(|(min, max)| {
-                    let dx = (min.0 - at.0).max(at.0 - max.0).max(0.0);
-                    let dy = (min.1 - at.1).max(at.1 - max.1).max(0.0);
-                    dx.hypot(dy) > room + SHORT_TOLERANCE_M
-                }) {
+                let reach = room + length_m(obstacle.margin_m);
+                if beyond(*bounds, at, reach) {
                     continue;
                 }
                 let Some((foot, distance)) = nearest(at, &obstacle.outline) else {
                     continue;
                 };
-                if distance > room + SHORT_TOLERANCE_M {
-                    continue;
-                }
-                let side = if normal_side(walk, k, foot) {
-                    super::Side::Left
-                } else {
-                    super::Side::Right
-                };
-                let need =
-                    length_m(member.half_at(walk.along_m.get(k).copied().unwrap_or(0.0), side))
-                        + length_m(member.margin_m)
-                        + length_m(obstacle.margin_m);
+                let need = need_of(member, walk, k, foot, obstacle);
                 if need - distance > SHORT_TOLERANCE_M {
                     out.push(Against {
                         member: index,
                         sample: k,
-                        foot,
-                        distance,
-                        need,
                     });
+                    break;
                 }
             }
         }
     }
     out
+}
+
+/// The room `member` needs at its sample `k` to the point `foot` of an obstacle's outline: its half width on that side, its
+/// own margin and the obstacle's margin (spec 4.2 and 4.3).
+fn need_of(member: &Member, walk: &Walked, k: usize, foot: Pt, obstacle: &Obstacle) -> f64 {
+    let side = if normal_side(walk, k, foot) {
+        Side::Left
+    } else {
+        Side::Right
+    };
+    let along = walk.along_m.get(k).copied().unwrap_or(0.0);
+    length_m(member.half_at(along, side)) + length_m(member.margin_m) + length_m(obstacle.margin_m)
+}
+
+/// The widest room `member` can need at its sample `k` to anything that adds no margin of its own: the larger of its two
+/// sides there plus its own margin, which bounds every obstacle's row from that sample.
+fn widest(member: &Member, walk: &Walked, k: usize) -> f64 {
+    let along = walk.along_m.get(k).copied().unwrap_or(0.0);
+    let left = length_m(member.half_at(along, Side::Left));
+    let right = length_m(member.half_at(along, Side::Right));
+    left.max(right) + length_m(member.margin_m)
 }
 
 /// The corner points of an outline's bounding box, `None` for an outline without a point.
@@ -470,12 +495,22 @@ fn bounds(outline: &[Pt]) -> Option<(Pt, Pt)> {
     Some((min, max))
 }
 
-/// Which side of the line sample `k` a point `to` lies on: `true` for its left.
+/// Whether `at` lies further than `reach` from a bounding box, in metres.
+fn beyond(bounds: Option<(Pt, Pt)>, at: Pt, reach: f64) -> bool {
+    bounds.is_some_and(|(min, max)| {
+        let dx = (min.0 - at.0).max(at.0 - max.0).max(0.0);
+        let dy = (min.1 - at.1).max(at.1 - max.1).max(0.0);
+        dx.hypot(dy) > reach + SHORT_TOLERANCE_M
+    })
+}
+
+/// Which side of the line sample `k` a point `to` lies on: `true` for its left. The normal is the left unit normal, so the
+/// sign of `normal · (to − at)` is the sign of the measure's `left_of`.
 fn normal_side(walk: &Walked, k: usize, to: Pt) -> bool {
     let (Some(&at), Some(&normal)) = (walk.at.get(k), walk.normal.get(k)) else {
         return false;
     };
-    normal.0 * (to.1 - at.1) - normal.1 * (to.0 - at.0) > 0.0
+    normal.0 * (to.0 - at.0) + normal.1 * (to.1 - at.1) > 0.0
 }
 
 /// Whether `q` is the first or the last point of `line`.
@@ -495,135 +530,73 @@ fn unit(from: Pt, to: Pt) -> Pt {
     }
 }
 
-/// Adds the bend rows of every member: the second difference of the offset, plus the line's own second difference along its
-/// normal, stays within the member's tightest bend wherever the line was within it before (spec 5.3). A railway may use
-/// [`Params::rail_radius_factor`] times that arc.
-fn bend_rows(
-    problem: &mut Problem,
-    members: &[Member],
-    walks: &[Walked],
-    offsets: &[Vec<usize>],
-    params: Params,
-) {
-    for ((member, walk), ids) in members.iter().zip(walks).zip(offsets) {
-        let factor = if member.kind == Kind::Rail {
-            params.rail_radius_factor
-        } else {
-            1.0
-        };
-        let radius = length_m(member.min_radius_m) * length_m(factor);
-        if radius <= 0.0 {
-            continue;
-        }
-        for k in 1..ids.len().saturating_sub(1) {
-            let (Some(&before), Some(&here), Some(&after)) =
-                (walk.at.get(k - 1), walk.at.get(k), walk.at.get(k + 1))
-            else {
-                continue;
-            };
-            // only where the line was within its bend before: a move must not make a line tighter than it was allowed
-            // to be, and a line already tighter than that has no room to make here
-            if radius_at(before, here, after) < radius {
-                continue;
-            }
-            let step = dist(before, here).min(dist(here, after));
-            if step <= 0.0 {
-                continue;
-            }
-            let (Some(own), Some(&left), Some(&middle), Some(&right)) = (
-                walk.normal.get(k).map(|normal| {
-                    normal.0 * (before.0 - 2.0 * here.0 + after.0)
-                        + normal.1 * (before.1 - 2.0 * here.1 + after.1)
-                }),
-                ids.get(k - 1),
-                ids.get(k),
-                ids.get(k + 1),
-            ) else {
-                continue;
-            };
-            let allowed = step * step / radius;
-            problem.rows.push(Row {
-                terms: vec![(left, 1.0), (middle, -2.0), (right, 1.0)],
-                lo: -allowed - own,
-                hi: allowed - own,
-            });
-        }
-    }
-}
-
-/// One room the solve asks for: a sample of a member that needs `need` metres to what it keeps clear of, `distance` metres
-/// away, and the row that says so (spec 5.3).
+/// One room the solve asks for: the row that says a sample of a member keeps `need` metres from something it stands
+/// `distance` metres from, and the unknowns the row names with their coefficients (spec 5.3).
 #[derive(Debug)]
 struct Requirement {
-    /// The unknown of the sample's own offset.
-    offset: usize,
-    /// How the sample's offset changes the distance: `n · normal`, positive where moving it away from what it keeps clear of
-    /// lengthens the distance.
-    own: f64,
-    /// The unknown of the other member's sample and how its offset changes the distance (`n · normal`); `None` for an
-    /// obstacle, which never moves.
-    other: Option<(usize, f64)>,
+    /// The unknowns of the row, without its slack: the offsets whose move changes the distance.
+    terms: Vec<(usize, f64)>,
     /// How far the sample stands from what it keeps clear of, in metres.
     distance: f64,
     /// The room it needs there, in metres.
     need: f64,
 }
 
-/// The rooms the solve asks for (spec 5.3): one for every neighbour pair, and one for every free sample that is short of an
-/// obstacle.
+/// The room of one neighbour pair, `None` where no row can be posed.
 ///
-/// A pair gives `distance + n · (move(b) − move(a)) + slack ≥ room`, with `n` the unit vector from `a`'s sample to the
-/// nearest point of `b`'s line, and `0 ≤ slack ≤ room` — the last bound is what keeps a member on its side, so that two
-/// members never swap and no crossing appears or disappears. The room is the larger of the two figures the pair gives on
-/// level ground (the plan's ruling); with `ground` it is the one the slope of the two surfaces asks for where the pair is
-/// short with that one, and the level one elsewhere — the neighbourhood was decided on level ground.
+/// The row is measured from the first member's sample to the second's line. Where that foot is an end of the second's line —
+/// which is what a road's own end looks like from the track beside it — the row is measured from the second's sample to the
+/// first's line instead, where the foot is inside it; otherwise the two ends of a line would be the places of it that never
+/// have to make their room, and a road beside a track would sag back at both ends by however the two sample sets fall.
 ///
-/// A pair whose nearest point is an end of the other's line is no room to ask for, and neither is one whose room is not a
-/// number: those are left out, and the measurement still reports them.
-fn rooms(
-    members: &[Member],
-    walks: &[Walked],
-    pairs: &[(usize, usize, usize, usize)],
-    against: &[Against],
-    offsets: &[Vec<usize>],
-    ground: Option<&Ground<'_>>,
-) -> Vec<Requirement> {
-    let mut out: Vec<Requirement> = Vec::new();
-    for &pair in pairs {
-        if let Some(room) = neighbour_room(pair, members, walks, offsets, ground) {
-            out.push(room);
-        }
-    }
-    for short in against {
-        if let Some(room) = obstacle_room(short, walks, offsets) {
-            out.push(room);
-        }
-    }
-    out
-}
-
-/// The room of one neighbour pair, `None` where it cannot be posed.
+/// A road that dead-ends inside the other member's room at an angle has no row at all: the foot of the pair on one line is
+/// that line's end, and the other's sample's foot is the road's own end. Nothing can be asked of it here, so the room it
+/// lacks there is reported by the measurement ([`Solution::left`]) and is for the junction's node (plan Task 9) and the
+/// findings (plan Task 15) to settle.
 fn neighbour_room(
     pair: (usize, usize, usize, usize),
     members: &[Member],
     walks: &[Walked],
-    offsets: &[Vec<usize>],
+    unknown: &[Vec<Option<usize>>],
+    ground: Option<&Ground<'_>>,
+) -> Option<Requirement> {
+    room_from(pair, true, members, walks, unknown, ground)
+        .or_else(|| room_from(pair, false, members, walks, unknown, ground))
+}
+
+/// The room row of one neighbour pair, measured from its first member to its second with `toward_second`, or from the second
+/// to the first without it; `None` where it cannot be posed: the foot is an end of the other's line, the room is not a
+/// number, or no sample the row names can move.
+///
+/// The sample of the other side named by the pair is only where its line is read from: the row reads that member where the
+/// foot is, between the two samples there, so that a curve is not read as a staircase.
+fn room_from(
+    pair: (usize, usize, usize, usize),
+    toward_second: bool,
+    members: &[Member],
+    walks: &[Walked],
+    unknown: &[Vec<Option<usize>>],
     ground: Option<&Ground<'_>>,
 ) -> Option<Requirement> {
     let (first, first_sample, second, second_sample) = pair;
-    let (member_a, member_b) = (members.get(first)?, members.get(second)?);
-    let (walk_a, walk_b) = (walks.get(first)?, walks.get(second)?);
-    let at = *walk_a.at.get(first_sample)?;
-    let along_a = *walk_a.along_m.get(first_sample)?;
-    let along_b = *walk_b.along_m.get(second_sample)?;
+    let (from_member, from_sample, to_member, to_sample) = if toward_second {
+        (first, first_sample, second, second_sample)
+    } else {
+        (second, second_sample, first, first_sample)
+    };
+    let member_a = members.get(from_member)?;
+    let member_b = members.get(to_member)?;
+    let walk_a = walks.get(from_member)?;
+    let walk_b = walks.get(to_member)?;
+    let at = *walk_a.at.get(from_sample)?;
     let (foot, distance) = nearest(at, &member_b.line)?;
-    // a foot at the very end of the other's line is no room to ask for: there the distance is the distance to a point,
-    // which grows more slowly than this row would have it, so the row would push the member out for nothing. The samples
-    // beside it ask the room, and the measurement still reports what is short at the arm's end (spec 5.4).
     if at_an_end(&member_b.line, foot) {
         return None;
     }
-    let left = normal_side(walk_a, first_sample, foot);
+    let (low, high, blend) = samples_around(walk_b, to_sample, foot)?;
+    let left = normal_side(walk_a, from_sample, foot);
+    let along_a = *walk_a.along_m.get(from_sample)?;
+    let along_b = along_m(walk_b, low, high, blend);
     let level = room(member_a, along_a, member_b, along_b, left, 0.0)
         .max(room(member_b, along_b, member_a, along_a, !left, 0.0));
     let need = match ground {
@@ -642,54 +615,160 @@ fn neighbour_room(
     if !need.is_finite() || !distance.is_finite() {
         return None;
     }
-    let towards = unit(at, foot);
     let normal_a = walk_a
         .normal
-        .get(first_sample)
+        .get(from_sample)
         .copied()
         .unwrap_or((0.0, 0.0));
-    let normal_b = walk_b
-        .normal
-        .get(second_sample)
+    let read = unit(at, foot);
+    // two members that lie on each other leave no direction to read. The side is then the pair's own, not the row's: the
+    // second member is read as lying beyond the first along the first's left normal, so that the two rows of one pair
+    // separate them the same way round instead of pulling the same member both ways.
+    let between = walks
+        .get(first)
+        .and_then(|walk| walk.normal.get(first_sample))
         .copied()
         .unwrap_or((0.0, 0.0));
+    let tie = if toward_second {
+        between
+    } else {
+        (-between.0, -between.1)
+    };
+    let towards = if distance < NO_DIRECTION_M || (read.0 == 0.0 && read.1 == 0.0) {
+        tie
+    } else {
+        read
+    };
+    let mut terms: Vec<(usize, f64)> = Vec::new();
+    if let Some(id) = id_at(unknown, from_member, from_sample) {
+        terms.push((id, -(towards.0 * normal_a.0 + towards.1 * normal_a.1)));
+    }
+    for (index, weight) in [(low, 1.0 - blend), (high, blend)] {
+        if weight <= 0.0 {
+            continue;
+        }
+        let Some(id) = id_at(unknown, to_member, index) else {
+            continue;
+        };
+        let normal = walk_b.normal.get(index).copied().unwrap_or((0.0, 0.0));
+        terms.push((id, weight * (towards.0 * normal.0 + towards.1 * normal.1)));
+    }
+    if terms.iter().all(|(_, weight)| *weight == 0.0) {
+        return None;
+    }
     Some(Requirement {
-        offset: *offsets.get(first)?.get(first_sample)?,
-        own: towards.0 * normal_a.0 + towards.1 * normal_a.1,
-        other: offsets
-            .get(second)
-            .and_then(|ids| ids.get(second_sample))
-            .map(|&id| (id, towards.0 * normal_b.0 + towards.1 * normal_b.1)),
+        terms,
         distance,
         need,
     })
 }
 
-/// The room of one free sample against an obstacle's outline, `None` where it cannot be posed: the obstacle's move is zero,
-/// so the row is `distance − n · move(a) + slack ≥ room`.
-fn obstacle_room(short: &Against, walks: &[Walked], offsets: &[Vec<usize>]) -> Option<Requirement> {
-    let walk = walks.get(short.member)?;
-    let at = *walk.at.get(short.sample)?;
-    let normal = walk.normal.get(short.sample).copied().unwrap_or((0.0, 0.0));
-    let towards = unit(at, short.foot);
-    if !short.need.is_finite() || !short.distance.is_finite() {
-        return None;
+/// The unknown of the offset of sample `sample` of member `member`, if it has one.
+fn id_at(unknown: &[Vec<Option<usize>>], member: usize, sample: usize) -> Option<usize> {
+    unknown
+        .get(member)
+        .and_then(|ids| ids.get(sample))
+        .copied()
+        .flatten()
+}
+
+/// The two consecutive samples of `walk` that `foot` lies between and how far along them it is, read around `hint`.
+fn samples_around(walk: &Walked, hint: usize, foot: Pt) -> Option<(usize, usize, f64)> {
+    let last = walk.at.len().checked_sub(1)?;
+    let mut best: Option<(f64, usize, usize, f64)> = None;
+    for low in [hint.saturating_sub(1), hint.min(last)] {
+        let Some(high) = low.checked_add(1).filter(|h| *h <= last) else {
+            continue;
+        };
+        let (Some(&a), Some(&b)) = (walk.at.get(low), walk.at.get(high)) else {
+            continue;
+        };
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let length = dx.hypot(dy);
+        if length <= 0.0 {
+            continue;
+        }
+        let t = (((foot.0 - a.0) * dx + (foot.1 - a.1) * dy) / (length * length)).clamp(0.0, 1.0);
+        let off = (a.0 + t * dx - foot.0).hypot(a.1 + t * dy - foot.1);
+        if best.is_none_or(|(have, _, _, _)| off < have) {
+            best = Some((off, low, high, t));
+        }
     }
-    Some(Requirement {
-        offset: *offsets.get(short.member)?.get(short.sample)?,
-        own: towards.0 * normal.0 + towards.1 * normal.1,
-        other: None,
-        distance: short.distance,
-        need: short.need,
-    })
+    let (_, low, high, blend) = best?;
+    Some((low, high, blend))
+}
+
+/// The length along `walk`'s line between its samples `low` and `high`, `blend` of the way along them.
+fn along_m(walk: &Walked, low: usize, high: usize, blend: f64) -> f64 {
+    let (Some(&from), Some(&to)) = (walk.along_m.get(low), walk.along_m.get(high)) else {
+        return 0.0;
+    };
+    from + blend * (to - from)
+}
+
+/// The rooms a member's free samples ask of the obstacles (spec 4.2 and 4.3): a lake, a pond or a river drawn as an area
+/// never moves, so the member that runs beside it makes the room.
+///
+/// A row is posed for every free sample within its own room plus the furthest it may move of the outline, and not only for
+/// the samples that are short of it already: a member that is clear of a lake before the solve can otherwise be moved into
+/// the room it may need one day, or across the outline itself, and nothing in the program would stop it.
+fn obstacle_rooms(
+    members: &[Member],
+    walks: &[Walked],
+    free: &[Vec<bool>],
+    unknown: &[Vec<Option<usize>>],
+    obstacles: &[Obstacle],
+) -> Vec<Requirement> {
+    let boxes: Vec<Option<(Pt, Pt)>> = obstacles.iter().map(|o| bounds(&o.outline)).collect();
+    let mut out: Vec<Requirement> = Vec::new();
+    for ((index, (member, walk)), may) in members.iter().zip(walks).enumerate().zip(free) {
+        let max_move = length_m(member.max_move_m);
+        for (k, &here) in may.iter().enumerate() {
+            if !here {
+                continue;
+            }
+            let (Some(&at), Some(id)) = (walk.at.get(k), id_at(unknown, index, k)) else {
+                continue;
+            };
+            let room = widest(member, walk, k);
+            for (obstacle, bounds) in obstacles.iter().zip(&boxes) {
+                if beyond(*bounds, at, room + length_m(obstacle.margin_m) + max_move) {
+                    continue;
+                }
+                let Some((foot, distance)) = nearest(at, &obstacle.outline) else {
+                    continue;
+                };
+                let need = need_of(member, walk, k, foot, obstacle);
+                if distance > need + max_move + SHORT_TOLERANCE_M {
+                    continue;
+                }
+                let normal = walk.normal.get(k).copied().unwrap_or((0.0, 0.0));
+                let read = unit(at, foot);
+                let towards = if distance < NO_DIRECTION_M || (read.0 == 0.0 && read.1 == 0.0) {
+                    (-normal.0, -normal.1)
+                } else {
+                    read
+                };
+                out.push(Requirement {
+                    terms: vec![(id, -(towards.0 * normal.0 + towards.1 * normal.1))],
+                    distance,
+                    need,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Adds the rows of one room: the room row itself, the bounds of its slack, and the slack's cost.
 fn push_room_row(problem: &mut Problem, slack: usize, room: &Requirement) {
-    let mut terms = vec![(room.offset, -room.own), (slack, 1.0)];
-    if let Some(other) = room.other {
-        terms.push(other);
+    // a row that no unknown can meet is no row: nothing could make the room there and it would only leave the program
+    // unsolvable
+    if room.terms.iter().all(|(_, weight)| *weight == 0.0) {
+        return;
     }
+    let mut terms = room.terms.clone();
+    terms.push((slack, 1.0));
     problem.rows.push(Row {
         terms,
         lo: room.need + ROOM_SLACK_M - room.distance,
@@ -702,6 +781,112 @@ fn push_room_row(problem: &mut Problem, slack: usize, room: &Requirement) {
         hi: room.need,
     });
     problem.add_square(SLACK_COST, &[(slack, 1.0)], 0.0);
+}
+
+/// Adds the bend rows of every member (spec 5.3): the discrete curvature of the moved line stays within the member's tightest
+/// bend wherever the line was within it before. A railway may use [`Params::rail_radius_factor`] times that arc.
+///
+/// With `s1` and `s2` the steps to the sample before and after, the curvature of `p₋, p, p₊` read along the normal `n` of the
+/// middle sample is `s2·n·(p₋ − p) + s1·n·(p₊ − p)`, the second difference scaled so that it is `s1·s2·(s1+s2)/2` times the
+/// curvature at any spacing; an offset of the middle sample enters the same way. The row is therefore
+/// `s2·o₋ − (s1+s2)·o + s1·o₊` within `±s1·s2·(s1+s2)/(2R)` of the line's own curvature, which at even steps is the plain
+/// second difference within `s²/R`. Uneven steps — every real line, wherever two vertices of a way are not a whole number of
+/// [`super::STEP_M`] apart — would otherwise leave a row the line itself cannot keep.
+///
+/// A row whose three samples are all fixed is no row at all, and a row whose bounds the line itself already sits at is
+/// widened to take the line as it is: a bend the corridor is not asked to change must never make the group unmeetable.
+fn bend_rows(
+    problem: &mut Problem,
+    members: &[Member],
+    walks: &[Walked],
+    unknown: &[Vec<Option<usize>>],
+    params: Params,
+) {
+    for (index, (member, walk)) in members.iter().zip(walks).enumerate() {
+        let factor = if member.kind == Kind::Rail {
+            params.rail_radius_factor
+        } else {
+            1.0
+        };
+        let radius = length_m(member.min_radius_m) * length_m(factor);
+        if radius <= 0.0 {
+            continue;
+        }
+        for k in 1..walk.at.len().saturating_sub(1) {
+            let (Some(&before), Some(&here), Some(&after)) =
+                (walk.at.get(k - 1), walk.at.get(k), walk.at.get(k + 1))
+            else {
+                continue;
+            };
+            // only where the line was within its bend before: a move must not make a line tighter than it was allowed to be
+            if radius_at(before, here, after) < radius {
+                continue;
+            }
+            let s1 = dist(before, here);
+            let s2 = dist(after, here);
+            if s1 <= 0.0 || s2 <= 0.0 {
+                continue;
+            }
+            let mut terms: Vec<(usize, f64)> = Vec::new();
+            for (sample, weight) in [(k - 1, s2), (k, -(s1 + s2)), (k + 1, s1)] {
+                if let Some(id) = id_at(unknown, index, sample) {
+                    terms.push((id, weight));
+                }
+            }
+            if terms.is_empty() {
+                continue;
+            }
+            let normal = walk.normal.get(k).copied().unwrap_or((0.0, 0.0));
+            let own = s2 * (normal.0 * (before.0 - here.0) + normal.1 * (before.1 - here.1))
+                + s1 * (normal.0 * (after.0 - here.0) + normal.1 * (after.1 - here.1));
+            let allowed = s1 * s2 * (s1 + s2) / (2.0 * radius);
+            problem.rows.push(Row {
+                terms,
+                lo: (-allowed - own).min(0.0),
+                hi: (allowed - own).max(0.0),
+            });
+        }
+    }
+}
+
+/// Adds the rows spec 5.3 gives a freed railway: its offset moves no more than [`Params::rail_slope_per_m`] per metre along
+/// the line, so that a move of it is a long shift and not a step — the curve it makes may not be the train's to take.
+fn slope_rows(
+    problem: &mut Problem,
+    members: &[Member],
+    walks: &[Walked],
+    unknown: &[Vec<Option<usize>>],
+    params: Params,
+) {
+    let per_m = params.rail_slope_per_m;
+    if !(params.rails_free && per_m.is_finite() && per_m > 0.0) {
+        return;
+    }
+    for (index, ((member, walk), _)) in members.iter().zip(walks).zip(unknown).enumerate() {
+        if member.kind != Kind::Rail {
+            continue;
+        }
+        for k in 1..walk.at.len() {
+            let (Some(&a), Some(&b)) = (walk.at.get(k - 1), walk.at.get(k)) else {
+                continue;
+            };
+            let step = dist(a, b);
+            if step <= 0.0 {
+                continue;
+            }
+            let (Some(before), Some(here)) =
+                (id_at(unknown, index, k - 1), id_at(unknown, index, k))
+            else {
+                continue;
+            };
+            let limit = per_m * step;
+            problem.rows.push(Row {
+                terms: vec![(before, 1.0), (here, -1.0)],
+                lo: -limit,
+                hi: limit,
+            });
+        }
+    }
 }
 
 /// The solution for a group that was not moved at all: every member keeps its line, and what it lacks is what it lacked.
@@ -723,7 +908,7 @@ fn left_as_they_are(
 fn finish(
     members: &[Member],
     walks: &[Walked],
-    offsets: &[Vec<usize>],
+    unknown: &[Vec<Option<usize>>],
     free: &[Vec<bool>],
     x: &[f64],
     obstacles: &[Obstacle],
@@ -731,18 +916,26 @@ fn finish(
 ) -> Solution {
     let mut lines: Vec<Vec<Pt>> = Vec::with_capacity(members.len());
     let mut moved_m: Vec<f64> = Vec::with_capacity(members.len());
-    for ((member, walk), (ids, may)) in members.iter().zip(walks).zip(offsets.iter().zip(free)) {
+    for ((member, walk), (ids, may)) in members.iter().zip(walks).zip(unknown.iter().zip(free)) {
+        if ids.iter().all(Option::is_none) {
+            lines.push(member.line.clone());
+            moved_m.push(0.0);
+            continue;
+        }
         let shift: Vec<f64> = ids
             .iter()
             .zip(walk.at.iter().zip(may))
-            .map(|(&id, (_, here))| {
-                let value = x.get(id).copied().unwrap_or(0.0);
-                // a sample that may not move is exactly zero, whatever the solver's tolerance left there
-                if *here && value.is_finite() {
-                    value
-                } else {
-                    0.0
+            .map(|(id, (_, here))| match id {
+                Some(id) => {
+                    let value = x.get(*id).copied().unwrap_or(0.0);
+                    // a sample that may not move is exactly zero, whatever the solver's tolerance left there
+                    if *here && value.is_finite() {
+                        value
+                    } else {
+                        0.0
+                    }
                 }
+                None => 0.0,
             })
             .collect();
         let furthest = shift.iter().fold(0.0_f64, |worst, o| worst.max(o.abs()));

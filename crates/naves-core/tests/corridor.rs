@@ -859,6 +859,249 @@ fn two_ends_a_few_metres_apart_do_not_move() {
     assert_eq!(s.moved_m, vec![0.0, 0.0]);
 }
 
+/// A held curved track 5 km away: a Chebyshev radius of 300 m whose vertices alternate 4.5 m and 1.0 m apart, so that the
+/// solve walks it in samples 2.25 m and 1.0 m apart.
+fn uneven_curve() -> Member {
+    let mut line: Vec<(f64, f64)> = Vec::new();
+    let mut angle = 0.0_f64;
+    let mut long = true;
+    for _ in 0..120 {
+        let step = if long { 4.5 } else { 1.0 };
+        long = !long;
+        angle += step / 300.0;
+        line.push((5000.0 + 300.0 * angle.cos(), 5000.0 + 300.0 * angle.sin()));
+    }
+    Member::rail("curve", line, NONE, 5.0, 115.0)
+}
+
+/// The `y` of `line` at `x`, interpolated between its points; `NaN` where `x` lies outside it.
+fn y_at(line: &[(f64, f64)], x: f64) -> f64 {
+    for w in line.windows(2) {
+        if let [a, b] = w
+            && (a.0 <= x && x <= b.0 || b.0 <= x && x <= a.0)
+            && (a.0 - b.0).abs() > 0.0
+        {
+            let t = (x - a.0) / (b.0 - a.0);
+            return a.1 + t * (b.1 - a.1);
+        }
+    }
+    f64::NAN
+}
+
+/// The offset of the moved straight track from its own line at each of its 4 m samples, in metres.
+fn rail_offsets(line: &[(f64, f64)]) -> Vec<f64> {
+    (0..=100_u32)
+        .map(|k| y_at(line, 4.0 * f64::from(k)))
+        .collect()
+}
+
+/// The nearest point of `line` to `at` and how far away it is.
+fn nearest_on(line: &[(f64, f64)], at: (f64, f64)) -> Option<((f64, f64), f64)> {
+    let mut best: Option<((f64, f64), f64)> = None;
+    for w in line.windows(2) {
+        let [a, b] = w else { continue };
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let length = dx.hypot(dy);
+        if length <= 0.0 {
+            continue;
+        }
+        let t = (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / (length * length)).clamp(0.0, 1.0);
+        let foot = (a.0 + t * dx, a.1 + t * dy);
+        let d = (foot.0 - at.0).hypot(foot.1 - at.1);
+        if best.is_none_or(|(_, have)| d < have) {
+            best = Some((foot, d));
+        }
+    }
+    best
+}
+
+/// Which side of the line `a` the line `b` comes closest to it on: `1` for `a`'s left, `-1` for its right, `0` where the two
+/// meet or `a` has no direction there.
+fn side_of(a: &[(f64, f64)], b: &[(f64, f64)]) -> i32 {
+    let mut best: Option<(f64, i32)> = None;
+    for (k, point) in a.iter().enumerate() {
+        let Some(next) = a.get(k + 1).map(|p| (p.0 - point.0, p.1 - point.1)) else {
+            continue;
+        };
+        let Some((foot, d)) = nearest_on(b, *point) else {
+            continue;
+        };
+        let cross = next.0 * (foot.1 - point.1) - next.1 * (foot.0 - point.0);
+        let side = if cross > 0.0 {
+            1
+        } else if cross < 0.0 {
+            -1
+        } else {
+            0
+        };
+        if best.is_none_or(|(have, _)| d < have) {
+            best = Some((d, side));
+        }
+    }
+    best.map_or(0, |(_, side)| side)
+}
+
+#[test]
+fn a_held_curved_rail_with_uneven_vertices_does_not_stop_the_road() {
+    // an unrelated held track with a Chebyshev radius of 300 m, its vertices 4.5 m and 1.0 m apart: its own bend rows must
+    // not make the group unmeetable, so the road still moves and nothing is left short
+    let curve = uneven_curve();
+    let members = vec![rail(), road(), curve.clone()];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert_eq!(s.lines[2], curve.line);
+    assert_eq!(s.moved_m[2], 0.0);
+    assert!(s.moved_m[1] >= 7.0, "the road moved {}", s.moved_m[1]);
+    assert!(s.left.is_empty(), "{:?}", s.left);
+}
+
+#[test]
+fn the_ends_of_a_road_beside_a_track_keep_their_room() {
+    // the road's ends off the track's sample grid, one x0 per way the two sample sets can fall against each other
+    for x0 in [49.5, 50.0, 50.5, 51.0, 51.5, 52.0] {
+        let members = vec![
+            rail(),
+            Member::road("road", across(x0, x0 + 300.0, 2.0), NONE, 6.0, 12.0),
+        ];
+        let s = solve(&members, &[], None, Params::FIRST).unwrap();
+        assert!(s.left.is_empty(), "x0 = {x0}: {:?}", s.left);
+        let (first, last) = (s.lines[1][0], s.lines[1][s.lines[1].len() - 1]);
+        assert!(
+            first.1 >= 9.0 && last.1 >= 9.0,
+            "x0 = {x0}: the ends are at {} and {}",
+            first.1,
+            last.1
+        );
+    }
+}
+
+#[test]
+fn a_road_lying_on_the_track_is_moved_off_it() {
+    // no direction to read from a distance of zero: the solve takes the side the sample's own normal gives, so the road is
+    // moved off the track the same way however the geometry is written down
+    let members = vec![
+        rail(),
+        Member::road("road", across(50.0, 350.0, 0.0), NONE, 6.0, 12.0),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert!(
+        min_distance(&s.lines[1], &rail().line) >= 9.0,
+        "{:?}",
+        s.lines[1]
+    );
+    assert!(s.left.is_empty(), "{:?}", s.left);
+    // the same road written with a negative zero goes the same way, to the bit
+    let members = vec![
+        rail(),
+        Member::road("road", across(50.0, 350.0, -0.0), NONE, 6.0, 12.0),
+    ];
+    let same = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert_eq!(bits(&s), bits(&same));
+}
+
+#[test]
+fn a_freed_rail_never_changes_its_offset_faster_than_the_spec_allows() {
+    // only a 25 m road is beside the track, so its free window is 145 m of its 400 m and its move has to ramp out: the
+    // steepest thing the solve may use is 1 m in 25 m, and 1 m in 50 m on the retry
+    for (params, per_m) in [(Params::SECOND, 1.0 / 25.0), (Params::RETRY, 1.0 / 50.0)] {
+        let members = vec![
+            rail(),
+            Member::road("road", across(190.0, 215.0, 2.0), NONE, 6.0, 12.0),
+        ];
+        let s = solve(&members, &[], None, params).unwrap();
+        let offsets = rail_offsets(&s.lines[0]);
+        let furthest = offsets.iter().fold(0.0_f64, |worst, o| worst.max(o.abs()));
+        assert!(
+            furthest > 0.3,
+            "{params:?}: the track only moved {furthest} m"
+        );
+        for pair in offsets.windows(2) {
+            if let [a, b] = pair {
+                let change = (b - a).abs();
+                assert!(
+                    change <= per_m * 4.0 + 1e-6,
+                    "{params:?}: the track's offset changed {change} m in 4 m"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_road_between_a_track_and_a_lake_stays_out_of_the_lake() {
+    // the road gives way to the track and would run into the lake on its other side: its room to the lake costs it part of
+    // that move. The row is posed at every free sample of the road that could reach the water, not only at the samples that
+    // are already short, so nothing near the ends slips past the outline and the two rooms here cannot both be made: the
+    // road is held 3.1 m from the water where without the row it would be 2.9 m in, and the last metre is reported.
+    let lake_at = |y: f64| Obstacle {
+        id: "lake".to_owned(),
+        outline: vec![
+            (0.0, y),
+            (400.0, y),
+            (400.0, y + 40.0),
+            (0.0, y + 40.0),
+            (0.0, y),
+        ],
+        margin_m: 1.0,
+    };
+    let members = vec![rail(), road()];
+    let near = lake_at(12.0);
+    let s = solve(&members, std::slice::from_ref(&near), None, Params::FIRST).unwrap();
+    assert!(s.moved_m[1] > 3.0, "the road moved {}", s.moved_m[1]);
+    assert!(
+        s.moved_m[1] < 7.0,
+        "the road moved its whole 7.1 m into the lake: {}",
+        s.moved_m[1]
+    );
+    let distance = min_distance(&s.lines[1], &near.outline);
+    assert!(distance >= 3.0, "the road is {distance} m from the water");
+    assert_ne!(s.left, Vec::new());
+    // 17 m beyond it both rooms are makeable, so the road moves its full 7.1 m and leaves nothing short
+    let far = lake_at(17.0);
+    let s = solve(&members, std::slice::from_ref(&far), None, Params::FIRST).unwrap();
+    assert!(s.moved_m[1] > 7.0, "the road moved {}", s.moved_m[1]);
+    let distance = min_distance(&s.lines[1], &far.outline);
+    assert!(distance >= 4.0, "the road is {distance} m from the lake");
+    assert_eq!(s.left, Vec::new());
+}
+
+#[test]
+fn a_road_dead_ending_beside_the_end_of_a_track_gets_no_rows() {
+    // a road ends 4 m from the track, just past its last point and at an angle: every foot of the pair is an end of one of
+    // the two lines, so no room row can be posed and the room there is left to the nodes and to the findings
+    let members = vec![
+        rail(),
+        Member::road("stub", vec![(398.0, 30.0), (400.5, 4.0)], NONE, 6.0, 12.0),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert_eq!(s.lines[1], members[1].line);
+    assert_eq!(s.moved_m, vec![0.0, 0.0]);
+    assert_ne!(s.left, Vec::new());
+}
+
+#[test]
+fn a_platform_is_read_where_the_foot_is_and_not_at_the_nearest_sample() {
+    // the track is sampled every 4 m from 0 and the road from 50, so every foot of a track sample on the road falls 2 m from a
+    // road sample; the road's halt is 1 m long and covers that foot alone. A row that read the road at its nearest sample
+    // would not see the halt, and would give the track 1 m less room than the road's own platform takes
+    let mut road = road();
+    for side in [Side::Left, Side::Right] {
+        road.extras.push(Extra {
+            from_m: 1.5,
+            to_m: 2.5,
+            side,
+            half_m: 1.0,
+        });
+    }
+    let s = solve(&[rail(), road], &[], None, Params::FIRST).unwrap();
+    // half the road (3.0), half the track (2.5), the clearance between them (3.5) and the halt (1.0): the road's line has to
+    // reach 10.0 m, so it gives 8.1 m and not the 7.1 m the narrow road alone asks for
+    assert!(
+        s.moved_m[1] >= 8.0,
+        "the road moved {} m, not the 8.1 m its halt asks for",
+        s.moved_m[1]
+    );
+}
+
 #[test]
 fn the_same_input_gives_the_same_bits() {
     let members = vec![rail(), road()];
@@ -874,7 +1117,7 @@ fn the_same_input_gives_the_same_bits() {
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: 24,
+        cases: 32,
         rng_seed: RngSeed::Fixed(0x6e61_7665_735f_3064),
         failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
             "tests/proptest-regressions/corridor-solve.txt",
@@ -882,19 +1125,27 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
+    // two lines that run along each other, which is the corridor's own case: every one of them has a neighbour pair
     #[test]
-    fn members_never_swap_sides_and_stay_finite(lines in proptest::collection::vec(line_of_points(), 0..3)) {
+    fn members_never_swap_sides_and_stay_finite(
+        gap in 0.5_f64..6.0,
+        on_the_left in any::<bool>(),
+        length in 60.0_f64..200.0,
+        bend in -0.15_f64..0.15,
+    ) {
         let surface = |p: (f64, f64)| 100.0 + (p.0 * 0.5).sin() * 3.0;
-        let members: Vec<Member> = lines
+        let offset = if on_the_left { gap } else { -gap };
+        let base = vec![(0.0, 0.0), (length * 0.5, length * bend), (length, 0.0)];
+        let beside: Vec<(f64, f64)> = base.iter().map(|p| (p.0, p.1 + offset)).collect();
+        let members = vec![
+            Member::road("road", base, NONE, 6.0, 12.0),
+            Member::rail("rail", beside, NONE, 5.0, 115.0),
+        ];
+        let pairs = neighbours(&members);
+        prop_assert!(!pairs.is_empty(), "the two are neighbours by construction");
+        let sides: Vec<(usize, usize, i32)> = pairs
             .iter()
-            .enumerate()
-            .map(|(i, points)| {
-                if i % 2 == 0 {
-                    Member::road(&format!("road{i}"), points.clone(), NONE, 6.0, 12.0)
-                } else {
-                    Member::rail(&format!("rail{i}"), points.clone(), NONE, 5.0, 115.0)
-                }
-            })
+            .map(|&(a, _, b, _)| (a, b, side_of(&members[a].line, &members[b].line)))
             .collect();
         let before = crossings(&members);
         let solution = solve(&members, &[], Some(&Ground(&surface)), Params::SECOND).unwrap();
@@ -908,7 +1159,6 @@ proptest! {
                 prop_assert!(p.0.is_finite() && p.1.is_finite(), "a point is {p:?}");
             }
         }
-        // no crossing appeared or disappeared: the room rows and the slack's bound keep the two sides apart
         let moved: Vec<Member> = members
             .iter()
             .zip(&solution.lines)
@@ -917,6 +1167,11 @@ proptest! {
                 ..member.clone()
             })
             .collect();
+        // no crossing appeared or disappeared, and no member came out on the other side of another
         prop_assert_eq!(crossings(&moved), before);
+        for (a, b, side) in sides {
+            let after = side_of(&moved[a].line, &moved[b].line);
+            prop_assert_eq!(after, side, "{} and {} came out on the other side", a, b);
+        }
     }
 }
