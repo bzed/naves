@@ -718,7 +718,7 @@ impl Rails {
         }
         if kept > 0 {
             tracing::warn!(
-                "the corridor step left {kept} shared node(s) of a road and a railway where they stood: the two lines no longer cross within {SHARED_SEARCH_M} m of them"
+                "{kept} shared node(s) of a road and a railway have no crossing of their own two lines within {SHARED_SEARCH_M} m: they keep the position they stood at"
             );
         }
         kept

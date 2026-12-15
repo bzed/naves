@@ -893,10 +893,12 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
   close with the cause of what held it, come with the task that writes them.
 - **The report.** A build in which two lines run side by side adds a `corridor` section to `build/report.json`: `before`
   and `after` (where the members were short of each other and where they still are, with the id of both — `after` is
-  measured again on the lines the step made, so a run it could not close is still listed there) and `moved` (the id of
-  every moved member, its kind, how far it went and over what length). A build in which nothing runs side by side has no
-  such section and is byte for byte what it was. `dropped`, the minor roads cut out beside a track, is empty until the
-  step drops any.
+  measured again on the lines the step made, so a run it could not close is still listed there), `moved` (the id of
+  every moved member, its kind, how far it went and over what length) and `reverted` (every move the step gave back
+  because it would have changed a crossing: `pass`, `first` for a group and `second` for a part of the second pass, the
+  ids `a` and `b` of the two members whose crossing changed, and the place `x` and `y`). A build in which nothing runs
+  side by side has no such section and is byte for byte what it was. `dropped`, the minor roads cut out beside a track,
+  is empty until the step drops any.
 - **An object edit on a moved road** keeps the id of the object it was made on and the place it was given, which is an
   absolute x and y and not a place relative to the road; its slot may now name another piece, and the build says so once
   for each moved stretch that has edits in `edits/objects.toml`.

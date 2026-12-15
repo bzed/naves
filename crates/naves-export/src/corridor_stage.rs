@@ -886,9 +886,10 @@ pub fn run(
                 .or_insert_with(|| was.points.clone());
         }
     }
-    // a road and a railway that shared a node keep sharing it: the crossing is where it is after the step (spec 5.4, plan
-    // Task 13). A node the solve moved the ends of goes with them, and every node is then found on the crossing of its
-    // moved lines, which is where a road that moved off the vertex it was drawn on has it
+    // a road and a railway that shared a node keep sharing it: each node is put on the crossing of its own two moved lines,
+    // looked for from the place it stood at (spec 5.4, plan Task 13). It happens before the posing below, so that the place a
+    // node stood at is the one the lines are still judged by; the ends the solve itself moved then go with it
+    // the nodes that had to keep their place are counted and told inside `reanchor_shared`, not here
     let _kept = out_rails.reanchor_shared(&graph.stretches, &built.stretches);
     for (point, node) in &mut out_rails.shared {
         if let Some(at) = nodes.get(node) {
