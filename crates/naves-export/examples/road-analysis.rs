@@ -9332,6 +9332,63 @@ fn corridor_report(prefix: &str, report: Option<&naves_export::corridor_stage::C
         "{prefix} after_short_m2 road_rail {:.1} road_water {:.1} rail_water {:.1}",
         squared[0], squared[1], squared[2]
     );
+    if let Some(report) = report {
+        pass2_lines(prefix, &report.pass2);
+    }
+}
+
+/// What the second pass did with each group of the step (`CorridorReport::pass2`): the counts of the groups that qualified by
+/// their outcome, then one line for every group that qualified, with what it lacked before and after each attempt.
+fn pass2_lines(prefix: &str, groups: &[naves_export::corridor_stage::Pass2Group]) {
+    use naves_export::corridor_stage::{Pass2Outcome, Pass2Result, Pass2Skip};
+    let count = |wanted: Pass2Outcome| groups.iter().filter(|g| g.outcome() == wanted).count();
+    let qualified = groups
+        .iter()
+        .filter(|g| g.outcome() != Pass2Outcome::Skipped)
+        .count();
+    println!(
+        "{prefix} pass2 groups {qualified} kept {} refused_break {} refused_no_gain {} retry_kept {} failed {}",
+        count(Pass2Outcome::Kept),
+        count(Pass2Outcome::RefusedBreak),
+        count(Pass2Outcome::RefusedNoGain),
+        count(Pass2Outcome::RetryKept),
+        count(Pass2Outcome::Failed),
+    );
+    let skipped = |why: Pass2Skip| groups.iter().filter(|g| g.skipped == Some(why)).count();
+    println!(
+        "{prefix} pass2 total {} skipped no_solution {} no_rail {} enough {}",
+        groups.len(),
+        skipped(Pass2Skip::NoSolution),
+        skipped(Pass2Skip::NoRail),
+        skipped(Pass2Skip::Enough),
+    );
+    for group in groups {
+        let outcome = group.outcome();
+        if outcome == Pass2Outcome::Skipped {
+            continue;
+        }
+        let attempts: Vec<String> = group
+            .attempts
+            .iter()
+            .map(|attempt| match &attempt.result {
+                Pass2Result::Kept(m2) => format!("{} kept {m2:.1}", attempt.params),
+                Pass2Result::Broken(ids, m2) => {
+                    format!("{} break {} m2 {m2:.1}", attempt.params, ids.join("+"))
+                }
+                Pass2Result::NoGain(m2) => format!("{} no_gain m2 {m2:.1}", attempt.params),
+                Pass2Result::NoMove => format!("{} no_move", attempt.params),
+                Pass2Result::SolveFailed => format!("{} solve_failed", attempt.params),
+            })
+            .collect();
+        println!(
+            "{prefix} pass2 group {:?} rails {} members {} m2_before {:.1} attempts [{}]",
+            outcome,
+            group.rails.join("+"),
+            group.members,
+            group.short_m2.unwrap_or(f64::NAN),
+            attempts.join("; ")
+        );
+    }
 }
 
 fn corridor_runs(

@@ -33,6 +33,10 @@ All notable changes to this project are documented here. The format follows
   by a few centimetres can still add a `rail_gap` closure miss) and the group lacks less in all; else it is tried
   once with the retry parameters, else the plain fit stands. What a group still lacks is reported with the id of the line it
   is short of and, where it can be named, why the room could not be made (a hold, a bridge, a crossing or the map's edge).
+  A group is a whole connected network, so the second pass judges each chain of railway on its own: a chain whose move
+  breaks the track is held and the rest is solved again (up to 3 times), and a solve the solver gives up on (the iteration
+  limit) is tried again with the retry parameters instead of ending the pass. `road-analysis` prints what the pass did for
+  every group (`BUILD CORRIDOR pass2 ...`); `report.json` is unchanged.
   The old rail-from-road push is gone: a track is no longer moved away from a road before it is fitted, the corridor step
   owns the room between a road and a track. `clearance_moved_m` is gone from the `rail` section of `build/report.json`
   (it only told what that push moved; the railways the corridor step moves are in its `moved` list); `clearance_before`

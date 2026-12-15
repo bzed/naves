@@ -181,6 +181,105 @@ pub struct CorridorReport {
     pub dropped: Vec<Dropped>,
     /// The members in the order of the build, then the obstacles: what a [`Run`]'s indices name.
     pub ids: Vec<(Kind, String)>,
+    /// What the second pass of spec 5.3 did with each group of the step, in the order of the groups. Not written to
+    /// `report.json` (the example `road-analysis` prints it); empty for a build in which no group was solved.
+    pub pass2: Vec<Pass2Group>,
+}
+
+/// What the second pass did with one group (plan Task 12): whether it qualified and what each attempt came to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pass2Group {
+    /// The ids of the railways of the group, in the order of the build.
+    pub rails: Vec<String>,
+    /// How many members the group has.
+    pub members: usize,
+    /// What the group lacked after the first pass, in square metres; `None` where the first pass had no solution for it.
+    pub short_m2: Option<f64>,
+    /// Why the second pass was not tried for the group; `None` when it qualified (a railway and more than 20 m² left).
+    pub skipped: Option<Pass2Skip>,
+    /// The attempts, [`Params::SECOND`] first and the retry second, as far as they were made.
+    pub attempts: Vec<Pass2Attempt>,
+}
+
+impl Pass2Group {
+    /// What the second pass came to for the group as a whole: kept at the first attempt or at the retry, else why not — a
+    /// break of the track in any attempt, else a move that gained nothing, else a solve that failed or moved nothing.
+    #[must_use]
+    pub fn outcome(&self) -> Pass2Outcome {
+        if self.skipped.is_some() {
+            return Pass2Outcome::Skipped;
+        }
+        let results = || self.attempts.iter().map(|attempt| &attempt.result);
+        match self.attempts.last() {
+            Some(Pass2Attempt {
+                params: "second",
+                result: Pass2Result::Kept(_),
+            }) => Pass2Outcome::Kept,
+            Some(Pass2Attempt {
+                result: Pass2Result::Kept(_),
+                ..
+            }) => Pass2Outcome::RetryKept,
+            _ if results().any(|r| matches!(r, Pass2Result::Broken(..))) => {
+                Pass2Outcome::RefusedBreak
+            }
+            _ if results().any(|r| matches!(r, Pass2Result::NoGain(_))) => {
+                Pass2Outcome::RefusedNoGain
+            }
+            _ => Pass2Outcome::Failed,
+        }
+    }
+}
+
+/// What the second pass came to for a group ([`Pass2Group::outcome`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pass2Outcome {
+    /// Not tried: the group did not qualify.
+    Skipped,
+    /// The move was kept at the first attempt.
+    Kept,
+    /// The move was kept at the retry.
+    RetryKept,
+    /// Refused: the fit of the moved lines breaks the track.
+    RefusedBreak,
+    /// Refused: the move breaks nothing but the group would lack no less.
+    RefusedNoGain,
+    /// The solve failed or left the railway where it is.
+    Failed,
+}
+
+/// Why the second pass was not tried for a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pass2Skip {
+    /// The first pass had no solution for the group.
+    NoSolution,
+    /// The group has no railway.
+    NoRail,
+    /// The group lacks no more than `SECOND_PASS_M2` after the first pass.
+    Enough,
+}
+
+/// One attempt of the second pass for a group.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pass2Attempt {
+    /// `second` or `retry`.
+    pub params: &'static str,
+    /// What it came to.
+    pub result: Pass2Result,
+}
+
+/// What an attempt of the second pass came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pass2Result {
+    /// The move is kept; what the group lacks after it, in square metres.
+    Kept(f64),
+    /// The fit of the moved lines breaks the track (ruling R53): the ids that break, and what the group would lack.
+    Broken(Vec<String>, f64),
+    /// The move breaks nothing but the group would lack no less than it did: what it would lack.
+    NoGain(f64),
+    /// The solve left the railway where it is.
+    NoMove,
+    /// The solve failed (a program that cannot be posed).
+    SolveFailed,
 }
 
 impl CorridorReport {
@@ -498,19 +597,38 @@ pub fn run(
     let mut kept_rails: BTreeMap<String, Vec<Pt>> = BTreeMap::new();
     let mut refused_members: Vec<(usize, Cause, String)> = Vec::new();
     let plain = plain_rail_nodes(rails, spec.strict_nodes);
+    let mut pass2: Vec<Pass2Group> = Vec::with_capacity(groups.len());
     for (k, group) in groups.iter().enumerate() {
-        let Some(short_m2) = left_m2.get(k).copied().flatten() else {
+        let short = left_m2.get(k).copied().flatten();
+        let rail_ids: Vec<String> = group
+            .iter()
+            .filter(|&&i| is_rail(&group_members, i))
+            .filter_map(|&i| group_members.get(i).map(|member| member.id.clone()))
+            .collect();
+        let mut entry = Pass2Group {
+            rails: rail_ids,
+            members: group.len(),
+            short_m2: short,
+            skipped: None,
+            attempts: Vec::new(),
+        };
+        let skip = match short {
+            None => Some(Pass2Skip::NoSolution),
+            Some(_) if entry.rails.is_empty() => Some(Pass2Skip::NoRail),
+            Some(m2) if m2 <= SECOND_PASS_M2 => Some(Pass2Skip::Enough),
+            Some(_) => None,
+        };
+        let Some(short_m2) = short.filter(|_| skip.is_none()) else {
+            entry.skipped = skip;
+            pass2.push(entry);
             continue;
         };
-        if short_m2 <= SECOND_PASS_M2 || !group.iter().any(|&i| is_rail(&group_members, i)) {
-            continue;
-        }
         let state = PassState {
             fit: &fit,
             kept_rails: &kept_rails,
             moved_lines: &moved_lines,
         };
-        let outcome = second_pass(
+        let (outcome, log) = second_pass(
             group,
             &mut group_members,
             short_m2,
@@ -518,6 +636,8 @@ pub fn run(
             &state,
             (&ground, &closure, &plain),
         );
+        entry.attempts = log;
+        pass2.push(entry);
         match outcome {
             Ok((refit, solution, refusals)) => {
                 for ((&index, line), &moved_m) in
@@ -585,6 +705,7 @@ pub fn run(
                 before,
                 after,
                 ids: report_ids,
+                pass2,
                 ..CorridorReport::default()
             },
             CorridorCarry {
@@ -626,6 +747,7 @@ pub fn run(
             moved,
             dropped: Vec::new(),
             ids: report_ids,
+            pass2,
         },
         CorridorCarry {
             rail_fit: Some(fit),
@@ -886,7 +1008,7 @@ fn second_pass(
     pass: &RailPass<'_>,
     state: &PassState<'_>,
     rules: (&Ground<'_>, &dyn Fn(Family) -> f64, &BTreeSet<i64>),
-) -> Result<(RailFit, Solution, Refused), Refused> {
+) -> Settled {
     let (ground, closure, plain) = rules;
     // the railway is freed as a whole: a rail stretch of the chain that has a neighbour is a variable over its whole line, and
     // so is every stretch joined to it through plain nodes
@@ -904,98 +1026,200 @@ fn second_pass(
         })
         .collect();
     let stretches = pass.group_stretches(group, members);
+    let chains = rail_chains(&lines, plain);
     settle(&mut |params| {
-        let Ok(solution) = solve(&lines, &[], Some(ground), params) else {
-            return Attempt::Short;
-        };
-        // only a railway that really moved is a move to judge: a solve that leaves the track where it is makes the plain fit stand
-        let moved_rails: Vec<(usize, &Vec<Pt>)> = group
-            .iter()
-            .zip(&solution.lines)
-            .zip(&solution.moved_m)
-            .filter(|((index, _), moved_m)| **moved_m > MOVE_M && is_rail(members, **index))
-            .map(|((&index, line), _)| (index, line))
-            .collect();
-        if moved_rails.is_empty() {
-            return Attempt::NoMove;
-        }
-        let mut rail_moves = state.kept_rails.clone();
-        for (index, line) in &moved_rails {
-            if let Some(member) = members.get(*index) {
-                rail_moves.insert(member.id.clone(), (*line).clone());
-            }
-        }
-        // the roads as they stand with this solve: the lines moved so far and the ones this group's own members now have
-        let mut road_moves = state.moved_lines.clone();
-        for ((&index, line), &moved_m) in group.iter().zip(&solution.lines).zip(&solution.moved_m) {
-            if let Some(member) = members.get(index)
-                && member.kind == Kind::Road
-                && moved_m > MOVE_M
-            {
-                road_moves.insert(member.id.clone(), line.clone());
-            }
-        }
-        let refit = pass.refit(&rail_moves, &road_lines_of(pass.built, &road_moves));
-        let broken = broken_by_pushes(
-            &state.fit.lines,
-            &refit.lines,
-            &stretches,
-            closure,
-            BROKEN_HOPS_MAX,
-        );
-        if !broken.is_empty() {
-            return Attempt::Broken(
-                moved_rails
-                    .iter()
-                    .filter_map(|(index, _)| members.get(*index).map(|member| (*index, member)))
-                    .filter(|(_, member)| broken.contains(&member.id))
-                    .map(|(index, member)| (index, Cause::RailFitBreaks, member.id.clone()))
-                    .collect(),
-            );
-        }
-        // the move has to lessen what the group lacks, measured on the lines it made
-        if summed_m2(&solution.left) < short_m2 - 1e-9 {
-            let kept = moved_rails
+        // the chains whose move broke the track are held and the rest is solved again, so that one chain that cannot move
+        // does not keep the others where they are (a group is a whole connected network, often with many railways)
+        let mut frozen: BTreeSet<usize> = BTreeSet::new();
+        let mut refused: Refused = Vec::new();
+        for _round in 0..=FREEZE_ROUNDS {
+            let held: Vec<Member> = lines
                 .iter()
-                .filter_map(|(index, _)| members.get(*index).map(|member| member.id.clone()))
+                .enumerate()
+                .map(|(p, member)| {
+                    let mut member = member.clone();
+                    member.free &= !frozen.contains(&p);
+                    member
+                })
                 .collect();
-            return Attempt::Kept(refit, solution, kept);
+            let Ok(solution) = solve(&held, &[], Some(ground), params) else {
+                return Attempt::Failed;
+            };
+            if !solution.solved {
+                return Attempt::Failed;
+            }
+            // only a railway that really moved is a move to judge: a solve that leaves the track where it is makes the plain
+            // fit stand
+            let moved_rails: Vec<(usize, &Vec<Pt>)> = group
+                .iter()
+                .zip(&solution.lines)
+                .zip(&solution.moved_m)
+                .filter(|((index, _), moved_m)| **moved_m > MOVE_M && is_rail(members, **index))
+                .map(|((&index, line), _)| (index, line))
+                .collect();
+            if moved_rails.is_empty() {
+                return if frozen.is_empty() {
+                    Attempt::NoMove
+                } else {
+                    Attempt::Broken(refused, ids_of(&lines, &frozen), summed_m2(&solution.left))
+                };
+            }
+            let mut rail_moves = state.kept_rails.clone();
+            for (index, line) in &moved_rails {
+                if let Some(member) = members.get(*index) {
+                    rail_moves.insert(member.id.clone(), (*line).clone());
+                }
+            }
+            // the roads as they stand with this solve: the lines moved so far and the ones this group's own members now have
+            let mut road_moves = state.moved_lines.clone();
+            for ((&index, line), &moved_m) in
+                group.iter().zip(&solution.lines).zip(&solution.moved_m)
+            {
+                if let Some(member) = members.get(index)
+                    && member.kind == Kind::Road
+                    && moved_m > MOVE_M
+                {
+                    road_moves.insert(member.id.clone(), line.clone());
+                }
+            }
+            let refit = pass.refit(&rail_moves, &road_lines_of(pass.built, &road_moves));
+            let broken = broken_by_pushes(&state.fit.lines, &refit.lines, &stretches, closure, 1);
+            let after_m2 = summed_m2(&solution.left);
+            if broken.is_empty() {
+                // the move has to lessen what the group lacks, measured on the lines it made
+                if after_m2 < short_m2 - 1e-9 {
+                    let kept = moved_rails
+                        .iter()
+                        .filter_map(|(index, _)| {
+                            members.get(*index).map(|member| member.id.clone())
+                        })
+                        .collect();
+                    return Attempt::Kept(refit, solution, kept, refused);
+                }
+                return Attempt::NoGain(after_m2);
+            }
+            let bad = chains_of(&lines, &chains, &broken);
+            for (index, _) in &moved_rails {
+                if let Some(member) = members.get(*index)
+                    && broken.contains(&member.id)
+                {
+                    refused.push((*index, Cause::RailFitBreaks, member.id.clone()));
+                }
+            }
+            if bad.is_subset(&frozen) {
+                return Attempt::Broken(refused, ids_of(&lines, &bad), after_m2);
+            }
+            frozen.extend(bad);
         }
-        Attempt::Short
+        Attempt::Broken(refused, ids_of(&lines, &frozen), short_m2)
     })
+}
+
+/// How many times the second pass holds the chains that broke the track and solves the rest again, at most.
+const FREEZE_ROUNDS: usize = 3;
+
+/// The rail chains of `lines` (see [`whole_rails`]): for each member, the root of its chain, or its own position for a member
+/// that is no railway.
+fn rail_chains(lines: &[Member], plain: &BTreeSet<i64>) -> Vec<usize> {
+    let mut parent: Vec<usize> = (0..lines.len()).collect();
+    let mut at: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (i, member) in lines.iter().enumerate() {
+        if member.kind != Kind::Rail {
+            continue;
+        }
+        for node in member.nodes.iter().filter(|node| plain.contains(node)) {
+            at.entry(*node).or_default().push(i);
+        }
+    }
+    for indices in at.values() {
+        for pair in indices.windows(2) {
+            if let [a, b] = *pair {
+                join(&mut parent, a, b);
+            }
+        }
+    }
+    (0..lines.len()).map(|i| root(&mut parent, i)).collect()
+}
+
+/// The positions in `lines` of every rail member in a chain (`chains`, [`rail_chains`]) that has a member whose id is in `broken`.
+fn chains_of(lines: &[Member], chains: &[usize], broken: &BTreeSet<String>) -> BTreeSet<usize> {
+    let bad: BTreeSet<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, member)| member.kind == Kind::Rail && broken.contains(&member.id))
+        .filter_map(|(p, _)| chains.get(p).copied())
+        .collect();
+    (0..lines.len())
+        .filter(|&p| {
+            lines.get(p).is_some_and(|member| member.kind == Kind::Rail)
+                && chains.get(p).is_some_and(|root| bad.contains(root))
+        })
+        .collect()
+}
+
+/// The ids of the members of `lines` at `positions`.
+fn ids_of(lines: &[Member], positions: &BTreeSet<usize>) -> Vec<String> {
+    positions
+        .iter()
+        .filter_map(|&p| lines.get(p).map(|member| member.id.clone()))
+        .collect()
 }
 
 /// What one attempt of the second pass came to ([`second_pass`]).
 enum Attempt {
-    /// The solve left the railway where it is, or had no solution at all: there is no move to judge.
+    /// The solve left the railway where it is: there is no move to judge.
     NoMove,
-    /// The fit of the moved lines breaks the track (ruling R53): the moves not used, each with the member it would have moved.
-    Broken(Refused),
-    /// The move breaks nothing, but the group would lack no less than it did.
-    Short,
-    /// The move is kept: the fit of the moved lines, the solve and the ids of the railways it moved.
-    Kept(RailFit, Solution, BTreeSet<String>),
+    /// The solve failed: the program cannot be posed.
+    Failed,
+    /// The fit of the moved lines breaks the track (ruling R53): the moves not used, each with the member it would have moved,
+    /// the ids of the stretches that break and what the group would lack.
+    Broken(Refused, Vec<String>, f64),
+    /// The move breaks nothing, but the group would lack no less than it did: what it would lack.
+    NoGain(f64),
+    /// The move is kept: the fit of the moved lines, the solve, the ids of the railways it moved and the moves of the chains
+    /// that were held because their move broke the track.
+    Kept(RailFit, Solution, BTreeSet<String>, Refused),
 }
+
+/// What [`settle`] makes of the attempts of one group: the kept move or the moves not used, and the log of the attempts.
+type Settled = (
+    Result<(RailFit, Solution, Refused), Refused>,
+    Vec<Pass2Attempt>,
+);
 
 /// The attempts of the second pass in order — [`Params::SECOND`], then once [`Params::RETRY`] — until one is kept. The moves an
 /// attempt refused stay refused unless a later attempt keeps that very railway's move: a move that is used is not one that was
 /// not used.
-fn settle(
-    attempt: &mut dyn FnMut(Params) -> Attempt,
-) -> Result<(RailFit, Solution, Refused), Refused> {
+fn settle(attempt: &mut dyn FnMut(Params) -> Attempt) -> Settled {
     let mut refused: Refused = Vec::new();
-    for params in [Params::SECOND, Params::RETRY] {
+    let mut log: Vec<Pass2Attempt> = Vec::new();
+    for (name, params) in [("second", Params::SECOND), ("retry", Params::RETRY)] {
+        let mut note = |result: Pass2Result| {
+            log.push(Pass2Attempt {
+                params: name,
+                result,
+            });
+        };
         match attempt(params) {
-            Attempt::NoMove => return Err(refused),
-            Attempt::Broken(found) => refused.extend(found),
-            Attempt::Short => {}
-            Attempt::Kept(fit, solution, kept) => {
+            Attempt::NoMove => {
+                note(Pass2Result::NoMove);
+                return (Err(refused), log);
+            }
+            Attempt::Failed => note(Pass2Result::SolveFailed),
+            Attempt::Broken(found, ids, after) => {
+                note(Pass2Result::Broken(ids, after));
+                refused.extend(found);
+            }
+            Attempt::NoGain(after) => note(Pass2Result::NoGain(after)),
+            Attempt::Kept(fit, solution, kept, held) => {
+                note(Pass2Result::Kept(summed_m2(&solution.left)));
                 refused.retain(|(_, _, id)| !kept.contains(id));
-                return Ok((fit, solution, refused));
+                refused.extend(held);
+                return (Ok((fit, solution, refused)), log);
             }
         }
     }
-    Err(refused)
+    (Err(refused), log)
 }
 
 /// The runs of `after` that the moves of `refused_members` (a member index, a cause, the member's id) would have shortened, with
@@ -2148,35 +2372,60 @@ mod tests {
             nodes: BTreeMap::new(),
             moved_m: Vec::new(),
             left: Vec::new(),
+            solved: true,
         };
         let mut calls: Vec<Params> = Vec::new();
-        let kept = settle(&mut |params| {
+        let (kept, log) = settle(&mut |params| {
             calls.push(params);
             if params == Params::SECOND {
-                Attempt::Broken(vec![
-                    (0, Cause::RailFitBreaks, "a".to_owned()),
-                    (1, Cause::RailFitBreaks, "b".to_owned()),
-                ])
+                Attempt::Broken(
+                    vec![
+                        (0, Cause::RailFitBreaks, "a".to_owned()),
+                        (1, Cause::RailFitBreaks, "b".to_owned()),
+                    ],
+                    vec!["a".to_owned(), "b".to_owned()],
+                    1.0,
+                )
             } else {
                 Attempt::Kept(
                     RailFit::default(),
                     solution.clone(),
                     BTreeSet::from(["a".to_owned()]),
+                    Vec::new(),
                 )
             }
         });
         assert_eq!(calls, vec![Params::SECOND, Params::RETRY]);
         let (_, _, refused) = kept.expect("the retry kept the move");
         assert_eq!(refused, vec![(1, Cause::RailFitBreaks, "b".to_owned())]);
+        // the log says what each attempt came to
+        assert_eq!(
+            log,
+            vec![
+                Pass2Attempt {
+                    params: "second",
+                    result: Pass2Result::Broken(vec!["a".to_owned(), "b".to_owned()], 1.0)
+                },
+                Pass2Attempt {
+                    params: "retry",
+                    result: Pass2Result::Kept(0.0)
+                },
+            ]
+        );
         // and when no attempt is kept, every refusal stands
-        let none = settle(&mut |params| {
-            Attempt::Broken(vec![(
-                0,
-                Cause::RailFitBreaks,
-                format!("a{}", params.rail_radius_factor),
-            )])
+        let (none, log) = settle(&mut |params| {
+            Attempt::Broken(
+                vec![(
+                    0,
+                    Cause::RailFitBreaks,
+                    format!("a{}", params.rail_radius_factor),
+                )],
+                Vec::new(),
+                2.0,
+            )
         });
         assert_eq!(none.expect_err("nothing is kept").len(), 2);
+        assert_eq!(log.len(), 2);
     }
 
     #[test]
@@ -2191,6 +2440,7 @@ mod tests {
             nodes: BTreeMap::new(),
             moved_m: vec![moved_m],
             left: Vec::new(),
+            solved: true,
         };
         let (mut moved_lines, mut moved, mut nodes) =
             (BTreeMap::new(), Vec::new(), BTreeMap::new());
@@ -2299,5 +2549,116 @@ mod tests {
         assert_eq!(kept, fit_good, "the broken refit was taken");
         let taken = accept_refit(fit_bad, fit_good.clone(), &good.stretches, &closure);
         assert_eq!(taken, fit_good);
+    }
+
+    #[test]
+    fn the_outcome_of_a_group_names_what_the_second_pass_came_to() {
+        let group =
+            |skipped: Option<Pass2Skip>, attempts: Vec<(&'static str, Pass2Result)>| Pass2Group {
+                rails: vec!["a".to_owned()],
+                members: 2,
+                short_m2: Some(50.0),
+                skipped,
+                attempts: attempts
+                    .into_iter()
+                    .map(|(params, result)| Pass2Attempt { params, result })
+                    .collect(),
+            };
+        let broken = Pass2Result::Broken(vec!["a".to_owned()], 3.0);
+        assert_eq!(
+            group(Some(Pass2Skip::Enough), Vec::new()).outcome(),
+            Pass2Outcome::Skipped
+        );
+        assert_eq!(
+            group(None, vec![("second", Pass2Result::Kept(1.0))]).outcome(),
+            Pass2Outcome::Kept
+        );
+        assert_eq!(
+            group(
+                None,
+                vec![
+                    ("second", broken.clone()),
+                    ("retry", Pass2Result::Kept(1.0))
+                ]
+            )
+            .outcome(),
+            Pass2Outcome::RetryKept
+        );
+        assert_eq!(
+            group(
+                None,
+                vec![("second", broken), ("retry", Pass2Result::NoGain(60.0))]
+            )
+            .outcome(),
+            Pass2Outcome::RefusedBreak
+        );
+        assert_eq!(
+            group(
+                None,
+                vec![
+                    ("second", Pass2Result::NoGain(60.0)),
+                    ("retry", Pass2Result::SolveFailed)
+                ]
+            )
+            .outcome(),
+            Pass2Outcome::RefusedNoGain
+        );
+        assert_eq!(
+            group(None, vec![("second", Pass2Result::NoMove)]).outcome(),
+            Pass2Outcome::Failed
+        );
+    }
+
+    #[test]
+    fn a_solve_that_failed_is_tried_again_at_the_retry() {
+        // a program the solver gives up on (the iteration limit of a large group) is no railway that stays where it is: the
+        // retry, with its gentler rows, is still made
+        let solution = Solution {
+            lines: Vec::new(),
+            nodes: BTreeMap::new(),
+            moved_m: Vec::new(),
+            left: Vec::new(),
+            solved: true,
+        };
+        let (kept, log) = settle(&mut |params| {
+            if params == Params::SECOND {
+                Attempt::Failed
+            } else {
+                Attempt::Kept(
+                    RailFit::default(),
+                    solution.clone(),
+                    BTreeSet::new(),
+                    Vec::new(),
+                )
+            }
+        });
+        assert!(kept.is_ok());
+        assert_eq!(
+            log.first().map(|a| &a.result),
+            Some(&Pass2Result::SolveFailed)
+        );
+        assert_eq!(log.len(), 2);
+    }
+
+    #[test]
+    fn only_the_chain_that_broke_the_track_is_held() {
+        // two railways in one group, each of two stretches joined at a plain node, and a road: the break of one stretch holds
+        // its chain and nothing else
+        let rail = |id: &str, nodes: [i64; 2]| {
+            Member::rail(id, vec![(0.0, 0.0), (0.0, 10.0)], nodes, 5.0, 100.0)
+        };
+        let lines = vec![
+            rail("a1", [1, 2]),
+            rail("a2", [2, 3]),
+            rail("b1", [11, 12]),
+            rail("b2", [12, 13]),
+            Member::road("road", vec![(5.0, 0.0), (5.0, 10.0)], [21, 22], 6.0, 100.0),
+        ];
+        let plain = BTreeSet::from([2, 12]);
+        let chains = rail_chains(&lines, &plain);
+        let broken = BTreeSet::from(["b2".to_owned()]);
+        assert_eq!(chains_of(&lines, &chains, &broken), BTreeSet::from([2, 3]));
+        let broken = BTreeSet::from(["road".to_owned()]);
+        assert!(chains_of(&lines, &chains, &broken).is_empty());
     }
 }

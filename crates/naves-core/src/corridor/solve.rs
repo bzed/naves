@@ -191,6 +191,9 @@ pub struct Solution {
     pub moved_m: Vec<f64>,
     /// Where the room is still short between the moved lines (spec 5.5).
     pub left: Vec<Run>,
+    /// Whether the program was solved: `false` where the solver gave up (the iteration limit, say) and the lines are the ones
+    /// the members came with.
+    pub solved: bool,
 }
 
 /// Why a group cannot be solved at all.
@@ -1857,6 +1860,7 @@ fn left_as_they_are(
         nodes: BTreeMap::new(),
         moved_m: vec![0.0; members.len()],
         left: conflicts(members, obstacles, ground),
+        solved: false,
     }
 }
 
@@ -2010,6 +2014,7 @@ fn finish(
         lines,
         nodes: placed,
         moved_m,
+        solved: true,
     }
 }
 
