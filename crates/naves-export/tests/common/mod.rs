@@ -625,6 +625,37 @@ pub fn kept_road_project(proj: &Path, both: bool) -> Project {
     p
 }
 
+/// A fixture of the corridor step's rail pass where the railway is two stretches: a straight track from (200, 150) to
+/// (200, 450) and on from there to (200, 750) as double track (a degree-2 node where an attribute changes ends a stretch),
+/// with one held road [`KEPT_ROAD_GAP_M`] beside the first stretch only (it ends at y = 360, 90 m short of the join). The railway
+/// moves as a whole: the second stretch, which has no neighbour of its own, goes with the first, and the join at (200, 450)
+/// stays closed.
+pub fn rail_chain_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (100, 200.0, 150.0),
+        (101, 200.0, 450.0),
+        (102, 200.0, 750.0),
+        (110, 200.0 + KEPT_ROAD_GAP_M, 150.0),
+        (111, 200.0 + KEPT_ROAD_GAP_M, 360.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (100, vec![100, 101], vec![("railway", "rail")]),
+        (
+            101,
+            vec![101, 102],
+            vec![("railway", "rail"), ("tracks", "2")],
+        ),
+        (
+            103,
+            vec![110, 111],
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+    ];
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &[(103, vec![110, 111])]);
+    p
+}
+
 /// The x of the second track of [`two_kept_roads_project`], in map metres: far enough from the first that the two are no
 /// neighbours and their groups are solved on their own.
 pub const SECOND_TRACK_X_M: f64 = 700.0;

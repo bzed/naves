@@ -11,8 +11,8 @@ mod common;
 
 use common::{
     KEPT_ROAD_GAP_M, SECOND_TRACK_X_M, Ways, copy_dir, corridor_kept_project, corridor_project,
-    doc_of, golden_text, kept_road_project, project, project_full, quiet, setup, stages, tree,
-    two_kept_roads_project,
+    doc_of, golden_text, kept_road_project, project, project_full, quiet, rail_chain_project,
+    setup, stages, tree, two_kept_roads_project,
 };
 use naves_core::catalog::Family;
 use naves_core::corridor::Kind;
@@ -248,9 +248,9 @@ fn the_level_crossing_keeps_its_block_and_barriers() {
     let (_dir2, env2, proj2) = setup();
     let p2 = corridor_project(&proj2);
     let without = generate_with(&proj2, &p2, &env2.tools(), off(), &quiet).unwrap();
-    // the objects of the crossing, by model: the block and the barriers stand where they stand without the step. The id is
-    // not compared: the slot of the piece of track over the crossing is its place in the line of the stretch, which the move
-    // of the track (a whole line, spec 5.3) changes without changing what stands there
+    // the objects of the crossing, by model: the block and the barriers stand where they stand without the step. The pieces of
+    // track beside them are not compared, nor are ids: the track moves as a whole line (spec 5.3) and may bend away right
+    // outside the 10 m the crossing holds, which changes the pieces next to the block and the slot of each
     let near = |p: &Project, out: &Generated| -> Vec<String> {
         let frame = frame_of(p);
         out.objects
@@ -260,6 +260,7 @@ fn the_level_crossing_keeps_its_block_and_barriers() {
                 (at.0 - 400.0).abs() <= 20.0 && (at.1 - 200.0).abs() <= 20.0
             })
             .map(|object| object.model.clone())
+            .filter(|model| model.contains("rail_crossing"))
             .collect()
     };
     let (mine, theirs) = (near(&p, &with), near(&p2, &without));
@@ -670,9 +671,9 @@ fn a_kept_road_on_the_track_moves_the_rail_or_is_reported() {
             room - tolerance
         );
     }
-    // the fit follows the moved line: no kink, and no piece left out of it. A widened curve makes the line a few centimetres
-    // longer than the pieces of its set add up to (the last piece here ends 0.08 m short of its line), which the placement
-    // reports as `rail_gap` with the miss: no other `rail_gap` may stand
+    // the fit follows the moved line: no kink, and no piece left out of it. The moved line is the straight track with an S
+    // taper at each end, a few centimetres longer than the pieces of its set add up to (the last piece here ends 0.08 m short
+    // of its line), which the placement reports as `rail_gap` with the miss: no other `rail_gap` may stand
     assert_eq!(count(&out, Rule::RailKink), 0, "{:?}", out.violations);
     for violation in out.violations.iter().filter(|v| v.rule == Rule::RailGap) {
         assert!(
@@ -804,6 +805,34 @@ fn check_platform_room(stages: Stages) {
         .filter(|o| o.model == naves_core::rail::PLATFORM_START_MODEL)
         .count();
     assert_eq!(starts, 4, "one platform of two ends");
+}
+
+#[test]
+fn the_railway_moves_as_a_whole_through_a_plain_join() {
+    // two stretches of track that join at a plain node (a degree-2 node where the number of tracks changes), a held road beside
+    // both: the second pass frees them together, so the join moves with them and stays closed, and the move is kept
+    let (_dir, env, proj) = setup();
+    let p = rail_chain_project(&proj);
+    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let report = out.corridor.as_ref().expect("a corridor report");
+    for way in ["100:", "101:"] {
+        assert!(
+            report
+                .moved
+                .iter()
+                .any(|moved| moved.kind == Kind::Rail && moved.id.starts_with(way)),
+            "the stretch {way} did not move: {:?}",
+            report.moved
+        );
+    }
+    assert_eq!(count(&out, Rule::RailKink), 0, "{:?}", out.violations);
+    for violation in out.violations.iter().filter(|v| v.rule == Rule::RailGap) {
+        assert!(
+            violation.message.contains("do not add up to its length"),
+            "the join opened: {}",
+            violation.message
+        );
+    }
 }
 
 #[test]

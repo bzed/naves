@@ -27,7 +27,8 @@ All notable changes to this project are documented here. The format follows
 - **A railway moves as a whole where the roads cannot make the room** (the corridor step's second pass): the track is
   fitted plainly first, so the rail members are the lines the track is built from, and each run is measured on those; after
   the roads have given way, a group of lines that still lacks more than 20 m² of room has its railway solved again with the
-  track free as one line, the track fitted again on the moved line (through the build's fit memo), and the move kept only
+  track free as one line (every rail stretch joined through plain two-way rail nodes to a stretch that has a neighbour moves
+  with it over its whole length; a switch or any node with three or more rail arms ends the chain and stays fixed), the track fitted again on the moved line (through the build's fit memo), and the move kept only
   where that fit leaves no stretch out and breaks no join (no new kink or gap between pieces; an end that misses its line
   by a few centimetres can still add a `rail_gap` closure miss) and the group lacks less in all; else it is tried
   once with the retry parameters, else the plain fit stands. What a group still lacks is reported with the id of the line it

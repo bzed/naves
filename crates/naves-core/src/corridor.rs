@@ -345,6 +345,9 @@ pub struct Member {
     pub free: bool,
     /// Whether the corridor step may drop it instead of moving it (a path, a track, a service road).
     pub droppable: bool,
+    /// Whether the whole line is a variable, not only the part near a neighbour: a railway freed as a whole (spec 5.3), where
+    /// the stretches of its chain move together. It is only free where the pass lets a railway move at all.
+    pub whole: bool,
 }
 
 impl Member {
@@ -377,6 +380,7 @@ impl Member {
             holds: Vec::new(),
             free: true,
             droppable: false,
+            whole: false,
         }
     }
 
@@ -402,6 +406,7 @@ impl Member {
             holds: Vec::new(),
             free: true,
             droppable: false,
+            whole: false,
         }
     }
 
@@ -434,6 +439,7 @@ impl Member {
             holds: Vec::new(),
             free: true,
             droppable: false,
+            whole: false,
         }
     }
 

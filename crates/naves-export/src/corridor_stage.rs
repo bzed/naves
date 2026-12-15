@@ -497,6 +497,7 @@ pub fn run(
     };
     let mut kept_rails: BTreeMap<String, Vec<Pt>> = BTreeMap::new();
     let mut refused_members: Vec<(usize, Cause, String)> = Vec::new();
+    let plain = plain_rail_nodes(rails, spec.strict_nodes);
     for (k, group) in groups.iter().enumerate() {
         let Some(short_m2) = left_m2.get(k).copied().flatten() else {
             continue;
@@ -515,7 +516,7 @@ pub fn run(
             short_m2,
             &pass,
             &state,
-            (&ground, &closure),
+            (&ground, &closure, &plain),
         );
         match outcome {
             Ok((refit, solution, refusals)) => {
@@ -549,7 +550,8 @@ pub fn run(
     // a road the first pass moved can lie across a curve the plain fit widened: the fit is made again with the roads as they
     // stand now (spec 5.3: the moved road lines change the candidate lines), as often as that can matter
     if fit.widening.curves > 0 && moved.iter().any(|entry| entry.kind == Kind::Road) {
-        fit = pass.refit(&kept_rails, &road_lines_of(built, &moved_lines));
+        let candidate = pass.refit(&kept_rails, &road_lines_of(built, &moved_lines));
+        fit = accept_refit(fit, candidate, &rails.stretches, &closure);
     }
     // an end drawn under a road that moved stays under it: the piece placed there is worked out again from the moved line,
     // and the road it belongs to is a moved member like any other (spec 5.5)
@@ -644,6 +646,89 @@ fn is_rail(members: &[Member], index: usize) -> bool {
     members
         .get(index)
         .is_some_and(|member| member.kind == Kind::Rail)
+}
+
+/// The nodes of the railways that only continue the track: exactly two rail arms, no road shares them (a crossing) and none of
+/// `strict_nodes` (a switch, a crossing, the end of a bridge or a line the fit has to close on exactly).
+fn plain_rail_nodes(rails: &Rails, strict_nodes: &BTreeSet<i64>) -> BTreeSet<i64> {
+    let mut arms: BTreeMap<i64, usize> = BTreeMap::new();
+    for stretch in &rails.stretches {
+        for node in [stretch.start, stretch.end] {
+            *arms.entry(node).or_default() += 1;
+        }
+    }
+    let shared: BTreeSet<i64> = rails.shared.iter().map(|(_, node)| *node).collect();
+    arms.into_iter()
+        .filter(|(node, count)| {
+            *count == 2
+                && !shared.contains(node)
+                && !strict_nodes.contains(node)
+                && *node != NO_NODE
+        })
+        .map(|(node, _)| node)
+        .collect()
+}
+
+/// `candidate`, the fit made again on the roads as the step moved them, where it breaks nothing the fit `fit` it replaces does not
+/// (R53, as for a move of the railway); else `fit` stands, and the build says so.
+fn accept_refit(
+    fit: RailFit,
+    candidate: RailFit,
+    stretches: &[Stretch],
+    closure: &dyn Fn(Family) -> f64,
+) -> RailFit {
+    let broken = broken_by_pushes(
+        &fit.lines,
+        &candidate.lines,
+        stretches,
+        closure,
+        BROKEN_HOPS_MAX,
+    );
+    if broken.is_empty() {
+        return candidate;
+    }
+    warn!(
+        stretches = ?broken,
+        "the fit made again on the moved roads breaks the track: the fit before it stands"
+    );
+    fit
+}
+
+/// Which of `lines` the second pass frees as a whole (spec 5.3): the rail members that lie in the same chain as a rail member
+/// with a neighbour. A chain is the rail stretches joined through plain nodes (`plain`); a switch or any other node with more
+/// than two rail arms ends it, and a stretch beyond it keeps the lines of the first pass.
+fn whole_rails(lines: &[Member], plain: &BTreeSet<i64>) -> Vec<bool> {
+    let mut parent: Vec<usize> = (0..lines.len()).collect();
+    let mut at: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (i, member) in lines.iter().enumerate() {
+        if member.kind != Kind::Rail {
+            continue;
+        }
+        for node in member.nodes.iter().filter(|node| plain.contains(node)) {
+            at.entry(*node).or_default().push(i);
+        }
+    }
+    for indices in at.values() {
+        for pair in indices.windows(2) {
+            if let [a, b] = *pair {
+                join(&mut parent, a, b);
+            }
+        }
+    }
+    let mut with_neighbour: BTreeSet<usize> = BTreeSet::new();
+    for (a, _, b, _) in naves_core::corridor::neighbours(lines) {
+        for i in [a, b] {
+            if lines.get(i).is_some_and(|member| member.kind == Kind::Rail) {
+                with_neighbour.insert(root(&mut parent, i));
+            }
+        }
+    }
+    (0..lines.len())
+        .map(|i| {
+            lines.get(i).is_some_and(|member| member.kind == Kind::Rail)
+                && with_neighbour.contains(&root(&mut parent, i))
+        })
+        .collect()
 }
 
 /// What the passes of the corridor step make of the build, written down as they go: the moved lines by id, the members that
@@ -800,12 +885,23 @@ fn second_pass(
     short_m2: f64,
     pass: &RailPass<'_>,
     state: &PassState<'_>,
-    rules: (&Ground<'_>, &dyn Fn(Family) -> f64),
+    rules: (&Ground<'_>, &dyn Fn(Family) -> f64, &BTreeSet<i64>),
 ) -> Result<(RailFit, Solution, Refused), Refused> {
-    let (ground, closure) = rules;
+    let (ground, closure, plain) = rules;
+    // the railway is freed as a whole: a rail stretch of the chain that has a neighbour is a variable over its whole line, and
+    // so is every stretch joined to it through plain nodes
     let lines: Vec<Member> = group
         .iter()
         .filter_map(|&i| members.get(i).cloned())
+        .collect();
+    let whole = whole_rails(&lines, plain);
+    let lines: Vec<Member> = lines
+        .into_iter()
+        .zip(whole)
+        .map(|(mut member, whole)| {
+            member.whole = whole;
+            member
+        })
         .collect();
     let stretches = pass.group_stretches(group, members);
     settle(&mut |params| {
@@ -1980,12 +2076,12 @@ mod tests {
         );
     }
 
-    /// A held road beside a single track that is two stretches, `a` and `b`, which join at node 2. The road runs along the
-    /// first 300 m of `a` and is held by its tag, so the track is the one that has to move.
-    fn track_of_two_beside_a_held_road() -> (RoadGraph, Rails) {
+    /// A held road beside a single track of one stretch, `a`, that runs the road's whole 600 m. The track is the one that has to
+    /// move, and nothing joins it to another stretch: the move cannot be refused for a join that stays behind.
+    fn track_beside_a_held_road() -> (RoadGraph, Rails) {
         let mut road = stretch(
             "road:10-11",
-            vec![(3.0, 0.0), (3.0, 300.0)],
+            vec![(3.0, 0.0), (3.0, 600.0)],
             (10, 11),
             false,
             false,
@@ -1993,24 +2089,14 @@ mod tests {
         road.family = Family::Grav;
         road.held = true;
         let rails = Rails {
-            stretches: vec![
-                found_track(
-                    "a:1-2",
-                    Family::Rail,
-                    vec![(0.0, 0.0), (0.0, 300.0)],
-                    (1, 2),
-                    false,
-                    false,
-                ),
-                found_track(
-                    "b:2-3",
-                    Family::Rail,
-                    vec![(0.0, 300.0), (0.0, 600.0)],
-                    (2, 3),
-                    false,
-                    false,
-                ),
-            ],
+            stretches: vec![found_track(
+                "a:1-2",
+                Family::Rail,
+                vec![(0.0, 0.0), (0.0, 600.0)],
+                (1, 2),
+                false,
+                false,
+            )],
             ..no_rails()
         };
         (graph(vec![road]), rails)
@@ -2018,9 +2104,10 @@ mod tests {
 
     #[test]
     fn a_rail_move_that_breaks_the_track_is_not_used() {
-        // the track moves away from the road, but the stretch beside it ends at a node it shares with the next stretch, which
-        // is not moved with it: the fit of the moved line leaves the join open, so the move is not used (R53)
-        let (built, rails) = track_of_two_beside_a_held_road();
+        // the moved line of the track (an S away from the road, the ends free) is a line the synthetic track set cannot follow:
+        // the fit of it leaves the stretch out, so the move is refused (R53) and the plain fit stands. The stretch is the only
+        // one of its line, so what breaks is the fit of the moved line itself
+        let (built, rails) = track_beside_a_held_road();
         let catalog = naves_core::catalog::testing::synthetic_catalog();
         let (_, out_rails, report, carry) = run(
             &built,
@@ -2185,5 +2272,32 @@ mod tests {
         let after = vec![run(1), run(2)];
         let found = refused_runs(&[], &members, &after);
         assert_eq!(found, vec![(0, Cause::Platform, "track".to_owned())]);
+    }
+
+    #[test]
+    fn a_refit_that_breaks_the_track_is_not_taken() {
+        // a track that fits, and the same stretch drawn with a right-angle corner that no piece can turn: the fit of the
+        // second line leaves the stretch out, so the first fit stands; the other way round the better fit is taken
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let closure = |_: Family| 0.02;
+        let good = Rails {
+            stretches: vec![found_track(
+                "a:1-2",
+                Family::Rail,
+                vec![(0.0, 0.0), (0.0, 300.0)],
+                (1, 2),
+                false,
+                false,
+            )],
+            ..no_rails()
+        };
+        let mut bad = good.clone();
+        bad.stretches[0].points = vec![(0.0, 0.0), (0.0, 150.0), (150.0, 150.0)];
+        let fit_good = fit_rails(&good.stretches, &catalog, &plain_spec(), &[]);
+        let fit_bad = fit_rails(&bad.stretches, &catalog, &plain_spec(), &[]);
+        let kept = accept_refit(fit_good.clone(), fit_bad.clone(), &good.stretches, &closure);
+        assert_eq!(kept, fit_good, "the broken refit was taken");
+        let taken = accept_refit(fit_bad, fit_good.clone(), &good.stretches, &closure);
+        assert_eq!(taken, fit_good);
     }
 }

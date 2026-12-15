@@ -224,7 +224,7 @@ pub fn solve(
     let pairs = neighbours(members);
     // what is short of an obstacle already: it is what the free window is grown from, and nothing else
     let short_of_an_obstacle = against(members, &walks, obstacles);
-    let windowed = windows(&walks, &pairs, &short_of_an_obstacle);
+    let windowed = windows(members, &walks, &pairs, &short_of_an_obstacle);
     let mut free: Vec<Vec<bool>> = members
         .iter()
         .zip(&walks)
@@ -497,8 +497,9 @@ fn length_m(value: f64) -> f64 {
 
 /// The part of each member that is a variable, in metres from the start of its line: its samples that are neighbours and
 /// those that are short of an obstacle, plus [`TAPER_M`] on each side of them (spec 5.2); `None` where the member has
-/// neither, so that a member with nothing to keep clear of keeps its own line.
+/// neither, so that a member with nothing to keep clear of keeps its own line; a member that is `whole` has all of its line.
 fn windows(
+    members: &[Member],
     walks: &[Walked],
     pairs: &[(usize, usize, usize, usize)],
     against: &[Against],
@@ -523,7 +524,14 @@ fn windows(
     }
     bounds
         .into_iter()
-        .map(|bound| bound.map(|(lo, hi)| (lo - TAPER_M, hi + TAPER_M)))
+        .zip(members.iter().zip(walks))
+        .map(|(bound, (member, walk))| {
+            // a member that is free as a whole is a variable over its whole line
+            if member.whole {
+                return Some((0.0, walk.along_m.last().copied().unwrap_or(0.0)));
+            }
+            bound.map(|(lo, hi)| (lo - TAPER_M, hi + TAPER_M))
+        })
         .collect()
 }
 
