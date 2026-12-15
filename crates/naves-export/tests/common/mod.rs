@@ -590,11 +590,8 @@ fn write_project(
     p
 }
 
-/// How far the held road of [`kept_road_project`] and [`rail_between_bridges_project`] is drawn from the track, in metres.
+/// How far the held road of [`kept_road_project`] is drawn from the track, in metres.
 pub const KEPT_ROAD_GAP_M: f64 = 3.0;
-
-/// The length of the stretch of [`rail_between_bridges_project`] that lies between its two bridges, in metres.
-pub const BETWEEN_BRIDGES_M: f64 = 90.0;
 
 /// A fixture of the corridor step's rail pass: a straight single track from (200, 150) to (200, 750), and [`KEPT_ROAD_GAP_M`]
 /// beside it a road held by `naves:keep=yes` through `edits/ways.toml` (the way reader keeps a fixed list of the extract's
@@ -628,40 +625,41 @@ pub fn kept_road_project(proj: &Path, both: bool) -> Project {
     p
 }
 
-/// A fixture of the corridor step's rail pass where the track may not be moved: a single track of three stretches, the
-/// middle one [`BETWEEN_BRIDGES_M`] long between two rail bridges, with a road [`KEPT_ROAD_GAP_M`] beside the middle stretch
-/// and held by `naves:keep=yes`. Both ends of the middle stretch are a bridge's, so the 25 m a bridge holds
-/// ([`naves_core::reroute::PLAN_BRIDGE_HOLD_M`]) at each of them leaves the line no room to bend away.
-pub fn rail_between_bridges_project(proj: &Path) -> Project {
-    let (start_m, end_m) = (190.0, 190.0 + BETWEEN_BRIDGES_M);
-    let nodes: Vec<(i64, f64, f64)> = vec![
-        (100, 200.0, 150.0),
-        (101, 200.0, start_m),
-        (102, 200.0, end_m),
-        (103, 200.0, end_m + 40.0),
-        (110, 200.0 + KEPT_ROAD_GAP_M, start_m),
-        (111, 200.0 + KEPT_ROAD_GAP_M, end_m),
-    ];
-    let ways: Vec<DrawnWay<'_>> = vec![
-        (
-            100,
-            vec![100, 101],
-            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
-        ),
-        (101, vec![101, 102], vec![("railway", "rail")]),
-        (
-            102,
-            vec![102, 103],
-            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
-        ),
-        (
-            103,
-            vec![110, 111],
+/// The x of the second track of [`two_kept_roads_project`], in map metres: far enough from the first that the two are no
+/// neighbours and their groups are solved on their own.
+pub const SECOND_TRACK_X_M: f64 = 700.0;
+
+/// [`kept_road_project`] twice: the single track at x = 200 with its held road, and the same again at [`SECOND_TRACK_X_M`]
+/// (ways 200 and 201). Two groups of the corridor step both need their railway to move.
+pub fn two_kept_roads_project(proj: &Path) -> Project {
+    let mut nodes: Vec<(i64, f64, f64)> = Vec::new();
+    let mut ways: Vec<DrawnWay<'_>> = Vec::new();
+    let mut kept: Vec<(i64, Vec<i64>)> = Vec::new();
+    for (rail_way, x) in [(100_i64, 200.0), (200, SECOND_TRACK_X_M)] {
+        let road_way = rail_way + 1;
+        let [rail_from, rail_to] = [rail_way * 10, rail_way * 10 + 1];
+        let [road_from, road_to] = [road_way * 10, road_way * 10 + 1];
+        nodes.extend([
+            (rail_from, x, 150.0),
+            (rail_to, x, 750.0),
+            (road_from, x + KEPT_ROAD_GAP_M, 150.0),
+            (road_to, x + KEPT_ROAD_GAP_M, 750.0),
+        ]);
+        let road = vec![road_from, road_to];
+        ways.push((
+            rail_way,
+            vec![rail_from, rail_to],
+            vec![("railway", "rail")],
+        ));
+        ways.push((
+            road_way,
+            road.clone(),
             vec![("highway", "track"), ("tracktype", "grade1")],
-        ),
-    ];
+        ));
+        kept.push((road_way, road));
+    }
     let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
-    keep_ways(proj, &[(103, vec![110, 111])]);
+    keep_ways(proj, &kept);
     p
 }
 

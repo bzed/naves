@@ -10,9 +10,9 @@
 mod common;
 
 use common::{
-    KEPT_ROAD_GAP_M, Ways, copy_dir, corridor_kept_project, corridor_project, doc_of, golden_text,
-    kept_road_project, project, project_full, quiet, rail_between_bridges_project, setup, stages,
-    tree,
+    KEPT_ROAD_GAP_M, SECOND_TRACK_X_M, Ways, copy_dir, corridor_kept_project, corridor_project,
+    doc_of, golden_text, kept_road_project, project, project_full, quiet, setup, stages, tree,
+    two_kept_roads_project,
 };
 use naves_core::catalog::Family;
 use naves_core::corridor::Kind;
@@ -635,26 +635,6 @@ fn rail_pieces(
         .collect()
 }
 
-/// The track pieces of `out`, as one line each: its id, its model and where it stands to the millimetre.
-fn rail_text(out: &Generated) -> Vec<String> {
-    rail_objects(out)
-        .into_iter()
-        .map(|object| {
-            format!(
-                "{} {} {:.3} {:.3} {:.3}",
-                object
-                    .id
-                    .as_ref()
-                    .map_or_else(String::new, ToString::to_string),
-                object.model,
-                object.x,
-                object.y,
-                object.yaw.to_degrees()
-            )
-        })
-        .collect()
-}
-
 /// The room a single track keeps from the edge of a road of `family`, in metres (spec 4.2): the road's half width, its verge,
 /// the track's shoulder and half its bed. For the 6 m track of the fixture's roads it is the 9.0 m of the plan.
 fn room_of(family: Family) -> f64 {
@@ -744,32 +724,42 @@ fn a_kept_road_on_the_track_moves_the_rail_or_is_reported() {
 }
 
 #[test]
-fn a_rail_move_that_breaks_the_track_is_not_used() {
-    // the 90 m stretch between the two bridges has no room to bend away (a bridge holds 25 m of each of its arms), and the road
-    // beside it is held: the move the solve makes is not one the fit can follow, so the plain fit stands and what the track
-    // lacks is reported
+fn two_groups_that_both_move_their_rail_keep_both_moves() {
+    // two tracks far apart, each with a held road 3 m beside it: both groups make their railway move in the second pass. The
+    // refit of the second group starts from the plain fit with the first group's move kept, so both tracks are built moved
     let (_dir, env, proj) = setup();
-    let p = rail_between_bridges_project(&proj);
-    let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
-    let (_dir2, env2, proj2) = setup();
-    let p2 = rail_between_bridges_project(&proj2);
-    let plain = generate_with(&proj2, &p2, &env2.tools(), off(), &quiet).unwrap();
-    assert!(
-        !rail_text(&plain).is_empty(),
-        "the fixture has a track between its bridges"
-    );
-    assert_eq!(
-        rail_text(&with),
-        rail_text(&plain),
-        "the track is not the plain fit's"
-    );
-    assert!(
-        with.violations
-            .iter()
-            .any(|v| v.rule == Rule::RoadRailConflict && v.message.contains("101:")),
-        "{:?}",
-        with.violations
-    );
+    let p = two_kept_roads_project(&proj);
+    let tools = env.tools();
+    let out = generate_with(&proj, &p, &tools, on(), &quiet).unwrap();
+    let frame = frame_of(&p);
+    let catalog = naves_export::catalog_read::road_catalog(&tools, &tools.cache_dir).unwrap();
+    let tolerance = FitRules::for_family(&catalog, Family::Rail).lateral_tolerance_m;
+    let room = room_of(Family::Grav);
+    let report = out.corridor.as_ref().expect("a corridor report");
+    for (way, x) in [("100:", 200.0), ("200:", SECOND_TRACK_X_M)] {
+        assert!(
+            report
+                .moved
+                .iter()
+                .any(|moved| moved.kind == Kind::Rail && moved.id.starts_with(way)),
+            "the report does not say that the track {way} moved: {:?}",
+            report.moved
+        );
+        let road_m = x + KEPT_ROAD_GAP_M;
+        let middle = rail_pieces(&out, &frame, &|at| {
+            (300.0..=600.0).contains(&at.1) && (at.0 - x).abs() < 20.0
+        });
+        assert!(!middle.is_empty(), "the fixture has a track at x = {x}");
+        for (at, _) in &middle {
+            let distance = (at.0 - road_m).abs();
+            assert!(
+                distance >= room - tolerance,
+                "the track {way} is built {distance:.2} m from its road at ({:.1}, {:.1}): it is on its plain line",
+                at.0,
+                at.1
+            );
+        }
+    }
 }
 
 #[test]
