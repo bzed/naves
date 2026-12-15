@@ -513,6 +513,7 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
         pbf_tagged(&nodes, &node_tags, &ways),
     )
     .unwrap();
+    pin_time(&proj.join("osm/rail.osm.pbf"));
     let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
     p.scale.horizontal = 1.0;
     p.scale.height = 1.0;
@@ -523,6 +524,18 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
     p.save(proj).unwrap();
     naves_export::osm_import::import(proj, &p, false).unwrap();
     p
+}
+
+/// Sets the modification time of `path` to one fixed time: the import records an extract's time in the project, and
+/// `build/report.json` tells it, so two copies of a fixture written a second apart would build differently.
+pub fn pin_time(path: &Path) {
+    let fixed = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_hours(500_000);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(fixed))
+        .unwrap();
 }
 
 pub fn quiet(_: &str) {}

@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
-use common::{copy_dir, project, quiet, setup, tree};
+use common::{copy_dir, pin_time, project, quiet, setup, tree};
 use naves_core::project::Project;
 use naves_export::build::build_with;
 use naves_export::generate::{Stages, generate_with};
@@ -134,6 +134,7 @@ fn setup_road_fixture(proj: &Path) -> Project {
         proj.join("osm/koenigssee_roads.osm.pbf"),
     )
     .unwrap();
+    pin_time(&proj.join("osm/koenigssee_roads.osm.pbf"));
     p.save(proj).unwrap();
     naves_export::osm_import::import(proj, &p, false).unwrap();
     p
