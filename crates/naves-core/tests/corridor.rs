@@ -2513,3 +2513,60 @@ fn a_junction_on_a_hillside_slides_along_its_arm_and_not_across_it() {
     // at 60 % the slide carries the move and the cut across is a fraction of the flat one
     assert!(slide > 3.4 && across < 0.6, "at 60 %: {slide}, {across}");
 }
+
+#[test]
+fn a_hold_over_the_whole_line_keeps_every_point_of_it() {
+    // a held way whose hold ends at the summed length of its points: the walk's own sum for the last sample can be a hair
+    // longer than that, so a hold compared exactly would leave the end free
+    // a line of many small segments, as a road of OpenStreetMap is drawn: the sum over its densified steps is a hair more
+    // than its own length, which is what a hold compared exactly trips over
+    let line: Vec<(f64, f64)> = vec![
+        (50.0, 2.0),
+        (53.233_927_296_407_735, 2.252_901_087_296_025),
+        (55.956_832_816_103_486, 2.065_280_130_929_973),
+        (60.512_486_691_808_22, 1.897_918_034_180_585),
+        (64.703_464_554_646_44, 1.650_231_179_978_658_4),
+        (66.941_869_234_511_37, 1.764_766_970_255_461_1),
+        (71.663_469_127_238_51, 1.942_073_844_535_522_3),
+        (74.920_057_808_745_68, 2.068_449_490_806_111),
+        (78.732_795_314_228_78, 1.839_813_597_490_946),
+        (83.910_313_240_318_74, 2.159_195_546_983_657),
+        (86.886_699_283_207_35, 2.059_538_968_206_936_7),
+        (90.987_485_298_453_15, 2.300_109_996_458_743),
+    ];
+    let mut road = Member::road("road", line, NONE, 6.0, 12.0);
+    let length: f64 = road
+        .line
+        .windows(2)
+        .map(|w| match w {
+            [a, b] => (b.0 - a.0).hypot(b.1 - a.1),
+            _ => 0.0,
+        })
+        .sum();
+    road.holds.push(Hold {
+        from_m: 0.0,
+        to_m: length,
+        cause: Cause::KeptByTag,
+        by: "keep".to_owned(),
+    });
+    let before = road.line.clone();
+    let s = solve(&[rail(), road], &[], None, Params::FIRST).unwrap();
+    assert!(
+        s.moved_m[1] <= 1e-9,
+        "the held line moved by {} m",
+        s.moved_m[1]
+    );
+    // the line comes back as it was drawn: every point of either line lies on the other, its ends included
+    assert!(
+        min_distance(&s.lines[1], &before) <= 1e-9,
+        "{:?}",
+        s.lines[1]
+    );
+    assert!(
+        min_distance(&before, &s.lines[1]) <= 1e-9,
+        "{:?}",
+        s.lines[1]
+    );
+    // and what the line lacks is still reported: held means not moved, not room made
+    assert_eq!(s.left.len(), 1, "{:?}", s.left);
+}

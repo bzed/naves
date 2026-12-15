@@ -355,9 +355,9 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
             &naves_core::features::rail_features(&rail_ways, &frame, project.map_size_m()),
         ))
         .1;
-        if let Some(report) = &corridor {
+        {
             corridor_runs(
-                report,
+                corridor.as_ref(),
                 &widened,
                 &rails,
                 &ways,
@@ -9233,7 +9233,7 @@ fn rail_fit_probe(dir: &Path, project: &Project, tools: &Tools) {
 /// Only the crossings are counted here, on the members the graph and the OpenStreetMap lines give (the lines of the copy, not
 /// the widened ones a build fits): the count is of the lines that cross, which the ground and the lots' holds do not change.
 fn corridor_runs(
-    report: &naves_export::corridor_stage::CorridorReport,
+    report: Option<&naves_export::corridor_stage::CorridorReport>,
     graph: &naves_core::roadnet::RoadGraph,
     rails: &naves_core::roadnet::Rails,
     ways: &naves_core::osm::OsmWays,
@@ -9244,8 +9244,9 @@ fn corridor_runs(
     use naves_core::corridor::{Kind, crossings};
     let t = Instant::now();
     // the names and kinds a run names, by the index the step reports: its members, then the obstacles
+    let ids = report.map(|report| &report.ids);
     let name = |i: usize| -> (String, &'static str) {
-        report.ids.get(i).map_or_else(
+        ids.and_then(|ids| ids.get(i)).map_or_else(
             || (format!("{i}"), "obstacle"),
             |(kind, id)| {
                 (
@@ -9255,7 +9256,10 @@ fn corridor_runs(
             },
         )
     };
-    let kind_of = |i: usize| -> Kind { report.ids.get(i).map_or(Kind::Water, |(kind, _)| *kind) };
+    let kind_of = |i: usize| -> Kind {
+        ids.and_then(|ids| ids.get(i))
+            .map_or(Kind::Water, |(kind, _)| *kind)
+    };
     // the room short of by the pair of kinds, in square metres: a lake counts as water
     let bucket = |a: Kind, b: Kind| -> Option<usize> {
         match (a, b) {
@@ -9276,7 +9280,10 @@ fn corridor_runs(
         }
         (metres, squared)
     };
-    for run in &report.before {
+    // a build with no group has no report and no runs: the zero sums say so in the same shape as the rest
+    let before = report.map_or(&[][..], |report| &report.before[..]);
+    let after = report.map_or(&[][..], |report| &report.after[..]);
+    for run in before {
         let (ida, kinda) = name(run.a);
         let (idb, kindb) = name(run.b);
         println!(
@@ -9284,7 +9291,7 @@ fn corridor_runs(
             run.at.0, run.at.1, run.gap_m, run.short_m, run.length_m
         );
     }
-    let (metres, squared) = sums(&report.before);
+    let (metres, squared) = sums(before);
     println!(
         "CORRIDOR short_m road_rail {:.0} road_water {:.0} rail_water {:.0}",
         metres[0], metres[1], metres[2]
@@ -9293,7 +9300,7 @@ fn corridor_runs(
         "CORRIDOR short_m2 road_rail {:.1} road_water {:.1} rail_water {:.1}",
         squared[0], squared[1], squared[2]
     );
-    for moved in &report.moved {
+    for moved in report.map_or(&[][..], |report| &report.moved[..]) {
         println!(
             "CORRIDOR moved {} {} furthest {:.1} over {:.0}",
             naves_export::corridor_stage::kind_name_of(moved.kind),
@@ -9302,7 +9309,7 @@ fn corridor_runs(
             moved.length_m
         );
     }
-    for run in &report.after {
+    for run in after {
         let (ida, kinda) = name(run.a);
         let (idb, kindb) = name(run.b);
         println!(
@@ -9310,7 +9317,7 @@ fn corridor_runs(
             run.at.0, run.at.1, run.gap_m, run.short_m, run.length_m
         );
     }
-    let (metres, squared) = sums(&report.after);
+    let (metres, squared) = sums(after);
     println!(
         "CORRIDOR after_short_m road_rail {:.0} road_water {:.0} rail_water {:.0}",
         metres[0], metres[1], metres[2]

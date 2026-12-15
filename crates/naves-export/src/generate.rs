@@ -1306,6 +1306,16 @@ pub fn fitted_graph_switched(
         classes,
         sources,
     });
+    // the lots the corridor step holds roads in: the ones the lot stage took, and none at all when it is off — the clean-up's
+    // groups are a part of them, and the step needs the outlines, not the groups
+    let held_lots: Vec<crate::corridor_stage::HeldLot<'_>> =
+        lot_report.as_ref().map_or_else(Vec::new, |report| {
+            report
+                .assessed
+                .iter()
+                .map(|assessed| crate::corridor_stage::HeldLot::new(&assessed.area))
+                .collect()
+        });
     // a family without a curve piece has nothing that counts as tight
     let radius =
         |s: &naves_core::roadnet::Stretch| min_radius(catalog, s.family).unwrap_or(f64::INFINITY);
@@ -1354,7 +1364,7 @@ pub fn fitted_graph_switched(
         // the map's extent as the terrain covers it: an end that lies that close to a side leaves the map there
         let extent = f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m);
         let holds = crate::corridor_stage::Holds {
-            lots,
+            lots: &held_lots,
             map_m: ((0.0, 0.0), (extent, extent)),
             water_free: false,
         };

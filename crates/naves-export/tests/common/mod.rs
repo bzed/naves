@@ -19,6 +19,7 @@
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
+use naves_core::edits::{By, ElementId, WayAction, WayEdit, WayEdits};
 use naves_core::project::Project;
 use naves_export::generate::{Generated, Stages};
 use naves_export::testing::FakeEnv;
@@ -424,6 +425,17 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
         (194, lat_of(170.0), lon_of(400.0)),
         (195, lat_of(230.0), lon_of(400.0)),
         (196, lat_of(160.0), lon_of(230.0)),
+        // the track road that ends under the road beside the track, drawn with a point every 3.8 m as a road of
+        // OpenStreetMap is (nodes 198..206 are the points between its two ends)
+        (198, lat_of(163.8), lon_of(230.0)),
+        (199, lat_of(167.6), lon_of(230.0)),
+        (200, lat_of(171.4), lon_of(230.0)),
+        (201, lat_of(175.2), lon_of(230.0)),
+        (202, lat_of(179.0), lon_of(230.0)),
+        (203, lat_of(182.8), lon_of(230.0)),
+        (204, lat_of(186.6), lon_of(230.0)),
+        (205, lat_of(190.4), lon_of(230.0)),
+        (206, lat_of(194.2), lon_of(230.0)),
         (197, lat_of(198.0), lon_of(230.0)),
     ];
     let mut nodes = nodes;
@@ -513,7 +525,11 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
         ways.push((50, vec![190, 191, 192], vec![("highway", "primary")]));
         ways.push((51, vec![191, 193], vec![("highway", "residential")]));
         ways.push((52, vec![194, 195], vec![("highway", "tertiary")]));
-        ways.push((53, vec![196, 197], vec![("highway", "track")]));
+        ways.push((
+            53,
+            vec![196, 198, 199, 200, 201, 202, 203, 204, 205, 206, 197],
+            vec![("highway", "track")],
+        ));
     }
     if bridges {
         ways.push((28, vec![100, 101], vec![("railway", "rail")]));
@@ -596,6 +612,27 @@ pub fn corridor_project(proj: &Path) -> Project {
             tilt: None,
         },
     )
+}
+
+/// [`corridor_project`] with its road beside the track made by hand: a way tagged `naves:keep=yes`, which is written in
+/// `edits/ways.toml` — the way reader keeps a fixed list of the extract's tags, so a hand-made road reaches the graph through
+/// the edits, as the editor writes it. Every member that is short of the track is then held.
+pub fn corridor_kept_project(proj: &Path) -> Project {
+    let p = corridor_project(proj);
+    let mut edits = WayEdits::default();
+    edits.ways.push(WayEdit {
+        id: ElementId::Osm(50),
+        action: WayAction::Modify,
+        tags: [("highway", "primary"), ("naves:keep", "yes")]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect(),
+        nodes: [190, 191, 192].into_iter().map(ElementId::Osm).collect(),
+        base: None,
+        by: By::User,
+    });
+    edits.save(proj).unwrap();
+    p
 }
 
 pub fn quiet(_: &str) {}

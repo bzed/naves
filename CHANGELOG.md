@@ -19,7 +19,8 @@ All notable changes to this project are documented here. The format follows
   the track stays the line the fit chose. Held (nothing of them moves): a bridge and a tunnel with the 25 m leading up to
   them (on into the next stretch where that arm is shorter), the 10 m each side of a place where two of the lines cross
   (holding each by the other's id), a roundabout, a road inside a lot, a `naves:keep=yes` way and an end at the map's
-  edge; a junction moves with its through road, and a road end drawn under another road goes with it. A build in which two
+  edge; a junction moves with its through road, and a road end drawn under another road goes with it, the shift tapering out
+  along that road and stopping short of any part of it that is held. A build in which two
   members run side by side adds a `corridor` section to `build/report.json` (`before`, `after` measured again on the lines
   the step made, `moved`, `dropped`) and a warning once for each moved stretch that has object edits; a build in which
   nothing runs side by side is byte for byte what it was.

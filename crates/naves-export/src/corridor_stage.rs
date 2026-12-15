@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use naves_core::catalog::PieceCatalog;
 use naves_core::corridor::{
     Cause, Channel, CorridorError, Dropped, Ground, Hold, Kind, Member, Params, Pt, Run, Solution,
-    WaterClass, conflicts, solve,
+    TAPER_M, WaterClass, conflicts, solve,
 };
 use naves_core::features::{WaterKind, WaterLine};
 use naves_core::heightmap::Heightmap;
@@ -40,15 +40,52 @@ use tracing::warn;
 /// What the corridor step needs of the build that the graph does not carry (spec 5.2): the lots, whose streets stay where they
 /// are drawn, and the map's edge, where an end may not move.
 pub struct Holds<'a> {
-    /// The lots of the map ([`naves_core::lot::areas`]): a stretch that lies inside one of them is held, with that lot's
-    /// id as the cause's `by`. The test is [`naves_core::lot::contains`], the one the clean-up took the roads inside a lot
-    /// out with, so both stages agree on what "inside a lot" is.
-    pub lots: &'a [LotArea],
+    /// The lots the lot stage took ([`naves_core::lot::assess`], empty when the stage is off): a stretch that lies inside one
+    /// of them is held, with that lot's id as the cause's `by`. The test is [`naves_core::lot::contains`], the one the
+    /// clean-up took the roads inside a lot out with, so both stages agree on what "inside a lot" is.
+    pub lots: &'a [HeldLot<'a>],
     /// The map's extent in map metres: its least (x, y) and its greatest.
     pub map_m: (Pt, Pt),
     /// Whether a waterway may be moved at all: it is `false` until the water stage exists (spec 8), and then a water member
     /// is measured but never moved.
     pub water_free: bool,
+}
+
+/// A lot the lot stage took, with the box its outline is in: a road is held only if its middle lies in the lot, and the box
+/// keeps the point-in-ring test for the lots that could hold it at all.
+#[derive(Debug, Clone)]
+pub struct HeldLot<'a> {
+    /// The lot as the lot stage assessed it.
+    pub area: &'a LotArea,
+    /// The box of its outline: least x, least y, greatest x, greatest y.
+    pub bounds: (f64, f64, f64, f64),
+}
+
+impl<'a> HeldLot<'a> {
+    /// `area` with the box of its outer ring worked out once.
+    #[must_use]
+    pub fn new(area: &'a LotArea) -> HeldLot<'a> {
+        let mut bounds = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for p in &area.outer {
+            bounds = (
+                bounds.0.min(p.0),
+                bounds.1.min(p.1),
+                bounds.2.max(p.0),
+                bounds.3.max(p.1),
+            );
+        }
+        HeldLot { area, bounds }
+    }
+
+    /// Whether `p` lies in the lot: its box first, its outline ([`naves_core::lot::contains`]) after.
+    #[must_use]
+    pub fn holds(&self, p: Pt) -> bool {
+        self.bounds.0 <= p.0
+            && p.0 <= self.bounds.2
+            && self.bounds.1 <= p.1
+            && p.1 <= self.bounds.3
+            && contains(self.area, p)
+    }
 }
 
 /// What the corridor step hands to the stages after it: the fit of the railway on the moved lines (plan Task 12) and the
@@ -395,13 +432,23 @@ pub fn run(
         }
         nodes.extend(solution.nodes.iter().map(|(id, at)| (*id, *at)));
     }
-    // an end drawn under a road that moved stays under it: the piece placed there is worked out again from the moved line
+    // an end drawn under a road that moved stays under it: the piece placed there is worked out again from the moved line,
+    // and the road it belongs to is a moved member like any other (spec 5.5)
     for (index, line) in follow_moved_ends(&group_members, &drawn, &moved_lines, &nodes) {
-        let Some(member) = group_members.get_mut(index) else {
+        let (Some(member), Some(was)) = (group_members.get(index), drawn.get(index)) else {
             continue;
         };
-        member.line.clone_from(&line);
-        moved_lines.insert(member.id.clone(), line);
+        let entry = Moved {
+            kind: member.kind,
+            id: member.id.clone(),
+            furthest_m: furthest_of(was, &line),
+            length_m: moved_length_m(was, &line),
+        };
+        if let Some(member) = group_members.get_mut(index) {
+            member.line.clone_from(&line);
+        }
+        moved_lines.insert(entry.id.clone(), line);
+        moved.push(entry);
     }
     // what the step leaves behind, measured on the lines it made: a group that did not move keeps its runs here too
     let after = conflicts(&group_members, &[], Some(&ground));
@@ -451,6 +498,10 @@ pub fn run(
 /// it. So the end goes with the road it lies under, moved by that road's own displacement at the place it lies under it: the
 /// place is taken along the old line and read off the new one, so an end under a road that bends goes where the bend goes.
 ///
+/// The shift falls off along the line (see [`tapered`]): a road of OpenStreetMap is drawn with a point every few metres, and
+/// moving only the end point folds the last segment back on itself when the move is longer than it. A taper that would reach
+/// into a [`Hold`] makes no follow at all — the held part stays where it is drawn, and the run it is in stays reported.
+///
 /// Only an end that is *inside* the other road's surface ([`OVERLAY_INSIDE_M`] short of its edge — an overlay, not a junction
 /// at the edge of it), that shares no OpenStreetMap node with the other road (a junction is placed by the solve, and its arms
 /// go with its node), that no node of the solution has already placed, and whose own road the step did not move (a moved line
@@ -480,22 +531,96 @@ fn follow_moved_ends(
             let Some(delta) = under_moved(&member.nodes, end, members, drawn, moved_lines) else {
                 continue;
             };
-            if delta.0.hypot(delta.1) <= MOVE_M {
+            let move_m = delta.0.hypot(delta.1);
+            if move_m <= MOVE_M {
                 continue;
             }
-            let mut line = member.line.clone();
-            let slot = if at_start {
-                line.first_mut()
-            } else {
-                line.last_mut()
-            };
-            if let Some(slot) = slot {
-                *slot = (end.0 + delta.0, end.1 + delta.1);
+            let length = polyline_length(was);
+            let taper = taper_of(move_m, length);
+            if taper <= 0.0 || taper_hits_hold(member, length, taper, at_start) {
+                continue;
+            }
+            let line = tapered(&member.line, delta, taper, at_start);
+            if line.len() >= 2 {
                 out.push((i, line));
             }
         }
     }
     out
+}
+
+/// The length over which the shift of a followed end falls off, in metres: four times the move, so that a point keeps three
+/// quarters of its own spacing where the line runs across the move, and [`TAPER_M`] where that is longer and still fits inside
+/// the line — the gentler taper. Never longer than the line itself: the end that does not follow stays where it is drawn.
+fn taper_of(move_m: f64, length: f64) -> f64 {
+    let wanted = (4.0 * move_m).max(if TAPER_M <= length { TAPER_M } else { 0.0 });
+    wanted.min(length)
+}
+
+/// Whether the taper of a followed end would reach into a [`Hold`] of `member`: the `taper` metres in from the end that
+/// follows, which stay as drawn.
+fn taper_hits_hold(member: &Member, length: f64, taper: f64, at_start: bool) -> bool {
+    let (from_m, to_m) = if at_start {
+        (0.0, taper)
+    } else {
+        (length - taper, length)
+    };
+    member
+        .holds
+        .iter()
+        .any(|hold| hold.from_m < to_m && from_m < hold.to_m)
+}
+
+/// `line` with the end `delta` away from where it is drawn, the shift falling off linearly over the last (or first) `taper`
+/// metres: the point where the taper begins is inserted, so that no segment has to take the whole shift and fold the line back
+/// on itself.
+fn tapered(line: &[Pt], delta: Pt, taper: f64, at_start: bool) -> Vec<Pt> {
+    let length = polyline_length(line);
+    if !taper.is_finite() || taper <= 0.0 || !length.is_finite() || length <= 0.0 {
+        return line.to_vec();
+    }
+    // where the taper begins, measured from the start of the line, and the share of `delta` a place along the line takes
+    let anchor = if at_start { taper } else { length - taper };
+    let share = |along: f64| -> f64 {
+        let into = if at_start {
+            anchor - along
+        } else {
+            along - anchor
+        };
+        (into / taper).clamp(0.0, 1.0)
+    };
+    let mut out: Vec<Pt> = Vec::with_capacity(line.len() + 1);
+    let mut walked = 0.0;
+    let mut inserted = false;
+    for (k, p) in line.iter().enumerate() {
+        if let Some(before) = k.checked_sub(1).and_then(|j| line.get(j)) {
+            walked += (p.0 - before.0).hypot(p.1 - before.1);
+        }
+        // the place the taper begins: inserted before the first drawn point past it
+        if !inserted && walked > anchor {
+            let at = point_along(line, anchor);
+            if out
+                .last()
+                .is_none_or(|last: &Pt| (last.0 - at.0).hypot(last.1 - at.1) > 0.0)
+            {
+                out.push(at);
+            }
+            inserted = true;
+        }
+        let s = share(walked);
+        out.push((p.0 + delta.0 * s, p.1 + delta.1 * s));
+    }
+    out
+}
+
+/// How far the furthest sample of the drawn line `was` lies from the line `now`, in metres: what a followed member's
+/// `furthest_m` is. The other way round is no measure of a taper — the points of a followed end slide along the line it is
+/// drawn on, so each of them lies on the line it came from.
+fn furthest_of(was: &[Pt], now: &[Pt]) -> f64 {
+    densify(was)
+        .iter()
+        .filter_map(|p| distance_to(*p, now))
+        .fold(0.0, f64::max)
 }
 
 /// How far the road whose end `end` lies under has moved, at the place `end` lies under it: `None` where the end is not inside
@@ -795,7 +920,10 @@ fn holds_of(
             });
         }
     }
-    // an end at the map's edge moves nowhere: a move there changes where the line leaves the map
+    // an end at the map's edge moves nowhere: a move there changes where the line leaves the map. The hold covers the last
+    // metres of the line like a bridge's approach does — a hold of no width would have to meet the walk's own length exactly
+    // to catch the end sample, and `to_m` is the length the step measured, not the solve's running sum
+    let edge_m = PLAN_BRIDGE_HOLD_M.min(length);
     for (at_start, end) in [
         (true, member.line.first().copied()),
         (false, member.line.last().copied()),
@@ -803,14 +931,20 @@ fn holds_of(
         let Some(end) = end else {
             continue;
         };
-        if at_edge(held.map_m, end) {
-            found.push(Hold {
-                from_m: if at_start { 0.0 } else { length },
-                to_m: if at_start { STEP_M } else { length },
-                cause: Cause::MapEdge,
-                by: "map edge".to_owned(),
-            });
+        if !at_edge(held.map_m, end) {
+            continue;
         }
+        let (from_m, to_m) = if at_start {
+            (0.0, edge_m)
+        } else {
+            (length - edge_m, length)
+        };
+        found.push(Hold {
+            from_m,
+            to_m,
+            cause: Cause::MapEdge,
+            by: "map edge".to_owned(),
+        });
     }
     found
 }
@@ -896,11 +1030,11 @@ const APPROACH_HOPS_MAX: usize = 4;
 
 /// The lot of `lots` that `member` lies in, by its middle: a stretch inside a lot is held (spec 5.2), its access road was
 /// cut at the lot's edge before the corridor step looked at it.
-fn lot_holding<'a>(lots: &'a [LotArea], member: &Member) -> Option<&'a str> {
+fn lot_holding<'a>(lots: &'a [HeldLot<'a>], member: &Member) -> Option<&'a str> {
     let middle = middle_of(&member.line)?;
     lots.iter()
-        .find(|lot| contains(lot, middle))
-        .map(|lot| lot.id.as_str())
+        .find(|lot| lot.holds(middle))
+        .map(|lot| lot.area.id.as_str())
 }
 
 /// The middle of a line by its length, in map metres: the point half way along it.

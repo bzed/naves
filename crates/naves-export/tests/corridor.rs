@@ -10,7 +10,8 @@
 mod common;
 
 use common::{
-    copy_dir, corridor_project, doc_of, golden_text, project, quiet, setup, stages, tree,
+    copy_dir, corridor_kept_project, corridor_project, doc_of, golden_text, project, quiet, setup,
+    stages, tree,
 };
 use naves_core::catalog::Family;
 use naves_core::corridor::Kind;
@@ -353,6 +354,49 @@ fn a_road_ending_under_a_moved_road_stays_hidden() {
             "{label}: a junction piece joins way 53 to way 50"
         );
     }
+    // no fold: the side road is drawn with a point every 3.8 m, so a piece that took the whole shift would turn back on
+    // itself — it would run south or stand off the line it is drawn on, and the cap would follow it there
+    let side: Vec<((f64, f64), (f64, f64))> = with
+        .pieces
+        .iter()
+        .filter(|piece| piece.family == Family::Mud)
+        .map(|piece| (drawn(&frame, piece.start), drawn(&frame, piece.end)))
+        .filter(|(a, b)| (a.0 - 230.0).abs() <= 2.0 && (b.0 - 230.0).abs() <= 2.0)
+        .collect();
+    assert!(!side.is_empty(), "way 53 has no piece near x = 230");
+    for (a, b) in &side {
+        assert!(
+            (a.0 - 230.0).abs() <= 1.0 && (b.0 - 230.0).abs() <= 1.0,
+            "a piece of way 53 left the line it is drawn on: {a:?} to {b:?}"
+        );
+        assert!(b.1 >= a.1, "a piece of way 53 runs back: {a:?} to {b:?}");
+    }
+    let (cap_x, _) = end_cap_of(&with, &frame, "53:");
+    assert!(
+        (cap_x - 230.0).abs() <= 1.0,
+        "the end cap stands at x = {cap_x:.1}, off the line of way 53"
+    );
+    // the followed road is a moved member and is listed as one, and nothing new lacks room to the track
+    let report = with.corridor.as_ref().expect("a corridor report");
+    let followed = report
+        .moved
+        .iter()
+        .find(|moved| moved.id.starts_with("53:"))
+        .unwrap_or_else(|| panic!("way 53 is not listed: {:?}", report.moved));
+    assert!(
+        followed.furthest_m > 5.0,
+        "way 53 is listed as moved by {} m",
+        followed.furthest_m
+    );
+    assert_eq!(
+        with.violations
+            .iter()
+            .filter(|v| v.rule == Rule::RoadRailConflict && v.message.contains("53:"))
+            .count(),
+        0,
+        "{:?}",
+        with.violations
+    );
     // the road moved, and the cap went with it: it is the road's move that keeps it hidden
     let (moved_y, was_y) = (with_road_y(&with, &frame), with_road_y(&without, &frame2));
     assert!(
@@ -364,6 +408,27 @@ fn a_road_ending_under_a_moved_road_stays_hidden() {
     assert!(
         (cap_now - cap_was).abs() > 5.0,
         "the end cap stayed at y = {cap_was:.1} while the road moved: {cap_now:.1}"
+    );
+}
+
+#[test]
+fn a_held_road_does_not_move_at_all() {
+    // the road beside the track is made by hand (`naves:keep=yes` through `edits/ways.toml`): every member that is short
+    // of the track is held, so nothing may move — its ends included, which is what a hold that ends at the line's end has
+    // to catch
+    let (_dir, env, proj) = setup();
+    let p = corridor_kept_project(&proj);
+    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let report = out.corridor.as_ref().expect("a corridor report");
+    assert!(!report.before.is_empty(), "no run is listed");
+    assert!(report.moved.is_empty(), "{:?}", report.moved);
+    assert_eq!(report.after, report.before);
+    // and the road is still on the line OpenStreetMap draws it on
+    let frame = frame_of(&p);
+    let y_of_road = with_road_y(&out, &frame);
+    assert!(
+        (y_of_road - 198.0).abs() <= 1.5,
+        "the held road left its line: y = {y_of_road:.1}"
     );
 }
 
