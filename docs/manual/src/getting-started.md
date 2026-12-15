@@ -857,11 +857,17 @@ set each stretch was fitted with (`sets` counts them, `stretch_sets` names them)
 
 A railway is the stiffest line on the map, and at a 1:2 scale the land is half as wide: where OpenStreetMap draws a road
 2 m from a track, the two cannot both stay where they are. The **corridor step** (on with the rail stage, `CORRIDOR_ENABLED`)
-moves the road aside before anything is fitted, so that the track keeps its 6 m to the road's edge with the road's own
-verge in between. What it does:
+fits the track plainly first, then moves the road aside, and where the roads cannot make the room the railway moves as a
+whole, so that the track keeps its 6 m to the road's edge with the road's own verge in between. What it does:
 
-- **Roads give way, the track is held.** A road beside a track is moved off its line by as much as the room needs, at most
-  20 m; a stream or a river would move too, once the water stage exists. The railway keeps the line the fit chose.
+- **Roads give way first.** A road beside a track is moved off its line by as much as the room needs, at most 20 m; a
+  stream or a river would move too, once the water stage exists.
+- **Then the railway moves as a whole.** Where a group of lines still lacks more than 20 m² of room, the railway of the
+  group is solved again with its track free as one line: it bends away from the roads with a taper at its ends, by at most
+  8 m, and the track is fitted again on the moved line. The move is kept only where that fit has no gap, kink or left-out
+  stretch the plain one does not have and the group lacks less in all; otherwise the same is tried once more with the
+  retry parameters, and otherwise the plain fit stands. A track is never moved away from a road before the fit: the room
+  between a road and a track is the corridor step's.
 - **Held** (nothing of them moves): a bridge or a tunnel and the 25 m of road leading up to it on each side (on into the
   next stretch where the arm is shorter than that), the 10 m each side of a place where two of the lines cross (the block
   and the barriers of a level crossing; a culvert where a stream runs under a road comes with the water stage), a
@@ -871,9 +877,9 @@ verge in between. What it does:
   ends earlier or later; the junction piece, the overlay rule and the junction angles are worked out again on the moved
   lines, so a moved junction still gets its piece and a road that ends under another one still ends under it.
 - **`naves:keep=yes`** (`edits/ways.toml`; the editor gives it to every way you draw or change, see
-  [Project files](project-file.md)) keeps the road exactly where it is drawn, whatever the track beside it needs. Use it on a
-  street whose line matters (a shop front, a yard entrance); the run the track still lacks is then reported as a
-  `road_rail_conflict` finding. The corridor step's own findings, one `corridor_exception` for each run it could not
+  [Project files](project-file.md)) keeps the road exactly where it is drawn, whatever the track beside it needs: the track
+  then moves as a whole what it can (at most 8 m), and the run it still lacks is reported as a `road_rail_conflict`
+  finding. The corridor step's own findings, one `corridor_exception` for each run it could not
   close with the cause of what held it, come with the task that writes them.
 - **The report.** A build in which two lines run side by side adds a `corridor` section to `build/report.json`: `before`
   and `after` (where the members were short of each other and where they still are, with the id of both — `after` is

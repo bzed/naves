@@ -381,61 +381,6 @@ fn the_grid_solve_gives_the_double_track_its_wider_bed() {
     assert!(at(&on, x, y + 11.0) - f64::from(on.base.sample(x, y + 11.0).height) < 0.01);
 }
 
-/// The rail stage alone: road planning, the smoothing, the lots and the rails, without the corridor step, which moves the
-/// road beside the track instead of the track (plan Task 11).
-fn rail_only() -> Stages {
-    Stages {
-        corridor: false,
-        ..stages(true)
-    }
-}
-
-#[test]
-fn a_rail_beside_a_road_is_moved_away_to_the_clearance_and_what_is_left_short_is_reported() {
-    // R39: the road (way 30, 4 m from the double track of way 20) never moves; the track is moved away from it, between the ends it
-    // cannot move (the ends of the line are held), so the middle gets the room (road edge + 6 m) and the ends stay short and are told
-    let (_dir, env, proj) = setup();
-    let p = project_full(&proj, rails_and(|w| w.beside = true));
-    let on = generate_with(&proj, &p, &env.tools(), rail_only(), &quiet).unwrap();
-    let roads: Vec<_> = on
-        .objects
-        .iter()
-        .filter(|o| {
-            o.id.as_ref()
-                .is_some_and(|id| id.feature.starts_with("30:"))
-        })
-        .collect();
-    assert!(roads.len() > 4);
-    // the road's line through its first and last piece
-    let (a, b) = (roads[0], roads[roads.len() - 1]);
-    let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let length = dx.hypot(dy);
-    let across = |x: f64, y: f64| ((x - a.x) * dy - (y - a.y) * dx).abs() / length;
-    let middle: Vec<f64> = stretch_objects(&on, "20:")
-        .iter()
-        .filter(|q| q.2 > 400.0 && q.2 < 600.0)
-        .map(|q| across(q.2, q.3))
-        .collect();
-    assert_ne!(middle.len(), 0);
-    // the line was 4 m from the road's line and is moved to the clearance (the road's half width and 6 m), by the cap at most: it
-    // stands that far from it less the fit's metre aside; the ends, held, stay short and are told
-    let wanted = (4.0 + naves_core::railclear::MAX_PUSH_M).min(
-        naves_core::catalog::Family::Asf3.width_m() / 2.0
-            + naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
-    );
-    for d in &middle {
-        assert!(*d >= wanted - 1.0, "{d} m from the road, {middle:?}");
-    }
-    // and the part that could not be moved is told with its shortfall
-    assert!(
-        on.violations
-            .iter()
-            .any(|v| v.rule.id() == "road_rail_conflict" && v.message.contains("clearance")),
-        "{:?}",
-        on.violations
-    );
-}
-
 #[test]
 fn a_track_beside_a_road_is_not_on_it() {
     // R65: the road (way 30) runs 4 m from the line of way 20 the length of the map; where the line's held ends keep the track
@@ -459,32 +404,6 @@ fn a_track_beside_a_road_is_not_on_it() {
         !ends.is_empty(),
         "the beside fixture has pieces off the road"
     );
-}
-
-#[test]
-fn the_move_away_from_a_road_leaves_less_short_than_there_was() {
-    // R51: what is short after the fit (on the lines as placed) is measured against the room fixed on the line of OpenStreetMap, and
-    // the move must lessen it in all: the road 4 m from the double track along the whole map, in both solves
-    for grid in [false, true] {
-        let (_dir, env, proj) = setup();
-        let mut p = project_full(&proj, rails_and(|w| w.beside = true));
-        if grid {
-            p.roads.height_solve = naves_core::project::HeightSolve::Grid;
-        }
-        let on = generate_with(&proj, &p, &env.tools(), rail_only(), &quiet).unwrap();
-        let rail = on.rail.as_ref().unwrap();
-        let total = |runs: &[naves_export::generate::ClearanceRun]| -> f64 {
-            runs.iter().map(|r| r.shortfall_m * r.length_m).sum()
-        };
-        let (before, after) = (total(&rail.clearance_before), total(&rail.clearance_after));
-        assert!(before > 0.0, "{:?}", rail.clearance_before);
-        assert!(
-            after < before,
-            "grid {grid}: {after} short after the move, {before} before: {:?} -> {:?}",
-            rail.clearance_before,
-            rail.clearance_after
-        );
-    }
 }
 
 #[test]
@@ -803,69 +722,6 @@ fn check_ground_between(rise: f64, grid: bool) {
         checked += 1;
     }
     assert!(checked >= 3, "rise {rise} grid {grid}: {checked}");
-}
-
-#[test]
-fn side_by_side_rail_and_road_conflict_is_reported() {
-    let (_dir, env, proj) = setup();
-    let p = project_full(
-        &proj,
-        Ways {
-            rail: true,
-            short: false,
-            beside: true,
-            road: true,
-            crossing: false,
-            bridges: false,
-            grade: false,
-            lake: false,
-            tunnel: false,
-            edge: None,
-            deep: false,
-            kinked: false,
-            trackbed_crossed: false,
-            hillside: None,
-            station: None,
-            tilt: None,
-            corridor: false,
-        },
-    );
-    let on = generate_with(&proj, &p, &env.tools(), rail_only(), &quiet).unwrap();
-    let conflicts: Vec<_> = on
-        .violations
-        .iter()
-        .filter(|v| v.rule.id() == "road_rail_conflict")
-        .collect();
-    assert!(!conflicts.is_empty(), "{:?}", on.violations);
-    // both stretches are named
-    assert!(
-        conflicts.iter().all(
-            |v| (v.message.contains("30:") || v.message.contains("way/30"))
-                && v.message.contains("20:")
-        ),
-        "{conflicts:?}"
-    );
-    // in addition to the road's own finding, at the same place
-    for c in conflicts
-        .iter()
-        .filter(|c| !c.message.contains("clearance"))
-    {
-        assert!(
-            on.violations.iter().any(|v| v.at == c.at
-                && matches!(
-                    v.rule.id(),
-                    "road_not_drivable" | "road_misses_terrain" | "road_conflict"
-                )),
-            "{c:?}"
-        );
-    }
-    // without the rail stage there is nothing to conflict with
-    let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
-    assert!(
-        off.violations
-            .iter()
-            .all(|v| v.rule.id() != "road_rail_conflict")
-    );
 }
 
 #[test]

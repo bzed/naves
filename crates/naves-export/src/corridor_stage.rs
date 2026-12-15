@@ -8,34 +8,43 @@
 //! a roundabout, an end at the map's edge, a `naves:keep=yes` way), measures what the members lack of each other, solves
 //! every group of them alone and puts the moved lines back into the graph and the railways.
 //!
-//! **Rails are held** in this step (spec 5.3, the first pass): the roads beside a track give way, and the track stays the
-//! line the plain fit took. The second pass, which frees the railway of a group as a whole, is judged by what the fit makes
-//! of the moved line (ruling R53, per group) and is kept only when that fit has no new gap or kink: it therefore belongs to
-//! the task that fits the track on the moved lines (plan Task 12), and until then every group is solved with the rails held.
+//! **The track is fitted first, plainly** (spec 5.1, ruling R18): the fit that chooses the widened curves runs before the step
+//! measures anything, and the rail members are the lines it chose, so the room is made beside the track as it is built and
+//! [`place_rails`](crate::generate) takes that fit instead of fitting again.
+//!
+//! Then the two passes of spec 5.3: the roads beside a track give way first (the track held), and only where a group of
+//! neighbours still lacks more than `SECOND_PASS_M2` does the railway of the group move as a whole, with one refit. That move
+//! is kept only when the fit of the moved lines has no new gap, kink or left-out stretch (ruling R53, now per group) and the
+//! group lacks less than before; else one retry with the looser limits, else the first pass stands. A move that is not used is
+//! recorded in [`CorridorCarry::refused`] with its cause.
 //!
 //! A build in which no two members are neighbours has no group: nothing is measured, nothing moves, and the graph and the
-//! railways come back as they were. What the step did reaches `report.json` as the section `corridor` ([`CorridorReport`]);
-//! what later stages read of it ([`CorridorCarry`]) does not.
+//! railways come back as they were — with the track fitted once. What the step did reaches `report.json` as the section
+//! `corridor` ([`CorridorReport`]); what later stages read of it ([`CorridorCarry`]) does not.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use naves_core::catalog::PieceCatalog;
+use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
-    Cause, Channel, CorridorError, Dropped, Ground, Hold, Kind, Member, Params, Pt, Run, Solution,
-    TAPER_M, WaterClass, conflicts, solve,
+    Cause, Channel, CorridorError, Dropped, Extra, Ground, Hold, Kind, Member, Params, Pt, Run,
+    Side, Solution, TAPER_M, WaterClass, conflicts, solve,
 };
 use naves_core::features::{WaterKind, WaterLine};
 use naves_core::heightmap::Heightmap;
 use naves_core::lot::{LotArea, contains};
 use naves_core::rail::{RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, along_line, point_along};
 use naves_core::railclear::{STEP_M, densify, distance_to};
+use naves_core::railwiden::place_widened_rails_with;
 use naves_core::reroute::{PLAN_BRIDGE_HOLD_M, PLAN_CROSSING_END_M};
+use naves_core::roadfit::FitRules;
 use naves_core::roadnet::{
     NO_NODE, Rails, RoadGraph, Stretch, join_rails, over_crossings, polyline_length, rings,
     road_rail_crossings,
 };
 use rayon::prelude::*;
 use tracing::warn;
+
+use crate::generate::{BROKEN_HOPS_MAX, broken_by_pushes};
 
 /// What the corridor step needs of the build that the graph does not carry (spec 5.2): the lots, whose streets stay where they
 /// are drawn, and the map's edge, where an end may not move.
@@ -88,20 +97,62 @@ impl<'a> HeldLot<'a> {
     }
 }
 
-/// What the corridor step hands to the stages after it: the fit of the railway on the moved lines (plan Task 12) and the
-/// moved water lines (plan Task 18). Neither is written down — only [`CorridorReport`] reaches `report.json`.
+/// What the corridor step hands to the stages after it: the fit of the railway (plan Task 12), the moved water lines (plan
+/// Task 18) and the moves the step would not use, with their cause (plan Task 15). None of it is written down — only
+/// [`CorridorReport`] reaches `report.json`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CorridorCarry {
-    /// The railway fitted on the moved lines; `None` until the task that fits it exists.
+    /// The railway as the last fit of this step placed it; the placement of the track takes it instead of fitting again.
     pub rail_fit: Option<RailFit>,
     /// The water lines as the step moved them; empty until the water stage exists.
     pub water_lines: Vec<WaterLine>,
+    /// The moves the step did not use, each with the run of [`CorridorReport::after`] it would have shortened, the cause and
+    /// the id of the member it would have moved. Task 15's `exceptions` turn them into `corridor_exception` findings.
+    pub refused: Vec<(usize, Cause, String)>,
 }
 
-/// The fit of the railway on the lines the corridor step moved (plan Task 12). Empty until that task makes it: nothing of
-/// it is guessed here.
+/// The fit of the railway the corridor step took (plan Task 12): the stretches as it fitted them, the lines the track is
+/// placed from and what the widening of the tight curves did.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct RailFit;
+pub struct RailFit {
+    /// The rail stretches with the lines the fit chose, in the order they were given.
+    pub stretches: Vec<Stretch>,
+    /// The track of every stretch: the pieces, or why it was left out.
+    pub lines: Vec<naves_core::roadplace::RailLine>,
+    /// What the widening of the tight curves did.
+    pub widening: naves_core::railwiden::RailWidenReport,
+}
+
+/// What the corridor step needs to fit the railway plainly before it measures (spec 5.1, ruling R18): the switches of the fit
+/// and the platforms the track's sides widen for.
+pub struct RailSpec<'a> {
+    /// Whether the small set may be used for a stretch (a spur, an industrial line).
+    pub small_ok: &'a dyn Fn(&Stretch) -> bool,
+    /// Whether a stretch is never widened (the trackbed of an abandoned line).
+    pub skip_widen: &'a dyn Fn(&Stretch) -> bool,
+    /// Whether a stretch carries no track at all (a tunnel, a trackbed).
+    pub skip: &'a dyn Fn(&Stretch) -> bool,
+    /// The nodes at which a stretch has to close on its line exactly.
+    pub strict_nodes: &'a BTreeSet<i64>,
+    /// The platforms beside the track: each widens the side of its track over its length (spec 4.1, ruling R43).
+    pub platforms: &'a [PlatformLine],
+}
+
+/// A platform as the corridor step measures it (spec 4.1, ruling R43): the track it lies beside, the part of that track's
+/// stretch's line it covers, the side it lies on and how far its far edge stands from the track's centre line, in metres.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlatformLine {
+    /// The id of the rail stretch whose side it widens.
+    pub own: String,
+    /// Where it starts, in metres along that stretch's line.
+    pub from_m: f64,
+    /// Where it ends, in metres along that stretch's line.
+    pub to_m: f64,
+    /// The side of the track it lies on.
+    pub side: Side,
+    /// How far its far edge stands from the track's centre line, in metres: what the platform itself takes.
+    pub far_m: f64,
+}
 
 /// A member that the corridor step moved (spec 5.5): a move is not a finding, so every moved member is listed.
 #[derive(Debug, Clone, PartialEq)]
@@ -317,20 +368,24 @@ pub fn kind_name(member: &Member) -> &'static str {
     kind_name_of(member.kind)
 }
 
-/// The corridor step of one build (spec 5): the members of `built`, `rails` and `water`, the holds of `held` set on them, the
-/// groups of neighbours solved one by one and the moved lines put back into the graph and the railways.
+/// The corridor step of one build (spec 5): the track fitted plainly, the members of `built`, `rails` and `water`, the holds of
+/// `held` set on them, the groups of neighbours solved one by one and the moved lines put back into the graph and the railways.
 ///
 /// A group is a set of members that are neighbours (spec 5.2, [`naves_core::corridor::neighbours`]) or that share an
 /// OpenStreetMap node they may move. Each group is solved on its own in the pool the build already runs in, and the results
 /// are collected in the order of the groups, so the same map gives the same bytes for any number of threads.
 ///
-/// The nodes that moved go into every stretch that ends at them — the members' arms and the stretches that are no members —
-/// and into [`Rails::shared`], so that no junction of the moved network is left open. The rails stay held (see the module
-/// doc).
+/// The nodes that moved go into every stretch that ends at them — the members' arms and the stretches that are no members — and
+/// into [`Rails::shared`], so that no junction of the moved network is left open. A group that still lacks more than
+/// `SECOND_PASS_M2` gets the second pass of spec 5.3, which frees its railway as a whole (see `second_pass`).
 #[must_use]
 #[expect(
     clippy::too_many_lines,
-    reason = "the step in the order it takes: holds, measure, groups, solve, put back, measure"
+    reason = "the step in the order it takes: fit, holds, measure, groups, solve, second pass, put back, measure"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per source and switch: the graph, the railways, the water, the catalog, the ground, the holds, the tracks and the fit"
 )]
 pub fn run(
     built: &RoadGraph,
@@ -340,8 +395,21 @@ pub fn run(
     base: &Heightmap,
     held: &Holds<'_>,
     tracks: &dyn Fn(&Stretch) -> u8,
+    spec: &RailSpec<'_>,
 ) -> (RoadGraph, Rails, CorridorReport, CorridorCarry) {
-    let mut group_members = members(built, rails, water, catalog, tracks, held.water_free);
+    // the lines of the roads a widened curve of the railway must not cut across, as the placement gets them: the fit runs on
+    // the lines as they are drawn, before the step moves any of them (spec 5.1)
+    let road_lines: Vec<Vec<Pt>> = built
+        .stretches
+        .iter()
+        .filter(|stretch| !stretch.tunnel)
+        .map(|stretch| stretch.points.clone())
+        .collect();
+    // the plain fit first, so that the rail members are the lines the track is built from (spec 5.1, ruling R18)
+    let mut fit = fit_rails(&rails.stretches, catalog, spec, &road_lines);
+    let fitted = with_fit(rails, &fit);
+    let mut group_members = members(built, &fitted, water, catalog, tracks, held.water_free);
+    platform_extras(&mut group_members, spec.platforms);
     hold_members(&mut group_members, built, rails, held);
     let report_ids: Vec<(Kind, String)> = group_members
         .iter()
@@ -352,17 +420,21 @@ pub fn run(
     let before = conflicts(&group_members, &[], Some(&ground));
     let groups = groups_of(&group_members);
     if group_members.len() < 2 || groups.is_empty() {
-        // nothing is solved, so nothing moved: what the step leaves behind is what it found
+        // nothing is solved, so nothing moved: what the step leaves behind is what it found, and the track's fit is the one it
+        // was fitted with
         return (
             built.clone(),
-            rails.clone(),
+            fitted,
             CorridorReport {
                 before: before.clone(),
                 after: before,
                 ids: report_ids,
                 ..CorridorReport::default()
             },
-            CorridorCarry::default(),
+            CorridorCarry {
+                rail_fit: Some(fit),
+                ..CorridorCarry::default()
+            },
         );
     }
     // the lines as they were drawn, before any solve: an end that lies under a road which moves goes with it (spec 5.3)
@@ -384,7 +456,9 @@ pub fn run(
     let mut moved_lines: BTreeMap<String, Vec<Pt>> = BTreeMap::new();
     let mut moved: Vec<Moved> = Vec::new();
     let mut nodes: BTreeMap<i64, Pt> = BTreeMap::new();
-    for (group, solution) in groups.iter().zip(&solved) {
+    // what each group still lacks after the first pass: what the second pass is judged against (spec 5.3)
+    let mut left_m2: Vec<Option<f64>> = vec![None; groups.len()];
+    for (k, (group, solution)) in groups.iter().zip(&solved).enumerate() {
         // a group whose program has no solution keeps its lines: the room it lacks is reported, not made
         let solution = match solution {
             Ok(solution) => solution,
@@ -401,36 +475,58 @@ pub fn run(
                 continue;
             }
         };
-        let mut group_moved: Vec<(usize, Moved)> = Vec::new();
-        for ((&index, line), &furthest_m) in
-            group.iter().zip(&solution.lines).zip(&solution.moved_m)
-        {
-            let Some(member) = group_members.get(index) else {
-                continue;
-            };
-            if furthest_m <= MOVE_M {
-                continue;
-            }
-            group_moved.push((
-                index,
-                Moved {
-                    kind: member.kind,
-                    id: member.id.clone(),
-                    furthest_m,
-                    length_m: moved_length_m(&member.line, line),
-                },
-            ));
-            moved_lines.insert(member.id.clone(), line.clone());
+        if let Some(slot) = left_m2.get_mut(k) {
+            *slot = Some(summed_m2(&solution.left));
         }
-        for (index, entry) in group_moved {
-            if let Some(member) = group_members.get_mut(index)
-                && let Some(line) = moved_lines.get(&member.id)
-            {
-                member.line.clone_from(line);
-            }
-            moved.push(entry);
+        apply(
+            group,
+            solution,
+            &mut group_members,
+            &mut moved_lines,
+            &mut moved,
+            &mut nodes,
+        );
+    }
+    // the second pass of spec 5.3 for the groups whose railway may still make the room (see `second_pass`)
+    let closure = |family: Family| FitRules::for_family(catalog, family).end_closure_m;
+    let pass = RailPass {
+        rails,
+        catalog,
+        spec,
+        road_lines: &road_lines,
+    };
+    let mut refused_members: Vec<(usize, Cause, String)> = Vec::new();
+    for (k, group) in groups.iter().enumerate() {
+        let Some(short_m2) = left_m2.get(k).copied().flatten() else {
+            continue;
+        };
+        if short_m2 <= SECOND_PASS_M2 || !group.iter().any(|&i| is_rail(&group_members, i)) {
+            continue;
         }
-        nodes.extend(solution.nodes.iter().map(|(id, at)| (*id, *at)));
+        let outcome = second_pass(
+            group,
+            &mut group_members,
+            short_m2,
+            &pass,
+            &fit,
+            &ground,
+            &closure,
+        );
+        match outcome {
+            Ok((refit, solution, refusals)) => {
+                apply(
+                    group,
+                    &solution,
+                    &mut group_members,
+                    &mut moved_lines,
+                    &mut moved,
+                    &mut nodes,
+                );
+                fit = refit;
+                refused_members.extend(refusals);
+            }
+            Err(refusals) => refused_members.extend(refusals),
+        }
     }
     // an end drawn under a road that moved stays under it: the piece placed there is worked out again from the moved line,
     // and the road it belongs to is a moved member like any other (spec 5.5)
@@ -448,26 +544,34 @@ pub fn run(
             member.line.clone_from(&line);
         }
         moved_lines.insert(entry.id.clone(), line);
-        moved.push(entry);
+        match moved.iter_mut().find(|other| other.id == entry.id) {
+            Some(other) => *other = entry,
+            None => moved.push(entry),
+        }
     }
     // what the step leaves behind, measured on the lines it made: a group that did not move keeps its runs here too
     let after = conflicts(&group_members, &[], Some(&ground));
+    let refused = refused_runs(&refused_members, &group_members, &after);
     if moved.is_empty() {
         return (
             built.clone(),
-            rails.clone(),
+            fitted,
             CorridorReport {
                 before,
                 after,
                 ids: report_ids,
                 ..CorridorReport::default()
             },
-            CorridorCarry::default(),
+            CorridorCarry {
+                rail_fit: Some(fit),
+                refused,
+                ..CorridorCarry::default()
+            },
         );
     }
     moved.sort_by(|a, b| a.id.cmp(&b.id));
     let mut graph = built.clone();
-    let mut out_rails = rails.clone();
+    let mut out_rails = fitted.clone();
     move_stretches(&mut graph.stretches, &moved_lines, &nodes);
     move_stretches(&mut out_rails.stretches, &moved_lines, &nodes);
     // a road and a railway that shared a node keep sharing it: the crossing is where it is after the step (spec 5.4)
@@ -486,8 +590,303 @@ pub fn run(
             dropped: Vec::new(),
             ids: report_ids,
         },
-        CorridorCarry::default(),
+        CorridorCarry {
+            rail_fit: Some(fit),
+            refused,
+            ..CorridorCarry::default()
+        },
     )
+}
+
+/// How much a group of members still lacks after a pass, in square metres: the shortfall of every run of the pass times the
+/// length of the line it runs over (spec 5.3, the measure the second pass is judged by).
+fn summed_m2(left: &[Run]) -> f64 {
+    left.iter().map(|run| run.summed_m2).sum()
+}
+
+/// Whether the member `index` of `members` is a railway.
+fn is_rail(members: &[Member], index: usize) -> bool {
+    members
+        .get(index)
+        .is_some_and(|member| member.kind == Kind::Rail)
+}
+
+/// The lines of the members of `group` as `solution` made them written back into `members`, with what moved recorded: the moved
+/// lines by id, the members in `moved` (against the line each had before) and the nodes of the solve in `nodes`.
+fn apply(
+    group: &[usize],
+    solution: &Solution,
+    members: &mut [Member],
+    moved_lines: &mut BTreeMap<String, Vec<Pt>>,
+    moved: &mut Vec<Moved>,
+    nodes: &mut BTreeMap<i64, Pt>,
+) {
+    let mut group_moved: Vec<(usize, Moved, Vec<Pt>)> = Vec::new();
+    for ((&index, line), &furthest_m) in group.iter().zip(&solution.lines).zip(&solution.moved_m) {
+        let Some(member) = members.get(index) else {
+            continue;
+        };
+        if furthest_m <= MOVE_M {
+            continue;
+        }
+        group_moved.push((
+            index,
+            Moved {
+                kind: member.kind,
+                id: member.id.clone(),
+                furthest_m,
+                length_m: moved_length_m(&member.line, line),
+            },
+            line.clone(),
+        ));
+    }
+    for (index, entry, line) in group_moved {
+        if let Some(member) = members.get_mut(index) {
+            member.line.clone_from(&line);
+        }
+        moved_lines.insert(entry.id.clone(), line);
+        moved.push(entry);
+    }
+    nodes.extend(solution.nodes.iter().map(|(id, at)| (*id, *at)));
+}
+
+/// How much a group of members still lacks for its railway to move as a whole, in square metres: above this the second pass of
+/// spec 5.3 is solved for the group.
+const SECOND_PASS_M2: f64 = 20.0;
+
+/// The railway as the second pass of spec 5.3 judges it: the railways of the build, the catalog the track is fitted from, the
+/// switches of that fit and the lines of the roads a widened curve must not cut across.
+struct RailPass<'a> {
+    rails: &'a Rails,
+    catalog: &'a PieceCatalog,
+    spec: &'a RailSpec<'a>,
+    road_lines: &'a [Vec<Pt>],
+}
+
+impl RailPass<'_> {
+    /// The fit of the railway with the stretches of `moved` (by id) on their new lines and every other as it is drawn: the memo
+    /// of the build's fits (plan Task 2) makes a stretch whose line did not move a hit, and a moved line changes the candidates
+    /// its widened curve may take (`without_new_crossings`).
+    fn refit(&self, moved: &BTreeMap<String, Vec<Pt>>) -> RailFit {
+        let stretches: Vec<Stretch> = self
+            .rails
+            .stretches
+            .iter()
+            .map(|stretch| {
+                let mut stretch = stretch.clone();
+                if let Some(line) = moved.get(&stretch.id) {
+                    stretch.points.clone_from(line);
+                }
+                stretch
+            })
+            .collect();
+        fit_rails(&stretches, self.catalog, self.spec, self.road_lines)
+    }
+
+    /// The stretches of `group` that are railways, as they are drawn: what the fit of the moved lines is judged on (ruling R53,
+    /// now per group).
+    fn group_stretches(&self, group: &[usize], members: &[Member]) -> Vec<Stretch> {
+        let ids: BTreeSet<&str> = group
+            .iter()
+            .filter_map(|&i| members.get(i))
+            .filter(|member| member.kind == Kind::Rail)
+            .map(|member| member.id.as_str())
+            .collect();
+        self.rails
+            .stretches
+            .iter()
+            .filter(|stretch| ids.contains(stretch.id.as_str()))
+            .cloned()
+            .collect()
+    }
+}
+
+/// What a group leaves short when the moves of its railway are refused: the index of the run in the report, why the move
+/// was not used, and the id of the member whose line would have moved (plan Task 12).
+type Refused = Vec<(usize, Cause, String)>;
+
+/// The second pass of spec 5.3 for one group of `members`: the railway of the group freed as a whole (every stretch of it, at
+/// [`Params::SECOND`] and, if that is not kept, once at [`Params::RETRY`]), the track fitted again on the moved lines and the
+/// move kept only when that fit has no new gap, kink or left-out stretch (ruling R53) and the group lacks less than `short_m2`.
+///
+/// `Ok` is the fit of the moved lines, the solve that was kept and the moves that were not used; `Err` is every move of the
+/// group that was not used, with its cause. Each move that was not used names the member whose line would have been moved.
+fn second_pass(
+    group: &[usize],
+    members: &mut [Member],
+    short_m2: f64,
+    pass: &RailPass<'_>,
+    fit: &RailFit,
+    ground: &Ground<'_>,
+    closure: &dyn Fn(Family) -> f64,
+) -> Result<(RailFit, Solution, Refused), Refused> {
+    let lines: Vec<Member> = group
+        .iter()
+        .filter_map(|&i| members.get(i).cloned())
+        .collect();
+    let stretches = pass.group_stretches(group, members);
+    let mut refused: Vec<(usize, Cause, String)> = Vec::new();
+    for params in [Params::SECOND, Params::RETRY] {
+        let Ok(solution) = solve(&lines, &[], Some(ground), params) else {
+            continue;
+        };
+        // only a railway that really moved is a move to judge: a solve that leaves the track where it is makes the plain fit stand
+        let moved_rails: Vec<(usize, &Vec<Pt>)> = group
+            .iter()
+            .zip(&solution.lines)
+            .zip(&solution.moved_m)
+            .filter(|((index, _), moved_m)| **moved_m > MOVE_M && is_rail(members, **index))
+            .map(|((&index, line), _)| (index, line))
+            .collect();
+        if moved_rails.is_empty() {
+            return Err(refused);
+        }
+        let mut new_lines: BTreeMap<String, Vec<Pt>> = BTreeMap::new();
+        for (index, line) in &moved_rails {
+            if let Some(member) = members.get(*index) {
+                new_lines.insert(member.id.clone(), (*line).clone());
+            }
+        }
+        let refit = pass.refit(&new_lines);
+        let broken = broken_by_pushes(
+            &fit.lines,
+            &refit.lines,
+            &stretches,
+            closure,
+            BROKEN_HOPS_MAX,
+        );
+        if !broken.is_empty() {
+            for (index, _) in &moved_rails {
+                if let Some(member) = members.get(*index)
+                    && broken.contains(&member.id)
+                {
+                    refused.push((*index, Cause::RailFitBreaks, member.id.clone()));
+                }
+            }
+            continue;
+        }
+        // the move has to lessen what the group lacks, measured on the lines it made
+        if summed_m2(&solution.left) < short_m2 - 1e-9 {
+            return Ok((refit, solution, refused));
+        }
+    }
+    Err(refused)
+}
+
+/// The runs of `after` that the moves of `refused_members` (a member index, a cause, the member's id) would have shortened, with
+/// that cause: the index of the run in [`CorridorReport::after`] and the id of the member (spec 5.5, plan Task 15's causes).
+fn refused_runs(
+    refused_members: &[(usize, Cause, String)],
+    members: &[Member],
+    after: &[Run],
+) -> Vec<(usize, Cause, String)> {
+    let mut out: Vec<(usize, Cause, String)> = Vec::new();
+    for (member, cause, id) in refused_members {
+        if let Some(index) = after
+            .iter()
+            .position(|run| run.a == *member || run.b == *member)
+        {
+            out.push((index, *cause, id.clone()));
+        }
+    }
+    // a run that is short where a platform widens its track's side is the platform's (spec 4.1, ruling R43): the room it needs
+    // cannot be made on that side
+    let mut extra: Vec<(usize, Cause, String)> = Vec::new();
+    for (index, run) in after.iter().enumerate() {
+        let platform = [run.a, run.b].into_iter().find_map(|i| {
+            let member = members.get(i)?;
+            if member.kind != Kind::Rail || member.extras.is_empty() {
+                return None;
+            }
+            let along = along_line(&member.line, run.at);
+            let covered = member
+                .extras
+                .iter()
+                .any(|extra| extra.from_m <= along && along <= extra.to_m);
+            covered.then(|| member.id.clone())
+        });
+        if let Some(id) = platform {
+            extra.push((index, Cause::Platform, id));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    out.dedup();
+    extra.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    extra.dedup();
+    out.extend(extra);
+    out
+}
+
+/// The railway fitted plainly (spec 5.1, ruling R18): the fit that chooses the widened curves, on the lines `stretches` are
+/// drawn on. A stretch of a trackbed carries no track and is not widened; a tunnel and a trackbed are left out of the fit.
+fn fit_rails(
+    stretches: &[Stretch],
+    catalog: &PieceCatalog,
+    spec: &RailSpec<'_>,
+    road_lines: &[Vec<Pt>],
+) -> RailFit {
+    let (mut fitted, lines, widening) = place_widened_rails_with(
+        catalog,
+        stretches,
+        &BTreeMap::new(),
+        spec.small_ok,
+        spec.skip_widen,
+        spec.skip,
+        spec.strict_nodes,
+        road_lines,
+    );
+    for stretch in &mut fitted {
+        stretch.path = (spec.skip_widen)(stretch);
+    }
+    RailFit {
+        stretches: fitted,
+        lines,
+        widening,
+    }
+}
+
+/// `rails` with the lines of `fit` and the line of OpenStreetMap of every stretch it moved kept in [`Rails::osm_lines`]
+/// (a crossing only the moved line makes is none, [`naves_core::roadnet`]).
+fn with_fit(rails: &Rails, fit: &RailFit) -> Rails {
+    let mut out = rails.clone();
+    out.stretches.clone_from(&fit.stretches);
+    for stretch in &out.stretches {
+        if let Some(osm) = rails.stretches.iter().find(|other| other.id == stretch.id)
+            && osm.points != stretch.points
+        {
+            out.osm_lines
+                .entry(stretch.id.clone())
+                .or_insert_with(|| osm.points.clone());
+        }
+    }
+    out
+}
+
+/// The platforms of `platforms` as the `Extras` of their tracks (spec 4.1, rulings R43 and R54): each widens the side of the
+/// track it lies on, over its own length, by the far edge of the platform and the path along it
+/// ([`naves_core::railclear::PLATFORM_CLEAR_M`]) less what the bed already takes on that side.
+fn platform_extras(members: &mut [Member], platforms: &[PlatformLine]) {
+    for platform in platforms {
+        let Some(member) = members
+            .iter_mut()
+            .find(|member| member.kind == Kind::Rail && member.id == platform.own)
+        else {
+            continue;
+        };
+        let length = polyline_length(&member.line);
+        let from_m = platform.from_m.clamp(0.0, length);
+        let to_m = platform.to_m.clamp(0.0, length);
+        let half_m = platform.far_m + naves_core::railclear::PLATFORM_CLEAR_M - member.half_m;
+        if !(to_m > from_m && half_m > 0.0) {
+            continue;
+        }
+        member.extras.push(Extra {
+            from_m,
+            to_m,
+            side: platform.side,
+            half_m,
+        });
+    }
 }
 
 /// The ends of the roads that lie under another road which the step moved, with the line each of them makes of it (spec 5.3:
@@ -504,9 +903,11 @@ pub fn run(
 ///
 /// Only an end that is *inside* the other road's surface ([`OVERLAY_INSIDE_M`] short of its edge — an overlay, not a junction
 /// at the edge of it), that shares no OpenStreetMap node with the other road (a junction is placed by the solve, and its arms
-/// go with its node), that no node of the solution has already placed, and whose own road the step did not move (a moved line
-/// is the solve's to place) follows. `drawn` holds the lines as they were before the solve, by index; `moved_lines` the moved
-/// lines by the members' ids; `nodes` the nodes the solve placed.
+/// go with its node) and that no node of the solution has already placed follows. `drawn` holds the lines as they were before
+/// the solve, by index; `moved_lines` the moved lines by the members' ids; `nodes` the nodes the solve placed.
+///
+/// The target is the place the end lies under on the *moved* line, so an end whose own road the solve moved a little is put
+/// back under the road as well: the shift is the rest of the way from where the end stands now.
 fn follow_moved_ends(
     members: &[Member],
     drawn: &[Vec<Pt>],
@@ -515,7 +916,7 @@ fn follow_moved_ends(
 ) -> Vec<(usize, Vec<Pt>)> {
     let mut out: Vec<(usize, Vec<Pt>)> = Vec::new();
     for (i, member) in members.iter().enumerate() {
-        if member.kind != Kind::Road || moved_lines.contains_key(&member.id) {
+        if member.kind != Kind::Road {
             continue;
         }
         let Some(was) = drawn.get(i) else {
@@ -528,9 +929,19 @@ fn follow_moved_ends(
             if nodes.contains_key(member.nodes.get(usize::from(!at_start)).unwrap_or(&NO_NODE)) {
                 continue;
             }
-            let Some(delta) = under_moved(&member.nodes, end, members, drawn, moved_lines) else {
+            let Some(target) = under_moved(&member.nodes, end, members, drawn, moved_lines) else {
                 continue;
             };
+            // from where the end stands now — the solve may have moved its road a little — to where it has to be
+            let Some(now) = (if at_start {
+                member.line.first()
+            } else {
+                member.line.last()
+            })
+            .copied() else {
+                continue;
+            };
+            let delta = (target.0 - now.0, target.1 - now.1);
             let move_m = delta.0.hypot(delta.1);
             if move_m <= MOVE_M {
                 continue;
@@ -540,7 +951,18 @@ fn follow_moved_ends(
             if taper <= 0.0 || taper_hits_hold(member, length, taper, at_start) {
                 continue;
             }
-            let line = tapered(&member.line, delta, taper, at_start);
+            // a line no longer than the taper it would need has nowhere for the shift to fall off: spreading it out would
+            // stretch the line over its whole length (and, where the end moves further than the line is long, turn it round),
+            // so the whole line goes with the road, its direction and its length as drawn (R4)
+            let line = if length <= taper {
+                member
+                    .line
+                    .iter()
+                    .map(|p| (p.0 + delta.0, p.1 + delta.1))
+                    .collect()
+            } else {
+                tapered(&member.line, delta, taper, at_start)
+            };
             if line.len() >= 2 {
                 out.push((i, line));
             }
@@ -623,8 +1045,8 @@ fn furthest_of(was: &[Pt], now: &[Pt]) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// How far the road whose end `end` lies under has moved, at the place `end` lies under it: `None` where the end is not inside
-/// a road's surface or lies at one that shares a node with it.
+/// Where the end `end` has to stand to stay inside a road's surface that the step moved: the place along that road's moved line
+/// that `end` lies under it at, `None` where the end is not inside a road's surface or lies at one that shares a node with it.
 fn under_moved(
     nodes: &[i64; 2],
     end: Pt,
@@ -651,9 +1073,7 @@ fn under_moved(
             continue;
         }
         let along = along_line(was, end);
-        let (ox, oy) = point_along(was, along);
-        let (nx, ny) = point_along(now, along);
-        return Some((nx - ox, ny - oy));
+        return Some(point_along(now, along));
     }
     None
 }
@@ -1137,6 +1557,21 @@ mod tests {
         }
     }
 
+    /// The nodes a test build's fit has to close exactly at: none.
+    static NO_STRICT_NODES: BTreeSet<i64> = BTreeSet::new();
+
+    /// The fit of the railway a test build gives: no stretch is a spur, an industrial line or a trackbed, no node has to close
+    /// exactly and no track has a platform.
+    fn plain_spec() -> RailSpec<'static> {
+        RailSpec {
+            small_ok: &|_| false,
+            skip_widen: &|_| false,
+            skip: &|stretch| stretch.tunnel,
+            strict_nodes: &NO_STRICT_NODES,
+            platforms: &[],
+        }
+    }
+
     /// The holds of a build of no lots on a map whose edge is far away.
     fn unheld() -> Holds<'static> {
         Holds {
@@ -1195,6 +1630,7 @@ mod tests {
             &flat_base(65),
             &unheld(),
             &|_| 1,
+            &plain_spec(),
         );
         assert!(!report.before.is_empty(), "no run is listed");
         assert_eq!(report.after, report.before);
@@ -1329,5 +1765,44 @@ mod tests {
         let approach = hold_with(&found, Cause::Bridge);
         assert_eq!((approach.from_m, approach.to_m), (0.0, 15.0));
         assert_eq!(approach.by, "road:1-2");
+    }
+
+    #[test]
+    fn a_stub_shorter_than_its_taper_goes_with_the_road_as_a_whole() {
+        // a track (way 53 of the fixture) that ends under the road beside it: 6 m of stub, and the road it ends under moves
+        // 12 m away. The shift cannot fall off inside 6 m of line without turning the stub round, so the whole stub goes
+        // with the road: it keeps the direction it is drawn in, and its end stays on the moved road (R4)
+        let stub = Member::road(
+            "stub",
+            vec![(0.0, 0.0), (0.0, 6.0)],
+            [7, NO_NODE],
+            6.0,
+            100.0,
+        );
+        let road = Member::road("road", vec![(-50.0, 6.0), (50.0, 6.0)], [1, 2], 6.0, 100.0);
+        let drawn = vec![stub.line.clone(), road.line.clone()];
+        let moved = BTreeMap::from([("road".to_owned(), vec![(-50.0, 18.0), (50.0, 18.0)])]);
+        let out = follow_moved_ends(&[stub.clone(), road], &drawn, &moved, &BTreeMap::new());
+        let (index, line) = out.first().expect("the stub follows the road");
+        assert_eq!(*index, 0);
+        // the whole line is the drawn one, 12 m along: the same length, the same direction
+        assert_eq!(line.len(), 2, "{line:?}");
+        let (first, last) = (line.first().copied(), line.last().copied());
+        let (drawn_first, drawn_last) = (stub.line.first().copied(), stub.line.last().copied());
+        let (Some(first), Some(last), Some(drawn_first), Some(drawn_last)) =
+            (first, last, drawn_first, drawn_last)
+        else {
+            panic!("the stub has two points");
+        };
+        assert!(
+            (last.0 - first.0 - (drawn_last.0 - drawn_first.0)).abs() <= 1e-9
+                && (last.1 - first.1 - (drawn_last.1 - drawn_first.1)).abs() <= 1e-9,
+            "the stub changed direction: {first:?} to {last:?}"
+        );
+        // and its end is on the moved road, which its cap is cut under
+        assert!(
+            naves_core::railclear::distance_to(last, &moved["road"]).is_some_and(|d| d <= 1e-9),
+            "the end stands at {last:?}, off the moved road"
+        );
     }
 }

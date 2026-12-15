@@ -1,12 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The room a railway keeps beside the roads that run along it (ruling R39) and beside it for a platform (ruling R43).
+//! The room a railway keeps beside the roads that run along it (ruling R39, the corridor step's since plan Task 12) and the room a
+//! platform keeps beside it (ruling R43).
 //!
-//! The roads never move. A railway line that runs closer to a road than [`RAIL_ROAD_CLEARANCE_M`] (track centre to the road's
-//! edge) is pushed sideways away from it before the track is fitted ([`push_from_roads`]); the earthwork between them is the
-//! bed's own cut or fill (`crate::railbed`, `crate::conform`), which follows the moved line. What the push cannot give (an end of
-//! the line that is held, a road on both sides) is a shortfall that the build reports ([`shortfalls`]).
+//! This is the measuring and the one move the rail stage still makes itself. [`shortfalls`] and [`shortfalls_against`] name the
+//! places where a line runs closer to a road than [`RAIL_ROAD_CLEARANCE_M`] (track centre to the road's edge) allows,
+//! [`Targets`] is the room fixed on the line as it was drawn (ruling R51, so a moved line is judged against what the line of
+//! OpenStreetMap lacked), and [`platform_shortfall`] is the room a platform needs. The room between a track and a road is made
+//! by the corridor step (`crate::corridor`), which moves the lines before the track is fitted; the room a **platform** needs of
+//! the track beside it is the rail stage's own, because two tracks are no corridor pair (spec 4.1): [`platform_pull`] pulls
+//! that track aside before the fit. What neither can make is what the build reports.
 
 use crate::roadnet::lines_cross_at;
 
@@ -531,7 +535,7 @@ fn nearest_sample(targets: &Targets, p: Pt) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-/// The push each point of `line` (the samples of `base` moved) needs: away from the nearest point of the road it is shortest of,
+/// The push each point of `line` (the samples of `base` moved) needs: away from the nearest point of the neighbour it is shortest of,
 /// by the shortfall against the room `targets` fixed for its sample of `base`, never further than `allowed` from its sample.
 fn needed_push(
     line: &[Pt],
@@ -634,33 +638,21 @@ fn spread_field(line: &[Pt], base: &[Pt], push: &[Pt]) -> Vec<Pt> {
     spread
 }
 
-/// The line `rail` moved sideways away from the roads of `around` that it is closer to than `clearance` (a single track's bed): see
-/// [`push_from_roads_with`], with the room measured on `rail` itself.
-#[must_use]
-pub fn push_from_roads(
-    rail: &[Pt],
-    around: &Surroundings,
-    clearance: f64,
-    acceptable: &dyn Fn(&[Pt]) -> bool,
-) -> Option<(Vec<Pt>, f64)> {
-    let targets = around.targets(rail, crate::rail::RAIL_BED_SINGLE_M / 2.0, clearance);
-    push_from_roads_with(rail, around, &targets, acceptable)
-}
-
-/// The line `rail` moved sideways away from the roads of `around` that it is closer to than `targets` asks (the room fixed on
-/// `rail` as it is, [`Surroundings::targets`]). Nothing is moved within [`LEAD_M`] of either end (a switch, a bridge, a join to the
-/// stretch before or after, a cut at the map's edge), and from there the move may grow by a metre in 25 m, so the heading at both
-/// ends stays the line's own; a sample that needs more than that moves as far as it may. The move is spread over at least
-/// `TAPER_M` metres (25 m for each metre of push) on each side and smoothed so that the line bends gently away. The moved line is
-/// kept only when what it lacks in all ([`summed`]) is less than what `rail` lacks, and when `acceptable` takes it (the build asks
-/// whether it stands in water the line did not). Returns the new line and the furthest any point of `rail` lies from it; `None`
+/// The line `rail` pulled sideways away from the neighbour it is closer to than `targets` asks (the room fixed on `rail` as it
+/// is, [`Surroundings::targets`]) — the track beside a platform of a station (rulings R43 and R54), which no corridor between
+/// two tracks makes.
+///
+/// Nothing is moved within [`LEAD_M`] of either end (a switch, a bridge, a join to the stretch before or after, a cut at the
+/// map's edge), and from there the move may grow by a metre in 25 m, so the heading at both ends stays the line's own; a sample
+/// that needs more than that moves as far as it may. The move is spread over at least `TAPER_M` metres (25 m for each metre of
+/// pull) on each side and smoothed so that the line bends gently away. The moved line is kept only when what it lacks in all
+/// ([`summed`]) is less than what `rail` lacks. Returns the new line and the furthest any point of `rail` lies from it; `None`
 /// when nothing is short, when nothing could be moved, and when the move is refused.
 #[must_use]
-pub fn push_from_roads_with(
+pub fn platform_pull(
     rail: &[Pt],
     around: &Surroundings,
     targets: &Targets,
-    acceptable: &dyn Fn(&[Pt]) -> bool,
 ) -> Option<(Vec<Pt>, f64)> {
     // what is short in all is compared without the tolerance: a move must not trade a shortfall below it for one above it
     let before = summed(&shortfalls_within(rail, targets, around, 0.0));
@@ -733,9 +725,9 @@ pub fn push_from_roads_with(
     if moved < 0.01 {
         return None;
     }
-    // the move must lessen what is short in all (a move towards another road only shifts it), and the caller must take it
+    // the move must lessen what is short in all (a move towards another neighbour only shifts it)
     let after = summed(&shortfalls_within(&line, targets, around, 0.0));
-    if after >= before - 1e-6 || !acceptable(&line) {
+    if after >= before - 1e-6 {
         return None;
     }
     Some((line, moved))

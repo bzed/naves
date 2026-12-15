@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The room a railway keeps beside a road (ruling R39).
+//! The room a railway keeps beside a road (ruling R39) and the pull that makes it (the track beside a platform, R43).
 
 use naves_core::railclear::{
-    LEAD_M, Neighbour, RAIL_ROAD_CLEARANCE_M, Surroundings, push_from_roads, shortfalls,
+    LEAD_M, Neighbour, RAIL_ROAD_CLEARANCE_M, Surroundings, platform_pull, shortfalls,
 };
 
 /// The surroundings of the rail lines `rails` with the roads `roads`.
@@ -12,8 +12,14 @@ fn around(roads: Vec<Neighbour>, rails: &[Vec<(f64, f64)>]) -> Surroundings {
     Surroundings::new(roads, rails, RAIL_ROAD_CLEARANCE_M)
 }
 
-fn accept(_: &[(f64, f64)]) -> bool {
-    true
+/// The pull of `line` away from what `around` leaves short of the clearance, for a single track's bed.
+fn pull(line: &[(f64, f64)], around: &Surroundings) -> Option<(Vec<(f64, f64)>, f64)> {
+    let targets = around.targets(
+        line,
+        naves_core::rail::RAIL_BED_SINGLE_M / 2.0,
+        RAIL_ROAD_CLEARANCE_M,
+    );
+    platform_pull(line, around, &targets)
 }
 
 fn road_at(x: f64, half_width: f64) -> Neighbour {
@@ -70,14 +76,14 @@ fn the_push_moves_the_line_away_from_the_road_to_the_clearance_and_holds_its_end
     let line: Vec<(f64, f64)> = (0..=100).map(|k| (8.0, f64::from(k) * 4.0)).collect();
     // the ends are held where the line is 4.5 m from the road: they stay short, the middle gets its room
     let near = around(vec![road.clone()], std::slice::from_ref(&line));
-    let (pushed, moved) = push_from_roads(&line, &near, RAIL_ROAD_CLEARANCE_M, &accept).unwrap();
+    let (pushed, moved) = pull(&line, &near).unwrap();
     assert!(moved > 1.0 && moved < 2.0, "{moved}");
     let middle = pushed.iter().find(|p| (p.1 - 200.0).abs() < 2.0).unwrap();
     assert!(middle.0 - 3.5 >= RAIL_ROAD_CLEARANCE_M - 0.05, "{middle:?}");
     assert!((pushed[0].0 - 8.0).abs() < 1e-9 && (pushed[pushed.len() - 1].0 - 8.0).abs() < 1e-9);
     // a line with room is left alone
     let roomy = around(vec![road], &[rail(12.0)]);
-    assert!(push_from_roads(&rail(12.0), &roomy, RAIL_ROAD_CLEARANCE_M, &accept).is_none());
+    assert!(pull(&rail(12.0), &roomy).is_none());
 }
 
 #[test]
@@ -111,7 +117,7 @@ fn the_pushed_line_bends_no_tighter_than_a_railway_curve() {
     };
     let line: Vec<(f64, f64)> = (0..=200).map(|k| (f64::from(k) * 4.0, 6.0)).collect();
     let near = around(vec![road], std::slice::from_ref(&line));
-    let (pushed, moved) = push_from_roads(&line, &near, RAIL_ROAD_CLEARANCE_M, &accept).unwrap();
+    let (pushed, moved) = pull(&line, &near).unwrap();
     assert!(moved > 3.0, "{moved}");
     let heading = |a: (f64, f64), b: (f64, f64)| (b.1 - a.1).atan2(b.0 - a.0);
     let worst = pushed
@@ -132,7 +138,7 @@ fn a_line_is_moved_by_at_most_the_cap_and_the_rest_stays_short() {
     let road = road_at(0.0, 3.5);
     let line: Vec<(f64, f64)> = (0..=100).map(|k| (4.5, f64::from(k) * 4.0)).collect();
     let near = around(vec![road], std::slice::from_ref(&line));
-    let (pushed, moved) = push_from_roads(&line, &near, RAIL_ROAD_CLEARANCE_M, &accept).unwrap();
+    let (pushed, moved) = pull(&line, &near).unwrap();
     assert!(moved <= MAX_PUSH_M + 0.05, "{moved}");
     let left = shortfalls(&pushed, &near, RAIL_ROAD_CLEARANCE_M);
     assert!(
@@ -148,7 +154,7 @@ fn the_heading_at_both_ends_of_a_pushed_line_stays_the_lines_own() {
     let road = road_at(0.0, 3.5);
     let line: Vec<(f64, f64)> = (0..=100).map(|k| (6.0, f64::from(k) * 4.0)).collect();
     let near = around(vec![road], std::slice::from_ref(&line));
-    let (pushed, _) = push_from_roads(&line, &near, RAIL_ROAD_CLEARANCE_M, &accept).unwrap();
+    let (pushed, _) = pull(&line, &near).unwrap();
     let heading = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).atan2(b.1 - a.1).to_degrees();
     let (first, last) = (pushed.first().unwrap(), pushed.last().unwrap());
     let start = heading(*first, pushed[1]);
@@ -199,15 +205,7 @@ fn an_oblique_road_is_pushed_against_only_beside_the_line_not_where_it_crosses()
     };
     let near = around(vec![road], std::slice::from_ref(&line));
     assert_eq!(shortfalls(&line, &near, RAIL_ROAD_CLEARANCE_M).len(), 0);
-    assert!(push_from_roads(&line, &near, RAIL_ROAD_CLEARANCE_M, &accept).is_none());
-}
-
-#[test]
-fn a_push_that_is_not_acceptable_is_dropped_and_the_line_stays() {
-    let road = road_at(0.0, 3.5);
-    let line: Vec<(f64, f64)> = (0..=100).map(|k| (8.0, f64::from(k) * 4.0)).collect();
-    let near = around(vec![road], std::slice::from_ref(&line));
-    assert!(push_from_roads(&line, &near, RAIL_ROAD_CLEARANCE_M, &|_| false).is_none());
+    assert!(pull(&line, &near).is_none());
 }
 
 /// A heightmap of `size` vertices 2 m apart, the height `f(x)` along the x axis.
@@ -248,7 +246,7 @@ fn a_rail_below_a_road_on_a_slope_needs_the_room_of_the_slope_between_them() {
         "{short:?}"
     );
     // and the push gives the room (the middle of the line, away from the held ends)
-    let (pushed, _) = push_from_roads(&line, &hill, RAIL_ROAD_CLEARANCE_M, &accept).unwrap();
+    let (pushed, _) = pull(&line, &hill).unwrap();
     let middle = pushed.iter().find(|p| (p.1 - 200.0).abs() < 2.0).unwrap();
     assert!(middle.0 - 103.5 >= 6.0 + 2.0, "{middle:?}");
 }
@@ -276,7 +274,7 @@ fn the_push_on_a_hillside_moves_the_line_by_what_the_line_lacked_and_no_further(
     let line: Vec<(f64, f64)> = (0..=100).map(|k| (109.5, f64::from(k) * 4.0)).collect();
     let hill = around(vec![road], std::slice::from_ref(&line))
         .with_ground(ground(200, |x| 100.0 - (x - 103.5).max(0.0) * 0.5));
-    let (pushed, _) = push_from_roads(&line, &hill, RAIL_ROAD_CLEARANCE_M, &accept).unwrap();
+    let (pushed, _) = pull(&line, &hill).unwrap();
     let middle = pushed.iter().find(|p| (p.1 - 200.0).abs() < 2.0).unwrap();
     let need =
         naves_core::rail::RAIL_BED_SINGLE_M / 2.0 + 3.0 / naves_core::rail::RAIL_CUT_SLOPE + 1.5;
@@ -297,7 +295,7 @@ fn a_push_that_only_moves_the_shortfall_to_another_road_is_dropped() {
         std::slice::from_ref(&line),
     );
     assert_ne!(shortfalls(&line, &near, RAIL_ROAD_CLEARANCE_M).len(), 0);
-    assert!(push_from_roads(&line, &near, RAIL_ROAD_CLEARANCE_M, &accept).is_none());
+    assert!(pull(&line, &near).is_none());
 }
 
 #[test]
@@ -325,7 +323,7 @@ fn a_sample_the_lead_lets_move_less_than_it_needs_moves_as_far_as_it_may() {
     let road = road_at(0.0, 3.5);
     let line: Vec<(f64, f64)> = (0..=40).map(|k| (7.5, f64::from(k) * 4.0)).collect();
     let near = around(vec![road], std::slice::from_ref(&line));
-    let (pushed, _) = push_from_roads(&line, &near, RAIL_ROAD_CLEARANCE_M, &accept).unwrap();
+    let (pushed, _) = pull(&line, &near).unwrap();
     let middle = pushed.iter().find(|p| (p.1 - 80.0).abs() < 1e-6).unwrap();
     let allowed = (80.0 - LEAD_M) / 25.0;
     assert!(

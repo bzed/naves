@@ -356,6 +356,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         lots_time,
         bridges,
         corridor,
+        rail_fit: _,
     } = fitted_graph_from(
         read.features(),
         &catalog,

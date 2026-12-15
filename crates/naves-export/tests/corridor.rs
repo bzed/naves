@@ -10,8 +10,9 @@
 mod common;
 
 use common::{
-    copy_dir, corridor_kept_project, corridor_project, doc_of, golden_text, project, quiet, setup,
-    stages, tree,
+    KEPT_ROAD_GAP_M, Ways, copy_dir, corridor_kept_project, corridor_project, doc_of, golden_text,
+    kept_road_project, project, project_full, quiet, rail_between_bridges_project, setup, stages,
+    tree,
 };
 use naves_core::catalog::Family;
 use naves_core::corridor::Kind;
@@ -247,7 +248,9 @@ fn the_level_crossing_keeps_its_block_and_barriers() {
     let (_dir2, env2, proj2) = setup();
     let p2 = corridor_project(&proj2);
     let without = generate_with(&proj2, &p2, &env2.tools(), off(), &quiet).unwrap();
-    // the objects of the crossing, by id: the block and the barriers stand where they stand without the step
+    // the objects of the crossing, by model: the block and the barriers stand where they stand without the step. The id is
+    // not compared: the slot of the piece of track over the crossing is its place in the line of the stretch, which the move
+    // of the track (a whole line, spec 5.3) changes without changing what stands there
     let near = |p: &Project, out: &Generated| -> Vec<String> {
         let frame = frame_of(p);
         out.objects
@@ -256,7 +259,7 @@ fn the_level_crossing_keeps_its_block_and_barriers() {
                 let at = drawn(&frame, (object.x, object.y));
                 (at.0 - 400.0).abs() <= 20.0 && (at.1 - 200.0).abs() <= 20.0
             })
-            .filter_map(|object| object.id.as_ref().map(ToString::to_string))
+            .map(|object| object.model.clone())
             .collect()
     };
     let (mine, theirs) = (near(&p, &with), near(&p2, &without));
@@ -355,26 +358,32 @@ fn a_road_ending_under_a_moved_road_stays_hidden() {
         );
     }
     // no fold: the side road is drawn with a point every 3.8 m, so a piece that took the whole shift would turn back on
-    // itself — it would run south or stand off the line it is drawn on, and the cap would follow it there
+    // itself — it would run south. Way 53 is a member of the step itself (its own end is short of the track, and its end
+    // follows the road), so its pieces leave the line it is drawn on by the couple of metres the step moves it; they may not
+    // run back, and they stay on its own line, one piece after the next
     let side: Vec<((f64, f64), (f64, f64))> = with
         .pieces
         .iter()
         .filter(|piece| piece.family == Family::Mud)
         .map(|piece| (drawn(&frame, piece.start), drawn(&frame, piece.end)))
-        .filter(|(a, b)| (a.0 - 230.0).abs() <= 2.0 && (b.0 - 230.0).abs() <= 2.0)
+        .filter(|(a, b)| (a.0 - 230.0).abs() <= 3.0 || (b.0 - 230.0).abs() <= 3.0)
         .collect();
     assert!(!side.is_empty(), "way 53 has no piece near x = 230");
     for (a, b) in &side {
-        assert!(
-            (a.0 - 230.0).abs() <= 1.0 && (b.0 - 230.0).abs() <= 1.0,
-            "a piece of way 53 left the line it is drawn on: {a:?} to {b:?}"
-        );
         assert!(b.1 >= a.1, "a piece of way 53 runs back: {a:?} to {b:?}");
+    }
+    for pair in side.windows(2) {
+        assert!(
+            (pair[0].1.0 - pair[1].0.0).abs() <= 0.01 && (pair[0].1.1 - pair[1].0.1).abs() <= 0.01,
+            "the pieces of way 53 do not follow each other: {:?} then {:?}",
+            pair[0].1,
+            pair[1].0
+        );
     }
     let (cap_x, _) = end_cap_of(&with, &frame, "53:");
     assert!(
-        (cap_x - 230.0).abs() <= 1.0,
-        "the end cap stands at x = {cap_x:.1}, off the line of way 53"
+        (cap_x - 230.0).abs() <= 3.0,
+        "the end cap stands at x = {cap_x:.1}, far off the line of way 53"
     );
     // the followed road is a moved member and is listed as one, and nothing new lacks room to the track
     let report = with.corridor.as_ref().expect("a corridor report");
@@ -421,8 +430,36 @@ fn a_held_road_does_not_move_at_all() {
     let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     let report = out.corridor.as_ref().expect("a corridor report");
     assert!(!report.before.is_empty(), "no run is listed");
-    assert!(report.moved.is_empty(), "{:?}", report.moved);
-    assert_eq!(report.after, report.before);
+    // the held road is no member that moves: what lacks room to the track is held with it, its ends included, which is what a
+    // hold that ends at the line's end has to catch. The railway is not held: it moves as a whole where the roads cannot make
+    // the room (spec 5.3), which is what makes the room here
+    assert!(
+        report
+            .moved
+            .iter()
+            .all(|moved| !moved.id.starts_with("50:")),
+        "{:?}",
+        report.moved
+    );
+    assert!(
+        report.moved.iter().any(|moved| moved.kind == Kind::Rail),
+        "{:?}",
+        report.moved
+    );
+    // the move of the track is one line's, capped at the most a line is moved: here that is not enough for the room, so
+    // what is left short is still short after the step, and it is reported with the road it lacks room to
+    assert!(
+        !report.after.is_empty(),
+        "the track made the room the held road does not: {:?}",
+        report.moved
+    );
+    assert!(
+        out.violations
+            .iter()
+            .any(|v| v.rule == Rule::RoadRailConflict && v.message.contains("50:")),
+        "{:?}",
+        out.violations
+    );
     // and the road is still on the line OpenStreetMap draws it on
     let frame = frame_of(&p);
     let y_of_road = with_road_y(&out, &frame);
@@ -575,4 +612,228 @@ fn the_placement_as_built_runs_the_corridor_step_the_build_runs() {
     )
     .unwrap();
     assert!(roads_only.corridor.is_none());
+}
+
+/// The track pieces of `out`: the objects the rail stage made (`rail/<stretch>/<slot>`).
+fn rail_objects(out: &Generated) -> Vec<&PlacedObject> {
+    out.objects
+        .iter()
+        .filter(|object| object.id.as_ref().is_some_and(|id| id.preset == "rail"))
+        .collect()
+}
+
+/// [`rail_objects`] whose place lies in `within` of the fixture's own OpenStreetMap metres, as (drawn place, model).
+fn rail_pieces(
+    out: &Generated,
+    frame: &MapGeo,
+    within: &dyn Fn((f64, f64)) -> bool,
+) -> Vec<((f64, f64), String)> {
+    rail_objects(out)
+        .into_iter()
+        .map(|object| (drawn(frame, (object.x, object.y)), object.model.clone()))
+        .filter(|(at, _)| within(*at))
+        .collect()
+}
+
+/// The track pieces of `out`, as one line each: its id, its model and where it stands to the millimetre.
+fn rail_text(out: &Generated) -> Vec<String> {
+    rail_objects(out)
+        .into_iter()
+        .map(|object| {
+            format!(
+                "{} {} {:.3} {:.3} {:.3}",
+                object
+                    .id
+                    .as_ref()
+                    .map_or_else(String::new, ToString::to_string),
+                object.model,
+                object.x,
+                object.y,
+                object.yaw.to_degrees()
+            )
+        })
+        .collect()
+}
+
+/// The room a single track keeps from the edge of a road of `family`, in metres (spec 4.2): the road's half width, its verge,
+/// the track's shoulder and half its bed. For the 6 m track of the fixture's roads it is the 9.0 m of the plan.
+fn room_of(family: Family) -> f64 {
+    family.width_m() / 2.0
+        + naves_core::corridor::ROAD_MARGIN_M
+        + naves_core::corridor::RAIL_MARGIN_M
+        + naves_core::rail::RAIL_BED_SINGLE_M / 2.0
+}
+
+#[test]
+fn a_kept_road_on_the_track_moves_the_rail_or_is_reported() {
+    // the road is held (`naves:keep=yes`), so the track is the one that gives way: it moves the 6 m the room needs, and the
+    // track the fit makes of the moved line is the line the step measured
+    let (_dir, env, proj) = setup();
+    let p = kept_road_project(&proj, false);
+    let tools = env.tools();
+    let out = generate_with(&proj, &p, &tools, on(), &quiet).unwrap();
+    let frame = frame_of(&p);
+    let catalog = naves_export::catalog_read::road_catalog(&tools, &tools.cache_dir).unwrap();
+    let tolerance = FitRules::for_family(&catalog, Family::Rail).lateral_tolerance_m;
+    let road_m = 200.0 + KEPT_ROAD_GAP_M;
+    let room = room_of(Family::Grav);
+    // the pieces over the middle 300 m of the track: the room from the road's line, less the fit's tolerance
+    let middle = rail_pieces(&out, &frame, &|at| (300.0..=600.0).contains(&at.1));
+    assert!(!middle.is_empty(), "the fixture has a track");
+    for (at, _) in &middle {
+        let distance = (at.0 - road_m).abs();
+        assert!(
+            distance >= room - tolerance,
+            "the track piece at ({:.1}, {:.1}) is {distance:.2} m from the road, not {:.2} m",
+            at.0,
+            at.1,
+            room - tolerance
+        );
+    }
+    // the fit follows the moved line: no kink, and no piece left out of it. A widened curve makes the line a few centimetres
+    // longer than the pieces of its set add up to (the last piece here ends 0.08 m short of its line), which the placement
+    // reports as `rail_gap` with the miss: no other `rail_gap` may stand
+    assert_eq!(count(&out, Rule::RailKink), 0, "{:?}", out.violations);
+    for violation in out.violations.iter().filter(|v| v.rule == Rule::RailGap) {
+        assert!(
+            violation.message.contains("do not add up to its length"),
+            "{}",
+            violation.message
+        );
+    }
+    assert_eq!(
+        count(&out, Rule::RoadRailConflict),
+        0,
+        "{:?}",
+        out.violations
+    );
+    // the step says the track moved
+    let report = out.corridor.as_ref().expect("a corridor report");
+    assert!(
+        report
+            .moved
+            .iter()
+            .any(|moved| moved.kind == Kind::Rail && moved.id.starts_with("100:")),
+        "{:?}",
+        report.moved
+    );
+    // with a held road on each side of the track instead there is no room to move into: what the track lacks is reported with
+    // both ids, and the cause the step can name is the hold
+    let (_dir2, env2, proj2) = setup();
+    let p2 = kept_road_project(&proj2, true);
+    let both = generate_with(&proj2, &p2, &env2.tools(), on(), &quiet).unwrap();
+    let conflicts: Vec<&str> = both
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::RoadRailConflict)
+        .map(|v| v.message.as_str())
+        .collect();
+    assert!(!conflicts.is_empty(), "{:?}", both.violations);
+    for id in ["101:", "102:"] {
+        assert!(
+            conflicts
+                .iter()
+                .any(|message| message.starts_with("railway stretch 100:") && message.contains(id)),
+            "no conflict names {id}: {conflicts:?}"
+        );
+    }
+    assert!(
+        conflicts.iter().all(|message| message.contains("held")),
+        "{conflicts:?}"
+    );
+}
+
+#[test]
+fn a_rail_move_that_breaks_the_track_is_not_used() {
+    // the 90 m stretch between the two bridges has no room to bend away (a bridge holds 25 m of each of its arms), and the road
+    // beside it is held: the move the solve makes is not one the fit can follow, so the plain fit stands and what the track
+    // lacks is reported
+    let (_dir, env, proj) = setup();
+    let p = rail_between_bridges_project(&proj);
+    let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let (_dir2, env2, proj2) = setup();
+    let p2 = rail_between_bridges_project(&proj2);
+    let plain = generate_with(&proj2, &p2, &env2.tools(), off(), &quiet).unwrap();
+    assert!(
+        !rail_text(&plain).is_empty(),
+        "the fixture has a track between its bridges"
+    );
+    assert_eq!(
+        rail_text(&with),
+        rail_text(&plain),
+        "the track is not the plain fit's"
+    );
+    assert!(
+        with.violations
+            .iter()
+            .any(|v| v.rule == Rule::RoadRailConflict && v.message.contains("101:")),
+        "{:?}",
+        with.violations
+    );
+}
+
+#[test]
+fn a_platform_gets_its_room_from_the_loop_track() {
+    // the two-track station of the railway work: a platform between its track and a loop 7.5 m from it. The loop lacks 0.2 m of
+    // the platform's room and is moved away from it; the corridor step measures the platform as a widening of its track's side
+    // (an `Extra`), so the same two platforms of two ends are made
+    let (_dir, env, proj) = setup();
+    let p = project_full(
+        &proj,
+        Ways {
+            rail: false,
+            road: false,
+            crossing: true,
+            station: Some((7.5, true)),
+            short: false,
+            beside: false,
+            bridges: false,
+            grade: false,
+            lake: false,
+            tunnel: false,
+            edge: None,
+            deep: false,
+            kinked: false,
+            trackbed_crossed: false,
+            hillside: None,
+            tilt: None,
+            corridor: false,
+        },
+    );
+    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let findings: Vec<&str> = out
+        .violations
+        .iter()
+        .filter(|v| v.message.starts_with("platform at"))
+        .map(|v| v.message.as_str())
+        .collect();
+    assert!(findings.is_empty(), "{findings:?}");
+    let starts = out
+        .objects
+        .iter()
+        .filter(|o| o.model == naves_core::rail::PLATFORM_START_MODEL)
+        .count();
+    assert_eq!(starts, 4, "one platform of two ends");
+}
+
+#[test]
+fn the_track_is_fitted_once_when_no_rail_moves() {
+    // the rail fixture: a road hundreds of metres from the track, so no two members are neighbours and no group is solved. The
+    // track is fitted once in the corridor step, and the placement of the track takes that fit instead of fitting again
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let (out, times) = naves_export::timing::with_timings(|| {
+        generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap()
+    });
+    assert!(!rail_objects(&out).is_empty(), "the fixture has a track");
+    let calls = times
+        .stats()
+        .get("fn.railwiden.place_widened_rails_with")
+        .map_or(0, |stat| stat.calls);
+    assert_eq!(
+        calls,
+        1,
+        "the track is fitted {calls} times, not once: {}",
+        times.table()
+    );
 }

@@ -346,8 +346,6 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
         tilt,
         corridor,
     } = ways;
-    std::fs::create_dir_all(proj.join("dem")).unwrap();
-    std::fs::create_dir_all(proj.join("osm")).unwrap();
     let dem = if let Some(rise) = hillside {
         dem_tilted(rise / 9.5)
     } else if let Some((slope, _)) = tilt {
@@ -362,7 +360,6 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
     } else {
         dem()
     };
-    std::fs::write(proj.join("dem/hollow.tif"), dem).unwrap();
     let nodes: Vec<(i64, f64, f64)> = vec![
         (50, lat_of(500.0), lon_of(100.0)),
         (51, lat_of(500.0), lon_of(400.0)),
@@ -557,9 +554,27 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
         ));
         ways.push((78, vec![121, 123], vec![("railway", "rail")]));
     }
+    write_project(proj, dem, &nodes, &node_tags, &ways)
+}
+
+/// A way of a hand-drawn fixture: its id, its nodes' places in map metres and its tags.
+type DrawnWay<'a> = (i64, Vec<i64>, Vec<(&'a str, &'a str)>);
+
+/// The project of `proj` with the DEM `dem` and the OpenStreetMap data of `nodes`, `node_tags` and `ways`, imported: what
+/// [`project_full`] ends with, for a fixture that draws its own ways.
+fn write_project(
+    proj: &Path,
+    dem: Vec<u8>,
+    nodes: &[(i64, f64, f64)],
+    node_tags: &[(i64, Vec<(&str, &str)>)],
+    ways: &[DrawnWay<'_>],
+) -> Project {
+    std::fs::create_dir_all(proj.join("dem")).unwrap();
+    std::fs::create_dir_all(proj.join("osm")).unwrap();
+    std::fs::write(proj.join("dem/hollow.tif"), dem).unwrap();
     std::fs::write(
         proj.join("osm/rail.osm.pbf"),
-        pbf_tagged(&nodes, &node_tags, &ways),
+        pbf_tagged(nodes, node_tags, ways),
     )
     .unwrap();
     pin_time(&proj.join("osm/rail.osm.pbf"));
@@ -573,6 +588,113 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
     p.save(proj).unwrap();
     naves_export::osm_import::import(proj, &p, false).unwrap();
     p
+}
+
+/// How far the held road of [`kept_road_project`] and [`rail_between_bridges_project`] is drawn from the track, in metres.
+pub const KEPT_ROAD_GAP_M: f64 = 3.0;
+
+/// The length of the stretch of [`rail_between_bridges_project`] that lies between its two bridges, in metres.
+pub const BETWEEN_BRIDGES_M: f64 = 90.0;
+
+/// A fixture of the corridor step's rail pass: a straight single track from (200, 150) to (200, 750), and [`KEPT_ROAD_GAP_M`]
+/// beside it a road held by `naves:keep=yes` through `edits/ways.toml` (the way reader keeps a fixed list of the extract's
+/// tags, so a hand-made road reaches the graph through the edits, as the editor writes it).
+///
+/// With `both` a second held road runs as far on the other side of the track: the track has no room to move into and what
+/// the run lacks stays reported.
+pub fn kept_road_project(proj: &Path, both: bool) -> Project {
+    let mut nodes: Vec<(i64, f64, f64)> = vec![(100, 200.0, 150.0), (110, 200.0, 750.0)];
+    let mut ways: Vec<DrawnWay<'_>> = vec![(100, vec![100, 110], vec![("railway", "rail")])];
+    let mut kept: Vec<(i64, Vec<i64>)> = Vec::new();
+    for (way, x) in [
+        (101, 200.0 + KEPT_ROAD_GAP_M),
+        (102, 200.0 - KEPT_ROAD_GAP_M),
+    ] {
+        if way == 102 && !both {
+            continue;
+        }
+        let [from, to] = [way * 10, way * 10 + 1];
+        nodes.extend([(from, x, 150.0), (to, x, 750.0)]);
+        let refs = vec![from, to];
+        ways.push((
+            way,
+            refs.clone(),
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ));
+        kept.push((way, refs));
+    }
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &kept);
+    p
+}
+
+/// A fixture of the corridor step's rail pass where the track may not be moved: a single track of three stretches, the
+/// middle one [`BETWEEN_BRIDGES_M`] long between two rail bridges, with a road [`KEPT_ROAD_GAP_M`] beside the middle stretch
+/// and held by `naves:keep=yes`. Both ends of the middle stretch are a bridge's, so the 25 m a bridge holds
+/// ([`naves_core::reroute::PLAN_BRIDGE_HOLD_M`]) at each of them leaves the line no room to bend away.
+pub fn rail_between_bridges_project(proj: &Path) -> Project {
+    let (start_m, end_m) = (190.0, 190.0 + BETWEEN_BRIDGES_M);
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (100, 200.0, 150.0),
+        (101, 200.0, start_m),
+        (102, 200.0, end_m),
+        (103, 200.0, end_m + 40.0),
+        (110, 200.0 + KEPT_ROAD_GAP_M, start_m),
+        (111, 200.0 + KEPT_ROAD_GAP_M, end_m),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            100,
+            vec![100, 101],
+            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
+        ),
+        (101, vec![101, 102], vec![("railway", "rail")]),
+        (
+            102,
+            vec![102, 103],
+            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
+        ),
+        (
+            103,
+            vec![110, 111],
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+    ];
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &[(103, vec![110, 111])]);
+    p
+}
+
+/// `nodes` with their places in map metres turned into a latitude and a longitude around [`CENTRE`].
+fn by_place(nodes: &[(i64, f64, f64)]) -> Vec<(i64, f64, f64)> {
+    nodes
+        .iter()
+        .map(|&(id, x, y)| (id, lat_of(y), lon_of(x)))
+        .collect()
+}
+
+/// Writes `edits/ways.toml` of `proj`, tagging each of `ways` `naves:keep=yes` as the editor would: the tags and the nodes of
+/// the way as the edit leaves them, the road staying where it is drawn (spec 5.2).
+fn keep_ways(proj: &Path, ways: &[(i64, Vec<i64>)]) {
+    let mut edits = WayEdits::default();
+    for (way, nodes) in ways {
+        edits.ways.push(WayEdit {
+            id: ElementId::Osm(*way),
+            action: WayAction::Modify,
+            tags: [
+                ("highway", "track"),
+                ("tracktype", "grade1"),
+                ("naves:keep", "yes"),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect(),
+            nodes: nodes.iter().map(|&n| ElementId::Osm(n)).collect(),
+            base: None,
+            by: By::User,
+        });
+    }
+    edits.save(proj).unwrap();
 }
 
 /// Sets the modification time of `path` to one fixed time: the import records an extract's time in the project, and
