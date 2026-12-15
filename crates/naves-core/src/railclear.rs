@@ -436,8 +436,9 @@ fn steps(length: f64) -> u32 {
     n
 }
 
-/// The line `line` with a point every [`STEP_M`] metres at most (the given points kept).
-pub(crate) fn densify(line: &[Pt]) -> Vec<Pt> {
+/// The line `line` with a point every [`STEP_M`] metres at most (the given points kept), and its last point last.
+#[must_use]
+pub fn densify(line: &[Pt]) -> Vec<Pt> {
     let mut out: Vec<Pt> = Vec::new();
     for w in line.windows(2) {
         let [a, b] = w else { continue };

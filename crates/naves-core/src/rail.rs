@@ -467,8 +467,9 @@ fn along_nearest(points: &[(f64, f64)], at: (f64, f64)) -> f64 {
     best.1
 }
 
-/// The point at the distance `s` along `points` (the last point beyond the end).
-pub(crate) fn point_along(points: &[(f64, f64)], s: f64) -> (f64, f64) {
+/// The point at the distance `s` along `points` (the last point beyond the end), the companion of [`along_line`].
+#[must_use]
+pub fn point_along(points: &[(f64, f64)], s: f64) -> (f64, f64) {
     let mut run = 0.0;
     for pair in points.windows(2) {
         let [a, b] = pair else { continue };

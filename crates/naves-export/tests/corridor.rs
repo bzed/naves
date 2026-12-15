@@ -16,7 +16,7 @@ use naves_core::catalog::Family;
 use naves_core::corridor::Kind;
 use naves_core::features::FeatureKind;
 use naves_core::heightmap::MapGeo;
-use naves_core::objects::{Override, Overrides, PinnedEdit};
+use naves_core::objects::{Override, Overrides, PinnedEdit, PlacedObject};
 use naves_core::project::Project;
 use naves_core::roadfit::FitRules;
 use naves_core::validate::Rule;
@@ -97,6 +97,38 @@ fn count(out: &Generated, rule: Rule) -> usize {
     out.violations.iter().filter(|v| v.rule == rule).count()
 }
 
+/// The end cap of the road whose stretch id starts with `way`, in the fixture's OpenStreetMap metres: the object the build
+/// puts where the road stops (the last slot of the stretch, the model of a road's end).
+fn end_cap_of(out: &Generated, frame: &MapGeo, way: &str) -> (f64, f64) {
+    let caps: Vec<&PlacedObject> = out
+        .objects
+        .iter()
+        .filter(|object| {
+            object.model.contains("konec")
+                && object
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| id.feature.starts_with(way) && id.slot == u32::MAX)
+        })
+        .collect();
+    assert!(!caps.is_empty(), "no end cap for {way}");
+    let cap = caps.first().copied().unwrap();
+    drawn(frame, (cap.x, cap.y))
+}
+
+/// The objects that join two stretches: a junction piece, whose id names both (`road/<a>|<b>/0`).
+fn junction_objects(out: &Generated) -> Vec<&PlacedObject> {
+    out.objects
+        .iter()
+        .filter(|object| {
+            object
+                .id
+                .as_ref()
+                .is_some_and(|id| id.feature.contains('|'))
+        })
+        .collect()
+}
+
 #[test]
 fn a_road_beside_the_track_is_built_clear_of_it() {
     let (_dir, env, proj) = setup();
@@ -156,24 +188,36 @@ fn a_moved_junction_still_gets_its_piece() {
     let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     let frame = frame_of(&p);
     assert_eq!(count(&out, Rule::RoadGap), 0, "{:?}", out.violations);
-    // the road beside the track where the T junction is, and the junction itself: it moved with its through road, so
-    // it is no longer at y = 198
+    // the road beside the track where the T junction is, and the junction itself: it moved with its through road, so it
+    // is no longer at y = 198
     let y_of_road = with_road_y(&out, &frame);
     let junction = (300.0, y_of_road);
-    // a junction piece stands there
-    let pieces: Vec<(f64, f64)> = out
-        .objects
-        .iter()
-        .map(|object| drawn(&frame, (object.x, object.y)))
-        .filter(|at| (at.0 - junction.0).abs() <= 1.5 && (at.1 - junction.1).abs() <= 1.5)
-        .collect();
+    // the junction is the piece that joins the two stretches of the through road (way 50): its id names both of them
+    let pieces = junction_objects(&out);
+    assert_eq!(pieces.len(), 1, "{:?}", pieces.len());
+    let piece = pieces.first().unwrap();
+    let id = piece.id.as_ref().unwrap();
+    let joined: Vec<&str> = id.feature.split('|').collect();
+    assert_eq!(joined.len(), 2, "{}", id.feature);
     assert!(
-        !pieces.is_empty(),
-        "no junction piece at ({:.1}, {:.1})",
+        joined.iter().all(|part| part.starts_with("50:")),
+        "{joined:?}"
+    );
+    // the model is the T piece of those surfaces: the two roads of the junction, not a stray object of another road
+    assert!(piece.model.contains("kr_t_"), "{}", piece.model);
+    assert!(piece.model.contains("asf1"), "{}", piece.model);
+    assert!(piece.model.contains("city"), "{}", piece.model);
+    // and it stands at the junction, which moved
+    let at = drawn(&frame, (piece.x, piece.y));
+    assert!(
+        (at.0 - junction.0).abs() <= 1.5 && (at.1 - junction.1).abs() <= 1.5,
+        "the junction piece is at ({:.1}, {:.1}), not at ({:.1}, {:.1})",
+        at.0,
+        at.1,
         junction.0,
         junction.1
     );
-    // and its three arms end at it: the two of the road and the one of the street
+    // its three arms end at it: the two of the road and the one of the street
     let arms = out
         .pieces
         .iter()
@@ -221,83 +265,105 @@ fn the_level_crossing_keeps_its_block_and_barriers() {
 
 #[test]
 fn a_build_without_neighbours_is_unchanged() {
-    // the rail fixture: its roads are hundreds of metres from its lines, so no two members are neighbours
-    let (_dir, env, proj) = setup();
-    let p = project(&proj, true);
-    let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
-    assert!(with.corridor.is_none(), "{:?}", with.corridor);
-    let (_dir2, env2, proj2) = setup();
-    let p2 = project(&proj2, true);
-    let without = generate_with(&proj2, &p2, &env2.tools(), off(), &quiet).unwrap();
-    assert_eq!(golden_text(&with), golden_text(&without));
-    // and every file of the build is the same, byte for byte
-    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
-    // each project makes its own signing key on its first build: the second signs with the key of the first
-    copy_dir(&proj.join("secrets"), &proj2.join("secrets"));
-    build_with(&proj2, &env2.tools(), off(), &quiet).unwrap();
-    // `logs/` are the tools' own; `report.json` names the kinds of the OSM copy, so that key is left out
-    let files = |dir: &std::path::Path| -> Vec<(String, Vec<u8>)> {
-        tree(&dir.join("build"))
-            .into_iter()
-            .filter(|(name, _)| !name.starts_with("logs/"))
-            .map(|(name, bytes)| {
-                if name == "report.json" {
-                    let mut report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                    report.as_object_mut().unwrap().remove("osm");
-                    (name, serde_json::to_vec(&report).unwrap())
-                } else {
-                    (name, bytes)
-                }
-            })
-            .collect()
-    };
-    let (a, b) = (files(&proj), files(&proj2));
-    assert!(a.iter().any(|(name, _)| name == "report.json"));
-    assert_eq!(
-        a.iter().map(|(name, _)| name).collect::<Vec<_>>(),
-        b.iter().map(|(name, _)| name).collect::<Vec<_>>()
-    );
-    for ((name, left), (_, right)) in a.iter().zip(&b) {
-        assert!(left == right, "{name} differs");
+    // the two fixtures of `tests/generate.rs`: the rail one, whose roads are hundreds of metres from its lines, and the
+    // road one, which has a single road and so no pair of members. In neither are two members neighbours, so the step
+    // has no group and the build is the one it was before the step existed
+    for (label, rail) in [("the rail fixture", true), ("the road fixture", false)] {
+        let (_dir, env, proj) = setup();
+        let p = project(&proj, rail);
+        let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+        assert!(with.corridor.is_none(), "{label}: {:?}", with.corridor);
+        let (_dir2, env2, proj2) = setup();
+        let p2 = project(&proj2, rail);
+        let without = generate_with(&proj2, &p2, &env2.tools(), off(), &quiet).unwrap();
+        assert_eq!(golden_text(&with), golden_text(&without), "{label}");
+        // and every file of the build is the same, byte for byte, `report.json` whole: both projects are the same fixture,
+        // so no key of it may differ
+        build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+        // each project makes its own signing key on its first build: the second signs with the key of the first
+        copy_dir(&proj.join("secrets"), &proj2.join("secrets"));
+        build_with(&proj2, &env2.tools(), off(), &quiet).unwrap();
+        // `logs/` are the tools' own, and nothing else is left as it is by another reach
+        let files = |dir: &std::path::Path| -> Vec<(String, Vec<u8>)> {
+            tree(&dir.join("build"))
+                .into_iter()
+                .filter(|(name, _)| !name.starts_with("logs/"))
+                .collect()
+        };
+        let (a, b) = (files(&proj), files(&proj2));
+        assert!(a.iter().any(|(name, _)| name == "report.json"), "{label}");
+        assert_eq!(
+            a.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            b.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            "{label}"
+        );
+        for ((name, left), (_, right)) in a.iter().zip(&b) {
+            assert!(left == right, "{label}: {name} differs");
+        }
     }
 }
 
 #[test]
 fn a_road_ending_under_a_moved_road_stays_hidden() {
+    // way 53 is a track that ends under the road beside the track: it shares no node with it and no junction piece joins
+    // the two, so its last piece and its end cap lie under the road's surface. The road moves away from the track, and
+    // both have to be under the moved road afterwards: the placement works the end out anew from the moved line
     let (_dir, env, proj) = setup();
     let p = corridor_project(&proj);
     let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     let (_dir2, env2, proj2) = setup();
     let p2 = corridor_project(&proj2);
     let without = generate_with(&proj2, &p2, &env2.tools(), off(), &quiet).unwrap();
-    // way 53 crosses the road beside the track and is cut there: no corner of its square end shows, and it gains no
-    // gap the build without the step does not have
-    assert_eq!(
-        count(&with, Rule::OverlayEndShows),
-        0,
-        "{:?}",
-        with.violations
-    );
-    assert_eq!(count(&without, Rule::OverlayEndShows), 0);
-    assert_eq!(count(&with, Rule::RoadGap), count(&without, Rule::RoadGap));
-    // its end lies under the moved road: not further from the road's centre line at x = 230 than its half width
-    let frame = frame_of(&p);
-    let at_drawn = |at: (f64, f64)| drawn(&frame, at);
-    let y_of_road = with_road_y(&with, &frame);
-    let end = with
-        .pieces
-        .iter()
-        .flat_map(|piece| [piece.start, piece.end])
-        .map(at_drawn)
-        .filter(|end| (end.0 - 230.0).abs() <= 2.0)
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .expect("a piece ends at x = 230, where way 53 meets the road beside the track");
+    let (frame, frame2) = (frame_of(&p), frame_of(&p2));
     let half = Family::Asf1.width_m() / 2.0;
+    for (label, out, frame) in [
+        ("without the step", &without, &frame2),
+        ("with the step", &with, &frame),
+    ] {
+        // the cap is under the road: within its half width of the road's centre line
+        let y_of_road = with_road_y(out, frame);
+        let (x, y) = end_cap_of(out, frame, "53:");
+        assert!(
+            (y - y_of_road).abs() <= half,
+            "{label}: the end cap at ({x:.1}, {y:.1}) is not under the road at y = {y_of_road:.1}"
+        );
+        // and its end is cut under the road: no corner of it shows, and it is no gap
+        assert_eq!(
+            count(out, Rule::OverlayEndShows),
+            0,
+            "{label}: {:?}",
+            out.violations
+        );
+        assert_eq!(
+            count(out, Rule::RoadGap),
+            0,
+            "{label}: {:?}",
+            out.violations
+        );
+        // no junction piece joins the track road to the road beside the track: the pair is overlaid, not joined
+        assert!(
+            junction_objects(out).iter().all(|piece| {
+                let feature = piece
+                    .id
+                    .as_ref()
+                    .map(|id| id.feature.clone())
+                    .unwrap_or_default();
+                !(feature.contains("53:") && feature.contains("50:"))
+            }),
+            "{label}: a junction piece joins way 53 to way 50"
+        );
+    }
+    // the road moved, and the cap went with it: it is the road's move that keeps it hidden
+    let (moved_y, was_y) = (with_road_y(&with, &frame), with_road_y(&without, &frame2));
     assert!(
-        (end.1 - y_of_road).abs() <= half,
-        "the end at ({:.1}, {:.1}) is not under the road at y = {y_of_road:.1}",
-        end.0,
-        end.1
+        (moved_y - was_y).abs() > 5.0,
+        "the road beside the track did not move: y = {moved_y:.1} against {was_y:.1}"
+    );
+    let (_, cap_now) = end_cap_of(&with, &frame, "53:");
+    let (_, cap_was) = end_cap_of(&without, &frame2, "53:");
+    assert!(
+        (cap_now - cap_was).abs() > 5.0,
+        "the end cap stayed at y = {cap_was:.1} while the road moved: {cap_now:.1}"
     );
 }
 

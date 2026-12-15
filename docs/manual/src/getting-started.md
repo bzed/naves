@@ -862,21 +862,26 @@ verge in between. What it does:
 
 - **Roads give way, the track is held.** A road beside a track is moved off its line by as much as the room needs, at most
   20 m; a stream or a river would move too, once the water stage exists. The railway keeps the line the fit chose.
-- **Held** (nothing of them moves): a bridge or a tunnel and the 25 m of road leading up to it on each side, the 10 m each
-  side of a level crossing (the block, the barriers, the culvert), a roundabout, a road inside a lot, a way tagged
-  `naves:keep=yes` (and not `naves:plan=yes`), and an end at the map's edge.
+- **Held** (nothing of them moves): a bridge or a tunnel and the 25 m of road leading up to it on each side (on into the
+  next stretch where the arm is shorter than that), the 10 m each side of a place where two of the lines cross (the block
+  and the barriers of a level crossing; a culvert where a stream runs under a road comes with the water stage), a
+  roundabout, a road inside a lot, a way tagged `naves:keep=yes` (and not `naves:plan=yes`), and an end at the map's edge.
 - **Junctions move with their road.** A T junction beside the track moves away with its through road and the side road
   ends earlier or later; the junction piece, the overlay rule and the junction angles are worked out again on the moved
   lines, so a moved junction still gets its piece and a road that ends under another one still ends under it.
 - **`naves:keep=yes`** on a way keeps the road exactly where it is drawn, whatever the track beside it needs. Use it on a
   street whose line matters (a shop front, a yard entrance); the run the track still lacks is then reported as a
-  `road_rail_conflict` or a `corridor_exception` finding.
+  `road_rail_conflict` finding. The corridor step's own findings, one `corridor_exception` for each run it could not
+  close with the cause of what held it, come with the task that writes them.
 - **The report.** A build in which two lines run side by side adds a `corridor` section to `build/report.json`: `before`
-  and `after` (where the members were short of each other and where they still are, with the id of both), `moved` (the id
-  of every moved member, its kind, how far it went and over what length) and `dropped` (a minor road cut out beside a
-  track; empty for now). A build in which nothing runs side by side has no such section and is byte for byte what it was.
-- **An object edit on a moved road** keeps its id and its place relative to the road; its slot may now name another piece,
-  and the build says so once for each moved stretch that has edits in `edits/objects.toml`.
+  and `after` (where the members were short of each other and where they still are, with the id of both — `after` is
+  measured again on the lines the step made, so a run it could not close is still listed there) and `moved` (the id of
+  every moved member, its kind, how far it went and over what length). A build in which nothing runs side by side has no
+  such section and is byte for byte what it was. `dropped`, the minor roads cut out beside a track, is empty until the
+  step drops any.
+- **An object edit on a moved road** keeps the id of the object it was made on and the place it was given, which is an
+  absolute x and y and not a place relative to the road; its slot may now name another piece, and the build says so once
+  for each moved stretch that has edits in `edits/objects.toml`.
 
 ## Fix a road
 

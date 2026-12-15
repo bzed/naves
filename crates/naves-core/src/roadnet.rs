@@ -2454,7 +2454,9 @@ const CLEARANCE_M: f64 = 1.0;
 /// A polyline.
 type Points = Vec<(f64, f64)>;
 
-pub(crate) fn polyline_length(points: &[(f64, f64)]) -> f64 {
+/// The length of `points` along its segments, in metres.
+#[must_use]
+pub fn polyline_length(points: &[(f64, f64)]) -> f64 {
     points
         .windows(2)
         .map(|p| match p {

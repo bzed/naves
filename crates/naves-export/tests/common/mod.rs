@@ -314,7 +314,8 @@ pub struct Ways {
     pub tilt: Option<(f64, bool)>,
     /// The corridor: a primary road (way 50) 2 m from the double track of way 20 from x = 200 to 390, a residential
     /// street (way 51) at a T junction on it at x = 300, a tertiary road (way 52) across the track at x = 400 (a level
-    /// crossing) and a track (way 53) that crosses the road beside the track at x = 230. Needs `rail`, and is not
+    /// crossing) and a track (way 53) that ends under the road beside the track at x = 230, overlaid on it with no node
+    /// shared (its end cap has to stay hidden under the road as it moves). Needs `rail`, and is not
     /// combined with `bridges`: way 49 of that one runs along x = 350.
     pub corridor: bool,
 }
@@ -423,7 +424,7 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
         (194, lat_of(170.0), lon_of(400.0)),
         (195, lat_of(230.0), lon_of(400.0)),
         (196, lat_of(160.0), lon_of(230.0)),
-        (197, lat_of(188.5), lon_of(230.0)),
+        (197, lat_of(198.0), lon_of(230.0)),
     ];
     let mut nodes = nodes;
     let mut node_tags: Vec<(i64, Vec<(&str, &str)>)> = Vec::new();
@@ -571,7 +572,7 @@ pub fn pin_time(path: &Path) {
 }
 
 /// The rail fixture of [`project_full`] with the corridor's ways: a tertiary road 2 m from the double track, a T
-/// junction on it, a level crossing at its far end and a track that ends over it.
+/// junction on it, a level crossing at its far end and a track that ends under it.
 pub fn corridor_project(proj: &Path) -> Project {
     project_full(
         proj,

@@ -17,7 +17,7 @@
 //! railways come back as they were. What the step did reaches `report.json` as the section `corridor` ([`CorridorReport`]);
 //! what later stages read of it ([`CorridorCarry`]) does not.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::catalog::PieceCatalog;
 use naves_core::corridor::{
@@ -26,21 +26,24 @@ use naves_core::corridor::{
 };
 use naves_core::features::{WaterKind, WaterLine};
 use naves_core::heightmap::Heightmap;
-use naves_core::netclean::lot::LotGroup;
-use naves_core::rail::{RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M};
-use naves_core::railclear::{STEP_M, distance_to};
+use naves_core::lot::{LotArea, contains};
+use naves_core::rail::{RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, along_line, point_along};
+use naves_core::railclear::{STEP_M, densify, distance_to};
 use naves_core::reroute::{PLAN_BRIDGE_HOLD_M, PLAN_CROSSING_END_M};
 use naves_core::roadnet::{
-    NO_NODE, Rails, RoadGraph, Stretch, join_rails, over_crossings, rings, road_rail_crossings,
+    NO_NODE, Rails, RoadGraph, Stretch, join_rails, over_crossings, polyline_length, rings,
+    road_rail_crossings,
 };
 use rayon::prelude::*;
+use tracing::warn;
 
-/// What the corridor step needs of the build that the graph does not carry (spec 5.2): the lots' groups, whose streets
-/// stay where they are drawn, and the map's edge, where an end may not move.
+/// What the corridor step needs of the build that the graph does not carry (spec 5.2): the lots, whose streets stay where they
+/// are drawn, and the map's edge, where an end may not move.
 pub struct Holds<'a> {
-    /// The lots' groups ([`naves_core::netclean::lot::groups`]): a stretch inside one of a group's lots is held, with the
-    /// id of that lot as the cause's `by`.
-    pub lots: &'a [LotGroup],
+    /// The lots of the map ([`naves_core::lot::areas`]): a stretch that lies inside one of them is held, with that lot's
+    /// id as the cause's `by`. The test is [`naves_core::lot::contains`], the one the clean-up took the roads inside a lot
+    /// out with, so both stages agree on what "inside a lot" is.
+    pub lots: &'a [LotArea],
     /// The map's extent in map metres: its least (x, y) and its greatest.
     pub map_m: (Pt, Pt),
     /// Whether a waterway may be moved at all: it is `false` until the water stage exists (spec 8), and then a water member
@@ -170,57 +173,12 @@ pub fn kind_name_of(kind: Kind) -> &'static str {
 /// the line it made of them.
 fn moved_length_m(was: &[Pt], now: &[Pt]) -> f64 {
     let mut length = 0.0;
-    for sample in samples_of(was) {
+    for sample in densify(was) {
         if distance_to(sample, now).is_some_and(|d| d > MOVE_M) {
             length += STEP_M;
         }
     }
     length
-}
-
-/// `line` as the samples the corridor step walks it in, one every [`STEP_M`] metres: the points it has where they are that
-/// close together, and the points in between where they are not.
-fn samples_of(line: &[Pt]) -> Vec<Pt> {
-    let mut out = Vec::new();
-    let mut push = |p: Pt| {
-        if out.last().copied() != Some(p) {
-            out.push(p);
-        }
-    };
-    for pair in line.windows(2) {
-        let (Some(&a), Some(&b)) = (pair.first(), pair.last()) else {
-            continue;
-        };
-        push(a);
-        let length = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
-        if !length.is_finite() || length <= 0.0 {
-            continue;
-        }
-        let count = (length / STEP_M).ceil();
-        if !count.is_finite() || count < 1.0 {
-            continue;
-        }
-        let mut k = 1.0;
-        while k < count {
-            let t = k / count;
-            push((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)));
-            k += 1.0;
-        }
-    }
-    if let Some(&last) = line.last() {
-        push(last);
-    }
-    out
-}
-
-/// The length of `line` along its points, in metres.
-fn line_length_m(line: &[Pt]) -> f64 {
-    line.windows(2)
-        .map(|pair| match (pair.first(), pair.last()) {
-            (Some(a), Some(b)) => ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt(),
-            _ => 0.0,
-        })
-        .sum()
 }
 
 /// A move below this, in metres, is no move: the member keeps its line (the tolerance the corridor's measurement works to).
@@ -352,32 +310,29 @@ pub fn run(
         .iter()
         .map(|member| (member.kind, member.id.clone()))
         .collect();
-    if group_members.len() < 2 {
-        return (
-            built.clone(),
-            rails.clone(),
-            CorridorReport {
-                ids: report_ids,
-                ..CorridorReport::default()
-            },
-            CorridorCarry::default(),
-        );
-    }
     let ground = |p: Pt| f64::from(base.sample(p.0, p.1).height);
     let ground = Ground(&ground);
     let before = conflicts(&group_members, &[], Some(&ground));
     let groups = groups_of(&group_members);
-    if groups.is_empty() {
+    if group_members.len() < 2 || groups.is_empty() {
+        // nothing is solved, so nothing moved: what the step leaves behind is what it found
         return (
             built.clone(),
             rails.clone(),
             CorridorReport {
+                before: before.clone(),
+                after: before,
                 ids: report_ids,
                 ..CorridorReport::default()
             },
             CorridorCarry::default(),
         );
     }
+    // the lines as they were drawn, before any solve: an end that lies under a road which moves goes with it (spec 5.3)
+    let drawn: Vec<Vec<Pt>> = group_members
+        .iter()
+        .map(|member| member.line.clone())
+        .collect();
     let solved: Vec<Result<Solution, CorridorError>> = groups
         .par_iter()
         .map(|group| {
@@ -394,8 +349,20 @@ pub fn run(
     let mut nodes: BTreeMap<i64, Pt> = BTreeMap::new();
     for (group, solution) in groups.iter().zip(&solved) {
         // a group whose program has no solution keeps its lines: the room it lacks is reported, not made
-        let Ok(solution) = solution else {
-            continue;
+        let solution = match solution {
+            Ok(solution) => solution,
+            Err(error) => {
+                warn!(
+                    ?error,
+                    members = ?group
+                        .iter()
+                        .filter_map(|&i| group_members.get(i))
+                        .map(|member| member.id.as_str())
+                        .collect::<Vec<_>>(),
+                    "the corridor step has no solution for a group: its lines stay where they are drawn"
+                );
+                continue;
+            }
         };
         let mut group_moved: Vec<(usize, Moved)> = Vec::new();
         for ((&index, line), &furthest_m) in
@@ -428,12 +395,23 @@ pub fn run(
         }
         nodes.extend(solution.nodes.iter().map(|(id, at)| (*id, *at)));
     }
+    // an end drawn under a road that moved stays under it: the piece placed there is worked out again from the moved line
+    for (index, line) in follow_moved_ends(&group_members, &drawn, &moved_lines, &nodes) {
+        let Some(member) = group_members.get_mut(index) else {
+            continue;
+        };
+        member.line.clone_from(&line);
+        moved_lines.insert(member.id.clone(), line);
+    }
+    // what the step leaves behind, measured on the lines it made: a group that did not move keeps its runs here too
+    let after = conflicts(&group_members, &[], Some(&ground));
     if moved.is_empty() {
         return (
             built.clone(),
             rails.clone(),
             CorridorReport {
                 before,
+                after,
                 ids: report_ids,
                 ..CorridorReport::default()
             },
@@ -441,7 +419,6 @@ pub fn run(
         );
     }
     moved.sort_by(|a, b| a.id.cmp(&b.id));
-    let after = conflicts(&group_members, &[], Some(&ground));
     let mut graph = built.clone();
     let mut out_rails = rails.clone();
     move_stretches(&mut graph.stretches, &moved_lines, &nodes);
@@ -465,6 +442,100 @@ pub fn run(
         CorridorCarry::default(),
     )
 }
+
+/// The ends of the roads that lie under another road which the step moved, with the line each of them makes of it (spec 5.3:
+/// the line's placement is worked out anew from the moved lines).
+///
+/// A dead end that is drawn under the surface of a road beside it has nothing that would be re-placed: the road it lies under
+/// moves away, and the end would stay where it was — outside that road, with the cap of the piece showing on the ground beside
+/// it. So the end goes with the road it lies under, moved by that road's own displacement at the place it lies under it: the
+/// place is taken along the old line and read off the new one, so an end under a road that bends goes where the bend goes.
+///
+/// Only an end that is *inside* the other road's surface ([`OVERLAY_INSIDE_M`] short of its edge — an overlay, not a junction
+/// at the edge of it), that shares no OpenStreetMap node with the other road (a junction is placed by the solve, and its arms
+/// go with its node), that no node of the solution has already placed, and whose own road the step did not move (a moved line
+/// is the solve's to place) follows. `drawn` holds the lines as they were before the solve, by index; `moved_lines` the moved
+/// lines by the members' ids; `nodes` the nodes the solve placed.
+fn follow_moved_ends(
+    members: &[Member],
+    drawn: &[Vec<Pt>],
+    moved_lines: &BTreeMap<String, Vec<Pt>>,
+    nodes: &BTreeMap<i64, Pt>,
+) -> Vec<(usize, Vec<Pt>)> {
+    let mut out: Vec<(usize, Vec<Pt>)> = Vec::new();
+    for (i, member) in members.iter().enumerate() {
+        if member.kind != Kind::Road || moved_lines.contains_key(&member.id) {
+            continue;
+        }
+        let Some(was) = drawn.get(i) else {
+            continue;
+        };
+        for at_start in [true, false] {
+            let Some(&end) = (if at_start { was.first() } else { was.last() }) else {
+                continue;
+            };
+            if nodes.contains_key(member.nodes.get(usize::from(!at_start)).unwrap_or(&NO_NODE)) {
+                continue;
+            }
+            let Some(delta) = under_moved(&member.nodes, end, members, drawn, moved_lines) else {
+                continue;
+            };
+            if delta.0.hypot(delta.1) <= MOVE_M {
+                continue;
+            }
+            let mut line = member.line.clone();
+            let slot = if at_start {
+                line.first_mut()
+            } else {
+                line.last_mut()
+            };
+            if let Some(slot) = slot {
+                *slot = (end.0 + delta.0, end.1 + delta.1);
+                out.push((i, line));
+            }
+        }
+    }
+    out
+}
+
+/// How far the road whose end `end` lies under has moved, at the place `end` lies under it: `None` where the end is not inside
+/// a road's surface or lies at one that shares a node with it.
+fn under_moved(
+    nodes: &[i64; 2],
+    end: Pt,
+    members: &[Member],
+    drawn: &[Vec<Pt>],
+    moved_lines: &BTreeMap<String, Vec<Pt>>,
+) -> Option<Pt> {
+    for (j, other) in members.iter().enumerate() {
+        if other.kind != Kind::Road
+            || other
+                .nodes
+                .iter()
+                .any(|n| *n != NO_NODE && nodes.contains(n))
+        {
+            continue;
+        }
+        let (Some(was), Some(now)) = (drawn.get(j), moved_lines.get(&other.id)) else {
+            continue;
+        };
+        let Some(gap) = distance_to(end, was) else {
+            continue;
+        };
+        if gap > other.half_m - OVERLAY_INSIDE_M {
+            continue;
+        }
+        let along = along_line(was, end);
+        let (ox, oy) = point_along(was, along);
+        let (nx, ny) = point_along(now, along);
+        return Some((nx - ox, ny - oy));
+    }
+    None
+}
+
+/// How far inside another road an end has to lie to count as drawn under it, in metres: a road's own surface short of its
+/// edge, so that an end that meets another at its edge is a junction and not an overlay.
+const OVERLAY_INSIDE_M: f64 = 0.5;
 
 /// The lines of `stretches` moved where `moved_lines` names them, and the ends of every stretch that ends at a node that
 /// moved cut to its new position (spec 5.4): the arms of a junction and the stretches that are no members go with it.
@@ -549,15 +620,17 @@ fn join(parent: &mut [usize], a: usize, b: usize) {
     }
 }
 
-/// What the holds of a build are read from: the stretches of its graph and of its railways, the roundabouts among them, the
-/// places where a road and a railway cross, and the arms that lead up to a bridge or a tunnel.
+/// What the holds of a build are read from: the roundabouts, the places where two lines cross, and the arms that lead up
+/// to a bridge or a tunnel.
 struct HoldSources {
     /// The ring each stretch of a roundabout belongs to, by the ring's lowest stretch id.
     ring_of: BTreeMap<String, String>,
-    /// Where a road and a railway cross, by the id of each of the two stretches.
-    crossings: BTreeMap<String, Vec<Pt>>,
-    /// The bridge or tunnel each node leads to, by the node id.
-    beside_bridge: BTreeMap<i64, String>,
+    /// Where two lines cross, by the id of each of the two stretches: the place and the id of the *other* line, which is
+    /// what holds it there.
+    crossings: BTreeMap<String, Vec<(Pt, String)>>,
+    /// The part of an arm that leads up to a bridge or a tunnel, by the arm's stretch id, with the cause (`Bridge` or
+    /// `Tunnel`) and the id of the bridge or tunnel it leads to.
+    approaches: BTreeMap<String, Vec<(f64, f64, Cause, String)>>,
 }
 
 impl HoldSources {
@@ -584,39 +657,46 @@ impl HoldSources {
         // that passes under a bridge or crosses a track stays where it passes (spec 5.2: a crossing of two members is held).
         // A crossing may not be made or removed by the step.
         let joined = join_rails(built, rails);
-        let mut crossings: BTreeMap<String, Vec<Pt>> = BTreeMap::new();
-        let mut note = |id: &str, at: Pt| {
-            crossings.entry(id.to_owned()).or_default().push(at);
+        let mut crossings: BTreeMap<String, Vec<(Pt, String)>> = BTreeMap::new();
+        // a place where two lines cross holds both of them, each named by the other
+        let mut note_pair = |first: &str, second: &str, at: Pt| {
+            crossings
+                .entry(first.to_owned())
+                .or_default()
+                .push((at, second.to_owned()));
+            crossings
+                .entry(second.to_owned())
+                .or_default()
+                .push((at, first.to_owned()));
         };
         for crossing in road_rail_crossings(&joined.stretches) {
-            for &index in &crossing.stretches {
-                if let Some(stretch) = joined.stretches.get(index) {
-                    note(&stretch.id, crossing.point);
-                }
+            let ids: Vec<&str> = crossing
+                .stretches
+                .iter()
+                .filter_map(|&index| joined.stretches.get(index))
+                .map(|stretch| stretch.id.as_str())
+                .collect();
+            if let [first, second] = ids[..] {
+                note_pair(first, second, crossing.point);
             }
         }
         for crossing in over_crossings(&joined) {
-            for index in [crossing.upper, crossing.lower] {
-                if let Some(stretch) = joined.stretches.get(index) {
-                    note(&stretch.id, crossing.at);
-                }
+            let ids: Vec<&str> = [crossing.upper, crossing.lower]
+                .into_iter()
+                .filter_map(|index| joined.stretches.get(index))
+                .map(|stretch| stretch.id.as_str())
+                .collect();
+            if let [first, second] = ids[..] {
+                note_pair(first, second, crossing.at);
             }
         }
-        // the 25 m of line on each side of a bridge and of a tunnel: what leads up to it does not bend there either
-        let mut beside_bridge: BTreeMap<i64, String> = BTreeMap::new();
-        for stretch in built.stretches.iter().chain(&rails.stretches) {
-            if stretch.bridge || stretch.tunnel {
-                for node in [stretch.start, stretch.end] {
-                    if node != NO_NODE {
-                        beside_bridge.insert(node, stretch.id.clone());
-                    }
-                }
-            }
-        }
+        // the 25 m of line on each side of a bridge and of a tunnel: what leads up to it does not bend there either. The
+        // arm may be shorter than that, so the metres carry on into the next stretch of a line that goes straight on
+        let approaches = approaches_of(built, rails);
         HoldSources {
             ring_of,
             crossings,
-            beside_bridge,
+            approaches,
         }
     }
 }
@@ -637,19 +717,13 @@ fn hold_members(members: &mut [Member], built: &RoadGraph, rails: &Rails, held: 
         .chain(&rails.stretches)
         .map(|stretch| (stretch.id.as_str(), stretch))
         .collect();
-    let HoldSources {
-        ring_of: in_ring,
-        crossings,
-        beside_bridge,
-    } = HoldSources::of(built, rails);
+    let sources = HoldSources::of(built, rails);
     let mut holds: BTreeMap<String, Vec<Hold>> = BTreeMap::new();
     for member in members.iter() {
         let found = holds_of(
             member,
             stretches.get(member.id.as_str()).copied(),
-            &in_ring,
-            &crossings,
-            &beside_bridge,
+            &sources,
             held,
         );
         if !found.is_empty() {
@@ -667,13 +741,11 @@ fn hold_members(members: &mut [Member], built: &RoadGraph, rails: &Rails, held: 
 fn holds_of(
     member: &Member,
     stretch: Option<&Stretch>,
-    in_ring: &BTreeMap<String, String>,
-    crossings: &BTreeMap<String, Vec<Pt>>,
-    beside_bridge: &BTreeMap<i64, String>,
+    sources: &HoldSources,
     held: &Holds<'_>,
 ) -> Vec<Hold> {
     let mut found: Vec<Hold> = Vec::new();
-    let length = line_length_m(&member.line);
+    let length = polyline_length(&member.line);
     if let Some(stretch) = stretch {
         // a bridge and a tunnel are built where they are; a kept way and a lot's street stay as they are drawn
         let whole = |cause: Cause, by: &str| Hold {
@@ -693,49 +765,34 @@ fn holds_of(
         if stretch.held && !stretch.plan {
             found.push(whole(Cause::KeptByTag, &stretch.id));
         }
-        if let Some(name) = in_ring.get(&stretch.id) {
+        if let Some(name) = sources.ring_of.get(&stretch.id) {
             found.push(whole(Cause::Roundabout, name));
         }
-        if let Some((lot, _)) = lot_at(held.lots, member) {
+        if let Some(lot) = lot_holding(held.lots, member) {
             found.push(whole(Cause::Lot, lot));
         }
     }
-    // the block, the barriers and the culvert of a crossing, ten metres each side of it
-    if let Some(points) = crossings.get(&member.id) {
-        for &point in points {
-            if let Some(along) = along_of(&member.line, point) {
-                found.push(Hold {
-                    from_m: (along - PLAN_CROSSING_END_M).max(0.0),
-                    to_m: (along + PLAN_CROSSING_END_M).min(length),
-                    cause: Cause::Crossing,
-                    by: member.id.clone(),
-                });
-            }
+    // the block, the barriers and the culvert of a crossing, ten metres each side of it; what holds it is the other line
+    if let Some(points) = sources.crossings.get(&member.id) {
+        for &(point, ref other) in points {
+            let along = along_line(&member.line, point);
+            found.push(Hold {
+                from_m: (along - PLAN_CROSSING_END_M).max(0.0),
+                to_m: (along + PLAN_CROSSING_END_M).min(length),
+                cause: Cause::Crossing,
+                by: other.clone(),
+            });
         }
     }
-    // an arm that leads up to a bridge or a tunnel keeps its last 25 m where it is drawn
-    for (end, from_start) in [(member.nodes[0], true), (member.nodes[1], false)] {
-        if end == NO_NODE {
-            continue;
-        }
-        // the stretch of the bridge itself is held whole; this is the arm that ends where the bridge starts
-        match beside_bridge.get(&end) {
-            Some(bridge) if bridge != &member.id => found.push(if from_start {
-                Hold {
-                    from_m: 0.0,
-                    to_m: PLAN_BRIDGE_HOLD_M.min(length),
-                    cause: Cause::Bridge,
-                    by: bridge.clone(),
-                }
-            } else {
-                Hold {
-                    from_m: (length - PLAN_BRIDGE_HOLD_M).max(0.0),
-                    to_m: length,
-                    cause: Cause::Bridge,
-                    by: bridge.clone(),
-                }
-            }),
-            _ => {}
+    // the 25 m of line that leads up to a bridge or a tunnel, with the cause of what it leads to
+    if let Some(parts) = sources.approaches.get(&member.id) {
+        for &(from_m, to_m, cause, ref by) in parts {
+            found.push(Hold {
+                from_m,
+                to_m,
+                cause,
+                by: by.clone(),
+            });
         }
     }
     // an end at the map's edge moves nowhere: a move there changes where the line leaves the map
@@ -758,83 +815,114 @@ fn holds_of(
     found
 }
 
-/// The lot of the group `lots` that `member` lies in, with the index of its polygon: a stretch whose middle is inside a lot
-/// is held (spec 5.2), its access road was cut at the lot's edge before the corridor step looked at it.
-fn lot_at<'a>(lots: &'a [LotGroup], member: &Member) -> Option<(&'a str, usize)> {
-    let middle = middle_of(&member.line)?;
-    for group in lots {
-        for (k, (outer, holes)) in group.polygons.iter().enumerate() {
-            if ring_contains(outer, middle) && !holes.iter().any(|hole| ring_contains(hole, middle))
-            {
-                return group.members.get(k).map(|id| (id.as_str(), k));
+/// The 25 m [`PLAN_BRIDGE_HOLD_M`] of line that leads up to every bridge and tunnel on each of its two ends, by the id of
+/// the arm it lies on (spec 5.2). An arm shorter than that carries the rest of the metres on, from the node it reaches into
+/// the stretch that goes on there, so that a bridge keeps its whole approach however the ways were drawn.
+fn approaches_of(
+    built: &RoadGraph,
+    rails: &Rails,
+) -> BTreeMap<String, Vec<(f64, f64, Cause, String)>> {
+    let stretches: Vec<&Stretch> = built.stretches.iter().chain(&rails.stretches).collect();
+    // the arms that end at each node, by index, with whether the node is their start
+    let mut at: BTreeMap<i64, Vec<(usize, bool)>> = BTreeMap::new();
+    for (i, stretch) in stretches.iter().enumerate() {
+        for (node, from_start) in [(stretch.start, true), (stretch.end, false)] {
+            if node != NO_NODE {
+                at.entry(node).or_default().push((i, from_start));
             }
         }
     }
-    None
+    let mut out: BTreeMap<String, Vec<(f64, f64, Cause, String)>> = BTreeMap::new();
+    for (i, stretch) in stretches.iter().enumerate() {
+        if !(stretch.bridge || stretch.tunnel) {
+            continue;
+        }
+        let cause = if stretch.tunnel {
+            Cause::Tunnel
+        } else {
+            Cause::Bridge
+        };
+        for node in [stretch.start, stretch.end] {
+            if node == NO_NODE {
+                continue;
+            }
+            let mut todo: Vec<(i64, f64, usize, usize)> = vec![(node, PLAN_BRIDGE_HOLD_M, 0, i)];
+            let mut seen: BTreeSet<usize> = BTreeSet::new();
+            while let Some((node, left, hops, from)) = todo.pop() {
+                if left <= 0.0 || hops > APPROACH_HOPS_MAX {
+                    continue;
+                }
+                for &(k, from_start) in at.get(&node).map(Vec::as_slice).unwrap_or_default() {
+                    if k == i || k == from || !seen.insert(k) {
+                        continue;
+                    }
+                    let Some(arm) = stretches.get(k) else {
+                        continue;
+                    };
+                    let length = polyline_length(&arm.points);
+                    let part = left.min(length);
+                    let (from_m, to_m) = if from_start {
+                        (0.0, part)
+                    } else {
+                        (length - part, length)
+                    };
+                    out.entry(arm.id.clone()).or_default().push((
+                        from_m,
+                        to_m,
+                        cause,
+                        stretch.id.clone(),
+                    ));
+                    if part < left {
+                        // the arm is used up: the rest of the 25 m goes on from its far end
+                        let next = if from_start { arm.end } else { arm.start };
+                        if next != NO_NODE {
+                            todo.push((next, left - part, hops + 1, k));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for parts in out.values_mut() {
+        parts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        parts.dedup();
+    }
+    out
 }
 
-/// The middle of a line by its length, in map metres.
+/// How many stretches the 25 m of an approach may reach on past a node that has no room for them: a short stub between a
+/// bridge and another junction is rare, and a walk that runs away would hold a whole line.
+const APPROACH_HOPS_MAX: usize = 4;
+
+/// The lot of `lots` that `member` lies in, by its middle: a stretch inside a lot is held (spec 5.2), its access road was
+/// cut at the lot's edge before the corridor step looked at it.
+fn lot_holding<'a>(lots: &'a [LotArea], member: &Member) -> Option<&'a str> {
+    let middle = middle_of(&member.line)?;
+    lots.iter()
+        .find(|lot| contains(lot, middle))
+        .map(|lot| lot.id.as_str())
+}
+
+/// The middle of a line by its length, in map metres: the point half way along it.
 fn middle_of(line: &[Pt]) -> Option<Pt> {
-    let total = line_length_m(line);
-    if !total.is_finite() || line.is_empty() {
+    let half = polyline_length(line) / 2.0;
+    if !half.is_finite() || half <= 0.0 {
         return line.first().copied();
     }
     let mut walked = 0.0;
-    for pair in line.windows(2) {
+    let points = densify(line);
+    for pair in points.windows(2) {
         let (Some(&a), Some(&b)) = (pair.first(), pair.last()) else {
             continue;
         };
-        let step = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
-        if walked + step >= total / 2.0 && step > 0.0 {
-            let t = ((total / 2.0) - walked) / step;
+        let step = (b.0 - a.0).hypot(b.1 - a.1);
+        if step > 0.0 && walked + step >= half {
+            let t = (half - walked) / step;
             return Some((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)));
         }
         walked += step;
     }
-    line.last().copied()
-}
-
-/// Whether `p` lies inside the closed `ring` by the even-odd rule: the ray east of `p` is counted, edge by edge. The answer
-/// depends on the ring's points and on nothing else, so a lot gives the same answer on every run.
-fn ring_contains(ring: &[Pt], p: Pt) -> bool {
-    let mut inside = false;
-    for k in 0..ring.len() {
-        let (Some(&a), Some(&b)) = (ring.get(k), ring.get((k + 1) % ring.len())) else {
-            continue;
-        };
-        if (a.1 > p.1) != (b.1 > p.1) {
-            let x = a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0);
-            if x > p.0 {
-                inside = !inside;
-            }
-        }
-    }
-    inside
-}
-
-/// How far along `line` its nearest point to `at` lies, in metres; `None` for a line without a point.
-fn along_of(line: &[Pt], at: Pt) -> Option<f64> {
-    let mut along = 0.0;
-    let mut best: Option<(f64, f64)> = None;
-    for pair in line.windows(2) {
-        let (Some(&a), Some(&b)) = (pair.first(), pair.last()) else {
-            continue;
-        };
-        let step = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
-        let t = if step > 0.0 {
-            (((at.0 - a.0) * (b.0 - a.0) + (at.1 - a.1) * (b.1 - a.1)) / (step * step))
-                .clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let foot = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
-        let d = ((at.0 - foot.0).powi(2) + (at.1 - foot.1).powi(2)).sqrt();
-        if best.is_none_or(|(bd, _)| d < bd) {
-            best = Some((d, along + t * step));
-        }
-        along += step;
-    }
-    best.map(|(_, along)| along)
+    points.last().copied()
 }
 
 /// Whether `at` lies at the edge of the map of extent `map_m`: within a sample step of one of its four sides.
@@ -843,4 +931,269 @@ fn at_edge(map_m: (Pt, Pt), at: Pt) -> bool {
     [at.0 - min_x, max_x - at.0, at.1 - min_y, max_y - at.1]
         .into_iter()
         .any(|d| d.is_finite() && d <= STEP_M)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use naves_core::catalog::Family;
+    use naves_core::features::Oneway;
+
+    /// A road stretch of `points` with `nodes` as its two ends, a bridge or a tunnel as the flags say and nothing else.
+    fn stretch(
+        id: &str,
+        points: Vec<Pt>,
+        nodes: (i64, i64),
+        bridge: bool,
+        tunnel: bool,
+    ) -> Stretch {
+        found_track(id, Family::Asf1, points, nodes, bridge, tunnel)
+    }
+
+    /// [`stretch`] of the road `family` (or of a railway).
+    fn found_track(
+        id: &str,
+        family: Family,
+        points: Vec<Pt>,
+        nodes: (i64, i64),
+        bridge: bool,
+        tunnel: bool,
+    ) -> Stretch {
+        Stretch {
+            id: id.to_owned(),
+            family,
+            drivable: true,
+            bridge,
+            tunnel,
+            roundabout: false,
+            layer: 0,
+            oneway: Oneway::No,
+            points,
+            start: nodes.0,
+            end: nodes.1,
+            bridge_kind: None,
+            bridge_offset: 0.0,
+            use_sidepath: false,
+            paved_m: 0.0,
+            unpaved_m: 0.0,
+            held: false,
+            plan: false,
+            earthwork: true,
+            link: false,
+            unclassified: false,
+            path: false,
+        }
+    }
+
+    /// The graph of `stretches` with no crossings.
+    fn graph(stretches: Vec<Stretch>) -> RoadGraph {
+        RoadGraph {
+            stretches,
+            crossings: Vec::new(),
+        }
+    }
+
+    /// Rails of no stretch.
+    fn no_rails() -> Rails {
+        Rails {
+            stretches: Vec::new(),
+            shared: Vec::new(),
+            osm_lines: BTreeMap::new(),
+            interrupted: BTreeSet::new(),
+        }
+    }
+
+    /// The holds of a build of no lots on a map whose edge is far away.
+    fn unheld() -> Holds<'static> {
+        Holds {
+            lots: &[],
+            map_m: ((-1.0e6, -1.0e6), (1.0e6, 1.0e6)),
+            water_free: false,
+        }
+    }
+
+    /// The hold of `member` with `cause`.
+    fn hold_with(found: &[Hold], cause: Cause) -> Hold {
+        found
+            .iter()
+            .find(|hold| hold.cause == cause)
+            .cloned()
+            .expect("a hold of that cause")
+    }
+
+    /// A heightmap of `size` vertices 20 m apart, flat at 500 m: no ground for the solve to weigh a move by.
+    fn flat_base(size: u32) -> Heightmap {
+        Heightmap {
+            size,
+            cell_m: 20.0,
+            h: vec![500.0; usize::try_from(size).unwrap_or_default().pow(2)],
+        }
+    }
+
+    #[test]
+    fn a_run_of_held_members_is_reported_as_still_short() {
+        // a bridge beside a railway: the bridge is held whole and the railway by the first pass, so the step has no room
+        // to make — and what it leaves behind is what it found
+        let built = graph(vec![stretch(
+            "road:1-2",
+            vec![(0.0, 0.0), (200.0, 0.0)],
+            (1, 2),
+            true,
+            false,
+        )]);
+        let rails = Rails {
+            stretches: vec![found_track(
+                "rail:3-4",
+                Family::Rail,
+                vec![(0.0, 2.0), (200.0, 2.0)],
+                (3, 4),
+                false,
+                false,
+            )],
+            ..no_rails()
+        };
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (_, _, report, _) = run(
+            &built,
+            &rails,
+            &[],
+            &catalog,
+            &flat_base(65),
+            &unheld(),
+            &|_| 1,
+        );
+        assert!(!report.before.is_empty(), "no run is listed");
+        assert_eq!(report.after, report.before);
+        assert!(report.moved.is_empty(), "{:?}", report.moved);
+    }
+
+    #[test]
+    fn a_crossing_hold_names_the_other_line() {
+        // a road and a railway cross at grade at (50, 0), sharing no node: each holds the other where it crosses
+        let built = graph(vec![stretch(
+            "road:10-11",
+            vec![(0.0, 0.0), (100.0, 0.0)],
+            (10, 11),
+            false,
+            false,
+        )]);
+        let rails = Rails {
+            stretches: vec![found_track(
+                "rail:20-21",
+                Family::Rail,
+                vec![(50.0, -50.0), (50.0, 50.0)],
+                (20, 21),
+                false,
+                false,
+            )],
+            ..no_rails()
+        };
+        let sources = HoldSources::of(&built, &rails);
+        let line = vec![(0.0, 0.0), (100.0, 0.0)];
+        let road = Member::road("road:10-11", line.clone(), [10, 11], 6.0, 100.0);
+        let found = holds_of(&road, built.stretches.first(), &sources, &unheld());
+        let crossing = hold_with(&found, Cause::Crossing);
+        assert_eq!(crossing.by, "rail:20-21");
+        assert_eq!(
+            (crossing.from_m, crossing.to_m),
+            (
+                PLAN_CROSSING_END_M.mul_add(-1.0, 50.0),
+                PLAN_CROSSING_END_M + 50.0
+            )
+        );
+        // and the railway's hold names the road
+        let rail = Member::rail(
+            "rail:20-21",
+            vec![(50.0, -50.0), (50.0, 50.0)],
+            [20, 21],
+            3.0,
+            100.0,
+        );
+        let found = holds_of(&rail, rails.stretches.first(), &sources, &unheld());
+        assert_eq!(hold_with(&found, Cause::Crossing).by, "road:10-11");
+    }
+
+    #[test]
+    fn a_tunnel_holds_the_arm_that_leads_up_to_it_as_a_tunnel() {
+        // a tunnel from (0, 0) to (100, 0) and 40 m of road that goes on from its far end
+        let built = graph(vec![
+            stretch(
+                "road:1-2",
+                vec![(0.0, 0.0), (100.0, 0.0)],
+                (1, 2),
+                false,
+                true,
+            ),
+            stretch(
+                "road:2-3",
+                vec![(100.0, 0.0), (100.0, 40.0)],
+                (2, 3),
+                false,
+                false,
+            ),
+        ]);
+        let sources = HoldSources::of(&built, &no_rails());
+        let arm = Member::road(
+            "road:2-3",
+            vec![(100.0, 0.0), (100.0, 40.0)],
+            [2, 3],
+            6.0,
+            100.0,
+        );
+        let found = holds_of(&arm, built.stretches.get(1), &sources, &unheld());
+        let approach = hold_with(&found, Cause::Tunnel);
+        assert_eq!((approach.from_m, approach.to_m), (0.0, PLAN_BRIDGE_HOLD_M));
+        assert_eq!(approach.by, "road:1-2");
+    }
+
+    #[test]
+    fn an_approach_goes_on_past_a_node_that_leaves_it_no_room() {
+        // a bridge from (0, 0) to (100, 0), a stub of 10 m that goes on from its far end and 40 m beyond that
+        let built = graph(vec![
+            stretch(
+                "road:1-2",
+                vec![(0.0, 0.0), (100.0, 0.0)],
+                (1, 2),
+                true,
+                false,
+            ),
+            stretch(
+                "road:2-3",
+                vec![(100.0, 0.0), (100.0, 10.0)],
+                (2, 3),
+                false,
+                false,
+            ),
+            stretch(
+                "road:3-4",
+                vec![(100.0, 10.0), (100.0, 50.0)],
+                (3, 4),
+                false,
+                false,
+            ),
+        ]);
+        let sources = HoldSources::of(&built, &no_rails());
+        let stub = Member::road(
+            "road:2-3",
+            vec![(100.0, 0.0), (100.0, 10.0)],
+            [2, 3],
+            6.0,
+            100.0,
+        );
+        let found = holds_of(&stub, built.stretches.get(1), &sources, &unheld());
+        let approach = hold_with(&found, Cause::Bridge);
+        assert_eq!((approach.from_m, approach.to_m), (0.0, 10.0));
+        // the 15 m the stub had no room for are held on the stretch it leads to
+        let next = Member::road(
+            "road:3-4",
+            vec![(100.0, 10.0), (100.0, 50.0)],
+            [3, 4],
+            6.0,
+            100.0,
+        );
+        let found = holds_of(&next, built.stretches.get(2), &sources, &unheld());
+        let approach = hold_with(&found, Cause::Bridge);
+        assert_eq!((approach.from_m, approach.to_m), (0.0, 15.0));
+        assert_eq!(approach.by, "road:1-2");
+    }
 }

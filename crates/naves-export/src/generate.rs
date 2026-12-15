@@ -1354,7 +1354,7 @@ pub fn fitted_graph_switched(
         // the map's extent as the terrain covers it: an end that lies that close to a side leaves the map there
         let extent = f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m);
         let holds = crate::corridor_stage::Holds {
-            lots: &groups,
+            lots,
             map_m: ((0.0, 0.0), (extent, extent)),
             water_free: false,
         };

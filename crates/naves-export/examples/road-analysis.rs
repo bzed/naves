@@ -341,7 +341,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         lots: _,
         lots_time,
         bridges,
-        corridor: _,
+        corridor,
     } = fitted_graph_with(
         &features, &catalog, &base, stages, &in_water, &streams, &lot_areas,
     );
@@ -355,15 +355,17 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
             &naves_core::features::rail_features(&rail_ways, &frame, project.map_size_m()),
         ))
         .1;
-        corridor_runs(
-            &widened,
-            &rails,
-            &ways,
-            &frame,
-            &catalog,
-            &base,
-            project.map_size_m(),
-        );
+        if let Some(report) = &corridor {
+            corridor_runs(
+                report,
+                &widened,
+                &rails,
+                &ways,
+                &frame,
+                &catalog,
+                project.map_size_m(),
+            );
+        }
     }
     if lots_on {
         // the lot stage's own work (the assessment, the groups and the surface decision), not the clean-up, the
@@ -9218,50 +9220,42 @@ fn rail_fit_probe(dir: &Path, project: &Project, tools: &Tools) {
     );
 }
 
-/// The members of the corridor (spec 4.1) and where they are closer to each other than their room (spec 5.2, 5.5): a
-/// `CORRIDOR before` line per run, then what the step makes of them — a `CORRIDOR after` line per run that is left, a
-/// `CORRIDOR moved` line per moved member — and the metres of line and the room still short of by the pair of kinds, and
-/// how often their lines cross.
+/// The corridor step of the build (spec 4.1, 5.2, 5.5) as its own report has it: a `CORRIDOR before` line per run it found
+/// and the metres of line and the room short of by the pair of kinds, a `CORRIDOR moved` line per moved member, a
+/// `CORRIDOR after` line per run that is left and the sums again, and how often the lines of two kinds cross.
 ///
-/// A run is measured along one of its two members (the one with the lower index); to give the metres spec 9 counts, the
-/// members are put in the order `rail`, `road`, `water` before the measurement, so a pair with a track gives metres of
-/// track and a road beside a waterway metres of road.
+/// The runs, the moves and what is left after the step are the build's own (`CorridorReport`, the section `corridor` of
+/// `build/report.json`): the analysis reads them, it does not measure the members a second time with other inputs. A run is
+/// measured along one of its two members (the one with the lower index); to give the metres spec 9 counts, the step puts the
+/// members in the order `rail`, `road`, `water`, so a pair with a track gives metres of track and a road beside a waterway
+/// metres of road.
 ///
-/// The members are the roads of the graph the run fits, the railways in the lines of OpenStreetMap (`rail_features`
-/// of the copy, not the widened lines a build fits: the `RAIL` block's clearance is measured on the lines of OpenStreetMap
-/// too, so both can be read together), and the water under bridges and dips. The waterways drawn as areas (a lake, a pond, a river
-/// with an area) never move and are no members; they are not obstacles of this measurement either, which only the build can
-/// name (they are added with the corridor step itself).
+/// Only the crossings are counted here, on the members the graph and the OpenStreetMap lines give (the lines of the copy, not
+/// the widened ones a build fits): the count is of the lines that cross, which the ground and the lots' holds do not change.
 fn corridor_runs(
+    report: &naves_export::corridor_stage::CorridorReport,
     graph: &naves_core::roadnet::RoadGraph,
     rails: &naves_core::roadnet::Rails,
     ways: &naves_core::osm::OsmWays,
     frame: &MapGeo,
     catalog: &PieceCatalog,
-    base: &Heightmap,
     map_size_m: f64,
 ) {
-    use naves_core::corridor::{Ground, Kind, conflicts, crossings};
+    use naves_core::corridor::{Kind, crossings};
     let t = Instant::now();
-    let water = naves_core::features::bridge_water_lines(ways, frame, map_size_m);
-    // no stretch of the graph carries the number of tracks of its way: the fixture's single track is what the graph says
-    // the railways come first (spec 9 measures metres of track along a run's lower-indexed member), then roads, water
-    let members =
-        naves_export::corridor_stage::members(graph, rails, &water, catalog, &|_| 1, false);
-    let ground = Ground(&|p: (f64, f64)| base.sample_game(p.0, p.1));
-    let runs = conflicts(&members, &[], Some(&ground));
+    // the names and kinds a run names, by the index the step reports: its members, then the obstacles
     let name = |i: usize| -> (String, &'static str) {
-        members.get(i).map_or_else(
+        report.ids.get(i).map_or_else(
             || (format!("{i}"), "obstacle"),
-            |m| {
+            |(kind, id)| {
                 (
-                    m.id.clone(),
-                    naves_export::corridor_stage::kind_name_of(m.kind),
+                    id.clone(),
+                    naves_export::corridor_stage::kind_name_of(*kind),
                 )
             },
         )
     };
-    let kind_of = |i: usize| -> Kind { members.get(i).map_or(Kind::Water, |m| m.kind) };
+    let kind_of = |i: usize| -> Kind { report.ids.get(i).map_or(Kind::Water, |(kind, _)| *kind) };
     // the room short of by the pair of kinds, in square metres: a lake counts as water
     let bucket = |a: Kind, b: Kind| -> Option<usize> {
         match (a, b) {
@@ -9282,7 +9276,7 @@ fn corridor_runs(
         }
         (metres, squared)
     };
-    for run in &runs {
+    for run in &report.before {
         let (ida, kinda) = name(run.a);
         let (idb, kindb) = name(run.b);
         println!(
@@ -9290,7 +9284,7 @@ fn corridor_runs(
             run.at.0, run.at.1, run.gap_m, run.short_m, run.length_m
         );
     }
-    let (metres, squared) = sums(&runs);
+    let (metres, squared) = sums(&report.before);
     println!(
         "CORRIDOR short_m road_rail {:.0} road_water {:.0} rail_water {:.0}",
         metres[0], metres[1], metres[2]
@@ -9299,14 +9293,6 @@ fn corridor_runs(
         "CORRIDOR short_m2 road_rail {:.1} road_water {:.1} rail_water {:.1}",
         squared[0], squared[1], squared[2]
     );
-    // the step itself, on the same members: the lines it moved and what is left short with them
-    let holds = naves_export::corridor_stage::Holds {
-        lots: &[],
-        map_m: ((0.0, 0.0), (map_size_m, map_size_m)),
-        water_free: false,
-    };
-    let (_graph, _rails, report, _carry) =
-        naves_export::corridor_stage::run(graph, rails, &water, catalog, base, &holds, &|_| 1);
     for moved in &report.moved {
         println!(
             "CORRIDOR moved {} {} furthest {:.1} over {:.0}",
@@ -9333,9 +9319,14 @@ fn corridor_runs(
         "CORRIDOR after_short_m2 road_rail {:.1} road_water {:.1} rail_water {:.1}",
         squared[0], squared[1], squared[2]
     );
+    // the lines of two kinds that cross, on the members the graph and the OpenStreetMap lines give
+    let water = naves_core::features::bridge_water_lines(ways, frame, map_size_m);
+    let members =
+        naves_export::corridor_stage::members(graph, rails, &water, catalog, &|_| 1, false);
+    let kind_at = |i: usize| -> Kind { members.get(i).map_or(Kind::Water, |m| m.kind) };
     let mut counted = [0_usize; 3];
     for ((a, b), n) in crossings(&members) {
-        if let Some(k) = bucket(kind_of(a), kind_of(b)) {
+        if let Some(k) = bucket(kind_at(a), kind_at(b)) {
             counted[k] += n;
         }
     }
