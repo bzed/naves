@@ -188,7 +188,35 @@ pub struct CorridorReport {
     /// The moves the step gave back because they would have made or removed a crossing (spec 5.2), in the order of the
     /// groups: every one, told once per build.
     pub reverted: Vec<Reverted>,
+    /// Every crossing a solve of the step would have changed, per round: the members of it that were held at their input
+    /// lines and re-solved, and the ones that were still changed after the last round and gave their group back. Not written
+    /// to `report.json`.
+    pub crossing_sites: Vec<CrossingSite>,
 }
+
+/// A crossing a solve of the corridor step would have made or removed (spec 5.2), and what the step did about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CrossingSite {
+    /// The pass whose solve it was.
+    pub pass: RevertedIn,
+    /// The round of the hold-and-solve loop: 0 is the solve as it came, 1 the first one with members held.
+    pub round: usize,
+    /// The two members, the lesser id first.
+    pub members: (String, String),
+    /// The place, in map metres.
+    pub at: Pt,
+    /// How often the two lines crossed before and how often after the solve.
+    pub crossings: (usize, usize),
+    /// Whether the place is an end-on contact (one line ends on the other, within [`END_ON_M`] of an end of a line) and not a
+    /// pass-through.
+    pub end_on: bool,
+    /// `true`: both members were held at their input lines for the next round; `false`: no round was left and the group (or
+    /// sub-group) was given back.
+    pub held: bool,
+}
+
+/// How near a place has to be to the end of a line to be an end-on contact, in metres.
+pub const END_ON_M: f64 = 0.5;
 
 /// A move the corridor step gave back because it would have made or removed a crossing (spec 5.2): which pass gave it back,
 /// where the crossing it would have changed is, and the two members whose crossing changed.
@@ -648,6 +676,7 @@ pub fn run(
     let mut first_reverted: Vec<Option<Reverted>> = vec![None; groups.len()];
     // every move the step gave back, in the order of the groups: told once at the end of the step
     let mut reverted: Vec<Reverted> = Vec::new();
+    let mut crossing_sites: Vec<CrossingSite> = Vec::new();
     for (k, (group, solution)) in groups.iter().zip(&solved).enumerate() {
         // a group whose program has no solution keeps its lines: the room it lacks is reported, not made
         let solution = match solution {
@@ -667,16 +696,24 @@ pub fn run(
         };
         // the step may neither make nor remove a crossing (spec 5.2): a group whose solve would gives its lines back, and
         // what it lacks stays what it lacked. A group nothing moved in has none to compare
+        let mut resolved: Option<Solution> = None;
         if solution.moved_m.iter().any(|&moved| moved > MOVE_M) {
             let current = group_lines(group, &group_members);
-            let was = crossings(&current);
-            if let Some(at) = crossing_of_move(&current, &was, solution, RevertedIn::First) {
-                if let Some(slot) = first_reverted.get_mut(k) {
-                    *slot = Some(at);
+            let mut resolve = |lines: &[Member]| {
+                // a program that cannot be posed is no solve: the group is given back (told by the caller)
+                solve(lines, &[], Some(&ground), Params::FIRST).ok()
+            };
+            match hold_for_crossings(&current, solution, &mut resolve, &mut crossing_sites) {
+                Ok(again) => resolved = again,
+                Err(at) => {
+                    if let Some(slot) = first_reverted.get_mut(k) {
+                        *slot = Some(at);
+                    }
+                    continue;
                 }
-                continue;
             }
         }
+        let solution = resolved.as_ref().unwrap_or(solution);
         if let Some(slot) = left_m2.get_mut(k) {
             *slot = Some(summed_m2(&solution.left));
         }
@@ -773,7 +810,7 @@ pub fn run(
                 kept_rails: &kept_rails,
                 moved_lines: &moved_lines,
             };
-            let ((outcome, log), unknowns) = second_pass(
+            let ((outcome, log), unknowns, sites) = second_pass(
                 group,
                 &mut group_members,
                 &sub,
@@ -783,6 +820,7 @@ pub fn run(
             );
             record.attempts = log;
             record.unknowns = unknowns;
+            crossing_sites.extend(sites);
             // a sub-group whose every attempt would have changed a crossing keeps the lines the first pass left it: that is a
             // move given back, and the build is told of it once at the end (spec 5.2). A retry that was kept is a move used
             reverted.extend(reverted_by_sub(&record.attempts));
@@ -860,6 +898,7 @@ pub fn run(
                 ids: report_ids,
                 pass2,
                 reverted,
+                crossing_sites,
                 ..CorridorReport::default()
             },
             CorridorCarry {
@@ -907,6 +946,7 @@ pub fn run(
             ids: report_ids,
             pass2,
             reverted,
+            crossing_sites,
         },
         CorridorCarry {
             rail_fit: Some(fit),
@@ -920,6 +960,60 @@ pub fn run(
 /// length of the line it runs over (spec 5.3, the measure the second pass is judged by).
 fn summed_m2(left: &[Run]) -> f64 {
     left.iter().map(|run| run.summed_m2).sum()
+}
+
+/// How many times a solve that would change a crossing is solved again with the members of the changed crossings held at their
+/// input lines, at most; a crossing that is still changed after the last one gives the group back.
+const CROSSING_ROUNDS: usize = 3;
+
+/// The first pass's solve of a group against the crossings of its lines (spec 5.2): the step may neither make nor remove one.
+/// Where the solve would, the two members of each changed crossing are held at their input lines and the group is solved again
+/// (up to [`CROSSING_ROUNDS`] times), the rest of the group still moving. `Ok` is the solve to use instead of `solution`
+/// (`None`: `solution` itself, nothing changed); `Err` is the crossing that was still changed after the last round, which
+/// gives the group back. Every changed crossing of every round is written to `sites`.
+fn hold_for_crossings(
+    current: &[Member],
+    solution: &Solution,
+    resolve: &mut dyn FnMut(&[Member]) -> Option<Solution>,
+    sites: &mut Vec<CrossingSite>,
+) -> Result<Option<Solution>, Reverted> {
+    let was = crossings(current);
+    let mut held: BTreeSet<usize> = BTreeSet::new();
+    let mut owned: Option<Solution> = None;
+    let mut round = 0;
+    loop {
+        let now = owned.as_ref().unwrap_or(solution);
+        let changed = changes(&was, current, &with_lines(current, &now.lines));
+        let Some(first) = changed.first() else {
+            return Ok(owned);
+        };
+        let last = round >= CROSSING_ROUNDS;
+        sites.extend(
+            changed
+                .iter()
+                .map(|change| change.site(current, RevertedIn::First, round, !last)),
+        );
+        if last {
+            return Err(first.reverted(current, RevertedIn::First));
+        }
+        for change in &changed {
+            held.extend([change.pair.0, change.pair.1]);
+        }
+        let lines: Vec<Member> = current
+            .iter()
+            .enumerate()
+            .map(|(p, member)| {
+                let mut member = member.clone();
+                member.free &= !held.contains(&p);
+                member
+            })
+            .collect();
+        match resolve(&lines) {
+            Some(again) => owned = Some(again),
+            None => return Err(first.reverted(current, RevertedIn::First)),
+        }
+        round += 1;
+    }
 }
 
 /// The lines of the members of `group` as positions in `members`: what the crossings of a group are found on, before and
@@ -943,48 +1037,89 @@ fn with_lines(lines: &[Member], moved: &[Vec<Pt>]) -> Vec<Member> {
         .collect()
 }
 
-/// Where the crossings of `lines` are not what they would be once `solution` moved them (spec 5.2): the crossing the move
-/// may not make or remove, with the pass that keeps the lines instead.
-fn crossing_of_move(
-    lines: &[Member],
-    was: &BTreeMap<(usize, usize), usize>,
-    solution: &Solution,
-    pass: RevertedIn,
-) -> Option<Reverted> {
-    changed_crossing(was, lines, &with_lines(lines, &solution.lines), pass)
+/// One crossing a move makes or removes: the pair of members (positions), the place, how often the two lines crossed before
+/// and after, and whether the place is an end-on contact.
+#[derive(Debug, Clone, PartialEq)]
+struct Change {
+    pair: (usize, usize),
+    at: Pt,
+    crossings: (usize, usize),
+    end_on: bool,
 }
 
-/// Where the crossings of `before` are not what they are once the lines are moved as `after` has them (spec 5.2: a crossing is
-/// held ten metres either side on both lines, so the step may neither make nor remove one): the crossing the move makes or
-/// removes, by its place and the two members whose crossing changed, or `None` when the move leaves every crossing as it was.
+impl Change {
+    /// What a revert for this change reports.
+    fn reverted(&self, lines: &[Member], pass: RevertedIn) -> Reverted {
+        Reverted {
+            pass,
+            at: self.at,
+            members: pair_ids(lines, self.pair),
+        }
+    }
+
+    /// The record of it for the report.
+    fn site(&self, lines: &[Member], pass: RevertedIn, round: usize, held: bool) -> CrossingSite {
+        CrossingSite {
+            pass,
+            round,
+            members: pair_ids(lines, self.pair),
+            at: self.at,
+            crossings: self.crossings,
+            end_on: self.end_on,
+            held,
+        }
+    }
+}
+
+/// Every crossing of `before` that a move makes or removes (spec 5.2: a crossing is held ten metres either side on both lines, so
+/// the step may neither make nor remove one), by its place and the two members: those whose count is not what it is once the
+/// lines are as `after` has them.
 ///
 /// `was` is [`crossings`] of `before`, counted once for the lines a move is judged on and compared for every round and attempt
 /// (a frozen round keeps the lines where they are, so its crossings are these). Debug and release builds give the same answer,
 /// which is why the step checks this in every profile rather than asserting it: no input may make it panic (see `AGENTS.md`).
-fn changed_crossing(
+fn changes(
     was: &BTreeMap<(usize, usize), usize>,
     before: &[Member],
     after: &[Member],
-    pass: RevertedIn,
-) -> Option<Reverted> {
+) -> Vec<Change> {
     let now = crossings(after);
     let mut pairs: BTreeSet<(usize, usize)> = was.keys().copied().collect();
     pairs.extend(now.keys().copied());
+    let mut out = Vec::new();
     for (i, j) in pairs {
         let count =
             |found: &BTreeMap<(usize, usize), usize>| found.get(&(i, j)).copied().unwrap_or(0);
         if count(was) == count(&now) {
             continue;
         }
-        if let Some(at) = crossing_of(before, after, (i, j)) {
-            return Some(Reverted {
-                pass,
-                at,
-                members: pair_ids(before, (i, j)),
-            });
-        }
+        let at = crossing_of(before, after, (i, j)).unwrap_or_else(|| {
+            before
+                .get(i)
+                .and_then(|member| member.line.first().copied())
+                .unwrap_or((0.0, 0.0))
+        });
+        let ends = [before.get(i), before.get(j), after.get(i), after.get(j)];
+        let end_on = ends
+            .into_iter()
+            .flatten()
+            .any(|member| near_an_end(&member.line, at));
+        out.push(Change {
+            pair: (i, j),
+            at,
+            crossings: (count(was), count(&now)),
+            end_on,
+        });
     }
-    None
+    out
+}
+
+/// Whether `at` is within [`END_ON_M`] of the first or the last point of `line`.
+fn near_an_end(line: &[Pt], at: Pt) -> bool {
+    line.first()
+        .into_iter()
+        .chain(line.last())
+        .any(|end| (end.0 - at.0).hypot(end.1 - at.1) <= END_ON_M)
 }
 
 /// The ids of the members `pair` of `members`, the lesser id first: the two a warning names.
@@ -1334,6 +1469,73 @@ fn sub_lines(group: &[usize], members: &[Member], sub: &Sub<'_>) -> Vec<Member> 
         .collect()
 }
 
+/// The railways and the roads as they stand with `solution`: the lines moved so far (`state`) and the ones this group's own
+/// members now have, by id. `moved_rails` is the railways the solve moved, by member index and line.
+fn lines_moved(
+    state: &PassState<'_>,
+    group: &[usize],
+    members: &[Member],
+    solution: &Solution,
+    moved_rails: &[(usize, &Vec<Pt>)],
+) -> (BTreeMap<String, Vec<Pt>>, BTreeMap<String, Vec<Pt>>) {
+    let mut rail_moves = state.kept_rails.clone();
+    for (index, line) in moved_rails {
+        if let Some(member) = members.get(*index) {
+            rail_moves.insert(member.id.clone(), (*line).clone());
+        }
+    }
+    let mut road_moves = state.moved_lines.clone();
+    for ((&index, line), &moved_m) in group.iter().zip(&solution.lines).zip(&solution.moved_m) {
+        if let Some(member) = members.get(index)
+            && member.kind == Kind::Road
+            && moved_m > MOVE_M
+        {
+            road_moves.insert(member.id.clone(), line.clone());
+        }
+    }
+    (rail_moves, road_moves)
+}
+
+/// What a round of the second pass makes of the crossings its solve would change ([`crossing_step`]).
+enum CrossingStep {
+    /// No crossing changes.
+    Clean,
+    /// Some would: their members are held for the next round.
+    Held,
+    /// One still does after the last round: the sub-group keeps the lines it came with.
+    GiveBack(Reverted),
+}
+
+/// The crossing rule of one round of the second pass (spec 5.2): the crossings of `held`'s lines that `solution` would make or
+/// remove are written to `sites`, their members are added to `crossing_held` and `round` counts on, unless `round` was the last.
+fn crossing_step(
+    was: &BTreeMap<(usize, usize), usize>,
+    held: &[Member],
+    solution: &Solution,
+    crossing_held: &mut BTreeSet<usize>,
+    round: &mut usize,
+    sites: &mut Vec<CrossingSite>,
+) -> CrossingStep {
+    let changed = changes(was, held, &with_lines(held, &solution.lines));
+    let Some(first) = changed.first() else {
+        return CrossingStep::Clean;
+    };
+    let last = *round >= CROSSING_ROUNDS;
+    sites.extend(
+        changed
+            .iter()
+            .map(|change| change.site(held, RevertedIn::Second, *round, !last)),
+    );
+    if last {
+        return CrossingStep::GiveBack(first.reverted(held, RevertedIn::Second));
+    }
+    for change in &changed {
+        crossing_held.extend([change.pair.0, change.pair.1]);
+    }
+    *round += 1;
+    CrossingStep::Held
+}
+
 /// The second pass of spec 5.3 for one group of `members`: the railway of the group freed as a whole (every stretch of it, at
 /// [`Params::SECOND`] and, if that is not kept, once at [`Params::RETRY`]), the track fitted again on the moved lines and the
 /// move kept only when that fit has no new gap, kink or left-out stretch (ruling R53) and the group lacks less than `short_m2`.
@@ -1355,25 +1557,29 @@ fn second_pass(
     pass: &RailPass<'_>,
     state: &PassState<'_>,
     rules: (&Ground<'_>, &dyn Fn(Family) -> f64, &BTreeSet<i64>),
-) -> (Settled, usize) {
+) -> (Settled, usize, Vec<CrossingSite>) {
     let (ground, closure, _) = rules;
     let short_m2 = sub.before_m2;
     let lines = sub_lines(group, members, sub);
     let stretches = pass.group_stretches(group, members);
     let was = crossings(&lines);
     let mut unknowns = 0_usize;
+    let mut sites: Vec<CrossingSite> = Vec::new();
     let settled = settle(&mut |params| {
         // the chains whose move broke the track are held and the rest is solved again, so that one chain that cannot move
         // does not keep the others where they are (a group is a whole connected network, often with many railways)
         let mut frozen: BTreeSet<usize> = BTreeSet::new();
+        // the members of the crossings a solve would have changed, held at their input lines for the next round
+        let mut crossing_held: BTreeSet<usize> = BTreeSet::new();
+        let mut crossing_round = 0;
         let mut refused: Refused = Vec::new();
-        for _round in 0..=FREEZE_ROUNDS {
+        for _round in 0..=FREEZE_ROUNDS + CROSSING_ROUNDS {
             let held: Vec<Member> = lines
                 .iter()
                 .enumerate()
                 .map(|(p, member)| {
                     let mut member = member.clone();
-                    member.free &= !frozen.contains(&p);
+                    member.free &= !frozen.contains(&p) && !crossing_held.contains(&p);
                     member
                 })
                 .collect();
@@ -1401,27 +1607,20 @@ fn second_pass(
                 };
             }
             // the step may neither make nor remove a crossing (spec 5.2): a sub-group whose move would gives its lines back
-            if let Some(reverted) = crossing_of_move(&held, &was, &solution, RevertedIn::Second) {
-                return Attempt::Crossing(reverted, refused);
+            match crossing_step(
+                &was,
+                &held,
+                &solution,
+                &mut crossing_held,
+                &mut crossing_round,
+                &mut sites,
+            ) {
+                CrossingStep::Clean => {}
+                CrossingStep::Held => continue,
+                CrossingStep::GiveBack(reverted) => return Attempt::Crossing(reverted, refused),
             }
-            let mut rail_moves = state.kept_rails.clone();
-            for (index, line) in &moved_rails {
-                if let Some(member) = members.get(*index) {
-                    rail_moves.insert(member.id.clone(), (*line).clone());
-                }
-            }
-            // the roads as they stand with this solve: the lines moved so far and the ones this group's own members now have
-            let mut road_moves = state.moved_lines.clone();
-            for ((&index, line), &moved_m) in
-                group.iter().zip(&solution.lines).zip(&solution.moved_m)
-            {
-                if let Some(member) = members.get(index)
-                    && member.kind == Kind::Road
-                    && moved_m > MOVE_M
-                {
-                    road_moves.insert(member.id.clone(), line.clone());
-                }
-            }
+            let (rail_moves, road_moves) =
+                lines_moved(state, group, members, &solution, &moved_rails);
             let refit = pass.refit(&rail_moves, &road_lines_of(pass.built, &road_moves));
             let broken = broken_by_pushes(&state.fit.lines, &refit.lines, &stretches, closure, 1);
             let after_m2 = sub.m2_of(&solution.left);
@@ -1453,7 +1652,7 @@ fn second_pass(
         }
         Attempt::Broken(refused, ids_of(&lines, &frozen), short_m2)
     });
-    (settled, unknowns)
+    (settled, unknowns, sites)
 }
 
 /// The sub-groups the second pass solves (ruling of fix round 4), as positions in `lines`, in the order they are solved.
@@ -3204,8 +3403,11 @@ mod tests {
         let lines = vec![rail(), road(50.0)];
         let after = vec![rail(), road(250.0)];
         let was = crossings(&lines);
-        let changed =
-            changed_crossing(&was, &lines, &after, RevertedIn::First).expect("a crossing is gone");
+        let change = changes(&was, &lines, &after)
+            .into_iter()
+            .next()
+            .expect("a crossing is gone");
+        let changed = change.reverted(&lines, RevertedIn::First);
         assert_eq!(changed.members, ("b-road".to_owned(), "r".to_owned()));
         assert_eq!(changed.pass, RevertedIn::First);
         assert!(
@@ -3234,5 +3436,83 @@ mod tests {
             sub_groups_of(&lines),
             vec![BTreeSet::from([3, 4]), BTreeSet::from([0, 1, 2])]
         );
+    }
+
+    /// A group of a track, a road (`a`) and a road (`b`) beside it, a road `c` across the end of `a`'s line, and the solve a first
+    /// pass would give: `a` leaning across `c`, `b` moved clear of the track.
+    fn crossing_group() -> (Vec<Member>, Solution) {
+        let rail = Member::rail("rail", vec![(0.0, 0.0), (200.0, 0.0)], [1, 2], 5.0, 100.0);
+        let road =
+            |id: &str, line: Vec<Pt>, nodes: [i64; 2]| Member::road(id, line, nodes, 6.0, 100.0);
+        let lines = vec![
+            rail,
+            road("a", vec![(0.0, 3.0), (100.0, 3.0)], [10, 11]),
+            road("b", vec![(0.0, -3.0), (100.0, -3.0)], [12, 13]),
+            road("c", vec![(140.0, -30.0), (140.0, 30.0)], [14, 15]),
+        ];
+        let moved = vec![
+            lines[0].line.clone(),
+            vec![(0.0, 3.0), (180.0, 3.0)],
+            vec![(0.0, -9.0), (100.0, -9.0)],
+            lines[3].line.clone(),
+        ];
+        let solution = Solution {
+            lines: moved,
+            nodes: BTreeMap::new(),
+            moved_m: vec![0.0, 80.0, 6.0, 0.0],
+            left: Vec::new(),
+            solved: true,
+            unknowns: 0,
+        };
+        (lines, solution)
+    }
+
+    #[test]
+    fn only_the_pair_whose_crossing_would_change_is_held_and_the_rest_still_moves() {
+        let (lines, first) = crossing_group();
+        let ground = |_: Pt| 0.0;
+        let ground = Ground(&ground);
+        let mut sites = Vec::new();
+        let mut resolve = |held: &[Member]| solve(held, &[], Some(&ground), Params::FIRST).ok();
+        let kept = hold_for_crossings(&lines, &first, &mut resolve, &mut sites)
+            .expect("the group is not given back")
+            .expect("the group is solved again");
+        // a and c are held at the lines they came with; b, which has nothing to do with the crossing, still moves
+        assert_eq!(kept.lines.get(1), lines.get(1).map(|member| &member.line));
+        assert_eq!(kept.lines.get(3), lines.get(3).map(|member| &member.line));
+        assert!(
+            kept.moved_m.get(2).is_some_and(|moved| *moved > MOVE_M),
+            "{:?}",
+            kept.moved_m
+        );
+        let held: Vec<_> = sites
+            .iter()
+            .map(|site| (site.round, site.held, &site.members))
+            .collect();
+        assert_eq!(
+            held,
+            vec![(0, true, &("a".to_owned(), "c".to_owned()))],
+            "{sites:?}"
+        );
+    }
+
+    #[test]
+    fn a_group_is_given_back_only_when_a_crossing_still_changes_after_the_last_round() {
+        let (lines, first) = crossing_group();
+        // a solve that keeps leaning a across c however much is held: a stand-in for a crossing no hold can mend
+        let mut solves = 0;
+        let leaning = first.clone();
+        let mut resolve = |_: &[Member]| {
+            solves += 1;
+            Some(leaning.clone())
+        };
+        let mut sites = Vec::new();
+        let given_back = hold_for_crossings(&lines, &first, &mut resolve, &mut sites)
+            .expect_err("the crossing is still changed");
+        assert_eq!(given_back.members, ("a".to_owned(), "c".to_owned()));
+        assert_eq!(solves, CROSSING_ROUNDS);
+        assert_eq!(sites.len(), CROSSING_ROUNDS + 1);
+        assert!(sites.iter().take(CROSSING_ROUNDS).all(|site| site.held));
+        assert!(sites.last().is_some_and(|site| !site.held));
     }
 }

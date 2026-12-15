@@ -36,7 +36,7 @@ use rstar::{AABB, PointDistance, RTree, RTreeObject};
 
 use super::{Kind, Member, Obstacle, Pt, SLOPE_ROOM_MAX_M, STEP_M, Side, room};
 use crate::railclear::{
-    Neighbour, SHORT_TOLERANCE_M, densify, nearest, nearest_segment, zone_reach,
+    Neighbour, SHORT_TOLERANCE_M, densify, distance_to, nearest, nearest_segment, zone_reach,
 };
 use crate::roadnet::{NO_NODE, lines_cross_at};
 
@@ -47,8 +47,8 @@ const NEIGHBOUR_REACH_M: f64 = 20.0;
 /// meet, and the samples of a member are [`STEP_M`] apart.
 const CROSSING_FIND_M: f64 = 2.0 * STEP_M;
 
-/// How close two points must be to be the same one, in metres.
-const SAME_PLACE_M: f64 = 1e-6;
+/// How near a meeting place has to be to the end of a line to be an end-on contact and no crossing, in metres.
+const END_CONTACT_M: f64 = 0.5;
 
 /// How close the ends of two members must be to meet in the same place, in metres: a centimetre, so that an end that was
 /// snapped onto another (and an OpenStreetMap node that is off by a bit) is still a meet and no measurement.
@@ -305,18 +305,39 @@ pub fn crossings(members: &[Member]) -> BTreeMap<(usize, usize), usize> {
     out
 }
 
-/// How often the lines `a` and `b` cross: the places where they meet that are not the end of both of them.
+/// How often the lines `a` and `b` cross: the places where they pass through each other, and the contacts where an end of one
+/// lies on the other. A contact is an end within [`END_CONTACT_M`] of the other line, wherever on it (not at an end of it too:
+/// two lines that meet end to end are a junction). The distance, not the intersection, decides: a moved line is densified and
+/// its end moves by rounding, so whether its end still touches the other line would flip the count, and a contact that stays
+/// within [`END_CONTACT_M`] is the same contact. A place that is within [`END_CONTACT_M`] of an end of either line is a contact,
+/// not a pass-through, and is counted once.
 fn crossings_of(a: &[Pt], b: &[Pt]) -> usize {
-    lines_cross_at(a, b)
+    let passes = lines_cross_at(a, b)
         .into_iter()
-        .filter(|q| !(at_an_end(a, *q) && at_an_end(b, *q)))
+        .filter(|q| !(near_an_end(a, *q) || near_an_end(b, *q)))
+        .count();
+    passes + ends_on(a, b) + ends_on(b, a)
+}
+
+/// How many of the two ends of `a` lie within [`END_CONTACT_M`] of `b` and not near an end of `b`.
+fn ends_on(a: &[Pt], b: &[Pt]) -> usize {
+    let mut ends: Vec<Pt> = a.first().copied().into_iter().collect();
+    if let (Some(first), Some(last)) = (a.first(), a.last())
+        && dist(*first, *last) > END_CONTACT_M
+    {
+        ends.push(*last);
+    }
+    ends.into_iter()
+        .filter(|&end| {
+            distance_to(end, b).is_some_and(|d| d <= END_CONTACT_M) && !near_an_end(b, end)
+        })
         .count()
 }
 
-/// Whether `q` is the first or the last point of `line`.
-fn at_an_end(line: &[Pt], q: Pt) -> bool {
+/// Whether `q` is within [`END_CONTACT_M`] of the first or the last point of `line`.
+fn near_an_end(line: &[Pt], q: Pt) -> bool {
     line.first().zip(line.last()).is_some_and(|(first, last)| {
-        dist(*first, q) <= SAME_PLACE_M || dist(*last, q) <= SAME_PLACE_M
+        dist(*first, q) <= END_CONTACT_M || dist(*last, q) <= END_CONTACT_M
     })
 }
 

@@ -527,6 +527,24 @@ fn a_pair_gives_the_same_run_whichever_member_comes_first() {
 }
 
 #[test]
+fn an_end_on_contact_stays_one_crossing_while_the_end_is_within_half_a_metre() {
+    // a road whose end lies on the track, 0.3 m short of it or 0.3 m beyond it is one contact; it is the same one as the
+    // road that passes the track by 2 m, so a move between these does not change what crosses what (the corridor step compares
+    // the counts before and after); a road that ends 0.6 m short of the track has no contact any more
+    let count = |end: f64| {
+        let members = vec![
+            Member::rail("track", across(0.0, 300.0, 0.0), NONE, 5.0, 115.0),
+            Member::road("road", vec![(100.0, -50.0), (100.0, end)], NONE, 6.0, 12.0),
+        ];
+        crossings(&members).get(&(0, 1)).copied().unwrap_or(0)
+    };
+    for end in [0.0, -0.3, 0.3, 2.0] {
+        assert_eq!(count(end), 1, "an end at {end}");
+    }
+    assert_eq!(count(-0.6), 0);
+}
+
+#[test]
 fn crossings_counts_each_pair() {
     // a track crossing a road twice, and a road stretch that only meets the track's line at a shared node
     let members = vec![

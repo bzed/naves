@@ -879,10 +879,12 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
 - **Junctions move with their road.** A T junction beside the track moves away with its through road and the side road
   ends earlier or later; the junction piece, the overlay rule and the junction angles are worked out again on the moved
   lines, so a moved junction still gets its piece and a road that ends under another one still ends under it.
-- **A crossing stays one crossing.** The step may neither make nor remove a place where two of the lines cross: a group
-  whose move would change one keeps the lines it is drawn on, and so does a sub-group of the second pass, which keeps the lines
-  the first pass left it. The build says so once, with how many moves it gave back and the first of them, naming the two members
-  whose crossing changed and the place. A level crossing keeps its block and its barriers there; a node that a road and a
+- **A crossing stays one crossing.** The step may neither make nor remove a place where two of the lines cross. Where the
+  solve of a group or of a part of the second pass would, the two members of each such crossing are held at the lines they
+  came with and the rest is solved again, up to three times; only a group that still changes a crossing after that keeps the
+  lines it is drawn on (a part of the second pass keeps the lines the first pass left it), and the build says so once, with how
+  many moves it gave back and the first of them, naming the two members whose crossing changed and the place. A road end that
+  lies within half a metre of another line is a contact, counted as one crossing as long as it stays within half a metre. A level crossing keeps its block and its barriers there; a node that a road and a
   railway share stays where the two lines cross now, within 12 m of where it stood, and one whose two lines no longer cross that
   near keeps its place and is counted in a warning; and a signal, a stop or a platform drawn on a track the step moved is found
   on the line it is drawn on and stands beside the moved track.

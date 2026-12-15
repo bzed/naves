@@ -9334,6 +9334,41 @@ fn corridor_report(prefix: &str, report: Option<&naves_export::corridor_stage::C
     );
     if let Some(report) = report {
         pass2_lines(prefix, &report.pass2);
+        let held = report
+            .crossing_sites
+            .iter()
+            .filter(|site| site.held)
+            .count();
+        let reverted = report.crossing_sites.len() - held;
+        println!(
+            "{prefix} CROSSINGS changed {} held {held} reverted {reverted} end_on {} true {}",
+            report.crossing_sites.len(),
+            report
+                .crossing_sites
+                .iter()
+                .filter(|site| site.end_on)
+                .count(),
+            report
+                .crossing_sites
+                .iter()
+                .filter(|site| !site.end_on)
+                .count(),
+        );
+        for site in &report.crossing_sites {
+            println!(
+                "{prefix} CROSSING {:?} round {} {} {} at ({:.1}, {:.1}) before {} after {} {} {}",
+                site.pass,
+                site.round,
+                site.members.0,
+                site.members.1,
+                site.at.0,
+                site.at.1,
+                site.crossings.0,
+                site.crossings.1,
+                if site.end_on { "end_on" } else { "true" },
+                if site.held { "held" } else { "reverted" },
+            );
+        }
     }
 }
 
