@@ -786,36 +786,102 @@ pub fn signal_project(proj: &Path) -> Project {
     p
 }
 
+/// Adds the ways and nodes of one layout of [`two_tracks_project`] to `nodes` and `ways`, with the track at `x` and the ways
+/// and nodes numbered from `n`: the single track (way `140 + n`), the held road beside it (way `141 + n`), a bridge's track
+/// 4 m on its other side (way `142 + n`) and the lane at the track's south end (way `143 + n`), which keeps that end where it
+/// is drawn. The held road is returned, for `keep_ways`.
+fn two_tracks_at(
+    nodes: &mut Vec<(i64, f64, f64)>,
+    ways: &mut Vec<DrawnWay<'static>>,
+    x: f64,
+    n: i64,
+) -> (i64, Vec<i64>) {
+    let at = |k: i64| 1200 + 10 * n + k;
+    let [track, kept, bridge, lane] = [0, 1, 2, 3].map(|k| 140 + n + k);
+    nodes.extend([
+        (at(0), x, 150.0),
+        (at(2), x, 750.0),
+        (at(10), x + KEPT_ROAD_GAP_M, 150.0),
+        (at(11), x + KEPT_ROAD_GAP_M, 750.0),
+        (at(20), x - 4.0, 150.0),
+        (at(21), x - 4.0, 750.0),
+        (at(30), x - 50.0, 150.0),
+    ]);
+    let held = vec![at(10), at(11)];
+    ways.extend([
+        (track, vec![at(0), at(2)], vec![("railway", "rail")]),
+        (
+            kept,
+            held.clone(),
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+        (
+            bridge,
+            vec![at(20), at(21)],
+            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
+        ),
+        (lane, vec![at(30), at(0)], vec![("highway", "residential")]),
+    ]);
+    (kept, held)
+}
+
 /// [`kept_road_project`] with a bridge's track 4 m on the other side of the first (way 142): a bridge is held where it is, the
 /// railway is moved away from the held road and would cross that track on the way (spec 5.2: the step may not make a
 /// crossing). The lane at the south end of the track (way 143) keeps that end where it is drawn, so the track is not moved as
 /// one straight shift and really does lean across the bridge's track.
 pub fn two_tracks_project(proj: &Path) -> Project {
+    let mut nodes: Vec<(i64, f64, f64)> = Vec::new();
+    let mut ways: Vec<DrawnWay<'static>> = Vec::new();
+    let kept = two_tracks_at(&mut nodes, &mut ways, 200.0, 0);
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &[kept]);
+    p
+}
+
+/// [`two_tracks_project`] twice, the second at [`SECOND_TRACK_X_M`] (ways 150 to 153): two groups whose move would each make a
+/// crossing, so that the build has two moves to give back.
+pub fn two_reverted_groups_project(proj: &Path) -> Project {
+    let mut nodes: Vec<(i64, f64, f64)> = Vec::new();
+    let mut ways: Vec<DrawnWay<'static>> = Vec::new();
+    let mut kept: Vec<(i64, Vec<i64>)> = Vec::new();
+    for (x, n) in [(200.0, 0_i64), (SECOND_TRACK_X_M, 10)] {
+        kept.push(two_tracks_at(&mut nodes, &mut ways, x, n));
+    }
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &kept);
+    p
+}
+
+/// [`two_tracks_project`] with the parts of the mover and of the obstacle swapped, so that the first pass moves it: a road (way
+/// 161) with the held road of [`kept_road_project`] beside it (way 162) and a bridge's track 4 m on its other side (way 160),
+/// and a railway stub (way 163) that shares the road's south end, so that the road cannot shift as one straight line and really
+/// leans across the bridge's track. A railway is held in the first pass and a road is not, so the crossing is made there.
+pub fn leaning_road_project(proj: &Path) -> Project {
     let nodes: Vec<(i64, f64, f64)> = vec![
-        (1200, 200.0, 150.0),
-        (1202, 200.0, 750.0),
-        (1210, 200.0 + KEPT_ROAD_GAP_M, 150.0),
-        (1211, 200.0 + KEPT_ROAD_GAP_M, 750.0),
-        (1220, 196.0, 150.0),
-        (1221, 196.0, 750.0),
-        (1230, 150.0, 150.0),
+        (1600, 200.0, 150.0),
+        (1602, 200.0, 750.0),
+        (1610, 200.0 + KEPT_ROAD_GAP_M, 150.0),
+        (1611, 200.0 + KEPT_ROAD_GAP_M, 750.0),
+        (1620, 196.0, 150.0),
+        (1621, 196.0, 750.0),
+        (1630, 150.0, 150.0),
     ];
     let ways: Vec<DrawnWay<'_>> = vec![
-        (140, vec![1200, 1202], vec![("railway", "rail")]),
         (
-            141,
-            vec![1210, 1211],
-            vec![("highway", "track"), ("tracktype", "grade1")],
-        ),
-        (
-            142,
-            vec![1220, 1221],
+            160,
+            vec![1620, 1621],
             vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
         ),
-        (143, vec![1230, 1200], vec![("highway", "residential")]),
+        (161, vec![1600, 1602], vec![("highway", "secondary")]),
+        (
+            162,
+            vec![1610, 1611],
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+        (163, vec![1630, 1600], vec![("railway", "rail")]),
     ];
     let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
-    keep_ways(proj, &[(141, vec![1210, 1211])]);
+    keep_ways(proj, &[(162, vec![1610, 1611])]);
     p
 }
 

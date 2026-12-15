@@ -9357,9 +9357,10 @@ fn pass2_lines(prefix: &str, groups: &[naves_export::corridor_stage::Pass2Group]
     );
     let skipped = |why: Pass2Skip| groups.iter().filter(|g| g.skipped == Some(why)).count();
     println!(
-        "{prefix} pass2 total {} skipped no_solution {} no_rail {} enough {}",
+        "{prefix} pass2 total {} skipped no_solution {} reverted {} no_rail {} enough {}",
         groups.len(),
         skipped(Pass2Skip::NoSolution),
+        skipped(Pass2Skip::Reverted),
         skipped(Pass2Skip::NoRail),
         skipped(Pass2Skip::Enough),
     );
@@ -9386,10 +9387,14 @@ fn pass2_lines(prefix: &str, groups: &[naves_export::corridor_stage::Pass2Group]
                         format!("{} break {} m2 {m2:.1}", attempt.params, ids.join("+"))
                     }
                     Pass2Result::NoGain(m2) => format!("{} no_gain m2 {m2:.1}", attempt.params),
-                    Pass2Result::Crossing(at) => {
+                    Pass2Result::Crossing(reverted) => {
                         format!(
-                            "{} changed_crossing ({:.1}, {:.1})",
-                            attempt.params, at.0, at.1
+                            "{} reverted ({:.1}, {:.1}) {} {}",
+                            attempt.params,
+                            reverted.at.0,
+                            reverted.at.1,
+                            reverted.members.0,
+                            reverted.members.1
                         )
                     }
                     Pass2Result::NoMove => format!("{} no_move", attempt.params),

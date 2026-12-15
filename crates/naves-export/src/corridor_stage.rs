@@ -185,6 +185,51 @@ pub struct CorridorReport {
     /// What the second pass of spec 5.3 did with each group of the step, in the order of the groups. Not written to
     /// `report.json` (the example `road-analysis` prints it); empty for a build in which no group was solved.
     pub pass2: Vec<Pass2Group>,
+    /// The moves the step gave back because they would have made or removed a crossing (spec 5.2), in the order of the
+    /// groups: every one, told once per build.
+    pub reverted: Vec<Reverted>,
+}
+
+/// A move the corridor step gave back because it would have made or removed a crossing (spec 5.2): which pass gave it back,
+/// where the crossing it would have changed is, and the two members whose crossing changed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reverted {
+    /// The pass that gave the move back.
+    pub pass: RevertedIn,
+    /// The place of the crossing the move would have changed, in map metres.
+    pub at: Pt,
+    /// The ids of the two members whose crossing changed, the lesser id first.
+    pub members: (String, String),
+}
+
+/// Which pass of the corridor step gave a move back ([`Reverted`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevertedIn {
+    /// The first pass: the group keeps the lines it is drawn on.
+    First,
+    /// The second pass: the sub-group keeps the lines the first pass left it.
+    Second,
+}
+
+impl RevertedIn {
+    /// What the step kept instead of the move, for a report and a warning: `the group keeps the lines it is drawn on` or `the
+    /// sub-group keeps the lines the first pass left it`.
+    #[must_use]
+    pub fn what_it_kept(self) -> &'static str {
+        match self {
+            RevertedIn::First => "the group keeps the lines it is drawn on",
+            RevertedIn::Second => "the sub-group keeps the lines the first pass left it",
+        }
+    }
+
+    /// Its name in `report.json`: `first` or `second`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            RevertedIn::First => "first",
+            RevertedIn::Second => "second",
+        }
+    }
 }
 
 /// What the second pass did with one group (plan Task 12): whether it qualified and what each attempt came to.
@@ -283,6 +328,9 @@ pub enum Pass2Outcome {
 pub enum Pass2Skip {
     /// The first pass had no solution for the group.
     NoSolution,
+    /// The first pass gave its move back for a crossing it would have changed (spec 5.2), so the group keeps the lines it is
+    /// drawn on and the second pass is not tried: its solve would free the same roads over the same crossing.
+    Reverted,
     /// The group has no railway.
     NoRail,
     /// The group lacks no more than `SECOND_PASS_M2` after the first pass.
@@ -307,8 +355,8 @@ pub enum Pass2Result {
     Broken(Vec<String>, f64),
     /// The move breaks nothing but the group would lack no less than it did: what it would lack.
     NoGain(f64),
-    /// The move would have made or removed a crossing of the group (spec 5.2): where it would have changed one.
-    Crossing(Pt),
+    /// The move would have made or removed a crossing of the group (spec 5.2): the crossing it would have changed.
+    Crossing(Reverted),
     /// The solve left the railway where it is.
     NoMove,
     /// The solve failed (a program that cannot be posed).
@@ -373,6 +421,17 @@ impl CorridorReport {
                     "from_m": dropped.from,
                     "to_m": dropped.to,
                     "length_m": dropped.length_m,
+                }))
+                .collect::<Vec<_>>(),
+            "reverted": self
+                .reverted
+                .iter()
+                .map(|reverted| serde_json::json!({
+                    "pass": reverted.pass.name(),
+                    "a": reverted.members.0,
+                    "b": reverted.members.1,
+                    "x": reverted.at.0,
+                    "y": reverted.at.1,
                 }))
                 .collect::<Vec<_>>(),
         })
@@ -585,8 +644,10 @@ pub fn run(
     let mut nodes: BTreeMap<i64, Pt> = BTreeMap::new();
     // what each group still lacks after the first pass: what the second pass is judged against (spec 5.3)
     let mut left_m2: Vec<Option<f64>> = vec![None; groups.len()];
-    // whether the build was told that a move would have changed a crossing: once is enough for a map
-    let mut warned = false;
+    // the crossing the first pass gave a group's move back for, where it did (spec 5.2)
+    let mut first_reverted: Vec<Option<Reverted>> = vec![None; groups.len()];
+    // every move the step gave back, in the order of the groups: told once at the end of the step
+    let mut reverted: Vec<Reverted> = Vec::new();
     for (k, (group, solution)) in groups.iter().zip(&solved).enumerate() {
         // a group whose program has no solution keeps its lines: the room it lacks is reported, not made
         let solution = match solution {
@@ -608,8 +669,11 @@ pub fn run(
         // what it lacks stays what it lacked. A group nothing moved in has none to compare
         if solution.moved_m.iter().any(|&moved| moved > MOVE_M) {
             let current = group_lines(group, &group_members);
-            if let Some(at) = crossing_of_move(&current, solution) {
-                warn_changed_crossing(&mut warned, group, &group_members, at);
+            let was = crossings(&current);
+            if let Some(at) = crossing_of_move(&current, &was, solution, RevertedIn::First) {
+                if let Some(slot) = first_reverted.get_mut(k) {
+                    *slot = Some(at);
+                }
                 continue;
             }
         }
@@ -656,13 +720,16 @@ pub fn run(
             skipped: None,
             subs: Vec::new(),
         };
+        let first = first_reverted.get(k).cloned().flatten();
         let skip = match short {
+            None if first.is_some() => Some(Pass2Skip::Reverted),
             None => Some(Pass2Skip::NoSolution),
             Some(_) if entry.rails.is_empty() => Some(Pass2Skip::NoRail),
             Some(m2) if m2 <= SECOND_PASS_M2 => Some(Pass2Skip::Enough),
             Some(_) => None,
         };
         if short.is_none() || skip.is_some() {
+            reverted.extend(first);
             entry.skipped = skip;
             pass2.push(entry);
             continue;
@@ -716,17 +783,9 @@ pub fn run(
             );
             record.attempts = log;
             record.unknowns = unknowns;
-            // a move the step did not use for a crossing it would have changed is told once for the build (spec 5.2)
-            if let Some(at) = record
-                .attempts
-                .iter()
-                .find_map(|attempt| match attempt.result {
-                    Pass2Result::Crossing(at) => Some(at),
-                    _ => None,
-                })
-            {
-                warn_changed_crossing(&mut warned, group, &group_members, at);
-            }
+            // a sub-group whose every attempt would have changed a crossing keeps the lines the first pass left it: that is a
+            // move given back, and the build is told of it once at the end (spec 5.2). A retry that was kept is a move used
+            reverted.extend(reverted_by_sub(&record.attempts));
             entry.subs.push(record);
             match outcome {
                 Ok((refit, solution, refusals)) => {
@@ -759,6 +818,8 @@ pub fn run(
         }
         pass2.push(entry);
     }
+    // the build is told once what the step gave back, with how many moves and the first of them (spec 5.2)
+    warn_reverted(&reverted);
     // a road the first pass moved can lie across a curve the plain fit widened: the fit is made again with the roads as they
     // stand now (spec 5.3: the moved road lines change the candidate lines), as often as that can matter
     if fit.widening.curves > 0 && moved.iter().any(|entry| entry.kind == Kind::Road) {
@@ -798,6 +859,7 @@ pub fn run(
                 after,
                 ids: report_ids,
                 pass2,
+                reverted,
                 ..CorridorReport::default()
             },
             CorridorCarry {
@@ -827,12 +889,12 @@ pub fn run(
     // a road and a railway that shared a node keep sharing it: the crossing is where it is after the step (spec 5.4, plan
     // Task 13). A node the solve moved the ends of goes with them, and every node is then found on the crossing of its
     // moved lines, which is where a road that moved off the vertex it was drawn on has it
+    let _kept = out_rails.reanchor_shared(&graph.stretches, &built.stretches);
     for (point, node) in &mut out_rails.shared {
         if let Some(at) = nodes.get(node) {
             *point = *at;
         }
     }
-    out_rails.reanchor_shared(&graph.stretches);
     (
         graph,
         out_rails,
@@ -843,6 +905,7 @@ pub fn run(
             dropped: Vec::new(),
             ids: report_ids,
             pass2,
+            reverted,
         },
         CorridorCarry {
             rail_fit: Some(fit),
@@ -879,34 +942,59 @@ fn with_lines(lines: &[Member], moved: &[Vec<Pt>]) -> Vec<Member> {
         .collect()
 }
 
-/// Where the crossings of `lines` are not what they would be once `solution` moved them (spec 5.2): the place a move may not
-/// make or remove a crossing at, or `None` when it leaves every crossing as it is.
-fn crossing_of_move(lines: &[Member], solution: &Solution) -> Option<Pt> {
-    changed_crossing(lines, &with_lines(lines, &solution.lines))
+/// Where the crossings of `lines` are not what they would be once `solution` moved them (spec 5.2): the crossing the move
+/// may not make or remove, with the pass that keeps the lines instead.
+fn crossing_of_move(
+    lines: &[Member],
+    was: &BTreeMap<(usize, usize), usize>,
+    solution: &Solution,
+    pass: RevertedIn,
+) -> Option<Reverted> {
+    changed_crossing(was, lines, &with_lines(lines, &solution.lines), pass)
 }
 
 /// Where the crossings of `before` are not what they are once the lines are moved as `after` has them (spec 5.2: a crossing is
-/// held ten metres either side on both lines, so the step may neither make nor remove one): a place that names the crossing
-/// the move makes or removes, or `None` when the move leaves every crossing as it was.
+/// held ten metres either side on both lines, so the step may neither make nor remove one): the crossing the move makes or
+/// removes, by its place and the two members whose crossing changed, or `None` when the move leaves every crossing as it was.
 ///
-/// Debug and release builds give the same answer, which is why the step checks this in every profile rather than asserting it:
-/// no input may make it panic (see `AGENTS.md`).
-fn changed_crossing(before: &[Member], after: &[Member]) -> Option<Pt> {
-    let was = crossings(before);
+/// `was` is [`crossings`] of `before`, counted once for the lines a move is judged on and compared for every round and attempt
+/// (a frozen round keeps the lines where they are, so its crossings are these). Debug and release builds give the same answer,
+/// which is why the step checks this in every profile rather than asserting it: no input may make it panic (see `AGENTS.md`).
+fn changed_crossing(
+    was: &BTreeMap<(usize, usize), usize>,
+    before: &[Member],
+    after: &[Member],
+    pass: RevertedIn,
+) -> Option<Reverted> {
     let now = crossings(after);
     let mut pairs: BTreeSet<(usize, usize)> = was.keys().copied().collect();
     pairs.extend(now.keys().copied());
     for (i, j) in pairs {
         let count =
             |found: &BTreeMap<(usize, usize), usize>| found.get(&(i, j)).copied().unwrap_or(0);
-        if count(&was) == count(&now) {
+        if count(was) == count(&now) {
             continue;
         }
         if let Some(at) = crossing_of(before, after, (i, j)) {
-            return Some(at);
+            return Some(Reverted {
+                pass,
+                at,
+                members: pair_ids(before, (i, j)),
+            });
         }
     }
     None
+}
+
+/// The ids of the members `pair` of `members`, the lesser id first: the two a warning names.
+fn pair_ids(members: &[Member], pair: (usize, usize)) -> (String, String) {
+    let id = |i: usize| {
+        members
+            .get(i)
+            .map_or_else(String::new, |member| member.id.clone())
+    };
+    let (a, b) = (id(pair.0), id(pair.1));
+    if a <= b { (a, b) } else { (b, a) }
 }
 
 /// The place of the crossing of the members `pair` that a move made or removed: the place of the two lines that the other set
@@ -941,22 +1029,37 @@ fn crossing_of(before: &[Member], after: &[Member], pair: (usize, usize)) -> Opt
     farthest(&now, &was).or_else(|| farthest(&was, &now))
 }
 
-/// Tells the build that a group's move would have changed a crossing, and that the group keeps the lines it is drawn on: once
-/// per build, naming the group and the place, so that a map that meets this is not flooded with one warning per group.
-fn warn_changed_crossing(warned: &mut bool, group: &[usize], members: &[Member], at: Pt) {
-    if *warned {
+/// Tells the build that the step gave moves back because they would have changed a crossing: once per build, with how many and
+/// the first of them — the two members whose crossing changed, its place and what the step kept instead — so that a map that
+/// meets this is not flooded with one warning per group and no later move is hidden by an earlier one. `reverted` is every
+/// move given back, in the order of the groups.
+fn warn_reverted(reverted: &[Reverted]) {
+    let Some(first) = reverted.first() else {
         return;
-    }
-    *warned = true;
-    let ids: Vec<&str> = group
-        .iter()
-        .filter_map(|&i| members.get(i))
-        .map(|member| member.id.as_str())
-        .collect();
+    };
+    let count = reverted.len();
+    let (a, b) = &first.members;
+    let at = first.at;
+    let kept = first.pass.what_it_kept();
     warn!(
-        "the corridor step changed a crossing at ({:.1}, {:.1}): the group of {ids:?} keeps the lines it is drawn on",
+        "the corridor step gave back {count} move(s) that would have changed a crossing: the first at ({:.1}, {:.1}) between {a} and {b}, where {kept}",
         at.0, at.1
     );
+}
+
+/// The crossing a sub-group gave its move back for (spec 5.2): the first attempt that would have changed one, where no attempt
+/// was kept. A move the retry kept is a move the step used, so nothing was given back and nothing is told.
+fn reverted_by_sub(attempts: &[Pass2Attempt]) -> Option<Reverted> {
+    let kept = attempts
+        .iter()
+        .any(|attempt| matches!(attempt.result, Pass2Result::Kept(_)));
+    if kept {
+        return None;
+    }
+    attempts.iter().find_map(|attempt| match &attempt.result {
+        Pass2Result::Crossing(reverted) => Some(reverted.clone()),
+        _ => None,
+    })
 }
 
 /// Whether the member `index` of `members` is a railway.
@@ -1213,6 +1316,23 @@ impl Sub<'_> {
     }
 }
 
+/// The lines a sub-group of the second pass is solved on ([`second_pass`]): the members of `group` as they stand, the ones of
+/// the sub-group free — the railway of a chain with a neighbour freed over its whole line — and every other member held where it
+/// stands, a boundary with no unknowns.
+fn sub_lines(group: &[usize], members: &[Member], sub: &Sub<'_>) -> Vec<Member> {
+    group
+        .iter()
+        .enumerate()
+        .filter_map(|(p, &i)| members.get(i).cloned().map(|member| (p, member)))
+        .map(|(p, mut member)| {
+            let inside = sub.positions.contains(&p);
+            member.whole = inside && sub.whole.get(p).copied().unwrap_or(false);
+            member.free &= inside;
+            member
+        })
+        .collect()
+}
+
 /// The second pass of spec 5.3 for one group of `members`: the railway of the group freed as a whole (every stretch of it, at
 /// [`Params::SECOND`] and, if that is not kept, once at [`Params::RETRY`]), the track fitted again on the moved lines and the
 /// move kept only when that fit has no new gap, kink or left-out stretch (ruling R53) and the group lacks less than `short_m2`.
@@ -1224,6 +1344,9 @@ impl Sub<'_> {
 /// `Ok` is the fit of the moved lines, the solve that was kept and the moves that were not used; `Err` is every move of the
 /// group that was not used, with its cause. Each move that was not used names the member whose line would have been moved. A
 /// move the first attempt refused and the retry kept is not one that was not used.
+///
+/// The crossings the sub-group starts with are counted once, for every round and attempt: a frozen round keeps the lines where
+/// they are, so its crossings are these ones (spec 5.2).
 fn second_pass(
     group: &[usize],
     members: &mut [Member],
@@ -1234,21 +1357,9 @@ fn second_pass(
 ) -> (Settled, usize) {
     let (ground, closure, _) = rules;
     let short_m2 = sub.before_m2;
-    // the railway is freed as a whole: a rail stretch of the chain that has a neighbour is a variable over its whole line, and
-    // so is every stretch joined to it through plain nodes. Only the sub-group is free; the rest of the group is held where
-    // it stands and is a boundary with no unknowns
-    let lines: Vec<Member> = group
-        .iter()
-        .enumerate()
-        .filter_map(|(p, &i)| members.get(i).cloned().map(|member| (p, member)))
-        .map(|(p, mut member)| {
-            let inside = sub.positions.contains(&p);
-            member.whole = inside && sub.whole.get(p).copied().unwrap_or(false);
-            member.free &= inside;
-            member
-        })
-        .collect();
+    let lines = sub_lines(group, members, sub);
     let stretches = pass.group_stretches(group, members);
+    let was = crossings(&lines);
     let mut unknowns = 0_usize;
     let settled = settle(&mut |params| {
         // the chains whose move broke the track are held and the rest is solved again, so that one chain that cannot move
@@ -1289,8 +1400,8 @@ fn second_pass(
                 };
             }
             // the step may neither make nor remove a crossing (spec 5.2): a sub-group whose move would gives its lines back
-            if let Some(at) = crossing_of_move(&held, &solution) {
-                return Attempt::Crossing(at);
+            if let Some(reverted) = crossing_of_move(&held, &was, &solution, RevertedIn::Second) {
+                return Attempt::Crossing(reverted, refused);
             }
             let mut rail_moves = state.kept_rails.clone();
             for (index, line) in &moved_rails {
@@ -1469,8 +1580,9 @@ fn ids_of(lines: &[Member], positions: &BTreeSet<usize>) -> Vec<String> {
 enum Attempt {
     /// The solve left the railway where it is: there is no move to judge.
     NoMove,
-    /// The move would have made or removed a crossing (spec 5.2): where the crossing it would have changed is.
-    Crossing(Pt),
+    /// The move would have made or removed a crossing (spec 5.2): the crossing it would have changed and the moves of the
+    /// chains that were held in the rounds before it, which stay refused like those of `Broken`.
+    Crossing(Reverted, Refused),
     /// The solve failed: the program cannot be posed.
     Failed,
     /// The fit of the moved lines breaks the track (ruling R53): the moves not used, each with the member it would have moved,
@@ -1512,7 +1624,10 @@ fn settle(attempt: &mut dyn FnMut(Params) -> Attempt) -> Settled {
                 note(Pass2Result::Broken(ids, after));
                 refused.extend(found);
             }
-            Attempt::Crossing(at) => note(Pass2Result::Crossing(at)),
+            Attempt::Crossing(reverted, found) => {
+                note(Pass2Result::Crossing(reverted));
+                refused.extend(found);
+            }
             Attempt::NoGain(after) => note(Pass2Result::NoGain(after)),
             Attempt::Kept(fit, solution, kept, held, after) => {
                 note(Pass2Result::Kept(after));
@@ -3012,6 +3127,90 @@ mod tests {
             ("alone", vec![(1000.0, 1000.0), (1100.0, 1000.0)], [20, 21]),
         ]);
         assert_eq!(sub_groups_of(&lines), vec![BTreeSet::from([0, 1, 2])]);
+    }
+
+    /// A move given back for a crossing at `at`, between the members `a` and `b`, by the second pass.
+    fn reverted(at: Pt) -> Reverted {
+        Reverted {
+            pass: RevertedIn::Second,
+            at,
+            members: ("a".to_owned(), "b".to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_sub_group_that_kept_a_move_gave_nothing_back() {
+        // the retry is kept, so the move is one the step used: the crossing of the first attempt is no move given back and the
+        // build is not told of one (I1)
+        let attempts = vec![
+            Pass2Attempt {
+                params: "second",
+                result: Pass2Result::Crossing(reverted((1.0, 2.0))),
+            },
+            Pass2Attempt {
+                params: "retry",
+                result: Pass2Result::Kept(1.0),
+            },
+        ];
+        assert_eq!(reverted_by_sub(&attempts), None);
+    }
+
+    #[test]
+    fn a_sub_group_whose_every_attempt_crossed_gave_its_move_back() {
+        let gave_back = reverted((1.0, 2.0));
+        let attempts = vec![
+            Pass2Attempt {
+                params: "second",
+                result: Pass2Result::Crossing(gave_back.clone()),
+            },
+            Pass2Attempt {
+                params: "retry",
+                result: Pass2Result::NoGain(60.0),
+            },
+        ];
+        assert_eq!(reverted_by_sub(&attempts), Some(gave_back));
+    }
+
+    #[test]
+    fn a_crossing_keeps_the_moves_the_earlier_rounds_held() {
+        // an attempt whose earlier round held a chain that broke the track and then finds a crossing: the chain stays a move
+        // that was not used, as it would be for a break (M3)
+        let held = (0_usize, Cause::RailFitBreaks, "a1".to_owned());
+        let (settled, log) = settle(&mut |params| {
+            if params == Params::SECOND {
+                Attempt::Crossing(reverted((1.0, 2.0)), vec![held.clone()])
+            } else {
+                Attempt::NoGain(60.0)
+            }
+        });
+        assert_eq!(settled.err(), Some(vec![held]));
+        assert!(
+            matches!(
+                log.first().map(|attempt| &attempt.result),
+                Some(Pass2Result::Crossing(_))
+            ),
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn a_crossing_that_a_move_would_change_names_its_two_members() {
+        // a road crosses the rail and is moved 200 m east: the crossing is gone, and what the step tells names the rail and
+        // that road, the lesser id first, and the place it used to cross at (M5)
+        let rail = || Member::rail("r", vec![(0.0, 0.0), (100.0, 0.0)], [1, 2], 5.0, 100.0);
+        let road =
+            |x: f64| Member::road("b-road", vec![(x, -20.0), (x, 20.0)], [10, 11], 6.0, 100.0);
+        let lines = vec![rail(), road(50.0)];
+        let after = vec![rail(), road(250.0)];
+        let was = crossings(&lines);
+        let changed =
+            changed_crossing(&was, &lines, &after, RevertedIn::First).expect("a crossing is gone");
+        assert_eq!(changed.members, ("b-road".to_owned(), "r".to_owned()));
+        assert_eq!(changed.pass, RevertedIn::First);
+        assert!(
+            (changed.at.0 - 50.0).abs() < 1e-9 && changed.at.1.abs() < 1e-9,
+            "{changed:?}"
+        );
     }
 
     #[test]

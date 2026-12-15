@@ -16,8 +16,9 @@ mod common;
 use common::{
     KEPT_ROAD_GAP_M, SECOND_TRACK_X_M, Ways, capture_events, copy_dir, corridor_kept_project,
     corridor_project, doc_of, far_road_project, golden_text, kept_road_project,
-    level_crossing_project, project, project_full, quiet, rail_chain_project, setup,
-    signal_project, stages, tree, two_kept_roads_project, two_tracks_project,
+    leaning_road_project, level_crossing_project, project, project_full, quiet, rail_chain_project,
+    setup, signal_project, stages, tree, two_kept_roads_project, two_reverted_groups_project,
+    two_tracks_project,
 };
 use naves_core::catalog::Family;
 use naves_core::corridor::Kind;
@@ -28,7 +29,7 @@ use naves_core::project::Project;
 use naves_core::roadfit::FitRules;
 use naves_core::validate::Rule;
 use naves_export::build::build_with;
-use naves_export::corridor_stage::{Pass2Group, Pass2Outcome};
+use naves_export::corridor_stage::{Pass2Group, Pass2Outcome, Pass2Skip, RevertedIn};
 use naves_export::generate::{Generated, Stages, generate_with};
 
 /// The clearance a track keeps from the edge of a road, in metres (spec 4.2): what the corridor step makes room for.
@@ -1004,24 +1005,98 @@ fn a_signal_on_a_moved_track_is_made() {
 #[test]
 fn a_group_that_would_change_a_crossing_is_reverted() {
     // the railway is moved away from the held road it lies beside, and the move would take it across the bridge's track on the
-    // other side of it: a crossing is held and the step may neither make nor remove one (spec 5.2), so the group keeps the
-    // lines it is drawn on and the build is told once
+    // other side of it: a crossing is held and the step may neither make nor remove one (spec 5.2), so the sub-group keeps the
+    // lines the first pass left it and the build is told once
     let (_dir, env, proj) = setup();
     let p = two_tracks_project(&proj);
     let (out, said) = capture_events(|| generate_with(&proj, &p, &env.tools(), on(), &quiet));
     let out = out.unwrap();
     let warned: Vec<&String> = said
         .iter()
-        .filter(|said| said.contains("the corridor step changed a crossing at"))
+        .filter(|said| said.contains("would have changed a crossing"))
         .collect();
     assert_eq!(warned.len(), 1, "{said:?}");
+    assert!(warned[0].contains("gave back 1 move"), "{said:?}");
     assert!(warned[0].contains("140:1200-1202"), "{said:?}");
+    assert!(warned[0].contains("142:1220-1221"), "{said:?}");
+    assert!(
+        warned[0].contains("the sub-group keeps the lines the first pass left it"),
+        "{said:?}"
+    );
     let report = out.corridor.as_ref().expect("the corridor step ran");
     assert!(report.moved.is_empty(), "{:?}", report.moved);
+    let gave_back = report.reverted.first().expect("a move was given back");
+    assert_eq!(gave_back.pass, RevertedIn::Second, "{gave_back:?}");
+    assert_eq!(
+        gave_back.members,
+        ("140:1200-1202".to_owned(), "142:1220-1221".to_owned()),
+        "{gave_back:?}"
+    );
+    assert_eq!(report.reverted.len(), 1, "{:?}", report.reverted);
+    assert!(
+        warned[0].contains(&format!(
+            "the first at ({:.1}, {:.1})",
+            gave_back.at.0, gave_back.at.1
+        )),
+        "{said:?}"
+    );
     assert_eq!(
         report.pass2.first().map(Pass2Group::outcome),
         Some(Pass2Outcome::ChangedCrossing),
         "{:?}",
         report.pass2
     );
+}
+
+#[test]
+fn a_road_whose_move_would_change_a_crossing_is_reverted_in_the_first_pass() {
+    // a road is free where a railway is not: the first pass moves it away from the held road it lies beside, and the move would
+    // take it across the bridge's track on the other side of it (spec 5.2). The group keeps the lines it is drawn on, and the
+    // build says so once, naming the two members whose crossing changed
+    let (_dir, env, proj) = setup();
+    let p = leaning_road_project(&proj);
+    let (out, said) = capture_events(|| generate_with(&proj, &p, &env.tools(), on(), &quiet));
+    let out = out.unwrap();
+    let warned: Vec<&String> = said
+        .iter()
+        .filter(|said| said.contains("would have changed a crossing"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{said:?}");
+    assert!(
+        warned[0].contains("the group keeps the lines it is drawn on"),
+        "{said:?}"
+    );
+    let report = out.corridor.as_ref().expect("the corridor step ran");
+    assert!(report.moved.is_empty(), "{:?}", report.moved);
+    assert_eq!(
+        report.reverted.first().map(|reverted| reverted.pass),
+        Some(RevertedIn::First),
+        "{:?}",
+        report.reverted
+    );
+    assert_eq!(
+        report.pass2.first().map(|group| group.skipped),
+        Some(Some(Pass2Skip::Reverted)),
+        "{:?}",
+        report.pass2
+    );
+}
+
+#[test]
+fn a_build_that_gives_back_two_moves_is_told_once_with_the_count() {
+    // two groups whose move would each make a crossing: the build is told once, with both moves and the first place, so that a
+    // later revert is never hidden by an earlier one
+    let (_dir, env, proj) = setup();
+    let p = two_reverted_groups_project(&proj);
+    let (out, said) = capture_events(|| generate_with(&proj, &p, &env.tools(), on(), &quiet));
+    let out = out.unwrap();
+    let warned: Vec<&String> = said
+        .iter()
+        .filter(|said| said.contains("would have changed a crossing"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{said:?}");
+    assert!(warned[0].contains("gave back 2 move"), "{said:?}");
+    let report = out.corridor.as_ref().expect("the corridor step ran");
+    assert_eq!(report.reverted.len(), 2, "{:?}", report.reverted);
+    assert!(report.moved.is_empty(), "{:?}", report.moved);
 }

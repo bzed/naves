@@ -666,73 +666,113 @@ pub fn false_rail_crossings(roads: &RoadGraph, rails: &Rails) -> Vec<FalseCrossi
 /// lines beyond that hold are what a move shifts.
 pub const SHARED_SEARCH_M: f64 = 12.0;
 
+/// How close a line must come to the place a shared node stood to be one of the node's own two lines, in metres: the node is
+/// a vertex both of them have, so a centimetre is generous (the same tolerance that gives a crossing its node again).
+pub const SHARED_NODE_M: f64 = 0.01;
+
 impl Rails {
-    /// Puts every shared node where its road and its railway cross as they are now (spec 5.4, plan Task 13), after the
-    /// corridor step moved the lines around it.
+    /// Puts every shared node where its own road and its own railway cross as they are now (spec 5.4, plan Task 13), after
+    /// the corridor step moved the lines around it.
     ///
-    /// `roads` are the road stretches as the step left them. A node is found on the crossing of a road of `roads` and a
-    /// railway of [`Rails::stretches`] within [`SHARED_SEARCH_M`] of where it stood, along both lines; a node whose two
-    /// lines do not cross that near it keeps its place.
-    pub fn reanchor_shared(&mut self, roads: &[Stretch]) {
+    /// `roads` are the road stretches as the step left them, `drawn` the same stretches as they were drawn. A node's two lines
+    /// are the road of `drawn` and the railway whose line of OpenStreetMap ([`Rails::osm_lines`], which the widening fills)
+    /// pass through the place the node stood ([`SHARED_NODE_M`]); only that one pair is searched for a crossing, so a node
+    /// cannot be carried to the crossing of a parallel line. A node whose two lines are not found crossing within
+    /// [`SHARED_SEARCH_M`] of where it stood keeps its place, and how many did is told once. The number of nodes that kept
+    /// their place is returned.
+    pub fn reanchor_shared(&mut self, roads: &[Stretch], drawn: &[Stretch]) -> usize {
         if self.shared.is_empty() {
-            return;
+            return 0;
         }
-        let rail_bounds: Vec<LineBounds> = self.stretches.iter().map(line_bounds).collect();
-        let road_bounds: Vec<LineBounds> = roads.iter().map(line_bounds).collect();
+        // the line of OpenStreetMap of every railway: the widening moves a rail stretch off the line it is drawn on
+        let rail_lines: Vec<&[(f64, f64)]> = self
+            .stretches
+            .iter()
+            .map(|stretch| {
+                self.osm_lines
+                    .get(&stretch.id)
+                    .map_or(stretch.points.as_slice(), Vec::as_slice)
+            })
+            .collect();
+        let road_bounds: Vec<LineBounds> = drawn.iter().map(line_bounds).collect();
         let mut found: Vec<(f64, f64)> = Vec::with_capacity(self.shared.len());
+        let mut kept = 0_usize;
         for (point, _) in &self.shared {
-            let rails = near_lines(&self.stretches, &rail_bounds, *point);
-            let roads = near_lines(roads, &road_bounds, *point);
-            found.push(crossing_near(&rails, &roads, *point).unwrap_or(*point));
+            let at = node_crossing(
+                &self.stretches,
+                &rail_lines,
+                drawn,
+                &road_bounds,
+                roads,
+                *point,
+            );
+            if let Some(at) = at {
+                found.push(at);
+            } else {
+                kept = kept.saturating_add(1);
+                found.push(*point);
+            }
         }
         for ((point, _), at) in self.shared.iter_mut().zip(found) {
             *point = at;
         }
-    }
-}
-
-/// The stretches of `lines` whose box may come within [`SHARED_SEARCH_M`] of `at`, with the ones whose line really does.
-fn near_lines<'a>(lines: &'a [Stretch], bounds: &[LineBounds], at: (f64, f64)) -> Vec<&'a Stretch> {
-    lines
-        .iter()
-        .zip(bounds)
-        .filter(|(stretch, box_of)| {
-            box_of.0 <= at.0 + SHARED_SEARCH_M
-                && at.0 - SHARED_SEARCH_M <= box_of.2
-                && box_of.1 <= at.1 + SHARED_SEARCH_M
-                && at.1 - SHARED_SEARCH_M <= box_of.3
-                && distance_to_line(&stretch.points, at) <= SHARED_SEARCH_M
-        })
-        .map(|(stretch, _)| stretch)
-        .collect()
-}
-
-/// The place where a road of `roads` and a railway of `rails` cross within [`SHARED_SEARCH_M`] of `was`, along both lines
-/// and in a straight line: the nearest one.
-fn crossing_near(rails: &[&Stretch], roads: &[&Stretch], was: (f64, f64)) -> Option<(f64, f64)> {
-    let mut best: Option<((f64, f64), f64)> = None;
-    for rail in rails {
-        for road in roads {
-            for at in lines_cross_at(&road.points, &rail.points) {
-                let gap = polyline_length(&[was, at]);
-                let along = |s: &Stretch| {
-                    (crate::rail::along_line(&s.points, at)
-                        - crate::rail::along_line(&s.points, was))
-                    .abs()
-                };
-                if gap > SHARED_SEARCH_M
-                    || along(rail) > SHARED_SEARCH_M
-                    || along(road) > SHARED_SEARCH_M
-                {
-                    continue;
-                }
-                if best.is_none_or(|(_, least)| gap < least) {
-                    best = Some((at, gap));
-                }
-            }
+        if kept > 0 {
+            tracing::warn!(
+                "the corridor step left {kept} shared node(s) of a road and a railway where they stood: the two lines no longer cross within {SHARED_SEARCH_M} m of them"
+            );
         }
+        kept
     }
-    best.map(|(at, _)| at)
+}
+
+/// The place where `road` and `rail` cross within [`SHARED_SEARCH_M`] of `was`, along both lines and in a straight line;
+/// the nearer one where they cross twice.
+fn crossing_near(road: &Stretch, rail: &Stretch, was: (f64, f64)) -> Option<(f64, f64)> {
+    let along = |s: &Stretch, at: (f64, f64)| {
+        (crate::rail::along_line(&s.points, at) - crate::rail::along_line(&s.points, was)).abs()
+    };
+    lines_cross_at(&road.points, &rail.points)
+        .into_iter()
+        .filter(|&at| {
+            polyline_length(&[was, at]) <= SHARED_SEARCH_M
+                && along(rail, at) <= SHARED_SEARCH_M
+                && along(road, at) <= SHARED_SEARCH_M
+        })
+        .min_by(|a, b| polyline_length(&[was, *a]).total_cmp(&polyline_length(&[was, *b])))
+}
+
+/// Where the two lines that share the node standing at `was` cross now: the one road of `drawn` and the one railway of
+/// `rails` whose lines pass through `was` (a centimetre, [`SHARED_NODE_M`]), searched for a crossing within
+/// [`SHARED_SEARCH_M`]. `roads` are those roads as the step left them, by id. `None` where no line of either kind runs
+/// through `was`, so that the node's own two cannot be told, or where its own two no longer cross that near it.
+fn node_crossing(
+    rails: &[Stretch],
+    rail_lines: &[&[(f64, f64)]],
+    drawn: &[Stretch],
+    drawn_bounds: &[LineBounds],
+    roads: &[Stretch],
+    was: (f64, f64),
+) -> Option<(f64, f64)> {
+    // the railway whose line of OpenStreetMap passes through the place the node stood
+    let rail = rails
+        .iter()
+        .zip(rail_lines)
+        .find(|(_, line)| distance_to_line(line, was) <= SHARED_NODE_M)?
+        .0;
+    // the road whose line passes through it, as it was drawn, and the same road as the step left it
+    let road = drawn
+        .iter()
+        .zip(drawn_bounds)
+        .find(|(stretch, box_of)| {
+            box_of.0 <= was.0 + SHARED_NODE_M
+                && was.0 - SHARED_NODE_M <= box_of.2
+                && box_of.1 <= was.1 + SHARED_NODE_M
+                && was.1 - SHARED_NODE_M <= box_of.3
+                && distance_to_line(&stretch.points, was) <= SHARED_NODE_M
+        })?
+        .0;
+    let road = roads.iter().find(|moved| moved.id == road.id)?;
+    crossing_near(road, rail, was)
 }
 
 /// `found` with the node of a vertex that a road and a rail shared when the graph was built.

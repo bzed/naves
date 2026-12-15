@@ -22,7 +22,8 @@ use naves_core::netclean::clean;
 use naves_core::osm::OsmWay;
 use naves_core::project::Project;
 use naves_core::roadnet::{
-    NO_NODE, RailNode, RailPointKind, RoadGraph, build_graph, join_rails, rail_points, split_rails,
+    NO_NODE, RailNode, RailPointKind, Rails, RoadGraph, Stretch, build_graph, join_rails,
+    rail_points, split_rails,
 };
 
 fn rail_kind(set: Family, tracks: u8, trackbed_only: bool) -> FeatureKind {
@@ -275,29 +276,85 @@ fn rails_can_be_put_aside_and_back() {
     assert_eq!(join_rails(&roads, &rails), graph);
 }
 
-#[test]
-fn a_shared_node_is_found_where_the_moved_lines_cross() {
-    // a road ends on the rail at the node 2 that the two ways share: the node is where they cross. The corridor step moves
-    // the road aside, so the node has to be found again where the moved road crosses the rail (spec 5.4, plan Task 13),
-    // searched within 12 m of where it stood along both lines
+/// `graph` of a road that ends on the rail at the node 2 that the two ways share, that same road moved `by` metres east, the
+/// roads as they were drawn, and the rails split off it: the shared node is where the two lines cross, within 12 m.
+fn shared_node_of_a_road_moved_by(by: f64) -> (Vec<Stretch>, Vec<Stretch>, Rails) {
     let graph = build_graph(&[
         rail(10, &[1, 2, 3], &[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)]),
         road(20, &[7, 2], &[(100.0, -80.0), (100.0, 0.0)]),
     ]);
+    let (mut roads, rails) = split_rails(&graph);
+    assert_eq!(rails.shared, [((100.0, 0.0), 2)]);
+    let drawn = roads.stretches.clone();
+    for point in &mut roads.stretches[0].points {
+        point.0 += by;
+    }
+    (roads.stretches, drawn, rails)
+}
+
+#[test]
+fn a_shared_node_is_found_where_the_moved_lines_cross() {
+    // the corridor step moves the road aside, so the node has to be found again where the moved road crosses the rail
+    // (spec 5.4, plan Task 13), searched within 12 m of where it stood along both lines. Only the node's own road and its
+    // own rail are searched: 3 m east is still that pair
+    let (roads, drawn, mut rails) = shared_node_of_a_road_moved_by(3.0);
+    assert_eq!(rails.reanchor_shared(&roads, &drawn), 0);
+    assert_eq!(rails.shared, [((103.0, 0.0), 2)]);
+}
+
+#[test]
+fn a_shared_node_keeps_its_place_where_its_two_lines_no_longer_cross() {
+    // 20 m east the road no longer meets the rail within the reach the step looks in: the node keeps the place it stood at
+    // (and the step says how many did), it is not carried to a crossing of another line
+    let (roads, drawn, mut rails) = shared_node_of_a_road_moved_by(20.0);
+    assert_eq!(rails.reanchor_shared(&roads, &drawn), 1);
+    assert_eq!(rails.shared, [((100.0, 0.0), 2)]);
+}
+
+#[test]
+fn the_shared_nodes_that_keep_their_place_are_counted_once() {
+    // two nodes of the same railway, each with a road that ends on it, and both roads moved 20 m east: neither crossing is found
+    // again within the reach the step looks in, and both are counted (the step says so once, with the count)
+    let graph = build_graph(&[
+        rail(10, &[1, 2, 3], &[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)]),
+        road(20, &[7, 1], &[(0.0, -80.0), (0.0, 0.0)]),
+        road(21, &[8, 3], &[(200.0, -80.0), (200.0, 0.0)]),
+    ]);
+    let (mut roads, mut rails) = split_rails(&graph);
+    assert_eq!(rails.shared, [((0.0, 0.0), 1), ((200.0, 0.0), 3)]);
+    let drawn = roads.stretches.clone();
+    for stretch in &mut roads.stretches {
+        for point in &mut stretch.points {
+            point.0 += 20.0;
+        }
+    }
+    assert_eq!(rails.reanchor_shared(&roads.stretches, &drawn), 2);
+    assert_eq!(rails.shared, [((0.0, 0.0), 1), ((200.0, 0.0), 3)]);
+}
+
+#[test]
+fn a_shared_node_is_not_carried_to_the_crossing_of_a_parallel_line() {
+    // a second road crosses the rail 2 m from where the node stood, and the node's own road is moved 9 m east: the node goes
+    // to where its own road crosses the rail, not to the nearer crossing of the other road
+    let graph = build_graph(&[
+        rail(10, &[1, 2, 3], &[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)]),
+        road(20, &[7, 2], &[(100.0, -80.0), (100.0, 0.0)]),
+        // 1 m east of the node, reaching the rail at (102, 0): a crossing of its own
+        road_of(21, Family::Asf3, &[8, 9], &[(102.0, -60.0), (102.0, 0.0)]),
+    ]);
     let (mut roads, mut rails) = split_rails(&graph);
     assert_eq!(rails.shared, [((100.0, 0.0), 2)]);
-    // the road stands 3 m east of where it was drawn: the two lines cross at (103, 0)
-    for point in &mut roads.stretches[0].points {
-        point.0 += 3.0;
+    let drawn = roads.stretches.clone();
+    let own = roads
+        .stretches
+        .iter_mut()
+        .find(|stretch| stretch.id.starts_with("20:"))
+        .expect("the node's own road");
+    for point in &mut own.points {
+        point.0 += 9.0;
     }
-    rails.reanchor_shared(&roads.stretches);
-    assert_eq!(rails.shared, [((103.0, 0.0), 2)]);
-    // and one 20 m further along the rail is out of the reach the step looks in: the node keeps its place
-    for point in &mut roads.stretches[0].points {
-        point.0 += 17.0;
-    }
-    rails.reanchor_shared(&roads.stretches);
-    assert_eq!(rails.shared, [((103.0, 0.0), 2)]);
+    assert_eq!(rails.reanchor_shared(&roads.stretches, &drawn), 0);
+    assert_eq!(rails.shared, [((109.0, 0.0), 2)]);
 }
 
 #[test]
