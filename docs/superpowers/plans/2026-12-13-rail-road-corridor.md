@@ -57,7 +57,7 @@ its). Background: `docs/research/2026-12-12-railways-results.md`,
     intermittent, ditch, drain) bed 1.5, depth 0.4, bank 1.0; an OSM `width` replaces the bed width;
   - slope room cap `SLOPE_ROOM_MAX_M` 6.0; sample step `STEP_M` 4.0; neighbour reach `room + 20.0`; free part of a
     member: its group plus `TAPER_M` 60.0 each side;
-  - weights: road `width / 6.0`, creek 1.0, stream 2.0, river 8.0, rail 16.0; `EARTH` 1.0; slack cost `1e4`;
+  - weights: road `width / 6.0`, creek 1.0, stream 2.0, river 8.0, rail 16.0; `EARTH` 20.0 for water, `ROAD_EARTH` 1.0 for roads, rails and extras (Task 10 ruling, spec 4.4); slack cost `1e4`;
   - furthest move: road 20.0, rail 8.0 (`railclear::MAX_PUSH_M`), stream and creek 10.0, river 6.0;
   - holds: 25.0 m at bridges and tunnels (`reroute::PLAN_BRIDGE_HOLD_M`), 10.0 m at crossings
     (`reroute::PLAN_CROSSING_END_M`);
@@ -826,8 +826,8 @@ proptest! { fn members_never_swap_sides_and_stay_finite(..) }   // fixed seed; c
 **Files:** Modify `crates/naves-core/src/corridor/solve.rs`; Test `crates/naves-core/tests/corridor.rs`
 
 **Interfaces:**
-- Produces (in `solve`): with `ground`, the cost term `EARTH × width × (g_i × o)²`, `g_i` from the ground 4 m left
-  and right of the sample; `pub const EARTH: f64 = 1.0`. Water members with `free: true` take part (they are built
+- Produces (in `solve`): with `ground`, the cost term `EARTH(m) × width × (g_i × o)²`, `g_i` from the ground 4 m left
+  and right of the sample; `EARTH` (20.0, water) and `ROAD_EARTH` (1.0, roads, rails, extras) in `corridor.rs`. Water members with `free: true` take part (they are built
   free only from Task 17 on; here by hand in tests).
 
 - [ ] **Step 1: failing tests**: `on_level_ground_a_stream_moves_half_as_far_as_a_six_metre_road` (ratio within

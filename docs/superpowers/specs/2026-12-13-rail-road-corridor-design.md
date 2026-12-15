@@ -163,7 +163,9 @@ standing there would be pushed into it.
 wherever it goes and has to keep falling, and **1 for roads, rails and extras**, whose profile follows the ground. So a
 channel that would climb stays and the road beside it moves, while a road on a side slope still weighs little more than
 its own weight — the term is left in for the road so that it is not pushed up a rock face when the other member is on the
-flat.
+flat. A rock face is ground steeper than about 1:1: up to that a road cut into the bank is cheaper than moving a river
+(a 6 m road's earth matches a river's weight 8 at a slope of about 1.08), so beside a river on the flat the road moves
+into a 1:1 bank further than the river moves; beside a stream or a ditch the road still gives way less than they do.
 
 With two members sharing a shortfall `s` on level ground, the moves split as `o(a) : o(b) = weight(b) : weight(a)`.
 
