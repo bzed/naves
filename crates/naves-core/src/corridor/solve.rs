@@ -30,13 +30,22 @@
 //! move. With [`Params::rails_free`] the railway additionally moves no more than [`Params::rail_slope_per_m`] per metre along
 //! its line, and no tighter than [`Params::rail_radius_factor`] times its tightest arc.
 //!
+//! A pair's room is asked **once per metre of it**: the rows are posed from the first member's samples, one for each, and the
+//! second member's own samples get a row only where the first's sample cannot cover their metre — its foot on the second's
+//! line is an end of that line, or the second reaches past the end of the first. Two members whose samples are offset would
+//! otherwise ask the same metre twice, once from each side, and a member would then weigh twice as much per metre against a
+//! grid that lines up.
+//!
 //! Two things are added on top of the spec's rows. A lake, a pond or a river drawn as an area is an [`super::Obstacle`]
 //! that never moves (spec 4.3), so it has a room row of its own with its move fixed at zero: its room is made by the member
 //! that runs beside it, and a member that is clear of it before the solve gets the row as well, so that no move of it can
 //! take it into the room it does not need to give up. That row never gets worse than it was before the solve — its slack is
-//! bounded by `min(need, max(0, need + ROOM_SLACK_M − distance))`, so it may give up the room a member already lacks there and
-//! not a centimetre more, and `o = 0` satisfies it, so no lake can ever make a group infeasible. A lake never moves and
-//! nothing is ever pushed deeper into one; a shortfall that is already there may shrink. And where the room depends on the height between two members (spec
+//! bounded by `max(0, need + ROOM_SLACK_M − distance)`, so it may give up the room a member already lacks there and not a
+//! centimetre more, and `o = 0` satisfies it wherever the sample stands, so no lake can ever make a group infeasible. A lake
+//! never moves and nothing is ever pushed deeper into one; a shortfall that is already there may shrink. [[`super::measure`]'s
+//! even-odd test decides whether a sample is **inside** the outline; there the distance is negative — the depth of the sample
+//! in the water — and the row asks for the way out, so a road that OpenStreetMap draws a riverbank over is moved out of the
+//! lake instead of deeper into it, and the room it lacks in the meantime is reported. And where the room depends on the height between two members (spec
 //! 4.2), a row asks for the room with the slope of the ground only where a pair would be short with it — the neighbourhood
 //! itself is decided on level ground (the plan's ruling), so a row does not ask for slope room the measurement would not
 //! report.
@@ -47,7 +56,7 @@
 //! come [`super::neighbours`]' own order, which is sorted, and the rows are built in the order of the members — and it runs
 //! on one thread, so the same group gives the same bits (plan Task 11 solves the groups in parallel).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::qp::{self, Problem, Row};
 use crate::railclear::{SHORT_TOLERANCE_M, densify, nearest};
@@ -174,8 +183,11 @@ pub fn solve(
         cursor += ids.iter().filter(|id| id.is_some()).count();
     }
     let mut rooms: Vec<Requirement> = Vec::new();
+    // the sample of each member that already has the row of its metre: a pair is covered once, whichever side of it the
+    // row is posed from
+    let mut covered: BTreeSet<(usize, usize)> = BTreeSet::new();
     for &pair in &pairs {
-        if let Some(room) = neighbour_room(pair, members, &walks, &unknown, ground) {
+        if let Some(room) = neighbour_room(pair, members, &walks, &unknown, ground, &mut covered) {
             rooms.push(room);
         }
     }
@@ -210,7 +222,11 @@ pub fn solve(
             if let (Some(Some(before)), Some(Some(here))) = (ids.get(k - 1), ids.get(k))
                 && both_free
             {
-                problem.add_square(SHIFT_COST, &[(*before, 1.0), (*here, -1.0)], 0.0);
+                problem.add_square(
+                    SHIFT_COST * share_m(walk, k),
+                    &[(*before, 1.0), (*here, -1.0)],
+                    0.0,
+                );
             }
         }
     }
@@ -456,7 +472,7 @@ fn against(members: &[Member], walks: &[Walked], obstacles: &[Obstacle]) -> Vec<
                 if beyond(*bounds, at, reach) {
                     continue;
                 }
-                let Some((foot, distance)) = nearest(at, &obstacle.outline) else {
+                let Some((foot, distance)) = from_outline(&obstacle.outline, at) else {
                     continue;
                 };
                 let need = need_of(member, walk, k, foot, obstacle);
@@ -524,6 +540,19 @@ fn normal_side(walk: &Walked, k: usize, to: Pt) -> bool {
     normal.0 * (to.0 - at.0) + normal.1 * (to.1 - at.1) > 0.0
 }
 
+/// The nearest point of an obstacle's outline to `at` and how far it stands from it, negative where `at` lies inside the
+/// outline: the depth of a sample that is in the water, so that its row of room is the way out and not another metre deeper
+/// in. `None` for an outline without a segment.
+fn from_outline(outline: &[Pt], at: Pt) -> Option<(Pt, f64)> {
+    let (foot, distance) = nearest(at, outline)?;
+    let signed = if super::measure::inside_outline(outline, at) {
+        -distance
+    } else {
+        distance
+    };
+    Some((foot, signed))
+}
+
 /// Whether `q` is the first or the last point of `line`.
 fn at_an_end(line: &[Pt], q: Pt) -> bool {
     line.first()
@@ -559,12 +588,15 @@ struct Requirement {
     cap: Option<f64>,
 }
 
-/// The room of one neighbour pair, `None` where no row can be posed.
+/// The room of one neighbour pair, `None` where the pair's metre is covered already or no row can be posed for it.
 ///
-/// The row is measured from the first member's sample to the second's line. Where that foot is an end of the second's line —
-/// which is what a road's own end looks like from the track beside it — the row is measured from the second's sample to the
-/// first's line instead, where the foot is inside it; otherwise the two ends of a line would be the places of it that never
-/// have to make their room, and a road beside a track would sag back at both ends by however the two sample sets fall.
+/// The row is posed from the first member's sample, so that a metre of the pair is one row and its cost does not depend on how
+/// the two sample grids fall: the samples of a member are one per [`super::STEP_M`] and each row is weighed by the length of
+/// line its sample stands for, so a pair costs the same per metre whether the grids line up or not. The second member's own
+/// sample gets a row only where the first cannot cover it — the foot of the first's sample on the second's line is an end of
+/// that line, which is what a road's own ends look like from the track beside it, or the second's sample lies beyond the end
+/// of the first's line, where no sample of the first reaches it. Otherwise the two sample sets would pose two rows for the
+/// same metre wherever they are offset from each other.
 ///
 /// A road that dead-ends inside the other member's room at an angle has no row at all: the foot of the pair on one line is
 /// that line's end, and the other's sample's foot is the road's own end. Nothing can be asked of it here, so the room it
@@ -576,9 +608,30 @@ fn neighbour_room(
     walks: &[Walked],
     unknown: &[Vec<Option<usize>>],
     ground: Option<&Ground<'_>>,
+    covered: &mut BTreeSet<(usize, usize)>,
 ) -> Option<Requirement> {
-    room_from(pair, true, members, walks, unknown, ground)
-        .or_else(|| room_from(pair, false, members, walks, unknown, ground))
+    let (first, first_sample, second, second_sample) = pair;
+    let first_at = *walks.get(first)?.at.get(first_sample)?;
+    let second_at = *walks.get(second)?.at.get(second_sample)?;
+    let first_line = &members.get(first)?.line;
+    let second_line = &members.get(second)?.line;
+    let first_covers =
+        nearest(first_at, second_line).is_some_and(|(foot, _)| !at_an_end(second_line, foot));
+    // the second's sample is beyond the end of the first's line: the first's samples stop short of its metre
+    let second_needs =
+        nearest(second_at, first_line).is_some_and(|(foot, _)| at_an_end(first_line, foot));
+    // the second's own sample gets the row where the first's cannot cover its metre, and where the first's foot on the second
+    // is that line's end — a road's own ends, or a second line reaching past the end of the first
+    if (!first_covers || second_needs)
+        && covered.insert((second, second_sample))
+        && let Some(room) = room_from(pair, false, members, walks, unknown, ground)
+    {
+        return Some(room);
+    }
+    if first_covers && covered.insert((first, first_sample)) {
+        return room_from(pair, true, members, walks, unknown, ground);
+    }
+    None
 }
 
 /// The room row of one neighbour pair, measured from its first member to its second with `toward_second`, or from the second
@@ -771,7 +824,7 @@ fn obstacle_rooms(
                 if beyond(*bounds, at, room + length_m(obstacle.margin_m) + max_move) {
                     continue;
                 }
-                let Some((foot, distance)) = nearest(at, &obstacle.outline) else {
+                let Some((foot, distance)) = from_outline(&obstacle.outline, at) else {
                     continue;
                 };
                 let need = need_of(member, walk, k, foot, obstacle);
@@ -780,19 +833,26 @@ fn obstacle_rooms(
                 }
                 let normal = walk.normal.get(k).copied().unwrap_or((0.0, 0.0));
                 let read = unit(at, foot);
-                let towards = if distance < NO_DIRECTION_M || (read.0 == 0.0 && read.1 == 0.0) {
+                let towards = if distance.abs() < NO_DIRECTION_M || (read.0 == 0.0 && read.1 == 0.0)
+                {
                     (-normal.0, -normal.1)
                 } else {
                     read
                 };
+                // outside the outline a move towards it loses room; inside it, where the distance is the depth, a move
+                // towards the outline point is the way out of the water
+                let sign = if distance < 0.0 { 1.0 } else { -1.0 };
                 out.push(Requirement {
-                    terms: vec![(id, -(towards.0 * normal.0 + towards.1 * normal.1))],
+                    terms: vec![(id, sign * (towards.0 * normal.0 + towards.1 * normal.1))],
                     distance,
                     need,
                     share_m: share_m(walk, k),
                     // an obstacle never moves (spec 4.3), so no move of a member may make its shortfall deeper than it is
-                    // already: the row may give up the room it stands short of today and not a centimetre more
-                    cap: Some((need + ROOM_SLACK_M - distance).clamp(0.0, need)),
+                    // already: the row may give up the room it stands short of today and not a centimetre more. The cap is
+                    // not held to the room itself — a sample inside the water, or one within ROOM_SLACK_M of the outline,
+                    // would otherwise have to move for the row to be met, and a group must always be solvable where the
+                    // lines stand
+                    cap: Some((need + ROOM_SLACK_M - distance).max(0.0)),
                 });
             }
         }
@@ -815,11 +875,13 @@ fn push_room_row(problem: &mut Problem, slack: usize, room: &Requirement) {
         hi: f64::INFINITY,
     });
     // the slack is bounded by the room itself: what keeps a member on its side, and no crossing appears or disappears. A row
-    // that may not get worse than it was carries the smaller bound of the two
+    // that may not get worse than it was carries its own bound, which for a sample already inside an obstacle is deeper than
+    // the room and for one that stands within ROOM_SLACK_M of it a little wider — the room of the model is what a row gives
+    // up, and a metre of it is not worth a group that cannot be solved
     problem.rows.push(Row {
         terms: vec![(slack, 1.0)],
         lo: 0.0,
-        hi: room.cap.map_or(room.need, |cap| cap.min(room.need)),
+        hi: room.cap.unwrap_or(room.need),
     });
     // a slack is a length of line that lacks its room, and its cost is per metre of it: a pair that gets a row from each
     // sample and a pair that gets one weigh the same, however the two sample grids fall

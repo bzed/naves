@@ -1071,15 +1071,10 @@ fn lake_at(y: f64) -> Obstacle {
 
 #[test]
 fn the_same_pair_moves_the_same_however_the_sample_grids_fall() {
-    // the track is sampled every 4 m from 0, so a road from 50 has its samples halfway between the track's and a pair gets a
-    // row from each of them, while a road from 52 lines the two grids up and gets one row per pair. Both ends stay where they
-    // are, so only the sample phase differs. The rows of a member are weighed by the length of line they stand for, so the two
-    // weigh the same per metre of line and split the room the same way: 6 mm and 1 mm apart here.
-    //
-    // This is a guarantee, not a red: at this size the row count decided little either way (1.6 mm and 0.8 mm before the
-    // weighing became per metre), and where it decided more — a short road whose ends taper — the difference is the taper and
-    // the 5 cm the moved line is simplified to, not the cost. What the weighing buys is that no such case can any longer be
-    // decided by how two sample grids happen to fall together.
+    // the track is sampled every 4 m from 0, so a road from 50 has its samples halfway between the track's while a road from
+    // 52 lines them up. The room of the pair is asked at the track's samples, one row per sample, each weighed by the 4 m of
+    // line it stands for, so the road's move is the same either way: 0.1 mm apart here. The track is held, so nothing but the
+    // grid can decide the move; the two sides squeezing a road between them is `a_road_squeezed_by_two_tracks_…`.
     let offset = solve(
         &[
             rail(),
@@ -1087,7 +1082,7 @@ fn the_same_pair_moves_the_same_however_the_sample_grids_fall() {
         ],
         &[],
         None,
-        Params::SECOND,
+        Params::FIRST,
     )
     .unwrap();
     let aligned = solve(
@@ -1097,7 +1092,7 @@ fn the_same_pair_moves_the_same_however_the_sample_grids_fall() {
         ],
         &[],
         None,
-        Params::SECOND,
+        Params::FIRST,
     )
     .unwrap();
     for (one, other) in offset.moved_m.iter().zip(&aligned.moved_m) {
@@ -1106,6 +1101,104 @@ fn the_same_pair_moves_the_same_however_the_sample_grids_fall() {
             "the grids decide the move: {one} against {other}"
         );
     }
+}
+
+#[test]
+fn a_road_squeezed_by_two_tracks_stays_centred_whatever_the_grids_do() {
+    // two held tracks 14 m apart with a road between them, 9.1 m of room needed to each: it cannot have both, so the same
+    // shortfall is given up on each side and the road stays where it is. A metre of room must not cost more on one side
+    // because the two sample grids happen to fall together there: the samples of a track are 4 m apart from 0 or from 2, the
+    // road's from 50, so it is offset from a track at 0 and lined up with one at 2.
+    for (south, north) in [(0.0, 0.0), (0.0, 2.0), (2.0, 2.0)] {
+        let members = vec![
+            Member::rail("south", across(south, 400.0, 0.0), NONE, 5.0, 115.0),
+            Member::rail("north", across(north, 400.0, 14.0), NONE, 5.0, 115.0),
+            Member::road("road", across(50.0, 350.0, 7.0), NONE, 6.0, 12.0),
+        ];
+        let s = solve(&members, &[], None, Params::FIRST).unwrap();
+        let y = y_at(&s.lines[2], 200.0);
+        assert!(
+            (y - 7.0).abs() <= 0.05,
+            "the grids decide the squeeze: the road is at {y} m with the tracks at {south} and {north}"
+        );
+    }
+}
+
+#[test]
+fn a_road_inside_a_lake_is_moved_out_of_it_and_never_deeper() {
+    // the lake's body lies north of its shore at y = 1 and the road runs at y = 2, a metre inside the water: its room lies
+    // south of it, so the road has to leave the lake, not sink further into it
+    let lake = lake_at(1.0);
+    let members = vec![Member::road(
+        "road",
+        across(100.0, 300.0, 2.0),
+        NONE,
+        6.0,
+        12.0,
+    )];
+    let s = solve(&members, std::slice::from_ref(&lake), None, Params::FIRST).unwrap();
+    let y = y_at(&s.lines[0], 200.0);
+    assert!(y < 2.0, "the road sank to {y} m, deeper into the lake");
+    // free to leave it, it takes the 5.5 m of room it needs and stands out of the water
+    let distance = min_distance(&s.lines[0], &lake.outline);
+    assert!(distance >= 5.5, "the road is {distance} m from the shore");
+    assert_eq!(s.left, Vec::new());
+    // held to 2 m of move it cannot have its room, and what it lacks is reported against the lake
+    let mut held = members.clone();
+    held[0].max_move_m = 2.0;
+    let s = solve(&held, std::slice::from_ref(&lake), None, Params::FIRST).unwrap();
+    let y = y_at(&s.lines[0], 200.0);
+    assert!(y < 2.0, "the road sank to {y} m, deeper into the lake");
+    assert!(
+        s.left.iter().any(|run| run.a == 0 && run.b == 1),
+        "the lake's shortfall is not reported: {:?}",
+        s.left
+    );
+}
+
+#[test]
+fn two_outlines_facing_a_road_under_a_hand_span_leave_the_group_solvable() {
+    // a road on a causeway with water 5 cm on either side: neither room can be made and both have to be given up, so what
+    // keeps the group from being abandoned is that a slack may reach past the room of the model
+    let causeway = Obstacle {
+        id: "north".to_owned(),
+        outline: vec![
+            (0.0, 0.05),
+            (400.0, 0.05),
+            (400.0, 40.0),
+            (0.0, 40.0),
+            (0.0, 0.05),
+        ],
+        margin_m: 1.0,
+    };
+    let south = Obstacle {
+        id: "south".to_owned(),
+        outline: vec![
+            (0.0, -0.05),
+            (0.0, -40.0),
+            (400.0, -40.0),
+            (400.0, -0.05),
+            (0.0, -0.05),
+        ],
+        margin_m: 1.0,
+    };
+    let members = vec![
+        Member::road("road", across(100.0, 300.0, 0.0), NONE, 6.0, 12.0),
+        Member::road("other", across(100.0, 300.0, 50.0), NONE, 6.0, 12.0),
+    ];
+    let shore = lake_at(55.0);
+    let obstacles = vec![causeway, south, shore];
+    let s = solve(&members, &obstacles, None, Params::FIRST).unwrap();
+    // the other road has a lake of its own to keep clear of, which the group has to solve for
+    assert!(
+        s.moved_m[1] > 0.4,
+        "the group was abandoned: the other road moved {}",
+        s.moved_m[1]
+    );
+    assert!(
+        y_at(&s.lines[0], 200.0).abs() < 0.15,
+        "the causeway road left its causeway"
+    );
 }
 
 #[test]

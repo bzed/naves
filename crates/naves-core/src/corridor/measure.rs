@@ -433,8 +433,41 @@ fn behind(
     };
     let half = member.half_at(sample.along_m, side);
     let need = half + length(member.margin_m) + length(obstacle.margin_m);
-    let short_m = need - d;
-    (short_m > SHORT_TOLERANCE_M).then_some((short_m, d - half))
+    // inside the outline the sample is in the water and short of its room by the depth as well as by the room
+    let signed = if inside_outline(&obstacle.outline, sample.at) {
+        -d
+    } else {
+        d
+    };
+    let short_m = need - signed;
+    (short_m > SHORT_TOLERANCE_M).then_some((short_m, signed - half))
+}
+
+/// Whether `at` lies inside the closed outline of an obstacle, by the even-odd rule: a ray is cast east and every edge of
+/// the outline that crosses it is counted. An edge crosses where its two ends lie on different sides of the ray's y and the
+/// edge is east of the point at that y. The answer depends on the order of the outline's points and on nothing else, so the
+/// same outline gives the same answer on every run.
+///
+/// A member's own line is a line of the map and an obstacle's outline is an area of it, and the two overlap wherever
+/// OpenStreetMap draws a riverbank or a lake over the road along it: a sample of a member that is inside the outline is in the
+/// water, and the room it needs lies outside it.
+pub(crate) fn inside_outline(outline: &[Pt], at: Pt) -> bool {
+    let mut inside = false;
+    let mut before = match outline.last() {
+        Some(&last) if outline.len() >= 3 => last,
+        _ => return false,
+    };
+    for &here in outline {
+        // the two ends on different sides of the ray: the division below cannot be by zero
+        if (here.1 > at.1) != (before.1 > at.1) {
+            let east = here.0 + (at.1 - here.1) / (before.1 - here.1) * (before.0 - here.0);
+            if at.0 < east {
+                inside = !inside;
+            }
+        }
+        before = here;
+    }
+    inside
 }
 
 /// `value` as a length of the model: a finite, non-negative number, and 0.0 for anything else.
