@@ -183,9 +183,9 @@ pub fn solve(
         cursor += ids.iter().filter(|id| id.is_some()).count();
     }
     let mut rooms: Vec<Requirement> = Vec::new();
-    // the sample of each member that already has the row of its metre: a pair is covered once, whichever side of it the
-    // row is posed from
-    let mut covered: BTreeSet<(usize, usize)> = BTreeSet::new();
+    // the sample of each member that already has the row of its metre towards each partner: a pair is covered once, whichever
+    // side of it the row is posed from, and a sample's row to one partner leaves its rows to the others
+    let mut covered: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
     for &pair in &pairs {
         if let Some(room) = neighbour_room(pair, members, &walks, &unknown, ground, &mut covered) {
             rooms.push(room);
@@ -336,16 +336,24 @@ impl Walked {
         };
         self.along_m
             .iter()
-            .map(|&along| {
-                lo <= along
-                    && along <= hi
-                    && !member
-                        .holds
-                        .iter()
-                        .any(|hold| hold.from_m <= along && along <= hold.to_m)
-            })
+            .map(|&along| lo <= along && along <= hi && !is_held(member, along))
             .collect()
     }
+
+    /// Whether a [`super::Hold`] covers sample `k`.
+    fn held(&self, member: &Member, k: usize) -> bool {
+        self.along_m
+            .get(k)
+            .is_some_and(|&along| is_held(member, along))
+    }
+}
+
+/// Whether a [`super::Hold`] of `member` covers the length `along` metres from its start.
+fn is_held(member: &Member, along: f64) -> bool {
+    member
+        .holds
+        .iter()
+        .any(|hold| hold.from_m <= along && along <= hold.to_m)
 }
 
 /// The direction of `points` at sample `k` as a unit vector: towards the sample after it, or towards the one before it where
@@ -466,6 +474,10 @@ fn against(members: &[Member], walks: &[Walked], obstacles: &[Obstacle]) -> Vec<
     let mut out: Vec<Against> = Vec::new();
     for (index, (member, walk)) in members.iter().zip(walks).enumerate() {
         for (k, &at) in walk.at.iter().enumerate() {
+            // a held sample (a bridge, a ford) lies inside a river area by design: it opens no free window
+            if walk.held(member, k) {
+                continue;
+            }
             let room = widest(member, walk, k);
             for (obstacle, bounds) in obstacles.iter().zip(&boxes) {
                 let reach = room + length_m(obstacle.margin_m);
@@ -608,7 +620,7 @@ fn neighbour_room(
     walks: &[Walked],
     unknown: &[Vec<Option<usize>>],
     ground: Option<&Ground<'_>>,
-    covered: &mut BTreeSet<(usize, usize)>,
+    covered: &mut BTreeSet<(usize, usize, usize)>,
 ) -> Option<Requirement> {
     let (first, first_sample, second, second_sample) = pair;
     let first_at = *walks.get(first)?.at.get(first_sample)?;
@@ -623,12 +635,12 @@ fn neighbour_room(
     // the second's own sample gets the row where the first's cannot cover its metre, and where the first's foot on the second
     // is that line's end — a road's own ends, or a second line reaching past the end of the first
     if (!first_covers || second_needs)
-        && covered.insert((second, second_sample))
+        && covered.insert((second, second_sample, first))
         && let Some(room) = room_from(pair, false, members, walks, unknown, ground)
     {
         return Some(room);
     }
-    if first_covers && covered.insert((first, first_sample)) {
+    if first_covers && covered.insert((first, first_sample, second)) {
         return room_from(pair, true, members, walks, unknown, ground);
     }
     None

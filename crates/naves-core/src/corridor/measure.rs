@@ -107,7 +107,30 @@ pub fn conflicts(
         let mut open: BTreeMap<usize, Running> = BTreeMap::new();
         for sample in &walk.samples {
             let mut short_here: Vec<usize> = Vec::new();
-            for (owner, foot, d, along) in index.nearest_each(sample.at, reach) {
+            // a held sample (a bridge, a ford) lies inside an area obstacle by design: it is measured against members only
+            let held = member
+                .holds
+                .iter()
+                .any(|hold| hold.from_m <= sample.along_m && sample.along_m <= hold.to_m);
+            let mut found_here = index.nearest_each(sample.at, reach);
+            if !held {
+                // an outline further away than the reach that the sample is inside of: the R-tree radius does not find it
+                for (o, obstacle) in obstacles.iter().enumerate() {
+                    let known = found_here
+                        .iter()
+                        .any(|(owner, ..)| *owner == Owner::Obstacle(o));
+                    if known || !in_box(&obstacle.outline, sample.at) {
+                        continue;
+                    }
+                    if !inside_outline(&obstacle.outline, sample.at) {
+                        continue;
+                    }
+                    if let Some((foot, d)) = nearest(sample.at, &obstacle.outline) {
+                        found_here.push((Owner::Obstacle(o), foot, d, 0.0));
+                    }
+                }
+            }
+            for (owner, foot, d, along) in found_here {
                 let found = match owner {
                     Owner::Member(j) if j > i => {
                         let (Some(other), Some(other_walk)) = (members.get(j), walks.get(j)) else {
@@ -128,6 +151,7 @@ pub fn conflicts(
                             .map(|(short_m, gap_m)| (j, short_m, gap_m))
                     }
                     Owner::Member(_) => continue,
+                    Owner::Obstacle(_) if held => continue,
                     Owner::Obstacle(o) => obstacles.get(o).and_then(|obstacle| {
                         behind(member, sample, obstacle, foot, d)
                             .map(|(short_m, gap_m)| (members.len() + o, short_m, gap_m))
@@ -441,6 +465,19 @@ fn behind(
     };
     let short_m = need - signed;
     (short_m > SHORT_TOLERANCE_M).then_some((short_m, signed - half))
+}
+
+/// Whether `at` lies inside the bounding box of `outline`.
+fn in_box(outline: &[Pt], at: Pt) -> bool {
+    let Some(first) = outline.first() else {
+        return false;
+    };
+    let (mut min, mut max) = (*first, *first);
+    for p in outline {
+        min = (min.0.min(p.0), min.1.min(p.1));
+        max = (max.0.max(p.0), max.1.max(p.1));
+    }
+    min.0 <= at.0 && at.0 <= max.0 && min.1 <= at.1 && at.1 <= max.1
 }
 
 /// Whether `at` lies inside the closed outline of an obstacle, by the even-odd rule: a ray is cast east and every edge of

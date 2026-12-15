@@ -1267,6 +1267,97 @@ fn a_platform_is_read_where_the_foot_is_and_not_at_the_nearest_sample() {
 }
 
 #[test]
+fn a_track_between_two_roads_gives_each_of_them_its_room() {
+    // a held track with a road 2 m north and another 2 m south: every sample of the track has a row to each of them. A sample
+    // that had its row to one partner and none to the other left the second road where it was
+    for roads_first in [false, true] {
+        let north = Member::road("north", across(50.0, 350.0, 2.0), NONE, 6.0, 12.0);
+        let south = Member::road("south", across(50.0, 350.0, -2.0), NONE, 6.0, 12.0);
+        let members = if roads_first {
+            vec![north, south, rail()]
+        } else {
+            vec![rail(), north, south]
+        };
+        let (n, s_at) = if roads_first { (0, 1) } else { (1, 2) };
+        let s = solve(&members, &[], None, Params::FIRST).unwrap();
+        let north_y = y_at(&s.lines[n], 200.0);
+        let south_y = y_at(&s.lines[s_at], 200.0);
+        assert!(north_y >= 9.0, "the north road is at {north_y} m");
+        assert!(south_y <= -9.0, "the south road is at {south_y} m");
+        assert!(s.left.is_empty(), "{:?}", s.left);
+    }
+}
+
+/// A river area 40 m wide (x 180 to 220) with a 2 m margin, crossed obliquely by a road from (0, 0) to (400, 60), which is
+/// held 25 m either side of the part inside the outline: a bridge.
+fn bridge_over_a_river() -> (Member, Obstacle) {
+    let river = Obstacle {
+        id: "river".to_owned(),
+        outline: vec![
+            (180.0, -200.0),
+            (220.0, -200.0),
+            (220.0, 200.0),
+            (180.0, 200.0),
+            (180.0, -200.0),
+        ],
+        margin_m: 2.0,
+    };
+    let mut road = Member::road("road", vec![(0.0, 0.0), (400.0, 60.0)], NONE, 6.0, 12.0);
+    let length = 400.0_f64.hypot(60.0);
+    let (enter, leave) = (180.0 / 400.0 * length, 220.0 / 400.0 * length);
+    road.holds.push(Hold {
+        from_m: enter - 25.0,
+        to_m: leave + 25.0,
+        cause: Cause::Bridge,
+        by: "bridge".to_owned(),
+    });
+    (road, river)
+}
+
+#[test]
+fn a_held_bridge_is_not_inside_the_river_it_crosses() {
+    let (road, river) = bridge_over_a_river();
+    let members = vec![road];
+    let obstacles = vec![river];
+    let s = solve(&members, &obstacles, None, Params::FIRST).unwrap();
+    assert_eq!(s.moved_m, vec![0.0]);
+    assert!(s.left.is_empty(), "{:?}", s.left);
+    let runs = naves_core::corridor::conflicts(&members, &obstacles, None);
+    assert!(
+        runs.iter().all(|run| run.b != 1),
+        "the bridge is reported against the river: {runs:?}"
+    );
+}
+
+#[test]
+fn a_road_deep_inside_a_big_lake_is_reported() {
+    // 100 m from the nearest shore of a 2 km lake: further than any member's reach, and still in the water
+    let lake = Obstacle {
+        id: "lake".to_owned(),
+        outline: vec![
+            (0.0, 0.0),
+            (2000.0, 0.0),
+            (2000.0, 2000.0),
+            (0.0, 2000.0),
+            (0.0, 0.0),
+        ],
+        margin_m: 1.0,
+    };
+    let members = vec![Member::road(
+        "road",
+        across(500.0, 1500.0, 100.0),
+        NONE,
+        6.0,
+        12.0,
+    )];
+    let runs = naves_core::corridor::conflicts(&members, &[lake], None);
+    assert!(
+        runs.iter().any(|run| run.a == 0 && run.b == 1),
+        "a road inside the lake is not reported: {runs:?}"
+    );
+}
+
+#[test]
 fn the_same_input_gives_the_same_bits() {
     let members = vec![rail(), road()];
     let first = solve(&members, &[], None, Params::SECOND).unwrap();
