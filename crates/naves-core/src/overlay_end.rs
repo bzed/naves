@@ -7,6 +7,15 @@
 //! Such an end is a square cut across the road's own heading. It is hidden when both of its corners lie at least
 //! [`END_REACH_M`] inside the other road's edge, measured to the other road's centre line as it runs (so a road
 //! that bends at the crossing counts as it bends). [`exposure`] says how far an end misses that.
+//!
+//! The end is cut at the depth that shows least. [`best_line_depth`] sweeps the depths on the road's own line first
+//! (cheap, without fitting anything); the end of a part is then fitted at that depth and at the depths next to it,
+//! and the fit whose end shows least wins ([`fit_depths`] gives the order). Plenty of depths hide an end, so of the
+//! depths that show the same the one nearest [`default_depth`] wins: an end that the default depth already hides is
+//! left where it is, and the search only moves an end that shows there. The coarse [`candidate_depths`] are always
+//! among the depths tried, so the search never leaves an end worse than the fixed order it replaces.
+
+use std::cmp::Ordering;
 
 use crate::lot::segment_distance;
 use crate::roadfit::Pose;
@@ -24,9 +33,27 @@ pub const MIN_UNDER_M: f64 = 0.1;
 /// The steps in which the depth of an end is tried (see [`candidate_depths`]).
 pub const DEPTH_STEP_M: f64 = 0.5;
 
-/// The search for the depth of an end stops after this many candidates in a row that did not expose the end
-/// less than the best so far (the best is kept).
-pub const STALL_TRIES: usize = 3;
+/// The steps in which the depths on the road's own line are swept before anything is fitted
+/// (see [`best_line_depth`]).
+pub const FINE_DEPTH_STEP_M: f64 = 0.1;
+
+/// The steps in which the depths either side of the best one are tried with a fit (see [`fit_depths`]).
+pub const RETRY_DEPTH_STEP_M: f64 = 0.25;
+
+/// How far either side of the best depth a fit is tried (see [`fit_depths`]). Task 0 measured how far the end of a
+/// fit lands from the cut it was fitted to: p50 1.14 m, p90 2.32 m, so this reaches past nine fits in ten.
+pub const RETRY_DEPTH_REACH_M: f64 = 3.0;
+
+/// Two depths nearer than this are the same depth (see [`fit_depths`]).
+const SAME_DEPTH_M: f64 = 0.05;
+
+/// The most depths [`fit_depths`] names, so that the fits one end costs stay bounded: two fits per depth, a free
+/// one and one closed onto the cut, so at most 30 fits an end.
+pub const MAX_FIT_DEPTHS: usize = 15;
+
+/// No road is half as wide as this, nor is a part that ends under one longer along its own line: a `max_depth`
+/// above it is cut down to it, so that a nonsensical bound cannot make a search sweep for ever.
+const MAX_SEARCH_DEPTH_M: f64 = 100.0;
 
 /// An end that shows by more than this is reported.
 pub const SHOWS_TOLERATED_M: f64 = 0.1;
@@ -67,6 +94,114 @@ pub fn candidate_depths(top_half: f64) -> Vec<f64> {
         d -= DEPTH_STEP_M;
     }
     push(MIN_UNDER_M);
+    out
+}
+
+/// Of two candidate ends `(how far it shows, its depth from the crossing)`, the better one: the one that shows
+/// less, and of two that show the same, the one whose depth is nearer `target` (the depth the end is placed at when
+/// nothing is searched, see [`default_depth`]), the earlier one of two that are equally near.
+fn preferred(a: (f64, f64), b: (f64, f64), target: f64) -> (f64, f64) {
+    match a.0.total_cmp(&b.0) {
+        Ordering::Less => a,
+        Ordering::Greater => b,
+        Ordering::Equal => {
+            if (a.1 - target).abs() <= (b.1 - target).abs() {
+                a
+            } else {
+                b
+            }
+        }
+    }
+}
+
+/// The depth in [`MIN_UNDER_M`] to `max_depth` at which an end under the road `under` shows least, and how far it
+/// shows there, where `pose_at(depth)` is the end that a cut at `depth` gives.
+///
+/// The range is swept in steps of [`FINE_DEPTH_STEP_M`], and the coarse [`candidate_depths`] of a road of the same
+/// half width are measured too, so that the answer is never worse than the fixed order this replaces. The least
+/// [`exposure`] wins; of two depths that show the same — and since plenty of depths hide an end, that is the usual
+/// case — the one nearest [`default_depth`] of the road above, kept within the range searched, wins: an end the
+/// default depth already hides keeps it, and among other depths that hide an end the nearest the default wins. The
+/// whole range is swept, because where the road above bends at the crossing the exposure is not monotone in the
+/// depth. `None` for a `max_depth` that is not a finite number at or above [`MIN_UNDER_M`], where there is nothing
+/// to search.
+#[must_use]
+pub fn best_line_depth(
+    max_depth: f64,
+    lower_half: f64,
+    under: &EndUnder,
+    pose_at: impl Fn(f64) -> Pose,
+) -> Option<(f64, f64)> {
+    let most = max_depth.min(MAX_SEARCH_DEPTH_M);
+    if !max_depth.is_finite() || most < MIN_UNDER_M {
+        return None;
+    }
+    let default = default_depth(under.top_half);
+    let target = if default.is_finite() {
+        default.clamp(MIN_UNDER_M, most)
+    } else {
+        MIN_UNDER_M
+    };
+    // (how far it shows, the depth), starting from an end nothing can hide less than
+    let mut best = (f64::INFINITY, MIN_UNDER_M);
+    let mut depth = MIN_UNDER_M;
+    loop {
+        best = preferred(
+            best,
+            (exposure(pose_at(depth), lower_half, under), depth),
+            target,
+        );
+        if depth >= most - 1e-9 {
+            break;
+        }
+        depth = (depth + FINE_DEPTH_STEP_M).min(most);
+    }
+    for coarse in candidate_depths(under.top_half) {
+        if coarse > most + 1e-9 {
+            continue;
+        }
+        best = preferred(
+            best,
+            (exposure(pose_at(coarse), lower_half, under), coarse),
+            target,
+        );
+    }
+    Some((best.1, best.0))
+}
+
+/// The depths at which the end of a part under the road `under` is tried with a fit, in the order to try them:
+/// `best` (the depth [`best_line_depth`] found) first, then the coarse [`candidate_depths`] the search replaces
+/// (so that a fit can never come out worse than the fixed order did), then the depths nearest to `best` in steps of
+/// [`RETRY_DEPTH_STEP_M`] up to [`RETRY_DEPTH_REACH_M`] away. Depths nearer than 0.05 m to one already listed are
+/// left out, as are depths outside [`MIN_UNDER_M`] to `max_depth`; a `max_depth` that is not a finite number keeps
+/// only [`MIN_UNDER_M`]. At most [`MAX_FIT_DEPTHS`] depths, so that one end costs a bounded number of fits.
+#[must_use]
+pub fn fit_depths(best: f64, max_depth: f64, under: &EndUnder) -> Vec<f64> {
+    let most = if max_depth.is_finite() {
+        max_depth.min(MAX_SEARCH_DEPTH_M)
+    } else {
+        MIN_UNDER_M
+    };
+    let mut out: Vec<f64> = Vec::new();
+    let mut push = |d: f64| {
+        if d.is_finite()
+            && (MIN_UNDER_M - 1e-9..=most + 1e-9).contains(&d)
+            && !out.iter().any(|x| (x - d).abs() < SAME_DEPTH_M)
+        {
+            out.push(d);
+        }
+    };
+    push(best);
+    for coarse in candidate_depths(under.top_half) {
+        push(coarse);
+    }
+    let mut away = RETRY_DEPTH_STEP_M;
+    while away <= RETRY_DEPTH_REACH_M + 1e-9 {
+        push(best - away);
+        push(best + away);
+        away += RETRY_DEPTH_STEP_M;
+    }
+    out.truncate(MAX_FIT_DEPTHS);
     out
 }
 
