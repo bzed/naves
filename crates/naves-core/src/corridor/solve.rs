@@ -40,9 +40,19 @@
 //! ford, a culvert at one node) and a node with an arm that has no variable at its end does not move, and the ends of all its
 //! arms are bounded to zero with it: the room such a node lacks is reported ([`Solution::left`]), not made here. A
 //! [`crate::roadnet::NO_NODE`] end and a node only one arm ends at are no node at all, and their sample moves like any other.
-//! The first [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of a moving junction's arms costs [`JUNCTION_STRAIGHT_COST`] on the
-//! second difference of the offset, so that an arm travels with its node instead of bending at it and an angle that fitted a
-//! T piece still does; it is a cost and not a row, so an arm that has to bend stays possible.
+//!
+//! Over the first [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of every arm of a moving node, the offset costs
+//! [`JUNCTION_STRAIGHT_COST`] times the square of its distance from the offset a rigid shift of the node would give it,
+//! `o − d · n`, and so does the sample that closes that stretch: those
+//! metres of the arm translate with the node instead of tilting into the room, so the arm keeps its heading there and an angle
+//! that fitted a T piece still does. It is a cost and not a row, so an arm that has to bend stays possible, and the room rows on
+//! those samples act on the node's move through `d · n`.
+//!
+//! A **turning loop** — one stretch whose line starts and ends at the same node — moves as one piece with that node: every
+//! sample of it carries `o = d · n` as an equality, so the loop keeps the shape, and the radius, it was drawn with
+//! ([`crate::roadnet::ROUNDABOUT_KEEP_M`] and its family's arc are the terms it was kept on, and `collapse_small_rings` has
+//! already been over it). A loop whose node may not move gets no such rows: it is no piece of a moving node then, its ends are
+//! bounded to zero with the node, and the room it cannot make is reported.
 //!
 //! A pair's room is asked **once per metre of it**: the rows are posed from the first member's samples, one for each, and the
 //! second member's own samples get a row only where the first's sample cannot cover their metre — its foot on the second's
@@ -110,14 +120,22 @@ const NO_DIRECTION_M: f64 = SHORT_TOLERANCE_M;
 /// cost, so that it shapes the slide and does not decide where the arms go.
 const NODE_COST: f64 = 1.0;
 
-/// The cost of the second difference of the offset over the first [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of a moving
-/// junction's arm, per square metre (spec 5.4): the arm keeps its heading at the node, so an angle that fitted a T piece
-/// still does.
-const JUNCTION_STRAIGHT_COST: f64 = 10.0;
+/// The cost, per square metre, of an offset over the first [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of a moving junction's
+/// arm that a rigid shift of the node would not give it (spec 5.4): the arm keeps its heading at the node, so an angle that
+/// fitted a T piece still does.
+///
+/// The plan's figure is 10, which a 6 m road's move cost (`weight × o²`, weight 1.0) matches to within a tenth: at 10 the
+/// first metre of a 20° arm still leaned by 15° into its room. 100 holds the deviation under a decimetre, which is what
+/// "keeps its heading" takes.
+const JUNCTION_STRAIGHT_COST: f64 = 100.0;
 
 /// How near a moved sample has to be to its node's new position to count as at it, in metres: the arm is cut there, and its
 /// end is the node exactly.
 const AT_NODE_M: f64 = 1e-6;
+
+/// How many samples past the reach of [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] still count as part of a junction's arm at
+/// its node: the samples that a slide of the arm compresses into those first metres.
+const TAIL_SAMPLES: usize = 2;
 
 /// How the solve is posed: spec 5.3's two passes and the retry of the second.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -246,6 +264,7 @@ pub fn solve(
     let mut problem = Problem::new(cursor + rooms.len());
     node_rows(&mut problem, members, &walks, &unknown, &nodes);
     straight_rows(&mut problem, &walks, &unknown, &free, &nodes);
+    loop_rows(&mut problem, members, &walks, &unknown, &nodes);
     for ((member, may), (ids, walk)) in members.iter().zip(&free).zip(unknown.iter().zip(&walks)) {
         for (k, id) in ids.iter().enumerate() {
             let Some(&id) = id.as_ref() else {
@@ -673,10 +692,13 @@ fn node_rows(
     }
 }
 
-/// Adds the soft row of every moving junction's arms (spec 5.4): the second difference of the offset over the first
-/// [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of an arm costs [`JUNCTION_STRAIGHT_COST`], so the arm travels with its node
-/// instead of bending at it, and an angle that fitted a T piece still does. A cost and not a row: an arm that has to bend
-/// stays possible.
+/// Adds the soft row of every moving junction's arms (spec 5.4): over the first
+/// [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of an arm, every offset costs [`JUNCTION_STRAIGHT_COST`] times the square of
+/// its distance from the offset a rigid shift of the node would give it, `o − d · n`. The first metres of an arm therefore
+/// translate with the node instead of tilting into the room, and an angle that fitted a T piece still does.
+///
+/// A cost and not a row: an arm that has to bend stays possible, and a room row on those samples still acts on the node's move
+/// through `d · n`.
 fn straight_rows(
     problem: &mut Problem,
     walks: &[Walked],
@@ -685,31 +707,26 @@ fn straight_rows(
     nodes: &BTreeMap<i64, Node>,
 ) {
     for node in nodes.values() {
-        if node.moved.is_none() {
+        let Some((dx, dy)) = node.moved else {
             continue;
-        }
+        };
         for &(index, end) in &node.arms {
             let (Some(walk), Some(ids), Some(may)) =
                 (walks.get(index), unknown.get(index), free.get(index))
             else {
                 continue;
             };
-            let movable = |k: usize| may.get(k).copied().unwrap_or(false);
-            for (before, here, after) in straight_triples(walk, end) {
-                if !(movable(before) && movable(here) && movable(after)) {
+            for k in straight_samples(walk, end) {
+                if !may.get(k).copied().unwrap_or(false) {
                     continue;
                 }
-                let found = [
-                    ids.get(before).copied().flatten(),
-                    ids.get(here).copied().flatten(),
-                    ids.get(after).copied().flatten(),
-                ];
-                let [Some(first), Some(middle), Some(last)] = found else {
+                let Some(offset) = ids.get(k).copied().flatten() else {
                     continue;
                 };
+                let normal = walk.normal.get(k).copied().unwrap_or((0.0, 0.0));
                 problem.add_square(
-                    JUNCTION_STRAIGHT_COST * share_m(walk, here),
-                    &[(first, 1.0), (middle, -2.0), (last, 1.0)],
+                    JUNCTION_STRAIGHT_COST * share_m(walk, k),
+                    &[(offset, 1.0), (dx, -normal.0), (dy, -normal.1)],
                     0.0,
                 );
             }
@@ -717,40 +734,82 @@ fn straight_rows(
     }
 }
 
-/// The three samples in a row that the second difference of the offset is read over, for the first
-/// [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of the arm that `end` is, in the order they lie along the line.
-fn straight_triples(walk: &Walked, end: usize) -> Vec<(usize, usize, usize)> {
+/// The samples the first [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of the arm that `end` is reaches, nearest first, and the
+/// [`TAIL_SAMPLES`] after them.
+///
+/// The tail is what the reach needs on a ring or on an arm that slides: the samples of an arm whose node moves along it are
+/// compressed towards the node by the slide, so the reach of the *moved* line covers more of the drawn one than the 6.25 m the
+/// plan names — and a bend that fell in the first metres would be the tilt the row is there to prevent.
+fn straight_samples(walk: &Walked, end: usize) -> Vec<usize> {
     let last = walk.at.len().saturating_sub(1);
-    let mut out: Vec<(usize, usize, usize)> = Vec::new();
-    if last < 2 {
-        return out;
-    }
     let reach = crate::reroute::PLAN_JUNCTION_STRAIGHT_M;
-    if end == 0 {
-        for here in 1..last {
-            let Some(&along) = walk.along_m.get(here) else {
-                break;
-            };
-            if along > reach {
-                break;
-            }
-            out.push((here - 1, here, here + 1));
-        }
+    let mut out: Vec<usize> = Vec::new();
+    let from = if end == 0 {
+        walk.along_m.first().copied().unwrap_or(0.0)
     } else {
-        let Some(&from) = walk.along_m.get(last) else {
-            return out;
+        walk.along_m.get(last).copied().unwrap_or(0.0)
+    };
+    let steps: Vec<usize> = if end == 0 {
+        (0..=last).collect()
+    } else {
+        (0..=last).rev().collect()
+    };
+    let mut past = 0;
+    for k in steps {
+        let Some(&along) = walk.along_m.get(k) else {
+            break;
         };
-        for here in (1..last).rev() {
-            let Some(&along) = walk.along_m.get(here) else {
-                break;
-            };
-            if from - along > reach {
+        out.push(k);
+        let away = if end == 0 { along - from } else { from - along };
+        if away > reach {
+            past += 1;
+            if past > TAIL_SAMPLES {
                 break;
             }
-            out.push((here - 1, here, here + 1));
         }
     }
     out
+}
+
+/// Adds the rows that make a turning loop move as one piece with its node (spec 5.4): `o = d · n` at every sample of the loop,
+/// so that its radius is the one it was drawn with — `collapse_small_rings` has already been over the ring, and a loop this
+/// step bent would be one nothing kept.
+///
+/// A loop whose node may not move gets no such rows: it is no piece of a moving node then, its ends are bounded to zero with
+/// the node like every arm's, and the room it cannot make is reported in [`Solution::left`].
+fn loop_rows(
+    problem: &mut Problem,
+    members: &[Member],
+    walks: &[Walked],
+    unknown: &[Vec<Option<usize>>],
+    nodes: &BTreeMap<i64, Node>,
+) {
+    for (index, member) in members.iter().enumerate() {
+        if !is_turning_loop(member) {
+            continue;
+        }
+        let [node_id, _] = member.nodes;
+        let Some((dx, dy)) = nodes.get(&node_id).and_then(|node| node.moved) else {
+            continue;
+        };
+        let Some(walk) = walks.get(index) else {
+            continue;
+        };
+        let Some(ids) = unknown.get(index) else {
+            continue;
+        };
+        for (k, id) in ids.iter().enumerate() {
+            let Some(&offset) = id.as_ref() else {
+                continue;
+            };
+            let normal = walk.normal.get(k).copied().unwrap_or((0.0, 0.0));
+            problem.rows.push(Row {
+                terms: vec![(offset, 1.0), (dx, -normal.0), (dy, -normal.1)],
+                lo: 0.0,
+                hi: 0.0,
+            });
+        }
+    }
 }
 
 /// Whether `member` is a turning loop: one stretch whose line starts and ends at the same node.

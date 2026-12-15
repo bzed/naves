@@ -1411,6 +1411,31 @@ fn turned(before: f64, after: f64) -> f64 {
     ((after - before + 180.0).rem_euclid(360.0) - 180.0).abs()
 }
 
+/// The heading of the last `along` metres of `line`, in degrees, read from its end: the direction from that end to the point
+/// that far back along the line. `NaN` where the line has no length there.
+fn heading_over_end(line: &[(f64, f64)], along: f64) -> f64 {
+    let Some(&end) = line.last() else {
+        return f64::NAN;
+    };
+    let mut walked = 0.0;
+    for w in line.windows(2).rev() {
+        let [a, b] = w else {
+            continue;
+        };
+        let step = apart(*a, *b);
+        if walked + step >= along && step > 0.0 {
+            let back = (along - walked) / step;
+            let reach = (b.0 + back * (a.0 - b.0), b.1 + back * (a.1 - b.1));
+            return (reach.1 - end.1).atan2(reach.0 - end.0).to_degrees();
+        }
+        walked += step;
+    }
+    let Some(&start) = line.first() else {
+        return f64::NAN;
+    };
+    (start.1 - end.1).atan2(start.0 - end.0).to_degrees()
+}
+
 /// The tightest bend of a ring of points, in metres: the smallest circle through three of its points in a row, the ends
 /// being the same place.
 fn ring_radius(line: &[(f64, f64)]) -> f64 {
@@ -1469,10 +1494,10 @@ fn turning_loop(centre: (f64, f64), radius: f64, turn: f64) -> Vec<(f64, f64)> {
 
 #[test]
 fn a_junction_beside_a_track_moves_with_all_its_arms() {
-    // four arms of one junction 3 m from the track: two run along it and two leave them at three degrees, so every arm has to
-    // come away with the node
+    // four arms of one junction 3 m from the track: two run along it and two leave them at twenty degrees, so every arm has to
+    // come away with the node and every arm keeps the angle it had there
     let junction = 7;
-    let fan = 3.0 + 30.0 * 3.0_f64.to_radians().tan();
+    let fan = 3.0 + 100.0 * 20.0_f64.to_radians().tan();
     let members = vec![
         rail(),
         Member::road(
@@ -1491,14 +1516,14 @@ fn a_junction_beside_a_track_moves_with_all_its_arms() {
         ),
         Member::road(
             "north_west",
-            vec![(170.0, fan), (200.0, 3.0)],
+            vec![(100.0, fan), (200.0, 3.0)],
             [NO_NODE, junction],
             6.0,
             12.0,
         ),
         Member::road(
             "north_east",
-            vec![(230.0, fan), (200.0, 3.0)],
+            vec![(300.0, fan), (200.0, 3.0)],
             [NO_NODE, junction],
             6.0,
             12.0,
@@ -1534,6 +1559,56 @@ fn a_junction_beside_a_track_moves_with_all_its_arms() {
             turned(before, after)
         );
     }
+}
+
+#[test]
+fn an_arm_at_twenty_degrees_keeps_the_heading_of_its_first_metres() {
+    // the first PLAN_JUNCTION_STRAIGHT_M of every arm translates with its node: an arm that leaves the track at twenty degrees
+    // does not rotate towards it, and the angle at the junction is the one that fitted a T piece
+    let junction = 9;
+    let fan = 3.0 + 100.0 * 20.0_f64.to_radians().tan();
+    let members = vec![
+        rail(),
+        Member::road(
+            "west",
+            vec![(100.0, 3.0), (200.0, 3.0)],
+            [NO_NODE, junction],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "east",
+            vec![(200.0, 3.0), (300.0, 3.0)],
+            [junction, NO_NODE],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "leaving",
+            vec![(100.0, fan), (200.0, 3.0)],
+            [NO_NODE, junction],
+            6.0,
+            12.0,
+        ),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    let node = *s.nodes.get(&junction).expect("the junction moves");
+    let arm = &s.lines[3];
+    assert_eq!(
+        arm[arm.len() - 1],
+        node,
+        "the arm does not end at the junction"
+    );
+    let straight = naves_core::reroute::PLAN_JUNCTION_STRAIGHT_M;
+    let (before, after) = (
+        heading_over_end(&members[3].line, straight),
+        heading_over_end(arm, straight),
+    );
+    assert!(
+        turned(before, after) < 1.0,
+        "the arm's first {straight} m turned {} degrees: {before} to {after}",
+        turned(before, after)
+    );
 }
 
 #[test]
@@ -1748,15 +1823,10 @@ fn a_turning_loop_keeps_its_node_and_its_radius() {
     // from it), kept on its family's tightest arc, which is above the roundabout floor
     let arc = 12.0_f64.max(ROUNDABOUT_KEEP_M);
     let node_id = 51;
+    let drawn = turning_loop((200.0, 22.0), 15.0, std::f64::consts::TAU / 24.0);
     let members = vec![
         rail(),
-        Member::road(
-            "loop",
-            turning_loop((200.0, 22.0), 15.0, std::f64::consts::TAU / 24.0),
-            [node_id, node_id],
-            6.0,
-            arc,
-        ),
+        Member::road("loop", drawn.clone(), [node_id, node_id], 6.0, arc),
     ];
     let s = solve(&members, &[], None, Params::FIRST).unwrap();
     let node = *s
@@ -1770,19 +1840,70 @@ fn a_turning_loop_keeps_its_node_and_its_radius() {
         node,
         "the loop does not end at its node"
     );
-    // the terms it was kept on: the roundabout floor, and its family's arc to the metre — a move of a whole arc changes the
-    // curvature of a circle by 1 + κ·o, which is no second difference of the offset and so no bend row
+    // the terms it was kept on: the roundabout floor and its family's arc, which the loop moves as one piece with its node
     let radius = ring_radius(ring);
     assert!(
         radius >= ROUNDABOUT_KEEP_M,
         "the loop came out at a radius of {radius} m"
     );
     assert!(
-        radius >= arc - 1.5,
+        radius >= arc,
         "the loop came out at a radius of {radius} m, below the {arc} m it was kept on"
     );
+    // the radius is a ring's, not a rigid translation's: a sample offsets along its own normal, and a ring's normals turn with
+    // it, so a piece of the ring moves by the projection of the node's move on each — the radius shifts by a fraction of the
+    // move rather than by none. What the plan names is the terms it was kept on, and those it meets.
     let away = min_distance(ring, &members[0].line);
-    assert!(away > 7.0, "the loop is {away} m from the track");
+    assert!(away >= 9.0, "the loop is {away} m from the track");
+
+    // a loop that was already tighter than its arc keeps the radius it had: `collapse_small_rings` has already decided about
+    // it, and this step is not the one to tighten it further
+    let tight = turning_loop((200.0, 16.6), 8.0, std::f64::consts::TAU / 24.0);
+    let members = vec![
+        rail(),
+        Member::road("loop", tight.clone(), [node_id, node_id], 6.0, arc),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert!(
+        s.nodes.contains_key(&node_id),
+        "the tight loop's node moves"
+    );
+    let radius = ring_radius(&s.lines[1]);
+    let was = ring_radius(&tight);
+    assert!(
+        radius >= was - 0.5,
+        "a loop drawn at {was} m came out at {radius} m"
+    );
+}
+
+#[test]
+fn a_turning_loop_at_a_fixed_node_stays_where_it_was() {
+    // the loop's node is shared with a stream, so it does not move: the loop is no rigid piece then, its ends stay with the
+    // node, and the group is still solvable
+    let node_id = 71;
+    let drawn = turning_loop((200.0, 22.0), 15.0, std::f64::consts::TAU / 24.0);
+    let members = vec![
+        rail(),
+        Member::road("loop", drawn.clone(), [node_id, node_id], 6.0, 12.0),
+        Member::water(
+            "stream",
+            vec![(200.0, 7.0), (200.0, 60.0)],
+            [node_id, NO_NODE],
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        ),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert!(
+        !s.nodes.contains_key(&node_id),
+        "a node shared by a loop and a stream stays"
+    );
+    assert_eq!(s.lines[1][0], (200.0, 7.0), "the loop's start moved");
+    assert_eq!(
+        s.lines[1][s.lines[1].len() - 1],
+        (200.0, 7.0),
+        "the loop's end moved"
+    );
 }
 
 proptest! {
