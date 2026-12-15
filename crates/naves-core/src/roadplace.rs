@@ -18,8 +18,8 @@ use std::f64::consts::{PI, TAU};
 use crate::bridgekind::BridgeKind;
 use crate::catalog::{BridgeModel, Family, Junction, PieceCatalog, PieceKind, Port, RoadPiece};
 use crate::overlay_end::{
-    EndUnder, SHOWS_TOLERATED_M, STALL_TRIES, candidate_depths, default_depth, exposure,
-    exposure_cap, meeting_angle_deg, shortfall,
+    EndUnder, MIN_UNDER_M, SHOWS_TOLERATED_M, best_line_depth, default_depth, exposure,
+    exposure_cap, fit_depths, meeting_angle_deg, shortfall,
 };
 use crate::roadfit::{
     EndGoal, FitError, FitPiece, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose, fit_line,
@@ -608,7 +608,7 @@ struct Placer<'a> {
     /// Poses fixed by placed junctions: where a side arm starts, heading away from the through road.
     fixed: BTreeMap<Arm, Pose>,
     /// The default depth of the end of a side arm that ends on a through road without junction, used for the length
-    /// check; the depth the end is placed at is searched (see [`crate::overlay_end::candidate_depths`]), except for a
+    /// check; the depth the end is placed at is searched (see [`crate::overlay_end::best_line_depth`]), except for a
     /// start of a part whose far end is fitted to a fixed port, which keeps this depth.
     trim: BTreeMap<Arm, f64>,
     /// The road that a trimmed arm ends under: its end has to lie wholly under it (see [`crate::overlay_end`]).
@@ -1428,15 +1428,30 @@ impl<'a> Placer<'a> {
         family: Family,
         stretch: &str,
     ) -> Result<(Vec<FitPiece>, Pose), PlaceError> {
+        let (pieces, end) = self.fit_quiet(path, pose, goal, family, stretch)?;
+        if let EndGoal::Fixed(g) = goal {
+            self.report_gap(stretch, g, end);
+        }
+        Ok((pieces, end))
+    }
+
+    /// [`Self::fit_part`] without reporting the gap a missed fixed goal is. Where the goal is the cut the depth
+    /// search chose, and no port that is already in the network, a miss is not a `road_gap`: the fit is judged by
+    /// the exposure of its end, and the search keeps the best of them.
+    fn fit_quiet(
+        &self,
+        path: &[(f64, f64)],
+        pose: Pose,
+        goal: EndGoal,
+        family: Family,
+        stretch: &str,
+    ) -> Result<(Vec<FitPiece>, Pose), PlaceError> {
         let fit =
             fit_line(path, pose, goal, self.pieces(family)).map_err(|source| PlaceError::Fit {
                 stretch: stretch.to_string(),
                 source,
             })?;
         let end = fit.pieces.last().map_or(pose, |p| p.end);
-        if let EndGoal::Fixed(g) = goal {
-            self.report_gap(stretch, g, end);
-        }
         Ok((fit.pieces, end))
     }
 
@@ -1505,29 +1520,25 @@ impl<'a> Placer<'a> {
             return Ok(());
         }
 
-        // a start under another road is placed exactly: at the first depth where its end is hidden, else where it
-        // shows least; a part whose far end is fitted to a fixed port keeps the default depth, because another start
-        // moves the piece lattice and the part then misses the port (a `road_gap`)
+        // a start under another road is placed exactly: at the depth where its end shows least, searched on the line
+        // itself (a start is nothing but a pose, there is no fit to try depths with); a part whose far end is fitted
+        // to a fixed port keeps the default depth, because another start moves the piece lattice and the part then
+        // misses the port (a `road_gap`)
         let mut start_shows: Option<(Pose, f64, EndUnder)> = None;
         let trim_start = match (self.under.get(&entry_arm).cloned(), fixed_start) {
             (Some(under), None) => {
-                let mut best: Option<(f64, f64)> = None;
-                let depths = if fixed_end.is_some() {
-                    vec![trim_start]
+                let searched = if fixed_end.is_some() {
+                    Some((
+                        trim_start,
+                        exposure(line.pose_at(trim_start), width / 2.0, &under),
+                    ))
                 } else {
-                    candidate_depths(under.top_half)
+                    best_line_depth(under.top_half.min(total), width / 2.0, &under, |depth| {
+                        line.pose_at(depth)
+                    })
                 };
-                for depth in depths {
-                    let shows = exposure(line.pose_at(depth), width / 2.0, &under);
-                    if best.is_none_or(|(b, _)| shows < b) {
-                        best = Some((shows, depth));
-                    }
-                    if shows <= 0.0 {
-                        break;
-                    }
-                }
-                match best {
-                    Some((shows, depth)) => {
+                match searched {
+                    Some((depth, shows)) => {
                         // reported only if the run gets pieces (see below)
                         start_shows = Some((line.pose_at(depth), shows, under));
                         depth
@@ -1764,28 +1775,38 @@ impl<'a> Placer<'a> {
             && path.len() >= 2
         {
             // the road arrives under another one: the pieces cannot be steered to a metre, so the cut is
-            // moved until the end of the last piece lies wholly under the road above (see `overlay_end`)
+            // moved until the end of the last piece lies wholly under the road above. The depth is searched on the
+            // line first, then the part is fitted at that depth and at the depths next to it, once with a free end
+            // and once closed onto the cut, and the fit whose end shows least wins (see `overlay_end`)
             let whole = path.clone();
+            let half = width / 2.0;
+            let most = under.top_half.min((total - s_cur).max(MIN_UNDER_M));
+            let searched = best_line_depth(most, half, &under, |depth| line.pose_at(total - depth));
+            let depths =
+                searched.map_or_else(Vec::new, |(finest, _)| fit_depths(finest, most, &under));
+            // no fit can land the end nearer the centre line than the line's own best; an end within
+            // `SHOWS_TOLERATED_M` of that shows as little as one can, so the search stops there
+            let floor = searched.map_or(f64::INFINITY, |(_, shows)| shows + SHOWS_TOLERATED_M);
             let mut best: Option<(f64, Vec<FitPiece>, Pose)> = None;
-            let mut stalled = 0_usize;
-            for depth in candidate_depths(under.top_half) {
+            for depth in depths {
                 let s_end = (total - depth).max(s_cur);
                 let mut trial = line.slice(s_cur, s_end);
                 trial.dedup();
                 if trial.len() < 2 {
                     continue;
                 }
-                let (pieces, end) =
-                    self.fit_part(&trial, pose, EndGoal::Free, family, &stretch_id)?;
-                let violation = exposure(end, width / 2.0, &under);
-                let better = best.as_ref().is_none_or(|(v, _, _)| violation < *v);
-                if better {
-                    best = Some((violation, pieces, end));
-                    stalled = 0;
-                } else {
-                    stalled += 1;
+                let cut = line.pose_at(s_end);
+                for goal in [EndGoal::Free, EndGoal::Fixed(cut)] {
+                    let (pieces, end) = self.fit_quiet(&trial, pose, goal, family, &stretch_id)?;
+                    let violation = exposure(end, half, &under);
+                    if best.as_ref().is_none_or(|(v, _, _)| violation < *v) {
+                        best = Some((violation, pieces, end));
+                    }
+                    if violation <= 0.0 {
+                        break;
+                    }
                 }
-                if violation <= 0.0 || stalled >= STALL_TRIES {
+                if best.as_ref().is_some_and(|(v, _, _)| *v <= floor) {
                     break;
                 }
             }

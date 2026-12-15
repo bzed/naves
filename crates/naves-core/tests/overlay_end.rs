@@ -4,8 +4,8 @@
 //! How far the square end of a road shows beyond the road it ends under.
 
 use naves_core::overlay_end::{
-    END_REACH_M, EndUnder, MIN_UNDER_M, candidate_depths, exposure, exposure_cap,
-    meeting_angle_deg, shortfall,
+    END_REACH_M, EndUnder, MAX_FIT_DEPTHS, MIN_UNDER_M, RETRY_DEPTH_STEP_M, best_line_depth,
+    candidate_depths, exposure, exposure_cap, fit_depths, meeting_angle_deg, shortfall,
 };
 use naves_core::roadfit::Pose;
 
@@ -107,6 +107,66 @@ fn depths_start_with_the_old_default_and_end_at_the_minimum() {
     s.sort_by(f64::total_cmp);
     s.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     assert_eq!(s.len(), d.len(), "{d:?}");
+}
+
+/// A lower road that meets the road along y = 0 at right angles from the north, cut `d` metres from the crossing:
+/// its corners lie `d` metres off the centre line, so it shows by `d − limit`.
+fn from_the_north(d: f64) -> Pose {
+    end(0.0, d, 180.0)
+}
+
+#[test]
+fn the_best_depth_on_the_line_is_the_one_that_shows_least() {
+    // the corners reach 1.5 m from the centre line at the shallowest cut of all, so every depth up to 1.5 shows
+    // nothing; the tie goes to the shallower cut
+    let under = straight(2.5);
+    let (depth, shows) =
+        best_line_depth(5.0, 2.5, &under, from_the_north).expect("nothing searched");
+    assert!((depth - MIN_UNDER_M).abs() < 1e-9, "{depth}");
+    assert!(shows.abs() < 1e-9, "{shows}");
+    // and it is the exposure that sweeping finds nowhere better for: a deep cut shows
+    assert!(exposure(from_the_north(2.0), 2.5, &under) > 0.0);
+}
+
+#[test]
+fn the_search_nothing_to_search_over_answers_nothing() {
+    let under = straight(2.5);
+    for most in [f64::NAN, f64::INFINITY, MIN_UNDER_M / 2.0, -1.0] {
+        assert!(
+            best_line_depth(most, 2.5, &under, from_the_north).is_none(),
+            "{most}"
+        );
+    }
+}
+
+#[test]
+fn the_depths_to_fit_are_the_best_one_then_the_coarse_ones_then_its_neighbours() {
+    let under = straight(5.0);
+    let d = fit_depths(MIN_UNDER_M, 5.0, &under);
+    assert!((d[0] - MIN_UNDER_M).abs() < 1e-9, "{d:?}");
+    // the coarse depths are all in there, right after the best one, so a fit can never come out worse than the
+    // fixed order it replaces
+    for coarse in candidate_depths(5.0) {
+        assert!(
+            d.iter().any(|x| (x - coarse).abs() < 1e-9),
+            "{coarse} in {d:?}"
+        );
+    }
+    // then the neighbours of the best, nearest first: nothing shallower than the minimum is left, so the nearest is
+    // the deeper cut
+    assert!(
+        d.iter()
+            .any(|x| (x - (MIN_UNDER_M + RETRY_DEPTH_STEP_M)).abs() < 1e-9),
+        "{d:?}"
+    );
+    assert!(d.windows(2).all(|w| (w[0] - w[1]).abs() >= 0.05), "{d:?}");
+    assert!(d.iter().all(|x| (MIN_UNDER_M..=5.0).contains(x)), "{d:?}");
+    // the list is bounded, so that one end costs a bounded number of fits
+    assert!(d.len() <= MAX_FIT_DEPTHS, "{} depths: {d:?}", d.len());
+    // and the depths beyond the part's length are left out
+    let d = fit_depths(MIN_UNDER_M, 2.0, &under);
+    assert!(d.iter().all(|x| *x <= 2.0 + 1e-9), "{d:?}");
+    assert!(d.iter().any(|x| (x - 2.0).abs() < 1e-9), "{d:?}");
 }
 
 #[test]

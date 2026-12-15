@@ -2212,13 +2212,14 @@ fn a_deck_too_thick_for_a_junction_the_roads_share_is_a_finding() {
     // until a break that buys it costs more: the breaks measured are up to 22.6 %, and no break is over 27 %.
     // Since the overlay ends of 2026-12 the side road lies on the junction's plane across the whole width of the road
     // below (before, only its end did, and the rest of it could rise through that road), so it climbs from further
-    // out and the clearance gives more: -0.7, 1.4 and 3.0 m of 4.5 m (0.5, 3.3 and 3.7 m before). At x = 275 the road
+    // out and the clearance gives more: -0.7, 1.3 and 2.4 m of 4.5 m (0.5, 3.3 and 3.7 m before; 1.4 and 3.0 before
+    // the ends were cut at the depth that hides them best). At x = 275 the road
     // below then touches the deck: the scenario is not solvable, and the order of what gives is what is tested.
     // (With the vertical radius alone the side road was steeper than its ceiling, 40 % on the steepest of them,
     // more than a car can drive. The three crossings were at x = 285, 260 and 250 until the T rule of 2026-12: a
     // side road that shallow no longer gets a junction piece, and without the piece's ports the side road climbs
     // with room to spare, so the cases were moved to where the solve still has to give something up.)
-    for (jx, deck, reached_least) in [(275.0, 12.0, -1.0), (255.0, 20.0, 1.0), (250.0, 20.0, 2.5)] {
+    for (jx, deck, reached_least) in [(275.0, 12.0, -1.0), (255.0, 20.0, 1.0), (250.0, 20.0, 2.2)] {
         let (p, net, reached, wanted) = a_t_junction_on_the_road_below_at(jx, deck);
         assert!(
             reached < wanted - 0.05,
