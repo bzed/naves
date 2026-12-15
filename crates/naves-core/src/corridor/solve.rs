@@ -6,11 +6,11 @@
 //! One convex quadratic program per group ([`crate::qp`]), on the samples the measurement walks the members in
 //! ([`super::STEP_M`] apart, [`super::neighbours`] names them by index).
 //!
-//! **Unknowns:** the sideways offset of every free sample, along its own left normal, and one slack for every room row. A
-//! sample is free in the part of its member that has a neighbour plus [`TAPER_M`] on each side, and nowhere a [`super::Hold`]
-//! covers it; only the samples of that window and the one on each side of them are unknowns, so a kilometre of line beyond
-//! it costs nothing — a row that names such a sample names one that does not move. A sample that may not move is a variable
-//! bounded to zero, so that a row can name it like any other.
+//! **Unknowns:** the sideways offset of every free sample, along its own left normal, the displacement of every node that
+//! may move (two numbers), and one slack for every room row. A sample is free in the part of its member that has a neighbour
+//! plus [`TAPER_M`] on each side, and nowhere a [`super::Hold`] covers it; only the samples of that window and the one on
+//! each side of them are unknowns, so a kilometre of line beyond it costs nothing — a row that names such a sample names one
+//! that does not move. A sample that may not move is a variable bounded to zero, so that a row can name it like any other.
 //!
 //! **Cost:** the move cost of spec 4.4, `weight × o²`, which is what splits a shortfall between two members by their weights;
 //! [`SHIFT_COST`] on the change of the offset between two neighbouring samples, so that a move is a long, even shift and not
@@ -26,9 +26,23 @@
 //! **Rows:** the **room rows** from [`super::neighbours`], `distance + n · (move(b) − move(a)) + slack ≥ room` with `n` the
 //! unit vector from `a`'s sample to `b`'s, and `0 ≤ slack ≤ room` — the last bound is what keeps a member on its side, so
 //! that two members never swap; the **bend rows**, the discrete curvature of the moved line against the member's tightest
-//! bend wherever the line was within it before; the **bounds**, `±max_move_m`; and `0 ≤ o` at every sample that does not
-//! move. With [`Params::rails_free`] the railway additionally moves no more than [`Params::rail_slope_per_m`] per metre along
-//! its line, and no tighter than [`Params::rail_radius_factor`] times its tightest arc.
+//! bend wherever the line was within it before; the **node rows**, `d · n = o` at every arm of a node that may move, with `d`
+//! the displacement of the node and `o` the offset of the arm's end sample, so that a junction goes with its roads; the
+//! **bounds**, `±max_move_m`; and `0 ≤ o` at every sample that does not move. With [`Params::rails_free`] the railway
+//! additionally moves no more than [`Params::rail_slope_per_m`] per metre along its line, and no tighter than
+//! [`Params::rail_radius_factor`] times its tightest arc.
+//!
+//! **Nodes** (spec 5.4) are the places where two or more of the group's arms end at one OpenStreetMap node. A node that may
+//! move has one displacement, and the end of each of its arms follows it: the node row ties the displacement to that end's
+//! offset along the arm's own normal, which leaves the end free to slide along the arm, so an arm gets longer or shorter as
+//! its node goes. The line of a moved arm is then cut at its node — the samples the move took past it go — and ends exactly
+//! there. A node one of whose arms a [`super::Hold`] covers, a node where members of different kinds meet (a level crossing, a
+//! ford, a culvert at one node) and a node with an arm that has no variable at its end does not move, and the ends of all its
+//! arms are bounded to zero with it: the room such a node lacks is reported ([`Solution::left`]), not made here. A
+//! [`crate::roadnet::NO_NODE`] end and a node only one arm ends at are no node at all, and their sample moves like any other.
+//! The first [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of a moving junction's arms costs [`JUNCTION_STRAIGHT_COST`] on the
+//! second difference of the offset, so that an arm travels with its node instead of bending at it and an angle that fitted a
+//! T piece still does; it is a cost and not a row, so an arm that has to bend stays possible.
 //!
 //! A pair's room is asked **once per metre of it**: the rows are posed from the first member's samples, one for each, and the
 //! second member's own samples get a row only where the first's sample cannot cover their metre — its foot on the second's
@@ -91,6 +105,20 @@ const SIMPLIFY_M: f64 = 0.05;
 /// same way on every run. A centimetre, the tolerance the measurement works to.
 const NO_DIRECTION_M: f64 = SHORT_TOLERANCE_M;
 
+/// The cost of the displacement of a node, per square metre (spec 5.4): a junction takes the smallest move its arms' offsets
+/// allow, which is what settles the part of its displacement that slides along an arm. Small against a member's own move
+/// cost, so that it shapes the slide and does not decide where the arms go.
+const NODE_COST: f64 = 1.0;
+
+/// The cost of the second difference of the offset over the first [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of a moving
+/// junction's arm, per square metre (spec 5.4): the arm keeps its heading at the node, so an angle that fitted a T piece
+/// still does.
+const JUNCTION_STRAIGHT_COST: f64 = 10.0;
+
+/// How near a moved sample has to be to its node's new position to count as at it, in metres: the arm is cut there, and its
+/// end is the node exactly.
+const AT_NODE_M: f64 = 1e-6;
+
 /// How the solve is posed: spec 5.3's two passes and the retry of the second.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Params {
@@ -131,7 +159,7 @@ impl Params {
 pub struct Solution {
     /// The line of every member, in the order they were given: the member's own line where it did not move.
     pub lines: Vec<Vec<Pt>>,
-    /// The new position of every node that moved (empty until the nodes are solved, plan Task 9).
+    /// The new position of every node that moved (spec 5.4): the place the ends of its arms now stand at.
     pub nodes: BTreeMap<i64, Pt>,
     /// The furthest any sample of each member moved, in metres.
     pub moved_m: Vec<f64>,
@@ -171,17 +199,31 @@ pub fn solve(
     // what is short of an obstacle already: it is what the free window is grown from, and nothing else
     let short_of_an_obstacle = against(members, &walks, obstacles);
     let windowed = windows(&walks, &pairs, &short_of_an_obstacle);
-    let free: Vec<Vec<bool>> = members
+    let mut free: Vec<Vec<bool>> = members
         .iter()
         .zip(&walks)
         .zip(&windowed)
         .map(|((member, walk), window)| walk.free(member, *window, params))
         .collect();
-    let unknown = unknown_of(&walks, &free);
-    let mut cursor = 0;
-    for ids in &unknown {
-        cursor += ids.iter().filter(|id| id.is_some()).count();
+    // the nodes of the group: where one may not move, the ends of all its arms are bounded to zero, so that no move takes an
+    // arm off a node that stays
+    let mut nodes = nodes_of(members, &walks, &free);
+    for node in nodes.values() {
+        if node.posed {
+            continue;
+        }
+        for &(index, end) in &node.arms {
+            let (Some(walk), Some(may)) = (walks.get(index), free.get_mut(index)) else {
+                continue;
+            };
+            if let Some(here) = may.get_mut(end_sample(walk, end)) {
+                *here = false;
+            }
+        }
     }
+    let unknown = unknown_of(&walks, &free);
+    let bound_of = bounds_of(members, &unknown, &free);
+    let mut cursor = bound_of.len();
     let mut rooms: Vec<Requirement> = Vec::new();
     // the sample of each member that already has the row of its metre towards each partner: a pair is covered once, whichever
     // side of it the row is posed from, and a sample's row to one partner leaves its rows to the others
@@ -192,7 +234,18 @@ pub fn solve(
         }
     }
     rooms.extend(obstacle_rooms(members, &walks, &free, &unknown, obstacles));
+    // a row whose room no move of the samples it names can make is no row: nothing would meet it, and a group whose lines
+    // stand as they are must always be solvable
+    rooms.retain(|room| reachable(room, &bound_of));
+    for node in nodes.values_mut() {
+        if node.posed {
+            node.moved = Some((cursor, cursor + 1));
+            cursor += 2;
+        }
+    }
     let mut problem = Problem::new(cursor + rooms.len());
+    node_rows(&mut problem, members, &walks, &unknown, &nodes);
+    straight_rows(&mut problem, &walks, &unknown, &free, &nodes);
     for ((member, may), (ids, walk)) in members.iter().zip(&free).zip(unknown.iter().zip(&walks)) {
         for (k, id) in ids.iter().enumerate() {
             let Some(&id) = id.as_ref() else {
@@ -200,11 +253,7 @@ pub fn solve(
             };
             let here = may.get(k).copied().unwrap_or(false);
             // a sample that does not move is an unknown that is zero: a row names it like any other
-            let bound = if here {
-                length_m(member.max_move_m)
-            } else {
-                0.0
-            };
+            let bound = bound_of.get(id).copied().unwrap_or(0.0);
             problem.rows.push(Row {
                 terms: vec![(id, 1.0)],
                 lo: -bound,
@@ -240,7 +289,7 @@ pub fn solve(
         return Ok(left_as_they_are(members, obstacles, ground));
     };
     Ok(finish(
-        members, &walks, &unknown, &free, &x, obstacles, ground,
+        members, &walks, &unknown, &free, &nodes, &x, obstacles, ground,
     ))
 }
 
@@ -453,6 +502,261 @@ fn unknown_of(walks: &[Walked], free: &[Vec<bool>]) -> Vec<Vec<Option<usize>>> {
         out.push(ids);
     }
     out
+}
+
+/// The most each sample's offset may move, in metres, by the unknown that names it: the member's own limit where the sample
+/// may move and zero where it may not.
+fn bounds_of(members: &[Member], unknown: &[Vec<Option<usize>>], free: &[Vec<bool>]) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
+    for (member, (ids, may)) in members.iter().zip(unknown.iter().zip(free)) {
+        for (k, id) in ids.iter().enumerate() {
+            let Some(&id) = id.as_ref() else {
+                continue;
+            };
+            let here = may.get(k).copied().unwrap_or(false);
+            let bound = if here {
+                length_m(member.max_move_m)
+            } else {
+                0.0
+            };
+            if out.len() <= id {
+                out.resize(id + 1, 0.0);
+            }
+            if let Some(slot) = out.get_mut(id) {
+                *slot = bound;
+            }
+        }
+    }
+    out
+}
+
+/// A node of the group: the arms that end at it, and the displacement it makes where it may move (spec 5.4).
+#[derive(Debug)]
+struct Node {
+    /// The arms that end there: the index of the member into the members the solve was given, and which of its two ends (0
+    /// for the start of its line, 1 for its end).
+    arms: Vec<(usize, usize)>,
+    /// Where it stands before the move: the end of its first arm.
+    at: Pt,
+    /// Whether it may move: every arm of it has a variable at its end, no [`super::Hold`] covers one of them, and all its
+    /// arms are of one [`Kind`].
+    posed: bool,
+    /// The unknowns `(dx, dy)` of its displacement, where it is posed.
+    moved: Option<(usize, usize)>,
+}
+
+/// The index of the sample at `end` of `walk`: 0 for the start of the line and its last sample for the end of it.
+fn end_sample(walk: &Walked, end: usize) -> usize {
+    if end == 0 {
+        0
+    } else {
+        walk.at.len().saturating_sub(1)
+    }
+}
+
+/// The nodes of the group by their OpenStreetMap id (spec 5.4): every place where two or more of the members' arms end at
+/// one node.
+///
+/// A node is posed — one displacement, and the end of every arm of it goes with it — only where all its arms have a variable
+/// at their end that may move and all of them are of one [`Kind`]. A node one of whose arms is held, a node where members of
+/// different kinds meet (a level crossing, a ford or a culvert at one OpenStreetMap node) and a node with an arm that has no
+/// variable at its end stays where it is, and the ends of all its arms are bounded to zero with it. A
+/// [`crate::roadnet::NO_NODE`] end and a node only one arm ends at are no node: their sample moves like every other sample of
+/// the line.
+fn nodes_of(members: &[Member], walks: &[Walked], free: &[Vec<bool>]) -> BTreeMap<i64, Node> {
+    let mut arms_of: BTreeMap<i64, Vec<(usize, usize)>> = BTreeMap::new();
+    for (index, member) in members.iter().enumerate() {
+        for (end, id) in member.nodes.iter().enumerate() {
+            if *id == crate::roadnet::NO_NODE {
+                continue;
+            }
+            arms_of.entry(*id).or_default().push((index, end));
+        }
+    }
+    let mut out: BTreeMap<i64, Node> = BTreeMap::new();
+    for (id, arms) in arms_of {
+        if arms.len() < 2 {
+            continue;
+        }
+        let mut kinds: BTreeSet<Kind> = BTreeSet::new();
+        let mut posed = true;
+        let mut at: Option<Pt> = None;
+        for &(index, end) in &arms {
+            let (Some(member), Some(walk), Some(may)) =
+                (members.get(index), walks.get(index), free.get(index))
+            else {
+                posed = false;
+                continue;
+            };
+            kinds.insert(member.kind);
+            let sample = end_sample(walk, end);
+            let here = may.get(sample).copied().unwrap_or(false) && !walk.held(member, sample);
+            posed = posed && here;
+            if at.is_none() {
+                at = walk.at.get(sample).copied();
+            }
+        }
+        out.insert(
+            id,
+            Node {
+                arms,
+                at: at.unwrap_or((0.0, 0.0)),
+                posed: posed && kinds.len() == 1,
+                moved: None,
+            },
+        );
+    }
+    out
+}
+
+/// Whether the room a row asks can be made at all: what the offsets it names reach with their bounds, plus the room its
+/// slack may give up.
+///
+/// A row that asks more is no row. Nothing would meet it, and a group whose lines stand as they are has to be solvable — the
+/// lines as they are satisfy every row whose room is already there, with the slack that it lacks — so a row that only a move
+/// could meet is dropped, and the shortfall it names is reported in [`Solution::left`] instead of leaving the whole group
+/// unmoved.
+fn reachable(room: &Requirement, bound_of: &[f64]) -> bool {
+    let reach: f64 = room
+        .terms
+        .iter()
+        .map(|&(id, weight)| weight.abs() * bound_of.get(id).copied().unwrap_or(0.0))
+        .sum();
+    room.need + ROOM_SLACK_M - room.distance
+        <= reach + room.cap.unwrap_or(room.need) + SHORT_TOLERANCE_M
+}
+
+/// Adds the unknowns, the rows and the cost of the nodes that move (spec 5.4): one displacement per node, and the end of
+/// every arm of it equal to the displacement along the arm's own normal — the end slides along the arm, so a T junction's
+/// side road simply ends earlier or later.
+fn node_rows(
+    problem: &mut Problem,
+    members: &[Member],
+    walks: &[Walked],
+    unknown: &[Vec<Option<usize>>],
+    nodes: &BTreeMap<i64, Node>,
+) {
+    for node in nodes.values() {
+        let Some((dx, dy)) = node.moved else {
+            continue;
+        };
+        let limit = node
+            .arms
+            .iter()
+            .filter_map(|&(index, _)| members.get(index))
+            .map(|member| length_m(member.max_move_m))
+            .fold(0.0_f64, f64::max);
+        // a node may not go further than its furthest-reaching arm, and the smallest move its arms allow is the one it takes
+        for moved in [dx, dy] {
+            problem.rows.push(Row {
+                terms: vec![(moved, 1.0)],
+                lo: -limit,
+                hi: limit,
+            });
+            problem.add_square(NODE_COST, &[(moved, 1.0)], 0.0);
+        }
+        for &(index, end) in &node.arms {
+            let Some(walk) = walks.get(index) else {
+                continue;
+            };
+            let sample = end_sample(walk, end);
+            let normal = walk.normal.get(sample).copied().unwrap_or((0.0, 0.0));
+            let Some(offset) = id_at(unknown, index, sample) else {
+                continue;
+            };
+            problem.rows.push(Row {
+                terms: vec![(dx, normal.0), (dy, normal.1), (offset, -1.0)],
+                lo: 0.0,
+                hi: 0.0,
+            });
+        }
+    }
+}
+
+/// Adds the soft row of every moving junction's arms (spec 5.4): the second difference of the offset over the first
+/// [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of an arm costs [`JUNCTION_STRAIGHT_COST`], so the arm travels with its node
+/// instead of bending at it, and an angle that fitted a T piece still does. A cost and not a row: an arm that has to bend
+/// stays possible.
+fn straight_rows(
+    problem: &mut Problem,
+    walks: &[Walked],
+    unknown: &[Vec<Option<usize>>],
+    free: &[Vec<bool>],
+    nodes: &BTreeMap<i64, Node>,
+) {
+    for node in nodes.values() {
+        if node.moved.is_none() {
+            continue;
+        }
+        for &(index, end) in &node.arms {
+            let (Some(walk), Some(ids), Some(may)) =
+                (walks.get(index), unknown.get(index), free.get(index))
+            else {
+                continue;
+            };
+            let movable = |k: usize| may.get(k).copied().unwrap_or(false);
+            for (before, here, after) in straight_triples(walk, end) {
+                if !(movable(before) && movable(here) && movable(after)) {
+                    continue;
+                }
+                let found = [
+                    ids.get(before).copied().flatten(),
+                    ids.get(here).copied().flatten(),
+                    ids.get(after).copied().flatten(),
+                ];
+                let [Some(first), Some(middle), Some(last)] = found else {
+                    continue;
+                };
+                problem.add_square(
+                    JUNCTION_STRAIGHT_COST * share_m(walk, here),
+                    &[(first, 1.0), (middle, -2.0), (last, 1.0)],
+                    0.0,
+                );
+            }
+        }
+    }
+}
+
+/// The three samples in a row that the second difference of the offset is read over, for the first
+/// [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of the arm that `end` is, in the order they lie along the line.
+fn straight_triples(walk: &Walked, end: usize) -> Vec<(usize, usize, usize)> {
+    let last = walk.at.len().saturating_sub(1);
+    let mut out: Vec<(usize, usize, usize)> = Vec::new();
+    if last < 2 {
+        return out;
+    }
+    let reach = crate::reroute::PLAN_JUNCTION_STRAIGHT_M;
+    if end == 0 {
+        for here in 1..last {
+            let Some(&along) = walk.along_m.get(here) else {
+                break;
+            };
+            if along > reach {
+                break;
+            }
+            out.push((here - 1, here, here + 1));
+        }
+    } else {
+        let Some(&from) = walk.along_m.get(last) else {
+            return out;
+        };
+        for here in (1..last).rev() {
+            let Some(&along) = walk.along_m.get(here) else {
+                break;
+            };
+            if from - along > reach {
+                break;
+            }
+            out.push((here - 1, here, here + 1));
+        }
+    }
+    out
+}
+
+/// Whether `member` is a turning loop: one stretch whose line starts and ends at the same node.
+fn is_turning_loop(member: &Member) -> bool {
+    let [first, last] = member.nodes;
+    first != crate::roadnet::NO_NODE && first == last
 }
 
 /// A free sample that stands closer than its room to an obstacle's outline (spec 4.2, an obstacle has no line that bends):
@@ -906,6 +1210,10 @@ fn push_room_row(problem: &mut Problem, slack: usize, room: &Requirement) {
 ///
 /// A row whose three samples are all fixed is no row at all, and a row whose bounds the line itself already sits at is
 /// widened to take the line as it is: a bend the corridor is not asked to change must never make the group unmeetable.
+///
+/// A turning loop is held to [`crate::roadnet::ROUNDABOUT_KEEP_M`] as well as to its own arcs: the ring pass has decided
+/// before the step whether it is a ring at all, so a loop this step made tighter than that floor would be one nothing would
+/// have kept.
 fn bend_rows(
     problem: &mut Problem,
     members: &[Member],
@@ -919,7 +1227,13 @@ fn bend_rows(
         } else {
             1.0
         };
-        let radius = length_m(member.min_radius_m) * length_m(factor);
+        let mut radius = length_m(member.min_radius_m) * length_m(factor);
+        // a turning loop starts and ends at one node, so `collapse_small_rings` is what decides whether it is a ring at all
+        // (spec 5.2): whatever it was kept on, the bend rows hold it to the roundabout floor as well, and a loop made tighter
+        // here would be one the ring pass had already dropped
+        if is_turning_loop(member) {
+            radius = radius.max(crate::roadnet::ROUNDABOUT_KEEP_M);
+        }
         if radius <= 0.0 {
             continue;
         }
@@ -1014,20 +1328,54 @@ fn left_as_they_are(
     }
 }
 
-/// What the solve made of the offsets it was given: each member's line moved by its samples' offsets, the furthest move,
-/// and where the moved lines are still short.
+/// What the solve made of the offsets it was given: each member's line moved by its samples' offsets and cut at its nodes,
+/// the furthest move, the new position of every node that moved, and where the moved lines are still short.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the members and their walks, the unknowns and the free samples, the nodes, the solved offsets and what the moved lines are measured against: one set of the solve's own inputs, none of them a thing of its own"
+)]
 fn finish(
     members: &[Member],
     walks: &[Walked],
     unknown: &[Vec<Option<usize>>],
     free: &[Vec<bool>],
+    nodes: &BTreeMap<i64, Node>,
     x: &[f64],
     obstacles: &[Obstacle],
     ground: Option<&Ground<'_>>,
 ) -> Solution {
+    // where every node that moved went, and which arm's end it takes with it
+    let mut placed: BTreeMap<i64, Pt> = BTreeMap::new();
+    let mut arms: Vec<Vec<(usize, Pt)>> = vec![Vec::new(); members.len()];
+    for (id, node) in nodes {
+        let Some((moved_x, moved_y)) = node.moved else {
+            continue;
+        };
+        let (Some(&dx), Some(&dy)) = (x.get(moved_x), x.get(moved_y)) else {
+            continue;
+        };
+        if !dx.is_finite() || !dy.is_finite() {
+            continue;
+        }
+        let at = (node.at.0 + dx, node.at.1 + dy);
+        if dist(node.at, at) < NO_MOVE_M {
+            continue;
+        }
+        placed.insert(*id, at);
+        for &(index, end) in &node.arms {
+            if let Some(slot) = arms.get_mut(index) {
+                slot.push((end, at));
+            }
+        }
+    }
     let mut lines: Vec<Vec<Pt>> = Vec::with_capacity(members.len());
     let mut moved_m: Vec<f64> = Vec::with_capacity(members.len());
-    for ((member, walk), (ids, may)) in members.iter().zip(walks).zip(unknown.iter().zip(free)) {
+    for (index, ((member, walk), (ids, may))) in members
+        .iter()
+        .zip(walks)
+        .zip(unknown.iter().zip(free))
+        .enumerate()
+    {
         if ids.iter().all(Option::is_none) {
             lines.push(member.line.clone());
             moved_m.push(0.0);
@@ -1049,19 +1397,29 @@ fn finish(
                 None => 0.0,
             })
             .collect();
-        let furthest = shift.iter().fold(0.0_f64, |worst, o| worst.max(o.abs()));
+        let ends: &[(usize, Pt)] = arms.get(index).map_or(&[], Vec::as_slice);
+        // an arm's end goes with its node, which is a move of the sample even where the offset there is zero: the end slides
+        // along the arm
+        let slid = ends.iter().fold(0.0_f64, |furthest, &(end, at)| {
+            let sample = end_sample(walk, end);
+            furthest.max(walk.at.get(sample).map_or(0.0, |p| dist(*p, at)))
+        });
+        let furthest = shift.iter().fold(slid, |furthest, o| furthest.max(o.abs()));
         if furthest < NO_MOVE_M {
             lines.push(member.line.clone());
             moved_m.push(0.0);
             continue;
         }
-        let points: Vec<Pt> = walk
+        let mut points: Vec<Pt> = walk
             .at
             .iter()
             .zip(walk.normal.iter())
             .zip(&shift)
             .map(|((at, normal), o)| (at.0 + o * normal.0, at.1 + o * normal.1))
             .collect();
+        for &(end, at) in ends {
+            cut_at(&mut points, walk, end, at);
+        }
         lines.push(simplify_line(&points, SIMPLIFY_M));
         moved_m.push(furthest);
     }
@@ -1076,7 +1434,43 @@ fn finish(
     Solution {
         left: conflicts(&moved, obstacles, ground),
         lines,
-        nodes: BTreeMap::new(),
+        nodes: placed,
         moved_m,
+    }
+}
+
+/// Cuts the moved line of `walk` at the node whose `end` it is (spec 5.4).
+///
+/// The end of an arm slides along the arm, so a move of the node makes the arm longer or shorter: the samples that the move
+/// took past the node go, and the line ends exactly at the node — not within [`SIMPLIFY_M`] of it, which is what the
+/// simplification alone would leave.
+fn cut_at(points: &mut Vec<Pt>, walk: &Walked, end: usize, at: Pt) {
+    let sample = end_sample(walk, end);
+    let normal = walk.normal.get(sample).copied().unwrap_or((0.0, 0.0));
+    // the direction the line runs in at the node, and so the way it leaves the node into the arm
+    let direction = (normal.1, -normal.0);
+    if direction.0 == 0.0 && direction.1 == 0.0 {
+        return;
+    }
+    let into = if end == 0 {
+        direction
+    } else {
+        (-direction.0, -direction.1)
+    };
+    let before = |p: Pt| (p.0 - at.0) * into.0 + (p.1 - at.1) * into.1 > AT_NODE_M;
+    if end == 0 {
+        let mut keep = 0;
+        while keep + 1 < points.len() && points.get(keep).is_some_and(|p| !before(*p)) {
+            keep += 1;
+        }
+        points.drain(..keep);
+        points.insert(0, at);
+    } else {
+        let mut keep = points.len();
+        while keep > 1 && points.get(keep - 1).is_some_and(|p| !before(*p)) {
+            keep -= 1;
+        }
+        points.truncate(keep);
+        points.push(at);
     }
 }

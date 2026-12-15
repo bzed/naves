@@ -1370,6 +1370,421 @@ fn the_same_input_gives_the_same_bits() {
     );
 }
 
+// --- the nodes of a group (spec 5.4) --------------------------------------------------------------------------------
+
+use naves_core::roadnet::ROUNDABOUT_KEEP_M;
+
+/// How far apart two points are, in metres.
+fn apart(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// The length of `line`, in metres.
+fn length_of(line: &[(f64, f64)]) -> f64 {
+    line.windows(2)
+        .map(|w| match w {
+            [a, b] => apart(*a, *b),
+            _ => 0.0,
+        })
+        .sum()
+}
+
+/// The heading of the first segment of `line`, in degrees.
+fn heading_from_start(line: &[(f64, f64)]) -> f64 {
+    match line {
+        [a, b, ..] => (b.1 - a.1).atan2(b.0 - a.0).to_degrees(),
+        _ => f64::NAN,
+    }
+}
+
+/// The heading of the last segment of `line`, in degrees.
+fn heading_into_end(line: &[(f64, f64)]) -> f64 {
+    let n = line.len();
+    match (line.get(n.wrapping_sub(2)), line.get(n.wrapping_sub(1))) {
+        (Some(a), Some(b)) => (b.1 - a.1).atan2(b.0 - a.0).to_degrees(),
+        _ => f64::NAN,
+    }
+}
+
+/// How far a heading turned, in degrees, whatever the full turn it took.
+fn turned(before: f64, after: f64) -> f64 {
+    ((after - before + 180.0).rem_euclid(360.0) - 180.0).abs()
+}
+
+/// The tightest bend of a ring of points, in metres: the smallest circle through three of its points in a row, the ends
+/// being the same place.
+fn ring_radius(line: &[(f64, f64)]) -> f64 {
+    let mut ring: Vec<(f64, f64)> = Vec::new();
+    for p in line {
+        if ring.last().is_none_or(|last| apart(*last, *p) > 1e-9) {
+            ring.push(*p);
+        }
+    }
+    while ring.len() > 1 {
+        let (Some(first), Some(last)) = (ring.first(), ring.last()) else {
+            break;
+        };
+        if apart(*first, *last) > 1e-9 {
+            break;
+        }
+        ring.pop();
+    }
+    let n = ring.len();
+    if n < 3 {
+        return f64::INFINITY;
+    }
+    // three copies of the ring, so that every one of its points has a point on each side of it
+    let mut round: Vec<(f64, f64)> = Vec::with_capacity(3 * n);
+    for _ in 0..3 {
+        round.extend_from_slice(&ring);
+    }
+    round
+        .windows(3)
+        .skip(n - 1)
+        .take(n)
+        .map(|w| match w {
+            [a, b, c] => naves_core::smooth::radius_at(*a, *b, *c),
+            _ => f64::INFINITY,
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A turning loop of `radius` m around `centre` whose points turn `turn` metres of arc apart, and whose first and last
+/// point are its own node: the southern point of the loop.
+fn turning_loop(centre: (f64, f64), radius: f64, turn: f64) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let mut angle = 0.0;
+    while angle < std::f64::consts::TAU - 1e-9 {
+        out.push((
+            centre.0 + radius * angle.sin(),
+            centre.1 - radius * angle.cos(),
+        ));
+        angle += turn;
+    }
+    if let Some(&start) = out.first() {
+        out.push(start);
+    }
+    out
+}
+
+#[test]
+fn a_junction_beside_a_track_moves_with_all_its_arms() {
+    // four arms of one junction 3 m from the track: two run along it and two leave them at three degrees, so every arm has to
+    // come away with the node
+    let junction = 7;
+    let fan = 3.0 + 30.0 * 3.0_f64.to_radians().tan();
+    let members = vec![
+        rail(),
+        Member::road(
+            "west",
+            vec![(100.0, 3.0), (200.0, 3.0)],
+            [NO_NODE, junction],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "east",
+            vec![(200.0, 3.0), (300.0, 3.0)],
+            [junction, NO_NODE],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "north_west",
+            vec![(170.0, fan), (200.0, 3.0)],
+            [NO_NODE, junction],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "north_east",
+            vec![(230.0, fan), (200.0, 3.0)],
+            [NO_NODE, junction],
+            6.0,
+            12.0,
+        ),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    let node = *s
+        .nodes
+        .get(&junction)
+        .expect("a junction beside the track moves");
+    let away = min_distance(&[node], &members[0].line);
+    assert!(away >= 9.0, "the junction is {away} m from the track");
+    for (index, member) in members.iter().enumerate().skip(1) {
+        let line = &s.lines[index];
+        let (end, before, after) = if member.nodes[1] == junction {
+            (
+                line[line.len() - 1],
+                heading_into_end(&member.line),
+                heading_into_end(line),
+            )
+        } else {
+            (
+                line[0],
+                heading_from_start(&member.line),
+                heading_from_start(line),
+            )
+        };
+        assert_eq!(end, node, "{} does not end at the junction", member.id);
+        assert!(
+            turned(before, after) < 5.0,
+            "{} turned {} degrees at the junction",
+            member.id,
+            turned(before, after)
+        );
+    }
+}
+
+#[test]
+fn a_t_junction_s_side_road_just_gets_shorter_or_longer() {
+    // a through road beside the track with a side road coming down to it: the node moves with the through road, and the
+    // side road only gets shorter — its far end stays where it was and its heading does not change
+    let junction = 11;
+    let members = vec![
+        rail(),
+        Member::road(
+            "west",
+            vec![(100.0, 3.0), (200.0, 3.0)],
+            [NO_NODE, junction],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "east",
+            vec![(200.0, 3.0), (300.0, 3.0)],
+            [junction, NO_NODE],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "side",
+            vec![(200.0, 60.0), (200.0, 3.0)],
+            [NO_NODE, junction],
+            6.0,
+            12.0,
+        ),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    let node = *s.nodes.get(&junction).expect("the junction moves");
+    assert!(min_distance(&[node], &members[0].line) >= 9.0);
+    let side = &s.lines[3];
+    assert_eq!(
+        side[side.len() - 1],
+        node,
+        "the side road does not end at the junction"
+    );
+    assert_eq!(side[0], (200.0, 60.0), "the side road's far end moved");
+    let (before, after) = (length_of(&members[3].line), length_of(side));
+    assert!(
+        before - after > 3.0,
+        "the side road went from {before:.1} m to {after:.1} m"
+    );
+    assert!(
+        turned(heading_into_end(&members[3].line), heading_into_end(side)) < 1.0,
+        "the side road's heading changed"
+    );
+}
+
+#[test]
+fn a_node_shared_by_a_road_and_a_stream_does_not_move() {
+    // two roads at one node move it; a road and a stream at another leave it where it is: a stream belongs to a different
+    // kind, and its node is a ford whose banks stay as they were drawn
+    let road_node = 21;
+    let water_node = 22;
+    let members = vec![
+        rail(),
+        Member::road(
+            "a_west",
+            vec![(40.0, 3.0), (100.0, 3.0)],
+            [NO_NODE, road_node],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "between",
+            vec![(100.0, 3.0), (200.0, 3.0)],
+            [road_node, water_node],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "b_east",
+            vec![(200.0, 3.0), (260.0, 3.0)],
+            [water_node, NO_NODE],
+            6.0,
+            12.0,
+        ),
+        Member::water(
+            "stream",
+            vec![(200.0, 3.0), (200.0, 60.0)],
+            [water_node, NO_NODE],
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        ),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert!(
+        s.nodes.contains_key(&road_node),
+        "two roads at a node move it"
+    );
+    assert!(
+        !s.nodes.contains_key(&water_node),
+        "a road and a stream share a node that stays"
+    );
+    let between = &s.lines[2];
+    assert_eq!(
+        between[between.len() - 1],
+        (200.0, 3.0),
+        "the road moved off the stream's node"
+    );
+    assert_eq!(s.lines[3][0], (200.0, 3.0), "the road's arm moved");
+    assert_eq!(s.lines[4][0], (200.0, 3.0), "the stream moved off the ford");
+    assert!(
+        s.moved_m[2] > 1.0,
+        "the road beside the track moved {} m",
+        s.moved_m[2]
+    );
+}
+
+#[test]
+fn a_node_with_a_held_arm_does_not_move() {
+    // one arm of the node lies on a bridge: the node stays, and the other arm's end stays with it
+    let held_node = 31;
+    let free_node = 32;
+    let mut bridge = Member::road(
+        "bridge",
+        vec![(40.0, 3.0), (100.0, 3.0)],
+        [NO_NODE, held_node],
+        6.0,
+        12.0,
+    );
+    bridge.holds.push(Hold {
+        from_m: 50.0,
+        to_m: 60.0,
+        cause: Cause::Bridge,
+        by: "bridge".to_owned(),
+    });
+    let members = vec![
+        rail(),
+        bridge,
+        Member::road(
+            "east",
+            vec![(100.0, 3.0), (200.0, 3.0)],
+            [held_node, free_node],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "past",
+            vec![(200.0, 3.0), (260.0, 3.0)],
+            [free_node, NO_NODE],
+            6.0,
+            12.0,
+        ),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert!(
+        s.nodes.contains_key(&free_node),
+        "two roads at a node move it"
+    );
+    assert!(
+        !s.nodes.contains_key(&held_node),
+        "a node with a held arm stays"
+    );
+    assert_eq!(
+        s.lines[2][0],
+        (100.0, 3.0),
+        "the arm of a held node moved off it"
+    );
+}
+
+#[test]
+fn two_stretches_joined_at_a_degree_two_node_move_as_one_line() {
+    let joint = 41;
+    let members = vec![
+        rail(),
+        Member::road(
+            "first",
+            vec![(100.0, 3.0), (200.0, 3.0)],
+            [NO_NODE, joint],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "second",
+            vec![(200.0, 3.0), (300.0, 3.0)],
+            [joint, NO_NODE],
+            6.0,
+            12.0,
+        ),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    let node = *s
+        .nodes
+        .get(&joint)
+        .expect("a degree two node moves with both its stretches");
+    assert_eq!(s.lines[1][s.lines[1].len() - 1], node);
+    assert_eq!(s.lines[2][0], node);
+    // no kink at the node: the heading into the first stretch is the heading out of the second, as it was before the move
+    let before = turned(
+        heading_into_end(&members[1].line),
+        heading_from_start(&members[2].line),
+    );
+    let after = turned(
+        heading_into_end(&s.lines[1]),
+        heading_from_start(&s.lines[2]),
+    );
+    assert!(
+        after <= before + 1.0,
+        "the node kinks by {} degrees",
+        after - before
+    );
+}
+
+#[test]
+fn a_turning_loop_keeps_its_node_and_its_radius() {
+    // one stretch that starts and ends at its own node: a loop of 15 m whose edge is 4 m from the track (its centre line 7 m
+    // from it), kept on its family's tightest arc, which is above the roundabout floor
+    let arc = 12.0_f64.max(ROUNDABOUT_KEEP_M);
+    let node_id = 51;
+    let members = vec![
+        rail(),
+        Member::road(
+            "loop",
+            turning_loop((200.0, 22.0), 15.0, std::f64::consts::TAU / 24.0),
+            [node_id, node_id],
+            6.0,
+            arc,
+        ),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    let node = *s
+        .nodes
+        .get(&node_id)
+        .expect("a turning loop's node moves with it");
+    let ring = &s.lines[1];
+    assert_eq!(ring[0], node, "the loop does not start at its node");
+    assert_eq!(
+        ring[ring.len() - 1],
+        node,
+        "the loop does not end at its node"
+    );
+    // the terms it was kept on: the roundabout floor, and its family's arc to the metre — a move of a whole arc changes the
+    // curvature of a circle by 1 + κ·o, which is no second difference of the offset and so no bend row
+    let radius = ring_radius(ring);
+    assert!(
+        radius >= ROUNDABOUT_KEEP_M,
+        "the loop came out at a radius of {radius} m"
+    );
+    assert!(
+        radius >= arc - 1.5,
+        "the loop came out at a radius of {radius} m, below the {arc} m it was kept on"
+    );
+    let away = min_distance(ring, &members[0].line);
+    assert!(away > 7.0, "the loop is {away} m from the track");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 32,
