@@ -146,6 +146,31 @@ impl Channel {
     }
 }
 
+/// Whether the corridor step runs in a build: roads give way to the railway beside them (spec 1, the maintainer's
+/// decision of 2026-12-13). A build without the rail stage, or without two members that run side by side, is what it was
+/// before the step; the switch is a constant, not a project setting.
+pub const CORRIDOR_ENABLED: bool = true;
+
+/// A minor road that the corridor step cut out beside a railway or a channel (spec 5.5, the maintainer's decision): a
+/// path, a track or a service road that still lay with its surface in a railway's bed or in a channel over a run of
+/// [`crate::netclean::SIDEPATH_MIN_RUN_M`].
+///
+/// The fields are all of a report entry; nothing is dropped until the dropping exists (plan Task 15), so the list is
+/// empty in the build that has the step first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Dropped {
+    /// The id of the stretch that was cut out, which it keeps (its line is the rest of it).
+    pub id: String,
+    /// The id of the member it lay in: the railway's stretch or the channel's reach.
+    pub beside: String,
+    /// Where the run starts along the dropped stretch, in metres from its start.
+    pub from: f64,
+    /// Where it ends, in metres from the start.
+    pub to: f64,
+    /// The length of the run, in metres.
+    pub length_m: f64,
+}
+
 /// The widest bed a waterway's `width` tag is believed to name, in metres: a width above it is a broken tag, not a river
 /// 200 m across (spec 4.3 keeps the figures of a channel at game size and unscaled, so a wider one is no channel the map
 /// builds). The class's own bed stays instead.

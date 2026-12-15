@@ -1,0 +1,389 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The corridor step in the build: the road beside a railway gives way, the track is held, and the junction, the level
+//! crossing and the overlaid end come out of the placement as they were (spec 5.1 to 5.5).
+
+#![cfg(unix)]
+#![expect(clippy::unwrap_used, reason = "test code; failing loudly is the point")]
+
+mod common;
+
+use common::{
+    copy_dir, corridor_project, doc_of, golden_text, project, quiet, setup, stages, tree,
+};
+use naves_core::catalog::Family;
+use naves_core::corridor::Kind;
+use naves_core::features::FeatureKind;
+use naves_core::heightmap::MapGeo;
+use naves_core::objects::{Override, Overrides, PinnedEdit};
+use naves_core::project::Project;
+use naves_core::roadfit::FitRules;
+use naves_core::validate::Rule;
+use naves_export::build::build_with;
+use naves_export::generate::{Generated, Stages, generate_with};
+
+/// The clearance a track keeps from the edge of a road, in metres (spec 4.2): what the corridor step makes room for.
+const CLEAR_M: f64 = naves_core::railclear::RAIL_ROAD_CLEARANCE_M;
+
+/// The place a build put at `map` (x, y), in the fixture's own OpenStreetMap metres: the inverse of [`at`].
+fn drawn(frame: &MapGeo, map: (f64, f64)) -> (f64, f64) {
+    let (lat, lon) = frame.to_geo(map.0, map.1).unwrap();
+    doc_of(lat, lon)
+}
+
+/// The projection of the build of `p`.
+fn frame_of(p: &Project) -> MapGeo {
+    MapGeo::new(p).unwrap()
+}
+
+/// The corridor step on, the rest of the build as it is.
+fn on() -> Stages {
+    Stages {
+        corridor: true,
+        ..stages(true)
+    }
+}
+
+/// The corridor step off: the build as it was before it existed.
+fn off() -> Stages {
+    Stages {
+        corridor: false,
+        ..stages(true)
+    }
+}
+
+/// Every rail line of `out`, in map metres.
+fn rail_lines(out: &Generated) -> Vec<Vec<(f64, f64)>> {
+    out.features
+        .iter()
+        .filter_map(|f| match f.kind {
+            FeatureKind::Rail { .. } => Some(f.points.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The distance of `at` from the nearest of `lines`, in metres.
+fn distance_to_lines(at: (f64, f64), lines: &[Vec<(f64, f64)>]) -> f64 {
+    lines
+        .iter()
+        .filter_map(|line| naves_core::railclear::distance_to(at, line))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The middle of a piece.
+fn middle(start: (f64, f64), end: (f64, f64)) -> (f64, f64) {
+    (f64::midpoint(start.0, end.0), f64::midpoint(start.1, end.1))
+}
+
+/// The `y` the fixture draws the road beside the track at, in the build's map metres converted back to the fixture's
+/// OpenStreetMap metres: the line of its pieces where the T junction is.
+fn with_road_y(out: &Generated, frame: &MapGeo) -> f64 {
+    let mut ys: Vec<f64> = out
+        .pieces
+        .iter()
+        .filter(|piece| piece.family == Family::Asf1)
+        .map(|piece| drawn(frame, middle(piece.start, piece.end)))
+        .filter(|at| (280.0..=320.0).contains(&at.0))
+        .map(|at| at.1)
+        .collect();
+    ys.sort_by(f64::total_cmp);
+    ys.first().copied().unwrap_or(f64::NAN)
+}
+
+/// How many violations of `rule` the build has.
+fn count(out: &Generated, rule: Rule) -> usize {
+    out.violations.iter().filter(|v| v.rule == rule).count()
+}
+
+#[test]
+fn a_road_beside_the_track_is_built_clear_of_it() {
+    let (_dir, env, proj) = setup();
+    let p = corridor_project(&proj);
+    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let frame = frame_of(&p);
+    let rails = rail_lines(&out);
+    assert!(!rails.is_empty(), "the fixture has a railway");
+    // the fit keeps a piece within its rules, so the room its centre keeps is the room less the road's tolerance
+    let tolerance = FitRules::road().lateral_tolerance_m;
+    let mut checked = 0;
+    for piece in &out.pieces {
+        let at_drawn = drawn(&frame, middle(piece.start, piece.end));
+        // the road beside the track (way 50): not the track that crosses it at x = 230, not the level crossing at
+        // x = 400
+        if !(250.0..=392.0).contains(&at_drawn.0) || !(180.0..=202.0).contains(&at_drawn.1) {
+            continue;
+        }
+        if piece.family != Family::Asf1 {
+            continue;
+        }
+        checked += 1;
+        let distance = distance_to_lines(middle(piece.start, piece.end), &rails);
+        assert!(
+            distance >= CLEAR_M + piece.width / 2.0 - tolerance,
+            "the road piece at ({:.1}, {:.1}) is {distance:.2} m from the track's line",
+            at_drawn.0,
+            at_drawn.1
+        );
+    }
+    assert!(checked > 0, "the fixture has a road beside the track");
+    // and the build finds no run where the track lacks its room to a road, and no track piece on a road
+    assert_eq!(
+        count(&out, Rule::RoadRailConflict),
+        0,
+        "{:?}",
+        out.violations
+    );
+    assert_eq!(count(&out, Rule::RailPieceOnRoad), 0);
+    // the step moved the road and says so
+    let report = out.corridor.as_ref().expect("a corridor report");
+    assert!(report.before.iter().any(|run| run.short_m > 0.0));
+    assert!(
+        report
+            .moved
+            .iter()
+            .any(|moved| moved.kind == Kind::Road && moved.id.starts_with("50:")),
+        "{:?}",
+        report.moved
+    );
+}
+
+#[test]
+fn a_moved_junction_still_gets_its_piece() {
+    let (_dir, env, proj) = setup();
+    let p = corridor_project(&proj);
+    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let frame = frame_of(&p);
+    assert_eq!(count(&out, Rule::RoadGap), 0, "{:?}", out.violations);
+    // the road beside the track where the T junction is, and the junction itself: it moved with its through road, so
+    // it is no longer at y = 198
+    let y_of_road = with_road_y(&out, &frame);
+    let junction = (300.0, y_of_road);
+    // a junction piece stands there
+    let pieces: Vec<(f64, f64)> = out
+        .objects
+        .iter()
+        .map(|object| drawn(&frame, (object.x, object.y)))
+        .filter(|at| (at.0 - junction.0).abs() <= 1.5 && (at.1 - junction.1).abs() <= 1.5)
+        .collect();
+    assert!(
+        !pieces.is_empty(),
+        "no junction piece at ({:.1}, {:.1})",
+        junction.0,
+        junction.1
+    );
+    // and its three arms end at it: the two of the road and the one of the street
+    let arms = out
+        .pieces
+        .iter()
+        .flat_map(|piece| [piece.start, piece.end])
+        .map(|end| drawn(&frame, end))
+        .filter(|end| (end.0 - junction.0).abs() <= 10.0 && (end.1 - junction.1).abs() <= 10.0)
+        .count();
+    assert!(
+        arms >= 3,
+        "the junction at ({:.1}, {:.1}) has {arms} arm ends",
+        junction.0,
+        junction.1
+    );
+    assert!(
+        (junction.1 - 198.0).abs() > 5.0,
+        "the junction did not move: y = {:.1}",
+        junction.1
+    );
+}
+
+#[test]
+fn the_level_crossing_keeps_its_block_and_barriers() {
+    let (_dir, env, proj) = setup();
+    let p = corridor_project(&proj);
+    let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let (_dir2, env2, proj2) = setup();
+    let p2 = corridor_project(&proj2);
+    let without = generate_with(&proj2, &p2, &env2.tools(), off(), &quiet).unwrap();
+    // the objects of the crossing, by id: the block and the barriers stand where they stand without the step
+    let near = |p: &Project, out: &Generated| -> Vec<String> {
+        let frame = frame_of(p);
+        out.objects
+            .iter()
+            .filter(|object| {
+                let at = drawn(&frame, (object.x, object.y));
+                (at.0 - 400.0).abs() <= 20.0 && (at.1 - 200.0).abs() <= 20.0
+            })
+            .filter_map(|object| object.id.as_ref().map(ToString::to_string))
+            .collect()
+    };
+    let (mine, theirs) = (near(&p, &with), near(&p2, &without));
+    assert!(!theirs.is_empty(), "the fixture has a level crossing");
+    assert_eq!(mine, theirs);
+}
+
+#[test]
+fn a_build_without_neighbours_is_unchanged() {
+    // the rail fixture: its roads are hundreds of metres from its lines, so no two members are neighbours
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, true);
+    let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert!(with.corridor.is_none(), "{:?}", with.corridor);
+    let (_dir2, env2, proj2) = setup();
+    let p2 = project(&proj2, true);
+    let without = generate_with(&proj2, &p2, &env2.tools(), off(), &quiet).unwrap();
+    assert_eq!(golden_text(&with), golden_text(&without));
+    // and every file of the build is the same, byte for byte
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    // each project makes its own signing key on its first build: the second signs with the key of the first
+    copy_dir(&proj.join("secrets"), &proj2.join("secrets"));
+    build_with(&proj2, &env2.tools(), off(), &quiet).unwrap();
+    // `logs/` are the tools' own; `report.json` names the kinds of the OSM copy, so that key is left out
+    let files = |dir: &std::path::Path| -> Vec<(String, Vec<u8>)> {
+        tree(&dir.join("build"))
+            .into_iter()
+            .filter(|(name, _)| !name.starts_with("logs/"))
+            .map(|(name, bytes)| {
+                if name == "report.json" {
+                    let mut report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    report.as_object_mut().unwrap().remove("osm");
+                    (name, serde_json::to_vec(&report).unwrap())
+                } else {
+                    (name, bytes)
+                }
+            })
+            .collect()
+    };
+    let (a, b) = (files(&proj), files(&proj2));
+    assert!(a.iter().any(|(name, _)| name == "report.json"));
+    assert_eq!(
+        a.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+        b.iter().map(|(name, _)| name).collect::<Vec<_>>()
+    );
+    for ((name, left), (_, right)) in a.iter().zip(&b) {
+        assert!(left == right, "{name} differs");
+    }
+}
+
+#[test]
+fn a_road_ending_under_a_moved_road_stays_hidden() {
+    let (_dir, env, proj) = setup();
+    let p = corridor_project(&proj);
+    let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let (_dir2, env2, proj2) = setup();
+    let p2 = corridor_project(&proj2);
+    let without = generate_with(&proj2, &p2, &env2.tools(), off(), &quiet).unwrap();
+    // way 53 crosses the road beside the track and is cut there: no corner of its square end shows, and it gains no
+    // gap the build without the step does not have
+    assert_eq!(
+        count(&with, Rule::OverlayEndShows),
+        0,
+        "{:?}",
+        with.violations
+    );
+    assert_eq!(count(&without, Rule::OverlayEndShows), 0);
+    assert_eq!(count(&with, Rule::RoadGap), count(&without, Rule::RoadGap));
+    // its end lies under the moved road: not further from the road's centre line at x = 230 than its half width
+    let frame = frame_of(&p);
+    let at_drawn = |at: (f64, f64)| drawn(&frame, at);
+    let y_of_road = with_road_y(&with, &frame);
+    let end = with
+        .pieces
+        .iter()
+        .flat_map(|piece| [piece.start, piece.end])
+        .map(at_drawn)
+        .filter(|end| (end.0 - 230.0).abs() <= 2.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .expect("a piece ends at x = 230, where way 53 meets the road beside the track");
+    let half = Family::Asf1.width_m() / 2.0;
+    assert!(
+        (end.1 - y_of_road).abs() <= half,
+        "the end at ({:.1}, {:.1}) is not under the road at y = {y_of_road:.1}",
+        end.0,
+        end.1
+    );
+}
+
+#[test]
+fn the_report_lists_the_moved_road() {
+    let (_dir, env, proj) = setup();
+    let _p = corridor_project(&proj);
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    let text = std::fs::read_to_string(proj.join("build/report.json")).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let corridor = report
+        .get("corridor")
+        .unwrap_or_else(|| panic!("no corridor section in {text}"));
+    let moved = corridor.get("moved").unwrap().as_array().unwrap();
+    let road = moved
+        .iter()
+        .find(|entry| {
+            entry
+                .get("id")
+                .and_then(|id| id.as_str())
+                .is_some_and(|id| id.starts_with("50:"))
+        })
+        .unwrap_or_else(|| panic!("the road beside the track is not listed: {moved:?}"));
+    assert_eq!(road.get("kind").unwrap().as_str(), Some("road"));
+    let furthest = road.get("furthest_m").unwrap().as_f64().unwrap();
+    assert!(furthest > 5.0, "{furthest}");
+    // where the members were short of each other before the step, and nothing dropped yet
+    let before = corridor.get("before").unwrap().as_array().unwrap();
+    assert_ne!(before.len(), 0, "no run is listed");
+    let dropped = corridor.get("dropped").unwrap().as_array().unwrap();
+    assert_eq!(dropped.len(), 0, "{dropped:?}");
+    // no neighbours, no section: the rail fixture's report is what it was
+    let (_dir2, env2, proj2) = setup();
+    let _p2 = project(&proj2, true);
+    build_with(&proj2, &env2.tools(), on(), &quiet).unwrap();
+    let text = std::fs::read_to_string(proj2.join("build/report.json")).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(report.get("corridor").is_none(), "{text}");
+}
+
+#[test]
+fn overrides_on_a_moved_stretch_warn_once() {
+    let (_dir, env, proj) = setup();
+    let p = corridor_project(&proj);
+    // the stretch of the road beside the track, as the build names it
+    let first = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let road = first
+        .corridor
+        .as_ref()
+        .expect("a corridor report")
+        .moved
+        .iter()
+        .find(|moved| moved.kind == Kind::Road && moved.id.starts_with("50:"))
+        .expect("the road beside the track moved")
+        .clone();
+    let id = format!("road/{}/0", road.id).parse().unwrap();
+    let edits = Overrides {
+        edits: vec![PinnedEdit {
+            id,
+            // the model the object had when the edit was made
+            generated_model: first
+                .objects
+                .iter()
+                .find(|object| object.id.as_ref().is_some_and(|id| id.feature == road.id))
+                .map_or_else(String::new, |object| object.model.clone()),
+            generated_at: (200.0, 198.0),
+            generated_yaw: 0.0,
+            edit: Override::Moved {
+                x: 200.0,
+                y: 198.0,
+                yaw: 0.0,
+            },
+        }],
+    };
+    edits.save(&proj).unwrap();
+    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let said: Vec<&String> = out
+        .warnings
+        .iter()
+        .filter(|warning| warning.contains(road.id.as_str()))
+        .collect();
+    assert_eq!(said.len(), 1, "{:?}", out.warnings);
+    assert!(said[0].contains("moved"), "{}", said[0]);
+    assert!(
+        said[0].contains("slots may now name other pieces"),
+        "{}",
+        said[0]
+    );
+}

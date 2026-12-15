@@ -381,13 +381,22 @@ fn the_grid_solve_gives_the_double_track_its_wider_bed() {
     assert!(at(&on, x, y + 11.0) - f64::from(on.base.sample(x, y + 11.0).height) < 0.01);
 }
 
+/// The rail stage alone: road planning, the smoothing, the lots and the rails, without the corridor step, which moves the
+/// road beside the track instead of the track (plan Task 11).
+fn rail_only() -> Stages {
+    Stages {
+        corridor: false,
+        ..stages(true)
+    }
+}
+
 #[test]
 fn a_rail_beside_a_road_is_moved_away_to_the_clearance_and_what_is_left_short_is_reported() {
     // R39: the road (way 30, 4 m from the double track of way 20) never moves; the track is moved away from it, between the ends it
     // cannot move (the ends of the line are held), so the middle gets the room (road edge + 6 m) and the ends stay short and are told
     let (_dir, env, proj) = setup();
     let p = project_full(&proj, rails_and(|w| w.beside = true));
-    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let on = generate_with(&proj, &p, &env.tools(), rail_only(), &quiet).unwrap();
     let roads: Vec<_> = on
         .objects
         .iter()
@@ -462,7 +471,7 @@ fn the_move_away_from_a_road_leaves_less_short_than_there_was() {
         if grid {
             p.roads.height_solve = naves_core::project::HeightSolve::Grid;
         }
-        let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+        let on = generate_with(&proj, &p, &env.tools(), rail_only(), &quiet).unwrap();
         let rail = on.rail.as_ref().unwrap();
         let total = |runs: &[naves_export::generate::ClearanceRun]| -> f64 {
             runs.iter().map(|r| r.shortfall_m * r.length_m).sum()
@@ -818,9 +827,10 @@ fn side_by_side_rail_and_road_conflict_is_reported() {
             hillside: None,
             station: None,
             tilt: None,
+            corridor: false,
         },
     );
-    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let on = generate_with(&proj, &p, &env.tools(), rail_only(), &quiet).unwrap();
     let conflicts: Vec<_> = on
         .violations
         .iter()
@@ -880,6 +890,7 @@ fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
             hillside: None,
             station: None,
             tilt: None,
+            corridor: false,
         },
     );
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
@@ -928,6 +939,7 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
             hillside: None,
             station: None,
             tilt: None,
+            corridor: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1280,6 +1292,7 @@ fn with_the_grid_solve_the_crossing_objects_are_made_too() {
             hillside: None,
             station: None,
             tilt: None,
+            corridor: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1307,6 +1320,7 @@ fn bridge_project(proj: &Path) -> Project {
             hillside: None,
             station: None,
             tilt: None,
+            corridor: false,
         },
     )
 }
@@ -1333,6 +1347,7 @@ fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends()
             hillside: None,
             station: None,
             tilt: None,
+            corridor: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1511,6 +1526,7 @@ fn a_rail_bridge_on_a_slope_keeps_the_rail_grade_in_the_grid_solve() {
             hillside: None,
             station: None,
             tilt: None,
+            corridor: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1557,6 +1573,7 @@ fn the_track_after_a_bridge_it_cannot_continue_restarts_where_the_bridge_ends() 
             hillside: None,
             station: None,
             tilt: None,
+            corridor: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1681,6 +1698,7 @@ fn check_pitched_joints(grid: bool) {
             hillside: None,
             station: None,
             tilt: None,
+            corridor: false,
         },
     );
     if grid {
@@ -1894,6 +1912,7 @@ fn rails_and(more: impl FnOnce(&mut Ways)) -> Ways {
         hillside: None,
         station: None,
         tilt: None,
+        corridor: false,
     };
     more(&mut ways);
     ways

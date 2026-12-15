@@ -223,6 +223,7 @@ fn moving_one_road_fits_only_what_reads_it() {
             hillside: None,
             station: None,
             tilt: None,
+            corridor: false,
         },
     );
     let tools = env.tools();

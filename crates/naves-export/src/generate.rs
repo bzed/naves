@@ -516,6 +516,8 @@ pub struct Generated {
     pub clean: CleanReport,
     /// What the rail stage came to; `None` when the stage is off or there is no railway to place.
     pub rail: Option<RailReport>,
+    /// What the corridor step made of the graph; `None` when the stage is off or no two members are neighbours.
+    pub corridor: Option<crate::corridor_stage::CorridorReport>,
     /// Counts of line fits `(asked, made, stored)` from the build's [`naves_core::roadfit::FitMemo`]: how many were
     /// asked for, how many of those were made, and how many the fits kept from earlier builds held.
     pub fit_memo: (u64, u64, u64),
@@ -538,6 +540,8 @@ struct Roads {
     grid_findings: Vec<Violation>,
     /// The railways' track, placed and solved, with the rail stage on and a rail to place.
     rail_track: Option<RailTrack>,
+    /// What the corridor step made of the graph; `None` when the stage is off or no two members are neighbours.
+    corridor: Option<crate::corridor_stage::CorridorReport>,
 }
 
 /// The roads and streams read from OpenStreetMap, with the hand-made edits applied.
@@ -1016,6 +1020,10 @@ pub struct FittedGraph {
     pub lots_time: std::time::Duration,
     /// What every OpenStreetMap bridge was built from, and why.
     pub bridges: Vec<BridgeFit>,
+    /// What the corridor step made of the graph: where the members were short of each other, what moved and what it
+    /// dropped; `None` when the stage is off or no two members are neighbours, so that a build in which nothing runs side
+    /// by side has the `report.json` it had before (see [`crate::corridor_stage::CorridorReport`]).
+    pub corridor: Option<crate::corridor_stage::CorridorReport>,
 }
 
 impl FittedGraph {
@@ -1046,6 +1054,9 @@ pub struct Stages {
     pub reroute: bool,
     /// The smoothing of the road lines (`SMOOTH_ENABLED`).
     pub smooth: bool,
+    /// The corridor step: roads give way to the railway beside them (`CORRIDOR_ENABLED`). Without the rail stage it has
+    /// nothing to do.
+    pub corridor: bool,
     /// The lot stage: car parks, camp sites and similar areas (`LOTS_ENABLED`).
     pub lots: bool,
     /// Maximum worker threads for the build (`None`: `NAVES_THREADS`, else half the available cores, at least 1).
@@ -1062,6 +1073,7 @@ impl Stages {
         rail: RAIL_ENABLED,
         reroute: REROUTE_ENABLED,
         smooth: SMOOTH_ENABLED,
+        corridor: naves_core::corridor::CORRIDOR_ENABLED,
         lots: LOTS_ENABLED,
         threads: None,
         cache: true,
@@ -1321,6 +1333,44 @@ pub fn fitted_graph_switched(
     } else {
         (built, None, std::time::Duration::ZERO)
     };
+    // the corridor step: the roads beside a railway give way, the track is held (spec 5.1, `CORRIDOR_ENABLED`)
+    let (built, rails, corridor) = if stages.corridor && stages.rail {
+        let _span = tracing::debug_span!("stage.corridor").entered();
+        // how many tracks each stretch of the railway carries: the most of its ways (see `place_rails`)
+        let mut way_tracks: BTreeMap<i64, u8> = BTreeMap::new();
+        for feature in features {
+            if let FeatureKind::Rail { tracks, .. } = &feature.kind {
+                let slots = way_tracks.entry(feature.way_id).or_insert(1);
+                *slots = (*slots).max(*tracks);
+            }
+        }
+        let tracks = |stretch: &naves_core::roadnet::Stretch| -> u8 {
+            stretch_ways(&stretch.id)
+                .iter()
+                .filter_map(|way| way_tracks.get(way).copied())
+                .max()
+                .unwrap_or(1)
+        };
+        // the map's extent as the terrain covers it: an end that lies that close to a side leaves the map there
+        let extent = f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m);
+        let holds = crate::corridor_stage::Holds {
+            lots: &groups,
+            map_m: ((0.0, 0.0), (extent, extent)),
+            water_free: false,
+        };
+        let (moved, moved_rails, report, _carry) = crate::corridor_stage::run(
+            &built,
+            &rails,
+            bridge_water,
+            catalog,
+            base,
+            &holds,
+            &tracks,
+        );
+        (moved, moved_rails, report.touched().then_some(report))
+    } else {
+        (built, rails, None)
+    };
     let (graph, bridges) = {
         let _span = tracing::debug_span!("stage.bridges").entered();
         fit_bridges_with_rails(
@@ -1348,6 +1398,7 @@ pub fn fitted_graph_switched(
         lots: lot_report,
         lots_time,
         bridges,
+        corridor,
     }
 }
 
@@ -1419,6 +1470,9 @@ pub struct RoadPlan {
     pub dips: Vec<(Dip, DipAction)>,
     /// Whether the roads were placed a second time with bridges over dips.
     pub placed_twice: bool,
+    /// What the corridor step made of the graph ([`FittedGraph::corridor`]): `None` when the stage is off or no two
+    /// members are neighbours.
+    pub corridor: Option<crate::corridor_stage::CorridorReport>,
     /// The stretches of the railways ([`FittedGraph::rails`]); empty with the rail stage off.
     pub rails: naves_core::roadnet::Rails,
     /// The railways' track as placed and solved with the roads of the final placement; `None` unless the caller asked
@@ -1549,6 +1603,7 @@ fn plan_roads_from(
         lots: lot_report,
         lots_time,
         bridges,
+        corridor,
         mut rails,
         ..
     } = {
@@ -1594,6 +1649,14 @@ fn plan_roads_from(
     let lines: Vec<BridgeLine> = bridges.iter().filter_map(|fit| fit.line.clone()).collect();
     // the railways' track is placed before the roads' heights are solved, and solved with them
     let map_m = frame.map_size_m();
+    // the lines of the roads a widened curve of the railway must not cut across: the graph the placement works on, which
+    // the corridor step has moved (spec 5.4), never the lines of OpenStreetMap
+    let road_lines: Vec<Vec<(f64, f64)>> = widened
+        .stretches
+        .iter()
+        .filter(|s| !s.tunnel)
+        .map(|s| s.points.clone())
+        .collect();
     let strict = rail_options.map(|o| strict_nodes(&rails, o.nodes));
     let mut rail_track = rail_options.zip(strict.as_ref()).map(|(o, strict)| {
         let _span = tracing::debug_span!("stage.place_rails").entered();
@@ -1610,6 +1673,7 @@ fn plan_roads_from(
             strict,
             catalog,
             map_m,
+            &road_lines,
             &roads,
         )
     });
@@ -1660,6 +1724,7 @@ fn plan_roads_from(
                 &strict_nodes(&rails, o.nodes),
                 catalog,
                 map_m,
+                &road_lines,
                 &roads,
             );
             rails = track.rails.clone();
@@ -1777,6 +1842,7 @@ fn plan_roads_from(
                         &strict_nodes(&rails, o.nodes),
                         catalog,
                         map_m,
+                        &road_lines,
                         &roads,
                     );
                     rails = track.rails.clone();
@@ -1886,6 +1952,7 @@ fn plan_roads_from(
         first_round,
         dips,
         placed_twice,
+        corridor,
         rails,
         rail_track,
     })
@@ -4341,6 +4408,9 @@ impl<'a> RailRoads<'a> {
 /// later stage) is fitted with the pieces of its set, line by line ([`place_rail_lines`]: the stretches of one line join
 /// pose to pose), and becomes the objects `rail/<stretch>/<slot>`.
 ///
+/// `road_lines` are the lines of the roads a widened curve must not cut across: the roads of the graph the placement
+/// works on, which the corridor step has moved (spec 5.4), and never the lines of OpenStreetMap.
+///
 /// A stretch that no set can follow is left out with a `rail_gap` finding; one whose end misses its line by more than the
 /// closure (the sums of the straights do not reach it) keeps its pieces and gets a `rail_gap` finding with the miss. A
 /// stretch is a trackbed, a spur or industrial when any of its ways is. The track is returned as chains for the height solve
@@ -4349,6 +4419,10 @@ impl<'a> RailRoads<'a> {
     clippy::too_many_lines,
     reason = "one pass over the stretches: pieces, bridges, gaps and findings"
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per source and switch: the features, the rails, the catalog, the ground's map size and the roads"
+)]
 fn place_rails(
     features: &[Feature],
     industrial: &BTreeSet<i64>,
@@ -4356,6 +4430,7 @@ fn place_rails(
     strict_nodes: &BTreeSet<i64>,
     catalog: &PieceCatalog,
     map_m: f64,
+    road_lines: &[Vec<(f64, f64)>],
     roads: &RailRoads<'_>,
 ) -> RailTrack {
     let _span = tracing::debug_span!("fn.generate.place_rails").entered();
@@ -4390,12 +4465,6 @@ fn place_rails(
     // tight curves are widened outward to the radius of the set's tightest arc before the fit (ruling R18); the widened
     // line is the line of the stretch from here on: the fit, the bed and the earthwork follow it
     let mut widened = rails.clone();
-    // the lines of the roads: a widened curve must not cut across one that runs beside the rail
-    let road_lines: Vec<Vec<(f64, f64)>> = features
-        .iter()
-        .filter(|f| matches!(f.kind, FeatureKind::Road { tunnel: false, .. }))
-        .map(|f| f.points.clone())
-        .collect();
     // the roads a railway keeps its distance from (R39): the roads as placed, their half widths; the roads never move
     let just_neighbours: Vec<naves_core::railclear::Neighbour> = roads
         .around
@@ -4488,7 +4557,7 @@ fn place_rails(
             &|s| tags(s).0,
             &|s| s.tunnel || tags(s).0,
             strict_nodes,
-            &road_lines,
+            road_lines,
         )
     };
     let closure = |family: Family| FitRules::for_family(catalog, family).end_closure_m;
@@ -5006,6 +5075,7 @@ fn place_roads(
         fit_memo,
         dips: plan.dips,
         grid_findings,
+        corridor: plan.corridor,
     })
 }
 
@@ -5178,6 +5248,7 @@ fn rails_alone(
         &strict_nodes(rails, &read.rail_nodes),
         &catalog,
         frame.map_size_m(),
+        &[],
         &RailRoads::none(),
     );
     let rails = &track.rails.clone();
@@ -5209,6 +5280,7 @@ fn empty_roads() -> Roads {
         dips: Vec::new(),
         grid_findings: Vec::new(),
         rail_track: None,
+        corridor: None,
     }
 }
 
@@ -6448,6 +6520,7 @@ pub(crate) fn generate_in_pool(
     terrain.merge(finish);
     // the railways' track pieces were placed and solved with the roads (rail stage on)
     let had_rails = roads.rail_track.is_some();
+    let corridor = roads.corridor.take();
     let mut rail_track = roads.rail_track.take().unwrap_or_default();
     // the rails' beds as the terrain was shaped to them, and the stretch of each piece, for the checks below
     let rail_beds = rail_track.bed_strips(&rail_track.strips, true);
@@ -6739,6 +6812,26 @@ pub(crate) fn generate_in_pool(
         );
     }
     warnings.extend(roads.net.warnings.iter().cloned());
+    // an object edit on a stretch the corridor step moved keeps its id, and its slot may name another piece now (spec 5.4):
+    // once per moved stretch that has one
+    if let Some(corridor) = corridor.as_ref() {
+        let edited: BTreeSet<&str> = overrides
+            .edits
+            .iter()
+            .map(|edit| edit.id.feature.as_str())
+            .collect();
+        for moved in &corridor.moved {
+            if edited.contains(moved.id.as_str()) {
+                warnings.push(format!(
+                    "the {} {} was moved {:.1} m aside to make room in a corridor: the objects on it keep their ids, and \
+                     their slots may now name other pieces",
+                    crate::corridor_stage::kind_name_of(moved.kind),
+                    moved.id,
+                    moved.furthest_m
+                ));
+            }
+        }
+    }
     let stats = statistics(&roads, &pieces, &steep_paths);
     // the entries that were kept in the file and not built, by id, models and replacements together
     let mut outside: Vec<u64> = placed_edits
@@ -6788,6 +6881,7 @@ pub(crate) fn generate_in_pool(
         lots: roads.net.lots.clone(),
         clean: roads.net.clean.clone(),
         rail,
+        corridor,
         fit_memo: roads.fit_memo,
     })
 }
@@ -8819,6 +8913,7 @@ mod tests {
             &BTreeSet::new(),
             &catalog,
             2000.0,
+            &[],
             &RailRoads::none(),
         );
         assert_eq!(track.widened_curves, 1);
@@ -8869,6 +8964,7 @@ mod tests {
             &BTreeSet::new(),
             &catalog,
             2000.0,
+            &[],
             &RailRoads::none(),
         );
         let mut turned_round = 0;
@@ -8924,6 +9020,7 @@ mod tests {
             &strict,
             &catalog,
             2000.0,
+            &[],
             &RailRoads::none(),
         );
         let (osm, widened) = (&rails.stretches[0], &track.rails.stretches[0]);
@@ -8965,6 +9062,7 @@ mod tests {
             &strict,
             &catalog,
             2000.0,
+            &[],
             &RailRoads::none(),
         );
         assert_eq!(again.rails, track.rails);
@@ -8982,6 +9080,7 @@ mod tests {
             &BTreeSet::new(),
             &catalog,
             1000.0,
+            &[],
             &RailRoads::none(),
         );
         // the circle is left out: it is a finding and not in the lengths, the sets or the pieces
@@ -9006,6 +9105,7 @@ mod tests {
             &BTreeSet::new(),
             &catalog,
             50.0,
+            &[],
             &RailRoads::none(),
         );
         assert_eq!(none.sets.len(), 0, "{:?}", none.sets);

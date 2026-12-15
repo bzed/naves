@@ -341,6 +341,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         lots: _,
         lots_time,
         bridges,
+        corridor: _,
     } = fitted_graph_with(
         &features, &catalog, &base, stages, &in_water, &streams, &lot_areas,
     );
@@ -9218,8 +9219,9 @@ fn rail_fit_probe(dir: &Path, project: &Project, tools: &Tools) {
 }
 
 /// The members of the corridor (spec 4.1) and where they are closer to each other than their room (spec 5.2, 5.5): a
-/// `CORRIDOR before` line per run, the metres of line and the room still short of by the pair of kinds, and how often their
-/// lines cross.
+/// `CORRIDOR before` line per run, then what the step makes of them — a `CORRIDOR after` line per run that is left, a
+/// `CORRIDOR moved` line per moved member — and the metres of line and the room still short of by the pair of kinds, and
+/// how often their lines cross.
 ///
 /// A run is measured along one of its two members (the one with the lower index); to give the metres spec 9 counts, the
 /// members are put in the order `rail`, `road`, `water` before the measurement, so a pair with a track gives metres of
@@ -9252,12 +9254,10 @@ fn corridor_runs(
         members.get(i).map_or_else(
             || (format!("{i}"), "obstacle"),
             |m| {
-                let kind = match m.kind {
-                    Kind::Road => "road",
-                    Kind::Rail => "rail",
-                    Kind::Water => "water",
-                };
-                (m.id.clone(), kind)
+                (
+                    m.id.clone(),
+                    naves_export::corridor_stage::kind_name_of(m.kind),
+                )
             },
         )
     };
@@ -9272,7 +9272,16 @@ fn corridor_runs(
         }
     };
     // the metres of line short and the room short of it, by the pair of kinds: a lake counts as water
-    let (mut metres, mut squared) = ([0.0_f64; 3], [0.0_f64; 3]);
+    let sums = |runs: &[naves_core::corridor::Run]| -> ([f64; 3], [f64; 3]) {
+        let (mut metres, mut squared) = ([0.0_f64; 3], [0.0_f64; 3]);
+        for run in runs {
+            if let Some(k) = bucket(kind_of(run.a), kind_of(run.b)) {
+                metres[k] += run.length_m;
+                squared[k] += run.summed_m2;
+            }
+        }
+        (metres, squared)
+    };
     for run in &runs {
         let (ida, kinda) = name(run.a);
         let (idb, kindb) = name(run.b);
@@ -9280,17 +9289,48 @@ fn corridor_runs(
             "CORRIDOR before {kinda} {ida} {kindb} {idb} at ({:.0}, {:.0}) gap {:.1} short {:.1} over {:.0}",
             run.at.0, run.at.1, run.gap_m, run.short_m, run.length_m
         );
-        if let Some(k) = bucket(kind_of(run.a), kind_of(run.b)) {
-            metres[k] += run.length_m;
-            squared[k] += run.summed_m2;
-        }
     }
+    let (metres, squared) = sums(&runs);
     println!(
         "CORRIDOR short_m road_rail {:.0} road_water {:.0} rail_water {:.0}",
         metres[0], metres[1], metres[2]
     );
     println!(
         "CORRIDOR short_m2 road_rail {:.1} road_water {:.1} rail_water {:.1}",
+        squared[0], squared[1], squared[2]
+    );
+    // the step itself, on the same members: the lines it moved and what is left short with them
+    let holds = naves_export::corridor_stage::Holds {
+        lots: &[],
+        map_m: ((0.0, 0.0), (map_size_m, map_size_m)),
+        water_free: false,
+    };
+    let (_graph, _rails, report, _carry) =
+        naves_export::corridor_stage::run(graph, rails, &water, catalog, base, &holds, &|_| 1);
+    for moved in &report.moved {
+        println!(
+            "CORRIDOR moved {} {} furthest {:.1} over {:.0}",
+            naves_export::corridor_stage::kind_name_of(moved.kind),
+            moved.id,
+            moved.furthest_m,
+            moved.length_m
+        );
+    }
+    for run in &report.after {
+        let (ida, kinda) = name(run.a);
+        let (idb, kindb) = name(run.b);
+        println!(
+            "CORRIDOR after {kinda} {ida} {kindb} {idb} at ({:.0}, {:.0}) gap {:.1} short {:.1} over {:.0}",
+            run.at.0, run.at.1, run.gap_m, run.short_m, run.length_m
+        );
+    }
+    let (metres, squared) = sums(&report.after);
+    println!(
+        "CORRIDOR after_short_m road_rail {:.0} road_water {:.0} rail_water {:.0}",
+        metres[0], metres[1], metres[2]
+    );
+    println!(
+        "CORRIDOR after_short_m2 road_rail {:.1} road_water {:.1} rail_water {:.1}",
         squared[0], squared[1], squared[2]
     );
     let mut counted = [0_usize; 3];

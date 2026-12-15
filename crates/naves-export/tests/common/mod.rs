@@ -157,6 +157,15 @@ pub fn lat_of(y: f64) -> f64 {
     CENTRE.0 - (y - MAP_M / 2.0) / 111_000.0
 }
 
+/// The map metres of a latitude and a longitude around [`CENTRE`]: the inverse of [`lat_of`] and [`lon_of`], for a test
+/// that reads a place of the fixture from the line the build placed there.
+pub fn doc_of(lat: f64, lon: f64) -> (f64, f64) {
+    (
+        (lon - CENTRE.1) * 75_100.0 + MAP_M / 2.0,
+        (CENTRE.0 - lat) * 111_000.0 + MAP_M / 2.0,
+    )
+}
+
 /// A GeoTIFF of 0.00005 degree pixels around the map with a hollow at its middle.
 fn dem() -> Vec<u8> {
     dem_with(DEPTH_M, HOLLOW_M)
@@ -255,6 +264,7 @@ pub fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
             hillside: None,
             station: None,
             tilt: None,
+            corridor: false,
         },
     )
 }
@@ -302,6 +312,11 @@ pub struct Ways {
     /// Ground that rises by the given metres for each metre to the east, no hollow; and with `station` a tertiary
     /// road (way 47) at x = 300 across the station's track and its loop when the flag is set.
     pub tilt: Option<(f64, bool)>,
+    /// The corridor: a primary road (way 50) 2 m from the double track of way 20 from x = 200 to 390, a residential
+    /// street (way 51) at a T junction on it at x = 300, a tertiary road (way 52) across the track at x = 400 (a level
+    /// crossing) and a track (way 53) that crosses the road beside the track at x = 230. Needs `rail`, and is not
+    /// combined with `bridges`: way 49 of that one runs along x = 350.
+    pub corridor: bool,
 }
 
 /// [`project_with`], and with `beside` also a road (way 30) 4 m from the double track, inside its bed (way 20), the length of the map.
@@ -327,6 +342,7 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
         hillside,
         station,
         tilt,
+        corridor,
     } = ways;
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
@@ -398,6 +414,16 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
         (171, lat_of(500.0), lon_of(800.0)),
         (172, lat_of(490.5), lon_of(100.0)),
         (173, lat_of(490.5), lon_of(900.0)),
+        // the corridor: the road beside the double track, its T junction, the level crossing and the track that ends
+        // over the road
+        (190, lat_of(198.0), lon_of(200.0)),
+        (191, lat_of(198.0), lon_of(300.0)),
+        (192, lat_of(198.0), lon_of(390.0)),
+        (193, lat_of(170.0), lon_of(300.0)),
+        (194, lat_of(170.0), lon_of(400.0)),
+        (195, lat_of(230.0), lon_of(400.0)),
+        (196, lat_of(160.0), lon_of(230.0)),
+        (197, lat_of(188.5), lon_of(230.0)),
     ];
     let mut nodes = nodes;
     let mut node_tags: Vec<(i64, Vec<(&str, &str)>)> = Vec::new();
@@ -482,6 +508,12 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
     if short {
         ways.push((23, vec![90, 91], vec![("railway", "rail")]));
     }
+    if corridor {
+        ways.push((50, vec![190, 191, 192], vec![("highway", "primary")]));
+        ways.push((51, vec![191, 193], vec![("highway", "residential")]));
+        ways.push((52, vec![194, 195], vec![("highway", "tertiary")]));
+        ways.push((53, vec![196, 197], vec![("highway", "track")]));
+    }
     if bridges {
         ways.push((28, vec![100, 101], vec![("railway", "rail")]));
         ways.push((
@@ -536,6 +568,33 @@ pub fn pin_time(path: &Path) {
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(fixed))
         .unwrap();
+}
+
+/// The rail fixture of [`project_full`] with the corridor's ways: a tertiary road 2 m from the double track, a T
+/// junction on it, a level crossing at its far end and a track that ends over it.
+pub fn corridor_project(proj: &Path) -> Project {
+    project_full(
+        proj,
+        Ways {
+            rail: true,
+            corridor: true,
+            road: true,
+            short: false,
+            beside: false,
+            crossing: false,
+            bridges: false,
+            grade: false,
+            lake: false,
+            tunnel: false,
+            edge: None,
+            deep: false,
+            kinked: false,
+            trackbed_crossed: false,
+            hillside: None,
+            station: None,
+            tilt: None,
+        },
+    )
 }
 
 pub fn quiet(_: &str) {}

@@ -1314,8 +1314,13 @@ fn write_report(
         "osm": generated.osm.as_ref().map(OsmSummary::json),
         "violations": violations,
     });
-    // the rail section is there only for a build with the rail stage on: the report of a build without it is unchanged
+    // the corridor section is there only for a build in which two members run side by side: a build without any such
+    // pair has the report it had before the corridor step existed
     let mut report = report;
+    if let (Some(corridor), Some(object)) = (generated.corridor.as_ref(), report.as_object_mut()) {
+        object.insert("corridor".to_string(), corridor.json());
+    }
+    // the rail section is there only for a build with the rail stage on: the report of a build without it is unchanged
     if let (Some(rail), Some(object)) = (generated.rail.as_ref(), report.as_object_mut()) {
         object.insert(
             "rail".to_string(),
