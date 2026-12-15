@@ -470,7 +470,10 @@ struct Against {
 fn against(members: &[Member], walks: &[Walked], obstacles: &[Obstacle]) -> Vec<Against> {
     // the outlines are thrown away by their box before anything is measured: a group is solved for every sample of it, and
     // a lake that is nowhere near it is no sample's room
-    let boxes: Vec<Option<(Pt, Pt)>> = obstacles.iter().map(|o| bounds(&o.outline)).collect();
+    let boxes: Vec<Option<(Pt, Pt)>> = obstacles
+        .iter()
+        .map(|o| super::measure::outline_bounds(&o.outline))
+        .collect();
     let mut out: Vec<Against> = Vec::new();
     for (index, (member, walk)) in members.iter().zip(walks).enumerate() {
         for (k, &at) in walk.at.iter().enumerate() {
@@ -520,18 +523,6 @@ fn widest(member: &Member, walk: &Walked, k: usize) -> f64 {
     let left = length_m(member.half_at(along, Side::Left));
     let right = length_m(member.half_at(along, Side::Right));
     left.max(right) + length_m(member.margin_m)
-}
-
-/// The corner points of an outline's bounding box, `None` for an outline without a point.
-fn bounds(outline: &[Pt]) -> Option<(Pt, Pt)> {
-    let first = outline.first()?;
-    let mut min = *first;
-    let mut max = *first;
-    for p in outline {
-        min = (min.0.min(p.0), min.1.min(p.1));
-        max = (max.0.max(p.0), max.1.max(p.1));
-    }
-    Some((min, max))
 }
 
 /// Whether `at` lies further than `reach` from a bounding box, in metres.
@@ -820,7 +811,10 @@ fn obstacle_rooms(
     unknown: &[Vec<Option<usize>>],
     obstacles: &[Obstacle],
 ) -> Vec<Requirement> {
-    let boxes: Vec<Option<(Pt, Pt)>> = obstacles.iter().map(|o| bounds(&o.outline)).collect();
+    let boxes: Vec<Option<(Pt, Pt)>> = obstacles
+        .iter()
+        .map(|o| super::measure::outline_bounds(&o.outline))
+        .collect();
     let mut out: Vec<Requirement> = Vec::new();
     for ((index, (member, walk)), may) in members.iter().zip(walks).enumerate().zip(free) {
         let max_move = length_m(member.max_move_m);

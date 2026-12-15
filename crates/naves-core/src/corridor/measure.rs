@@ -100,6 +100,10 @@ pub fn conflicts(
     let walks: Vec<Walk> = members.iter().map(|m| Walk::of(&m.line)).collect();
     let index = Index::of(members, obstacles);
     let reach = reach_m(members, obstacles);
+    let boxes: Vec<Option<(Pt, Pt)>> = obstacles
+        .iter()
+        .map(|o| outline_bounds(&o.outline))
+        .collect();
     let mut zones: BTreeMap<(usize, usize), Vec<Zone>> = BTreeMap::new();
     let mut per_pair: BTreeMap<(usize, usize), Vec<Run>> = BTreeMap::new();
     for (i, (member, walk)) in members.iter().zip(&walks).enumerate() {
@@ -115,11 +119,14 @@ pub fn conflicts(
             let mut found_here = index.nearest_each(sample.at, reach);
             if !held {
                 // an outline further away than the reach that the sample is inside of: the R-tree radius does not find it
-                for (o, obstacle) in obstacles.iter().enumerate() {
+                for (o, (obstacle, bounds)) in obstacles.iter().zip(&boxes).enumerate() {
+                    if !in_box(*bounds, sample.at) {
+                        continue;
+                    }
                     let known = found_here
                         .iter()
                         .any(|(owner, ..)| *owner == Owner::Obstacle(o));
-                    if known || !in_box(&obstacle.outline, sample.at) {
+                    if known {
                         continue;
                     }
                     if !inside_outline(&obstacle.outline, sample.at) {
@@ -468,16 +475,22 @@ fn behind(
 }
 
 /// Whether `at` lies inside the bounding box of `outline`.
-fn in_box(outline: &[Pt], at: Pt) -> bool {
-    let Some(first) = outline.first() else {
-        return false;
-    };
+/// The corner points of an outline's bounding box, `None` for an outline without a point. Computed once per call for each
+/// obstacle: a sample is tested against an outline's points only when it lies in the outline's box.
+pub(crate) fn outline_bounds(outline: &[Pt]) -> Option<(Pt, Pt)> {
+    let first = outline.first()?;
     let (mut min, mut max) = (*first, *first);
     for p in outline {
         min = (min.0.min(p.0), min.1.min(p.1));
         max = (max.0.max(p.0), max.1.max(p.1));
     }
-    min.0 <= at.0 && at.0 <= max.0 && min.1 <= at.1 && at.1 <= max.1
+    Some((min, max))
+}
+
+/// Whether `at` lies in the box `bounds` (an outline without a point has none, and nothing lies in it).
+fn in_box(bounds: Option<(Pt, Pt)>, at: Pt) -> bool {
+    bounds
+        .is_some_and(|(min, max)| min.0 <= at.0 && at.0 <= max.0 && min.1 <= at.1 && at.1 <= max.1)
 }
 
 /// Whether `at` lies inside the closed outline of an obstacle, by the even-odd rule: a ray is cast east and every edge of
