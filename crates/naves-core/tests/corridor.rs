@@ -1966,3 +1966,193 @@ proptest! {
         }
     }
 }
+
+/// The side road of a T whose through road runs along the track: from its far end down to the junction `at`, leaning `angle`
+/// degrees to the through road.
+fn leaning_side(at: (f64, f64), angle: f64, junction: i64) -> Member {
+    let lean = angle.to_radians();
+    let far = (at.0 + 60.0 * lean.cos() / lean.sin(), at.1 + 60.0);
+    Member::road("side", vec![far, at], [NO_NODE, junction], 6.0, 12.0)
+}
+
+/// The T of the brief with its side road at `angle` degrees: the group, and its node.
+fn t_at(angle: f64) -> (Vec<Member>, i64) {
+    let junction = 11;
+    let members = vec![
+        rail(),
+        Member::road(
+            "west",
+            vec![(100.0, 3.0), (200.0, 3.0)],
+            [NO_NODE, junction],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "east",
+            vec![(200.0, 3.0), (300.0, 3.0)],
+            [junction, NO_NODE],
+            6.0,
+            12.0,
+        ),
+        leaning_side((200.0, 3.0), angle, junction),
+    ];
+    (members, junction)
+}
+
+/// The furthest a point of `line` is from `drawn`, in metres.
+fn largest_offset(line: &[(f64, f64)], drawn: &[(f64, f64)]) -> f64 {
+    line.iter()
+        .filter_map(|p| nearest_on(drawn, *p))
+        .map(|(_, d)| d)
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn a_t_junction_off_ninety_degrees_keeps_its_node_on_the_through_road() {
+    for angle in [85.0, 75.0, 70.0, 60.0] {
+        let (members, junction) = t_at(angle);
+        let s = solve(&members, &[], None, Params::FIRST).unwrap();
+        let node = *s.nodes.get(&junction).expect("the junction moves");
+        let step = apart(node, (200.0, 3.0));
+        assert!(
+            (node.0 - 200.0).abs() < 0.5,
+            "at {angle} degrees the node slid {:.2} m along the through road",
+            node.0 - 200.0
+        );
+        let side = &s.lines[3];
+        assert_eq!(side[side.len() - 1], node, "at {angle} the side road's end");
+        // the side road's own share of the move: the node's displacement seen across it, and nothing more
+        let share = step * (angle.to_radians().cos()).abs() + 0.3;
+        let off = largest_offset(side, &members[3].line);
+        assert!(
+            off < share,
+            "at {angle} degrees the side road is {off:.2} m off its line, its share is {share:.2} m"
+        );
+        assert!(s.left.is_empty(), "at {angle} degrees: {:?}", s.left);
+        let turn = turned(
+            heading_over_end(&members[3].line, 6.25),
+            heading_over_end(side, 6.25),
+        );
+        assert!(
+            turn < 1.0,
+            "at {angle} degrees the first 6.25 m turned {turn:.2}"
+        );
+    }
+}
+
+#[test]
+fn a_turning_loop_moves_as_its_drawn_line_plus_the_nodes_displacement() {
+    // loops whose vertices are more than a step apart, and one at its arc, each with its edge 4 m from the track
+    for (radius, spacing) in [(20.0, 5.0), (25.0, 5.0), (12.0, 4.5)] {
+        let node_id = 51;
+        let drawn = turning_loop((200.0, 7.0 + radius), radius, spacing / radius);
+        let members = vec![
+            rail(),
+            Member::road("loop", drawn.clone(), [node_id, node_id], 6.0, 12.0),
+        ];
+        let s = solve(&members, &[], None, Params::FIRST).unwrap();
+        let node = *s
+            .nodes
+            .get(&node_id)
+            .unwrap_or_else(|| panic!("the node of the {radius} m loop did not move"));
+        let d = (node.0 - drawn[0].0, node.1 - drawn[0].1);
+        let ring = &s.lines[1];
+        for p in &drawn {
+            let want = (p.0 + d.0, p.1 + d.1);
+            assert!(
+                ring.iter().any(|q| apart(*q, want) < 1e-9),
+                "the {radius} m loop lost the point {want:?}"
+            );
+        }
+        let moved_drawn: Vec<(f64, f64)> = drawn.iter().map(|p| (p.0 + d.0, p.1 + d.1)).collect();
+        assert!(
+            largest_offset(ring, &moved_drawn) < 1e-9,
+            "the {radius} m loop has a point off its drawn line"
+        );
+        let (was, is) = (ring_radius(&drawn), ring_radius(&moved_drawn));
+        // the simplified ring keeps the drawn vertices and only points on the chords between them, so its radius is the
+        // drawn ring's, to the bit, whenever the vertices are the drawn ones moved by one displacement
+        assert!(
+            (was - is).abs() < 1e-9,
+            "the {radius} m loop went from {was} m to {is} m"
+        );
+        let away = min_distance(ring, &members[0].line);
+        assert!(
+            away >= 9.0,
+            "the {radius} m loop is {away} m from the track"
+        );
+        assert!(s.left.is_empty(), "the {radius} m loop: {:?}", s.left);
+    }
+}
+
+#[test]
+fn a_loop_whose_node_is_fixed_is_reported_and_not_bent() {
+    let node_id = 71;
+    let drawn = turning_loop((200.0, 27.0), 20.0, 5.0 / 20.0);
+    let members = vec![
+        rail(),
+        Member::road("loop", drawn.clone(), [node_id, node_id], 6.0, 12.0),
+        Member::water(
+            "stream",
+            vec![(200.0, 7.0), (200.0, 60.0)],
+            [node_id, NO_NODE],
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        ),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert!(!s.nodes.contains_key(&node_id));
+    assert_eq!(s.lines[1][0], (200.0, 7.0));
+    assert!(
+        !s.left.is_empty(),
+        "the room the fixed loop lacks is reported"
+    );
+}
+
+#[test]
+fn a_short_arm_between_a_fixed_node_and_a_free_one_fixes_the_free_node() {
+    // a three metre link from a bridge's node to a junction beside the track: no dogleg, and the junction stays
+    let held_node = 81;
+    let free_node = 82;
+    let mut bridge = Member::road(
+        "bridge",
+        vec![(40.0, 3.0), (100.0, 3.0)],
+        [NO_NODE, held_node],
+        6.0,
+        12.0,
+    );
+    bridge.holds.push(Hold {
+        from_m: 50.0,
+        to_m: 60.0,
+        cause: Cause::Bridge,
+        by: "bridge".to_owned(),
+    });
+    let members = vec![
+        rail(),
+        bridge,
+        Member::road(
+            "link",
+            vec![(100.0, 3.0), (103.0, 3.0)],
+            [held_node, free_node],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "east",
+            vec![(103.0, 3.0), (200.0, 3.0)],
+            [free_node, NO_NODE],
+            6.0,
+            12.0,
+        ),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert!(
+        !s.nodes.contains_key(&free_node),
+        "a junction one short link from a held node stays"
+    );
+    assert_eq!(
+        s.lines[2],
+        vec![(100.0, 3.0), (103.0, 3.0)],
+        "the link bent"
+    );
+}
